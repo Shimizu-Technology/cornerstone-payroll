@@ -475,7 +475,7 @@ export function EmployeeForm() {
     setLoadedEmployee((current) => withDocumentReadiness(current, expectedEmployeeId, readiness));
   }, [companyId, id]);
 
-  // Links from the pay run and the employee overview open the document manager directly.
+  // Keep older edit links to the document manager working.
   useEffect(() => {
     const loaded = loadedEmployee !== null && loadedEmployee.id === Number(id);
     if (!loaded || isLoading || location.hash !== '#employee-documents' || openedDocumentsForRef.current === location.key) return;
@@ -2840,8 +2840,9 @@ export function EmployeeForm() {
           <DialogContent className="dialog-wide dialog-top mx-auto max-h-[calc(100vh-4rem)] max-w-5xl overflow-y-auto p-0">
             <EmployeeDocumentsPanel
               employeeId={parseInt(id, 10)}
-              employeeName={employeeDisplayName}
               isClient={isClient}
+              canWrite={!isClient || (!isClientViewer && !activeCompany?.client_view_only)}
+              canReview={!isClient && canManageClientConfiguration}
               className="mb-0 border-0 shadow-none ring-0"
               onReadinessChange={handleDocumentReadinessChange}
               headerAction={

@@ -6,12 +6,24 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { FeedbackProvider } from '@/components/ui/action-feedback';
 import { ClientEmployeeOverview } from './ClientEmployeeOverview';
 
-const apiMocks = vi.hoisted(() => ({ get: vi.fn(), update: vi.fn(), appGet: vi.fn(), appPost: vi.fn(), refresh: vi.fn() }));
+const apiMocks = vi.hoisted(() => ({
+  get: vi.fn(), update: vi.fn(), appGet: vi.fn(), appPost: vi.fn(), refresh: vi.fn(),
+  listDocuments: vi.fn(), listRequirements: vi.fn(),
+}));
+const authState = vi.hoisted(() => ({ isClientViewer: false, user: { id: 41, role: 'client' } }));
 const companyState = vi.hoisted(() => ({
   activeCompany: { id: 1, test_workspace: true, practice_portal: true, workspace_can_write: false } as Record<string, unknown>,
 }));
-vi.mock('@/services/api', () => ({ apiClient: { get: apiMocks.appGet, post: apiMocks.appPost }, clientEmployeesApi: { get: apiMocks.get, update: apiMocks.update }, clientPayStubsApi: { history: async () => ({ pay_stubs: [] }) } }));
+vi.mock('@/services/api', () => ({
+  apiClient: { get: apiMocks.appGet, post: apiMocks.appPost },
+  clientEmployeesApi: { get: apiMocks.get, update: apiMocks.update },
+  clientPayStubsApi: { history: async () => ({ pay_stubs: [] }) },
+  clientDocumentsApi: { list: apiMocks.listDocuments },
+  clientEmployeeDocumentRequirementsApi: { list: apiMocks.listRequirements },
+}));
 vi.mock('@/contexts/CompanyContext', () => ({ useCompany: () => ({ activeCompanyId: 1, activeCompany: companyState.activeCompany, refreshCompanies: apiMocks.refresh }) }));
+vi.mock('@/contexts/AuthContext', () => ({ useAuth: () => authState, useOptionalAuth: () => authState }));
+vi.mock('@/components/documents/DocumentPreviewModal', () => ({ DocumentPreviewModal: () => null }));
 
 const dina = {
   id: 2, company_id: 1, first_name: 'Dina', last_name: 'Deposit', status: 'active',
@@ -41,6 +53,7 @@ function renderOverview(id = 2) {
 
 describe('ClientEmployeeOverview', () => {
   beforeEach(() => {
+    authState.isClientViewer = false;
     apiMocks.refresh.mockResolvedValue(undefined);
     apiMocks.appGet.mockResolvedValue({ data: { enabled: false, status: 'not_invited' } });
     companyState.activeCompany = { id: 1, test_workspace: true, practice_portal: true, workspace_can_write: false };
@@ -87,6 +100,37 @@ describe('ClientEmployeeOverview', () => {
     expect(screen.queryByRole('button', { name: 'Reply to Cornerstone' })).toBeNull();
     expect(screen.queryByRole('button', { name: 'Terminate' })).toBeNull();
     expect(screen.queryByRole('link', { name: 'Edit employee' })).toBeNull();
+  });
+
+  it.each([false, true])('opens the client Documents tab with ownership and role rules (view-only: %s)', async (viewOnly) => {
+    authState.isClientViewer = viewOnly;
+    companyState.activeCompany = { id: 1, employee_lifecycle_mode: 'approval_first' };
+    const readiness = { total: 1, required: 1, satisfied: 0, ready_for_payroll: false, missing: ['Signed withholding election'] };
+    apiMocks.get.mockResolvedValue({ data: { ...dina, document_readiness: readiness } });
+    apiMocks.listRequirements.mockResolvedValue({ readiness, data: [{ id: 9, label: 'Signed withholding election', status: 'missing' }] });
+    const file = { file_name: 'harbor-finch.txt', category: 'misc', file_size: 20, created_at: '2026-11-21T02:00:00Z', scan_status: 'clean', visible_to_client: true };
+    apiMocks.listDocuments.mockResolvedValue({ data: [
+      { ...file, id: 8, title: 'Harbor Finch manager upload', uploaded_by_id: 41 },
+      { ...file, id: 9, title: 'Harbor Finch staff upload', uploaded_by_id: 42 },
+    ] });
+    renderOverview();
+    const notice = await screen.findByRole('region', { name: 'Documents needed for payroll' });
+    fireEvent.click(within(notice).getByRole('link', { name: 'Open documents' }));
+
+    const files = await screen.findByRole('region', { name: 'Saved documents' });
+    expect(await within(files).findByText('Harbor Finch manager upload')).toBeTruthy();
+    expect(within(files).getByText('Harbor Finch staff upload')).toBeTruthy();
+    expect(within(files).getAllByRole('button', { name: 'Preview' })).toHaveLength(2);
+    expect(within(files).getAllByRole('button', { name: 'Download' })).toHaveLength(2);
+    expect(screen.getByRole('link', { name: 'Documents' }).getAttribute('aria-current')).toBe('page');
+    expect(Boolean(screen.queryByLabelText('Pay setup checklist item'))).toBe(!viewOnly);
+    expect(Boolean(screen.queryByRole('button', { name: 'Upload Employee Document' }))).toBe(!viewOnly);
+    expect(Boolean(within(files).queryByRole('button', { name: 'Delete Harbor Finch manager upload' }))).toBe(!viewOnly);
+    expect(within(files).queryByRole('button', { name: 'Delete Harbor Finch staff upload' })).toBeNull();
+    expect(screen.queryByLabelText('Visible in client portal')).toBeNull();
+    expect(screen.queryByLabelText('Readiness outcome')).toBeNull();
+    expect(apiMocks.listDocuments).toHaveBeenCalledWith({ employee_id: 2 });
+    expect(apiMocks.listRequirements).toHaveBeenCalledWith(2);
   });
 
   it('previews backdated and re-approval warnings and submits termination with a final-pay note', async () => {

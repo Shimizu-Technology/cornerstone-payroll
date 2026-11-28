@@ -43,7 +43,7 @@ async function waive(user: ReturnType<typeof userEvent.setup>, label: string, te
   await user.type(note(label), text);
 }
 function mount(employeeId = 27, onReadinessChange = vi.fn()) {
-  const content = (id: number) => <FeedbackProvider scopeKey="readiness-test"><EmployeeDocumentsPanel employeeId={id} employeeName="Synthetic employee" isClient={false} onReadinessChange={onReadinessChange} /></FeedbackProvider>;
+  const content = (id: number) => <FeedbackProvider scopeKey="readiness-test"><EmployeeDocumentsPanel employeeId={id} isClient={false} canWrite canReview={mocks.auth.user.role === 'admin'} onReadinessChange={onReadinessChange} /></FeedbackProvider>;
   const view = render(content(employeeId));
   return { ...view, changeEmployee: (id: number) => view.rerender(content(id)), onReadinessChange };
 }
@@ -191,26 +191,27 @@ it('retains a dirty review note but exposes a selected document removed by the r
   expect(mocks.update).toHaveBeenCalledTimes(1);
 });
 
-it('pages a client employee with more than 200 documents and loads the older ones', async () => {
+it.each([true, false])('loads older documents across pages (client: %s)', async (isClient) => {
   const user = userEvent.setup();
   mocks.auth = { user: { id: 4, role: 'client' } };
   const doc = (id: number) => ({ ...document, id, title: `Employee file ${id}`, file_name: `file-${id}.pdf` });
-  const meta = (page: number) => ({ current_page: page, total_pages: 2, total_count: 201, per_page: 200, employee_linked_count: 201 });
+  const meta = (page: number) => ({ current_page: page, total_pages: 2, total_count: 3, per_page: 2, employee_linked_count: 3 });
   mocks.documents.mockImplementation((params?: { page?: number }) => Promise.resolve(
     params?.page === 2
       ? { data: [doc(1)], meta: meta(2) }
-      : { data: Array.from({ length: 200 }, (_, index) => doc(201 - index)), meta: meta(1) },
+      : { data: [doc(3), doc(2)], meta: meta(1) },
   ));
-  render(<FeedbackProvider scopeKey="paging-test"><EmployeeDocumentsPanel employeeId={27} employeeName="Synthetic employee" isClient /></FeedbackProvider>);
+  render(<FeedbackProvider scopeKey="paging-test"><EmployeeDocumentsPanel employeeId={27} isClient={isClient} canWrite /></FeedbackProvider>);
 
-  expect((await screen.findByText(/Showing/)).textContent).toBe('Showing 200 of 201 documents');
-  expect(screen.getByText('201 files')).toBeTruthy();
-  expect(screen.queryByText('Employee file 1')).toBeNull();
+  const files = within(screen.getByRole('region', { name: 'Saved documents' }));
+  expect((await files.findByText(/Showing/)).textContent).toBe('Showing 2 of 3 documents');
+  expect(screen.getByText('3 files')).toBeTruthy();
+  expect(files.queryByText('Employee file 1')).toBeNull();
 
   await user.click(screen.getByRole('button', { name: 'Load more documents' }));
 
-  expect(await screen.findByText('Employee file 1')).toBeTruthy();
+  expect(await files.findByText('Employee file 1')).toBeTruthy();
   expect(mocks.documents).toHaveBeenLastCalledWith({ employee_id: 27, page: 2 });
-  expect(screen.getAllByText(/^Employee file \d+$/)).toHaveLength(201);
+  expect(files.getAllByText(/^Employee file \d+$/)).toHaveLength(3);
   expect(screen.queryByRole('button', { name: 'Load more documents' })).toBeNull();
 });

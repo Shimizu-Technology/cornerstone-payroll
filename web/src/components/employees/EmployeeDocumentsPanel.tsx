@@ -48,8 +48,9 @@ const ACCEPTED_UPLOAD_TYPES = '.pdf,.png,.jpg,.jpeg,.webp,.txt,.csv,.doc,.docx,.
 
 interface EmployeeDocumentsPanelProps {
   employeeId: number;
-  employeeName: string;
   isClient: boolean;
+  canWrite: boolean;
+  canReview?: boolean;
   className?: string;
   headerAction?: React.ReactNode;
   onReadinessChange?: (readiness: EmployeeDocumentReadinessResponse['readiness'] | undefined) => void;
@@ -88,13 +89,25 @@ function requirementStatusLabel(value: EmployeeDocumentRequirementStatus) {
   }[value];
 }
 
-export function EmployeeDocumentsPanel({ employeeId, employeeName, isClient, className, headerAction, onReadinessChange }: EmployeeDocumentsPanelProps) {
+const scanStatusLabels: Record<NonNullable<ClientDocument['scan_status']>, string> = {
+  not_scanned: 'Not scanned',
+  pending: 'Safety check in progress',
+  clean: 'Safety check passed',
+  infected: 'Safety check failed',
+  error: 'Safety check unavailable',
+};
+
+function fileAccessBlocked(document: ClientDocument, isClient: boolean): boolean {
+  return (isClient && Boolean(document.archived_at))
+    || document.scan_status === 'pending' || document.scan_status === 'infected' || document.scan_status === 'error';
+}
+
+export function EmployeeDocumentsPanel({ employeeId, isClient, canWrite, canReview = false, className, headerAction, onReadinessChange }: EmployeeDocumentsPanelProps) {
   const { user } = useAuth();
-  const canReviewDocuments = ['super_admin', 'org_admin', 'admin', 'manager'].includes(user?.role || '');
+  const canReviewDocuments = !isClient && canWrite && canReview;
   const [documents, setDocuments] = useState<ClientDocument[]>([]);
-  // Only the client endpoint pages (200 per page); the staff list is unbounded
-  // and returns no meta, so the Load more footer never shows for staff.
   const [documentsMeta, setDocumentsMeta] = useState<BoundedListMeta | null>(null);
+  const [documentListUnavailable, setDocumentListUnavailable] = useState(false);
   const [loadingMore, setLoadingMore] = useState(false);
   const [loadMoreError, setLoadMoreError] = useState<string | null>(null);
   const [requirements, setRequirements] = useState<EmployeeDocumentRequirement[]>([]);
@@ -119,10 +132,11 @@ export function EmployeeDocumentsPanel({ employeeId, employeeName, isClient, cla
     files: [] as File[],
   });
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const uploadHeadingRef = useRef<HTMLHeadingElement>(null);
   const loadSequenceRef = useRef(0);
   const loadedDocumentScopeRef = useRef<string | null>(null);
   const requirementBaselinesRef = useRef<Record<number, RequirementReviewDraft>>({});
-  const documentScope = `${employeeId}:${isClient}:${user?.id ?? ''}:${user?.role ?? ''}`;
+  const documentScope = `${employeeId}:${isClient}:${user?.id ?? ''}:${user?.role ?? ''}:${canWrite}:${canReviewDocuments}`;
   const activeDocumentScopeRef = useRef<EmployeeDocumentScope | null>(null);
   const activeEmployeeIdRef = useRef(employeeId);
   useLayoutEffect(() => {
@@ -131,6 +145,7 @@ export function EmployeeDocumentsPanel({ employeeId, employeeName, isClient, cla
       requirementBaselinesRef.current = {};
       setDocuments([]);
       setDocumentsMeta(null);
+      setDocumentListUnavailable(false);
       setLoadingMore(false);
       setLoadMoreError(null);
       setRequirements([]);
@@ -200,6 +215,7 @@ export function EmployeeDocumentsPanel({ employeeId, employeeName, isClient, cla
 
     try {
       setLoading(true);
+      setLoadingMore(false);
       setReadinessLoadStatus('loading');
       setError(null);
       const [documentsResult, requirementsResult] = await Promise.allSettled([
@@ -214,6 +230,7 @@ export function EmployeeDocumentsPanel({ employeeId, employeeName, isClient, cla
       ) return;
 
       const loaded = reconcileEmployeeDocumentLoads(documentsResult, requirementsResult);
+      setDocumentListUnavailable(!loaded.documents);
       if (loaded.documents) {
         const listed: { data: ClientDocument[]; meta?: BoundedListMeta } = loaded.documents;
         setDocuments(listed.data);
@@ -244,7 +261,7 @@ export function EmployeeDocumentsPanel({ employeeId, employeeName, isClient, cla
   }, [loadDocuments]);
 
   const loadMoreDocuments = async () => {
-    if (!isClient || !documentsMeta) return;
+    if (!documentsMeta || loadingMore) return;
     const requestEmployeeId = employeeId;
     const requestScope = activeDocumentScopeRef.current;
     const requestId = loadSequenceRef.current;
@@ -252,7 +269,7 @@ export function EmployeeDocumentsPanel({ employeeId, employeeName, isClient, cla
     try {
       setLoadingMore(true);
       setLoadMoreError(null);
-      const response = await clientDocumentsApi.list({ employee_id: employeeId, page: documentsMeta.current_page + 1 });
+      const response = await api.list({ employee_id: employeeId, page: documentsMeta.current_page + 1 });
       if (!isCurrent()) return;
       setDocuments((current) => appendUniqueById(current, response.data));
       setDocumentsMeta(response.meta);
@@ -341,6 +358,7 @@ export function EmployeeDocumentsPanel({ employeeId, employeeName, isClient, cla
     try {
       setError(null);
       const file = await api.download(document.id);
+      if (!isCurrentScope(requestScope, requestEmployeeId)) return;
       const url = URL.createObjectURL(file.blob);
       const link = window.document.createElement('a');
       link.href = url;
@@ -382,16 +400,16 @@ export function EmployeeDocumentsPanel({ employeeId, employeeName, isClient, cla
   };
 
   const handleDelete = async (document: ClientDocument) => {
-    if (!window.confirm(`Delete "${document.title}"?`)) return;
+    if (!window.confirm(`Delete "${document.title}"? Files used in messages or evidence will be archived.`)) return;
     const requestEmployeeId = employeeId;
     const requestScope = activeDocumentScopeRef.current;
 
     try {
       setError(null);
-      await api.delete(document.id);
+      const response = await api.delete(document.id);
       if (!isCurrentScope(requestScope, requestEmployeeId)) return;
 
-      setSuccess('Employee document deleted');
+      setSuccess(response?.message || 'Employee document deleted');
       await loadDocuments();
     } catch (err) {
       if (isCurrentScope(requestScope, requestEmployeeId)) {
@@ -409,14 +427,17 @@ export function EmployeeDocumentsPanel({ employeeId, employeeName, isClient, cla
               <FileText className="h-5 w-5 text-primary-700" />
               Employee Documents
             </CardTitle>
-            <CardDescription>
-              Store W-4s, W-9s, direct deposit forms, IDs, and supporting files directly on {employeeName || 'this employee'}.
-            </CardDescription>
+            <CardDescription>{isClient ? 'Files shared with your company for this employee.' : 'W-4s, W-9s, direct deposit forms, and other files for this employee.'}</CardDescription>
           </div>
-          <div className="flex items-center gap-2">
-            <div className="rounded-full border border-neutral-200 bg-white px-3 py-1 text-xs font-medium text-neutral-600 shadow-sm">
+          <div className="flex flex-wrap items-center gap-2">
+            {!loading && !documentListUnavailable && <div className="rounded-full border border-neutral-200 bg-white px-3 py-1 text-xs font-medium text-neutral-600 shadow-sm">
               {(documentsMeta?.total_count ?? documents.length).toLocaleString()} file{(documentsMeta?.total_count ?? documents.length) === 1 ? '' : 's'}
-            </div>
+            </div>}
+            {canWrite && <Button type="button" variant="outline" size="sm" className="min-h-11 sm:min-h-9"
+              onClick={() => {
+                uploadHeadingRef.current?.focus({ preventScroll: true });
+                uploadHeadingRef.current?.scrollIntoView({ block: 'start' });
+              }}>Go to upload</Button>}
             {headerAction}
           </div>
         </div>
@@ -430,13 +451,13 @@ export function EmployeeDocumentsPanel({ employeeId, employeeName, isClient, cla
             <div>
               <h3 id="employee-document-readiness-heading" className="flex items-center gap-2 font-semibold text-neutral-950">
                 <ShieldCheck className="h-5 w-5 text-primary-700" aria-hidden="true" />
-                New-hire payroll readiness
+                Pay setup checklist
               </h3>
               <p className="mt-2 text-sm leading-6 text-neutral-600">
-                Uploads count as received first. Cornerstone staff must verify them, or record a reasoned waiver, before this employee can be included in an approved payroll.
+                Cornerstone staff review documents submitted for these items. Required items must be verified or waived before payroll can be approved.
               </p>
             </div>
-            {readinessLoadStatus === 'available' && requirements.length > 0 && readyForPayroll !== null && (
+            {readinessLoadStatus === 'available' && readyForPayroll !== null && (requirements.length > 0 || !readyForPayroll) && (
               <span className={cn(
                 'inline-flex shrink-0 items-center gap-2 rounded-full px-4 py-2 text-xs font-semibold',
                 readyForPayroll ? 'bg-success-50 text-success-800' : 'bg-warning-50 text-warning-900',
@@ -458,7 +479,7 @@ export function EmployeeDocumentsPanel({ employeeId, employeeName, isClient, cla
             </div>
           ) : requirements.length === 0 ? (
             <p className="mt-4 rounded-xl border border-dashed border-neutral-200 bg-neutral-50 px-4 py-4 text-sm text-neutral-600">
-              No new-hire document checklist is required for this existing employee.
+              {readyForPayroll ? 'There are no document checklist items for this employee.' : 'Checklist items are missing. Contact Cornerstone to complete this employee’s checklist.'}
             </p>
           ) : (
             <div className="mt-4 grid gap-4">
@@ -469,7 +490,7 @@ export function EmployeeDocumentsPanel({ employeeId, employeeName, isClient, cla
                     <div className="flex flex-col gap-2 sm:flex-row sm:items-start sm:justify-between">
                       <div>
                         <p className="font-semibold text-neutral-950">{requirement.label}</p>
-                        <p className="mt-2 text-sm text-neutral-600">
+                        <p className="mt-2 break-words text-sm text-neutral-600">
                           {requirement.document_title || (requirement.document_attached ? 'A staff-only file is attached' : 'No document attached')}
                         </p>
                       </div>
@@ -485,7 +506,7 @@ export function EmployeeDocumentsPanel({ employeeId, employeeName, isClient, cla
                       </span>
                     </div>
 
-                    {!isClient && draft && (canReviewDocuments || ['missing', 'received'].includes(requirement.status)) && (
+                    {!isClient && canWrite && draft && (canReviewDocuments || ['missing', 'received'].includes(requirement.status)) && (
                       <>
                         <div className="mt-4 grid gap-4 lg:grid-cols-[minmax(0,0.8fr)_minmax(0,1fr)_minmax(0,1.4fr)_auto] lg:items-end">
                           <div>
@@ -541,6 +562,7 @@ export function EmployeeDocumentsPanel({ employeeId, employeeName, isClient, cla
                           </div>
                           <Button
                             type="button"
+                            className="min-h-11 lg:min-h-9"
                             aria-label={`Save ${requirement.label} status`}
                             onClick={() => void saveRequirement(requirement)}
                             disabled={savingRequirementId !== null || (draft.status !== 'waived' && Boolean(draft.clientDocumentId)
@@ -573,11 +595,12 @@ export function EmployeeDocumentsPanel({ employeeId, employeeName, isClient, cla
           )}
         </section>
 
-        <form onSubmit={handleUpload} className="rounded-2xl border border-neutral-200 bg-neutral-50/70 p-4">
-          <div className="grid gap-4 md:grid-cols-2">
+        {canWrite && <form onSubmit={handleUpload} aria-labelledby="employee-document-upload-heading" className="rounded-2xl border border-neutral-200 bg-neutral-50/70 p-4">
+          <h3 ref={uploadHeadingRef} tabIndex={-1} id="employee-document-upload-heading" className="mb-4 scroll-mt-24 font-semibold text-neutral-950">Upload a document</h3>
+          <fieldset disabled={uploading} className="grid min-w-0 gap-4 md:grid-cols-2">
             {readinessLoadStatus === 'available' && requirements.length > 0 && (
               <div className="md:col-span-2">
-                <label htmlFor={`employee-document-requirement-${employeeId}`} className="mb-2 block text-sm font-medium text-neutral-700">Readiness item</label>
+                <label htmlFor={`employee-document-requirement-${employeeId}`} className="mb-2 block text-sm font-medium text-neutral-700">Pay setup checklist item</label>
                 <Select
                   id={`employee-document-requirement-${employeeId}`}
                   value={form.requirement_id}
@@ -591,7 +614,7 @@ export function EmployeeDocumentsPanel({ employeeId, employeeName, isClient, cla
                     <option key={requirement.id} value={requirement.id}>{requirement.label} · {requirementStatusLabel(requirement.status)}</option>
                   ))}
                 </Select>
-                <p className="mt-2 text-xs leading-5 text-neutral-500">Choose an item to mark the uploaded file as received and ready for staff review.</p>
+                <p className="mt-2 text-xs leading-5 text-neutral-600">Choose a checklist item to submit one file for staff review.</p>
               </div>
             )}
             <div>
@@ -623,7 +646,7 @@ export function EmployeeDocumentsPanel({ employeeId, employeeName, isClient, cla
                 Visible in client portal
               </label>
             )}
-            <div className={!isClient ? '' : 'md:col-span-2'}>
+            <div className={cn('min-w-0', isClient && 'md:col-span-2')}>
               <label htmlFor={`employee-document-files-${employeeId}`} className="mb-1 block text-sm font-medium text-neutral-700">Files</label>
               <input
                 id={`employee-document-files-${employeeId}`}
@@ -632,7 +655,7 @@ export function EmployeeDocumentsPanel({ employeeId, employeeName, isClient, cla
                 multiple={!form.requirement_id}
                 accept={ACCEPTED_UPLOAD_TYPES}
                 onChange={(event) => setForm((current) => ({ ...current, files: Array.from(event.target.files || []) }))}
-                className="block w-full rounded-xl border border-neutral-300 bg-white px-3 py-2 text-sm"
+                className="block min-h-11 w-full min-w-0 rounded-xl border border-neutral-300 bg-white px-3 py-2 text-base sm:text-sm"
               />
             </div>
             <div className="md:col-span-2">
@@ -642,18 +665,19 @@ export function EmployeeDocumentsPanel({ employeeId, employeeName, isClient, cla
                 value={form.notes}
                 onChange={(event) => setForm((current) => ({ ...current, notes: event.target.value }))}
                 rows={2}
-                placeholder="Optional internal/client note about this document"
+                placeholder="Optional note about this document"
               />
             </div>
-          </div>
+          </fieldset>
 
           {selectedFiles.length > 0 && (
             <div className="mt-3 flex flex-wrap gap-2">
               {selectedFiles.map((file) => (
-                <span key={`${file.name}-${file.size}-${file.lastModified}`} className="inline-flex items-center gap-2 rounded-full border border-neutral-200 bg-white px-3 py-1 text-xs text-neutral-700">
-                  {file.name}
+                <span key={`${file.name}-${file.size}-${file.lastModified}`} className="inline-flex min-w-0 items-center gap-2 rounded-full border border-neutral-200 bg-white px-3 py-1 text-xs text-neutral-700">
+                  <span className="break-all">{file.name}</span>
                   <button
                     type="button"
+                    disabled={uploading}
                     onClick={() => setForm((current) => ({ ...current, files: current.files.filter((candidate) => candidate !== file) }))}
                     aria-label={`Remove ${file.name}`}
                   >
@@ -665,74 +689,88 @@ export function EmployeeDocumentsPanel({ employeeId, employeeName, isClient, cla
           )}
 
           <div className="mt-4 flex justify-end">
-            <Button type="submit" disabled={uploading}>
+            <Button type="submit" className="min-h-11 w-full sm:w-auto" disabled={uploading}>
               <UploadCloud className="mr-2 h-4 w-4" />
               {uploading ? 'Uploading...' : 'Upload Employee Document'}
             </Button>
           </div>
-        </form>
+        </form>}
 
-        {loading ? (
-          <div className="rounded-xl border border-dashed border-neutral-200 py-8 text-center text-sm text-neutral-500">Loading employee documents...</div>
-        ) : documents.length === 0 ? (
-          <div className="rounded-xl border border-dashed border-neutral-300 bg-white py-8 text-center">
-            <div className="mx-auto flex h-11 w-11 items-center justify-center rounded-2xl bg-neutral-50 text-neutral-500">
-              <FileText className="h-5 w-5" />
+        <section aria-labelledby="employee-document-list-heading" className="space-y-3">
+          <h3 id="employee-document-list-heading" className="font-semibold text-neutral-950">Saved documents</h3>
+          {loading ? (
+            <div className="rounded-xl border border-dashed border-neutral-200 py-8 text-center text-sm text-neutral-500">Loading employee documents...</div>
+          ) : documentListUnavailable && documents.length === 0 ? (
+            <div className="rounded-xl border border-neutral-200 p-4 text-sm text-neutral-700">
+              <p>Could not load saved documents.</p>
+              <Button type="button" variant="outline" className="mt-3" onClick={() => void loadDocuments()}>Retry documents</Button>
             </div>
-            <p className="mt-3 text-sm font-medium text-neutral-900">No employee documents saved yet</p>
-            <p className="mt-1 text-xs text-neutral-500">Upload the W-4 or supporting documents once and they stay attached to this record.</p>
-          </div>
-        ) : (
-          <div className="divide-y rounded-xl border border-neutral-200 bg-white">
-            {documents.map((document) => (
-              <div key={document.id} className="flex flex-col gap-3 px-4 py-3 sm:flex-row sm:items-center sm:justify-between">
-                <div className="min-w-0">
-                  <p className="truncate text-sm font-medium text-neutral-900">{document.title}</p>
-                  <p className="text-xs text-neutral-500">
-                    {categoryLabel(document.category)} · {document.file_name} · {formatFileSize(document.file_size)}
-                  </p>
-                  <p className="text-xs text-neutral-500">
-                    Uploaded {formatGuamDateTime(document.created_at)} by {document.uploaded_by_name || '—'}
-                    {!document.visible_to_client && !isClient ? ' · Staff only' : ''}
-                  </p>
-                  {document.notes && <p className="mt-1 whitespace-pre-wrap text-xs text-neutral-600">{document.notes}</p>}
-                </div>
-                <div className="flex shrink-0 gap-2">
-                  <Button type="button" variant="outline" size="sm" onClick={() => void handlePreview(document)}>
-                    <Eye className="mr-1.5 h-4 w-4" /> Preview
-                  </Button>
-                  <Button type="button" variant="outline" size="sm" onClick={() => void handleDownload(document)}>
-                    <Download className="mr-1.5 h-4 w-4" /> Download
-                  </Button>
-                  {(!isClient || document.uploaded_by_id === user?.id) && (
-                    <Button
-                      type="button"
-                      variant="ghost"
-                      size="sm"
-                      className="text-red-600 hover:text-red-700"
-                      aria-label={`Delete ${document.title}`}
-                      onClick={() => void handleDelete(document)}
-                    >
-                      <Trash2 className="h-4 w-4" />
-                    </Button>
-                  )}
-                </div>
+          ) : documents.length === 0 ? (
+            <div className="rounded-xl border border-dashed border-neutral-300 bg-white px-4 py-8 text-center">
+              <div className="mx-auto flex h-11 w-11 items-center justify-center rounded-2xl bg-neutral-50 text-neutral-500">
+                <FileText className="h-5 w-5" />
               </div>
-            ))}
-          </div>
-        )}
-        {!loading && documents.length > 0 && (
-          <LoadMoreFooter
-            className="rounded-xl border"
-            shown={documents.length}
-            total={documentsMeta?.total_count ?? documents.length}
-            noun="documents"
-            hasMore={hasMorePages(documentsMeta)}
-            loading={loadingMore}
-            error={loadMoreError}
-            onLoadMore={() => void loadMoreDocuments()}
-          />
-        )}
+              <p className="mt-3 text-sm font-medium text-neutral-900">No employee documents saved yet</p>
+              <p className="mt-1 text-sm text-neutral-600">{canWrite ? 'Upload a file above to save it to this employee’s profile.' : 'Files available to you will appear here.'}</p>
+            </div>
+          ) : (
+            <ul className="divide-y rounded-xl border border-neutral-200 bg-white">
+              {documents.map((document) => (
+                <li key={document.id} className="flex flex-col gap-3 px-4 py-3 sm:flex-row sm:items-center sm:justify-between">
+                  <div className="min-w-0">
+                    <p className="break-words text-sm font-medium text-neutral-900">{document.title}</p>
+                    <p className="break-words text-xs text-neutral-600">
+                      {categoryLabel(document.category)} · {document.file_name} · {formatFileSize(document.file_size)}
+                    </p>
+                    <p className="text-xs text-neutral-500">
+                      Uploaded {formatGuamDateTime(document.created_at)} by {document.uploaded_by_name || '—'}
+                      {!isClient && (document.visible_to_client ? ' · Visible to client' : ' · Staff only')}
+                    </p>
+                    <p className="mt-1 text-xs font-medium text-neutral-700">
+                      {document.scan_status && scanStatusLabels[document.scan_status]}
+                      {document.archived_at && (document.scan_status ? ' · Archived' : 'Archived')}
+                    </p>
+                    {document.notes && <p className="mt-1 whitespace-pre-wrap break-words text-xs text-neutral-600">{document.notes}</p>}
+                  </div>
+                  <div className="flex shrink-0 flex-wrap gap-2">
+                    <Button type="button" variant="outline" size="sm" className="min-h-11 sm:min-h-9 sm:pointer-coarse:min-h-11"
+                      disabled={fileAccessBlocked(document, isClient)} onClick={() => void handlePreview(document)}>
+                      <Eye className="mr-1.5 h-4 w-4" /> Preview
+                    </Button>
+                    <Button type="button" variant="outline" size="sm" className="min-h-11 sm:min-h-9 sm:pointer-coarse:min-h-11"
+                      disabled={fileAccessBlocked(document, isClient)} onClick={() => void handleDownload(document)}>
+                      <Download className="mr-1.5 h-4 w-4" /> Download
+                    </Button>
+                    {canWrite && !document.archived_at && (!isClient || document.uploaded_by_id === user?.id) && (
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="sm"
+                        className="min-h-11 min-w-11 text-red-600 hover:text-red-700 sm:min-h-9 sm:min-w-9 sm:pointer-coarse:min-h-11 sm:pointer-coarse:min-w-11"
+                        aria-label={`Delete ${document.title}`}
+                        onClick={() => void handleDelete(document)}
+                      >
+                        <Trash2 className="h-4 w-4" />
+                      </Button>
+                    )}
+                  </div>
+                </li>
+              ))}
+            </ul>
+          )}
+          {!loading && documents.length > 0 && (
+            <LoadMoreFooter
+              className="rounded-xl border"
+              shown={documents.length}
+              total={documentsMeta?.total_count ?? documents.length}
+              noun="documents"
+              hasMore={hasMorePages(documentsMeta)}
+              loading={loadingMore}
+              error={loadMoreError}
+              onLoadMore={() => void loadMoreDocuments()}
+            />
+          )}
+        </section>
       </CardContent>
 
       <DocumentPreviewModal

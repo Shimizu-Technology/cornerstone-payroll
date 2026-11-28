@@ -1,6 +1,8 @@
 import { EmployeeTippedOccupations } from '@/components/employees/EmployeeTippedOccupations';
 import { EmployeeAppPanel } from '@/components/employee-app/EmployeeAppPanel';
 import { EmployeeContactCard } from '@/components/employees/EmployeeContactCard';
+import { EmployeeDocumentReadinessNotice } from '@/components/employees/EmployeeDocumentReadinessNotice';
+import { EmployeeDocumentsPanel } from '@/components/employees/EmployeeDocumentsPanel';
 import { useFeedbackState, ActionFeedback } from '@/components/ui/action-feedback';
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactElement } from 'react';
 import {
@@ -36,6 +38,8 @@ import { PdfPreview, type PdfArtifact } from '@/components/documents/PdfPreview'
 import { canWriteCompany, companyReadOnlyMessage } from '@/lib/company-write-access';
 import { useAuth } from '@/contexts/AuthContext';
 import { useCompany } from '@/contexts/CompanyContext';
+import { useSelectedCompanyCapability } from '@/hooks/useSelectedCompanyCapability';
+import { withDocumentReadiness } from '@/lib/employee-profile';
 import {
   employeeStatusConfig,
   employmentTypeLabels,
@@ -57,7 +61,7 @@ import {
   safeInternalReturnPath,
   type EmployeeWorkspaceTab,
 } from '@/lib/routes';
-import { employeesApi, payStubsApi, reportsApi } from '@/services/api';
+import { employeesApi, payStubsApi, reportsApi, type EmployeeDocumentReadinessResponse } from '@/services/api';
 import type { Employee } from '@/types';
 import { ReadinessOverrideActions } from './ReadinessOverrideActions';
 import { parsePositiveRouteId } from '@/lib/route-params';
@@ -88,6 +92,7 @@ const certificationReviewCodes = new Set([
 const tabs: Array<{ id: EmployeeWorkspaceTab; label: string; icon: typeof UserRound }> = [
   { id: 'overview', label: 'Overview', icon: UserRound },
   { id: 'pay-setup', label: 'Pay setup', icon: Settings2 },
+  { id: 'documents', label: 'Documents', icon: FileText },
   { id: 'pay-history', label: 'Pay history', icon: ReceiptText },
   { id: 'hours-payroll', label: 'Hours & payroll', icon: Clock3 },
   { id: 'activity', label: 'Activity', icon: Activity },
@@ -113,6 +118,8 @@ export function EmployeeWorkspace(): ReactElement {
   );
   const { activeCompanyId, activeCompany } = useCompany();
   const readOnly = !canWriteCompany(activeCompany);
+  const canReviewDocuments = useSelectedCompanyCapability('manage_client_configuration', companyId)
+    && canWriteCompany(activeCompany, 'manage_client_configuration');
   const activeTab = (tabParam ?? 'overview') as EmployeeWorkspaceTab;
   const location = useLocation();
   const [searchParams] = useSearchParams();
@@ -133,6 +140,9 @@ export function EmployeeWorkspace(): ReactElement {
   const [reviewNotice, setReviewNotice] = useState<string | null>(null);
   const [contactEditRequest, setContactEditRequest] = useState(0);
   const [appPanelVersion, setAppPanelVersion] = useState(0);
+  const handleDocumentReadinessChange = useCallback((readiness: EmployeeDocumentReadinessResponse['readiness'] | undefined) => {
+    if (readiness) setEmployee((current) => withDocumentReadiness(current, employeeId, readiness));
+  }, [employeeId]);
   useEffect(() => {
     if (loading || !employee) return;
     const targetId = location.hash.slice(1);
@@ -372,7 +382,10 @@ export function EmployeeWorkspace(): ReactElement {
         )}
         <ReadinessOverrideActions companyId={companyId} employeeId={employee.id} fallbackFocusRef={identityRef}
           employeeName={employeeName} gateEnforced={employee.readiness_gate_enforced === true} onUpdated={() => void load({ background: true })} />
-        <EmployeeIntakePanel key={`${companyId}:${employee.id}`} companyId={companyId} employee={employee} onUpdated={setEmployee} />
+        {activeTab !== 'documents' && <EmployeeIntakePanel key={`${companyId}:${employee.id}`} companyId={companyId} employee={employee} onUpdated={setEmployee} />}
+        {(activeTab === 'overview' || activeTab === 'pay-setup') && (
+          <EmployeeDocumentReadinessNotice readiness={employee.document_readiness} documentsHref={employeeDocumentsPath(companyId, employee.id, { returnTo })} />
+        )}
         {activeTab === 'overview' && (
           <>
             <EmployeeContactCard
@@ -435,6 +448,10 @@ export function EmployeeWorkspace(): ReactElement {
             retirementYear={retirementYear}
           />
         )}
+        {activeTab === 'documents' && (
+          <EmployeeDocumentsPanel employeeId={employee.id} isClient={false} canWrite={!readOnly}
+            canReview={canReviewDocuments} onReadinessChange={handleDocumentReadinessChange} />
+        )}
         {activeTab === 'pay-history' && (
           <PayHistory companyId={companyId} report={payHistory} returnTo={currentPath} readOnly={readOnly} />
         )}
@@ -461,24 +478,8 @@ function EmployeeOverview({
   returnTo,
 }: EmployeeOverviewProps): ReactElement {
   const variableSalary = employee.employment_type === 'salary' && employee.salary_type === 'variable';
-  const documents = employee.document_readiness;
-  const missingDocuments = documents && !documents.ready_for_payroll ? documents.missing || [] : [];
   return (
     <>
-      {missingDocuments.length > 0 && (
-        <section aria-labelledby="employee-documents-needed" className="flex flex-col gap-3 rounded-2xl border border-warning-200 bg-warning-50 px-4 py-4 text-sm text-warning-950 sm:flex-row sm:items-center sm:justify-between sm:px-6">
-          <div className="flex min-w-0 gap-3">
-            <FileText className="mt-0.5 h-5 w-5 shrink-0 text-warning-800" aria-hidden="true" />
-            <div className="min-w-0">
-              <h2 id="employee-documents-needed" className="font-semibold">Before this employee's first payroll</h2>
-              <p className="mt-1 break-words leading-6">Upload and verify: {missingDocuments.join(', ')}. Payroll can't be approved until these are verified or waived.</p>
-            </div>
-          </div>
-          <Link className="inline-flex min-h-11 shrink-0 items-center justify-center gap-1 rounded-full bg-primary-700 px-4 font-semibold text-white hover:bg-primary-800" to={employeeDocumentsPath(companyId, employee.id, { returnTo })}>
-            Upload or verify <ArrowRight className="h-4 w-4" aria-hidden="true" />
-          </Link>
-        </section>
-      )}
       <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
         <Metric icon={BadgeDollarSign} label="Current pay rate" value={variableSalary ? 'Set each pay period' : formatCurrency(Number(employee.pay_rate) || 0)} detail={variableSalary ? 'Variable salary' : employee.employment_type === 'hourly' || (employee.employment_type === 'contractor' && employee.contractor_pay_type === 'hourly') ? 'per hour' : employee.salary_type === 'per_period' || employee.employment_type === 'contractor' ? 'per pay period' : 'annual salary'} />
         <Metric icon={Banknote} label="Recent gross" value={latestPay ? formatCurrency(latestPay.gross_pay) : 'No payroll yet'} detail={latestPay ? `Pay date ${formatDate(latestPay.pay_date)}` : 'No committed payroll records'} />
