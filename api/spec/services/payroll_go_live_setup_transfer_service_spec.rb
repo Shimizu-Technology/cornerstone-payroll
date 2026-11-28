@@ -46,6 +46,8 @@ RSpec.describe PayrollGoLiveSetupTransferService do
   end
 
   it "copies reviewed live setup while leaving paid history and loan balances behind" do
+    source_company.update!(payroll_intake_source_types: %w[mosa_revel cornerstone_workbook],
+      payroll_intake_primary_portal_source: "cornerstone_workbook")
     source = create(:employee, company: source_company, department: create(:department, company: source_company),
       first_name: "Rowan", last_name: "Halvorsen", hire_date: Date.new(2020, 4, 15), pay_rate: 22.50,
       bank_routing_number_encrypted: "121000358", bank_account_number_encrypted: "123456789")
@@ -99,7 +101,21 @@ RSpec.describe PayrollGoLiveSetupTransferService do
     expect(company.pay_periods).to be_empty
     expect(company.historical_import_batches).to contain_exactly(batch)
     expect(company.reload.email).to eq("new@example.com")
+    expect(company.payroll_intake_source_types).to eq(%w[mosa_revel cornerstone_workbook])
+    expect(company.payroll_intake_primary_portal_source).to eq("cornerstone_workbook")
     expect(company.company_pay_schedules.find_by!(effective_on: effective_on)).to be_confirmed
+  end
+
+  it "keeps the successor's staff-only format configuration when preparing a transfer" do
+    source_company.update!(payroll_intake_source_types: [ "mosa_revel" ])
+    company.update!(payroll_intake_source_types: [ "spike_email" ])
+
+    review = described_class.preview!(company:, source_company:, batch:, effective_on:, actor:)
+    expect(review.validation_errors).to be_empty
+    expect(review.setup_plan.fetch("company_field_proposals")).to include(
+      include("field" => "payroll_intake_source_types", "proposed_value" => [ "spike_email" ]),
+      include("field" => "payroll_intake_primary_portal_source", "proposed_value" => nil, "decision" => "retain_successor")
+    )
   end
 
   it "applies the reviewed salary basis and frequency on a future cutover" do

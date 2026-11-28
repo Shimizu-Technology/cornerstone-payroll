@@ -19,10 +19,11 @@ RSpec.describe PayrollIntake::Adapters::MosaRevel, "layout descriptor" do
     expect(descriptor.dig("pay_period", "source_reports_overtime")).to eq(described_class.reports_overtime?)
   end
 
-  it "agrees with the PDF parser's fixed columns and synthetic report header" do
-    offsets = PayrollImport::RevelPdfParser::COLUMNS.transform_keys(&:to_s).transform_values { |range| [ range.begin, range.end ] }
-    expect(descriptor.dig("revel_hours", "columns_zero_based_inclusive")).to eq(offsets)
-    expect(RevelPdfFixtureHelper::REVEL_HEADER).to match(Regexp.new(descriptor.dig("revel_hours", "header_pattern"), Regexp::IGNORECASE))
+  it "agrees with the PDF parser's header, including older reports without Role" do
+    pattern = Regexp.new(descriptor.dig("revel_hours", "header_pattern"), Regexp::IGNORECASE)
+    expect(pattern).to eq(PayrollImport::RevelPdfParser::HEADER)
+    expect(RevelPdfFixtureHelper::REVEL_HEADER).to match(pattern)
+    expect(RevelPdfFixtureHelper::REVEL_HEADER.sub("Role", "")).to match(pattern)
   end
 
   it "agrees with the parser's accepted workbook versions, legacy sheet names, and one-time pay codes" do

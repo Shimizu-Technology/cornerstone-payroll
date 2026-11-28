@@ -14,9 +14,12 @@ module PayrollImport
     HOUR_CORRECTIONS_SHEET = "HOUR CORRECTIONS"
     ONE_TIME_ROWS_PER_EMPLOYEE = 2
 
-    def initialize(pay_period)
-      @pay_period = pay_period
-      @company = pay_period.company
+    def initialize(pay_period = nil, company: pay_period&.company, start_date: pay_period&.start_date,
+      end_date: pay_period&.end_date, pay_date: pay_period&.pay_date)
+      @company = company
+      @start_date = start_date
+      @end_date = end_date
+      @pay_date = pay_date
     end
 
     def generate
@@ -35,12 +38,12 @@ module PayrollImport
 
     def filename
       company_name = company.name.to_s.parameterize.presence || "client"
-      "#{company_name}-payroll-changes-#{pay_period.end_date.iso8601}.xlsx"
+      "#{company_name}-payroll-changes-#{end_date.iso8601}.xlsx"
     end
 
     private
 
-    attr_reader :pay_period, :company
+    attr_reader :company, :start_date, :end_date, :pay_date
 
     def employees
       @employees ||= company.employees.active.includes(:department, :employee_loans, :employee_compensation_changes, employee_payroll_fields: :payroll_field_definition)
@@ -70,9 +73,9 @@ module PayrollImport
           [ "Schema version", SCHEMA_VERSION ],
           [ "Company ID", company.id ],
           [ "Company", company.name ],
-          [ "Pay period start", pay_period.start_date ],
-          [ "Pay period end", pay_period.end_date ],
-          [ "Pay date", pay_period.pay_date ],
+          [ "Pay period start", start_date ],
+          [ "Pay period end", end_date ],
+          [ "Pay date", pay_date ],
           [ "Template revision", 1 ],
           [ "Prior revision replaced", "" ],
           [ "Submitter", "" ],
@@ -90,7 +93,7 @@ module PayrollImport
         sheet.add_row([ "How to use this workbook" ], style: styles[:section])
         sheet.add_row([ "1", "Do not re-enter Revel hours. Upload the original Revel PDF with this workbook." ])
         sheet.add_row([ "2", "Use the stable Employee ID already filled in. Leave unchanged employees blank." ])
-        sheet.add_row([ "3", "Enter Mo and Sara's pay separately on OWNER PERIOD PAY. Never enter a combined owner amount." ])
+        sheet.add_row([ "3", "Enter a separate amount for each person on OWNER PERIOD PAY." ])
         sheet.add_row([ "4", "Use ONE-TIME COMPONENTS for period-only pay or deductions. Every row needs a type, source, and effective pay date." ])
         sheet.add_row([ "5", "For recurring setup, loan advances, retirement changes, or hour corrections, contact Cornerstone before payroll is imported." ])
         sheet.column_widths(34, 68, 16, 16)
@@ -126,7 +129,7 @@ module PayrollImport
         )
         variable_salary_employees.each do |employee|
           sheet.add_row(
-            [ employee.id, employee.full_name, nil, "THIS EMPLOYEE ONLY", pay_period.pay_date, nil, nil ],
+            [ employee.id, employee.full_name, nil, "THIS EMPLOYEE ONLY", pay_date, nil, nil ],
             style: [ nil, nil, styles[:money], styles[:input], styles[:date], styles[:input], styles[:input] ],
             escape_formulas: true
           )
@@ -157,7 +160,7 @@ module PayrollImport
         employees.each do |employee|
           ONE_TIME_ROWS_PER_EMPLOYEE.times do
             sheet.add_row(
-              [ employee.id, employee.full_name, nil, nil, nil, nil, nil, pay_period.pay_date, nil, nil ],
+              [ employee.id, employee.full_name, nil, nil, nil, nil, nil, pay_date, nil, nil ],
               style: [ nil, nil, styles[:input], styles[:input], styles[:money], styles[:input], styles[:input], styles[:date], styles[:input], styles[:input] ],
               escape_formulas: true
             )
@@ -214,7 +217,7 @@ module PayrollImport
 
     def component_rows
       rows = employees.flat_map do |employee|
-        assignment_rows = employee.employee_payroll_fields.active.effective_on(pay_period.pay_date).map do |assignment|
+        assignment_rows = employee.employee_payroll_fields.active.effective_on(pay_date).map do |assignment|
           definition = assignment.payroll_field_definition
           loan = assignment.employee_loan
           component_type = if loan&.recurring_no_balance?
@@ -226,7 +229,7 @@ module PayrollImport
           end
           [
             employee.id, employee.full_name, definition.id, definition.name, component_type,
-            assignment.effective_amount_for(0), "KEEP", nil, pay_period.pay_date, assignment.end_date,
+            assignment.effective_amount_for(0), "KEEP", nil, pay_date, assignment.end_date,
             loan&.balance_tracked? ? loan.current_balance : nil, nil, nil, nil, nil, "Cornerstone recurring setup", nil
           ]
         end
@@ -236,7 +239,7 @@ module PayrollImport
           [
             employee.id, employee.full_name, "loan-#{loan.id}", loan.name,
             loan.recurring_no_balance? ? "recurring deduction (no balance)" : "installment loan", loan.payment_amount,
-            "KEEP", nil, pay_period.pay_date, nil, loan.current_balance, nil, nil, nil, nil,
+            "KEEP", nil, pay_date, nil, loan.current_balance, nil, nil, nil, nil,
             "Cornerstone loan ledger", nil
           ]
         end
@@ -246,7 +249,7 @@ module PayrollImport
 
           [
             employee.id, employee.full_name, "legacy-#{index + 1}", data[:label], data[:treatment], data[:amount],
-            "KEEP", nil, pay_period.pay_date, nil, nil, nil, nil, nil, nil,
+            "KEEP", nil, pay_date, nil, nil, nil, nil, nil, nil,
             "Cornerstone recurring setup", nil
           ]
         end
@@ -260,7 +263,7 @@ module PayrollImport
     end
 
     def variable_salary_employees
-      @variable_salary_employees ||= employees.select { |employee| employee.payroll_compensation_on(pay_period.end_date).variable_salary? }
+      @variable_salary_employees ||= employees.select { |employee| employee.payroll_compensation_on(end_date).variable_salary? }
     end
 
     def freeze_header!(sheet)

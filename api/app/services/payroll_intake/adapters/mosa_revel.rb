@@ -44,11 +44,14 @@ module PayrollIntake
       end
 
       def extract(files:, pasted_text: nil)
-        raise ArgumentError, "MoSa intake does not accept pasted text. Upload the original Revel PDF, the change workbook, or both." if pasted_text.present?
+        raise ArgumentError, "Upload the original Revel PDF, the change workbook, or both." if pasted_text.present?
 
         pdf_files = files.select { |file| pdf?(file) }
         workbook_files = files.select { |file| workbook?(file) }
         unsupported = files - pdf_files - workbook_files
+        if unsupported.any? { |file| extension(file) == ".xls" }
+          raise ArgumentError, "Save the change workbook as an Excel .xlsx file and upload it again."
+        end
         if unsupported.any? || pdf_files.many? || workbook_files.many? || (pdf_files.empty? && workbook_files.empty?)
           raise ArgumentError, "Upload one Revel PDF, one Cornerstone change workbook, or one of each."
         end
@@ -116,7 +119,7 @@ module PayrollIntake
       end
 
       def workbook?(file)
-        extension(file).in?(%w[.xls .xlsx])
+        extension(file) == ".xlsx"
       end
 
       def extension(file)
@@ -156,9 +159,7 @@ module PayrollIntake
         legacy_period_end_warnings(metadata[:period_end])
       end
 
-      # MoSa's own template has typed the period end a day before Revel's
-      # (10/31 vs 11/01). With the pay date matching, keep Revel's dates and
-      # ask them to correct the template; a larger gap is a different payroll.
+      # Older workbooks sometimes label the period end one day apart.
       def legacy_period_end_warnings(period_end)
         raise ArgumentError, "The change workbook must include the pay-period end." if period_end.blank?
         return [] if period_end.to_date == pay_period.end_date
@@ -170,9 +171,9 @@ module PayrollIntake
         [
           warning(
             "workbook_period_end_differs",
-            "The workbook says the period ends #{period_end.to_date.strftime('%-m/%-d/%Y')}, but Revel and this payroll end " \
-            "#{pay_period.end_date.strftime('%-m/%-d/%Y')}. The pay date matches, so this payroll's dates are used. " \
-            "Update the template's period end to match Revel."
+            "The workbook ends on #{period_end.to_date.strftime('%-m/%-d/%Y')}. This pay run ends on " \
+            "#{pay_period.end_date.strftime('%-m/%-d/%Y')}, and the pay date matches. Older change workbooks sometimes show a one-day difference. " \
+            "Continue if the entries are for this pay run. If they’re for another period, upload the correct workbook."
           )
         ]
       end
@@ -202,7 +203,7 @@ module PayrollIntake
         [
           warning(
             "legacy_mosa_workbook",
-            "This is the legacy MoSa workbook. It was retained and validated, but use the generated change-only template next payroll for stable employee IDs."
+            "This is an older change workbook. Use the downloadable template next payroll to match employees by ID."
           )
         ]
       end

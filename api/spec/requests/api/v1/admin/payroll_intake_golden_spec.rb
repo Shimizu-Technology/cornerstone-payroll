@@ -93,9 +93,7 @@ RSpec.describe "Payroll intake golden files", type: :request do
   end
 
   def expect_golden(name, actual)
-    json = File.read(File.join(IntakeGoldenWorkbooks::DIRECTORY, "#{name}.json"))
-    display_name = PayrollIntake::Adapters::MosaRevel::SOURCE_LABEL.split.first
-    expected = JSON.parse(json.gsub("{{adapter_display_name}}", display_name))
+    expected = JSON.parse(File.read(File.join(IntakeGoldenWorkbooks::DIRECTORY, "#{name}.json")))
     expect(actual).to eq(expected)
   end
 

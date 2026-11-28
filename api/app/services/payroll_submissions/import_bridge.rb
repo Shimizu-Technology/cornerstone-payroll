@@ -40,7 +40,7 @@ module PayrollSubmissions
         if submission != current && @superseded_reason.blank?
           raise ArgumentError, "This revision is superseded. Explicitly choose it and record why before opening import review."
         end
-        descriptor = portal_descriptor
+        descriptor = portal_descriptor(submission)
         documents = source_documents!(submission, descriptor)
         files = documents.map { |link| upload_for!(link, descriptor) }
         linkable_slot = descriptor.files.find(&:supports_link)
@@ -82,8 +82,16 @@ module PayrollSubmissions
 
     private
 
-    def portal_descriptor
-      @run.company.portal_submittable_intake_descriptor || PayrollIntake::Registry.fetch("mosa_revel")
+    def portal_descriptor(submission)
+      # The primary setting controls new submissions. Retained files must be
+      # read with their own format, even after staff change that setting.
+      roles = submission.submission_documents.map(&:role).uniq - [ "attachment" ]
+      matches = PayrollIntake::Registry.all.select do |descriptor|
+        descriptor.portal_submittable? && roles.any? && (roles - descriptor.portal_roles).empty?
+      end
+      return matches.sole if matches.one?
+
+      raise ArgumentError, "The saved files do not identify a payroll format. Ask the client to send a new revision."
     end
 
     def source_documents!(submission, descriptor)
@@ -152,12 +160,9 @@ module PayrollSubmissions
       end
       ext = File.extname(link.file_name_snapshot).downcase
       slot = descriptor.file_slot_for_portal_role(link.role)
-      valid = if slot
-        slot.matches?(filename: link.file_name_snapshot, content_type: document.content_type)
-      else
-        link.role == "revel_payroll" ? ext == ".pdf" : %w[.xls .xlsx].include?(ext)
+      unless slot&.matches?(filename: link.file_name_snapshot, content_type: document.content_type)
+        raise ArgumentError, "Portal file does not match its source role"
       end
-      raise ArgumentError, "Portal file does not match its source role" unless valid
 
       tempfile = Tempfile.new([ "portal-import-", ext ])
       @tempfiles << tempfile

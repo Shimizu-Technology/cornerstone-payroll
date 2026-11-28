@@ -6,7 +6,7 @@ require "set"
 class PayrollGoLiveSetupPlan
   COMPANY_FIELDS = %w[
     address_line1 address_line2 city state zip phone email bank_name bank_address
-    pay_frequency payroll_intake_source_types simple_payroll_register_enabled auto_create_fit_check
+    pay_frequency payroll_intake_source_types payroll_intake_primary_portal_source simple_payroll_register_enabled auto_create_fit_check
     check_stock_type check_offset_x check_offset_y check_layout_config active_printer_profile_id next_check_number
   ].freeze
 
@@ -156,7 +156,8 @@ class PayrollGoLiveSetupPlan
     COMPANY_FIELDS.map do |field|
       source_value = source_company.public_send(field)
       current_value = company.public_send(field)
-      proposed_value, decision = proposed_company_value(source_value, current_value)
+      retain_current = field == "payroll_intake_primary_portal_source" && company.payroll_intake_source_types.present?
+      proposed_value, decision = proposed_company_value(source_value, current_value, retain_current: retain_current)
       {
         "field" => field,
         "source_value" => source_value,
@@ -168,8 +169,8 @@ class PayrollGoLiveSetupPlan
     end
   end
 
-  def proposed_company_value(source_value, current_value)
-    if value_present?(current_value)
+  def proposed_company_value(source_value, current_value, retain_current:)
+    if retain_current || value_present?(current_value)
       [ current_value, source_value == current_value ? "already_matches" : "retain_successor" ]
     elsif value_present?(source_value)
       [ source_value, "fill_blank_from_predecessor" ]

@@ -435,6 +435,16 @@ RSpec.describe "Portal-origin MoSa import review", type: :request do
     expect(PayrollIntakeSession.count).to eq(0)
   end
 
+  it "continues to preview retained Revel files after switching the primary portal format" do
+    source = revision
+    company.update!(payroll_intake_source_types: %w[mosa_revel cornerstone_workbook], payroll_intake_primary_portal_source: "cornerstone_workbook")
+
+    data = preview(source)
+
+    expect(response).to have_http_status(:ok)
+    expect(data.dig("source_package", "source_type")).to eq("mosa_revel")
+  end
+
   it "allows supporting attachments as retained evidence but never parses them" do
     source = revision
     add_source(source, "supporting synthetic data", "attachment", "support.txt", "text/plain")
@@ -754,7 +764,7 @@ RSpec.describe "Portal-origin MoSa import review", type: :request do
     session = PayrollImportRecord.find(data.fetch("import_id")).payroll_intake_session
     expect do
       PayrollIntake::ApplyService.new(session: session, actor: staff).call
-    end.to raise_error(ArgumentError, /MoSa import review/)
+    end.to raise_error(ArgumentError, /payroll file import review/)
     expect(run.payroll_items.count).to eq(0)
   end
 
@@ -805,7 +815,7 @@ RSpec.describe "Portal-origin MoSa import review", type: :request do
     expect(run.reload.pending_portal_submission?).to be(false)
     expect do
       PayrollIntake::ApplyService.new(session: session, actor: staff).call
-    end.to raise_error(ArgumentError, /MoSa import review/)
+    end.to raise_error(ArgumentError, /payroll file import review/)
     expect(run.payroll_items.count).to eq(0)
   end
 

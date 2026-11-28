@@ -13,9 +13,11 @@ import { currentSubmissionPeriod, formatDate, statusVariant } from '@/lib/payrol
 import { clientPayrollSubmissionsApi, type PeriodSummary } from '@/services/payrollSubmissions';
 import type { CompanyListItem } from '@/services/api';
 
-function portalSourcePhrase(company?: Pick<CompanyListItem, 'payroll_intake_adapters' | 'payroll_intake_source_types'> | null): string {
+function portalSourcePhrase(company: CompanyListItem): string {
   const adapter = intakeAdaptersForPayPeriod(company?.payroll_intake_adapters, company?.payroll_intake_source_types)
-    .find((candidate) => candidate.portal?.submittable);
+    .find((candidate) => company.payroll_intake_primary_portal_source === undefined
+      ? candidate.portal?.submittable
+      : candidate.key === company.payroll_intake_primary_portal_source);
   if (adapter?.key === 'mosa_revel') return 'the Revel payroll';
   if (adapter?.key === 'cornerstone_workbook') return 'your hours workbook';
   if (adapter?.label) return `your ${adapter.label}`;

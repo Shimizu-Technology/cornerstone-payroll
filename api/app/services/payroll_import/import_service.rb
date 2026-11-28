@@ -555,6 +555,7 @@ module PayrollImport
         doubletime_hours: pdf_row&.dig(:doubletime_hours)&.to_d || 0.to_d,
         doubletime_pay: pdf_row&.dig(:doubletime_pay)&.to_d || 0.to_d,
         total_hours: pdf_row&.dig(:total_hours) || 0.0,
+        unreadable_hours: pdf_row&.dig(:unreadable_hours) == true,
         pdf_employee_name: pdf_row&.dig(:employee_name),
         # Excel data
         total_tips: excel_data&.dig(:total_tips) || 0.0,

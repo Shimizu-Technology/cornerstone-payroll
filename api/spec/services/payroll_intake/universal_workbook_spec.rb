@@ -118,8 +118,8 @@ RSpec.describe "Track C B8-B9: Cornerstone universal workbook, merged apply path
       descriptor = PayrollIntake::Registry.fetch("cornerstone_workbook")
       expect(descriptor).to have_attributes(
         key: "cornerstone_workbook",
-        label: "Cornerstone workbook",
-        parser_version: "cornerstone_workbook:v1",
+        label: "Cornerstone payroll workbook",
+        parser_version: "cornerstone_workbook:v2",
         extraction: "deterministic",
         employee_match: "employee_id",
         tips_default: "paid_in_check",
@@ -697,8 +697,8 @@ RSpec.describe "Track C B8-B9: Cornerstone universal workbook, merged apply path
     end
   end
 
-  describe "XLSX formula rejection, Float-free BigDecimal reading, and precision bounds" do
-    def inject_xlsx_formulas(base_bytes, cached_formula: true)
+  describe "XLSX formula results, Float-free BigDecimal reading, and precision bounds" do
+    def inject_xlsx_formulas(base_bytes, replacement, type: nil)
       source_tmp = Tempfile.new([ "formula-src", ".xlsx" ])
       source_tmp.binmode
       source_tmp.write(base_bytes)
@@ -712,8 +712,11 @@ RSpec.describe "Track C B8-B9: Cornerstone universal workbook, merged apply path
           zip.each do |entry|
             content = entry.get_input_stream.read
             if entry.name == "xl/worksheets/sheet2.xml"
-              replacement = cached_formula ? "<f>SUM(40,5)</f><v>45</v>" : "<f>SUM(40,5)</f>"
-              content = content.sub(%r{<v>40\.00</v>|<v>40</v>}, replacement)
+              doc = Nokogiri::XML(content)
+              cell = doc.at_xpath("//*[local-name()='c'][@r='C2']")
+              cell["t"] = type if type
+              cell.inner_html = replacement
+              content = doc.to_xml
             end
             out.put_next_entry(entry.name)
             out.write(content)
@@ -724,22 +727,36 @@ RSpec.describe "Track C B8-B9: Cornerstone universal workbook, merged apply path
       File.binread(out_tmp.path)
     end
 
-    it "rejects both cached and uncached XLSX formula cells and CSV formulas with formula_not_allowed" do
+    it "uses cached XLSX results and reports missing or error-valued caches" do
       base_xlsx = build_xlsx_bytes(rows: [
         [ employee_01.id, "Employee 01", 40, 35, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil ]
       ])
 
-      [ true, false ].each do |cached|
-        formula_xlsx = inject_xlsx_formulas(base_xlsx, cached_formula: cached)
+      cases = [
+        [ nil, "<v>45.25</v>", BigDecimal("45.25") ],
+        [ nil, "<v>0</v>", BigDecimal("0") ],
+        [ nil, "", nil ],
+        [ nil, "<v/>", nil ],
+        [ "e", "<v>#DIV/0!</v>", nil ]
+      ]
+      cases.each do |type, cache, hours|
+        formula_xlsx = inject_xlsx_formulas(base_xlsx, "<f>SUM(40,5.25)</f>#{cache}", type: type)
         parsed = PayrollIntake::UniversalWorkbook::Parser.parse_file(
-          upload_for("formula-#{cached}.xlsx", formula_xlsx, xlsx_mime),
+          upload_for("formula.xlsx", formula_xlsx, xlsx_mime),
           company: company,
           pay_period: pay_period
         )
-        codes = parsed.fetch(:rows).sole.fetch(:parse_errors).map { |e| e[:code] }
-        expect(codes).to include("formula_not_allowed")
+        row = parsed.fetch(:rows).sole
+        if hours
+          expect(row).to include(week1_hours: hours, parse_errors: [])
+        else
+          expect(row[:week1_hours]).to be_nil
+          expect(row[:parse_errors].sole).to include(code: "formula_value_unavailable", message: include("Recalculate and save in Excel"))
+        end
       end
+    end
 
+    it "still rejects CSV formulas with formula_not_allowed" do
       csv_formula = build_csv_bytes(rows: [
         [ employee_01.id, "Employee 01", "=40+5", "35", "", "", "", "", "", "", "", "", "", "", "", "" ]
       ])

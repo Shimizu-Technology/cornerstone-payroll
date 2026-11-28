@@ -125,22 +125,22 @@ class OperatingProfileCatalog
       allowed: HOURS_SOURCES,
       capability: :manage_organization,
       what: "How employee work hours enter payroll for each pay period.",
-      example: "connected_app for AIRE finalized batches, intake_adapter for MoSa's Revel PDF + workbook, manual for direct staff entry.",
-      effect: "Determines which hours-import path is expected for open pay periods.",
+      example: "Choose Upload payroll files when regular payroll hours arrive in a file.",
+      effect: "Records where payroll hours are expected to come from. Use Payroll file formats under Edit Client to enable uploads and imports.",
       requires: [].freeze
     ),
     Entry.new(
       id: "intake_adapter",
-      label: "Intake adapter",
+      label: "File format for these rules",
       section: "core",
       storage: :column,
       type: "nullable_enum",
       default: nil,
       allowed: REGISTERED_INTAKE_ADAPTERS,
       capability: :manage_organization,
-      what: "Registered payroll intake parser used when hours_source is set to intake_adapter.",
-      example: "mosa_revel for MoSa's Revel PDF + workbook; spike_email for Spike Coffee Roasters emailed hours.",
-      effect: "Selects the registered intake adapter descriptor, file roles, and parsing rules. Must be blank unless hours_source is intake_adapter.",
+      what: "The file format to which this profile's effective-dated tips, overtime, workweek, and required-file rules apply.",
+      example: "Choose Revel hours + change workbook to set rules for that format.",
+      effect: "Changes the rules used to review that format. Enable formats and choose the portal format under Edit Client → Payroll file formats.",
       requires: [ "hours_source=intake_adapter" ].freeze
     ),
     Entry.new(

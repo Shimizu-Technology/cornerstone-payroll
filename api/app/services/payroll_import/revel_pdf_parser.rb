@@ -16,23 +16,14 @@ module PayrollImport
   # - total_hours (decimal): 40.00
   # - total_pay (decimal): 600.00
   class RevelPdfParser
-    # Column positions determined by analyzing sample PDFs
-    # Measured in character positions from start of line
-    COLUMNS = {
-      employee: 0..39,          # "Benson, Calra R." ends around position 39
-      role: 40..59,             # "-" appears at position ~45
-      ext_id: 60..79,           # "-" appears at position ~65
-      wage: 80..99,             # "-" appears at position ~85
-      regular_hours: 100..119,  # "40.00" appears at position ~104-109
-      overtime_hours: 120..139, # "-" appears at position ~130
-      doubletime_hours: 140..159, # "-" appears at position ~150
-      regular_pay: 160..179,    # "600.00" appears at position ~164-170
-      overtime_pay: 180..199,   # "-" appears at position ~190
-      doubletime_pay: 200..219, # "-" appears at position ~210
-      total_hours: 220..239,    # "40.00" appears at position ~228-233
-      total_pay: 240..259,      # "600.00" appears at position ~248-254
-      fees: 260..279            # "-" appears at position ~270
-    }.freeze
+    EMPLOYEE_PREFIX_WIDTH = 40
+    HEADER = /Employee.*?(Role.*?)?Ext\. ID.*Wage.*Regular h\./i
+    PAYROLL_COLUMNS = %i[
+      regular_hours overtime_hours doubletime_hours regular_pay overtime_pay
+      doubletime_pay total_hours total_pay fees
+    ].freeze
+    PAYROLL_VALUE = /-|(?:\d+|\d{1,3}(?:,\d{3})+)\.\d{2}/
+    PAYROLL_TAIL = /(?<=\s)(#{PAYROLL_VALUE}(?:\s+#{PAYROLL_VALUE}){8})\s*\z/
 
     class << self
       # Parse PDF file and return array of employee records
@@ -90,9 +81,14 @@ module PayrollImport
       lines = text.split("\n")
 
       header_index = find_header_line(lines)
+      unless header_index
+        raise ArgumentError, "We couldn’t find the Revel payroll table. Export the Payroll report from Revel and upload the original PDF."
+      end
+
       employee_lines = find_employee_lines(lines, header_index)
+      has_role = lines[header_index].match(HEADER)[1].present?
       {
-        rows: parse_employee_lines(employee_lines),
+        rows: parse_employee_lines(employee_lines, has_role: has_role),
         metadata: {
           period: detect_period(text, source_name.presence || File.basename(file_path)),
           source_name: source_name.presence || File.basename(file_path)
@@ -105,7 +101,7 @@ module PayrollImport
     attr_reader :file_path
 
     def validate_file!
-      raise ArgumentError, "File not found: #{file_path}" unless File.exist?(file_path)
+      raise ArgumentError, "File not found. Upload the Revel PDF again." unless File.exist?(file_path)
       raise ArgumentError, "File is not a PDF" unless file_path.match?(/\.pdf\z/i)
     end
 
@@ -149,7 +145,7 @@ module PayrollImport
     # Find the line containing column headers
     def find_header_line(lines)
       lines.each_with_index do |line, idx|
-        return idx if line.match?(/Employee.*Role.*Ext\. ID.*Wage.*Regular h\./i)
+        return idx if line.match?(HEADER)
       end
       nil
     end
@@ -157,10 +153,8 @@ module PayrollImport
     # Find lines that look like employee data rows
     # Skip header, footer, and empty lines
     def find_employee_lines(lines, header_index)
-      start_idx = header_index ? header_index + 1 : 0
-
       employee_lines = []
-      i = start_idx
+      i = header_index + 1
 
       while i < lines.length
         line = lines[i]
@@ -182,7 +176,7 @@ module PayrollImport
         end
 
         # Extract employee name portion
-        name_part = line[COLUMNS[:employee]]&.strip || ""
+        name_part = employee_prefix(line)
 
         # Check if this line has payroll data
         has_numbers = line.match?(/\d+\.\d{2}/)
@@ -191,12 +185,12 @@ module PayrollImport
         if has_numbers && name_part.match?(/[A-Za-z]/)
           # Check if name ends with comma (like "Bennett,") - might need first name from next line
           if name_part.end_with?(",") && i + 1 < lines.length
-            next_name = lines[i+1][COLUMNS[:employee]]&.strip || ""
+            next_name = employee_prefix(lines[i+1])
             # If next line has text but no numbers, it's probably the first name
             if next_name.match?(/[A-Za-z]/) && !lines[i+1].match?(/\d+\.\d{2}/)
               # Merge: "Bennett," + "Zachary" = "Bennett, Zachary"
               combined_name = "#{name_part} #{next_name}".strip
-              combined_line = combined_name.ljust(40) + line[40..].to_s
+              combined_line = replace_employee_prefix(line, combined_name)
               employee_lines << combined_line
               i += 2  # Skip both lines
               next
@@ -214,12 +208,12 @@ module PayrollImport
           if (name_part.end_with?(",") || name_part.include?(",")) && i + 1 < lines.length
             next_line = lines[i+1]
             next_has_numbers = next_line.match?(/\d+\.\d{2}/)
-            next_name = next_line[COLUMNS[:employee]]&.strip || ""
+            next_name = employee_prefix(next_line)
 
             if next_has_numbers && next_name.match?(/[A-Za-z]/)
               # Next line has first name and numbers - merge
               combined_name = "#{name_part} #{next_name}".strip
-              combined_line = combined_name.ljust(40) + next_line[40..].to_s
+              combined_line = replace_employee_prefix(next_line, combined_name)
               employee_lines << combined_line
               i += 2
               next
@@ -239,9 +233,9 @@ module PayrollImport
     end
 
     # Parse individual employee lines into structured data
-    def parse_employee_lines(lines)
+    def parse_employee_lines(lines, has_role:)
       lines.filter_map do |line|
-        parse_employee_line(line)
+        parse_employee_line(line, has_role: has_role)
       end
     end
 
@@ -264,97 +258,55 @@ module PayrollImport
       name
     end
 
-    def parse_employee_line(line)
-      values = parse_fixed_columns(line)
-      # Extracted spacing can split a double-time value across fixed columns.
-      raw_doubletime = line[COLUMNS[:doubletime_hours]]&.strip
-      shifted_doubletime = raw_doubletime.present? && raw_doubletime != "-" && values[:doubletime_hours].nil?
-      values = parse_flexible_columns(line) if shifted_doubletime || implausible_fixed_parse?(values)
+    def employee_prefix(line)
+      line[0...EMPLOYEE_PREFIX_WIDTH].strip.split(/\s{2,}/, 2).first.to_s
+    end
 
-      values[:employee] = normalize_name(values[:employee]) if values[:employee]
+    def replace_employee_prefix(line, name)
+      line.sub(/\A\s*#{Regexp.escape(employee_prefix(line))}/, name)
+    end
 
-      return nil if values[:employee].to_s.match?(/total/i)
-      return nil if values[:regular_hours].nil? && values[:total_pay].nil?
-      return nil if values[:employee].to_s.strip.empty?
-      return nil if values[:employee].to_s.split(",").length < 2 && !values[:employee].to_s.include?(" ")
+    def parse_employee_line(line, has_role:)
+      parsed = parse_columns(line, has_role: has_role)
+      employee = normalize_name(parsed&.fetch(:employee) || employee_prefix(line))
+      return if employee.blank? || employee.match?(/\Atotals?\b/i)
+      return unless employee.include?(",") || employee.include?(" ")
 
-      hourly_rate = calculate_hourly_rate(values)
+      return { employee_name: employee, unreadable_hours: true } unless parsed
 
+      values = parsed.except(:employee)
+      # A second independent total helps detect shifted columns. Treat a dash
+      # as zero, including on rows that report hours with no pay.
+      pay_gap = values[:total_pay] - values.values_at(:regular_pay, :overtime_pay, :doubletime_pay).sum
       {
-        employee_name: values[:employee],
-        regular_hours: values[:regular_hours] || 0.0,
-        overtime_hours: values[:overtime_hours] || 0.0,
-        doubletime_hours: values[:doubletime_hours] || 0.to_d,
-        regular_pay: values[:regular_pay] || 0.0,
-        overtime_pay: values[:overtime_pay] || 0.0,
-        doubletime_pay: values[:doubletime_pay] || 0.to_d,
-        total_hours: values[:total_hours] || 0.0,
-        total_pay: values[:total_pay] || 0.0,
-        hourly_rate: hourly_rate
+        employee_name: employee,
+        regular_hours: values[:regular_hours].to_f,
+        overtime_hours: values[:overtime_hours].to_f,
+        doubletime_hours: values[:doubletime_hours],
+        regular_pay: values[:regular_pay].to_f,
+        overtime_pay: values[:overtime_pay].to_f,
+        doubletime_pay: values[:doubletime_pay],
+        total_hours: values[:total_hours].to_f,
+        total_pay: values[:total_pay].to_f,
+        hourly_rate: calculate_hourly_rate(values),
+        unreadable_hours: pay_gap.abs > BigDecimal("0.01")
       }
     end
 
-    def parse_fixed_columns(line)
-      values = {}
-      COLUMNS.each do |field, range|
-        raw = line[range]&.strip
-        values[field] = convert_value(field, raw)
-      end
-      values
-    end
+    def parse_columns(line, has_role:)
+      match = line.match(PAYROLL_TAIL)
+      return unless match
 
-    def implausible_fixed_parse?(values)
-      # 200h ceiling matches MAX_REALISTIC_HOURS in validation script (14 days * ~14h max).
-      # Catches compressed-layout lines where fixed columns misread regular_pay (e.g. 240.00)
-      # as total_hours; fallback flexible parser resolves correctly.
-      values[:employee].to_s.strip.empty? || values[:total_hours].to_f > 200.0 || (values[:total_pay].to_f > 0 && values[:total_hours].to_f.zero?)
-    end
+      # PDF text spacing varies. The nine payroll cells always follow the
+      # employee, optional Role, Ext. ID and Wage. Require those leading
+      # fields so a missing payroll cell can't pull Wage into the hours.
+      employee, *details = match.pre_match.strip.split(/\s{2,}/)
+      details = details.first.split if details.one?
+      expected = has_role ? 3 : 2
+      return unless details.length == expected && details.last.match?(/\A(?:#{PAYROLL_VALUE})\z/)
 
-    def parse_flexible_columns(line)
-      tokens = line.scan(/-|\d[\d,]*\.\d{2}/)
-
-      # Right-align to payroll tail columns; optionally skip explicit wage token if present.
-      wage_raw = line[COLUMNS[:wage]]&.strip.to_s
-      has_explicit_wage = wage_raw.match?(/\d[\d,]*\.\d{2}/)
-      tail = has_explicit_wage ? tokens.last(10)&.drop(1) : tokens.last(9)
-      numeric = (tail || []).fill(nil, tail&.length.to_i...9)
-
-      values = {
-        employee: line[0..39]&.strip,
-        regular_hours: convert_value(:regular_hours, numeric[0]),
-        overtime_hours: convert_value(:overtime_hours, numeric[1]),
-        doubletime_hours: convert_value(:doubletime_hours, numeric[2]),
-        regular_pay: convert_value(:regular_pay, numeric[3]),
-        overtime_pay: convert_value(:overtime_pay, numeric[4]),
-        doubletime_pay: convert_value(:doubletime_pay, numeric[5]),
-        total_hours: convert_value(:total_hours, numeric[6]),
-        total_pay: convert_value(:total_pay, numeric[7]),
-        fees: convert_value(:fees, numeric[8])
-      }
-
-      values
-    end
-
-    def convert_value(field, raw)
-      return nil if raw.nil? || raw.empty? || raw == "-"
-
-      case field
-      when :employee
-        raw
-      when :doubletime_hours, :doubletime_pay
-        BigDecimal(raw.delete(","), exception: false)
-      when :regular_hours, :overtime_hours,
-           :regular_pay, :overtime_pay,
-           :total_hours, :total_pay
-        clean = raw.gsub(",", "")
-        begin
-          Float(clean)
-        rescue ArgumentError, TypeError
-          nil
-        end
-      else
-        raw
-      end
+      values = match[1].split.map { |token| token == "-" ? 0.to_d : BigDecimal(token.delete(",")) }
+      PAYROLL_COLUMNS.zip(values).to_h.merge(employee: employee)
     end
 
     def calculate_hourly_rate(values)

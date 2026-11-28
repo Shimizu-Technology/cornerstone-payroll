@@ -123,7 +123,7 @@ it('passes the selected second reviewed-hours descriptor to ImportModal when mul
   await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Reviewed-hours import modal' })).toBeNull());
 
   fireEvent.click(moreActions);
-  fireEvent.click(screen.getByRole('button', { name: 'Import (MoSa)' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Import Revel hours' }));
   const firstDialog = await screen.findByRole('dialog', { name: 'Reviewed-hours import modal' });
   expect(firstDialog.getAttribute('data-descriptor-key')).toBe('mosa_revel');
 });

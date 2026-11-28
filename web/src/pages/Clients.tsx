@@ -26,7 +26,7 @@ import { companiesApi, ApiError } from '@/services/api';
 import { RecordCreatorLine } from '@/components/records/RecordCreatorLine';
 import { RecordHistoryPanel } from '@/components/records/RecordHistoryPanel';
 import { PortalAlertRecipientsPanel } from '@/components/client-portal/PortalAlertRecipientsPanel';
-import type { CompanyListItem, CompanyFormData, MigrationPromotionPreview, MigrationRehearsalPreview, PromotionPaymentDisposition, TestWorkspaceCopyMode, TestWorkspacePreview } from '@/services/api';
+import type { CompanyDetail, CompanyListItem, CompanyFormData, MigrationPromotionPreview, MigrationRehearsalPreview, PromotionPaymentDisposition, TestWorkspaceCopyMode, TestWorkspacePreview } from '@/services/api';
 import { useCompany } from '@/contexts/CompanyContext';
 import { useAuth } from '@/contexts/AuthContext';
 
@@ -189,6 +189,7 @@ export function Clients() {
 
   const [showForm, setShowForm] = useState(false);
   const [editingId, setEditingId] = useState<number | null>(null);
+  const [editingCompanyDetails, setEditingCompanyDetails] = useState<CompanyDetail | null>(null);
   const [savedClientApprovalRequired, setSavedClientApprovalRequired] = useState(false);
   const [editableFields, setEditableFields] = useState<string[] | null>(null);
   const [editingCompanyType, setEditingCompanyType] = useState<'client' | 'demo' | null>(null);
@@ -198,6 +199,10 @@ export function Clients() {
   const canEditField = (field: keyof CompanyFormData) => editableFields ? editableFields.includes(field) : canManageClients || ['phone', 'email', 'address_line1', 'address_line2', 'city', 'state', 'zip'].includes(field);
   const canEditCore = canEditField('bank_name') || canEditField('check_stock_type') || canEditField('simple_payroll_register_enabled');
   const [form, setForm] = useState<CompanyFormData>({ ...emptyForm });
+  const formatOptions = editingCompanyDetails?.payroll_file_format_options ?? [];
+  const selectedFormats = form.payroll_intake_source_types ?? [];
+  const primaryFormat = form.payroll_intake_primary_portal_source ?? null;
+  const portalFormats = formatOptions.filter(option => option.portal_submittable && selectedFormats.includes(option.key));
   const [saving, setSaving] = useState(false);
   const [formError, setFormError, formErrorFeedbackAttempt] = useFeedbackState<string | null>(null);
   const [loadingEditId, setLoadingEditId] = useState<number | null>(null);
@@ -576,6 +581,7 @@ export function Clients() {
     try {
       const data = await companiesApi.get(id);
       const c = data.company;
+      setEditingCompanyDetails(c);
       setEditableFields(c.editable_fields ?? null);
       setEditingCompanyType(c.company_type ?? null);
       setEditingIsTestWorkspace(isTestWorkspace(c) && c.company_type !== 'demo');
@@ -583,6 +589,8 @@ export function Clients() {
         canManageClients || c.client_capabilities?.includes('manage_client_administration') === true,
       );
       setForm({
+        payroll_intake_source_types: c.payroll_intake_source_types,
+        payroll_intake_primary_portal_source: c.payroll_intake_primary_portal_source,
         name: c.name || '',
         ein: c.ein || '',
         pay_frequency: c.pay_frequency || 'biweekly',
@@ -690,6 +698,7 @@ export function Clients() {
 
   const handleCancel = () => {
     setShowForm(false);
+    setEditingCompanyDetails(null);
     setEditableFields(null);
     setEditingCompanyType(null);
     setEditingCanAdminister(false);
@@ -722,7 +731,17 @@ export function Clients() {
 
     try {
       if (editingId) {
-        const payload = editableFields ? Object.fromEntries(Object.entries(form).filter(([field]) => editableFields.includes(field))) : form;
+        const { payroll_intake_source_types, payroll_intake_primary_portal_source, ...clientFields } = form;
+        const payload = editableFields ? Object.fromEntries(Object.entries(clientFields).filter(([field]) => editableFields.includes(field))) : { ...clientFields };
+        const savedFormats = editingCompanyDetails?.payroll_intake_source_types ?? [];
+        if (formatOptions.length > 0 && (primaryFormat !== editingCompanyDetails?.payroll_intake_primary_portal_source ||
+          savedFormats.length !== selectedFormats.length || selectedFormats.some(key => !savedFormats.includes(key)))) {
+          if (portalFormats.length > 0 && !primaryFormat) {
+            setFormError('Choose the format clients should see in Pay period files.');
+            return;
+          }
+          Object.assign(payload, { payroll_intake_source_types, payroll_intake_primary_portal_source });
+        }
         if (disablingClientApproval) {
           const response = await sendApprovalSetting(editingId, { ...payload, client_approval_disable_reason: form.client_approval_disable_reason });
           if (!response.ok) {
@@ -754,6 +773,17 @@ export function Clients() {
 
   const updateField = (field: keyof CompanyFormData, value: string | number | boolean) => {
     setForm(prev => ({ ...prev, [field]: value }));
+  };
+
+  const togglePayrollFormat = (key: string) => {
+    const sources = selectedFormats.includes(key) ? selectedFormats.filter(source => source !== key) : [...selectedFormats, key];
+    const portal = formatOptions.filter(option => option.portal_submittable && sources.includes(option.key));
+    setForm(prev => ({
+      ...prev,
+      payroll_intake_source_types: sources,
+      payroll_intake_primary_portal_source: portal.some(option => option.key === primaryFormat)
+        ? primaryFormat : portal.length === 1 ? portal[0].key : null,
+    }));
   };
 
   const openClientIntegrations = (companyId: number) => {
@@ -1215,6 +1245,31 @@ export function Clients() {
               <ActionFeedback retryKey={formErrorFeedbackAttempt} tone="error" message={formError} />
             )}
 
+            {editingId && formatOptions.length > 0 && (
+              <fieldset disabled={saving} className="mb-6 space-y-2 rounded-lg border border-neutral-200 p-4">
+                <legend className="px-1 text-sm font-semibold text-neutral-900">Payroll file formats</legend>
+                <p className="text-sm text-neutral-700">Select the formats staff can import on the pay run. Leave all unchecked to turn off file imports.</p>
+                <div className="flex flex-wrap gap-x-5">
+                  {formatOptions.map(option => (
+                    <label key={option.key} className="flex min-h-11 items-center gap-2 text-sm">
+                      <input type="checkbox" checked={selectedFormats.includes(option.key)} onChange={() => togglePayrollFormat(option.key)} />
+                      {option.label}{!option.portal_submittable && <span className="text-neutral-600">(staff only)</span>}
+                    </label>
+                  ))}
+                </div>
+                {portalFormats.length > 0 ? (
+                  <div className="max-w-md">
+                    <Select label="Primary portal format" value={primaryFormat ?? ''} onChange={event => setForm(prev => ({ ...prev, payroll_intake_primary_portal_source: event.target.value || null }))}>
+                      <option value="" disabled>Choose a format</option>
+                      {portalFormats.map(option => <option key={option.key} value={option.key}>{option.label}</option>)}
+                    </Select>
+                    <p className="mt-1 text-sm text-neutral-600">Clients see this format in Pay period files.</p>
+                  </div>
+                ) : <p className="text-sm text-neutral-600">Clients have no payroll upload format.</p>}
+                <p className="text-sm text-neutral-700">For clients without a point-of-sale report, select Cornerstone payroll workbook and make it the primary portal format. Clients can download an Excel or CSV template in Pay period files.</p>
+              </fieldset>
+            )}
+
             {/* Basic Info */}
             <div className="space-y-4">
               <h4 className="text-sm font-medium text-neutral-700 border-b pb-1">Basic Information</h4>
@@ -1227,7 +1282,7 @@ export function Clients() {
                     id={`${clientFormId}-name`}
                     value={form.name}
                     onChange={(e) => updateField('name', e.target.value)}
-                    placeholder="e.g. MoSa's Hotbox, Inc."
+                    placeholder="e.g. Harbor Finch Kitchen"
                     disabled={!canEditField('name')}
                   />
                   <p className="mt-1 text-xs text-neutral-600">Shown on reports and earnings statements.</p>
