@@ -3,6 +3,7 @@ import { act, cleanup, render, screen, waitFor, within } from '@testing-library/
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { FeedbackProvider } from '@/components/ui/action-feedback';
+import type { EmployeeDocumentRequirement } from '@/services/api';
 import { EmployeeDocumentsPanel } from './EmployeeDocumentsPanel';
 
 const mocks = vi.hoisted(() => ({
@@ -24,7 +25,8 @@ const identity = 'Identity and work authorization';
 const withholding = 'Signed withholding election';
 const requirement = (id: number, label: string, status = 'missing', review_note = '', lock_version = 0) => ({
   id, employee_id: 27, label, status, review_note, lock_version,
-  required_for_payroll: true, client_document_id: null, document_attached: false, history: [],
+  required_for_payroll: true, client_document_id: null, document_attached: false,
+  history: [] as NonNullable<EmployeeDocumentRequirement['history']>,
 });
 const missing = [requirement(1, identity), requirement(2, withholding)];
 const response = (data = missing) => ({
@@ -77,6 +79,35 @@ it('saves one real outcome while preserving the neighboring unsaved waiver and i
     status: 'waived', client_document_id: undefined, review_note: 'Withholding fixture waiver', lock_version: 0,
   });
   expect(onReadinessChange).toHaveBeenLastCalledWith(response(bothSaved).readiness);
+});
+
+it.each([
+  { isClient: false, canWrite: false },
+  { isClient: false, canWrite: true },
+  { isClient: true, canWrite: false },
+])('shows retained review evidence only to staff with props %j', async ({ isClient, canWrite }) => {
+  const rejected = {
+    ...requirement(1, identity, 'rejected', 'Please attach a signed copy', 1),
+    reviewed_by_name: 'Synthetic Reviewer',
+    history: [{ id: 22, event_type: 'document_received', to_status: 'received', created_at: '2026-01-01T00:00:00Z', note: 'Earlier evidence' }],
+  } satisfies ReturnType<typeof requirement> & { reviewed_by_name: string };
+  mocks.requirements.mockResolvedValue(response([rejected]));
+  render(<FeedbackProvider scopeKey="history-test">
+    <EmployeeDocumentsPanel employeeId={27} isClient={isClient} canWrite={canWrite} />
+  </FeedbackProvider>);
+
+  await screen.findByText('Rejected — replacement needed', { selector: 'span' });
+  const history = screen.queryByText('View retained readiness history');
+  if (isClient) {
+    expect(screen.queryByText('Please attach a signed copy')).toBeNull();
+    expect(history).toBeNull();
+  } else {
+    expect(screen.getByText('Latest review note by Synthetic Reviewer')).toBeTruthy();
+    expect(screen.getByText('Please attach a signed copy')).toBeTruthy();
+    await userEvent.click(history!);
+    expect(screen.getByText('Earlier evidence')).toBeTruthy();
+  }
+  expect(screen.queryByLabelText('Readiness outcome')).toBeNull();
 });
 
 it('preserves edits made after submission, refreshes clean server rows and removes deleted checklist rows', async () => {

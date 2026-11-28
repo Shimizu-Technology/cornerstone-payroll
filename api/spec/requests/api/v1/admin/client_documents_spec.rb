@@ -5,6 +5,7 @@ require "rails_helper"
 RSpec.describe "Api::V1::Admin::ClientDocuments", type: :request do
   let!(:company) { create(:company, name: "Admin Docs Co") }
   let!(:admin_user) { create(:user, company: company, role: "admin", email: "admin-docs@example.com") }
+  let(:actor) { admin_user }
   let(:fixture_path) { Rails.root.join("spec/fixtures/files/client_portal_upload.txt") }
   let(:upload) { Rack::Test::UploadedFile.new(fixture_path, "text/plain") }
   let!(:document) do
@@ -21,8 +22,8 @@ RSpec.describe "Api::V1::Admin::ClientDocuments", type: :request do
   end
 
   before do
-    allow_any_instance_of(Api::V1::Admin::ClientDocumentsController).to receive(:current_user).and_return(admin_user)
-    allow_any_instance_of(Api::V1::Admin::ClientDocumentsController).to receive(:current_user_id).and_return(admin_user.id)
+    allow_any_instance_of(Api::V1::Admin::ClientDocumentsController).to receive(:current_user).and_return(actor)
+    allow_any_instance_of(Api::V1::Admin::ClientDocumentsController).to receive(:current_user_id).and_return(actor.id)
     allow_any_instance_of(Api::V1::Admin::ClientDocumentsController).to receive(:current_company_id).and_return(company.id)
 
     FileUtils.rm_rf(R2StorageService::LOCAL_STORAGE_ROOT)
@@ -64,6 +65,44 @@ RSpec.describe "Api::V1::Admin::ClientDocuments", type: :request do
     expect(created.visible_to_client).to be(true)
     expect(created.uploaded_by).to eq(admin_user)
     expect(AuditLog.where(action: "admin_client_documents#create", record_id: created.id)).to exist
+  end
+
+  %w[admin accountant].each do |role|
+    context "as a staff #{role}" do
+      let(:actor) { create(:user, company: company, role: role) }
+      let(:employee) { create(:employee, company: company) }
+      let(:evidence) { create(:client_document, company: company, employee: employee, uploaded_by: admin_user) }
+
+      before { create(:company_assignment, user: actor, company: company) }
+
+      %w[verified waived].each do |status|
+        it "refuses an attachment to a #{status} requirement and preserves its review" do
+          requirement = create(:employee_document_requirement, company: company, employee: employee, status: status,
+            client_document: (evidence if status == "verified"), reviewed_by: admin_user, reviewed_at: Time.current,
+            review_note: "Synthetic review evidence")
+
+          expect do
+            post "/api/v1/admin/client_documents", params: { employee_id: employee.id, requirement_id: requirement.id, file: upload }
+          end.not_to change { [ ClientDocument.count, requirement.reload.attributes, requirement.events.count ] }
+
+          expect(response).to have_http_status(:conflict), response.body
+        end
+      end
+    end
+  end
+
+  context "as a client manager" do
+    let(:actor) { create(:user, :with_client_assignment, company: company, role: "client", client_access_level: "manager") }
+
+    it "denies reads and writes to the staff document collection" do
+      get "/api/v1/admin/client_documents"
+      expect(response).to have_http_status(:forbidden)
+
+      expect do
+        post "/api/v1/admin/client_documents", params: { file: upload }
+      end.not_to change(ClientDocument, :count)
+      expect(response).to have_http_status(:forbidden)
+    end
   end
 
   it "keeps storage intact if the database destroy fails" do

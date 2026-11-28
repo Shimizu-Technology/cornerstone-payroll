@@ -2841,7 +2841,9 @@ export function EmployeeForm() {
             <EmployeeDocumentsPanel
               employeeId={parseInt(id, 10)}
               isClient={isClient}
-              canWrite={!isClient || (!isClientViewer && !activeCompany?.client_view_only)}
+              canWrite={isClient
+                ? !isClientViewer && !activeCompany?.client_view_only && canWriteClientEmployeeProfile(activeCompany)
+                : canWriteCompany(activeCompany)}
               canReview={!isClient && canManageClientConfiguration}
               className="mb-0 border-0 shadow-none ring-0"
               onReadinessChange={handleDocumentReadinessChange}

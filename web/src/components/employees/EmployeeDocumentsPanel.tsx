@@ -89,8 +89,7 @@ function requirementStatusLabel(value: EmployeeDocumentRequirementStatus) {
   }[value];
 }
 
-const scanStatusLabels: Record<NonNullable<ClientDocument['scan_status']>, string> = {
-  not_scanned: 'Not scanned',
+const scanStatusLabels: Record<Exclude<ClientDocument['scan_status'], 'not_scanned' | undefined>, string> = {
   pending: 'Safety check in progress',
   clean: 'Safety check passed',
   infected: 'Safety check failed',
@@ -571,22 +570,28 @@ export function EmployeeDocumentsPanel({ employeeId, isClient, canWrite, canRevi
                             {savingRequirementId === requirement.id ? 'Saving…' : 'Save status'}
                           </Button>
                         </div>
-                        {(requirement.history || []).length > 0 && (
-                          <details className="mt-4 border-t border-neutral-200 pt-4">
-                            <summary className="cursor-pointer text-xs font-semibold text-neutral-700">View retained readiness history</summary>
-                            <div className="mt-4 grid gap-2">
-                              {(requirement.history || []).map((event) => (
-                                <div key={event.id} className="rounded-lg bg-white px-4 py-2 text-xs leading-5 text-neutral-600">
-                                  <span className="font-semibold text-neutral-800">{requirementStatusLabel(event.to_status)}</span>
-                                  {event.actor_name ? ` by ${event.actor_name}` : ''} · {formatGuamDateTime(event.created_at)}
-                                  {event.document_title ? ` · ${event.document_title}` : ''}
-                                  {event.note && <p className="mt-2 whitespace-pre-wrap">{event.note}</p>}
-                                </div>
-                              ))}
-                            </div>
-                          </details>
-                        )}
                       </>
+                    )}
+                    {!isClient && requirement.review_note && (
+                      <div className="mt-4 text-sm text-neutral-700">
+                        <p className="text-xs font-semibold">Latest review note{requirement.reviewed_by_name ? ` by ${requirement.reviewed_by_name}` : ''}</p>
+                        <p className="mt-1 whitespace-pre-wrap break-words">{requirement.review_note}</p>
+                      </div>
+                    )}
+                    {!isClient && Boolean(requirement.history?.length) && (
+                      <details className="mt-4 border-t border-neutral-200 pt-4">
+                        <summary className="cursor-pointer text-xs font-semibold text-neutral-700">View retained readiness history</summary>
+                        <div className="mt-4 grid gap-2">
+                          {requirement.history?.map((event) => (
+                            <div key={event.id} className="rounded-lg bg-white px-4 py-2 text-xs leading-5 text-neutral-600">
+                              <span className="font-semibold text-neutral-800">{requirementStatusLabel(event.to_status)}</span>
+                              {event.actor_name ? ` by ${event.actor_name}` : ''} · {formatGuamDateTime(event.created_at)}
+                              {event.document_title ? ` · ${event.document_title}` : ''}
+                              {event.note && <p className="mt-2 whitespace-pre-wrap break-words">{event.note}</p>}
+                            </div>
+                          ))}
+                        </div>
+                      </details>
                     )}
                   </div>
                 );
@@ -605,14 +610,18 @@ export function EmployeeDocumentsPanel({ employeeId, isClient, canWrite, canRevi
                   id={`employee-document-requirement-${employeeId}`}
                   value={form.requirement_id}
                   onChange={(event) => {
-                    setForm((current) => selectReadinessItem(current, event.target.value));
-                    if (fileInputRef.current) fileInputRef.current.value = '';
+                    const requirementId = event.target.value;
+                    if (requirementId && selectedFiles.length > 1 && fileInputRef.current) fileInputRef.current.value = '';
+                    setForm((current) => selectReadinessItem(current, requirementId));
                   }}
                 >
                   <option value="">General employee file</option>
-                  {requirements.map((requirement) => (
-                    <option key={requirement.id} value={requirement.id}>{requirement.label} · {requirementStatusLabel(requirement.status)}</option>
-                  ))}
+                  {requirements.map((requirement) => {
+                    const closed = requirement.status === 'verified' || requirement.status === 'waived';
+                    return <option key={requirement.id} value={requirement.id} disabled={closed}>
+                      {requirement.label} · {requirementStatusLabel(requirement.status)}{closed ? ' (closed to uploads)' : ''}
+                    </option>;
+                  })}
                 </Select>
                 <p className="mt-2 text-xs leading-5 text-neutral-600">Choose a checklist item to submit one file for staff review.</p>
               </div>
@@ -636,7 +645,7 @@ export function EmployeeDocumentsPanel({ employeeId, isClient, canWrite, canRevi
               </Select>
             </div>
             {!isClient && (
-              <label className="flex items-center gap-2 rounded-xl border border-neutral-200 bg-white px-3 py-2 text-sm text-neutral-700">
+              <label className="flex min-h-11 items-center gap-2 rounded-xl border border-neutral-200 bg-white px-3 py-2 text-sm text-neutral-700">
                 <input
                   type="checkbox"
                   checked={form.visible_to_client}
@@ -654,9 +663,13 @@ export function EmployeeDocumentsPanel({ employeeId, isClient, canWrite, canRevi
                 type="file"
                 multiple={!form.requirement_id}
                 accept={ACCEPTED_UPLOAD_TYPES}
+                aria-describedby={`employee-document-files-help-${employeeId}`}
                 onChange={(event) => setForm((current) => ({ ...current, files: Array.from(event.target.files || []) }))}
-                className="block min-h-11 w-full min-w-0 rounded-xl border border-neutral-300 bg-white px-3 py-2 text-base sm:text-sm"
+                className="block w-full min-w-0 rounded-xl border border-neutral-300 bg-white p-1 text-base file:mr-2 file:min-h-11 file:cursor-pointer file:rounded-lg file:border-0 file:bg-neutral-100 file:px-3 file:text-sm file:font-semibold file:text-neutral-800 hover:file:bg-neutral-200 sm:text-sm"
               />
+              <p id={`employee-document-files-help-${employeeId}`} className="mt-2 text-xs leading-5 text-neutral-600">
+                Accepted: PDF, Office docs, spreadsheets, text files, and common images up to 25 MB each. Macros are not supported.
+              </p>
             </div>
             <div className="md:col-span-2">
               <label htmlFor={`employee-document-notes-${employeeId}`} className="mb-1 block text-sm font-medium text-neutral-700">Notes</label>
@@ -673,12 +686,16 @@ export function EmployeeDocumentsPanel({ employeeId, isClient, canWrite, canRevi
           {selectedFiles.length > 0 && (
             <div className="mt-3 flex flex-wrap gap-2">
               {selectedFiles.map((file) => (
-                <span key={`${file.name}-${file.size}-${file.lastModified}`} className="inline-flex min-w-0 items-center gap-2 rounded-full border border-neutral-200 bg-white px-3 py-1 text-xs text-neutral-700">
+                <span key={`${file.name}-${file.size}-${file.lastModified}`} className="inline-flex min-w-0 items-center rounded-full border border-neutral-200 bg-white pl-3 text-xs text-neutral-700">
                   <span className="break-all">{file.name}</span>
                   <button
                     type="button"
                     disabled={uploading}
-                    onClick={() => setForm((current) => ({ ...current, files: current.files.filter((candidate) => candidate !== file) }))}
+                    className="inline-flex size-11 shrink-0 items-center justify-center rounded-full hover:bg-neutral-100"
+                    onClick={() => {
+                      if (selectedFiles.length === 1 && fileInputRef.current) fileInputRef.current.value = '';
+                      setForm((current) => ({ ...current, files: current.files.filter((candidate) => candidate !== file) }));
+                    }}
                     aria-label={`Remove ${file.name}`}
                   >
                     <X className="h-3.5 w-3.5" />
@@ -715,47 +732,52 @@ export function EmployeeDocumentsPanel({ employeeId, isClient, canWrite, canRevi
             </div>
           ) : (
             <ul className="divide-y rounded-xl border border-neutral-200 bg-white">
-              {documents.map((document) => (
-                <li key={document.id} className="flex flex-col gap-3 px-4 py-3 sm:flex-row sm:items-center sm:justify-between">
-                  <div className="min-w-0">
-                    <p className="break-words text-sm font-medium text-neutral-900">{document.title}</p>
-                    <p className="break-words text-xs text-neutral-600">
-                      {categoryLabel(document.category)} · {document.file_name} · {formatFileSize(document.file_size)}
-                    </p>
-                    <p className="text-xs text-neutral-500">
-                      Uploaded {formatGuamDateTime(document.created_at)} by {document.uploaded_by_name || '—'}
-                      {!isClient && (document.visible_to_client ? ' · Visible to client' : ' · Staff only')}
-                    </p>
-                    <p className="mt-1 text-xs font-medium text-neutral-700">
-                      {document.scan_status && scanStatusLabels[document.scan_status]}
-                      {document.archived_at && (document.scan_status ? ' · Archived' : 'Archived')}
-                    </p>
-                    {document.notes && <p className="mt-1 whitespace-pre-wrap break-words text-xs text-neutral-600">{document.notes}</p>}
-                  </div>
-                  <div className="flex shrink-0 flex-wrap gap-2">
-                    <Button type="button" variant="outline" size="sm" className="min-h-11 sm:min-h-9 sm:pointer-coarse:min-h-11"
-                      disabled={fileAccessBlocked(document, isClient)} onClick={() => void handlePreview(document)}>
-                      <Eye className="mr-1.5 h-4 w-4" /> Preview
-                    </Button>
-                    <Button type="button" variant="outline" size="sm" className="min-h-11 sm:min-h-9 sm:pointer-coarse:min-h-11"
-                      disabled={fileAccessBlocked(document, isClient)} onClick={() => void handleDownload(document)}>
-                      <Download className="mr-1.5 h-4 w-4" /> Download
-                    </Button>
-                    {canWrite && !document.archived_at && (!isClient || document.uploaded_by_id === user?.id) && (
-                      <Button
-                        type="button"
-                        variant="ghost"
-                        size="sm"
-                        className="min-h-11 min-w-11 text-red-600 hover:text-red-700 sm:min-h-9 sm:min-w-9 sm:pointer-coarse:min-h-11 sm:pointer-coarse:min-w-11"
-                        aria-label={`Delete ${document.title}`}
-                        onClick={() => void handleDelete(document)}
-                      >
-                        <Trash2 className="h-4 w-4" />
+              {documents.map((document) => {
+                const scanLabel = document.scan_status && document.scan_status !== 'not_scanned'
+                  ? scanStatusLabels[document.scan_status] : undefined;
+                return (
+                  <li key={document.id} className="flex flex-col gap-3 px-4 py-3 sm:flex-row sm:items-center sm:justify-between">
+                    <div className="min-w-0">
+                      <p className="break-words text-sm font-medium text-neutral-900">{document.title}</p>
+                      <p className="break-words text-xs text-neutral-600">
+                        {categoryLabel(document.category)} · {document.file_name} · {formatFileSize(document.file_size)}
+                      </p>
+                      <p className="text-xs text-neutral-500">
+                        Uploaded {formatGuamDateTime(document.created_at)} by {document.uploaded_by_name || '—'}
+                        {!isClient && (document.visible_to_client ? ' · Visible to client' : ' · Staff only')}
+                      </p>
+                      {(scanLabel || document.archived_at) && (
+                        <p className="mt-1 text-xs font-medium text-neutral-700">
+                          {scanLabel}{document.archived_at && (scanLabel ? ' · Archived' : 'Archived')}
+                        </p>
+                      )}
+                      {document.notes && <p className="mt-1 whitespace-pre-wrap break-words text-xs text-neutral-600">{document.notes}</p>}
+                    </div>
+                    <div className="flex shrink-0 flex-wrap gap-2">
+                      <Button type="button" variant="outline" size="sm" className="min-h-11 sm:min-h-9 sm:pointer-coarse:min-h-11"
+                        disabled={fileAccessBlocked(document, isClient)} onClick={() => void handlePreview(document)}>
+                        <Eye className="mr-1.5 h-4 w-4" /> Preview
                       </Button>
-                    )}
-                  </div>
-                </li>
-              ))}
+                      <Button type="button" variant="outline" size="sm" className="min-h-11 sm:min-h-9 sm:pointer-coarse:min-h-11"
+                        disabled={fileAccessBlocked(document, isClient)} onClick={() => void handleDownload(document)}>
+                        <Download className="mr-1.5 h-4 w-4" /> Download
+                      </Button>
+                      {canWrite && !document.archived_at && (!isClient || document.uploaded_by_id === user?.id) && (
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="sm"
+                          className="min-h-11 min-w-11 text-red-600 hover:text-red-700 sm:min-h-9 sm:min-w-9 sm:pointer-coarse:min-h-11 sm:pointer-coarse:min-w-11"
+                          aria-label={`Delete ${document.title}`}
+                          onClick={() => void handleDelete(document)}
+                        >
+                          <Trash2 className="h-4 w-4" />
+                        </Button>
+                      )}
+                    </div>
+                  </li>
+                );
+              })}
             </ul>
           )}
           {!loading && documents.length > 0 && (

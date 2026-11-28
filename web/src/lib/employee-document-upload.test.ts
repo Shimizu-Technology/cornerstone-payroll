@@ -8,7 +8,7 @@ import {
 } from './employee-document-upload';
 
 describe('employee document readiness upload state', () => {
-  it('clears previously selected files when a readiness item is selected', () => {
+  it('clears a batch when a single-file readiness item is selected', () => {
     const files = [{ name: 'first.pdf' }, { name: 'second.pdf' }] as File[];
     const next = selectReadinessItem({
       title: '',
@@ -21,6 +21,15 @@ describe('employee document readiness upload state', () => {
 
     expect(next.requirement_id).toBe('42');
     expect(next.files).toEqual([]);
+  });
+
+  it('keeps a single file when selecting a readiness item or returning to general upload', () => {
+    const files = [new File(['signed'], 'signed.txt')];
+    const form = { title: '', category: 'employee_onboarding', notes: '', visible_to_client: true, requirement_id: '', files };
+    const selected = selectReadinessItem(form, '42');
+
+    expect(selected.files).toBe(files);
+    expect(selectReadinessItem(selected, '').files).toBe(files);
   });
 
   it('rejects multiple files before a readiness upload is sent', () => {

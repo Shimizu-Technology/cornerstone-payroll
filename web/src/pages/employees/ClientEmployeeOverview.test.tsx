@@ -43,10 +43,10 @@ const lifecycle = {
 };
 const returned = { id: 30, employee_id: 2, event_kind: 'w4_change', return_note: 'Please confirm the signed W-4 date.' };
 
-function renderOverview(id = 2) {
+function renderOverview(id = 2, suffix = '/overview') {
   return render(
-    <MemoryRouter initialEntries={[`/companies/1/employees/${id}/overview`]}>
-      <FeedbackProvider><Routes><Route path="/companies/:companyId/employees/:id/:tab" element={<ClientEmployeeOverview />} /></Routes></FeedbackProvider>
+    <MemoryRouter initialEntries={[`/companies/1/employees/${id}${suffix}`]}>
+      <FeedbackProvider><Routes><Route path="/companies/:companyId/employees/:id/:tab?" element={<ClientEmployeeOverview />} /></Routes></FeedbackProvider>
     </MemoryRouter>,
   );
 }
@@ -77,6 +77,15 @@ describe('ClientEmployeeOverview', () => {
     expect(screen.queryByRole('heading', { name: 'Pay setup' })).toBeNull();
     expect(screen.queryByRole('button', { name: 'Terminate' })).toBeNull();
     expect(apiMocks.appGet).not.toHaveBeenCalledWith('/client/verification_items', expect.anything());
+  });
+
+  it.each(['', '/unknown'])('normalizes missing and unknown tabs (%s) and preserves the return target', async (suffix) => {
+    apiMocks.get.mockResolvedValue({ data: dina });
+    renderOverview(2, `${suffix}?return_to=%2Fcompanies%2F1%2Fpay-runs`);
+
+    const overview = await screen.findByRole('link', { name: 'Overview' });
+    expect(overview.getAttribute('aria-current')).toBe('page');
+    expect(screen.getByRole('link', { name: 'Back' }).getAttribute('href')).toBe('/companies/1/pay-runs');
   });
 
   it('shows period dates and the correct setup section, and replies without disclosing an SSN in a note', async () => {
@@ -123,6 +132,11 @@ describe('ClientEmployeeOverview', () => {
     expect(within(files).getAllByRole('button', { name: 'Preview' })).toHaveLength(2);
     expect(within(files).getAllByRole('button', { name: 'Download' })).toHaveLength(2);
     expect(screen.getByRole('link', { name: 'Documents' }).getAttribute('aria-current')).toBe('page');
+    if (!viewOnly) {
+      const editHref = screen.getByRole('link', { name: 'Edit employee' }).getAttribute('href')!;
+      const returnTo = new URLSearchParams(editHref.split('?')[1]).get('return_to');
+      expect(returnTo).toBe(screen.getByRole('link', { name: 'Documents' }).getAttribute('href'));
+    }
     expect(Boolean(screen.queryByLabelText('Pay setup checklist item'))).toBe(!viewOnly);
     expect(Boolean(screen.queryByRole('button', { name: 'Upload Employee Document' }))).toBe(!viewOnly);
     expect(Boolean(within(files).queryByRole('button', { name: 'Delete Harbor Finch manager upload' }))).toBe(!viewOnly);

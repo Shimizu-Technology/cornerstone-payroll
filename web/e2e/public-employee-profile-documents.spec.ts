@@ -22,7 +22,7 @@ async function mockDocuments(page: Page, role: Role) {
   let documents = [
     makeFile(ids.shared, sharedTitle, 1, true),
     { ...makeFile(ids.private, privateTitle, 1, false), scan_status: 'pending' },
-    makeFile(ids.own, ownTitle, userId, true),
+    { ...makeFile(ids.own, ownTitle, userId, true), scan_status: 'not_scanned' },
   ];
   let status: 'missing' | 'received' | 'verified' = 'missing';
   let attached: ReturnType<typeof makeFile> | undefined;
@@ -61,6 +61,10 @@ async function mockDocuments(page: Page, role: Role) {
     if (/\/document_requirements(?:\/5)?$/.test(path)) return respond({ readiness: readiness(), data: [{
       id: 5, label: requirementLabel, status, required_for_payroll: true, lock_version: status === 'missing' ? 0 : 1,
       document_attached: !!attached, client_document_id: attached?.id, document_title: attached?.title,
+    }, {
+      id: 6, label: 'Identity and work authorization', status: 'verified', required_for_payroll: false, lock_version: 1,
+    }, {
+      id: 7, label: 'Employer acknowledgement', status: 'waived', required_for_payroll: false, lock_version: 1,
     }] });
     if (path === documentsPath && method === 'GET') {
       expect(url.searchParams.get('employee_id')).toBe(String(employeeId));
@@ -91,7 +95,10 @@ async function mockDocuments(page: Page, role: Role) {
     if (path.startsWith(`${documentsPath}/${ids.shared}/`)) {
       return route.fulfill({
         contentType: 'text/plain', body: demoText,
-        headers: { 'Content-Disposition': 'attachment; filename="harbor-finch-demo.txt"' },
+        headers: {
+          'Access-Control-Expose-Headers': 'Content-Disposition',
+          'Content-Disposition': 'attachment; filename="harbor-finch-demo.txt"',
+        },
       });
     }
     if (path.endsWith('/cable_ticket')) return route.fulfill({ status: 204 });
@@ -111,13 +118,17 @@ for (const width of [390, 1440]) {
       const files = page.getByRole('region', { name: 'Saved documents' });
       const checklist = page.getByRole('region', { name: 'Pay setup checklist' });
 
-      await page.goto(`${profile}/${role === 'staff' ? 'pay-setup' : 'overview'}`);
+      await page.goto(`${profile}/${role === 'staff' ? 'pay-setup' : 'unknown'}`);
+      if (role !== 'staff') {
+        await expect(nav.getByRole('link', { name: 'Overview' })).toHaveAttribute('aria-current', 'page');
+      }
       await expect(notice).toContainText(requirementLabel);
       await notice.getByRole('link', { name: 'Open documents' }).click();
       await expect(nav.getByRole('link', { name: 'Documents', exact: true })).toHaveAttribute('aria-current', 'page');
       await expect(checklist.getByText('Missing', { exact: true })).toBeVisible();
       const shared = files.getByRole('listitem').filter({ hasText: sharedTitle });
       await expect(shared.getByText('Safety check passed')).toBeVisible();
+      await expect(files.getByText('Not scanned', { exact: true })).toHaveCount(0);
 
       if (role === 'staff') {
         const staffFile = files.getByRole('listitem').filter({ hasText: privateTitle });
@@ -149,12 +160,28 @@ for (const width of [390, 1440]) {
         const upload = page.getByRole('form', { name: 'Upload a document' });
         await page.getByRole('button', { name: 'Go to upload' }).click();
         await expect(upload.getByRole('heading', { name: 'Upload a document' })).toBeFocused();
-        await upload.getByLabel('Pay setup checklist item').selectOption('5');
-        await upload.getByLabel('Document type').selectOption('identity');
-        await upload.getByLabel('Files').setInputFiles({
+        const picker = upload.getByLabel('Pay setup checklist item');
+        await expect(picker.getByRole('option', { name: /Verified \(closed to uploads\)/ })).toBeDisabled();
+        await expect(picker.getByRole('option', { name: /Waived with reason \(closed to uploads\)/ })).toBeDisabled();
+        const input = upload.getByLabel('Files');
+        await expect(input).toHaveAccessibleDescription(/PDF.*25 MB each/);
+        await input.setInputFiles({
           name: 'harbor-finch-demo.txt', mimeType: 'text/plain', buffer: Buffer.from(demoText),
         });
-        if (role === 'staff') await upload.getByLabel('Visible in client portal').uncheck();
+        await picker.selectOption('5');
+        expect(await input.evaluate((element: HTMLInputElement) => element.files?.item(0)?.name)).toBe('harbor-finch-demo.txt');
+        await upload.getByLabel('Document type').selectOption('identity');
+        if (width === 390) {
+          expect(await input.evaluate((element) => getComputedStyle(element, '::file-selector-button').minHeight)).toBe('44px');
+          const removeFile = upload.getByRole('button', { name: 'Remove harbor-finch-demo.txt' });
+          await expect(removeFile).toHaveCSS('height', '44px');
+          await expect(removeFile).toHaveCSS('width', '44px');
+        }
+        if (role === 'staff') {
+          const visibility = upload.getByLabel('Visible in client portal');
+          if (width === 390) expect((await visibility.locator('..').boundingBox())?.height).toBeGreaterThanOrEqual(44);
+          await visibility.uncheck();
+        }
         const submit = upload.getByRole('button', { name: 'Upload Employee Document' });
         await submit.click();
         await expect(page.getByRole('alert').filter({ hasText: 'Demo upload failed' }).first()).toBeVisible();
@@ -164,9 +191,11 @@ for (const width of [390, 1440]) {
         await expect(files.getByText('Harbor Finch uploaded demo file')).toBeVisible();
 
         if (role === 'staff') {
-          await checklist.getByLabel('Readiness outcome').selectOption('verified');
-          await checklist.getByLabel('Review note').fill('Demo form reviewed');
-          await checklist.getByRole('button', { name: `Save ${requirementLabel} status` }).click();
+          const save = checklist.getByRole('button', { name: `Save ${requirementLabel} status` });
+          const review = save.locator('..');
+          await review.getByLabel('Readiness outcome').selectOption('verified');
+          await review.getByLabel('Review note').fill('Demo form reviewed');
+          await save.click();
           await expect(checklist.getByText('Ready for payroll')).toBeVisible();
           await nav.getByRole('link', { name: 'Pay setup' }).click();
           await expect(notice).toHaveCount(0);
@@ -176,6 +205,10 @@ for (const width of [390, 1440]) {
           page.once('dialog', dialog => dialog.accept());
           await files.getByRole('button', { name: `Delete ${ownTitle}` }).click();
           await expect(files.getByText(ownTitle)).toHaveCount(0);
+          await page.getByRole('link', { name: 'Edit employee' }).click();
+          await expect(page.getByRole('heading', { name: 'Edit Employee' })).toBeVisible();
+          await page.getByRole('button', { name: 'Back', exact: true }).click();
+          await expect(nav.getByRole('link', { name: 'Documents', exact: true })).toHaveAttribute('aria-current', 'page');
         }
 
         await page.reload();

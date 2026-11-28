@@ -4,7 +4,7 @@ import { EmployeeContactCard } from '@/components/employees/EmployeeContactCard'
 import { EmployeeDocumentReadinessNotice } from '@/components/employees/EmployeeDocumentReadinessNotice';
 import { EmployeeDocumentsPanel } from '@/components/employees/EmployeeDocumentsPanel';
 import { useCallback, useEffect, useState } from 'react';
-import { Link, useParams, useSearchParams } from 'react-router';
+import { Link, Navigate, useLocation, useParams, useSearchParams } from 'react-router';
 import { ArrowLeft, FileText, Pencil, UserRound } from 'lucide-react';
 import { Header } from '@/components/layout/Header';
 import { WorkspaceLoader } from '@/components/records/WorkspaceLoader';
@@ -16,7 +16,7 @@ import { canWriteClientEmployeeProfile } from '@/lib/company-write-access';
 import { employeePaymentDelivery, paymentMethodMissing } from '@/lib/employee-payment-delivery';
 import { withDocumentReadiness } from '@/lib/employee-profile';
 import { employeeStatusConfig, employmentTypeLabels, formatCurrency, payFrequencyLabels } from '@/lib/utils';
-import { employeeDocumentsPath, employeeEditPath, employeePath, employeesPath, safeInternalReturnPath } from '@/lib/routes';
+import { currentAppPath, employeeDocumentsPath, employeeEditPath, employeePath, employeesPath, safeInternalReturnPath } from '@/lib/routes';
 import { parsePositiveRouteId } from '@/lib/route-params';
 import { clientEmployeesApi, type EmployeeDocumentReadinessResponse } from '@/services/api';
 import { ownEmployeeReviewNotice } from '@/services/clientEmployeeLifecycle';
@@ -28,6 +28,7 @@ import { EmployeeReturnedItems } from './EmployeeReturnedItems';
 
 export function ClientEmployeeOverview() {
   const { companyId: companyIdParam, id: idParam, tab } = useParams<{ companyId: string; id: string; tab: string }>();
+  const location = useLocation();
   const [searchParams] = useSearchParams();
   const { activeCompanyId, activeCompany } = useCompany();
   const viewOnly = useClientViewOnly();
@@ -70,12 +71,16 @@ export function ClientEmployeeOverview() {
   }, [activeCompanyId, clientManaged, companyId, employeeId, contactVersion]);
 
   if (!companyId || !employeeId) return <p role="alert" className="p-6">This employee link is invalid.</p>;
+  const returnTo = safeInternalReturnPath(searchParams.get('return_to'), employeesPath(companyId));
+  if (tab !== 'overview' && !documentsSelected) {
+    return <Navigate to={employeePath(companyId, employeeId, 'overview', { returnTo })} replace />;
+  }
   if (activeCompanyId !== companyId || loading) return <WorkspaceLoader label="Loading employee" />;
   if (error || !employee) return <p role="alert" className="p-6 text-danger-700">{error || 'Employee not found.'}</p>;
   if (employee.id !== employeeId || employee.company_id !== companyId) return <WorkspaceLoader label="Loading employee" />;
 
   const canEditContact = !viewOnly && !(clientManaged && activeCompany?.client_view_only) && canWriteClientEmployeeProfile(activeCompany);
-  const returnTo = safeInternalReturnPath(searchParams.get('return_to'), employeesPath(companyId));
+  const currentPath = currentAppPath(location.pathname, location.search);
   const documentsHref = employeeDocumentsPath(companyId, employeeId, { returnTo });
   const canWriteDocuments = !viewOnly && !activeCompany?.client_view_only && canWriteClientEmployeeProfile(activeCompany);
   const missingPayment = clientManaged && paymentMethodMissing(employee.readiness);
@@ -93,7 +98,7 @@ export function ClientEmployeeOverview() {
         description={[employmentTypeLabels[employee.employment_type] || employee.employment_type, employee.department?.name || 'No department'].join(' · ')}
         actions={<div className="flex flex-wrap gap-2">
           <Link className="inline-flex min-h-11 items-center gap-2 rounded-full border border-neutral-300 bg-white px-4 text-sm font-semibold text-neutral-700" to={returnTo}><ArrowLeft className="h-4 w-4" />Back</Link>
-          {(clientManaged ? canEditContact : !viewOnly) && <Link className="inline-flex min-h-11 items-center gap-2 rounded-full bg-primary-700 px-4 text-sm font-semibold text-white" to={employeeEditPath(companyId, employeeId, { returnTo })}><Pencil className="h-4 w-4" />Edit employee</Link>}
+          {(clientManaged ? canEditContact : !viewOnly) && <Link className="inline-flex min-h-11 items-center gap-2 rounded-full bg-primary-700 px-4 text-sm font-semibold text-white" to={employeeEditPath(companyId, employeeId, { returnTo: currentPath })}><Pencil className="h-4 w-4" />Edit employee</Link>}
         </div>}
       />
       <WorkspaceTabs label="Employee profile" tabs={[
