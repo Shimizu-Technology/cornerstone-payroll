@@ -11,10 +11,21 @@ class TenantSubdomainRegistry
   TERMS_METHODS = %w[GET OPTIONS].freeze
   PORTAL_PATH = %r{\A/api/v1/(?:auth|employee)/}
   BRANDING_METHODS = %w[GET HEAD OPTIONS].freeze
+  MANIFEST_PATH = %r{\A/api/v1/public/tenant_branding/manifest(?:/[a-z0-9-]+\.webmanifest)?/?\z}
+  MANIFEST_METHODS = %w[GET HEAD OPTIONS].freeze
   BRANDING_KEYS = %w[logo_url primary_color accent_color display_name app_name show_main_phone].freeze
   DISPLAY_NAME_MAX = 60
   APP_NAME_MAX = 30
   LOGO_PATH = %r{\A/api/v1/public/tenant_branding/logo/}
+  ICON_PATH = %r{\A/api/v1/public/tenant_branding/icons/}
+  ICON_URL_SLUGS = {
+    "apple-touch-180" => "apple_touch_180",
+    "icon-192"        => "icon_192",
+    "icon-512"        => "icon_512",
+    "maskable-512"    => "maskable_512",
+    "favicon-32"      => "favicon_32",
+    "favicon-48"      => "favicon_48"
+  }.freeze
   CACHE_TTL = 45.seconds
 
   PUBLIC_LOGO_HOST = /\A(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]*\z/i
@@ -105,10 +116,49 @@ class TenantSubdomainRegistry
       name: display_text(branding["display_name"], DISPLAY_NAME_MAX) || company.name,
       app_name: display_text(branding["app_name"], APP_NAME_MAX),
       logo_url: uploaded_logo_url(company, slug, logo_base_url) || https_url(branding["logo_url"]),
+      icons: uploaded_icon_urls(company, slug, logo_base_url),
       primary_color: hex_color(branding["primary_color"]),
       accent_color: hex_color(branding["accent_color"]),
       main_phone: (company.phone.to_s.strip.presence unless branding["show_main_phone"] == false),
       demo: company.demo?
+    }
+  end
+
+  # W3C Web App Manifest for an enabled company's employee subdomain, or nil
+  # when the subdomain is disabled, unknown, or inactive.
+  def self.manifest_for(host: nil, slug: nil, logo_base_url: nil)
+    slug = host.match(host_pattern)&.[](1) if host.is_a?(String) && slug.nil?
+    company_id = enabled_company_id(slug)
+    return unless company_id
+
+    company = live_companies.find_by(id: company_id, subdomain_slug: slug)
+    return unless company
+
+    branding = company.branding.is_a?(Hash) ? company.branding : {}
+    name = display_text(branding["display_name"], DISPLAY_NAME_MAX) || company.name
+    short_name = display_text(branding["app_name"], APP_NAME_MAX) || name
+    origin = "#{tenant_origin(slug)}/"
+
+    icons = if logo_base_url.present? && company.brand_logo_variants_ready?
+      [
+        { src: uploaded_icon_url(company, slug, "icon_192", logo_base_url), sizes: "192x192", type: "image/png", purpose: "any" },
+        { src: uploaded_icon_url(company, slug, "icon_512", logo_base_url), sizes: "512x512", type: "image/png", purpose: "any" },
+        { src: uploaded_icon_url(company, slug, "maskable_512", logo_base_url), sizes: "512x512", type: "image/png", purpose: "maskable" }
+      ]
+    else
+      []
+    end
+
+    {
+      id: origin,
+      name: name,
+      short_name: short_name,
+      start_url: origin,
+      scope: origin,
+      display: "standalone",
+      theme_color: "#ffffff",
+      background_color: "#ffffff",
+      icons: icons
     }
   end
 
@@ -122,12 +172,57 @@ class TenantSubdomainRegistry
     company if company&.brand_logo_digest == digest
   end
 
+  # Resolves [company, variant_name] for a content-addressed icon variant URL,
+  # or nil when the subdomain is off, the digest is stale, or the maskable
+  # color fingerprint no longer matches.
+  def self.icon_company_for(slug:, file:)
+    return unless file.is_a?(String)
+
+    if (match = file.match(/\A([0-9a-f]{16})-([0-9a-f]{6})-(maskable-512)\.png\z/))
+      digest, bg_hex, variant_slug = match.captures
+    elsif (match = file.match(/\A([0-9a-f]{16})-(apple-touch-180|icon-192|icon-512|favicon-32|favicon-48)\.png\z/))
+      digest, variant_slug = match.captures
+      bg_hex = nil
+    else
+      return
+    end
+
+    variant = ICON_URL_SLUGS[variant_slug]
+    return unless variant
+
+    company = logo_company_for(slug: slug, digest: digest)
+    return unless company&.brand_logo_variants_ready?
+    return if variant == "maskable_512" && company.brand_logo_maskable_bg != "##{bg_hex}"
+
+    [ company, variant ]
+  end
+
   # A content-addressed URL, so a new upload changes the address and the old
   # one can be cached forever.
   def self.uploaded_logo_url(company, slug, base_url)
     return unless base_url.present? && company.brand_logo_digest
 
     "#{base_url.delete_suffix('/')}/api/v1/public/tenant_branding/logo/#{slug}/#{company.brand_logo_digest}.#{company.brand_logo_extension}"
+  end
+
+  def self.uploaded_icon_url(company, slug, variant, base_url)
+    return unless base_url.present? && company.brand_logo_variants_ready? && Company::BRAND_LOGO_VARIANTS.include?(variant)
+
+    variant_slug = variant.tr("_", "-")
+    file = if variant == "maskable_512"
+      "#{company.brand_logo_digest}-#{company.brand_logo_maskable_bg.delete_prefix('#')}-#{variant_slug}.png"
+    else
+      "#{company.brand_logo_digest}-#{variant_slug}.png"
+    end
+    "#{base_url.delete_suffix('/')}/api/v1/public/tenant_branding/icons/#{slug}/#{file}"
+  end
+
+  def self.uploaded_icon_urls(company, slug, base_url)
+    return unless base_url.present? && company.brand_logo_variants_ready?
+
+    Company::BRAND_LOGO_VARIANTS.each_with_object({}) do |variant, result|
+      result[variant.to_sym] = uploaded_icon_url(company, slug, variant, base_url)
+    end
   end
 
   def self.display_text(value, max)

@@ -28,9 +28,28 @@ export default defineConfig(({ mode, command }) => {
     if (!env.VITE_CLERK_PUBLISHABLE_KEY.startsWith('pk_test_')) throw new Error('Staging build requires a separate test Clerk instance')
     if (env.VITE_AUTH_ENABLED === 'false') throw new Error('Staging build requires authentication')
   }
+  const devApiOrigin = (() => {
+    try {
+      return new URL(env.VITE_API_URL || 'http://localhost:3000/api/v1').origin
+    } catch {
+      return 'http://localhost:3000'
+    }
+  })()
+
   return {
     // A separate dependency cache lets the employee dev server run beside the staff one.
-    ...(surface === 'employee' ? { cacheDir: 'node_modules/.vite-employee' } : {}),
+    ...(surface === 'employee' ? {
+      cacheDir: 'node_modules/.vite-employee',
+      server: {
+        proxy: {
+          '/manifest': {
+            target: devApiOrigin,
+            changeOrigin: true,
+            rewrite: (reqPath: string) => reqPath.replace(/^\/manifest\//, '/api/v1/public/tenant_branding/manifest/'),
+          },
+        },
+      },
+    } : {}),
     plugins: [
       surface === 'employee' && {
         name: 'employee-entry',

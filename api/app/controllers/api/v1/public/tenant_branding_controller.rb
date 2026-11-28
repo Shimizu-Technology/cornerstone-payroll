@@ -28,15 +28,77 @@ module Api
           bytes = TenantLogoStorageService.new.download(company)
           return head :not_found unless bytes
 
+          send_public_image(bytes, company.brand_logo_content_type)
+        end
+
+        # A pre-generated PNG icon variant (apple-touch, manifest any/maskable,
+        # or favicon) for an enabled company, content-addressed by logo digest
+        # (and brand background color for maskable_512).
+        def icon
+          company, variant = TenantSubdomainRegistry.icon_company_for(slug: params[:slug], file: params[:file])
+          return head :not_found unless company && variant
+
+          bytes = TenantLogoStorageService.new.download_variant(company, variant)
+          return head :not_found unless bytes
+
+          send_public_image(bytes, "image/png")
+        end
+
+        # Per-company W3C Web App Manifest for an enabled employee subdomain.
+        # Served same-origin on the employee host via Netlify's /manifest/*
+        # 200 proxy rewrite (and Caddy in local-prod). Disabled or unknown
+        # subdomains receive an empty 404 with no information leak.
+        def manifest
+          response.headers["Cache-Control"] = "no-store"
+
+          slug = manifest_slug_param
+          host = params[:host]
+          base_url = manifest_icon_base_url
+          manifest_body = if slug.present? && host.nil?
+            TenantSubdomainRegistry.manifest_for(slug: slug, logo_base_url: base_url)
+          elsif host.present? && params[:file].nil? && params[:slug].nil?
+            TenantSubdomainRegistry.manifest_for(host: host, logo_base_url: base_url)
+          end
+          return head :not_found unless manifest_body
+
+          response.headers["X-Content-Type-Options"] = "nosniff"
+          render json: manifest_body, content_type: "application/manifest+json; charset=utf-8"
+        end
+
+        private
+
+        def manifest_slug_param
+          if params[:file].present?
+            return unless params[:slug].nil?
+
+            file = params[:file].to_s
+            file.delete_suffix(".webmanifest") if file.end_with?(".webmanifest")
+          else
+            params[:slug]
+          end
+        end
+
+        # When Netlify or Caddy proxies /manifest/:slug.webmanifest to the API,
+        # X-Forwarded-Host carries the tenant frontend host while HTTP_HOST
+        # carries the API origin that actually serves /api/v1/public/.../icons/*.
+        def manifest_icon_base_url
+          configured = EmployeeEmails::Brand.asset_origin
+          return configured if configured.present?
+
+          host = request.get_header("HTTP_HOST").presence
+          return request.base_url unless host
+
+          "#{request.protocol}#{host}"
+        end
+
+        def send_public_image(bytes, content_type)
           response.headers["Cache-Control"] = "public, max-age=31536000, immutable"
           response.headers["X-Content-Type-Options"] = "nosniff"
           # Only PNG and WebP are stored; the policy is a second line of defense.
           response.headers["Content-Security-Policy"] = "default-src 'none'; style-src 'unsafe-inline'; sandbox"
           response.headers["Cross-Origin-Resource-Policy"] = "cross-origin"
-          send_data bytes, type: company.brand_logo_content_type, disposition: "inline"
+          send_data bytes, type: content_type, disposition: "inline"
         end
-
-        private
 
         def branding_not_found
           origin = request.headers["Origin"]

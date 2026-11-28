@@ -73,11 +73,20 @@ function ContactCard({ contact }: { contact: HelpContact }): ReactElement {
   );
 }
 
-const QUESTIONS: ReadonlyArray<{ q: string; a: (company: string) => string }> = [
+const QUESTIONS: ReadonlyArray<{ q: string; a: (company: string) => ReactElement | string }> = [
   { q: 'Why is my pay different this time?', a: () => 'Open the pay stub and check the hours and each line. The line under take-home pay compares hours with your last check, and shows the dollar difference too when amounts are shown.' },
-  { q: "My address or phone number changed", a: (company) => `Update your phone, email and emergency contacts in My info. A new home address is sent to ${company} to approve.` },
+  { q: 'My address or phone number changed', a: (company) => `Update your phone, email and emergency contacts in My info. A new home address is sent to ${company} to approve.` },
   { q: 'Where is my W-2GU?', a: () => 'In Tax forms, once it is posted. You also get a paper copy.' },
   { q: 'Something on my pay stub looks wrong', a: (company) => `Ask your manager at ${company}. They can check it with payroll.` },
+  {
+    q: 'Add this app to your Home Screen',
+    a: () => (
+      <div className="space-y-2">
+        <p><strong>iPhone (Safari):</strong> Tap the Share button, scroll down and tap <strong>Add to Home Screen</strong>, then tap <strong>Add</strong>.</p>
+        <p><strong>Android (Chrome):</strong> Tap the three-dot menu, tap <strong>Add to Home screen</strong> or <strong>Install app</strong>, then confirm.</p>
+      </div>
+    ),
+  },
 ];
 
 type ContactsState = { status: 'loading' } | { status: 'ready'; contacts: HelpContact[] } | { status: 'error'; kind: 'offline' | 'network' | 'rate_limited' | 'server' };
@@ -137,12 +146,17 @@ export function HelpTab(): ReactElement {
         </Card>
         <Card title="Common questions">
           <div className="emp-faq">
-            {QUESTIONS.map(({ q, a }) => (
-              <details key={q} className="emp-details">
-                <summary>{q}</summary>
-                <p className="pt-2 text-neutral-700">{a(company)}</p>
-              </details>
-            ))}
+            {QUESTIONS.map(({ q, a }) => {
+              const answer = a(company);
+              return (
+                <details key={q} className="emp-details">
+                  <summary>{q}</summary>
+                  {typeof answer === 'string'
+                    ? <p className="pt-2 text-neutral-700">{answer}</p>
+                    : <div className="pt-2 text-neutral-700">{answer}</div>}
+                </details>
+              );
+            })}
           </div>
         </Card>
         {terms && (

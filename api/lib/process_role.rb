@@ -15,6 +15,8 @@ module ProcessRole
       | /api/v1/public/tenant_branding
       | /api/v1/public/employee_terms
       | /api/v1/public/tenant_branding/logo/:slug/:file
+      | /api/v1/public/tenant_branding/icons/:slug/:file
+      | /api/v1/public/tenant_branding/manifest(?:/:file)?
     )\z
   }x
   # Primary-pool ceiling for the employee service (M4-10, Neon budget).

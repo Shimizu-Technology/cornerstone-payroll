@@ -1,9 +1,23 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { MemoryRouter } from 'react-router';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { clearClientBrandLogoCache } from '@/hooks/useClientBrandLogo';
 import { Sidebar } from './Sidebar';
-const actor = vi.hoisted(() => ({ allowed: true, delegated: false, selectedId: 7, role: 'accountant', access: 'manager', mosa: false, queue: false, otherOpen: false }));
+const actor = vi.hoisted(() => ({
+  allowed: true,
+  delegated: false,
+  selectedId: 7,
+  role: 'accountant',
+  access: 'manager',
+  mosa: false,
+  queue: false,
+  otherOpen: false,
+  logoDigest: null as string | null,
+  displayName: null as string | null,
+}));
+const getBlobMock = vi.hoisted(() => vi.fn());
+vi.mock('@/services/api', () => ({ apiClient: { getBlobWithParams: getBlobMock } }));
 vi.mock('@/hooks/usePortalCounts', () => ({ usePortalCounts: () => null }));
 vi.mock('@/contexts/AuthContext', () => ({ useAuth: () => ({
   user: { role: actor.role, organization_id: 1, client_access_level: actor.access, name: 'Assigned accountant', email: 'accountant@example.test' },
@@ -11,12 +25,41 @@ vi.mock('@/contexts/AuthContext', () => ({ useAuth: () => ({
   hasCapability: (capability: string) => actor.allowed && ['manage_own_aire_account_link', 'payroll_operations'].includes(capability),
 }) }));
 vi.mock('@/contexts/CompanyContext', () => ({ useCompany: () => ({
-  activeCompanyId: actor.selectedId, companies: [{ id: 9, organization_id: 1, active: true, has_open_employee_verifications: actor.otherOpen }], activeCompany: { id: 7, active: true, client_managed_employee_lifecycle: actor.queue, name: 'Assigned client', payroll_intake_source_types: actor.mosa ? ['mosa_revel'] : [], client_capabilities: actor.delegated ? ['manage_client_configuration', 'manage_client_administration'] : [] }, canViewClientManagement: false,
+  activeCompanyId: actor.selectedId,
+  companies: [{ id: 9, organization_id: 1, active: true, has_open_employee_verifications: actor.otherOpen }],
+  activeCompany: {
+    id: 7,
+    active: true,
+    client_managed_employee_lifecycle: actor.queue,
+    name: 'Assigned client',
+    brand_display_name: actor.displayName,
+    brand_logo_digest: actor.logoDigest,
+    payroll_intake_source_types: actor.mosa ? ['mosa_revel'] : [],
+    client_capabilities: actor.delegated ? ['manage_client_configuration', 'manage_client_administration'] : [],
+  },
+  canViewClientManagement: false,
 }) }));
 vi.mock('./CompanySwitcher', () => ({ CompanySwitcher: () => null }));
 vi.mock('./OrganizationSwitcher', () => ({ OrganizationSwitcher: () => null }));
-beforeEach(() => { actor.allowed = true; actor.delegated = false; actor.selectedId = 7; actor.role = 'accountant'; actor.access = 'manager'; actor.mosa = false; actor.queue = false; actor.otherOpen = false; });
-afterEach(cleanup);
+beforeEach(() => {
+  clearClientBrandLogoCache();
+  getBlobMock.mockReset();
+  actor.allowed = true;
+  actor.delegated = false;
+  actor.selectedId = 7;
+  actor.role = 'accountant';
+  actor.access = 'manager';
+  actor.mosa = false;
+  actor.queue = false;
+  actor.otherOpen = false;
+  actor.logoDigest = null;
+  actor.displayName = null;
+});
+afterEach(() => {
+  cleanup();
+  clearClientBrandLogoCache();
+  vi.restoreAllMocks();
+});
 describe('Accountant personal connection navigation', () => {
   it('offers personal connection without source or calendar configuration rights', () => {
     render(<MemoryRouter><Sidebar /></MemoryRouter>);
@@ -113,4 +156,45 @@ it('keeps To verify dormant and exposes it to payroll operators when a client is
   actor.role = 'client';
   view.rerender(<MemoryRouter><Sidebar /></MemoryRouter>);
   expect(screen.queryByRole('link', { name: 'To verify' })).toBeNull();
+});
+
+describe('Client portal sidebar branding', () => {
+  it('shows the active company logo and name for client users via the authenticated logo route', async () => {
+    vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:client-logo');
+    vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => undefined);
+    getBlobMock.mockResolvedValue({ blob: new Blob(['png'], { type: 'image/png' }) });
+    actor.role = 'client';
+    actor.logoDigest = '0123456789abcdef';
+    actor.displayName = 'Harbor Finch Kitchen';
+
+    render(<MemoryRouter><Sidebar /></MemoryRouter>);
+
+    await waitFor(() => expect(getBlobMock).toHaveBeenCalledWith('/client/employee_app_settings/logo', undefined, {
+      companyId: 7,
+      notifyMaintenance: false,
+    }));
+    const img = await screen.findByAltText('Harbor Finch Kitchen logo') as HTMLImageElement;
+    expect(img.getAttribute('src')).toBe('blob:client-logo');
+    expect(screen.getByText('Harbor Finch Kitchen')).toBeTruthy();
+    expect(screen.getByText('Client portal')).toBeTruthy();
+    expect(screen.queryByText('CP')).toBeNull();
+  });
+
+  it('falls back to Cornerstone Payroll when the client has no logo and keeps staff unchanged', () => {
+    actor.role = 'client';
+    const view = render(<MemoryRouter><Sidebar /></MemoryRouter>);
+    expect(screen.getByText('CP')).toBeTruthy();
+    expect(screen.getByText('Cornerstone Payroll')).toBeTruthy();
+    expect(getBlobMock).not.toHaveBeenCalled();
+
+    // Staff view stays Cornerstone Payroll even when the active company has a logo.
+    actor.role = 'accountant';
+    actor.logoDigest = '0123456789abcdef';
+    actor.displayName = 'Harbor Finch Kitchen';
+    view.rerender(<MemoryRouter><Sidebar /></MemoryRouter>);
+    expect(screen.getByText('CP')).toBeTruthy();
+    expect(screen.getByText('Cornerstone Payroll')).toBeTruthy();
+    expect(screen.queryByAltText('Harbor Finch Kitchen logo')).toBeNull();
+    expect(getBlobMock).not.toHaveBeenCalled();
+  });
 });

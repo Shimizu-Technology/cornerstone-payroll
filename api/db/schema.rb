@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_11_28_050000) do
+ActiveRecord::Schema[8.1].define(version: 2026_11_29_010000) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "btree_gist"
   enable_extension "pg_catalog.plpgsql"
@@ -706,6 +706,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_11_28_050000) do
     t.string "brand_logo_content_type"
     t.string "brand_logo_sha256"
     t.integer "brand_logo_byte_size"
+    t.jsonb "brand_logo_variants", default: {}, null: false
     t.string "w2_delivery"
     t.index "lower((subdomain_slug)::text)", name: "index_live_and_demo_companies_on_lower_subdomain_slug", unique: true, where: "((subdomain_slug IS NOT NULL) AND (((payroll_environment)::text = 'live'::text) OR ((COALESCE(test_workspace_purpose, ''::character varying))::text = 'demo'::text)))"
     t.index "lower((subdomain_slug)::text)", name: "index_live_companies_on_lower_subdomain_slug", unique: true, where: "(((payroll_environment)::text = 'live'::text) AND (subdomain_slug IS NOT NULL))"

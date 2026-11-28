@@ -135,6 +135,51 @@ RSpec.describe "Portal notification catalog", :portal_notifications do
     expect(email.html).to include("Demo company. Not a real payroll record.")
   end
 
+  it "shows the client logo in client portal emails when public logo is live and falls back for staff or disabled subdomains" do
+    company.update!(
+      subdomain_slug: "synthetic-client",
+      branding: { "display_name" => "Synthetic Cafe" },
+      brand_logo_storage_key: "tenant-brand/company-#{company.id}/abc.png",
+      brand_logo_content_type: "image/png",
+      brand_logo_sha256: "a" * 64,
+      brand_logo_byte_size: 512
+    )
+    enable_employee_app!(company)
+    profile = company.client_operating_profiles.last
+    profile.update!(options: profile.options.merge("subdomain_enabled" => true))
+    TenantSubdomainRegistry.invalidate!
+    event = PortalNotificationEvent.new(company: company, event_type: "payroll_committed",
+      category: "payroll_finalized", subject: period)
+    review_event = PortalNotificationEvent.new(company: company, event_type: "payroll_review_published",
+      category: "payroll_updates", subject: period)
+
+    previous_api_url = ENV["PUBLIC_API_URL"]
+    ENV["PUBLIC_API_URL"] = "https://employee-api.example.com"
+    begin
+      client_email = PortalNotifications::Email.new(audience: "client", delivery_mode: "digest", events: [ event ])
+      expect(client_email.html).to include(%(src="https://employee-api.example.com/api/v1/public/tenant_branding/logo/synthetic-client/#{'a' * 16}.png"))
+      expect(client_email.html).to include('alt="Synthetic Cafe"')
+      expect(client_email.html).to include("Cornerstone Payroll · Portal")
+
+      review_email = PortalNotifications::Email.new(audience: "client", delivery_mode: "immediate", events: [ review_event ])
+      expect(review_email.html).to include(%(src="https://employee-api.example.com/api/v1/public/tenant_branding/logo/synthetic-client/#{'a' * 16}.png"))
+      expect(review_email.html).to include("Cornerstone Payroll · Client portal")
+
+      # Staff emails never switch to the client's logo.
+      staff_email = PortalNotifications::Email.new(audience: "staff", delivery_mode: "digest", events: [ event ])
+      expect(staff_email.html).not_to include("/tenant_branding/logo/")
+      expect(staff_email.html).to include("Cornerstone Payroll")
+
+      # Disabled subdomain falls back to the Cornerstone Payroll badge (no public leak).
+      profile.update!(options: { subdomain_enabled: false })
+      disabled_email = PortalNotifications::Email.new(audience: "client", delivery_mode: "digest", events: [ event ])
+      expect(disabled_email.html).not_to include("/tenant_branding/logo/")
+      expect(disabled_email.html).to include("Cornerstone Payroll")
+    ensure
+      ENV["PUBLIC_API_URL"] = previous_api_url
+    end
+  end
+
   it "keeps separate client preference categories for managers and viewers" do
     enable_employee_app!(company)
     company.client_operating_profiles.last.update!(options: { employee_portal: { features: { profile_requests: true } } })

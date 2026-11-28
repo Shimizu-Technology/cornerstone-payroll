@@ -28,54 +28,91 @@ module EmployeeAppSettingsActions
   end
 
   # PATCH branding: display name, Home Screen name, colors and the main-phone
-  # switch. Blank text and colors clear the value.
+  # switch. Blank text and colors clear the value. When primary_color changes
+  # on a company with an uploaded logo, maskable_512 is regenerated so the
+  # Android adaptive icon keeps matching the brand background.
   def update_branding
     attributes = params.require(:branding).permit(*BRANDING_FIELDS).to_h
     skip_default_audit_log!
     errors = nil
-    current_company.with_lock do
-      revalidate_settings_write_access!
-      before = branding_values(current_company)
-      branding = current_company.branding.is_a?(Hash) ? current_company.branding.stringify_keys : {}
-      attributes.each do |key, value|
-        normalized = normalize_branding_value(key, value)
-        normalized.nil? ? branding.delete(key) : branding[key] = normalized
+    storage = nil
+    original_logo_key = current_company.brand_logo_storage_key
+    new_maskable = nil
+    previous_maskable_key = nil
+    adopted_maskable = false
+
+    if attributes.key?("primary_color") && original_logo_key.present? && current_company.brand_logo_variants_ready?
+      normalized_primary = normalize_branding_value("primary_color", attributes["primary_color"])
+      target_bg = TenantSubdomainRegistry.hex_color(normalized_primary)&.downcase || EmployeeEmails::Brand::FALLBACK_COLOR
+      if target_bg != current_company.brand_logo_maskable_bg
+        storage = TenantLogoStorageService.new
+        new_maskable = storage.regenerate_maskable!(company: current_company, background_color: target_bg)
       end
-      current_company.branding = branding
-      unless current_company.save
-        errors = current_company.errors.full_messages
-        raise ActiveRecord::Rollback
+    end
+
+    begin
+      current_company.with_lock do
+        revalidate_settings_write_access!
+        before = branding_values(current_company)
+        branding = current_company.branding.is_a?(Hash) ? current_company.branding.stringify_keys : {}
+        attributes.each do |key, value|
+          normalized = normalize_branding_value(key, value)
+          normalized.nil? ? branding.delete(key) : branding[key] = normalized
+        end
+        current_company.branding = branding
+        if new_maskable && current_company.brand_logo_storage_key == original_logo_key && current_company.brand_logo_variants_ready?
+          previous_maskable_key = current_company.brand_logo_variants["maskable_512"]
+          current_company.brand_logo_variants = current_company.brand_logo_variants.merge(
+            "maskable_512" => new_maskable[:key],
+            "maskable_bg" => new_maskable[:background_color]
+          )
+        end
+        unless current_company.save
+          errors = current_company.errors.full_messages
+          raise ActiveRecord::Rollback
+        end
+        record_settings_audit!("employee_app_settings#update_branding", before, branding_values(current_company))
+        adopted_maskable = new_maskable.present? && current_company.brand_logo_variants["maskable_512"] == new_maskable[:key]
       end
-      record_settings_audit!("employee_app_settings#update_branding", before, branding_values(current_company))
+    ensure
+      storage&.delete_object(new_maskable[:key]) if new_maskable && !adopted_maskable
+    end
+    if adopted_maskable && previous_maskable_key.present? && previous_maskable_key != new_maskable[:key]
+      storage.delete_object(previous_maskable_key)
     end
     return render json: { error: "Check the branding fields", details: errors }, status: :unprocessable_entity if errors
 
     render json: { data: settings_payload }
+  rescue TenantLogoStorageService::InvalidLogo => e
+    render json: { error: e.message }, status: :unprocessable_entity
   end
 
-  # POST logo (multipart `file`): replaces the logo. Every upload has its
-  # own storage key, so this request only ever deletes the exact object it
-  # replaced, after the change commits, or its own object if the save fails.
-  # A failed delete is logged and never undoes the save.
+  # POST logo (multipart `file`): replaces the logo and its generated icon
+  # variants. Every upload has its own storage prefix, so this request only
+  # ever deletes the exact objects it replaced, after the change commits, or
+  # its own objects if the save fails. A failed delete is logged and never
+  # undoes the save.
   def upload_logo
     skip_default_audit_log!
     storage = TenantLogoStorageService.new
     stored = storage.store!(company: current_company, file: params[:file])
     previous_key = nil
+    previous_variants = nil
     committed = false
     begin
       current_company.with_lock do
         revalidate_settings_write_access!
         before = logo_values(current_company)
         previous_key = current_company.brand_logo_storage_key
+        previous_variants = current_company.brand_logo_variants
         current_company.update!(stored)
         record_settings_audit!("employee_app_settings#upload_logo", before, logo_values(current_company))
       end
       committed = true
     ensure
-      storage.delete_object(stored[:brand_logo_storage_key]) unless committed
+      storage.delete_logo_objects(stored[:brand_logo_storage_key], stored[:brand_logo_variants]) unless committed
     end
-    storage.delete_object(previous_key) if previous_key
+    storage.delete_logo_objects(previous_key, previous_variants) if previous_key
 
     render json: { data: settings_payload }
   rescue TenantLogoStorageService::InvalidLogo => e
@@ -85,32 +122,44 @@ module EmployeeAppSettingsActions
   def remove_logo
     skip_default_audit_log!
     previous_key = nil
+    previous_variants = nil
     current_company.with_lock do
       revalidate_settings_write_access!
       before = logo_values(current_company)
       previous_key = current_company.brand_logo_storage_key
+      previous_variants = current_company.brand_logo_variants
       branding = current_company.branding.is_a?(Hash) ? current_company.branding.except("logo_url") : {}
       current_company.update!(brand_logo_storage_key: nil, brand_logo_content_type: nil, brand_logo_sha256: nil,
-                              brand_logo_byte_size: nil, branding: branding)
+                              brand_logo_byte_size: nil, brand_logo_variants: {}, branding: branding)
       record_settings_audit!("employee_app_settings#remove_logo", before, logo_values(current_company))
     end
-    TenantLogoStorageService.new.delete_object(previous_key) if previous_key
+    TenantLogoStorageService.new.delete_logo_objects(previous_key, previous_variants) if previous_key
 
     render json: { data: settings_payload }
   end
 
-  # GET logo: the stored logo for the settings preview, before the subdomain
-  # is on. Signed-in and company-scoped, unlike the public logo route.
+  # GET logo: the stored logo (or one of its generated PNG icon variants via
+  # ?variant=...) for the settings preview and client portal brand area, before
+  # the subdomain is on. Signed-in and company-scoped, unlike the public route.
   def logo
     # A logo isn't a document; viewing the preview isn't audited.
     skip_default_audit_log!
-    bytes = current_company.brand_logo_storage_key && TenantLogoStorageService.new.download(current_company)
+    variant = params[:variant].presence
+    if variant.present?
+      return head :not_found unless Company::BRAND_LOGO_VARIANTS.include?(variant)
+
+      bytes = TenantLogoStorageService.new.download_variant(current_company, variant)
+      content_type = "image/png"
+    else
+      bytes = current_company.brand_logo_storage_key && TenantLogoStorageService.new.download(current_company)
+      content_type = current_company.brand_logo_content_type
+    end
     return head :not_found unless bytes
 
     response.headers["Cache-Control"] = "private, no-store"
     response.headers["X-Content-Type-Options"] = "nosniff"
     response.headers["Content-Security-Policy"] = "default-src 'none'; style-src 'unsafe-inline'; sandbox"
-    send_data bytes, type: current_company.brand_logo_content_type, disposition: "inline"
+    send_data bytes, type: content_type, disposition: "inline"
   end
 
   # PUT help_contacts: replaces the whole list, in the order given.
@@ -227,7 +276,9 @@ module EmployeeAppSettingsActions
         logo: (company.brand_logo_digest && {
           content_type: company.brand_logo_content_type,
           byte_size: company.brand_logo_byte_size,
-          digest: company.brand_logo_digest
+          digest: company.brand_logo_digest,
+          variants_ready: company.brand_logo_variants_ready?,
+          maskable_bg: company.brand_logo_maskable_bg
         }),
         external_logo_url: TenantSubdomainRegistry.https_url(branding["logo_url"])
       },

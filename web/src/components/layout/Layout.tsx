@@ -8,6 +8,7 @@ import { CommandPalette } from './CommandPalette';
 import { FinanceWriteNotice } from '@/components/finance/FinanceWriteNotice';
 import { canWriteCompany, companyReadOnlyMessage } from '@/lib/company-write-access';
 import { ViewOnlyNotice } from '@/components/client-portal/ViewOnlyNotice';
+import { useClientBrandLogo } from '@/hooks/useClientBrandLogo';
 import { useAuth } from '@/contexts/AuthContext';
 import { useCompany } from '@/contexts/CompanyContext';
 
@@ -33,6 +34,13 @@ export function Layout() {
   const { activeCompany, activeCompanyId, activeOrganizationName, activeOrganizationId } = useCompany();
   const { user, isAdmin, isClientViewer } = useAuth();
   const isClient = user?.role === 'client';
+  const clientLogoUrl = useClientBrandLogo(activeCompany, isClient);
+  const [clientLogoFailed, setClientLogoFailed] = useState(false);
+  useEffect(() => {
+    setClientLogoFailed(false);
+  }, [clientLogoUrl, activeCompanyId]);
+  const showClientBrand = isClient && Boolean(clientLogoUrl) && !clientLogoFailed;
+  const clientBrandName = activeCompany?.brand_display_name || activeCompany?.name || 'Cornerstone Payroll';
   const location = useLocation();
   const financePage = location.pathname.startsWith('/tools/finance') || location.pathname.startsWith('/tools/invoices') || location.pathname.startsWith('/tools/expenses');
   const pathname = location.pathname.replace(/\/$/, '').toLowerCase();
@@ -176,12 +184,34 @@ export function Layout() {
           >
             <Menu className="h-5 w-5" />
           </button>
-          <div className="min-w-0 text-center">
-            <p className="text-sm font-semibold tracking-tight text-neutral-900">{isClient ? 'Cornerstone Payroll · Client Portal' : 'Cornerstone Payroll'}</p>
-            {!organizationWide && <div className="flex items-center justify-center gap-1.5">
-              <p className="truncate text-xs font-medium text-primary-700">{financePage ? activeOrganizationName || 'Finance workspace' : activeCompany?.name || 'Payroll workspace'}</p>
-              {!financePage && activeCompany?.demo && <DemoBadge />}
-            </div>}
+          <div className="flex min-w-0 items-center justify-center gap-2.5">
+            {showClientBrand && clientLogoUrl && (
+              <span className="flex h-8 w-8 shrink-0 items-center justify-center overflow-hidden rounded-lg border border-neutral-200 bg-white p-0.5 shadow-xs">
+                <img
+                  src={clientLogoUrl}
+                  alt=""
+                  className="h-full w-full object-contain"
+                  onError={() => setClientLogoFailed(true)}
+                />
+              </span>
+            )}
+            <div className="min-w-0 text-center">
+              <p className="truncate text-sm font-semibold tracking-tight text-neutral-900">
+                {showClientBrand
+                  ? clientBrandName
+                  : (isClient ? 'Cornerstone Payroll · Client Portal' : 'Cornerstone Payroll')}
+              </p>
+              {!organizationWide && <div className="flex items-center justify-center gap-1.5">
+                <p className="truncate text-xs font-medium text-primary-700">
+                  {financePage
+                    ? activeOrganizationName || 'Finance workspace'
+                    : showClientBrand
+                      ? 'Client portal'
+                      : activeCompany?.name || 'Payroll workspace'}
+                </p>
+                {!financePage && activeCompany?.demo && <DemoBadge />}
+              </div>}
+            </div>
           </div>
           <div className="h-11 w-11" />
         </div>

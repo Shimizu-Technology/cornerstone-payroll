@@ -395,6 +395,7 @@ class Company < ApplicationRecord
   end
 
   BRAND_LOGO_EXTENSIONS = { "image/png" => "png", "image/webp" => "webp" }.freeze
+  BRAND_LOGO_VARIANTS = TenantLogoVariantGenerator::VARIANT_NAMES
 
   # The first 16 hex characters of the uploaded logo's SHA-256. Public logo
   # URLs carry it, so a replaced logo gets a new address.
@@ -404,6 +405,28 @@ class Company < ApplicationRecord
 
   def brand_logo_extension
     BRAND_LOGO_EXTENSIONS[brand_logo_content_type]
+  end
+
+  def brand_maskable_background_color
+    primary = branding.is_a?(Hash) ? branding["primary_color"] : nil
+    TenantSubdomainRegistry.hex_color(primary)&.downcase || EmployeeEmails::Brand::FALLBACK_COLOR
+  end
+
+  def brand_logo_variants_ready?
+    return false unless brand_logo_digest.present? && brand_logo_variants.is_a?(Hash)
+
+    BRAND_LOGO_VARIANTS.all? { |name| brand_logo_variants[name].present? }
+  end
+
+  def brand_logo_maskable_bg
+    stored = brand_logo_variants.is_a?(Hash) ? brand_logo_variants["maskable_bg"] : nil
+    TenantSubdomainRegistry.hex_color(stored)&.downcase || brand_maskable_background_color
+  end
+
+  def brand_logo_variant_keys
+    return [] unless brand_logo_variants.is_a?(Hash)
+
+    BRAND_LOGO_VARIANTS.filter_map { |name| brand_logo_variants[name].presence }
   end
 
   private

@@ -123,11 +123,11 @@ describe('EmployeeAppSettings', () => {
     expect(screen.getByText('Without a brand color, the app uses Cornerstone Payroll blue.')).toBeTruthy();
   });
 
-  it('refuses an SVG before uploading and recommends a square PNG or WebP', async () => {
+  it('refuses an SVG before uploading and explains automatic non-square icon padding', async () => {
     const user = userEvent.setup({ applyAccept: false });
     renderPage();
     await screen.findByText('Help contacts not set up');
-    expect(screen.getByText(/Square, at least 512×512, works best/)).toBeTruthy();
+    expect(screen.getByText(/At least 512×512 works best; non-square logos are centered and padded automatically/)).toBeTruthy();
 
     await user.upload(screen.getByLabelText('Logo file'), new File(['<svg/>'], 'logo.svg', { type: 'image/svg+xml' }));
 
@@ -279,7 +279,53 @@ describe('EmployeeAppSettings', () => {
     expect(screen.getByRole('img', { name: 'Home Screen icon labeled Example Grill' })).toBeTruthy();
   });
 
-  it('colors the Home Screen icon preview with the brand color and explains non-square logo behavior', async () => {
+  it('shows generated Home Screen and Android maskable previews for uploaded logos', async () => {
+    const createObjectURL = vi.spyOn(URL, 'createObjectURL').mockImplementation(() => `blob:variant-${Math.random()}`);
+    const revokeObjectURL = vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => undefined);
+    mocks.logo.mockResolvedValue(new Blob(['png'], { type: 'image/png' }));
+    mocks.get.mockResolvedValue({
+      data: settings({
+        branding: {
+          ...settings().branding,
+          primary_color: '#1F4E5F',
+          logo: {
+            content_type: 'image/png',
+            byte_size: 900,
+            digest: 'abc1234567890def',
+            variants_ready: true,
+            maskable_bg: '#1f4e5f',
+          },
+        },
+      }),
+    });
+    renderPage();
+    await screen.findByText('Help contacts not set up');
+
+    await waitFor(() => {
+      expect(mocks.logo).toHaveBeenCalledWith(6);
+      expect(mocks.logo).toHaveBeenCalledWith(6, 'apple_touch_180');
+      expect(mocks.logo).toHaveBeenCalledWith(6, 'maskable_512');
+    });
+
+    const homeTile = screen.getByRole('img', { name: 'Home Screen icon labeled Example Grill LLC' });
+    const maskableTile = screen.getByRole('img', { name: 'Android maskable icon crop for Example Grill LLC' });
+    await waitFor(() => {
+      expect(homeTile.querySelector('img')).toBeTruthy();
+      expect(maskableTile.querySelector('img')).toBeTruthy();
+    });
+
+    // Non-square uploaded logos no longer warn that the Home Screen falls back to an initial.
+    const logoImg = await screen.findByAltText('Example Grill LLC logo') as HTMLImageElement;
+    Object.defineProperty(logoImg, 'naturalWidth', { value: 600 });
+    Object.defineProperty(logoImg, 'naturalHeight', { value: 300 });
+    fireEvent.load(logoImg);
+    expect(screen.queryByText(/uses your initial instead/)).toBeNull();
+
+    createObjectURL.mockRestore();
+    revokeObjectURL.mockRestore();
+  });
+
+  it('colors the Home Screen icon preview with the brand color and explains legacy non-square external links', async () => {
     mocks.get.mockResolvedValue({
       data: settings({
         branding: {
@@ -297,7 +343,7 @@ describe('EmployeeAppSettings', () => {
     Object.defineProperty(logoImg, 'naturalHeight', { value: 300 });
     fireEvent.load(logoImg);
 
-    expect(screen.getByText(/while the Home Screen icon uses your initial instead/)).toBeTruthy();
+    expect(screen.getByText(/Upload the logo file here so phone Home Screen icons can be generated for it/)).toBeTruthy();
     const iconTile = screen.getByRole('img', { name: 'Home Screen icon labeled Example Grill LLC' }).querySelector('span');
     expect(iconTile?.style.background).toBe('rgb(31, 78, 95)');
     expect(iconTile?.style.color).toBe('rgb(255, 255, 255)');

@@ -213,7 +213,7 @@ RSpec.describe "Employee app branding and Help contacts", type: :request do
       expect(response.body).not_to include("Jordan Example")
       expect(response.headers["Cache-Control"]).to include("no-store")
 
-      post client_path("/logo"), params: { file: logo_upload(webp_logo, filename: "logo.webp", content_type: "image/webp") }, headers: headers_for(company_a)
+      post client_path("/logo"), params: { file: logo_upload(brand_logo_fixture("lossless.webp"), filename: "logo.webp", content_type: "image/webp") }, headers: headers_for(company_a)
       expect(response).to have_http_status(:ok)
       expect(company_a.reload.brand_logo_content_type).to eq("image/webp")
       expect(R2StorageService.new.exists?(first_key)).to be(false)
@@ -221,6 +221,8 @@ RSpec.describe "Employee app branding and Help contacts", type: :request do
       delete client_path("/logo"), headers: headers_for(company_a)
       expect(response).to have_http_status(:ok)
       expect(company_a.reload.brand_logo_storage_key).to be_nil
+      expect(company_a.brand_logo_variants).to eq({})
+      expect(stored_files).to be_empty
       expect(AuditLog.where(action: "employee_app_settings#remove_logo").count).to eq(1)
     end
 
@@ -269,17 +271,63 @@ RSpec.describe "Employee app branding and Help contacts", type: :request do
       expect(response).to have_http_status(:forbidden)
       expect(company_a.reload.brand_logo_storage_key).to eq(saved_key)
       expect(TenantLogoStorageService.new.download(company_a)).to be_present
-      expect(stored_files.size).to eq(1)
+      expect(stored_files.size).to eq(1 + Company::BRAND_LOGO_VARIANTS.size)
     end
 
     it "keeps the save when deleting the replaced object fails" do
       post client_path("/logo"), params: { file: logo_upload(png_logo) }, headers: headers_for(company_a)
       allow_any_instance_of(R2StorageService).to receive(:delete).and_raise(R2StorageService::UploadError, "R2 down")
 
-      post client_path("/logo"), params: { file: logo_upload(webp_logo, filename: "logo.webp", content_type: "image/webp") }, headers: headers_for(company_a)
+      post client_path("/logo"), params: { file: logo_upload(brand_logo_fixture("lossless.webp"), filename: "logo.webp", content_type: "image/webp") }, headers: headers_for(company_a)
 
       expect(response).to have_http_status(:ok)
       expect(company_a.reload.brand_logo_content_type).to eq("image/webp")
+    end
+
+    it "serves authenticated logo and icon variants even when the subdomain is off, including to client viewers" do
+      post client_path("/logo"), params: { file: logo_upload(png_logo(width: 160, height: 80)) }, headers: headers_for(company_a)
+      expect(response).to have_http_status(:ok)
+      expect(response.parsed_body.dig("data", "branding", "logo", "variants_ready")).to be(true)
+
+      viewer = create(:user, company: company_a, organization: organization, role: "client", client_access_level: "viewer")
+      CompanyAssignment.create!(user: viewer, company: company_a)
+      act_as(viewer)
+
+      get client_path("/logo"), headers: headers_for(company_a)
+      expect(response).to have_http_status(:ok)
+
+      get client_path("/logo"), params: { variant: "apple_touch_180" }, headers: headers_for(company_a)
+      expect(response).to have_http_status(:ok)
+      expect(response.media_type).to eq("image/png")
+      expect(Vips::Image.new_from_buffer(response.body, "").size).to eq([ 180, 180 ])
+
+      get client_path("/logo"), params: { variant: "maskable_512" }, headers: headers_for(company_a)
+      expect(response).to have_http_status(:ok)
+      expect(Vips::Image.new_from_buffer(response.body, "").size).to eq([ 512, 512 ])
+
+      get client_path("/logo"), params: { variant: "unknown_variant" }, headers: headers_for(company_a)
+      expect(response).to have_http_status(:not_found)
+
+      # Companies list exposes safe brand metadata (digest + display name) without storage keys.
+      get "/api/v1/companies"
+      expect(response).to have_http_status(:ok)
+      entry = response.parsed_body["companies"].find { |c| c["id"] == company_a.id }
+      expect(entry["brand_logo_digest"]).to eq(company_a.reload.brand_logo_digest)
+      expect(response.body).not_to include(company_a.brand_logo_storage_key)
+    end
+
+    it "regenerates maskable_512 and deletes the old maskable object when primary_color changes" do
+      post client_path("/logo"), params: { file: logo_upload(png_logo) }, headers: headers_for(company_a)
+      old_maskable_key = company_a.reload.brand_logo_variants.fetch("maskable_512")
+
+      patch client_path("/branding"), params: { branding: { primary_color: "#214F44" } }, headers: headers_for(company_a), as: :json
+      expect(response).to have_http_status(:ok)
+      company_a.reload
+      new_maskable_key = company_a.brand_logo_variants.fetch("maskable_512")
+      expect(new_maskable_key).not_to eq(old_maskable_key)
+      expect(company_a.brand_logo_maskable_bg).to eq("#214f44")
+      expect(R2StorageService.new.exists?(old_maskable_key)).to be(false)
+      expect(R2StorageService.new.exists?(new_maskable_key)).to be(true)
     end
 
     it "refuses a request body over 1.5 MB before parsing it" do
@@ -396,15 +444,90 @@ RSpec.describe "Employee app branding and Help contacts", type: :request do
 
       body = response.parsed_body
       digest = company_a.reload.brand_logo_digest
+      base = "http://www.example.com/api/v1/public/tenant_branding/icons/example-grill"
       expect(body).to eq(
         "name" => "Example Grill", "app_name" => "Grill Pay", "primary_color" => "#1898cf", "accent_color" => nil,
         "logo_url" => "http://www.example.com/api/v1/public/tenant_branding/logo/example-grill/#{digest}.png",
+        "icons" => {
+          "apple_touch_180" => "#{base}/#{digest}-apple-touch-180.png",
+          "icon_192" => "#{base}/#{digest}-icon-192.png",
+          "icon_512" => "#{base}/#{digest}-icon-512.png",
+          "maskable_512" => "#{base}/#{digest}-1898cf-maskable-512.png",
+          "favicon_32" => "#{base}/#{digest}-favicon-32.png",
+          "favicon_48" => "#{base}/#{digest}-favicon-48.png"
+        },
         "main_phone" => "671-555-0100", "demo" => false
       )
       raw = response.body
       [ "Avery Example", "avery@example.test", "671-555-0111", "General manager", company_a.brand_logo_storage_key,
         company_a.brand_logo_sha256, "tenant-brand" ].each do |secret|
         expect(raw).not_to include(secret)
+      end
+    end
+
+    it "serves a valid per-company web app manifest and all six content-addressed PNG icons" do
+      digest = company_a.reload.brand_logo_digest
+      base = "http://www.example.com/api/v1/public/tenant_branding/icons/example-grill"
+
+      [
+        "/api/v1/public/tenant_branding/manifest/example-grill.webmanifest",
+        "/api/v1/public/tenant_branding/manifest?host=example-grill.shimizu-technology.com"
+      ].each do |manifest_url|
+        get manifest_url
+        expect(response).to have_http_status(:ok)
+        expect(response.media_type).to eq("application/manifest+json")
+        expect(response.headers["Cache-Control"]).to eq("no-store")
+        expect(JSON.parse(response.body)).to eq(
+          "id" => "https://example-grill.shimizu-technology.com/",
+          "name" => "Example Grill",
+          "short_name" => "Grill Pay",
+          "start_url" => "https://example-grill.shimizu-technology.com/",
+          "scope" => "https://example-grill.shimizu-technology.com/",
+          "display" => "standalone",
+          "theme_color" => "#ffffff",
+          "background_color" => "#ffffff",
+          "icons" => [
+            { "src" => "#{base}/#{digest}-icon-192.png", "sizes" => "192x192", "type" => "image/png", "purpose" => "any" },
+            { "src" => "#{base}/#{digest}-icon-512.png", "sizes" => "512x512", "type" => "image/png", "purpose" => "any" },
+            { "src" => "#{base}/#{digest}-1898cf-maskable-512.png", "sizes" => "512x512", "type" => "image/png", "purpose" => "maskable" }
+          ]
+        )
+      end
+
+      [
+        [ "#{digest}-apple-touch-180.png", [ 180, 180 ] ],
+        [ "#{digest}-icon-192.png", [ 192, 192 ] ],
+        [ "#{digest}-icon-512.png", [ 512, 512 ] ],
+        [ "#{digest}-1898cf-maskable-512.png", [ 512, 512 ] ],
+        [ "#{digest}-favicon-32.png", [ 32, 32 ] ],
+        [ "#{digest}-favicon-48.png", [ 48, 48 ] ]
+      ].each do |file, expected_size|
+        get "/api/v1/public/tenant_branding/icons/example-grill/#{file}"
+        expect(response).to have_http_status(:ok), file
+        expect(response.media_type).to eq("image/png")
+        expect(response.headers["Cache-Control"].split(", ")).to match_array(%w[public max-age=31536000 immutable])
+        expect(response.headers["Cross-Origin-Resource-Policy"]).to eq("cross-origin")
+        expect(Vips::Image.new_from_buffer(response.body, "").size).to eq(expected_size)
+      end
+
+      # When proxied from a tenant frontend host (Netlify / Caddy), X-Forwarded-Host
+      # must not redirect manifest icon URLs away from the API origin.
+      get "/api/v1/public/tenant_branding/manifest/example-grill.webmanifest",
+          headers: { "Host" => "employee-api.shimizu-technology.com", "X-Forwarded-Host" => "example-grill.shimizu-technology.com" }
+      expect(response).to have_http_status(:ok)
+      proxied_icons = JSON.parse(response.body).fetch("icons")
+      expect(proxied_icons).to all(include("src" => start_with("http://employee-api.shimizu-technology.com/api/v1/public/tenant_branding/icons/example-grill/")))
+
+      # Wrong maskable color hex, wrong digest, or cross-company slug all 404.
+      company_b.update!(subdomain_slug: "other-kitchen")
+      enable_subdomain(company_b)
+      [
+        "/api/v1/public/tenant_branding/icons/example-grill/#{digest}-ffffff-maskable-512.png",
+        "/api/v1/public/tenant_branding/icons/example-grill/#{'0' * 16}-icon-192.png",
+        "/api/v1/public/tenant_branding/icons/other-kitchen/#{digest}-icon-192.png"
+      ].each do |bad_url|
+        get bad_url
+        expect(response).to have_http_status(:not_found), bad_url
       end
     end
 
@@ -432,13 +555,18 @@ RSpec.describe "Employee app branding and Help contacts", type: :request do
       expect(response).to have_http_status(:not_found)
     end
 
-    it "stops serving the logo once the subdomain is off" do
+    it "stops serving the logo, icons and manifest once the subdomain is off" do
       digest = company_a.reload.brand_logo_digest
       company_a.client_operating_profiles.update_all(options: { subdomain_enabled: false })
       TenantSubdomainRegistry.invalidate!
 
       get "/api/v1/public/tenant_branding/logo/example-grill/#{digest}.png"
       expect(response).to have_http_status(:not_found)
+      get "/api/v1/public/tenant_branding/icons/example-grill/#{digest}-icon-192.png"
+      expect(response).to have_http_status(:not_found)
+      get "/api/v1/public/tenant_branding/manifest/example-grill.webmanifest"
+      expect(response).to have_http_status(:not_found)
+      expect(response.body).to be_empty
     end
   end
 end

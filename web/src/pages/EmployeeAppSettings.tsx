@@ -166,34 +166,75 @@ function ColorResult({ primary, accent }: { primary: string; accent: string }): 
   );
 }
 
-function HomeScreenIcon({ logoUrl, label, fallbackLetter, primaryColor, isSquareLogo }: {
+function HomeScreenIconPreviews({
+  logoUrl,
+  appleTouchUrl,
+  maskableUrl,
+  hasUploadedLogo,
+  label,
+  fallbackLetter,
+  primaryColor,
+  savedMaskableBg,
+  isSquareLogo,
+}: {
   logoUrl: string | null;
+  appleTouchUrl: string | null;
+  maskableUrl: string | null;
+  hasUploadedLogo: boolean;
   label: string;
   fallbackLetter: string;
   primaryColor: string | null;
+  savedMaskableBg: string | null;
   isSquareLogo: boolean;
 }): ReactElement {
   const roles = brandRoles(primaryColor, null);
   const { accent, ink } = accentPair(roles.decoration);
-  const showLogo = Boolean(logoUrl && isSquareLogo);
+  const maskableBg = primaryColor ? primaryColor.toLowerCase() : roles.decoration;
+  const useGeneratedHome = Boolean(appleTouchUrl);
+  const useFallbackLogoHome = !useGeneratedHome && Boolean(logoUrl && (hasUploadedLogo || isSquareLogo));
+  const useGeneratedMaskable = Boolean(maskableUrl && savedMaskableBg && maskableBg === savedMaskableBg.toLowerCase());
+  const useLiveLogoMaskable = !useGeneratedMaskable && Boolean(logoUrl && (hasUploadedLogo || isSquareLogo));
+
   return (
-    <div className="flex w-20 flex-col items-center gap-1.5" aria-label={`Home Screen icon labeled ${label}`} role="img">
-      <span
-        className="grid size-16 place-items-center overflow-hidden rounded-[18px] border border-neutral-200 shadow-sm"
-        style={showLogo ? { background: '#ffffff' } : { background: accent, color: ink }}
-      >
-        {showLogo && logoUrl
-          ? <img src={logoUrl} alt="" className="size-full object-cover" />
-          : <span className="text-2xl font-bold">{fallbackLetter}</span>}
-      </span>
-      <span className="w-full truncate text-center text-xs text-neutral-800">{label}</span>
+    <div className="flex flex-wrap items-start gap-6">
+      <div className="flex w-20 flex-col items-center gap-1.5" aria-label={`Home Screen icon labeled ${label}`} role="img">
+        <span
+          className="grid size-16 place-items-center overflow-hidden rounded-[18px] border border-neutral-200 shadow-sm"
+          style={useGeneratedHome || useFallbackLogoHome ? { background: '#ffffff' } : { background: accent, color: ink }}
+        >
+          {useGeneratedHome && appleTouchUrl ? (
+            <img src={appleTouchUrl} alt="" className="size-full object-cover" />
+          ) : useFallbackLogoHome && logoUrl ? (
+            <img src={logoUrl} alt="" className="size-[82%] object-contain" />
+          ) : (
+            <span className="text-2xl font-bold">{fallbackLetter}</span>
+          )}
+        </span>
+        <span className="w-full truncate text-center text-xs text-neutral-800">{label}</span>
+      </div>
+
+      <div className="flex w-24 flex-col items-center gap-1.5" aria-label={`Android maskable icon crop for ${label}`} role="img">
+        <span
+          className="grid size-16 place-items-center overflow-hidden rounded-full border border-neutral-200 shadow-sm"
+          style={useGeneratedMaskable ? { background: maskableBg } : useLiveLogoMaskable ? { background: maskableBg } : { background: accent, color: ink }}
+        >
+          {useGeneratedMaskable && maskableUrl ? (
+            <img src={maskableUrl} alt="" className="size-full object-cover" />
+          ) : useLiveLogoMaskable && logoUrl ? (
+            <img src={logoUrl} alt="" className="size-[56%] object-contain" />
+          ) : (
+            <span className="text-2xl font-bold">{fallbackLetter}</span>
+          )}
+        </span>
+        <span className="w-full truncate text-center text-xs text-neutral-600">Android mask</span>
+      </div>
     </div>
   );
 }
 
 export function EmployeeAppSettings(): ReactElement {
   const { user, isLoading: authLoading } = useAuth();
-  const { activeCompany, activeCompanyId, loading: companyLoading } = useCompany();
+  const { activeCompany, activeCompanyId, loading: companyLoading, refreshCompanies } = useCompany();
   const isClient = user?.role === 'client';
   const hasClientAdministration = useSelectedCompanyCapability('manage_client_administration');
   const api = useMemo(() => employeeAppSettingsApi(isClient ? 'client' : 'staff'), [isClient]);
@@ -207,6 +248,8 @@ export function EmployeeAppSettings(): ReactElement {
   const [drafts, setDrafts] = useState<HelpContactDraft[]>([]);
   const [savedDrafts, setSavedDrafts] = useState<string>('[]');
   const [logoUrl, setLogoUrl] = useState<string | null>(null);
+  const [appleTouchUrl, setAppleTouchUrl] = useState<string | null>(null);
+  const [maskableUrl, setMaskableUrl] = useState<string | null>(null);
   const [brandingStatus, setBrandingStatus] = useState<{ tone: 'success' | 'error'; message: string } | null>(null);
   const [contactsStatus, setContactsStatus] = useState<{ tone: 'success' | 'error'; message: string } | null>(null);
   const [logoStatus, setLogoStatus] = useState<{ tone: 'success' | 'error'; message: string } | null>(null);
@@ -244,9 +287,11 @@ export function EmployeeAppSettings(): ReactElement {
     return () => { requestRef.current += 1; };
   }, [activeCompanyId, api, applySettings, canOpen, companyReady]);
 
-  // The saved logo comes from a signed-in request, so the preview can show it
-  // before the client's subdomain is on.
+  // The saved logo and generated icon variants come from signed-in requests,
+  // so previews work before the client's subdomain is on.
   const logoDigest = settings?.branding.logo?.digest ?? null;
+  const variantsReady = settings?.branding.logo?.variants_ready === true;
+  const savedMaskableBg = settings?.branding.logo?.maskable_bg ?? null;
   const externalLogo = settings?.branding.external_logo_url ?? null;
   const settingsCompanyId = settings?.company_id ?? null;
   useEffect(() => {
@@ -270,6 +315,36 @@ export function EmployeeAppSettings(): ReactElement {
     };
   }, [api, externalLogo, logoDigest, settingsCompanyId]);
 
+  useEffect(() => {
+    if (!logoDigest || !variantsReady || settingsCompanyId == null) {
+      setAppleTouchUrl(null);
+      setMaskableUrl(null);
+      return undefined;
+    }
+    const created: string[] = [];
+    let cancelled = false;
+    api.logo(settingsCompanyId, 'apple_touch_180')
+      .then((blob) => {
+        if (cancelled) return;
+        const url = URL.createObjectURL(blob);
+        created.push(url);
+        setAppleTouchUrl(url);
+      })
+      .catch(() => { if (!cancelled) setAppleTouchUrl(null); });
+    api.logo(settingsCompanyId, 'maskable_512')
+      .then((blob) => {
+        if (cancelled) return;
+        const url = URL.createObjectURL(blob);
+        created.push(url);
+        setMaskableUrl(url);
+      })
+      .catch(() => { if (!cancelled) setMaskableUrl(null); });
+    return () => {
+      cancelled = true;
+      created.forEach((url) => URL.revokeObjectURL(url));
+    };
+  }, [api, logoDigest, savedMaskableBg, settingsCompanyId, variantsReady]);
+
   if (!authLoading && !companyLoading && !canOpen) return <Navigate to="/app" replace />;
 
   const companyName = settings?.company_name ?? activeCompany?.name ?? 'this company';
@@ -285,11 +360,12 @@ export function EmployeeAppSettings(): ReactElement {
   // Fields lock while a save is in flight, so its response can't discard
   // edits made after Save was clicked.
   const brandingLocked = !canEdit || savingBranding;
+  const hasUploadedLogo = Boolean(settings?.branding.logo);
   const hasLogo = !!(settings?.branding.logo || settings?.branding.external_logo_url);
   const isSquareLogo = !logoSize || logoSize.width === logoSize.height;
   const logoWarning = logoSize && hasLogo
-    ? (logoSize.width !== logoSize.height
-      ? `This logo isn't square (${logoSize.width}×${logoSize.height}). It still appears inside the app, while the Home Screen icon uses your initial instead. Upload a square logo to use it on the Home Screen.`
+    ? (!hasUploadedLogo && logoSize.width !== logoSize.height
+      ? `This logo uses an external link that isn't square (${logoSize.width}×${logoSize.height}). Upload the logo file here so phone Home Screen icons can be generated for it.`
       : Math.min(logoSize.width, logoSize.height) < SMALL_EDGE
         ? `This logo is ${logoSize.width}×${logoSize.height} pixels, so it may look blurry as a Home Screen icon. Use one at least ${RECOMMENDED_EDGE}×${RECOMMENDED_EDGE} if you can.`
         : null)
@@ -312,6 +388,7 @@ export function EmployeeAppSettings(): ReactElement {
         app_name: form.app_name.trim(),
       });
       applySettings(response.data, { resetContacts: false });
+      void refreshCompanies?.();
       setBrandingStatus({ tone: 'success', message: 'Saved. Employees see the new look the next time they open the app.' });
     } catch (caught) {
       setBrandingStatus({ tone: 'error', message: errorMessage(caught, "The branding wasn't saved. Try again.") });
@@ -339,6 +416,7 @@ export function EmployeeAppSettings(): ReactElement {
     try {
       const response = await api.uploadLogo(activeCompanyId, file);
       applySettings(response.data, { resetForm: false, resetContacts: false });
+      void refreshCompanies?.();
       setLogoStatus({ tone: 'success', message: 'Logo saved.' });
     } catch (caught) {
       setLogoStatus({ tone: 'error', message: errorMessage(caught, "The logo wasn't saved. Try again.") });
@@ -354,6 +432,7 @@ export function EmployeeAppSettings(): ReactElement {
     try {
       const response = await api.removeLogo(activeCompanyId);
       applySettings(response.data, { resetForm: false, resetContacts: false });
+      void refreshCompanies?.();
       setLogoStatus({ tone: 'success', message: 'Logo removed. Employees see the first letter of the name instead.' });
     } catch (caught) {
       setLogoStatus({ tone: 'error', message: errorMessage(caught, "The logo wasn't removed. Try again.") });
@@ -446,15 +525,21 @@ export function EmployeeAppSettings(): ReactElement {
                           onChange={(event) => updateForm({ app_name: event.target.value })} />
                       </div>
                     </div>
-                    <div className="flex flex-wrap items-end gap-6">
-                      <HomeScreenIcon
+                    <div className="flex flex-wrap items-center gap-6">
+                      <HomeScreenIconPreviews
                         logoUrl={logoUrl}
+                        appleTouchUrl={appleTouchUrl}
+                        maskableUrl={maskableUrl}
+                        hasUploadedLogo={hasUploadedLogo}
                         label={homeScreenName}
                         fallbackLetter={displayName.match(/[\p{L}\p{N}]/u)?.[0]?.toUpperCase() ?? 'C'}
                         primaryColor={isHexColor(form.primary_color) ? form.primary_color : null}
+                        savedMaskableBg={savedMaskableBg}
                         isSquareLogo={isSquareLogo}
                       />
-                      <p className="max-w-sm text-sm text-neutral-600">How the app icon and its name look on a phone’s Home Screen.</p>
+                      <p className="max-w-sm text-sm text-neutral-600">
+                        How the app icon looks on iPhone and Android Home Screens, including the circular adaptive mask crop.
+                      </p>
                     </div>
 
                     <section aria-labelledby="logo-heading" className="space-y-3 border-t border-neutral-200 pt-5">
@@ -476,7 +561,7 @@ export function EmployeeAppSettings(): ReactElement {
                               <Button type="button" variant="ghost" disabled={!canEdit || logoBusy} onClick={() => void removeLogo()}>Remove</Button>
                             )}
                           </div>
-                          <p className="text-xs text-neutral-600">PNG or WebP, up to 1 MB. Square, at least 512×512, works best for the Home Screen icon.</p>
+                          <p className="text-xs text-neutral-600">PNG or WebP, up to 1 MB. At least 512×512 works best; non-square logos are centered and padded automatically for phone icons.</p>
                         </div>
                         <input ref={fileRef} type="file" accept={LOGO_ACCEPT} className="sr-only" tabIndex={-1} aria-label="Logo file"
                           onChange={(event) => void chooseLogo(event)} />

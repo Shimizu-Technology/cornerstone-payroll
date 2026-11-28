@@ -94,6 +94,10 @@ jobs:
           ruby-version: .ruby-version
           bundler-cache: true
           working-directory: api
+      - name: Install libvips for logo variant generation
+        run: |
+          "$GITHUB_WORKSPACE/.github/scripts/apt-refresh.sh"
+          sudo apt-get install -y --no-install-recommends libvips-tools
       - uses: actions/cache/restore@v4
         with:
           path: tmp/quality-rspec/timings.json
@@ -265,6 +269,7 @@ jobs:
       - name: Install Playwright Chromium
         run: |
           "$GITHUB_WORKSPACE/.github/scripts/apt-refresh.sh"
+          sudo apt-get install -y --no-install-recommends libvips-tools
           npx playwright install --with-deps chromium
         working-directory: web
       - run: npm run test:e2e:release
