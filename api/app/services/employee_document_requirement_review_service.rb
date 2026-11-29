@@ -2,6 +2,7 @@
 
 class EmployeeDocumentRequirementReviewService
   class Error < StandardError; end
+  class Forbidden < Error; end
   REVIEWED_STATUSES = %w[verified rejected waived].freeze
   UPDATABLE_STATUSES = %w[received verified rejected waived].freeze
 
@@ -14,21 +15,25 @@ class EmployeeDocumentRequirementReviewService
   def call!
     status = attributes[:status].to_s
     raise Error, "Choose a supported readiness status" unless status.in?(UPDATABLE_STATUSES)
-    if REVIEWED_STATUSES.include?(status) && !StaffRolePolicy.allowed?(actor, :manage_client_configuration, company: requirement.company)
-      raise Error, "Manager or administrator access required for reviewed outcomes"
-    end
     raise Error, "Include the current checklist version" if attributes[:lock_version].blank?
 
     ApplicationRecord.transaction do
-      Company.lock.find(requirement.company_id)
+      company = Company.lock.find(requirement.company_id)
       requirement.lock!
+
+      capability = :manage_client_configuration if status.in?(REVIEWED_STATUSES) || requirement.status.in?(REVIEWED_STATUSES)
+      if capability && !StaffRolePolicy.allowed?(actor, capability, company: company)
+        raise Forbidden, "Manager or administrator access required to change a reviewed outcome"
+      end
+      unless TestWorkspaceAccessPolicy.allowed?(user: actor, company: company, request_method: "PATCH", capability: capability)
+        raise Forbidden, "Your test workspace access does not allow this action"
+      end
+      yield company, capability if block_given?
+
       unless requirement.lock_version == Integer(attributes[:lock_version], exception: false)
         raise ActiveRecord::StaleObjectError.new(requirement, "update")
       end
 
-      if (REVIEWED_STATUSES.include?(status) || REVIEWED_STATUSES.include?(requirement.status)) && !StaffRolePolicy.allowed?(actor, :manage_client_configuration, company: requirement.company)
-        raise Error, "Manager or administrator access required to change a reviewed outcome"
-      end
       document = selected_document
       review_note = attributes[:review_note].to_s.strip.presence
       if REVIEWED_STATUSES.include?(status) && review_note.blank?
