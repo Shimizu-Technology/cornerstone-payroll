@@ -48,6 +48,9 @@ module ClientOperatingProfiles
     def classify
       return [ "workforce_suite", "connected_app", nil ] if active_aire_source?
 
+      primary_source = company.portal_submittable_intake_descriptor&.key
+      return [ "payroll_portals", "intake_adapter", primary_source ] if primary_source
+
       sources = Array(company.payroll_intake_source_types).map(&:to_s)
       return [ "payroll_portals", "intake_adapter", "mosa_revel" ] if sources.include?("mosa_revel")
       return [ "payroll_portals", "intake_adapter", "cornerstone_workbook" ] if sources.include?("cornerstone_workbook")

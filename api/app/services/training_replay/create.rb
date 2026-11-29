@@ -106,6 +106,7 @@ module TrainingReplay
         },
         auto_create_fit_check: false,
         payroll_intake_source_types: source_company.payroll_intake_source_types,
+        payroll_intake_primary_portal_source: source_company.payroll_intake_primary_portal_source,
         payroll_intake_settings: source_company.payroll_intake_settings
       ))
     end

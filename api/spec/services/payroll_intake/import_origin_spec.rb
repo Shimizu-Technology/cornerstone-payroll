@@ -230,7 +230,7 @@ RSpec.describe "Track C B3 import_origin" do
       expect(origin).to include(
         "adapter_key" => "mosa_revel",
         "parser_version" => "mosa_revel:v1",
-        "descriptor_version" => "mosa_revel:v1",
+        "descriptor_version" => "mosa_revel:v2",
         "extraction" => "deterministic",
         "channel" => "portal_revision",
         "package_id" => second.package_id,
@@ -339,8 +339,8 @@ RSpec.describe "Track C B3 import_origin" do
       first_import = PayrollImportRecord.find(first_body.fetch("import_id"))
       expect(first_import.import_origin).to include(
         "adapter_key" => "mosa_revel",
-        "parser_version" => "mosa_revel:v1",
-        "descriptor_version" => "mosa_revel:v1",
+        "parser_version" => "mosa_revel:v2",
+        "descriptor_version" => "mosa_revel:v2",
         "channel" => "staff_upload",
         "reimport" => false,
         "replaced_hand_edited_hours" => false
@@ -368,7 +368,7 @@ RSpec.describe "Track C B3 import_origin" do
       second_import = PayrollImportRecord.find(second_body.fetch("import_id"))
       expect(second_import.import_origin).to include(
         "adapter_key" => "mosa_revel",
-        "parser_version" => "mosa_revel:v1",
+        "parser_version" => "mosa_revel:v2",
         "channel" => "staff_upload",
         "reimport" => true,
         "supersedes_package_id" => first_body.dig("source_package", "package_id"),
@@ -394,7 +394,7 @@ RSpec.describe "Track C B3 import_origin" do
       portal_import = PayrollImportRecord.find(portal_body.fetch("import_id"))
       expect(portal_import.import_origin).to include(
         "adapter_key" => "mosa_revel",
-        "parser_version" => "mosa_revel:v1",
+        "parser_version" => "mosa_revel:v2",
         "channel" => "portal_revision",
         "portal_submission_id" => submission.id,
         "portal_revision" => submission.revision,

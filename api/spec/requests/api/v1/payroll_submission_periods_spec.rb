@@ -115,6 +115,47 @@ RSpec.describe "Pay-period submissions", type: :request do
   end
 
   describe "sending a package" do
+    it "offers a company-scoped Excel change template with the period dates" do
+      employee
+      foreign_employee
+      get "#{client_base}/#{ref}"
+      slot = data.dig("intake_descriptor", "files").find { |file| file["portal_role"] == "changes_workbook" }
+      expect(slot).to include("template_formats" => [ "xlsx" ], "accept" => [ ".xlsx" ])
+
+      get "#{client_base}/#{ref}/template", params: { file_format: "xlsx" }
+      expect(response).to have_http_status(:ok)
+      expect(response.headers["Content-Disposition"]).to include("payroll-changes-2026-11-15.xlsx")
+      Tempfile.create([ "harbor-finch-changes", ".xlsx" ]) do |file|
+        file.binmode
+        file.write(response.body)
+        file.flush
+        xlsx = Roo::Excelx.new(file.path)
+        expect(xlsx.sheet("START HERE").row(5)).to eq([ "Company ID", company.id ])
+        expect(xlsx.sheet("START HERE").row(9)).to eq([ "Pay date", pay_period.pay_date ])
+        expect(xlsx.sheet("EMPLOYEE CHANGES").column(1)).to eq([ "Employee ID", employee.id ])
+      end
+
+      as_client(client, other_company)
+      get "#{client_base}/#{ref}/template"
+      expect(response).to have_http_status(:forbidden)
+    end
+
+    it "uses the new portal format and stops submissions from a stale upload form" do
+      company.update!(payroll_intake_source_types: %w[mosa_revel cornerstone_workbook], payroll_intake_primary_portal_source: "cornerstone_workbook")
+      get "#{client_base}/#{ref}"
+      expect(data.dig("intake_descriptor", "key")).to eq("cornerstone_workbook")
+
+      send_package(intake_source_type: "mosa_revel")
+      expect(response).to have_http_status(:conflict)
+      expect(response.parsed_body["error"]).to include("format changed")
+      expect(PayrollSubmission.count).to eq(0)
+    end
+
+    it "refuses a legacy .xls file in the change workbook slot" do
+      send_package(changes_workbook: synthetic_workbook("changes.xls"))
+      expect(response).to have_http_status(:unprocessable_entity)
+      expect(response.parsed_body.dig("details", "changes_workbook")).to include(a_string_including(".xlsx"))
+    end
     it "saves a complete package as revision 1 without touching payroll or employee records" do
       changes = [
         { kind: "extra_hours", employee_id: employee.id, employee_wage_rate_id: create(:employee_wage_rate, employee: employee).id, regular_hours: "6.5", overtime_hours: "0", note: "Not in Revel" },

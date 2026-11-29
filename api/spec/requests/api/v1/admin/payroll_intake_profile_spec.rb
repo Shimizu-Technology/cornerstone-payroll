@@ -44,8 +44,8 @@ RSpec.describe "Payroll intake profile", type: :request do
     adapter = body.fetch("adapters").sole
     expect(adapter).to include(
       "key" => "mosa_revel",
-      "label" => "Revel hours + Cornerstone workbook",
-      "parser_version" => "mosa_revel:v1",
+      "label" => "Revel hours + change workbook",
+      "parser_version" => "mosa_revel:v2",
       "extraction" => "deterministic",
       "accepts_pasted_text" => false,
       "reports_overtime" => true,

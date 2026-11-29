@@ -4,9 +4,9 @@ import type { CompanyListItem, ImportSourceDocument, MosaSourceRow, PayrollIntak
 // fixture omits the server-serialized descriptor payload.
 export const DEFAULT_MOSA_DESCRIPTOR: PayrollIntakeDescriptor = {
   key: 'mosa_revel',
-  label: 'Revel hours + Cornerstone workbook',
-  source_label: 'MoSa Revel hours and payroll changes',
-  parser_version: 'mosa_revel:v1',
+  label: 'Revel hours + change workbook',
+  source_label: 'Revel hours and payroll changes',
+  parser_version: 'mosa_revel:v2',
   extraction: 'deterministic',
   accepts_pasted_text: false,
   tracks_reviewed_hours: true,
@@ -38,7 +38,7 @@ export const DEFAULT_MOSA_DESCRIPTOR: PayrollIntakeDescriptor = {
       role: 'supplemental_workbook',
       label: 'Tips & loans workbook',
       hint: 'The Cornerstone change workbook with tips, loans, owner pay and one-time items.',
-      accept: ['.xlsx', '.xls'],
+      accept: ['.xlsx'],
       content_type: null,
       max: 1,
       required: true,
@@ -47,6 +47,7 @@ export const DEFAULT_MOSA_DESCRIPTOR: PayrollIntakeDescriptor = {
       portal_role: 'changes_workbook',
       portal_label: 'Tips & loans workbook (Excel)',
       portal_hint: 'Tips to report and loan deductions for this payroll.',
+      template_formats: ['xlsx'],
       supports_link: true,
       provides: ['reported_tips', 'tips_already_paid', 'loan_one_time', 'loan_installment', 'one_time_earnings', 'owner_pay'],
     },
@@ -62,7 +63,7 @@ export const DEFAULT_MOSA_DESCRIPTOR: PayrollIntakeDescriptor = {
 
 export const DEFAULT_SPIKE_DESCRIPTOR: PayrollIntakeDescriptor = {
   key: 'spike_email',
-  label: 'Spike Coffee Roasters email',
+  label: 'Spike email',
   source_label: 'Spike Coffee Roasters email',
   parser_version: 'spike_email:v3',
   extraction: 'text_and_ai',
@@ -84,9 +85,9 @@ export const DEFAULT_SPIKE_DESCRIPTOR: PayrollIntakeDescriptor = {
 
 export const DEFAULT_CORNERSTONE_WORKBOOK_DESCRIPTOR: PayrollIntakeDescriptor = {
   key: 'cornerstone_workbook',
-  label: 'Cornerstone workbook',
+  label: 'Cornerstone payroll workbook',
   source_label: 'Cornerstone universal payroll workbook',
-  parser_version: 'cornerstone_workbook:v1',
+  parser_version: 'cornerstone_workbook:v2',
   extraction: 'deterministic',
   accepts_pasted_text: false,
   tracks_reviewed_hours: false,
@@ -206,7 +207,7 @@ export function intakeAdaptersForPayPeriod(
 }
 
 export function intakeMenuLabel(descriptor: PayrollIntakeDescriptor): string {
-  if (descriptor.key === 'mosa_revel') return 'Import (MoSa)';
+  if (descriptor.key === 'mosa_revel') return 'Import Revel hours';
   if (descriptor.key === 'spike_email') return 'Import Spike Email';
   if (descriptor.key === 'cornerstone_workbook') return 'Import Cornerstone Workbook';
   return `Import (${descriptor.label})`;
@@ -230,7 +231,7 @@ export function importSourceFiles(documents?: ImportSourceDocument[]) {
 // File picker types for each MoSa source file.
 export const MOSA_SOURCE_ACCEPT: Record<string, string> = {
   revel_hours: '.pdf',
-  supplemental_workbook: '.xlsx,.xls',
+  supplemental_workbook: '.xlsx',
 };
 
 export const defaultDisposition = (row: MosaSourceRow): MosaSourceRow['disposition'] => (row.row_kind === 'matched' && row.errors.length === 0 ? 'included' : 'pending');
@@ -261,9 +262,9 @@ export function sameSourceFiles(a?: ImportSourceDocument[], b?: ImportSourceDocu
 }
 
 const WARNING_TITLES: Record<string, string> = {
-  workbook_period_end_differs: 'The workbook’s period end differs from Revel',
+  workbook_period_end_differs: 'The workbook and pay run show different end dates',
   pay_period_workweek_offset: 'This pay period and the overtime workweek start on different days',
-  legacy_mosa_workbook: 'Older MoSa workbook format',
+  legacy_mosa_workbook: 'Older change workbook format',
   zero_workbook_tips: 'The workbook’s tips total $0',
   client_no_tips_or_loans: 'The client chose no tips or loans this period',
   missing_workbook: 'The tips & loans workbook isn’t included',

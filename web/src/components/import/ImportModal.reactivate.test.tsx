@@ -88,14 +88,14 @@ it('tells staff without reactivation access who can do it', () => {
 it('groups what blocks Apply apart from notices, each notice one line with details on request', () => {
   open(preview([averyRow(1), inactiveBlake], [avery], 1, [
     { code: 'pay_period_workweek_offset', severity: 'warning', message: 'This pay period starts on a different day than the client’s saved overtime workweek. Overtime is used exactly as the source reports it.' },
-    { code: 'legacy_mosa_workbook', severity: 'warning', message: 'This is the legacy MoSa workbook. Use the generated template next payroll.' },
+    { code: 'legacy_mosa_workbook', severity: 'warning', message: 'This is an older change workbook. Use the generated template next payroll.' },
   ]), true);
 
   const needs = screen.getByRole('region', { name: 'Needs your action' });
   expect(within(needs).getByRole('heading', { name: 'Needs your action (2)' })).toBeTruthy();
   expect(within(needs).getByRole('button', { name: 'Next row needing attention (1)' })).toBeTruthy();
   // The older-workbook notice stays with its required tip choice until that is saved.
-  expect(within(needs).getByText(/This is the legacy MoSa workbook/)).toBeTruthy();
+  expect(within(needs).getByText(/This is an older change workbook/)).toBeTruthy();
   expect(within(needs).getByRole('button', { name: 'Choose how the workbook’s tips were paid' })).toBeTruthy();
 
   const notices = screen.getByRole('region', { name: 'For your information' });
@@ -109,14 +109,14 @@ it('groups what blocks Apply apart from notices, each notice one line with detai
 
 it('moves the older-workbook notice to the information group once its tip choice is saved', () => {
   const data = preview([averyRow(1)], [avery], 1, [
-    { code: 'legacy_mosa_workbook', severity: 'warning', message: 'This is the legacy MoSa workbook. Use the generated template next payroll.' },
+    { code: 'legacy_mosa_workbook', severity: 'warning', message: 'This is an older change workbook. Use the generated template next payroll.' },
   ]);
   data.preview.tip_treatment_confirmed = true;
   open(data, true);
 
   expect(screen.queryByRole('region', { name: 'Needs your action' })).toBeNull();
   const notices = screen.getByRole('region', { name: 'For your information' });
-  expect(within(notices).getByText('Older MoSa workbook format')).toBeTruthy();
+  expect(within(notices).getByText('Older change workbook format')).toBeTruthy();
 });
 
 it('shows a serious notice on its own without counting it as something that keeps Apply off', () => {

@@ -11,7 +11,7 @@ module PayrollIntake
 
       DESCRIPTOR = PayrollIntake::Descriptor.new(
         key: SOURCE_TYPE,
-        label: SOURCE_LABEL,
+        label: "Spike email",
         source_label: SOURCE_LABEL,
         parser_version: PARSER_VERSION,
         adapter_class: self,

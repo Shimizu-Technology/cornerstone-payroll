@@ -15,7 +15,7 @@ module PayrollSubmissions
       source = source!
       package = record.payroll_intake_session
       unless record.pay_period_id == @run.id && package&.company_id == @run.company_id && package&.source_type == "mosa_revel"
-        raise ArgumentError, "Only a MoSa import may be linked to a client revision"
+        raise ArgumentError, "Only a Revel import can be linked to a client revision"
       end
       # No inverse on PayrollSubmissionImport: saving the claimed period must not
       # autosave this selection before the payroll apply transaction succeeds.

@@ -188,7 +188,7 @@ RSpec.describe "MoSa import source files and re-import safeguards", type: :reque
 
       apply(added)
       expect(response).to have_http_status(:unprocessable_entity)
-      expect(response.parsed_body["error"]).to eq("Choose whether the tips in this older MoSa workbook were already paid out daily.")
+      expect(response.parsed_body["error"]).to eq("Choose whether the tips in this older change workbook were already paid out daily.")
       expect(run.payroll_items.count).to eq(0)
 
       chosen = choose_tips!(added, true)
@@ -226,7 +226,7 @@ RSpec.describe "MoSa import source files and re-import safeguards", type: :reque
       data = preview!(pdf_file: pdf, excel_file: workbook)
       post "#{url}/import_tip_treatment", params: { import_id: data["import_id"], tips_paid_out_from_tips: true }, as: :json
       expect(response).to have_http_status(:unprocessable_entity)
-      expect(response.parsed_body["error"]).to eq("Only an older MoSa workbook needs this choice.")
+      expect(response.parsed_body["error"]).to eq("Only an older change workbook needs this choice.")
     end
   end
 

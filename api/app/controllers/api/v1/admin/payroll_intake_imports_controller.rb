@@ -44,7 +44,7 @@ module Api
                       disposition: "attachment"
           when "mosa_revel"
             unless file_format == "xlsx"
-              return render json: { error: "MoSa change workbook template is available in xlsx format only." }, status: :unprocessable_entity
+              return render json: { error: "The change workbook template is available as an Excel .xlsx file." }, status: :unprocessable_entity
             end
 
             generator = PayrollImport::MosaSupplementalTemplate.new(@pay_period)
@@ -94,7 +94,7 @@ module Api
           render json: { error: e.record.errors.full_messages.to_sentence }, status: :unprocessable_entity
         rescue StandardError => e
           Rails.logger.error("Payroll intake preview failed: #{e.class}: #{e.message}")
-          render json: { error: "Payroll intake preview failed. #{e.message}" }, status: :unprocessable_entity
+          render json: { error: "We couldn’t read these payroll files. Check the file formats and try again." }, status: :unprocessable_entity
         end
 
         # POST /api/v1/admin/pay_periods/:pay_period_id/payroll_intake_imports/:id/apply
@@ -117,7 +117,7 @@ module Api
           render json: { error: e.message }, status: :unprocessable_entity
         rescue StandardError => e
           Rails.logger.error("Payroll intake apply failed: #{e.class}: #{e.message}")
-          render json: { error: "Payroll intake apply failed. #{e.message}" }, status: :unprocessable_entity
+          render json: { error: "We couldn’t apply this payroll import. Try again or contact support." }, status: :unprocessable_entity
         end
 
         # GET /api/v1/admin/pay_periods/:pay_period_id/payroll_intake_imports/:id/documents/:document_id/download

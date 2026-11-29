@@ -87,7 +87,7 @@ export function SubmissionForm({ period, current, onSent, onCancel }: {
   const [attachments, setAttachments] = useState<File[]>([]);
   const [excelSupporting, setExcelSupporting] = useState(false);
   const attachmentInput = useRef<HTMLInputElement>(null);
-  const carryable = current?.documents.filter(d => d.document) || [];
+  const carryable = current?.documents.filter(d => d.document && (d.role === 'attachment' || portalSlots.some(slot => slot.portal_role === d.role))) || [];
   const [keep, setKeep] = useState<number[]>(carryable.map(d => d.document!.id));
   const [noChanges, setNoChanges] = useState(current?.no_changes ?? false);
   const [rows, setRows] = useState<DraftRow[]>(() => {
@@ -250,9 +250,10 @@ export function SubmissionForm({ period, current, onSent, onCancel }: {
         slot.portal_role,
         await fileIdentity(slot.portal_role === linkableSlot?.portal_role ? sentWorkbook : (slotFiles[slot.portal_role] || null)),
       ]));
-      const identity = JSON.stringify([slotIdentities, await Promise.all(attachments.map(fileIdentity)), keepIds, linkableSlot ? workbookChoice : null, excelSupporting, noChanges, changes, sentLink, notes, current?.revision]);
+      const identity = JSON.stringify([descriptor.key, slotIdentities, await Promise.all(attachments.map(fileIdentity)), keepIds, linkableSlot ? workbookChoice : null, excelSupporting, noChanges, changes, sentLink, notes, current?.revision]);
       if (retry.current?.identity !== identity) retry.current = { identity, key: crypto.randomUUID() };
       const form = new FormData();
+      form.append('intake_source_type', descriptor.key);
       portalSlots.forEach((slot) => {
         const chosen = slot.portal_role === linkableSlot?.portal_role ? sentWorkbook : (slotFiles[slot.portal_role] || null);
         if (chosen) form.append(slot.portal_role, chosen);
@@ -290,11 +291,34 @@ export function SubmissionForm({ period, current, onSent, onCancel }: {
         const hint = slot.portal_hint || slot.hint;
         const kept = keptDocumentFor(slot.portal_role);
         const chosen = slotFiles[slot.portal_role] || null;
+        const slotTemplateFormats = templateFormatsForSlot(slot);
+        const templateButtons = slotTemplateFormats.length > 0 && (
+          <div className="flex flex-wrap gap-2 py-1">
+            {slotTemplateFormats.map((format) => (
+              <Button
+                key={format}
+                type="button"
+                size="sm"
+                variant="outline"
+                disabled={downloadingFormat !== null}
+                onClick={() => void downloadTemplate(format)}
+              >
+                <Download className="mr-1.5 h-4 w-4" aria-hidden="true" />
+                {downloadingFormat === format
+                  ? `Downloading ${format.toUpperCase()}…`
+                  : format === 'xlsx'
+                    ? 'Download Excel template (.xlsx)'
+                    : 'Download CSV template (.csv)'}
+              </Button>
+            ))}
+          </div>
+        );
         if (slot.portal_role === linkableSlot?.portal_role) {
           return (
             <fieldset key={slot.portal_role} className="min-w-0 space-y-3">
               <legend className="text-sm font-semibold text-neutral-900">{index + 1}. {label}</legend>
               {hint && <p className="text-sm text-neutral-600">{hint}</p>}
+              {templateButtons}
               {(['attach', 'link', 'none'] as const).map(choice => <label key={choice} className="flex min-h-11 items-center gap-2 text-sm font-medium">
                 <input type="radio" name="workbook-choice" checked={workbookChoice === choice} onChange={() => setWorkbookChoice(choice)} />
                 {{ attach: 'Attach the workbook', link: 'Send a link instead', none: slot.waivable || 'No tips or loans this period' }[choice]}
@@ -314,7 +338,6 @@ export function SubmissionForm({ period, current, onSent, onCancel }: {
           );
         }
         const required = isPortalSlotRequired(slot);
-        const slotTemplateFormats = templateFormatsForSlot(slot);
         return (
           <fieldset key={slot.portal_role} className="min-w-0 space-y-2">
             <legend className="text-sm font-semibold text-neutral-900">
@@ -323,27 +346,7 @@ export function SubmissionForm({ period, current, onSent, onCancel }: {
               {!required && <span className="font-normal text-neutral-600">(optional)</span>}
             </legend>
             {hint && <p className="text-sm text-neutral-600">{hint}</p>}
-            {slotTemplateFormats.length > 0 && (
-              <div className="flex flex-wrap gap-2 py-1">
-                {slotTemplateFormats.map((format) => (
-                  <Button
-                    key={format}
-                    type="button"
-                    size="sm"
-                    variant="outline"
-                    disabled={downloadingFormat !== null}
-                    onClick={() => void downloadTemplate(format)}
-                  >
-                    <Download className="mr-1.5 h-4 w-4" aria-hidden="true" />
-                    {downloadingFormat === format
-                      ? `Downloading ${format.toUpperCase()}…`
-                      : format === 'xlsx'
-                        ? 'Download Excel template (.xlsx)'
-                        : 'Download CSV template (.csv)'}
-                  </Button>
-                ))}
-              </div>
-            )}
+            {templateButtons}
             {kept && !chosen && <p className="text-sm text-neutral-700">Keeping {kept.file_name} from revision {current?.revision}. Choose a file to replace it.</p>}
             {chosen && <p className="break-all text-sm text-neutral-700">Selected: {chosen.name}</p>}
             <input aria-label={label} type="file" accept={acceptStringForSlot(slot, true)} onChange={e => setSlotFile(slot.portal_role, e.target.files?.[0] || null)} className="block w-full text-sm file:mr-3 file:min-h-11 file:rounded-md file:border file:border-neutral-300 file:bg-white file:px-3 file:font-medium" />

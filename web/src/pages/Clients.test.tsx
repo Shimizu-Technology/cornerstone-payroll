@@ -723,3 +723,79 @@ describe('Client create/edit field labels', () => {
   });
 
 });
+
+describe('Client payroll file formats', () => {
+  const details = {
+    ...target,
+    payroll_file_format_options: [
+      { key: 'mosa_revel', label: 'Revel hours + change workbook', portal_submittable: true },
+      { key: 'cornerstone_workbook', label: 'Cornerstone payroll workbook', portal_submittable: true },
+      { key: 'spike_email', label: 'Spike email', portal_submittable: false },
+    ],
+    payroll_intake_source_types: ['mosa_revel'],
+    payroll_intake_primary_portal_source: 'mosa_revel',
+  };
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    apiMocks.auth = { isAdmin: true, isAccountant: false, isManager: false, hasCapability: (capability: string) => capability === 'staff_workspace' };
+    apiMocks.list.mockResolvedValue({ companies: [target] });
+    apiMocks.get.mockResolvedValue({ company: details });
+    apiMocks.update.mockResolvedValue({ company: target });
+  });
+
+  async function openEditor() {
+    const user = userEvent.setup();
+    render(<Clients />);
+    await user.click((await screen.findAllByRole('button', { name: 'Edit' }))[0]);
+    return { user, formats: within(await screen.findByRole('group', { name: 'Payroll file formats' })) };
+  }
+
+  it('automatically selects the only remaining portal format when staff replaces Revel', async () => {
+    const { user, formats } = await openEditor();
+    const primary = formats.getByRole('combobox', { name: 'Primary portal format' });
+    expect(primary).toHaveProperty('value', 'mosa_revel');
+    await user.click(formats.getByRole('checkbox', { name: 'Cornerstone payroll workbook' }));
+    await user.click(formats.getByRole('checkbox', { name: 'Revel hours + change workbook' }));
+    await user.click(formats.getByRole('checkbox', { name: /Spike email.*staff only/ }));
+    expect(primary).toHaveProperty('value', 'cornerstone_workbook');
+    expect(within(primary).queryByRole('option', { name: /Spike email/ })).toBeNull();
+
+    await user.click(screen.getByRole('button', { name: 'Update Client' }));
+    expect(apiMocks.update).toHaveBeenCalledWith(target.id, expect.objectContaining({
+      payroll_intake_source_types: ['cornerstone_workbook', 'spike_email'],
+      payroll_intake_primary_portal_source: 'cornerstone_workbook',
+    }));
+    await waitFor(() => expect(screen.queryByRole('group', { name: 'Payroll file formats' })).toBeNull());
+  });
+
+  it('requires a choice when changed settings have multiple portal formats and no primary', async () => {
+    apiMocks.get.mockResolvedValue({ company: {
+      ...details,
+      payroll_intake_source_types: ['mosa_revel', 'cornerstone_workbook'],
+      payroll_intake_primary_portal_source: null,
+    } });
+    const { user, formats } = await openEditor();
+    await user.click(formats.getByRole('checkbox', { name: /Spike email.*staff only/ }));
+    await user.click(screen.getByRole('button', { name: 'Update Client' }));
+    expect(await screen.findByText('Choose the format clients should see in Pay period files.')).toBeTruthy();
+    expect(apiMocks.update).not.toHaveBeenCalled();
+
+    await user.selectOptions(formats.getByRole('combobox', { name: 'Primary portal format' }), 'cornerstone_workbook');
+    await user.click(screen.getByRole('button', { name: 'Update Client' }));
+    expect(apiMocks.update).toHaveBeenCalledWith(target.id, expect.objectContaining({
+      payroll_intake_primary_portal_source: 'cornerstone_workbook',
+    }));
+  });
+
+  it('omits both format settings when staff keeps the current selection', async () => {
+    const { user } = await openEditor();
+    await user.type(screen.getByRole('textbox', { name: 'Phone' }), '6715550100');
+    await user.click(screen.getByRole('button', { name: 'Update Client' }));
+
+    expect(apiMocks.update).toHaveBeenCalledOnce();
+    const payload = apiMocks.update.mock.calls[0][1];
+    expect(payload).not.toHaveProperty('payroll_intake_source_types');
+    expect(payload).not.toHaveProperty('payroll_intake_primary_portal_source');
+  });
+});

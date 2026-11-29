@@ -35,6 +35,11 @@ RSpec.describe PayrollImport::RevelPdfParser do
       file&.unlink
     end
 
+    it "rejects another payroll report before interpreting its numbers as Revel hours" do
+      pdf = build_revel_pdf(rows, header: "Employee Payroll register Hours Pay")
+      expect { described_class.parse(pdf) }.to raise_error(ArgumentError, /couldn’t find the Revel payroll table/)
+    end
+
     it "parses a deidentified, production-shaped PDF through PDF::Reader" do
       records = described_class.parse(fixture_pdf)
 
@@ -86,35 +91,41 @@ RSpec.describe PayrollImport::RevelPdfParser do
     end
   end
 
-  describe "fallback parsing" do
-    it "keeps fixed-column double-time hours as a decimal" do
-      line = revel_row(name: "Example, Avery", regular_hours: 40, regular_pay: 600,
-        doubletime_hours: BigDecimal("2.25"), doubletime_pay: BigDecimal("67.50"))
+  describe "older PDF layouts" do
+    let(:finch) { { name: "Finch, Avery", regular_hours: 40, regular_pay: 0 } }
 
-      hours = parser.send(:parse_fixed_columns, line).fetch(:doubletime_hours)
-
-      expect(hours).to be_a(BigDecimal).and eq(BigDecimal("2.25"))
+    it "keeps hours when the pay columns contain dashes" do
+      pdf = build_revel_pdf([ finch ]) do |row|
+        row[:name].ljust(40) + "- - - 40.00 - - - - - 40.00 - -"
+      end
+      row = described_class.parse(pdf).sole
+      expect(row).to include(regular_hours: 40.0, overtime_hours: 0.0, total_hours: 40.0, regular_pay: 0.0)
+      expect(PayrollImport::RevelHoursValidation.errors(row)).to be_empty
     end
 
-    it "flags fixed-column values that require the flexible parser" do
-      expect(parser.send(:implausible_fixed_parse?, employee: "Fixture, Casey", total_hours: 240.00, total_pay: 240.00)).to be(true)
-      expect(parser.send(:implausible_fixed_parse?, employee: "", total_hours: 40.0, total_pay: 400.0)).to be(true)
-      expect(parser.send(:implausible_fixed_parse?, employee: "Example, Avery", total_hours: 0.0, total_pay: 400.0)).to be(true)
-      expect(parser.send(:implausible_fixed_parse?, employee: "Example, Avery", total_hours: 80.0, total_pay: 1_200.0)).to be(false)
+    it "reads overtime when the Role column is absent" do
+      pdf = build_revel_pdf([ finch ], header: RevelPdfFixtureHelper::REVEL_HEADER.sub("Role".ljust(20), "")) do |row|
+        row[:name].ljust(40) + "- - 40.00 2.25 - 600.00 50.62 - 42.25 650.62 -"
+      end
+      row = described_class.parse(pdf).sole
+      expect(row).to include(regular_hours: 40.0, overtime_hours: 2.25, doubletime_hours: 0.to_d, total_hours: 42.25)
+      expect(PayrollImport::RevelHoursValidation.errors(row)).to be_empty
     end
 
-    it "right-aligns a compressed Revel row into realistic payroll columns" do
-      line = "Compressed, Rowan".ljust(40) + "- - - 24.00 - - 240.00 - - 24.00 240.00 -"
-      values = parser.send(:parse_flexible_columns, line)
+    it "keeps a shifted row for manual entry and refuses to infer double-time" do
+      pdf = build_revel_pdf([ finch ]) do |row|
+        row[:name].ljust(40) + "- - 12.00 40.00 2.25 600.00 50.62 - 42.25 650.62 -"
+      end
+      row = described_class.parse(pdf).sole
+      expect(row).to eq(employee_name: "Finch, Avery", unreadable_hours: true)
+      expect(PayrollImport::RevelHoursValidation.errors(row).sole).to include(code: "revel_hours_unreadable", message: include("enter the hours by hand"))
+    end
 
-      expect(values).to include(
-        employee: "Compressed, Rowan",
-        regular_hours: 24.00,
-        regular_pay: 240.00,
-        total_hours: 24.00,
-        total_pay: 240.00
-      )
-      expect(values[:total_hours]).to be < 200
+    it "still distinguishes confirmed double-time" do
+      pdf = build_revel_pdf([ finch.merge(doubletime_hours: 2.25, doubletime_pay: 67.50) ])
+      row = described_class.parse(pdf).sole
+      expect(row[:doubletime_hours]).to eq(BigDecimal("2.25"))
+      expect(PayrollImport::RevelHoursValidation.errors(row).sole).to include(code: "doubletime_not_supported")
     end
   end
 
@@ -135,7 +146,7 @@ RSpec.describe PayrollImport::RevelPdfParser do
       lines = [ RevelPdfFixtureHelper::REVEL_HEADER, "Example,", data_row, "Totals 40.00 800.00" ]
 
       employee_lines = parser.send(:find_employee_lines, lines, 0)
-      records = parser.send(:parse_employee_lines, employee_lines)
+      records = parser.send(:parse_employee_lines, employee_lines, has_role: true)
 
       expect(records.one?).to be(true)
       expect(records.first).to include(employee_name: "Example, Avery", total_hours: 40.0, total_pay: 800.0)

@@ -170,6 +170,7 @@ class Company < ApplicationRecord
   validates :check_offset_y, numericality: { greater_than_or_equal_to: -2.0, less_than_or_equal_to: 2.0 }
   validate :check_layout_config_must_be_hash
   validate :payroll_intake_source_types_are_supported
+  validate :payroll_intake_primary_portal_source_is_enabled
   validate :payroll_intake_settings_are_supported
 
   DEMO_SQL = "(companies.demo = TRUE OR (companies.payroll_environment = 'migration_rehearsal' AND companies.test_workspace_purpose = 'demo'))"
@@ -377,11 +378,11 @@ class Company < ApplicationRecord
   end
 
   def portal_submittable_intake_descriptor
-    portal_submittable_intake_descriptors.first
+    portal_submittable_intake_descriptors.find { |descriptor| descriptor.key == payroll_intake_primary_portal_source }
   end
 
   def portal_payroll_files_enabled?
-    portal_submittable_intake_descriptors.any?
+    portal_submittable_intake_descriptor.present?
   end
 
   # Source files that make a complete intake package for this client. A
@@ -450,6 +451,12 @@ class Company < ApplicationRecord
   def normalize_blanks
     self.ein = nil if ein.blank?
     self.payroll_intake_source_types = Array(payroll_intake_source_types).compact_blank.map(&:to_s).uniq
+    if will_save_change_to_payroll_intake_source_types? && !will_save_change_to_payroll_intake_primary_portal_source?
+      keys = portal_submittable_intake_descriptors.map(&:key)
+      unless keys.include?(payroll_intake_primary_portal_source)
+        self.payroll_intake_primary_portal_source = keys.first if keys.length <= 1
+      end
+    end
   end
 
   def default_test_workspace_purpose
@@ -467,6 +474,13 @@ class Company < ApplicationRecord
     return if unsupported.empty?
 
     errors.add(:payroll_intake_source_types, "contains unsupported source type(s): #{unsupported.join(', ')}")
+  end
+
+  def payroll_intake_primary_portal_source_is_enabled
+    return if portal_submittable_intake_descriptors.empty? && payroll_intake_primary_portal_source.nil?
+    return if portal_submittable_intake_descriptor
+
+    errors.add(:base, "Choose an enabled portal upload format as primary, or clear it when no portal formats are enabled.")
   end
 
   def payroll_intake_settings_are_supported
