@@ -22,7 +22,7 @@ The Windows scheduled task `PayrollActionsWSL` keeps the dedicated distribution
 alive. Within it, the user units `docker.service` and
 `payroll-actions.service` start at boot. Ruby and Node use
 `/opt/hostedtoolcache`. Admins install `libvips-tools`, `postgresql-client`,
-`lsof`, `jq`, `build-essential`, `libpq-dev`, `libyaml-dev`, and Playwright's
+`lsof`, `jq`, `gh`, `build-essential`, `libpq-dev`, `libyaml-dev`, and Playwright's
 Ubuntu libraries in `PayrollCI`. Jobs install the pinned browser binaries.
 The ASUS uses the runner account's local npm download cache and Playwright
 binaries. Quality and ZAP skip remote npm and Playwright caches on that
@@ -72,9 +72,10 @@ recreation and does not modify file permissions.
 ## Verify before cutover
 
 Repository maintainers and admins can select `use_asus` on a manual Quality
-or Security ZAP Baseline run in the private repo. GitHub-hosted authorization
-runs before the ASUS jobs. The override applies only to the selected run, so
-keep `PAYROLL_CI_RUNNER=hosted` while verifying a branch:
+or Security ZAP Baseline run in the private repo. A job on the ASUS checks
+the dispatcher’s current repository role through GitHub before any checkout
+or tests. The override applies only to the selected run. Keep
+`PAYROLL_CI_RUNNER=hosted` while verifying a branch:
 
 ```bash
 repo=Shimizu-Technology/cornerstone-payroll

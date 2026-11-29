@@ -33,7 +33,7 @@ concurrency:
 
 jobs:
   authorize-asus:
-    if: github.event_name == 'workflow_dispatch' && inputs.use_asus
+    if: github.event_name == 'workflow_dispatch' && inputs.use_asus && github.event.repository.private
     uses: ./.github/workflows/authorize-payroll-asus.yml
 
   zap-baseline:

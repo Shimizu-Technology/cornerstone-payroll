@@ -8,7 +8,9 @@ permissions: {}
 jobs:
   authorize:
     name: Check dispatch permissions
-    runs-on: ubuntu-24.04
+    # Keep the role check available when GitHub-hosted minutes are exhausted.
+    # This job does not check out or run branch code.
+    runs-on: [self-hosted, linux, x64, payroll]
     timeout-minutes: 3
     steps:
       - name: Require a repository maintainer or admin
