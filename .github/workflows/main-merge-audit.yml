@@ -1,0 +1,61 @@
+name: Main merge audit
+
+on:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+  pull-requests: read
+
+jobs:
+  verify-merged-prs:
+    name: Verify main commits came through merged PRs
+    if: "!github.event.deleted"
+    runs-on: ${{ vars.PAYROLL_CI_RUNNER == 'asus' && fromJSON('["self-hosted","linux","x64","payroll"]') || 'ubuntu-24.04' }}
+    timeout-minutes: 5
+    steps:
+      - uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8
+        with:
+          script: |
+            const { before, after, forced } = context.payload;
+            if (forced || /^0+$/.test(before)) {
+              core.setFailed('Main was replaced or created. Review the push and its PR provenance.');
+              return;
+            }
+
+            const commits = await github.paginate(github.rest.repos.compareCommitsWithBasehead, {
+              ...context.repo,
+              basehead: `${before}...${after}`,
+              per_page: 100,
+            }, response => response.data.commits);
+
+            if (commits.length === 0) {
+              core.setFailed('GitHub returned no commits for the main push. Review the push manually.');
+              return;
+            }
+
+            const isMainMerge = pr =>
+              pr.merged_at && pr.base.ref === 'main' &&
+              pr.base.repo.full_name === `${context.repo.owner}/${context.repo.repo}`;
+
+            let missing = commits.map(commit => commit.sha);
+            // A push can arrive before GitHub has indexed the associated merge.
+            for (const delay of [0, 3000, 10000]) {
+              if (missing.length === 0) break;
+              if (delay) await new Promise(resolve => setTimeout(resolve, delay));
+              const unassociated = [];
+              for (const commit_sha of missing) {
+                const prs = await github.paginate(github.rest.repos.listPullRequestsAssociatedWithCommit, {
+                  ...context.repo,
+                  commit_sha,
+                  per_page: 100,
+                });
+                if (!prs.some(isMainMerge)) unassociated.push(commit_sha);
+              }
+              missing = unassociated;
+            }
+
+            if (missing.length) {
+              core.setFailed(`Commits on main without a merged PR: ${missing.join(', ')}`);
+            }

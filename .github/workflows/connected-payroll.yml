@@ -32,7 +32,8 @@ concurrency:
 jobs:
   gate-tests:
     if: github.event_name == 'pull_request'
-    runs-on: ubuntu-24.04
+    runs-on: ${{ vars.PAYROLL_CI_RUNNER == 'asus' && fromJSON('["self-hosted","linux","x64","payroll"]') || 'ubuntu-24.04' }}
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -55,7 +56,7 @@ jobs:
   certify:
     # Reusable workflows inherit the caller's workflow_dispatch event.
     if: github.event_name == 'workflow_dispatch'
-    runs-on: ubuntu-24.04
+    runs-on: ${{ vars.PAYROLL_CI_RUNNER == 'asus' && fromJSON('["self-hosted","linux","x64","payroll"]') || 'ubuntu-24.04' }}
     timeout-minutes: 20
     services:
       postgres:
@@ -63,7 +64,7 @@ jobs:
         env:
           POSTGRES_USER: postgres
           POSTGRES_PASSWORD: postgres
-        ports: ["5432:5432"]
+        ports: ["127.0.0.1:5432:5432"]
         options: >-
           --health-cmd pg_isready
           --health-interval 5s
@@ -133,6 +134,7 @@ jobs:
       - name: Record AIRE Ruby runtime
         run: echo "AIRE_RUBY_BIN_DIR=$(dirname "$(command -v ruby)")" >> "$GITHUB_ENV"
       - name: Install PostgreSQL client, libvips and listener inspection
+        if: runner.environment == 'github-hosted'
         run: |
           "$GITHUB_WORKSPACE/gate/.github/scripts/apt-refresh.sh"
           sudo apt-get install -y --no-install-recommends postgresql-client lsof libvips-tools
@@ -143,9 +145,15 @@ jobs:
           cache-dependency-path: payroll/web/package-lock.json
       - name: Prepare the real operator browser
         working-directory: payroll/web
+        env:
+          RUNNER_ENVIRONMENT: ${{ runner.environment }}
         run: |
           npm ci
-          npx playwright install --with-deps chromium
+          if [[ "$RUNNER_ENVIRONMENT" == github-hosted ]]; then
+            npx playwright install --with-deps chromium
+          else
+            npx playwright install chromium
+          fi
       - name: Certify the real HTTP boundary with disposable synthetic databases
         env:
           AIRE_REPO_PATH: ${{ github.workspace }}/aire
