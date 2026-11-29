@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
+import { cleanup, render, screen, within } from '@testing-library/react';
 import { MemoryRouter } from 'react-router';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
@@ -46,28 +46,30 @@ describe('PublicHome', () => {
     }
   });
 
-  it('switches client portal workflow tabs and labels demo screenshots as fictional', async () => {
+  it('uses contact-style prospect CTAs without product screenshots or walkthrough showcases', async () => {
     const { PublicHome } = await import('./PublicHome');
-    render(<MemoryRouter><PublicHome /></MemoryRouter>);
+    const { container } = render(<MemoryRouter><PublicHome /></MemoryRouter>);
 
-    const tablist = screen.getByRole('tablist', { name: 'Client portal workflows' });
-    const filesTab = within(tablist).getByRole('tab', { name: /Send hours & files/i });
-    const approveTab = within(tablist).getByRole('tab', { name: /Review & approve/i });
-    const employeesTab = within(tablist).getByRole('tab', { name: /Employees & Pay setup/i });
+    expect(screen.getByRole('link', { name: 'Ask about payroll for your business' }).getAttribute('href')).toBe(
+      '#contact',
+    );
+    expect(screen.getByRole('link', { name: 'Payroll service inquiries' }).getAttribute('href')).toBe(
+      'https://cornerstone-accounting.tax',
+    );
+    expect(screen.getByRole('link', { name: 'Platform questions' }).getAttribute('href')).toBe(
+      'mailto:hello@shimizu-technology.com',
+    );
 
-    expect(filesTab.getAttribute('aria-selected')).toBe('true');
-    expect(screen.getByRole('tabpanel').textContent).toContain('Revel POS report');
+    expect(container.querySelectorAll('img').length).toBe(0);
+    expect(screen.queryByRole('tablist')).toBeNull();
+    expect(screen.queryByText(/See how it works/i)).toBeNull();
+    expect(screen.queryByText(/Demo data/i)).toBeNull();
 
-    fireEvent.click(approveTab);
-    expect(approveTab.getAttribute('aria-selected')).toBe('true');
-    expect(screen.getByRole('tabpanel').textContent).toContain('Check the numbers and approve payroll in one place.');
-
-    fireEvent.keyDown(approveTab, { key: 'ArrowRight' });
-    expect(employeesTab.getAttribute('aria-selected')).toBe('true');
-    expect(screen.getByRole('tabpanel').textContent).toContain('Pay setup checklist');
-
-    const demoLabels = screen.getAllByText('Demo data · all names fictional');
-    expect(demoLabels.length).toBeGreaterThanOrEqual(3);
+    const text = container.textContent ?? '';
+    expect(text).toContain('Employees do not sign in on this page.');
+    expect(text).toContain(
+      'Two-step sign-in is built in for staff and manager accounts to add a verification code step alongside your password.',
+    );
   });
 
   it('uses verified shimizu-technology.com addresses and avoids unbacked product claims', async () => {
