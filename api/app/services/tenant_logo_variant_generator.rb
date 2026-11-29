@@ -104,11 +104,34 @@ class TenantLogoVariantGenerator
       with_alpha.embed(left, top, canvas, canvas, extend: :background, background: TRANSPARENT_BG)
     end
 
-    png = composed.write_to_buffer(".png", strip: true, compression: 6).b
+    # libvips 8.15 (production and CI) still writes a tEXt chunk with strip,
+    # so text, time and Exif chunks are also dropped from the encoded bytes.
+    png = without_metadata_chunks(composed.write_to_buffer(".png", strip: true, compression: 6).b)
     if png.bytesize > MAX_VARIANT_BYTES
       raise TenantLogoStorageService::InvalidLogo, "The generated icon is too large. Simplify the logo and try again."
     end
     png
+  end
+
+  METADATA_CHUNKS = %w[tEXt zTXt iTXt tIME eXIf].freeze
+
+  def without_metadata_chunks(png)
+    signature = TenantLogoStorageService::PNG_SIGNATURE
+    return png unless png.start_with?(signature)
+
+    out = signature.dup.b
+    offset = signature.bytesize
+    while offset + 8 <= png.bytesize
+      length = png.byteslice(offset, 4).unpack1("N")
+      type = png.byteslice(offset + 4, 4)
+      chunk = png.byteslice(offset, length + 12)
+      raise TenantLogoStorageService::InvalidLogo, "The generated icon could not be encoded." if chunk.nil? || chunk.bytesize != length + 12
+
+      out << chunk unless METADATA_CHUNKS.include?(type)
+      offset += length + 12
+      break if type == "IEND"
+    end
+    out
   end
 
   def parse_hex_rgb(hex)

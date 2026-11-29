@@ -21,6 +21,23 @@ RSpec.describe TenantLogoVariantGenerator do
     types
   end
 
+  it "drops text, time and Exif chunks that a libvips version keeps despite strip" do
+    chunk = lambda do |type, data|
+      [ data.bytesize ].pack("N") + type + data + [ Zlib.crc32(type + data) ].pack("N")
+    end
+    encoded = TenantLogoStorageService::PNG_SIGNATURE.dup.b +
+      chunk.call("IHDR", [ 1, 1, 8, 0, 0, 0, 0 ].pack("NNCCCCC")) +
+      chunk.call("tEXt", "Comment\0Jordan Example".b) +
+      chunk.call("tIME", [ 2026, 11, 29, 0, 0, 0 ].pack("nCCCCC")) +
+      chunk.call("IDAT", Zlib::Deflate.deflate("\0\0".b)) +
+      chunk.call("IEND", "".b)
+
+    cleaned = generator.send(:without_metadata_chunks, encoded)
+
+    expect(png_chunk_types(cleaned)).to eq(%w[IHDR IDAT IEND])
+    expect(cleaned).not_to include("Jordan Example")
+  end
+
   it "generates all six PNG variants at exact sizes with metadata stripped" do
     variants = generator.generate_all(png_logo(width: 240, height: 100, metadata: true), background_color: "#214f44")
 
