@@ -193,7 +193,9 @@ function HomeScreenIconPreviews({
   const useGeneratedHome = Boolean(appleTouchUrl);
   const useFallbackLogoHome = !useGeneratedHome && Boolean(logoUrl && (hasUploadedLogo || isSquareLogo));
   const useGeneratedMaskable = Boolean(maskableUrl && savedMaskableBg && maskableBg === savedMaskableBg.toLowerCase());
-  const useLiveLogoMaskable = !useGeneratedMaskable && Boolean(logoUrl && (hasUploadedLogo || isSquareLogo));
+  // Android installs use the monogram for an external logo, so only an
+  // uploaded logo previews in the circular crop.
+  const useLiveLogoMaskable = !useGeneratedMaskable && Boolean(logoUrl && hasUploadedLogo);
 
   return (
     <div className="flex flex-wrap items-start gap-6">
