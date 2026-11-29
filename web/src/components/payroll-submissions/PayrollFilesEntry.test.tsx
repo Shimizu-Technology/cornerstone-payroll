@@ -1,7 +1,12 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
-vi.mock('@/contexts/CompanyContext', () => ({ useCompany: () => ({ activeCompany: { id: 6, payroll_intake_source_types: mocks.enabled ? mocks.sourceTypes : [], portal_payroll_files_enabled: mocks.portalEnabled } }) }));
+vi.mock('@/contexts/CompanyContext', () => ({ useCompany: () => ({ activeCompany: {
+  id: 6,
+  payroll_intake_source_types: mocks.enabled ? mocks.sourceTypes : [],
+  payroll_intake_primary_portal_source: mocks.primaryFormat,
+  portal_payroll_files_enabled: mocks.portalEnabled,
+} }) }));
 vi.mock('@/hooks/useClientViewOnly', () => ({ useClientViewOnly: () => mocks.viewOnly }));
 import { MemoryRouter } from 'react-router';
 import { PayrollFilesEntry } from './PayrollFilesEntry';
@@ -13,13 +18,14 @@ const mocks = vi.hoisted(() => ({
   enabled: true,
   portalEnabled: undefined as boolean | undefined,
   sourceTypes: ['mosa_revel'] as string[],
+  primaryFormat: undefined as string | undefined,
   viewOnly: false,
 }));
 vi.mock('@/services/payrollSubmissions', async original => ({
   ...await original<typeof import('@/services/payrollSubmissions')>(),
   clientPayrollSubmissionsApi: { list: mocks.list },
 }));
-afterEach(() => { cleanup(); vi.clearAllMocks(); mocks.enabled = true; mocks.portalEnabled = undefined; mocks.sourceTypes = ['mosa_revel']; mocks.viewOnly = false; });
+afterEach(() => { cleanup(); vi.clearAllMocks(); mocks.enabled = true; mocks.portalEnabled = undefined; mocks.sourceTypes = ['mosa_revel']; mocks.primaryFormat = undefined; mocks.viewOnly = false; });
 
 const period = (overrides: Partial<PeriodSummary>): PeriodSummary => ({
   ref: '2026-10-19_2026-11-01', id: null, start_date: '2026-10-19', end_date: '2026-11-01', label: 'Oct 19 – Nov 1, 2026', pay_date: '2026-11-05',
@@ -111,6 +117,17 @@ it('uses intake-profile wording instead of Revel for workbook clients', async ()
   mocks.sourceTypes = ['cornerstone_workbook'];
   mocks.list.mockResolvedValue({ data: [period({})], meta: { derives_from_schedule: true } });
   renderEntry();
+  expect(await screen.findByText(/your hours workbook and report changes/)).toBeTruthy();
+  expect(screen.queryByText(/Revel/)).toBeNull();
+});
+
+it('uses the primary portal format in the Home card when both formats are enabled', async () => {
+  mocks.sourceTypes = ['mosa_revel', 'cornerstone_workbook'];
+  mocks.primaryFormat = 'cornerstone_workbook';
+  mocks.portalEnabled = true;
+  mocks.list.mockResolvedValue({ data: [period({})], meta: { derives_from_schedule: true } });
+  renderEntry();
+
   expect(await screen.findByText(/your hours workbook and report changes/)).toBeTruthy();
   expect(screen.queryByText(/Revel/)).toBeNull();
 });

@@ -152,7 +152,7 @@ export function PayrollItemDetail({ record, embedded = false }: PayrollItemDetai
   const taxes = payrollTaxSummary(payrollItem).total;
   const disclosure = (payrollItem as PayrollItem & { component_disclosure?: PayrollComponentDisclosure }).component_disclosure;
   const inputSource = payrollItem.period_pay_evidence?.source_type === 'mosa_change_workbook'
-    ? 'MoSa Revel + change workbook'
+    ? 'Revel hours + change workbook'
     : (payrollItem.import_source || payrollItem.timekeeping_source || 'manual').replaceAll('_', ' ');
   const importedComponents = (payrollItem.payroll_field_entries || []).filter((entry) => entry.source === 'import' && entry.active !== false);
   const isDirectDeposit = payrollItem.effective_payment_delivery_method === 'direct_deposit';
@@ -251,7 +251,7 @@ export function PayrollItemDetail({ record, embedded = false }: PayrollItemDetai
 
         {importedComponents.length > 0 && (
           <Card>
-            <CardHeader><CardTitle>Typed one-time items</CardTitle><p className="mt-2 text-sm text-neutral-500">Period-only components retained from the reviewed MoSa change workbook.</p></CardHeader>
+            <CardHeader><CardTitle>Typed one-time items</CardTitle><p className="mt-2 text-sm text-neutral-500">Period-only components retained from the reviewed change workbook.</p></CardHeader>
             <CardContent className="grid gap-4 md:grid-cols-2">
               {importedComponents.map((entry, index) => (
                 <div key={`${entry.id || entry.label}-${index}`} className="rounded-2xl border border-neutral-200 bg-neutral-50 p-4">

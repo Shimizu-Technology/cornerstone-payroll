@@ -74,6 +74,50 @@ RSpec.describe ClientDocumentUploadService do
     expect { service.upload! }.to raise_error(ActiveRecord::RecordNotFound, "Document requirement not found")
     expect(ClientDocument.where(employee: employee)).to be_empty
   end
+
+  it "discards the uploaded object when the readiness item is waived before attachment" do
+    employee = create(:employee, company: company)
+    requirement = create(:employee_document_requirement, company: company, employee: employee)
+    reviewer = create(:user, company: company, role: "admin")
+    storage = instance_double(R2StorageService)
+    allow(R2StorageService).to receive(:new).and_return(storage)
+    allow(storage).to receive(:upload) do
+      requirement.update!(status: "waived", reviewed_by: reviewer, reviewed_at: Time.current, review_note: "Synthetic waiver")
+    end
+    expect(storage).to receive(:delete).once
+
+    service = described_class.new(company_id: company.id, current_user: user, params: {
+      file: Rack::Test::UploadedFile.new(fixture_path, "text/plain"),
+      employee_id: employee.id,
+      requirement_id: requirement.id
+    })
+
+    expect { service.upload! }.to raise_error(described_class::RequirementAlreadyReviewed)
+    expect(requirement.reload).to have_attributes(status: "waived", reviewed_by: reviewer, review_note: "Synthetic waiver")
+    expect(ClientDocument.where(employee: employee)).to be_empty
+  end
+
+  it "replays a successful attachment retry after review without changing readiness" do
+    employee = create(:employee, company: company)
+    requirement = create(:employee_document_requirement, company: company, employee: employee)
+    reviewer = create(:user, company: company, role: "admin")
+    attachment = -> do
+      described_class.new(company_id: company.id, current_user: user, params: {
+        file: Rack::Test::UploadedFile.new(fixture_path, "text/plain"),
+        employee_id: employee.id,
+        requirement_id: requirement.id,
+        upload_key: "synthetic-evidence"
+      }).upload!
+    end
+
+    original = attachment.call
+    requirement.reload.update!(status: "verified", reviewed_by: reviewer, reviewed_at: Time.current, review_note: "Synthetic review")
+
+    expect(attachment.call).to have_attributes(replayed: true, documents: original.documents)
+    expect(requirement.reload).to have_attributes(status: "verified", reviewed_by: reviewer, review_note: "Synthetic review")
+    expect(requirement.events.count).to eq(1)
+  end
+
   it "retains committed pending uploads when the scan queue is unavailable" do
     allow(ClientDocumentScanner).to receive(:adapter).and_return(double(initial_status: "pending", scan: "clean", allowed?: true))
     allow(ScanClientDocumentJob).to receive(:perform_later).and_raise(ActiveJob::EnqueueError, "queue unavailable")

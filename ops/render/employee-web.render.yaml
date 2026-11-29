@@ -41,6 +41,9 @@ services:
         value: "false"         # jobs run on the existing Payroll worker until Milestone 6
       - key: RACK_ATTACK_REDIS_URL
         sync: false            # same shared Redis/Valkey URL as Payroll web; internal URL
+      # Public tenant logo/icon origin resolves PUBLIC_API_URL -> EMPLOYEE_API_URL ->
+      # RENDER_EXTERNAL_URL (Render sets RENDER_EXTERNAL_URL automatically on web services;
+      # set PUBLIC_API_URL only if this service sits behind a separate custom API domain).
       # --- Copy from the Payroll API web service (same values; secrets stay out of git) ---
       - key: RAILS_ENV
         value: production

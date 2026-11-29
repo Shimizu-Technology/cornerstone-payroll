@@ -107,6 +107,24 @@ RSpec.describe "Api::V1::Admin::ClientOperatingProfiles", type: :request do
   end
 
   describe "GET /api/v1/admin/companies/:company_id/operating_profile" do
+    it "uses the primary portal format for a client without a saved profile" do
+      other_company.update!(payroll_intake_source_types: %w[mosa_revel cornerstone_workbook],
+        payroll_intake_primary_portal_source: "cornerstone_workbook")
+      sign_in_as(create(:user, organization: organization, company: other_company, role: "org_admin"))
+
+      get "/api/v1/admin/companies/#{other_company.id}/operating_profile"
+
+      expect(response).to have_http_status(:ok), response.body
+      body = response.parsed_body
+      expect(body.fetch("effective")).to include(
+        "persisted" => false, "offering" => "payroll_portals",
+        "hours_source" => "intake_adapter", "intake_adapter" => "cornerstone_workbook"
+      )
+      expect(body.dig("effective", "options", "overtime", "mode")).to eq("weekly_split")
+      expect(body.dig("effective", "options", "workweek", "alignment")).to eq("aligned")
+      expect(body.fetch("payroll_intake_source_types")).to contain_exactly("mosa_revel", "cornerstone_workbook")
+    end
+
     it "returns effective profile, version history, full catalog, and all editable keys for an org_admin" do
       org_admin = create(:user, organization: organization, company: company, role: "org_admin")
       sign_in_as(org_admin)

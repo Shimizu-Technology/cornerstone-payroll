@@ -408,5 +408,41 @@ RSpec.describe Rack::Attack do
       20.times { |i| client.get("/api/v1/auth/me", "REMOTE_ADDR" => wifi, "HTTP_AUTHORIZATION" => bearer("sess_staff#{i}")) }
       expect(client.get("/api/v1/auth/me", "REMOTE_ADDR" => wifi, "HTTP_AUTHORIZATION" => bearer("sess_new")).status).to eq(429)
     end
+
+    it "lets 60 phones on one Wi-Fi install the branded employee app at once while still bounding manifest and icon reads" do
+      manifest_path = "/api/v1/public/tenant_branding/manifest/wifidiner.webmanifest"
+      icon_paths = %w[
+        /api/v1/public/tenant_branding/icons/wifidiner/v1-0123456789abcdef-favicon-32.png
+        /api/v1/public/tenant_branding/icons/wifidiner/v1-0123456789abcdef-apple-touch-180.png
+        /api/v1/public/tenant_branding/icons/wifidiner/v1-0123456789abcdef-icon-192.png
+        /api/v1/public/tenant_branding/icons/wifidiner/v1-0123456789abcdef-1898cf-maskable-512.png
+      ]
+      statuses = Array.new(60) do
+        [
+          client.get("/api/v1/public/tenant_branding?slug=wifidiner", "REMOTE_ADDR" => wifi, "HTTP_ORIGIN" => origin),
+          client.get("/api/v1/public/tenant_branding/logo/wifidiner/0123456789abcdef.png", "REMOTE_ADDR" => wifi),
+          client.get(manifest_path, "REMOTE_ADDR" => wifi),
+          *icon_paths.map { |icon_path| client.get(icon_path, "REMOTE_ADDR" => wifi) }
+        ].map(&:status)
+      end
+
+      expect(statuses.flatten.tally).to eq(200 => 60 * 7)
+
+      # Manifest and icons remain bounded by their own dedicated buckets.
+      described_class.cache.store.clear
+      manifest_limit = described_class.throttles.fetch("tenant_manifest/ip").limit
+      manifest_limit.times { expect(client.get(manifest_path, "REMOTE_ADDR" => wifi).status).to eq(200) }
+      throttled_manifest = client.get(manifest_path, "REMOTE_ADDR" => wifi, "HTTP_ORIGIN" => origin)
+      expect(throttled_manifest.status).to eq(429)
+      expect(throttled_manifest["Retry-After"]).to eq("60")
+      expect(throttled_manifest.headers["access-control-allow-origin"]).to eq(origin)
+
+      described_class.cache.store.clear
+      icons_limit = described_class.throttles.fetch("tenant_icons/ip").limit
+      icons_limit.times { expect(client.get(icon_paths.first, "REMOTE_ADDR" => wifi).status).to eq(200) }
+      throttled_icon = client.get(icon_paths.first, "REMOTE_ADDR" => wifi)
+      expect(throttled_icon.status).to eq(429)
+      expect(throttled_icon["Retry-After"]).to eq("60")
+    end
   end
 end

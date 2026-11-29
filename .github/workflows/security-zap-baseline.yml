@@ -58,6 +58,10 @@ jobs:
           ruby-version: .ruby-version
           bundler-cache: true
           working-directory: api
+      - name: Install libvips for logo variant generation
+        run: |
+          "$GITHUB_WORKSPACE/.github/scripts/apt-refresh.sh"
+          sudo apt-get install -y --no-install-recommends libvips-tools
       - uses: actions/setup-node@v4
         with:
           node-version-file: .node-version

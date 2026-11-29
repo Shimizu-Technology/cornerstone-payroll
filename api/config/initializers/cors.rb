@@ -23,6 +23,7 @@ module PayrollCors
     path = TenantSubdomainRegistry.cors_path(env.fetch("PATH_INFO"))
     public_methods = case path
     when TenantSubdomainRegistry::BRANDING_PATH then TenantSubdomainRegistry::BRANDING_METHODS
+    when TenantSubdomainRegistry::MANIFEST_PATH then TenantSubdomainRegistry::MANIFEST_METHODS
     when TenantSubdomainRegistry::TERMS_PATH then TenantSubdomainRegistry::TERMS_METHODS
     end
     if public_methods
@@ -50,6 +51,8 @@ Rails.application.config.middleware.insert_before 0, Rack::Cors do
 
     resource TenantSubdomainRegistry::BRANDING_PATH,
       headers: :any, methods: TenantSubdomainRegistry::BRANDING_METHODS.map(&:downcase), credentials: false, max_age: 0
+    resource TenantSubdomainRegistry::MANIFEST_PATH,
+      headers: :any, methods: TenantSubdomainRegistry::MANIFEST_METHODS.map(&:downcase), credentials: false, max_age: 0
     resource TenantSubdomainRegistry::TERMS_PATH,
       headers: :any, methods: TenantSubdomainRegistry::TERMS_METHODS.map(&:downcase), credentials: false, max_age: 0
     resource TenantSubdomainRegistry::PORTAL_PATH, headers: :any, methods: PayrollCors::METHODS,

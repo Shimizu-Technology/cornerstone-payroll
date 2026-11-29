@@ -98,7 +98,7 @@ describe('Adding a new hire', () => {
     await waitFor(() => expect(mocks.create).toHaveBeenCalled());
     expect(mocks.create.mock.calls[0][0].w4_effective_on).toBe('2026-11-02');
     const link = await screen.findByRole('link', { name: 'Open documents' });
-    expect(link.getAttribute('href')).toBe('/companies/1/employees/31/edit?return_to=%2Fcompanies%2F1%2Femployees#employee-documents');
+    expect(link.getAttribute('href')).toBe('/companies/1/employees/31/documents?return_to=%2Fcompanies%2F1%2Femployees');
     expect(link.parentElement?.textContent).toContain('upload and verify: Identity and work authorization, Signed withholding election.');
   });
 

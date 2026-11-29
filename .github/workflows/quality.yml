@@ -94,6 +94,10 @@ jobs:
           ruby-version: .ruby-version
           bundler-cache: true
           working-directory: api
+      - name: Install libvips for logo variant generation
+        run: |
+          "$GITHUB_WORKSPACE/.github/scripts/apt-refresh.sh"
+          sudo apt-get install -y --no-install-recommends libvips-tools
       - uses: actions/cache/restore@v4
         with:
           path: tmp/quality-rspec/timings.json
@@ -154,6 +158,10 @@ jobs:
           ruby-version: .ruby-version
           bundler-cache: true
           working-directory: api
+      - name: Install libvips for logo variant generation
+        run: |
+          "$GITHUB_WORKSPACE/.github/scripts/apt-refresh.sh"
+          sudo apt-get install -y --no-install-recommends libvips-tools
       # Schema-only setup keeps deterministic test fixtures separate from
       # operational tax-rule seeds loaded by db:prepare on a new database.
       - run: bundle exec rails db:schema:load
@@ -252,6 +260,10 @@ jobs:
           node-version-file: .node-version
           cache: npm
           cache-dependency-path: web/package-lock.json
+      - name: Install libvips for logo variant generation
+        run: |
+          "$GITHUB_WORKSPACE/.github/scripts/apt-refresh.sh"
+          sudo apt-get install -y --no-install-recommends libvips-tools
       - run: bundle exec rails db:schema:load db:seed
         working-directory: api
       - run: bundle exec rails e2e:seed

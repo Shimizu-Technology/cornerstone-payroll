@@ -5,7 +5,7 @@
   "source_warnings": [
     {
       "code": "legacy_mosa_workbook",
-      "message": "This is the legacy {{adapter_display_name}} workbook. It was retained and validated, but use the generated change-only template next payroll for stable employee IDs.",
+      "message": "This is an older change workbook. Use the downloadable template next payroll to match employees by ID.",
       "severity": "warning"
     }
   ],

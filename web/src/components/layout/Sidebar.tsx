@@ -42,6 +42,7 @@ import {
   ToggleRight,
 } from 'lucide-react';
 import { cn } from '@/lib/utils';
+import { useClientBrandLogo } from '@/hooks/useClientBrandLogo';
 import { useSelectedCompanyCapability } from '@/hooks/useSelectedCompanyCapability';
 import { useAuth } from '@/contexts/AuthContext';
 import { useCompany } from '@/contexts/CompanyContext';
@@ -271,6 +272,11 @@ export function Sidebar({ className, onNavigate, collapsed = false, onToggleColl
   const canManageClientAdministration = useSelectedCompanyCapability('manage_client_administration');
   const isSuperAdmin = user?.role === 'super_admin';
   const isClient = user?.role === 'client';
+  const clientLogoUrl = useClientBrandLogo(activeCompany, isClient, user?.id ?? null);
+  const [failedLogoUrl, setFailedLogoUrl] = useState<string | null>(null);
+  const clientLogoFailed = Boolean(clientLogoUrl) && failedLogoUrl === clientLogoUrl;
+  const showClientBrand = isClient && Boolean(clientLogoUrl) && !clientLogoFailed;
+  const clientBrandName = activeCompany?.brand_display_name || activeCompany?.name || 'Cornerstone Payroll';
   const queueAvailable = (company: typeof activeCompany) => company?.active && (company.client_managed_employee_lifecycle || company.has_open_employee_verifications);
   const verificationCompany = queueAvailable(activeCompany) ? activeCompany
     : companies?.find(company => company.organization_id === (activeOrganizationId ?? user?.organization_id) && queueAvailable(company));
@@ -363,14 +369,27 @@ export function Sidebar({ className, onNavigate, collapsed = false, onToggleColl
             collapsed ? 'justify-center p-1' : 'gap-3 px-3 py-1'
           )}
         >
-          <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-gradient-to-br from-primary-600 to-primary-800 text-white shadow-md shadow-primary-700/25">
-            <span className="text-sm font-bold tracking-tight">CP</span>
-          </div>
+          {showClientBrand && clientLogoUrl ? (
+            <div className="flex h-10 w-10 shrink-0 items-center justify-center overflow-hidden rounded-xl border border-neutral-200 bg-white p-1 shadow-xs">
+              <img
+                src={clientLogoUrl}
+                alt={`${clientBrandName} logo`}
+                className="h-full w-full object-contain"
+                onError={() => setFailedLogoUrl(clientLogoUrl)}
+              />
+            </div>
+          ) : (
+            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-gradient-to-br from-primary-600 to-primary-800 text-white shadow-md shadow-primary-700/25">
+              <span className="text-sm font-bold tracking-tight">CP</span>
+            </div>
+          )}
           {!collapsed && (
-            <div>
-              <p className="text-sm font-semibold tracking-tight text-neutral-900">Cornerstone Payroll</p>
+            <div className="min-w-0">
+              <p className="truncate text-sm font-semibold tracking-tight text-neutral-900">
+                {showClientBrand ? clientBrandName : 'Cornerstone Payroll'}
+              </p>
               {isClient
-                ? <p className="text-xs font-semibold text-primary-700">Client portal</p>
+                ? <p className="truncate text-xs font-semibold text-primary-700">Client portal</p>
                 : <p className="text-xs text-neutral-600">Payroll workspace</p>}
             </div>
           )}

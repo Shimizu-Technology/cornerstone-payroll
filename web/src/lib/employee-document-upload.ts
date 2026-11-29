@@ -8,7 +8,11 @@ export interface DocumentUploadForm {
 }
 
 export function selectReadinessItem(current: DocumentUploadForm, requirementId: string): DocumentUploadForm {
-  return { ...current, requirement_id: requirementId, files: [] };
+  return {
+    ...current,
+    requirement_id: requirementId,
+    files: requirementId && current.files.length > 1 ? [] : current.files,
+  };
 }
 
 export function readinessUploadError(requirementId: string, files: File[]): string | null {

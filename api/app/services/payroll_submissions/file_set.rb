@@ -52,6 +52,12 @@ module PayrollSubmissions
           errors[role] << "Choose a file from your device and try again."
           next
         end
+        slot = @descriptor&.file_slot_for_portal_role(role)
+        workbook_slot = role == "changes_workbook" || slot&.accept&.include?(".xlsx")
+        if workbook_slot && File.extname(file.original_filename).casecmp?(".xls") && !slot&.accept&.include?(".xls")
+          errors[role] << "Save the workbook as an Excel .xlsx file and upload it again."
+          next
+        end
         content_type = ClientDocumentFileValidator.new(file).validate!
         role_error = role_error(role, content_type, file)
         if role_error
@@ -120,7 +126,7 @@ module PayrollSubmissions
       when "revel_payroll"
         return "must be a PDF" unless content_type == "application/pdf"
       when "changes_workbook"
-        return "must be an Excel workbook (.xls or .xlsx)" unless WORKBOOK_TYPES.include?(content_type) && File.extname(file.original_filename).downcase.in?(%w[.xls .xlsx])
+        return "must be an Excel .xlsx workbook" unless WORKBOOK_TYPES.include?(content_type) && File.extname(file.original_filename).downcase == ".xlsx"
       end
       return "must be 8 MB or smaller" if %w[revel_payroll changes_workbook].include?(role) && file.size.to_i > SOURCE_FILE_LIMIT
 
@@ -132,7 +138,7 @@ module PayrollSubmissions
       if slot.content_type == "application/pdf" || accept == [ ".pdf" ]
         return "must be a PDF" unless content_type == "application/pdf"
       elsif accept.any? && (accept - %w[.xls .xlsx]).empty?
-        return "must be an Excel workbook (.xls or .xlsx)" unless WORKBOOK_TYPES.include?(content_type) && File.extname(file.original_filename).downcase.in?(accept)
+        return "must be an Excel workbook (#{accept.join(' or ')})" unless WORKBOOK_TYPES.include?(content_type) && File.extname(file.original_filename).downcase.in?(accept)
       elsif accept.any? && !slot.matches?(filename: file.original_filename, content_type: content_type)
         return "must match accepted file types (#{accept.join(', ')})"
       end

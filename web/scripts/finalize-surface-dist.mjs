@@ -3,7 +3,7 @@
 // the Payroll site's output is unchanged. For VITE_APP_SURFACE=employee it
 // writes the employee site's _headers and _redirects into dist and removes
 // staff-only static files. Pay data never goes through a cache or a crawler.
-import { copyFileSync, cpSync, existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { cpSync, existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { loadEnv } from 'vite'
@@ -145,7 +145,7 @@ export function contentSecurityPolicy({ apiOrigin: api, clerkOrigin, posthog = n
 
   return [
     "default-src 'self'",
-    "manifest-src blob:",
+    "manifest-src 'self' blob:",
     `script-src ${scriptSrc}`,
     // Clerk's components and the Google Fonts stylesheet in index.html inject styles.
     "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
@@ -171,6 +171,12 @@ export function renderHeaders(template, origins) {
   return rendered
 }
 
+export function renderRedirects(template, origins) {
+  const rendered = template.replaceAll('{{API_ORIGIN}}', origins.apiOrigin)
+  if (/\{\{[A-Z_]+\}\}/.test(rendered)) throw new Error('Unfilled placeholder in employee _redirects template')
+  return rendered
+}
+
 export function finalizeEmployeeDist({ distDir, deployDir, env }) {
   if (!existsSync(path.join(distDir, 'index.html'))) throw new Error(`No build output in ${distDir}`)
   const origins = {
@@ -185,7 +191,10 @@ export function finalizeEmployeeDist({ distDir, deployDir, env }) {
     renderHeaders(readFileSync(path.join(deployDir, '_headers.template'), 'utf8'), origins),
   )
   cpSync(path.join(deployDir, 'legal'), path.join(distDir, 'legal'), { recursive: true })
-  copyFileSync(path.join(deployDir, '_redirects'), path.join(distDir, '_redirects'))
+  writeFileSync(
+    path.join(distDir, '_redirects'),
+    renderRedirects(readFileSync(path.join(deployDir, '_redirects'), 'utf8'), origins),
+  )
   writeFileSync(path.join(distDir, 'robots.txt'), ROBOTS_TXT)
   for (const file of STAFF_ONLY_FILES) rmSync(path.join(distDir, file), { force: true })
   return origins

@@ -1,8 +1,8 @@
 # Track C characterization of the existing adapter. Verified by the intake golden specs.
 key: mosa_revel
-label: Revel hours + Cornerstone workbook
-source_label: MoSa Revel hours and payroll changes
-parser_version: mosa_revel:v1
+label: Revel hours + change workbook
+source_label: Revel hours and payroll changes
+parser_version: mosa_revel:v2
 extraction: deterministic
 accepts_pasted_text: false
 tracks_reviewed_hours: true
@@ -31,36 +31,24 @@ files:
   supplemental_workbook:
     label: Tips & loans workbook
     hint: "The Cornerstone change workbook with tips, loans, owner pay and one-time items."
-    extensions: [.xlsx, .xls]
+    extensions: [.xlsx]
     max: 1
     required_by_default: true
     waiver_label: No tips or loans this period
     portal_role: changes_workbook
     portal_label: Tips & loans workbook (Excel)
     portal_hint: "Tips to report and loan deductions for this payroll."
+    template_formats: [xlsx]
     supports_link: true
     provides: [reported_tips, tips_already_paid, loan_one_time, loan_installment, one_time_earnings, owner_pay]
 revel_hours:
-  header_pattern: 'Employee.*Role.*Ext\. ID.*Wage.*Regular h\.'
-  columns_zero_based_inclusive:
-    employee: [0, 39]
-    role: [40, 59]
-    ext_id: [60, 79]
-    wage: [80, 99]
-    regular_hours: [100, 119]
-    overtime_hours: [120, 139]
-    doubletime_hours: [140, 159]
-    regular_pay: [160, 179]
-    overtime_pay: [180, 199]
-    doubletime_pay: [200, 219]
-    total_hours: [220, 239]
-    total_pay: [240, 259]
-    fees: [260, 279]
+  header_pattern: 'Employee.*?(Role.*?)?Ext\. ID.*Wage.*Regular h\.'
   employee_match: fuzzy_name_against_active_roster
   wrapped_names: Join adjacent name fragments when one line carries payroll numbers and the other is a name continuation. A last-name fragment on the numeric line must end in a comma. A leading name-only fragment must contain a comma.
-  compressed_columns:
-    trigger: The fixed parse has a blank employee, total hours above 200, positive total pay with zero total hours, or a nonblank double-time value that fails numeric parsing.
-    parsing: Right-align two-decimal values and dash placeholders to the nine payroll columns from regular hours through fees. Skip the leading wage token when the fixed wage field shows one. Keep the name in characters 0–39.
+  columns:
+    - Read the nine payroll cells from the end of the row. Require the preceding employee, optional Role, Ext. ID, and Wage cells to detect shifts.
+    - The columns are regular hours, overtime hours, double-time hours, regular pay, overtime pay, double-time pay, total hours, total pay, and fees.
+    - A dash stands for zero. Unclear columns, unreconciled pay totals, or total hours below the hours in the row require manual review.
   totals: 'A line matching ^\s*Totals (case-insensitive) and containing a number matching \d+\.\d{2} ends the table. Footer values are skipped.'
   payroll_fields:
     regular_hours: hours_worked

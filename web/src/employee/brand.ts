@@ -11,10 +11,29 @@
 // A light client color, such as a yellow, never carries white text: it becomes the
 // accent with dark text, and buttons use a neutral dark shade instead.
 
+export interface TenantBrandIconsPayload {
+  apple_touch_180: string;
+  icon_192: string;
+  icon_512: string;
+  maskable_512: string;
+  favicon_32: string;
+  favicon_48: string;
+}
+
+export interface TenantBrandIcons {
+  appleTouch180: string;
+  icon192: string;
+  icon512: string;
+  maskable512: string;
+  favicon32: string;
+  favicon48: string;
+}
+
 export interface TenantBranding {
   name: string;
   app_name?: string | null;
   logo_url: string | null;
+  icons?: TenantBrandIconsPayload | null;
   primary_color: string | null;
   accent_color: string | null;
   /** The company's main phone, unless the client turned it off. Public, so it can show before sign-in. */
@@ -28,6 +47,8 @@ export interface EmployeeBrand {
   /** The client's own name for the app ("MoSa's Team"), if set. */
   appName: string | null;
   logoUrl: string | null;
+  /** Server-generated PNG icon variants when an uploaded logo is stored. */
+  icons: TenantBrandIcons | null;
   monogram: string;
   /** The company's main phone, for "Can't sign in?" and Help. Never a named person before sign-in. */
   mainPhone: string | null;
@@ -155,6 +176,19 @@ function hexOrNull(value: unknown): string | null {
   return typeof value === 'string' && HEX_COLOR.test(value) ? value.toLowerCase() : null;
 }
 
+function parseIcons(value: unknown): TenantBrandIcons | null {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
+  const raw = value as Record<string, unknown>;
+  const appleTouch180 = httpsUrl(raw.apple_touch_180);
+  const icon192 = httpsUrl(raw.icon_192);
+  const icon512 = httpsUrl(raw.icon_512);
+  const maskable512 = httpsUrl(raw.maskable_512);
+  const favicon32 = httpsUrl(raw.favicon_32);
+  const favicon48 = httpsUrl(raw.favicon_48);
+  if (!appleTouch180 || !icon192 || !icon512 || !maskable512 || !favicon32 || !favicon48) return null;
+  return { appleTouch180, icon192, icon512, maskable512, favicon32, favicon48 };
+}
+
 export function brandFrom(branding: TenantBranding | null): EmployeeBrand {
   const tenantName = typeof branding?.name === 'string' ? branding.name.trim() : '';
   // Without a name there's no employer to show, so the whole brand falls back.
@@ -168,6 +202,7 @@ export function brandFrom(branding: TenantBranding | null): EmployeeBrand {
     name,
     appName: branding && typeof branding.app_name === 'string' && branding.app_name.trim() ? branding.app_name.trim() : null,
     logoUrl: branding ? httpsUrl(branding.logo_url) : null,
+    icons: branding ? parseIcons(branding.icons) : null,
     monogram: monogramOf(name),
     mainPhone: branding ? dialable(branding.main_phone) : null,
     isFallback: !branding,
@@ -211,12 +246,21 @@ function stringOrNull(value: unknown): boolean {
   return value === null || value === undefined || typeof value === 'string';
 }
 
+function isIconsOrNull(value: unknown): boolean {
+  if (value === null || value === undefined) return true;
+  if (typeof value !== 'object' || Array.isArray(value)) return false;
+  const raw = value as Record<string, unknown>;
+  return ['apple_touch_180', 'icon_192', 'icon_512', 'maskable_512', 'favicon_32', 'favicon_48']
+    .every((key) => typeof raw[key] === 'string');
+}
+
 function isTenantBranding(value: unknown): value is TenantBranding {
   if (value === null || typeof value !== 'object' || Array.isArray(value)) return false;
   const branding = value as Record<string, unknown>;
   return (branding.subdomain_enabled === undefined || branding.subdomain_enabled === true)
     && typeof branding.name === 'string' && branding.name.trim() !== ''
-    && stringOrNull(branding.logo_url) && stringOrNull(branding.primary_color) && stringOrNull(branding.accent_color)
+    && stringOrNull(branding.logo_url) && isIconsOrNull(branding.icons)
+    && stringOrNull(branding.primary_color) && stringOrNull(branding.accent_color)
     && stringOrNull(branding.app_name) && stringOrNull(branding.main_phone)
     && (branding.demo === undefined || typeof branding.demo === 'boolean');
 }

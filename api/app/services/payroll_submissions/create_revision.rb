@@ -28,6 +28,10 @@ module PayrollSubmissions
       unless descriptor
         raise FileSet::Invalid, { "company" => [ "Payroll files are not enabled for this client" ] }
       end
+      expected_format = @params[:intake_source_type].presence
+      if expected_format && descriptor.key != expected_format
+        raise Conflict, "The payroll file format changed. Reload to see the files you need to send."
+      end
       raise Closed, "This period opens for files on #{@entry.end_date.strftime('%b %-d, %Y')}." unless @catalog.open_for_files?(@entry)
 
       key = @params[:idempotency_key].presence&.to_s
@@ -56,6 +60,9 @@ module PayrollSubmissions
       outcome = :created
       PayrollSubmissionPeriod.transaction do
         @company.lock!
+        if @company.payroll_intake_primary_portal_source != descriptor.key
+          raise Conflict, "The payroll file format changed. Reload to see the files you need to send."
+        end
         unless normalized_answers == answers
           raise Conflict, "Every period defaults changed while you were sending. Reload and check your changes."
         end
@@ -206,6 +213,9 @@ module PayrollSubmissions
       descriptor = portal_descriptor
       roles = kept.map(&:role) + prepared.map(&:role)
       errors = {}
+      if (roles - descriptor.portal_roles - [ "attachment" ]).any?
+        errors["keep_document_ids"] = [ "Keep only files that belong to the current payroll file format." ]
+      end
 
       linkable_slot = descriptor.files.find { |slot| descriptor.portal_role_for(slot.role).present? && slot.supports_link }
       if linkable_slot

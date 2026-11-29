@@ -9,6 +9,7 @@ module Api
         STAFF_EDITABLE_COMPANY_FIELDS = %i[
           address_line1 address_line2 city state zip phone email filing_contact_name
         ].freeze
+        PAYROLL_FILE_FORMAT_FIELDS = %i[payroll_intake_source_types payroll_intake_primary_portal_source].freeze
         ADMIN_EDITABLE_COMPANY_FIELDS = (
           %i[
             filing_contact_name kind_of_employer employment_code establishment_number name ein pay_frequency active address_line1 address_line2 city state zip
@@ -282,8 +283,12 @@ module Api
           end
 
           full_management = full_company_management?(company)
-          update_params = full_management ? company_params : staff_company_params
-          if update_params.blank?
+          submitted_company = params.require(:company)
+          changing_formats = PAYROLL_FILE_FORMAT_FIELDS.any? { |field| submitted_company.key?(field) }
+          if changing_formats && !can_update_payroll_file_formats?(company)
+            return render json: { error: "Client configuration access is required to change payroll file formats." }, status: :forbidden
+          end
+          if !changing_formats && (full_management ? company_params : staff_company_params).blank?
             return render json: { error: "No permitted client fields were provided" }, status: :unprocessable_entity
           end
 
@@ -291,6 +296,10 @@ module Api
             revalidate_current_company_write_access!(company: company,
               capability: full_management ? :manage_client_administration : nil)
             update_params = full_company_management?(company) ? company_params : staff_company_params
+            if changing_formats
+              revalidate_current_company_write_access!(company: company, capability: :manage_client_configuration)
+              update_params.merge!(payroll_file_format_params(submitted_company))
+            end
             before_updated_at = company.updated_at
             normalize_company_check_layout_config!(update_params, company)
             company.assign_attributes(update_params)
@@ -332,11 +341,31 @@ module Api
           render json: { company: company_payload(company, detailed: true) }
         rescue ActiveRecord::RecordInvalid => e
           render json: { errors: e.record.errors.full_messages }, status: :unprocessable_entity
+        rescue InvalidPayrollFileFormats => e
+          render json: { error: e.message }, status: :unprocessable_entity
         rescue ActiveRecord::RecordNotUnique => e
           render_company_uniqueness_error(e)
         end
 
         private
+
+        class InvalidPayrollFileFormats < ArgumentError; end
+
+        def payroll_file_format_params(submitted_company)
+          sources, primary = submitted_company.values_at(*PAYROLL_FILE_FORMAT_FIELDS)
+          unless sources.is_a?(Array) && sources.all? { |source| source.is_a?(String) && PayrollIntake::Registry.registered?(source) } &&
+              submitted_company.key?(:payroll_intake_primary_portal_source) && (primary.nil? || primary.is_a?(String))
+            raise InvalidPayrollFileFormats, "Send the enabled payroll formats and their primary portal format together."
+          end
+
+          portal_sources = sources.select { |key| PayrollIntake::Registry.fetch(key).portal_submittable? }
+          unless portal_sources.include?(primary) || (portal_sources.empty? && primary.nil?)
+            raise InvalidPayrollFileFormats, "Choose an enabled portal upload format as primary, or clear it when no portal formats are enabled."
+          end
+
+          submitted_company.slice(*PAYROLL_FILE_FORMAT_FIELDS)
+            .permit(:payroll_intake_primary_portal_source, payroll_intake_source_types: [])
+        end
 
         def rls_system_reason
           "Company administration spans authorized source and target companies"
@@ -437,6 +466,8 @@ module Api
 
           if detailed
             payload.merge!(
+              payroll_intake_source_types: company.payroll_intake_source_types,
+              payroll_intake_primary_portal_source: company.payroll_intake_primary_portal_source,
               address_line1: company.address_line1,
               address_line2: company.address_line2,
               city: company.city,
@@ -457,6 +488,11 @@ module Api
               historical_payroll_enabled: company.historical_payroll_enabled,
               client_payroll_approval_required: company.client_payroll_approval_required
             )
+            if can_update_payroll_file_formats?(company)
+              payload[:payroll_file_format_options] = PayrollIntake::Registry.all.map do |descriptor|
+                { key: descriptor.key, label: descriptor.label, portal_submittable: descriptor.portal_submittable? }
+              end
+            end
           end
 
           can_update = can_update_company?(company)
@@ -490,6 +526,10 @@ module Api
             request_method: "PATCH",
             capability: :manage_client_configuration
           )
+        end
+
+        def can_update_payroll_file_formats?(company)
+          can_update_company?(company) && StaffRolePolicy.allowed?(current_user, :manage_client_configuration, company: company)
         end
 
         def staff_client_access?

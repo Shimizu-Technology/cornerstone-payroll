@@ -307,6 +307,16 @@ RSpec.describe "Api::V1::Admin::Companies", type: :request do
         "can_update" => true,
         "editable_fields" => contain_exactly("address_line1", "address_line2", "city", "state", "zip", "phone", "email", "filing_contact_name")
       )
+      expect(response.parsed_body.fetch("company")).not_to have_key("payroll_file_format_options")
+    end
+
+    it "requires client configuration access to write payroll file formats" do
+      patch "/api/v1/admin/companies/#{client_company.id}", params: {
+        company: { payroll_intake_source_types: [ "cornerstone_workbook" ], payroll_intake_primary_portal_source: "cornerstone_workbook" }
+      }, as: :json
+
+      expect(response).to have_http_status(:forbidden)
+      expect(client_company.reload.payroll_intake_source_types).to be_empty
     end
 
     it "lets assigned accountants update contact details but not admin-only fields" do
@@ -468,6 +478,45 @@ RSpec.describe "Api::V1::Admin::Companies", type: :request do
       expect(response.parsed_body.dig("company", "editable_fields"))
         .to match_array(Api::V1::Admin::CompaniesController::ADMIN_EDITABLE_COMPANY_FIELDS.map(&:to_s))
       expect(response.parsed_body.dig("company", "client_capabilities")).to include("manage_client_administration")
+    end
+
+    it "saves and audits the explicit portal format independently of staff format order" do
+      client_company.update!(payroll_intake_source_types: [ "mosa_revel" ])
+      get "/api/v1/admin/companies/#{client_company.id}"
+      expect(response.parsed_body.dig("company", "payroll_file_format_options")).to include(
+        include("key" => "spike_email", "portal_submittable" => false),
+        include("key" => "cornerstone_workbook", "portal_submittable" => true)
+      )
+
+      patch "/api/v1/admin/companies/#{client_company.id}", params: {
+        company: { payroll_intake_source_types: %w[mosa_revel cornerstone_workbook], payroll_intake_primary_portal_source: "cornerstone_workbook" }
+      }, as: :json
+
+      expect(response).to have_http_status(:ok)
+      expect(client_company.reload.portal_submittable_intake_descriptor.key).to eq("cornerstone_workbook")
+      audit = AuditLog.where(action: "companies#update", record_id: client_company.id).last
+      expect(audit.metadata).to include(
+        "before_values" => include("payroll_intake_primary_portal_source" => "mosa_revel"),
+        "after_values" => include("payroll_intake_source_types" => %w[mosa_revel cornerstone_workbook], "payroll_intake_primary_portal_source" => "cornerstone_workbook")
+      )
+
+      patch "/api/v1/admin/companies/#{client_company.id}", params: {
+        company: { payroll_intake_source_types: [], payroll_intake_primary_portal_source: nil }
+      }, as: :json
+
+      expect(response).to have_http_status(:ok)
+      expect(client_company.reload).not_to be_portal_payroll_files_enabled
+      expect(client_company.payroll_intake_source_types).to be_empty
+    end
+
+    it "rejects a missing, staff-only, or disabled primary format" do
+      [ nil, "spike_email", "mosa_revel" ].each do |primary|
+        patch "/api/v1/admin/companies/#{client_company.id}", params: {
+          company: { payroll_intake_source_types: %w[spike_email cornerstone_workbook], payroll_intake_primary_portal_source: primary }
+        }, as: :json
+        expect(response).to have_http_status(:unprocessable_entity)
+      end
+      expect(client_company.reload.payroll_intake_source_types).to be_empty
     end
 
     it "lets managers require client approval before commit and audits the change" do

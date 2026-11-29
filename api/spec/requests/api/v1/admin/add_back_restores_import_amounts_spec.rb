@@ -129,7 +129,7 @@ RSpec.describe "Adding a removed worker back restores the import's amounts", typ
     )
     expect(jordan_item).to have_attributes(hours_worked: 0, requested_loan_deduction: 150.00.to_d, reported_tips: 20.to_d,
       tips_paid_out: 0, import_source: "mosa_revel")
-    expect(jordan_item.deduction_review_warnings).to include("No Revel hours — enter hours from MoSa's email before calculating.")
+    expect(jordan_item.deduction_review_warnings).to include("No Revel hours. Enter the hours from the client before calculating.")
     expect(run.reload).to be_draft
     audit = AuditLog.where(action: "pay_period_excluded_employees#destroy").sole
     expect(audit.metadata).to include("employee_id" => jordan.id, "import_id" => PayrollImportRecord.where(pay_period: run).sole.id,

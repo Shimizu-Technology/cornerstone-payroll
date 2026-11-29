@@ -75,9 +75,17 @@ class Rack::Attack
     throttle_session(request) || throttle_ip(request)
   end
 
+  def self.public_install_asset_path?(path)
+    TenantSubdomainRegistry::MANIFEST_PATH.match?(path) || TenantSubdomainRegistry::ICON_PATH.match?(path)
+  end
+
   throttle("api/ip", limit: ENV.fetch("API_THROTTLE_LIMIT", 300).to_i, period: 1.minute) do |request|
     path = throttle_path(request)
-    throttle_ip(request) if (path == "/api" || path.start_with?("/api/")) && !employee_session_traffic?(request)
+    if (path == "/api" || path.start_with?("/api/")) &&
+        !employee_session_traffic?(request) &&
+        !public_install_asset_path?(path)
+      throttle_ip(request)
+    end
   end
 
   # The early, unauthenticated backstop for every session-keyed employee and
@@ -106,10 +114,21 @@ class Rack::Attack
     throttle_ip(request) if TenantSubdomainRegistry::BRANDING_PATH.match?(throttle_path(request))
   end
 
+  # Dedicated buckets for PWA install assets so ~60 employees on one restaurant
+  # Wi-Fi can install at once (1 manifest + up to 4-6 icons per phone) without
+  # crowding ordinary branding/logo loads, while keeping R2 reads bounded.
+  throttle("tenant_manifest/ip", limit: 180, period: 1.minute) do |request|
+    throttle_ip(request) if TenantSubdomainRegistry::MANIFEST_PATH.match?(throttle_path(request))
+  end
+
   # Logo URLs are content-addressed and cached by browsers, so a shift on one
-  # shared Wi-Fi asks for each logo about once.
-  throttle("tenant_logo/ip", limit: 60, period: 1.minute) do |request|
+  # shared Wi-Fi asks for the original logo about once per phone.
+  throttle("tenant_logo/ip", limit: 120, period: 1.minute) do |request|
     throttle_ip(request) if TenantSubdomainRegistry::LOGO_PATH.match?(throttle_path(request))
+  end
+
+  throttle("tenant_icons/ip", limit: 360, period: 1.minute) do |request|
+    throttle_ip(request) if TenantSubdomainRegistry::ICON_PATH.match?(throttle_path(request))
   end
 
   # AIRE proxies every worker from its own servers, so the per-IP API limit is

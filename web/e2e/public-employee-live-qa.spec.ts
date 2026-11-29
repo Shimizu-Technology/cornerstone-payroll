@@ -65,6 +65,147 @@ for (const fixture of [
   });
 }
 
+test('the browser fetches the same-origin tenant manifest with uploaded PNG variants and loads its icons', async ({ page }) => {
+  const iconBase = 'https://assets.example.test/api/v1/public/tenant_branding/icons/coral';
+  const digest = '0123456789abcdef';
+  const icons = {
+    apple_touch_180: `${iconBase}/v1-${digest}-apple-touch-180.png`,
+    icon_192: `${iconBase}/v1-${digest}-icon-192.png`,
+    icon_512: `${iconBase}/v1-${digest}-icon-512.png`,
+    maskable_512: `${iconBase}/v1-${digest}-0f7c8c-maskable-512.png`,
+    favicon_32: `${iconBase}/v1-${digest}-favicon-32.png`,
+    favicon_48: `${iconBase}/v1-${digest}-favicon-48.png`,
+  };
+  const logoUrl = `https://assets.example.test/api/v1/public/tenant_branding/logo/coral/${digest}.png`;
+
+  await mockEmployeeApi(page, {
+    branding: { ...branding, app_name: 'Coral Pay', logo_url: logoUrl, icons },
+  });
+
+  const makePng = async (size: number) => {
+    const base64 = await page.evaluate((dim) => {
+      const canvas = document.createElement('canvas');
+      canvas.width = dim;
+      canvas.height = dim;
+      const ctx = canvas.getContext('2d');
+      if (ctx) {
+        ctx.fillStyle = '#0f7c8c';
+        ctx.fillRect(0, 0, dim, dim);
+      }
+      return canvas.toDataURL('image/png').split(',')[1];
+    }, size);
+    return Buffer.from(base64, 'base64');
+  };
+
+  const pngByUrl: Record<string, Buffer> = {
+    [logoUrl]: await makePng(256),
+    [icons.apple_touch_180]: await makePng(180),
+    [icons.icon_192]: await makePng(192),
+    [icons.icon_512]: await makePng(512),
+    [icons.maskable_512]: await makePng(512),
+    [icons.favicon_32]: await makePng(32),
+    [icons.favicon_48]: await makePng(48),
+  };
+
+  for (const [url, body] of Object.entries(pngByUrl)) {
+    await page.route(url, (route) => route.fulfill({
+      status: 200,
+      contentType: 'image/png',
+      headers: {
+        'Cache-Control': 'public, max-age=31536000, immutable',
+        'Cross-Origin-Resource-Policy': 'cross-origin',
+      },
+      body,
+    }));
+  }
+
+  let manifestRequests = 0;
+  await page.route(`${employeeBaseUrl}/manifest/coral.webmanifest`, (route) => {
+    manifestRequests += 1;
+    return route.fulfill({
+      status: 200,
+      contentType: 'application/manifest+json; charset=utf-8',
+      headers: { 'Cache-Control': 'no-store' },
+      body: JSON.stringify({
+        id: `${employeeBaseUrl}/`,
+        name: 'Coral Kitchen',
+        short_name: 'Coral Pay',
+        start_url: `${employeeBaseUrl}/`,
+        scope: `${employeeBaseUrl}/`,
+        display: 'standalone',
+        theme_color: branding.primary_color,
+        background_color: '#e7f2f4',
+        icons: [
+          { src: icons.icon_192, sizes: '192x192', type: 'image/png', purpose: 'any' },
+          { src: icons.icon_512, sizes: '512x512', type: 'image/png', purpose: 'any' },
+          { src: icons.maskable_512, sizes: '512x512', type: 'image/png', purpose: 'maskable' },
+        ],
+      }),
+    });
+  });
+
+  await page.goto(`${employeeBaseUrl}/sign-in?${tenantQuery}`);
+
+  const manifestLink = page.locator('link[rel="manifest"]');
+  await expect(manifestLink).toHaveAttribute('href', '/manifest/coral.webmanifest');
+  await expect(page.locator('meta[name="theme-color"]')).toHaveAttribute('content', branding.primary_color);
+  await expect(page.locator('meta[name="apple-mobile-web-app-title"]')).toHaveAttribute('content', 'Coral Pay');
+
+  const touchIcon = page.locator('link[rel="apple-touch-icon"]');
+  await expect(touchIcon).toHaveAttribute('href', icons.apple_touch_180);
+  await expect(touchIcon).toHaveAttribute('sizes', '180x180');
+
+  const cdp = await page.context().newCDPSession(page);
+  const { url: manifestUrl, data, errors, parsed } = await cdp.send('Page.getAppManifest');
+  expect(errors).toEqual([]);
+  expect(manifestRequests).toBeGreaterThan(0);
+  expect(manifestUrl).toBe(`${employeeBaseUrl}/manifest/coral.webmanifest`);
+  const manifestJson = JSON.parse(data) as {
+    name: string;
+    short_name: string;
+    theme_color: string;
+    background_color: string;
+    icons: Array<{ src: string; sizes: string; type: string; purpose: string }>;
+  };
+  expect(manifestJson).toMatchObject({
+    name: 'Coral Kitchen',
+    short_name: 'Coral Pay',
+    display: 'standalone',
+    start_url: `${employeeBaseUrl}/`,
+    theme_color: branding.primary_color,
+    background_color: '#e7f2f4',
+    icons: [
+      { src: icons.icon_192, sizes: '192x192', type: 'image/png', purpose: 'any' },
+      { src: icons.icon_512, sizes: '512x512', type: 'image/png', purpose: 'any' },
+      { src: icons.maskable_512, sizes: '512x512', type: 'image/png', purpose: 'maskable' },
+    ],
+  });
+  expect(parsed?.scope).toBe(`${employeeBaseUrl}/`);
+
+  // Actually load and decode every icon referenced by the manifest and <head> links.
+  const decodedSizes = await page.evaluate(async (urls: string[]) => {
+    return Promise.all(urls.map(async (src) => {
+      const img = new Image();
+      img.src = src;
+      await img.decode();
+      return [img.naturalWidth, img.naturalHeight];
+    }));
+  }, [
+    ...manifestJson.icons.map((icon) => icon.src),
+    icons.apple_touch_180,
+    icons.favicon_32,
+    icons.favicon_48,
+  ]);
+  expect(decodedSizes).toEqual([
+    [192, 192],
+    [512, 512],
+    [512, 512],
+    [180, 180],
+    [32, 32],
+    [48, 48],
+  ]);
+});
+
 test('an unavailable stub stays in Pay and returns to the selected year', async ({ page }) => {
   await signIn(page);
   await mockEmployeeApi(page);

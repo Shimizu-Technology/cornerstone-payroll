@@ -47,6 +47,7 @@ export interface OperatingProfileResponse {
   locked_keys: string[];
   offering_presets: Record<string, Settings>;
   connected_source_active: boolean;
+  payroll_intake_source_types?: string[];
   employee_lifecycle_preflight?: LifecyclePreflight | null;
 }
 

@@ -10,7 +10,7 @@ module Api
         # GET /api/v1/admin/pay_periods/:pay_period_id/supplemental_template
         def supplemental_template
           unless @pay_period.company.payroll_intake_source_enabled?("mosa_revel")
-            return render json: { error: "MoSa Revel intake is not enabled for this client" }, status: :unprocessable_entity
+            return render json: { error: "Revel import is not enabled for this client" }, status: :unprocessable_entity
           end
 
           generator = PayrollImport::MosaSupplementalTemplate.new(@pay_period)
@@ -26,7 +26,7 @@ module Api
           source_package = PayrollImport::CurrentReview.source_package_for(@pay_period, source_type: params[:source_type].presence)
           import_record = PayrollImport::CurrentReview.import_record_for(@pay_period, source_package)
           unless source_package && import_record
-            return render json: { error: "There is no current MoSa import waiting for review." }, status: :not_found
+            return render json: { error: "There is no current Revel import waiting for review." }, status: :not_found
           end
 
           render json: preview_response(import_record, { session: source_package, duplicate: false })
@@ -181,7 +181,7 @@ module Api
         end
 
         # POST /api/v1/admin/pay_periods/:pay_period_id/import_tip_treatment
-        # Records how the tips in an older MoSa workbook were paid, on the
+        # Records how the tips in an older change workbook were paid, on the
         # review itself. Apply uses only this saved choice, never one sent with apply.
         def tip_treatment
           unless @pay_period.can_edit?
@@ -194,7 +194,7 @@ module Api
             return render json: { error: "This review is no longer current. Reopen the current import." }, status: :unprocessable_entity
           end
           unless legacy_workbook?(current)
-            return render json: { error: "Only an older MoSa workbook needs this choice." }, status: :unprocessable_entity
+            return render json: { error: "Only an older change workbook needs this choice." }, status: :unprocessable_entity
           end
           unless params.key?(:tips_paid_out_from_tips)
             return render json: { error: "Choose whether the tips were already paid out daily." }, status: :unprocessable_entity
@@ -974,14 +974,14 @@ module Api
           end
         end
 
-        # An older MoSa workbook does not say per person whether tips were
+        # An older change workbook does not say per person whether tips were
         # already paid daily, so one saved choice covers it. A workbook added
         # from the review, or carried without a choice, was never offered the
         # upload fallback, so apply waits until the choice is recorded.
         def tip_treatment_for!(source_package, import_record)
           raw = import_record.raw_data.to_h
           if legacy_workbook?(source_package) && raw["tip_treatment_confirmed"].blank?
-            raise ArgumentError, "Choose whether the tips in this older MoSa workbook were already paid out daily."
+            raise ArgumentError, "Choose whether the tips in this older change workbook were already paid out daily."
           end
 
           ActiveModel::Type::Boolean.new.cast(raw.fetch("tips_paid_out_from_tips", false))

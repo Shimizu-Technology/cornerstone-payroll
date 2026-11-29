@@ -60,7 +60,7 @@ module Api
             data: documents.map { |document| serialize_document(document) },
             message: documents.count == 1 ? "Document uploaded successfully" : "#{documents.count} documents uploaded successfully"
           }, status: result.replayed ? :ok : :created
-        rescue ClientDocumentUploadService::RetryConflict => e
+        rescue ClientDocumentUploadService::RetryConflict, ClientDocumentUploadService::RequirementAlreadyReviewed => e
           render json: { error: e.message }, status: :conflict
         rescue ArgumentError => e
           render json: { error: e.message }, status: :unprocessable_entity

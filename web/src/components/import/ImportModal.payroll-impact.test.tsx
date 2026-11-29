@@ -35,7 +35,7 @@ function mount(data = preview()): void {
 
 it('shows missing-hours instructions and the committed default in both responsive layouts', async () => {
   mount();
-  expect(screen.getAllByText(/No Revel hours — enter hours from MoSa's email before calculating/)).toHaveLength(2);
+  expect(screen.getAllByText(/Enter the hours from the client before calculating/)).toHaveLength(2);
   expect(screen.getAllByText('Last committed payroll, paid 2026-10-22')).toHaveLength(2);
   screen.getAllByRole('combobox', { name: 'Job and rate for Alex Example' }).forEach(select => expect((select as HTMLSelectElement).value).toBe('22'));
 });

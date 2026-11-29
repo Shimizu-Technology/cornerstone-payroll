@@ -4372,6 +4372,7 @@ export interface CompanyListItem {
   employee_lifecycle_mode?: import('@/services/clientEmployeeLifecycle').EmployeeLifecycleMode;
   creator?: RecordCreatorInfo | null;
   payroll_intake_source_types?: string[];
+  payroll_intake_primary_portal_source?: string | null;
   portal_payroll_files_enabled?: boolean;
   payroll_intake_adapters?: PayrollIntakeDescriptor[];
   client_capabilities?: string[];
@@ -4380,6 +4381,9 @@ export interface CompanyListItem {
   organization_id: number;
   organization_name?: string;
   name: string;
+  brand_display_name?: string | null;
+  brand_logo_digest?: string | null;
+  brand_external_logo_url?: string | null;
   active: boolean;
   active_employees: number;
   total_employees: number;
@@ -4549,6 +4553,7 @@ export interface PromotedPaymentPreview {
 }
 
 export interface CompanyDetail extends CompanyListItem {
+  payroll_file_format_options?: Array<{ key: string; label: string; portal_submittable: boolean }>;
   address_line1?: string;
   address_line2?: string;
   city?: string;
@@ -4572,6 +4577,8 @@ export interface CompanyDetail extends CompanyListItem {
 }
 
 export interface CompanyFormData {
+  payroll_intake_source_types?: string[];
+  payroll_intake_primary_portal_source?: string | null;
   client_approval_disable_reason?: string;
   name: string;
   ein?: string;
@@ -4910,6 +4917,7 @@ export interface EmployeeDocumentReadinessResponse {
     required: number;
     satisfied: number;
     ready_for_payroll: boolean;
+    missing?: string[];
   };
 }
 

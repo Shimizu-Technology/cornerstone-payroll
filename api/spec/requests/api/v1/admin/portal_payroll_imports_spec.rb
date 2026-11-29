@@ -435,6 +435,28 @@ RSpec.describe "Portal-origin MoSa import review", type: :request do
     expect(PayrollIntakeSession.count).to eq(0)
   end
 
+  it "opens and applies retained Revel files after replacing Revel with the Cornerstone workbook" do
+    source = revision(workbook: true)
+    company.update!(payroll_intake_source_types: [ "cornerstone_workbook" ],
+      payroll_intake_primary_portal_source: "cornerstone_workbook")
+
+    post "#{url}/preview_import", params: { pdf_file: synthetic_pdf }
+    expect(response).to have_http_status(:unprocessable_entity)
+
+    data = preview(source)
+
+    expect(response).to have_http_status(:ok), response.body
+    expect(data.dig("source_package", "source_type")).to eq("mosa_revel")
+    expect(data.dig("source_package", "source_count")).to eq(2)
+    apply(data)
+    expect(response).to have_http_status(:ok), response.body
+    expect(run.payroll_items.find_by!(employee: employee)).to have_attributes(
+      import_source: "mosa_revel", hours_worked: 40, overtime_hours: 2
+    )
+    expect(source.submission_imports.sole.applied_at).to be_present
+    expect(run.reload.pending_portal_submission?).to be(false)
+  end
+
   it "allows supporting attachments as retained evidence but never parses them" do
     source = revision
     add_source(source, "supporting synthetic data", "attachment", "support.txt", "text/plain")
@@ -754,7 +776,7 @@ RSpec.describe "Portal-origin MoSa import review", type: :request do
     session = PayrollImportRecord.find(data.fetch("import_id")).payroll_intake_session
     expect do
       PayrollIntake::ApplyService.new(session: session, actor: staff).call
-    end.to raise_error(ArgumentError, /MoSa import review/)
+    end.to raise_error(ArgumentError, /payroll file import review/)
     expect(run.payroll_items.count).to eq(0)
   end
 
@@ -805,7 +827,7 @@ RSpec.describe "Portal-origin MoSa import review", type: :request do
     expect(run.reload.pending_portal_submission?).to be(false)
     expect do
       PayrollIntake::ApplyService.new(session: session, actor: staff).call
-    end.to raise_error(ArgumentError, /MoSa import review/)
+    end.to raise_error(ArgumentError, /payroll file import review/)
     expect(run.payroll_items.count).to eq(0)
   end
 

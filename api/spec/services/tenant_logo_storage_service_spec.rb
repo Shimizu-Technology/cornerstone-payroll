@@ -195,4 +195,175 @@ RSpec.describe TenantLogoStorageService do
     expect { clean("") }.to raise_error(described_class::InvalidLogo, /empty/)
     expect { clean(png_logo + ("\x00".b * 1.megabyte)) }.to raise_error(described_class::InvalidLogo, /1 MB/)
   end
+
+  describe "variant storage, replacement, removal and backfill" do
+    let(:company) { create(:company, branding: { "primary_color" => "#1f4e5f" }) }
+    let(:r2) { R2StorageService.new }
+
+    before { FileUtils.rm_rf(R2StorageService::LOCAL_STORAGE_ROOT) }
+
+    it "stores the original and all six PNG variants, and cleans them up on delete" do
+      stored = service.store!(company: company, file: logo_upload(png_logo(width: 200, height: 100)))
+      company.update!(stored)
+
+      expect(company.brand_logo_variants_ready?).to be(true)
+      expect(company.brand_logo_maskable_bg).to eq("#1f4e5f")
+      Company::BRAND_LOGO_VARIANTS.each do |variant|
+        expect(r2.exists?(company.brand_logo_variants.fetch(variant))).to be(true)
+        expect(service.download_variant(company, variant)).to start_with(described_class::PNG_SIGNATURE)
+      end
+
+      service.delete_logo_objects(company.brand_logo_storage_key, company.brand_logo_variants)
+      expect(r2.exists?(company.brand_logo_storage_key)).to be(false)
+      company.brand_logo_variant_keys.each do |vkey|
+        expect(r2.exists?(vkey)).to be(false)
+      end
+    end
+
+    it "cleans up already-uploaded objects if a mid-upload failure occurs" do
+      uploads = 0
+      allow(r2).to receive(:upload).and_wrap_original do |original, *args, **kwargs|
+        uploads += 1
+        raise R2StorageService::UploadError, "simulated R2 outage" if uploads == 3
+
+        original.call(*args, **kwargs)
+      end
+
+      expect { described_class.new(storage: r2).store!(company: company, file: logo_upload(png_logo)) }
+        .to raise_error(R2StorageService::UploadError)
+      remaining = Dir.glob(R2StorageService::LOCAL_STORAGE_ROOT.join("**/*")).select { |p| File.file?(p) }
+      expect(remaining).to be_empty
+    end
+
+    it "regenerates maskable_512 when the brand color changes and backfills idempotently" do
+      company.update!(service.store!(company: company, file: logo_upload(png_logo)))
+      expect(service.backfill_variants!(company)).to eq(:skipped)
+
+      regenerated = service.regenerate_maskable!(company: company, background_color: "#0f766e")
+      expect(regenerated[:background_color]).to eq("#0f766e")
+      expect(r2.exists?(regenerated[:key])).to be(true)
+      img = Vips::Image.new_from_buffer(r2.download(regenerated[:key]), "")
+      expect(img.getpoint(0, 0).map(&:round)).to eq([ 0x0F, 0x76, 0x6E ])
+
+      # Simulate missing variant file on disk -> backfill restores it and skips on rerun.
+      r2.delete(company.brand_logo_variants.fetch("favicon_32"))
+      expect(service.backfill_variants!(company)).to eq(:updated)
+      expect(service.backfill_variants!(company.reload)).to eq(:skipped)
+    end
+
+    it "cleans up candidate keys even when a storage PUT fails ambiguously after writing bytes" do
+      uploads = 0
+      allow(r2).to receive(:upload).and_wrap_original do |original, *args, **kwargs|
+        uploads += 1
+        result = original.call(*args, **kwargs)
+        raise R2StorageService::UploadError, "simulated timeout after PUT" if uploads == 3
+
+        result
+      end
+
+      expect { described_class.new(storage: r2).store!(company: company, file: logo_upload(png_logo)) }
+        .to raise_error(R2StorageService::UploadError)
+      remaining = Dir.glob(R2StorageService::LOCAL_STORAGE_ROOT.join("**/*")).select { |p| File.file?(p) }
+      expect(remaining).to be_empty
+
+      # Ambiguous PUT timeout during regenerate_maskable! also removes the written key.
+      allow(r2).to receive(:upload).and_call_original
+      company.update!(described_class.new(storage: r2).store!(company: company, file: logo_upload(png_logo)))
+      before_files = Dir.glob(R2StorageService::LOCAL_STORAGE_ROOT.join("**/*")).select { |p| File.file?(p) }.sort
+
+      allow(r2).to receive(:upload).and_wrap_original do |original, *args, **kwargs|
+        original.call(*args, **kwargs)
+        raise R2StorageService::UploadError, "simulated timeout after maskable PUT"
+      end
+      expect { described_class.new(storage: r2).regenerate_maskable!(company: company, background_color: "#ca3433") }
+        .to raise_error(R2StorageService::UploadError)
+      after_files = Dir.glob(R2StorageService::LOCAL_STORAGE_ROOT.join("**/*")).select { |p| File.file?(p) }.sort
+      expect(after_files).to eq(before_files)
+    end
+
+    it "re-checks primary color at commit during backfill_variants! and regenerates when color changed concurrently" do
+      company.update!(branding: { "primary_color" => "#214f44" })
+      bytes = service.clean(StringIO.new(png_logo(width: 160, height: 80))).first
+      sha = Digest::SHA256.hexdigest(bytes)
+      key = "tenant-brand/company-#{company.id}/#{sha}-legacy01.png"
+      r2.upload(key, StringIO.new(bytes), content_type: "image/png")
+      company.update!(
+        brand_logo_storage_key: key,
+        brand_logo_content_type: "image/png",
+        brand_logo_sha256: sha,
+        brand_logo_byte_size: bytes.bytesize,
+        brand_logo_variants: {}
+      )
+
+      generator = TenantLogoVariantGenerator.new
+      mutated = false
+      allow(generator).to receive(:generate_all).and_wrap_original do |original, *args, **kwargs|
+        result = original.call(*args, **kwargs)
+        unless mutated
+          mutated = true
+          Company.where(id: company.id).update_all(branding: { "primary_color" => "#ca3433" })
+        end
+        result
+      end
+
+      backfill_service = described_class.new(storage: r2, variant_generator: generator)
+      expect(backfill_service.backfill_variants!(company)).to eq(:updated)
+
+      company.reload
+      expect(company.brand_maskable_background_color).to eq("#ca3433")
+      expect(company.brand_logo_maskable_bg).to eq("#ca3433")
+      maskable_bytes = r2.download(company.brand_logo_variants.fetch("maskable_512"))
+      expect(Vips::Image.new_from_buffer(maskable_bytes, "").getpoint(0, 0).map(&:round)).to eq([ 0xCA, 0x34, 0x33 ])
+
+      # Stale #214f44 backfill objects were deleted.
+      disk_files = Dir.glob(R2StorageService::LOCAL_STORAGE_ROOT.join("**/*")).select { |p| File.file?(p) }
+      expect(disk_files.none? { |path| path.include?("214f44") }).to be(true)
+    end
+
+    it "skips instead of raising InvalidLogo when a concurrent upload replaces and deletes the snapshotted original during backfill" do
+      bytes = service.clean(StringIO.new(png_logo(width: 160, height: 80))).first
+      sha = Digest::SHA256.hexdigest(bytes)
+      legacy_key = "tenant-brand/company-#{company.id}/#{sha}-legacy02.png"
+      r2.upload(legacy_key, StringIO.new(bytes), content_type: "image/png")
+      company.update!(
+        brand_logo_storage_key: legacy_key,
+        brand_logo_content_type: "image/png",
+        brand_logo_sha256: sha,
+        brand_logo_byte_size: bytes.bytesize,
+        brand_logo_variants: {}
+      )
+
+      backfill_service = described_class.new(storage: r2)
+      replaced = false
+      replacement_key = nil
+      allow(backfill_service).to receive(:download).and_wrap_original do |original, target_company|
+        if !replaced && target_company.brand_logo_storage_key == legacy_key
+          replaced = true
+          fresh = Company.find(company.id)
+          stored_b = described_class.new(storage: r2).store!(company: fresh, file: logo_upload(png_logo(width: 120, height: 120)))
+          replacement_key = stored_b[:brand_logo_storage_key]
+          Company.where(id: company.id).update_all(
+            brand_logo_storage_key: stored_b[:brand_logo_storage_key],
+            brand_logo_content_type: stored_b[:brand_logo_content_type],
+            brand_logo_sha256: stored_b[:brand_logo_sha256],
+            brand_logo_byte_size: stored_b[:brand_logo_byte_size],
+            brand_logo_variants: stored_b[:brand_logo_variants]
+          )
+          r2.delete(legacy_key)
+        end
+        original.call(target_company)
+      end
+
+      expect(backfill_service.backfill_variants!(company)).to eq(:skipped)
+      company.reload
+      expect(company.brand_logo_storage_key).to eq(replacement_key)
+      expect(company.brand_logo_variants_ready?).to be(true)
+
+      # Still raises InvalidLogo when the CURRENT stored logo is genuinely unreadable.
+      r2.delete(company.brand_logo_storage_key)
+      company.update!(brand_logo_variants: {})
+      expect { described_class.new(storage: r2).backfill_variants!(company) }
+        .to raise_error(described_class::InvalidLogo, /missing or corrupt/)
+    end
+  end
 end

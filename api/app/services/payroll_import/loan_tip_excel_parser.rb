@@ -30,6 +30,8 @@ module PayrollImport
   # - installment_estimated_ending_balance (decimal)
   # - installment_row_count (integer): installment rows merged into this person
   class LoanTipExcelParser
+    class InvalidWorkbook < ArgumentError; end
+
     TIPS_BOH_SHEET = "TIPS - BOH"
     TIPS_FOH_SHEET = "TIPS - FOH"
     LOANS_SHEET = "LOANS (NO INSTALLMENTS)"
@@ -90,12 +92,12 @@ module PayrollImport
     end
 
     def parse_with_metadata
-      xlsx = Roo::Spreadsheet.open(file_path)
+      xlsx = Roo::Excelx.new(file_path)
       employees = {}
       metadata = workbook_metadata(xlsx)
       if xlsx.sheets.include?("START HERE") &&
           !PayrollImport::MosaSupplementalTemplate::SUPPORTED_SCHEMA_VERSIONS.include?(metadata[:schema_version])
-        raise ArgumentError, "This Cornerstone change workbook version is not supported. Download a fresh workbook for this payroll."
+        raise InvalidWorkbook, "This Cornerstone change workbook version is not supported. Download a fresh workbook for this payroll."
       end
 
       if generated_template?(xlsx, metadata)
@@ -113,10 +115,15 @@ module PayrollImport
       end
 
       if metadata[:no_changes] && employees.values.any? { |employee| supplemental_changes?(employee) }
-        raise ArgumentError, "The workbook says there are no supplemental changes but also contains changed rows."
+        raise InvalidWorkbook, "The workbook says there are no supplemental changes but also contains changed rows."
       end
 
       { rows: employees.values, metadata: metadata }
+    rescue InvalidWorkbook
+      raise
+    rescue StandardError => error
+      Rails.logger.warn("Change workbook could not be read (#{error.class.name})")
+      raise InvalidWorkbook, "We couldn’t read the change workbook. Open it in Excel, save it as .xlsx, and upload it again."
     end
 
     private
@@ -124,10 +131,10 @@ module PayrollImport
     attr_reader :file_path
 
     def validate_file!
-      raise ArgumentError, "File not found: #{file_path}" unless File.exist?(file_path)
+      raise InvalidWorkbook, "The change workbook could not be found. Upload it again." unless File.exist?(file_path)
 
-      unless file_path.match?(/\.(xlsx?|xls)$/i)
-        raise ArgumentError, "File is not an Excel file"
+      unless file_path.match?(/\.xlsx\z/i)
+        raise InvalidWorkbook, "The change workbook must be an Excel .xlsx file."
       end
     end
 
@@ -215,7 +222,7 @@ module PayrollImport
         last_column = schema_version == PayrollImport::MosaSupplementalTemplate::SCHEMA_VERSION ? 8 : 12
         values = (4..last_column).map { |column| sheet.cell(row_num, column) }
         next if values.all?(&:blank?)
-        raise ArgumentError, "EMPLOYEE CHANGES row #{row_num}: Employee ID is required." unless employee_id
+        raise InvalidWorkbook, "EMPLOYEE CHANGES row #{row_num}: Employee ID is required." unless employee_id
 
         names = employee_name.split
         employee = find_or_init(
@@ -244,8 +251,8 @@ module PayrollImport
           employee[:source] = sheet.cell(row_num, 11).to_s.strip.presence
           employee[:notes] = sheet.cell(row_num, 12).to_s.strip.presence
         end
-      rescue ArgumentError => e
-        raise ArgumentError, "EMPLOYEE CHANGES row #{row_num}: #{e.message}" unless e.message.start_with?("EMPLOYEE CHANGES row")
+      rescue InvalidWorkbook => e
+        raise InvalidWorkbook, "EMPLOYEE CHANGES row #{row_num}: #{e.message}" unless e.message.start_with?("EMPLOYEE CHANGES row")
 
         raise
       end
@@ -265,18 +272,18 @@ module PayrollImport
         scope = sheet.cell(row_num, 4).to_s.strip.upcase
         effective_pay_date = date(sheet.cell(row_num, 5))
         source = sheet.cell(row_num, 6).to_s.strip
-        raise ArgumentError, "OWNER PERIOD PAY row #{row_num}: Employee ID is required." unless employee_id
+        raise InvalidWorkbook, "OWNER PERIOD PAY row #{row_num}: Employee ID is required." unless employee_id
         unless scope == "THIS EMPLOYEE ONLY"
-          raise ArgumentError, "OWNER PERIOD PAY row #{row_num}: confirm THIS EMPLOYEE ONLY. Combined owner amounts are not accepted."
+          raise InvalidWorkbook, "OWNER PERIOD PAY row #{row_num}: confirm THIS EMPLOYEE ONLY. Combined owner amounts are not accepted."
         end
         unless effective_pay_date && pay_date && effective_pay_date == pay_date
-          raise ArgumentError, "OWNER PERIOD PAY row #{row_num}: Effective pay date must match the workbook pay date."
+          raise InvalidWorkbook, "OWNER PERIOD PAY row #{row_num}: Effective pay date must match the workbook pay date."
         end
-        raise ArgumentError, "OWNER PERIOD PAY row #{row_num}: Source / reason is required." if source.blank?
+        raise InvalidWorkbook, "OWNER PERIOD PAY row #{row_num}: Source / reason is required." if source.blank?
 
         names = employee_name.split
         employee = find_or_init(employees, names.last, names[0...-1].join(" "), employee_id: employee_id, employee_name: employee_name)
-        raise ArgumentError, "OWNER PERIOD PAY row #{row_num}: Duplicate period pay for #{employee_name}." if employee[:period_pay].present?
+        raise InvalidWorkbook, "OWNER PERIOD PAY row #{row_num}: Duplicate period pay for #{employee_name}." if employee[:period_pay].present?
 
         employee[:period_pay] = amount
         employee[:period_pay_evidence] = {
@@ -301,31 +308,31 @@ module PayrollImport
         employee_id = integer(sheet.cell(row_num, 1))
         employee_name = sheet.cell(row_num, 2).to_s.strip
         rule = GENERATED_COMPONENT_TYPES[type]
-        raise ArgumentError, "ONE-TIME COMPONENTS row #{row_num}: Employee ID is required." unless employee_id
-        raise ArgumentError, "ONE-TIME COMPONENTS row #{row_num}: Type is not supported." unless rule
+        raise InvalidWorkbook, "ONE-TIME COMPONENTS row #{row_num}: Employee ID is required." unless employee_id
+        raise InvalidWorkbook, "ONE-TIME COMPONENTS row #{row_num}: Type is not supported." unless rule
 
         amount = positive_decimal!(amount_cell, "ONE-TIME COMPONENTS row #{row_num}: Amount")
         category = sheet.cell(row_num, 6).to_s.strip.downcase.tr(" ", "_").presence || rule.fetch(:default_category)
         payee = sheet.cell(row_num, 7).to_s.strip.presence
         effective_pay_date = date(sheet.cell(row_num, 8))
         source = sheet.cell(row_num, 9).to_s.strip
-        raise ArgumentError, "ONE-TIME COMPONENTS row #{row_num}: Category is not supported." unless PayrollFieldDefinition::CATEGORIES.include?(category)
+        raise InvalidWorkbook, "ONE-TIME COMPONENTS row #{row_num}: Category is not supported." unless PayrollFieldDefinition::CATEGORIES.include?(category)
         if category.in?(%w[loan retirement])
-          raise ArgumentError, "ONE-TIME COMPONENTS row #{row_num}: Manage #{category} in Cornerstone so balances and annual limits stay correct."
+          raise InvalidWorkbook, "ONE-TIME COMPONENTS row #{row_num}: Manage #{category} in Cornerstone so balances and annual limits stay correct."
         end
         if type == "REIMBURSEMENT" && category != "reimbursement"
-          raise ArgumentError, "ONE-TIME COMPONENTS row #{row_num}: Reimbursements must use the reimbursement category."
+          raise InvalidWorkbook, "ONE-TIME COMPONENTS row #{row_num}: Reimbursements must use the reimbursement category."
         end
         if type.in?([ "BONUS", "OTHER TAXABLE EARNING" ]) && category != "other"
-          raise ArgumentError, "ONE-TIME COMPONENTS row #{row_num}: #{type.titleize} must use the other category."
+          raise InvalidWorkbook, "ONE-TIME COMPONENTS row #{row_num}: #{type.titleize} must use the other category."
         end
         if rule[:kind] == "deduction" && payee.blank?
-          raise ArgumentError, "ONE-TIME COMPONENTS row #{row_num}: Recipient / payee is required for this type."
+          raise InvalidWorkbook, "ONE-TIME COMPONENTS row #{row_num}: Recipient / payee is required for this type."
         end
         unless effective_pay_date && pay_date && effective_pay_date == pay_date
-          raise ArgumentError, "ONE-TIME COMPONENTS row #{row_num}: Effective pay date must match the workbook pay date."
+          raise InvalidWorkbook, "ONE-TIME COMPONENTS row #{row_num}: Effective pay date must match the workbook pay date."
         end
-        raise ArgumentError, "ONE-TIME COMPONENTS row #{row_num}: Source / reason is required." if source.blank?
+        raise InvalidWorkbook, "ONE-TIME COMPONENTS row #{row_num}: Source / reason is required." if source.blank?
 
         names = employee_name.split
         employee = find_or_init(employees, names.last, names[0...-1].join(" "), employee_id: employee_id, employee_name: employee_name)
@@ -345,7 +352,7 @@ module PayrollImport
         duplicate = employee[:payroll_components].any? do |existing|
           existing[:label].casecmp?(component[:label]) && existing[:tax_treatment] == component[:tax_treatment]
         end
-        raise ArgumentError, "ONE-TIME COMPONENTS row #{row_num}: Duplicate component #{component[:label]} for #{employee_name}." if duplicate
+        raise InvalidWorkbook, "ONE-TIME COMPONENTS row #{row_num}: Duplicate component #{component[:label]} for #{employee_name}." if duplicate
 
         employee[:payroll_components] << component
       end
@@ -364,13 +371,13 @@ module PayrollImport
         next if action == "KEEP" && [ amount, addition, payment ].all?(&:zero?)
 
         employee_id = integer(sheet.cell(row_num, 1))
-        raise ArgumentError, "DEDUCTIONS & LOANS row #{row_num}: Employee ID is required." unless employee_id
-        raise ArgumentError, "DEDUCTIONS & LOANS row #{row_num}: Action must be KEEP, CHANGE, or STOP." unless action.in?(%w[KEEP CHANGE STOP])
+        raise InvalidWorkbook, "DEDUCTIONS & LOANS row #{row_num}: Employee ID is required." unless employee_id
+        raise InvalidWorkbook, "DEDUCTIONS & LOANS row #{row_num}: Action must be KEEP, CHANGE, or STOP." unless action.in?(%w[KEEP CHANGE STOP])
         if ending.positive? && (opening + addition - payment - ending).abs > 0.01
-          raise ArgumentError, "DEDUCTIONS & LOANS row #{row_num}: Opening balance + new advance - payment must equal ending balance."
+          raise InvalidWorkbook, "DEDUCTIONS & LOANS row #{row_num}: Opening balance + new advance - payment must equal ending balance."
         end
         unless action == "KEEP" && addition.zero?
-          raise ArgumentError,
+          raise InvalidWorkbook,
                 "DEDUCTIONS & LOANS row #{row_num}: recurring setup changes and new loan advances must be made and reviewed in Cornerstone before this payroll is imported."
         end
 
@@ -405,7 +412,7 @@ module PayrollImport
       each_data_row(sheet, 2) do |row_num|
         next if (1..10).all? { |column| sheet.cell(row_num, column).blank? }
 
-        raise ArgumentError,
+        raise InvalidWorkbook,
               "HOUR CORRECTIONS row #{row_num}: review hour corrections in Cornerstone before importing; this workbook cannot silently change Revel hours."
       end
     end
@@ -424,7 +431,7 @@ module PayrollImport
       return true if normalized == "YES"
       return false if normalized == "NO"
 
-      raise ArgumentError, "Tips already paid must be YES or NO (row #{row_num})."
+      raise InvalidWorkbook, "Tips already paid must be YES or NO (row #{row_num})."
     end
 
     def yes?(value)
@@ -433,7 +440,7 @@ module PayrollImport
 
     def positive_decimal!(value, label)
       number = BigDecimal(value.to_s.delete("$,"), exception: false)
-      raise ArgumentError, "#{label} must be a positive amount." unless number&.finite? && number.positive?
+      raise InvalidWorkbook, "#{label} must be a positive amount." unless number&.finite? && number.positive?
 
       number.round(2)
     end
@@ -573,11 +580,15 @@ module PayrollImport
         next if last_name.blank? || value.blank?
 
         employee = find_or_init(employees, last_name, first_name)
-        raise ArgumentError, "Duplicate bonus row for #{first_name} #{last_name}." if employee.key?(:bonus)
+        raise InvalidWorkbook, "Duplicate bonus row for #{first_name} #{last_name}." if employee.key?(:bonus)
 
-        employee[:bonus] = PayrollBonusInput.amount(value.to_s.delete("$,"))
-      rescue ArgumentError => e
-        raise ArgumentError, "BONUSES row #{row_num}: #{e.message}"
+        employee[:bonus] = begin
+          PayrollBonusInput.amount(value.to_s.delete("$,"))
+        rescue ArgumentError => e
+          raise InvalidWorkbook, e.message
+        end
+      rescue InvalidWorkbook => e
+        raise InvalidWorkbook, "BONUSES row #{row_num}: #{e.message}"
       end
     end
 
