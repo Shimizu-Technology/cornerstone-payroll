@@ -9,6 +9,7 @@ class ClientDocumentUploadService
 
   # A retry key reused for a different set of files or details.
   class RetryConflict < StandardError; end
+  class RequirementAlreadyReviewed < StandardError; end
 
   def initialize(company_id:, current_user:, params:)
     @company_id = company_id
@@ -38,6 +39,7 @@ class ClientDocumentUploadService
     if (saved = saved_upload(fingerprint, files.size))
       return Result.new(documents: saved, uploaded_keys: [], document_requirement: nil, replayed: true)
     end
+    ensure_attachable_requirement!(document_requirement)
 
     uploaded_keys = []
     documents = []
@@ -51,6 +53,9 @@ class ClientDocumentUploadService
 
     replayed = nil
     ClientDocument.transaction do
+      # Match checklist review's company-before-user lock order, including
+      # keyed general uploads whose document inserts reference the company.
+      Company.lock.find(@company_id) if document_requirement || upload_key
       if upload_key
         # Serializes simultaneous retries; the first one to commit wins.
         User.lock.find(@current_user.id)
@@ -58,9 +63,10 @@ class ClientDocumentUploadService
         next if replayed
       end
       if document_requirement
-        Company.lock.find(@company_id)
         employee = find_employee!
         document_requirement = find_document_requirement!(employee, files)
+        document_requirement.lock!
+        ensure_attachable_requirement!(document_requirement)
       end
 
       prepared_uploads.each_with_index do |prepared_upload, position|
@@ -88,27 +94,25 @@ class ClientDocumentUploadService
       end
 
       if document_requirement
-        document_requirement.with_lock do
-          prior_status = document_requirement.status
-          document_requirement.update!(
-            client_document: documents.first,
-            status: "received",
-            received_at: Time.current,
-            reviewed_by: nil,
-            reviewed_at: nil,
-            review_note: nil
-          )
-          document_requirement.events.create!(
-            company: document_requirement.company,
-            employee: document_requirement.employee,
-            client_document: documents.first,
-            document_title: documents.first.title,
-            actor: @current_user,
-            event_type: "document_received",
-            from_status: prior_status,
-            to_status: "received"
-          )
-        end
+        prior_status = document_requirement.status
+        document_requirement.update!(
+          client_document: documents.first,
+          status: "received",
+          received_at: Time.current,
+          reviewed_by: nil,
+          reviewed_at: nil,
+          review_note: nil
+        )
+        document_requirement.events.create!(
+          company: document_requirement.company,
+          employee: document_requirement.employee,
+          client_document: documents.first,
+          document_title: documents.first.title,
+          actor: @current_user,
+          event_type: "document_received",
+          from_status: prior_status,
+          to_status: "received"
+        )
       end
     end
 
@@ -198,6 +202,12 @@ class ClientDocumentUploadService
     rescue ClientDocumentFileValidator::InvalidFile => e
       "#{file.original_filename}: #{e.message}"
     end
+  end
+
+  def ensure_attachable_requirement!(requirement)
+    return unless requirement&.status.in?(%w[verified waived])
+
+    raise RequirementAlreadyReviewed, "This checklist item is already verified or waived. Choose General employee file to upload without changing its outcome."
   end
 
   def validation_proxy(validation_errors)

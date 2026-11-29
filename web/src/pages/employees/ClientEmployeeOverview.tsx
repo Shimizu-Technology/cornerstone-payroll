@@ -1,20 +1,24 @@
 import { EmployeeAppPanel } from '@/components/employee-app/EmployeeAppPanel';
 import { ClientPayStubHistory } from '@/components/client-portal/ClientPayStubHistory';
 import { EmployeeContactCard } from '@/components/employees/EmployeeContactCard';
-import { useEffect, useState } from 'react';
-import { Link, useParams, useSearchParams } from 'react-router';
-import { ArrowLeft, Pencil } from 'lucide-react';
+import { EmployeeDocumentReadinessNotice } from '@/components/employees/EmployeeDocumentReadinessNotice';
+import { EmployeeDocumentsPanel } from '@/components/employees/EmployeeDocumentsPanel';
+import { useCallback, useEffect, useState } from 'react';
+import { Link, Navigate, useLocation, useParams, useSearchParams } from 'react-router';
+import { ArrowLeft, FileText, Pencil, UserRound } from 'lucide-react';
 import { Header } from '@/components/layout/Header';
 import { WorkspaceLoader } from '@/components/records/WorkspaceLoader';
+import { WorkspaceTabs } from '@/components/records/WorkspaceTabs';
 import { Badge } from '@/components/ui/badge';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { useCompany } from '@/contexts/CompanyContext';
 import { canWriteClientEmployeeProfile } from '@/lib/company-write-access';
 import { employeePaymentDelivery, paymentMethodMissing } from '@/lib/employee-payment-delivery';
+import { withDocumentReadiness } from '@/lib/employee-profile';
 import { employeeStatusConfig, employmentTypeLabels, formatCurrency, payFrequencyLabels } from '@/lib/utils';
-import { employeeEditPath, employeesPath, safeInternalReturnPath } from '@/lib/routes';
+import { currentAppPath, employeeDocumentsPath, employeeEditPath, employeePath, employeesPath, safeInternalReturnPath } from '@/lib/routes';
 import { parsePositiveRouteId } from '@/lib/route-params';
-import { clientEmployeesApi } from '@/services/api';
+import { clientEmployeesApi, type EmployeeDocumentReadinessResponse } from '@/services/api';
 import { ownEmployeeReviewNotice } from '@/services/clientEmployeeLifecycle';
 import type { Employee } from '@/types';
 import { useClientViewOnly } from '@/hooks/useClientViewOnly';
@@ -23,7 +27,8 @@ import { EmployeeReadinessCard } from './EmployeeReadinessCard';
 import { EmployeeReturnedItems } from './EmployeeReturnedItems';
 
 export function ClientEmployeeOverview() {
-  const { companyId: companyIdParam, id: idParam } = useParams<{ companyId: string; id: string }>();
+  const { companyId: companyIdParam, id: idParam, tab } = useParams<{ companyId: string; id: string; tab: string }>();
+  const location = useLocation();
   const [searchParams] = useSearchParams();
   const { activeCompanyId, activeCompany } = useCompany();
   const viewOnly = useClientViewOnly();
@@ -37,6 +42,10 @@ export function ClientEmployeeOverview() {
   const [lifecycleVersion, setLifecycleVersion] = useState(0);
   const [contactVersion, setContactVersion] = useState(0);
   const clientManaged = activeCompany?.id === companyId && activeCompany?.employee_lifecycle_mode === 'client_managed';
+  const documentsSelected = tab === 'documents';
+  const handleDocumentReadinessChange = useCallback((readiness: EmployeeDocumentReadinessResponse['readiness'] | undefined) => {
+    if (readiness && employeeId) setEmployee((current) => withDocumentReadiness(current, employeeId, readiness));
+  }, [employeeId]);
 
   useEffect(() => {
     if (!companyId || !employeeId || activeCompanyId !== companyId) return;
@@ -62,11 +71,18 @@ export function ClientEmployeeOverview() {
   }, [activeCompanyId, clientManaged, companyId, employeeId, contactVersion]);
 
   if (!companyId || !employeeId) return <p role="alert" className="p-6">This employee link is invalid.</p>;
+  const returnTo = safeInternalReturnPath(searchParams.get('return_to'), employeesPath(companyId));
+  if (tab !== 'overview' && !documentsSelected) {
+    return <Navigate to={employeePath(companyId, employeeId, 'overview', { returnTo })} replace />;
+  }
   if (activeCompanyId !== companyId || loading) return <WorkspaceLoader label="Loading employee" />;
   if (error || !employee) return <p role="alert" className="p-6 text-danger-700">{error || 'Employee not found.'}</p>;
+  if (employee.id !== employeeId || employee.company_id !== companyId) return <WorkspaceLoader label="Loading employee" />;
 
   const canEditContact = !viewOnly && !(clientManaged && activeCompany?.client_view_only) && canWriteClientEmployeeProfile(activeCompany);
-  const returnTo = safeInternalReturnPath(searchParams.get('return_to'), employeesPath(companyId));
+  const currentPath = currentAppPath(location.pathname, location.search);
+  const documentsHref = employeeDocumentsPath(companyId, employeeId, { returnTo });
+  const canWriteDocuments = !viewOnly && !activeCompany?.client_view_only && canWriteClientEmployeeProfile(activeCompany);
   const missingPayment = clientManaged && paymentMethodMissing(employee.readiness);
   const delivery = missingPayment
     ? { label: 'Payment method not chosen', detail: 'Choose a payment method to complete payroll setup.' }
@@ -82,79 +98,91 @@ export function ClientEmployeeOverview() {
         description={[employmentTypeLabels[employee.employment_type] || employee.employment_type, employee.department?.name || 'No department'].join(' · ')}
         actions={<div className="flex flex-wrap gap-2">
           <Link className="inline-flex min-h-11 items-center gap-2 rounded-full border border-neutral-300 bg-white px-4 text-sm font-semibold text-neutral-700" to={returnTo}><ArrowLeft className="h-4 w-4" />Back</Link>
-          {(clientManaged ? canEditContact : !viewOnly) && <Link className="inline-flex min-h-11 items-center gap-2 rounded-full bg-primary-700 px-4 text-sm font-semibold text-white" to={employeeEditPath(companyId, employeeId, { returnTo })}><Pencil className="h-4 w-4" />Edit employee</Link>}
+          {(clientManaged ? canEditContact : !viewOnly) && <Link className="inline-flex min-h-11 items-center gap-2 rounded-full bg-primary-700 px-4 text-sm font-semibold text-white" to={employeeEditPath(companyId, employeeId, { returnTo: currentPath })}><Pencil className="h-4 w-4" />Edit employee</Link>}
         </div>}
       />
+      <WorkspaceTabs label="Employee profile" tabs={[
+        { id: 'overview', label: 'Overview', href: employeePath(companyId, employeeId, 'overview', { returnTo }), icon: UserRound },
+        { id: 'documents', label: 'Documents', href: documentsHref, icon: FileText },
+      ]} />
       <div className="mx-auto max-w-5xl space-y-6 p-4 sm:p-6 lg:p-8">
-        <div className="flex flex-wrap gap-2">
-          <Badge variant={employee.status === 'active' ? 'success' : employee.status === 'terminated' ? 'danger' : 'default'}>{employeeStatusConfig[employee.status]?.label || employee.status}</Badge>
-          <Badge variant={employee.payment_delivery_method || (clientManaged && !missingPayment) ? 'info' : 'warning'}>{delivery.label}</Badge>
-        </div>
-        {clientManaged && canEditContact && <ClientEmployeeStatusActions
-          key={`${companyId}:${employeeId}:status`}
-          employee={employee}
-          context={employee.lifecycle_edit_context}
-          onSaved={(updated) => {
-            setEmployee(updated);
-            setLifecycleVersion((version) => version + 1);
-            setAppPanelVersion((version) => version + 1);
-          }}
-        />}
-        {clientManaged && canEditContact && employee.lifecycle_edit_context?.own_record &&
-          <p className="rounded-lg border border-primary-100 bg-primary-50 p-3 text-sm text-primary-900">
-            {ownEmployeeReviewNotice}
-          </p>}
-        {clientManaged && <EmployeeReturnedItems key={`${companyId}:${employeeId}:returned`} employeeId={employeeId} canRespond={canEditContact} refreshVersion={lifecycleVersion} />}
-        {clientManaged && employee.readiness && <EmployeeReadinessCard
-          readiness={employee.readiness}
-          isBusinessContractor={employee.employment_type === 'contractor' && employee.contractor_type === 'business'}
-          businessNameMissing={Boolean(employee.first_name?.trim() && employee.last_name?.trim() && !employee.business_name?.trim())}
-          setupPath={canEditContact ? employeeEditPath(companyId, employeeId, { returnTo }) : undefined}
-        />}
-        <EmployeeContactCard
-          key={`contact:${companyId}:${employeeId}`}
-          employee={employee}
-          companyId={companyId}
-          audience="client"
-          canEdit={canEditContact}
-          viewOnly={viewOnly}
-          editRequest={contactEditRequest}
-          onRecordChange={(updated, { emailChanged }) => {
-            setEmployee((current) => (current ? { ...current, ...updated } : current));
-            if (emailChanged) setAppPanelVersion((version) => version + 1);
-            if (clientManaged) {
-              setContactVersion((version) => version + 1);
-              setLifecycleVersion((version) => version + 1);
-            }
-          }}
-        />
-        <EmployeeAppPanel
-          key={`${companyId}:${employeeId}:${appPanelVersion}`}
-          companyId={companyId}
-          companyName={activeCompany?.name || ""}
-          employeeId={employeeId}
-          audience="client"
-          canEditContact={canEditContact}
-          onEditContact={() => setContactEditRequest((request) => request + 1)}
-        />
-        <Card>
-          <CardHeader><CardTitle>How this employee is paid</CardTitle></CardHeader>
-          <CardContent>
-            <p className="text-lg font-semibold text-neutral-950">{delivery.label}</p>
-            <p className="mt-2 max-w-2xl text-sm leading-6 text-neutral-600">{delivery.detail}{!missingPayment && ' Each pay run can use a different method.'}</p>
-          </CardContent>
-        </Card>
-        <Card>
-          <CardHeader><CardTitle>Employee details</CardTitle></CardHeader>
-          <CardContent className="grid gap-5 sm:grid-cols-2">
-            <Detail label="Worker type" value={employmentTypeLabels[employee.employment_type] || employee.employment_type} />
-            <Detail label="Job title" value={employee.job_title || 'Not recorded'} />
-            <Detail label="Department" value={employee.department?.name || 'Not assigned'} />
-            <Detail label="Pay frequency" value={payFrequencyLabels[employee.pay_frequency] || employee.pay_frequency} />
-            <Detail label="Pay rate" value={payRate} />
-          </CardContent>
-        </Card>
-        <ClientPayStubHistory key={employeeId} employeeId={employeeId} />
+        {documentsSelected ? (
+          <EmployeeDocumentsPanel employeeId={employeeId} isClient canWrite={canWriteDocuments}
+            onReadinessChange={handleDocumentReadinessChange} />
+        ) : (
+          <>
+            <div className="flex flex-wrap gap-2">
+              <Badge variant={employee.status === 'active' ? 'success' : employee.status === 'terminated' ? 'danger' : 'default'}>{employeeStatusConfig[employee.status]?.label || employee.status}</Badge>
+              <Badge variant={employee.payment_delivery_method || (clientManaged && !missingPayment) ? 'info' : 'warning'}>{delivery.label}</Badge>
+            </div>
+            <EmployeeDocumentReadinessNotice readiness={employee.document_readiness} documentsHref={documentsHref} />
+            {clientManaged && canEditContact && <ClientEmployeeStatusActions
+              key={`${companyId}:${employeeId}:status`}
+              employee={employee}
+              context={employee.lifecycle_edit_context}
+              onSaved={(updated) => {
+                setEmployee(updated);
+                setLifecycleVersion((version) => version + 1);
+                setAppPanelVersion((version) => version + 1);
+              }}
+            />}
+            {clientManaged && canEditContact && employee.lifecycle_edit_context?.own_record &&
+              <p className="rounded-lg border border-primary-100 bg-primary-50 p-3 text-sm text-primary-900">
+                {ownEmployeeReviewNotice}
+              </p>}
+            {clientManaged && <EmployeeReturnedItems key={`${companyId}:${employeeId}:returned`} employeeId={employeeId} canRespond={canEditContact} refreshVersion={lifecycleVersion} />}
+            {clientManaged && employee.readiness && <EmployeeReadinessCard
+              readiness={employee.readiness}
+              isBusinessContractor={employee.employment_type === 'contractor' && employee.contractor_type === 'business'}
+              businessNameMissing={Boolean(employee.first_name?.trim() && employee.last_name?.trim() && !employee.business_name?.trim())}
+              setupPath={canEditContact ? employeeEditPath(companyId, employeeId, { returnTo }) : undefined}
+            />}
+            <EmployeeContactCard
+              key={`contact:${companyId}:${employeeId}`}
+              employee={employee}
+              companyId={companyId}
+              audience="client"
+              canEdit={canEditContact}
+              viewOnly={viewOnly}
+              editRequest={contactEditRequest}
+              onRecordChange={(updated, { emailChanged }) => {
+                setEmployee((current) => (current ? { ...current, ...updated } : current));
+                if (emailChanged) setAppPanelVersion((version) => version + 1);
+                if (clientManaged) {
+                  setContactVersion((version) => version + 1);
+                  setLifecycleVersion((version) => version + 1);
+                }
+              }}
+            />
+            <EmployeeAppPanel
+              key={`${companyId}:${employeeId}:${appPanelVersion}`}
+              companyId={companyId}
+              companyName={activeCompany?.name || ""}
+              employeeId={employeeId}
+              audience="client"
+              canEditContact={canEditContact}
+              onEditContact={() => setContactEditRequest((request) => request + 1)}
+            />
+            <Card>
+              <CardHeader><CardTitle>How this employee is paid</CardTitle></CardHeader>
+              <CardContent>
+                <p className="text-lg font-semibold text-neutral-950">{delivery.label}</p>
+                <p className="mt-2 max-w-2xl text-sm leading-6 text-neutral-600">{delivery.detail}{!missingPayment && ' Each pay run can use a different method.'}</p>
+              </CardContent>
+            </Card>
+            <Card>
+              <CardHeader><CardTitle>Employee details</CardTitle></CardHeader>
+              <CardContent className="grid gap-5 sm:grid-cols-2">
+                <Detail label="Worker type" value={employmentTypeLabels[employee.employment_type] || employee.employment_type} />
+                <Detail label="Job title" value={employee.job_title || 'Not recorded'} />
+                <Detail label="Department" value={employee.department?.name || 'Not assigned'} />
+                <Detail label="Pay frequency" value={payFrequencyLabels[employee.pay_frequency] || employee.pay_frequency} />
+                <Detail label="Pay rate" value={payRate} />
+              </CardContent>
+            </Card>
+            <ClientPayStubHistory key={employeeId} employeeId={employeeId} />
+          </>
+        )}
       </div>
     </div>
   );

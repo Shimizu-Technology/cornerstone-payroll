@@ -13,12 +13,14 @@ const apiMocks = vi.hoisted(() => ({
   resolveConfigurationReviewItem: vi.fn(),
   recordActivities: vi.fn(),
   update: vi.fn(),
+  listDocuments: vi.fn(),
+  listRequirements: vi.fn(),
   appGet: vi.fn(async () => ({ data: { enabled: false, status: 'not_invited' } })),
 }));
 const companyState = vi.hoisted(() => ({ activeCompany: undefined as Record<string, unknown> | undefined }));
 
 vi.mock('@/contexts/AuthContext', () => ({
-  useAuth: () => ({ hasCapability: () => true }),
+  useAuth: () => ({ user: { id: 22, role: 'manager' }, hasCapability: () => true }),
   useOptionalAuth: () => ({ hasCapability: () => true }),
 }));
 
@@ -35,6 +37,8 @@ vi.mock('@/services/api', () => ({
   },
   reportsApi: { employeePayHistory: apiMocks.employeePayHistory },
   payStubsApi: { batchPdf: apiMocks.batchPdf },
+  adminClientDocumentsApi: { list: apiMocks.listDocuments },
+  adminEmployeeDocumentRequirementsApi: { list: apiMocks.listRequirements },
   recordActivitiesApi: { list: apiMocks.recordActivities },
   tippedOccupationsApi: { history: async () => ({ data: [], codes: {} }) },
 }));
@@ -44,6 +48,7 @@ vi.mock('@/components/employees/EmployeeRetirementElectionPanel', () => ({
 }));
 vi.mock('@/components/employees/EmployeeRetirementYearPanel', () => ({ EmployeeRetirementYearPanel: () => null }));
 vi.mock('@/components/employees/EmployeeNotesPanel', () => ({ EmployeeNotesPanel: () => null }));
+vi.mock('@/components/documents/DocumentPreviewModal', () => ({ DocumentPreviewModal: () => null }));
 
 vi.mock('@/components/documents/PdfPreview', () => ({
   PdfPreview: ({ artifact }: { artifact: { title: string } | null }) => artifact ? <div role="dialog">{artifact.title}</div> : null,
@@ -87,6 +92,7 @@ describe('EmployeeWorkspace imported setup certification', () => {
 
   beforeEach(() => {
     vi.clearAllMocks();
+    companyState.activeCompany = undefined;
     apiMocks.get.mockResolvedValue({ data: employee });
     apiMocks.employeePayHistory.mockResolvedValue({ report: { history: [], summary: {} } });
     apiMocks.resolveConfigurationReviewItem.mockResolvedValue({
@@ -145,18 +151,44 @@ describe('EmployeeWorkspace imported setup certification', () => {
     expect(screen.getAllByText('Direct deposit').length).toBeGreaterThan(0);
   });
 
-  it('tells staff which new-hire documents are needed and links straight to them', async () => {
-    apiMocks.get.mockResolvedValue({ data: { ...employee, document_readiness: { total: 2, required: 2, satisfied: 1, ready_for_payroll: false, missing: ['Signed withholding election'] } } });
+  it.each([
+    { tab: 'overview', capabilities: ['manage_client_configuration'], canReview: true, canWrite: true },
+    { tab: 'pay-setup', capabilities: [], canReview: false, canWrite: true },
+    { tab: 'overview', capabilities: ['manage_client_configuration'], canReview: false, canWrite: false },
+  ])('opens the staff Documents tab from $tab with the assigned permissions ($capabilities, writable: $canWrite)', async ({ tab, capabilities, canReview, canWrite }) => {
+    const readiness = { total: 1, required: 1, satisfied: 0, ready_for_payroll: false, missing: ['Signed withholding election'] };
+    companyState.activeCompany = { id: 1, workspace_can_write: canWrite, client_capabilities: capabilities };
+    apiMocks.get.mockResolvedValue({ data: { ...employee, document_readiness: readiness } });
+    apiMocks.listDocuments.mockResolvedValue({ data: [{
+      id: 50, title: 'Harbor Finch internal form', file_name: 'harbor-finch.txt', category: 'employee_onboarding',
+      file_size: 20, visible_to_client: false, uploaded_by_name: 'Harbor Finch Demo Staff',
+      created_at: '2026-11-21T02:00:00Z', scan_status: 'pending',
+    }] });
+    apiMocks.listRequirements.mockResolvedValue({ readiness, data: [{
+      id: 17, status: 'missing', label: 'Signed withholding election', required_for_payroll: true,
+    }] });
     render(
-      <MemoryRouter initialEntries={['/companies/1/employees/2/overview']}>
+      <MemoryRouter initialEntries={[`/companies/1/employees/2/${tab}?return_to=%2Fcompanies%2F1%2Femployees%3Fpage%3D2`]}>
         <Routes><Route path="/companies/:companyId/employees/:id/:tab" element={<EmployeeWorkspace />} /></Routes>
       </MemoryRouter>,
     );
 
-    const card = (await screen.findByRole('heading', { name: "Before this employee's first payroll" })).closest('section')!;
-    expect(within(card).getByText(/Upload and verify: Signed withholding election\./)).toBeTruthy();
-    expect(within(card).getByRole('link', { name: /Upload or verify/ }).getAttribute('href'))
-      .toBe('/companies/1/employees/2/edit?return_to=%2Fcompanies%2F1%2Femployees%2F2%2Foverview#employee-documents');
+    const card = await screen.findByRole('region', { name: 'Documents needed for payroll' });
+    expect(within(card).getByText(/Signed withholding election/)).toBeTruthy();
+    const link = within(card).getByRole('link', { name: 'Open documents' });
+    expect(link.getAttribute('href')).toBe('/companies/1/employees/2/documents?return_to=%2Fcompanies%2F1%2Femployees%3Fpage%3D2');
+    fireEvent.click(link);
+
+    const files = await screen.findByRole('region', { name: 'Saved documents' });
+    expect(await within(files).findByText('Harbor Finch internal form')).toBeTruthy();
+    expect(within(files).getByText(/Harbor Finch Demo Staff.*Staff only/)).toBeTruthy();
+    expect(within(files).getByText('Safety check in progress')).toBeTruthy();
+    expect(within(files).getByRole<HTMLButtonElement>('button', { name: 'Download' }).disabled).toBe(true);
+    expect(screen.getByRole('link', { name: 'Documents' }).getAttribute('aria-current')).toBe('page');
+    expect(Boolean(screen.queryByLabelText('Visible in client portal'))).toBe(canWrite);
+    expect(Boolean(screen.queryByRole('option', { name: 'Verified' }))).toBe(canReview);
+    expect(Boolean(screen.queryByRole('option', { name: /^Received — review needed$/ }))).toBe(canWrite);
+    expect(apiMocks.listDocuments).toHaveBeenCalledWith({ employee_id: 2 });
   });
 
   it('shows no documents card once the new hire is payroll ready', async () => {
@@ -168,7 +200,8 @@ describe('EmployeeWorkspace imported setup certification', () => {
     );
 
     await screen.findByText('Employment context');
-    expect(screen.queryByRole('heading', { name: "Before this employee's first payroll" })).toBeNull();
+    expect(screen.queryByRole('region', { name: 'Documents needed for payroll' })).toBeNull();
+    expect(screen.getByRole('link', { name: 'Documents' })).toBeTruthy();
   });
 
   it('identifies an unreviewed payment method as a paper check default', async () => {

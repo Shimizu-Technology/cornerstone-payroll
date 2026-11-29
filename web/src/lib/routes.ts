@@ -1,4 +1,4 @@
-export type EmployeeWorkspaceTab = 'overview' | 'pay-setup' | 'pay-history' | 'hours-payroll' | 'activity';
+export type EmployeeWorkspaceTab = 'overview' | 'pay-setup' | 'documents' | 'pay-history' | 'hours-payroll' | 'activity';
 export type PayRunWorkspaceTab = 'overview' | 'work' | 'checks' | 'reports' | 'activity';
 
 interface ReturnContext {
@@ -51,7 +51,7 @@ export function employeeEditPath(companyId: number, employeeId: number, context:
 
 /** Opens the employee's document manager, where new-hire documents are uploaded and verified. */
 export function employeeDocumentsPath(companyId: number, employeeId: number, context: ReturnContext = {}): string {
-  return `${employeeEditPath(companyId, employeeId, context)}#employee-documents`;
+  return employeePath(companyId, employeeId, 'documents', context);
 }
 
 export function retirementSetupPath(

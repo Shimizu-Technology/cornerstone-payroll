@@ -11,6 +11,7 @@ import { Select } from "@/components/ui/select";
 import { useAuth } from "@/contexts/AuthContext";
 import { useCompany } from "@/contexts/CompanyContext";
 import { formatDateRange } from "@/lib/display-date";
+import { employeeDocumentsPath } from "@/lib/routes";
 import { formatGuamDateTime } from "@/lib/utils";
 import { ApiError } from "@/services/api";
 import {
@@ -1546,7 +1547,15 @@ function LivePayrollNextSteps({ record, companyId, readinessGaps }: { record: Hi
     </>}
     {readinessGaps.length > 0 ? <div className="rounded-lg border border-warning-200 bg-warning-50 p-3 text-warning-950">
       <p className="font-semibold">Employee documents to resolve before approval ({readinessGaps.length})</p>
-      <ul className="mt-2 space-y-2">{readinessGaps.map((gap, index) => <li key={index}><Link className="inline-block min-h-11 py-2 underline" to={`/companies/${companyId}/employees/${gap.employee_id}/edit?return_to=${encodeURIComponent(`/companies/${companyId}/prior-provider-history`)}#employee-documents`}>{gap.employee_name}: {gap.label} ({gap.status.replaceAll("_", " ")})</Link></li>)}</ul>
+      <ul className="mt-2 space-y-2">{readinessGaps.map((gap, index) => {
+        const label = `${gap.employee_name}: ${gap.label} (${gap.status.replaceAll("_", " ")})`;
+        return <li key={index}>{companyId === null || gap.employee_id === null ? label : (
+          <Link className="inline-block min-h-11 py-2 underline"
+            to={employeeDocumentsPath(companyId, gap.employee_id, { returnTo: `/companies/${companyId}/prior-provider-history` })}>
+            {label}
+          </Link>
+        )}</li>;
+      })}</ul>
     </div> : <p>Required employee documents have no outstanding checklist gaps. Normal payroll setup and approval checks still apply.</p>}
     <Link to={`/companies/${companyId}/pay-runs`} className="inline-flex min-h-11 items-center font-semibold text-primary-800 underline">Go to pay runs</Link>
   </div>;

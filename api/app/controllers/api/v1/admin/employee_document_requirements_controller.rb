@@ -20,7 +20,9 @@ module Api
             requirement: @requirement,
             actor: current_user,
             attributes: requirement_params
-          ).call!
+          ).call! do |company, capability|
+            revalidate_current_company_write_access!(company: company, capability: capability)
+          end
           AuditLog.record!(
             user: current_user,
             company_id: current_company_id,
@@ -41,6 +43,8 @@ module Api
               .includes(:client_document, :reviewed_by, events: [ :actor, :client_document ])
               .order(required_for_payroll: :desc, requirement_type: :asc)
           )
+        rescue EmployeeDocumentRequirementReviewService::Forbidden => e
+          render json: { error: e.message }, status: :forbidden
         rescue EmployeeDocumentRequirementReviewService::Error => e
           render json: { error: e.message }, status: :unprocessable_entity
         rescue ActiveRecord::RecordInvalid => e
