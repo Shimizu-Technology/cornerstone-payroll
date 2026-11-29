@@ -117,3 +117,25 @@ The review also found things that already match or beat ADP and Gusto. Don't reg
 - **The employee app explains pay in plain English**, has Hide amounts, real PDF stubs, 16px inputs with no zoom, no horizontal overflow, and a calm "Decide later" paperless flow.
 - **Former employees keep read-only access** to stubs and tax forms.
 - **Viewer protection is enforced on the server**, not just hidden in the UI.
+
+## 8. Later milestone: employers with their own payroll team
+
+Added Nov 29, 2026. Not started. Leon's idea for after the current milestones and the go-live work: two-step sign-in, row-level security enforcement, the first client's employee app launch and the 2027 tax tables.
+
+Some employers have their own accounting or payroll staff and only want the HR and employee side, the way many companies use ADP's software with their own payroll team doing the work. Three possible shapes, smallest first:
+
+1. **HR only.** The employer manages employee records, onboarding with the Pay setup checklist, documents, roles and departments, and the employee app. Payroll runs elsewhere, fed by an export from this system. Most of this exists today through client-managed employee lifecycle mode.
+2. **Self-run payroll.** The employer's accounting team acts as the firm: enters hours, runs and commits payroll, prints checks, and produces W-2GU, 941 and Form 500 data, but files the taxes itself. The data model already separates organizations from companies, so this is mainly a second organization plus removing places that assume Cornerstone is the firm.
+3. **Full service.** Cornerstone files for them, which is today's model.
+
+Questions to settle first:
+
+- **Ownership and licensing.** The platform was built for Cornerstone. Offering it to employers who don't use Cornerstone's service needs a written agreement on ownership and whether it competes with that service. Option 1 could also refer employers to Cornerstone.
+- **Liability.** Without a CPA firm reviewing each run, calculation errors land on the software. That raises the bar for tests and for the yearly tax-table updates.
+- **Support.** Outside teams would contact Shimizu Technology directly.
+- **Pricing.** Quote with the shared pricing standard when scoped.
+
+## 9. Small engineering follow-ups
+
+- Move the logo upload and variant lifecycle out of `EmployeeAppSettingsActions` into a service object (CodeRabbit note on #699; deferred to avoid reopening the race fixes before deploy).
+- Change the public home page's two-step sign-in line from "rolling out" to present tense once MFA is switched on.
