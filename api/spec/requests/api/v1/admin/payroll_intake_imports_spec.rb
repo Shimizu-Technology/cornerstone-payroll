@@ -330,6 +330,21 @@ RSpec.describe "Api::V1::Admin::PayrollIntakeImports", type: :request do
   end
 
   describe "POST /api/v1/admin/pay_periods/:pay_period_id/payroll_intake_imports/:id/apply" do
+    it "logs unexpected apply errors and returns a generic message" do
+      post preview_path, params: { source_type: "spike_email", pasted_text: spike_text }
+      import = response.parsed_body.fetch("import")
+      service = instance_double(PayrollIntake::ApplyService)
+      allow(PayrollIntake::ApplyService).to receive(:new).and_return(service)
+      allow(service).to receive(:call).and_raise(RuntimeError, "synthetic storage failure")
+      allow(Rails.logger).to receive(:error).and_call_original
+
+      post apply_path(import.fetch("id")), params: { acknowledge_warnings: true }
+
+      expect(response).to have_http_status(:unprocessable_entity)
+      expect(response.parsed_body.fetch("error")).to eq("We couldn’t apply this payroll import. Try again or contact support.")
+      expect(Rails.logger).to have_received(:error).with("Payroll intake apply failed: RuntimeError: synthetic storage failure")
+    end
+
     it "applies reviewed Spike rows as taxable reported tips and paid-out tip offsets" do
       %w[payroll_intake_rows payroll_intake_documents].each do |table|
         ApplicationRecord.connection.execute("ALTER TABLE #{table} DISABLE TRIGGER fill_#{table}_company_id")

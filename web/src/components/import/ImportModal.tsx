@@ -215,7 +215,7 @@ export function ImportModal({ initialPreview, open, onOpenChange, payPeriodId, c
       const sourceType = currentPackage?.source_type || descriptor?.key;
       openPreview(sourceType ? await payPeriodsApi.currentImport(payPeriodId, sourceType) : await payPeriodsApi.currentImport(payPeriodId));
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Could not reopen the current MoSa import');
+      setError(err instanceof Error ? err.message : 'Could not reopen the current Revel import');
     } finally {
       setLoading(false);
     }
@@ -850,7 +850,7 @@ export function ImportModal({ initialPreview, open, onOpenChange, payPeriodId, c
   const staffWaived = noTipsOrLoans && !waiverBlockedReason;
   const missingSources = packageSources.filter((source) => source.required && !source.present
     && !(source.waiver_label && (staffWaived || clientWaivedSources)));
-  // An older MoSa workbook has no per-person tip treatment, so staff choose it here,
+  // An older change workbook has no per-person tip treatment, so staff choose it here,
   // including when the workbook was added after the first upload.
   const legacyWorkbook = Boolean(previewData?.preview.source_warnings?.some((warning) => warning.code === 'legacy_mosa_workbook'));
   const reviewTipsPaid = legacyWorkbook && !previewData?.preview.tip_treatment_confirmed ? null : Boolean(previewData?.preview.tips_paid_out_from_tips);
@@ -1013,7 +1013,7 @@ export function ImportModal({ initialPreview, open, onOpenChange, payPeriodId, c
   };
 
   const missingHoursNotice = (row: ImportPreviewRow): ReactElement | null => row.missing_revel_hours_with_deductions ? (
-    <p className="mt-2 max-w-xs whitespace-normal text-xs font-medium text-amber-800">No Revel hours — enter hours from MoSa's email before calculating. Any hours already entered will be kept.</p>
+    <p className="mt-2 max-w-xs whitespace-normal text-xs font-medium text-amber-800">No Revel hours. Enter the hours from the client before calculating. Hours already in the worksheet will be kept.</p>
   ) : null;
 
   const dispositionControls = (row: EditableSourceRow) => (
@@ -1122,7 +1122,7 @@ export function ImportModal({ initialPreview, open, onOpenChange, payPeriodId, c
           {previewData.portal_source.staff_workbook && <p className="break-all text-sm">Staff workbook: {previewData.portal_source.staff_workbook.filename} · attached by {previewData.portal_source.staff_workbook.attached_by_name} · {formatGuamDateTime(previewData.portal_source.staff_workbook.attached_at)} · SHA-256 {previewData.portal_source.staff_workbook.sha256}</p>}
           {previewData.portal_source.changes_link_url && previewData.preview.source_warnings?.some(w => w.code === 'missing_workbook') && <div className="space-y-2">
             <p className="text-sm">Open it, download the workbook, and attach it here.</p>
-            <label className="block text-sm">Downloaded workbook (Excel)<input className="mt-2 block w-full" type="file" accept=".xls,.xlsx" onChange={e => setStaffWorkbook(e.target.files?.[0] || null)} /></label>
+            <label className="block text-sm">Downloaded workbook (Excel)<input className="mt-2 block w-full" type="file" accept=".xlsx" onChange={e => setStaffWorkbook(e.target.files?.[0] || null)} /></label>
             <Button type="button" variant="outline" disabled={!staffWorkbook || loading} onClick={async () => {
               if (!staffWorkbook || !previewData.portal_source) return;
               setLoading(true); setError(null);
@@ -1151,7 +1151,7 @@ export function ImportModal({ initialPreview, open, onOpenChange, payPeriodId, c
                     <p className="mt-1 text-sm text-amber-800">
                       {currentOpen
                         ? 'Continue the saved review, or add the file that is still missing below. Replacing a file already received needs a reason.'
-                        : 'Upload again only when MoSa sends a correction.'}
+                        : 'Upload again if the client sends a correction.'}
                     </p>
                     {currentOpen && (
                       <Button type="button" variant="outline" size="sm" className="mt-3 border-amber-300 bg-white" onClick={() => void handleResumeCurrent()} disabled={loading}>
@@ -1166,7 +1166,7 @@ export function ImportModal({ initialPreview, open, onOpenChange, payPeriodId, c
               <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
                 <div>
                   <p className="font-semibold text-primary-950">Start with this payroll's change-only workbook</p>
-                  <p className="mt-1 text-sm text-primary-800">It is prefilled with Cornerstone employee IDs and the exact payroll dates. MoSa enters Mo and Sara’s pay separately, plus tips and approved period-only items. Recurring loans and 401(k) setup stay in Cornerstone.</p>
+                  <p className="mt-1 text-sm text-primary-800">The workbook includes employee IDs and payroll dates. Enter owner pay separately for each person, along with tips and approved one-time items. Manage recurring loans and 401(k) in Cornerstone.</p>
                 </div>
                 <Button type="button" variant="outline" onClick={handleDownloadTemplate} disabled={templateDownloading} className="shrink-0">
                   <Download className="mr-2 h-4 w-4" aria-hidden="true" />
@@ -1236,7 +1236,7 @@ export function ImportModal({ initialPreview, open, onOpenChange, payPeriodId, c
                   label="What changed?"
                   value={replacementReason}
                   onChange={(event) => setReplacementReason(event.target.value)}
-                  placeholder="Example: MoSa corrected Mo’s regular hours."
+                  placeholder="The client corrected an employee’s regular hours."
                   className="mt-2 bg-white"
                 />
               </div>
@@ -1252,7 +1252,7 @@ export function ImportModal({ initialPreview, open, onOpenChange, payPeriodId, c
               />
               <span>
                 <span className="font-medium">Legacy workbook fallback: all tips in this workbook were already paid out daily.</span>{' '}
-                The generated workbook records this per employee, so this switch is only needed for an older MoSa workbook.
+                The generated workbook records this per employee, so this switch is only needed for an older change workbook.
               </span>
             </label>
           </div>
@@ -1328,8 +1328,8 @@ export function ImportModal({ initialPreview, open, onOpenChange, payPeriodId, c
             )}
             {legacyWorkbook && (
               <fieldset data-attention="tip-treatment" tabIndex={-1} className={cn('rounded-lg border p-3 text-sm', tipChoiceMissing ? 'border-amber-300 bg-amber-50 text-amber-950' : 'border-neutral-200 bg-white text-neutral-900')}>
-                <legend className="sr-only">Tips in this older MoSa workbook</legend>
-                <p className="font-semibold">Were the tips in this older MoSa workbook already paid out daily?</p>
+                <legend className="sr-only">Tips in this older change workbook</legend>
+                <p className="font-semibold">Were the tips in this older change workbook already paid out daily?</p>
                 <p className="mt-0.5 text-neutral-700">This workbook doesn’t say per person, so one choice covers everyone in it. Choose before applying.</p>
                 <div className="mt-2 flex flex-col gap-1 sm:flex-row sm:gap-6">
                   <label className="flex min-h-11 items-center gap-2">

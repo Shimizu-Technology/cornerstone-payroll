@@ -32,15 +32,17 @@ module Api
                       disposition: "attachment"
           when "mosa_revel"
             unless file_format == "xlsx"
-              return render json: { error: "MoSa change workbook template is available in xlsx format only." }, status: :unprocessable_entity
+              return render json: { error: "The change workbook template is available as an Excel .xlsx file." }, status: :unprocessable_entity
             end
 
-            pay_period = payroll_catalog.live_pay_period(@entry)
-            unless pay_period
+            pay_date = payroll_catalog.pay_date_for(@entry)
+            unless pay_date
               return render json: { error: "This pay period is not ready for a change workbook download yet." }, status: :unprocessable_entity
             end
 
-            generator = PayrollImport::MosaSupplementalTemplate.new(pay_period)
+            generator = PayrollImport::MosaSupplementalTemplate.new(
+              company: payroll_catalog_company, start_date: @entry.start_date, end_date: @entry.end_date, pay_date: pay_date
+            )
             send_data generator.generate,
                       filename: generator.filename,
                       type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
@@ -55,7 +57,7 @@ module Api
           skip_default_audit_log!
           portal_role_keys = (payroll_catalog_company.portal_submittable_intake_descriptor&.portal_roles || []).map(&:to_sym)
           permitted_keys = (%i[revel_payroll changes_workbook workbook_choice no_changes changes_link_url notes
-                               idempotency_key based_on_revision excel_attachments_supporting] + portal_role_keys).uniq
+                               idempotency_key based_on_revision excel_attachments_supporting intake_source_type] + portal_role_keys).uniq
           result = PayrollSubmissions::CreateRevision.new(
             company: payroll_catalog_company, actor: current_user, entry: @entry, catalog: payroll_catalog,
             params: params.permit(*permitted_keys, attachments: [], keep_document_ids: []).to_h.merge(changes: params[:changes]),

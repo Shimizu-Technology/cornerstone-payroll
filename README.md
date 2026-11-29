@@ -27,6 +27,14 @@ This is a **standalone app** in the `cornerstone-payroll` repo with:
 
 See [PRD.md](PRD.md) and [BUILD_PLAN.md](BUILD_PLAN.md) for details.
 
+## Set up payroll file imports
+
+1. Open **Settings → Clients**, choose **Edit** for the client, and find **Payroll file formats**.
+2. For a client without a point-of-sale report, enable **Cornerstone payroll workbook**. Set it as the **Primary portal format** and click **Update Client**.
+3. Staff can choose **Import Cornerstone Workbook** in the pay run. Clients can download an Excel or CSV template and upload their completed workbook from **Pay period files**.
+
+You can enable several staff import formats and choose one for client uploads. **Spike email** is staff-only. Clear all formats for manual payroll entry. Use the **Operating profile** to schedule rules such as overtime and required files for a format.
+
 ## Guam Tax Quick Reference
 
 | Tax | Employee Rate | Employer Rate | Wage Base |

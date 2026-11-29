@@ -1,8 +1,8 @@
 # Track C B8-B9 universal Cornerstone payroll workbook descriptor.
 key: cornerstone_workbook
-label: Cornerstone workbook
+label: Cornerstone payroll workbook
 source_label: Cornerstone universal payroll workbook
-parser_version: cornerstone_workbook:v1
+parser_version: cornerstone_workbook:v2
 extraction: deterministic
 accepts_pasted_text: false
 tracks_reviewed_hours: false

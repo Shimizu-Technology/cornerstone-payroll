@@ -17,7 +17,7 @@ module RevelPdfFixtureHelper
     "Fees".ljust(20)
   ].join.freeze
 
-  def build_revel_pdf(rows, period_start: nil, period_end: nil, reported_total_hours: nil)
+  def build_revel_pdf(rows, period_start: nil, period_end: nil, reported_total_hours: nil, header: REVEL_HEADER)
     fixture = Tempfile.new([ "deidentified-revel-payroll", ".pdf" ])
     fixture.close
 
@@ -28,7 +28,7 @@ module RevelPdfFixtureHelper
         pdf.text("Payroll period: #{period_start.iso8601} to #{period_end.iso8601}", size: 6)
       end
       pdf.move_down(4)
-      pdf.text(REVEL_HEADER, size: 4)
+      pdf.text(header, size: 4)
       rows.each do |row|
         name = row.fetch(:name)
         if name.include?("\n")

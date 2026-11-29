@@ -2,6 +2,7 @@
 
 require "bigdecimal"
 require "csv"
+require "fileutils"
 require "nokogiri"
 require "roo"
 require "tempfile"
@@ -13,14 +14,27 @@ module PayrollIntake
     #
     # Design guarantees:
     # - BigDecimal end-to-end for all hours and money (never silent Float coercion).
-    # - Rejects spreadsheet formula cells in both XLSX and CSV with row-level errors.
+    # - Uses saved XLSX formula results and rejects formulas with no usable result.
+    # - Rejects formula text in CSV.
     # - Strict YES/NO/blank parsing for Tips Already Paid (no truthy-string booleans).
     # - Negative hours/amounts and values beyond column precision (numeric(8,2) for
     #   hours, numeric(10,2) for money) are rejected at parse time with row errors.
     # - Malformed cells produce actionable row-level errors rather than crashing.
     class Parser
+      class InvalidWorkbook < ArgumentError; end
+
       FormulaCell = Data.define(:expression)
+      CachedFormula = Data.define(:expression, :type, :value) do
+        def usable?
+          return false if value.nil? || type == "e"
+          return true if type == "str"
+          return BigDecimal(value, exception: false)&.finite? if type.in?([ nil, "n" ])
+
+          value.present?
+        end
+      end
       NumericXmlValue = Data.define(:raw)
+      XLSX_FORMULA_CELLS = "//*[local-name()='sheetData']/*[local-name()='row']/*[local-name()='c'][*[local-name()='f']]"
 
       STRICT_NUMBER_PATTERN = /\A[+-]?(?:\d+(?:\.\d+)?|\.\d+)\z/
       GROUPED_MONEY_PATTERN = /\A[+-]?\d{1,3}(?:,\d{3})+(?:\.\d+)?\z/
@@ -96,7 +110,7 @@ module PayrollIntake
           filename = file.respond_to?(:original_filename) ? file.original_filename.to_s : File.basename(file.path.to_s)
           ext = File.extname(filename).downcase
           unless ext.in?(%w[.xlsx .csv])
-            raise ArgumentError, "Cornerstone workbook must be an .xlsx or .csv file."
+            raise InvalidWorkbook, "Cornerstone workbook must be an .xlsx or .csv file."
           end
 
           if file.respond_to?(:path) && file.path.present? && File.exist?(file.path)
@@ -123,8 +137,8 @@ module PayrollIntake
         @extension = (extension || File.extname(@file_path)).downcase
         @company = company
         @pay_period = pay_period
-        raise ArgumentError, "File not found: #{@file_path}" unless File.exist?(@file_path)
-        raise ArgumentError, "Cornerstone workbook must be an .xlsx or .csv file." unless @extension.in?(%w[.xlsx .csv])
+        raise InvalidWorkbook, "The Cornerstone workbook could not be found. Upload it again." unless File.exist?(@file_path)
+        raise InvalidWorkbook, "Cornerstone workbook must be an .xlsx or .csv file." unless @extension.in?(%w[.xlsx .csv])
       end
 
       def parse
@@ -136,23 +150,51 @@ module PayrollIntake
       attr_reader :file_path, :extension, :company, :pay_period
 
       def parse_xlsx
-        validate_xlsx_archive_bounds!
-        xlsx = Roo::Spreadsheet.open(file_path, extension: :xlsx)
+        sheets_to_clean = inspect_xlsx_archive
+        return parse_xlsx_sheets(Roo::Spreadsheet.open(file_path, extension: :xlsx)) if sheets_to_clean.empty?
+
+        # Roo tries to convert an empty or error-valued numeric cache before it
+        # exposes a cell. Remove only the unusable cache entries from its copy.
+        # Row errors still use the original XML, including formula-only rows.
+        Tempfile.create([ "cornerstone-readable", ".xlsx" ]) do |copy|
+          FileUtils.cp(file_path, copy.path)
+          Zip::File.open(copy.path) do |zip|
+            sheets_to_clean.each do |name|
+              doc = Nokogiri::XML(read_bounded_zip_entry(zip.find_entry(name)))
+              unusable_formula_caches(doc).each(&:remove)
+              zip.get_output_stream(name) { |out| out.write(doc.to_xml) }
+            end
+          end
+          parse_xlsx_sheets(Roo::Excelx.new(copy.path))
+        end
+      rescue InvalidWorkbook
+        raise
+      rescue StandardError => error
+        Rails.logger.warn("Cornerstone workbook could not be read (#{error.class.name})")
+        raise InvalidWorkbook, "We couldn’t read the Excel workbook. Open it in Excel, save it as .xlsx, and upload it again."
+      end
+
+      def parse_xlsx_sheets(xlsx)
         metadata = extract_xlsx_metadata(xlsx)
         validate_metadata!(metadata) if metadata.present?
 
         sheet_name = xlsx.sheets.find { |name| name.to_s.strip.casecmp?(Template::PAYROLL_SHEET) } ||
           xlsx.sheets.find { |name| !name.to_s.strip.casecmp?(Template::START_SHEET) }
-        raise ArgumentError, "Workbook is missing the #{Template::PAYROLL_SHEET} sheet." unless sheet_name
+        raise InvalidWorkbook, "Workbook is missing the #{Template::PAYROLL_SHEET} sheet." unless sheet_name
 
         sheet = xlsx.sheet(sheet_name)
         formula_cells = extract_xlsx_formula_cells(sheet_name)
         max_formula_row = formula_cells.keys.map(&:first).max.to_i
         last_row = [ sheet.last_row.to_i, max_formula_row ].max
-        raise ArgumentError, "Workbook #{sheet_name} sheet is empty." if last_row < 1
+        raise InvalidWorkbook, "Workbook #{sheet_name} sheet is empty." if last_row < 1
         ensure_sheet_row_bounds!(sheet_name, last_row)
 
-        headers = (1..sheet.last_column.to_i).map { |col| sheet.cell(1, col) }
+        last_column = [ sheet.last_column.to_i, formula_cells.keys.select { |row, _| row == 1 }.map(&:last).max.to_i ].max
+        headers = (1..last_column).map do |col|
+          value = read_xlsx_cell(sheet, 1, col, formula_cells, exact_numeric: false)
+          raise InvalidWorkbook, "A column heading has a formula without a saved result. Recalculate and save in Excel, then upload the workbook again." if value.is_a?(FormulaCell)
+          value
+        end
         column_map = resolve_headers!(headers)
 
         rows = []
@@ -165,17 +207,22 @@ module PayrollIntake
         end
 
         { rows: rows, metadata: metadata.merge(format: "xlsx"), warnings: [] }
-      rescue Zip::Error, Roo::Error => e
-        raise ArgumentError, "Could not read Excel workbook: #{e.message}"
       end
 
-      def read_xlsx_cell(sheet, row_num, col_num, formula_cells)
-        if formula_cells.key?([ row_num, col_num ]) || sheet.formula?(row_num, col_num)
-          expression = formula_cells[[ row_num, col_num ]] || sheet.formula(row_num, col_num).to_s
-          return FormulaCell.new(expression: expression.to_s)
+      def read_xlsx_cell(sheet, row_num, col_num, formula_cells, exact_numeric: true)
+        if (formula = formula_cells[[ row_num, col_num ]])
+          return FormulaCell.new(expression: formula.expression) unless formula.usable?
+
+          resolved = sheet.cell(row_num, col_num)
+          if exact_numeric && resolved.is_a?(Numeric) && formula.type.in?([ nil, "n" ])
+            return NumericXmlValue.new(raw: formula.value.strip)
+          end
+          return resolved
         end
 
-        if sheet.celltype(row_num, col_num) == :float
+        return FormulaCell.new(expression: sheet.formula(row_num, col_num).to_s) if sheet.formula?(row_num, col_num)
+
+        if exact_numeric && sheet.celltype(row_num, col_num) == :float
           raw = sheet.excelx_value(row_num, col_num)
           return nil if raw.nil?
 
@@ -193,41 +240,57 @@ module PayrollIntake
           return formulas unless sheet_entry
 
           doc = Nokogiri::XML(read_bounded_zip_entry(sheet_entry))
-          doc.remove_namespaces!
-          doc.xpath("//sheetData/row/c[f]").each do |cell_node|
+          doc.xpath(XLSX_FORMULA_CELLS).each do |cell_node|
             ref = cell_node["r"].to_s
             coords = parse_cell_reference(ref)
             next unless coords
 
-            formulas[coords] = cell_node.at_xpath("f")&.text.to_s
+            formulas[coords] = cached_formula(cell_node)
           end
         end
         formulas
-      rescue Zip::Error, Nokogiri::XML::SyntaxError
-        {}
       end
 
-      def validate_xlsx_archive_bounds!
+      def cached_formula(cell)
+        CachedFormula.new(
+          expression: cell.at_xpath("*[local-name()='f']").text,
+          type: cell["t"], value: cell.at_xpath("*[local-name()='v']")&.text
+        )
+      end
+
+      def inspect_xlsx_archive
+        sheets_to_clean = []
         Zip::File.open(file_path) do |zip|
           zip.each do |entry|
             next unless entry.name.end_with?(".xml", ".rels")
 
             # Stream-validate every XML/rels entry (including START HERE and Payroll)
             # before Roo or Nokogiri parses it so spoofed headers cannot bypass the cap.
-            read_bounded_zip_entry(entry)
+            xml = read_bounded_zip_entry(entry)
+            next unless entry.name.start_with?("xl/worksheets/") && entry.name.end_with?(".xml") && xml.match?(/<(?:[\w.-]+:)?f[\s\/>]/)
+
+            doc = Nokogiri::XML(xml)
+            sheets_to_clean << entry.name if unusable_formula_caches(doc).any?
           end
+        end
+        sheets_to_clean
+      end
+
+      def unusable_formula_caches(doc)
+        doc.xpath(XLSX_FORMULA_CELLS).filter_map do |cell|
+          cell.at_xpath("*[local-name()='v']") unless cached_formula(cell).usable?
         end
       end
 
       def ensure_sheet_row_bounds!(sheet_name, last_row)
         return if last_row.to_i <= MAX_SHEET_ROWS
 
-        raise ArgumentError, "Workbook #{sheet_name} sheet exceeds the maximum supported #{MAX_SHEET_ROWS} rows."
+        raise InvalidWorkbook, "Workbook #{sheet_name} sheet exceeds the maximum supported #{MAX_SHEET_ROWS} rows."
       end
 
       def read_bounded_zip_entry(entry)
         if entry.size.to_i > MAX_UNCOMPRESSED_SHEET_XML_BYTES
-          raise ArgumentError, "Workbook XML entry #{entry.name} exceeds the maximum supported uncompressed size."
+          raise InvalidWorkbook, "Workbook XML entry #{entry.name} exceeds the maximum supported uncompressed size."
         end
 
         buffer = +""
@@ -235,7 +298,7 @@ module PayrollIntake
           while (chunk = stream.read(65_536))
             buffer << chunk
             if buffer.bytesize > MAX_UNCOMPRESSED_SHEET_XML_BYTES
-              raise ArgumentError, "Workbook XML entry #{entry.name} exceeds the maximum supported uncompressed size."
+              raise InvalidWorkbook, "Workbook XML entry #{entry.name} exceeds the maximum supported uncompressed size."
             end
           end
         end
@@ -278,7 +341,7 @@ module PayrollIntake
         raw_bytes = File.binread(file_path)
         text = decode_csv_text!(raw_bytes)
         csv_rows = CSV.parse(text)
-        raise ArgumentError, "CSV file is empty." if csv_rows.empty?
+        raise InvalidWorkbook, "CSV file is empty." if csv_rows.empty?
 
         column_map = resolve_headers!(csv_rows.first)
         rows = []
@@ -303,11 +366,11 @@ module PayrollIntake
           warnings: []
         }
       rescue CSV::MalformedCSVError => e
-        raise ArgumentError, "CSV file could not be parsed: #{e.message}"
+        raise InvalidWorkbook, "CSV file could not be parsed: #{e.message}"
       end
 
       def decode_csv_text!(bytes)
-        raise ArgumentError, "CSV file is empty." if bytes.empty?
+        raise InvalidWorkbook, "CSV file is empty." if bytes.empty?
 
         text = if bytes.start_with?("\xFF\xFE".b)
           bytes.dup.force_encoding(Encoding::UTF_16LE).encode(Encoding::UTF_8)
@@ -320,12 +383,12 @@ module PayrollIntake
         end
         text = text.delete_prefix("\uFEFF")
         if text.match?(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/)
-          raise ArgumentError, "CSV file contains invalid binary or control characters."
+          raise InvalidWorkbook, "CSV file contains invalid binary or control characters."
         end
 
         text
       rescue EncodingError
-        raise ArgumentError, "CSV file encoding could not be read. Export as UTF-8 CSV or XLSX."
+        raise InvalidWorkbook, "CSV file encoding could not be read. Export as UTF-8 CSV or XLSX."
       end
 
       def extract_xlsx_metadata(xlsx)
@@ -333,16 +396,28 @@ module PayrollIntake
         return {} unless start_name
 
         sheet = xlsx.sheet(start_name)
-        last_row = sheet.last_row.to_i
+        formulas = extract_xlsx_formula_cells(start_name)
+        last_row = [ sheet.last_row.to_i, formulas.keys.map(&:first).max.to_i ].max
         ensure_sheet_row_bounds!(start_name, last_row)
         values = (1..last_row).each_with_object({}) do |row_num, acc|
-          label = normalize_header(sheet.cell(row_num, 1))
-          acc[label] = sheet.cell(row_num, 2) if label.present?
+          raw_label = read_xlsx_cell(sheet, row_num, 1, formulas, exact_numeric: false)
+          label = normalize_header(raw_label)
+          value = read_xlsx_cell(sheet, row_num, 2, formulas, exact_numeric: label == "company id")
+          if raw_label.is_a?(FormulaCell) || value.is_a?(FormulaCell)
+            raise InvalidWorkbook, "A formula on #{Template::START_SHEET} has no saved result. Recalculate and save in Excel, then upload the workbook again."
+          end
+          acc[label] = value if label.present?
+        end
+
+        raw_company_id = values["company id"]
+        company_id = strict_positive_integer(raw_company_id)
+        if company_id.nil? && !cell_blank?(raw_company_id)
+          raise InvalidWorkbook, "Company ID must be a positive whole number on #{Template::START_SHEET}. Download a fresh template for this payroll."
         end
 
         {
           schema_version: values["schema version"].to_s.strip.presence,
-          company_id: strict_positive_integer(values["company id"]),
+          company_id: company_id,
           company_name: values["company"].to_s.strip.presence,
           period_start: parse_date(values["pay period start"]),
           period_end: parse_date(values["pay period end"]),
@@ -356,10 +431,10 @@ module PayrollIntake
       def validate_metadata!(metadata)
         schema = metadata[:schema_version]
         if schema.present? && schema != Template::SCHEMA_VERSION
-          raise ArgumentError, "Unsupported Cornerstone workbook schema version (#{schema}). Download a fresh template for this payroll."
+          raise InvalidWorkbook, "Unsupported Cornerstone workbook schema version (#{schema}). Download a fresh template for this payroll."
         end
         if company && metadata[:company_id].present? && metadata[:company_id] != company.id
-          raise ArgumentError, "This Cornerstone workbook belongs to another client (Company ID #{metadata[:company_id]}). Download a fresh template for #{company.name}."
+          raise InvalidWorkbook, "This Cornerstone workbook belongs to another client (Company ID #{metadata[:company_id]}). Download a fresh template for #{company.name}."
         end
         if pay_period
           validate_metadata_date!(metadata[:period_start], pay_period.start_date, "start date")
@@ -372,7 +447,7 @@ module PayrollIntake
         return if actual.blank?
         return if actual == expected
 
-        raise ArgumentError,
+        raise InvalidWorkbook,
               "The Cornerstone workbook #{label} is #{actual.iso8601}, but this payroll uses #{expected.iso8601}. Download a fresh template for this pay period."
       end
 
@@ -390,10 +465,10 @@ module PayrollIntake
           end
         end
 
-        raise ArgumentError, "Workbook contains duplicate column header(s): #{duplicates.uniq.join(', ')}." if duplicates.any?
-        raise ArgumentError, "Workbook is missing the required 'Employee ID' column." unless map.key?(:employee_id)
+        raise InvalidWorkbook, "Workbook contains duplicate column header(s): #{duplicates.uniq.join(', ')}." if duplicates.any?
+        raise InvalidWorkbook, "Workbook is missing the required 'Employee ID' column." unless map.key?(:employee_id)
         if (map.keys & INPUT_FIELDS).empty?
-          raise ArgumentError, "Workbook must include payroll input columns (hours, PTO, holiday, tips, bonuses, one-time items, or loans)."
+          raise InvalidWorkbook, "Workbook must include payroll input columns (hours, PTO, holiday, tips, bonuses, one-time items, or loans)."
         end
 
         map
@@ -645,12 +720,19 @@ module PayrollIntake
 
       def formula_value?(value)
         return true if value.is_a?(FormulaCell)
-        return value.lstrip.start_with?("=") if value.is_a?(String)
+        return value.lstrip.start_with?("=") if extension == ".csv" && value.is_a?(String)
 
         false
       end
 
       def formula_error(row_num, field, label: COLUMN_LABELS[field] || field.to_s.humanize)
+        if extension == ".xlsx"
+          return row_error(
+            "formula_value_unavailable",
+            "Row #{row_num}: #{label} has a formula without a usable saved result. Recalculate and save in Excel, or enter the value directly."
+          )
+        end
+
         row_error(
           "formula_not_allowed",
           "Row #{row_num}: #{label} cannot contain a spreadsheet formula. Enter a plain value instead."

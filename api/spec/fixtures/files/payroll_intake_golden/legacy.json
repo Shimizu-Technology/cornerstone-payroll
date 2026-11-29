@@ -5,12 +5,12 @@
   "source_warnings": [
     {
       "code": "legacy_mosa_workbook",
-      "message": "This is the legacy {{adapter_display_name}} workbook. It was retained and validated, but use the generated change-only template next payroll for stable employee IDs.",
+      "message": "This is an older change workbook. Use the downloadable template next payroll to match employees by ID.",
       "severity": "warning"
     },
     {
       "code": "workbook_period_end_differs",
-      "message": "The workbook says the period ends 6/26/2026, but Revel and this payroll end 6/27/2026. The pay date matches, so this payroll's dates are used. Update the template's period end to match Revel.",
+      "message": "The workbook ends on 6/26/2026. This pay run ends on 6/27/2026, and the pay date matches. Older change workbooks sometimes show a one-day difference. Continue if the entries are for this pay run. If they’re for another period, upload the correct workbook.",
       "severity": "warning"
     },
     {
@@ -64,7 +64,7 @@
       }
     }
   ],
-  "apply_error": "Choose whether the tips in this older {{adapter_display_name}} workbook were already paid out daily.",
+  "apply_error": "Choose whether the tips in this older change workbook were already paid out daily.",
   "saved_payroll": {
     "hours_worked": 72.0,
     "overtime_hours": 0.0,

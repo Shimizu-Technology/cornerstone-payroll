@@ -1,7 +1,7 @@
 import { formatDate, formatDateRange } from '@/lib/display-date';
 import { useEffect, useId, useRef, useState, type FormEvent } from 'react';
 import { Info, LockKeyhole } from 'lucide-react';
-import { useParams, useSearchParams } from 'react-router';
+import { Link, useParams, useSearchParams } from 'react-router';
 import { LIFECYCLE_MODE_KEY } from '@/services/staff-employee-lifecycle';
 import { BlockedLifecycleActivation, LifecyclePreflightSummary } from './employees/LifecycleModePreflight';
 import { useCompany } from '@/contexts/CompanyContext';
@@ -31,6 +31,11 @@ const sectionLabels: Record<string, string> = {
 };
 
 const settingValueLabels: Record<string, Record<string, string>> = {
+  intake_adapter: {
+    mosa_revel: 'Revel hours + change workbook',
+    spike_email: 'Spike email',
+    cornerstone_workbook: 'Cornerstone payroll workbook',
+  },
   [LIFECYCLE_MODE_KEY]: {
     approval_first: 'Cornerstone approves first',
     client_managed: 'Client manages, Cornerstone verifies',
@@ -99,7 +104,7 @@ function SettingControl({ field, value, editable, locked, onChange }: {
   return (
     <div className="min-w-0">
       <div className="flex items-center justify-between">
-        <Label htmlFor={locked ? undefined : id}>{field.id === 'intake_adapter' ? 'Payroll file format' : field.label}{field.id === 'offering' ? ' preset' : ''}</Label>
+        <Label htmlFor={locked ? undefined : id}>{field.label}{field.id === 'offering' ? ' preset' : ''}</Label>
         <Help field={field} />
       </div>
       {locked ? (
@@ -150,7 +155,7 @@ function SettingControl({ field, value, editable, locked, onChange }: {
   );
 }
 
-function readinessWarnings(values: Settings, connectedSourceActive: boolean) {
+function readinessWarnings(values: Settings, connectedSourceActive: boolean, enabledFormats?: string[]) {
   const warnings: string[] = [];
   if (values.offering === 'workforce_suite' && values.hours_source !== 'connected_app') {
     warnings.push('Workforce suite expects a connected app as the hours source.');
@@ -161,8 +166,13 @@ function readinessWarnings(values: Settings, connectedSourceActive: boolean) {
   if (values.offering === 'payroll_portals' && !values.client_portal_enabled) {
     warnings.push('Payroll portals is selected with the client portal off.');
   }
-  if (values.hours_source === 'intake_adapter' && !values.intake_adapter) {
-    warnings.push('Choose a payroll file format for this hours source.');
+  if (values.hours_source === 'intake_adapter') {
+    const format = values.intake_adapter;
+    if (!format) {
+      warnings.push('Choose the file format these payroll rules apply to.');
+    } else if (typeof format === 'string' && enabledFormats && !enabledFormats.includes(format)) {
+      warnings.push(`${settingLabel(format, 'intake_adapter')} is disabled for this client. Choose an enabled file format for these rules or enable it in Edit Client.`);
+    }
   }
   return warnings;
 }
@@ -190,7 +200,7 @@ function ProfileForm({ data, companyId, reload }: { data: OperatingProfileRespon
     const value = readValue(field, draft[field.id]);
     if (editable(field.id) && settingEdited(field, draft[field.id], baseline[field.id])) changes[field.id] = value;
   }
-  const warnings = readinessWarnings(draft, profile.connected_source_active);
+  const warnings = readinessWarnings(draft, profile.connected_source_active, profile.payroll_intake_source_types);
   const sectionOrder = [...new Set([...Object.keys(sectionLabels), ...profile.catalog.map((field) => field.section)])];
   const sections = sectionOrder.map((section) => ({
     id: section,
@@ -252,6 +262,7 @@ function ProfileForm({ data, companyId, reload }: { data: OperatingProfileRespon
       <Header title="How this client runs" mobileSticky={false}
         description="Configure this client’s payroll workflow, portal access, and filing defaults." />
       <div className="mx-auto max-w-5xl space-y-5 p-4 sm:p-6 lg:p-8">
+        <p className="text-sm text-neutral-700">To enable file imports or change what the client uploads, use Payroll file formats in <Link className="font-medium underline" to={`/settings/clients?edit=${companyId}`}>Edit Client</Link>.</p>
         <div className="flex flex-wrap items-center gap-2">
           <Badge variant="info">{profile.effective.persisted ? `Active version ${profile.effective.version}` : 'Default payroll settings'}</Badge>
           {(profile.history[0]?.effective_on ?? '') > profile.as_of && <Badge variant="outline">Editing scheduled version {profile.history[0].version}</Badge>}

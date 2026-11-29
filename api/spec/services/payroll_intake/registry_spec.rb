@@ -11,9 +11,9 @@ RSpec.describe PayrollIntake::Registry do
     mosa = described_class.fetch("mosa_revel")
     expect(mosa).to have_attributes(
       key: "mosa_revel",
-      label: "Revel hours + Cornerstone workbook",
-      source_label: "MoSa Revel hours and payroll changes",
-      parser_version: "mosa_revel:v1",
+      label: "Revel hours + change workbook",
+      source_label: "Revel hours and payroll changes",
+      parser_version: "mosa_revel:v2",
       adapter_class: PayrollIntake::Adapters::MosaRevel,
       extraction: "deterministic",
       idempotency: "files_period_roster_loans_and_workweek"

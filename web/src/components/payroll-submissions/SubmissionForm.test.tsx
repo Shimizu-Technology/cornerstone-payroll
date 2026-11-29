@@ -3,6 +3,7 @@ import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/re
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { webcrypto } from 'node:crypto';
+import { DEFAULT_CORNERSTONE_WORKBOOK_DESCRIPTOR, DEFAULT_MOSA_DESCRIPTOR } from '@/lib/importSources';
 import { SubmissionForm } from './SubmissionForm';
 import type { PeriodDetail, SubmissionRevision } from '@/services/payrollSubmissions';
 import type { ClientDocument } from '@/services/api';
@@ -16,7 +17,7 @@ const period = { ref: '9', submissions: [] } as unknown as PeriodDetail;
 const pdf = () => new File(['%PDF'], 'revel.pdf', { type: 'application/pdf' });
 const workbook = () => new File(['workbook'], 'tips.XLSX');
 beforeEach(() => { vi.stubGlobal('crypto', webcrypto); vi.clearAllMocks(); mocks.employees.mockResolvedValue([]); mocks.submit.mockResolvedValue({ data: period, outcome: 'created' }); mocks.downloadTemplate.mockResolvedValue({ blob: new Blob(['csv']), filename: 'workbook.csv' }); });
-afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
+afterEach(() => { cleanup(); vi.unstubAllGlobals(); vi.restoreAllMocks(); });
 const send = () => fireEvent.click(screen.getByRole('button', { name: 'Send to Cornerstone' }));
 const uploadPdf = () => fireEvent.change(screen.getByLabelText('Revel hours report (PDF)'), { target: { files: [pdf()] } });
 
@@ -35,6 +36,7 @@ it.each(['attach', 'link', 'none'] as const)('sends an explicit %s choice indepe
   if (choice === 'link') fireEvent.change(screen.getByLabelText('Workbook link (https://)'), { target: { value: 'https://example.test/workbook' } });
   send(); await waitFor(() => expect(mocks.submit).toHaveBeenCalledOnce());
   const form = mocks.submit.mock.calls[0][1] as FormData;
+  expect(form.get('intake_source_type')).toBe('mosa_revel');
   expect(form.get('workbook_choice')).toBe(choice); expect(form.get('no_changes')).toBe('true');
   expect(form.get('changes')).toBe('[]');
   expect(form.get('changes_workbook') !== null).toBe(choice === 'attach');
@@ -95,6 +97,48 @@ const keptRevision = { id: 1, revision: 1, current: true, superseded: false, sub
   { role: 'revel_payroll', file_size: 1, file_name: 'revel.pdf', document: { id: 1 } as ClientDocument },
   { role: 'changes_workbook', file_size: 1, file_name: 'old.xlsx', document: { id: 2 } as ClientDocument },
 ] } as SubmissionRevision;
+
+it('downloads the Revel change workbook as Excel and exposes no CSV template', async () => {
+  const blob = new Blob(['synthetic workbook']);
+  mocks.downloadTemplate.mockResolvedValue({ blob, filename: 'change-workbook.xlsx' });
+  const createObjectURL = vi.fn(() => 'blob:change-workbook');
+  const revokeObjectURL = vi.fn();
+  vi.stubGlobal('URL', { ...URL, createObjectURL, revokeObjectURL });
+  const click = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(function (this: HTMLAnchorElement) {
+    expect(this.download).toBe('change-workbook.xlsx');
+  });
+  render(<SubmissionForm period={{ ...period, intake_descriptor: DEFAULT_MOSA_DESCRIPTOR }} onSent={vi.fn()} />);
+
+  expect(screen.queryByRole('button', { name: /Download CSV template/ })).toBeNull();
+  fireEvent.click(screen.getByRole('button', { name: 'Download Excel template (.xlsx)' }));
+
+  await waitFor(() => expect(click).toHaveBeenCalledOnce());
+  expect(mocks.downloadTemplate).toHaveBeenCalledWith('9', 'xlsx');
+  expect(createObjectURL).toHaveBeenCalledWith(blob);
+  expect(revokeObjectURL).toHaveBeenCalledWith('blob:change-workbook');
+});
+
+it('only carries supporting attachments from the previous Revel revision after a format switch', async () => {
+  const current: SubmissionRevision = { ...keptRevision, documents: [
+    ...keptRevision.documents,
+    { role: 'attachment', file_size: 1, file_name: 'support.txt', document: { id: 3 } as ClientDocument },
+  ] };
+  const onSent = vi.fn();
+  const { rerender } = render(<SubmissionForm period={{ ...period, intake_descriptor: DEFAULT_MOSA_DESCRIPTOR }} current={current} onSent={onSent} />);
+  expect(screen.getByText(/Keeping revel.pdf from revision 1/)).toBeTruthy();
+  rerender(<SubmissionForm period={{ ...period, intake_descriptor: DEFAULT_CORNERSTONE_WORKBOOK_DESCRIPTOR }} current={current} onSent={onSent} />);
+  expect(screen.queryByText(/Keeping (revel.pdf|old.xlsx)/)).toBeNull();
+  expect(screen.getByRole('checkbox', { name: 'Keep support.txt' })).toHaveProperty('checked', true);
+
+  await userEvent.upload(screen.getByLabelText('Cornerstone payroll workbook (.xlsx or .csv)'), workbook());
+  fireEvent.click(screen.getByRole('button', { name: 'Send update' }));
+
+  await waitFor(() => expect(mocks.submit).toHaveBeenCalledOnce());
+  const form = mocks.submit.mock.calls[0][1] as FormData;
+  expect(form.getAll('keep_document_ids[]')).toEqual(['3']);
+  expect(form.get('intake_source_type')).toBe('cornerstone_workbook');
+  expect((form.get('payroll_workbook') as File).name).toBe('tips.XLSX');
+});
 
 it('prompts for corrected Excel despite a kept workbook and replaces the kept source', async () => {
   render(<SubmissionForm period={period} current={keptRevision} onSent={vi.fn()} />);

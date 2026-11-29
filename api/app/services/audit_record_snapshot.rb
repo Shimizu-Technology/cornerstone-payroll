@@ -17,6 +17,7 @@ class AuditRecordSnapshot
     "Company" => %w[
       name legal_name email phone address_line1 address_line2 city state zip status
       filing_contact_name kind_of_employer employment_code establishment_number
+      payroll_intake_source_types payroll_intake_primary_portal_source
     ],
     # Every non-sensitive input staff can edit on a payroll row.
     "PayrollItem" => %w[
