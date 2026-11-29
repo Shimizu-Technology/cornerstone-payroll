@@ -444,17 +444,18 @@ RSpec.describe "Employee app branding and Help contacts", type: :request do
 
       body = response.parsed_body
       digest = company_a.reload.brand_logo_digest
+      version = company_a.brand_logo_variant_version
       base = "http://www.example.com/api/v1/public/tenant_branding/icons/example-grill"
       expect(body).to eq(
         "name" => "Example Grill", "app_name" => "Grill Pay", "primary_color" => "#1898cf", "accent_color" => nil,
         "logo_url" => "http://www.example.com/api/v1/public/tenant_branding/logo/example-grill/#{digest}.png",
         "icons" => {
-          "apple_touch_180" => "#{base}/#{digest}-apple-touch-180.png",
-          "icon_192" => "#{base}/#{digest}-icon-192.png",
-          "icon_512" => "#{base}/#{digest}-icon-512.png",
-          "maskable_512" => "#{base}/#{digest}-1898cf-maskable-512.png",
-          "favicon_32" => "#{base}/#{digest}-favicon-32.png",
-          "favicon_48" => "#{base}/#{digest}-favicon-48.png"
+          "apple_touch_180" => "#{base}/#{version}-#{digest}-apple-touch-180.png",
+          "icon_192" => "#{base}/#{version}-#{digest}-icon-192.png",
+          "icon_512" => "#{base}/#{version}-#{digest}-icon-512.png",
+          "maskable_512" => "#{base}/#{version}-#{digest}-1898cf-maskable-512.png",
+          "favicon_32" => "#{base}/#{version}-#{digest}-favicon-32.png",
+          "favicon_48" => "#{base}/#{version}-#{digest}-favicon-48.png"
         },
         "main_phone" => "671-555-0100", "demo" => false
       )
@@ -465,9 +466,11 @@ RSpec.describe "Employee app branding and Help contacts", type: :request do
       end
     end
 
-    it "serves a valid per-company web app manifest and all six content-addressed PNG icons" do
+    it "serves a valid per-company web app manifest and all six versioned content-addressed PNG icons" do
       digest = company_a.reload.brand_logo_digest
+      version = company_a.brand_logo_variant_version
       base = "http://www.example.com/api/v1/public/tenant_branding/icons/example-grill"
+      expected_bg = EmployeeEmails::Brand.tint_of(EmployeeEmails::Brand.action_color_for("#1898cf"))
 
       [
         "/api/v1/public/tenant_branding/manifest/example-grill.webmanifest",
@@ -484,23 +487,23 @@ RSpec.describe "Employee app branding and Help contacts", type: :request do
           "start_url" => "https://example-grill.shimizu-technology.com/",
           "scope" => "https://example-grill.shimizu-technology.com/",
           "display" => "standalone",
-          "theme_color" => "#ffffff",
-          "background_color" => "#ffffff",
+          "theme_color" => "#1898cf",
+          "background_color" => expected_bg,
           "icons" => [
-            { "src" => "#{base}/#{digest}-icon-192.png", "sizes" => "192x192", "type" => "image/png", "purpose" => "any" },
-            { "src" => "#{base}/#{digest}-icon-512.png", "sizes" => "512x512", "type" => "image/png", "purpose" => "any" },
-            { "src" => "#{base}/#{digest}-1898cf-maskable-512.png", "sizes" => "512x512", "type" => "image/png", "purpose" => "maskable" }
+            { "src" => "#{base}/#{version}-#{digest}-icon-192.png", "sizes" => "192x192", "type" => "image/png", "purpose" => "any" },
+            { "src" => "#{base}/#{version}-#{digest}-icon-512.png", "sizes" => "512x512", "type" => "image/png", "purpose" => "any" },
+            { "src" => "#{base}/#{version}-#{digest}-1898cf-maskable-512.png", "sizes" => "512x512", "type" => "image/png", "purpose" => "maskable" }
           ]
         )
       end
 
       [
-        [ "#{digest}-apple-touch-180.png", [ 180, 180 ] ],
-        [ "#{digest}-icon-192.png", [ 192, 192 ] ],
-        [ "#{digest}-icon-512.png", [ 512, 512 ] ],
-        [ "#{digest}-1898cf-maskable-512.png", [ 512, 512 ] ],
-        [ "#{digest}-favicon-32.png", [ 32, 32 ] ],
-        [ "#{digest}-favicon-48.png", [ 48, 48 ] ]
+        [ "#{version}-#{digest}-apple-touch-180.png", [ 180, 180 ] ],
+        [ "#{version}-#{digest}-icon-192.png", [ 192, 192 ] ],
+        [ "#{version}-#{digest}-icon-512.png", [ 512, 512 ] ],
+        [ "#{version}-#{digest}-1898cf-maskable-512.png", [ 512, 512 ] ],
+        [ "#{version}-#{digest}-favicon-32.png", [ 32, 32 ] ],
+        [ "#{version}-#{digest}-favicon-48.png", [ 48, 48 ] ]
       ].each do |file, expected_size|
         get "/api/v1/public/tenant_branding/icons/example-grill/#{file}"
         expect(response).to have_http_status(:ok), file
@@ -511,20 +514,53 @@ RSpec.describe "Employee app branding and Help contacts", type: :request do
       end
 
       # When proxied from a tenant frontend host (Netlify / Caddy), X-Forwarded-Host
-      # must not redirect manifest icon URLs away from the API origin.
+      # must not redirect manifest icon URLs away from the allowlisted API origin.
       get "/api/v1/public/tenant_branding/manifest/example-grill.webmanifest",
           headers: { "Host" => "employee-api.shimizu-technology.com", "X-Forwarded-Host" => "example-grill.shimizu-technology.com" }
       expect(response).to have_http_status(:ok)
       proxied_icons = JSON.parse(response.body).fetch("icons")
       expect(proxied_icons).to all(include("src" => start_with("http://employee-api.shimizu-technology.com/api/v1/public/tenant_branding/icons/example-grill/")))
 
-      # Wrong maskable color hex, wrong digest, or cross-company slug all 404.
+      # An unexpected/unallowlisted Host header must never leak into icon or logo URLs.
+      get "/api/v1/public/tenant_branding/manifest/example-grill.webmanifest",
+          headers: { "Host" => "evil.example.net" }
+      expect(response).to have_http_status(:ok)
+      expect(JSON.parse(response.body).fetch("icons")).to eq([])
+      expect(response.body).not_to include("evil.example.net")
+
+      get "/api/v1/public/tenant_branding", params: { slug: "example-grill" },
+          headers: { "Host" => "evil.example.net" }
+      expect(response).to have_http_status(:ok)
+      expect(response.parsed_body["logo_url"]).to be_nil
+      expect(response.parsed_body["icons"]).to be_nil
+      expect(response.body).not_to include("evil.example.net")
+
+      # When EMPLOYEE_API_URL is configured, it overrides any request Host header.
+      previous_emp_api = ENV["EMPLOYEE_API_URL"]
+      ENV["EMPLOYEE_API_URL"] = "https://cornerstone-payroll-employee-api.onrender.com"
+      begin
+        get "/api/v1/public/tenant_branding/manifest/example-grill.webmanifest",
+            headers: { "Host" => "evil.example.net" }
+        expect(response).to have_http_status(:ok)
+        expect(JSON.parse(response.body).fetch("icons")).to all(
+          include("src" => start_with("https://cornerstone-payroll-employee-api.onrender.com/api/v1/public/tenant_branding/icons/example-grill/"))
+        )
+        get "/api/v1/public/tenant_branding", params: { slug: "example-grill" },
+            headers: { "Host" => "evil.example.net" }
+        expect(response.parsed_body["logo_url"]).to start_with("https://cornerstone-payroll-employee-api.onrender.com/api/v1/public/tenant_branding/logo/example-grill/")
+      ensure
+        ENV["EMPLOYEE_API_URL"] = previous_emp_api
+      end
+
+      # Wrong version, unversioned path, wrong maskable color hex, wrong digest, or cross-company slug all 404.
       company_b.update!(subdomain_slug: "other-kitchen")
       enable_subdomain(company_b)
       [
-        "/api/v1/public/tenant_branding/icons/example-grill/#{digest}-ffffff-maskable-512.png",
-        "/api/v1/public/tenant_branding/icons/example-grill/#{'0' * 16}-icon-192.png",
-        "/api/v1/public/tenant_branding/icons/other-kitchen/#{digest}-icon-192.png"
+        "/api/v1/public/tenant_branding/icons/example-grill/v2-#{digest}-icon-192.png",
+        "/api/v1/public/tenant_branding/icons/example-grill/#{digest}-icon-192.png",
+        "/api/v1/public/tenant_branding/icons/example-grill/#{version}-#{digest}-ffffff-maskable-512.png",
+        "/api/v1/public/tenant_branding/icons/example-grill/#{version}-#{'0' * 16}-icon-192.png",
+        "/api/v1/public/tenant_branding/icons/other-kitchen/#{version}-#{digest}-icon-192.png"
       ].each do |bad_url|
         get bad_url
         expect(response).to have_http_status(:not_found), bad_url
@@ -557,16 +593,98 @@ RSpec.describe "Employee app branding and Help contacts", type: :request do
 
     it "stops serving the logo, icons and manifest once the subdomain is off" do
       digest = company_a.reload.brand_logo_digest
+      version = company_a.brand_logo_variant_version
       company_a.client_operating_profiles.update_all(options: { subdomain_enabled: false })
       TenantSubdomainRegistry.invalidate!
 
       get "/api/v1/public/tenant_branding/logo/example-grill/#{digest}.png"
       expect(response).to have_http_status(:not_found)
-      get "/api/v1/public/tenant_branding/icons/example-grill/#{digest}-icon-192.png"
+      get "/api/v1/public/tenant_branding/icons/example-grill/#{version}-#{digest}-icon-192.png"
       expect(response).to have_http_status(:not_found)
       get "/api/v1/public/tenant_branding/manifest/example-grill.webmanifest"
       expect(response).to have_http_status(:not_found)
       expect(response.body).to be_empty
+    end
+  end
+
+  describe "maskable icon color consistency under concurrency and storage failures" do
+    let(:r2) { R2StorageService.new }
+
+    before do
+      FileUtils.rm_rf(R2StorageService::LOCAL_STORAGE_ROOT)
+      company_a.update!(branding: { "primary_color" => "#214f44" })
+      act_as(client_a)
+    end
+
+    it "regenerates maskable_512 when primary_color changes concurrently during logo upload" do
+      mutated = false
+      allow_any_instance_of(TenantLogoVariantGenerator).to receive(:generate_all).and_wrap_original do |original, *args, **kwargs|
+        result = original.call(*args, **kwargs)
+        unless mutated
+          mutated = true
+          Company.where(id: company_a.id).update_all(branding: { "primary_color" => "#ca3433" })
+        end
+        result
+      end
+
+      post client_path("/logo"), params: { file: logo_upload(png_logo(width: 200, height: 100)) }, headers: headers_for(company_a)
+      expect(response).to have_http_status(:ok)
+
+      company_a.reload
+      expect(company_a.brand_maskable_background_color).to eq("#ca3433")
+      expect(company_a.brand_logo_maskable_bg).to eq("#ca3433")
+      maskable_bytes = r2.download(company_a.brand_logo_variants.fetch("maskable_512"))
+      expect(Vips::Image.new_from_buffer(maskable_bytes, "").getpoint(0, 0).map(&:round)).to eq([ 0xCA, 0x34, 0x33 ])
+      disk_files = Dir.glob(R2StorageService::LOCAL_STORAGE_ROOT.join("**/*")).select { |p| File.file?(p) }
+      expect(disk_files.none? { |path| path.include?("214f44") }).to be(true)
+    end
+
+    it "rejects a primary_color change when the stored original logo cannot be read for maskable regeneration" do
+      post client_path("/logo"), params: { file: logo_upload(png_logo(width: 200, height: 100)) }, headers: headers_for(company_a)
+      expect(response).to have_http_status(:ok)
+      company_a.reload
+      original_maskable_key = company_a.brand_logo_variants.fetch("maskable_512")
+
+      # Delete original logo object so regenerate_maskable! returns nil.
+      r2.delete(company_a.brand_logo_storage_key)
+
+      patch client_path("/branding"), params: { branding: { primary_color: "#ca3433" } },
+        headers: headers_for(company_a), as: :json
+      expect(response).to have_http_status(:unprocessable_content)
+
+      company_a.reload
+      expect(company_a.branding["primary_color"]).to eq("#214f44")
+      expect(company_a.brand_logo_maskable_bg).to eq("#214f44")
+      expect(company_a.brand_logo_variants["maskable_512"]).to eq(original_maskable_key)
+    end
+
+    it "regenerates maskable_512 when a logo upload commits concurrently during a primary_color save" do
+      uploaded_during_save = false
+      allow_any_instance_of(Company).to receive(:with_lock).and_wrap_original do |original, *args, &block|
+        unless uploaded_during_save
+          uploaded_during_save = true
+          fresh = Company.find(company_a.id)
+          stored = TenantLogoStorageService.new.store!(company: fresh, file: logo_upload(png_logo(width: 200, height: 100)))
+          Company.where(id: company_a.id).update_all(
+            brand_logo_storage_key: stored[:brand_logo_storage_key],
+            brand_logo_content_type: stored[:brand_logo_content_type],
+            brand_logo_sha256: stored[:brand_logo_sha256],
+            brand_logo_byte_size: stored[:brand_logo_byte_size],
+            brand_logo_variants: stored[:brand_logo_variants]
+          )
+        end
+        original.call(*args, &block)
+      end
+
+      patch client_path("/branding"), params: { branding: { primary_color: "#ca3433" } },
+        headers: headers_for(company_a), as: :json
+      expect(response).to have_http_status(:ok)
+
+      company_a.reload
+      expect(company_a.branding["primary_color"]).to eq("#ca3433")
+      expect(company_a.brand_logo_maskable_bg).to eq("#ca3433")
+      maskable_bytes = r2.download(company_a.brand_logo_variants.fetch("maskable_512"))
+      expect(Vips::Image.new_from_buffer(maskable_bytes, "").getpoint(0, 0).map(&:round)).to eq([ 0xCA, 0x34, 0x33 ])
     end
   end
 end

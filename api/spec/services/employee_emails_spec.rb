@@ -9,13 +9,16 @@ RSpec.describe "Employee emails" do
   let(:url) { "https://harborfinch.example.test/activate#token=#{token}" }
 
   around do |example|
-    previous = ENV.to_h.slice("RESEND_FROM_EMAIL", "MAILER_FROM_EMAIL", "PUBLIC_API_URL", "EMPLOYEE_APP_URL")
+    keys = %w[RESEND_FROM_EMAIL MAILER_FROM_EMAIL PUBLIC_API_URL EMPLOYEE_API_URL RENDER_EXTERNAL_URL EMPLOYEE_APP_URL]
+    previous = ENV.to_h.slice(*keys)
     ENV["RESEND_FROM_EMAIL"] = "Cornerstone Payroll <noreply@payroll.example.test>"
     ENV["EMPLOYEE_APP_URL"] = "https://employees.example.test"
     ENV.delete("PUBLIC_API_URL")
+    ENV.delete("EMPLOYEE_API_URL")
+    ENV.delete("RENDER_EXTERNAL_URL")
     example.run
   ensure
-    %w[RESEND_FROM_EMAIL MAILER_FROM_EMAIL PUBLIC_API_URL EMPLOYEE_APP_URL].each { |key| ENV[key] = previous[key] }
+    keys.each { |key| ENV[key] = previous[key] }
   end
 
   def invite(path: "sign_up", to: "kai@example.net")
@@ -230,6 +233,14 @@ RSpec.describe "Employee emails" do
     it "links an uploaded logo only through our own route, while the subdomain is live and the API's address is set" do
       uploaded_logo!
       expect(EmployeeEmails::Brand.for(company).logo_url).to be_nil
+
+      ENV["RENDER_EXTERNAL_URL"] = "https://cornerstone-payroll-api.onrender.com/"
+      expect(EmployeeEmails::Brand.for(company).logo_url)
+        .to eq("https://cornerstone-payroll-api.onrender.com/api/v1/public/tenant_branding/logo/harborfinch/0123456789abcdef.png")
+
+      ENV["EMPLOYEE_API_URL"] = "https://cornerstone-payroll-employee-api.onrender.com/"
+      expect(EmployeeEmails::Brand.for(company).logo_url)
+        .to eq("https://cornerstone-payroll-employee-api.onrender.com/api/v1/public/tenant_branding/logo/harborfinch/0123456789abcdef.png")
 
       ENV["PUBLIC_API_URL"] = "https://Employee-API.example.com/"
       expect(EmployeeEmails::Brand.for(company).logo_url)

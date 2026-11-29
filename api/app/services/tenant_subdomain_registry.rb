@@ -138,6 +138,8 @@ class TenantSubdomainRegistry
     name = display_text(branding["display_name"], DISPLAY_NAME_MAX) || company.name
     short_name = display_text(branding["app_name"], APP_NAME_MAX) || name
     origin = "#{tenant_origin(slug)}/"
+    theme_color = EmployeeEmails::Brand.safe_color(branding["primary_color"])
+    background_color = EmployeeEmails::Brand.tint_of(EmployeeEmails::Brand.action_color_for(theme_color))
 
     icons = if logo_base_url.present? && company.brand_logo_variants_ready?
       [
@@ -156,8 +158,8 @@ class TenantSubdomainRegistry
       start_url: origin,
       scope: origin,
       display: "standalone",
-      theme_color: "#ffffff",
-      background_color: "#ffffff",
+      theme_color: theme_color,
+      background_color: background_color,
       icons: icons
     }
   end
@@ -172,16 +174,16 @@ class TenantSubdomainRegistry
     company if company&.brand_logo_digest == digest
   end
 
-  # Resolves [company, variant_name] for a content-addressed icon variant URL,
-  # or nil when the subdomain is off, the digest is stale, or the maskable
-  # color fingerprint no longer matches.
+  # Resolves [company, variant_name] for a versioned, content-addressed icon
+  # variant URL, or nil when the subdomain is off, the version or digest is
+  # stale, or the maskable color fingerprint no longer matches.
   def self.icon_company_for(slug:, file:)
     return unless file.is_a?(String)
 
-    if (match = file.match(/\A([0-9a-f]{16})-([0-9a-f]{6})-(maskable-512)\.png\z/))
-      digest, bg_hex, variant_slug = match.captures
-    elsif (match = file.match(/\A([0-9a-f]{16})-(apple-touch-180|icon-192|icon-512|favicon-32|favicon-48)\.png\z/))
-      digest, variant_slug = match.captures
+    if (match = file.match(/\A(v\d+)-([0-9a-f]{16})-([0-9a-f]{6})-(maskable-512)\.png\z/))
+      version, digest, bg_hex, variant_slug = match.captures
+    elsif (match = file.match(/\A(v\d+)-([0-9a-f]{16})-(apple-touch-180|icon-192|icon-512|favicon-32|favicon-48)\.png\z/))
+      version, digest, variant_slug = match.captures
       bg_hex = nil
     else
       return
@@ -192,6 +194,7 @@ class TenantSubdomainRegistry
 
     company = logo_company_for(slug: slug, digest: digest)
     return unless company&.brand_logo_variants_ready?
+    return unless company.brand_logo_variant_version == version
     return if variant == "maskable_512" && company.brand_logo_maskable_bg != "##{bg_hex}"
 
     [ company, variant ]
@@ -208,11 +211,12 @@ class TenantSubdomainRegistry
   def self.uploaded_icon_url(company, slug, variant, base_url)
     return unless base_url.present? && company.brand_logo_variants_ready? && Company::BRAND_LOGO_VARIANTS.include?(variant)
 
+    version = company.brand_logo_variant_version
     variant_slug = variant.tr("_", "-")
     file = if variant == "maskable_512"
-      "#{company.brand_logo_digest}-#{company.brand_logo_maskable_bg.delete_prefix('#')}-#{variant_slug}.png"
+      "#{version}-#{company.brand_logo_digest}-#{company.brand_logo_maskable_bg.delete_prefix('#')}-#{variant_slug}.png"
     else
-      "#{company.brand_logo_digest}-#{variant_slug}.png"
+      "#{version}-#{company.brand_logo_digest}-#{variant_slug}.png"
     end
     "#{base_url.delete_suffix('/')}/api/v1/public/tenant_branding/icons/#{slug}/#{file}"
   end

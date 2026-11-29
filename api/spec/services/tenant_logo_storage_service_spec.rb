@@ -250,5 +250,74 @@ RSpec.describe TenantLogoStorageService do
       expect(service.backfill_variants!(company)).to eq(:updated)
       expect(service.backfill_variants!(company.reload)).to eq(:skipped)
     end
+
+    it "cleans up candidate keys even when a storage PUT fails ambiguously after writing bytes" do
+      uploads = 0
+      allow(r2).to receive(:upload).and_wrap_original do |original, *args, **kwargs|
+        uploads += 1
+        result = original.call(*args, **kwargs)
+        raise R2StorageService::UploadError, "simulated timeout after PUT" if uploads == 3
+
+        result
+      end
+
+      expect { described_class.new(storage: r2).store!(company: company, file: logo_upload(png_logo)) }
+        .to raise_error(R2StorageService::UploadError)
+      remaining = Dir.glob(R2StorageService::LOCAL_STORAGE_ROOT.join("**/*")).select { |p| File.file?(p) }
+      expect(remaining).to be_empty
+
+      # Ambiguous PUT timeout during regenerate_maskable! also removes the written key.
+      allow(r2).to receive(:upload).and_call_original
+      company.update!(described_class.new(storage: r2).store!(company: company, file: logo_upload(png_logo)))
+      before_files = Dir.glob(R2StorageService::LOCAL_STORAGE_ROOT.join("**/*")).select { |p| File.file?(p) }.sort
+
+      allow(r2).to receive(:upload).and_wrap_original do |original, *args, **kwargs|
+        original.call(*args, **kwargs)
+        raise R2StorageService::UploadError, "simulated timeout after maskable PUT"
+      end
+      expect { described_class.new(storage: r2).regenerate_maskable!(company: company, background_color: "#ca3433") }
+        .to raise_error(R2StorageService::UploadError)
+      after_files = Dir.glob(R2StorageService::LOCAL_STORAGE_ROOT.join("**/*")).select { |p| File.file?(p) }.sort
+      expect(after_files).to eq(before_files)
+    end
+
+    it "re-checks primary color at commit during backfill_variants! and regenerates when color changed concurrently" do
+      company.update!(branding: { "primary_color" => "#214f44" })
+      bytes = service.clean(StringIO.new(png_logo(width: 160, height: 80))).first
+      sha = Digest::SHA256.hexdigest(bytes)
+      key = "tenant-brand/company-#{company.id}/#{sha}-legacy01.png"
+      r2.upload(key, StringIO.new(bytes), content_type: "image/png")
+      company.update!(
+        brand_logo_storage_key: key,
+        brand_logo_content_type: "image/png",
+        brand_logo_sha256: sha,
+        brand_logo_byte_size: bytes.bytesize,
+        brand_logo_variants: {}
+      )
+
+      generator = TenantLogoVariantGenerator.new
+      mutated = false
+      allow(generator).to receive(:generate_all).and_wrap_original do |original, *args, **kwargs|
+        result = original.call(*args, **kwargs)
+        unless mutated
+          mutated = true
+          Company.where(id: company.id).update_all(branding: { "primary_color" => "#ca3433" })
+        end
+        result
+      end
+
+      backfill_service = described_class.new(storage: r2, variant_generator: generator)
+      expect(backfill_service.backfill_variants!(company)).to eq(:updated)
+
+      company.reload
+      expect(company.brand_maskable_background_color).to eq("#ca3433")
+      expect(company.brand_logo_maskable_bg).to eq("#ca3433")
+      maskable_bytes = r2.download(company.brand_logo_variants.fetch("maskable_512"))
+      expect(Vips::Image.new_from_buffer(maskable_bytes, "").getpoint(0, 0).map(&:round)).to eq([ 0xCA, 0x34, 0x33 ])
+
+      # Stale #214f44 backfill objects were deleted.
+      disk_files = Dir.glob(R2StorageService::LOCAL_STORAGE_ROOT.join("**/*")).select { |p| File.file?(p) }
+      expect(disk_files.none? { |path| path.include?("214f44") }).to be(true)
+    end
   end
 end

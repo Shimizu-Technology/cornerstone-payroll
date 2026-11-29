@@ -64,4 +64,31 @@ RSpec.describe TenantLogoVariantGenerator do
     expect { generator.generate_all("not an image".b, background_color: "#194baa") }
       .to raise_error(TenantLogoStorageService::InvalidLogo, /couldn't be processed/)
   end
+
+  it "keeps Company::BRAND_LOGO_VARIANTS aligned and boots without libvips for non-generating code paths" do
+    expect(Company::BRAND_LOGO_VARIANTS).to eq(described_class::VARIANT_NAMES)
+
+    script = <<~RUBY
+      require "tmpdir"
+      require "fileutils"
+      Dir.mktmpdir do |dir|
+        FileUtils.mkdir_p(File.join(dir, "image_processing"))
+        File.write(File.join(dir, "image_processing", "vips.rb"), 'raise LoadError, "Could not open library libvips.so.42"')
+        $LOAD_PATH.unshift(dir)
+        require_relative "config/environment"
+        raise "variant mismatch" unless Company::BRAND_LOGO_VARIANTS == TenantLogoVariantGenerator::VARIANT_NAMES
+        begin
+          TenantLogoVariantGenerator.new.generate_all("bytes", background_color: "#194baa")
+          raise "expected LoadError"
+        rescue LoadError => e
+          raise "unexpected error: \#{e.message}" unless e.message.include?("libvips.so.42")
+        end
+        puts "NO_VIPS_BOOT_OK"
+      end
+    RUBY
+
+    output = IO.popen([ RbConfig.ruby, "-e", script ], chdir: Rails.root.to_s, err: [ :child, :out ], &:read)
+    expect($?.exitstatus).to eq(0), output
+    expect(output).to include("NO_VIPS_BOOT_OK")
+  end
 end

@@ -20,7 +20,9 @@ require "zlib"
 # TenantLogoVariantGenerator (libvips) with dimension and byte bounds.
 class TenantLogoStorageService
   class InvalidLogo < StandardError; end
+  class VariantConflict < StandardError; end
 
+  MAX_COLOR_RACE_ATTEMPTS = 3
   MAX_BYTES = 1.megabyte
   MAX_EDGE = 2_400
   MAX_PIXELS = 4_000_000
@@ -62,9 +64,14 @@ class TenantLogoStorageService
   # can't remove another's. The caller saves the returned attributes with its
   # audit row, then deletes only the keys it replaced (or these, if the save
   # fails).
-  def store!(company:, file:)
+  def store!(company:, file:, background_color: nil)
     bytes, content_type = clean(file)
-    maskable_bg = company.brand_maskable_background_color
+    store_cleaned!(company: company, bytes: bytes, content_type: content_type, background_color: background_color)
+  end
+
+  def store_cleaned!(company:, bytes:, content_type:, background_color: nil)
+    maskable_bg = TenantSubdomainRegistry.hex_color(background_color)&.downcase || company.brand_maskable_background_color
+    version = Company::BRAND_LOGO_VARIANT_VERSION
     variant_blobs = @variant_generator.generate_all(bytes, background_color: maskable_bg)
 
     sha = Digest::SHA256.hexdigest(bytes)
@@ -72,20 +79,20 @@ class TenantLogoStorageService
     prefix = "tenant-brand/company-#{company.id}/#{sha}-#{SecureRandom.hex(8)}"
     key = StagingStoragePolicy.new_key("#{prefix}.#{extension}")
 
-    uploaded_keys = []
-    variants = { "maskable_bg" => maskable_bg }
+    candidate_keys = []
+    variants = { "version" => version, "maskable_bg" => maskable_bg }
     begin
+      candidate_keys << key
       @storage.upload(key, StringIO.new(bytes), content_type: content_type)
-      uploaded_keys << key
 
       variant_blobs.each do |name, png_bytes|
-        vkey = StagingStoragePolicy.new_key(variant_storage_key(prefix, name, maskable_bg: maskable_bg))
+        vkey = StagingStoragePolicy.new_key(variant_storage_key(prefix, name, maskable_bg: maskable_bg, version: version))
+        candidate_keys << vkey
         @storage.upload(vkey, StringIO.new(png_bytes), content_type: "image/png")
-        uploaded_keys << vkey
         variants[name] = vkey
       end
     rescue StandardError
-      uploaded_keys.each { |uploaded| delete_object(uploaded) }
+      candidate_keys.uniq.each { |candidate| delete_object(candidate) }
       raise
     end
 
@@ -98,70 +105,107 @@ class TenantLogoStorageService
     }
   end
 
+  def upload_maskable_from_bytes!(storage_key:, bytes:, background_color:, version: Company::BRAND_LOGO_VARIANT_VERSION)
+    bg = TenantSubdomainRegistry.hex_color(background_color)&.downcase || EmployeeEmails::Brand::FALLBACK_COLOR
+    png_bytes = @variant_generator.generate_maskable(bytes, background_color: bg)
+    prefix = storage_key.sub(/\.(?:png|webp)\z/i, "")
+    bg_hex = bg.delete_prefix("#")
+    vkey = StagingStoragePolicy.new_key("#{prefix}-#{version}-maskable-512-#{bg_hex}-#{SecureRandom.hex(4)}.png")
+    begin
+      @storage.upload(vkey, StringIO.new(png_bytes), content_type: "image/png")
+    rescue StandardError
+      delete_object(vkey)
+      raise
+    end
+    { key: vkey, background_color: bg, version: version }
+  end
+
   # Regenerates only maskable_512 when a company changes its brand color.
   # Returns nil when the original logo object cannot be downloaded.
   def regenerate_maskable!(company:, background_color:)
     original_key = company.brand_logo_storage_key.presence
-    return unless original_key
+    original_sha = company.brand_logo_sha256.presence
+    return unless original_key && original_sha
 
     bytes = download(company)
     return unless bytes
 
-    bg = TenantSubdomainRegistry.hex_color(background_color)&.downcase || EmployeeEmails::Brand::FALLBACK_COLOR
-    png_bytes = @variant_generator.generate_maskable(bytes, background_color: bg)
-    prefix = original_key.sub(/\.(?:png|webp)\z/i, "")
-    bg_hex = bg.delete_prefix("#")
-    vkey = StagingStoragePolicy.new_key("#{prefix}-maskable-512-#{bg_hex}-#{SecureRandom.hex(4)}.png")
-    @storage.upload(vkey, StringIO.new(png_bytes), content_type: "image/png")
-    { key: vkey, background_color: bg }
+    uploaded = upload_maskable_from_bytes!(
+      storage_key: original_key,
+      bytes: bytes,
+      background_color: background_color,
+      version: company.brand_logo_variant_version
+    )
+    uploaded.merge(source_key: original_key, source_sha: original_sha)
   end
 
-  # Idempotently generates missing or stale-color variants for an existing
-  # company logo. Returns :skipped when every variant is already recorded and
-  # present in storage with the current brand background, or :updated after
-  # writing the new variants.
+  # Idempotently generates missing, outdated-version, or stale-color variants
+  # for an existing company logo. Re-checks both source logo digest and target
+  # primary color under the row lock at commit so a concurrent color save never
+  # publishes a mismatched maskable icon.
   def backfill_variants!(company)
-    original_key = company.brand_logo_storage_key.presence
-    return :skipped unless original_key
+    MAX_COLOR_RACE_ATTEMPTS.times do |attempt|
+      company.reload if attempt.positive?
+      original_key = company.brand_logo_storage_key.presence
+      original_sha = company.brand_logo_sha256.presence
+      return :skipped unless original_key && original_sha
 
-    maskable_bg = company.brand_maskable_background_color
-    if company.brand_logo_variants_ready? &&
-        company.brand_logo_maskable_bg == maskable_bg &&
-        company.brand_logo_variant_keys.all? { |vkey| @storage.exists?(vkey) }
-      return :skipped
-    end
-
-    bytes = download(company)
-    raise InvalidLogo, "Original logo object is missing or corrupt for company #{company.id}" unless bytes
-
-    variant_blobs = @variant_generator.generate_all(bytes, background_color: maskable_bg)
-    prefix = "tenant-brand/company-#{company.id}/#{company.brand_logo_sha256}-#{SecureRandom.hex(8)}"
-    uploaded_keys = []
-    variants = { "maskable_bg" => maskable_bg }
-    previous_variant_keys = []
-    committed = false
-
-    begin
-      variant_blobs.each do |name, png_bytes|
-        vkey = StagingStoragePolicy.new_key(variant_storage_key(prefix, name, maskable_bg: maskable_bg))
-        @storage.upload(vkey, StringIO.new(png_bytes), content_type: "image/png")
-        uploaded_keys << vkey
-        variants[name] = vkey
+      maskable_bg = company.brand_maskable_background_color
+      version = Company::BRAND_LOGO_VARIANT_VERSION
+      if company.brand_logo_variants_ready? &&
+          company.brand_logo_variants_current_version? &&
+          company.brand_logo_maskable_bg == maskable_bg &&
+          company.brand_logo_variant_keys.all? { |vkey| @storage.exists?(vkey) }
+        return :skipped
       end
 
-      company.with_lock do
-        return :skipped unless company.brand_logo_storage_key == original_key
+      bytes = download(company)
+      raise InvalidLogo, "Original logo object is missing or corrupt for company #{company.id}" unless bytes
 
-        previous_variant_keys = company.brand_logo_variant_keys
-        company.update!(brand_logo_variants: variants)
+      variant_blobs = @variant_generator.generate_all(bytes, background_color: maskable_bg)
+      prefix = "tenant-brand/company-#{company.id}/#{original_sha}-#{SecureRandom.hex(8)}"
+      candidate_keys = []
+      variants = { "version" => version, "maskable_bg" => maskable_bg }
+      previous_variant_keys = []
+      committed = false
+      outcome = nil
+
+      begin
+        variant_blobs.each do |name, png_bytes|
+          vkey = StagingStoragePolicy.new_key(variant_storage_key(prefix, name, maskable_bg: maskable_bg, version: version))
+          candidate_keys << vkey
+          @storage.upload(vkey, StringIO.new(png_bytes), content_type: "image/png")
+          variants[name] = vkey
+        end
+
+        company.with_lock do
+          if company.brand_logo_storage_key != original_key || company.brand_logo_sha256 != original_sha
+            outcome = :skipped
+            raise ActiveRecord::Rollback
+          end
+
+          if company.brand_maskable_background_color != maskable_bg
+            outcome = :retry
+            raise ActiveRecord::Rollback
+          end
+
+          previous_variant_keys = company.brand_logo_variant_keys
+          company.update!(brand_logo_variants: variants)
+          committed = true
+          outcome = :updated
+        end
+      ensure
+        candidate_keys.uniq.each { |vkey| delete_object(vkey) } unless committed
       end
-      committed = true
-    ensure
-      uploaded_keys.each { |vkey| delete_object(vkey) } unless committed
+
+      if outcome == :updated
+        (previous_variant_keys - candidate_keys).each { |vkey| delete_object(vkey) }
+        return :updated
+      end
+      return :skipped if outcome == :skipped
     end
 
-    (previous_variant_keys - uploaded_keys).each { |vkey| delete_object(vkey) }
-    :updated
+    raise VariantConflict, "Brand color changed repeatedly while backfilling variants for company #{company.id}"
   end
 
   def download(company)
@@ -221,12 +265,12 @@ class TenantLogoStorageService
 
   private
 
-  def variant_storage_key(prefix, name, maskable_bg:)
+  def variant_storage_key(prefix, name, maskable_bg:, version: Company::BRAND_LOGO_VARIANT_VERSION)
     slug = name.tr("_", "-")
     if name == "maskable_512"
-      "#{prefix}-#{slug}-#{maskable_bg.delete_prefix('#')}.png"
+      "#{prefix}-#{version}-#{slug}-#{maskable_bg.delete_prefix('#')}.png"
     else
-      "#{prefix}-#{slug}.png"
+      "#{prefix}-#{version}-#{slug}.png"
     end
   end
 

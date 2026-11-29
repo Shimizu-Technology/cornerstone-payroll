@@ -34,11 +34,9 @@ export function Layout() {
   const { activeCompany, activeCompanyId, activeOrganizationName, activeOrganizationId } = useCompany();
   const { user, isAdmin, isClientViewer } = useAuth();
   const isClient = user?.role === 'client';
-  const clientLogoUrl = useClientBrandLogo(activeCompany, isClient);
-  const [clientLogoFailed, setClientLogoFailed] = useState(false);
-  useEffect(() => {
-    setClientLogoFailed(false);
-  }, [clientLogoUrl, activeCompanyId]);
+  const clientLogoUrl = useClientBrandLogo(activeCompany, isClient, user?.id ?? null);
+  const [failedLogoUrl, setFailedLogoUrl] = useState<string | null>(null);
+  const clientLogoFailed = Boolean(clientLogoUrl) && failedLogoUrl === clientLogoUrl;
   const showClientBrand = isClient && Boolean(clientLogoUrl) && !clientLogoFailed;
   const clientBrandName = activeCompany?.brand_display_name || activeCompany?.name || 'Cornerstone Payroll';
   const location = useLocation();
@@ -191,7 +189,7 @@ export function Layout() {
                   src={clientLogoUrl}
                   alt=""
                   className="h-full w-full object-contain"
-                  onError={() => setClientLogoFailed(true)}
+                  onError={() => setFailedLogoUrl(clientLogoUrl)}
                 />
               </span>
             )}

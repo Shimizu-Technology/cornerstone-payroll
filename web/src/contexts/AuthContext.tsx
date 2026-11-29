@@ -3,6 +3,7 @@ import { createContext, useContext, useEffect, useRef, useState, useCallback } f
 import { useAuth as useClerkAuth } from '@clerk/react';
 import { ApiError, authApi, isMfaRequiredCode, MFA_REQUIRED_EVENT, setAuthToken, setAuthTokenProvider } from '@/services/api';
 import { clearAllDrafts } from '@/components/client-portal/messageDrafts';
+import { clearClientBrandLogoCache } from '@/hooks/useClientBrandLogo';
 import { resetAnalytics } from '@/lib/analytics';
 
 interface User {
@@ -136,6 +137,7 @@ function DevAuthProvider({ children }: { children: React.ReactNode }) {
         signOut: async () => {
           setUser(null);
           clearAllDrafts();
+          clearClientBrandLogoCache();
           authApi.logout();
         },
         refreshUser: async () => {
@@ -157,11 +159,21 @@ function ClerkAuthProvider({ children }: { children: React.ReactNode }) {
   const [authProblem, setAuthProblem] = useState<AuthProblem | null>(null);
   const [isLoading, setIsLoading] = useState(true);
   const backendUnauthorized = useRef(false);
+  const previousUserIdRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    const currentUserId = user?.id ?? null;
+    if (previousUserIdRef.current !== null && previousUserIdRef.current !== currentUserId) {
+      clearClientBrandLogoCache();
+    }
+    previousUserIdRef.current = currentUserId;
+  }, [user?.id]);
 
   useEffect(() => {
     if (!isSignedIn) {
       setAuthTokenProvider(null);
       setAuthToken(null);
+      clearClientBrandLogoCache();
       return;
     }
 
@@ -233,6 +245,7 @@ function ClerkAuthProvider({ children }: { children: React.ReactNode }) {
           backendUnauthorized.current = true;
           setAuthProblem(problem);
           clearAllDrafts();
+          clearClientBrandLogoCache();
           authApi.logout();
           try {
             await clerkSignOut();
@@ -300,6 +313,7 @@ function ClerkAuthProvider({ children }: { children: React.ReactNode }) {
           // screen mounted so it can report a failed attempt and offer a retry.
           if (!options) clearAccount();
           clearAllDrafts();
+          clearClientBrandLogoCache();
           resetAnalytics();
           authApi.logout();
           try {

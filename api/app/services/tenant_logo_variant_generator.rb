@@ -1,17 +1,17 @@
 # frozen_string_literal: true
 
-require "image_processing/vips"
-
 # Generates Home Screen, PWA manifest, and favicon PNG variants from an
 # already-validated company logo using libvips.
 #
 # Safety limits are re-checked on decoded headers before allocating pixels,
 # output PNGs strip all metadata chunks, and every variant is bounded in
-# output size.
+# output size. libvips is required lazily inside generation paths so booting
+# Rails or running non-upload code never fails if libvips is absent.
 class TenantLogoVariantGenerator
   WHITE_BG = [ 255, 255, 255 ].freeze
   TRANSPARENT_BG = [ 0, 0, 0, 0 ].freeze
   MAX_VARIANT_BYTES = 1.megabyte
+  VARIANT_VERSION = Company::BRAND_LOGO_VARIANT_VERSION
 
   # canvas: final square PNG edge in pixels
   # inner:  bounding box the logo is fit into (centered inside canvas)
@@ -33,27 +33,37 @@ class TenantLogoVariantGenerator
   VARIANT_NAMES = SPECS.keys.freeze
 
   def generate_all(bytes, background_color:)
-    source = decode_source!(bytes)
-    brand_rgb = parse_hex_rgb(background_color)
+    load_vips!
+    begin
+      source = decode_source!(bytes)
+      brand_rgb = parse_hex_rgb(background_color)
 
-    SPECS.transform_values do |spec|
-      render_variant(source, spec, brand_rgb: brand_rgb)
+      SPECS.transform_values do |spec|
+        render_variant(source, spec, brand_rgb: brand_rgb)
+      end
+    rescue ::Vips::Error => e
+      Rails.logger.warn("[TenantLogoVariantGenerator] libvips failed to process logo: #{e.message}")
+      raise TenantLogoStorageService::InvalidLogo, "That image couldn't be processed. Export it again as a PNG or WebP."
     end
-  rescue Vips::Error => e
-    Rails.logger.warn("[TenantLogoVariantGenerator] libvips failed to process logo: #{e.message}")
-    raise TenantLogoStorageService::InvalidLogo, "That image couldn't be processed. Export it again as a PNG or WebP."
   end
 
   def generate_maskable(bytes, background_color:)
-    source = decode_source!(bytes)
-    brand_rgb = parse_hex_rgb(background_color)
-    render_variant(source, SPECS.fetch("maskable_512"), brand_rgb: brand_rgb)
-  rescue Vips::Error => e
-    Rails.logger.warn("[TenantLogoVariantGenerator] libvips failed to process maskable variant: #{e.message}")
-    raise TenantLogoStorageService::InvalidLogo, "That image couldn't be processed. Export it again as a PNG or WebP."
+    load_vips!
+    begin
+      source = decode_source!(bytes)
+      brand_rgb = parse_hex_rgb(background_color)
+      render_variant(source, SPECS.fetch("maskable_512"), brand_rgb: brand_rgb)
+    rescue ::Vips::Error => e
+      Rails.logger.warn("[TenantLogoVariantGenerator] libvips failed to process maskable variant: #{e.message}")
+      raise TenantLogoStorageService::InvalidLogo, "That image couldn't be processed. Export it again as a PNG or WebP."
+    end
   end
 
   private
+
+  def load_vips!
+    require "image_processing/vips"
+  end
 
   def decode_source!(bytes)
     image = Vips::Image.new_from_buffer(bytes, "", access: :sequential, fail_on: :error)

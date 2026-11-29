@@ -272,11 +272,9 @@ export function Sidebar({ className, onNavigate, collapsed = false, onToggleColl
   const canManageClientAdministration = useSelectedCompanyCapability('manage_client_administration');
   const isSuperAdmin = user?.role === 'super_admin';
   const isClient = user?.role === 'client';
-  const clientLogoUrl = useClientBrandLogo(activeCompany, isClient);
-  const [clientLogoFailed, setClientLogoFailed] = useState(false);
-  useEffect(() => {
-    setClientLogoFailed(false);
-  }, [clientLogoUrl, activeCompanyId]);
+  const clientLogoUrl = useClientBrandLogo(activeCompany, isClient, user?.id ?? null);
+  const [failedLogoUrl, setFailedLogoUrl] = useState<string | null>(null);
+  const clientLogoFailed = Boolean(clientLogoUrl) && failedLogoUrl === clientLogoUrl;
   const showClientBrand = isClient && Boolean(clientLogoUrl) && !clientLogoFailed;
   const clientBrandName = activeCompany?.brand_display_name || activeCompany?.name || 'Cornerstone Payroll';
   const queueAvailable = (company: typeof activeCompany) => company?.active && (company.client_managed_employee_lifecycle || company.has_open_employee_verifications);
@@ -377,7 +375,7 @@ export function Sidebar({ className, onNavigate, collapsed = false, onToggleColl
                 src={clientLogoUrl}
                 alt={`${clientBrandName} logo`}
                 className="h-full w-full object-contain"
-                onError={() => setClientLogoFailed(true)}
+                onError={() => setFailedLogoUrl(clientLogoUrl)}
               />
             </div>
           ) : (

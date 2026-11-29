@@ -3,102 +3,143 @@ import { apiClient, type CompanyListItem } from '@/services/api';
 
 const logoCache = new Map<string, string>();
 const inflight = new Map<string, Promise<string | null>>();
+let cacheEpoch = 0;
 
-function cacheKeyFor(companyId: number, digest: string): string {
-  return `${companyId}:${digest}`;
+function normalizeSession(sessionKey: string | number | null | undefined): string {
+  if (sessionKey === undefined) return 'default';
+  if (sessionKey === null) return 'anon';
+  return String(sessionKey);
 }
 
-function evictStaleForCompany(companyId: number, keepKey: string): void {
-  const prefix = `${companyId}:`;
+function cacheKeyFor(sessionId: string, companyId: number, digest: string): string {
+  return `${sessionId}:${companyId}:${digest}`;
+}
+
+function revokeUrl(url: string): void {
+  if (typeof URL.revokeObjectURL === 'function') URL.revokeObjectURL(url);
+}
+
+function evictStaleForCompany(sessionId: string, companyId: number, keepKey: string): void {
+  const prefix = `${sessionId}:${companyId}:`;
   for (const [key, url] of logoCache.entries()) {
     if (key.startsWith(prefix) && key !== keepKey) {
-      URL.revokeObjectURL(url);
+      revokeUrl(url);
+      logoCache.delete(key);
+    }
+  }
+}
+
+function evictOtherSessions(keepSessionId: string): void {
+  const prefix = `${keepSessionId}:`;
+  for (const [key, url] of logoCache.entries()) {
+    if (!key.startsWith(prefix)) {
+      revokeUrl(url);
       logoCache.delete(key);
     }
   }
 }
 
 export function clearClientBrandLogoCache(): void {
+  cacheEpoch += 1;
   for (const url of logoCache.values()) {
-    if (typeof URL.revokeObjectURL === 'function') URL.revokeObjectURL(url);
+    revokeUrl(url);
   }
   logoCache.clear();
   inflight.clear();
 }
 
-function loadClientLogo(companyId: number, digest: string): Promise<string | null> {
-  const key = cacheKeyFor(companyId, digest);
+function loadClientLogo(sessionId: string, companyId: number, digest: string): Promise<string | null> {
+  const key = cacheKeyFor(sessionId, companyId, digest);
   const cached = logoCache.get(key);
   if (cached) return Promise.resolve(cached);
 
   const pending = inflight.get(key);
   if (pending) return pending;
 
+  const requestEpoch = cacheEpoch;
   const request = apiClient
     .getBlobWithParams('/client/employee_app_settings/logo', undefined, {
       companyId,
       notifyMaintenance: false,
     })
     .then(({ blob }) => {
+      if (requestEpoch !== cacheEpoch) return null;
       if (typeof URL.createObjectURL !== 'function') return null;
       const objectUrl = URL.createObjectURL(blob);
-      evictStaleForCompany(companyId, key);
+      evictStaleForCompany(sessionId, companyId, key);
       logoCache.set(key, objectUrl);
       return objectUrl;
     })
     .catch(() => null)
     .finally(() => {
-      inflight.delete(key);
+      if (inflight.get(key) === request) inflight.delete(key);
     });
 
   inflight.set(key, request);
   return request;
 }
 
+interface LoadedLogoState {
+  key: string;
+  url: string | null;
+}
+
 /**
  * Loads the active company's logo for the client portal sidebar and mobile
  * header through the authenticated client endpoint, so it works for every
  * client user (managers and viewers) even when the employee subdomain is off.
+ *
+ * Results are keyed by session + company id + logo digest so switching
+ * companies or auth sessions never renders a previous company's logo alongside
+ * the newly selected company's name on the first render or from a late reply.
  */
 export function useClientBrandLogo(
   company: Pick<CompanyListItem, 'id' | 'brand_logo_digest' | 'brand_external_logo_url'> | null | undefined,
   enabled: boolean,
+  sessionKey?: string | number | null,
 ): string | null {
   const companyId = company?.id ?? null;
   const digest = company?.brand_logo_digest ?? null;
   const externalUrl = company?.brand_external_logo_url ?? null;
+  const sessionId = normalizeSession(sessionKey);
+  const activeKey = enabled && companyId != null && digest
+    ? cacheKeyFor(sessionId, companyId, digest)
+    : null;
 
-  const initial = enabled && companyId != null && digest
-    ? (logoCache.get(cacheKeyFor(companyId, digest)) ?? null)
-    : (enabled ? externalUrl : null);
-
-  const [logoUrl, setLogoUrl] = useState<string | null>(initial);
+  const [loaded, setLoaded] = useState<LoadedLogoState | null>(() =>
+    activeKey ? { key: activeKey, url: logoCache.get(activeKey) ?? null } : null,
+  );
 
   useEffect(() => {
-    if (!enabled || companyId == null) {
-      setLogoUrl(null);
-      return undefined;
-    }
-    if (!digest) {
-      setLogoUrl(externalUrl);
+    evictOtherSessions(sessionId);
+  }, [sessionId]);
+
+  useEffect(() => {
+    if (!activeKey || companyId == null || !digest) {
       return undefined;
     }
 
-    const cached = logoCache.get(cacheKeyFor(companyId, digest));
+    const cached = logoCache.get(activeKey);
     if (cached) {
-      setLogoUrl(cached);
+      setLoaded((prev) => (prev?.key === activeKey && prev.url === cached ? prev : { key: activeKey, url: cached }));
       return undefined;
     }
 
     let cancelled = false;
-    setLogoUrl(null);
-    void loadClientLogo(companyId, digest).then((url) => {
-      if (!cancelled) setLogoUrl(url);
+    void loadClientLogo(sessionId, companyId, digest).then((url) => {
+      if (!cancelled) {
+        setLoaded({ key: activeKey, url });
+      }
     });
     return () => {
       cancelled = true;
     };
-  }, [companyId, digest, enabled, externalUrl]);
+  }, [activeKey, companyId, digest, sessionId]);
 
-  return logoUrl;
+  if (!enabled || companyId == null) return null;
+  if (!digest) return externalUrl;
+
+  const cached = activeKey ? logoCache.get(activeKey) : undefined;
+  if (cached) return cached;
+  return loaded && loaded.key === activeKey ? loaded.url : null;
 }

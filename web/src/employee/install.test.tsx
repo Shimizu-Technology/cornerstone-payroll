@@ -18,12 +18,12 @@ function Harness({
 }
 
 const serverIcons = {
-  apple_touch_180: 'https://employee-api.example.test/api/v1/public/tenant_branding/icons/harborfinch/0123456789abcdef-apple-touch-180.png',
-  icon_192: 'https://employee-api.example.test/api/v1/public/tenant_branding/icons/harborfinch/0123456789abcdef-icon-192.png',
-  icon_512: 'https://employee-api.example.test/api/v1/public/tenant_branding/icons/harborfinch/0123456789abcdef-icon-512.png',
-  maskable_512: 'https://employee-api.example.test/api/v1/public/tenant_branding/icons/harborfinch/0123456789abcdef-214f44-maskable-512.png',
-  favicon_32: 'https://employee-api.example.test/api/v1/public/tenant_branding/icons/harborfinch/0123456789abcdef-favicon-32.png',
-  favicon_48: 'https://employee-api.example.test/api/v1/public/tenant_branding/icons/harborfinch/0123456789abcdef-favicon-48.png',
+  apple_touch_180: 'https://employee-api.example.test/api/v1/public/tenant_branding/icons/harborfinch/v1-0123456789abcdef-apple-touch-180.png',
+  icon_192: 'https://employee-api.example.test/api/v1/public/tenant_branding/icons/harborfinch/v1-0123456789abcdef-icon-192.png',
+  icon_512: 'https://employee-api.example.test/api/v1/public/tenant_branding/icons/harborfinch/v1-0123456789abcdef-icon-512.png',
+  maskable_512: 'https://employee-api.example.test/api/v1/public/tenant_branding/icons/harborfinch/v1-0123456789abcdef-214f44-maskable-512.png',
+  favicon_32: 'https://employee-api.example.test/api/v1/public/tenant_branding/icons/harborfinch/v1-0123456789abcdef-favicon-32.png',
+  favicon_48: 'https://employee-api.example.test/api/v1/public/tenant_branding/icons/harborfinch/v1-0123456789abcdef-favicon-48.png',
 };
 
 describe('useEmployeeInstallMetadata', () => {
@@ -64,7 +64,7 @@ describe('useEmployeeInstallMetadata', () => {
       ['48x48', serverIcons.favicon_48],
     ]);
 
-    expect(document.head.querySelector<HTMLMetaElement>('meta[name="theme-color"]')?.content).toBe('#ffffff');
+    expect(document.head.querySelector<HTMLMetaElement>('meta[name="theme-color"]')?.content).toBe('#214f44');
     expect(document.head.querySelector<HTMLMetaElement>('meta[name="apple-mobile-web-app-title"]')?.content).toBe('Harbor Pay');
     expect(document.head.querySelector<HTMLMetaElement>('meta[name="apple-mobile-web-app-capable"]')?.content).toBe('yes');
     expect(document.head.querySelector<HTMLMetaElement>('meta[name="mobile-web-app-capable"]')?.content).toBe('yes');
@@ -75,8 +75,12 @@ describe('useEmployeeInstallMetadata', () => {
     expect(document.head.querySelector('link[rel="apple-touch-icon"]')).toBeNull();
   });
 
-  it('keeps the monogram blob manifest fallback when the company has no uploaded logo', () => {
-    const createObjectURL = vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:monogram-manifest');
+  it('keeps the monogram blob manifest fallback with tenant theme colors when the company has no uploaded logo', async () => {
+    let manifestBlob: Blob | null = null;
+    const createObjectURL = vi.spyOn(URL, 'createObjectURL').mockImplementation((obj) => {
+      if (obj instanceof Blob) manifestBlob = obj;
+      return 'blob:monogram-manifest';
+    });
     const revokeObjectURL = vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => undefined);
     const brand = brandFrom({
       name: 'Coral Cafe',
@@ -91,7 +95,12 @@ describe('useEmployeeInstallMetadata', () => {
 
     expect(createObjectURL).toHaveBeenCalledTimes(1);
     expect(document.head.querySelector<HTMLLinkElement>('link[rel="manifest"]')?.getAttribute('href')).toBe('blob:monogram-manifest');
+    expect(document.head.querySelector<HTMLMetaElement>('meta[name="theme-color"]')?.content).toBe('#194baa');
     expect(document.head.querySelector<HTMLMetaElement>('meta[name="apple-mobile-web-app-title"]')?.content).toBe('Coral Cafe');
+    expect(manifestBlob).not.toBeNull();
+    const manifestJson = JSON.parse(await manifestBlob!.text());
+    expect(manifestJson.theme_color).toBe('#194baa');
+    expect(manifestJson.background_color).toBe(brand.actionTint);
 
     unmount();
     expect(revokeObjectURL).toHaveBeenCalledWith('blob:monogram-manifest');

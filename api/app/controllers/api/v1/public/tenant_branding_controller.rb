@@ -10,7 +10,7 @@ module Api
           host = params[:host]
           slug = params[:slug]
           if host.nil? ^ slug.nil?
-            branding = TenantSubdomainRegistry.branding_for(host: host, slug: slug, logo_base_url: request.base_url)
+            branding = TenantSubdomainRegistry.branding_for(host: host, slug: slug, logo_base_url: public_asset_origin)
           end
 
           return branding_not_found unless branding
@@ -20,6 +20,10 @@ module Api
 
         # An enabled company's uploaded logo, by content fingerprint. The
         # address changes when the logo does, so it can be cached for good.
+        # Accepted trade-off for email images: replacing or removing a logo
+        # immediately returns 404 for the previous digest and deletes the old
+        # R2 objects so removed logos never linger; cold opens of older emails
+        # then fall back to the image alt text.
         def logo
           digest, extension = params[:file].to_s.split(".", 2)
           company = TenantSubdomainRegistry.logo_company_for(slug: params[:slug], digest: digest)
@@ -53,7 +57,7 @@ module Api
 
           slug = manifest_slug_param
           host = params[:host]
-          base_url = manifest_icon_base_url
+          base_url = public_asset_origin
           manifest_body = if slug.present? && host.nil?
             TenantSubdomainRegistry.manifest_for(slug: slug, logo_base_url: base_url)
           elsif host.present? && params[:file].nil? && params[:slug].nil?
@@ -78,17 +82,11 @@ module Api
           end
         end
 
-        # When Netlify or Caddy proxies /manifest/:slug.webmanifest to the API,
-        # X-Forwarded-Host carries the tenant frontend host while HTTP_HOST
-        # carries the API origin that actually serves /api/v1/public/.../icons/*.
-        def manifest_icon_base_url
-          configured = EmployeeEmails::Brand.asset_origin
-          return configured if configured.present?
-
-          host = request.get_header("HTTP_HOST").presence
-          return request.base_url unless host
-
-          "#{request.protocol}#{host}"
+        # Resolves the API origin for public logo/icon URLs from configured
+        # environment settings or an explicit allowlist of API hosts — never
+        # from arbitrary Host or X-Forwarded-Host headers.
+        def public_asset_origin
+          EmployeeEmails::Brand.public_asset_origin_for(request)
         end
 
         def send_public_image(bytes, content_type)

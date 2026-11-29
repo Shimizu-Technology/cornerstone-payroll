@@ -153,9 +153,23 @@ RSpec.describe "Portal notification catalog", :portal_notifications do
     review_event = PortalNotificationEvent.new(company: company, event_type: "payroll_review_published",
       category: "payroll_updates", subject: period)
 
-    previous_api_url = ENV["PUBLIC_API_URL"]
-    ENV["PUBLIC_API_URL"] = "https://employee-api.example.com"
+    origin_keys = %w[PUBLIC_API_URL EMPLOYEE_API_URL RENDER_EXTERNAL_URL]
+    previous_origins = ENV.to_h.slice(*origin_keys)
+    origin_keys.each { |k| ENV.delete(k) }
     begin
+      # Without any configured public API origin, client emails fall back cleanly to Cornerstone badge.
+      unconfigured_email = PortalNotifications::Email.new(audience: "client", delivery_mode: "digest", events: [ event ])
+      expect(unconfigured_email.html).not_to include("/tenant_branding/logo/")
+      expect(unconfigured_email.html).to include("Cornerstone Payroll")
+
+      # An API URL with a path (e.g. /api/v1) also falls back cleanly instead of producing broken URLs.
+      ENV["EMPLOYEE_API_URL"] = "https://employee-api.example.com/api/v1"
+      invalid_origin_email = PortalNotifications::Email.new(audience: "client", delivery_mode: "digest", events: [ event ])
+      expect(invalid_origin_email.html).not_to include("/tenant_branding/logo/")
+      expect(invalid_origin_email.html).to include("Cornerstone Payroll")
+
+      # Uses EMPLOYEE_API_URL (already configured on production web/worker) without requiring PUBLIC_API_URL.
+      ENV["EMPLOYEE_API_URL"] = "https://employee-api.example.com"
       client_email = PortalNotifications::Email.new(audience: "client", delivery_mode: "digest", events: [ event ])
       expect(client_email.html).to include(%(src="https://employee-api.example.com/api/v1/public/tenant_branding/logo/synthetic-client/#{'a' * 16}.png"))
       expect(client_email.html).to include('alt="Synthetic Cafe"')
@@ -176,7 +190,7 @@ RSpec.describe "Portal notification catalog", :portal_notifications do
       expect(disabled_email.html).not_to include("/tenant_branding/logo/")
       expect(disabled_email.html).to include("Cornerstone Payroll")
     ensure
-      ENV["PUBLIC_API_URL"] = previous_api_url
+      origin_keys.each { |k| ENV[k] = previous_origins[k] }
     end
   end
 

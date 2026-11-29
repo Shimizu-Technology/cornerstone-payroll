@@ -23,7 +23,7 @@ Rails.application.routes.draw do
         get "tenant_branding/icons/:slug/:file", to: "tenant_branding#icon", format: false,
             constraints: {
               slug: /[a-z0-9-]+/,
-              file: /[0-9a-f]{16}(?:-[0-9a-f]{6})?-(?:apple-touch-180|icon-192|icon-512|maskable-512|favicon-32|favicon-48)\.png/
+              file: /v\d+-[0-9a-f]{16}(?:-[0-9a-f]{6})?-(?:apple-touch-180|icon-192|icon-512|maskable-512|favicon-32|favicon-48)\.png/
             }
         get "tenant_branding/manifest", to: "tenant_branding#manifest", format: false
         get "tenant_branding/manifest/:file", to: "tenant_branding#manifest", format: false,

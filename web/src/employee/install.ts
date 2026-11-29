@@ -2,8 +2,6 @@ import { useEffect } from 'react';
 import { isStaging } from '@/lib/staging';
 import { accentPair, type EmployeeBrand } from './brand';
 
-// Matches the white employee app header (.emp-header) and welcome screen (.emp-auth).
-const HEADER_THEME_COLOR = '#ffffff';
 const SAFE_TENANT_SLUG = /^[a-z0-9][a-z0-9-]{1,38}[a-z0-9]$/;
 
 function initialIcon(brand: EmployeeBrand, size: number): string | null {
@@ -48,7 +46,7 @@ export function useEmployeeInstallMetadata(
     const shortName = brand.appName ?? brand.name;
     const validSlug = tenantSlug && SAFE_TENANT_SLUG.test(tenantSlug) ? tenantSlug : null;
     const cleanups: Array<() => void> = [
-      upsertMeta('theme-color', HEADER_THEME_COLOR),
+      upsertMeta('theme-color', brand.decoration),
       upsertMeta('apple-mobile-web-app-title', shortName),
       upsertMeta('apple-mobile-web-app-capable', 'yes'),
       upsertMeta('mobile-web-app-capable', 'yes'),
@@ -98,8 +96,8 @@ export function useEmployeeInstallMetadata(
           start_url: root,
           scope: root,
           display: 'standalone',
-          theme_color: HEADER_THEME_COLOR,
-          background_color: HEADER_THEME_COLOR,
+          theme_color: brand.decoration,
+          background_color: brand.actionTint,
           icons: [
             { src: brand.icons.icon192, sizes: '192x192', type: 'image/png', purpose: 'any' },
             { src: brand.icons.icon512, sizes: '512x512', type: 'image/png', purpose: 'any' },
@@ -146,8 +144,8 @@ export function useEmployeeInstallMetadata(
           start_url: root,
           scope: root,
           display: 'standalone',
-          theme_color: HEADER_THEME_COLOR,
-          background_color: HEADER_THEME_COLOR,
+          theme_color: brand.decoration,
+          background_color: brand.actionTint,
           icons,
         })], { type: 'application/manifest+json' }));
         const manifest = document.createElement('link');
