@@ -85,6 +85,59 @@ RSpec.describe "Api::V1::Client::Documents", type: :request do
       expect(AuditLog.where(action: "employee_document_requirements#receive", record_id: requirement.id)).to exist
     end
 
+    %w[verified waived].each do |status|
+      it "refuses a client manager's attachment to a #{status} requirement and preserves its review" do
+        reviewer = create(:user, company: company, role: "admin")
+        requirement = create(:employee_document_requirement, company: company, employee: employee, status: status,
+          client_document: (readiness_document if status == "verified"), reviewed_by: reviewer, reviewed_at: Time.current,
+          review_note: "Synthetic review evidence")
+
+        expect do
+          post "/api/v1/client/documents", params: { employee_id: employee.id, requirement_id: requirement.id, file: upload }
+        end.not_to change { [ ClientDocument.count, requirement.reload.attributes, requirement.events.count ] }
+
+        expect(response).to have_http_status(:conflict), response.body
+      end
+    end
+
+    it "accepts replacement evidence for a rejected requirement" do
+      reviewer = create(:user, company: company, role: "admin")
+      rejected_document = readiness_document
+      requirement = create(:employee_document_requirement, company: company, employee: employee, status: "rejected",
+        client_document: rejected_document, reviewed_by: reviewer, reviewed_at: Time.current,
+        review_note: "Synthetic evidence needs a signature")
+
+      post "/api/v1/client/documents", params: { employee_id: employee.id, requirement_id: requirement.id, file: upload }
+
+      expect(response).to have_http_status(:created), response.body
+      expect(requirement.reload).to have_attributes(status: "received", review_note: nil, reviewed_by_id: nil)
+      expect(requirement.client_document).not_to eq(rejected_document)
+      expect(requirement.events.sole).to have_attributes(from_status: "rejected", to_status: "received")
+    end
+
+    it "refuses a viewer's deletion of their own historical upload" do
+      document = create(:client_document, company: company, employee: employee, uploaded_by: client_user)
+      client_user.update!(client_access_level: "viewer")
+
+      expect do
+        delete "/api/v1/client/documents/#{document.id}"
+      end.not_to change(ClientDocument, :count)
+
+      expect(response).to have_http_status(:forbidden)
+      expect(response.parsed_body.fetch("code")).to eq("client_view_only")
+    end
+
+    it "refuses an upload for an employee of a different company" do
+      other_company = create(:company, organization: company.organization)
+      other_employee = create(:employee, company: other_company)
+
+      expect do
+        post "/api/v1/client/documents", params: { employee_id: other_employee.id, file: upload }
+      end.not_to change(ClientDocument, :count)
+
+      expect(response).to have_http_status(:not_found)
+    end
+
     it "does not delete a document that is still linked to readiness evidence" do
       linked_document = readiness_document
       requirement = create(
@@ -164,6 +217,18 @@ RSpec.describe "Api::V1::Client::Documents", type: :request do
       expect(response).to have_http_status(:ok)
       ids = response.parsed_body.fetch("data").map { |document| document.fetch("id") }
       expect(ids).not_to include(hidden_document.id)
+    end
+
+    [ [ :get, "/download" ], [ :get, "/preview" ], [ :delete, "" ] ].each do |method, suffix|
+      it "hides a staff-only document on #{method.to_s.upcase} #{suffix.presence || 'destroy'} even from its uploader" do
+        hidden_document = create(:client_document, company: company, uploaded_by: client_user, visible_to_client: false)
+
+        expect do
+          public_send(method, "/api/v1/client/documents/#{hidden_document.id}#{suffix}")
+        end.not_to change { hidden_document.reload.attributes }
+
+        expect(response).to have_http_status(:not_found), response.body
+      end
     end
 
     it "keeps storage intact if the database destroy fails" do

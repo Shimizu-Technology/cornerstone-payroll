@@ -209,7 +209,8 @@ describe("Prior-provider history", () => {
     await screen.findByText("00707");
     expect(screen.getByRole("link", { name: /Set the next live check number/ }).getAttribute("href")).toBe("/check-settings?company_id=10&suggested_next=708#next-check-number");
     expect(screen.getByRole("link", { name: "Create the first live pay period" }).getAttribute("href")).toBe("/companies/10/pay-runs?new_after=2026-10-28");
-    expect(screen.getByRole("link", { name: /Ana Cruz: Signed withholding election/ }).getAttribute("href")).toContain("/companies/10/employees/1/edit?");
+    expect(screen.getByRole("link", { name: /Ana Cruz: Signed withholding election/ }).getAttribute("href"))
+      .toBe("/companies/10/employees/1/documents?return_to=%2Fcompanies%2F10%2Fprior-provider-history");
   });
 
   it("prefills every saved run and the takeover date, and lists what’s left", async () => {

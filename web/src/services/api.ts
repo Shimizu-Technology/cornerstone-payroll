@@ -4914,6 +4914,7 @@ export interface EmployeeDocumentReadinessResponse {
     required: number;
     satisfied: number;
     ready_for_payroll: boolean;
+    missing?: string[];
   };
 }
 

@@ -67,7 +67,7 @@ for (const width of [1280, 390]) {
     await expect(page.getByText('Year-to-date on', { exact: true })).toBeVisible();
     await expect(page.getByRole('link', { name: 'Create the first live pay period' })).toHaveAttribute('href', '/companies/1/pay-runs?new_after=2026-10-28');
     await expect(page.getByRole('link', { name: /Set the next live check number/ })).toHaveAttribute('href', '/check-settings?company_id=1&suggested_next=7061#next-check-number');
-    await expect(page.getByRole('link', { name: /Employee 1: Signed withholding election/ })).toHaveAttribute('href', /employees\/1\/edit\?/);
+    await expect(page.getByRole('link', { name: /Employee 1: Signed withholding election/ })).toHaveAttribute('href', /employees\/1\/documents\?return_to=/);
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
     if (process.env.PR407_SCREENSHOT_DIR) {
       await page.getByText('Before the first live payroll', { exact: true }).locator('..').screenshot({ path: `${process.env.PR407_SCREENSHOT_DIR}/next-steps-${width}.png` });

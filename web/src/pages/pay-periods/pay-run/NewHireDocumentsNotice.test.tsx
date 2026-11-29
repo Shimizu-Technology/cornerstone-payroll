@@ -18,7 +18,7 @@ it('lists each new hire with a link to their documents before approval', () => {
   expect(screen.getByRole('heading', { name: 'New-hire documents needed before approving' })).toBeTruthy();
   expect(screen.getByText('Juniper Moss').parentElement?.textContent).toContain('Identity and work authorization, Signed withholding election');
   expect(screen.getByRole('link', { name: 'Upload or verify documents for Rowan Pike' }).getAttribute('href'))
-    .toBe('/companies/3/employees/12/edit?return_to=%2Fcompanies%2F3%2Fpay-runs%2F9%2Fwork#employee-documents');
+    .toBe('/companies/3/employees/12/documents?return_to=%2Fcompanies%2F3%2Fpay-runs%2F9%2Fwork');
 });
 
 it('says commit once the run is approved and hides when nothing is needed', () => {
@@ -38,5 +38,5 @@ it('links the blocked employees from the Approve error', () => {
   render(<MemoryRouter><PayRunFeedback {...props} /></MemoryRouter>);
   const alert = screen.getByRole('alert');
   expect(within(alert).getByText("Payroll can't be approved until these new-hire documents are verified or waived.")).toBeTruthy();
-  expect(within(alert).getByRole('link', { name: 'Upload or verify documents for Juniper Moss' }).getAttribute('href')).toContain('/companies/3/employees/11/edit');
+  expect(within(alert).getByRole('link', { name: 'Upload or verify documents for Juniper Moss' }).getAttribute('href')).toContain('/companies/3/employees/11/documents');
 });
