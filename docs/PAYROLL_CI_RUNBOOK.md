@@ -14,8 +14,9 @@ in the rootless Docker service environment. This lets the ZAP container reach
 the web and API servers on `127.0.0.1` in host network mode.
 WSL2 shares the ASUS's 6 GB memory cap with the on-demand `Ubuntu` distribution.
 One registered runner allows one job at a time. Test databases bind to WSL
-loopback. Windows drive automount and Windows executable interop are disabled
-in `PayrollCI`.
+loopback on a fixed port, and browser jobs also use fixed ports. Keep one
+runner slot per isolated environment. Windows drive automount and Windows
+executable interop are disabled in `PayrollCI`.
 
 The Windows scheduled task `PayrollActionsWSL` keeps the dedicated distribution
 alive. Within it, the user units `docker.service` and
@@ -23,6 +24,11 @@ alive. Within it, the user units `docker.service` and
 `/opt/hostedtoolcache`. Admins install `libvips-tools`, `postgresql-client`,
 `lsof`, `jq`, `build-essential`, `libpq-dev`, `libyaml-dev`, and Playwright's
 Ubuntu libraries in `PayrollCI`. Jobs install the pinned browser binaries.
+The ASUS uses the runner account's local npm download cache and Playwright
+binaries. Quality and ZAP skip remote npm and Playwright caches on that
+runner. Each Node.js job still runs `npm ci` against its lockfile, and
+Playwright checks for its pinned browser versions.
+
 After a Playwright version change, run `playwright install-deps chromium webkit`
 as root in `PayrollCI` using the trusted Playwright package at the lockfile
 version. Staging publishing builds `linux/arm64` through BuildKit emulation on
@@ -57,21 +63,31 @@ gh api repos/Shimizu-Technology/cornerstone-payroll/actions/runners \
 
 Once the runner reports `online`, confirm the Docker server version with
 `docker version` as the `runner` user and check the rootless Docker service's
-environment, including overrides, for the setting above. Then start fresh runs
-from the migration branch.
+environment, including overrides, for the setting above. ZAP requires
+runner-owned report directories with no group or other write access. On each
+ASUS run, the workflow removes group and other write bits from `_work`, its
+repository directory, and the checkout. This is safe to repeat after workspace
+recreation and does not modify file permissions.
+
+## Verify before cutover
+
+Repository maintainers and admins can select `use_asus` on a manual Quality
+or Security ZAP Baseline run in the private repo. GitHub-hosted authorization
+runs before the ASUS jobs. The override applies only to the selected run, so
+keep `PAYROLL_CI_RUNNER=hosted` while verifying a branch:
 
 ```bash
 repo=Shimizu-Technology/cornerstone-payroll
-branch=ci/payroll-asus-runner
-gh variable set PAYROLL_CI_RUNNER --repo "$repo" --body asus
-gh workflow run quality.yml --repo "$repo" --ref "$branch"
-gh workflow run security-zap-baseline.yml --repo "$repo" --ref "$branch"
+branch=your-verification-branch
+gh workflow run quality.yml --repo "$repo" --ref "$branch" -f use_asus=true
+gh workflow run security-zap-baseline.yml --repo "$repo" --ref "$branch" -f use_asus=true
 ```
 
 Confirm the job details name `asus-payroll-01`. Verify connected
 certification with a qualifying exact pair, and confirm the staged ARM images
 on the next authorized staging publish. Compare the Quality run's elapsed time
-and individual job times. Its jobs share one slot on the ASUS.
+and individual job times. Its jobs share one slot on the ASUS. Once verified,
+set `PAYROLL_CI_RUNNER` to `asus` to enable the regular CI route.
 
 ## Inspect and restart
 

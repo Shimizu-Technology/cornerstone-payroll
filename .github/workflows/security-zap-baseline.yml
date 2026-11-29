@@ -2,6 +2,11 @@ name: Security ZAP Baseline
 
 on:
   workflow_dispatch:
+    inputs:
+      use_asus:
+        description: Use the ASUS runner for this run (repository maintainers and admins)
+        type: boolean
+        default: false
   schedule:
     - cron: "0 6 * * 1"
   pull_request:
@@ -17,6 +22,7 @@ on:
       - "web/src/EmployeeApp.tsx"
       - "scripts/security/**"
       - ".github/workflows/security-zap-baseline.yml"
+      - ".github/workflows/authorize-payroll-asus.yml"
 
 permissions:
   contents: read
@@ -26,9 +32,15 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  authorize-asus:
+    if: github.event_name == 'workflow_dispatch' && inputs.use_asus
+    uses: ./.github/workflows/authorize-payroll-asus.yml
+
   zap-baseline:
+    needs: authorize-asus
+    if: ${{ !failure() && !cancelled() }}
     name: OWASP ZAP baseline (employee surface + API)
-    runs-on: ${{ vars.PAYROLL_CI_RUNNER == 'asus' && fromJSON('["self-hosted","linux","x64","payroll"]') || 'ubuntu-24.04' }}
+    runs-on: ${{ (vars.PAYROLL_CI_RUNNER == 'asus' || needs.authorize-asus.result == 'success') && fromJSON('["self-hosted","linux","x64","payroll"]') || 'ubuntu-24.04' }}
     timeout-minutes: 15
     services:
       postgres:
@@ -82,14 +94,27 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version-file: .node-version
-          cache: npm
+          cache: ${{ runner.environment == 'github-hosted' && 'npm' || '' }}
           cache-dependency-path: web/package-lock.json
       - name: Load test schema
         working-directory: api
         run: bundle exec rails db:schema:load
       - name: Install web dependencies
         working-directory: web
-        run: npm ci
+        run: npm ci ${{ runner.environment == 'self-hosted' && '--prefer-offline' || '' }}
+      - name: Secure the self-hosted workspace for ZAP reports
+        if: runner.environment == 'self-hosted'
+        shell: bash
+        run: |
+          repo_workspace=$(dirname -- "$GITHUB_WORKSPACE")
+          work_root=$(dirname -- "$repo_workspace")
+          for directory in "$work_root" "$repo_workspace" "$GITHUB_WORKSPACE"; do
+            if [[ ! -d "$directory" || -L "$directory" || ! -O "$directory" ]]; then
+              echo "::error::Expected a runner-owned workspace directory: $directory"
+              exit 1
+            fi
+            chmod go-w -- "$directory"
+          done
       - name: Run OWASP ZAP baseline against local employee web and API
         run: bash scripts/security/zap_baseline_employee.sh --mode local --output-dir tmp/zap-reports
       - name: Upload OWASP ZAP baseline reports

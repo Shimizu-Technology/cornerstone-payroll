@@ -1,0 +1,27 @@
+name: Authorize manual ASUS CI
+
+on:
+  workflow_call:
+
+permissions: {}
+
+jobs:
+  authorize:
+    name: Check dispatch permissions
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    steps:
+      - name: Require a repository maintainer or admin
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY_PRIVATE: ${{ github.event.repository.private }}
+        run: |
+          if [[ "$REPOSITORY_PRIVATE" != true ]]; then
+            echo '::error::Manual ASUS CI requires a private repository.'
+            exit 1
+          fi
+          role=$(gh api "repos/$GITHUB_REPOSITORY/collaborators/$GITHUB_TRIGGERING_ACTOR/permission" --jq .role_name)
+          case "$role" in
+            maintain|admin) ;;
+            *) echo '::error::Manual ASUS CI requires the Maintain or Admin repository role.'; exit 1 ;;
+          esac
