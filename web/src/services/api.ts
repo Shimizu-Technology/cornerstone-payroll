@@ -4381,6 +4381,9 @@ export interface CompanyListItem {
   organization_id: number;
   organization_name?: string;
   name: string;
+  brand_display_name?: string | null;
+  brand_logo_digest?: string | null;
+  brand_external_logo_url?: string | null;
   active: boolean;
   active_employees: number;
   total_employees: number;

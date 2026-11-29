@@ -706,6 +706,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_11_29_120000) do
     t.string "brand_logo_content_type"
     t.string "brand_logo_sha256"
     t.integer "brand_logo_byte_size"
+    t.jsonb "brand_logo_variants", default: {}, null: false
     t.string "w2_delivery"
     t.string "payroll_intake_primary_portal_source"
     t.index "lower((subdomain_slug)::text)", name: "index_live_and_demo_companies_on_lower_subdomain_slug", unique: true, where: "((subdomain_slug IS NOT NULL) AND (((payroll_environment)::text = 'live'::text) OR ((COALESCE(test_workspace_purpose, ''::character varying))::text = 'demo'::text)))"

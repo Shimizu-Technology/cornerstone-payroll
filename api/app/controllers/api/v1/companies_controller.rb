@@ -56,11 +56,15 @@ module Api
       end
 
       def company_summary(company, total_employee_counts:, active_employee_counts:, preloaded_profile:, descriptor_audience:)
+        branding = company.branding.is_a?(Hash) ? company.branding.stringify_keys : {}
         summary = {
           id: company.id,
           organization_id: company.organization_id,
           organization_name: company.organization&.name,
           name: company.name,
+          brand_display_name: TenantSubdomainRegistry.display_text(branding["display_name"], TenantSubdomainRegistry::DISPLAY_NAME_MAX),
+          brand_logo_digest: company.brand_logo_digest,
+          brand_external_logo_url: TenantSubdomainRegistry.https_url(branding["logo_url"]),
           active: company.active,
           active_employees: active_employee_counts.fetch(company.id, 0),
           total_employees: total_employee_counts.fetch(company.id, 0),

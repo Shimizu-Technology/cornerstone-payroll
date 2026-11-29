@@ -4,7 +4,7 @@ import { useEffect, useMemo, useState, type CSSProperties, type ReactElement, ty
 import { BrowserRouter, Navigate, Route, Routes, useLocation } from 'react-router';
 import { brandFrom, brandStyle, employerBrand, fetchTenantBranding, type EmployeeBrand, type TenantBrandingResult } from './employee/brand';
 import { ClerkAuthProvider } from './employee/ClerkAuth';
-import { API_BASE_URL, CLERK_PUBLISHABLE_KEY, TENANT_HOST } from './employee/config';
+import { API_BASE_URL, CLERK_PUBLISHABLE_KEY, TENANT_HOST, TENANT_SLUG } from './employee/config';
 import { BrandContext, useBrand, useEmployeeAuth, useEmployeeSession } from './employee/contexts';
 import { DevPreviewAuthProvider } from './employee/DevPreviewAuth';
 import { HideAmountsProvider } from './employee/HideAmounts';
@@ -218,7 +218,7 @@ const PREVIEW_VIEW_AS = import.meta.env.DEV && typeof window !== 'undefined'
 export default function EmployeeApp({ viewAs }: { viewAs?: ViewOnlyGrant | null }): ReactElement {
   const { branding, retry } = useTenantBranding();
   const brand = useMemo(() => brandFrom(branding?.status === 'enabled' ? branding.branding : null), [branding]);
-  useEmployeeInstallMetadata(brand, !supportToken && (!TENANT_HOST || branding?.status === 'enabled'));
+  useEmployeeInstallMetadata(brand, !supportToken && (!TENANT_HOST || branding?.status === 'enabled'), TENANT_SLUG);
   const grant = viewAs ?? (PREVIEW_VIEW_AS ? { name: PREVIEW_VIEW_AS, minutesLeft: 27, onEnd: () => window.location.assign('/') } : null);
   // The neutral brand still supplies --action, so the retry buttons on the
   // startup error screens don't render white on white.

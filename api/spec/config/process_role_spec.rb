@@ -31,9 +31,10 @@ RSpec.describe "APP_PROCESS_ROLE" do
     result = boot_role("employee_web", "/api/v1/admin/companies")
     expect(result).to include(up: 200, up_queries: [], forbidden: 404)
     expect(result[:cable_mount_path]).to be_nil
-    expect(result[:paths]).to all(match(%r{\A(?:(?:/up|/health/dependencies)\(|/api/v1/(?:employee/|kiosk/|auth/|public/employee_terms\z|public/tenant_branding(?:\z|/logo/)))}))
+    expect(result[:paths]).to all(match(%r{\A(?:(?:/up|/health/dependencies)\(|/api/v1/(?:employee/|kiosk/|auth/|public/employee_terms\z|public/tenant_branding(?:\z|/(?:logo|icons)/|/manifest(?:\z|/))))}))
     expect(result[:paths]).to include("/api/v1/employee/context(.:format)", "/api/v1/public/employee_terms", "/api/v1/public/tenant_branding",
-      "/api/v1/public/tenant_branding/logo/:slug/:file", "/health/dependencies(.:format)")
+      "/api/v1/public/tenant_branding/logo/:slug/:file", "/api/v1/public/tenant_branding/icons/:slug/:file",
+      "/api/v1/public/tenant_branding/manifest", "/api/v1/public/tenant_branding/manifest/:file", "/health/dependencies(.:format)")
     expect(result[:paths]).to all(match(ProcessRole::EMPLOYEE_WEB_ROUTE_PATTERN))
   end
 
@@ -49,7 +50,7 @@ RSpec.describe "APP_PROCESS_ROLE" do
     result = boot_role("payroll_web", "/api/v1/employee/context")
     expect(result).to include(up: 200, up_queries: [], forbidden: 404)
     expect(result[:cable_mount_path]).to eq("/cable")
-    expect(result[:paths]).to all(match(%r{\A(?:/cable\z|(?:/up|/health/dependencies)\(|/api/v1/(?:(?:admin|client|auth|form_500s|finance|integrations)/|(?:companies|cable_ticket|notification_settings)\(|public/tenant_branding(?:\z|/logo/)))}))
+    expect(result[:paths]).to all(match(%r{\A(?:/cable\z|(?:/up|/health/dependencies)\(|/api/v1/(?:(?:admin|client|auth|form_500s|finance|integrations)/|(?:companies|cable_ticket|notification_settings)\(|public/tenant_branding(?:\z|/(?:logo|icons)/|/manifest(?:\z|/))))}))
     expect(result[:paths]).to include("/cable", "/health/dependencies(.:format)", "/api/v1/public/tenant_branding",
       "/api/v1/admin/companies(.:format)", "/api/v1/auth/me(.:format)")
   end

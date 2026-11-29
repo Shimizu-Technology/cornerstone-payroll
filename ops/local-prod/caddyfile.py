@@ -10,6 +10,7 @@ usage: caddyfile.py STATE ROOT_DOMAIN HTTPS_PORT STAFF_PORT EMPLOYEE_PORT ADMIN
 
 import os
 import sys
+from urllib.parse import urlparse
 
 
 def parse_headers(path):
@@ -54,7 +55,8 @@ NETLIFY_DEFAULT_CACHE = "public, max-age=0, must-revalidate"
 HIDDEN = ("/_headers", "/_redirects", "/.built-from")
 
 
-def site_body(dist, default_cache=None):
+def site_body(dist, default_cache=None, proxy_upstreams=None):
+    proxy_upstreams = proxy_upstreams or {}
     lines = [f'\troot * "{dist}"', f"\t@hidden path {' '.join(HIDDEN)}"]
     if default_cache:
         lines.append(f"\theader ?Cache-Control {quote(default_cache)}")
@@ -71,6 +73,23 @@ def site_body(dist, default_cache=None):
     for index, (source, target, status, force) in enumerate(parse_redirects(redirects) if os.path.exists(redirects) else []):
         if status == "200":
             if source == target:
+                continue
+            if target.startswith(("https://", "http://")):
+                parsed = urlparse(target)
+                upstream = proxy_upstreams.get(parsed.netloc)
+                if not upstream:
+                    raise SystemExit(f"unmapped proxy rewrite target: {target}")
+                target_path = parsed.path
+                lines.append(f"\t\t@r{index} {{\n\t\t\tpath {source}\n" + ("" if force else "\t\t\tnot file\n") + "\t\t}")
+                lines.append(f"\t\thandle @r{index} {{")
+                if source.endswith("/*") and target_path.endswith("/:splat"):
+                    source_prefix = source[:-1]
+                    target_prefix = target_path[: -len(":splat")]
+                    lines.append(f"\t\t\turi replace {source_prefix} {target_prefix} 1")
+                else:
+                    lines.append(f"\t\t\trewrite * {target_path}")
+                lines.append(f"\t\t\treverse_proxy {upstream} {{\n\t\t\t\theader_up Host {parsed.netloc}\n\t\t\t}}")
+                lines.append("\t\t}")
                 continue
             if source == "/*":
                 # Real files win over the shell, as on Netlify.
@@ -91,6 +110,10 @@ def main():
     state, root, port, staff_port, employee_port, admin = sys.argv[1:7]
     certs = os.path.join(state, "certs")
     tls = f'\ttls "{certs}/site.pem" "{certs}/site-key.pem"'
+    proxy_upstreams = {
+        f"api.{root}:{port}": f"127.0.0.1:{staff_port}",
+        f"employee-api.{root}:{port}": f"127.0.0.1:{employee_port}",
+    }
     blocks = [
         "{\n"
         f"\tadmin {admin}\n"
@@ -99,11 +122,11 @@ def main():
         "\tskip_install_trust\n"
         f'\tstorage file_system "{state}/caddy"\n'
         "}",
-        f"https://payroll.{root}:{port} {{\n{tls}\n{site_body(os.path.join(state, 'web', 'staff'), NETLIFY_DEFAULT_CACHE)}\n}}",
+        f"https://payroll.{root}:{port} {{\n{tls}\n{site_body(os.path.join(state, 'web', 'staff'), NETLIFY_DEFAULT_CACHE, proxy_upstreams)}\n}}",
         f"https://api.{root}:{port} {{\n{tls}\n\treverse_proxy 127.0.0.1:{staff_port}\n}}",
         f"https://employee-api.{root}:{port} {{\n{tls}\n\treverse_proxy 127.0.0.1:{employee_port}\n}}",
         # Every other name is a client's employee address, as on the employee site.
-        f"https://*.{root}:{port} {{\n{tls}\n{site_body(os.path.join(state, 'web', 'employee'))}\n}}",
+        f"https://*.{root}:{port} {{\n{tls}\n{site_body(os.path.join(state, 'web', 'employee'), proxy_upstreams=proxy_upstreams)}\n}}",
     ]
     print("\n\n".join(blocks))
 

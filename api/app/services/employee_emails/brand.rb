@@ -19,10 +19,18 @@ module EmployeeEmails
     NEUTRAL_ACTION_COLOR = "#1e293b"
     MIN_TEXT_CONTRAST = 4.5
     LIGHT_LUMINANCE = 0.4
-    # The API's public https origin, which serves uploaded logos. Without
-    # it an uploaded logo can't be linked from an email, so the initial
-    # badge shows instead.
+    # Public API origin that serves uploaded logos and generated PNG icons.
+    # Checks explicit PUBLIC_API_URL first, then existing production Render
+    # settings (EMPLOYEE_API_URL on Payroll web & worker, RENDER_EXTERNAL_URL
+    # injected automatically by Render on web services). Without any valid
+    # origin, emails fall back cleanly to the initial/Cornerstone badge.
     ASSET_ORIGIN_ENV = "PUBLIC_API_URL"
+    ASSET_ORIGIN_ENVS = %w[PUBLIC_API_URL EMPLOYEE_API_URL RENDER_EXTERNAL_URL].freeze
+    HOSTED_API_HOSTS = %w[
+      cornerstone-payroll.onrender.com
+      cornerstone-payroll-employee-api.onrender.com
+    ].freeze
+    NON_PRODUCTION_HOSTS = %w[localhost 127.0.0.1 [::1] www.example.com example.org].freeze
 
     def self.for(company)
       branding = company.branding.is_a?(Hash) ? company.branding.stringify_keys : {}
@@ -46,17 +54,80 @@ module EmployeeEmails
       TenantSubdomainRegistry.uploaded_logo_url(company, company.subdomain_slug, origin)
     end
 
-    # A bare public https origin: no path, credentials, query or port.
-    def self.asset_origin
-      raw = ENV[ASSET_ORIGIN_ENV].to_s.strip.delete_suffix("/")
-      uri = URI.parse(raw)
-      return unless uri.is_a?(URI::HTTPS) && uri.path.empty? && uri.port == 443 && raw.match?(%r{\Ahttps://[^:/]+\z}i)
-      return unless TenantSubdomainRegistry.https_url(raw)
+    # Resolves the public HTTPS API origin from the first non-blank setting in
+    # ASSET_ORIGIN_ENVS. An explicitly set but invalid higher-priority value
+    # fails closed (returns nil) instead of silently masking misconfiguration.
+    def self.asset_origin(env = ENV)
+      ASSET_ORIGIN_ENVS.each do |name|
+        raw = env[name].to_s.strip
+        next if raw.empty?
+
+        return parse_asset_origin(raw, env: env)
+      end
+      nil
+    end
+
+    # A bare public https origin: no path, credentials, query or non-443 port
+    # (except under DEPLOYMENT_ENV=local, where LocalDeployment allows the
+    # configured local HTTPS port).
+    def self.parse_asset_origin(raw, env: ENV)
+      trimmed = raw.to_s.strip.delete_suffix("/")
+      return if trimmed.empty?
+
+      if LocalDeployment.local?(env)
+        return trimmed.downcase if LocalDeployment.local_origin?(trimmed, env)
+        return nil
+      end
+
+      uri = URI.parse(trimmed)
+      return unless uri.is_a?(URI::HTTPS) && uri.path.empty? && uri.port == 443 && trimmed.match?(%r{\Ahttps://[^:/]+\z}i)
+      return unless TenantSubdomainRegistry.https_url(trimmed)
 
       "https://#{uri.host.downcase}"
     rescue URI::InvalidURIError
       nil
     end
+
+    # Origin used by public branding and manifest HTTP endpoints to build
+    # absolute logo/icon URLs. Prefers the configured origin; otherwise only
+    # accepts an explicitly allowlisted API host from HTTP_HOST (never raw
+    # untrusted Host or X-Forwarded-Host headers).
+    def self.public_asset_origin_for(request, env: ENV)
+      configured = asset_origin(env)
+      return configured if configured.present?
+
+      raw_host = request.get_header("HTTP_HOST").to_s.strip.downcase
+      return if raw_host.empty? || raw_host.match?(/[\/\s@?#]/)
+
+      scheme = request.protocol.to_s.delete_suffix("://").downcase
+      uri = URI.parse("#{scheme}://#{raw_host}")
+      return unless %w[http https].include?(uri.scheme) && uri.host.present? && uri.userinfo.nil? && uri.path.empty?
+
+      host = uri.host.downcase
+      return unless allowlisted_request_host?(host, port: uri.port, scheme: uri.scheme, env: env)
+
+      default_port = (uri.scheme == "https" ? 443 : 80)
+      port_part = uri.port && uri.port != default_port ? ":#{uri.port}" : ""
+      "#{uri.scheme}://#{host}#{port_part}"
+    rescue URI::InvalidURIError
+      nil
+    end
+
+    def self.allowlisted_request_host?(host, port:, scheme:, env: ENV)
+      root = TenantSubdomainRegistry.root_domain
+      canonical_api_hosts = [ "api.#{root}", "employee-api.#{root}" ]
+
+      if LocalDeployment.local?(env)
+        return scheme == "https" && port == LocalDeployment.https_port(env) && canonical_api_hosts.include?(host)
+      end
+
+      if Rails.env.production?
+        return scheme == "https" && port == 443 && (canonical_api_hosts + HOSTED_API_HOSTS).include?(host)
+      end
+
+      (canonical_api_hosts + HOSTED_API_HOSTS + NON_PRODUCTION_HOSTS).include?(host)
+    end
+    private_class_method :allowlisted_request_host?
 
     def self.help_email_for(company)
       company.help_contacts.to_a.each do |contact|
@@ -107,6 +178,13 @@ module EmployeeEmails
 
     def self.to_hex(rgb)
       "##{rgb.map { |value| value.round.clamp(0, 255).to_s(16).rjust(2, '0') }.join}"
+    end
+
+    # Mirrors tintOf(hex, amount = 0.9) in web/src/employee/brand.ts so the
+    # server-rendered Web App Manifest uses the exact same background tint.
+    def self.tint_of(hex, amount = 0.9)
+      rgb = safe_color(hex).delete_prefix("#").scan(/../).map { |pair| pair.to_i(16) }
+      to_hex(rgb.map { |value| value + ((255 - value) * amount) })
     end
 
     # The client's own color, for the top stripe (no text sits on it).

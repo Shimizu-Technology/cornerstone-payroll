@@ -224,9 +224,11 @@ module PortalNotifications
       end
       details = copies.map(&:last)
       details << (events.all?(&:message_event?) ? MESSAGE_LINE : UPDATE_LINE) if has_generic_updates
-      brand = EmployeeEmails::Brand.new(name: EmployeeEmails::Message::PRODUCT,
-        app_name: audience == "staff" ? "Account team" : "Portal", logo_url: nil,
-        primary_color: CORNERSTONE_BLUE, help_email: nil)
+      brand = portal_brand(
+        audience: audience,
+        events: events,
+        subtitle: audience == "staff" ? "Account team" : "Portal"
+      )
 
       subject_heading = case event.event_type
       when "employee_verification_returned" then "Action needed on employee details"
@@ -294,13 +296,7 @@ module PortalNotifications
       pay_date_text = single_period&.pay_date&.strftime("%b %-d, %Y")
       url = payroll_review_url(audience: audience, company_id: company_id, pay_period_id: single_period_id)
       subtitle = audience == "staff" ? "Account team" : "Client portal"
-      brand = EmployeeEmails::Brand.new(
-        name: EmployeeEmails::Message::PRODUCT,
-        app_name: subtitle,
-        logo_url: nil,
-        primary_color: CORNERSTONE_BLUE,
-        help_email: nil
-      )
+      brand = portal_brand(audience: audience, events: events, subtitle: subtitle)
 
       copy = if events.all? { |event| event.event_type == "payroll_review_published" }
         published_copy(
@@ -460,6 +456,37 @@ module PortalNotifications
 
     def safe_display_text(value)
       value.to_s.gsub(EmployeeEmails::Message::UNSAFE_HEADER_CHARACTERS, " ").squish.presence
+    end
+
+    # Client portal emails show the client's logo when a single company is
+    # represented and its public logo URL is live; staff emails and clients
+    # without a public logo stay on the Cornerstone Payroll badge.
+    def portal_brand(audience:, events:, subtitle:)
+      if audience == "client" && events.map(&:company_id).uniq.one?
+        company = events.first&.company
+        logo_url = company && EmployeeEmails::Brand.logo_url_for(company)
+        if logo_url
+          branding = company.branding.is_a?(Hash) ? company.branding.stringify_keys : {}
+          client_name = TenantSubdomainRegistry.display_text(branding["display_name"], TenantSubdomainRegistry::DISPLAY_NAME_MAX) ||
+            safe_display_text(company.name) ||
+            EmployeeEmails::Message::PRODUCT
+          return EmployeeEmails::Brand.new(
+            name: client_name,
+            app_name: "#{EmployeeEmails::Message::PRODUCT} · #{subtitle}",
+            logo_url: logo_url,
+            primary_color: CORNERSTONE_BLUE,
+            help_email: nil
+          )
+        end
+      end
+
+      EmployeeEmails::Brand.new(
+        name: EmployeeEmails::Message::PRODUCT,
+        app_name: subtitle,
+        logo_url: nil,
+        primary_color: CORNERSTONE_BLUE,
+        help_email: nil
+      )
     end
 
     def path_for(audience, events, legacy: false)

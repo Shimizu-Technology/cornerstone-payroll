@@ -87,7 +87,7 @@ describe('employee site deploy files', () => {
     );
     expect(directive('connect-src')).toContain('https://employee-api.example.test');
     expect(directive('connect-src')).toContain('https://clerk.shimizu-technology.com');
-    expect(directive('manifest-src')).toBe('manifest-src blob:');
+    expect(directive('manifest-src')).toBe("manifest-src 'self' blob:");
     expect(directive('frame-ancestors')).toBe("frame-ancestors 'none'");
     expect(directive('object-src')).toBe("object-src 'none'");
     expect(csp).not.toMatch(/unsafe-eval|script-src[^;]*unsafe-inline/);
@@ -222,6 +222,7 @@ describe('employee site deploy files', () => {
     expect(rules.map((rule) => rule.split(/\s+/))).toEqual([
       ['/terms', '/legal/employee-terms-2026-12-01-draft.html', '200'],
       ['/privacy', '/legal/employee-privacy-2026-12-01-draft.html', '200'],
+      ['/manifest/*', 'https://employee-api.example.test/api/v1/public/tenant_branding/manifest/:splat', '200'],
       ['/*', '/index.html', '200'],
     ]);
 

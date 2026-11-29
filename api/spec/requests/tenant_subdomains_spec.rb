@@ -76,7 +76,7 @@ RSpec.describe "Client subdomains", type: :request do
       expect(response.headers["Access-Control-Allow-Credentials"]).to be_nil
       expect(response.headers["Cache-Control"]).to eq("no-store")
       expect(response.parsed_body).to eq(
-        "name" => "Example Employer", "app_name" => nil, "logo_url" => "https://example.test/mark.png",
+        "name" => "Example Employer", "app_name" => nil, "logo_url" => "https://example.test/mark.png", "icons" => nil,
         "primary_color" => "#214F44", "accent_color" => "#FAD625", "main_phone" => "6715551234", "demo" => false
       )
     end
@@ -130,7 +130,7 @@ RSpec.describe "Client subdomains", type: :request do
     get path, params: { host: enabled_host }
 
     expect(response.parsed_body).to eq(
-      "name" => "Example Employer", "app_name" => nil, "logo_url" => nil, "primary_color" => nil, "accent_color" => nil,
+      "name" => "Example Employer", "app_name" => nil, "logo_url" => nil, "icons" => nil, "primary_color" => nil, "accent_color" => nil,
       "main_phone" => "6715551234", "demo" => false
     )
   end

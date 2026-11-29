@@ -396,6 +396,12 @@ class Company < ApplicationRecord
   end
 
   BRAND_LOGO_EXTENSIONS = { "image/png" => "png", "image/webp" => "webp" }.freeze
+  # Keep variant metadata as plain constants so loading Company (and booting
+  # Rails) never requires the native libvips encoder.
+  BRAND_LOGO_VARIANTS = %w[apple_touch_180 icon_192 icon_512 maskable_512 favicon_32 favicon_48].freeze
+  # Bump whenever the variant encoder or sizing changes so immutable public
+  # icon URLs get a fresh path instead of serving new bytes at an old URL.
+  BRAND_LOGO_VARIANT_VERSION = "v1"
 
   # The first 16 hex characters of the uploaded logo's SHA-256. Public logo
   # URLs carry it, so a replaced logo gets a new address.
@@ -405,6 +411,39 @@ class Company < ApplicationRecord
 
   def brand_logo_extension
     BRAND_LOGO_EXTENSIONS[brand_logo_content_type]
+  end
+
+  def brand_maskable_background_color
+    primary = branding.is_a?(Hash) ? branding["primary_color"] : nil
+    TenantSubdomainRegistry.hex_color(primary)&.downcase || EmployeeEmails::Brand::FALLBACK_COLOR
+  end
+
+  def brand_logo_variants_ready?
+    return false unless brand_logo_digest.present? && brand_logo_variants.is_a?(Hash)
+
+    BRAND_LOGO_VARIANTS.all? { |name| brand_logo_variants[name].present? }
+  end
+
+  def brand_logo_variant_version
+    stored = brand_logo_variants.is_a?(Hash) ? brand_logo_variants["version"] : nil
+    return stored if stored.is_a?(String) && stored.match?(/\Av\d+\z/)
+
+    BRAND_LOGO_VARIANT_VERSION
+  end
+
+  def brand_logo_variants_current_version?
+    brand_logo_variants.is_a?(Hash) && brand_logo_variants["version"] == BRAND_LOGO_VARIANT_VERSION
+  end
+
+  def brand_logo_maskable_bg
+    stored = brand_logo_variants.is_a?(Hash) ? brand_logo_variants["maskable_bg"] : nil
+    TenantSubdomainRegistry.hex_color(stored)&.downcase || brand_maskable_background_color
+  end
+
+  def brand_logo_variant_keys
+    return [] unless brand_logo_variants.is_a?(Hash)
+
+    BRAND_LOGO_VARIANTS.filter_map { |name| brand_logo_variants[name].presence }
   end
 
   private
