@@ -87,7 +87,7 @@ const controlItems = [
   {
     icon: ShieldCheck,
     title: 'Two-step sign-in',
-    body: 'Two-step sign-in is built in for staff and manager accounts to add a verification code step alongside your password.',
+    body: 'Two-step sign-in is rolling out for staff and manager accounts, adding a verification code step alongside your password.',
   },
 ] as const;
 

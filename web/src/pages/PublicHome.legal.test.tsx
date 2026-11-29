@@ -91,7 +91,7 @@ describe('PublicHome', () => {
     const text = container.textContent ?? '';
     expect(text).toContain('Employees do not sign in on this page.');
     expect(text).toContain(
-      'Two-step sign-in is built in for staff and manager accounts to add a verification code step alongside your password.',
+      'Two-step sign-in is rolling out for staff and manager accounts, adding a verification code step alongside your password.',
     );
   });
 
