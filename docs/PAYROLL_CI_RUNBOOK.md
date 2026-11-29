@@ -8,6 +8,8 @@ arbitrary workflow code to run can execute it on the machine.
 
 The runner uses the `runner` Linux account in the `PayrollCI` Ubuntu 24.04 WSL2
 distribution on `asus-media`. Its rootless Docker daemon is dedicated to CI.
+Keep Docker Engine at 29.5 or newer so the ZAP container can reach WSL loopback
+in host network mode.
 WSL2 shares the ASUS's 6 GB memory cap with the on-demand `Ubuntu` distribution.
 One registered runner allows one job at a time. Test databases bind to WSL
 loopback. Windows drive automount and Windows executable interop are disabled
@@ -16,10 +18,13 @@ in `PayrollCI`.
 The Windows scheduled task `PayrollActionsWSL` keeps the dedicated distribution
 alive. Within it, the user units `docker.service` and
 `payroll-actions.service` start at boot. Ruby and Node use
-`/opt/hostedtoolcache`. Admins install libvips, the PostgreSQL client, and
-Playwright system libraries in `PayrollCI`. Jobs install the pinned Playwright
-browser binaries. Recheck system libraries after a Playwright change.
-Staging publishing builds `linux/arm64` through BuildKit emulation on the ASUS.
+`/opt/hostedtoolcache`. Admins install `libvips-tools`, `postgresql-client`,
+`lsof`, `jq`, `build-essential`, `libpq-dev`, `libyaml-dev`, and Playwright's
+Ubuntu libraries in `PayrollCI`. Jobs install the pinned browser binaries.
+After a Playwright version change, run `playwright install-deps chromium webkit`
+as root in `PayrollCI` using the trusted Playwright package at the lockfile
+version. Staging publishing builds `linux/arm64` through BuildKit emulation on
+the ASUS. Verify that both staging images build for ARM64 before cutover.
 
 ## Activate or re-register
 
@@ -48,9 +53,17 @@ gh api repos/Shimizu-Technology/cornerstone-payroll/actions/runners \
   --jq '.runners[] | {name,status,busy,labels:[.labels[].name]}'
 ```
 
-Once the runner reports `online`, set the repository variable `PAYROLL_CI_RUNNER`
-to `asus`. Start fresh Quality and ZAP runs from the migration branch and
-confirm that the job details name `asus-payroll-01`. Verify connected
+Once the runner reports `online`, start fresh runs from the migration branch.
+
+```bash
+repo=Shimizu-Technology/cornerstone-payroll
+branch=ci/payroll-asus-runner
+gh variable set PAYROLL_CI_RUNNER --repo "$repo" --body asus
+gh workflow run quality.yml --repo "$repo" --ref "$branch"
+gh workflow run security-zap-baseline.yml --repo "$repo" --ref "$branch"
+```
+
+Confirm the job details name `asus-payroll-01`. Verify connected
 certification with a qualifying exact pair, and confirm the staged ARM images
 on the next authorized staging publish. Compare the Quality run's elapsed time
 and individual job times. Its jobs share one slot on the ASUS.
@@ -93,13 +106,24 @@ job to finish. The removal token goes directly from GitHub to the runner.
 
 For permanent retirement, disable and end the `PayrollActionsWSL` task,
 then terminate only `PayrollCI`. The original `Ubuntu` distribution remains
-available to `asus-test`. Unregistering `PayrollCI` erases its runner
-configuration, images and cache. Check that you no longer need them before
-removing the distribution.
+available to `asus-test`.
+
+```bash
+ssh asus-media 'schtasks.exe /Change /TN PayrollActionsWSL /DISABLE'
+ssh asus-media 'schtasks.exe /End /TN PayrollActionsWSL'
+ssh asus-media 'wsl.exe --terminate PayrollCI'
+```
+
+`wsl.exe --unregister PayrollCI` permanently erases that distribution's
+runner configuration, images and caches. For routine disk maintenance,
+review the dedicated rootless daemon's usage with `docker system df` and
+remove specific unused images or old browser versions after draining CI.
 
 ## Main merge audit
 
 Every push to `main` checks the pushed range against GitHub's merged PR records.
-A failed **Main merge audit** run lists unassociated commit SHAs. Recheck the
-push and use the PR process to resolve it. This runs after a push, so it cannot
-prevent the push or protect itself from edits in that push.
+A failed **Main merge audit** run lists unassociated commit SHAs. GitHub can
+leave rewritten commits from a multi-commit rebase merge unassociated. Use
+merge or squash for reliable attribution, and check the PR record if a rebase
+merge raises an alert. This runs after a push, so it cannot prevent the push
+or protect itself from edits in that push.
