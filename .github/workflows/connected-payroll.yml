@@ -32,7 +32,8 @@ concurrency:
 jobs:
   gate-tests:
     if: github.event_name == 'pull_request'
-    runs-on: ubuntu-24.04
+    runs-on: ${{ vars.PAYROLL_CI_RUNNER == 'asus' && fromJSON('["self-hosted","linux","x64","payroll"]') || 'ubuntu-24.04' }}
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -55,7 +56,7 @@ jobs:
   certify:
     # Reusable workflows inherit the caller's workflow_dispatch event.
     if: github.event_name == 'workflow_dispatch'
-    runs-on: ubuntu-24.04
+    runs-on: ${{ vars.PAYROLL_CI_RUNNER == 'asus' && fromJSON('["self-hosted","linux","x64","payroll"]') || 'ubuntu-24.04' }}
     timeout-minutes: 20
     services:
       postgres:
@@ -63,7 +64,7 @@ jobs:
         env:
           POSTGRES_USER: postgres
           POSTGRES_PASSWORD: postgres
-        ports: ["5432:5432"]
+        ports: ["127.0.0.1:5432:5432"]
         options: >-
           --health-cmd pg_isready
           --health-interval 5s
@@ -133,6 +134,7 @@ jobs:
       - name: Record AIRE Ruby runtime
         run: echo "AIRE_RUBY_BIN_DIR=$(dirname "$(command -v ruby)")" >> "$GITHUB_ENV"
       - name: Install PostgreSQL client, libvips and listener inspection
+        if: runner.environment == 'github-hosted'
         run: |
           "$GITHUB_WORKSPACE/gate/.github/scripts/apt-refresh.sh"
           sudo apt-get install -y --no-install-recommends postgresql-client lsof libvips-tools
@@ -143,21 +145,27 @@ jobs:
           cache-dependency-path: payroll/web/package-lock.json
       - name: Prepare the real operator browser
         working-directory: payroll/web
+        env:
+          RUNNER_ENVIRONMENT: ${{ runner.environment }}
         run: |
           npm ci
-          npx playwright install --with-deps chromium
+          if [[ "$RUNNER_ENVIRONMENT" == github-hosted ]]; then
+            npx playwright install --with-deps chromium
+          else
+            npx playwright install chromium
+          fi
       - name: Certify the real HTTP boundary with disposable synthetic databases
         env:
           AIRE_REPO_PATH: ${{ github.workspace }}/aire
           RUN_CONNECTED_BROWSER: "true"
-          CONNECTED_OPERATOR_RESULT_PATH: ${{ github.workspace }}/connected-operator-result.json
+          CONNECTED_OPERATOR_RESULT_PATH: ${{ runner.temp }}/connected-operator-result.json
         run: payroll/scripts/certify_aire_payroll_integration.sh
       - name: Require assigned-accountant browser and source-receipt acceptance
-        run: python3 gate/scripts/local_certification/verify_operator_result.py connected-operator-result.json "$PAYROLL_SHA" "$AIRE_SHA"
+        run: python3 gate/scripts/local_certification/verify_operator_result.py "$RUNNER_TEMP/connected-operator-result.json" "$PAYROLL_SHA" "$AIRE_SHA"
       - name: Certify an independent time producer over real HTTP
         env:
           PAYROLL_REPO_PATH: ${{ github.workspace }}/payroll
-          NEUTRAL_CERTIFICATION_RESULT: ${{ github.workspace }}/independent-producer-result.json
+          NEUTRAL_CERTIFICATION_RESULT: ${{ runner.temp }}/independent-producer-result.json
         run: gate/scripts/certify_independent_payroll_connector.sh
       - name: Retain synthetic operator browser evidence
         if: always()
@@ -172,8 +180,9 @@ jobs:
           WORKFLOW_SHA: ${{ github.sha }}
         run: |
           python3 - <<'PY'
-          import json, os
+          import hashlib, json, os
           from pathlib import Path
+          results = Path(os.environ["RUNNER_TEMP"])
           certificate = {
               "schema_version": 2,
               "certification": "passed",
@@ -182,23 +191,23 @@ jobs:
               "aire_sha": os.environ["AIRE_SHA"],
               "workflow_sha": os.environ["WORKFLOW_SHA"],
               "independent_producer": "passed",
-              "independent_result_sha256": __import__("hashlib").sha256(Path("independent-producer-result.json").read_bytes()).hexdigest(),
+              "independent_result_sha256": hashlib.sha256((results / "independent-producer-result.json").read_bytes()).hexdigest(),
               "run_id": int(os.environ["GITHUB_RUN_ID"]),
               "run_attempt": int(os.environ["GITHUB_RUN_ATTEMPT"]),
           }
-          Path("pair-certificate.json").write_text(json.dumps(certificate, indent=2) + "\n")
+          (results / "pair-certificate.json").write_text(json.dumps(certificate, indent=2) + "\n")
           PY
       - name: Retain independent producer evidence
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: independent-payroll-producer-${{ github.run_id }}-${{ github.run_attempt }}
-          path: independent-producer-result.json
+          path: ${{ runner.temp }}/independent-producer-result.json
           if-no-files-found: error
           retention-days: 90
       - name: Retain only the pair certificate
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: connected-payroll-pair-${{ github.run_id }}-${{ github.run_attempt }}
-          path: pair-certificate.json
+          path: ${{ runner.temp }}/pair-certificate.json
           if-no-files-found: error
           retention-days: 90
