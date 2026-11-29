@@ -8,8 +8,10 @@ arbitrary workflow code to run can execute it on the machine.
 
 The runner uses the `runner` Linux account in the `PayrollCI` Ubuntu 24.04 WSL2
 distribution on `asus-media`. Its rootless Docker daemon is dedicated to CI.
-Keep Docker Engine at 29.5 or newer so the ZAP container can reach WSL loopback
-in host network mode.
+The ZAP lane requires Docker Engine 29.5 or newer and
+`DOCKERD_ROOTLESS_ROOTLESSKIT_DETACH_NETNS` unset or enabled (`true` or `1`)
+in the rootless Docker service environment. This lets the ZAP container reach
+the web and API servers on `127.0.0.1` in host network mode.
 WSL2 shares the ASUS's 6 GB memory cap with the on-demand `Ubuntu` distribution.
 One registered runner allows one job at a time. Test databases bind to WSL
 loopback. Windows drive automount and Windows executable interop are disabled
@@ -53,7 +55,10 @@ gh api repos/Shimizu-Technology/cornerstone-payroll/actions/runners \
   --jq '.runners[] | {name,status,busy,labels:[.labels[].name]}'
 ```
 
-Once the runner reports `online`, start fresh runs from the migration branch.
+Once the runner reports `online`, confirm the Docker server version with
+`docker version` as the `runner` user and check the rootless Docker service's
+environment, including overrides, for the setting above. Then start fresh runs
+from the migration branch.
 
 ```bash
 repo=Shimizu-Technology/cornerstone-payroll
@@ -121,9 +126,20 @@ remove specific unused images or old browser versions after draining CI.
 
 ## Main merge audit
 
-Every push to `main` checks the pushed range against GitHub's merged PR records.
-A failed **Main merge audit** run lists unassociated commit SHAs. GitHub can
-leave rewritten commits from a multi-commit rebase merge unassociated. Use
-merge or squash for reliable attribution, and check the PR record if a rebase
-merge raises an alert. This runs after a push, so it cannot prevent the push
-or protect itself from edits in that push.
+The push-triggered audit checks the pushed range on `main` against GitHub's
+merged PR records. Pushes with a skip instruction such as `[skip ci]` can bypass
+that trigger. A weekly GitHub-hosted run checks commits added to `main` since
+the last successful reconciliation. You can also run this check manually from
+the **Main merge audit** workflow by selecting `main`. The first run starts
+after PR #680, the first verified merge after earlier commit SHAs on `main`
+were rewritten.
+
+A failed audit lists unassociated commit SHAs. GitHub can leave rewritten
+commits from a multi-commit rebase merge unassociated. Use merge or squash
+for reliable attribution. If a rebase raises an alert, verify it against the
+PR record. After reviewing an exception or a rewrite of `main`, run the
+workflow manually on `main` and enter the full SHA through which you've
+verified PR provenance in `reviewed_base_sha`. The run checks commits after
+that SHA. A successful run records its main SHA as the next checkpoint.
+Both checks run after changes land on `main` and rely on the workflow
+remaining in place.
