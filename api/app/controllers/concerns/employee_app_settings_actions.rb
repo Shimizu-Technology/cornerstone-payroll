@@ -44,10 +44,14 @@ module EmployeeAppSettingsActions
 
     TenantLogoStorageService::MAX_COLOR_RACE_ATTEMPTS.times do |attempt|
       current_company.reload if attempt.positive?
-      new_maskable = nil
-      previous_maskable_key = nil
-      adopted_maskable = false
+      staged = nil
+      staged_keys = []
+      replaced_keys = []
+      adopted = false
       needs_retry = false
+      regeneration_failed = false
+      snapshot_logo_key = current_company.brand_logo_storage_key.presence
+      snapshot_logo_sha = current_company.brand_logo_sha256.presence
 
       prepared_branding = apply_branding_attributes(current_company.branding, attributes)
       valid_primary_input = prepared_branding["primary_color"].nil? ||
@@ -56,14 +60,19 @@ module EmployeeAppSettingsActions
         EmployeeEmails::Brand::FALLBACK_COLOR
 
       if valid_primary_input &&
-          current_company.brand_logo_storage_key.present? &&
+          snapshot_logo_key.present? &&
           current_company.brand_logo_variants_ready? &&
           target_bg != current_company.brand_logo_maskable_bg
         storage ||= TenantLogoStorageService.new
-        new_maskable = storage.regenerate_maskable!(company: current_company, background_color: target_bg)
-        if new_maskable.nil?
-          missing_original_error = true
-          break
+        staged = if current_company.brand_logo_variants_current_version?
+          storage.regenerate_maskable!(company: current_company, background_color: target_bg)
+        else
+          storage.regenerate_variants!(company: current_company, background_color: target_bg)
+        end
+        if staged.nil?
+          regeneration_failed = true
+        else
+          staged_keys = staged[:keys] || [ staged[:key] ]
         end
       end
 
@@ -81,22 +90,37 @@ module EmployeeAppSettingsActions
           if committed_valid_primary &&
               current_company.brand_logo_variants_ready? &&
               committed_target_bg != current_company.brand_logo_maskable_bg
-            maskable_matches = new_maskable.present? &&
-              new_maskable[:source_key] == current_company.brand_logo_storage_key &&
-              new_maskable[:source_sha] == current_company.brand_logo_sha256 &&
-              new_maskable[:background_color] == committed_target_bg &&
-              new_maskable[:version] == current_company.brand_logo_variant_version
-            unless maskable_matches
+            source_unchanged = current_company.brand_logo_storage_key == snapshot_logo_key &&
+              current_company.brand_logo_sha256 == snapshot_logo_sha
+
+            if regeneration_failed && source_unchanged
+              missing_original_error = true
+              raise ActiveRecord::Rollback
+            end
+
+            requires_full_set = !current_company.brand_logo_variants_current_version?
+            staged_matches = staged.present? &&
+              staged[:source_key] == current_company.brand_logo_storage_key &&
+              staged[:source_sha] == current_company.brand_logo_sha256 &&
+              staged[:background_color] == committed_target_bg &&
+              staged[:version] == Company::BRAND_LOGO_VARIANT_VERSION &&
+              (!requires_full_set || staged[:full_set])
+            unless staged_matches
               needs_retry = true
               raise ActiveRecord::Rollback
             end
 
-            previous_maskable_key = current_company.brand_logo_variants["maskable_512"]
-            current_company.brand_logo_variants = current_company.brand_logo_variants.merge(
-              "version" => new_maskable[:version],
-              "maskable_512" => new_maskable[:key],
-              "maskable_bg" => new_maskable[:background_color]
-            )
+            if staged[:full_set]
+              replaced_keys = current_company.brand_logo_variant_keys
+              current_company.brand_logo_variants = staged[:variants]
+            else
+              replaced_keys = [ current_company.brand_logo_variants["maskable_512"] ].compact
+              current_company.brand_logo_variants = current_company.brand_logo_variants.merge(
+                "version" => staged[:version],
+                "maskable_512" => staged[:key],
+                "maskable_bg" => staged[:background_color]
+              )
+            end
           end
 
           unless current_company.save
@@ -104,18 +128,19 @@ module EmployeeAppSettingsActions
             raise ActiveRecord::Rollback
           end
           record_settings_audit!("employee_app_settings#update_branding", before, branding_values(current_company))
-          adopted_maskable = new_maskable.present? && current_company.brand_logo_variants["maskable_512"] == new_maskable[:key]
+          staged_maskable_key = staged && (staged[:full_set] ? staged[:variants]["maskable_512"] : staged[:key])
+          adopted = staged_maskable_key.present? && current_company.brand_logo_variants["maskable_512"] == staged_maskable_key
           committed = true
         end
       ensure
-        storage&.delete_object(new_maskable[:key]) if new_maskable && !adopted_maskable
+        staged_keys.each { |key| storage&.delete_object(key) } if staged_keys.any? && !adopted
       end
 
-      if adopted_maskable && previous_maskable_key.present? && previous_maskable_key != new_maskable[:key]
-        storage.delete_object(previous_maskable_key)
+      if adopted && replaced_keys.any?
+        (replaced_keys - staged_keys).each { |key| storage.delete_object(key) }
       end
 
-      break if committed || errors || !needs_retry
+      break if committed || errors || missing_original_error || !needs_retry
     end
 
     if missing_original_error

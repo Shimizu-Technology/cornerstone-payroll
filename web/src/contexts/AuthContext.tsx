@@ -95,6 +95,16 @@ function DevAuthProvider({ children }: { children: React.ReactNode }) {
   const [user, setUser] = useState<User | null>(null);
   const [authProblem, setAuthProblem] = useState<AuthProblem | null>(null);
   const [isLoading, setIsLoading] = useState(!authEnabled);
+  const previousUserIdRef = useRef<number | null>(null);
+
+  const updateUser = useCallback((nextUser: User | null) => {
+    const nextUserId = nextUser?.id ?? null;
+    if (previousUserIdRef.current !== null && previousUserIdRef.current !== nextUserId) {
+      clearClientBrandLogoCache();
+    }
+    previousUserIdRef.current = nextUserId;
+    setUser(nextUser);
+  }, []);
 
   useEffect(() => {
     // Dev mode does not rely on Clerk token provider.
@@ -113,12 +123,12 @@ function DevAuthProvider({ children }: { children: React.ReactNode }) {
     authApi.me()
       .then((res) => {
         if (!res.user) throw new Error('Could not load your account');
-        setUser(mapAuthUser(res.user));
+        updateUser(mapAuthUser(res.user));
         setAuthProblem(null);
       })
-      .catch((err) => { setUser(null); setAuthProblem(authProblemFrom(err)); })
+      .catch((err) => { updateUser(null); setAuthProblem(authProblemFrom(err)); })
       .finally(() => setIsLoading(false));
-  }, []);
+  }, [updateUser]);
 
   return (
     <AuthContext.Provider
@@ -135,7 +145,7 @@ function DevAuthProvider({ children }: { children: React.ReactNode }) {
         isClientViewer: user?.role === 'client' && user.client_access_level === 'viewer',
         hasCapability: (capability) => user?.capabilities.includes(capability) === true,
         signOut: async () => {
-          setUser(null);
+          updateUser(null);
           clearAllDrafts();
           clearClientBrandLogoCache();
           authApi.logout();
@@ -143,7 +153,7 @@ function DevAuthProvider({ children }: { children: React.ReactNode }) {
         refreshUser: async () => {
           const res = await authApi.me();
           if (!res.user) throw new Error('Could not load your account');
-          setUser(mapAuthUser(res.user));
+          updateUser(mapAuthUser(res.user));
           setAuthProblem(null);
         },
       }}
@@ -161,13 +171,17 @@ function ClerkAuthProvider({ children }: { children: React.ReactNode }) {
   const backendUnauthorized = useRef(false);
   const previousUserIdRef = useRef<number | null>(null);
 
-  useEffect(() => {
-    const currentUserId = user?.id ?? null;
-    if (previousUserIdRef.current !== null && previousUserIdRef.current !== currentUserId) {
+  // Clear outgoing account logo cache BEFORE publishing the incoming account
+  // so child effects for the new account never run ahead of a parent effect
+  // that bumps the cache epoch and discards the incoming account's fetch.
+  const updateUser = useCallback((nextUser: User | null) => {
+    const nextUserId = nextUser?.id ?? null;
+    if (previousUserIdRef.current !== null && previousUserIdRef.current !== nextUserId) {
       clearClientBrandLogoCache();
     }
-    previousUserIdRef.current = currentUserId;
-  }, [user?.id]);
+    previousUserIdRef.current = nextUserId;
+    setUser(nextUser);
+  }, []);
 
   useEffect(() => {
     if (!isSignedIn) {
@@ -194,16 +208,16 @@ function ClerkAuthProvider({ children }: { children: React.ReactNode }) {
         : typeof detail === 'string'
           ? detail
           : mfaRequiredProblem.message;
-      setUser(null);
+      updateUser(null);
       setAuthProblem({ status: 403, code, message });
     };
     window.addEventListener(MFA_REQUIRED_EVENT, requireMfa);
     return () => window.removeEventListener(MFA_REQUIRED_EVENT, requireMfa);
-  }, [isSignedIn]);
+  }, [isSignedIn, updateUser]);
 
   const refreshUser = useCallback(async (options?: { skipTokenCache?: boolean }) => {
     if (!isSignedIn) {
-      setUser(null);
+      updateUser(null);
       setAuthProblem((problem) => isMfaRequiredCode(problem?.code) ? null : problem);
       backendUnauthorized.current = false;
       setIsLoading(false);
@@ -226,7 +240,7 @@ function ClerkAuthProvider({ children }: { children: React.ReactNode }) {
       if (res.mfa_required === true && res.mfa_verified === false) {
         // The bootstrap carries the same code as every MFA 403: set up a
         // second factor (mfa_enrollment_required) or finish it (mfa_required).
-        setUser(null);
+        updateUser(null);
         setAuthProblem(isMfaRequiredCode(res.code)
           ? { status: 403, code: res.code, message: typeof res.error === 'string' && res.error ? res.error : mfaRequiredProblem.message }
           : mfaRequiredProblem);
@@ -234,11 +248,11 @@ function ClerkAuthProvider({ children }: { children: React.ReactNode }) {
       }
 
       if (!res.user) throw new Error('Could not load your account');
-      setUser(mapAuthUser(res.user));
+      updateUser(mapAuthUser(res.user));
       setAuthProblem(null);
     } catch (err) {
       const problem = authProblemFrom(err);
-      setUser(null);
+      updateUser(null);
       if (err instanceof ApiError && err.status === 401) {
         // Suppress duplicate sign-outs while Clerk clears the rejected session.
         if (!backendUnauthorized.current) {
@@ -263,7 +277,7 @@ function ClerkAuthProvider({ children }: { children: React.ReactNode }) {
     } finally {
       setIsLoading(false);
     }
-  }, [isSignedIn, getToken, clerkSignOut]);
+  }, [isSignedIn, getToken, clerkSignOut, updateUser]);
 
   // Refresh user when Clerk auth state changes
   useEffect(() => {
@@ -306,7 +320,7 @@ function ClerkAuthProvider({ children }: { children: React.ReactNode }) {
         hasCapability: (capability) => user?.capabilities.includes(capability) === true,
         signOut: async (options) => {
           const clearAccount = () => {
-            setUser(null);
+            updateUser(null);
             setAuthProblem(null);
           };
           // Keeping the user until Clerk confirms sign-out keeps the invitation
@@ -321,7 +335,7 @@ function ClerkAuthProvider({ children }: { children: React.ReactNode }) {
             if (options) clearAccount();
           } catch (error) {
             if (!options && authProblem?.status === 403 && isMfaRequiredCode(authProblem.code)) {
-              setUser(null);
+              updateUser(null);
               setAuthProblem({ ...authProblem, signOutFailed: true });
             }
             throw error;

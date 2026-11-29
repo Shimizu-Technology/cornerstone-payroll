@@ -319,5 +319,51 @@ RSpec.describe TenantLogoStorageService do
       disk_files = Dir.glob(R2StorageService::LOCAL_STORAGE_ROOT.join("**/*")).select { |p| File.file?(p) }
       expect(disk_files.none? { |path| path.include?("214f44") }).to be(true)
     end
+
+    it "skips instead of raising InvalidLogo when a concurrent upload replaces and deletes the snapshotted original during backfill" do
+      bytes = service.clean(StringIO.new(png_logo(width: 160, height: 80))).first
+      sha = Digest::SHA256.hexdigest(bytes)
+      legacy_key = "tenant-brand/company-#{company.id}/#{sha}-legacy02.png"
+      r2.upload(legacy_key, StringIO.new(bytes), content_type: "image/png")
+      company.update!(
+        brand_logo_storage_key: legacy_key,
+        brand_logo_content_type: "image/png",
+        brand_logo_sha256: sha,
+        brand_logo_byte_size: bytes.bytesize,
+        brand_logo_variants: {}
+      )
+
+      backfill_service = described_class.new(storage: r2)
+      replaced = false
+      replacement_key = nil
+      allow(backfill_service).to receive(:download).and_wrap_original do |original, target_company|
+        if !replaced && target_company.brand_logo_storage_key == legacy_key
+          replaced = true
+          fresh = Company.find(company.id)
+          stored_b = described_class.new(storage: r2).store!(company: fresh, file: logo_upload(png_logo(width: 120, height: 120)))
+          replacement_key = stored_b[:brand_logo_storage_key]
+          Company.where(id: company.id).update_all(
+            brand_logo_storage_key: stored_b[:brand_logo_storage_key],
+            brand_logo_content_type: stored_b[:brand_logo_content_type],
+            brand_logo_sha256: stored_b[:brand_logo_sha256],
+            brand_logo_byte_size: stored_b[:brand_logo_byte_size],
+            brand_logo_variants: stored_b[:brand_logo_variants]
+          )
+          r2.delete(legacy_key)
+        end
+        original.call(target_company)
+      end
+
+      expect(backfill_service.backfill_variants!(company)).to eq(:skipped)
+      company.reload
+      expect(company.brand_logo_storage_key).to eq(replacement_key)
+      expect(company.brand_logo_variants_ready?).to be(true)
+
+      # Still raises InvalidLogo when the CURRENT stored logo is genuinely unreadable.
+      r2.delete(company.brand_logo_storage_key)
+      company.update!(brand_logo_variants: {})
+      expect { described_class.new(storage: r2).backfill_variants!(company) }
+        .to raise_error(described_class::InvalidLogo, /missing or corrupt/)
+    end
   end
 end

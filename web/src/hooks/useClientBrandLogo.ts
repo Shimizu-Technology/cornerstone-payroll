@@ -3,12 +3,17 @@ import { apiClient, type CompanyListItem } from '@/services/api';
 
 const logoCache = new Map<string, string>();
 const inflight = new Map<string, Promise<string | null>>();
+const latestKeyByCompany = new Map<string, string>();
 let cacheEpoch = 0;
 
 function normalizeSession(sessionKey: string | number | null | undefined): string {
   if (sessionKey === undefined) return 'default';
   if (sessionKey === null) return 'anon';
   return String(sessionKey);
+}
+
+function companyScopeFor(sessionId: string, companyId: number): string {
+  return `${sessionId}:${companyId}`;
 }
 
 function cacheKeyFor(sessionId: string, companyId: number, digest: string): string {
@@ -37,6 +42,11 @@ function evictOtherSessions(keepSessionId: string): void {
       logoCache.delete(key);
     }
   }
+  for (const scope of latestKeyByCompany.keys()) {
+    if (!scope.startsWith(prefix)) {
+      latestKeyByCompany.delete(scope);
+    }
+  }
 }
 
 export function clearClientBrandLogoCache(): void {
@@ -46,10 +56,14 @@ export function clearClientBrandLogoCache(): void {
   }
   logoCache.clear();
   inflight.clear();
+  latestKeyByCompany.clear();
 }
 
 function loadClientLogo(sessionId: string, companyId: number, digest: string): Promise<string | null> {
   const key = cacheKeyFor(sessionId, companyId, digest);
+  const companyScope = companyScopeFor(sessionId, companyId);
+  latestKeyByCompany.set(companyScope, key);
+
   const cached = logoCache.get(key);
   if (cached) return Promise.resolve(cached);
 
@@ -64,6 +78,9 @@ function loadClientLogo(sessionId: string, companyId: number, digest: string): P
     })
     .then(({ blob }) => {
       if (requestEpoch !== cacheEpoch) return null;
+      if (latestKeyByCompany.get(companyScope) !== key) return null;
+      const existing = logoCache.get(key);
+      if (existing) return existing;
       if (typeof URL.createObjectURL !== 'function') return null;
       const objectUrl = URL.createObjectURL(blob);
       evictStaleForCompany(sessionId, companyId, key);
@@ -106,7 +123,7 @@ export function useClientBrandLogo(
     ? cacheKeyFor(sessionId, companyId, digest)
     : null;
 
-  const [loaded, setLoaded] = useState<LoadedLogoState | null>(() =>
+  const [, setLoaded] = useState<LoadedLogoState | null>(() =>
     activeKey ? { key: activeKey, url: logoCache.get(activeKey) ?? null } : null,
   );
 
@@ -115,9 +132,18 @@ export function useClientBrandLogo(
   }, [sessionId]);
 
   useEffect(() => {
-    if (!activeKey || companyId == null || !digest) {
+    if (!enabled || companyId == null) {
       return undefined;
     }
+
+    const companyScope = companyScopeFor(sessionId, companyId);
+    if (!activeKey || !digest) {
+      latestKeyByCompany.delete(companyScope);
+      evictStaleForCompany(sessionId, companyId, '');
+      return undefined;
+    }
+
+    latestKeyByCompany.set(companyScope, activeKey);
 
     const cached = logoCache.get(activeKey);
     if (cached) {
@@ -134,12 +160,11 @@ export function useClientBrandLogo(
     return () => {
       cancelled = true;
     };
-  }, [activeKey, companyId, digest, sessionId]);
+  }, [activeKey, companyId, digest, enabled, sessionId]);
 
   if (!enabled || companyId == null) return null;
   if (!digest) return externalUrl;
 
   const cached = activeKey ? logoCache.get(activeKey) : undefined;
-  if (cached) return cached;
-  return loaded && loaded.key === activeKey ? loaded.url : null;
+  return cached ?? null;
 }

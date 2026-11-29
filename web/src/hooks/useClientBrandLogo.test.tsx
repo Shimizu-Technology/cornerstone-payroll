@@ -169,4 +169,41 @@ describe('useClientBrandLogo', () => {
     expect(objectUrlCount).toBe(countBefore);
     expect(screen.queryByTestId('brand-logo')).toBeNull();
   });
+
+  it('never lets a late response for an older digest of the same company revoke or evict the current logo URL', async () => {
+    const reqOld = deferred<{ blob: Blob }>();
+    const reqNew = deferred<{ blob: Blob }>();
+    getBlobMock
+      .mockReturnValueOnce(reqOld.promise)
+      .mockReturnValueOnce(reqNew.promise);
+
+    const companyOld: CompanyStub = { ...companyA, brand_logo_digest: '1111111111111111' };
+    const companyNew: CompanyStub = { ...companyA, brand_logo_digest: '2222222222222222' };
+
+    const view = render(<BrandHarness company={companyOld} sessionKey={1} />);
+    view.rerender(<BrandHarness company={companyNew} sessionKey={1} />);
+
+    // Newer digest resolves first and renders.
+    await act(async () => {
+      reqNew.resolve({ blob: new Blob(['new-logo'], { type: 'image/png' }) });
+      await reqNew.promise;
+    });
+    const currentUrl = screen.getByTestId('brand-logo').getAttribute('src');
+    expect(currentUrl).toBe('blob:logo-1');
+    const urlsBeforeLate = objectUrlCount;
+
+    // Older digest resolves late -> must NOT create an object URL, evict cache, or revoke currentUrl.
+    await act(async () => {
+      reqOld.resolve({ blob: new Blob(['old-logo'], { type: 'image/png' }) });
+      await reqOld.promise;
+    });
+    expect(revokeSpy).not.toHaveBeenCalledWith(currentUrl);
+    expect(objectUrlCount).toBe(urlsBeforeLate);
+    expect(screen.getByTestId('brand-logo').getAttribute('src')).toBe(currentUrl);
+
+    // A fresh consumer for the current digest still gets the cached live URL with no redundant fetch.
+    const secondView = render(<BrandHarness company={companyNew} sessionKey={1} />);
+    expect(secondView.getAllByTestId('brand-logo')[1].getAttribute('src')).toBe(currentUrl);
+    expect(getBlobMock).toHaveBeenCalledTimes(2);
+  });
 });

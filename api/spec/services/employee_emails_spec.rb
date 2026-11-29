@@ -234,9 +234,9 @@ RSpec.describe "Employee emails" do
       uploaded_logo!
       expect(EmployeeEmails::Brand.for(company).logo_url).to be_nil
 
-      ENV["RENDER_EXTERNAL_URL"] = "https://cornerstone-payroll-api.onrender.com/"
+      ENV["RENDER_EXTERNAL_URL"] = "https://cornerstone-payroll.onrender.com/"
       expect(EmployeeEmails::Brand.for(company).logo_url)
-        .to eq("https://cornerstone-payroll-api.onrender.com/api/v1/public/tenant_branding/logo/harborfinch/0123456789abcdef.png")
+        .to eq("https://cornerstone-payroll.onrender.com/api/v1/public/tenant_branding/logo/harborfinch/0123456789abcdef.png")
 
       ENV["EMPLOYEE_API_URL"] = "https://cornerstone-payroll-employee-api.onrender.com/"
       expect(EmployeeEmails::Brand.for(company).logo_url)
@@ -248,6 +248,22 @@ RSpec.describe "Employee emails" do
 
       allow(EmployeeLinks::AppUrl).to receive(:subdomain_live?).with(company).and_return(false)
       expect(EmployeeEmails::Brand.for(company).logo_url).to be_nil
+    end
+
+    it "allowlists the real Payroll and Employee API Render hosts in public_asset_origin_for" do
+      allow(Rails).to receive(:env).and_return(ActiveSupport::StringInquirer.new("production"))
+      build_request = lambda do |host|
+        instance_double(ActionDispatch::Request, protocol: "https://", get_header: host)
+      end
+
+      expect(described_class.public_asset_origin_for(build_request.call("cornerstone-payroll.onrender.com"), env: {}))
+        .to eq("https://cornerstone-payroll.onrender.com")
+      expect(described_class.public_asset_origin_for(build_request.call("cornerstone-payroll-employee-api.onrender.com"), env: {}))
+        .to eq("https://cornerstone-payroll-employee-api.onrender.com")
+      expect(described_class.public_asset_origin_for(build_request.call("cornerstone-payroll-api.onrender.com"), env: {}))
+        .to be_nil
+      expect(described_class.public_asset_origin_for(build_request.call("evil.example.net"), env: {}))
+        .to be_nil
     end
 
     it "accepts only a bare https origin for the API's address" do

@@ -686,5 +686,79 @@ RSpec.describe "Employee app branding and Help contacts", type: :request do
       maskable_bytes = r2.download(company_a.brand_logo_variants.fetch("maskable_512"))
       expect(Vips::Image.new_from_buffer(maskable_bytes, "").getpoint(0, 0).map(&:round)).to eq([ 0xCA, 0x34, 0x33 ])
     end
+
+    it "retries and succeeds when a concurrent logo replacement deletes the snapshotted logo before download" do
+      post client_path("/logo"), params: { file: logo_upload(png_logo(width: 200, height: 100)) }, headers: headers_for(company_a)
+      expect(response).to have_http_status(:ok)
+      company_a.reload
+      logo_a_key = company_a.brand_logo_storage_key
+      logo_a_variants = company_a.brand_logo_variants
+
+      replaced = false
+      logo_b_key = nil
+      allow_any_instance_of(TenantLogoStorageService).to receive(:download).and_wrap_original do |original, target_company|
+        if !replaced && target_company.brand_logo_storage_key == logo_a_key
+          replaced = true
+          fresh = Company.find(company_a.id)
+          stored_b = TenantLogoStorageService.new.store!(company: fresh, file: logo_upload(png_logo(width: 140, height: 140)))
+          logo_b_key = stored_b[:brand_logo_storage_key]
+          Company.where(id: company_a.id).update_all(
+            brand_logo_storage_key: stored_b[:brand_logo_storage_key],
+            brand_logo_content_type: stored_b[:brand_logo_content_type],
+            brand_logo_sha256: stored_b[:brand_logo_sha256],
+            brand_logo_byte_size: stored_b[:brand_logo_byte_size],
+            brand_logo_variants: stored_b[:brand_logo_variants]
+          )
+          TenantLogoStorageService.new.delete_logo_objects(logo_a_key, logo_a_variants)
+        end
+        original.call(target_company)
+      end
+
+      patch client_path("/branding"), params: { branding: { primary_color: "#ca3433" } },
+        headers: headers_for(company_a), as: :json
+      expect(response).to have_http_status(:ok)
+
+      company_a.reload
+      expect(company_a.branding["primary_color"]).to eq("#ca3433")
+      expect(company_a.brand_logo_storage_key).to eq(logo_b_key)
+      expect(company_a.brand_logo_maskable_bg).to eq("#ca3433")
+      maskable_bytes = r2.download(company_a.brand_logo_variants.fetch("maskable_512"))
+      expect(Vips::Image.new_from_buffer(maskable_bytes, "").getpoint(0, 0).map(&:round)).to eq([ 0xCA, 0x34, 0x33 ])
+    end
+
+    it "regenerates a complete current-version variant set on color edit after an encoder version bump" do
+      enable_subdomain(company_a)
+      post client_path("/logo"), params: { file: logo_upload(png_logo(width: 200, height: 100)) }, headers: headers_for(company_a)
+      expect(response).to have_http_status(:ok)
+      company_a.reload
+      old_variant_keys = company_a.brand_logo_variant_keys
+      digest = company_a.brand_logo_digest
+      expect(company_a.brand_logo_variant_version).to eq("v1")
+
+      stub_const("Company::BRAND_LOGO_VARIANT_VERSION", "v2")
+
+      patch client_path("/branding"), params: { branding: { primary_color: "#ca3433" } },
+        headers: headers_for(company_a), as: :json
+      expect(response).to have_http_status(:ok)
+
+      company_a.reload
+      expect(company_a.brand_logo_variant_version).to eq("v2")
+      expect(company_a.brand_logo_maskable_bg).to eq("#ca3433")
+      Company::BRAND_LOGO_VARIANTS.each do |variant|
+        vkey = company_a.brand_logo_variants.fetch(variant)
+        expect(vkey).to include("-v2-")
+        expect(r2.exists?(vkey)).to be(true)
+      end
+      old_variant_keys.each do |old_key|
+        expect(r2.exists?(old_key)).to be(false)
+      end
+
+      get "/api/v1/public/tenant_branding/icons/example-grill/v2-#{digest}-ca3433-maskable-512.png"
+      expect(response).to have_http_status(:ok)
+      get "/api/v1/public/tenant_branding/icons/example-grill/v1-#{digest}-ca3433-maskable-512.png"
+      expect(response).to have_http_status(:not_found)
+      get "/api/v1/public/tenant_branding/icons/example-grill/v1-#{digest}-214f44-maskable-512.png"
+      expect(response).to have_http_status(:not_found)
+    end
   end
 end
