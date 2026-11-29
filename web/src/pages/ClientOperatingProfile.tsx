@@ -155,7 +155,7 @@ function SettingControl({ field, value, editable, locked, onChange }: {
   );
 }
 
-function readinessWarnings(values: Settings, connectedSourceActive: boolean) {
+function readinessWarnings(values: Settings, connectedSourceActive: boolean, enabledFormats?: string[]) {
   const warnings: string[] = [];
   if (values.offering === 'workforce_suite' && values.hours_source !== 'connected_app') {
     warnings.push('Workforce suite expects a connected app as the hours source.');
@@ -166,8 +166,13 @@ function readinessWarnings(values: Settings, connectedSourceActive: boolean) {
   if (values.offering === 'payroll_portals' && !values.client_portal_enabled) {
     warnings.push('Payroll portals is selected with the client portal off.');
   }
-  if (values.hours_source === 'intake_adapter' && !values.intake_adapter) {
-    warnings.push('Choose the file format these payroll rules apply to.');
+  if (values.hours_source === 'intake_adapter') {
+    const format = values.intake_adapter;
+    if (!format) {
+      warnings.push('Choose the file format these payroll rules apply to.');
+    } else if (typeof format === 'string' && enabledFormats && !enabledFormats.includes(format)) {
+      warnings.push(`${settingLabel(format, 'intake_adapter')} is disabled for this client. Choose an enabled file format for these rules or enable it in Edit Client.`);
+    }
   }
   return warnings;
 }
@@ -195,7 +200,7 @@ function ProfileForm({ data, companyId, reload }: { data: OperatingProfileRespon
     const value = readValue(field, draft[field.id]);
     if (editable(field.id) && settingEdited(field, draft[field.id], baseline[field.id])) changes[field.id] = value;
   }
-  const warnings = readinessWarnings(draft, profile.connected_source_active);
+  const warnings = readinessWarnings(draft, profile.connected_source_active, profile.payroll_intake_source_types);
   const sectionOrder = [...new Set([...Object.keys(sectionLabels), ...profile.catalog.map((field) => field.section)])];
   const sections = sectionOrder.map((section) => ({
     id: section,

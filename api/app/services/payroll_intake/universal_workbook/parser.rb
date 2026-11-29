@@ -400,17 +400,24 @@ module PayrollIntake
         last_row = [ sheet.last_row.to_i, formulas.keys.map(&:first).max.to_i ].max
         ensure_sheet_row_bounds!(start_name, last_row)
         values = (1..last_row).each_with_object({}) do |row_num, acc|
-          label, value = [ 1, 2 ].map { |col| read_xlsx_cell(sheet, row_num, col, formulas, exact_numeric: false) }
-          if label.is_a?(FormulaCell) || value.is_a?(FormulaCell)
+          raw_label = read_xlsx_cell(sheet, row_num, 1, formulas, exact_numeric: false)
+          label = normalize_header(raw_label)
+          value = read_xlsx_cell(sheet, row_num, 2, formulas, exact_numeric: label == "company id")
+          if raw_label.is_a?(FormulaCell) || value.is_a?(FormulaCell)
             raise InvalidWorkbook, "A formula on #{Template::START_SHEET} has no saved result. Recalculate and save in Excel, then upload the workbook again."
           end
-          label = normalize_header(label)
           acc[label] = value if label.present?
+        end
+
+        raw_company_id = values["company id"]
+        company_id = strict_positive_integer(raw_company_id)
+        if company_id.nil? && !cell_blank?(raw_company_id)
+          raise InvalidWorkbook, "Company ID must be a positive whole number on #{Template::START_SHEET}. Download a fresh template for this payroll."
         end
 
         {
           schema_version: values["schema version"].to_s.strip.presence,
-          company_id: strict_positive_integer(values["company id"]),
+          company_id: company_id,
           company_name: values["company"].to_s.strip.presence,
           period_start: parse_date(values["pay period start"]),
           period_end: parse_date(values["pay period end"]),

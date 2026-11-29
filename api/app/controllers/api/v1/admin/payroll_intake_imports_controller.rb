@@ -117,7 +117,7 @@ module Api
           render json: { error: e.message }, status: :unprocessable_entity
         rescue StandardError => e
           Rails.logger.error("Payroll intake apply failed: #{e.class}: #{e.message}")
-          render json: { error: "Payroll intake apply failed. #{e.message}" }, status: :unprocessable_entity
+          render json: { error: "We couldn’t apply this payroll import. Try again or contact support." }, status: :unprocessable_entity
         end
 
         # GET /api/v1/admin/pay_periods/:pay_period_id/payroll_intake_imports/:id/documents/:document_id/download

@@ -22,7 +22,7 @@ const catalog: CatalogEntry[] = [
   { ...baseEntry, requires: [], id: 'offering', label: 'Service offering', default: 'payroll_service', allowed: ['payroll_service', 'workforce_suite'] },
   { ...baseEntry, requires: [], id: 'hours_source', label: 'Hours source', default: 'manual', allowed: ['manual', 'connected_app', 'intake_adapter'] },
   { ...baseEntry, requires: ['hours_source=intake_adapter'], id: 'intake_adapter', label: 'Intake adapter',
-    type: 'nullable_enum', default: null, allowed: ['mosa_revel'] },
+    type: 'nullable_enum', default: null, allowed: ['mosa_revel', 'cornerstone_workbook'] },
   { ...baseEntry, requires: ['hours_source=intake_adapter'], id: 'intake.required_sources', label: 'Required intake sources',
     section: 'intake', storage: 'option', type: 'nullable_string_array', default: null, allowed: null },
   { ...baseEntry, requires: ['client_portal_enabled'], id: 'client_portal.employee_lifecycle_mode',
@@ -73,6 +73,24 @@ beforeEach(() => {
 afterEach(cleanup);
 
 describe('Client operating profile editor', () => {
+  it('warns when the saved rules use a disabled format and clears the warning for an enabled format', async () => {
+    const revelVersion = { ...version, hours_source: 'intake_adapter', intake_adapter: 'mosa_revel' };
+    vi.mocked(operatingProfileApi.get).mockResolvedValue({
+      ...fixture,
+      history: [revelVersion],
+      effective: revelVersion,
+      payroll_intake_source_types: ['cornerstone_workbook'],
+    });
+    open();
+
+    const warning = /Revel hours \+ change workbook is disabled for this client/;
+    expect(await screen.findByText(warning)).toBeTruthy();
+    expect(screen.getByRole('link', { name: 'Edit Client' }).getAttribute('href')).toBe('/settings/clients?edit=34');
+
+    await userEvent.selectOptions(screen.getByRole('combobox', { name: 'Intake adapter' }), 'cornerstone_workbook');
+    expect(screen.queryByText(warning)).toBeNull();
+  });
+
   it('submits only changed settings with the lock token and displays the saved version', async () => {
     const saved = { ...version, id: 10, version: 2, effective_on: '2026-11-16', options: { tips: { default: 'already_paid_out' } } };
     vi.mocked(operatingProfileApi.update).mockResolvedValue({ ...fixture, history: [saved, version], effective: saved, lock_version: 1, saved });

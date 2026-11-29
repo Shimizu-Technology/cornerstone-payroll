@@ -698,7 +698,7 @@ RSpec.describe "Track C B8-B9: Cornerstone universal workbook, merged apply path
   end
 
   describe "XLSX formula results, Float-free BigDecimal reading, and precision bounds" do
-    def inject_xlsx_formulas(base_bytes, replacement, type: nil)
+    def inject_xlsx_formulas(base_bytes, replacement, type: nil, sheet_path: "xl/worksheets/sheet2.xml", cell_ref: "C2")
       source_tmp = Tempfile.new([ "formula-src", ".xlsx" ])
       source_tmp.binmode
       source_tmp.write(base_bytes)
@@ -711,10 +711,10 @@ RSpec.describe "Track C B8-B9: Cornerstone universal workbook, merged apply path
         Zip::File.open(source_tmp.path) do |zip|
           zip.each do |entry|
             content = entry.get_input_stream.read
-            if entry.name == "xl/worksheets/sheet2.xml"
+            if entry.name == sheet_path
               doc = Nokogiri::XML(content)
-              cell = doc.at_xpath("//*[local-name()='c'][@r='C2']")
-              cell["t"] = type if type
+              cell = doc.at_xpath("//*[local-name()='c'][@r=$ref]", nil, { "ref" => cell_ref })
+              type ? cell["t"] = type : cell.remove_attribute("t")
               cell.inner_html = replacement
               content = doc.to_xml
             end
@@ -725,6 +725,36 @@ RSpec.describe "Track C B8-B9: Cornerstone universal workbook, merged apply path
       end
       (@tempfiles ||= []) << out_tmp
       File.binread(out_tmp.path)
+    end
+
+    [ nil, "n" ].each do |type|
+      it "checks the client for a decimal Company ID with #{type ? 'an explicit numeric type' : 'no cell type'}" do
+        base_xlsx = build_xlsx_bytes(rows: [ [ employee_01.id, "Employee 01", 40, 35 ] ])
+        parser = PayrollIntake::UniversalWorkbook::Parser
+        foreign_id = company.id == 99 ? 100 : 99
+        [ foreign_id, company.id ].each do |id|
+          bytes = inject_xlsx_formulas(base_xlsx, "<f>#{id}.0</f><v>#{id}.0</v>", type: type,
+            sheet_path: "xl/worksheets/sheet1.xml", cell_ref: "B3")
+          upload = upload_for("company-id.xlsx", bytes, xlsx_mime)
+          if id == company.id
+            expect(parser.parse_file(upload, company: company, pay_period: pay_period).dig(:metadata, :company_id)).to eq(id)
+          else
+            expect { parser.parse_file(upload, company: company, pay_period: pay_period) }
+              .to raise_error(parser::InvalidWorkbook, /belongs to another client/)
+          end
+        end
+      end
+    end
+
+    it "rejects a nonblank Company ID that is not a positive integer" do
+      base_xlsx = build_xlsx_bytes(rows: [ [ employee_01.id, "Employee 01", 40, 35 ] ])
+      bytes = inject_xlsx_formulas(base_xlsx, "<f>99.5</f><v>99.5</v>", type: "n",
+        sheet_path: "xl/worksheets/sheet1.xml", cell_ref: "B3")
+      parser = PayrollIntake::UniversalWorkbook::Parser
+      upload = upload_for("company-id.xlsx", bytes, xlsx_mime)
+
+      expect { parser.parse_file(upload, company: company, pay_period: pay_period) }
+        .to raise_error(parser::InvalidWorkbook, /Company ID must be a positive whole number/)
     end
 
     it "uses cached XLSX results and reports missing or error-valued caches" do

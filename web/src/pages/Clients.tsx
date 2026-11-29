@@ -754,9 +754,7 @@ export function Clients() {
       } else {
         await companiesApi.create(form);
       }
-      setShowForm(false);
-      setEditingId(null);
-      setForm({ ...emptyForm });
+      handleCancel();
       await load();
       refreshCompanies();
     } catch (err) {

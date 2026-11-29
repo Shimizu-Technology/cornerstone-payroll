@@ -773,7 +773,7 @@ class PayrollItem < ApplicationRecord
   def deduction_review_warnings
     warnings = []
     if missing_source_hours? && hours_worked.to_d.zero? && overtime_hours.to_d.zero?
-      warnings << "No Revel hours — enter hours from MoSa's email before calculating."
+      warnings << "No Revel hours. Enter the hours from the client before calculating."
     end
     shortfall = (requested_loan_deduction - loan_deduction.to_d).round(2)
     if shortfall.positive?

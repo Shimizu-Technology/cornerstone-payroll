@@ -88,6 +88,7 @@ module Api
             offering_presets: OperatingProfileCatalog::OFFERING_PRESETS,
             locked_keys: OperatingProfileCatalog.locked_keys,
             connected_source_active: @target_company.time_tracking_sources.active.where(source_type: "aire_services").exists?,
+            payroll_intake_source_types: @target_company.payroll_intake_source_types,
             editable_keys: OperatingProfileCatalog.editable_keys_for(user: current_user, company: @target_company),
             employee_lifecycle_preflight: lifecycle_mode_locked? ? nil : ClientOperatingProfiles::LifecycleModePreflight.summary_for(@target_company, as_of: as_of)
           }

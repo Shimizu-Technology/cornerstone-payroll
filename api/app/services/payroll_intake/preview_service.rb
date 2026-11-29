@@ -40,7 +40,7 @@ module PayrollIntake
 
     def initialize(pay_period:, source_type:, pasted_text: nil, files: [], actor: nil, storage: nil,
                    supersedes_package_id: nil, supersession_reason: nil, portal_documents: [], portal_submission: nil,
-                   carry_forward: false, remove_roles: [])
+                   allow_disabled_retained_source: false, carry_forward: false, remove_roles: [])
       @pay_period = pay_period
       @company = pay_period.company
       @source_type = source_type.to_s
@@ -48,6 +48,7 @@ module PayrollIntake
       @files = Array(files).compact
       @portal_documents = portal_documents
       @portal_submission = portal_submission
+      @allow_disabled_retained_source = allow_disabled_retained_source
       @actor = actor
       @storage = storage
       @supersedes_package_id = supersedes_package_id.to_s.strip.presence
@@ -67,7 +68,9 @@ module PayrollIntake
       unless deterministic_adapter? || (adapter_class.respond_to?(:ai_extraction_instructions) && adapter_class.respond_to?(:ai_extraction_schema))
         raise ArgumentError, "Payroll intake adapter is missing extraction configuration"
       end
-      raise ArgumentError, "Payroll intake source is not enabled for this company" unless company.payroll_intake_source_enabled?(source_type)
+      unless company.payroll_intake_source_enabled?(source_type) || (@allow_disabled_retained_source && @portal_submission.present?)
+        raise ArgumentError, "Payroll intake source is not enabled for this company"
+      end
       raise ArgumentError, "Paste text or upload at least one source file" if pasted_text.blank? && files.empty? && !@carry_forward
 
       capture_workweek_evidence!

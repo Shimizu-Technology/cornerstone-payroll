@@ -369,7 +369,7 @@ export function PayRunEmployeeResults({
                               if (isSalary) {
                                 if (!payPeriod.includes_base_salary) return <span className="font-medium text-primary-700">Excluded from this run</span>;
                                 const override = item.salary_override ? toNumber(item.salary_override) : 0;
-                                if (override > 0) return <span className="text-indigo-600" title={isWorkbookPay ? "MoSa change workbook pay for this period" : "Salary override"}>{formatCurrency(override)}/period</span>;
+                                if (override > 0) return <span className="text-indigo-600" title={isWorkbookPay ? "Change workbook pay for this period" : "Salary override"}>{formatCurrency(override)}/period</span>;
                                 if (empRecord?.salary_type === 'variable') return <span className="text-indigo-600 font-medium">Variable</span>;
                                 const payRate = toNumber(item.pay_rate);
                                 const isPerPeriod = empRecord?.salary_type === 'per_period';
