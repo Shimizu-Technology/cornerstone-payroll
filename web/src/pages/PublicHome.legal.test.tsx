@@ -46,7 +46,7 @@ describe('PublicHome', () => {
     }
   });
 
-  it('uses contact-style prospect CTAs without product screenshots or walkthrough showcases', async () => {
+  it('uses contact-style prospect CTAs with only the masked employee app phone image', async () => {
     const { PublicHome } = await import('./PublicHome');
     const { container } = render(<MemoryRouter><PublicHome /></MemoryRouter>);
 
@@ -60,10 +60,33 @@ describe('PublicHome', () => {
       'mailto:hello@shimizu-technology.com',
     );
 
-    expect(container.querySelectorAll('img').length).toBe(0);
+    const images = container.querySelectorAll('img');
+    expect(images.length).toBe(1);
+
+    const clientPortalSection = container.querySelector('#client-portal');
+    expect(clientPortalSection).not.toBeNull();
+    expect(clientPortalSection!.querySelectorAll('img').length).toBe(0);
+
+    const employeeSection = container.querySelector('#employee-app');
+    expect(employeeSection).not.toBeNull();
+    const employeeImages = employeeSection!.querySelectorAll('img');
+    expect(employeeImages.length).toBe(1);
+
+    const phoneImg = employeeImages[0];
+    expect(phoneImg.getAttribute('loading')).toBe('lazy');
+    expect(phoneImg.getAttribute('width')).toBe('640');
+    expect(phoneImg.getAttribute('height')).toBe('1336');
+    expect(phoneImg.getAttribute('alt')).toContain('Demo data · all names fictional');
+
+    expect(within(employeeSection as HTMLElement).getByText('Demo data · all names fictional')).toBeTruthy();
+    expect(
+      within(employeeSection as HTMLElement).getByText(
+        /Employees see their pay on their phone, amounts hidden until tapped/i,
+      ),
+    ).toBeTruthy();
+
     expect(screen.queryByRole('tablist')).toBeNull();
     expect(screen.queryByText(/See how it works/i)).toBeNull();
-    expect(screen.queryByText(/Demo data/i)).toBeNull();
 
     const text = container.textContent ?? '';
     expect(text).toContain('Employees do not sign in on this page.');

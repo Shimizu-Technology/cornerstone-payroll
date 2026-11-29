@@ -18,6 +18,7 @@ import {
   Users2,
 } from 'lucide-react';
 import { Link } from 'react-router';
+import employeeAppHomeImg from '@/assets/home/employee-app-home-masked.webp';
 import { useAuth } from '@/contexts/AuthContext';
 
 const guamPayrollScope = [
@@ -338,8 +339,8 @@ export function PublicHome(): ReactElement {
           id="employee-app"
           className="border-y border-neutral-900/10 bg-[#f8f6f1] px-5 py-14 sm:px-6 sm:py-20 lg:px-8"
         >
-          <div className="mx-auto grid max-w-7xl items-start gap-10 lg:grid-cols-[minmax(0,1.1fr)_minmax(0,0.9fr)] lg:gap-14">
-            <div>
+          <div className="mx-auto grid max-w-7xl gap-8 lg:grid-cols-[minmax(0,1.2fr)_minmax(290px,340px)] lg:grid-rows-[auto_1fr] lg:items-start lg:gap-x-14 lg:gap-y-8">
+            <div className="lg:col-start-1 lg:row-start-1">
               <p className="inline-flex items-center gap-2 text-xs font-extrabold uppercase tracking-[0.14em] text-primary-700">
                 <Smartphone className="h-4 w-4" aria-hidden="true" />
                 Employee app
@@ -367,7 +368,33 @@ export function PublicHome(): ReactElement {
               </ul>
             </div>
 
-            <div className="overflow-hidden rounded-3xl border border-neutral-900/10 bg-white shadow-sm">
+            <figure className="mx-auto w-full max-w-[236px] sm:max-w-[272px] lg:col-start-2 lg:row-start-1 lg:row-span-2 lg:max-w-[310px] lg:self-center">
+              <div className="rounded-[2.4rem] border border-primary-950/15 bg-[#121c2d] p-2.5 shadow-[0_24px_48px_-16px_rgba(15,37,72,0.24)] ring-1 ring-white/10">
+                <div className="mx-auto mb-2 h-1 w-11 rounded-full bg-white/18" aria-hidden="true" />
+                <div className="overflow-hidden rounded-[1.75rem] bg-white ring-1 ring-black/5">
+                  <img
+                    src={employeeAppHomeImg}
+                    width={640}
+                    height={1336}
+                    loading="lazy"
+                    decoding="async"
+                    alt="Harbor Finch Employee App phone home screen showing next payday and latest pay with dollar amounts hidden until tapped, View pay stub button, and bottom navigation for Home, Pay, Tax forms, My info, and Help (Demo data · all names fictional)."
+                    className="block h-auto w-full"
+                  />
+                </div>
+                <div className="mx-auto mt-2 h-1 w-16 rounded-full bg-white/15" aria-hidden="true" />
+              </div>
+              <figcaption className="mt-3.5 text-center">
+                <p className="text-xs font-medium leading-5 text-neutral-700">
+                  Employees see their pay on their phone, amounts hidden until tapped.
+                </p>
+                <p className="mt-1.5 inline-flex items-center rounded-full border border-neutral-900/10 bg-white/90 px-2.5 py-0.5 text-[11px] font-semibold text-neutral-700">
+                  Demo data · all names fictional
+                </p>
+              </figcaption>
+            </figure>
+
+            <div className="overflow-hidden rounded-3xl border border-neutral-900/10 bg-white shadow-sm lg:col-start-1 lg:row-start-2 lg:self-start">
               <div className="bg-primary-900 px-6 py-5 text-white">
                 <div className="flex items-center gap-3">
                   <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-white/12 text-accent-200">
