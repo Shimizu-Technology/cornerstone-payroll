@@ -14,6 +14,8 @@ class EmployeePayrollField < ApplicationRecord
   validate :date_range_is_valid
   validate :loan_matches_assignment
 
+  validate :supported_pretax_assignment
+
   scope :active, -> { where(active: true) }
   scope :effective_on, ->(date) {
     where("start_date IS NULL OR start_date <= ?", date)
@@ -32,6 +34,13 @@ class EmployeePayrollField < ApplicationRecord
   end
 
   private
+
+  def supported_pretax_assignment
+    return unless active? && payroll_field_definition&.section_125?
+    return unless new_record? || will_save_change_to_active? || will_save_change_to_payroll_field_definition_id?
+
+    errors.add(:base, Section125Configuration::MESSAGE)
+  end
 
   def field_belongs_to_employee_company
     return if employee.blank? || payroll_field_definition.blank?

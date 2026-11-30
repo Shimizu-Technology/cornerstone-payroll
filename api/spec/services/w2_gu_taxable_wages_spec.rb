@@ -12,7 +12,7 @@ RSpec.describe W2GuAggregator, "year-end taxable wages" do
   end
 
   def health_deduction(item, amount)
-    type = company.deduction_types.create!(name: "Section 125 health", category: "pre_tax", sub_category: "insurance")
+    type = persist_legacy_configuration(DeductionType, company: company, name: "Section 125 health", category: "pre_tax", sub_category: "insurance")
     item.payroll_item_deductions.create!(deduction_type: type, label: type.name, category: "pre_tax", amount: amount)
   end
 
@@ -45,10 +45,10 @@ RSpec.describe W2GuAggregator, "year-end taxable wages" do
 
   it "counts a flexible health field and its itemized mirror once, including saved pre-tax adjustments" do
     item = item_for(gross_pay: 1000, payroll_adjustments: [ { label: "Section 125 dental", amount: 25, treatment: "pre_tax_deduction" } ])
-    field = create(:payroll_field_definition, company: company, name: "Section 125 health", kind: "deduction",
+    field = persist_legacy_configuration(PayrollFieldDefinition, company: company, name: "Section 125 health", kind: "deduction",
       tax_treatment: "pre_tax_deduction", category: "benefit")
     create(:payroll_item_field_entry, payroll_item: item, payroll_field_definition: field, amount: 100)
-    type = company.deduction_types.create!(name: "Payroll Field: Section 125 health", category: "pre_tax", sub_category: "insurance")
+    type = persist_legacy_configuration(DeductionType, company: company, name: "Payroll Field: Section 125 health", category: "pre_tax", sub_category: "insurance")
     item.payroll_item_deductions.create!(deduction_type: type, label: field.name, category: "pre_tax", amount: 100)
     expect(row).to include(box1_wages_tips_other_comp: 875, box3_social_security_wages: 875, box5_medicare_wages_tips: 875)
   end

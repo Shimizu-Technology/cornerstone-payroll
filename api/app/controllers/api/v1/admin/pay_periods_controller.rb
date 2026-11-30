@@ -20,13 +20,13 @@ module Api
                       :create_correction_run, :refresh_setup, :generate_fit_check,
                       :corrective_paychecks, :adopt_confirmed_workweek, :connect_corrected_hours
         before_action :set_pay_period, only: [
-          :show, :update, :destroy, :run_payroll, :adopt_confirmed_workweek, :approve, :unapprove, :commit,
+          :show, :review_wage_warning, :update, :destroy, :run_payroll, :adopt_confirmed_workweek, :approve, :unapprove, :commit,
           :promoted_payment_preview, :prepare_promoted_payment,
           :correct_pay_date, :void, :create_correction_run, :reopen_unpaid, :refresh_setup, :correction_preflight, :correction_history, :generate_fit_check, :complete_rollback_review,
           :corrective_paycheck_preview, :corrective_paychecks, :supplemental_pay_periods,
           :comparison, :payroll_field_inputs, :client_review, :record_client_approval, :override_client_approval, :corrected_hours, :connect_corrected_hours
         ]
-        around_action :with_financial_pay_period_lock, only: [ :update, :destroy, :run_payroll, :refresh_setup, :generate_fit_check ]
+        around_action :with_financial_pay_period_lock, only: [ :review_wage_warning, :update, :destroy, :run_payroll, :refresh_setup, :generate_fit_check ]
 
         # GET /api/v1/admin/pay_periods
         def index
@@ -60,6 +60,30 @@ module Api
           render json: {
             pay_period: pay_period_json(@pay_period, include_items: true)
           }
+        end
+
+        def review_wage_warning
+          reason = params[:reason].is_a?(String) ? params[:reason].strip : ""
+          unless reason.present? && reason.length <= 1_000
+            return render json: { error: "Enter a review reason of 1 to 1,000 characters." }, status: :unprocessable_entity
+          end
+
+          warnings = wage_warnings_for(@pay_period)
+          warning = warnings.find { |entry| entry.fetch(:key) == params[:warning_key] }
+          unless warning
+            return render json: { error: "This warning has changed. Reload payroll and review the current warning." }, status: :conflict
+          end
+
+          unless warning[:review]
+            log = AuditLog.record!(
+              user: current_user, company_id: @pay_period.company_id,
+              action: PayrollWageWarnings::REVIEW_ACTION, record_type: "pay_periods", record_id: @pay_period.id,
+              metadata: { warning_key: warning.fetch(:key), warning_code: warning.fetch(:code), reason: reason }
+            )
+            warnings = PayrollWageWarnings.new(@pay_period).warnings(audit_logs: [ *pay_period_audit_logs(@pay_period), log ])
+          end
+
+          render json: { wage_warnings: warnings }
         end
 
         def corrected_hours
@@ -1439,6 +1463,10 @@ module Api
             subject_id: rollback_ids, action: %w[void_pay_period reopen_unpaid])
         end
 
+        def wage_warnings_for(pay_period)
+          PayrollWageWarnings.new(pay_period).warnings(audit_logs: pay_period_audit_logs(pay_period))
+        end
+
         def pay_period_json(pay_period, include_items: false, list: false)
           agg = pay_period_aggregates(pay_period)
           lifecycle = pay_period_lifecycle_summary(pay_period)
@@ -1473,6 +1501,7 @@ module Api
             company_workweek_id: pay_period.company_workweek_id,
             compliance_warnings: pay_period.compliance_warnings(fica_review_note: fica_review_note),
             compensation_warnings: pay_period.mid_period_compensation_warnings,
+            wage_warnings: list ? nil : wage_warnings_for(pay_period),
             annual_fica_review_note: fica_review_note,
             annual_fica_review: fica_review,
             annual_fica_review_path: (annual_fica_review_path(pay_period) if fica_review),

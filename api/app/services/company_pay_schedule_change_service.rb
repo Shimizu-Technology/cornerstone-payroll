@@ -33,6 +33,7 @@ class CompanyPayScheduleChangeService
       current_workweek = @company.company_workweeks.find_by(ends_on: nil)
       validate_no_queued_configuration!(current_schedule, current_workweek)
       validate_effective_date!(current_schedule, current_workweek)
+      validate_published_calendars!
 
       close_record!(current_schedule)
       close_record!(current_workweek)
@@ -81,6 +82,17 @@ class CompanyPayScheduleChangeService
     return if latest_effective_on.blank? || @effective_on > latest_effective_on
 
     raise ChangeError, "Effective date must be after the current configuration's effective date (#{latest_effective_on})"
+  end
+
+  def validate_published_calendars!
+    # Publishers lock the payroll period before creating a publication.
+    period_ids = @company.pay_periods.where(cycle: "regular", run_purpose: "regular", end_date: @effective_on..)
+                         .order(:id).lock.pluck(:id)
+    last_published_end = AirePayrollCalendarPublication.joins(aire_payroll_calendar_period: :pay_period)
+      .where(pay_periods: { id: period_ids, company_id: @company.id }).maximum("pay_periods.end_date")
+    return unless last_published_end
+
+    raise ChangeError, "Choose an effective date after the last published payroll period ends (#{last_published_end})."
   end
 
   def close_record!(record)

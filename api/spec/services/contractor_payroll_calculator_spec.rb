@@ -178,7 +178,7 @@ RSpec.describe ContractorPayrollCalculator do
   end
 
   it "itemizes payroll field deductions when the field label collides with another deduction type category" do
-    DeductionType.create!(
+    persist_legacy_configuration(DeductionType,
       company: company,
       name: "Health Insurance",
       category: "pre_tax",
@@ -206,7 +206,7 @@ RSpec.describe ContractorPayrollCalculator do
   end
 
   it "uses a collision-safe payroll field deduction type name when a legacy type already owns the generated name" do
-    DeductionType.create!(
+    persist_legacy_configuration(DeductionType,
       company: company,
       name: "Payroll Field: Health Insurance (Post Tax)",
       category: "pre_tax",

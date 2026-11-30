@@ -43,6 +43,16 @@ RSpec.describe "Api::V1::Admin::PayrollFields", type: :request do
       expect(PayrollFieldDefinition.where(name: "Unauthorized Field")).to exist
     end
 
+    it "refuses pre-tax cafeteria configuration with an actionable explanation" do
+      post "/api/v1/admin/payroll_fields", params: {
+        payroll_field: { name: "Cafeteria Plan", kind: "deduction", tax_treatment: "pre_tax_deduction", category: "benefit" }
+      }
+
+      expect(response).to have_http_status(:unprocessable_content)
+      expect(response.parsed_body.fetch("errors")).to include(Section125Configuration::MESSAGE)
+      expect(company.payroll_field_definitions.where(name: "Cafeteria Plan")).not_to exist
+    end
+
     it "creates a company-scoped payroll field" do
       post "/api/v1/admin/payroll_fields", params: {
         payroll_field: {

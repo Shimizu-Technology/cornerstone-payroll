@@ -6,6 +6,7 @@ class CompanyPaySchedule < ApplicationRecord
   PAY_DATE_RULES = %w[manual days_after_period_end semimonthly_15th_and_month_end].freeze
   SOURCES = %w[operator_confirmed production_inferred legacy_system_default].freeze
   CONFIRMATION_STATUSES = %w[confirmed needs_confirmation].freeze
+  MAX_PAY_DATE_OFFSET_DAYS = 7
   PAYROLL_CUTOFF_DAYS_BEFORE = 7
   TIME_TRACKING_CUTOFF_RULES = %w[before_pay_date after_previous_regular_payday].freeze
 
@@ -36,6 +37,7 @@ class CompanyPaySchedule < ApplicationRecord
   validate :automatic_period_rule_has_weekday
   validate :biweekly_rule_has_aligned_anchor
   validate :automatic_pay_date_rule_has_offset
+  validate :new_pay_date_configuration_is_supported
   validate :fixed_semimonthly_paydays_require_semimonthly_periods
 
   scope :effective_on, ->(date) {
@@ -66,6 +68,16 @@ class CompanyPaySchedule < ApplicationRecord
   end
 
   private
+
+  def new_pay_date_configuration_is_supported
+    if pay_date_rule == "semimonthly_15th_and_month_end" && (new_record? || will_save_change_to_pay_date_rule?)
+      errors.add(:pay_date_rule, "cannot use the legacy 15th/month-end preset. Choose a different pay-date rule.")
+    end
+    return unless pay_date_offset_days.to_i > MAX_PAY_DATE_OFFSET_DAYS
+    return unless new_record? || will_save_change_to_pay_date_rule? || will_save_change_to_pay_date_offset_days?
+
+    errors.add(:pay_date_offset_days, "must be at most #{MAX_PAY_DATE_OFFSET_DAYS} days after period end")
+  end
 
   def fixed_semimonthly_paydays_require_semimonthly_periods
     return unless pay_date_rule == "semimonthly_15th_and_month_end"

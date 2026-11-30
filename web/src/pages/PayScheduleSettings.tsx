@@ -1,6 +1,7 @@
 import { useFeedbackState, ActionFeedback } from '@/components/ui/action-feedback';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { AlertTriangle, CalendarClock, CheckCircle2, History, Scale } from 'lucide-react';
+import { MAX_PAY_DATE_OFFSET_DAYS } from '@/components/payroll/PaydayTimingWarning';
 import { Header } from '@/components/layout/Header';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -145,6 +146,16 @@ export function PayScheduleSettings() {
       setError(`The biweekly anchor must fall on ${WEEKDAYS[form.period_start_weekday]}.`);
       return;
     }
+    if (form.pay_date_rule === 'semimonthly_15th_and_month_end') {
+      setError('Choose a different pay-date rule for the new schedule. The current legacy schedule can continue until the change takes effect.');
+      return;
+    }
+    if (form.pay_date_rule === 'days_after_period_end' && (
+      !Number.isInteger(form.pay_date_offset_days) || form.pay_date_offset_days < 0 || form.pay_date_offset_days > MAX_PAY_DATE_OFFSET_DAYS
+    )) {
+      setError(`Choose between zero and ${MAX_PAY_DATE_OFFSET_DAYS} calendar days after the period ends.`);
+      return;
+    }
     if (form.payroll_cutoff_days_before !== 7) {
       setError('Payroll cutoff must be seven calendar days before the pay date.');
       return;
@@ -231,8 +242,8 @@ export function PayScheduleSettings() {
               <div className="space-y-2"><Label htmlFor="period-rule">Period boundary rule</Label><Select id="period-rule" value={form.period_rule} onChange={(event) => setForm({ ...form, period_rule: event.target.value as FormState['period_rule'] })}><option value="manual">Manual dates</option><option value="weekly">Weekly</option><option value="biweekly">Biweekly</option><option value="semimonthly">1st–15th / 16th–month end</option></Select></div>
               {(form.period_rule === 'weekly' || form.period_rule === 'biweekly') && <div className="space-y-2"><Label htmlFor="period-weekday">Period starts on</Label><Select id="period-weekday" value={form.period_start_weekday} onChange={(event) => setForm({ ...form, period_start_weekday: Number(event.target.value) })}>{WEEKDAYS.map((day, index) => <option key={day} value={index}>{day}</option>)}</Select></div>}
               {form.period_rule === 'biweekly' && <div className="space-y-2 sm:col-span-2"><Label htmlFor="period-anchor">Known period start date</Label><Input id="period-anchor" type="date" required value={form.period_anchor_date} onChange={(event) => setForm({ ...form, period_anchor_date: event.target.value })} /><p className="text-xs leading-5 text-neutral-500">Use the first day of any confirmed two-week pay period. This anchors which alternating week begins each cycle.</p></div>}
-              <div className="space-y-2"><Label htmlFor="pay-date-rule">Pay-date rule</Label><Select id="pay-date-rule" value={form.pay_date_rule} onChange={(event) => setForm({ ...form, pay_date_rule: event.target.value as FormState['pay_date_rule'] })}><option value="manual">Manual pay date</option><option value="days_after_period_end">Days after period ends</option><option value="semimonthly_15th_and_month_end" disabled={form.frequency !== 'semimonthly' || form.period_rule !== 'semimonthly'}>15th and month end (fixed scheduled dates)</option></Select></div>
-              {form.pay_date_rule === 'days_after_period_end' && <div className="space-y-2"><Label htmlFor="pay-date-offset">Days after period end</Label><NumericInput id="pay-date-offset" inputMode="numeric" min={0} value={form.pay_date_offset_days} restoreOnEmpty onValueChange={(days) => setForm({ ...form, pay_date_offset_days: days ?? form.pay_date_offset_days })} /></div>}
+              <div className="space-y-2"><Label htmlFor="pay-date-rule">Pay-date rule</Label><Select id="pay-date-rule" value={form.pay_date_rule} onChange={(event) => setForm({ ...form, pay_date_rule: event.target.value as FormState['pay_date_rule'] })}><option value="manual">Manual pay date</option><option value="days_after_period_end">Days after period ends</option>{current?.pay_schedule.pay_date_rule === 'semimonthly_15th_and_month_end' && <option value="semimonthly_15th_and_month_end" disabled>15th and month end (current legacy rule)</option>}</Select></div>
+              {form.pay_date_rule === 'days_after_period_end' && <div className="space-y-2"><Label htmlFor="pay-date-offset">Days after period end</Label><NumericInput id="pay-date-offset" inputMode="numeric" min={0} value={form.pay_date_offset_days} restoreOnEmpty onValueChange={(days) => setForm({ ...form, pay_date_offset_days: days ?? form.pay_date_offset_days })} /><p className="text-xs text-neutral-600">Enter 0–{MAX_PAY_DATE_OFFSET_DAYS} calendar days.</p></div>}
               <div className="space-y-2 sm:col-span-2"><Label htmlFor="time-cutoff-rule">Time-tracking lock</Label><Select id="time-cutoff-rule" value={form.time_tracking_cutoff_rule} onChange={(event) => setForm({ ...form, time_tracking_cutoff_rule: event.target.value as FormState['time_tracking_cutoff_rule'] })}><option value="before_pay_date">Before this payroll's pay date</option><option value="after_previous_regular_payday">After the previous regular payday</option></Select><p className="text-xs leading-5 text-neutral-500">The lock determines which submitted hours can enter this payroll. Adjustment runs and check delivery dates do not move it.</p></div>
               <div className="space-y-2"><Label htmlFor="time-cutoff-days">Calendar days {form.time_tracking_cutoff_rule === 'before_pay_date' ? 'before' : 'after'}</Label><NumericInput id="time-cutoff-days" inputMode="numeric" min={0} value={form.time_tracking_cutoff_days} restoreOnEmpty onValueChange={(days) => setForm({ ...form, time_tracking_cutoff_days: days ?? form.time_tracking_cutoff_days })} /></div>
               <div className="space-y-2"><Label htmlFor="cutoff-time">Lock time (Guam)</Label><Input id="cutoff-time" type="time" value={form.payroll_cutoff_time} onChange={(event) => setForm({ ...form, payroll_cutoff_time: event.target.value })} /><p className="text-xs leading-5 text-neutral-500">Cornerstone publishes this exact rule and local time to the connected time-tracking system.</p></div>

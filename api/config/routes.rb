@@ -559,6 +559,8 @@ Rails.application.routes.draw do
 
         post "payroll_job_retry", to: "pay_periods#retry_stuck_job"
         resources :pay_periods do
+          post :review_wage_warning, on: :member
+
           resource :aire_payroll_calendar, only: [ :show ], controller: :aire_payroll_calendars do
             post :publish
             post :retry_delivery

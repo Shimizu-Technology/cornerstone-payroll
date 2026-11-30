@@ -1557,6 +1557,10 @@ export const payPeriodsApi = {
     api.get<PayPeriodListResponse>('/admin/pay_periods', params, { companyId }),
   get: (id: number, companyId?: number): Promise<PayPeriodResponse> =>
     api.get<PayPeriodResponse>(`/admin/pay_periods/${id}`, undefined, { companyId }),
+  reviewWageWarning: (id: number, companyId: number, warningKey: string, reason: string) =>
+    api.post<{ wage_warnings: import('@/types').PayrollWageWarning[] }>(
+      `/admin/pay_periods/${id}/review_wage_warning`, { warning_key: warningKey, reason }, { companyId }
+    ),
   publishAireCalendar: (id: number) =>
     api.post<{ aire_payroll_calendar: import('@/types').AirePayrollCalendarState; created: boolean }>(
       `/admin/pay_periods/${id}/aire_payroll_calendar/publish`
@@ -6705,6 +6709,7 @@ export interface PayrollHistoryRecord {
   status: 'draft' | 'calculated' | 'approved' | 'committed' | 'locked';
   client_review_status?: string;
   can_decide_payroll_review?: boolean;
+  cycle?: 'regular' | 'supplemental' | null;
   run_purpose: import('@/types').PayRunPurpose;
   includes_base_salary: boolean;
   includes_recurring_items: boolean;

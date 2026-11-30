@@ -18,6 +18,9 @@ export function PayRunRecordHeader({ payRun, client, returnTo, attention, inform
     update(); main?.addEventListener('scroll', update, { passive: true });
     return () => main?.removeEventListener('scroll', update);
   }, [payRun.id]);
+  const purpose = payRun.correction_status === 'correction' ? 'Correction'
+    : payRun.cycle === 'supplemental' && payRun.run_purpose === 'regular' ? 'Off-cycle supplemental'
+      : purposes[payRun.run_purpose] || payRun.run_purpose;
   const voided = payRun.correction_status === 'voided';
   const status = voided ? 'Voided' : payPeriodStatusConfig[payRun.status]?.label || payRun.status;
   return <><div className="pointer-events-none sticky top-0 z-30 h-0 sm:hidden" aria-hidden={!collapsed}><div className={`border-b border-neutral-200 bg-white px-4 py-3 text-sm font-semibold text-neutral-950 transition-opacity duration-150 ease-out ${collapsed ? 'opacity-100' : 'invisible opacity-0'}`}>{formatDateRange(payRun.start_date, payRun.end_date)} · {status}</div></div><header ref={header} className="border-b border-neutral-200 bg-white px-4 pt-4 sm:px-6 lg:px-8" aria-label="Pay run identity">
@@ -25,7 +28,7 @@ export function PayRunRecordHeader({ payRun, client, returnTo, attention, inform
     <div className="grid grid-cols-1 gap-3 sm:grid-cols-[minmax(0,1fr)_auto] sm:items-start">
       <div className="min-w-0">
         <h1 className="font-display text-2xl font-extrabold tracking-tight text-neutral-950">{formatDateRange(payRun.start_date, payRun.end_date)}</h1>
-        <p className="mt-1 break-words text-sm text-neutral-600">{client && <>{client} · </>}Pay date {formatDate(payRun.pay_date)} · {purposes[payRun.run_purpose] || payRun.run_purpose} · Run #{payRun.id}</p>
+        <p className="mt-1 break-words text-sm text-neutral-600">{client && <>{client} · </>}Pay date {formatDate(payRun.pay_date)} · {purpose} · Run #{payRun.id}</p>
       </div>
     <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1 text-sm sm:col-span-2 sm:row-start-2" aria-label="Payroll status and attention">
       <span className="inline-flex items-center gap-2 font-semibold text-neutral-950"><span aria-hidden="true" className={`h-2 w-2 rounded-full ${voided ? 'bg-danger-700' : payRun.status === 'committed' ? 'bg-success-700' : 'bg-primary-700'}`} />{status}{payRun.parallel_run && <HelpTip label="parallel comparison">This run is isolated from live payroll actions. It can be calculated and reviewed, but never committed, paid, printed, or filed.</HelpTip>}</span>

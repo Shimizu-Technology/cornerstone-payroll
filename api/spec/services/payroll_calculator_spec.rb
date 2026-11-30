@@ -10,6 +10,34 @@ RSpec.describe PayrollCalculator do
   let(:pay_period) { create(:pay_period, company: company, pay_date: Date.new(2024, 1, 19)) }
   let(:payroll_item) { create(:payroll_item, employee: employee, pay_period: pay_period) }
 
+  it "calculates identical payroll amounts before reading wage warnings and after recording a review" do
+    pay_period.update!(pay_date: pay_period.end_date + 8.days)
+    payroll_item.update!(pay_rate: 9.24, reported_tips: 100)
+    calculate_totals = lambda do
+      payroll_item.reload
+      described_class.for(employee, payroll_item).calculate
+      payroll_item.attributes.slice(*%w[
+        gross_pay net_pay withholding_tax social_security_tax medicare_tax employer_social_security_tax
+        employer_medicare_tax total_deductions
+      ])
+    end
+    before_review = calculate_totals.call
+
+    warnings = PayrollWageWarnings.new(pay_period)
+    late_payday, minimum_wage = warnings.warnings
+    expect(late_payday.fetch(:code)).to eq("late_payday")
+    expect(minimum_wage.fetch(:code)).to eq("minimum_wage")
+    expect(calculate_totals.call).to eq(before_review)
+
+    reviews = [ late_payday, minimum_wage ].map do |warning|
+      AuditLog.record!(actor: AuditActor.system_job("Synthetic review"), company_id: company.id,
+        action: PayrollWageWarnings::REVIEW_ACTION, record_type: "pay_periods", record_id: pay_period.id,
+        metadata: { warning_key: warning.fetch(:key), reason: "Record verified" })
+    end
+    expect(warnings.warnings(audit_logs: reviews)).to all(include(review: include(reason: "Record verified")))
+    expect(calculate_totals.call).to eq(before_review)
+  end
+
   describe "effective-dated W-4 elections" do
     let(:base_attributes) do
       {

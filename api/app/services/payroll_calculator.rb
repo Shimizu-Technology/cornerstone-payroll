@@ -615,7 +615,8 @@ class PayrollCalculator
       sub_category: sub_category
     }
     attrs[:reporting_group] = normalized_group if normalized_group.present?
-    company.deduction_types.create!(**attrs)
+    # A posting type mirrors an already configured field, including legacy fields.
+    company.deduction_types.build(attrs).tap { |type| type.save!(context: :payroll_field_posting) }
   rescue ActiveRecord::RecordNotUnique, ActiveRecord::RecordInvalid => e
     existing = company.deduction_types.find_by(name: name, category: category)
     return existing if existing
