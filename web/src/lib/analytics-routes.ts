@@ -44,6 +44,8 @@ export const STAFF_ROUTE_OBJECTS: RouteObject[] = [
     path: '/companies/:companyId',
     children: [
       { path: 'operating-profile' },
+      { path: 'policies' },
+      { path: 'credentials' },
       { path: 'employee-app' },
       { path: 'employee-app/rollout' },
       { path: 'employee-app/status' },

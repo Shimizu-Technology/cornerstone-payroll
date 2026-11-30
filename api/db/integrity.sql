@@ -1555,6 +1555,15 @@ BEGIN
   IF NEW.result IS DISTINCT FROM OLD.result AND
      (OLD.result <> 'submitted' OR NEW.result IS NULL OR NEW.result NOT IN ('accepted', 'rejected', 'resubmit')) THEN
     RAISE EXCEPTION 'A Guam new-hire report outcome can only be recorded once';
+
+-- 20261130140000_create_policies_and_credentials.rb
+CREATE OR REPLACE FUNCTION protect_company_policy_retention() RETURNS trigger AS $$
+BEGIN
+  IF TG_OP IN ('DELETE', 'TRUNCATE') THEN
+    RAISE EXCEPTION 'Policies are retained and must be archived instead of deleted' USING ERRCODE = 'check_violation';
+  END IF;
+  IF NEW.company_id IS DISTINCT FROM OLD.company_id THEN
+    RAISE EXCEPTION 'Policy company is immutable' USING ERRCODE = 'check_violation';
   END IF;
   RETURN NEW;
 END;
@@ -1584,6 +1593,50 @@ BEGIN
      OR (OLD.supplement_b_completed_on IS NOT NULL AND NEW.supplement_b_completed_on IS NULL)
      OR (OLD.reverified_on IS NOT NULL AND NEW.reverified_on IS NULL) THEN
     RAISE EXCEPTION 'Recorded paper I-9 completion cannot be cleared';
+
+DROP TRIGGER IF EXISTS company_policies_retention ON company_policies;
+CREATE TRIGGER company_policies_retention BEFORE UPDATE OR DELETE ON company_policies
+FOR EACH ROW EXECUTE FUNCTION protect_company_policy_retention();
+
+DROP TRIGGER IF EXISTS company_policies_no_truncate ON company_policies;
+CREATE TRIGGER company_policies_no_truncate BEFORE TRUNCATE ON company_policies
+FOR EACH STATEMENT EXECUTE FUNCTION protect_company_policy_retention();
+
+CREATE OR REPLACE FUNCTION protect_company_policy_version_immutability() RETURNS trigger AS $$
+BEGIN
+  RAISE EXCEPTION 'Published policy versions are immutable and cannot be changed or deleted' USING ERRCODE = 'check_violation';
+END;
+$$ LANGUAGE plpgsql;
+
+DROP TRIGGER IF EXISTS company_policy_versions_immutable ON company_policy_versions;
+CREATE TRIGGER company_policy_versions_immutable BEFORE UPDATE OR DELETE ON company_policy_versions
+FOR EACH ROW EXECUTE FUNCTION protect_company_policy_version_immutability();
+
+DROP TRIGGER IF EXISTS company_policy_versions_no_truncate ON company_policy_versions;
+CREATE TRIGGER company_policy_versions_no_truncate BEFORE TRUNCATE ON company_policy_versions
+FOR EACH STATEMENT EXECUTE FUNCTION protect_company_policy_version_immutability();
+
+CREATE OR REPLACE FUNCTION protect_policy_acknowledgment_append_only() RETURNS trigger AS $$
+BEGIN
+  RAISE EXCEPTION 'Policy acknowledgments are append-only and cannot be changed or deleted' USING ERRCODE = 'check_violation';
+END;
+$$ LANGUAGE plpgsql;
+
+DROP TRIGGER IF EXISTS policy_acknowledgments_append_only ON policy_acknowledgments;
+CREATE TRIGGER policy_acknowledgments_append_only BEFORE UPDATE OR DELETE ON policy_acknowledgments
+FOR EACH ROW EXECUTE FUNCTION protect_policy_acknowledgment_append_only();
+
+DROP TRIGGER IF EXISTS policy_acknowledgments_no_truncate ON policy_acknowledgments;
+CREATE TRIGGER policy_acknowledgments_no_truncate BEFORE TRUNCATE ON policy_acknowledgments
+FOR EACH STATEMENT EXECUTE FUNCTION protect_policy_acknowledgment_append_only();
+
+CREATE OR REPLACE FUNCTION protect_company_credential_type_retention() RETURNS trigger AS $$
+BEGIN
+  IF TG_OP IN ('DELETE', 'TRUNCATE') THEN
+    RAISE EXCEPTION 'Credential types are retained and must be archived instead of deleted' USING ERRCODE = 'check_violation';
+  END IF;
+  IF NEW.company_id IS DISTINCT FROM OLD.company_id THEN
+    RAISE EXCEPTION 'Credential type company is immutable' USING ERRCODE = 'check_violation';
   END IF;
   RETURN NEW;
 END;
@@ -1593,3 +1646,63 @@ DROP TRIGGER IF EXISTS employee_i9_records_guard_completed_identity ON employee_
 CREATE TRIGGER employee_i9_records_guard_completed_identity
 BEFORE UPDATE ON employee_i9_records
 FOR EACH ROW EXECUTE FUNCTION guard_completed_paper_i9_identity();
+
+DROP TRIGGER IF EXISTS company_credential_types_retention ON company_credential_types;
+CREATE TRIGGER company_credential_types_retention BEFORE UPDATE OR DELETE ON company_credential_types
+FOR EACH ROW EXECUTE FUNCTION protect_company_credential_type_retention();
+
+DROP TRIGGER IF EXISTS company_credential_types_no_truncate ON company_credential_types;
+CREATE TRIGGER company_credential_types_no_truncate BEFORE TRUNCATE ON company_credential_types
+FOR EACH STATEMENT EXECUTE FUNCTION protect_company_credential_type_retention();
+
+CREATE OR REPLACE FUNCTION protect_employee_credential_history() RETURNS trigger AS $$
+BEGIN
+  IF TG_OP IN ('DELETE', 'TRUNCATE') THEN
+    RAISE EXCEPTION 'Credential history is retained and cannot be deleted' USING ERRCODE = 'check_violation';
+  END IF;
+  IF (NEW.company_id, NEW.employee_id, NEW.company_credential_type_id, NEW.module_switch_id,
+      NEW.issued_on, NEW.expires_on, NEW.identifier_last4, NEW.replaces_credential_id, NEW.recorded_by_id,
+      NEW.prior_termination_event_id)
+    IS DISTINCT FROM
+     (OLD.company_id, OLD.employee_id, OLD.company_credential_type_id, OLD.module_switch_id,
+      OLD.issued_on, OLD.expires_on, OLD.identifier_last4, OLD.replaces_credential_id, OLD.recorded_by_id,
+      OLD.prior_termination_event_id)
+  THEN
+    RAISE EXCEPTION 'Credential printed facts and lineage are immutable' USING ERRCODE = 'check_violation';
+  END IF;
+  IF OLD.client_document_id IS NOT NULL AND NEW.client_document_id IS DISTINCT FROM OLD.client_document_id THEN
+    RAISE EXCEPTION 'Linked credential evidence document is immutable once attached' USING ERRCODE = 'check_violation';
+  END IF;
+  IF OLD.state IN ('replaced', 'inactive') AND NEW.state IS DISTINCT FROM OLD.state THEN
+    RAISE EXCEPTION 'Replaced or inactive credentials cannot change state' USING ERRCODE = 'check_violation';
+  END IF;
+  RETURN NEW;
+END;
+$$ LANGUAGE plpgsql;
+
+DROP TRIGGER IF EXISTS employee_credentials_history_integrity ON employee_credentials;
+CREATE TRIGGER employee_credentials_history_integrity BEFORE UPDATE OR DELETE ON employee_credentials
+FOR EACH ROW EXECUTE FUNCTION protect_employee_credential_history();
+
+DROP TRIGGER IF EXISTS employee_credentials_no_truncate ON employee_credentials;
+CREATE TRIGGER employee_credentials_no_truncate BEFORE TRUNCATE ON employee_credentials
+FOR EACH STATEMENT EXECUTE FUNCTION protect_employee_credential_history();
+
+CREATE OR REPLACE FUNCTION validate_employee_credential_prior_termination_event() RETURNS trigger AS $$
+BEGIN
+  IF NEW.prior_termination_event_id IS NOT NULL AND EXISTS (
+    SELECT 1 FROM employee_status_events
+    WHERE id = NEW.prior_termination_event_id
+      AND employee_id = NEW.employee_id
+      AND company_id = NEW.company_id
+      AND event_type IS DISTINCT FROM 'terminated'
+  ) THEN
+    RAISE EXCEPTION 'Credential prior termination event must be a termination event' USING ERRCODE = 'check_violation';
+  END IF;
+  RETURN NEW;
+END;
+$$ LANGUAGE plpgsql;
+
+DROP TRIGGER IF EXISTS employee_credentials_prior_termination_event_type ON employee_credentials;
+CREATE TRIGGER employee_credentials_prior_termination_event_type BEFORE INSERT OR UPDATE ON employee_credentials
+FOR EACH ROW EXECUTE FUNCTION validate_employee_credential_prior_termination_event();

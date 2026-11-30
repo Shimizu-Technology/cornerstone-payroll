@@ -171,4 +171,60 @@ RSpec.describe HrTaskSources do
     allow(SeedHrTasksJob).to receive(:perform_later).and_raise(ActiveJob::EnqueueError)
     expect(create(:employee, company: company)).to be_persisted
   end
+
+  it "pins policy task seeding to the hr.policies activation and source cutoff across same-Guam-day on/off/on, delayed jobs, and repair" do
+    # Use a fixed Guam morning so all events occur on the same Guam calendar day.
+    guam_morning = Time.use_zone(PayrollBusinessClock::TIME_ZONE) { Time.zone.local(2026, 11, 30, 9, 0) }
+    travel_to(guam_morning) do
+      checklists = activate
+      p1 = ModuleSwitch.turn_on!(company, "hr.policies", actor: actor, expected_id: nil)
+      _policy, version = CompanyPolicies::Manager.create_with_initial_version!(
+        company: company,
+        actor: actor,
+        policy_attrs: { title: "Workplace Standards" },
+        version_attrs: { version_label: "v1", effective_on: Date.new(2026, 11, 1), summary: "Rules", master_copy_location: "Binder" }
+      )
+
+      travel 1.minute
+      # Hire while P1 is ON -> SeedHrTasksJob captures P1 (delayed; do not run yet).
+      p1_hire = create(:employee, company: company)
+      assert_enqueued_with(job: SeedHrTasksJob, args: [ company.id, checklists.id, "employee_created", p1_hire.id, p1.id ])
+
+      travel 1.minute
+      ModuleSwitch.turn_off!(company, "hr.policies", actor: actor, expected_id: p1.id, reason: "Pause policies")
+
+      travel 1.minute
+      # Off-gap hire while hr.checklists is ON and hr.policies is OFF -> SeedHrTasksJob has NO policies_switch_id.
+      off_gap_hire = create(:employee, company: company)
+      assert_enqueued_with(job: SeedHrTasksJob, args: [ company.id, checklists.id, "employee_created", off_gap_hire.id ])
+
+      travel 1.minute
+      # Re-enable hr.policies on the SAME Guam day (new activation P2, no catch_up_from).
+      p2 = ModuleSwitch.turn_on!(company, "hr.policies", actor: actor, expected_id: p1.id)
+
+      # Run both delayed jobs now that P2 is active.
+      perform_enqueued_jobs(only: SeedHrTasksJob)
+
+      # Neither the delayed P1 hire nor the off-gap hire receives policy_ack under P2!
+      expect(EmployeeHrTask.where(company: company, employee: p1_hire, task_key: "policy_ack")).to be_empty
+      expect(EmployeeHrTask.where(company: company, employee: off_gap_hire, task_key: "policy_ack")).to be_empty
+      expect(EmployeeHrTask.where(company: company, employee: off_gap_hire, task_key: "onboarding_paperwork")).to exist
+
+      # Repair also respects P2's cutoff even on the same Guam day (including an off-gap hire that had no anchor yet).
+      travel 1.minute
+      second_off_gap = create(:employee, company: company, created_at: p2.turned_on_at - 30.seconds)
+      RepairHrTasksJob.perform_now
+      expect(EmployeeHrTask.where(company: company, employee: second_off_gap, task_key: "onboarding_paperwork")).to exist
+      expect(EmployeeHrTask.where(company: company, employee: second_off_gap, task_key: "policy_ack")).to be_empty
+
+      # A new hire AFTER P2 turned on DOES receive policy_ack pinned to P2.
+      travel 1.minute
+      p2_hire = nil
+      perform_enqueued_jobs(only: SeedHrTasksJob) do
+        p2_hire = create(:employee, company: company)
+      end
+      p2_task = EmployeeHrTask.find_by!(company: company, employee: p2_hire, task_key: "policy_ack", source_id: version.id)
+      expect(p2_task.module_switch_id).to eq(p2.id)
+    end
+  end
 end

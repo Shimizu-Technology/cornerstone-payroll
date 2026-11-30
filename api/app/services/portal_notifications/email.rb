@@ -45,7 +45,15 @@ module PortalNotifications
       "employee_signup_locked" => [ "Employee app sign-up locked", "An employee app sign-up was locked." ],
       "employee_invite_expiring" => [ "Employee app invite expiring", "An invite is due to expire." ],
       "tax_form_paper_required" => [ "Paper W-2 due", "A paper copy is due. The Year-end checklist shows the deadline." ],
-      "w2_ready_to_post" => [ "W-2s ready to post", "The W-2 posting checklist is available." ]
+      "w2_ready_to_post" => [ "W-2s ready to post", "The W-2 posting checklist is available." ],
+      "credential_expiry_reminder_staff" => [
+        "Employee credentials need attention",
+        "One or more employee credentials or health certificates are expiring soon or expired. Sign in to review and record renewals."
+      ],
+      "credential_expiry_reminder_client" => [
+        "Employee credentials need attention",
+        "One or more employee credentials or health certificates are expiring soon or expired. Sign in to review and record renewals."
+      ]
     }.freeze
 
     attr_reader :subject, :lines, :link, :footer
@@ -176,6 +184,9 @@ module PortalNotifications
 
       return :file_requests if FILE_REQUEST_EVENTS.include?(event.event_type)
       return [ :contact_confirmation, event.company_id ] if event.event_type == "employee_contact_confirmation_requested"
+      if event.event_type.in?(%w[credential_expiry_reminder_staff credential_expiry_reminder_client])
+        return [ :credentials, event.company_id ]
+      end
 
       case event.category
       when "payroll_submissions", "payroll_updates" then :payroll
@@ -277,6 +288,7 @@ module PortalNotifications
       when :payroll then audience == "staff" ? "payroll-submissions" : "payroll-files"
       when :changes then audience == "staff" ? "client-change-requests" : "change-requests"
       when :contact_changes then "change-requests?view=contact"
+      when :credentials then "credentials"
       else audience == "staff" ? "client-documents" : "documents"
       end
       "#{base}/#{path}"
