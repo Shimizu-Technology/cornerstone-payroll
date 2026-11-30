@@ -22,6 +22,9 @@ module PayrollIntake
     # - Malformed cells produce actionable row-level errors rather than crashing.
     class Parser
       class InvalidWorkbook < ArgumentError; end
+      # Raised only when the caller requires this period's downloaded template
+      # (client portal uploads): a CSV, or a workbook without START HERE.
+      class TemplateRequired < InvalidWorkbook; end
 
       FormulaCell = Data.define(:expression)
       CachedFormula = Data.define(:expression, :type, :value) do
@@ -40,14 +43,24 @@ module PayrollIntake
       XLSX_FORMULA_CELLS = "//*[local-name()='sheetData']/*[local-name()='row']/*[local-name()='c'][*[local-name()='f']]"
 
       STRICT_NUMBER_PATTERN = /\A[+-]?(?:\d+(?:\.\d+)?|\.\d+)\z/
-      CLOCK_TEXT_PATTERN = /\A(\d{1,3}):([0-5]\d)(?::[0-5]\d)?\z/
+      CLOCK_TEXT_PATTERN = /\A(\d{1,3}):([0-5]\d)(?::([0-5]\d))?\z/
       EXCEL_EPOCH = Date.new(1899, 12, 30)
       CLOCK_CELL_TYPES = %i[time datetime date].freeze
       GROUPED_MONEY_PATTERN = /\A[+-]?\d{1,3}(?:,\d{3})+(?:\.\d+)?\z/
       MAX_HOURS_VALUE = BigDecimal("999999.99")
       MAX_MONEY_VALUE = BigDecimal("99999999.99")
       MAX_SHEET_ROWS = 10_000
-      MAX_UNCOMPRESSED_SHEET_XML_BYTES = 50 * 1024 * 1024
+      # Archive-wide limits, checked on the actual decompressed bytes before Roo
+      # opens the file, so a small upload cannot expand into a large one.
+      MAX_UNCOMPRESSED_SHEET_XML_BYTES = 20 * 1024 * 1024
+      MAX_UNCOMPRESSED_TOTAL_BYTES = 25 * 1024 * 1024
+      MAX_ARCHIVE_ENTRIES = 200
+      # Macro and ActiveX parts are refused whatever the file is called.
+      MACRO_PART_PATTERN = %r{(?:\A|/)(?:vbaProject|vbaProjectSignature|vbaProjectSignatureAgile|vbaData)\.(?:bin|xml)\z|\Axl/(?:macrosheets|activeX)/}i
+      MACRO_CONTENT_TYPE_PATTERN = /vbaProject|macroEnabled|ms-office\.activeX/i
+      XLSX_ROW_NUMBER_PATTERN = /<(?:[\w.-]+:)?row\b[^>]*?\sr="(\d+)"/
+      MAX_CELL_TEXT = 1_000
+      MAX_ECHOED_TEXT = 40
       COLUMN_LABELS = {
         employee_id: "Employee ID",
         employee_name: "Employee",
@@ -112,7 +125,7 @@ module PayrollIntake
       COMPONENT_TYPES = PayrollImport::LoanTipExcelParser::GENERATED_COMPONENT_TYPES
 
       class << self
-        def parse_file(file, company: nil, pay_period: nil)
+        def parse_file(file, company: nil, pay_period: nil, require_template: false)
           filename = file.respond_to?(:original_filename) ? file.original_filename.to_s : File.basename(file.path.to_s)
           ext = File.extname(filename).downcase
           unless ext.in?(%w[.xlsx .csv])
@@ -120,7 +133,7 @@ module PayrollIntake
           end
 
           if file.respond_to?(:path) && file.path.present? && File.exist?(file.path)
-            return new(file.path, extension: ext, company: company, pay_period: pay_period).parse
+            return new(file.path, extension: ext, company: company, pay_period: pay_period, require_template: require_template).parse
           end
 
           tempfile = Tempfile.new([ "cornerstone-workbook", ext ])
@@ -131,29 +144,35 @@ module PayrollIntake
             tempfile.write(io.read)
             io.rewind if io.respond_to?(:rewind)
             tempfile.close
-            new(tempfile.path, extension: ext, company: company, pay_period: pay_period).parse
+            new(tempfile.path, extension: ext, company: company, pay_period: pay_period, require_template: require_template).parse
           ensure
             tempfile.unlink if tempfile
           end
         end
       end
 
-      def initialize(file_path, extension: nil, company: nil, pay_period: nil)
+      # require_template: only this company's and this period's downloaded
+      # workbook is accepted (START HERE must match). Staff intake leaves it off
+      # and keeps accepting CSVs and workbooks without START HERE.
+      def initialize(file_path, extension: nil, company: nil, pay_period: nil, require_template: false)
         @file_path = file_path.to_s
         @extension = (extension || File.extname(@file_path)).downcase
         @company = company
         @pay_period = pay_period
+        @require_template = require_template
         raise InvalidWorkbook, "The Cornerstone workbook could not be found. Upload it again." unless File.exist?(@file_path)
         raise InvalidWorkbook, "Cornerstone workbook must be an .xlsx or .csv file." unless @extension.in?(%w[.xlsx .csv])
       end
 
       def parse
+        raise TemplateRequired, "A CSV has no pay period or company on it." if require_template && @extension == ".csv"
+
         @extension == ".csv" ? parse_csv : parse_xlsx
       end
 
       private
 
-      attr_reader :file_path, :extension, :company, :pay_period
+      attr_reader :file_path, :extension, :company, :pay_period, :require_template
 
       def parse_xlsx
         sheets_to_clean = inspect_xlsx_archive
@@ -182,6 +201,7 @@ module PayrollIntake
 
       def parse_xlsx_sheets(xlsx)
         metadata = extract_xlsx_metadata(xlsx)
+        require_template_metadata!(metadata) if require_template
         validate_metadata!(metadata) if metadata.present?
 
         sheet_name = xlsx.sheets.find { |name| name.to_s.strip.casecmp?(Template::PAYROLL_SHEET) } ||
@@ -281,20 +301,46 @@ module PayrollIntake
 
       def inspect_xlsx_archive
         sheets_to_clean = []
+        total_bytes = 0
         Zip::File.open(file_path) do |zip|
-          zip.each do |entry|
-            next unless entry.name.end_with?(".xml", ".rels")
+          entries = zip.entries
+          if entries.size > MAX_ARCHIVE_ENTRIES
+            raise InvalidWorkbook, "Workbook has #{entries.size} parts, which exceeds the maximum supported #{MAX_ARCHIVE_ENTRIES}."
+          end
+          refuse_macro_parts!(zip, entries)
+          if entries.sum { |entry| entry.size.to_i } > MAX_UNCOMPRESSED_TOTAL_BYTES
+            raise InvalidWorkbook, "Workbook exceeds the maximum supported uncompressed size."
+          end
 
-            # Stream-validate every XML/rels entry (including START HERE and Payroll)
-            # before Roo or Nokogiri parses it so spoofed headers cannot bypass the cap.
-            xml = read_bounded_zip_entry(entry)
-            next unless entry.name.start_with?("xl/worksheets/") && entry.name.end_with?(".xml") && xml.match?(/<(?:[\w.-]+:)?f[\s\/>]/)
+          entries.each do |entry|
+            next if entry.directory?
 
-            doc = Nokogiri::XML(xml)
+            # Stream every entry (including START HERE and PAYROLL) before Roo or
+            # Nokogiri parses it, counting real bytes so spoofed headers cannot
+            # bypass the per-entry or whole-archive caps.
+            data = read_bounded_zip_entry(entry)
+            total_bytes += data.bytesize
+            raise InvalidWorkbook, "Workbook exceeds the maximum supported uncompressed size." if total_bytes > MAX_UNCOMPRESSED_TOTAL_BYTES
+            next unless entry.name.start_with?("xl/worksheets/") && entry.name.end_with?(".xml")
+
+            last_row = data.scan(XLSX_ROW_NUMBER_PATTERN).map { |(number)| number.to_i }.max.to_i
+            if last_row > MAX_SHEET_ROWS
+              raise InvalidWorkbook, "A workbook sheet exceeds the maximum supported #{MAX_SHEET_ROWS} rows."
+            end
+            next unless data.match?(/<(?:[\w.-]+:)?f[\s\/>]/)
+
+            doc = Nokogiri::XML(data)
             sheets_to_clean << entry.name if unusable_formula_caches(doc).any?
           end
         end
         sheets_to_clean
+      end
+
+      def refuse_macro_parts!(zip, entries)
+        macro = entries.any? { |entry| entry.name.match?(MACRO_PART_PATTERN) }
+        types = zip.find_entry("[Content_Types].xml")
+        macro ||= types && read_bounded_zip_entry(types).match?(MACRO_CONTENT_TYPE_PATTERN)
+        raise InvalidWorkbook, "Workbook contains macros, which Cornerstone does not accept." if macro
       end
 
       def unusable_formula_caches(doc)
@@ -311,7 +357,7 @@ module PayrollIntake
 
       def read_bounded_zip_entry(entry)
         if entry.size.to_i > MAX_UNCOMPRESSED_SHEET_XML_BYTES
-          raise InvalidWorkbook, "Workbook XML entry #{entry.name} exceeds the maximum supported uncompressed size."
+          raise InvalidWorkbook, "Workbook XML entry #{echo(entry.name)} exceeds the maximum supported uncompressed size."
         end
 
         buffer = +""
@@ -319,7 +365,7 @@ module PayrollIntake
           while (chunk = stream.read(65_536))
             buffer << chunk
             if buffer.bytesize > MAX_UNCOMPRESSED_SHEET_XML_BYTES
-              raise InvalidWorkbook, "Workbook XML entry #{entry.name} exceeds the maximum supported uncompressed size."
+              raise InvalidWorkbook, "Workbook XML entry #{echo(entry.name)} exceeds the maximum supported uncompressed size."
             end
           end
         end
@@ -453,10 +499,17 @@ module PayrollIntake
         }
       end
 
+      def require_template_metadata!(metadata)
+        return if metadata[:schema_version].present? && metadata[:company_id].present? &&
+          metadata[:period_start].present? && metadata[:period_end].present?
+
+        raise TemplateRequired, "The workbook has no #{Template::START_SHEET} sheet with this pay period and company."
+      end
+
       def validate_metadata!(metadata)
         schema = metadata[:schema_version]
         if schema.present? && schema != Template::SCHEMA_VERSION
-          raise InvalidWorkbook, "Unsupported Cornerstone workbook schema version (#{schema}). Download a fresh template for this payroll."
+          raise InvalidWorkbook, "Unsupported Cornerstone workbook schema version (#{echo(schema)}). Download a fresh template for this payroll."
         end
         if company && metadata[:company_id].present? && metadata[:company_id] != company.id
           raise InvalidWorkbook, "This Cornerstone workbook belongs to another client (Company ID #{metadata[:company_id]}). Download a fresh template for #{company.name}."
@@ -506,7 +559,7 @@ module PayrollIntake
           end
         end
 
-        raise InvalidWorkbook, "Workbook contains duplicate column header(s): #{duplicates.uniq.join(', ')}." if duplicates.any?
+        raise InvalidWorkbook, "Workbook contains duplicate column header(s): #{duplicates.uniq.map { |header| echo(header) }.join(', ')}." if duplicates.any?
         raise InvalidWorkbook, "Workbook is missing the required 'Employee ID' column." unless map.key?(:employee_id)
         if (map.keys & INPUT_FIELDS).empty?
           raise InvalidWorkbook, "Workbook must include payroll input columns (hours, PTO, holiday, tips, bonuses, one-time items, or loans)."
@@ -519,6 +572,12 @@ module PayrollIntake
         return nil if INPUT_FIELDS.all? { |field| cell_blank?(values[field]) }
 
         row_errors = []
+        values = values.to_h do |field, value|
+          next [ field, value ] unless overlong_text?(value)
+
+          row_errors << row_error("cell_too_long", "Row #{row_num}: #{COLUMN_LABELS.fetch(field)} is longer than #{ActiveSupport::NumberHelper.number_to_delimited(MAX_CELL_TEXT)} characters. Shorten it.")
+          [ field, nil ]
+        end
         raw_employee_id = values[:employee_id]
         if formula_value?(raw_employee_id)
           employee_id = nil
@@ -703,14 +762,15 @@ module PayrollIntake
       end
 
       # Shows the stored day fraction the way the client typed it: 0.3125 -> "7:30",
-      # 1.5 -> "36:00", 46341 -> "11/15/2026".
+      # 0.31285 -> "7:30:30", 1.5 -> "36:00", 46341 -> "11/15/2026".
       def clock_display(raw, type)
         value = BigDecimal(raw.to_s.strip, exception: false)
-        return raw.to_s.strip unless value&.finite?
+        return echo(raw.to_s.strip) unless value&.finite?
 
         if type == :time || (type == :datetime && value < 1)
-          minutes = (value * 1440).round
-          return "#{minutes / 60}:#{format('%02d', minutes % 60)}"
+          seconds = (value * 86_400).round
+          shown = "#{seconds / 3600}:#{format('%02d', (seconds % 3600) / 60)}"
+          return seconds % 60 == 0 ? shown : "#{shown}:#{format('%02d', seconds % 60)}"
         end
 
         (EXCEL_EPOCH + value.floor).strftime("%-m/%-d/%Y")
@@ -728,19 +788,21 @@ module PayrollIntake
       def invalid_number_message(row_num, label, raw, money:)
         text = raw.is_a?(String) ? raw.strip : nil
         if !money && text && (decimal = clock_text_to_decimal(text))
-          return "Row #{row_num}: #{label} \"#{text}\" looks like hours and minutes. Enter hours as a decimal: type #{decimal} instead."
+          return "Row #{row_num}: #{label} \"#{echo(text)}\" looks like hours and minutes. Enter hours as a decimal: type #{decimal} instead."
         end
 
         example = money ? "an amount like 45.50" : "a number of hours like 8 or 7.5"
         "Row #{row_num}: #{label} must be #{example} (got #{display_raw(raw)})."
       end
 
-      # "7:30" -> "7.5", "8:15" -> "8.25"; nil when the text is not hours:minutes.
+      # "7:30" -> "7.5", "8:15" -> "8.25", "7:30:30" -> "7.51"; nil when the
+      # text is not hours:minutes(:seconds).
       def clock_text_to_decimal(text)
         match = CLOCK_TEXT_PATTERN.match(text.to_s.strip)
         return nil unless match
 
-        (BigDecimal(match[1]) + (BigDecimal(match[2]) / 60)).round(2).to_s("F").sub(/\.0\z/, "")
+        hours = BigDecimal(match[1]) + (BigDecimal(match[2]) / 60) + (BigDecimal(match[3] || "0") / 3600)
+        hours.round(2).to_s("F").sub(/\.0\z/, "")
       end
 
       def parse_numeric_xml_decimal(raw)
@@ -849,12 +911,29 @@ module PayrollIntake
       def display_raw(raw)
         case raw
         when FormulaCell
-          "\"=#{raw.expression}\""
+          "\"=#{echo(raw.expression)}\""
         when NumericXmlValue
-          raw.raw.inspect
+          echo(raw.raw).inspect
+        when String
+          echo(raw).inspect
         else
-          raw.inspect
+          echo(raw.inspect)
         end
+      end
+
+      # Input repeated back in a message is kept short.
+      def echo(text)
+        text = text.to_s
+        text.length > MAX_ECHOED_TEXT ? "#{text[0, MAX_ECHOED_TEXT]}…" : text
+      end
+
+      def overlong_text?(value)
+        text = case value
+        when String then value
+        when NumericXmlValue then value.raw
+        when FormulaCell then value.expression
+        end
+        text.to_s.length > MAX_CELL_TEXT
       end
 
       def parse_date(value)

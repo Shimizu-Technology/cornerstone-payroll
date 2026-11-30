@@ -92,7 +92,7 @@ RSpec.describe "Extra hours overtime handling (issue #665)", type: :request do
         csv << PayrollIntake::UniversalWorkbook::Template::COLUMNS
         csv << [ target.id, target.full_name, week1, week2, "", "", "", "", "", "", bonus, "", "", "", "", "" ]
       end
-      portal_upload("biweekly.csv", csv_body, csv_mime)
+      portal_hours_upload(csv_body, period: pay_period, name: "biweekly.xlsx")
     end
 
     it "exposes both workweek date ranges in the portal period detail" do
@@ -695,7 +695,7 @@ RSpec.describe "Extra hours overtime handling (issue #665)", type: :request do
         csv << PayrollIntake::UniversalWorkbook::Template::COLUMNS
         csv << [ employee.id, employee.full_name, "38.00", "", "", "", "", "", "", "", "", "", "", "", "", "" ]
       end
-      upload = portal_upload("weekly.csv", csv_body, csv_mime)
+      upload = portal_hours_upload(csv_body, period: pay_period, name: "weekly.xlsx")
 
       post "/api/v1/client/payroll_submission_periods/#{ref}/submissions",
            params: {

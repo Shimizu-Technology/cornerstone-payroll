@@ -102,8 +102,9 @@ module PayrollIntake
       per_source = @company.payroll_intake_settings.to_h[@source_type].to_h
       # How a client pays tips is a fact about the business, not the file
       # format: when the saved profile describes another format, its tip
-      # setting still beats the format's default (a client that pays tips out
-      # daily does so whether hours arrive by email or in the workbook).
+      # setting still beats the hours workbook's default (a client that pays
+      # tips out daily does so whether hours arrive by email or in the
+      # workbook). Other formats keep their own defaults.
       tips = per_source["tips_default"].presence ||
         saved_profile_tips_default(features) ||
         descriptor&.tips_default ||
@@ -140,7 +141,7 @@ module PayrollIntake
     # default when it says tips are already paid out; its backfilled
     # "paid in check" default is not a choice anyone made.
     def saved_profile_tips_default(features)
-      return nil unless features&.persisted?
+      return nil unless @source_type == "cornerstone_workbook" && features&.persisted?
 
       saved = features.profile.options.to_h.dig("tips", "default").presence
       return saved if features.intake_adapter.present?

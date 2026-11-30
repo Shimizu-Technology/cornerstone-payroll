@@ -190,12 +190,21 @@ module PayrollIntake
         end
       end
 
+      # Tips Already Paid always describes the WHOLE Tips amount on its row;
+      # one row can't hold part paid in cash and part to pay in the check.
       def tips_instruction
-        if effective_settings.tips_already_paid_default?
-          "Tips: type each person's tips for the period. Cornerstone has your tips as already paid out, so they are reported but not added to the paycheck. Type NO in Tips Already Paid only for tips to pay in this check."
-        else
-          "Tips: type the tips to pay in this paycheck. If some tips were already paid out in cash, type YES in Tips Already Paid for that person. No tips? Leave it blank."
-        end
+        paid_out = effective_settings.tips_already_paid_default?
+        yes = "YES#{' or blank' if paid_out}"
+        no = "NO#{' or blank' unless paid_out}"
+        "Tips: type each person's tips in Tips. Tips Already Paid is about the whole amount on that row. " \
+          "#{yes} = the whole amount was already paid to the employee in cash or daily (Cornerstone reports it but doesn't add it to the check). " \
+          "#{no} = pay the whole amount in this check. " \
+          "If some was paid in cash and some should be in the check, don't put both on one row: add a note and message Cornerstone."
+      end
+
+      def tips_prompt
+        blank = effective_settings.tips_already_paid_default? ? "already paid" : "pay in this check"
+        "For the whole Tips amount on this row. YES: already paid in cash or daily (reported, not added to the check). NO: pay it in this check. Blank: #{blank}."
       end
 
       def example_rows
@@ -268,7 +277,7 @@ module PayrollIntake
               sheet,
               "J2:J#{last_row}",
               %w[YES NO],
-              prompt: "Choose YES if tips were already paid outside payroll, NO if paid in check, or leave blank for default."
+              prompt: tips_prompt
             )
             add_list_validation(
               sheet,

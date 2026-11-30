@@ -110,8 +110,8 @@ export const DEFAULT_CORNERSTONE_WORKBOOK_DESCRIPTOR: PayrollIntakeDescriptor = 
       required_by_default: true,
       waivable: null,
       portal_role: 'payroll_workbook',
-      portal_label: 'Hours workbook (Excel or CSV)',
-      portal_hint: 'Download this pay period’s Excel template (your employees are already listed), type each person’s hours and any tips, then upload it here. Cornerstone checks it right away.',
+      portal_label: 'Hours workbook (Excel)',
+      portal_hint: 'Download this pay period’s Excel template (your employees are already listed), type each person’s hours and any tips, then upload it here. Cornerstone checks it right away.\n\nTips Already Paid is about the whole Tips amount on that row. YES = the whole amount was already paid to the employee in cash or daily (Cornerstone reports it but doesn’t add it to the check). NO = pay the whole amount in this check. Blank uses your usual setting, shown on the template’s START HERE sheet. If some was paid in cash and some should be in the check, don’t put both on one row: add a note and message Cornerstone.',
       supports_link: false,
       template_formats: ['xlsx', 'csv'],
       provides: [

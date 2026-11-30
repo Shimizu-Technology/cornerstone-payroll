@@ -112,6 +112,28 @@ RSpec.describe "Track C B7: per-company tip and overtime intake settings" do
       expect(overridden).to have_attributes(tips_default: "paid_in_check", source: "company_intake_settings")
     end
 
+    it "keeps other formats' own tip defaults: a MoSa profile's paid in check doesn't reach a Spike email import" do
+      company.update!(payroll_intake_source_types: %w[mosa_revel spike_email cornerstone_workbook], payroll_intake_primary_portal_source: "mosa_revel")
+      create_profile!(tips_default: "paid_in_check", intake_adapter: "mosa_revel")
+
+      spike = PayrollIntake::EffectiveSettings.for(company: company, pay_period: pay_period, source_type: "spike_email")
+      expect(spike).to have_attributes(tips_default: "already_paid_out", source: "adapter_descriptor")
+      workbook = PayrollIntake::EffectiveSettings.for(company: company, pay_period: pay_period, source_type: "cornerstone_workbook")
+      expect(workbook).to have_attributes(tips_default: "paid_in_check", source: "operating_profile_tips")
+    end
+
+    it "lets the workbook's own YES/NO win over the inherited tip default" do
+      company.update!(payroll_intake_source_types: %w[spike_email cornerstone_workbook])
+      create_profile!(tips_default: "already_paid_out", intake_adapter: "spike_email")
+      employee = create(:employee, company: company)
+      adapter = PayrollIntake::Adapters::CornerstoneWorkbook.new(pay_period: pay_period, company: company)
+      row = ->(paid) { { row_number: 2, employee_id: employee.id, raw_employee_id: employee.id.to_s, week1_hours: BigDecimal("10"), week2_hours: BigDecimal("10"), tips: BigDecimal("50"), tips_already_paid: paid } }
+
+      rows = adapter.normalize(extracted_rows: [ row.call(nil), row.call(false), row.call(true) ])[:rows]
+      expect(rows.map { |result| result[:tips_paid_out] }).to eq([ BigDecimal("50"), BigDecimal("0"), BigDecimal("50") ])
+      expect(rows.map { |result| result.dig(:source_payload, "tip_treatment_source") }).to eq(%w[operating_profile_tips row_override row_override])
+    end
+
     it "honors already paid out saved on a manual-hours profile, but not its backfilled paid-in-check default" do
       company.update!(payroll_intake_source_types: %w[spike_email cornerstone_workbook])
       profile = create_profile!(tips_default: "already_paid_out")

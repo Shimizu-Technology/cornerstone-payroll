@@ -57,7 +57,9 @@ module PayrollIntake
         )
       end
 
-      def extract(files:, pasted_text: nil)
+      # require_template: the client portal accepts only this period's
+      # downloaded workbook; staff intake also takes CSVs and plain workbooks.
+      def extract(files:, pasted_text: nil, require_template: false)
         if pasted_text.present?
           raise ArgumentError, "Cornerstone workbook intake does not accept pasted text. Upload an XLSX or CSV workbook."
         end
@@ -71,7 +73,8 @@ module PayrollIntake
         parsed = PayrollIntake::UniversalWorkbook::Parser.parse_file(
           workbook_files.first,
           company: company,
-          pay_period: pay_period
+          pay_period: pay_period,
+          require_template: require_template
         )
 
         {

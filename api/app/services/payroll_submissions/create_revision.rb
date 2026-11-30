@@ -9,7 +9,11 @@ module PayrollSubmissions
   # (same file checksums and answers) returns the current revision instead
   # of adding a duplicate.
   class CreateRevision
-    Result = Struct.new(:submission, :outcome, keyword_init: true) # outcome: :created, :replayed, :duplicate
+    # outcome: :created, :replayed, :duplicate. notices: what Cornerstone will
+    # still check by hand on an accepted upload.
+    Result = Struct.new(:submission, :outcome, :notices, keyword_init: true) do
+      def notices = self[:notices] || []
+    end
 
     class Conflict < StandardError; end
     class Closed < StandardError; end
@@ -55,7 +59,7 @@ module PayrollSubmissions
       return Result.new(submission: current, outcome: :duplicate) if current && current.content_fingerprint == content
 
       validate_roles!(kept, files.prepared, answers: answers)
-      check_workbook!(descriptor, files.prepared)
+      notices = check_workbook!(descriptor, files.prepared)
       files.upload!
       submission = nil
       outcome = :created
@@ -136,7 +140,7 @@ module PayrollSubmissions
       end
       return replay(submission, request_fingerprint) if outcome == :replayed
 
-      Result.new(submission: submission, outcome: outcome)
+      Result.new(submission: submission, outcome: outcome, notices: outcome == :created ? notices : [])
     rescue StandardError
       files&.discard!
       raise
@@ -211,18 +215,21 @@ module PayrollSubmissions
     end
 
     # A new hours workbook is checked before it is saved, so the client fixes
-    # wrong-period files and row mistakes themselves.
+    # wrong-period files and row mistakes themselves. Returns the notices for
+    # an accepted workbook.
     def check_workbook!(descriptor, prepared)
-      return unless descriptor.key == "cornerstone_workbook"
+      return [] unless descriptor.key == "cornerstone_workbook"
 
       role = descriptor.portal_role_for("cornerstone_workbook")
       item = prepared.find { |candidate| candidate.role == role }
-      return unless item
+      return [] unless item
 
-      problems = WorkbookCheck.new(company: @company, entry: @entry, catalog: @catalog).problems(item.file)
-      return if problems.empty?
+      check = WorkbookCheck.new(company: @company, entry: @entry, catalog: @catalog).call(item.file)
+      return check.notices if check.problems.empty?
 
-      raise FileSet::Invalid, { role => [ "Fix these in your workbook, then upload it again:" ] + problems }
+      # Row problems get a heading; a file-level refusal (wrong file) stands alone.
+      rows = check.problems.any? { |problem| problem.start_with?("Row ") }
+      raise FileSet::Invalid, { role => (rows ? [ "Fix these in your workbook, then upload it again:" ] : []) + check.problems }
     end
 
     def validate_roles!(kept, prepared, answers:)

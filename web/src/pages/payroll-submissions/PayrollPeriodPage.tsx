@@ -20,13 +20,15 @@ import { adminPayrollSubmissionsApi, clientPayrollSubmissionsApi, type PeriodDet
 
 type Audience = 'client' | 'staff';
 
-function submissionReceipt(detail: PeriodDetail): string {
+function submissionReceipt(detail: PeriodDetail, notices: string[] = []): string {
   const sent = detail.submissions.find(row => row.current);
   const changed = sent?.changes.filter(row => !row.skipped).length || 0;
   const skipped = sent?.changes.filter(row => row.skipped).length || 0;
   const descriptor = detail.intake_descriptor;
   if (descriptor?.key === 'cornerstone_workbook' && sent?.documents.some(doc => doc.role !== 'attachment')) {
-    return `Sent. Revision ${detail.current_revision} is with Cornerstone. Your hours workbook passed the checks, and Cornerstone will review it next. Need to fix something? Send an update here.${changed ? ` · ${changed} ${changed === 1 ? 'change' : 'changes'}` : ''}`;
+    // A notice means a check (the workweek) is left for Cornerstone to do by hand.
+    const checked = notices.length ? notices.join(' ') : 'Your hours workbook passed the checks, and Cornerstone will review it next.';
+    return `Sent. Revision ${detail.current_revision} is with Cornerstone. ${checked} Need to fix something? Send an update here.${changed ? ` · ${changed} ${changed === 1 ? 'change' : 'changes'}` : ''}`;
   }
   if (descriptor && descriptor.key !== 'mosa_revel') {
     const fileLabel = descriptor.label || 'Payroll files';
@@ -194,7 +196,7 @@ export function PayrollPeriodPage({ audience }: { audience: Audience }): ReactEl
 
         {audience === 'client' && canSubmit && (!current || editing) && <section className="rounded-xl border border-neutral-200 bg-white p-4">
           <SubmissionForm period={period} current={current} onCancel={current ? () => setEditing(false) : undefined}
-            onSent={(detail, outcome) => { setEditing(false); setNotice(outcome === 'duplicate' ? 'Nothing changed, so no new revision was made.' : submissionReceipt(detail)); accept(detail); }} />
+            onSent={(detail, outcome, notices) => { setEditing(false); setNotice(outcome === 'duplicate' ? 'Nothing changed, so no new revision was made.' : submissionReceipt(detail, notices)); accept(detail); }} />
         </section>}
         {audience === 'client' && canSendFiles && !canSubmit && !current && (
           <p className="rounded-xl border border-neutral-200 bg-white p-4 text-sm text-neutral-700">

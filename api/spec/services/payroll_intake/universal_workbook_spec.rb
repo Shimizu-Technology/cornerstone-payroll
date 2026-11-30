@@ -890,7 +890,7 @@ RSpec.describe "Track C B8-B9: Cornerstone universal workbook, merged apply path
           company: company,
           pay_period: pay_period
         )
-      end.to raise_error(ArgumentError, /START HERE.*exceeds the maximum supported 10000 rows/)
+      end.to raise_error(ArgumentError, /exceeds the maximum supported 10000 rows/)
       expect(Process.clock_gettime(Process::CLOCK_MONOTONIC) - started_at).to be < 5.0
 
       stub_const("PayrollIntake::UniversalWorkbook::Parser::MAX_UNCOMPRESSED_SHEET_XML_BYTES", 100)
@@ -1237,6 +1237,143 @@ RSpec.describe "Track C B8-B9: Cornerstone universal workbook, merged apply path
       messages = row[:parse_errors].map { |error| error[:message] }
       expect(messages).to include("Row 2: Week 1 Hours \"8:15\" looks like hours and minutes. Enter hours as a decimal: type 8.25 instead.")
       expect(messages).to include("Row 2: Week 2 Hours must be a number of hours like 8 or 7.5 (got \"8 hrs\").")
+    end
+
+    it "counts seconds when it suggests the decimal for a clock time" do
+      package = Axlsx::Package.new
+      package.workbook.add_worksheet(name: PayrollIntake::UniversalWorkbook::Template::PAYROLL_SHEET) do |sheet|
+        seconds_style = package.workbook.styles.add_style(format_code: "h:mm:ss")
+        sheet.add_row(PayrollIntake::UniversalWorkbook::Template::COLUMNS)
+        # 7:30:30 is 27,030 of the day's 86,400 seconds.
+        sheet.add_row([ employee_01.id, "Employee 01", BigDecimal(27_030) / 86_400, 10 ], style: [ nil, nil, seconds_style, nil ])
+      end
+      xlsx_row = PayrollIntake::UniversalWorkbook::Parser.parse_file(upload_for("seconds.xlsx", package.to_stream.read, xlsx_mime), company: company, pay_period: pay_period)[:rows].sole
+      expect(xlsx_row[:parse_errors].sole[:message]).to include("Week 1 Hours (7:30:30)", "type 7.51 for 7:30:30")
+
+      bytes = build_csv_bytes(rows: [ [ employee_01.id, "Employee 01", "7:30:30", "8", *Array.new(12, "") ] ])
+      csv_row = PayrollIntake::UniversalWorkbook::Parser.parse_file(upload_for("seconds.csv", bytes, csv_mime), company: company, pay_period: pay_period)[:rows].sole
+      expect(csv_row[:parse_errors].sole[:message]).to include("type 7.51 instead")
+    end
+
+    it "explains Tips Already Paid as the whole amount on the row for both tip defaults" do
+      read_start = lambda do
+        bytes = PayrollIntake::UniversalWorkbook::Template.new(pay_period: pay_period).generate_xlsx
+        Tempfile.create([ "tips", ".xlsx" ]) do |file|
+          file.binmode
+          file.write(bytes)
+          file.flush
+          text = Roo::Spreadsheet.open(file.path, extension: :xlsx).sheet("START HERE").to_a.flatten.compact.join("\n")
+          prompt = Zip::File.open(file.path) { |zip| zip.read("xl/worksheets/sheet2.xml") }[/prompt="([^"]+)"/, 1]
+          [ text, CGI.unescapeHTML(prompt.to_s) ]
+        end
+      end
+
+      text, prompt = read_start.call
+      expect(text).to include(
+        "Tips Already Paid is about the whole amount on that row.",
+        "YES = the whole amount was already paid to the employee in cash or daily (Cornerstone reports it but doesn't add it to the check).",
+        "NO or blank = pay the whole amount in this check.",
+        "don't put both on one row: add a note and message Cornerstone."
+      )
+      expect(text).not_to include("some tips were already paid")
+      expect(prompt).to include("For the whole Tips amount on this row.", "Blank: pay in this check.")
+      expect(prompt.length).to be <= 255
+
+      company.update!(payroll_intake_settings: { "cornerstone_workbook" => { "tips_default" => "already_paid_out" } })
+      text, prompt = read_start.call
+      expect(text).to include("YES or blank = the whole amount was already paid", "NO = pay the whole amount in this check.")
+      expect(prompt).to include("Blank: already paid.")
+    end
+
+    describe "archive limits before the workbook is opened" do
+      let(:base_xlsx) { build_xlsx_bytes(rows: [ [ employee_01.id, "Employee 01", 40, 40 ] ]) }
+
+      def rewrite_xlsx(bytes, extra: {})
+        Zip::OutputStream.write_buffer do |out|
+          Zip::InputStream.open(StringIO.new(bytes)) do |input|
+            while (entry = input.get_next_entry)
+              content = input.read
+              content = yield(entry.name, content) if block_given?
+              out.put_next_entry(entry.name)
+              out.write(content)
+            end
+          end
+          extra.each do |name, content|
+            out.put_next_entry(name)
+            out.write(content)
+          end
+        end.string
+      end
+
+      def parse(bytes, name: "hours.xlsx", **options)
+        PayrollIntake::UniversalWorkbook::Parser.parse_file(upload_for(name, bytes, xlsx_mime), company: company, pay_period: pay_period, **options)
+      end
+
+      it "refuses a zip bomb made of many entries or of entries that expand far beyond their size" do
+        many = rewrite_xlsx(base_xlsx, extra: (1..200).to_h { |index| [ "xl/media/image#{index}.png", "x" ] })
+        expect { parse(many) }.to raise_error(PayrollIntake::UniversalWorkbook::Parser::InvalidWorkbook, /parts, which exceeds the maximum supported 200/)
+
+        zeros = "\0" * (13 * 1024 * 1024)
+        dense = rewrite_xlsx(base_xlsx, extra: { "xl/media/a.bin" => zeros, "xl/media/b.bin" => zeros })
+        expect(dense.bytesize).to be < 200_000
+        started_at = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+        expect { parse(dense) }.to raise_error(PayrollIntake::UniversalWorkbook::Parser::InvalidWorkbook, /exceeds the maximum supported uncompressed size/)
+        expect(Process.clock_gettime(Process::CLOCK_MONOTONIC) - started_at).to be < 5.0
+      end
+
+      it "refuses macro parts inside a file named .xlsx" do
+        vba = rewrite_xlsx(base_xlsx, extra: { "xl/vbaProject.bin" => "macro" })
+        expect { parse(vba) }.to raise_error(PayrollIntake::UniversalWorkbook::Parser::InvalidWorkbook, /contains macros/)
+
+        declared = rewrite_xlsx(base_xlsx) do |name, content|
+          name == "[Content_Types].xml" ? content.sub("</Types>", '<Default Extension="bin" ContentType="application/vnd.ms-office.vbaProject"/></Types>') : content
+        end
+        expect { parse(declared) }.to raise_error(PayrollIntake::UniversalWorkbook::Parser::InvalidWorkbook, /contains macros/)
+      end
+
+      it "refuses 12,000 rows quickly, before reading the sheet" do
+        rows = (2..12_001).map { |number| %(<row r="#{number}"><c r="A#{number}"><v>#{employee_01.id}</v></c><c r="C#{number}"><v>1</v></c></row>) }.join
+        big = rewrite_xlsx(base_xlsx) { |name, content| name == "xl/worksheets/sheet2.xml" ? content.sub(%r{<row r="2".*?</row>}m, rows) : content }
+        expect(Roo::Excelx).not_to receive(:new)
+        started_at = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+        expect { parse(big) }.to raise_error(PayrollIntake::UniversalWorkbook::Parser::InvalidWorkbook, /exceeds the maximum supported 10000 rows/)
+        expect(Process.clock_gettime(Process::CLOCK_MONOTONIC) - started_at).to be < 2.0
+      end
+
+      it "refuses a huge cell and keeps echoed input short" do
+        huge = "N" * 5_000
+        bytes = build_csv_bytes(rows: [ [ employee_01.id, "Employee 01", "x" * 300, "8", *Array.new(11, ""), huge ] ])
+        row = PayrollIntake::UniversalWorkbook::Parser.parse_file(upload_for("huge.csv", bytes, csv_mime), company: company, pay_period: pay_period)[:rows].sole
+        expect(row[:notes]).to be_nil
+        messages = row[:parse_errors].map { |error| error[:message] }
+        expect(messages).to include("Row 2: Notes is longer than 1,000 characters. Shorten it.")
+        week = messages.find { |message| message.include?("Week 1 Hours") }
+        expect(week).to include("(got \"#{'x' * 40}…\")")
+        expect(messages.map(&:length).max).to be < 200
+      end
+
+      it "requires this period's START HERE only when asked (the portal); staff keeps CSVs and plain workbooks" do
+        package = Axlsx::Package.new
+        package.workbook.add_worksheet(name: PayrollIntake::UniversalWorkbook::Template::PAYROLL_SHEET) do |sheet|
+          sheet.add_row(PayrollIntake::UniversalWorkbook::Template::COLUMNS)
+          sheet.add_row([ employee_01.id, "Employee 01", 40, 40 ])
+        end
+        plain = package.to_stream.read
+        csv = build_csv_bytes(rows: [ [ employee_01.id, "Employee 01", "40", "40", *Array.new(12, "") ] ])
+        template_required = PayrollIntake::UniversalWorkbook::Parser::TemplateRequired
+
+        expect(parse(plain)[:rows].size).to eq(1)
+        expect(PayrollIntake::UniversalWorkbook::Parser.parse_file(upload_for("hours.csv", csv, csv_mime), company: company, pay_period: pay_period)[:rows].size).to eq(1)
+        expect(parse(base_xlsx, require_template: true)[:rows].size).to eq(1)
+
+        expect { parse(plain, require_template: true) }.to raise_error(template_required)
+        expect do
+          PayrollIntake::UniversalWorkbook::Parser.parse_file(upload_for("hours.csv", csv, csv_mime), company: company, pay_period: pay_period, require_template: true)
+        end.to raise_error(template_required)
+        # Company ID (START HERE B3) cleared.
+        no_company = rewrite_xlsx(base_xlsx) { |name, content| name == "xl/worksheets/sheet1.xml" ? content.sub(%r{<c r="B3"[^>]*>.*?</c>}m, "") : content }
+        expect { parse(no_company, require_template: true) }.to raise_error(template_required)
+      end
     end
   end
 end

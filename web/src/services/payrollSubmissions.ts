@@ -127,7 +127,7 @@ export const clientPayrollSubmissionsApi = {
     const query = on ? `?on=${encodeURIComponent(on)}` : '';
     return api.get<PayrollIntakeProfile>(`/client/intake_profile${query}`);
   },
-  submit: (ref: string, form: FormData) => api.postForm<Detail & { outcome: 'created' | 'replayed' | 'duplicate' }>(`/client/payroll_submission_periods/${encode(ref)}/submissions`, form),
+  submit: (ref: string, form: FormData) => api.postForm<Detail & { outcome: 'created' | 'replayed' | 'duplicate'; notices?: string[] }>(`/client/payroll_submission_periods/${encode(ref)}/submissions`, form),
   downloadTemplate: (ref: string, format: 'xlsx' | 'csv') =>
     api.getBlobWithParams(`/client/payroll_submission_periods/${encode(ref)}/template`, { file_format: format }),
   decide: (ref: string, data: { decision: 'approve' | 'request_changes'; draft_id: number; note?: string }) =>
