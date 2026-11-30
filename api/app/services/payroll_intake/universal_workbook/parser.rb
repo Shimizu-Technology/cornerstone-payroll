@@ -55,6 +55,7 @@ module PayrollIntake
       MAX_UNCOMPRESSED_SHEET_XML_BYTES = 20 * 1024 * 1024
       MAX_UNCOMPRESSED_TOTAL_BYTES = 25 * 1024 * 1024
       COMPRESSED_INPUT_SLICE_BYTES = 1024
+      DAMAGED_WORKBOOK = "Workbook file is damaged. Download a fresh template and try again."
       MAX_ARCHIVE_ENTRIES = 200
       # Macro and ActiveX parts are refused whatever the file is called.
       MACRO_PART_PATTERN = %r{(?:\A|/)(?:vbaProject|vbaProjectSignature|vbaProjectSignatureAgile|vbaData)\.(?:bin|xml)\z|\Axl/(?:macrosheets|activeX)/}i
@@ -403,6 +404,12 @@ module PayrollIntake
         buffer
       end
 
+      # Yields exactly the part's declared compressed bytes, 1 KiB at a time.
+      # The local header must agree with the central directory (Roo reads the
+      # local one), a DEFLATE stream must end exactly at the declared length,
+      # and the bytes after the part must start the next zip record, so a part
+      # can't be read as STORED here and inflated by Roo, or run into its
+      # neighbour.
       def each_raw_entry_slice(entry)
         inflater = case entry.compression_method
         when Zip::Entry::DEFLATED then Zlib::Inflate.new(-Zlib::MAX_WBITS)
@@ -412,22 +419,51 @@ module PayrollIntake
 
         entry.get_raw_input_stream do |io|
           io.seek(entry.local_header_offset)
-          raise InvalidWorkbook, "Workbook file is damaged." unless Zip::Entry.read_local_entry(io)
+          ensure_local_header_matches!(entry, Zip::Entry.read_local_entry(io))
 
-          remaining = entry.compressed_size.to_i
-          while remaining.positive?
-            slice = io.read([ remaining, COMPRESSED_INPUT_SLICE_BYTES ].min)
-            break if slice.nil? || slice.empty?
+          expected = entry.compressed_size.to_i
+          consumed = 0
+          while consumed < expected
+            slice = io.read([ expected - consumed, COMPRESSED_INPUT_SLICE_BYTES ].min)
+            raise InvalidWorkbook, DAMAGED_WORKBOOK if slice.nil? || slice.empty?
 
-            remaining -= slice.bytesize
+            consumed += slice.bytesize
             yield slice, inflater
+            raise InvalidWorkbook, DAMAGED_WORKBOOK if inflater&.finished? && consumed < expected
           end
+          raise InvalidWorkbook, DAMAGED_WORKBOOK if inflater && !(inflater.finished? && inflater.total_in == expected)
+
+          ensure_zip_record_follows!(io, entry)
         end
-        raise InvalidWorkbook, "Workbook file is damaged." if inflater && !inflater.finished?
       rescue Zlib::Error
-        raise InvalidWorkbook, "Workbook file is damaged."
+        raise InvalidWorkbook, DAMAGED_WORKBOOK
       ensure
         inflater&.close
+      end
+
+      def ensure_local_header_matches!(entry, local)
+        raise InvalidWorkbook, DAMAGED_WORKBOOK unless local
+
+        descriptor = local.gp_flags.to_i.anybits?(0x08)
+        agrees = local.name == entry.name &&
+          local.compression_method == entry.compression_method &&
+          local.gp_flags.to_i.anybits?(0x01) == entry.gp_flags.to_i.anybits?(0x01) &&
+          (descriptor || local.compressed_size.to_i == entry.compressed_size.to_i)
+        raise InvalidWorkbook, DAMAGED_WORKBOOK unless agrees
+      end
+
+      # A part is followed by the next local header, the central directory, or
+      # a data descriptor (signed, or unsigned with 32- or 64-bit sizes).
+      def ensure_zip_record_follows!(io, entry)
+        headers = [ "PK\x03\x04".b, "PK\x01\x02".b ]
+        following = io.read(4).to_s.b
+        return if headers.include?(following) || following == "PK\x07\x08".b
+
+        if entry.gp_flags.to_i.anybits?(0x08)
+          rest = io.read(20).to_s.b
+          return if [ 8, 16 ].any? { |at| headers.include?(rest.byteslice(at, 4)) }
+        end
+        raise InvalidWorkbook, DAMAGED_WORKBOOK
       end
 
       def resolve_xlsx_sheet_entry(zip, sheet_name)

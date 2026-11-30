@@ -1414,6 +1414,77 @@ RSpec.describe "Track C B8-B9: Cornerstone universal workbook, merged apply path
         expect(inflated).to be < (512 * 1024) + (64 * 1024)
       end
 
+      # Repackages a workbook the way streaming writers such as LibreOffice do:
+      # general-purpose bit 3 set, zero sizes in each local header, and the
+      # real sizes in a data descriptor after the part (signed or unsigned).
+      def with_data_descriptors(bytes, signed:)
+        parts = []
+        Zip::InputStream.open(StringIO.new(bytes)) { |input| while (entry = input.get_next_entry) do parts << [ entry.name, input.read ] end }
+        out = +"".b
+        central = +"".b
+        parts.each do |name, content|
+          deflater = Zlib::Deflate.new(Zlib::DEFAULT_COMPRESSION, -Zlib::MAX_WBITS)
+          data = deflater.deflate(content, Zlib::FINISH).b
+          deflater.close
+          crc = Zlib.crc32(content)
+          offset = out.bytesize
+          out << [ 0x04034b50, 20, 0x08, 8, 0, 0, 0, 0, 0, name.bytesize, 0 ].pack("VvvvvvVVVvv") << name.b << data
+          out << (signed ? [ 0x08074b50 ].pack("V") : "".b) << [ crc, data.bytesize, content.bytesize ].pack("VVV")
+          central << [ 0x02014b50, 20, 20, 0x08, 8, 0, 0, crc, data.bytesize, content.bytesize, name.bytesize, 0, 0, 0, 0, 0, offset ].pack("VvvvvvvVVVvvvvvVV") << name.b
+        end
+        central_offset = out.bytesize
+        out << central << [ 0x06054b50, 0, 0, parts.size, parts.size, central.bytesize, central_offset, 0 ].pack("VvvvvVVv")
+      end
+
+      it "reads workbooks written with data descriptors, as LibreOffice saves them" do
+        expected = parse(base_xlsx)[:rows].map { |row| row[:employee_id] }
+        [ true, false ].each do |signed|
+          rows = parse(with_data_descriptors(base_xlsx, signed: signed))[:rows]
+          expect(rows.map { |row| row[:employee_id] }).to eq(expected)
+        end
+      end
+
+      it "refuses a part whose local header disagrees with the central directory or overruns its length" do
+        # Overwrites fields of one part's local ("PK\3\4") and/or central ("PK\1\2") header.
+        patch = lambda do |bytes, part, local: {}, central: {}|
+          patched = bytes.b
+          { "PK\x03\x04".b => [ local, 26, 30 ], "PK\x01\x02".b => [ central, 28, 46 ] }.each do |signature, (fields, name_length_at, name_at)|
+            offset = 0
+            while (offset = patched.index(signature, offset))
+              name_length = patched.byteslice(offset + name_length_at, 2).unpack1("v")
+              if patched.byteslice(offset + name_at, name_length) == part
+                fields.each do |at, change|
+                  width = at.in?([ 8, 10 ]) ? 2 : 4
+                  format = width == 2 ? "v" : "V"
+                  patched[offset + at, width] = [ change.call(patched.byteslice(offset + at, width).unpack1(format)) ].pack(format)
+                end
+              end
+              offset += 4
+            end
+          end
+          patched
+        end
+        bytes = rewrite_xlsx(base_xlsx, extra: { "xl/media/c.bin" => "z" * 200_000 })
+        expect(Roo::Excelx).not_to receive(:new)
+        damaged = PayrollIntake::UniversalWorkbook::Parser::DAMAGED_WORKBOOK
+
+        # Local header says STORED while the central directory says DEFLATE (Roo trusts the local one).
+        stored_locally = patch.call(bytes, "xl/media/c.bin", local: { 8 => ->(_) { 0 } })
+        expect { parse(stored_locally) }.to raise_error(PayrollIntake::UniversalWorkbook::Parser::InvalidWorkbook, damaged)
+
+        # Central compressed length 64 bytes too long, local unchanged: the headers disagree.
+        central_only = patch.call(bytes, "xl/media/c.bin", central: { 20 => ->(size) { size + 64 } })
+        expect { parse(central_only) }.to raise_error(PayrollIntake::UniversalWorkbook::Parser::InvalidWorkbook, damaged)
+
+        # Both lengths 64 bytes too long: the DEFLATE stream ends before the declared length.
+        both = patch.call(bytes, "xl/media/c.bin", local: { 18 => ->(size) { size + 64 } }, central: { 20 => ->(size) { size + 64 } })
+        expect { parse(both) }.to raise_error(PayrollIntake::UniversalWorkbook::Parser::InvalidWorkbook, damaged)
+
+        # Both lengths one byte short: the stream is cut off.
+        short = patch.call(bytes, "xl/media/c.bin", local: { 18 => ->(size) { size - 1 } }, central: { 20 => ->(size) { size - 1 } })
+        expect { parse(short) }.to raise_error(PayrollIntake::UniversalWorkbook::Parser::InvalidWorkbook, damaged)
+      end
+
       it "refuses a huge cell and keeps echoed input short" do
         huge = "N" * 5_000
         bytes = build_csv_bytes(rows: [ [ employee_01.id, "Employee 01", "x" * 300, "8", *Array.new(11, ""), huge ] ])
