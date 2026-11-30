@@ -53,6 +53,48 @@ module SafeXlsxParity
     end.string
   end
 
+  # Shared strings, styled numbers and dates, formulas, a hidden sheet, a
+  # hyperlink and a comment: the kinds of parts a real workbook carries.
+  def sample_workbook_bytes(date1904: false, formulas: true)
+    package = Axlsx::Package.new
+    package.use_shared_strings = true
+    workbook = package.workbook
+    workbook.date1904 = date1904
+    money = workbook.styles.add_style(num_fmt: 8)
+    day = workbook.styles.add_style(format_code: "m/d/yyyy")
+    clock = workbook.styles.add_style(format_code: "h:mm")
+    workbook.add_worksheet(name: "Tips") do |sheet|
+      sheet.add_row([ "Employee", "Tips", "Worked", "Clock in", "Total" ])
+      sheet.add_row([ "Avery Sample", 1234.5, Date.new(2026, 11, 15), 0.375, formulas ? "=B2*2" : 2469 ], style: [ nil, money, day, clock, money ], escape_formulas: false)
+      sheet.add_row([ "Blake Example", 12, Date.new(2026, 11, 16), 0.5, formulas ? "=B3*2" : 24 ], style: [ nil, money, day, clock, money ], escape_formulas: false)
+      sheet.add_hyperlink(location: "https://example.com", ref: "A2")
+      sheet.add_comment(ref: "B2", text: "Check this", author: "QA")
+    end
+    workbook.add_worksheet(name: "Notes", state: :hidden) { |sheet| sheet.add_row([ "Hidden note", 7 ]) }
+    package.to_stream.read
+  end
+
+  def golden_change_workbooks
+    Rails.root.glob("spec/fixtures/files/payroll_intake_golden/*.xlsx").sort.to_h { |path| [ path.basename.to_s, path.binread ] }
+  end
+
+  # The same workbooks as written by Axlsx, LibreOffice and Python's zipfile,
+  # a SheetJS export, and the MoSa change-workbook fixtures, by label.
+  # Writers that aren't installed are left out.
+  def parity_workbooks
+    base = sample_workbook_bytes
+    variants = { "Axlsx" => base, "Axlsx, 1904 dates" => sample_workbook_bytes(date1904: true) }
+    variants["LibreOffice"] = libreoffice_resave(base)
+    variants["Python data descriptors"] = python_rewrite(base, "descriptor")
+    variants["Python ZIP64"] = python_rewrite(base, "zip64")
+    variants["SheetJS"] = sheetjs_export_bytes
+    golden_change_workbooks.each do |name, bytes|
+      variants["MoSa #{name}"] = bytes
+      variants["MoSa #{name}, LibreOffice"] = libreoffice_resave(bytes) if name.in?(%w[normal.xlsx legacy.xlsx])
+    end
+    variants.compact
+  end
+
   # { sheet name => [[row, column, type, value, raw, format, formula], ...] }
   def roo_snapshot(xlsx)
     xlsx.sheets.to_h do |name|

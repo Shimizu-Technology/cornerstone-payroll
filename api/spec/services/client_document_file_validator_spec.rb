@@ -57,4 +57,46 @@ RSpec.describe ClientDocumentFileValidator do
     expect(errors(office_zip(extension: "docx", extra: { "word/_rels/document.xml.rels" => relationship("hyperlink") }), extension: "docx")).to be_empty
     expect(errors(office_zip(extra: { "xl/_rels/workbook.xml.rels" => relationship("image", mode: "Internal", target: "media/image1.png") }))).to be_empty
   end
+
+  describe "reading workbook parts through SafeXlsx" do
+    it "accepts the workbooks it accepted before: Axlsx, LibreOffice, Python-written and MoSa's change workbooks" do
+      parity_workbooks.each { |label, bytes| expect(errors(bytes)).to be_empty, label }
+    end
+
+    it "never reads a workbook's parts through RubyZip's stream, which trusts local headers; DOCX still does" do
+      expect_any_instance_of(Zip::Entry).not_to receive(:get_input_stream)
+      expect(errors(sample_workbook_bytes)).to be_empty
+      RSpec::Mocks.space.reset_all
+
+      allow_any_instance_of(Zip::Entry).to receive(:get_input_stream).and_call_original
+      expect(errors(office_zip(extension: "docx"), extension: "docx")).to be_empty
+    end
+
+    it "checks each part's real bytes: shared or overrunning parts, headers that disagree, and understated sizes" do
+      bytes = sample_workbook_bytes
+      parts = parts_of(bytes).map { |name, content| { name: name, content: content } }
+      unreadable = "could not be read as a supported file"
+
+      shared = craft_zip(parts + [ { name: "xl/media/copy.bin", content: parts.first[:content], offset_of: parts.first[:name] } ])
+      expect(errors(shared)).to include(unreadable)
+
+      # A program behind a local header that claims the part is stored and short.
+      hidden = craft_zip(parts + [ { name: "xl/media/a.bin", content: "MZ#{'x' * 2_000}", local: { method: 0, csize: 4, size: 4 } } ])
+      expect(errors(hidden)).to include("embedded programs")
+
+      # Declared as 1 byte; the shared budget, not the declaration, stops it.
+      stub_const("ClientDocumentFileValidator::MAX_EXPANDED_BYTES", 1.megabyte)
+      understated = craft_zip(parts + [ { name: "xl/media/b.bin", content: "\0" * 6.megabytes, local: { size: 1 }, central: { size: 1 } } ])
+      expect(errors(understated)).to include("expands to more than 100 MB")
+    end
+
+    it "refuses macro content types however they are encoded, and workbooks Roo would misread" do
+      bytes = sample_workbook_bytes
+      escaped = with_crafted_part(bytes, "[Content_Types].xml") { |types| types.sub("</Types>", '<Default Extension="bin" ContentType="application/vnd.ms-office.vbaProj&#x65;ct"/></Types>') }
+      expect(errors(escaped)).to include("macros")
+
+      twins = with_crafted_part(bytes, "xl/workbook.xml") { |workbook| workbook.sub('name="Notes"', 'name="TIPS"') }
+      expect(errors(twins)).to include("could not be read as a supported file")
+    end
+  end
 end
