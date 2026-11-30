@@ -10,6 +10,9 @@ const summaryByDate: Record<string, EmployeeW4Summary> = {
     audience: 'staff',
     as_of_pay_date: '2026-06-15',
     guam_today: '2026-06-15',
+    default_pay_date: '2026-06-15',
+    default_pay_date_source: 'next_open_pay_period',
+    default_pay_date_label: 'Next open pay period',
     company: { id: companyId, name: 'Harbor Example Co' },
     employee: {
       id: employeeId,
@@ -25,12 +28,14 @@ const summaryByDate: Record<string, EmployeeW4Summary> = {
       id: 102,
       effective_on: '2026-01-15',
       in_effect_for_pay_date: true,
-      status_for_pay_date: 'active',
+      used_by_payroll: true,
+      status_for_pay_date: 'used_by_payroll',
       filing_status: 'single',
       w4_form_version: 2026,
       w4_signed_on: '2026-01-10',
+      signed_by_label: 'Employee (on paper)',
       w4_step2_multiple_jobs: false,
-      w4_dependent_credit: 2000,
+      w4_dependent_credit: 2200,
       w4_step4a_other_income: 0,
       w4_step4b_deductions: 0,
       additional_withholding: 25,
@@ -65,12 +70,14 @@ const summaryByDate: Record<string, EmployeeW4Summary> = {
       id: 103,
       effective_on: '2026-09-01',
       in_effect_for_pay_date: false,
+      used_by_payroll: false,
       status_for_pay_date: 'upcoming',
       filing_status: 'married',
       w4_form_version: 2026,
       w4_signed_on: '2026-06-10',
+      signed_by_label: 'Employee (on paper)',
       w4_step2_multiple_jobs: true,
-      w4_dependent_credit: 2000,
+      w4_dependent_credit: 2200,
       w4_step4a_other_income: 400,
       w4_step4b_deductions: 0,
       additional_withholding: 50,
@@ -96,8 +103,20 @@ const summaryByDate: Record<string, EmployeeW4Summary> = {
       completeness_hints: [],
     },
     elections: [],
+    payroll_usage: {
+      has_payroll_item: true,
+      pay_period_id: 55,
+      pay_period_status: 'committed',
+      payroll_item_id: 88,
+      used_election_id: 102,
+      current_history_election_id: 102,
+      differs_from_current_history: false,
+      summary_label: 'Payroll used election #102 for this pay date',
+      warning: null,
+    },
     exempt_renewal: {
       flagged: true,
+      possible_exempt: false,
       election_id: 102,
       exempt_year: 2026,
       renewal_year: 2027,
@@ -147,9 +166,21 @@ summaryByDate['2026-06-15'].elections = [
 summaryByDate['2026-09-15'] = {
   ...summaryByDate['2026-06-15'],
   as_of_pay_date: '2026-09-15',
+  payroll_usage: {
+    has_payroll_item: false,
+    pay_period_id: null,
+    pay_period_status: null,
+    payroll_item_id: null,
+    used_election_id: null,
+    current_history_election_id: null,
+    differs_from_current_history: false,
+    summary_label: null,
+    warning: null,
+  },
   effective_election: {
     ...summaryByDate['2026-06-15'].upcoming_election!,
     in_effect_for_pay_date: true,
+    used_by_payroll: false,
     status_for_pay_date: 'active',
   },
   upcoming_election: null,
@@ -157,15 +188,40 @@ summaryByDate['2026-09-15'] = {
     {
       ...summaryByDate['2026-06-15'].upcoming_election!,
       in_effect_for_pay_date: true,
+      used_by_payroll: false,
       status_for_pay_date: 'active',
     },
     {
       ...summaryByDate['2026-06-15'].effective_election!,
       in_effect_for_pay_date: false,
+      used_by_payroll: false,
       status_for_pay_date: 'superseded',
     },
   ],
 };
+
+function serializeForClient(template: EmployeeW4Summary): EmployeeW4Summary {
+  const stripElection = (election: EmployeeW4Summary['elections'][number]) => {
+    const { w4_source_reference: _ref, reason: _reason, ...rest } = election;
+    return {
+      ...rest,
+      entered_by_name: election.source === 'client_approved' ? 'You' : 'Cornerstone',
+      approved_by_name: 'Cornerstone',
+    };
+  };
+
+  return {
+    ...template,
+    audience: 'client',
+    effective_election: template.effective_election ? stripElection(template.effective_election) : null,
+    upcoming_election: template.upcoming_election ? stripElection(template.upcoming_election) : null,
+    elections: template.elections.map(stripElection),
+    linked_documents: template.linked_documents.map((doc) => ({ ...doc, uploaded_by_name: 'You' })),
+    withholding_requirement: template.withholding_requirement
+      ? { ...template.withholding_requirement, reviewed_by_name: 'Cornerstone' }
+      : null,
+  };
+}
 
 const employeePayload = {
   id: employeeId,
@@ -178,7 +234,7 @@ const employeePayload = {
   filing_status: 'single',
   allowances: 0,
   additional_withholding: 25,
-  w4_dependent_credit: 2000,
+  w4_dependent_credit: 2200,
   w4_step2_multiple_jobs: false,
   w4_step4a_other_income: 0,
   w4_step4b_deductions: 0,
@@ -252,10 +308,7 @@ for (const { width, role } of [
         const payDate = url.searchParams.get('pay_date') || '2026-06-15';
         const template = summaryByDate[payDate] || summaryByDate['2026-06-15'];
         body = {
-          data: {
-            ...template,
-            audience: isClient ? 'client' : 'staff',
-          },
+          data: isClient ? serializeForClient(template) : template,
         };
       } else if (path.endsWith(`/employees/${employeeId}`)) {
         body = { data: employeePayload };
@@ -283,6 +336,10 @@ for (const { width, role } of [
     await expect(page.getByText('***-**-3456', { exact: true })).toBeVisible();
     await expect(page.getByText(/2027 exempt-status renewal required/i)).toBeVisible();
     await expect(page.getByText('Signed 2026 Paper W-4')).toBeVisible();
+    await expect(page.getByText(/Payroll used election #102 for this pay date/i)).toBeVisible();
+    if (isClient) {
+      await expect(page.getByText('Paper source reference')).toHaveCount(0);
+    }
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
 
     // Switch pay date to see upcoming election take effect
@@ -291,12 +348,18 @@ for (const { width, role } of [
     await expect(page.getByText(/Election in effect for Sep 15, 2026/i)).toBeVisible();
     await expect(page.getByRole('heading', { name: /Married/i })).toBeVisible();
 
-    // Open printable W-4 summary sheet and verify print media layout
+    // Open printable W-4 summary sheet and verify print media layout + history status column
     await page.getByRole('button', { name: 'Print W-4 summary' }).click();
     const dialog = page.getByRole('dialog');
     await expect(dialog.getByText('Paper Form W-4 Evidence Summary · Read-only')).toBeVisible();
     await expect(dialog.getByText('***-**-3456', { exact: true })).toBeVisible();
     await expect(dialog.getByText(/2027 Exempt-Status Renewal Flag/i)).toBeVisible();
+    await expect(dialog.getByRole('columnheader', { name: 'Status' })).toBeVisible();
+    await expect(dialog.getByText('Superseded')).toBeVisible();
+    if (isClient) {
+      await expect(dialog.getByText('Source reference')).toHaveCount(0);
+      await expect(dialog.getByText('Change reason')).toHaveCount(0);
+    }
 
     await page.emulateMedia({ media: 'print' });
     await expect(dialog.getByText('Paper Form W-4 Evidence Summary · Read-only')).toBeVisible();

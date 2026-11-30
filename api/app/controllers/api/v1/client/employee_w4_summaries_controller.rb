@@ -19,7 +19,7 @@ module Api
           render json: {
             data: EmployeeW4SummaryBuilder.new(employee: employee, as_of_pay_date: pay_date, audience: :client).call
           }
-        rescue ArgumentError => error
+        rescue EmployeeW4SummaryBuilder::InvalidPayDateError => error
           render json: { error: error.message }, status: :unprocessable_entity
         end
 

@@ -2,8 +2,20 @@ import api from '@/services/api';
 import type { EmployeeW4ElectionSource, FilingStatus } from '@/types';
 
 export type W4SummaryAudience = 'admin' | 'client';
-export type W4PayDateStatus = 'active' | 'upcoming' | 'superseded' | 'signed_after_pay_date';
-export type W4RenewalStatus = 'none' | 'renewal_required' | 'overdue' | 'renewed';
+export type W4PayDateStatus =
+  | 'active'
+  | 'used_by_payroll'
+  | 'entered_after_payroll'
+  | 'upcoming'
+  | 'superseded'
+  | 'signed_after_pay_date';
+export type W4RenewalStatus =
+  | 'none'
+  | 'renewal_required'
+  | 'overdue'
+  | 'renewed'
+  | 'superseded'
+  | 'possible_exempt';
 
 export interface W4CompletenessHint {
   code: string;
@@ -22,6 +34,7 @@ export interface W4ElectionExemptClaim {
 
 export interface W4ExemptRenewalSummary {
   flagged: boolean;
+  possible_exempt?: boolean;
   election_id: number | null;
   exempt_year: number | null;
   renewal_year: number | null;
@@ -31,14 +44,28 @@ export interface W4ExemptRenewalSummary {
   notice: string | null;
 }
 
+export interface W4PayrollUsage {
+  has_payroll_item: boolean;
+  pay_period_id: number | null;
+  pay_period_status: string | null;
+  payroll_item_id: number | null;
+  used_election_id: number | null;
+  current_history_election_id: number | null;
+  differs_from_current_history: boolean;
+  summary_label: string | null;
+  warning: string | null;
+}
+
 export interface W4SummaryElection {
   id: number;
   effective_on: string;
   in_effect_for_pay_date: boolean;
+  used_by_payroll?: boolean;
   status_for_pay_date: W4PayDateStatus;
   filing_status: FilingStatus;
   w4_form_version: number;
   w4_signed_on: string | null;
+  signed_by_label?: string | null;
   w4_step2_multiple_jobs: boolean;
   w4_dependent_credit: number;
   w4_step4a_other_income: number;
@@ -47,8 +74,8 @@ export interface W4SummaryElection {
   allowances: number;
   source: EmployeeW4ElectionSource;
   source_label: string;
-  w4_source_reference: string | null;
-  reason: string | null;
+  w4_source_reference?: string | null;
+  reason?: string | null;
   created_at: string;
   entered_by_name: string | null;
   approved_by_name: string | null;
@@ -87,6 +114,9 @@ export interface EmployeeW4Summary {
   audience: 'staff' | 'client';
   as_of_pay_date: string;
   guam_today: string;
+  default_pay_date: string;
+  default_pay_date_source: 'next_open_pay_period' | 'today';
+  default_pay_date_label: string;
   company: {
     id: number;
     name: string;
@@ -104,6 +134,7 @@ export interface EmployeeW4Summary {
   effective_election: W4SummaryElection | null;
   upcoming_election: W4SummaryElection | null;
   elections: W4SummaryElection[];
+  payroll_usage: W4PayrollUsage;
   exempt_renewal: W4ExemptRenewalSummary;
   completeness_hints: W4CompletenessHint[];
   linked_documents: W4LinkedDocument[];

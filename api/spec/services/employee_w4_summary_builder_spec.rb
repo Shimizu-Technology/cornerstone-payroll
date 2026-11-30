@@ -87,7 +87,131 @@ RSpec.describe EmployeeW4SummaryBuilder do
     end
   end
 
-  it "attributes who entered and who approved elections across staff, client_approved, and client_direct sources" do
+  it "defaults as_of_pay_date to the next open pay period pay date and falls back to Guam today" do
+    travel_to(Time.utc(2026, 6, 15, 2)) do
+      fallback = described_class.new(employee: employee).call
+      expect(fallback[:as_of_pay_date]).to eq("2026-06-15")
+      expect(fallback[:default_pay_date]).to eq("2026-06-15")
+      expect(fallback[:default_pay_date_source]).to eq("today")
+      expect(fallback[:default_pay_date_label]).to eq("Today")
+
+      create(
+        :pay_period,
+        :committed,
+        company: company,
+        start_date: Date.new(2026, 6, 1),
+        end_date: Date.new(2026, 6, 14),
+        pay_date: Date.new(2026, 6, 19)
+      )
+      next_open = create(
+        :pay_period,
+        company: company,
+        status: "draft",
+        start_date: Date.new(2026, 6, 15),
+        end_date: Date.new(2026, 6, 28),
+        pay_date: Date.new(2026, 7, 3)
+      )
+      create(
+        :pay_period,
+        company: company,
+        status: "draft",
+        start_date: Date.new(2026, 6, 29),
+        end_date: Date.new(2026, 7, 12),
+        pay_date: Date.new(2026, 7, 17)
+      )
+
+      open_default = described_class.new(employee: employee).call
+      expect(open_default[:as_of_pay_date]).to eq(next_open.pay_date.iso8601)
+      expect(open_default[:default_pay_date]).to eq("2026-07-03")
+      expect(open_default[:default_pay_date_source]).to eq("next_open_pay_period")
+      expect(open_default[:default_pay_date_label]).to eq("Next open pay period")
+    end
+  end
+
+  it "shows the election payroll actually used for a past pay date and warns when a backdated election was entered later" do
+    election_a = nil
+    election_b = nil
+
+    travel_to(Time.utc(2026, 6, 15, 2)) do
+      election_a = employee.employee_w4_elections.create!(
+        company: company,
+        effective_on: Date.new(2026, 1, 15),
+        filing_status: "single",
+        w4_form_version: 2026,
+        w4_signed_on: Date.new(2026, 1, 10),
+        w4_source_reference: "Initial 2026 paper W-4",
+        source: "staff",
+        reason: "2026 W-4 on file",
+        created_by: staff_user
+      )
+      period = create(
+        :pay_period,
+        :committed,
+        company: company,
+        start_date: Date.new(2026, 6, 1),
+        end_date: Date.new(2026, 6, 12),
+        pay_date: Date.new(2026, 6, 15)
+      )
+      create(
+        :payroll_item,
+        pay_period: period,
+        company: company,
+        employee: employee,
+        employment_type: "hourly",
+        pay_rate: 25,
+        hours_worked: 80,
+        gross_pay: 2000,
+        fit_taxable_wages: 2000,
+        withholding_tax: 150,
+        tax_rule_snapshot: {
+          "w4" => {
+            "election_id" => election_a.id,
+            "election_source" => election_a.source,
+            "filing_status_entered" => "single"
+          }
+        }
+      )
+    end
+
+    travel_to(Time.utc(2026, 7, 1, 2)) do
+      election_b = employee.employee_w4_elections.create!(
+        company: company,
+        effective_on: Date.new(2026, 6, 1),
+        filing_status: "married",
+        w4_form_version: 2026,
+        w4_signed_on: Date.new(2026, 6, 1),
+        w4_source_reference: "Backdated 2026 W-4",
+        source: "staff",
+        reason: "Entered late after payroll committed",
+        created_by: staff_user
+      )
+
+      expect(employee.w4_election_on(Date.new(2026, 6, 15))).to eq(election_b)
+
+      summary = described_class.new(employee: employee, as_of_pay_date: Date.new(2026, 6, 15)).call
+      expect(summary.dig(:effective_election, :id)).to eq(election_a.id)
+      expect(summary.dig(:effective_election, :status_for_pay_date)).to eq("used_by_payroll")
+      expect(summary.dig(:effective_election, :used_by_payroll)).to be(true)
+
+      expect(summary[:payroll_usage]).to include(
+        has_payroll_item: true,
+        used_election_id: election_a.id,
+        current_history_election_id: election_b.id,
+        differs_from_current_history: true,
+        summary_label: "Payroll used election ##{election_a.id} for this pay date"
+      )
+      expect(summary.dig(:payroll_usage, :warning)).to include("Payroll used election ##{election_a.id}")
+      expect(summary.dig(:payroll_usage, :warning)).to include("election ##{election_b.id}")
+      expect(summary.dig(:payroll_usage, :warning)).to include("entered later")
+      expect(summary[:completeness_hints].pluck(:code)).to include("payroll_used_different_election")
+
+      by_id = summary[:elections].index_by { |row| row[:id] }
+      expect(by_id.fetch(election_a.id)[:status_for_pay_date]).to eq("used_by_payroll")
+      expect(by_id.fetch(election_b.id)[:status_for_pay_date]).to eq("entered_after_payroll")
+    end
+  end
+
+  it "attributes who entered and who approved elections for staff and uses owner labels for clients" do
     request = EmployeeChangeRequest.create!(
       company: company,
       employee: employee,
@@ -117,6 +241,7 @@ RSpec.describe EmployeeW4SummaryBuilder do
       w4_signed_on: Date.new(2026, 3, 25),
       source: "client_direct",
       reason: "Client manager entered updated W-4",
+      w4_source_reference: "Client internal binder ref",
       created_by: client_manager
     )
     EmployeeVerificationItem.create!(
@@ -132,19 +257,37 @@ RSpec.describe EmployeeW4SummaryBuilder do
       changed_fields: %w[filing_status]
     )
 
-    summary = described_class.new(employee: employee, as_of_pay_date: Date.new(2026, 5, 1)).call
-    by_id = summary[:elections].index_by { |row| row[:id] }
+    staff_summary = described_class.new(employee: employee, as_of_pay_date: Date.new(2026, 5, 1), audience: :staff).call
+    staff_by_id = staff_summary[:elections].index_by { |row| row[:id] }
 
-    expect(by_id.fetch(approved_election.id)).to include(
+    expect(staff_by_id.fetch(approved_election.id)).to include(
       entered_by_name: "Pat Manager",
       approved_by_name: "Dana Staff",
       approval_status: "approved"
     )
-    expect(by_id.fetch(direct_election.id)).to include(
+    expect(staff_by_id.fetch(direct_election.id)).to include(
       entered_by_name: "Pat Manager",
       approved_by_name: "Dana Staff",
       approval_status: "verified"
     )
+
+    client_summary = described_class.new(employee: employee, as_of_pay_date: Date.new(2026, 5, 1), audience: :client).call
+    client_by_id = client_summary[:elections].index_by { |row| row[:id] }
+
+    expect(client_summary.to_json).not_to include("Dana Staff", "Client internal binder ref")
+    expect(client_by_id.fetch(approved_election.id)).to include(
+      entered_by_name: "You",
+      approved_by_name: "Cornerstone",
+      signed_by_label: "Employee (on paper)",
+      approval_status: "approved"
+    )
+    expect(client_by_id.fetch(direct_election.id)).to include(
+      entered_by_name: "You",
+      approved_by_name: "Cornerstone",
+      signed_by_label: "Employee (on paper)",
+      approval_status: "verified"
+    )
+    expect(client_by_id.fetch(direct_election.id).keys).not_to include(:reason, :w4_source_reference, :created_by_id)
   end
 
   it "flags 2026 exempt elections for Feb 15, 2027 paper renewal, marks overdue after Feb 15, and clears when renewed" do
@@ -198,6 +341,290 @@ RSpec.describe EmployeeW4SummaryBuilder do
     expect(prior_exempt.dig(:exempt_claim, :renewal_status)).to eq("renewed")
   end
 
+  it "detects exemption wording, linked change-request/verification/document notes, avoids false alarms, and flags possible exempt paychecks" do
+    # False alarms should not flag exempt
+    false_alarm_election = employee.employee_w4_elections.create!(
+      company: company,
+      effective_on: Date.new(2026, 1, 10),
+      filing_status: "single",
+      w4_form_version: 2026,
+      w4_signed_on: Date.new(2026, 1, 10),
+      w4_source_reference: "FLSA exempt manager; Exempt: no",
+      source: "staff",
+      reason: "Salaried employee not claiming exempt from tax withholding",
+      created_by: staff_user
+    )
+
+    clean_summary = described_class.new(employee: employee, as_of_pay_date: Date.new(2026, 6, 1)).call
+    expect(clean_summary[:exempt_renewal]).to include(flagged: false, status: "none")
+    expect(clean_summary.dig(:effective_election, :exempt_claim, :claimed)).to be(false)
+
+    # "exemption" wording in change-request notes triggers exempt claim
+    request = EmployeeChangeRequest.create!(
+      company: company,
+      employee: employee,
+      requested_by: client_manager,
+      reviewed_by: staff_user,
+      reviewed_at: Time.utc(2026, 2, 1, 3),
+      request_kind: "update",
+      status: "approved",
+      request_notes: "Employee claimed withholding exemption for 2026",
+      proposed_changes: { "filing_status" => "single" },
+      original_values: { "filing_status" => "single" }
+    )
+    exemption_election = employee.employee_w4_elections.create!(
+      company: company,
+      effective_on: Date.new(2026, 2, 1),
+      filing_status: "single",
+      w4_form_version: 2026,
+      w4_signed_on: Date.new(2026, 2, 1),
+      source: "client_approved",
+      reason: "Approved client employee change request ##{request.id}",
+      created_by: staff_user
+    )
+
+    exemption_summary = described_class.new(employee: employee, as_of_pay_date: Date.new(2026, 6, 1)).call
+    expect(exemption_summary[:exempt_renewal]).to include(flagged: true, election_id: exemption_election.id, status: "renewal_required")
+
+    # Verification note and onboarding doc title also detect exempt
+    employee2 = create(:employee, company: company, hire_date: Date.new(2026, 1, 1))
+    verified_election = employee2.employee_w4_elections.create!(
+      company: company,
+      effective_on: Date.new(2026, 1, 15),
+      filing_status: "single",
+      w4_form_version: 2026,
+      w4_signed_on: Date.new(2026, 1, 10),
+      source: "client_direct",
+      reason: "Initial W-4",
+      created_by: client_manager
+    )
+    EmployeeVerificationItem.create!(
+      company: company,
+      employee: employee2,
+      event_kind: "w4_change",
+      status: "verified",
+      source_actor: client_manager,
+      verified_by: staff_user,
+      verified_at: Time.utc(2026, 1, 16, 1),
+      verification_note: "Confirmed 2026 withholding exemption on signed paper form",
+      source_record: verified_election,
+      effective_on: verified_election.effective_on,
+      changed_fields: %w[filing_status]
+    )
+    verified_summary = described_class.new(employee: employee2, as_of_pay_date: Date.new(2026, 6, 1)).call
+    expect(verified_summary[:exempt_renewal]).to include(flagged: true, election_id: verified_election.id)
+
+    employee3 = create(:employee, company: company, hire_date: Date.new(2026, 1, 1))
+    doc_election = employee3.employee_w4_elections.create!(
+      company: company,
+      effective_on: Date.new(2026, 1, 15),
+      filing_status: "single",
+      w4_form_version: 2026,
+      w4_signed_on: Date.new(2026, 1, 10),
+      source: "staff",
+      reason: "Initial W-4",
+      created_by: staff_user
+    )
+    ClientDocument.create!(
+      company: company,
+      employee: employee3,
+      uploaded_by: client_manager,
+      title: "2026 Form W-4 Exemption",
+      category: "employee_onboarding",
+      file_name: "w4-2026.pdf",
+      file_key: "synthetic/w4-2026-exemption.pdf",
+      content_type: "application/pdf",
+      file_size: 1024,
+      visible_to_client: true
+    )
+    doc_summary = described_class.new(employee: employee3, as_of_pay_date: Date.new(2026, 6, 1)).call
+    expect(doc_summary[:exempt_renewal]).to include(flagged: true, election_id: doc_election.id)
+
+    # Wording-independent signal: 2026 W-2 paycheck with taxable wages and $0 federal withholding
+    employee4 = create(:employee, company: company, hire_date: Date.new(2026, 1, 1))
+    employee4.employee_w4_elections.create!(
+      company: company,
+      effective_on: Date.new(2026, 1, 15),
+      filing_status: "single",
+      w4_form_version: 2026,
+      w4_signed_on: Date.new(2026, 1, 10),
+      source: "staff",
+      reason: "Standard W-4 entry",
+      created_by: staff_user
+    )
+    period = create(
+      :pay_period,
+      :committed,
+      company: company,
+      start_date: Date.new(2026, 5, 1),
+      end_date: Date.new(2026, 5, 14),
+      pay_date: Date.new(2026, 5, 19)
+    )
+    create(
+      :payroll_item,
+      pay_period: period,
+      company: company,
+      employee: employee4,
+      employment_type: "hourly",
+      pay_rate: 25,
+      hours_worked: 80,
+      gross_pay: 2000,
+      fit_taxable_wages: 2000,
+      withholding_tax: 0,
+      additional_withholding: 0
+    )
+    signal_summary = described_class.new(employee: employee4, as_of_pay_date: Date.new(2026, 6, 1)).call
+    expect(signal_summary[:exempt_renewal]).to include(
+      flagged: true,
+      possible_exempt: true,
+      status: "possible_exempt",
+      exempt_year: 2026,
+      renewal_year: 2027,
+      renewal_due_on: "2027-02-15"
+    )
+    expect(signal_summary.dig(:exempt_renewal, :notice)).to include("Possible exempt, confirm")
+    expect(signal_summary[:completeness_hints].pluck(:code)).to include("possible_exempt_confirm")
+
+    # Zero withholding_tax_override also triggers possible_exempt
+    employee5 = create(:employee, company: company, hire_date: Date.new(2026, 1, 1))
+    create(
+      :payroll_item,
+      pay_period: period,
+      company: company,
+      employee: employee5,
+      employment_type: "hourly",
+      pay_rate: 25,
+      hours_worked: 80,
+      gross_pay: 2000,
+      fit_taxable_wages: 2000,
+      withholding_tax: 0,
+      withholding_tax_override: 0
+    )
+    override_summary = described_class.new(employee: employee5, as_of_pay_date: Date.new(2026, 6, 1)).call
+    expect(override_summary[:exempt_renewal]).to include(flagged: true, possible_exempt: true, status: "possible_exempt")
+    expect(override_summary.dig(:exempt_renewal, :notice)).to include("$0.00 federal withholding override")
+    expect(false_alarm_election.id).to be_present
+  end
+
+  it "treats a December 15, 2026 signing on the 2027 form as a 2027 renewal and marks edition_after_signed_year as info" do
+    exempt_2026 = employee.employee_w4_elections.create!(
+      company: company,
+      effective_on: Date.new(2026, 1, 15),
+      filing_status: "single",
+      w4_form_version: 2026,
+      w4_signed_on: Date.new(2026, 1, 10),
+      w4_source_reference: "2026 paper W-4 EXEMPT",
+      source: "staff",
+      reason: "2026 exempt claim",
+      created_by: staff_user
+    )
+    dec_renewal = employee.employee_w4_elections.create!(
+      company: company,
+      effective_on: Date.new(2026, 12, 15),
+      filing_status: "single",
+      w4_form_version: 2027,
+      w4_signed_on: Date.new(2026, 12, 15),
+      w4_source_reference: "2027 paper W-4 signed Dec 2026 (EXEMPT)",
+      source: "staff",
+      reason: "2027 exempt renewal signed early",
+      created_by: staff_user
+    )
+
+    summary = described_class.new(employee: employee, as_of_pay_date: Date.new(2027, 2, 20)).call
+    by_id = summary[:elections].index_by { |row| row[:id] }
+
+    expect(by_id.fetch(exempt_2026.id).dig(:exempt_claim, :renewal_status)).to eq("renewed")
+    expect(by_id.fetch(dec_renewal.id).dig(:exempt_claim)).to include(
+      claimed: true,
+      exempt_year: 2027,
+      renewal_year: 2028,
+      renewal_due_on: "2028-02-15",
+      renewal_status: "renewal_required"
+    )
+
+    edition_hint = by_id.fetch(dec_renewal.id)[:completeness_hints].find { |hint| hint[:code] == "edition_after_signed_year" }
+    expect(edition_hint).to include(severity: "info")
+  end
+
+  it "clears an old exempt renewal flag when a later non-default non-exempt election is entered in the same year" do
+    exempt_2026 = employee.employee_w4_elections.create!(
+      company: company,
+      effective_on: Date.new(2026, 1, 15),
+      filing_status: "single",
+      w4_form_version: 2026,
+      w4_signed_on: Date.new(2026, 1, 10),
+      w4_source_reference: "2026 paper W-4 EXEMPT",
+      source: "staff",
+      reason: "2026 exempt claim",
+      created_by: staff_user
+    )
+    employee.employee_w4_elections.create!(
+      company: company,
+      effective_on: Date.new(2026, 7, 1),
+      filing_status: "married",
+      w4_form_version: 2026,
+      w4_signed_on: Date.new(2026, 6, 25),
+      w4_source_reference: "2026 standard paper W-4",
+      source: "staff",
+      reason: "Updated to regular withholding",
+      created_by: staff_user
+    )
+
+    summary = described_class.new(employee: employee, as_of_pay_date: Date.new(2027, 2, 1)).call
+    expect(summary[:exempt_renewal]).to include(flagged: false, status: "none")
+    prior = summary[:elections].find { |row| row[:id] == exempt_2026.id }
+    expect(prior.dig(:exempt_claim, :renewal_status)).to eq("superseded")
+  end
+
+  it "applies Step 3 $500 check only to 2020-2025 editions and accepts $2,200 per child on 2026+ editions" do
+    employee.employee_w4_elections.create!(
+      company: company,
+      effective_on: Date.new(2025, 1, 15),
+      filing_status: "single",
+      w4_form_version: 2025,
+      w4_signed_on: Date.new(2025, 1, 10),
+      w4_dependent_credit: 2200,
+      source: "staff",
+      reason: "2025 W-4 with non-500 increment",
+      created_by: staff_user
+    )
+    employee.employee_w4_elections.create!(
+      company: company,
+      effective_on: Date.new(2026, 1, 15),
+      filing_status: "single",
+      w4_form_version: 2026,
+      w4_signed_on: Date.new(2026, 1, 10),
+      w4_dependent_credit: 2200,
+      source: "staff",
+      reason: "2026 W-4 with 1 qualifying child",
+      created_by: staff_user
+    )
+    employee.employee_w4_elections.create!(
+      company: company,
+      effective_on: Date.new(2026, 6, 1),
+      filing_status: "single",
+      w4_form_version: 2026,
+      w4_signed_on: Date.new(2026, 5, 25),
+      w4_dependent_credit: 1200,
+      source: "staff",
+      reason: "2026 W-4 with non-standard Step 3 credit",
+      created_by: staff_user
+    )
+
+    summary_2025 = described_class.new(employee: employee, as_of_pay_date: Date.new(2025, 6, 1)).call
+    hint_2025 = summary_2025[:completeness_hints].find { |hint| hint[:code] == "step3_non_standard_increment" }
+    expect(hint_2025).to be_present
+    expect(hint_2025[:message]).to include("multiple of $500")
+
+    summary_2026_valid = described_class.new(employee: employee, as_of_pay_date: Date.new(2026, 3, 1)).call
+    expect(summary_2026_valid[:completeness_hints].pluck(:code)).not_to include("step3_non_standard_increment")
+
+    summary_2026_custom = described_class.new(employee: employee, as_of_pay_date: Date.new(2026, 7, 1)).call
+    hint_2026 = summary_2026_custom[:completeness_hints].find { |hint| hint[:code] == "step3_non_standard_increment" }
+    expect(hint_2026).to be_present
+    expect(hint_2026[:message]).to include("$2,200 per qualifying child")
+  end
+
   it "emits edition vs signed date, Step 3 rounding, and exempt-with-adjustments completeness hints" do
     employee.employee_w4_elections.create!(
       company: company,
@@ -215,18 +642,20 @@ RSpec.describe EmployeeW4SummaryBuilder do
     summary = described_class.new(employee: employee, as_of_pay_date: Date.new(2026, 6, 1)).call
     codes = summary[:completeness_hints].pluck(:code)
     expect(codes).to include("edition_after_signed_year", "step3_not_whole_dollars", "exempt_with_adjustments")
+    edition_hint = summary[:completeness_hints].find { |hint| hint[:code] == "edition_after_signed_year" }
+    expect(edition_hint[:severity]).to eq("warning")
   end
 
-  it "masks SSNs and redacts tax IDs from free-text fields, and hides staff-only documents from clients" do
+  it "masks SSNs including letter-adjacent digits and en-dashes, filters W-4 files, and hides staff-only and archived documents from clients" do
     employee.employee_w4_elections.create!(
       company: company,
       effective_on: Date.new(2026, 1, 15),
       filing_status: "single",
       w4_form_version: 2026,
       w4_signed_on: Date.new(2026, 1, 10),
-      w4_source_reference: "Scan for 900-12-3456 and EIN 12-3456789",
+      w4_source_reference: "Scan SSN900–12–3456 and EIN12–3456789",
       source: "staff",
-      reason: "Verified 900123456 on paper form",
+      reason: "Verified ID900123456X on paper form",
       created_by: staff_user
     )
 
@@ -241,6 +670,32 @@ RSpec.describe EmployeeW4SummaryBuilder do
       content_type: "application/pdf",
       file_size: 1024,
       visible_to_client: true
+    )
+    non_w4_doc = ClientDocument.create!(
+      company: company,
+      employee: employee,
+      uploaded_by: client_manager,
+      title: "Form I-9 Verification",
+      category: "employee_onboarding",
+      file_name: "i9-2026.pdf",
+      file_key: "synthetic/i9-2026.pdf",
+      content_type: "application/pdf",
+      file_size: 1024,
+      visible_to_client: true
+    )
+    archived_client_doc = ClientDocument.create!(
+      company: company,
+      employee: employee,
+      uploaded_by: client_manager,
+      title: "Old 2025 W-4",
+      category: "employee_onboarding",
+      file_name: "w4-2025.pdf",
+      file_key: "synthetic/w4-2025.pdf",
+      content_type: "application/pdf",
+      file_size: 1024,
+      visible_to_client: true,
+      archived_at: Time.current,
+      archived_by: staff_user
     )
     staff_only_doc = ClientDocument.create!(
       company: company,
@@ -260,7 +715,7 @@ RSpec.describe EmployeeW4SummaryBuilder do
       requirement_type: "withholding_election",
       label: "Signed withholding election",
       status: "verified",
-      client_document: staff_only_doc,
+      client_document: archived_client_doc,
       reviewed_by: staff_user,
       reviewed_at: Time.current,
       review_note: "Staff verified"
@@ -270,16 +725,20 @@ RSpec.describe EmployeeW4SummaryBuilder do
     client_summary = described_class.new(employee: employee, as_of_pay_date: Date.new(2026, 6, 1), audience: :client).call
 
     expect(staff_summary[:employee]).to include(ssn_last_four: "3456", ssn_masked: "***-**-3456")
-    expect(staff_summary.to_json).not_to include("900-12-3456", "900123456", "12-3456789")
-    expect(staff_summary.dig(:effective_election, :w4_source_reference)).to eq("Scan for ***-**-3456 and EIN **-***6789")
-    expect(staff_summary.dig(:effective_election, :reason)).to eq("Verified ***-**-3456 on paper form")
+    expect(staff_summary.to_json).not_to include("900–12–3456", "900123456", "12–3456789")
+    expect(staff_summary.dig(:effective_election, :w4_source_reference)).to eq("Scan SSN***-**-3456 and EIN**-***6789")
+    expect(staff_summary.dig(:effective_election, :reason)).to eq("Verified ID***-**-3456X on paper form")
 
-    expect(staff_summary[:linked_documents].pluck(:id)).to contain_exactly(shared_doc.id, staff_only_doc.id)
+    expect(staff_summary[:linked_documents].pluck(:id)).to contain_exactly(shared_doc.id, staff_only_doc.id, archived_client_doc.id)
+    expect(staff_summary[:linked_documents].pluck(:id)).not_to include(non_w4_doc.id)
     expect(staff_summary.dig(:withholding_requirement, :reviewed_by_name)).to eq("Dana Staff")
 
     expect(client_summary[:linked_documents].pluck(:id)).to eq([ shared_doc.id ])
-    expect(client_summary.dig(:withholding_requirement, :reviewed_by_name)).to be_nil
+    expect(client_summary[:linked_documents].first[:uploaded_by_name]).to eq("You")
+    expect(client_summary.dig(:withholding_requirement, :reviewed_by_name)).to eq("Cornerstone")
     expect(client_summary.dig(:withholding_requirement, :client_document_id)).to be_nil
+    expect(client_summary.dig(:effective_election).keys).not_to include(:w4_source_reference, :reason)
+    expect(client_summary.to_json).not_to include("Dana Staff")
   end
 
   it "returns applicable false for 1099 contractors" do
@@ -288,5 +747,12 @@ RSpec.describe EmployeeW4SummaryBuilder do
     expect(summary[:applicable]).to be(false)
     expect(summary[:effective_election]).to be_nil
     expect(summary[:elections]).to eq([])
+  end
+
+  it "raises a dedicated InvalidPayDateError (not generic ArgumentError) for invalid pay_date strings" do
+    expect(described_class::InvalidPayDateError.ancestors).not_to include(ArgumentError)
+    expect { described_class.parse_pay_date("2026-02-30") }.to raise_error(described_class::InvalidPayDateError)
+    expect { described_class.parse_pay_date("06/15/2026") }.to raise_error(described_class::InvalidPayDateError)
+    expect(described_class.parse_pay_date("")).to be_nil
   end
 end

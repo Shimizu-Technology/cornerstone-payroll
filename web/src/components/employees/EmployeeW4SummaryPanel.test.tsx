@@ -28,6 +28,9 @@ const baseSummary: EmployeeW4Summary = {
   audience: 'staff',
   as_of_pay_date: '2026-06-15',
   guam_today: '2026-06-15',
+  default_pay_date: '2026-06-15',
+  default_pay_date_source: 'today',
+  default_pay_date_label: 'Today',
   company: { id: 1, name: 'Harbor Example Co' },
   employee: {
     id: 2,
@@ -43,10 +46,12 @@ const baseSummary: EmployeeW4Summary = {
     id: 102,
     effective_on: '2026-01-15',
     in_effect_for_pay_date: true,
+    used_by_payroll: false,
     status_for_pay_date: 'active',
     filing_status: 'single',
     w4_form_version: 2026,
     w4_signed_on: '2026-01-10',
+    signed_by_label: 'Employee (on paper)',
     w4_step2_multiple_jobs: false,
     w4_dependent_credit: 2000.5,
     w4_step4a_other_income: 0,
@@ -88,12 +93,14 @@ const baseSummary: EmployeeW4Summary = {
     id: 103,
     effective_on: '2026-09-01',
     in_effect_for_pay_date: false,
+    used_by_payroll: false,
     status_for_pay_date: 'upcoming',
     filing_status: 'married',
     w4_form_version: 2026,
     w4_signed_on: '2026-06-10',
+    signed_by_label: 'Employee (on paper)',
     w4_step2_multiple_jobs: true,
-    w4_dependent_credit: 2000,
+    w4_dependent_credit: 2200,
     w4_step4a_other_income: 500,
     w4_step4b_deductions: 0,
     additional_withholding: 25,
@@ -119,8 +126,20 @@ const baseSummary: EmployeeW4Summary = {
     completeness_hints: [],
   },
   elections: [],
+  payroll_usage: {
+    has_payroll_item: false,
+    pay_period_id: null,
+    pay_period_status: null,
+    payroll_item_id: null,
+    used_election_id: null,
+    current_history_election_id: null,
+    differs_from_current_history: false,
+    summary_label: null,
+    warning: null,
+  },
   exempt_renewal: {
     flagged: true,
+    possible_exempt: false,
     election_id: 102,
     exempt_year: 2026,
     renewal_year: 2027,
@@ -173,7 +192,7 @@ describe('EmployeeW4SummaryPanel', () => {
     cleanup();
   });
 
-  it('renders effective election, 2027 exempt renewal flag, completeness hints, masked SSN, linked file, and printable dialog', async () => {
+  it('renders effective election, 2027 exempt renewal flag, completeness hints, masked SSN, linked file, and printable dialog with history statuses', async () => {
     const printSpy = vi.spyOn(window, 'print').mockImplementation(() => {});
     render(
       <MemoryRouter>
@@ -188,9 +207,12 @@ describe('EmployeeW4SummaryPanel', () => {
 
     expect(await screen.findByRole('heading', { name: 'Paper W-4 summary' })).toBeTruthy();
     expect(screen.getByText('***-**-3456')).toBeTruthy();
+    expect(screen.getByText(/Default: Today/i)).toBeTruthy();
     expect(screen.getByText(/2027 exempt-status renewal required/i)).toBeTruthy();
+    expect(screen.getByText(/Exempt detection relies on exempt status being recorded/i)).toBeTruthy();
     expect(screen.getByText(/Step 3 dependent credit \(\$2000\.50\) includes cents/i)).toBeTruthy();
     expect(screen.getByText('Signed 2026 Paper W-4')).toBeTruthy();
+    expect(screen.getByText('Paper source reference')).toBeTruthy();
     expect(screen.getByRole('link', { name: 'Open Documents tab' }).getAttribute('href')).toBe('/companies/1/employees/2/documents');
 
     fireEvent.click(screen.getByRole('button', { name: 'Print W-4 summary' }));
@@ -198,10 +220,138 @@ describe('EmployeeW4SummaryPanel', () => {
     expect(within(dialog).getByText('Paper Form W-4 Evidence Summary · Read-only')).toBeTruthy();
     expect(within(dialog).getByText('***-**-3456')).toBeTruthy();
     expect(within(dialog).getByText(/2027 Exempt-Status Renewal Flag/i)).toBeTruthy();
+    expect(within(dialog).getByRole('columnheader', { name: 'Status' })).toBeTruthy();
+    expect(within(dialog).getAllByText('In effect').length).toBeGreaterThanOrEqual(1);
+    expect(within(dialog).getByText('Upcoming')).toBeTruthy();
 
     fireEvent.click(within(dialog).getByRole('button', { name: 'Print' }));
     expect(printSpy).toHaveBeenCalledTimes(1);
     printSpy.mockRestore();
+  });
+
+  it('hides internal source reference and change reason in client audience on screen and in print view', async () => {
+    const clientSummary: EmployeeW4Summary = {
+      ...baseSummary,
+      audience: 'client',
+      default_pay_date: '2026-06-19',
+      default_pay_date_source: 'next_open_pay_period',
+      default_pay_date_label: 'Next open pay period',
+      as_of_pay_date: '2026-06-19',
+      effective_election: {
+        ...baseSummary.effective_election!,
+        w4_source_reference: undefined,
+        reason: undefined,
+        entered_by_name: 'You',
+        approved_by_name: 'Cornerstone',
+      },
+      elections: [
+        {
+          ...baseSummary.upcoming_election!,
+          w4_source_reference: undefined,
+          reason: undefined,
+          entered_by_name: 'Cornerstone',
+          approved_by_name: 'Cornerstone',
+        },
+        {
+          ...baseSummary.effective_election!,
+          w4_source_reference: undefined,
+          reason: undefined,
+          entered_by_name: 'You',
+          approved_by_name: 'Cornerstone',
+        },
+      ],
+    };
+    mocks.getW4Summary.mockResolvedValueOnce({ data: clientSummary });
+
+    render(
+      <MemoryRouter>
+        <EmployeeW4SummaryPanel
+          companyId={1}
+          employeeId={2}
+          audience="client"
+          documentsHref="/companies/1/employees/2/documents"
+        />
+      </MemoryRouter>,
+    );
+
+    expect(await screen.findByText(/Default: Next open pay period/i)).toBeTruthy();
+    expect(screen.queryByText('Paper source reference')).toBeNull();
+    expect(screen.queryByText(/Dana Staff/)).toBeNull();
+    expect(screen.getAllByText(/You/).length).toBeGreaterThanOrEqual(1);
+    expect(screen.getAllByText(/Employee \(on paper\)/).length).toBeGreaterThanOrEqual(1);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Print W-4 summary' }));
+    const dialog = await screen.findByRole('dialog');
+    expect(within(dialog).queryByText('Source reference')).toBeNull();
+    expect(within(dialog).queryByText('Change reason')).toBeNull();
+  });
+
+  it('displays payroll-used election warning and Used by payroll status when a backdated record was entered later', async () => {
+    const usedElection = {
+      ...baseSummary.effective_election!,
+      id: 102,
+      used_by_payroll: true,
+      status_for_pay_date: 'used_by_payroll' as const,
+    };
+    const laterElection = {
+      ...baseSummary.upcoming_election!,
+      id: 104,
+      effective_on: '2026-06-01',
+      in_effect_for_pay_date: false,
+      used_by_payroll: false,
+      status_for_pay_date: 'entered_after_payroll' as const,
+    };
+    const divergedSummary: EmployeeW4Summary = {
+      ...baseSummary,
+      effective_election: usedElection,
+      upcoming_election: null,
+      elections: [laterElection, usedElection],
+      payroll_usage: {
+        has_payroll_item: true,
+        pay_period_id: 55,
+        pay_period_status: 'committed',
+        payroll_item_id: 99,
+        used_election_id: 102,
+        current_history_election_id: 104,
+        differs_from_current_history: true,
+        summary_label: 'Payroll used election #102 for this pay date',
+        warning: 'Payroll used election #102 (effective 2026-01-15) for pay date 2026-06-15. A different record (election #104, effective 2026-06-01) was entered later and now matches this pay date in W-4 history.',
+      },
+      exempt_renewal: {
+        flagged: true,
+        possible_exempt: true,
+        election_id: 102,
+        exempt_year: 2026,
+        renewal_year: 2027,
+        renewal_due_on: '2027-02-15',
+        status: 'possible_exempt',
+        paper_only: true,
+        notice: 'Possible exempt, confirm against the signed paper Form W-4.',
+      },
+    };
+    mocks.getW4Summary.mockResolvedValueOnce({ data: divergedSummary });
+
+    render(
+      <MemoryRouter>
+        <EmployeeW4SummaryPanel
+          companyId={1}
+          employeeId={2}
+          audience="admin"
+          documentsHref="/companies/1/employees/2/documents"
+        />
+      </MemoryRouter>,
+    );
+
+    expect(await screen.findByText('Payroll used election #102 for this pay date')).toBeTruthy();
+    expect(screen.getByText(/A different record \(election #104/i)).toBeTruthy();
+    expect(screen.getByText(/Possible exempt status — confirm on paper Form W-4/i)).toBeTruthy();
+    expect(screen.getAllByText('Used by payroll').length).toBeGreaterThanOrEqual(1);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Print W-4 summary' }));
+    const dialog = await screen.findByRole('dialog');
+    expect(within(dialog).getByText('Payroll used election #102 for this pay date')).toBeTruthy();
+    expect(within(dialog).getAllByText('Used by payroll').length).toBeGreaterThanOrEqual(1);
+    expect(within(dialog).getByText('Entered after payroll')).toBeTruthy();
   });
 
   it('queries the API when the pay date changes', async () => {

@@ -46,17 +46,35 @@ interface EmployeeW4SummaryPanelProps {
 
 const payDateStatusMeta: Record<W4PayDateStatus, { label: string; variant: 'success' | 'warning' | 'default' }> = {
   active: { label: 'In effect', variant: 'success' },
+  used_by_payroll: { label: 'Used by payroll', variant: 'success' },
+  entered_after_payroll: { label: 'Entered after payroll', variant: 'warning' },
   upcoming: { label: 'Upcoming', variant: 'warning' },
   signed_after_pay_date: { label: 'Signed after pay date', variant: 'warning' },
-  superseded: { label: 'Prior election', variant: 'default' },
+  superseded: { label: 'Superseded', variant: 'default' },
 };
+
+const EXEMPT_RELIANCE_NOTE =
+  'Exempt detection relies on exempt status being recorded on the W-4 record or $0 federal withholding on 2026 W-2 paychecks; always verify against the employee’s signed paper Form W-4.';
 
 function filingStatusLabel(status: string): string {
   return filingStatusLabels[status as keyof typeof filingStatusLabels] || status.replaceAll('_', ' ');
 }
 
+function formatApprovalDetail(election: W4SummaryElection, includeTimestamp = false): string {
+  const actor = election.approved_by_name;
+  const timestamp = includeTimestamp && election.approved_at ? formatGuamDateTime(election.approved_at) : null;
+
+  if (!actor || election.approval_status_label.includes(actor)) {
+    return timestamp ? `${election.approval_status_label} · ${timestamp}` : election.approval_status_label;
+  }
+
+  return timestamp
+    ? `${election.approval_status_label} (${actor} · ${timestamp})`
+    : `${election.approval_status_label} (${actor})`;
+}
+
 function exemptStatusLabel(election: W4SummaryElection): string {
-  if (!election.exempt_claim.claimed) return 'No exempt claim noted';
+  if (!election.exempt_claim.claimed) return 'No exempt claim recorded';
   switch (election.exempt_claim.renewal_status) {
     case 'overdue':
       return `Exempt (${election.exempt_claim.exempt_year}) · Renewal overdue (due ${formatDate(election.exempt_claim.renewal_due_on || '')})`;
@@ -64,6 +82,8 @@ function exemptStatusLabel(election: W4SummaryElection): string {
       return `Exempt (${election.exempt_claim.exempt_year}) · Paper renewal due ${formatDate(election.exempt_claim.renewal_due_on || '')}`;
     case 'renewed':
       return `Exempt (${election.exempt_claim.exempt_year}) · Followed by newer W-4`;
+    case 'superseded':
+      return `Exempt (${election.exempt_claim.exempt_year}) · Replaced by later non-exempt W-4`;
     default:
       return 'Exempt claimed';
   }
@@ -141,9 +161,13 @@ export function EmployeeW4SummaryPanel({
     setPrintOpen(true);
   };
 
+  const isClientAudience = audience === 'client' || summary?.audience === 'client';
   const activePayDate = payDate || summary?.as_of_pay_date || '';
+  const defaultPayDate = summary?.default_pay_date || summary?.guam_today || '';
+  const defaultPayDateLabel = summary?.default_pay_date_label || 'Today';
   const effective = summary?.effective_election ?? null;
   const upcoming = summary?.upcoming_election ?? null;
+  const payrollUsage = summary?.payroll_usage ?? null;
 
   return (
     <section id="w4-summary" tabIndex={-1} aria-labelledby="w4-summary-heading" className="scroll-mt-24">
@@ -209,11 +233,15 @@ export function EmployeeW4SummaryPanel({
                     label="Effective on pay date"
                     value={activePayDate}
                     onChange={(event) => setPayDate(event.target.value)}
-                    helperText="Check which recorded W-4 election payroll uses for a specific pay date."
+                    helperText={
+                      !payDate || payDate === defaultPayDate
+                        ? `Default: ${defaultPayDateLabel} (${formatDate(defaultPayDate)}).`
+                        : 'Check which recorded W-4 election payroll uses for a specific pay date.'
+                    }
                   />
                 </div>
                 <div className="flex flex-wrap items-center gap-2">
-                  {payDate && payDate !== summary.guam_today && (
+                  {payDate && payDate !== defaultPayDate && (
                     <Button
                       type="button"
                       variant="outline"
@@ -221,7 +249,7 @@ export function EmployeeW4SummaryPanel({
                       className="min-h-11 sm:min-h-9"
                       onClick={() => setPayDate('')}
                     >
-                      Reset to today ({formatDate(summary.guam_today)})
+                      Reset to {defaultPayDateLabel} ({formatDate(defaultPayDate)})
                     </Button>
                   )}
                   <span className="inline-flex items-center gap-1.5 rounded-full border border-neutral-200 bg-white px-3 py-1.5 text-xs font-medium text-neutral-700">
@@ -231,6 +259,17 @@ export function EmployeeW4SummaryPanel({
                 </div>
               </div>
 
+              {payrollUsage?.differs_from_current_history && payrollUsage.warning && (
+                <Alert tone="warning" role="status">
+                  <div className="space-y-1">
+                    <p className="font-semibold">
+                      {payrollUsage.summary_label || `Payroll used a different election for ${formatDate(summary.as_of_pay_date)}`}
+                    </p>
+                    <p className="text-sm">{payrollUsage.warning}</p>
+                  </div>
+                </Alert>
+              )}
+
               {summary.exempt_renewal.flagged && (
                 <Alert
                   tone={summary.exempt_renewal.status === 'overdue' ? 'error' : 'warning'}
@@ -238,7 +277,9 @@ export function EmployeeW4SummaryPanel({
                 >
                   <div className="space-y-1">
                     <p className="font-semibold">
-                      {summary.exempt_renewal.renewal_year} exempt-status renewal {summary.exempt_renewal.status === 'overdue' ? 'overdue' : 'required'} · Due {summary.exempt_renewal.renewal_due_on ? formatDate(summary.exempt_renewal.renewal_due_on) : 'Feb 15, 2027'}
+                      {summary.exempt_renewal.status === 'possible_exempt'
+                        ? 'Possible exempt status — confirm on paper Form W-4'
+                        : `${summary.exempt_renewal.renewal_year} exempt-status renewal ${summary.exempt_renewal.status === 'overdue' ? 'overdue' : 'required'} · Due ${summary.exempt_renewal.renewal_due_on ? formatDate(summary.exempt_renewal.renewal_due_on) : 'Feb 15, 2027'}`}
                     </p>
                     <p className="text-sm">{summary.exempt_renewal.notice}</p>
                   </div>
@@ -256,7 +297,9 @@ export function EmployeeW4SummaryPanel({
                 <div className="flex flex-wrap items-start justify-between gap-3">
                   <div className="min-w-0">
                     <p className="text-xs font-bold uppercase tracking-[0.14em] text-primary-700">
-                      Election in effect for {formatDate(summary.as_of_pay_date)}
+                      {payrollUsage?.has_payroll_item && payrollUsage.summary_label
+                        ? `${payrollUsage.summary_label} (${formatDate(summary.as_of_pay_date)})`
+                        : `Election in effect for ${formatDate(summary.as_of_pay_date)}`}
                     </p>
                     {effective ? (
                       <>
@@ -265,19 +308,26 @@ export function EmployeeW4SummaryPanel({
                         </h3>
                         <p className="mt-1 text-sm text-neutral-700">
                           Form W-4 ({effective.w4_form_version}) · Effective {formatDate(effective.effective_on)}
-                          {effective.w4_signed_on ? ` · Signed ${formatDate(effective.w4_signed_on)}` : ' · Signed date not recorded'}
+                          {effective.w4_signed_on
+                            ? ` · Signed ${formatDate(effective.w4_signed_on)}${effective.signed_by_label ? ` (${effective.signed_by_label})` : ''}`
+                            : ' · Signed date not recorded'}
                         </p>
                       </>
                     ) : (
                       <h3 className="mt-1 font-display text-lg font-bold text-amber-950">
-                        No recorded election in effect for this pay date
+                        {payrollUsage?.has_payroll_item
+                          ? 'Payroll used default withholding for this pay date'
+                          : 'No recorded election in effect for this pay date'}
                       </h3>
                     )}
                   </div>
                   {effective && (
-                    <Badge variant={effective.source === 'default_withholding' ? 'warning' : 'success'}>
-                      {effective.source_label}
-                    </Badge>
+                    <div className="flex flex-wrap gap-1.5">
+                      {effective.used_by_payroll && <Badge variant="success">Used by payroll</Badge>}
+                      <Badge variant={effective.source === 'default_withholding' ? 'warning' : 'success'}>
+                        {effective.source_label}
+                      </Badge>
+                    </div>
                   )}
                 </div>
 
@@ -296,26 +346,26 @@ export function EmployeeW4SummaryPanel({
                       )}
                     </dl>
 
-                    <dl className="mt-4 grid gap-3 border-t border-primary-100 pt-4 sm:grid-cols-2 lg:grid-cols-3">
+                    <dl className={`mt-4 grid gap-3 border-t border-primary-100 pt-4 sm:grid-cols-2 ${isClientAudience ? '' : 'lg:grid-cols-3'}`}>
                       <SummaryDatum
                         label="Entered by"
                         value={effective.entered_by_name ? `${effective.entered_by_name} · ${formatGuamDateTime(effective.created_at)}` : formatGuamDateTime(effective.created_at)}
                       />
                       <SummaryDatum
                         label="Approval / verification"
-                        value={
-                          effective.approved_by_name
-                            ? `${effective.approval_status_label} (${effective.approved_by_name}${effective.approved_at ? ` · ${formatGuamDateTime(effective.approved_at)}` : ''})`
-                            : effective.approval_status_label
-                        }
+                        value={formatApprovalDetail(effective, true)}
                       />
-                      <SummaryDatum
-                        label="Paper source reference"
-                        value={effective.w4_source_reference || 'Not recorded'}
-                      />
+                      {!isClientAudience && (
+                        <SummaryDatum
+                          label="Paper source reference"
+                          value={effective.w4_source_reference || 'Not recorded'}
+                        />
+                      )}
                     </dl>
                   </>
                 )}
+
+                <p className="mt-3 text-xs leading-5 text-neutral-600">{EXEMPT_RELIANCE_NOTE}</p>
               </div>
 
               {summary.completeness_hints.length > 0 && (
@@ -351,7 +401,7 @@ export function EmployeeW4SummaryPanel({
                       Documents-tab W-4 files
                     </h4>
                     <p className="mt-1 text-xs text-neutral-600">
-                      Existing files from this employee’s Documents tab. Paper forms remain retained by the employer.
+                      W-4 files linked from this employee’s Documents tab. Paper forms remain retained by the employer.
                     </p>
                   </div>
                   <Link
@@ -372,7 +422,7 @@ export function EmployeeW4SummaryPanel({
                           <div className="flex flex-wrap items-center gap-2">
                             <p className="break-words text-sm font-medium text-neutral-900">{doc.title}</p>
                             {doc.linked_to_requirement && <Badge variant="success">Pay setup linked</Badge>}
-                            {audience === 'admin' && !doc.visible_to_client && <Badge variant="outline">Staff only</Badge>}
+                            {!isClientAudience && !doc.visible_to_client && <Badge variant="outline">Staff only</Badge>}
                           </div>
                           <p className="mt-0.5 break-words text-xs text-neutral-500">
                             {doc.file_name} · Uploaded {formatGuamDateTime(doc.created_at)}
@@ -395,7 +445,7 @@ export function EmployeeW4SummaryPanel({
                   </ul>
                 ) : (
                   <p className="mt-3 text-sm text-neutral-600">
-                    No W-4 file is uploaded in the Documents tab for this employee.
+                    No W-4 file is matched in the Documents tab for this employee. Check the Documents tab for files with other titles.
                   </p>
                 )}
               </div>
@@ -429,15 +479,14 @@ export function EmployeeW4SummaryPanel({
                               <Badge variant={badge.variant}>{badge.label}</Badge>
                             </div>
                             <p className="text-xs text-neutral-600">
-                              Signed: {election.w4_signed_on ? formatDate(election.w4_signed_on) : 'Not recorded'} · {election.source_label}
+                              Signed: {election.w4_signed_on ? `${formatDate(election.w4_signed_on)}${election.signed_by_label ? ` (${election.signed_by_label})` : ''}` : 'Not recorded'} · {election.source_label}
                             </p>
                             <p className="text-xs text-neutral-600">
                               Step 3: {formatCurrency(election.w4_dependent_credit)} · Extra: {formatCurrency(election.additional_withholding)}
                               {election.w4_step2_multiple_jobs ? ' · Multiple jobs' : ''}
                             </p>
                             <p className="text-xs text-neutral-600 [overflow-wrap:anywhere]">
-                              Entered: {election.entered_by_name || 'Not recorded'} · {election.approval_status_label}
-                              {election.approved_by_name ? ` (${election.approved_by_name})` : ''}
+                              Entered: {election.entered_by_name || 'Not recorded'} · {formatApprovalDetail(election)}
                             </p>
                             {election.exempt_claim.claimed && (
                               <p className="text-xs font-semibold text-amber-900">{exemptStatusLabel(election)}</p>
@@ -500,10 +549,7 @@ export function EmployeeW4SummaryPanel({
                                 </TableCell>
                                 <TableCell className="text-xs text-neutral-700">
                                   <p className="font-medium text-neutral-900">{election.entered_by_name || 'Not recorded'}</p>
-                                  <p className="text-neutral-500">
-                                    {election.approval_status_label}
-                                    {election.approved_by_name ? ` · ${election.approved_by_name}` : ''}
-                                  </p>
+                                  <p className="text-neutral-500">{formatApprovalDetail(election)}</p>
                                 </TableCell>
                                 <TableCell className="text-right">
                                   <Button
@@ -536,6 +582,7 @@ export function EmployeeW4SummaryPanel({
           open={printOpen}
           summary={summary}
           selectedElection={printElection ?? effective}
+          isClientAudience={isClientAudience}
           onClose={() => setPrintOpen(false)}
         />
       )}
@@ -558,15 +605,20 @@ function PrintableW4Dialog({
   open,
   summary,
   selectedElection,
+  isClientAudience,
   onClose,
 }: {
   open: boolean;
   summary: EmployeeW4Summary;
   selectedElection: W4SummaryElection | null;
+  isClientAudience: boolean;
   onClose: () => void;
 }) {
   if (!open) return null;
-  const hints = selectedElection?.completeness_hints ?? summary.completeness_hints;
+  const hints = selectedElection && selectedElection.id !== summary.effective_election?.id
+    ? selectedElection.completeness_hints
+    : summary.completeness_hints;
+  const payrollUsage = summary.payroll_usage;
 
   return (
     <Dialog open={open} onOpenChange={(nextOpen) => { if (!nextOpen) onClose(); }}>
@@ -599,10 +651,19 @@ function PrintableW4Dialog({
             </div>
           </header>
 
+          {payrollUsage?.differs_from_current_history && payrollUsage.warning && (
+            <section className="w4-summary-print-section rounded-lg border border-amber-400 bg-amber-50 p-3 text-sm text-neutral-950">
+              <p className="font-bold">{payrollUsage.summary_label || 'Payroll Election Notice'}</p>
+              <p className="mt-1 text-xs leading-5">{payrollUsage.warning}</p>
+            </section>
+          )}
+
           {summary.exempt_renewal.flagged && (
             <section className="w4-summary-print-section rounded-lg border border-amber-400 bg-amber-50 p-3 text-sm text-neutral-950">
               <p className="font-bold">
-                {summary.exempt_renewal.renewal_year} Exempt-Status Renewal Flag · Due {summary.exempt_renewal.renewal_due_on ? formatDate(summary.exempt_renewal.renewal_due_on) : 'Feb 15, 2027'}
+                {summary.exempt_renewal.status === 'possible_exempt'
+                  ? 'Possible Exempt Status — Confirm on Paper Form W-4'
+                  : `${summary.exempt_renewal.renewal_year} Exempt-Status Renewal Flag · Due ${summary.exempt_renewal.renewal_due_on ? formatDate(summary.exempt_renewal.renewal_due_on) : 'Feb 15, 2027'}`}
               </p>
               <p className="mt-1 text-xs leading-5">{summary.exempt_renewal.notice}</p>
             </section>
@@ -614,10 +675,18 @@ function PrintableW4Dialog({
             </h3>
             {selectedElection ? (
               <dl className="grid grid-cols-1 gap-2.5 text-sm sm:grid-cols-2">
+                <PrintField label="Status for pay date" value={payDateStatusMeta[selectedElection.status_for_pay_date].label} />
                 <PrintField label="Form W-4 edition" value={`Form W-4 (${selectedElection.w4_form_version})`} />
                 <PrintField label="Filing status (Step 1c)" value={filingStatusLabel(selectedElection.filing_status)} />
                 <PrintField label="Effective date" value={formatDate(selectedElection.effective_on)} />
-                <PrintField label="Employee signed date" value={selectedElection.w4_signed_on ? formatDate(selectedElection.w4_signed_on) : 'Not recorded'} />
+                <PrintField
+                  label="Employee signed date"
+                  value={
+                    selectedElection.w4_signed_on
+                      ? `${formatDate(selectedElection.w4_signed_on)}${selectedElection.signed_by_label ? ` · ${selectedElection.signed_by_label}` : ''}`
+                      : 'Not recorded'
+                  }
+                />
                 <PrintField label="Step 2 · Multiple jobs" value={selectedElection.w4_step2_multiple_jobs ? 'Yes (checked)' : 'No'} />
                 <PrintField label="Step 3 · Dependent credit" value={formatCurrency(selectedElection.w4_dependent_credit)} />
                 <PrintField label="Step 4(a) · Other income" value={formatCurrency(selectedElection.w4_step4a_other_income)} />
@@ -628,24 +697,29 @@ function PrintableW4Dialog({
                   <PrintField label="Pre-2020 allowances" value={String(selectedElection.allowances)} />
                 )}
                 <PrintField label="Entry source" value={selectedElection.source_label} />
-                <PrintField label="Source reference" value={selectedElection.w4_source_reference || 'Not recorded'} />
+                {!isClientAudience && (
+                  <PrintField label="Source reference" value={selectedElection.w4_source_reference || 'Not recorded'} />
+                )}
                 <PrintField
                   label="Entered by"
                   value={`${selectedElection.entered_by_name || 'Not recorded'} (${formatGuamDateTime(selectedElection.created_at)})`}
                 />
                 <PrintField
                   label="Approved / verified by"
-                  value={
-                    selectedElection.approved_by_name
-                      ? `${selectedElection.approved_by_name} · ${selectedElection.approval_status_label}`
-                      : selectedElection.approval_status_label
-                  }
+                  value={formatApprovalDetail(selectedElection, true)}
                 />
-                <PrintField label="Change reason" value={selectedElection.reason || 'Not recorded'} />
+                {!isClientAudience && (
+                  <PrintField label="Change reason" value={selectedElection.reason || 'Not recorded'} />
+                )}
               </dl>
             ) : (
-              <p className="text-sm text-neutral-700">No dated Form W-4 election is in effect for {formatDate(summary.as_of_pay_date)}.</p>
+              <p className="text-sm text-neutral-700">
+                {payrollUsage?.has_payroll_item
+                  ? `Payroll used default withholding for ${formatDate(summary.as_of_pay_date)}.`
+                  : `No dated Form W-4 election is in effect for ${formatDate(summary.as_of_pay_date)}.`}
+              </p>
             )}
+            <p className="text-xs leading-5 text-neutral-600">{EXEMPT_RELIANCE_NOTE}</p>
           </section>
 
           {hints.length > 0 && (
@@ -661,7 +735,7 @@ function PrintableW4Dialog({
 
           {summary.linked_documents.length > 0 && (
             <section className="w4-summary-print-section space-y-2 border-t border-neutral-200 pt-3">
-              <h3 className="text-xs font-bold uppercase tracking-wide text-neutral-700">Documents-tab files on record</h3>
+              <h3 className="text-xs font-bold uppercase tracking-wide text-neutral-700">Documents-tab W-4 files on record</h3>
               <ul className="list-disc space-y-1 pl-5 text-xs leading-5 text-neutral-800">
                 {summary.linked_documents.map((doc) => (
                   <li key={doc.id}>
@@ -680,6 +754,7 @@ function PrintableW4Dialog({
                   <tr className="border-b border-neutral-300 text-neutral-600">
                     <th className="py-1.5 pr-2 font-semibold">Effective</th>
                     <th className="py-1.5 pr-2 font-semibold">Signed</th>
+                    <th className="py-1.5 pr-2 font-semibold">Status</th>
                     <th className="py-1.5 pr-2 font-semibold">Edition / Filing</th>
                     <th className="py-1.5 pr-2 font-semibold">Entered / Approved</th>
                   </tr>
@@ -689,9 +764,10 @@ function PrintableW4Dialog({
                     <tr key={row.id} className="border-b border-neutral-200">
                       <td className="py-1.5 pr-2 font-medium">{formatDate(row.effective_on)}</td>
                       <td className="py-1.5 pr-2">{row.w4_signed_on ? formatDate(row.w4_signed_on) : '—'}</td>
+                      <td className="py-1.5 pr-2 font-medium">{payDateStatusMeta[row.status_for_pay_date].label}</td>
                       <td className="py-1.5 pr-2">Form {row.w4_form_version} · {filingStatusLabel(row.filing_status)}</td>
                       <td className="py-1.5 pr-2">
-                        {row.entered_by_name || '—'} · {row.approval_status_label}
+                        {row.entered_by_name || '—'} · {formatApprovalDetail(row)}
                       </td>
                     </tr>
                   ))}

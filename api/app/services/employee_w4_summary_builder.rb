@@ -1,6 +1,8 @@
 # frozen_string_literal: true
 
 class EmployeeW4SummaryBuilder
+  class InvalidPayDateError < StandardError; end
+
   SOURCE_LABELS = {
     "staff" => "Staff entry",
     "client_approved" => "Client request (approved)",
@@ -23,19 +25,55 @@ class EmployeeW4SummaryBuilder
   }.freeze
 
   CHANGE_REQUEST_REASON_PATTERN = /\AApproved client employee change request #(\d+)\z/
-  EXEMPT_PATTERN = /\b(?<!non-)(?<!non )(?<!not )exempt\b/i
-  SSN_TEXT_PATTERN = /\b\d{3}[-\s]?\d{2}[-\s]?(\d{4})\b/
-  EIN_TEXT_PATTERN = /\b\d{2}-\d{3}(\d{4})\b/
+  EXEMPT_TERM_PATTERN = /\bexempt(?:ion)?\b/i
+  EXEMPT_FALSE_ALARM_PATTERNS = [
+    /\b(?:non[-\s]?|not\s+(?:claiming\s+)?(?:tax\s+)?|no\s+)exempt(?:ion)?\b/i,
+    /\b(?:did|does|do)\s+not\s+claim\s+(?:tax\s+)?exempt(?:ion)?\b/i,
+    /\b(?:flsa|overtime|ot|salaried|salary)[-\s]+exempt\b/i,
+    /\bexempt(?:ion)?\s*(?::|=|-|\bis\b)?\s*(?:no|none|false|n\/a|not\s+claimed|unchecked|blank)\b/i
+  ].freeze
+  EXEMPT_NEGATION_PATTERN = Regexp.union(EXEMPT_FALSE_ALARM_PATTERNS)
+  W4_DOCUMENT_PATTERN = /\b(?:w[-\s]?4|withholding)\b/i
+  YEAR_IN_TEXT_PATTERN = /\b(20\d{2})\b/
+  SSN_TEXT_PATTERN = /(?<!\d)\d{3}[-\u2010-\u2015\u2212\s]?\d{2}[-\u2010-\u2015\u2212\s]?(\d{4})(?!\d)/
+  EIN_TEXT_PATTERN = /(?<!\d)\d{2}[-\u2010-\u2015\u2212]\d{3}(\d{4})(?!\d)/
 
   def self.parse_pay_date(raw_date)
-    return PayrollBusinessClock.today if raw_date.blank?
+    return nil if raw_date.blank?
 
     text = raw_date.to_s.strip
-    raise ArgumentError, "Enter pay_date in YYYY-MM-DD format" unless text.match?(/\A\d{4}-\d{2}-\d{2}\z/)
+    raise InvalidPayDateError, "Enter pay_date in YYYY-MM-DD format" unless text.match?(/\A\d{4}-\d{2}-\d{2}\z/)
 
     Date.iso8601(text)
   rescue Date::Error
-    raise ArgumentError, "Enter a valid pay_date in YYYY-MM-DD format"
+    raise InvalidPayDateError, "Enter a valid pay_date in YYYY-MM-DD format"
+  end
+
+  def self.default_pay_date_info(company)
+    today = PayrollBusinessClock.today
+    scope = company.pay_periods
+      .without_training_baselines
+      .reportable_periods
+      .where(status: %w[draft calculated approved])
+      .where("pay_date >= ?", today)
+    scope = scope.where(parallel_run: false) unless company.practice_copy?
+
+    next_period = scope.order(pay_date: :asc, id: :asc).first
+    if next_period
+      {
+        pay_date: next_period.pay_date,
+        source: "next_open_pay_period",
+        label: "Next open pay period",
+        pay_period_id: next_period.id
+      }
+    else
+      {
+        pay_date: today,
+        source: "today",
+        label: "Today",
+        pay_period_id: nil
+      }
+    end
   end
 
   def self.mask_tax_ids_in_text(value)
@@ -46,9 +84,24 @@ class EmployeeW4SummaryBuilder
       .gsub(EIN_TEXT_PATTERN, '**-***\1')
   end
 
-  def initialize(employee:, as_of_pay_date: PayrollBusinessClock.today, audience: :staff)
+  def self.text_indicates_exempt_claim?(value)
+    return false if value.blank?
+
+    cleaned = value.to_s.dup
+    EXEMPT_FALSE_ALARM_PATTERNS.each { |pattern| cleaned.gsub!(pattern, " ") }
+    EXEMPT_TERM_PATTERN.match?(cleaned)
+  end
+
+  def self.text_negates_exempt_claim?(value)
+    return false if value.blank?
+
+    EXEMPT_NEGATION_PATTERN.match?(value.to_s) && !text_indicates_exempt_claim?(value)
+  end
+
+  def initialize(employee:, as_of_pay_date: nil, audience: :staff)
     @employee = employee
-    @as_of_pay_date = as_of_pay_date.to_date
+    @default_pay_date_info = self.class.default_pay_date_info(employee.company)
+    @as_of_pay_date = (as_of_pay_date || @default_pay_date_info[:pay_date]).to_date
     @audience = audience.to_sym
   end
 
@@ -59,6 +112,9 @@ class EmployeeW4SummaryBuilder
       audience: audience.to_s,
       as_of_pay_date: as_of_pay_date.iso8601,
       guam_today: today.iso8601,
+      default_pay_date: default_pay_date_info[:pay_date].iso8601,
+      default_pay_date_source: default_pay_date_info[:source],
+      default_pay_date_label: default_pay_date_info[:label],
       company: {
         id: employee.company_id,
         name: employee.company.name
@@ -71,6 +127,7 @@ class EmployeeW4SummaryBuilder
         effective_election: nil,
         upcoming_election: nil,
         elections: [],
+        payroll_usage: empty_payroll_usage,
         exempt_renewal: empty_exempt_renewal,
         completeness_hints: [],
         linked_documents: [],
@@ -79,36 +136,73 @@ class EmployeeW4SummaryBuilder
     end
 
     elections = employee.employee_w4_elections.includes(:created_by).recent_first.to_a
-    effective_record = employee.w4_election_on(as_of_pay_date)
+    history_effective_record = employee.w4_election_on(as_of_pay_date)
+    payroll_usage_context = build_payroll_usage_context(
+      elections: elections,
+      history_effective_record: history_effective_record
+    )
+    effective_record = if payroll_usage_context[:has_payroll_item]
+      payroll_usage_context[:used_record]
+    else
+      history_effective_record
+    end
+
     upcoming_record = elections
       .select { |record| record.effective_on > as_of_pay_date }
       .min_by { |record| [ record.effective_on, record.id ] }
 
     change_requests_by_id = load_change_requests(elections)
     verification_items_by_election_id = load_verification_items(elections)
+    requirement = employee.employee_document_requirements
+      .includes(:client_document, :reviewed_by)
+      .find_by(company_id: employee.company_id, requirement_type: "withholding_election")
+    onboarding_docs_for_scan = load_onboarding_documents_for_scan(requirement)
+
+    exempt_election_ids = resolve_exempt_election_ids(
+      elections: elections,
+      change_requests_by_id: change_requests_by_id,
+      verification_items_by_election_id: verification_items_by_election_id,
+      onboarding_documents: onboarding_docs_for_scan
+    )
 
     serialized_elections = elections.map do |record|
       serialize_election(
         record,
         all_elections: elections,
         effective_record: effective_record,
+        history_effective_record: history_effective_record,
+        payroll_usage_context: payroll_usage_context,
         change_requests_by_id: change_requests_by_id,
-        verification_items_by_election_id: verification_items_by_election_id
+        verification_items_by_election_id: verification_items_by_election_id,
+        exempt_election_ids: exempt_election_ids
       )
     end
 
     effective_serialized = serialized_elections.find { |item| item[:id] == effective_record&.id }
     upcoming_serialized = serialized_elections.find { |item| item[:id] == upcoming_record&.id }
-    requirement = employee.employee_document_requirements
-      .includes(:client_document, :reviewed_by)
-      .find_by(company_id: employee.company_id, requirement_type: "withholding_election")
+    payroll_usage = serialize_payroll_usage(payroll_usage_context)
+    possible_exempt_signal = detect_possible_exempt_signal(
+      elections: elections,
+      exempt_election_ids: exempt_election_ids
+    )
+    exempt_renewal = build_exempt_renewal_summary(
+      serialized_elections,
+      effective_serialized,
+      possible_exempt_signal: possible_exempt_signal
+    )
 
     base.merge(
       effective_election: effective_serialized,
       upcoming_election: upcoming_serialized,
       elections: serialized_elections,
-      exempt_renewal: build_exempt_renewal_summary(serialized_elections, effective_serialized),
-      completeness_hints: top_level_completeness_hints(effective_serialized, serialized_elections),
+      payroll_usage: payroll_usage,
+      exempt_renewal: exempt_renewal,
+      completeness_hints: top_level_completeness_hints(
+        effective_serialized,
+        serialized_elections,
+        payroll_usage: payroll_usage,
+        exempt_renewal: exempt_renewal
+      ),
       linked_documents: load_linked_documents(requirement),
       withholding_requirement: serialize_requirement(requirement)
     )
@@ -116,10 +210,26 @@ class EmployeeW4SummaryBuilder
 
   private
 
-  attr_reader :employee, :as_of_pay_date, :audience
+  attr_reader :employee, :as_of_pay_date, :audience, :default_pay_date_info
 
   def client_audience?
     audience == :client
+  end
+
+  def client_owner_label(user, fallback_source: nil)
+    if user.present?
+      return "You" if user.client?
+      return "Employee (on paper)" if user.portal_employee?
+
+      return "Cornerstone"
+    end
+
+    case fallback_source.to_s
+    when "client_direct", "client_approved"
+      "You"
+    when "staff", "employee_creation", "default_withholding", "legacy_profile", "quickbooks_history"
+      "Cornerstone"
+    end
   end
 
   def serialize_employee_identity
@@ -133,6 +243,134 @@ class EmployeeW4SummaryBuilder
       department_name: employee.department&.name,
       ssn_last_four: last4,
       ssn_masked: last4.present? ? "***-**-#{last4}" : nil
+    }
+  end
+
+  def load_payroll_item_for_pay_date
+    items = PayrollItem
+      .financially_reportable
+      .not_voided
+      .joins(:pay_period)
+      .includes(:pay_period, correction_for_payroll_item: :pay_period)
+      .where(
+        company_id: employee.company_id,
+        employee_id: employee.id,
+        pay_periods: {
+          company_id: employee.company_id,
+          pay_date: as_of_pay_date,
+          status: %w[calculated approved committed]
+        }
+      )
+      .order(
+        Arel.sql("CASE pay_periods.status WHEN 'committed' THEN 0 WHEN 'approved' THEN 1 ELSE 2 END ASC"),
+        Arel.sql("CASE pay_periods.cycle WHEN 'regular' THEN 0 ELSE 1 END ASC"),
+        Arel.sql("pay_periods.committed_at DESC NULLS LAST"),
+        id: :desc
+      )
+      .to_a
+
+    items.find { |item| payroll_item_w4_snapshot(item).present? }
+  end
+
+  def payroll_item_w4_snapshot(item)
+    w4 = item.tax_rule_snapshot.to_h["w4"]
+    return nil unless w4.is_a?(Hash) && w4.present?
+
+    raw_election_id = w4["election_id"]
+    election_id = raw_election_id.present? ? raw_election_id.to_i : nil
+    if election_id.nil?
+      provenance = PayrollItemW4Provenance.call(item)
+      election_id = provenance[:election_id] if provenance
+    end
+
+    {
+      election_id: election_id,
+      election_source: w4["election_source"]
+    }
+  end
+
+  def build_payroll_usage_context(elections:, history_effective_record:)
+    item = load_payroll_item_for_pay_date
+    return { has_payroll_item: false, used_record: nil, differs_from_current_history: false } unless item
+
+    snapshot = payroll_item_w4_snapshot(item)
+    used_election_id = snapshot[:election_id]
+    used_record = used_election_id ? elections.find { |record| record.id == used_election_id } : nil
+    differs = used_election_id != history_effective_record&.id
+
+    summary_label = if used_election_id
+      "Payroll used election ##{used_election_id} for this pay date"
+    else
+      "Payroll used default withholding for this pay date"
+    end
+
+    warning = if differs
+      build_payroll_divergence_warning(
+        used_election_id: used_election_id,
+        used_record: used_record,
+        history_effective_record: history_effective_record
+      )
+    end
+
+    {
+      has_payroll_item: true,
+      pay_period_id: item.pay_period_id,
+      pay_period_status: item.pay_period.status,
+      payroll_item_id: item.id,
+      used_election_id: used_election_id,
+      used_record: used_record,
+      current_history_election_id: history_effective_record&.id,
+      differs_from_current_history: differs,
+      summary_label: summary_label,
+      warning: warning
+    }
+  end
+
+  def build_payroll_divergence_warning(used_election_id:, used_record:, history_effective_record:)
+    used_desc = if used_record
+      "election ##{used_record.id} (effective #{used_record.effective_on.iso8601})"
+    elsif used_election_id
+      "election ##{used_election_id}"
+    else
+      "default withholding (no election record)"
+    end
+
+    later_desc = if history_effective_record
+      "A different record (election ##{history_effective_record.id}, effective #{history_effective_record.effective_on.iso8601}) was entered later and now matches this pay date in W-4 history."
+    else
+      "Current W-4 history no longer resolves to the same election for this pay date."
+    end
+
+    "Payroll used #{used_desc} for pay date #{as_of_pay_date.iso8601}. #{later_desc}"
+  end
+
+  def empty_payroll_usage
+    {
+      has_payroll_item: false,
+      pay_period_id: nil,
+      pay_period_status: nil,
+      payroll_item_id: nil,
+      used_election_id: nil,
+      current_history_election_id: nil,
+      differs_from_current_history: false,
+      summary_label: nil,
+      warning: nil
+    }
+  end
+
+  def serialize_payroll_usage(context)
+    return empty_payroll_usage unless context[:has_payroll_item]
+
+    {
+      has_payroll_item: true,
+      pay_period_id: context[:pay_period_id],
+      pay_period_status: context[:pay_period_status],
+      payroll_item_id: context[:payroll_item_id],
+      used_election_id: context[:used_election_id],
+      current_history_election_id: context[:current_history_election_id],
+      differs_from_current_history: context[:differs_from_current_history],
+      summary_label: context[:summary_label],
+      warning: context[:warning]
     }
   end
 
@@ -171,24 +409,132 @@ class EmployeeW4SummaryBuilder
     end
   end
 
-  def serialize_election(record, all_elections:, effective_record:, change_requests_by_id:, verification_items_by_election_id:)
+  def load_onboarding_documents_for_scan(requirement)
+    docs = ClientDocument
+      .where(company_id: employee.company_id, employee_id: employee.id, category: "employee_onboarding")
+      .active
+      .recent_first
+      .to_a
+
+    requirement_doc = requirement&.client_document
+    if requirement_doc &&
+        requirement_doc.company_id == employee.company_id &&
+        requirement_doc.employee_id == employee.id &&
+        !requirement_doc.archived? &&
+        docs.none? { |doc| doc.id == requirement_doc.id }
+      docs.unshift(requirement_doc)
+    end
+
+    docs
+  end
+
+  def resolve_exempt_election_ids(elections:, change_requests_by_id:, verification_items_by_election_id:, onboarding_documents:)
+    exempt_ids = Set.new
+    explicitly_non_exempt_ids = Set.new
+
+    elections.each do |record|
+      next if record.source == "default_withholding"
+
+      texts = election_note_texts(
+        record,
+        change_requests_by_id: change_requests_by_id,
+        verification_items_by_election_id: verification_items_by_election_id
+      )
+      if texts.any? { |text| self.class.text_indicates_exempt_claim?(text) }
+        exempt_ids.add(record.id)
+      elsif texts.any? { |text| self.class.text_negates_exempt_claim?(text) }
+        explicitly_non_exempt_ids.add(record.id)
+      end
+    end
+
+    non_default_elections = elections.reject { |record| record.source == "default_withholding" }
+    onboarding_documents.each do |doc|
+      next unless self.class.text_indicates_exempt_claim?(doc.title)
+
+      matched = match_exempt_document_to_elections(doc, non_default_elections, explicitly_non_exempt_ids)
+      matched.each { |record| exempt_ids.add(record.id) }
+    end
+
+    exempt_ids
+  end
+
+  def election_note_texts(record, change_requests_by_id:, verification_items_by_election_id:)
+    texts = [ record.w4_source_reference, record.reason ]
+
+    if record.source == "client_approved"
+      match = CHANGE_REQUEST_REASON_PATTERN.match(record.reason.to_s.strip)
+      change_request = match ? change_requests_by_id[match[1].to_i] : nil
+      if change_request
+        texts << change_request.request_notes
+        texts << change_request.review_notes
+      end
+    end
+
+    verification = verification_items_by_election_id[record.id]
+    if verification
+      texts << verification.verification_note
+      texts << verification.return_note
+    end
+
+    texts.compact
+  end
+
+  def match_exempt_document_to_elections(doc, non_default_elections, explicitly_non_exempt_ids)
+    candidates = non_default_elections.reject { |record| explicitly_non_exempt_ids.include?(record.id) }
+    return [] if candidates.empty?
+
+    title_years = doc.title.to_s.scan(YEAR_IN_TEXT_PATTERN).flatten.map(&:to_i).uniq
+    if title_years.any?
+      return candidates.select { |record| title_years.include?(election_tax_year(record)) }
+    end
+
+    doc_date = doc.created_at.in_time_zone(PayrollBusinessClock::TIME_ZONE).to_date
+    on_or_before = candidates.find { |record| record.effective_on <= doc_date }
+    return [ on_or_before ] if on_or_before
+
+    same_year = candidates.find { |record| election_tax_year(record) == doc_date.year }
+    same_year ? [ same_year ] : [ candidates.last ]
+  end
+
+  def serialize_election(
+    record,
+    all_elections:,
+    effective_record:,
+    history_effective_record:,
+    payroll_usage_context:,
+    change_requests_by_id:,
+    verification_items_by_election_id:,
+    exempt_election_ids:
+  )
     attribution = resolve_attribution(
       record,
       change_requests_by_id: change_requests_by_id,
       verification_items_by_election_id: verification_items_by_election_id
     )
-    exempt_claim = build_election_exempt_claim(record, all_elections: all_elections)
+    exempt_claim = build_election_exempt_claim(
+      record,
+      all_elections: all_elections,
+      exempt_election_ids: exempt_election_ids
+    )
     hints = build_election_hints(record, exempt_claim: exempt_claim)
-    status = election_status_for_pay_date(record, effective_record: effective_record)
+    status = election_status_for_pay_date(
+      record,
+      effective_record: effective_record,
+      history_effective_record: history_effective_record,
+      payroll_usage_context: payroll_usage_context
+    )
+    used_by_payroll = payroll_usage_context[:has_payroll_item] && record.id == payroll_usage_context[:used_election_id]
 
-    {
+    payload = {
       id: record.id,
       effective_on: record.effective_on.iso8601,
       in_effect_for_pay_date: record.id == effective_record&.id,
+      used_by_payroll: used_by_payroll,
       status_for_pay_date: status,
       filing_status: record.filing_status,
       w4_form_version: record.w4_form_version,
       w4_signed_on: record.w4_signed_on&.iso8601,
+      signed_by_label: record.w4_signed_on.present? ? "Employee (on paper)" : nil,
       w4_step2_multiple_jobs: record.w4_step2_multiple_jobs,
       w4_dependent_credit: record.w4_dependent_credit.to_f,
       w4_step4a_other_income: record.w4_step4a_other_income.to_f,
@@ -197,8 +543,6 @@ class EmployeeW4SummaryBuilder
       allowances: record.allowances,
       source: record.source,
       source_label: SOURCE_LABELS.fetch(record.source, record.source.humanize),
-      w4_source_reference: self.class.mask_tax_ids_in_text(record.w4_source_reference),
-      reason: self.class.mask_tax_ids_in_text(record.reason),
       created_at: record.created_at.iso8601,
       entered_by_name: attribution[:entered_by_name],
       approved_by_name: attribution[:approved_by_name],
@@ -208,10 +552,25 @@ class EmployeeW4SummaryBuilder
       exempt_claim: exempt_claim,
       completeness_hints: hints
     }
+
+    unless client_audience?
+      payload[:w4_source_reference] = self.class.mask_tax_ids_in_text(record.w4_source_reference)
+      payload[:reason] = self.class.mask_tax_ids_in_text(record.reason)
+    end
+
+    payload
   end
 
-  def election_status_for_pay_date(record, effective_record:)
-    return "active" if record.id == effective_record&.id
+  def election_status_for_pay_date(record, effective_record:, history_effective_record:, payroll_usage_context:)
+    if payroll_usage_context[:has_payroll_item]
+      return "used_by_payroll" if record.id == payroll_usage_context[:used_election_id]
+      if payroll_usage_context[:differs_from_current_history] && record.id == history_effective_record&.id
+        return "entered_after_payroll"
+      end
+    elsif record.id == effective_record&.id
+      return "active"
+    end
+
     return "upcoming" if record.effective_on > as_of_pay_date
     return "signed_after_pay_date" if record.w4_signed_on.present? && record.w4_signed_on > as_of_pay_date
 
@@ -222,9 +581,11 @@ class EmployeeW4SummaryBuilder
     if record.source == "client_approved"
       match = CHANGE_REQUEST_REASON_PATTERN.match(record.reason.to_s.strip)
       change_request = match ? change_requests_by_id[match[1].to_i] : nil
+      entered_user = change_request&.requested_by
+      approved_user = change_request&.reviewed_by || record.created_by
       return {
-        entered_by_name: change_request&.requested_by&.name || record.created_by&.name,
-        approved_by_name: change_request&.reviewed_by&.name || record.created_by&.name,
+        entered_by_name: client_audience? ? client_owner_label(entered_user, fallback_source: "client_approved") : (entered_user&.name || record.created_by&.name),
+        approved_by_name: format_actor_name(approved_user, fallback_source: "staff"),
         approved_at: (change_request&.reviewed_at || record.created_at)&.iso8601,
         approval_status: "approved"
       }
@@ -232,9 +593,11 @@ class EmployeeW4SummaryBuilder
 
     verification = verification_items_by_election_id[record.id]
     if verification
+      entered_user = verification.source_actor || record.created_by
+      approved_user = verification.status == "verified" ? verification.verified_by : nil
       return {
-        entered_by_name: verification.source_actor&.name || record.created_by&.name,
-        approved_by_name: verification.status == "verified" ? verification.verified_by&.name : nil,
+        entered_by_name: format_actor_name(entered_user, fallback_source: record.source),
+        approved_by_name: approved_user ? format_actor_name(approved_user, fallback_source: "staff") : nil,
         approved_at: verification.status == "verified" ? verification.verified_at&.iso8601 : nil,
         approval_status: verification.status
       }
@@ -243,28 +606,28 @@ class EmployeeW4SummaryBuilder
     case record.source
     when "client_direct"
       {
-        entered_by_name: record.created_by&.name,
+        entered_by_name: format_actor_name(record.created_by, fallback_source: "client_direct"),
         approved_by_name: nil,
         approved_at: nil,
         approval_status: "pending_verification"
       }
     when "staff", "employee_creation"
       {
-        entered_by_name: record.created_by&.name,
-        approved_by_name: record.created_by&.name,
+        entered_by_name: format_actor_name(record.created_by, fallback_source: record.source),
+        approved_by_name: format_actor_name(record.created_by, fallback_source: record.source),
         approved_at: record.created_at.iso8601,
         approval_status: "staff_recorded"
       }
     when "default_withholding"
       {
-        entered_by_name: record.created_by&.name,
-        approved_by_name: record.created_by&.name,
+        entered_by_name: format_actor_name(record.created_by, fallback_source: "default_withholding"),
+        approved_by_name: format_actor_name(record.created_by, fallback_source: "default_withholding"),
         approved_at: record.created_at.iso8601,
         approval_status: "default_withholding"
       }
     else
       {
-        entered_by_name: record.created_by&.name,
+        entered_by_name: format_actor_name(record.created_by, fallback_source: record.source),
         approved_by_name: nil,
         approved_at: nil,
         approval_status: "imported"
@@ -272,14 +635,33 @@ class EmployeeW4SummaryBuilder
     end
   end
 
-  def exempt_claimed?(record)
-    return false if record.source == "default_withholding"
-
-    [ record.w4_source_reference, record.reason ].any? { |text| text.present? && EXEMPT_PATTERN.match?(text.to_s) }
+  def format_actor_name(user, fallback_source: nil)
+    if client_audience?
+      client_owner_label(user, fallback_source: fallback_source)
+    else
+      user&.name
+    end
   end
 
-  def build_election_exempt_claim(record, all_elections:)
-    unless exempt_claimed?(record)
+  def election_tax_year(record)
+    if record.w4_signed_on.present?
+      signed_year = record.w4_signed_on.year
+      return record.w4_form_version if record.w4_form_version == signed_year || record.w4_form_version == signed_year + 1
+    end
+
+    record.effective_on.year
+  end
+
+  def later_election?(candidate, record)
+    return false if candidate.id == record.id
+    return true if candidate.effective_on > record.effective_on
+    return false if candidate.effective_on < record.effective_on
+
+    [ candidate.created_at, candidate.id ] > [ record.created_at, record.id ]
+  end
+
+  def build_election_exempt_claim(record, all_elections:, exempt_election_ids:)
+    unless exempt_election_ids.include?(record.id)
       return {
         claimed: false,
         exempt_year: nil,
@@ -290,19 +672,29 @@ class EmployeeW4SummaryBuilder
       }
     end
 
-    exempt_year = (record.w4_signed_on || record.effective_on).year
+    exempt_year = election_tax_year(record)
     renewal_year = exempt_year + 1
     renewal_due_on = Date.new(renewal_year, 2, 15)
-    renewed_by_later = all_elections.any? do |candidate|
-      next false if candidate.id == record.id
-      next false if candidate.source == "default_withholding"
 
-      candidate_year = (candidate.w4_signed_on || candidate.effective_on).year
-      candidate_year >= renewal_year && candidate.effective_on > record.effective_on
+    renewed_by_later_year = all_elections.any? do |candidate|
+      next false if candidate.source == "default_withholding"
+      next false unless later_election?(candidate, record)
+
+      election_tax_year(candidate) >= renewal_year
     end
 
-    status = if renewed_by_later
+    cleared_by_same_year_non_exempt = !renewed_by_later_year && all_elections.any? do |candidate|
+      next false if candidate.source == "default_withholding"
+      next false if exempt_election_ids.include?(candidate.id)
+      next false unless later_election?(candidate, record)
+
+      election_tax_year(candidate) == exempt_year
+    end
+
+    status = if renewed_by_later_year
       "renewed"
+    elsif cleared_by_same_year_non_exempt
+      "superseded"
     elsif as_of_pay_date > renewal_due_on
       "overdue"
     else
@@ -312,6 +704,8 @@ class EmployeeW4SummaryBuilder
     notice = case status
     when "renewed"
       "#{exempt_year} exempt election was followed by a #{renewal_year} Form W-4 election."
+    when "superseded"
+      "#{exempt_year} exempt election was replaced by a later non-exempt Form W-4 election."
     when "overdue"
       "#{exempt_year} exempt status expired after Feb 15, #{renewal_year}. Collect a new signed paper Form W-4 (#{renewal_year} exempt renewals stay on paper)."
     else
@@ -327,6 +721,82 @@ class EmployeeW4SummaryBuilder
       renewal_status: status,
       notice: notice
     }
+  end
+
+  def detect_possible_exempt_signal(elections:, exempt_election_ids:)
+    years = [ 2026, as_of_pay_date.year ].uniq.select { |year| year >= 2026 }
+
+    items = PayrollItem
+      .financially_reportable
+      .not_voided
+      .joins(:pay_period)
+      .includes(:pay_period)
+      .where(
+        company_id: employee.company_id,
+        employee_id: employee.id,
+        correction_for_payroll_item_id: nil
+      )
+      .where.not(employment_type: "contractor")
+      .where(pay_periods: { company_id: employee.company_id, status: %w[calculated approved committed] })
+      .where("EXTRACT(YEAR FROM pay_periods.pay_date)::integer IN (?)", years)
+      .to_a
+
+    flagged_items = items.select do |item|
+      zero_override = item.withholding_tax_override.present? && item.withholding_tax_override.to_d.zero?
+      zero_fit_2026 = item.pay_period.pay_date.year == 2026 &&
+        item_federal_taxable_wages(item).positive? &&
+        item.withholding_tax.to_d.zero? &&
+        item.additional_withholding.to_d.zero?
+      zero_override || zero_fit_2026
+    end
+    return { detected: false } if flagged_items.empty?
+
+    latest_item = flagged_items.max_by { |item| [ item.pay_period.pay_date, item.id ] }
+    signal_pay_date = latest_item.pay_period.pay_date
+    signal_year = signal_pay_date.year
+    renewal_year = signal_year + 1
+
+    cleared_by_later_election = elections.any? do |candidate|
+      next false if candidate.source == "default_withholding"
+      next false if candidate.effective_on <= signal_pay_date
+
+      election_tax_year(candidate) >= renewal_year ||
+        (election_tax_year(candidate) == signal_year && !exempt_election_ids.include?(candidate.id))
+    end
+    return { detected: false } if cleared_by_later_election
+
+    has_zero_override = flagged_items.any? { |item| item.withholding_tax_override.present? && item.withholding_tax_override.to_d.zero? }
+    {
+      detected: true,
+      year: signal_year,
+      renewal_year: renewal_year,
+      renewal_due_on: Date.new(renewal_year, 2, 15).iso8601,
+      zero_override: has_zero_override,
+      pay_date: signal_pay_date.iso8601
+    }
+  end
+
+  def item_federal_taxable_wages(item)
+    return item.fit_taxable_wages.to_d unless item.fit_taxable_wages.nil?
+
+    item.gross_pay.to_d - item.non_taxable_pay.to_d
+  end
+
+  def build_possible_exempt_notice(signal)
+    reason = if signal[:zero_override]
+      "A #{signal[:year]} W-2 paycheck has a $0.00 federal withholding override."
+    else
+      "A #{signal[:year]} W-2 paycheck has federal taxable wages with $0.00 federal withholding."
+    end
+
+    "Possible exempt, confirm against the signed paper Form W-4. #{reason} If the employee claimed exempt for #{signal[:year]}, collect a new signed paper Form W-4 by Feb 15, #{signal[:renewal_year]} (#{signal[:renewal_year]} exempt renewals stay on paper)."
+  end
+
+  def standard_2026_step3_amount?(amount)
+    return false if amount.negative? || (amount % 100).nonzero?
+
+    max_children = amount / 2200
+    (0..max_children).any? { |children| ((amount - (children * 2200)) % 500).zero? }
   end
 
   def build_election_hints(record, exempt_claim:)
@@ -349,10 +819,16 @@ class EmployeeW4SummaryBuilder
       }
     else
       if record.w4_form_version > record.w4_signed_on.year
+        december_next_year = record.w4_signed_on.month == 12 && record.w4_form_version == record.w4_signed_on.year + 1
+        message = if december_next_year
+          "Form edition (#{record.w4_form_version}) was signed in December #{record.w4_signed_on.year} for the #{record.w4_form_version} tax year."
+        else
+          "Form edition (#{record.w4_form_version}) is later than the signing year (#{record.w4_signed_on.year}). Verify the edition printed on the paper W-4."
+        end
         hints << {
           code: "edition_after_signed_year",
-          severity: "warning",
-          message: "Form edition (#{record.w4_form_version}) is later than the signing year (#{record.w4_signed_on.year}). Verify the edition printed on the paper W-4."
+          severity: december_next_year ? "info" : "warning",
+          message: message
         }
       elsif record.w4_form_version < record.w4_signed_on.year
         hints << {
@@ -379,7 +855,7 @@ class EmployeeW4SummaryBuilder
       }
     end
 
-    if record.w4_signed_on.blank? && record.w4_source_reference.blank?
+    if !client_audience? && record.w4_signed_on.blank? && record.w4_source_reference.blank?
       hints << {
         code: "missing_source_evidence",
         severity: "warning",
@@ -395,11 +871,17 @@ class EmployeeW4SummaryBuilder
           severity: "warning",
           message: "Step 3 dependent credit ($#{format('%.2f', step3)}) includes cents. Form W-4 Step 3 is entered in whole dollars; verify against the paper form."
         }
-      elsif (step3.to_i % 500).nonzero?
+      elsif record.w4_form_version.between?(2020, 2025) && (step3.to_i % 500).nonzero?
         hints << {
           code: "step3_non_standard_increment",
           severity: "info",
-          message: "Step 3 dependent credit ($#{step3.to_i}) is not a multiple of $500. Confirm whether other tax credits are included on the paper W-4."
+          message: "Step 3 dependent credit ($#{step3.to_i}) is not a multiple of $500 (2020–2025 Form W-4 uses $2,000 per qualifying child and $500 per other dependent). Confirm whether other tax credits are included on the paper W-4."
+        }
+      elsif record.w4_form_version >= 2026 && !standard_2026_step3_amount?(step3.to_i)
+        hints << {
+          code: "step3_non_standard_increment",
+          severity: "info",
+          message: "Step 3 dependent credit ($#{step3.to_i}) does not match standard 2026+ Form W-4 increments ($2,200 per qualifying child and $500 per other dependent). Confirm whether other tax credits are included on the paper W-4."
         }
       end
     end
@@ -442,8 +924,9 @@ class EmployeeW4SummaryBuilder
     hints
   end
 
-  def build_exempt_renewal_summary(serialized_elections, effective_serialized)
-    candidate = if effective_serialized&.dig(:exempt_claim, :claimed)
+  def build_exempt_renewal_summary(serialized_elections, effective_serialized, possible_exempt_signal: { detected: false })
+    candidate = if effective_serialized&.dig(:exempt_claim, :claimed) &&
+        effective_serialized.dig(:exempt_claim, :renewal_status).in?(%w[renewal_required overdue])
       effective_serialized
     else
       serialized_elections.find do |item|
@@ -451,25 +934,42 @@ class EmployeeW4SummaryBuilder
       end
     end
 
-    return empty_exempt_renewal unless candidate
+    if candidate
+      claim = candidate[:exempt_claim]
+      return {
+        flagged: true,
+        possible_exempt: false,
+        election_id: candidate[:id],
+        exempt_year: claim[:exempt_year],
+        renewal_year: claim[:renewal_year],
+        renewal_due_on: claim[:renewal_due_on],
+        status: claim[:renewal_status],
+        paper_only: true,
+        notice: claim[:notice]
+      }
+    end
 
-    claim = candidate[:exempt_claim]
-    flagged = claim[:renewal_status].in?(%w[renewal_required overdue])
-    {
-      flagged: flagged,
-      election_id: candidate[:id],
-      exempt_year: claim[:exempt_year],
-      renewal_year: claim[:renewal_year],
-      renewal_due_on: claim[:renewal_due_on],
-      status: claim[:renewal_status],
-      paper_only: true,
-      notice: claim[:notice]
-    }
+    if possible_exempt_signal[:detected]
+      return {
+        flagged: true,
+        possible_exempt: true,
+        election_id: effective_serialized&.dig(:id),
+        exempt_year: possible_exempt_signal[:year],
+        renewal_year: possible_exempt_signal[:renewal_year],
+        renewal_due_on: possible_exempt_signal[:renewal_due_on],
+        status: "possible_exempt",
+        paper_only: true,
+        notice: build_possible_exempt_notice(possible_exempt_signal)
+      }
+    end
+
+    empty_exempt_renewal
   end
 
   def empty_exempt_renewal
     {
       flagged: false,
+      possible_exempt: false,
       election_id: nil,
       exempt_year: nil,
       renewal_year: nil,
@@ -480,10 +980,16 @@ class EmployeeW4SummaryBuilder
     }
   end
 
-  def top_level_completeness_hints(effective_serialized, serialized_elections)
-    return effective_serialized[:completeness_hints] if effective_serialized
-
-    if serialized_elections.empty?
+  def top_level_completeness_hints(effective_serialized, serialized_elections, payroll_usage:, exempt_renewal:)
+    hints = if effective_serialized
+      effective_serialized[:completeness_hints].dup
+    elsif payroll_usage[:has_payroll_item] && payroll_usage[:used_election_id].nil?
+      [ {
+        code: "payroll_used_default_withholding",
+        severity: "warning",
+        message: "Payroll used default withholding for pay date #{as_of_pay_date.iso8601} because no dated Form W-4 election was recorded when payroll ran."
+      } ]
+    elsif serialized_elections.empty?
       [ {
         code: "no_election_recorded",
         severity: "warning",
@@ -496,6 +1002,30 @@ class EmployeeW4SummaryBuilder
         message: "No recorded Form W-4 election is in effect for pay date #{as_of_pay_date.iso8601}. Payroll uses IRS Pub 15-T default withholding when no election is in effect."
       } ]
     end
+
+    if payroll_usage[:differs_from_current_history] && payroll_usage[:warning].present?
+      hints.unshift(
+        code: "payroll_used_different_election",
+        severity: "warning",
+        message: payroll_usage[:warning]
+      )
+    end
+
+    if exempt_renewal[:status] == "possible_exempt" && exempt_renewal[:notice].present?
+      hints << {
+        code: "possible_exempt_confirm",
+        severity: "warning",
+        message: exempt_renewal[:notice]
+      }
+    end
+
+    hints
+  end
+
+  def w4_document?(doc, requirement_doc:)
+    return true if requirement_doc&.id == doc.id
+
+    W4_DOCUMENT_PATTERN.match?(doc.title.to_s) || W4_DOCUMENT_PATTERN.match?(doc.file_name.to_s)
   end
 
   def load_linked_documents(requirement)
@@ -504,9 +1034,10 @@ class EmployeeW4SummaryBuilder
       .includes(:uploaded_by)
       .recent_first
     docs = client_audience? ? docs.active.client_visible : docs.active
-    doc_list = docs.limit(10).to_a
 
     requirement_doc = requirement&.client_document
+    doc_list = docs.to_a.select { |doc| w4_document?(doc, requirement_doc: requirement_doc) }.first(10)
+
     if requirement_doc &&
         requirement_doc.company_id == employee.company_id &&
         requirement_doc.employee_id == employee.id &&
@@ -522,7 +1053,7 @@ class EmployeeW4SummaryBuilder
         file_name: doc.file_name,
         category: doc.category,
         created_at: doc.created_at.iso8601,
-        uploaded_by_name: doc.uploaded_by&.name,
+        uploaded_by_name: format_actor_name(doc.uploaded_by),
         visible_to_client: doc.visible_to_client?,
         archived: doc.archived?,
         preview_available: doc.preview_available?(staff_read: !client_audience?),
@@ -541,7 +1072,7 @@ class EmployeeW4SummaryBuilder
       status: requirement.status,
       label: requirement.label,
       reviewed_at: requirement.reviewed_at&.iso8601,
-      reviewed_by_name: client_audience? ? nil : requirement.reviewed_by&.name,
+      reviewed_by_name: requirement.reviewed_by ? format_actor_name(requirement.reviewed_by, fallback_source: "staff") : nil,
       client_document_id: doc_visible ? doc.id : nil,
       document_title: doc_visible ? doc.title : nil
     }

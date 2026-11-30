@@ -181,13 +181,71 @@ RSpec.describe "Employee W-4 summary API", type: :request do
       turn_on_client_view!
     end
 
-    it "allows client manager and read-only client viewer on the client endpoint, and denies admin endpoint" do
+    it "allows client manager and read-only client viewer on the client endpoint, strips internal evidence, hides archived docs, and denies admin endpoint" do
+      employee.employee_w4_elections.create!(
+        company: company,
+        effective_on: Date.new(2026, 3, 1),
+        filing_status: "married",
+        w4_form_version: 2026,
+        w4_signed_on: Date.new(2026, 2, 25),
+        w4_source_reference: "Internal client-entered binder note",
+        source: "client_direct",
+        reason: "Internal reason text never shown to clients",
+        created_by: client_manager
+      )
+      archived_doc = ClientDocument.create!(
+        company: company,
+        employee: employee,
+        uploaded_by: client_manager,
+        title: "Archived 2026 W-4",
+        category: "employee_onboarding",
+        file_name: "archived-w4.pdf",
+        file_key: "synthetic/archived-w4.pdf",
+        content_type: "application/pdf",
+        file_size: 1024,
+        visible_to_client: true,
+        archived_at: Time.current,
+        archived_by: org_admin
+      )
+      visible_doc = ClientDocument.create!(
+        company: company,
+        employee: employee,
+        uploaded_by: org_admin,
+        title: "Signed 2026 W-4",
+        category: "employee_onboarding",
+        file_name: "w4-2026.pdf",
+        file_key: "synthetic/w4-2026-visible.pdf",
+        content_type: "application/pdf",
+        file_size: 1024,
+        visible_to_client: true
+      )
+
       [ client_manager, client_viewer ].each do |client_user|
         get client_path, params: { pay_date: "2026-06-01" }, headers: headers_for(client_user)
         expect(response).to have_http_status(:ok), response.body
         expect(response.headers["Cache-Control"]).to include("no-store")
-        expect(response.parsed_body.dig("data", "audience")).to eq("client")
-        expect(response.body).not_to include("900-12-3456", "900123456")
+        data = response.parsed_body.fetch("data")
+        expect(data["audience"]).to eq("client")
+        expect(response.body).not_to include(
+          "900-12-3456",
+          "900123456",
+          "Internal client-entered binder note",
+          "Internal reason text never shown to clients",
+          org_admin.name
+        )
+
+        # Mirror existing client/employees_controller W-4 contract: no internal evidence fields
+        expect(data.fetch("effective_election").keys).not_to include("reason", "w4_source_reference", "created_by_id")
+        data.fetch("elections").each do |election|
+          expect(election.keys).not_to include("reason", "w4_source_reference", "created_by_id")
+          expect(election["signed_by_label"]).to eq("Employee (on paper)")
+          expect([ "You", "Cornerstone", "Employee (on paper)", nil ]).to include(election["entered_by_name"])
+          expect([ "You", "Cornerstone", "Employee (on paper)", nil ]).to include(election["approved_by_name"])
+        end
+
+        expect(data.fetch("linked_documents").pluck("id")).to eq([ visible_doc.id ])
+        expect(data.fetch("linked_documents").pluck("id")).not_to include(archived_doc.id)
+        expect(data.fetch("linked_documents").first["uploaded_by_name"]).to eq("Cornerstone")
 
         get admin_path, headers: headers_for(client_user)
         expect(response).to have_http_status(:forbidden)
