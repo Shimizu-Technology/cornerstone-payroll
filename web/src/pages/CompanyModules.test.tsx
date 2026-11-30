@@ -68,6 +68,18 @@ describe('CompanyModules', () => {
     expect(screen.queryByRole('button', { name: 'Turn on Staff checklists' })).toBeNull();
   });
 
+  it('explains that turning off the W-4 summary hides it and keeps saved elections', async () => {
+    const summary = { ...on, key: 'hr.w4_summary', label: 'Paper W-4 summary' };
+    vi.mocked(moduleSwitchesApi.get).mockResolvedValue({ ...defaultStatus, modules: [summary] });
+    const user = userEvent.setup();
+    render(<CompanyModules companyId={7} canManage />);
+
+    await user.click(await screen.findByRole('button', { name: 'Turn off Paper W-4 summary' }));
+    const form = within(screen.getByRole('form', { name: 'Turn off Paper W-4 summary' }));
+    expect(form.getByText('Turning this off hides the W-4 summary. Saved W-4 elections stay unchanged. Nothing is deleted.')).toBeTruthy();
+    expect(form.queryByText(/stops new messages/)).toBeNull();
+  });
+
   it('offers catch-up only for the task-seeding module and bounds the date in Guam', async () => {
     const child = { ...off, key: 'hr.checklists.client_view', label: 'Client checklists', parent_label: 'Staff checklists' };
     vi.mocked(moduleSwitchesApi.get).mockResolvedValue({ ...defaultStatus, modules: [off, child] });
