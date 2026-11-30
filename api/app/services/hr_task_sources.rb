@@ -8,10 +8,23 @@ module HrTaskSources
     return if Current.view_as_grant || source.company.practice_copy?
 
     scoped(source.company_id) do
-      switch = CompanyModuleSwitch.open.find_by(company_id: source.company_id, key: KEY)
+      switches = CompanyModuleSwitch.open
+        .where(company_id: source.company_id, key: [ KEY, CompanyPolicies::TaskSeeder::KEY ])
+        .index_by(&:key)
+      switch = switches[KEY]
       next unless switch && in_window?(source, switch)
 
-      SeedHrTasksJob.perform_later(source.company_id, switch.id, source_type, source.id)
+      family_ids = {}
+      if HrComplianceTasks.hire_source?(source_type, source)
+        family_ids = CompanyModuleSwitch.open.where(company_id: source.company_id, key: HrComplianceTasks::KEYS)
+          .order(:id).pluck(:key, :id).to_h
+      end
+      policies_switch = switches[CompanyPolicies::TaskSeeder::KEY]
+      policies_switch_id = policies_switch.id if policies_switch && in_window?(source, policies_switch)
+      args = [ source.company_id, switch.id, source_type, source.id ]
+      args << family_ids if family_ids.any?
+      args << policies_switch_id if policies_switch_id
+      SeedHrTasksJob.perform_later(*args)
     end
   rescue StandardError => error
     Rails.logger.error("[HR task enqueue] #{source_type}=#{source.id} error=#{error.class}")
@@ -29,33 +42,44 @@ module HrTaskSources
     TenantScope.with_company(company_id, &block)
   end
 
-  def seed(company_id, switch_id, type, source_id)
+  def seed(company_id, switch_id, type, source_id, family_ids = {}, base_tasks: true, policies_switch_id: nil)
     EmployeeHrTask.transaction do
       company = Company.lock("FOR KEY SHARE").find_by(id: company_id)
       next unless company
 
-      ModuleSwitch.with_open_or_skip(company, KEY) do |switch|
+      optional = family_ids.keys
+      optional += [ CompanyPolicies::TaskSeeder::KEY ] if policies_switch_id
+      ModuleSwitch.with_open_family(company, parent_key: KEY, required_keys: [ KEY ], optional_keys: optional) do |switches|
+        switch = switches.fetch(KEY)
         next unless switch.id == switch_id
 
-        scope = source_scopes(company_id).fetch(type).where(created_at: cutoff(switch)..)
-        # Serialize duplicate deliveries of the same lifecycle source. The
-        # anchor and all optional tasks are written in this transaction.
-        source = scope.lock("FOR NO KEY UPDATE").find_by(id: source_id)
-        next unless source && !seeded_sources(company_id, type).exists?(source_id: source.id)
+        source = source_scopes(company_id).fetch(type).lock("FOR NO KEY UPDATE").find_by(id: source_id)
+        next unless source
 
         employee = type == "employee_created" ? source : source.employee
-        seed_tasks(employee, type, source, switch)
+        policies_switch = switches[CompanyPolicies::TaskSeeder::KEY]
+        verified_policies_switch = if policies_switch_id && policies_switch&.id == policies_switch_id &&
+            in_window?(source, policies_switch)
+          policies_switch
+        end
+        if base_tasks && in_window?(source, switch) && !seeded_sources(company_id, type).exists?(source_id: source.id)
+          seed_tasks(employee, type, source, switch, policies_switch: verified_policies_switch)
+        end
+        HrComplianceTasks.seed(employee, type, source, family_ids) if family_ids.any?
       end
     end
   end
 
-  def seed_tasks(employee, type, source, switch)
+  def seed_tasks(employee, type, source, switch, policies_switch: nil)
     if type == "status_event" && source.event_type == "terminated"
       return HrOffboarding.seed!(employee, source, switch)
     end
 
     HrTaskWriter.seed!(employee: employee, task_key: "onboarding_paperwork",
       source_type: type, source_id: source.id, module_switch_id: switch.id)
+    if policies_switch
+      CompanyPolicies::TaskSeeder.seed_for_employee!(employee, switch: policies_switch, source: source)
+    end
   end
 
   def source_scopes(company_id)
@@ -80,8 +104,9 @@ module HrTaskSources
     EmployeeHrTask.where(company_id: company_id, source_type: type, task_key: %w[onboarding_paperwork employee_app_access])
   end
 
-  def preview(company_id, from, now: Time.current)
-    scopes = missing_sources(company_id, guam_midnight(from)..now)
+  def preview(company_id, from, now: Time.current, key: KEY)
+    range = guam_midnight(from)..now
+    scopes = key == KEY ? missing_sources(company_id, range) : HrComplianceTasks.missing_sources(company_id, key, range)
     employees = scopes.fetch("employee_created")
     events = scopes.fetch("status_event")
     employee_ids = employees.select(:id)
@@ -97,10 +122,11 @@ module HrTaskSources
     ModuleSwitch.parse_catch_up_date(raw)
   end
 
-  def missed_while_on(company_id)
-    windows = CompanyModuleSwitch.where(company_id: company_id, key: KEY).where.not(turned_off_at: nil)
+  def missed_while_on(company_id, key: KEY)
+    windows = CompanyModuleSwitch.where(company_id: company_id, key: key).where.not(turned_off_at: nil)
     switches = CompanyModuleSwitch.arel_table
-    missing_sources(company_id).values.sum do |scope|
+    scopes = key == KEY ? missing_sources(company_id) : HrComplianceTasks.missing_sources(company_id, key)
+    scopes.values.sum do |scope|
       created_at = scope.klass.arel_table[:created_at]
       window = windows.where(switches[:turned_on_at].lteq(created_at).and(switches[:turned_off_at].gt(created_at)))
       scope.where(window.arel.exists).count

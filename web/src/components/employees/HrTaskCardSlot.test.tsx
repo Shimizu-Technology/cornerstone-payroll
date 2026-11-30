@@ -97,4 +97,30 @@ describe('HrTaskCardSlot', () => {
     expect(api.patch).toHaveBeenLastCalledWith('/admin/employees/9/hr_tasks/1',
       { status: 'done', note: 'Reviewed fresh state', lock_version: 2 }, { companyId: 7 });
   });
+
+  it('explains a disabled new-hire checklist and reloads its saved read-only state', async () => {
+    const message = "This checklist was turned off for this client while you were editing. Your change wasn't saved. Reload to see the current state.";
+    const report = { ...task, task_key: 'csed_new_hire_report', label: 'Record Guam new-hire report',
+      compliance: { attempts: [] } };
+    vi.mocked(api.get)
+      .mockResolvedValueOnce({ ...checklist, tasks: [report] })
+      .mockResolvedValueOnce({ ...checklist, tasks: [{ ...report, writable: false, activation_ended_on: '2026-11-30T02:00:00Z' }] });
+    vi.mocked(api.patch).mockRejectedValue(new ApiError(message, 404, undefined, { code: 'hr_checklist_off' }));
+    const user = userEvent.setup();
+    render(<HrTaskCardSlot companyId={7} employeeId={9} audience="staff" />);
+
+    await user.click(await screen.findByRole('button', { name: 'Update Record Guam new-hire report' }));
+    const form = within(screen.getByRole('form', { name: report.label }));
+    await user.type(form.getByLabelText('First day reporting to work'), '2026-11-29');
+    await user.type(form.getByLabelText('First compensated day'), '2026-11-29');
+    await user.click(form.getByRole('button', { name: 'Save details' }));
+    expect((await form.findByRole('alert')).textContent).toBe(message);
+    expect((form.getByRole('button', { name: 'Save details' }) as HTMLButtonElement).disabled).toBe(true);
+
+    await user.click(form.getByRole('button', { name: 'Reload' }));
+    expect(await screen.findByText(/Activation ended/)).toBeTruthy();
+    expect(screen.getByText('Open')).toBeTruthy();
+    expect(screen.queryByRole('form', { name: report.label })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Update Record Guam new-hire report' })).toBeNull();
+  });
 });

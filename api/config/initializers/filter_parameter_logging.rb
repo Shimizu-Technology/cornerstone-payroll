@@ -62,6 +62,7 @@ SENSITIVE_EXACT_PARAM_NAMES = %w[
   relationship emergency_contact emergency_contacts emergency_contact_name
   emergency_contact_phone emergency_contact_relationship
   routing_number account_number bank_account bank_name bank_address iban
+  compliance
 ].freeze
 
 SENSITIVE_NAME_PARENTS = %w[

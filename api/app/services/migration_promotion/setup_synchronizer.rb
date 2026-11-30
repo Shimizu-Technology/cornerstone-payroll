@@ -53,6 +53,13 @@ module MigrationPromotion
       # mapped workforce so archived import identities retain their evidence.
       all_employee_ids = target_company.employees.select(:id)
       mapped_employee_ids = mapping.map.values.map(&:id)
+      status_events = EmployeeStatusEvent.where(company_id: target_company.id, employee_id: mapped_employee_ids)
+      status_event_ids = status_events.select(:id)
+      if EmployeeI9Record.where(company_id: target_company.id, employment_event_id: status_event_ids).exists? ||
+          NewHireReportSubmissionItem.where(company_id: target_company.id, employment_event_id: status_event_ids).exists?
+        raise ArgumentError, "Setup cannot replace employee status history linked to paper I-9 or Guam new-hire records."
+      end
+
       loan_ids = target_company.employee_loans.where(employee_id: all_employee_ids).select(:id)
       LoanTransaction.where(employee_loan_id: loan_ids).delete_all
       EmployeePayrollField.where(employee_id: all_employee_ids).delete_all
@@ -60,7 +67,7 @@ module MigrationPromotion
       EmployeeCompensationChangeService.purge_compensation_setup!(mapped_employee_ids)
       EmployeeW4Election.where(employee_id: mapped_employee_ids).delete_all
       EmployeeWorkProfile.where(employee_id: mapped_employee_ids).delete_all
-      EmployeeStatusEvent.where(employee_id: mapped_employee_ids).delete_all
+      status_events.delete_all
       EmployeeTippedOccupation.where(employee_id: mapped_employee_ids).delete_all
       EmployeeRetirementElection.where(employee_id: mapped_employee_ids).delete_all
       target_company.employee_loans.where(employee_id: all_employee_ids).delete_all
