@@ -32,22 +32,21 @@ RSpec.describe SafeXlsx::ValidatedCopy do
     open_copy(bytes, **options) { |copy| Zip::File.open(copy.path) { |zip| zip.entries.map(&:name).sort } }
   end
 
+  # Known sizes keep RubyZip from writing ZIP64 sizes, so understate can patch them.
   def rewrite(bytes, extra: {})
     Zip::OutputStream.write_buffer do |out|
+      put = lambda do |name, content|
+        out.put_next_entry(Zip::Entry.new("", name, size: content.bytesize))
+        out.write(content)
+      end
       Zip::InputStream.open(StringIO.new(bytes)) do |input|
         while (entry = input.get_next_entry)
           content = input.read
           content = yield(entry.name, content) if block_given?
-          next if content.nil?
-
-          out.put_next_entry(entry.name)
-          out.write(content)
+          put.call(entry.name, content) unless content.nil?
         end
       end
-      extra.each do |name, content|
-        out.put_next_entry(name)
-        out.write(content)
-      end
+      extra.each { |name, content| put.call(name, content) }
     end.string
   end
 
@@ -153,5 +152,97 @@ RSpec.describe SafeXlsx::ValidatedCopy do
     expect(refusal(sheet.call(->(xml) { xml.sub("</sheetData>", '<row r="2"><c r="A1B"><v>1</v></c></row></sheetData>') }))).to have_attributes(reason: :damaged)
     expect(refusal(rewrite(bytes) { |name, xml| name == "xl/workbook.xml" ? xml.sub('name="Notes"', 'name="TIPS"') : xml }))
       .to have_attributes(reason: :duplicate_sheet_names, message: "Workbook has more than one sheet named TIPS.")
+  end
+
+  # Round 4 review of #720.
+  it "bounds every row and every cell with a reference wherever it sits, so a nested row can't hide a far cell" do
+    sheet = ->(rows) { rewrite(workbook_bytes) { |name, xml| name == "xl/worksheets/sheet1.xml" ? xml.sub("</sheetData>", "#{rows}</sheetData>") : xml } }
+
+    # The nested <row/> used to take over the row context, so the next cell was never counted.
+    hidden = sheet.call('<row r="4"><c r="A4"><extLst><row/></extLst></c><c r="B99999999"><v>1</v></c></row>')
+    expect(refusal(hidden)).to have_attributes(reason: :too_many_rows, message: "Workbook sheet Tips exceeds the maximum supported 1048576 rows.")
+    expect(refusal(sheet.call('<row r="4"><c r="A4"><extLst><row></row></extLst></c><c r="XFE4"><v>1</v></c></row>'))).to have_attributes(reason: :too_many_columns)
+    expect(refusal(sheet.call('<row r="4"><c r="A4"><extLst><row r="99999999"/></extLst></c></row>'))).to have_attributes(reason: :too_many_rows)
+    expect(refusal(sheet.call('<row r="4"><c r="A4"><extLst><x><c r="A99999999"/></x></extLst></c></row>'))).to have_attributes(reason: :too_many_rows)
+    expect(refusal(sheet.call('<extLst><c r="XFE1"/></extLst>'))).to have_attributes(reason: :too_many_columns)
+
+    # Cells without a reference are still placed across their own row only.
+    positional = sheet.call(%(<row r="4"/><row r="5"><c><v>1</v></c><c><extLst><row/></extLst></c>#{'<c><v>3</v></c>' * 4}</row>))
+    expect(refusal(positional, max_columns: 6)).to be_nil
+    expect(refusal(positional, max_columns: 5)).to have_attributes(reason: :too_many_columns)
+  end
+
+  # Sets a part's uncompressed size in its local and central headers.
+  def understate(bytes, part, size)
+    patched = bytes.b
+    { "PK\x03\x04".b => [ 22, 26, 30 ], "PK\x01\x02".b => [ 24, 28, 46 ] }.each do |signature, (size_at, name_length_at, name_at)|
+      offset = 0
+      while (offset = patched.index(signature, offset))
+        name_length = patched.byteslice(offset + name_length_at, 2).unpack1("v")
+        patched[offset + size_at, 4] = [ size ].pack("V") if patched.byteslice(offset + name_at, name_length) == part
+        offset += 4
+      end
+    end
+    patched
+  end
+
+  it "stops reading a workbook list at its cap as it inflates, whatever size the zip declares" do
+    padded = rewrite(workbook_bytes) { |name, xml| name == "xl/workbook.xml" ? xml + (" " * (15 << 20)) : xml }
+    understated = understate(padded, "xl/workbook.xml", 100)
+    Zip::File.open_buffer(StringIO.new(understated)) { |zip| expect(zip.find_entry("xl/workbook.xml").size).to eq(100) }
+    inflated = 0
+    allow_any_instance_of(Zlib::Inflate).to receive(:inflate).and_wrap_original do |original, *args, &block|
+      original.call(*args) do |chunk|
+        inflated += chunk.bytesize
+        block.call(chunk)
+      end
+    end
+
+    expect(refusal(understated)).to have_attributes(reason: :too_large, message: "Workbook entry xl/workbook.xml exceeds the maximum supported uncompressed size.")
+    expect(inflated).to be < described_class::MAX_STRUCTURE_PART_BYTES + (1100 * 1024)
+  end
+
+  it "reads a SheetJS export, whose content types declare a macro type for an extension no part has" do
+    bytes = sheetjs_export_bytes
+    types = nil
+    Zip::File.open_buffer(StringIO.new(bytes)) { |zip| types = zip.read("[Content_Types].xml") }
+    expect(types).to include('<Default Extension="bin" ContentType="application/vnd.ms-excel.sheet.binary.macroEnabled.main"/>')
+
+    original = original_snapshot(bytes)
+    expect(original.fetch("TIPS - BOH")).to include([ 5, 6, :float, "125.5", "125.5", "General", "" ])
+    expect(copy_snapshot(bytes)).to eq(original)
+    expect(copy_snapshot(with_sheetjs_content_types(workbook_bytes))).to eq(original_snapshot(workbook_bytes))
+  end
+
+  it "applies a macro Default to the parts with its extension and refuses every macro Override" do
+    bytes = sheetjs_export_bytes
+    types = ->(change) { rewrite(bytes) { |name, xml| name == "[Content_Types].xml" ? change.call(xml) : xml } }
+
+    expect(refusal(rewrite(bytes, extra: { "xl/printerSettings/printerSettings1.bin" => "x" }))).to have_attributes(reason: :macros)
+    expect(refusal(rewrite(bytes, extra: { "xl/media/image1.BIN" => "x" }))).to have_attributes(reason: :macros)
+    upper = types.call(->(xml) { xml.sub('Extension="bin"', 'Extension="XML"') })
+    expect(refusal(upper)).to have_attributes(reason: :macros)
+    override = types.call(->(xml) { xml.sub("</Types>", '<Override PartName="/xl/unused.xml" ContentType="application/vnd.ms-excel.sheet.macroEnabled.main+xml"/></Types>') })
+    expect(refusal(override)).to have_attributes(reason: :macros)
+    expect(refusal(rewrite(bytes, extra: { "xl/vbaProject.bin" => "x" }))).to have_attributes(reason: :macros)
+    expect(refusal(rewrite(bytes, extra: { "xl/macrosheets/sheet1.xml" => "<xm/>" }))).to have_attributes(reason: :macros)
+  end
+
+  it "refuses a relationship to a macro, macro sheet or ActiveX part in any relationships part" do
+    bytes = workbook_bytes
+    relate = lambda do |part, type, target = "x.xml"|
+      rewrite(bytes) do |name, xml|
+        name == part ? xml.sub("</Relationships>", %(<Relationship Id="rIdMacro" Type="#{type}" Target="#{target}"/></Relationships>)) : xml
+      end
+    end
+    microsoft = "http://schemas.microsoft.com/office/2006/relationships"
+
+    expect(refusal(relate.call("xl/_rels/workbook.xml.rels", "#{microsoft}/vbaProject"))).to have_attributes(reason: :macros)
+    expect(refusal(relate.call("xl/_rels/workbook.xml.rels", "#{microsoft}/vba&#80;roject"))).to have_attributes(reason: :macros)
+    expect(refusal(relate.call("xl/worksheets/_rels/sheet1.xml.rels", "#{microsoft}/xlMacrosheet"))).to have_attributes(reason: :macros)
+    expect(refusal(relate.call("xl/worksheets/_rels/sheet1.xml.rels", "#{microsoft}/xlIntlMacrosheet"))).to have_attributes(reason: :macros)
+    expect(refusal(relate.call("_rels/.rels", "#{microsoft}/activeXControlBinary"))).to have_attributes(reason: :macros)
+    expect(refusal(relate.call("_rels/.rels", "#{microsoft}/other", "xl/vbaProject.bin"))).to have_attributes(reason: :macros)
+    expect(refusal(relate.call("xl/worksheets/_rels/sheet1.xml.rels", "#{microsoft}/other"))).to be_nil
   end
 end

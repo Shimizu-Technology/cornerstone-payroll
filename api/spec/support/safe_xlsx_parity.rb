@@ -24,6 +24,35 @@ module SafeXlsxParity
                     part.write(zin.read(info.filename))
   PYTHON
 
+  # The Defaults SheetJS writes in every workbook's [Content_Types].xml,
+  # including a macro-enabled type for "bin" though it writes no .bin part.
+  SHEETJS_DEFAULTS = {
+    "xml" => "application/xml", "bin" => "application/vnd.ms-excel.sheet.binary.macroEnabled.main",
+    "vml" => "application/vnd.openxmlformats-officedocument.vmlDrawing", "data" => "application/vnd.openxmlformats-officedocument.model+data",
+    "bmp" => "image/bmp", "png" => "image/png", "gif" => "image/gif", "emf" => "image/x-emf", "wmf" => "image/x-wmf",
+    "jpg" => "image/jpeg", "jpeg" => "image/jpeg", "tif" => "image/tiff", "tiff" => "image/tiff", "pdf" => "application/pdf",
+    "rels" => "application/vnd.openxmlformats-package.relationships+xml"
+  }.map { |extension, type| %(<Default Extension="#{extension}" ContentType="#{type}"/>) }.join.freeze
+
+  # A workbook SheetJS 0.18.5 exported (spec/fixtures/files/safe_xlsx/sheetjs_export.js).
+  def sheetjs_export_bytes
+    Rails.root.join("spec/fixtures/files/safe_xlsx/sheetjs_export.xlsx").binread
+  end
+
+  # The workbook with SheetJS's content type Defaults in place of its own.
+  def with_sheetjs_content_types(bytes)
+    Zip::OutputStream.write_buffer do |out|
+      Zip::InputStream.open(StringIO.new(bytes)) do |input|
+        while (entry = input.get_next_entry)
+          content = input.read
+          content = content.gsub(%r{<Default [^>]*/>}, "").sub(%r{(<Types[^>]*>)}, "\\1#{SHEETJS_DEFAULTS}") if entry.name == "[Content_Types].xml"
+          out.put_next_entry(entry.name)
+          out.write(content)
+        end
+      end
+    end.string
+  end
+
   # { sheet name => [[row, column, type, value, raw, format, formula], ...] }
   def roo_snapshot(xlsx)
     xlsx.sheets.to_h do |name|

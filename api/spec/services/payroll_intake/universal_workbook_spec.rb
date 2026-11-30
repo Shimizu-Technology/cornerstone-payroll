@@ -1325,10 +1325,15 @@ RSpec.describe "Track C B8-B9: Cornerstone universal workbook, merged apply path
         vba = rewrite_xlsx(base_xlsx, extra: { "xl/vbaProject.bin" => "macro" })
         expect { parse(vba) }.to raise_error(PayrollIntake::UniversalWorkbook::Parser::InvalidWorkbook, /contains macros/)
 
-        declared = rewrite_xlsx(base_xlsx) do |name, content|
+        declared = rewrite_xlsx(base_xlsx, extra: { "xl/printerSettings/printerSettings1.bin" => "x" }) do |name, content|
           name == "[Content_Types].xml" ? content.sub("</Types>", '<Default Extension="bin" ContentType="application/vnd.ms-office.vbaProject"/></Types>') : content
         end
         expect { parse(declared) }.to raise_error(PayrollIntake::UniversalWorkbook::Parser::InvalidWorkbook, /contains macros/)
+
+        # SheetJS declares a macro type for "bin" in every export but writes no .bin part.
+        sheetjs = with_sheetjs_content_types(base_xlsx)
+        expect(xml_parts(sheetjs).fetch("[Content_Types].xml")).to include("binary.macroEnabled.main")
+        expect(parse(sheetjs)[:rows].map { |row| row[:employee_id] }).to eq([ employee_01.id ])
       end
 
       it "refuses 12,000 rows quickly, before reading the sheet" do
@@ -1557,7 +1562,7 @@ RSpec.describe "Track C B8-B9: Cornerstone universal workbook, merged apply path
       it "reads a STORED part only as far as its central record says, and refuses one whose two sizes disagree" do
         roo = watch_roo
         types = xml_parts.fetch("[Content_Types].xml")
-        macro_types = types.sub("</Types>", '<Default Extension="bin" ContentType="application/vnd.ms-office.vbaProject"/></Types>')
+        macro_types = types.sub("</Types>", '<Default Extension="rels" ContentType="application/vnd.ms-office.vbaProject"/></Types>')
         stored = ->(name, content, **fields) { ->(parts) { parts.map { |part| part[:name] == name ? part.merge(content: content, method: 0, **fields) : part } } }
 
         # A macro content type hidden behind a short local header is still read.
@@ -1767,6 +1772,24 @@ RSpec.describe "Track C B8-B9: Cornerstone universal workbook, merged apply path
         expect(copied).not_to include("xl/worksheets/_rels/sheet2.xml.rels")
       end
 
+      it "bounds a far cell after a nested row before Roo sees the sheet" do
+        expect(Roo::Excelx).not_to receive(:new)
+        nested = with_part(base_xlsx, "xl/worksheets/sheet2.xml") do |sheet|
+          sheet.sub("</sheetData>", '<row r="3"><c r="A3"><extLst><row/></extLst></c><c r="B99999999"><v>1</v></c></row></sheetData>')
+        end
+        started_at = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+        expect { parse(nested) }.to raise_error(invalid_workbook, /PAYROLL exceeds the maximum supported 10000 rows/)
+        expect(Process.clock_gettime(Process::CLOCK_MONOTONIC) - started_at).to be < 2.0
+      end
+
+      it "refuses a macro relationship in any relationships part" do
+        expect(Roo::Excelx).not_to receive(:new)
+        macro = %(<Relationship Id="rIdVba" Type="http://schemas.microsoft.com/office/2006/relationships/vbaProject" Target="vbaProject.bin"/></Relationships>)
+        [ "xl/_rels/workbook.xml.rels", "xl/worksheets/_rels/sheet2.xml.rels", "_rels/.rels" ].each do |part|
+          expect { parse(with_part(base_xlsx, part) { |rels| rels.sub("</Relationships>", macro) }) }.to raise_error(invalid_workbook, /contains macros/), part
+        end
+      end
+
       it "refuses a cell past Excel's last column before Roo or the header loop reads it" do
         expect(Roo::Excelx).not_to receive(:new)
         far = with_part(base_xlsx, "xl/worksheets/sheet2.xml") { |sheet| sheet.sub(%r{(<row r="1"[^>]*>)}, '\\1<c r="ZZZZZZ1" t="inlineStr"><is><t>x</t></is></c>') }
@@ -1810,12 +1833,12 @@ RSpec.describe "Track C B8-B9: Cornerstone universal workbook, merged apply path
 
       it "reads content types and formulas from decoded XML, not raw bytes" do
         expect(Roo::Excelx).not_to receive(:new)
-        declare = ->(content_type) { with_part(base_xlsx, "[Content_Types].xml") { |types| types.sub("</Types>", %(<Default Extension="bin" ContentType="#{content_type}"/></Types>)) } }
+        declare = ->(content_type) { with_part(base_xlsx, "[Content_Types].xml") { |types| types.sub("</Types>", %(<Default Extension="rels" ContentType="#{content_type}"/></Types>)) } }
         expect { parse(declare.call("application/vnd.ms-office.vbaProj&#x65;ct")) }.to raise_error(invalid_workbook, /contains macros/)
         expect { parse(declare.call("application/vnd.ms-excel.sheet.macro&#x45;nabled.main+xml")) }.to raise_error(invalid_workbook, /contains macros/)
         override = with_part(base_xlsx, "[Content_Types].xml") { |types| types.sub("</Types>", '<Override PartName="/xl/vba&#80;roject.bin" ContentType="application/octet-stream"/></Types>') }
         expect { parse(override) }.to raise_error(invalid_workbook, /contains macros/)
-        wide = with_part(base_xlsx, "[Content_Types].xml") { |types| utf16(types.sub("</Types>", '<Default Extension="bin" ContentType="application/vnd.ms-office.vbaProject"/></Types>')) }
+        wide = with_part(base_xlsx, "[Content_Types].xml") { |types| utf16(types.sub("</Types>", '<Default Extension="RELS" ContentType="application/vnd.ms-office.vbaProject"/></Types>')) }
         expect { parse(wide) }.to raise_error(invalid_workbook, /contains macros/)
 
         # A DOCTYPE could define entities; no workbook part needs one.

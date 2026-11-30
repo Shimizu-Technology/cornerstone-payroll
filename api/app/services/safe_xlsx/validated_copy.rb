@@ -66,6 +66,7 @@ module SafeXlsx
     # Macro and ActiveX parts are refused whatever the file is called.
     MACRO_PART_PATTERN = %r{(?:\A|/)(?:vbaProject|vbaProjectSignature|vbaProjectSignatureAgile|vbaData)\.(?:bin|xml)\z|\Axl/(?:macrosheets|activeX)/}i
     MACRO_CONTENT_TYPE_PATTERN = /vbaProject|macroEnabled|macrosheet|ms-office\.activeX/i
+    MACRO_RELATIONSHIP_PATTERN = /vbaProject|xlMacrosheet|xlIntlMacrosheet|activeX/i
     # A workbook relationship target this class will follow: a plain relative
     # or /xl/ path to an .xml part, never "..", a scheme or an escape.
     TARGET_PATTERN = %r{\A(?:/?xl/)?(?:[A-Za-z0-9._-]+/)*[A-Za-z0-9._-]+\.xml\z}
@@ -157,7 +158,7 @@ module SafeXlsx
     # the ones the workbook uses are checked and copied, the rest only charged.
     def copy_parts(parts, by_name, copy_path)
       types = by_name[CONTENT_TYPES_PART.downcase]
-      check_content_types!(read_structure(types)) if types
+      check_content_types!(read_structure(types), by_name.keys) if types
 
       workbook = by_name[WORKBOOK_PART] or damaged!
       rels = by_name[WORKBOOK_RELS_PART] or damaged!
@@ -172,6 +173,7 @@ module SafeXlsx
         put(out, WORKBOOK_RELS_PART, workbook_rels_xml(listed.size, kept))
         (parts - [ types, workbook, rels ]).each do |part|
           role = kept[part.name.downcase]
+          next check_relationships_part!(part) if !role && part.name.downcase.end_with?(".rels")
           next read_part!(part) { |_chunk| } unless role
 
           sheets << copy_kept_part(out, part, role)
@@ -215,29 +217,59 @@ module SafeXlsx
       file&.delete if file&.exist?
     end
 
+    # Any relationships part may point at a macro; the part itself is dropped.
+    def check_relationships_part!(part)
+      file = Pathname(@dir).join("part.rels")
+      File.open(file, "wb") { |io| read_part!(part) { |chunk| io.write(chunk) } }
+      check_relationships!(part.name, file)
+    ensure
+      file&.delete if file&.exist?
+    end
+
     # A known size keeps RubyZip from reserving ZIP64 sizes in the local header.
     def put(out, name, xml)
       out.put_next_entry(Zip::Entry.new("", name, size: xml.bytesize))
       out.write(xml)
     end
 
+    # The cap is charged as the part inflates, so a part that understates its
+    # size stops at the cap instead of being buffered whole.
     def read_structure(part)
-      too_large!(part) if part.size.to_i > MAX_STRUCTURE_PART_BYTES
       xml = +"".b
-      read_part!(part) { |chunk| xml << chunk }
+      read_part!(part, max_bytes: [ MAX_STRUCTURE_PART_BYTES, @max_part_bytes ].min) { |chunk| xml << chunk }
       scan!(part.name, xml)
       xml
     end
 
     # Content types are read from decoded attribute values, so an escaped
-    # character or a UTF-16 file can't hide a macro type.
-    def check_content_types!(xml)
+    # character or a UTF-16 file can't hide a macro type. A Default only
+    # types parts with its extension, so a macro type on an extension no part
+    # has (SheetJS declares one for "bin" in every workbook) types nothing.
+    def check_content_types!(xml, part_names)
+      extensions = part_names.filter_map { |name| File.extname(name.split("/").last.to_s).delete_prefix(".").presence }.to_set
       each_element(CONTENT_TYPES_PART, xml) do |node|
-        macros! if node.attribute_hash.each_value.any? { |value| value.match?(MACRO_CONTENT_TYPE_PATTERN) || value.delete_prefix("/").match?(MACRO_PART_PATTERN) }
+        values = node.attribute_hash
+        if node.local_name == "Default"
+          extension = values.delete("Extension").to_s.delete_prefix(".").downcase
+          content_type = values.delete("ContentType").to_s
+          macros! if content_type.match?(MACRO_CONTENT_TYPE_PATTERN) && extensions.include?(extension)
+        end
+        macros! if values.each_value.any? { |value| value.match?(MACRO_CONTENT_TYPE_PATTERN) || value.delete_prefix("/").match?(MACRO_PART_PATTERN) }
+      end
+    end
+
+    # A relationship to a macro, macro sheet or ActiveX part, in any
+    # relationships part (the original upload may be stored and downloaded).
+    def check_relationships!(name, source)
+      each_element(name, source) do |node|
+        next unless node.local_name == "Relationship"
+
+        macros! if node.attribute("Type").to_s.match?(MACRO_RELATIONSHIP_PATTERN) || node.attribute("Target").to_s.match?(MACRO_PART_PATTERN)
       end
     end
 
     def relationships(xml)
+      check_relationships!(WORKBOOK_RELS_PART, xml)
       doc = dom(WORKBOOK_RELS_PART, xml)
       @relationships = doc.xpath("/Relationships/Relationship").each_with_object({}) do |node, rels|
         id = node["Id"].to_s
@@ -290,41 +322,54 @@ module SafeXlsx
     # Streams the part once: well-formed, no DOCTYPE (so no entity
     # definitions), and for a worksheet the furthest row and column any cell
     # reaches, counted the way Roo places cells, plus whether it has formulas.
+    # Every row and every cell with a reference is bounded wherever it sits,
+    # since Roo's streaming reader takes a row at any depth; a cell without
+    # one is placed only as a direct child of a row.
     def scan!(name, source, worksheet: false, sheet_name: nil)
       stats = { rows: 0, columns: 0, formulas: false }
-      count = index = cell_position = 0
-      row_depth = nil
-      each_element(name, source) do |node|
+      count = index = 0
+      # One entry per open element: a row's { row:, cells: }, or nil.
+      open = []
+      each_element(name, source, ends: worksheet) do |node|
         next unless worksheet
+        next open.pop if node.node_type == Nokogiri::XML::Reader::TYPE_END_ELEMENT
 
+        row = nil
         case node.local_name
         when "row"
           count += 1
           explicit = node.attribute("r").to_s.strip
           index = explicit.match?(/\A\d+\z/) ? explicit.to_i : index + 1
-          row_depth = node.depth
-          cell_position = 0
+          row = { row: count, cells: 0 }
           reach!(stats, sheet_name, [ count, index ].max, 0)
         when "c"
-          next unless row_depth && node.depth == row_depth + 1
-
-          cell_position += 1
+          parent = open.last
+          parent[:cells] += 1 if parent
           ref = node.attribute("r")
-          row, column = ref.nil? ? [ count, cell_position ] : cell_coordinate(ref)
-          reach!(stats, sheet_name, row, column)
+          if ref
+            reach!(stats, sheet_name, *cell_coordinate(ref))
+          elsif parent
+            reach!(stats, sheet_name, parent[:row], parent[:cells])
+          end
         when "f"
           stats[:formulas] = true
         end
+        open.push(row) unless node.empty_element?
       end
       stats
     end
 
-    # source is the XML itself, or a Pathname to stream it from.
-    def each_element(name, source)
+    # source is the XML itself, or a Pathname to stream it from. Yields each
+    # element, and each end tag too when ends is set (an empty element has
+    # none).
+    def each_element(name, source, ends: false)
       run = lambda do |input|
         Nokogiri::XML::Reader(input, nil, nil, XML_PARSE_OPTIONS).each do |node|
-          invalid_xml!(name) if node.node_type == Nokogiri::XML::Reader::TYPE_DOCUMENT_TYPE
-          yield node if node.node_type == Nokogiri::XML::Reader::TYPE_ELEMENT
+          case node.node_type
+          when Nokogiri::XML::Reader::TYPE_DOCUMENT_TYPE then invalid_xml!(name)
+          when Nokogiri::XML::Reader::TYPE_ELEMENT then yield node
+          when Nokogiri::XML::Reader::TYPE_END_ELEMENT then yield node if ends
+          end
         end
       end
       source.is_a?(Pathname) ? source.open("rb") { |io| run.call(io) } : run.call(source)
@@ -380,8 +425,8 @@ module SafeXlsx
     # A DEFLATE stream must end exactly at the declared length, a STORED
     # part's two sizes must agree, and the bytes must match the central
     # directory's size and CRC.
-    def read_part!(part, &block)
-      too_large!(part) if part.size.to_i > @max_part_bytes
+    def read_part!(part, max_bytes: @max_part_bytes, &block)
+      too_large!(part) if part.size.to_i > max_bytes
       invalid!(:encrypted, "Encrypted workbooks are not supported.") if part.encrypted?
 
       inflater = case part.compression_method
@@ -397,7 +442,7 @@ module SafeXlsx
       crc = Zlib.crc32
       charge = lambda do |chunk|
         size += chunk.bytesize
-        too_large!(part) if size > @max_part_bytes
+        too_large!(part) if size > max_bytes
         @used += chunk.bytesize
         too_large! if @used > @max_total_bytes
 
