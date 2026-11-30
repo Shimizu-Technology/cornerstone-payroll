@@ -101,11 +101,13 @@ module Api
             guam_today: PayrollBusinessClock.today.iso8601,
             modules: histories.map do |key, rows|
               parent = ModuleSwitch::PARENTS[key]
+              readiness = RemittanceEstimateReadiness.new(company: @module_company).status if !practice && key == RemittanceEstimateReadiness::KEY
               {
                 key: key, label: ModuleSwitch::LABELS.fetch(key), on: rows.first&.open? == true, latest_id: rows.first&.id,
                 parent_label: ModuleSwitch::LABELS[parent], parent_on: parent.nil? || histories.fetch(parent).first&.open? == true,
                 required_checks: ModuleSwitch::CHECKS.fetch(key, {}),
-                activation_blocker: ("PTO handoff requires an effective payroll PTO setting." if key == "hr.pto_handoff"),
+                activation_blocker: readiness&.fetch(:activation_blocker) || ("PTO handoff requires an effective payroll PTO setting." if key == "hr.pto_handoff"),
+                **(readiness ? { remittance_readiness: readiness } : {}),
                 missed_notifications: missed.fetch(key, 0),
                 history: rows.flat_map { |row| changes_for(row, names) }.first(5)
               }

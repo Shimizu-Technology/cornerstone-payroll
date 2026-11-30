@@ -1,0 +1,28 @@
+{
+  "remittance_estimates": {
+    "schema_version": "remittance_estimate.v1",
+    "rows": [
+      {
+        "pay_period_id": 42,
+        "period_start": "2026-12-01",
+        "period_end": "2026-12-15",
+        "pay_date": "2026-12-20",
+        "authority": "Example Retirement",
+        "withheld_amount": 100.0,
+        "employer_amount": 50.0,
+        "scheduled_payday": "2026-12-20",
+        "wage_due_on": "2026-12-20",
+        "estimated_latest_on": "2026-12-25",
+        "typed_due_on": null,
+        "basis_label": "Estimated from the scheduled payday",
+        "review_reasons": [],
+        "wage_delivery": { "state": "verified", "date": "2026-12-20", "basis": "direct_deposit_confirmations" },
+        "remittance": { "state": "unverified", "date": null, "settlement_id": null },
+        "flags": ["payment_date_unverified", "no_payment_recorded", "estimate_passed_no_record"]
+      }
+    ],
+    "coverage": { "total": 1, "covered": 1, "reversed_only": 0, "no_liability_expected": 0, "missing": 0 },
+    "uncovered_deductions": [{ "label": "Example union dues", "amount": 15.0, "period_count": 1 }],
+    "pagination": { "page": 1, "next_page": null }
+  }
+}

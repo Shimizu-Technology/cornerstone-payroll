@@ -109,7 +109,8 @@ RSpec.describe "Staff module switches", type: :request do
   it "keeps remittance queue activation scoped to the selected client" do
     other = create(:company, organization: company.organization)
     parent = "payroll.remittance_estimates"
-    checks = ModuleSwitch::CHECKS.fetch(parent).transform_values { "Confirmed in rehearsal" }
+    schedule = create(:company_pay_schedule, company: company, confirmed_by: actor)
+    checks = { "pay_schedule" => schedule.id, "counting_rule" => "Confirmed in rehearsal", "earlier_terms" => {} }
     ModuleSwitch.turn_on!(company, parent, actor: actor, expected_id: nil, checks: checks)
     ModuleSwitch.turn_on!(company, "payroll.remittance_queue", actor: actor, expected_id: nil)
     sign_in(actor)

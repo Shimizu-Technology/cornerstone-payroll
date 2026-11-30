@@ -768,6 +768,7 @@ export function ChecksPayments() {
         )}
 
         <PayrollLiabilityCenter
+          selectedCompanyId={activeCompanyId}
           center={liabilityCenter}
           loading={liabilityLoading}
           error={liabilityError}

@@ -87,7 +87,7 @@ module ModuleSwitch
 
         now = Time.current
         activation = CompanyModuleSwitch.create!(company: company, key: key, turned_on_at: now, turned_on_by: actor,
-          checks: recorded_checks(key, checks), catch_up_from: catch_up_date(catch_up_from, now))
+          checks: recorded_checks(company, key, checks), catch_up_from: catch_up_date(catch_up_from, now))
         audit!(activation, actor, "turned_on", { checks: activation.checks, catch_up_from: activation.catch_up_from })
         activation
       end
@@ -149,7 +149,9 @@ module ModuleSwitch
       end
     end
 
-    def recorded_checks(key, values)
+    def recorded_checks(company, key, values)
+      return RemittanceEstimateReadiness.new(company: company).record!(values) if key == RemittanceEstimateReadiness::KEY
+
       requirements = CHECKS.fetch(key, {})
       raise Invalid, "Supply a result for each readiness check" unless values.is_a?(Hash) && values.keys.to_set == requirements.keys.to_set
 

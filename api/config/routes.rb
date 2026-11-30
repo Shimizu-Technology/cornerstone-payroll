@@ -865,6 +865,7 @@ Rails.application.routes.draw do
           end
         end
         resource :payroll_liability_center, only: :show, controller: "payroll_liability_center" do
+          get :estimates
           post :due_date, action: :update_due_date
         end
 
