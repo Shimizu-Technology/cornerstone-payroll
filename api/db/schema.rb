@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_11_30_120000) do
+ActiveRecord::Schema[8.1].define(version: 2026_12_01_030000) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "btree_gist"
   enable_extension "pg_catalog.plpgsql"
@@ -795,8 +795,6 @@ ActiveRecord::Schema[8.1].define(version: 2026_11_30_120000) do
     t.text "notes"
     t.integer "pay_date_offset_days"
     t.string "pay_date_rule", default: "manual", null: false
-    t.date "payday_exception_ends_on"
-    t.text "payday_exception_reason"
     t.integer "payroll_cutoff_at_minutes", default: 1020, null: false
     t.integer "payroll_cutoff_days_before", default: 7, null: false
     t.date "period_anchor_date"
@@ -807,6 +805,8 @@ ActiveRecord::Schema[8.1].define(version: 2026_11_30_120000) do
     t.string "time_tracking_cutoff_rule", default: "before_pay_date", null: false
     t.string "timezone", default: "Pacific/Guam", null: false
     t.datetime "updated_at", null: false
+    t.text "payday_exception_reason"
+    t.date "payday_exception_ends_on"
     t.index [ "company_id", "effective_on" ], name: "idx_company_pay_schedules_effective", unique: true
     t.index [ "company_id" ], name: "idx_company_pay_schedules_one_current", unique: true, where: "(ends_on IS NULL)"
     t.index [ "company_id" ], name: "index_company_pay_schedules_on_company_id"

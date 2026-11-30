@@ -1501,7 +1501,6 @@ module Api
             company_workweek_id: pay_period.company_workweek_id,
             compliance_warnings: pay_period.compliance_warnings(fica_review_note: fica_review_note),
             compensation_warnings: pay_period.mid_period_compensation_warnings,
-            wage_warnings: list ? nil : wage_warnings_for(pay_period),
             annual_fica_review_note: fica_review_note,
             annual_fica_review: fica_review,
             annual_fica_review_path: (annual_fica_review_path(pay_period) if fica_review),
@@ -1620,14 +1619,24 @@ module Api
             end
           end
 
+          json[:wage_warnings] = nil
           if include_items
             print_activity = PayrollPaymentMethodEligibility.print_activity_for_period(pay_period)
-            items = pay_period.payroll_items.reportable.includes(
+            # The detail read already has the item and disposition rows. Reuse
+            # them for both the reportable rows and the advisory warning checks.
+            all_items = pay_period.payroll_items.to_a
+            items = if action_name == "show"
+              all_items.reject(&:legacy_disposition)
+            else
+              pay_period.payroll_items.reportable.to_a
+            end
+            ActiveRecord::Associations::Preloader.new(records: all_items + items, associations: { employee: :department }).call
+            ActiveRecord::Associations::Preloader.new(records: items, associations: [
               :check_events, :check_reconciliation_events, :payroll_item_field_entries,
               :payroll_item_earnings, :payroll_item_deductions, :direct_deposit_payment_confirmation,
-              :financial_correction_origin_item, :correction_for_payroll_item,
-              :time_tracking_entry_allocations, employee: :department
-            ).to_a
+              :financial_correction_origin_item, :correction_for_payroll_item, :time_tracking_entry_allocations
+            ]).call
+            json[:wage_warnings] = wage_warnings_for(pay_period)
             payment_lookup = PayrollPaymentEligibilityLookup.new(items)
             statement_ytd.prime(items)
             json[:payroll_items] = items.map do |item|
@@ -1641,6 +1650,8 @@ module Api
             else
               []
             end
+          elsif !list
+            json[:wage_warnings] = wage_warnings_for(pay_period)
           end
 
           json

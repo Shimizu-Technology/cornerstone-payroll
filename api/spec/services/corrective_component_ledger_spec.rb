@@ -18,7 +18,15 @@ RSpec.describe "Corrective component ledger" do
   ].each do |category, sub_category, group|
     [ :first, :second ].each do |voided|
       it "reconciles signed #{category}/#{sub_category}/#{group} through repeated corrections and void #{voided}" do
-        type = add_deduction(category: category, sub_category: sub_category, reporting_group: group)
+        type = if category == "pre_tax" && sub_category == "benefit"
+          legacy_type = persist_legacy_configuration(DeductionType, company: company, name: "Synthetic legacy pre-tax benefit",
+            category: category, sub_category: sub_category, active: true)
+          persist_legacy_configuration(EmployeeDeduction, employee: employee, deduction_type: legacy_type,
+            amount: 5, is_percentage: true, active: true)
+          legacy_type
+        else
+          add_deduction(category: category, sub_category: sub_category, reporting_group: group)
+        end
         original = original!
         frozen = original.attributes
         first = issue(hours_worked: 65)
@@ -60,7 +68,8 @@ RSpec.describe "Corrective component ledger" do
     [ :first, :second ].each do |voided|
       it "retains #{treatment} field identity and its mirror through void #{voided}" do
         field = PayrollFieldDefinition.create!(company: company, name: "Synthetic #{treatment}", kind: kind,
-          tax_treatment: treatment, category: "other", amount_type: "percentage", default_percentage: 5, active: true)
+          tax_treatment: treatment, category: treatment == "pre_tax_deduction" ? "retirement" : "other",
+          amount_type: "percentage", default_percentage: 5, active: true)
         employee.employee_payroll_fields.create!(payroll_field_definition: field, active: true)
         original = original!
         first = issue(hours_worked: 65)
