@@ -164,6 +164,7 @@ Paths in this table are relative to `api/app/controllers/`. The base callbacks c
 | `api/v1/admin/companies_controller.rb` | `system` for authorized company administration, cloning and promotion. |
 | `api/v1/admin/company_assignments_controller.rb` | `system` for managing assignments and org audit. |
 | `api/v1/{admin,client}/employee_hr_tasks_controller.rb` | Selected company from the authorized company header. |
+| `api/v1/admin/hr_offboarding_options_controller.rb` | Selected company from the authorized company header. |
 | `SeedHrTasksJob`, `RepairHrTasksJob` | Company ID from the queued source. Nightly repair discovers active switches in system scope, then visits each in company scope. |
 | `api/v1/admin/company_module_switches_controller.rb` | `company` from the authorized route company. |
 | `api/v1/admin/departments_controller.rb` | `company` via base scope. |

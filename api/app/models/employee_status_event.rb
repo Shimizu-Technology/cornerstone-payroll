@@ -28,7 +28,7 @@ class EmployeeStatusEvent < ApplicationRecord
   private
 
   def enqueue_hr_tasks
-    return unless event_type == "reactivated" && previous_status == "terminated"
+    return unless event_type == "terminated" || (event_type == "reactivated" && previous_status == "terminated")
 
     HrTaskSources.enqueue(self, "status_event")
   end

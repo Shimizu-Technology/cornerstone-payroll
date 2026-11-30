@@ -1,3 +1,4 @@
+import HrOffboardingOptions from '@/components/employees/HrOffboardingOptions';
 import { useEffect, useState, type FormEvent } from 'react';
 import { formatISO, parseISO, subDays } from 'date-fns';
 import { Alert } from '@/components/ui/alert';
@@ -14,7 +15,11 @@ const guamTime = new Intl.DateTimeFormat('en-US', {
 });
 const displayTime = (at: string) => guamTime.format(new Date(at));
 
-export function CompanyModules({ companyId, canManage }: { companyId: number; canManage: boolean }) {
+export function CompanyModules({ companyId, canManage, canManageOffboarding = false }: {
+  companyId: number;
+  canManage: boolean;
+  canManageOffboarding?: boolean;
+}) {
   const [status, setStatus] = useState<ModuleSwitchStatus>();
   const [loadError, setLoadError] = useState('');
   const [attempt, setAttempt] = useState(0);
@@ -171,6 +176,8 @@ export function CompanyModules({ companyId, canManage }: { companyId: number; ca
               </li>;
             })}
           </ul>
+          {canManageOffboarding && status.modules.some(item => item.key === 'hr.checklists' && item.on) &&
+            <HrOffboardingOptions key={companyId} companyId={companyId} />}
         </>}
       </CardContent>
     </Card>

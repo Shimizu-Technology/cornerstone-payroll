@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_11_30_131000) do
+ActiveRecord::Schema[8.1].define(version: 2026_11_30_132000) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "btree_gist"
   enable_extension "pg_catalog.plpgsql"
@@ -1530,6 +1530,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_11_30_131000) do
     t.integer "lock_version", default: 0, null: false
     t.datetime "created_at", null: false
     t.datetime "updated_at", null: false
+    t.text "instructions"
     t.index "company_id, employee_id, task_key, source_type, source_id, COALESCE(source_version, 0)", name: "idx_employee_hr_tasks_source", unique: true
     t.index [ "company_id", "employee_id", "lifecycle_kind" ], name: "idx_on_company_id_employee_id_lifecycle_kind_957fc0b8e7"
     t.index [ "company_id", "module_switch_id" ], name: "index_employee_hr_tasks_on_company_id_and_module_switch_id"

@@ -479,6 +479,8 @@ Rails.application.routes.draw do
         end
         resources :user_invitations, only: [ :create ]
 
+        resource :hr_offboarding_options, only: [ :show, :update ]
+
         resources :payroll_fields, except: [ :new, :edit ], controller: :payroll_fields
         resources :pay_component_tax_rules, only: [ :index, :create, :update ]
 
