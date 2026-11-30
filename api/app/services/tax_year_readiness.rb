@@ -9,8 +9,9 @@ class TaxYearReadiness
 
   def as_json(*)
     years = ([ @today.year, (@today + 60.days).year ] + @pay_dates.compact.map(&:year)).uniq.sort
-    verified_years = AnnualTaxConfig.where(verification_status: "verified").pluck(:tax_year)
-    legacy_years = TaxTable.where(verification_status: "verified").where("tax_year <= 2026").distinct.pluck(:tax_year)
+    supported_years = ..AnnualTaxConfig::LAST_LEGACY_WITHHOLDING_YEAR
+    verified_years = AnnualTaxConfig.where(verification_status: "verified", tax_year: supported_years).pluck(:tax_year)
+    legacy_years = TaxTable.where(verification_status: "verified", tax_year: supported_years).distinct.pluck(:tax_year)
     draft_years = AnnualTaxConfig.where(verification_status: "draft").pluck(:tax_year)
     verified_years |= legacy_years - draft_years
     {

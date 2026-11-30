@@ -30,6 +30,30 @@ RSpec.describe AnnualTaxConfig, type: :model do
     end
   end
 
+  describe "verification" do
+    let(:config) { create(:annual_tax_config, tax_year: 2027) }
+
+    it "refuses to verify 2027 with complete standard-only schedules" do
+      FilingStatusConfig::FILING_STATUSES.each do |status|
+        filing = create(:filing_status_config, annual_tax_config: config, filing_status: status)
+        create(:tax_bracket, filing_status_config: filing, bracket_order: 1, max_income: nil)
+      end
+
+      expect {
+        config.verify!(actor: create(:user, role: "admin"), source_note: "Reviewed standard schedules", reviewed_digest: config.review_digest)
+      }.to raise_error(ArgumentError, /2027 withholding can't be verified yet.*Worksheet 1A/)
+      expect(config.reload).not_to be_verified
+      expect(config.verified_at).to be_nil
+    end
+
+    it "refuses to mark a later year verified through a direct model write" do
+      expect {
+        config.update!(verification_status: "verified", verified_at: Time.current, verified_by: "seed")
+      }.to raise_error(ActiveRecord::RecordInvalid, /2027 withholding can't be verified yet/)
+      expect(config.reload).not_to be_verified
+    end
+  end
+
   describe "associations" do
     it "has many filing_status_configs" do
       config = create(:annual_tax_config)
@@ -79,10 +103,10 @@ RSpec.describe AnnualTaxConfig, type: :model do
 
   describe ".current" do
     it "selects the requested year even when a different year is globally active" do
-      requested = create(:annual_tax_config, tax_year: 2398, is_active: false)
+      requested = create(:annual_tax_config, tax_year: 2025, is_active: false)
       create(:annual_tax_config, tax_year: 2399, is_active: true)
 
-      expect(described_class.current(2398)).to eq(requested)
+      expect(described_class.current(2025)).to eq(requested)
     end
 
     it "does not substitute the active year when the requested year is unsupported" do

@@ -38,6 +38,9 @@ class GuamTaxCalculatorV2
       @rules_digest = @annual_config.rules_digest(@filing_status_config.filing_status)
       @withholding_method = @annual_config.official_2026_withholding_config?(@filing_status_config) ?
         "irs_pub_15_t_worksheet_1a_2026" : "legacy_progressive"
+      if @withholding_method == "legacy_progressive" && @annual_config.tax_year > AnnualTaxConfig::LAST_LEGACY_WITHHOLDING_YEAR
+        raise ArgumentError, AnnualTaxConfig.unverified_message(tax_year)
+      end
     end
     if w4_form_version.to_i < Employee::MIN_SUPPORTED_W4_FORM_VERSION
       raise ArgumentError, "Pre-2020 Form W-4 calculations are not supported by the annual tax configuration engine"

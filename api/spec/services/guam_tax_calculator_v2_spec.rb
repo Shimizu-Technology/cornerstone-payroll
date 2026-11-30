@@ -5,7 +5,7 @@ require "rails_helper"
 RSpec.describe GuamTaxCalculatorV2 do
   let!(:annual_config) do
     create(:annual_tax_config,
-      tax_year: 2030,
+      tax_year: 2025,
       ss_wage_base: 184_500,
       ss_rate: 0.062,
       medicare_rate: 0.0145,
@@ -31,7 +31,7 @@ RSpec.describe GuamTaxCalculatorV2 do
 
   it "normalizes married filing separately to the single-or-separate configuration" do
     calculator = described_class.new(
-      tax_year: 2030,
+      tax_year: 2025,
       filing_status: "married_separate",
       pay_frequency: "biweekly"
     )
@@ -39,9 +39,25 @@ RSpec.describe GuamTaxCalculatorV2 do
     expect(calculator.filing_status_config).to eq(filing_status_config)
   end
 
+  it "uses the legacy progressive method for a verified 2025 annual configuration" do
+    calculator = described_class.new(tax_year: 2025, filing_status: "single", pay_frequency: "biweekly")
+
+    expect(calculator.rule_snapshot.fetch("withholding_method")).to eq("legacy_progressive")
+    expect(calculator.calculate(gross_pay: 1_000).fetch(:withholding)).to eq(38.08)
+  end
+
+  it "refuses live 2027 initialization even when standard-only rules were marked verified directly" do
+    config = AnnualTaxConfig.create_from_previous(2027, source_year: 2025)
+    config.update_columns(verification_status: "verified", verified_at: Time.current, verified_by: "manual update")
+
+    expect {
+      described_class.new(tax_year: 2027, filing_status: "single", pay_frequency: "biweekly")
+    }.to raise_error(ArgumentError, /2027 withholding can't be verified yet.*Worksheet 1A/)
+  end
+
   it "returns the committed taxable bases and separate Additional Medicare amount" do
     calculator = described_class.new(
-      tax_year: 2030,
+      tax_year: 2025,
       filing_status: "single",
       pay_frequency: "biweekly"
     )
@@ -63,7 +79,7 @@ RSpec.describe GuamTaxCalculatorV2 do
 
   it "preserves signed wage and tip buckets for correction entries" do
     calculator = described_class.new(
-      tax_year: 2030,
+      tax_year: 2025,
       filing_status: "single",
       pay_frequency: "biweekly"
     )
@@ -82,7 +98,7 @@ RSpec.describe GuamTaxCalculatorV2 do
 
   it "replays a committed rule snapshot after the source tax configuration changes" do
     original = described_class.new(
-      tax_year: 2030,
+      tax_year: 2025,
       filing_status: "single",
       pay_frequency: "biweekly"
     )
@@ -98,7 +114,7 @@ RSpec.describe GuamTaxCalculatorV2 do
     filing_status_config.tax_brackets.first.update!(rate: 0.50)
 
     replay = described_class.new(
-      tax_year: 2030,
+      tax_year: 2025,
       filing_status: "single",
       pay_frequency: "biweekly",
       rule_snapshot: snapshot
@@ -108,10 +124,20 @@ RSpec.describe GuamTaxCalculatorV2 do
     expect(replay.rule_snapshot).to eq(snapshot)
   end
 
+  it "replays retained legacy evidence for 2027 from its snapshot alone" do
+    original = described_class.new(tax_year: 2025, filing_status: "single", pay_frequency: "biweekly")
+    snapshot = original.rule_snapshot.merge("tax_year" => 2027)
+
+    replay = described_class.new(tax_year: 2027, filing_status: "single", pay_frequency: "biweekly", rule_snapshot: snapshot)
+
+    expect(replay.calculate(gross_pay: 3_000)).to eq(original.calculate(gross_pay: 3_000))
+    expect(replay.rule_snapshot).to eq(snapshot)
+  end
+
   it "blocks pre-2020 W-4 forms instead of silently applying modern rules" do
     expect {
       described_class.new(
-        tax_year: 2030,
+        tax_year: 2025,
         filing_status: "single",
         pay_frequency: "biweekly",
         w4_form_version: 2019

@@ -9,7 +9,7 @@ RSpec.describe "Payroll calculation with historical YTD" do
   let!(:annual_config) do
     create(
       :annual_tax_config,
-      tax_year: 2030,
+      tax_year: 2026,
       ss_wage_base: 184_500,
       ss_rate: 0.062,
       medicare_rate: 0.0145,
@@ -40,8 +40,8 @@ RSpec.describe "Payroll calculation with historical YTD" do
       status: "applied",
       plan_digest: "bridge-plan",
       preview_summary: {
-        "through_period_end" => "2030-01-12",
-        "through_pay_date" => "2030-01-17"
+        "through_period_end" => "2026-01-12",
+        "through_pay_date" => "2026-01-17"
       },
       applied_at: Time.current,
       applied_by: actor,
@@ -51,9 +51,9 @@ RSpec.describe "Payroll calculation with historical YTD" do
       historical_ytd_bridge: bridge,
       company: company,
       employee: employee,
-      tax_year: 2030,
-      through_period_end: Date.new(2030, 1, 12),
-      through_pay_date: Date.new(2030, 1, 17),
+      tax_year: 2026,
+      through_period_end: Date.new(2026, 1, 12),
+      through_pay_date: Date.new(2026, 1, 17),
       gross_pay: 199_500,
       net_pay: 150_000,
       tips_paid_out: 100,
@@ -68,9 +68,9 @@ RSpec.describe "Payroll calculation with historical YTD" do
     period = create(
       :pay_period,
       company: company,
-      start_date: Date.new(2030, 1, 26),
-      end_date: Date.new(2030, 2, 8),
-      pay_date: Date.new(2030, 2, 14)
+      start_date: Date.new(2026, 1, 26),
+      end_date: Date.new(2026, 2, 8),
+      pay_date: Date.new(2026, 2, 14)
     )
     item = build(:payroll_item, company: company, employee: employee, pay_period: period, hours_worked: 1, pay_rate: 1_000)
 
@@ -83,7 +83,7 @@ RSpec.describe "Payroll calculation with historical YTD" do
     expect(item.additional_medicare_taxable_wages).to eq(500.to_d)
     expect(item.additional_medicare_tax).to eq(4.50.to_d)
     expect(item.ytd_gross).to eq(200_500.to_d)
-    expect(employee.ytd_totals_before(year: 2030, pay_date: period.pay_date, pay_period_id: period.id)).to include(
+    expect(employee.ytd_totals_before(year: 2026, pay_date: period.pay_date, pay_period_id: period.id)).to include(
       tips_paid_out: 100.0,
       social_security_taxable_total: 184_490.0
     )
@@ -95,9 +95,9 @@ RSpec.describe "Payroll calculation with historical YTD" do
     period = create(
       :pay_period,
       company: company,
-      start_date: Date.new(2030, 1, 26),
-      end_date: Date.new(2030, 2, 8),
-      pay_date: Date.new(2030, 2, 14)
+      start_date: Date.new(2026, 1, 26),
+      end_date: Date.new(2026, 2, 8),
+      pay_date: Date.new(2026, 2, 14)
     )
     HistoricalYtdBridge.find_by!(company: company).update_columns(
       status: "previewed",
@@ -133,8 +133,8 @@ RSpec.describe "Payroll calculation with historical YTD" do
       status: "applied",
       plan_digest: "later-bridge",
       preview_summary: {
-        "through_period_end" => "2030-01-19",
-        "through_pay_date" => "2030-01-24"
+        "through_period_end" => "2026-01-19",
+        "through_pay_date" => "2026-01-24"
       },
       applied_at: original_applied_at,
       applied_by: actor,
@@ -144,13 +144,13 @@ RSpec.describe "Payroll calculation with historical YTD" do
       historical_ytd_bridge: later_bridge,
       company: company,
       employee: employee,
-      tax_year: 2030,
-      through_period_end: Date.new(2030, 1, 19),
-      through_pay_date: Date.new(2030, 1, 24),
+      tax_year: 2026,
+      through_period_end: Date.new(2026, 1, 19),
+      through_pay_date: Date.new(2026, 1, 24),
       gross_pay: 210_000
     )
 
-    expect(employee.calculate_ytd_gross(2030)).to eq(210_000.to_d)
+    expect(employee.calculate_ytd_gross(2026)).to eq(210_000.to_d)
   end
 
   it "uses the latest activation when retained bridges have the same coverage" do
@@ -180,13 +180,13 @@ RSpec.describe "Payroll calculation with historical YTD" do
       historical_ytd_bridge: bridge,
       company: company,
       employee: employee,
-      tax_year: 2030,
-      through_period_end: Date.new(2030, 1, 12),
-      through_pay_date: Date.new(2030, 1, 17),
+      tax_year: 2026,
+      through_period_end: Date.new(2026, 1, 12),
+      through_pay_date: Date.new(2026, 1, 17),
       gross_pay: 205_000
     )
 
-    expect(employee.calculate_ytd_gross(2030)).to eq(205_000.to_d)
+    expect(employee.calculate_ytd_gross(2026)).to eq(205_000.to_d)
   end
 
   it "never selects a later historical balance from another company" do
@@ -208,8 +208,8 @@ RSpec.describe "Payroll calculation with historical YTD" do
       status: "applied",
       plan_digest: "other-company-bridge",
       preview_summary: {
-        "through_period_end" => "2030-02-28",
-        "through_pay_date" => "2030-03-05"
+        "through_period_end" => "2026-02-28",
+        "through_pay_date" => "2026-03-05"
       },
       applied_at: Time.current,
       applied_by: actor,
@@ -219,22 +219,22 @@ RSpec.describe "Payroll calculation with historical YTD" do
       historical_ytd_bridge: other_bridge,
       company: other_company,
       employee: other_employee,
-      tax_year: 2030,
-      through_period_end: Date.new(2030, 2, 28),
-      through_pay_date: Date.new(2030, 3, 5),
+      tax_year: 2026,
+      through_period_end: Date.new(2026, 2, 28),
+      through_pay_date: Date.new(2026, 3, 5),
       gross_pay: 999_999
     )
 
-    expect(employee.calculate_ytd_gross(2030)).to eq(199_500.to_d)
-    expect(other_employee.calculate_ytd_gross(2030)).to eq(999_999.to_d)
+    expect(employee.calculate_ytd_gross(2026)).to eq(199_500.to_d)
+    expect(other_employee.calculate_ytd_gross(2026)).to eq(999_999.to_d)
   end
 
   it "rejects a preloaded historical balance from the wrong tax year" do
     wrong_year_balance = HistoricalEmployeeYtdBalance.find_by!(employee: employee)
-    wrong_year_balance.tax_year = 2029
+    wrong_year_balance.tax_year = 2025
 
     expect do
-      employee.merge_historical_ytd({}, 2030, historical_balance: wrong_year_balance, preloaded: true)
+      employee.merge_historical_ytd({}, 2026, historical_balance: wrong_year_balance, preloaded: true)
     end.to raise_error(ArgumentError, /tax year does not match/)
   end
 end

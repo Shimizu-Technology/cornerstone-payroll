@@ -35,8 +35,8 @@ RSpec.describe PayrollItemDisclosure do
   it "reconciles actual calculated earnings, reimbursements and deductions exactly once" do
     company = create(:company)
     employee = create(:employee, company:)
-    period = create(:pay_period, company:, start_date: "2030-01-01", end_date: "2030-01-14", pay_date: "2030-01-18")
-    config = create(:annual_tax_config, tax_year: 2030)
+    period = create(:pay_period, company:, start_date: "2026-01-01", end_date: "2026-01-14", pay_date: "2026-01-18")
+    config = create(:annual_tax_config, tax_year: 2026)
     filing = create(:filing_status_config, annual_tax_config: config, filing_status: "single", standard_deduction: 0)
     create(:tax_bracket, filing_status_config: filing, bracket_order: 1, min_income: 0, max_income: nil, rate: 0.10)
     item = build(:payroll_item, company:, employee:, pay_period: period, hours_worked: 40, pay_rate: 25,

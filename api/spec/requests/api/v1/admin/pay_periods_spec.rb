@@ -1395,6 +1395,23 @@ RSpec.describe "Api::V1::Admin::PayPeriods", type: :request do
       end
     end
 
+    it "returns the withholding hold and saves no paycheck when 2027 was manually marked verified" do
+      config = create(:annual_tax_config, tax_year: 2027)
+      config.update_columns(verification_status: "verified", verified_at: Time.current, verified_by: "manual update")
+      pay_period.update!(start_date: "2026-12-14", end_date: "2026-12-27", pay_date: "2027-01-01")
+
+      post "/api/v1/admin/pay_periods/#{pay_period.id}/run_payroll", params: {
+        employee_ids: [ employee.id ], hours: { employee.id.to_s => { regular: 8 } }
+      }
+
+      expect(response).to have_http_status(:ok)
+      expect(response.parsed_body.dig("results", "errors")).to contain_exactly(
+        hash_including("employee_id" => employee.id, "error" => a_string_including("2027 withholding can't be verified yet"))
+      )
+      expect(pay_period.reload).to be_draft
+      expect(pay_period.payroll_items).to be_empty
+    end
+
     it "retains the operator's reason for calculating without imported source hours in the audit trail" do
       post "/api/v1/admin/pay_periods/#{pay_period.id}/run_payroll", params: {
         hours: { employee.id.to_s => { regular: 8 } }, source_coverage_reason: "  Manual hours verified against approved timecards.  "
@@ -2220,6 +2237,19 @@ RSpec.describe "Api::V1::Admin::PayPeriods", type: :request do
       post "/api/v1/admin/pay_periods/#{pay_period.id}/approve"
 
       expect(response).to have_http_status(:unprocessable_content)
+    end
+
+    it "returns the withholding hold when approving a 2027 paycheck with a manually verified year" do
+      config = create(:annual_tax_config, tax_year: 2027)
+      config.update_columns(verification_status: "verified", verified_at: Time.current, verified_by: "manual update")
+      pay_period.update!(start_date: "2026-12-14", end_date: "2026-12-27", pay_date: "2027-01-01", status: "calculated")
+      create(:payroll_item, pay_period: pay_period, company: company, employee: employee, gross_pay: 100, net_pay: 90)
+
+      post "/api/v1/admin/pay_periods/#{pay_period.id}/approve"
+
+      expect(response).to have_http_status(:unprocessable_content)
+      expect(response.parsed_body.fetch("error")).to include("2027 withholding can't be verified yet")
+      expect(pay_period.reload).to be_calculated
     end
 
     it "blocks approval while an included employee has unresolved required documents" do
