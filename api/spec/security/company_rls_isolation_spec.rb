@@ -320,6 +320,63 @@ RSpec.describe "Company RLS", :rls do
       end
     end
 
+    it "isolates policies, versions, acknowledgments, credential types and credentials under forced RLS", :raises_without_context do
+      pool.with_connection do |connection|
+        connection.transaction do
+          fixtures = TenantScope.as_system(reason: "Create policy and credential isolation fixtures") do
+            Array.new(2) do
+              company = create(:company)
+              employee = create(:employee, company: company)
+              actor = create(:user, company: company)
+              ModuleSwitch.turn_on!(company, "hr.checklists", actor: actor, expected_id: nil)
+              ModuleSwitch.turn_on!(company, "hr.policies", actor: actor, expected_id: nil)
+              ModuleSwitch.turn_on!(company, "hr.credentials", actor: actor, expected_id: nil,
+                checks: { "credential_type" => "Health certificate defined" })
+              policy, version = CompanyPolicies::Manager.create_with_initial_version!(
+                company: company, actor: actor,
+                policy_attrs: { title: "Employee Handbook" },
+                version_attrs: { version_label: "v1", effective_on: Date.new(2026, 11, 1), summary: "Initial", master_copy_location: "Office binder" }
+              )
+              ack = CompanyPolicies::Manager.record_acknowledgment!(
+                employee: employee, actor: actor, version_id: version.id,
+                acknowledged_on: PayrollBusinessClock.today, paper_location: "Folder A"
+              )
+              cred_type = EmployeeCredentials::Manager.create_type!(
+                company: company, actor: actor, attrs: { name: "Health Certificate" }
+              )
+              cred = EmployeeCredentials::Manager.record!(
+                employee: employee, actor: actor,
+                attrs: { company_credential_type_id: cred_type.id, issued_on: Date.new(2026, 1, 1), expires_on: Date.new(2027, 1, 1) }
+              )
+              [ policy, version, ack, cred_type, cred ]
+            end
+          end
+          own, foreign = fixtures
+          TenantScope.as_system(reason: "Enforce policy and credential isolation fixture policies") do
+            setup_step_three(connection, tables: %w[
+              company_policies company_policy_versions policy_acknowledgments
+              company_credential_types employee_credentials
+            ])
+          end
+          fixtures.flatten.map(&:class).uniq.each do |model|
+            expect { model.count }.to raise_error(TenantScope::MissingContextError)
+          end
+          TenantScope.with_company(own.first.company_id) do
+            own.zip(foreign).each do |visible, hidden|
+              expect(visible.class.pluck(:id)).to eq([ visible.id ])
+              expect(visible.class.where(id: hidden.id).update_all(company_id: visible.company_id)).to eq(0)
+              expect do
+                connection.transaction(requires_new: true) do
+                  visible.class.insert_all!([ hidden.attributes.except("id").merge("company_id" => hidden.company_id) ])
+                end
+              end.to raise_error(ActiveRecord::StatementInvalid) { |error| expect(error.cause).to be_a(PG::InsufficientPrivilege) }
+            end
+          end
+          raise ActiveRecord::Rollback
+        end
+      end
+    end
+
     it "filters wrong-company rows and rejects mismatched writes under payroll_app" do
       pool.with_connection do |connection|
         connection.transaction do

@@ -121,6 +121,20 @@ export function CompanyModules({ companyId, canManage }: { companyId: number; ca
                       Missed while on · {item.missed_task_sources} unseeded checklist sources
                     </p>}
                     {!status.practice_copy && !item.on && blocker && <p className="text-sm text-neutral-600">{blocker}</p>}
+                    {!status.practice_copy && (item.on || item.history.length > 0) && item.key === 'hr.policies' && (
+                      <p className="text-sm">
+                        <a href={`/companies/${companyId}/policies`} className="font-medium text-primary-700 underline">
+                          Open policies &amp; compliance report
+                        </a>
+                      </p>
+                    )}
+                    {!status.practice_copy && (item.on || item.history.length > 0) && item.key === 'hr.credentials' && (
+                      <p className="text-sm">
+                        <a href={`/companies/${companyId}/credentials`} className="font-medium text-primary-700 underline">
+                          Open credential types &amp; overview
+                        </a>
+                      </p>
+                    )}
                   </div>
                   {canManage && !status.practice_copy && (item.on || !blocker) && <Button type="button" variant="outline"
                     aria-label={`Turn ${item.on ? 'off' : 'on'} ${item.label}`} aria-expanded={open} disabled={saving}

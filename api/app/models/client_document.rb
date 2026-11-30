@@ -46,6 +46,7 @@ class ClientDocument < ApplicationRecord
   has_many :employee_document_requirement_events, dependent: :restrict_with_error
   has_many :payroll_filing_events, foreign_key: :evidence_document_id, dependent: :restrict_with_error
   has_many :payroll_submission_documents, dependent: :restrict_with_error
+  has_many :employee_credentials, dependent: :restrict_with_error
 
   def submission_groups
     payroll_submission_documents.filter_map do |membership|
@@ -93,7 +94,7 @@ class ClientDocument < ApplicationRecord
   def retained_evidence?
     archived? || client_portal_messages.exists? || portal_message_attachments.exists? || employee_document_requirements.exists? ||
       employee_document_requirement_events.exists? || payroll_filing_events.exists? ||
-      payroll_submission_documents.exists? || payroll_submission_draft?
+      payroll_submission_documents.exists? || payroll_submission_draft? || employee_credentials.exists?
   end
 
   # Raised instead of archiving a file the client still needs for review.

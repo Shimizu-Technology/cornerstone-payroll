@@ -49,6 +49,7 @@ module HrTaskSources
   def seed_tasks(employee, type, source, switch)
     HrTaskWriter.seed!(employee: employee, task_key: "onboarding_paperwork",
       source_type: type, source_id: source.id, module_switch_id: switch.id)
+    CompanyPolicies::TaskSeeder.seed_for_employee!(employee)
   end
 
   def source_scopes(company_id)

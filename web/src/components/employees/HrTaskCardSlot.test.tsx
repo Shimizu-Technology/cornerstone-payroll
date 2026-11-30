@@ -51,9 +51,16 @@ describe('HrTaskCardSlot', () => {
 
   it('reloads a conflict with fresh versions and closes all editors', async () => {
     const other = { ...task, id: 2, label: 'Other paperwork' };
-    vi.mocked(api.get)
-      .mockResolvedValueOnce({ ...checklist, tasks: [task, other] })
-      .mockResolvedValueOnce({ ...checklist, tasks: [{ ...task, lock_version: 2 }, other] });
+    let taskReads = 0;
+    vi.mocked(api.get).mockImplementation(async path => {
+      if (path.endsWith('/hr_tasks')) {
+        taskReads += 1;
+        return taskReads === 1
+          ? { ...checklist, tasks: [task, other] }
+          : { ...checklist, tasks: [{ ...task, lock_version: 2 }, other] };
+      }
+      return undefined;
+    });
     vi.mocked(api.patch)
       .mockRejectedValueOnce(new ApiError('This task changed.', 409))
       .mockResolvedValueOnce({ ...task, status: 'done', writable: false, lock_version: 3 });

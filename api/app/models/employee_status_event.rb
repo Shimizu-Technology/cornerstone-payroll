@@ -21,11 +21,18 @@ class EmployeeStatusEvent < ApplicationRecord
   validate :last_worked_not_after_effective_date
   validate :valid_transition
 
+  after_create :deactivate_credentials_on_termination
   after_create_commit :enqueue_hr_tasks
   before_update :prevent_mutation
   before_destroy :prevent_mutation
 
   private
+
+  def deactivate_credentials_on_termination
+    return unless event_type == "terminated"
+
+    EmployeeCredentials::Manager.deactivate_for_termination!(employee, actor: actor)
+  end
 
   def enqueue_hr_tasks
     return unless event_type == "reactivated" && previous_status == "terminated"

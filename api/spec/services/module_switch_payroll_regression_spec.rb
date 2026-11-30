@@ -71,7 +71,23 @@ RSpec.describe "Payroll with the module switches off", :portal_notifications do
             checklists = activations.find { |switch| switch.key == "hr.checklists" }
             task = HrTaskWriter.seed!(employee: employee, task_key: "onboarding_paperwork", module_switch_id: checklists.id,
               source_type: "employee_created", source_id: employee.id)
+            policy, version = CompanyPolicies::Manager.create_with_initial_version!(
+              company: company, actor: actor,
+              policy_attrs: { title: "Example Safety Policy" },
+              version_attrs: { version_label: "v1", effective_on: Date.new(2024, 1, 1), summary: "Baseline policy", master_copy_location: "Office binder" }
+            )
+            policy_ack_task = EmployeeHrTask.find_by!(company: company, employee: employee, task_key: "policy_ack", source_id: version.id)
+            cred_type = EmployeeCredentials::Manager.create_type!(
+              company: company, actor: actor, attrs: { name: "Example Health Certificate" }
+            )
+            expired_cred = EmployeeCredentials::Manager.record!(
+              employee: employee, actor: actor,
+              attrs: { company_credential_type_id: cred_type.id, issued_on: Date.new(2023, 1, 1), expires_on: Date.new(2024, 1, 1) }
+            )
+            EmployeeCredentials::ReminderRunner.run_for_company!(company.id, today: Date.new(2024, 1, 20))
             expect(task).to be_open
+            expect(policy_ack_task).to be_open
+            expect(expired_cred.derived_status(as_of: Date.new(2024, 1, 20))).to eq("expired")
             expect(ModuleSwitch::KEYS.all? { |key| ModuleSwitch.on?(company, key) }).to be(true)
             CompanyModuleSwitch.transaction(requires_new: true) do
               expect(run_payroll).to eq(baseline)
@@ -88,6 +104,8 @@ RSpec.describe "Payroll with the module switches off", :portal_notifications do
             expect(baseline.fetch(:legacy_notifications)).not_to be_empty
             expect(baseline.dig(:form_1099, :all_contractors)).not_to be_empty
             expect(task.reload).to be_open
+            expect(policy.reload).to be_active
+            expect(expired_cred.reload).to be_active
             expect(run_payroll).to eq(baseline)
           end
         end

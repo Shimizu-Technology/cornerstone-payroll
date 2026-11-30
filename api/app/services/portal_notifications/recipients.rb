@@ -142,6 +142,13 @@ module PortalNotifications
         end
 
         return subject.is_a?(Company) && subject.id == event.company_id if event.event_type == "admin_override"
+        if event.event_type == "credential_expiry_reminder_staff"
+          return subject.is_a?(Company) && subject.id == event.company_id
+        end
+        if event.event_type == "credential_expiry_reminder_client"
+          return subject.is_a?(Company) && subject.id == event.company_id &&
+            CompanyModuleSwitch.open.exists?(company_id: event.company_id, key: "hr.checklists.client_view")
+        end
 
         case subject
         when EmployeeDocumentNotice
@@ -308,7 +315,7 @@ module PortalNotifications
           return false if event.event_type.in?(%w[payroll_reopened admin_override]) && !event.super_admin_alert? && user.super_admin?
           return false unless staff_can_view_company?(user, company)
 
-          if event.event_type.in?(%w[employee_contact_confirmation_requested tax_form_paper_required w2_ready_to_post])
+          if event.event_type.in?(%w[employee_contact_confirmation_requested tax_form_paper_required w2_ready_to_post credential_expiry_reminder_staff])
             StaffRolePolicy.allowed?(user, :payroll_operations, company: company)
           else
             !event.category.in?(%w[employee_changes employee_verifications]) ||

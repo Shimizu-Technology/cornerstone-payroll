@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_11_30_131000) do
+ActiveRecord::Schema[8.1].define(version: 2026_11_30_140000) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "btree_gist"
   enable_extension "pg_catalog.plpgsql"
@@ -754,6 +754,34 @@ ActiveRecord::Schema[8.1].define(version: 2026_11_30_131000) do
     t.check_constraint "workspace_access_level IS NULL OR (workspace_access_level::text = ANY (ARRAY['operator'::character varying::text, 'reviewer'::character varying::text, 'workspace_admin'::character varying::text]))", name: "company_assignments_workspace_access_level_check"
   end
 
+  create_table "company_credential_types", force: :cascade do |t|
+    t.bigint "company_id", null: false
+    t.string "name", null: false
+    t.string "category", default: "health_certificate", null: false
+    t.string "owner_party", default: "client", null: false
+    t.jsonb "applies_to", default: { "scope"=>"assigned_only" }, null: false
+    t.jsonb "reminder_days", default: [ 30, 7, 0 ], null: false
+    t.text "renewal_note"
+    t.string "status", default: "active", null: false
+    t.datetime "archived_at"
+    t.bigint "archived_by_id"
+    t.bigint "created_by_id"
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index "company_id, lower(btrim((name)::text))", name: "idx_company_credential_types_unique_name", unique: true
+    t.index [ "archived_by_id" ], name: "index_company_credential_types_on_archived_by_id"
+    t.index [ "company_id", "status" ], name: "index_company_credential_types_on_company_id_and_status"
+    t.index [ "created_by_id" ], name: "index_company_credential_types_on_created_by_id"
+    t.index [ "id", "company_id" ], name: "index_company_credential_types_on_id_and_company_id", unique: true
+    t.check_constraint "(status::text = 'archived'::text) = (archived_at IS NOT NULL)", name: "company_credential_types_archived_at"
+    t.check_constraint "category::text = ANY (ARRAY['health_certificate'::character varying, 'license'::character varying, 'certification'::character varying, 'permit'::character varying, 'other'::character varying]::text[])", name: "company_credential_types_category"
+    t.check_constraint "jsonb_typeof(applies_to) = 'object'::text", name: "company_credential_types_applies_to_object"
+    t.check_constraint "jsonb_typeof(reminder_days) = 'array'::text", name: "company_credential_types_reminder_days_array"
+    t.check_constraint "length(btrim(name::text)) > 0", name: "company_credential_types_name_present"
+    t.check_constraint "owner_party::text = ANY (ARRAY['client'::character varying, 'cornerstone'::character varying]::text[])", name: "company_credential_types_owner_party"
+    t.check_constraint "status::text = ANY (ARRAY['active'::character varying, 'archived'::character varying]::text[])", name: "company_credential_types_status"
+  end
+
   create_table "company_help_contacts", force: :cascade do |t|
     t.bigint "company_id", null: false
     t.integer "position", null: false
@@ -780,7 +808,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_11_30_131000) do
     t.datetime "updated_at", null: false
     t.index [ "company_id", "task_key" ], name: "index_company_hr_task_options_on_company_id_and_task_key", unique: true
     t.check_constraint "jsonb_typeof(items) = 'array'::text", name: "company_hr_task_options_items"
-    t.check_constraint "owner_party::text = ANY (ARRAY['client'::character varying, 'cornerstone'::character varying, 'employee'::character varying]::text[])", name: "company_hr_task_options_owner"
+    t.check_constraint "owner_party::text = ANY (ARRAY['client'::character varying::text, 'cornerstone'::character varying::text, 'employee'::character varying::text])", name: "company_hr_task_options_owner"
   end
 
   create_table "company_job_roles", force: :cascade do |t|
@@ -811,7 +839,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_11_30_131000) do
     t.index [ "turned_off_by_id" ], name: "index_company_module_switches_on_turned_off_by_id"
     t.index [ "turned_on_by_id" ], name: "index_company_module_switches_on_turned_on_by_id"
     t.check_constraint "jsonb_typeof(checks) = 'array'::text", name: "company_module_switches_checks_array"
-    t.check_constraint "key::text = ANY (ARRAY['hr.checklists'::character varying, 'hr.checklists.client_view'::character varying, 'hr.i9_dates'::character varying, 'hr.new_hire_report'::character varying, 'hr.policies'::character varying, 'hr.credentials'::character varying, 'hr.final_pay_proof'::character varying, 'hr.w4_summary'::character varying, 'hr.pto_handoff'::character varying, 'payroll.remittance_estimates'::character varying, 'payroll.remittance_recording'::character varying, 'payroll.remittance_tax_dates'::character varying, 'payroll.remittance_client_view'::character varying, 'payroll.remittance_queue'::character varying]::text[])", name: "company_module_switches_key_check"
+    t.check_constraint "key::text = ANY (ARRAY['hr.checklists'::character varying::text, 'hr.checklists.client_view'::character varying::text, 'hr.i9_dates'::character varying::text, 'hr.new_hire_report'::character varying::text, 'hr.policies'::character varying::text, 'hr.credentials'::character varying::text, 'hr.final_pay_proof'::character varying::text, 'hr.w4_summary'::character varying::text, 'hr.pto_handoff'::character varying::text, 'payroll.remittance_estimates'::character varying::text, 'payroll.remittance_recording'::character varying::text, 'payroll.remittance_tax_dates'::character varying::text, 'payroll.remittance_client_view'::character varying::text, 'payroll.remittance_queue'::character varying::text])", name: "company_module_switches_key_check"
     t.check_constraint "turned_off_at IS NULL AND turned_off_by_id IS NULL AND off_reason IS NULL OR turned_off_at IS NOT NULL AND turned_off_at >= turned_on_at AND turned_off_by_id IS NOT NULL AND off_reason IS NOT NULL AND btrim(off_reason) <> ''::text", name: "company_module_switches_close_fields"
   end
 
@@ -855,6 +883,56 @@ ActiveRecord::Schema[8.1].define(version: 2026_11_30_131000) do
     t.check_constraint "source::text = ANY (ARRAY['operator_confirmed'::character varying::text, 'production_inferred'::character varying::text, 'legacy_system_default'::character varying::text])", name: "company_pay_schedules_source_check"
     t.check_constraint "time_tracking_cutoff_days >= 0 AND time_tracking_cutoff_days <= 31", name: "company_pay_schedules_time_cutoff_days_check"
     t.check_constraint "time_tracking_cutoff_rule::text = ANY (ARRAY['before_pay_date'::character varying::text, 'after_previous_regular_payday'::character varying::text])", name: "company_pay_schedules_time_cutoff_rule_check"
+  end
+
+  create_table "company_policies", force: :cascade do |t|
+    t.bigint "company_id", null: false
+    t.string "title", null: false
+    t.string "owner_party", default: "client", null: false
+    t.jsonb "audience_rule", default: { "scope"=>"all_active" }, null: false
+    t.integer "ack_due_days", default: 14, null: false
+    t.string "status", default: "active", null: false
+    t.datetime "archived_at"
+    t.bigint "archived_by_id"
+    t.bigint "created_by_id"
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index "company_id, lower(btrim((title)::text))", name: "idx_company_policies_unique_title", unique: true
+    t.index [ "archived_by_id" ], name: "index_company_policies_on_archived_by_id"
+    t.index [ "company_id", "status" ], name: "index_company_policies_on_company_id_and_status"
+    t.index [ "created_by_id" ], name: "index_company_policies_on_created_by_id"
+    t.index [ "id", "company_id" ], name: "index_company_policies_on_id_and_company_id", unique: true
+    t.check_constraint "(status::text = 'archived'::text) = (archived_at IS NOT NULL)", name: "company_policies_archived_at"
+    t.check_constraint "ack_due_days >= 0 AND ack_due_days <= 365", name: "company_policies_ack_due_days"
+    t.check_constraint "jsonb_typeof(audience_rule) = 'object'::text", name: "company_policies_audience_rule_object"
+    t.check_constraint "length(btrim(title::text)) > 0", name: "company_policies_title_present"
+    t.check_constraint "owner_party::text = ANY (ARRAY['client'::character varying, 'cornerstone'::character varying]::text[])", name: "company_policies_owner_party"
+    t.check_constraint "status::text = ANY (ARRAY['active'::character varying, 'archived'::character varying]::text[])", name: "company_policies_status"
+  end
+
+  create_table "company_policy_versions", force: :cascade do |t|
+    t.bigint "company_id", null: false
+    t.bigint "company_policy_id", null: false
+    t.bigint "module_switch_id", null: false
+    t.integer "version_number", null: false
+    t.string "version_label", null: false
+    t.date "effective_on", null: false
+    t.text "summary", null: false
+    t.string "master_copy_location", null: false
+    t.datetime "published_at", null: false
+    t.bigint "published_by_id", null: false
+    t.boolean "requires_reacknowledgment", default: true, null: false
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index "company_id, company_policy_id, lower(btrim((version_label)::text))", name: "idx_policy_versions_label", unique: true
+    t.index [ "company_id", "company_policy_id", "version_number" ], name: "idx_policy_versions_number", unique: true
+    t.index [ "company_id", "module_switch_id" ], name: "idx_on_company_id_module_switch_id_1062028032"
+    t.index [ "id", "company_id" ], name: "index_company_policy_versions_on_id_and_company_id", unique: true
+    t.index [ "published_by_id" ], name: "index_company_policy_versions_on_published_by_id"
+    t.check_constraint "length(btrim(master_copy_location::text)) > 0", name: "company_policy_versions_location_present"
+    t.check_constraint "length(btrim(summary)) > 0", name: "company_policy_versions_summary_present"
+    t.check_constraint "length(btrim(version_label::text)) > 0", name: "company_policy_versions_label_present"
+    t.check_constraint "version_number > 0", name: "company_policy_versions_positive_number"
   end
 
   create_table "company_workweeks", force: :cascade do |t|
@@ -1262,7 +1340,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_11_30_131000) do
     t.index [ "requested_by_id" ], name: "index_employee_change_requests_on_requested_by_id"
     t.index [ "requested_by_link_id" ], name: "index_employee_change_requests_on_requested_by_link_id"
     t.index [ "reviewed_by_id" ], name: "index_employee_change_requests_on_reviewed_by_id"
-    t.check_constraint "own_record_signal IS NULL OR (own_record_signal::text = ANY (ARRAY['strong'::character varying, 'name_only'::character varying]::text[]))", name: "employee_change_requests_own_record_signal_check"
+    t.check_constraint "own_record_signal IS NULL OR (own_record_signal::text = ANY (ARRAY['strong'::character varying::text, 'name_only'::character varying::text]))", name: "employee_change_requests_own_record_signal_check"
     t.check_constraint "request_kind::text = ANY (ARRAY['create'::character varying::text, 'update'::character varying::text])", name: "employee_change_requests_kind_check"
     t.check_constraint "status = ANY (ARRAY[0, 1, 2, 3, 4])", name: "employee_change_requests_status_check"
   end
@@ -1334,6 +1412,45 @@ ActiveRecord::Schema[8.1].define(version: 2026_11_30_131000) do
     t.index [ "confirmed_by_id" ], name: "index_employee_contact_changes_to_confirm_on_confirmed_by_id"
     t.index [ "employee_id", "company_id" ], name: "idx_contact_changes_employee"
     t.check_constraint "change_kind::text = ANY (ARRAY['contact'::character varying::text, 'address'::character varying::text, 'delivery_consent'::character varying::text])", name: "employee_contact_changes_kind_check"
+  end
+
+  create_table "employee_credentials", force: :cascade do |t|
+    t.bigint "company_id", null: false
+    t.bigint "employee_id", null: false
+    t.bigint "company_credential_type_id", null: false
+    t.bigint "module_switch_id", null: false
+    t.date "issued_on", null: false
+    t.date "expires_on"
+    t.string "identifier_last4", limit: 4
+    t.string "paper_location"
+    t.bigint "client_document_id"
+    t.bigint "verified_by_id"
+    t.datetime "verified_at"
+    t.bigint "recorded_by_id", null: false
+    t.bigint "replaces_credential_id"
+    t.string "state", default: "active", null: false
+    t.text "state_reason"
+    t.bigint "state_changed_by_id"
+    t.datetime "state_changed_at"
+    t.text "note"
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index [ "company_id", "client_document_id" ], name: "idx_employee_credentials_document", where: "(client_document_id IS NOT NULL)"
+    t.index [ "company_id", "employee_id", "company_credential_type_id" ], name: "idx_employee_credentials_emp_type"
+    t.index [ "company_id", "employee_id", "company_credential_type_id" ], name: "idx_employee_credentials_one_active", unique: true, where: "((state)::text = 'active'::text)"
+    t.index [ "company_id", "module_switch_id" ], name: "index_employee_credentials_on_company_id_and_module_switch_id"
+    t.index [ "company_id", "replaces_credential_id" ], name: "idx_employee_credentials_unique_replaces", unique: true, where: "(replaces_credential_id IS NOT NULL)"
+    t.index [ "company_id", "state", "expires_on" ], name: "idx_employee_credentials_expiry_scan"
+    t.index [ "id", "company_id" ], name: "index_employee_credentials_on_id_and_company_id", unique: true
+    t.index [ "recorded_by_id" ], name: "index_employee_credentials_on_recorded_by_id"
+    t.index [ "state_changed_by_id" ], name: "index_employee_credentials_on_state_changed_by_id"
+    t.index [ "verified_by_id" ], name: "index_employee_credentials_on_verified_by_id"
+    t.check_constraint "(state::text <> ALL (ARRAY['waived'::character varying, 'inactive'::character varying]::text[])) OR state_reason IS NOT NULL AND length(btrim(state_reason)) > 0", name: "employee_credentials_state_reason"
+    t.check_constraint "(verified_by_id IS NULL) = (verified_at IS NULL)", name: "employee_credentials_verification"
+    t.check_constraint "expires_on IS NULL OR expires_on >= issued_on", name: "employee_credentials_dates"
+    t.check_constraint "identifier_last4 IS NULL OR identifier_last4::text ~ '^[A-Za-z0-9]{1,4}$'::text", name: "employee_credentials_identifier_last4"
+    t.check_constraint "replaces_credential_id IS NULL OR replaces_credential_id <> id", name: "employee_credentials_not_self_replacing"
+    t.check_constraint "state::text = ANY (ARRAY['active'::character varying, 'replaced'::character varying, 'waived'::character varying, 'inactive'::character varying]::text[])", name: "employee_credentials_state"
   end
 
   create_table "employee_deductions", force: :cascade do |t|
@@ -1508,7 +1625,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_11_30_131000) do
     t.datetime "created_at", null: false
     t.index [ "actor_id" ], name: "index_employee_hr_task_events_on_actor_id"
     t.index [ "company_id", "employee_hr_task_id" ], name: "idx_on_company_id_employee_hr_task_id_1a527db50d"
-    t.check_constraint "status::text = ANY (ARRAY['open'::character varying, 'done'::character varying, 'waived'::character varying, 'not_applicable'::character varying, 'cancelled'::character varying]::text[])", name: "employee_hr_task_events_status"
+    t.check_constraint "status::text = ANY (ARRAY['open'::character varying::text, 'done'::character varying::text, 'waived'::character varying::text, 'not_applicable'::character varying::text, 'cancelled'::character varying::text])", name: "employee_hr_task_events_status"
   end
 
   create_table "employee_hr_tasks", force: :cascade do |t|
@@ -1536,11 +1653,11 @@ ActiveRecord::Schema[8.1].define(version: 2026_11_30_131000) do
     t.index [ "completed_by_id" ], name: "index_employee_hr_tasks_on_completed_by_id"
     t.index [ "id", "company_id" ], name: "index_employee_hr_tasks_on_id_and_company_id", unique: true
     t.check_constraint "(status::text = 'open'::text) = (completed_on IS NULL)", name: "employee_hr_tasks_completion_date"
-    t.check_constraint "lifecycle_kind::text = ANY (ARRAY['onboarding'::character varying, 'offboarding'::character varying, 'standing'::character varying]::text[])", name: "employee_hr_tasks_lifecycle"
-    t.check_constraint "owner_party::text = ANY (ARRAY['client'::character varying, 'cornerstone'::character varying, 'employee'::character varying]::text[])", name: "employee_hr_tasks_owner"
+    t.check_constraint "lifecycle_kind::text = ANY (ARRAY['onboarding'::character varying::text, 'offboarding'::character varying::text, 'standing'::character varying::text])", name: "employee_hr_tasks_lifecycle"
+    t.check_constraint "owner_party::text = ANY (ARRAY['client'::character varying::text, 'cornerstone'::character varying::text, 'employee'::character varying::text])", name: "employee_hr_tasks_owner"
     t.check_constraint "source_id > 0 AND (source_version IS NULL OR source_version > 0)", name: "employee_hr_tasks_source_ids"
-    t.check_constraint "source_type::text = ANY (ARRAY['employee_created'::character varying, 'status_event'::character varying, 'policy_version'::character varying, 'credential'::character varying]::text[])", name: "employee_hr_tasks_source_type"
-    t.check_constraint "status::text = ANY (ARRAY['open'::character varying, 'done'::character varying, 'waived'::character varying, 'not_applicable'::character varying, 'cancelled'::character varying]::text[])", name: "employee_hr_tasks_status"
+    t.check_constraint "source_type::text = ANY (ARRAY['employee_created'::character varying::text, 'status_event'::character varying::text, 'policy_version'::character varying::text, 'credential'::character varying::text])", name: "employee_hr_tasks_source_type"
+    t.check_constraint "status::text = ANY (ARRAY['open'::character varying::text, 'done'::character varying::text, 'waived'::character varying::text, 'not_applicable'::character varying::text, 'cancelled'::character varying::text])", name: "employee_hr_tasks_status"
   end
 
   create_table "employee_loans", force: :cascade do |t|
@@ -1766,7 +1883,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_11_30_131000) do
     t.check_constraint "last_worked_on IS NULL OR last_worked_on <= effective_date", name: "employee_status_events_last_worked_check"
     t.check_constraint "previous_status::text = ANY (ARRAY['active'::character varying::text, 'inactive'::character varying::text, 'terminated'::character varying::text])", name: "employee_status_events_previous_status_check"
     t.check_constraint "resulting_status::text = ANY (ARRAY['active'::character varying::text, 'inactive'::character varying::text, 'terminated'::character varying::text])", name: "employee_status_events_resulting_status_check"
-    t.check_constraint "source::text = ANY (ARRAY['operator'::character varying, 'production_migration'::character varying, 'client_portal'::character varying]::text[])", name: "employee_status_events_source_check"
+    t.check_constraint "source::text = ANY (ARRAY['operator'::character varying::text, 'production_migration'::character varying::text, 'client_portal'::character varying::text])", name: "employee_status_events_source_check"
   end
 
   create_table "employee_terms_versions", force: :cascade do |t|
@@ -1825,7 +1942,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_11_30_131000) do
     t.bigint "superseded_by_id"
     t.datetime "created_at", null: false
     t.datetime "updated_at", null: false
-    t.index [ "company_id", "employee_id", "event_kind" ], name: "idx_employee_verification_items_open_by_kind", where: "((status)::text = ANY ((ARRAY['pending_verification'::character varying, 'returned_to_client'::character varying])::text[]))"
+    t.index [ "company_id", "employee_id", "event_kind" ], name: "idx_employee_verification_items_open_by_kind", where: "((status)::text = ANY (ARRAY[('pending_verification'::character varying)::text, ('returned_to_client'::character varying)::text]))"
     t.index [ "company_id", "employee_id", "status" ], name: "idx_employee_verification_items_company_employee_status"
     t.index [ "company_id", "status", "created_at" ], name: "idx_employee_verification_items_company_status_created"
     t.index [ "id", "company_id" ], name: "idx_employee_verification_items_tenant_key", unique: true
@@ -1833,8 +1950,8 @@ ActiveRecord::Schema[8.1].define(version: 2026_11_30_131000) do
     t.index [ "source_actor_id" ], name: "index_employee_verification_items_on_source_actor_id"
     t.index [ "superseded_by_id" ], name: "idx_employee_verification_items_superseded_by", where: "(superseded_by_id IS NOT NULL)"
     t.index [ "verified_by_id" ], name: "index_employee_verification_items_on_verified_by_id"
-    t.check_constraint "event_kind::text = ANY (ARRAY['new_hire'::character varying, 'compensation_change'::character varying, 'w4_change'::character varying, 'payment_method_change'::character varying, 'identity_tax_change'::character varying, 'contractor_tax_change'::character varying, 'termination'::character varying, 'rehire'::character varying, 'profile_change'::character varying]::text[])", name: "employee_verification_items_event_kind_check"
-    t.check_constraint "status::text = ANY (ARRAY['pending_verification'::character varying, 'returned_to_client'::character varying, 'verified'::character varying, 'superseded'::character varying]::text[])", name: "employee_verification_items_status_check"
+    t.check_constraint "event_kind::text = ANY (ARRAY['new_hire'::character varying::text, 'compensation_change'::character varying::text, 'w4_change'::character varying::text, 'payment_method_change'::character varying::text, 'identity_tax_change'::character varying::text, 'contractor_tax_change'::character varying::text, 'termination'::character varying::text, 'rehire'::character varying::text, 'profile_change'::character varying::text])", name: "employee_verification_items_event_kind_check"
+    t.check_constraint "status::text = ANY (ARRAY['pending_verification'::character varying::text, 'returned_to_client'::character varying::text, 'verified'::character varying::text, 'superseded'::character varying::text])", name: "employee_verification_items_status_check"
     t.check_constraint "superseded_by_id IS NULL OR superseded_by_id <> id", name: "employee_verification_items_not_self_superseded_check"
   end
 
@@ -1864,7 +1981,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_11_30_131000) do
     t.index [ "employee_id" ], name: "index_employee_w4_elections_on_employee_id"
     t.index [ "id", "company_id" ], name: "idx_employee_w4_elections_tenant_key", unique: true
     t.check_constraint "filing_status::text = ANY (ARRAY['single'::character varying::text, 'married'::character varying::text, 'married_separate'::character varying::text, 'head_of_household'::character varying::text])", name: "employee_w4_elections_filing_status_check"
-    t.check_constraint "source::text = ANY (ARRAY['staff'::character varying, 'client_approved'::character varying, 'client_direct'::character varying, 'employee_creation'::character varying, 'legacy_profile'::character varying, 'quickbooks_history'::character varying, 'default_withholding'::character varying]::text[])", name: "employee_w4_elections_source_check"
+    t.check_constraint "source::text = ANY (ARRAY['staff'::character varying::text, 'client_approved'::character varying::text, 'client_direct'::character varying::text, 'employee_creation'::character varying::text, 'legacy_profile'::character varying::text, 'quickbooks_history'::character varying::text, 'default_withholding'::character varying::text])", name: "employee_w4_elections_source_check"
   end
 
   create_table "employee_wage_rate_versions", force: :cascade do |t|
@@ -3392,7 +3509,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_11_30_131000) do
     t.index [ "company_id", "employee_id" ], name: "idx_pp_verification_acks_company_employee"
     t.index [ "company_id", "employee_verification_item_id" ], name: "idx_pp_verification_acks_company_item"
     t.index [ "pay_period_id", "employee_verification_item_id" ], name: "idx_pp_verification_acks_period_item", unique: true
-    t.check_constraint "item_status_snapshot::text = ANY (ARRAY['pending_verification'::character varying, 'returned_to_client'::character varying]::text[])", name: "pay_period_verification_acks_status_snapshot_check"
+    t.check_constraint "item_status_snapshot::text = ANY (ARRAY['pending_verification'::character varying::text, 'returned_to_client'::character varying::text])", name: "pay_period_verification_acks_status_snapshot_check"
   end
 
   create_table "pay_periods", force: :cascade do |t|
@@ -4424,6 +4541,26 @@ ActiveRecord::Schema[8.1].define(version: 2026_11_30_131000) do
     t.check_constraint "ledger_key::text = ANY (ARRAY['authoritative'::character varying::text, 'parallel'::character varying::text, 'test'::character varying::text, 'historical'::character varying::text])", name: "payroll_time_allocations_ledger_check"
     t.check_constraint "scheduled_hours >= 0::numeric AND regular_hours >= 0::numeric AND overtime_hours >= 0::numeric AND pto_hours >= 0::numeric AND holiday_hours >= 0::numeric", name: "payroll_time_allocations_hours_check"
     t.check_constraint "source::text = ANY (ARRAY['schedule'::character varying::text, 'import'::character varying::text, 'manual'::character varying::text, 'correction_reference'::character varying::text, 'production_backfill'::character varying::text])", name: "payroll_time_allocations_source_check"
+  end
+
+  create_table "policy_acknowledgments", force: :cascade do |t|
+    t.bigint "company_id", null: false
+    t.bigint "company_policy_version_id", null: false
+    t.bigint "employee_id", null: false
+    t.bigint "module_switch_id", null: false
+    t.string "method", default: "paper_recorded", null: false
+    t.date "acknowledged_on", null: false
+    t.bigint "recorded_by_id", null: false
+    t.string "paper_location", null: false
+    t.text "note"
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index [ "company_id", "company_policy_version_id", "employee_id" ], name: "idx_policy_acks_version_employee", unique: true
+    t.index [ "company_id", "employee_id" ], name: "index_policy_acknowledgments_on_company_id_and_employee_id"
+    t.index [ "company_id", "module_switch_id" ], name: "idx_on_company_id_module_switch_id_f64ec18c8d"
+    t.index [ "recorded_by_id" ], name: "index_policy_acknowledgments_on_recorded_by_id"
+    t.check_constraint "length(btrim(paper_location::text)) > 0", name: "policy_acknowledgments_paper_location"
+    t.check_constraint "method::text = 'paper_recorded'::text", name: "policy_acknowledgments_method"
   end
 
   create_table "portal_document_read_receipts", force: :cascade do |t|
@@ -5703,6 +5840,9 @@ ActiveRecord::Schema[8.1].define(version: 2026_11_30_131000) do
   add_foreign_key "company_assignments", "companies"
   add_foreign_key "company_assignments", "users"
   add_foreign_key "company_assignments", "users", column: "granted_by_id"
+  add_foreign_key "company_credential_types", "companies", on_delete: :restrict
+  add_foreign_key "company_credential_types", "users", column: "archived_by_id", on_delete: :restrict
+  add_foreign_key "company_credential_types", "users", column: "created_by_id", on_delete: :restrict
   add_foreign_key "company_help_contacts", "companies", on_delete: :cascade
   add_foreign_key "company_hr_task_options", "companies", on_delete: :restrict
   add_foreign_key "company_job_roles", "companies", on_delete: :cascade
@@ -5711,6 +5851,13 @@ ActiveRecord::Schema[8.1].define(version: 2026_11_30_131000) do
   add_foreign_key "company_module_switches", "users", column: "turned_on_by_id", on_delete: :restrict
   add_foreign_key "company_pay_schedules", "companies"
   add_foreign_key "company_pay_schedules", "users", column: "confirmed_by_id"
+  add_foreign_key "company_policies", "companies", on_delete: :restrict
+  add_foreign_key "company_policies", "users", column: "archived_by_id", on_delete: :restrict
+  add_foreign_key "company_policies", "users", column: "created_by_id", on_delete: :restrict
+  add_foreign_key "company_policy_versions", "companies", on_delete: :restrict
+  add_foreign_key "company_policy_versions", "company_module_switches", column: [ "module_switch_id", "company_id" ], primary_key: [ "id", "company_id" ], name: "fk_company_policy_versions_activation", on_delete: :restrict
+  add_foreign_key "company_policy_versions", "company_policies", column: [ "company_policy_id", "company_id" ], primary_key: [ "id", "company_id" ], name: "fk_company_policy_versions_policy", on_delete: :restrict
+  add_foreign_key "company_policy_versions", "users", column: "published_by_id", on_delete: :restrict
   add_foreign_key "company_workweeks", "companies"
   add_foreign_key "company_workweeks", "users", column: "confirmed_by_id"
   add_foreign_key "company_ytd_totals", "companies"
@@ -5772,6 +5919,15 @@ ActiveRecord::Schema[8.1].define(version: 2026_11_30_131000) do
   add_foreign_key "employee_contact_changes_to_confirm", "employees", column: [ "employee_id", "company_id" ], primary_key: [ "id", "company_id" ], name: "fk_contact_changes_employee", on_delete: :cascade
   add_foreign_key "employee_contact_changes_to_confirm", "users", column: "changed_by_id", on_delete: :nullify
   add_foreign_key "employee_contact_changes_to_confirm", "users", column: "confirmed_by_id", on_delete: :nullify
+  add_foreign_key "employee_credentials", "client_documents", column: [ "client_document_id", "company_id" ], primary_key: [ "id", "company_id" ], name: "fk_employee_credentials_document", on_delete: :restrict
+  add_foreign_key "employee_credentials", "companies", on_delete: :restrict
+  add_foreign_key "employee_credentials", "company_credential_types", column: [ "company_credential_type_id", "company_id" ], primary_key: [ "id", "company_id" ], name: "fk_employee_credentials_type", on_delete: :restrict
+  add_foreign_key "employee_credentials", "company_module_switches", column: [ "module_switch_id", "company_id" ], primary_key: [ "id", "company_id" ], name: "fk_employee_credentials_activation", on_delete: :restrict
+  add_foreign_key "employee_credentials", "employee_credentials", column: [ "replaces_credential_id", "company_id" ], primary_key: [ "id", "company_id" ], name: "fk_employee_credentials_replaces", on_delete: :restrict
+  add_foreign_key "employee_credentials", "employees", column: [ "employee_id", "company_id" ], primary_key: [ "id", "company_id" ], name: "fk_employee_credentials_employee", on_delete: :restrict
+  add_foreign_key "employee_credentials", "users", column: "recorded_by_id", on_delete: :restrict
+  add_foreign_key "employee_credentials", "users", column: "state_changed_by_id", on_delete: :restrict
+  add_foreign_key "employee_credentials", "users", column: "verified_by_id", on_delete: :restrict
   add_foreign_key "employee_deductions", "deduction_types"
   add_foreign_key "employee_deductions", "employees"
   add_foreign_key "employee_deductions", "employees", column: [ "employee_id", "company_id" ], primary_key: [ "id", "company_id" ], name: "fk_employee_deductions_company_parent"
@@ -6223,6 +6379,11 @@ ActiveRecord::Schema[8.1].define(version: 2026_11_30_131000) do
   add_foreign_key "payroll_time_allocations", "daily_time_records"
   add_foreign_key "payroll_time_allocations", "employees"
   add_foreign_key "payroll_time_allocations", "payroll_items"
+  add_foreign_key "policy_acknowledgments", "companies", on_delete: :restrict
+  add_foreign_key "policy_acknowledgments", "company_module_switches", column: [ "module_switch_id", "company_id" ], primary_key: [ "id", "company_id" ], name: "fk_policy_acknowledgments_activation", on_delete: :restrict
+  add_foreign_key "policy_acknowledgments", "company_policy_versions", column: [ "company_policy_version_id", "company_id" ], primary_key: [ "id", "company_id" ], name: "fk_policy_acknowledgments_version", on_delete: :restrict
+  add_foreign_key "policy_acknowledgments", "employees", column: [ "employee_id", "company_id" ], primary_key: [ "id", "company_id" ], name: "fk_policy_acknowledgments_employee", on_delete: :restrict
+  add_foreign_key "policy_acknowledgments", "users", column: "recorded_by_id", on_delete: :restrict
   add_foreign_key "portal_document_read_receipts", "client_documents"
   add_foreign_key "portal_document_read_receipts", "users"
   add_foreign_key "portal_file_requests", "client_portal_messages", column: [ "last_response_message_id", "company_id" ], primary_key: [ "id", "company_id" ], name: "fk_portal_file_requests_response_message_tenant"
