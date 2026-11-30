@@ -1,0 +1,250 @@
+// @vitest-environment jsdom
+
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { MemoryRouter } from 'react-router';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { EmployeeW4Summary } from '@/services/w4-summary';
+import { EmployeeW4SummaryPanel } from './EmployeeW4SummaryPanel';
+
+const mocks = vi.hoisted(() => ({
+  getW4Summary: vi.fn(),
+  adminDownload: vi.fn(),
+  clientDownload: vi.fn(),
+}));
+
+vi.mock('@/services/w4-summary', () => ({
+  w4SummaryApi: {
+    get: mocks.getW4Summary,
+  },
+}));
+
+vi.mock('@/services/api', () => ({
+  adminClientDocumentsApi: { download: mocks.adminDownload },
+  clientDocumentsApi: { download: mocks.clientDownload },
+}));
+
+const baseSummary: EmployeeW4Summary = {
+  applicable: true,
+  audience: 'staff',
+  as_of_pay_date: '2026-06-15',
+  guam_today: '2026-06-15',
+  company: { id: 1, name: 'Harbor Example Co' },
+  employee: {
+    id: 2,
+    full_name: 'Taylor Sample',
+    status: 'active',
+    employment_type: 'hourly',
+    hire_date: '2025-01-10',
+    department_name: 'Operations',
+    ssn_last_four: '3456',
+    ssn_masked: '***-**-3456',
+  },
+  effective_election: {
+    id: 102,
+    effective_on: '2026-01-15',
+    in_effect_for_pay_date: true,
+    status_for_pay_date: 'active',
+    filing_status: 'single',
+    w4_form_version: 2026,
+    w4_signed_on: '2026-01-10',
+    w4_step2_multiple_jobs: false,
+    w4_dependent_credit: 2000.5,
+    w4_step4a_other_income: 0,
+    w4_step4b_deductions: 0,
+    additional_withholding: 15,
+    allowances: 0,
+    source: 'client_approved',
+    source_label: 'Client request (approved)',
+    w4_source_reference: 'Paper W-4 2026 Exempt (***-**-3456)',
+    reason: '2026 exempt election on paper',
+    created_at: '2026-01-11T02:00:00Z',
+    entered_by_name: 'Pat Manager',
+    approved_by_name: 'Dana Staff',
+    approved_at: '2026-01-11T03:00:00Z',
+    approval_status: 'approved',
+    approval_status_label: 'Approved by Cornerstone',
+    exempt_claim: {
+      claimed: true,
+      exempt_year: 2026,
+      renewal_year: 2027,
+      renewal_due_on: '2027-02-15',
+      renewal_status: 'renewal_required',
+      notice: '2026 exempt election requires a new signed paper Form W-4 by Feb 15, 2027. Confirm Feb 15 vs Feb 16 holiday rule with DRT. 2027 exempt renewals stay on paper.',
+    },
+    completeness_hints: [
+      {
+        code: 'step3_not_whole_dollars',
+        severity: 'warning',
+        message: 'Step 3 dependent credit ($2000.50) includes cents. Form W-4 Step 3 is entered in whole dollars; verify against the paper form.',
+      },
+      {
+        code: 'exempt_renewal_required',
+        severity: 'warning',
+        message: '2026 exempt election requires a new signed paper Form W-4 by Feb 15, 2027.',
+      },
+    ],
+  },
+  upcoming_election: {
+    id: 103,
+    effective_on: '2026-09-01',
+    in_effect_for_pay_date: false,
+    status_for_pay_date: 'upcoming',
+    filing_status: 'married',
+    w4_form_version: 2026,
+    w4_signed_on: '2026-06-10',
+    w4_step2_multiple_jobs: true,
+    w4_dependent_credit: 2000,
+    w4_step4a_other_income: 500,
+    w4_step4b_deductions: 0,
+    additional_withholding: 25,
+    allowances: 0,
+    source: 'staff',
+    source_label: 'Staff entry',
+    w4_source_reference: 'Scheduled 2026 W-4',
+    reason: 'Upcoming status change',
+    created_at: '2026-06-10T05:00:00Z',
+    entered_by_name: 'Dana Staff',
+    approved_by_name: 'Dana Staff',
+    approved_at: '2026-06-10T05:00:00Z',
+    approval_status: 'staff_recorded',
+    approval_status_label: 'Entered by Cornerstone staff',
+    exempt_claim: {
+      claimed: false,
+      exempt_year: null,
+      renewal_year: null,
+      renewal_due_on: null,
+      renewal_status: 'none',
+      notice: null,
+    },
+    completeness_hints: [],
+  },
+  elections: [],
+  exempt_renewal: {
+    flagged: true,
+    election_id: 102,
+    exempt_year: 2026,
+    renewal_year: 2027,
+    renewal_due_on: '2027-02-15',
+    status: 'renewal_required',
+    paper_only: true,
+    notice: '2026 exempt election requires a new signed paper Form W-4 by Feb 15, 2027. Confirm Feb 15 vs Feb 16 holiday rule with DRT. 2027 exempt renewals stay on paper.',
+  },
+  completeness_hints: [
+    {
+      code: 'step3_not_whole_dollars',
+      severity: 'warning',
+      message: 'Step 3 dependent credit ($2000.50) includes cents. Form W-4 Step 3 is entered in whole dollars; verify against the paper form.',
+    },
+  ],
+  linked_documents: [
+    {
+      id: 77,
+      title: 'Signed 2026 Paper W-4',
+      file_name: 'w4-2026.pdf',
+      category: 'employee_onboarding',
+      created_at: '2026-01-10T04:00:00Z',
+      uploaded_by_name: 'Pat Manager',
+      visible_to_client: true,
+      archived: false,
+      preview_available: true,
+      linked_to_requirement: true,
+    },
+  ],
+  withholding_requirement: {
+    id: 9,
+    status: 'verified',
+    label: 'Signed withholding election',
+    reviewed_at: '2026-01-11T04:00:00Z',
+    reviewed_by_name: 'Dana Staff',
+    client_document_id: 77,
+    document_title: 'Signed 2026 Paper W-4',
+  },
+};
+
+baseSummary.elections = [baseSummary.upcoming_election!, baseSummary.effective_election!];
+
+describe('EmployeeW4SummaryPanel', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mocks.getW4Summary.mockResolvedValue({ data: baseSummary });
+  });
+
+  afterEach(() => {
+    cleanup();
+  });
+
+  it('renders effective election, 2027 exempt renewal flag, completeness hints, masked SSN, linked file, and printable dialog', async () => {
+    const printSpy = vi.spyOn(window, 'print').mockImplementation(() => {});
+    render(
+      <MemoryRouter>
+        <EmployeeW4SummaryPanel
+          companyId={1}
+          employeeId={2}
+          audience="admin"
+          documentsHref="/companies/1/employees/2/documents"
+        />
+      </MemoryRouter>,
+    );
+
+    expect(await screen.findByRole('heading', { name: 'Paper W-4 summary' })).toBeTruthy();
+    expect(screen.getByText('***-**-3456')).toBeTruthy();
+    expect(screen.getByText(/2027 exempt-status renewal required/i)).toBeTruthy();
+    expect(screen.getByText(/Step 3 dependent credit \(\$2000\.50\) includes cents/i)).toBeTruthy();
+    expect(screen.getByText('Signed 2026 Paper W-4')).toBeTruthy();
+    expect(screen.getByRole('link', { name: 'Open Documents tab' }).getAttribute('href')).toBe('/companies/1/employees/2/documents');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Print W-4 summary' }));
+    const dialog = await screen.findByRole('dialog');
+    expect(within(dialog).getByText('Paper Form W-4 Evidence Summary · Read-only')).toBeTruthy();
+    expect(within(dialog).getByText('***-**-3456')).toBeTruthy();
+    expect(within(dialog).getByText(/2027 Exempt-Status Renewal Flag/i)).toBeTruthy();
+
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Print' }));
+    expect(printSpy).toHaveBeenCalledTimes(1);
+    printSpy.mockRestore();
+  });
+
+  it('queries the API when the pay date changes', async () => {
+    render(
+      <MemoryRouter>
+        <EmployeeW4SummaryPanel
+          companyId={1}
+          employeeId={2}
+          audience="client"
+          documentsHref="/companies/1/employees/2/documents"
+        />
+      </MemoryRouter>,
+    );
+
+    const input = await screen.findByLabelText('Effective on pay date');
+    fireEvent.change(input, { target: { value: '2026-09-15' } });
+
+    await waitFor(() => {
+      expect(mocks.getW4Summary).toHaveBeenCalledWith(expect.objectContaining({
+        employeeId: 2,
+        audience: 'client',
+        companyId: 1,
+        payDate: '2026-09-15',
+      }));
+    });
+  });
+
+  it('shows a retry control if loading fails', async () => {
+    mocks.getW4Summary.mockRejectedValueOnce(new Error('W-4 summary temporarily unavailable'));
+    render(
+      <MemoryRouter>
+        <EmployeeW4SummaryPanel
+          companyId={1}
+          employeeId={2}
+          audience="admin"
+          documentsHref="/companies/1/employees/2/documents"
+        />
+      </MemoryRouter>,
+    );
+
+    expect((await screen.findByRole('alert')).textContent).toContain('W-4 summary temporarily unavailable');
+    mocks.getW4Summary.mockResolvedValueOnce({ data: baseSummary });
+    fireEvent.click(screen.getByRole('button', { name: 'Retry W-4 summary' }));
+    expect(await screen.findByText('Signed 2026 Paper W-4')).toBeTruthy();
+  });
+});

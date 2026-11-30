@@ -131,6 +131,7 @@ Rails.application.routes.draw do
             post :terminate
             post :rehire
           end
+          resource :w4_summary, only: :show, controller: :employee_w4_summaries
           resources :document_requirements, only: :index, controller: :employee_document_requirements
         end
         resources :verification_items, only: [ :index ], controller: :verification_items do
@@ -495,6 +496,7 @@ Rails.application.routes.draw do
             post :resolve_configuration_review_item
           end
           resource :hours_evidence, only: :show, controller: :employee_hours_evidence
+          resource :w4_summary, only: :show, controller: :employee_w4_summaries
           resources :work_profiles, only: [ :index, :create ], controller: :employee_work_profiles
           resources :tipped_occupations, only: %i[index create update destroy], controller: :employee_tipped_occupations
           resources :retirement_elections, only: [ :index, :create ], controller: :employee_retirement_elections

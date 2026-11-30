@@ -75,6 +75,7 @@ import { EmployeeNotesPanel } from '@/components/employees/EmployeeNotesPanel';
 import { EmployeePaymentMethodPanel } from '@/components/employees/EmployeePaymentMethodPanel';
 import { EmployeeRetirementElectionPanel } from '@/components/employees/EmployeeRetirementElectionPanel';
 import { EmployeeRetirementYearPanel } from '@/components/employees/EmployeeRetirementYearPanel';
+import { EmployeeW4SummaryPanel } from '@/components/employees/EmployeeW4SummaryPanel';
 
 type PayHistoryReport = Awaited<ReturnType<typeof reportsApi.employeePayHistory>>['report'];
 type ConfigurationReviewItem = NonNullable<Employee['configuration_review_items']>[number];
@@ -146,7 +147,7 @@ export function EmployeeWorkspace(): ReactElement {
   useEffect(() => {
     if (loading || !employee) return;
     const targetId = location.hash.slice(1);
-    const allowed = activeTab === 'overview' ? ['tipped-occupations'] : ['retirement-plan', 'retirement-year-evidence'];
+    const allowed = activeTab === 'overview' ? ['tipped-occupations'] : ['retirement-plan', 'retirement-year-evidence', 'w4-summary'];
     if (!allowed.includes(targetId)) return;
     const target = document.getElementById(targetId);
     target?.scrollIntoView?.({ block: 'start' });
@@ -434,6 +435,9 @@ export function EmployeeWorkspace(): ReactElement {
         {activeTab === 'pay-setup' && (
           <PaySetup
             readOnly={readOnly}
+            companyId={companyId}
+            w4SummaryEnabled={activeCompany?.w4_summary_enabled === true}
+            documentsHref={employeeDocumentsPath(companyId, employee.id, { returnTo })}
             employee={employee}
             editHref={employeeEditPath(companyId, employeeId, { returnTo: currentPath })}
             reviewNotes={reviewNotes}
@@ -533,6 +537,9 @@ function EmployeeOverview({
 
 interface PaySetupProps {
   readOnly: boolean;
+  companyId: number;
+  w4SummaryEnabled: boolean;
+  documentsHref: string;
   employee: Employee;
   editHref: string;
   reviewNotes: Record<string, string>;
@@ -547,7 +554,7 @@ interface PaySetupProps {
   retirementYear?: number;
 }
 
-function PaySetup({ readOnly, employee, editHref, reviewNotes, reviewSourceReferences, reviewEffectiveDates, reviewBusyCode, onReviewNoteChange, onReviewSourceReferenceChange, onReviewEffectiveDateChange, onResolveReview, onEmployeeReload, retirementYear }: PaySetupProps): ReactElement {
+function PaySetup({ readOnly, companyId, w4SummaryEnabled, documentsHref, employee, editHref, reviewNotes, reviewSourceReferences, reviewEffectiveDates, reviewBusyCode, onReviewNoteChange, onReviewSourceReferenceChange, onReviewEffectiveDateChange, onResolveReview, onEmployeeReload, retirementYear }: PaySetupProps): ReactElement {
   const adjustmentCount = (employee.default_payroll_adjustments || []).filter((item) => item.active !== false).length;
   const wageRateCount = (employee.wage_rates || []).filter((item) => item.active !== false).length;
   const currentW4 = employee.current_w4_election;
@@ -659,6 +666,15 @@ function PaySetup({ readOnly, employee, editHref, reviewNotes, reviewSourceRefer
       {employee.employment_type !== 'contractor' && <EmployeeRetirementYearPanel key={`${employee.id}:${retirementYear || 'current'}`} employee={employee} initialYear={retirementYear} />}
 
       {employee.employment_type !== 'contractor' && (
+        w4SummaryEnabled ? (
+          <EmployeeW4SummaryPanel
+            key={`w4-summary:${companyId}:${employee.id}`}
+            companyId={companyId}
+            employeeId={employee.id}
+            audience="admin"
+            documentsHref={documentsHref}
+          />
+        ) : (
         <Card>
           <CardHeader className="flex-row items-start justify-between gap-4">
             <div>
@@ -699,6 +715,7 @@ function PaySetup({ readOnly, employee, editHref, reviewNotes, reviewSourceRefer
             )}
           </CardContent>
         </Card>
+        )
       )}
     </div>
   );
