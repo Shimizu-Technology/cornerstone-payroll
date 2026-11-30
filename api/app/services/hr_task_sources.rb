@@ -37,8 +37,11 @@ module HrTaskSources
       ModuleSwitch.with_open_or_skip(company, KEY) do |switch|
         next unless switch.id == switch_id
 
-        source = source_scopes(company_id).fetch(type).find_by(id: source_id)
-        next unless source && in_window?(source, switch)
+        scope = source_scopes(company_id).fetch(type).where(created_at: cutoff(switch)..)
+        # Serialize duplicate deliveries of the same lifecycle source. The
+        # anchor and all optional tasks are written in this transaction.
+        source = scope.lock("FOR NO KEY UPDATE").find_by(id: source_id)
+        next unless source && !seeded_sources(company_id, type).exists?(source_id: source.id)
 
         employee = type == "employee_created" ? source : source.employee
         seed_tasks(employee, type, source, switch)
@@ -47,14 +50,20 @@ module HrTaskSources
   end
 
   def seed_tasks(employee, type, source, switch)
+    if type == "status_event" && source.event_type == "terminated"
+      return HrOffboarding.seed!(employee, source, switch)
+    end
+
     HrTaskWriter.seed!(employee: employee, task_key: "onboarding_paperwork",
       source_type: type, source_id: source.id, module_switch_id: switch.id)
   end
 
   def source_scopes(company_id)
+    status_events = EmployeeStatusEvent.where(company_id: company_id)
     {
       "employee_created" => Employee.where(company_id: company_id),
-      "status_event" => EmployeeStatusEvent.where(company_id: company_id, event_type: "reactivated", previous_status: "terminated")
+      "status_event" => status_events.where(event_type: "terminated")
+        .or(status_events.where(event_type: "reactivated", previous_status: "terminated"))
     }
   end
 
@@ -62,15 +71,13 @@ module HrTaskSources
     source_scopes(company_id).to_h do |type, scope|
       # Each seed transaction creates an anchor, including when all optional
       # items are omitted. Completed anchors still count as seeded.
-      seeded = EmployeeHrTask.where(company_id: company_id, source_type: type,
-        task_key: anchor_keys).select(:source_id)
       scope = scope.where(created_at: range) if range
-      [ type, scope.where.not(id: seeded) ]
+      [ type, scope.where.not(id: seeded_sources(company_id, type).select(:source_id)) ]
     end
   end
 
-  def anchor_keys
-    [ "onboarding_paperwork" ]
+  def seeded_sources(company_id, type)
+    EmployeeHrTask.where(company_id: company_id, source_type: type, task_key: %w[onboarding_paperwork employee_app_access])
   end
 
   def preview(company_id, from, now: Time.current)

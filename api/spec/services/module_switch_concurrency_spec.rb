@@ -40,8 +40,10 @@ RSpec.describe "Module switch concurrency", :postgres_concurrency, :portal_notif
             EmployeeHrTaskEvent.where(employee_hr_task_id: task_ids).delete_all
             connection.execute("ALTER TABLE employee_hr_task_events ENABLE TRIGGER employee_hr_task_events_append_only")
             EmployeeHrTask.where(employee: @hr_employee).delete_all
+            EmployeeStatusEvent.where(employee: @hr_employee).delete_all
             @hr_employee.destroy!
           end
+          CompanyHrTaskOption.where(company: @company).delete_all
           PortalNotificationEvent.where(company: @company).delete_all
           PortalNotificationRecipient.where(company: @company).delete_all
           connection.execute("ALTER TABLE company_module_switches DISABLE TRIGGER company_module_switches_close_once")
@@ -151,6 +153,43 @@ RSpec.describe "Module switch concurrency", :postgres_concurrency, :portal_notif
     end
   ensure
     attempts&.size.to_i.times { release << true }
+  end
+
+  it "creates one complete set of offboarding tasks when two jobs deliver the same termination" do
+    event = in_company do
+      @hr_employee = create(:employee, company: @company, department: nil, skip_initial_compensation_history: true)
+      CompanyHrTaskOption.create!(company: @company, task_key: "property_return", items: [ "Example badge" ])
+      EmployeeStatusEvent.create!(employee: @hr_employee, company: @company, actor: @actor,
+        event_type: "terminated", previous_status: "active", resulting_status: "terminated",
+        effective_date: PayrollBusinessClock.today, source: "operator")
+    end
+    locked, release, delivering = Array.new(3) { Queue.new }
+    allow(HrOffboarding).to receive(:seed!).and_wrap_original do |method, *args|
+      locked << pg_pid
+      pop(release)
+      method.call(*args)
+    end
+
+    first = worker { SeedHrTasksJob.perform_now(@company.id, @activation.id, "status_event", event.id) }
+    holder = pop(locked)
+    second = worker do
+      delivering << pg_pid
+      SeedHrTasksJob.perform_now(@company.id, @activation.id, "status_event", event.id)
+    end
+    wait_until_blocked(pop(delivering), holder)
+    release << true
+    [ first, second ].each { |delivery| outcome(delivery) }
+
+    in_company do
+      tasks = EmployeeHrTask.where(employee: @hr_employee, source_type: "status_event", source_id: event.id).index_by(&:task_key)
+      expect(tasks.keys).to contain_exactly("employee_app_access", "credential_cleanup", "property_return", "personal_contact_on_file")
+      expect(tasks.fetch("property_return")).to have_attributes(instructions: "• Example badge", lock_version: 0)
+      expect(tasks.transform_values { |task| task.events.order(:id).pluck(:status) }).to eq(
+        "employee_app_access" => %w[open done], "credential_cleanup" => %w[open done],
+        "property_return" => [ "open" ], "personal_contact_on_file" => [ "open" ])
+    end
+  ensure
+    2.times { release << true } if release
   end
 
   def seed_onboarding_task

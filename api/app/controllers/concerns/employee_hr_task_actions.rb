@@ -76,7 +76,8 @@ module EmployeeHrTaskActions
         (!client_audience? || (!current_user.client_viewer? && !status_only)),
       lock_version: task.lock_version, activation_ended_on: task.module_switch.turned_off_at
     }
-    payload.merge!(due_on: task.due_on, due_basis: task.due_basis, note: task.note) unless status_only
+    payload[:description] = HrOffboarding::APP_ACCESS_COPY if task.task_key == "employee_app_access"
+    payload.merge!(due_on: task.due_on, due_basis: task.due_basis, note: task.note, instructions: task.instructions) unless status_only
     payload
   end
 end

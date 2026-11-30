@@ -131,6 +131,8 @@ class StaffRolePolicy
   }.freeze
 
   ACTION_CAPABILITIES = {
+    "api/v1/admin/hr_offboarding_options#show" => :manage_client_configuration,
+    "api/v1/admin/hr_offboarding_options#update" => :manage_client_configuration,
     "api/v1/admin/employee_hr_tasks#index" => :payroll_operations,
     "api/v1/admin/employee_hr_tasks#update" => :payroll_operations,
     "api/v1/admin/company_module_switches#show" => :payroll_operations,
