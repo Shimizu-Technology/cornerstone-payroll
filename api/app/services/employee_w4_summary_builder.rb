@@ -141,7 +141,7 @@ class EmployeeW4SummaryBuilder
       elections: elections,
       history_effective_record: history_effective_record
     )
-    effective_record = if payroll_usage_context[:has_payroll_item]
+    effective_record = if payroll_usage_context[:has_payroll_item] && payroll_usage_context[:election_id_recorded]
       payroll_usage_context[:used_record]
     else
       history_effective_record
@@ -246,7 +246,17 @@ class EmployeeW4SummaryBuilder
     }
   end
 
-  def load_payroll_item_for_pay_date
+  def eligible_pay_periods_scope
+    scope = PayPeriod
+      .where(company_id: employee.company_id)
+      .without_training_baselines
+      .reportable_periods
+      .where(status: %w[calculated approved committed])
+    scope = scope.where(parallel_run: false) unless employee.company.practice_copy?
+    scope
+  end
+
+  def load_payroll_items_for_pay_date
     items = PayrollItem
       .financially_reportable
       .not_voided
@@ -255,11 +265,7 @@ class EmployeeW4SummaryBuilder
       .where(
         company_id: employee.company_id,
         employee_id: employee.id,
-        pay_periods: {
-          company_id: employee.company_id,
-          pay_date: as_of_pay_date,
-          status: %w[calculated approved committed]
-        }
+        pay_period_id: eligible_pay_periods_scope.where(pay_date: as_of_pay_date).select(:id)
       )
       .order(
         Arel.sql("CASE pay_periods.status WHEN 'committed' THEN 0 WHEN 'approved' THEN 1 ELSE 2 END ASC"),
@@ -269,79 +275,182 @@ class EmployeeW4SummaryBuilder
       )
       .to_a
 
-    items.find { |item| payroll_item_w4_snapshot(item).present? }
+    items.filter_map do |item|
+      snapshot = payroll_item_w4_snapshot(item)
+      next unless snapshot
+
+      { item: item, snapshot: snapshot }
+    end
   end
 
   def payroll_item_w4_snapshot(item)
     w4 = item.tax_rule_snapshot.to_h["w4"]
     return nil unless w4.is_a?(Hash) && w4.present?
 
-    raw_election_id = w4["election_id"]
-    election_id = raw_election_id.present? ? raw_election_id.to_i : nil
-    if election_id.nil?
-      provenance = PayrollItemW4Provenance.call(item)
-      election_id = provenance[:election_id] if provenance
+    if w4.key?("election_id")
+      raw_election_id = w4["election_id"]
+      election_id = raw_election_id.present? ? raw_election_id.to_i : nil
+      if election_id.nil?
+        provenance = PayrollItemW4Provenance.call(item)
+        election_id = provenance[:election_id] if provenance
+      end
+
+      return {
+        election_id: election_id,
+        election_source: w4["election_source"],
+        election_id_recorded: true
+      }
+    end
+
+    provenance = PayrollItemW4Provenance.call(item)
+    if provenance && provenance[:election_id].present?
+      return {
+        election_id: provenance[:election_id],
+        election_source: provenance[:election_source] || w4["election_source"],
+        election_id_recorded: true
+      }
     end
 
     {
-      election_id: election_id,
-      election_source: w4["election_source"]
+      election_id: nil,
+      election_source: w4["election_source"],
+      election_id_recorded: false
     }
   end
 
   def build_payroll_usage_context(elections:, history_effective_record:)
-    item = load_payroll_item_for_pay_date
-    return { has_payroll_item: false, used_record: nil, differs_from_current_history: false } unless item
-
-    snapshot = payroll_item_w4_snapshot(item)
-    used_election_id = snapshot[:election_id]
-    used_record = used_election_id ? elections.find { |record| record.id == used_election_id } : nil
-    differs = used_election_id != history_effective_record&.id
-
-    summary_label = if used_election_id
-      "Payroll used election ##{used_election_id} for this pay date"
-    else
-      "Payroll used default withholding for this pay date"
+    entries = load_payroll_items_for_pay_date
+    if entries.empty?
+      return {
+        has_payroll_item: false,
+        election_id_recorded: nil,
+        used_record: nil,
+        differs_from_current_history: false,
+        other_runs_differ: false,
+        other_runs_note: nil,
+        note: nil
+      }
     end
 
-    warning = if differs
-      build_payroll_divergence_warning(
+    primary = entries.first
+    item = primary[:item]
+    snapshot = primary[:snapshot]
+    pay_period_status = item.pay_period.status
+    committed = pay_period_status == "committed"
+    election_id_recorded = snapshot[:election_id_recorded]
+
+    if election_id_recorded
+      used_election_id = snapshot[:election_id]
+      used_record = used_election_id ? elections.find { |record| record.id == used_election_id } : nil
+      differs = used_election_id != history_effective_record&.id
+      summary_label = build_payroll_usage_summary_label(
+        committed: committed,
         used_election_id: used_election_id,
-        used_record: used_record,
-        history_effective_record: history_effective_record
+        used_record: used_record
       )
+      warning = if differs
+        build_payroll_divergence_warning(
+          committed: committed,
+          used_election_id: used_election_id,
+          used_record: used_record,
+          history_effective_record: history_effective_record
+        )
+      end
+      note = nil
+    else
+      used_election_id = nil
+      used_record = nil
+      differs = false
+      summary_label = nil
+      warning = nil
+      note = "This paycheck was calculated before Payroll recorded which W-4 it used; showing the W-4 on record for that date."
     end
+
+    primary_reference_id = election_id_recorded ? used_election_id : history_effective_record&.id
+    other_runs_note = build_other_runs_note(entries.drop(1), primary_reference_id: primary_reference_id)
 
     {
       has_payroll_item: true,
       pay_period_id: item.pay_period_id,
-      pay_period_status: item.pay_period.status,
+      pay_period_status: pay_period_status,
       payroll_item_id: item.id,
+      election_id_recorded: election_id_recorded,
       used_election_id: used_election_id,
       used_record: used_record,
       current_history_election_id: history_effective_record&.id,
       differs_from_current_history: differs,
       summary_label: summary_label,
-      warning: warning
+      warning: warning,
+      note: note,
+      other_runs_differ: other_runs_note.present?,
+      other_runs_note: other_runs_note
     }
   end
 
-  def build_payroll_divergence_warning(used_election_id:, used_record:, history_effective_record:)
+  def build_payroll_usage_summary_label(committed:, used_election_id:, used_record:)
+    if committed
+      if used_record
+        "Payroll used election ##{used_election_id} for this pay date"
+      elsif used_election_id
+        "Payroll used election ##{used_election_id} (no longer on record)"
+      else
+        "Payroll used default withholding for this pay date"
+      end
+    elsif used_record
+      "Calculated, not committed — election ##{used_election_id} for this pay date"
+    elsif used_election_id
+      "Calculated, not committed — election ##{used_election_id} (no longer on record)"
+    else
+      "Calculated, not committed — default withholding for this pay date"
+    end
+  end
+
+  def build_payroll_divergence_warning(committed:, used_election_id:, used_record:, history_effective_record:)
     used_desc = if used_record
       "election ##{used_record.id} (effective #{used_record.effective_on.iso8601})"
     elsif used_election_id
-      "election ##{used_election_id}"
+      "election ##{used_election_id} (no longer on record)"
     else
       "default withholding (no election record)"
     end
 
     later_desc = if history_effective_record
       "A different record (election ##{history_effective_record.id}, effective #{history_effective_record.effective_on.iso8601}) was entered later and now matches this pay date in W-4 history."
+    elsif used_election_id
+      "Election ##{used_election_id} is no longer on record in W-4 history for this pay date."
     else
       "Current W-4 history no longer resolves to the same election for this pay date."
     end
 
-    "Payroll used #{used_desc} for pay date #{as_of_pay_date.iso8601}. #{later_desc}"
+    prefix = committed ? "Payroll used" : "Calculated, not committed payroll selected"
+    "#{prefix} #{used_desc} for pay date #{as_of_pay_date.iso8601}. #{later_desc}"
+  end
+
+  def build_other_runs_note(other_entries, primary_reference_id:)
+    differing = other_entries.filter_map do |entry|
+      other_snapshot = entry[:snapshot]
+      next unless other_snapshot[:election_id_recorded]
+      next if other_snapshot[:election_id] == primary_reference_id
+
+      {
+        election_id: other_snapshot[:election_id],
+        committed: entry[:item].pay_period.status == "committed"
+      }
+    end
+    return nil if differing.empty?
+
+    descriptions = differing.map do |entry|
+      label = entry[:election_id] ? "election ##{entry[:election_id]}" : "default withholding"
+      entry[:committed] ? label : "#{label} (calculated, not committed)"
+    end.uniq
+
+    if differing.size == 1
+      verb = differing.first[:committed] ? "used" : "selected"
+      "Another payroll run on #{as_of_pay_date.iso8601} #{verb} a different W-4 election (#{descriptions.first})."
+    else
+      verb = differing.any? { |entry| entry[:committed] } ? "used" : "selected"
+      "Other payroll runs on #{as_of_pay_date.iso8601} #{verb} different W-4 elections (#{descriptions.join(', ')})."
+    end
   end
 
   def empty_payroll_usage
@@ -350,11 +459,15 @@ class EmployeeW4SummaryBuilder
       pay_period_id: nil,
       pay_period_status: nil,
       payroll_item_id: nil,
+      election_id_recorded: nil,
       used_election_id: nil,
       current_history_election_id: nil,
       differs_from_current_history: false,
       summary_label: nil,
-      warning: nil
+      warning: nil,
+      note: nil,
+      other_runs_differ: false,
+      other_runs_note: nil
     }
   end
 
@@ -366,11 +479,15 @@ class EmployeeW4SummaryBuilder
       pay_period_id: context[:pay_period_id],
       pay_period_status: context[:pay_period_status],
       payroll_item_id: context[:payroll_item_id],
+      election_id_recorded: context[:election_id_recorded],
       used_election_id: context[:used_election_id],
       current_history_election_id: context[:current_history_election_id],
       differs_from_current_history: context[:differs_from_current_history],
       summary_label: context[:summary_label],
-      warning: context[:warning]
+      warning: context[:warning],
+      note: context[:note],
+      other_runs_differ: context[:other_runs_differ],
+      other_runs_note: context[:other_runs_note]
     }
   end
 
@@ -410,17 +527,18 @@ class EmployeeW4SummaryBuilder
   end
 
   def load_onboarding_documents_for_scan(requirement)
-    docs = ClientDocument
+    docs_scope = ClientDocument
       .where(company_id: employee.company_id, employee_id: employee.id, category: "employee_onboarding")
       .active
-      .recent_first
-      .to_a
+    docs_scope = docs_scope.client_visible if client_audience?
+    docs = docs_scope.recent_first.to_a
 
     requirement_doc = requirement&.client_document
     if requirement_doc &&
         requirement_doc.company_id == employee.company_id &&
         requirement_doc.employee_id == employee.id &&
         !requirement_doc.archived? &&
+        (!client_audience? || requirement_doc.visible_to_client?) &&
         docs.none? { |doc| doc.id == requirement_doc.id }
       docs.unshift(requirement_doc)
     end
@@ -459,7 +577,11 @@ class EmployeeW4SummaryBuilder
   end
 
   def election_note_texts(record, change_requests_by_id:, verification_items_by_election_id:)
-    texts = [ record.w4_source_reference, record.reason ]
+    texts = []
+    if !client_audience? || client_entered_election?(record)
+      texts << record.w4_source_reference
+      texts << record.reason
+    end
 
     if record.source == "client_approved"
       match = CHANGE_REQUEST_REASON_PATTERN.match(record.reason.to_s.strip)
@@ -467,16 +589,22 @@ class EmployeeW4SummaryBuilder
       if change_request
         texts << change_request.request_notes
         texts << change_request.review_notes
+        texts << change_request.proposed_changes.to_h["w4_source_reference"] if client_audience?
       end
     end
 
     verification = verification_items_by_election_id[record.id]
     if verification
-      texts << verification.verification_note
+      texts << verification.verification_note unless client_audience?
       texts << verification.return_note
+      texts << verification.metadata.to_h["client_response_note"]
     end
 
     texts.compact
+  end
+
+  def client_entered_election?(record)
+    record.source == "client_direct" || record.created_by&.client? == true
   end
 
   def match_exempt_document_to_elections(doc, non_default_elections, explicitly_non_exempt_ids)
@@ -523,7 +651,10 @@ class EmployeeW4SummaryBuilder
       history_effective_record: history_effective_record,
       payroll_usage_context: payroll_usage_context
     )
-    used_by_payroll = payroll_usage_context[:has_payroll_item] && record.id == payroll_usage_context[:used_election_id]
+    used_by_payroll = payroll_usage_context[:has_payroll_item] &&
+      payroll_usage_context[:election_id_recorded] &&
+      payroll_usage_context[:pay_period_status] == "committed" &&
+      record.id == payroll_usage_context[:used_election_id]
 
     payload = {
       id: record.id,
@@ -562,8 +693,10 @@ class EmployeeW4SummaryBuilder
   end
 
   def election_status_for_pay_date(record, effective_record:, history_effective_record:, payroll_usage_context:)
-    if payroll_usage_context[:has_payroll_item]
-      return "used_by_payroll" if record.id == payroll_usage_context[:used_election_id]
+    if payroll_usage_context[:has_payroll_item] && payroll_usage_context[:election_id_recorded]
+      if record.id == payroll_usage_context[:used_election_id]
+        return payroll_usage_context[:pay_period_status] == "committed" ? "used_by_payroll" : "calculated_not_committed"
+      end
       if payroll_usage_context[:differs_from_current_history] && record.id == history_effective_record&.id
         return "entered_after_payroll"
       end
@@ -724,35 +857,55 @@ class EmployeeW4SummaryBuilder
   end
 
   def detect_possible_exempt_signal(elections:, exempt_election_ids:)
-    years = [ 2026, as_of_pay_date.year ].uniq.select { |year| year >= 2026 }
+    years = [ 2026, as_of_pay_date.year ].uniq.select { |year| year >= 2026 }.sort
+    pay_date_scope = if years.size == 1 || (years.size == 2 && years.last == years.first + 1)
+      PayPeriod.where(pay_date: Date.new(years.first, 1, 1)..Date.new(years.last, 12, 31))
+    else
+      years.map { |year| PayPeriod.where(pay_date: Date.new(year, 1, 1)..Date.new(year, 12, 31)) }.reduce(&:or)
+    end
 
-    items = PayrollItem
+    rows = PayrollItem
       .financially_reportable
       .not_voided
       .joins(:pay_period)
-      .includes(:pay_period)
       .where(
         company_id: employee.company_id,
         employee_id: employee.id,
-        correction_for_payroll_item_id: nil
+        correction_for_payroll_item_id: nil,
+        pay_period_id: eligible_pay_periods_scope.merge(pay_date_scope).select(:id)
       )
       .where.not(employment_type: "contractor")
-      .where(pay_periods: { company_id: employee.company_id, status: %w[calculated approved committed] })
-      .where("EXTRACT(YEAR FROM pay_periods.pay_date)::integer IN (?)", years)
-      .to_a
+      .pluck(
+        :id,
+        :withholding_tax_override,
+        :fit_taxable_wages,
+        :gross_pay,
+        :non_taxable_pay,
+        :withholding_tax,
+        :additional_withholding,
+        PayPeriod.arel_table[:pay_date]
+      )
 
-    flagged_items = items.select do |item|
-      zero_override = item.withholding_tax_override.present? && item.withholding_tax_override.to_d.zero?
-      zero_fit_2026 = item.pay_period.pay_date.year == 2026 &&
-        item_federal_taxable_wages(item).positive? &&
-        item.withholding_tax.to_d.zero? &&
-        item.additional_withholding.to_d.zero?
-      zero_override || zero_fit_2026
+    flagged_rows = rows.filter_map do |id, override, fit_wages, gross_pay, non_taxable_pay, withholding_tax, additional_withholding, raw_pay_date|
+      pay_date = raw_pay_date.to_date
+      zero_override = override.present? && override.to_d.zero?
+      taxable_wages = fit_wages.nil? ? (gross_pay.to_d - non_taxable_pay.to_d) : fit_wages.to_d
+      zero_fit_2026 = pay_date.year == 2026 &&
+        taxable_wages.positive? &&
+        withholding_tax.to_d.zero? &&
+        additional_withholding.to_d.zero?
+      next unless zero_override || zero_fit_2026
+
+      {
+        id: id,
+        pay_date: pay_date,
+        zero_override: zero_override
+      }
     end
-    return { detected: false } if flagged_items.empty?
+    return { detected: false } if flagged_rows.empty?
 
-    latest_item = flagged_items.max_by { |item| [ item.pay_period.pay_date, item.id ] }
-    signal_pay_date = latest_item.pay_period.pay_date
+    latest_row = flagged_rows.max_by { |row| [ row[:pay_date], row[:id] ] }
+    signal_pay_date = latest_row[:pay_date]
     signal_year = signal_pay_date.year
     renewal_year = signal_year + 1
 
@@ -765,7 +918,7 @@ class EmployeeW4SummaryBuilder
     end
     return { detected: false } if cleared_by_later_election
 
-    has_zero_override = flagged_items.any? { |item| item.withholding_tax_override.present? && item.withholding_tax_override.to_d.zero? }
+    has_zero_override = flagged_rows.any? { |row| row[:zero_override] }
     {
       detected: true,
       year: signal_year,
@@ -776,13 +929,11 @@ class EmployeeW4SummaryBuilder
     }
   end
 
-  def item_federal_taxable_wages(item)
-    return item.fit_taxable_wages.to_d unless item.fit_taxable_wages.nil?
-
-    item.gross_pay.to_d - item.non_taxable_pay.to_d
-  end
-
   def build_possible_exempt_notice(signal)
+    if client_audience?
+      return "A #{signal[:year]} W-2 paycheck had $0.00 federal income tax withheld. Please confirm against the employee's signed paper Form W-4 whether exempt status was claimed for #{signal[:year]}. If so, collect a new signed paper Form W-4 by Feb 15, #{signal[:renewal_year]} (#{signal[:renewal_year]} exempt renewals stay on paper)."
+    end
+
     reason = if signal[:zero_override]
       "A #{signal[:year]} W-2 paycheck has a $0.00 federal withholding override."
     else
@@ -983,12 +1134,22 @@ class EmployeeW4SummaryBuilder
   def top_level_completeness_hints(effective_serialized, serialized_elections, payroll_usage:, exempt_renewal:)
     hints = if effective_serialized
       effective_serialized[:completeness_hints].dup
-    elsif payroll_usage[:has_payroll_item] && payroll_usage[:used_election_id].nil?
-      [ {
-        code: "payroll_used_default_withholding",
-        severity: "warning",
-        message: "Payroll used default withholding for pay date #{as_of_pay_date.iso8601} because no dated Form W-4 election was recorded when payroll ran."
-      } ]
+    elsif payroll_usage[:has_payroll_item] && payroll_usage[:election_id_recorded]
+      if payroll_usage[:used_election_id].present?
+        []
+      elsif payroll_usage[:pay_period_status] == "committed"
+        [ {
+          code: "payroll_used_default_withholding",
+          severity: "warning",
+          message: "Payroll used default withholding for pay date #{as_of_pay_date.iso8601} because no dated Form W-4 election was recorded when payroll ran."
+        } ]
+      else
+        [ {
+          code: "payroll_used_default_withholding",
+          severity: "warning",
+          message: "Calculated, not committed payroll has default withholding for pay date #{as_of_pay_date.iso8601} because no dated Form W-4 election was recorded when payroll was calculated."
+        } ]
+      end
     elsif serialized_elections.empty?
       [ {
         code: "no_election_recorded",
@@ -1001,6 +1162,22 @@ class EmployeeW4SummaryBuilder
         severity: "warning",
         message: "No recorded Form W-4 election is in effect for pay date #{as_of_pay_date.iso8601}. Payroll uses IRS Pub 15-T default withholding when no election is in effect."
       } ]
+    end
+
+    if payroll_usage[:note].present?
+      hints.unshift(
+        code: "payroll_snapshot_missing_election_id",
+        severity: "info",
+        message: payroll_usage[:note]
+      )
+    end
+
+    if payroll_usage[:other_runs_differ] && payroll_usage[:other_runs_note].present?
+      hints.unshift(
+        code: "multiple_runs_different_elections",
+        severity: "warning",
+        message: payroll_usage[:other_runs_note]
+      )
     end
 
     if payroll_usage[:differs_from_current_history] && payroll_usage[:warning].present?

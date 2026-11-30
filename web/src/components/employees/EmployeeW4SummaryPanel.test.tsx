@@ -354,6 +354,151 @@ describe('EmployeeW4SummaryPanel', () => {
     expect(within(dialog).getByText('Entered after payroll')).toBeTruthy();
   });
 
+  it('labels calculated-not-committed items as Calculated, not committed and renders legacy snapshot and other-runs notes', async () => {
+    const calcElection = {
+      ...baseSummary.effective_election!,
+      id: 102,
+      used_by_payroll: false,
+      status_for_pay_date: 'calculated_not_committed' as const,
+    };
+    const calculatedSummary: EmployeeW4Summary = {
+      ...baseSummary,
+      effective_election: calcElection,
+      upcoming_election: null,
+      elections: [calcElection],
+      payroll_usage: {
+        has_payroll_item: true,
+        pay_period_id: 56,
+        pay_period_status: 'calculated',
+        payroll_item_id: 101,
+        election_id_recorded: true,
+        used_election_id: 102,
+        current_history_election_id: 102,
+        differs_from_current_history: false,
+        summary_label: 'Calculated, not committed — election #102 for this pay date',
+        warning: null,
+        note: null,
+        other_runs_differ: true,
+        other_runs_note: 'Another payroll run on 2026-06-15 used a different W-4 election (election #99).',
+      },
+    };
+    mocks.getW4Summary.mockResolvedValueOnce({ data: calculatedSummary });
+
+    render(
+      <MemoryRouter>
+        <EmployeeW4SummaryPanel
+          companyId={1}
+          employeeId={2}
+          audience="admin"
+          documentsHref="/companies/1/employees/2/documents"
+        />
+      </MemoryRouter>,
+    );
+
+    expect(await screen.findByText(/Calculated, not committed — election #102 for this pay date/i)).toBeTruthy();
+    expect(screen.getAllByText('Calculated, not committed').length).toBeGreaterThanOrEqual(1);
+    expect(screen.queryByText(/Payroll used/i)).toBeNull();
+    expect(screen.queryByText('Used by payroll')).toBeNull();
+    expect(screen.getByText(/Another payroll run on 2026-06-15 used a different W-4 election/i)).toBeTruthy();
+  });
+
+  it('keeps eyebrow label, heading, and print text in agreement when snapshot names a missing election id', async () => {
+    const missingSummary: EmployeeW4Summary = {
+      ...baseSummary,
+      effective_election: null,
+      upcoming_election: null,
+      elections: [],
+      payroll_usage: {
+        has_payroll_item: true,
+        pay_period_id: 55,
+        pay_period_status: 'committed',
+        payroll_item_id: 99,
+        election_id_recorded: true,
+        used_election_id: 999,
+        current_history_election_id: null,
+        differs_from_current_history: true,
+        summary_label: 'Payroll used election #999 (no longer on record)',
+        warning: 'Payroll used election #999 (no longer on record) for pay date 2026-06-15. Election #999 is no longer on record in W-4 history for this pay date.',
+        note: null,
+        other_runs_differ: false,
+        other_runs_note: null,
+      },
+      exempt_renewal: {
+        flagged: false,
+        possible_exempt: false,
+        election_id: null,
+        exempt_year: null,
+        renewal_year: null,
+        renewal_due_on: null,
+        status: 'none',
+        paper_only: true,
+        notice: null,
+      },
+      completeness_hints: [],
+    };
+    mocks.getW4Summary.mockResolvedValueOnce({ data: missingSummary });
+
+    render(
+      <MemoryRouter>
+        <EmployeeW4SummaryPanel
+          companyId={1}
+          employeeId={2}
+          audience="admin"
+          documentsHref="/companies/1/employees/2/documents"
+        />
+      </MemoryRouter>,
+    );
+
+    expect(
+      await screen.findByRole('heading', { name: 'Payroll used election #999 (no longer on record)' }),
+    ).toBeTruthy();
+    expect(screen.queryByText(/default withholding/i)).toBeNull();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Print W-4 summary' }));
+    const dialog = await screen.findByRole('dialog');
+    expect(within(dialog).getAllByText(/Payroll used election #999 \(no longer on record\)/i).length).toBeGreaterThanOrEqual(1);
+    expect(within(dialog).queryByText(/default withholding/i)).toBeNull();
+  });
+
+  it('shows the pre-Sep-8 fallback note when election_id was not recorded on the paycheck snapshot', async () => {
+    const legacySummary: EmployeeW4Summary = {
+      ...baseSummary,
+      payroll_usage: {
+        has_payroll_item: true,
+        pay_period_id: 40,
+        pay_period_status: 'committed',
+        payroll_item_id: 71,
+        election_id_recorded: false,
+        used_election_id: null,
+        current_history_election_id: 102,
+        differs_from_current_history: false,
+        summary_label: null,
+        warning: null,
+        note: 'This paycheck was calculated before Payroll recorded which W-4 it used; showing the W-4 on record for that date.',
+        other_runs_differ: false,
+        other_runs_note: null,
+      },
+    };
+    mocks.getW4Summary.mockResolvedValueOnce({ data: legacySummary });
+
+    render(
+      <MemoryRouter>
+        <EmployeeW4SummaryPanel
+          companyId={1}
+          employeeId={2}
+          audience="admin"
+          documentsHref="/companies/1/employees/2/documents"
+        />
+      </MemoryRouter>,
+    );
+
+    expect(
+      await screen.findByText(/This paycheck was calculated before Payroll recorded which W-4 it used/i),
+    ).toBeTruthy();
+    expect(screen.getByText(/Election in effect for Jun 15, 2026/i)).toBeTruthy();
+    expect(screen.queryByText('Entered after payroll')).toBeNull();
+  });
+
   it('queries the API when the pay date changes', async () => {
     render(
       <MemoryRouter>

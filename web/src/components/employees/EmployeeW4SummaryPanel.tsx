@@ -32,6 +32,7 @@ import {
   type EmployeeW4Summary,
   type W4LinkedDocument,
   type W4PayDateStatus,
+  type W4PayrollUsage,
   type W4SummaryAudience,
   type W4SummaryElection,
 } from '@/services/w4-summary';
@@ -47,11 +48,51 @@ interface EmployeeW4SummaryPanelProps {
 const payDateStatusMeta: Record<W4PayDateStatus, { label: string; variant: 'success' | 'warning' | 'default' }> = {
   active: { label: 'In effect', variant: 'success' },
   used_by_payroll: { label: 'Used by payroll', variant: 'success' },
+  calculated_not_committed: { label: 'Calculated, not committed', variant: 'warning' },
   entered_after_payroll: { label: 'Entered after payroll', variant: 'warning' },
   upcoming: { label: 'Upcoming', variant: 'warning' },
   signed_after_pay_date: { label: 'Signed after pay date', variant: 'warning' },
   superseded: { label: 'Superseded', variant: 'default' },
 };
+
+function isUncommittedPayrollUsage(payrollUsage: W4PayrollUsage | null): boolean {
+  return Boolean(payrollUsage?.has_payroll_item && payrollUsage.pay_period_status && payrollUsage.pay_period_status !== 'committed');
+}
+
+function getPayDateStatusMeta(status: W4PayDateStatus, payrollUsage: W4PayrollUsage | null) {
+  if (status === 'used_by_payroll' && isUncommittedPayrollUsage(payrollUsage)) {
+    return payDateStatusMeta.calculated_not_committed;
+  }
+  return payDateStatusMeta[status];
+}
+
+function noEffectiveElectionHeading(payrollUsage: W4PayrollUsage | null): string {
+  if (payrollUsage?.has_payroll_item && payrollUsage.election_id_recorded !== false) {
+    if (payrollUsage.summary_label) {
+      return payrollUsage.summary_label;
+    }
+    const uncommitted = isUncommittedPayrollUsage(payrollUsage);
+    if (payrollUsage.used_election_id != null) {
+      return uncommitted
+        ? `Calculated, not committed — election #${payrollUsage.used_election_id} (no longer on record)`
+        : `Payroll used election #${payrollUsage.used_election_id} (no longer on record)`;
+    }
+    return uncommitted
+      ? 'Calculated, not committed — default withholding for this pay date'
+      : 'Payroll used default withholding for this pay date';
+  }
+  return 'No recorded election in effect for this pay date';
+}
+
+function effectiveSectionLabel(summary: EmployeeW4Summary): string {
+  const payrollUsage = summary.payroll_usage;
+  const dateText = formatDate(summary.as_of_pay_date);
+  if (payrollUsage?.has_payroll_item && payrollUsage.election_id_recorded !== false) {
+    const label = payrollUsage.summary_label || noEffectiveElectionHeading(payrollUsage);
+    return `${label} (${dateText})`;
+  }
+  return `Election in effect for ${dateText}`;
+}
 
 const EXEMPT_RELIANCE_NOTE =
   'Exempt detection relies on exempt status being recorded on the W-4 record or $0 federal withholding on 2026 W-2 paychecks; always verify against the employee’s signed paper Form W-4.';
@@ -263,10 +304,25 @@ export function EmployeeW4SummaryPanel({
                 <Alert tone="warning" role="status">
                   <div className="space-y-1">
                     <p className="font-semibold">
-                      {payrollUsage.summary_label || `Payroll used a different election for ${formatDate(summary.as_of_pay_date)}`}
+                      {payrollUsage.summary_label ||
+                        (isUncommittedPayrollUsage(payrollUsage)
+                          ? `Calculated, not committed for ${formatDate(summary.as_of_pay_date)}`
+                          : `Payroll used a different election for ${formatDate(summary.as_of_pay_date)}`)}
                     </p>
                     <p className="text-sm">{payrollUsage.warning}</p>
                   </div>
+                </Alert>
+              )}
+
+              {payrollUsage?.note && (
+                <Alert tone="info" role="status">
+                  <p className="text-sm">{payrollUsage.note}</p>
+                </Alert>
+              )}
+
+              {payrollUsage?.other_runs_differ && payrollUsage.other_runs_note && (
+                <Alert tone="warning" role="status">
+                  <p className="text-sm">{payrollUsage.other_runs_note}</p>
                 </Alert>
               )}
 
@@ -297,9 +353,7 @@ export function EmployeeW4SummaryPanel({
                 <div className="flex flex-wrap items-start justify-between gap-3">
                   <div className="min-w-0">
                     <p className="text-xs font-bold uppercase tracking-[0.14em] text-primary-700">
-                      {payrollUsage?.has_payroll_item && payrollUsage.summary_label
-                        ? `${payrollUsage.summary_label} (${formatDate(summary.as_of_pay_date)})`
-                        : `Election in effect for ${formatDate(summary.as_of_pay_date)}`}
+                      {effectiveSectionLabel(summary)}
                     </p>
                     {effective ? (
                       <>
@@ -315,15 +369,18 @@ export function EmployeeW4SummaryPanel({
                       </>
                     ) : (
                       <h3 className="mt-1 font-display text-lg font-bold text-amber-950">
-                        {payrollUsage?.has_payroll_item
-                          ? 'Payroll used default withholding for this pay date'
-                          : 'No recorded election in effect for this pay date'}
+                        {noEffectiveElectionHeading(payrollUsage)}
                       </h3>
                     )}
                   </div>
                   {effective && (
                     <div className="flex flex-wrap gap-1.5">
-                      {effective.used_by_payroll && <Badge variant="success">Used by payroll</Badge>}
+                      {effective.status_for_pay_date === 'calculated_not_committed' ||
+                      (effective.used_by_payroll && isUncommittedPayrollUsage(payrollUsage)) ? (
+                        <Badge variant="warning">Calculated, not committed</Badge>
+                      ) : effective.used_by_payroll ? (
+                        <Badge variant="success">Used by payroll</Badge>
+                      ) : null}
                       <Badge variant={effective.source === 'default_withholding' ? 'warning' : 'success'}>
                         {effective.source_label}
                       </Badge>
@@ -466,7 +523,7 @@ export function EmployeeW4SummaryPanel({
                   <>
                     <div className="space-y-3 sm:hidden">
                       {summary.elections.map((election) => {
-                        const badge = payDateStatusMeta[election.status_for_pay_date];
+                        const badge = getPayDateStatusMeta(election.status_for_pay_date, payrollUsage);
                         return (
                           <article key={election.id} className="space-y-2 rounded-2xl border border-neutral-200 bg-white p-4">
                             <div className="flex flex-wrap items-start justify-between gap-2">
@@ -520,7 +577,7 @@ export function EmployeeW4SummaryPanel({
                         </TableHeader>
                         <TableBody striped>
                           {summary.elections.map((election) => {
-                            const badge = payDateStatusMeta[election.status_for_pay_date];
+                            const badge = getPayDateStatusMeta(election.status_for_pay_date, payrollUsage);
                             return (
                               <TableRow key={election.id}>
                                 <TableCell className="whitespace-nowrap font-semibold text-neutral-950">
@@ -658,6 +715,18 @@ function PrintableW4Dialog({
             </section>
           )}
 
+          {payrollUsage?.note && (
+            <section className="w4-summary-print-section rounded-lg border border-neutral-300 bg-neutral-50 p-3 text-xs leading-5 text-neutral-800">
+              <p>{payrollUsage.note}</p>
+            </section>
+          )}
+
+          {payrollUsage?.other_runs_differ && payrollUsage.other_runs_note && (
+            <section className="w4-summary-print-section rounded-lg border border-amber-400 bg-amber-50 p-3 text-xs leading-5 text-neutral-950">
+              <p>{payrollUsage.other_runs_note}</p>
+            </section>
+          )}
+
           {summary.exempt_renewal.flagged && (
             <section className="w4-summary-print-section rounded-lg border border-amber-400 bg-amber-50 p-3 text-sm text-neutral-950">
               <p className="font-bold">
@@ -675,7 +744,7 @@ function PrintableW4Dialog({
             </h3>
             {selectedElection ? (
               <dl className="grid grid-cols-1 gap-2.5 text-sm sm:grid-cols-2">
-                <PrintField label="Status for pay date" value={payDateStatusMeta[selectedElection.status_for_pay_date].label} />
+                <PrintField label="Status for pay date" value={getPayDateStatusMeta(selectedElection.status_for_pay_date, payrollUsage).label} />
                 <PrintField label="Form W-4 edition" value={`Form W-4 (${selectedElection.w4_form_version})`} />
                 <PrintField label="Filing status (Step 1c)" value={filingStatusLabel(selectedElection.filing_status)} />
                 <PrintField label="Effective date" value={formatDate(selectedElection.effective_on)} />
@@ -714,8 +783,8 @@ function PrintableW4Dialog({
               </dl>
             ) : (
               <p className="text-sm text-neutral-700">
-                {payrollUsage?.has_payroll_item
-                  ? `Payroll used default withholding for ${formatDate(summary.as_of_pay_date)}.`
+                {payrollUsage?.has_payroll_item && payrollUsage.election_id_recorded !== false
+                  ? `${noEffectiveElectionHeading(payrollUsage)} (${formatDate(summary.as_of_pay_date)}).`
                   : `No dated Form W-4 election is in effect for ${formatDate(summary.as_of_pay_date)}.`}
               </p>
             )}
@@ -764,7 +833,7 @@ function PrintableW4Dialog({
                     <tr key={row.id} className="border-b border-neutral-200">
                       <td className="py-1.5 pr-2 font-medium">{formatDate(row.effective_on)}</td>
                       <td className="py-1.5 pr-2">{row.w4_signed_on ? formatDate(row.w4_signed_on) : '—'}</td>
-                      <td className="py-1.5 pr-2 font-medium">{payDateStatusMeta[row.status_for_pay_date].label}</td>
+                      <td className="py-1.5 pr-2 font-medium">{getPayDateStatusMeta(row.status_for_pay_date, payrollUsage).label}</td>
                       <td className="py-1.5 pr-2">Form {row.w4_form_version} · {filingStatusLabel(row.filing_status)}</td>
                       <td className="py-1.5 pr-2">
                         {row.entered_by_name || '—'} · {formatApprovalDetail(row)}

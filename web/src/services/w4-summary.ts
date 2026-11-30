@@ -5,6 +5,7 @@ export type W4SummaryAudience = 'admin' | 'client';
 export type W4PayDateStatus =
   | 'active'
   | 'used_by_payroll'
+  | 'calculated_not_committed'
   | 'entered_after_payroll'
   | 'upcoming'
   | 'superseded'
@@ -49,11 +50,15 @@ export interface W4PayrollUsage {
   pay_period_id: number | null;
   pay_period_status: string | null;
   payroll_item_id: number | null;
+  election_id_recorded?: boolean | null;
   used_election_id: number | null;
   current_history_election_id: number | null;
   differs_from_current_history: boolean;
   summary_label: string | null;
   warning: string | null;
+  note?: string | null;
+  other_runs_differ?: boolean;
+  other_runs_note?: string | null;
 }
 
 export interface W4SummaryElection {

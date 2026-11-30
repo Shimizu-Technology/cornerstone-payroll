@@ -741,6 +741,575 @@ RSpec.describe EmployeeW4SummaryBuilder do
     expect(client_summary.to_json).not_to include("Dana Staff")
   end
 
+  it "falls back to W-4 history with a note for pre-Sep-8 snapshots lacking election_id while honoring explicit nil" do
+    election = employee.employee_w4_elections.create!(
+      company: company,
+      effective_on: Date.new(2026, 1, 15),
+      filing_status: "married",
+      w4_form_version: 2026,
+      w4_signed_on: Date.new(2026, 1, 10),
+      source: "staff",
+      reason: "2026 W-4 on file",
+      created_by: staff_user
+    )
+
+    pre_sep_period = create(
+      :pay_period,
+      :committed,
+      company: company,
+      start_date: Date.new(2026, 8, 1),
+      end_date: Date.new(2026, 8, 14),
+      pay_date: Date.new(2026, 8, 19)
+    )
+    create(
+      :payroll_item,
+      pay_period: pre_sep_period,
+      company: company,
+      employee: employee,
+      employment_type: "hourly",
+      pay_rate: 25,
+      hours_worked: 80,
+      gross_pay: 2000,
+      fit_taxable_wages: 2000,
+      withholding_tax: 150,
+      tax_rule_snapshot: {
+        "w4" => {
+          "form_version" => 2026,
+          "filing_status_entered" => "married"
+        }
+      }
+    )
+
+    legacy_summary = described_class.new(employee: employee, as_of_pay_date: Date.new(2026, 8, 19)).call
+    expect(legacy_summary.dig(:effective_election, :id)).to eq(election.id)
+    expect(legacy_summary.dig(:effective_election, :status_for_pay_date)).to eq("active")
+    expect(legacy_summary.dig(:effective_election, :used_by_payroll)).to be(false)
+    expect(legacy_summary[:payroll_usage]).to include(
+      has_payroll_item: true,
+      election_id_recorded: false,
+      used_election_id: nil,
+      differs_from_current_history: false,
+      summary_label: nil
+    )
+    expect(legacy_summary.dig(:payroll_usage, :note)).to include(
+      "This paycheck was calculated before Payroll recorded which W-4 it used; showing the W-4 on record for that date"
+    )
+    expect(legacy_summary[:elections].pluck(:status_for_pay_date)).not_to include("entered_after_payroll")
+    expect(legacy_summary[:completeness_hints].pluck(:code)).to include("payroll_snapshot_missing_election_id")
+    expect(legacy_summary[:completeness_hints].pluck(:code)).not_to include("payroll_used_default_withholding")
+
+    explicit_nil_period = create(
+      :pay_period,
+      :committed,
+      company: company,
+      start_date: Date.new(2026, 9, 1),
+      end_date: Date.new(2026, 9, 14),
+      pay_date: Date.new(2026, 9, 18)
+    )
+    create(
+      :payroll_item,
+      pay_period: explicit_nil_period,
+      company: company,
+      employee: employee,
+      employment_type: "hourly",
+      pay_rate: 25,
+      hours_worked: 80,
+      gross_pay: 2000,
+      fit_taxable_wages: 2000,
+      withholding_tax: 150,
+      tax_rule_snapshot: {
+        "w4" => {
+          "election_id" => nil,
+          "election_source" => nil,
+          "filing_status_entered" => "single"
+        }
+      }
+    )
+
+    nil_summary = described_class.new(employee: employee, as_of_pay_date: Date.new(2026, 9, 18)).call
+    expect(nil_summary[:effective_election]).to be_nil
+    expect(nil_summary[:payroll_usage]).to include(
+      has_payroll_item: true,
+      election_id_recorded: true,
+      used_election_id: nil,
+      differs_from_current_history: true,
+      summary_label: "Payroll used default withholding for this pay date"
+    )
+    expect(nil_summary[:elections].find { |row| row[:id] == election.id }[:status_for_pay_date]).to eq("entered_after_payroll")
+  end
+
+  it "labels calculated and approved items as Calculated, not committed rather than Payroll used" do
+    election = employee.employee_w4_elections.create!(
+      company: company,
+      effective_on: Date.new(2026, 1, 15),
+      filing_status: "single",
+      w4_form_version: 2026,
+      w4_signed_on: Date.new(2026, 1, 10),
+      source: "staff",
+      reason: "2026 W-4",
+      created_by: staff_user
+    )
+
+    calculated_period = create(
+      :pay_period,
+      company: company,
+      status: "calculated",
+      start_date: Date.new(2026, 6, 1),
+      end_date: Date.new(2026, 6, 14),
+      pay_date: Date.new(2026, 6, 19)
+    )
+    create(
+      :payroll_item,
+      pay_period: calculated_period,
+      company: company,
+      employee: employee,
+      employment_type: "hourly",
+      pay_rate: 25,
+      hours_worked: 80,
+      gross_pay: 2000,
+      fit_taxable_wages: 2000,
+      withholding_tax: 150,
+      tax_rule_snapshot: { "w4" => { "election_id" => election.id, "election_source" => "staff" } }
+    )
+
+    calc_summary = described_class.new(employee: employee, as_of_pay_date: Date.new(2026, 6, 19)).call
+    expect(calc_summary[:payroll_usage]).to include(
+      has_payroll_item: true,
+      pay_period_status: "calculated",
+      used_election_id: election.id
+    )
+    expect(calc_summary.dig(:payroll_usage, :summary_label)).to include("Calculated, not committed")
+    expect(calc_summary.dig(:payroll_usage, :summary_label)).not_to include("Payroll used")
+    expect(calc_summary.dig(:effective_election, :status_for_pay_date)).to eq("calculated_not_committed")
+    expect(calc_summary.dig(:effective_election, :used_by_payroll)).to be(false)
+
+    approved_period = create(
+      :pay_period,
+      company: company,
+      status: "approved",
+      start_date: Date.new(2026, 6, 15),
+      end_date: Date.new(2026, 6, 28),
+      pay_date: Date.new(2026, 7, 3)
+    )
+    create(
+      :payroll_item,
+      pay_period: approved_period,
+      company: company,
+      employee: employee,
+      employment_type: "hourly",
+      pay_rate: 25,
+      hours_worked: 80,
+      gross_pay: 2000,
+      fit_taxable_wages: 2000,
+      withholding_tax: 150,
+      tax_rule_snapshot: { "w4" => { "election_id" => election.id, "election_source" => "staff" } }
+    )
+
+    approved_summary = described_class.new(employee: employee, as_of_pay_date: Date.new(2026, 7, 3)).call
+    expect(approved_summary.dig(:payroll_usage, :pay_period_status)).to eq("approved")
+    expect(approved_summary.dig(:payroll_usage, :summary_label)).to include("Calculated, not committed")
+    expect(approved_summary.dig(:payroll_usage, :summary_label)).not_to include("Payroll used")
+    expect(approved_summary.dig(:effective_election, :status_for_pay_date)).to eq("calculated_not_committed")
+  end
+
+  it "ignores voided items, voided pay periods, parallel runs on live companies, and training baselines" do
+    election = employee.employee_w4_elections.create!(
+      company: company,
+      effective_on: Date.new(2026, 1, 15),
+      filing_status: "married",
+      w4_form_version: 2026,
+      w4_signed_on: Date.new(2026, 1, 10),
+      source: "staff",
+      reason: "Active W-4",
+      created_by: staff_user
+    )
+
+    # Voided-only pay date (voided payroll item + voided pay period)
+    period_with_voided_item = create(
+      :pay_period,
+      :committed,
+      company: company,
+      start_date: Date.new(2026, 4, 1),
+      end_date: Date.new(2026, 4, 14),
+      pay_date: Date.new(2026, 4, 17)
+    )
+    create(
+      :payroll_item,
+      pay_period: period_with_voided_item,
+      company: company,
+      employee: employee,
+      employment_type: "hourly",
+      pay_rate: 25,
+      hours_worked: 80,
+      gross_pay: 2000,
+      fit_taxable_wages: 2000,
+      withholding_tax: 0,
+      voided: true,
+      tax_rule_snapshot: { "w4" => { "election_id" => nil } }
+    )
+    voided_period = create(
+      :pay_period,
+      :committed,
+      company: company,
+      correction_status: "voided",
+      start_date: Date.new(2026, 4, 1),
+      end_date: Date.new(2026, 4, 14),
+      pay_date: Date.new(2026, 4, 17)
+    )
+    create(
+      :payroll_item,
+      pay_period: voided_period,
+      company: company,
+      employee: employee,
+      employment_type: "hourly",
+      pay_rate: 25,
+      hours_worked: 80,
+      gross_pay: 2000,
+      fit_taxable_wages: 2000,
+      withholding_tax: 0,
+      tax_rule_snapshot: { "w4" => { "election_id" => nil } }
+    )
+
+    voided_summary = described_class.new(employee: employee, as_of_pay_date: Date.new(2026, 4, 17)).call
+    expect(voided_summary.dig(:payroll_usage, :has_payroll_item)).to be(false)
+    expect(voided_summary.dig(:effective_election, :id)).to eq(election.id)
+    expect(voided_summary.dig(:effective_election, :status_for_pay_date)).to eq("active")
+    expect(voided_summary.dig(:exempt_renewal, :flagged)).to be(false)
+
+    # Parallel-run-only pay date and training baseline on a live company
+    parallel_period = create(
+      :pay_period,
+      company: company,
+      status: "calculated",
+      parallel_run: true,
+      start_date: Date.new(2026, 5, 1),
+      end_date: Date.new(2026, 5, 14),
+      pay_date: Date.new(2026, 5, 19)
+    )
+    create(
+      :payroll_item,
+      pay_period: parallel_period,
+      company: company,
+      employee: employee,
+      employment_type: "hourly",
+      pay_rate: 25,
+      hours_worked: 80,
+      gross_pay: 2000,
+      fit_taxable_wages: 2000,
+      withholding_tax: 0,
+      withholding_tax_override: 0,
+      tax_rule_snapshot: { "w4" => { "election_id" => nil } }
+    )
+
+    parallel_summary = described_class.new(employee: employee, as_of_pay_date: Date.new(2026, 5, 19)).call
+    expect(parallel_summary.dig(:payroll_usage, :has_payroll_item)).to be(false)
+    expect(parallel_summary.dig(:effective_election, :id)).to eq(election.id)
+    expect(parallel_summary.dig(:exempt_renewal, :flagged)).to be(false)
+
+    # Practice copy: includes parallel_run periods, still excludes training baselines
+    practice = create(
+      :company,
+      organization: organization,
+      payroll_environment: "migration_rehearsal",
+      test_workspace_purpose: "sandbox",
+      migration_source_company: company,
+      migration_rehearsal_status: "ready"
+    )
+    practice_emp = create(:employee, company: practice, hire_date: Date.new(2026, 1, 1))
+    practice_election = practice_emp.employee_w4_elections.create!(
+      company: practice,
+      effective_on: Date.new(2026, 1, 10),
+      filing_status: "single",
+      w4_form_version: 2026,
+      w4_signed_on: Date.new(2026, 1, 10),
+      source: "staff",
+      reason: "Practice W-4",
+      created_by: staff_user
+    )
+    baseline_period = create(
+      :pay_period,
+      company: practice,
+      status: "calculated",
+      parallel_run: true,
+      start_date: Date.new(2026, 5, 1),
+      end_date: Date.new(2026, 5, 14),
+      pay_date: Date.new(2026, 5, 19)
+    )
+    create(
+      :payroll_item,
+      pay_period: baseline_period,
+      company: practice,
+      employee: practice_emp,
+      employment_type: "hourly",
+      pay_rate: 25,
+      hours_worked: 80,
+      gross_pay: 2000,
+      fit_taxable_wages: 2000,
+      withholding_tax: 0,
+      tax_rule_snapshot: { "w4" => { "election_id" => nil } }
+    )
+    baseline_period.update_columns(
+      status: "approved",
+      test_workspace_role: "baseline",
+      test_workspace_source_pay_period_id: period_with_voided_item.id
+    )
+
+    baseline_only = described_class.new(employee: practice_emp, as_of_pay_date: Date.new(2026, 5, 19)).call
+    expect(baseline_only.dig(:payroll_usage, :has_payroll_item)).to be(false)
+    expect(baseline_only.dig(:exempt_renewal, :flagged)).to be(false)
+
+    practice_period = create(
+      :pay_period,
+      company: practice,
+      status: "calculated",
+      parallel_run: true,
+      test_workspace_role: "practice",
+      test_workspace_source_pay_period: parallel_period,
+      start_date: Date.new(2026, 5, 15),
+      end_date: Date.new(2026, 5, 28),
+      pay_date: Date.new(2026, 6, 2)
+    )
+    create(
+      :payroll_item,
+      pay_period: practice_period,
+      company: practice,
+      employee: practice_emp,
+      employment_type: "hourly",
+      pay_rate: 25,
+      hours_worked: 80,
+      gross_pay: 2000,
+      fit_taxable_wages: 2000,
+      withholding_tax: 150,
+      tax_rule_snapshot: { "w4" => { "election_id" => practice_election.id } }
+    )
+
+    practice_summary = described_class.new(employee: practice_emp, as_of_pay_date: Date.new(2026, 6, 2)).call
+    expect(practice_summary.dig(:payroll_usage, :has_payroll_item)).to be(true)
+    expect(practice_summary.dig(:payroll_usage, :used_election_id)).to eq(practice_election.id)
+  end
+
+  it "notes when several payroll items on the same pay date used different elections and agrees when a snapshot names a missing election" do
+    election_a = employee.employee_w4_elections.create!(
+      company: company,
+      effective_on: Date.new(2026, 1, 15),
+      filing_status: "single",
+      w4_form_version: 2026,
+      w4_signed_on: Date.new(2026, 1, 10),
+      source: "staff",
+      reason: "Election A",
+      created_by: staff_user
+    )
+    election_b = employee.employee_w4_elections.create!(
+      company: company,
+      effective_on: Date.new(2026, 6, 1),
+      filing_status: "married",
+      w4_form_version: 2026,
+      w4_signed_on: Date.new(2026, 5, 25),
+      source: "staff",
+      reason: "Election B",
+      created_by: staff_user
+    )
+
+    regular_period = create(
+      :pay_period,
+      :committed,
+      company: company,
+      cycle: "regular",
+      run_purpose: "regular",
+      start_date: Date.new(2026, 6, 1),
+      end_date: Date.new(2026, 6, 14),
+      pay_date: Date.new(2026, 6, 19)
+    )
+    bonus_period = create(
+      :pay_period,
+      :committed,
+      company: company,
+      cycle: "regular",
+      run_purpose: "bonus",
+      start_date: Date.new(2026, 6, 1),
+      end_date: Date.new(2026, 6, 14),
+      pay_date: Date.new(2026, 6, 19)
+    )
+    create(
+      :payroll_item,
+      pay_period: regular_period,
+      company: company,
+      employee: employee,
+      employment_type: "hourly",
+      pay_rate: 25,
+      hours_worked: 80,
+      gross_pay: 2000,
+      fit_taxable_wages: 2000,
+      withholding_tax: 150,
+      tax_rule_snapshot: { "w4" => { "election_id" => election_b.id, "election_source" => "staff" } }
+    )
+    bonus_item = create(
+      :payroll_item,
+      pay_period: bonus_period,
+      company: company,
+      employee: employee,
+      employment_type: "hourly",
+      pay_rate: 25,
+      hours_worked: 0,
+      gross_pay: 500,
+      fit_taxable_wages: 500,
+      withholding_tax: 50,
+      tax_rule_snapshot: { "w4" => { "election_id" => election_a.id, "election_source" => "staff" } }
+    )
+
+    multi_summary = described_class.new(employee: employee, as_of_pay_date: Date.new(2026, 6, 19)).call
+    expect(multi_summary[:payroll_usage]).to include(
+      has_payroll_item: true,
+      other_runs_differ: true
+    )
+    expect(multi_summary.dig(:payroll_usage, :other_runs_note)).to include("Another payroll run on 2026-06-19 used a different W-4 election")
+    expect(multi_summary[:completeness_hints].pluck(:code)).to include("multiple_runs_different_elections")
+
+    # When both runs used the same election, no differing-runs note is emitted
+    bonus_item.update_column(:tax_rule_snapshot, { "w4" => { "election_id" => election_b.id, "election_source" => "staff" } })
+    same_summary = described_class.new(employee: employee, as_of_pay_date: Date.new(2026, 6, 19)).call
+    expect(same_summary[:payroll_usage]).to include(other_runs_differ: false, other_runs_note: nil)
+    expect(same_summary[:completeness_hints].pluck(:code)).not_to include("multiple_runs_different_elections")
+
+    # Snapshot naming an election ID no longer on record
+    missing_period = create(
+      :pay_period,
+      :committed,
+      company: company,
+      start_date: Date.new(2026, 7, 1),
+      end_date: Date.new(2026, 7, 14),
+      pay_date: Date.new(2026, 7, 17)
+    )
+    create(
+      :payroll_item,
+      pay_period: missing_period,
+      company: company,
+      employee: employee,
+      employment_type: "hourly",
+      pay_rate: 25,
+      hours_worked: 80,
+      gross_pay: 2000,
+      fit_taxable_wages: 2000,
+      withholding_tax: 150,
+      tax_rule_snapshot: { "w4" => { "election_id" => 999_999, "election_source" => "staff" } }
+    )
+
+    missing_summary = described_class.new(employee: employee, as_of_pay_date: Date.new(2026, 7, 17)).call
+    expect(missing_summary[:effective_election]).to be_nil
+    expect(missing_summary[:payroll_usage]).to include(
+      has_payroll_item: true,
+      election_id_recorded: true,
+      used_election_id: 999_999,
+      summary_label: "Payroll used election #999999 (no longer on record)"
+    )
+    expect(missing_summary[:completeness_hints].pluck(:code)).not_to include("no_election_for_pay_date", "payroll_used_default_withholding")
+  end
+
+  it "scopes client exempt flags to client-visible sources only and softens client possible-exempt wording" do
+    # Staff-only election notes, staff verification_note, and staff-only doc drive staff view only
+    staff_election = employee.employee_w4_elections.create!(
+      company: company,
+      effective_on: Date.new(2026, 1, 15),
+      filing_status: "single",
+      w4_form_version: 2026,
+      w4_signed_on: Date.new(2026, 1, 10),
+      w4_source_reference: "Staff internal binder note: EXEMPT",
+      source: "staff",
+      reason: "Staff entered exempt status",
+      created_by: staff_user
+    )
+    EmployeeVerificationItem.create!(
+      company: company,
+      employee: employee,
+      event_kind: "w4_change",
+      status: "verified",
+      source_actor: client_manager,
+      verified_by: staff_user,
+      verified_at: Time.utc(2026, 1, 16, 1),
+      verification_note: "Staff-only verification: exempt confirmed",
+      source_record: staff_election,
+      effective_on: staff_election.effective_on,
+      changed_fields: %w[filing_status]
+    )
+    ClientDocument.create!(
+      company: company,
+      employee: employee,
+      uploaded_by: staff_user,
+      title: "Staff-only 2026 W-4 Exempt Note",
+      category: "employee_onboarding",
+      file_name: "internal-exempt.pdf",
+      file_key: "synthetic/internal-exempt.pdf",
+      content_type: "application/pdf",
+      file_size: 1024,
+      visible_to_client: false
+    )
+
+    staff_view = described_class.new(employee: employee, as_of_pay_date: Date.new(2026, 6, 1), audience: :staff).call
+    client_view = described_class.new(employee: employee, as_of_pay_date: Date.new(2026, 6, 1), audience: :client).call
+
+    expect(staff_view[:exempt_renewal]).to include(flagged: true, election_id: staff_election.id)
+    expect(client_view[:exempt_renewal]).to include(flagged: false, status: "none")
+    expect(client_view.dig(:effective_election, :exempt_claim, :claimed)).to be(false)
+
+    # Client-entered election / client-visible doc DOES drive client view
+    client_emp = create(:employee, company: company, hire_date: Date.new(2026, 1, 1))
+    client_election = client_emp.employee_w4_elections.create!(
+      company: company,
+      effective_on: Date.new(2026, 2, 1),
+      filing_status: "single",
+      w4_form_version: 2026,
+      w4_signed_on: Date.new(2026, 1, 30),
+      source: "client_direct",
+      reason: "Entered by client",
+      created_by: client_manager
+    )
+    ClientDocument.create!(
+      company: company,
+      employee: client_emp,
+      uploaded_by: client_manager,
+      title: "2026 Signed W-4 Exempt",
+      category: "employee_onboarding",
+      file_name: "w4-exempt.pdf",
+      file_key: "synthetic/w4-exempt-client.pdf",
+      content_type: "application/pdf",
+      file_size: 1024,
+      visible_to_client: true
+    )
+    client_visible_view = described_class.new(employee: client_emp, as_of_pay_date: Date.new(2026, 6, 1), audience: :client).call
+    expect(client_visible_view[:exempt_renewal]).to include(flagged: true, election_id: client_election.id)
+
+    # Possible-exempt paycheck signal with $0 override softens client wording (no "override" phrasing)
+    signal_emp = create(:employee, company: company, hire_date: Date.new(2026, 1, 1))
+    period = create(
+      :pay_period,
+      :committed,
+      company: company,
+      start_date: Date.new(2026, 5, 1),
+      end_date: Date.new(2026, 5, 14),
+      pay_date: Date.new(2026, 5, 19)
+    )
+    create(
+      :payroll_item,
+      pay_period: period,
+      company: company,
+      employee: signal_emp,
+      employment_type: "hourly",
+      pay_rate: 25,
+      hours_worked: 80,
+      gross_pay: 2000,
+      fit_taxable_wages: 2000,
+      withholding_tax: 0,
+      withholding_tax_override: 0
+    )
+
+    staff_signal = described_class.new(employee: signal_emp, as_of_pay_date: Date.new(2026, 6, 1), audience: :staff).call
+    client_signal = described_class.new(employee: signal_emp, as_of_pay_date: Date.new(2026, 6, 1), audience: :client).call
+    expect(staff_signal.dig(:exempt_renewal, :notice)).to include("override")
+    expect(client_signal[:exempt_renewal]).to include(flagged: true, possible_exempt: true, status: "possible_exempt")
+    expect(client_signal.dig(:exempt_renewal, :notice)).not_to match(/override/i)
+    expect(client_signal.dig(:exempt_renewal, :notice)).to include("$0.00 federal income tax withheld")
+  end
+
   it "returns applicable false for 1099 contractors" do
     contractor = create(:employee, :contractor, company: company)
     summary = described_class.new(employee: contractor).call
