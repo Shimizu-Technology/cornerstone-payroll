@@ -42,6 +42,26 @@ describe('HrTaskCardSlot', () => {
     expect(screen.queryByRole('button', { name: /Update/ })).toBeNull();
   });
 
+  it.each([
+    { audience: 'staff', noteLabel: 'Note', submitLabel: 'Save status' },
+    { audience: 'client', noteLabel: 'Note (optional)', submitLabel: 'Mark done' },
+  ] as const)('shows the private identifier hint and a rejected note to $audience', async ({ audience, noteLabel, submitLabel }) => {
+    const error = 'Remove document numbers and Social Security numbers from the record';
+    vi.mocked(api.get).mockResolvedValue(checklist);
+    vi.mocked(api.patch).mockRejectedValue(new ApiError(error, 422));
+    const user = userEvent.setup();
+    render(<HrTaskCardSlot companyId={7} employeeId={9} audience={audience} />);
+
+    await user.click(await screen.findByRole('button', { name: 'Update Review onboarding paperwork' }));
+    const note = screen.getByRole('textbox', { name: noteLabel, description: "Don't record SSNs or document numbers" });
+    await user.type(note, '999-00-1234');
+    await user.click(screen.getByRole('button', { name: submitLabel }));
+
+    expect((await screen.findByRole('alert')).textContent).toContain(error);
+    expect(screen.getByText('Open')).toBeTruthy();
+    expect(screen.queryByText('Done', { selector: 'span' })).toBeNull();
+  });
+
   it('hides an empty closed checklist', async () => {
     vi.mocked(api.get).mockResolvedValue({ turned_off_at: '2026-11-29T18:00:00Z', tasks: [] });
     const { container } = render(<HrTaskCardSlot companyId={7} employeeId={9} audience="staff" />);

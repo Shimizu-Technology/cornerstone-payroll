@@ -1,4 +1,4 @@
-import { useEffect, useState, type FormEvent } from 'react';
+import { useEffect, useId, useState, type FormEvent } from 'react';
 import { Alert } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
@@ -109,6 +109,7 @@ function TaskRow({ task, staff, save, reload }: {
   save: (task: HrTask, status: string, note: string) => Promise<void>;
   reload: () => void;
 }) {
+  const noteHintId = useId();
   const [editing, setEditing] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
@@ -152,8 +153,9 @@ function TaskRow({ task, staff, save, reload }: {
         </label>}
         <label className="block text-sm font-medium">{staff ? 'Note' : 'Note (optional)'}
           <textarea className="mt-1 block w-full rounded-md border border-neutral-300 bg-white p-2 text-base"
-            name="note" rows={2} required={staff} maxLength={1000} />
+            name="note" rows={2} required={staff} maxLength={1000} aria-describedby={noteHintId} />
         </label>
+        <p id={noteHintId} className="text-sm text-neutral-600">Don't record SSNs or document numbers</p>
         {error && <div className="space-y-2">
           <Alert role="alert" tone="error">{error}</Alert>
           <Button type="button" variant="outline" onClick={reload}>Reload checklist</Button>

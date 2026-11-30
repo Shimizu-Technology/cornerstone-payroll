@@ -32,6 +32,7 @@ class HrTaskWriter
     raise Invalid, "Choose a completion status" unless EmployeeHrTask::STATUSES.excluding("open").include?(status)
     raise Invalid, "Enter a note of up to 1,000 characters" unless note.nil? || (note.is_a?(String) && note.length <= 1000)
     raise Invalid, "Enter a note for this change" if actor&.staff_member? && note.blank?
+    HrTaskEvidence.reject_identifiers!(note)
 
     EmployeeHrTask.transaction do
       company = Company.lock("FOR KEY SHARE").find(task.company_id)

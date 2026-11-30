@@ -107,6 +107,23 @@ RSpec.describe "Employee HR checklist access", type: :request do
     expect(task.reload.events.order(:id).pluck(:status, :actor_id)).to eq([ [ "open", nil ], [ "waived", staff.id ] ])
   end
 
+  it "rejects private identifiers in staff and client notes without saving a completion" do
+    task = seed
+    client_view!
+
+    expect do
+      update_task("admin", staff, task, note: "Fixture SSN 999-00-1234")
+      expect(response).to have_http_status(:unprocessable_entity)
+      expect(response.parsed_body.fetch("error")).to include("Remove document numbers and Social Security numbers")
+
+      update_task("client", manager, task, note: "Fixture passport number QA12345")
+      expect(response).to have_http_status(:unprocessable_entity)
+      expect(response.parsed_body.fetch("error")).to include("Remove document numbers and Social Security numbers")
+    end.not_to change(EmployeeHrTaskEvent, :count)
+
+    expect(task.reload).to have_attributes(status: "open", note: nil)
+  end
+
   it "denies wrong-company and wrong-employee IDs and employee-only logins" do
     task = seed
     client_view!
