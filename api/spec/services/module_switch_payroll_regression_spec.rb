@@ -68,6 +68,16 @@ RSpec.describe "Payroll with the module switches off", :portal_notifications do
             # PTO support is later. Insert a historical row to include its storage
             # in the off-state comparison without enabling any payroll PTO behavior.
             activations << CompanyModuleSwitch.create!(company: company, key: "hr.pto_handoff", turned_on_at: Time.current, turned_on_by: actor)
+            checklists = activations.find { |switch| switch.key == "hr.checklists" }
+            task = HrTaskWriter.seed!(employee: employee, task_key: "onboarding_paperwork", module_switch_id: checklists.id,
+              source_type: "employee_created", source_id: employee.id)
+            expect(task).to be_open
+            expect(ModuleSwitch::KEYS.all? { |key| ModuleSwitch.on?(company, key) }).to be(true)
+            CompanyModuleSwitch.transaction(requires_new: true) do
+              expect(run_payroll).to eq(baseline)
+              raise ActiveRecord::Rollback
+            end
+
             activations.reverse_each do |switch|
               ModuleSwitch.turn_off!(company, switch.key, actor: actor, expected_id: switch.id, reason: "Pause rollout")
             end
@@ -77,6 +87,7 @@ RSpec.describe "Payroll with the module switches off", :portal_notifications do
             expect(baseline.fetch(:liability_postings)).not_to be_empty
             expect(baseline.fetch(:legacy_notifications)).not_to be_empty
             expect(baseline.dig(:form_1099, :all_contractors)).not_to be_empty
+            expect(task.reload).to be_open
             expect(run_payroll).to eq(baseline)
           end
         end

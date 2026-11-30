@@ -29,6 +29,7 @@ vi.mock('@/contexts/CompanyContext', () => ({
 }));
 
 vi.mock('@/services/api', () => ({
+  default: { get: async () => undefined },
   apiClient: { get: apiMocks.appGet },
   employeesApi: {
     get: apiMocks.get,

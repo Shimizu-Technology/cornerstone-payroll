@@ -1,3 +1,4 @@
+import HrTaskCardSlot from '@/components/employees/HrTaskCardSlot';
 import { EmployeeTippedOccupations } from '@/components/employees/EmployeeTippedOccupations';
 import { EmployeeAppPanel } from '@/components/employee-app/EmployeeAppPanel';
 import { EmployeeContactCard } from '@/components/employees/EmployeeContactCard';
@@ -430,6 +431,9 @@ export function EmployeeWorkspace(): ReactElement {
               <EmployeeTippedOccupations key={`tipped-occupations:${companyId}:${employee.id}`} employeeId={employee.id} companyId={companyId} readOnly={readOnly} />
             )}
           </>
+        )}
+        {activeTab === 'pay-setup' && employee.company_id === companyId && employee.id === employeeId && (
+          <HrTaskCardSlot companyId={companyId} employeeId={employeeId} audience="staff" />
         )}
         {activeTab === 'pay-setup' && (
           <PaySetup

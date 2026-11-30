@@ -9,7 +9,16 @@ module Api
         before_action :enforce_high_impact_role_policy!
 
         def show
+          if params.key?(:catch_up_from)
+            return head :no_content if @module_company.practice_copy?
+
+            date = HrTaskSources.preview_date(params[:catch_up_from])
+            return render json: HrTaskSources.preview(@module_company.id, date)
+          end
+
           render_status
+        rescue ModuleSwitch::Invalid => error
+          render json: { error: error.message }, status: :unprocessable_entity
         end
 
         def update
@@ -96,6 +105,8 @@ module Api
           names = User.where(id: people).pluck(:id, :name).to_h
           missed = practice ? {} : missed_notifications
 
+          missed_tasks = !practice && histories.fetch(HrTaskSources::KEY).any? ? HrTaskSources.missed_while_on(@module_company.id) : 0
+
           render json: {
             practice_copy: practice,
             guam_today: PayrollBusinessClock.today.iso8601,
@@ -107,6 +118,7 @@ module Api
                 required_checks: ModuleSwitch::CHECKS.fetch(key, {}),
                 activation_blocker: ("PTO handoff requires an effective payroll PTO setting." if key == "hr.pto_handoff"),
                 missed_notifications: missed.fetch(key, 0),
+                missed_task_sources: (missed_tasks if key == HrTaskSources::KEY),
                 history: rows.flat_map { |row| changes_for(row, names) }.first(5)
               }
             end

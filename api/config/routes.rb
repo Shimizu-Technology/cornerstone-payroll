@@ -132,6 +132,7 @@ Rails.application.routes.draw do
             post :rehire
           end
           resources :document_requirements, only: :index, controller: :employee_document_requirements
+          resources :hr_tasks, only: [ :index, :update ], controller: :employee_hr_tasks
         end
         resources :verification_items, only: [ :index ], controller: :verification_items do
           post :respond, on: :member
@@ -500,6 +501,7 @@ Rails.application.routes.draw do
           resources :retirement_elections, only: [ :index, :create ], controller: :employee_retirement_elections
           resources :retirement_year_inputs, only: [ :index, :create ], controller: :employee_retirement_year_inputs
           resources :document_requirements, only: [ :index, :update ], controller: :employee_document_requirements
+          resources :hr_tasks, only: [ :index, :update ], controller: :employee_hr_tasks
           resources :notes, only: [ :index, :create ], controller: :employee_notes do
             member do
               patch :hide

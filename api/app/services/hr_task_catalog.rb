@@ -1,3 +1,5 @@
+# frozen_string_literal: true
+
 class HrTaskCatalog
   Definition = Data.define(:label, :owner_party, :lifecycle_kind, :switch_key)
 

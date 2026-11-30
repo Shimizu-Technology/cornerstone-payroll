@@ -8,9 +8,17 @@ class CompanyModuleSwitch < ApplicationRecord
   validates :key, inclusion: { in: ModuleSwitch::KEYS }
   validates :turned_on_at, presence: true
 
+  after_create_commit :enqueue_hr_catch_up, if: -> { key == HrTaskSources::KEY && catch_up_from? }
+
   scope :open, -> { where(turned_off_at: nil) }
 
   def open?
     turned_off_at.nil?
+  end
+
+  private
+
+  def enqueue_hr_catch_up
+    HrTaskSources.enqueue_catch_up(self)
   end
 end
