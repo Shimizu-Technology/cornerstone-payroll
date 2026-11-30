@@ -34,14 +34,50 @@ RSpec.describe "Module switch concurrency", :postgres_concurrency, :portal_notif
     TenantScope.as_system(reason: "Remove switch concurrency fixtures") do
       pool.with_connection do |connection|
         connection.transaction do
-          if @hr_employee
-            task_ids = EmployeeHrTask.where(employee: @hr_employee).select(:id)
+          EmployeeI9Record.where(company: @company).delete_all
+          task_ids = EmployeeHrTask.where(company: @company).select(:id)
+          if task_ids.exists?
             connection.execute("ALTER TABLE employee_hr_task_events DISABLE TRIGGER employee_hr_task_events_append_only")
             EmployeeHrTaskEvent.where(employee_hr_task_id: task_ids).delete_all
             connection.execute("ALTER TABLE employee_hr_task_events ENABLE TRIGGER employee_hr_task_events_append_only")
-            EmployeeHrTask.where(employee: @hr_employee).delete_all
-            EmployeeStatusEvent.where(employee: @hr_employee).delete_all
-            @hr_employee.destroy!
+            EmployeeHrTask.where(company: @company).delete_all
+          end
+          if EmployeeCredential.where(company: @company).exists?
+            connection.execute("ALTER TABLE employee_credentials DISABLE TRIGGER employee_credentials_history_integrity")
+            EmployeeCredential.where(company: @company).delete_all
+            connection.execute("ALTER TABLE employee_credentials ENABLE TRIGGER employee_credentials_history_integrity")
+          end
+          if CompanyCredentialType.where(company: @company).exists?
+            connection.execute("ALTER TABLE company_credential_types DISABLE TRIGGER company_credential_types_retention")
+            CompanyCredentialType.where(company: @company).delete_all
+            connection.execute("ALTER TABLE company_credential_types ENABLE TRIGGER company_credential_types_retention")
+          end
+          import_ids = TimeTrackingImport.where(company_id: @company.id).select(:id)
+          if import_ids.exists?
+            AirePayrollEntryAcknowledgement.where(time_tracking_import_id: import_ids).delete_all
+          end
+          if TimeTrackingEntryAllocation.where(company_id: @company.id).exists?
+            connection.execute("ALTER TABLE time_tracking_entry_allocations DISABLE TRIGGER source_earning_capture_immutable")
+            TimeTrackingEntryAllocation.where(company_id: @company.id).delete_all
+            connection.execute("ALTER TABLE time_tracking_entry_allocations ENABLE TRIGGER source_earning_capture_immutable")
+          end
+          TimeTrackingLateHoursRun.where(company_id: @company.id).delete_all
+          TimeTrackingImport.where(company_id: @company.id).delete_all
+          PayrollItem.where(company_id: @company.id).delete_all
+          AirePayrollCalendarPeriod.where(company_id: @company.id).delete_all
+          PayPeriod.where(company_id: @company.id).delete_all
+          TimeTrackingEmployeeMapping.where(company_id: @company.id).delete_all
+          TimeTrackingSource.where(company_id: @company.id).delete_all
+          CompanyWorkweek.where(company_id: @company.id).delete_all
+          EmployeeStatusEvent.where(company_id: @company.id).delete_all
+          emp_ids = Employee.where(company: @company).select(:id)
+          if emp_ids.exists?
+            EmployeeWageRateVersion.where(employee_id: emp_ids).delete_all
+            EmployeeWageRate.where(employee_id: emp_ids).delete_all
+            EmployeeCompensationChange.where(employee_id: emp_ids).delete_all
+            EmployeeWorkProfile.where(employee_id: emp_ids).delete_all
+            EmployeePayrollField.where(employee_id: emp_ids).delete_all
+            Employee.where(company: @company).delete_all
           end
           CompanyHrTaskOption.where(company: @company).delete_all
           PortalNotificationEvent.where(company: @company).delete_all
@@ -190,6 +226,36 @@ RSpec.describe "Module switch concurrency", :postgres_concurrency, :portal_notif
     end
   ensure
     2.times { release << true } if release
+  end
+
+  it "seeds one I-9 record and one task per kind across concurrent family deliveries" do
+    family_ids = in_company do
+      i9 = ModuleSwitch.turn_on!(@company, "hr.i9_dates", actor: @actor, expected_id: nil)
+      report = ModuleSwitch.turn_on!(@company, "hr.new_hire_report", actor: @actor, expected_id: nil, checks: { "submitter" => "Client" })
+      @hr_employee = create(:employee, company: @company, department: nil, skip_initial_compensation_history: true)
+      { i9.key => i9.id, report.key => report.id }
+    end
+    ready, release = Array.new(2) { Queue.new }
+    attempts = Array.new(2) do
+      thread = Thread.new do
+        ready << true
+        pop(release)
+        SeedHrTasksJob.perform_now(@company.id, @activation.id, "employee_created", @hr_employee.id, family_ids)
+      end
+      @workers << thread
+      thread
+    end
+    attempts.size.times { pop(ready) }
+    attempts.size.times { release << true }
+    attempts.each { |thread| outcome(thread) }
+    in_company do
+      expect(EmployeeI9Record.where(employee: @hr_employee).count).to eq(1)
+      tasks = EmployeeHrTask.where(employee: @hr_employee)
+      expect(tasks.pluck(:task_key)).to match_array(%w[onboarding_paperwork i9_section_1 i9_section_2 csed_new_hire_report])
+      expect(tasks.map { |task| task.events.pluck(:status) }).to all(eq([ "open" ]))
+    end
+  ensure
+    attempts&.size.to_i.times { release << true }
   end
 
   def seed_onboarding_task
@@ -428,5 +494,356 @@ RSpec.describe "Module switch concurrency", :postgres_concurrency, :portal_notif
       commit << true
       release << true
     end
+  end
+
+  it "avoids deadlock between ReminderRunner and parent switch-off when client_view has a lower id than credentials" do
+    today = Date.new(2026, 12, 10)
+    in_company do
+      # Inverted child-id order: client_view is created BEFORE credentials (client_view.id < credentials.id).
+      cred_type = EmployeeCredentials::Manager.create_type!(
+        company: @company, actor: @actor, attrs: { name: "DPHSS Health Certificate", reminder_days: [ 7 ] }
+      )
+      @cv_switch = ModuleSwitch.turn_on!(@company, "hr.checklists.client_view", actor: @actor, expected_id: nil,
+        checks: { "staff_script" => "Passed" })
+      @cred_switch = ModuleSwitch.turn_on!(@company, "hr.credentials", actor: @actor, expected_id: nil)
+      expect(@cv_switch.id).to be < @cred_switch.id
+
+      @hr_employee = create(:employee, company: @company, department: nil, skip_initial_compensation_history: true)
+      EmployeeCredentials::Manager.record!(
+        employee: @hr_employee, actor: @actor,
+        attrs: { company_credential_type_id: cred_type.id, issued_on: today - 358, expires_on: today + 7 }
+      )
+    end
+
+    # Direction 1: ReminderRunner holds parent+child locks first; parent turn_off! waits cleanly without deadlock.
+    locked, release, closing = Array.new(3) { Queue.new }
+    paused = false
+    allow(EmployeeCredentials::ReminderRunner).to receive(:notified_expired_credential_ids).and_wrap_original do |method, *args, **kwargs|
+      unless paused
+        paused = true
+        locked << pg_pid
+        pop(release)
+      end
+      method.call(*args, **kwargs)
+    end
+
+    runner = worker { EmployeeCredentials::ReminderRunner.run_for_company!(@company.id, today: today, now: now) }
+    runner_pid = pop(locked)
+    closer = worker { closing << pg_pid; turn_off }
+    wait_until_blocked(pop(closing), runner_pid)
+    release << true
+
+    expect(outcome(runner)).to include(due_count: 1, notified: true)
+    expect(outcome(closer)).not_to be_open
+    in_company do
+      expect(@cv_switch.reload).not_to be_open
+      expect(@cred_switch.reload).not_to be_open
+    end
+
+    # Direction 2: Re-open in inverted order; parent turn_off! locks parent first, ReminderRunner waits on parent and skips cleanly.
+    in_company do
+      @activation = ModuleSwitch.turn_on!(@company, key, actor: @actor, expected_id: @activation.id)
+      @cv_switch = ModuleSwitch.turn_on!(@company, "hr.checklists.client_view", actor: @actor, expected_id: @cv_switch.id,
+        checks: { "staff_script" => "Passed again" })
+      @cred_switch = ModuleSwitch.turn_on!(@company, "hr.credentials", actor: @actor, expected_id: @cred_switch.id)
+      expect(@cv_switch.id).to be < @cred_switch.id
+    end
+
+    allow(EmployeeCredentials::ReminderRunner).to receive(:notified_expired_credential_ids).and_call_original
+    closer_locked, release_closer, runner_started = Array.new(3) { Queue.new }
+    allow(ModuleSwitch).to receive(:close!).and_wrap_original do |method, activation, *rest|
+      if activation.id == @activation.id
+        closer_locked << pg_pid
+        pop(release_closer)
+      end
+      method.call(activation, *rest)
+    end
+
+    closer2 = worker { turn_off }
+    closer2_pid = pop(closer_locked)
+    runner2 = worker do
+      runner_started << pg_pid
+      EmployeeCredentials::ReminderRunner.run_for_company!(@company.id, today: today + 1, now: now)
+    end
+    wait_until_blocked(pop(runner_started), closer2_pid)
+    release_closer << true
+
+    expect(outcome(closer2)).not_to be_open
+    expect(outcome(runner2)).to eq(tasks_seeded: 0, due_count: 0, notified: false)
+  ensure
+    release << true
+    release_closer << true if defined?(release_closer) && release_closer
+  end
+
+  it "avoids deadlock when credential termination reconciliation and ReminderRunner run concurrently with a late-hours payroll import holding employee B before employee A" do
+    today = PayrollBusinessClock.today
+    ensure_verified_test_tax_years(2026)
+
+    setup = in_company do
+      @actor.update!(role: "admin")
+      source = create(:time_tracking_source, company: @company, source_type: "aire_services")
+      workweek = CompanyWorkweek.create!(
+        company: @company, starts_on_weekday: 0, starts_at_minutes: 0,
+        timezone: "Pacific/Guam", source: "operator_confirmed", confirmation_status: "confirmed",
+        confirmed_by: @actor, confirmed_at: now, effective_on: "2020-01-01", notes: "Concurrency test workweek"
+      )
+      period = create(:pay_period, company: @company, company_workweek: workweek,
+        start_date: "2026-10-01", end_date: "2026-10-15", pay_date: "2026-10-20")
+      create(:aire_payroll_calendar_period, company: @company, time_tracking_source: source, pay_period: period)
+
+      emp_a = create(:employee, company: @company, department: nil, pay_rate: 25, employment_type: "hourly",
+        hire_date: Date.new(2026, 1, 1))
+      emp_b = create(:employee, company: @company, department: nil, pay_rate: 25, employment_type: "hourly",
+        hire_date: Date.new(2026, 1, 1))
+      expect(emp_a.id).to be < emp_b.id
+
+      create(:employee_wage_rate, employee: emp_a, label: "Flight Hours", rate: 25, is_primary: true)
+      create(:employee_wage_rate, employee: emp_b, label: "Flight Hours", rate: 25, is_primary: true)
+      uuid_a = SecureRandom.uuid
+      uuid_b = SecureRandom.uuid
+      TimeTrackingEmployeeMapping.create!(company: @company, time_tracking_source: source,
+        employee: emp_a, source_user_id: "101", source_user_uuid: uuid_a)
+      TimeTrackingEmployeeMapping.create!(company: @company, time_tracking_source: source,
+        employee: emp_b, source_user_id: "102", source_user_uuid: uuid_b)
+
+      cred_type = EmployeeCredentials::Manager.create_type!(
+        company: @company, actor: @actor, attrs: { name: "DPHSS Health Certificate", reminder_days: [ 30, 7, 0 ] }
+      )
+      cred_v1 = ModuleSwitch.turn_on!(@company, "hr.credentials", actor: @actor, expected_id: nil)
+      stale_a = EmployeeCredentials::Manager.record!(
+        employee: emp_a, actor: @actor,
+        attrs: { company_credential_type_id: cred_type.id, issued_on: today - 200, expires_on: today + 7 }
+      )
+      stale_b = EmployeeCredentials::Manager.record!(
+        employee: emp_b, actor: @actor,
+        attrs: { company_credential_type_id: cred_type.id, issued_on: today - 200, expires_on: today + 7 }
+      )
+
+      # Off-gap termination + rehire for both employees leaves two stale pre-termination credentials.
+      ModuleSwitch.turn_off!(@company, "hr.credentials", actor: @actor, expected_id: cred_v1.id, reason: "Off-gap window")
+      [ emp_a, emp_b ].each do |emp|
+        EmployeeStatusTransitionService.terminate!(
+          employee: emp, actor: @actor,
+          attributes: { effective_date: today - 3, reason_category: "voluntary" }
+        )
+        EmployeeStatusTransitionService.reactivate!(
+          employee: emp.reload, actor: @actor,
+          attributes: { effective_date: today - 2 }
+        )
+      end
+      cred_v2 = ModuleSwitch.turn_on!(@company, "hr.credentials", actor: @actor, expected_id: cred_v1.id)
+
+      {
+        source: source, period: period, emp_a: emp_a, emp_b: emp_b,
+        uuid_a: uuid_a, uuid_b: uuid_b, cred_v2: cred_v2, cred_type: cred_type,
+        stale_a: stale_a, stale_b: stale_b
+      }
+    end
+
+    # Selected cases sort by case UUID so LateHoursRunService locks emp_b FIRST and emp_a SECOND.
+    case_b_id = "00000000-0000-4000-8000-000000000001"
+    case_a_id = "ffffffff-ffff-4fff-8fff-ffffffffffff"
+    base_line = build_aire_batch_payload.fetch("employees").first.fetch("adjustments").first.merge(
+      "source_kind" => "carryover", "source_time_entry_version" => 3, "total_hours" => 4, "regular_hours" => 4
+    )
+    line_b = base_line.merge("source_time_entry_id" => "5001")
+    line_a = base_line.merge("source_time_entry_id" => "5002")
+
+    build_late_hours_client = lambda do |batch_id:|
+      client_double = instance_double(TimeTracking::Client)
+      review_payload = {
+        "period_version" => 5,
+        "cases" => [
+          {
+            "id" => case_b_id, "version" => 2,
+            "employee" => { "payroll_integration_id" => setup[:uuid_b], "source_user_id" => "102", "name" => "Worker B" },
+            "reason" => "approved_after_cutoff", "adjustments" => [ line_b ],
+            "total_hours" => 4, "regular_hours" => 4, "overtime_hours" => 0
+          },
+          {
+            "id" => case_a_id, "version" => 2,
+            "employee" => { "payroll_integration_id" => setup[:uuid_a], "source_user_id" => "101", "name" => "Worker A" },
+            "reason" => "approved_after_cutoff", "adjustments" => [ line_a ],
+            "total_hours" => 4, "regular_hours" => 4, "overtime_hours" => 0
+          }
+        ]
+      }
+      allow(client_double).to receive(:payroll_cockpit_late_hours).and_return(review_payload)
+      allow(client_double).to receive(:create_payroll_late_hours) do |**request|
+        payload = build_aire_batch_payload(batch_id: batch_id)
+        payload.merge!("purpose" => "supplemental", "target_external_pay_period_id" => request.fetch(:target_external_pay_period_id), "exclusions" => [])
+        template_emp = payload["employees"].first
+        payload["employees"] = [
+          template_emp.merge("source_user_id" => "102", "source_user_uuid" => setup[:uuid_b], "display_name" => "Worker B",
+            "adjustments" => [ line_b ], "total_hours" => 4, "regular_hours" => 4),
+          template_emp.merge("source_user_id" => "101", "source_user_uuid" => setup[:uuid_a], "display_name" => "Worker A",
+            "adjustments" => [ line_a ], "total_hours" => 4, "regular_hours" => 4)
+        ]
+        payload["summary"].merge!("employee_count" => 2, "adjustment_count" => 2, "total_hours" => 8, "regular_hours" => 8,
+          "exclusion_count" => 0, "current_count" => 0, "carryover_count" => 2)
+        payload["issues"]["pending_approval_count"] = 0
+        payload["export"]["checksum"] = TimeTracking::CanonicalPayload.checksum(payload.except("export"))
+        { "payroll_batch" => payload }
+      end
+      client_double
+    end
+
+    allow_any_instance_of(TimeTrackingSource).to receive(:historical_reconciliation_complete?).and_return(true)
+    allow(TimeTracking::Client).to receive(:for_payroll_actor).and_return(build_late_hours_client.call(batch_id: "AIRE-LATE-CONC-1"))
+
+    # Pause LateHoursRunService right after it locks employee B (and before it locks employee A).
+    b_locked, release_b, reconciler_started = Array.new(3) { Queue.new }
+    paused_on_b = false
+    allow(Employee).to receive(:lock).and_wrap_original do |method, *args|
+      relation = method.call(*args)
+      allow(relation).to receive(:find_by).and_wrap_original do |find_method, **find_kwargs|
+        record = find_method.call(**find_kwargs)
+        if !paused_on_b && find_kwargs[:id] == setup[:emp_b].id
+          paused_on_b = true
+          b_locked << pg_pid
+          pop(release_b)
+        end
+        record
+      end
+      relation
+    end
+
+    late_hours_worker = worker do
+      service = TimeTracking::LateHoursRunService.new(
+        pay_period: setup[:period], source: setup[:source], actor: @actor
+      )
+      service.create!(
+        command_id: SecureRandom.uuid,
+        cases: [ { "id" => case_b_id, "version" => 2 }, { "id" => case_a_id, "version" => 2 } ],
+        pay_date: "2026-10-24",
+        expected_version: 5
+      )
+    end
+
+    payroll_pid = pop(b_locked)
+
+    # Re-enable reconciliation processes emp_a in its own short transaction (releasing emp_a),
+    # then blocks cleanly on emp_b without holding emp_a's lock.
+    reconciler_worker = worker do
+      reconciler_started << pg_pid
+      EmployeeCredentials::Manager.deactivate_for_termination_event!(
+        company_id: @company.id,
+        module_switch_id: setup[:cred_v2].id
+      )
+    end
+
+    wait_until_blocked(pop(reconciler_started), payroll_pid)
+    release_b << true
+
+    late_run = outcome(late_hours_worker)
+    deactivated_count = outcome(reconciler_worker)
+
+    expect(late_run.state).to eq("applied")
+    expect(late_run.applied_at).to be_present
+    expect(deactivated_count).to eq(2)
+    in_company do
+      expect(late_run.adjustment_pay_period.payroll_items.pluck(:employee_id)).to contain_exactly(setup[:emp_a].id, setup[:emp_b].id)
+      expect(setup[:stale_a].reload.state).to eq("inactive")
+      expect(setup[:stale_b].reload.state).to eq("inactive")
+    end
+
+    # Also verify ReminderRunner (reconciliation + per-credential task seeding) never deadlocks with LateHoursRunService.
+    in_company do
+      @fresh_a = EmployeeCredentials::Manager.record!(
+        employee: setup[:emp_a], actor: @actor,
+        attrs: { company_credential_type_id: setup[:cred_type].id, issued_on: today - 1, expires_on: today + 7 }
+      )
+      @fresh_b = EmployeeCredentials::Manager.record!(
+        employee: setup[:emp_b], actor: @actor,
+        attrs: { company_credential_type_id: setup[:cred_type].id, issued_on: today - 1, expires_on: today + 7 }
+      )
+    end
+
+    line_b2 = base_line.merge("source_time_entry_id" => "6001")
+    line_a2 = base_line.merge("source_time_entry_id" => "6002")
+    case_b2_id = "00000000-0000-4000-8000-000000000002"
+    case_a2_id = "ffffffff-ffff-4fff-8fff-fffffffffffe"
+    client2 = instance_double(TimeTracking::Client)
+    allow(client2).to receive(:payroll_cockpit_late_hours).and_return(
+      "period_version" => 6,
+      "cases" => [
+        {
+          "id" => case_b2_id, "version" => 2,
+          "employee" => { "payroll_integration_id" => setup[:uuid_b], "source_user_id" => "102", "name" => "Worker B" },
+          "reason" => "approved_after_cutoff", "adjustments" => [ line_b2 ],
+          "total_hours" => 4, "regular_hours" => 4, "overtime_hours" => 0
+        },
+        {
+          "id" => case_a2_id, "version" => 2,
+          "employee" => { "payroll_integration_id" => setup[:uuid_a], "source_user_id" => "101", "name" => "Worker A" },
+          "reason" => "approved_after_cutoff", "adjustments" => [ line_a2 ],
+          "total_hours" => 4, "regular_hours" => 4, "overtime_hours" => 0
+        }
+      ]
+    )
+    allow(client2).to receive(:create_payroll_late_hours) do |**request|
+      payload = build_aire_batch_payload(batch_id: "AIRE-LATE-CONC-2")
+      payload.merge!("purpose" => "supplemental", "target_external_pay_period_id" => request.fetch(:target_external_pay_period_id), "exclusions" => [])
+      template_emp = payload["employees"].first
+      payload["employees"] = [
+        template_emp.merge("source_user_id" => "102", "source_user_uuid" => setup[:uuid_b], "display_name" => "Worker B",
+          "adjustments" => [ line_b2 ], "total_hours" => 4, "regular_hours" => 4),
+        template_emp.merge("source_user_id" => "101", "source_user_uuid" => setup[:uuid_a], "display_name" => "Worker A",
+          "adjustments" => [ line_a2 ], "total_hours" => 4, "regular_hours" => 4)
+      ]
+      payload["summary"].merge!("employee_count" => 2, "adjustment_count" => 2, "total_hours" => 8, "regular_hours" => 8,
+        "exclusion_count" => 0, "current_count" => 0, "carryover_count" => 2)
+      payload["issues"]["pending_approval_count"] = 0
+      payload["export"]["checksum"] = TimeTracking::CanonicalPayload.checksum(payload.except("export"))
+      { "payroll_batch" => payload }
+    end
+    allow(TimeTracking::Client).to receive(:for_payroll_actor).and_return(client2)
+
+    b_locked2, release_b2, runner_started2 = Array.new(3) { Queue.new }
+    paused_on_b2 = false
+    allow(Employee).to receive(:lock).and_wrap_original do |method, *args|
+      relation = method.call(*args)
+      allow(relation).to receive(:find_by).and_wrap_original do |find_method, **find_kwargs|
+        record = find_method.call(**find_kwargs)
+        if !paused_on_b2 && find_kwargs[:id] == setup[:emp_b].id
+          paused_on_b2 = true
+          b_locked2 << pg_pid
+          pop(release_b2)
+        end
+        record
+      end
+      relation
+    end
+
+    late_hours_worker2 = worker do
+      service = TimeTracking::LateHoursRunService.new(
+        pay_period: setup[:period], source: setup[:source], actor: @actor
+      )
+      service.create!(
+        command_id: SecureRandom.uuid,
+        cases: [ { "id" => case_b2_id, "version" => 2 }, { "id" => case_a2_id, "version" => 2 } ],
+        pay_date: "2026-10-25",
+        expected_version: 6
+      )
+    end
+
+    payroll_pid2 = pop(b_locked2)
+    reminder_worker = worker do
+      runner_started2 << pg_pid
+      EmployeeCredentials::ReminderRunner.run_for_company!(@company.id, today: today, now: now)
+    end
+
+    wait_until_blocked(pop(runner_started2), payroll_pid2)
+    release_b2 << true
+
+    late_run2 = outcome(late_hours_worker2)
+    reminder_result = outcome(reminder_worker)
+
+    expect(late_run2.state).to eq("applied")
+    expect(late_run2.applied_at).to be_present
+    expect(reminder_result).to include(tasks_seeded: 2, due_count: 2, notified: true)
+  ensure
+    release_b << true if defined?(release_b) && release_b
+    release_b2 << true if defined?(release_b2) && release_b2
   end
 end
