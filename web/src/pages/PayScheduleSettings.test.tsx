@@ -162,6 +162,27 @@ describe('pay schedule effective configuration access', () => {
   });
 
 
+  it('rejects a retained same-day AIRE payday and clamps a newly entered zero to two days', async () => {
+    const current = structuredClone(retainedSettings);
+    current.pay_schedule_settings.aire_connected = true;
+    current.pay_schedule_settings.pay_schedule.pay_date_offset_days = 0;
+    mocks.get.mockResolvedValue(current);
+    await openPage();
+
+    expect(screen.getByText(/Enter 2–7 calendar days/)).toBeTruthy();
+    const save = screen.getByRole('button', { name: 'Confirm & save schedule' });
+    fireEvent.click(save);
+    expect(await screen.findByText('Choose between 2 and 7 calendar days after the period ends.')).toBeTruthy();
+    expect(mocks.update).not.toHaveBeenCalled();
+
+    change('Days after period end', '3');
+    change('Days after period end', '0');
+    fireEvent.click(save);
+    await waitFor(() => expect(mocks.update).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      pay_schedule: expect.objectContaining({ pay_date_offset_days: 2 }),
+    })));
+  });
+
   it('switches a legacy AIRE schedule to a lock after period end and permits a reasoned super-admin exception', async () => {
     mocks.isSuperAdmin = true;
     const current = structuredClone(retainedSettings);

@@ -8,6 +8,7 @@ class CompanyPaySchedule < ApplicationRecord
   CONFIRMATION_STATUSES = %w[confirmed needs_confirmation].freeze
   MAX_PAY_DATE_OFFSET_DAYS = 7
   MIN_AIRE_PAY_DATE_OFFSET_DAYS = 2
+  AIRE_PAY_DATE_OFFSET_ERROR = "AIRE needs payday at least two days after period end to allow an overnight time-tracking lock before payday."
   MAX_EXCEPTION_OFFSET_DAYS = 31
   PAYROLL_CUTOFF_DAYS_BEFORE = 7
   TIME_TRACKING_CUTOFF_RULES = %w[before_pay_date after_previous_regular_payday].freeze
@@ -39,6 +40,7 @@ class CompanyPaySchedule < ApplicationRecord
   validate :automatic_period_rule_has_weekday
   validate :biweekly_rule_has_aligned_anchor
   validate :automatic_pay_date_rule_has_offset
+  validate :aire_pay_date_offset_is_supported
   validate :new_pay_date_configuration_is_supported
   validate :fixed_semimonthly_paydays_require_semimonthly_periods
 
@@ -79,6 +81,15 @@ class CompanyPaySchedule < ApplicationRecord
   end
 
   private
+
+  def aire_pay_date_offset_is_supported
+    return unless pay_date_rule == "days_after_period_end" && pay_date_offset_days &&
+      pay_date_offset_days < MIN_AIRE_PAY_DATE_OFFSET_DAYS
+    return unless new_record? || will_save_change_to_pay_date_rule? || will_save_change_to_pay_date_offset_days? || will_save_change_to_company_id?
+    return unless company && company.time_tracking_sources.active.exists?(source_type: "aire_services")
+
+    errors.add(:pay_date_offset_days, AIRE_PAY_DATE_OFFSET_ERROR)
+  end
 
   def new_pay_date_configuration_is_supported
     if pay_date_rule == "semimonthly_15th_and_month_end" && (new_record? || will_save_change_to_pay_date_rule?)

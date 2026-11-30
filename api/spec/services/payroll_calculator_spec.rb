@@ -10,6 +10,52 @@ RSpec.describe PayrollCalculator do
   let(:pay_period) { create(:pay_period, company: company, pay_date: Date.new(2024, 1, 19)) }
   let(:payroll_item) { create(:payroll_item, employee: employee, pay_period: pay_period) }
 
+  describe "pre-tax payroll field posting" do
+    let(:attributes) do
+      { payroll_item: payroll_item, label: "Medical Premium", kind: "deduction",
+        tax_treatment: "pre_tax_deduction", category: "insurance", amount: 10,
+        source: "manual", employee_paid: true, active: true }
+    end
+    let(:mirror_name) { "Payroll Field: Medical Premium (Pre Tax)" }
+
+    it "raises before creating a mirror for a saved entry without a legacy definition" do
+      persist_legacy_configuration(PayrollItemFieldEntry, **attributes)
+
+      expect { described_class.for(employee, payroll_item.reload).calculate }
+        .to raise_error(ArgumentError, /Medical Premium: Only retirement deductions/)
+      expect(company.deduction_types.exists?(name: mirror_name)).to be(false)
+      expect(payroll_item.payroll_item_deductions).to be_empty
+    end
+
+    it "reuses a legacy mirror for an entry whose definition was removed" do
+      persist_legacy_configuration(PayrollItemFieldEntry, **attributes)
+      mirror = persist_legacy_configuration(DeductionType, company: company, name: mirror_name,
+        category: "pre_tax", sub_category: "insurance")
+
+      expect { described_class.for(employee, payroll_item.reload).calculate }.not_to change(DeductionType, :count)
+      expect(payroll_item.payroll_item_deductions.find { |row| row.deduction_type_id == mirror.id }).to have_attributes(amount: 10)
+    end
+
+    it "posts a legacy pre-tax benefit and reuses its mirror with the same payroll amounts" do
+      field = persist_legacy_configuration(PayrollFieldDefinition, company: company,
+        name: "Medical Premium", kind: "deduction", tax_treatment: "pre_tax_deduction",
+        category: "insurance", active: true)
+      payroll_item.payroll_item_field_entries.create!(**attributes, payroll_field_definition: field)
+
+      described_class.for(employee, payroll_item.reload).calculate
+      payroll_item.save!
+
+      mirror = company.deduction_types.find_by!(name: mirror_name)
+      expect(mirror).to have_attributes(category: "pre_tax", sub_category: "insurance")
+      expect(payroll_item.payroll_item_deductions.find_by!(deduction_type_id: mirror.id)).to have_attributes(amount: 10)
+      totals = payroll_item.attributes.slice("fit_taxable_wages", "withholding_tax", "social_security_tax",
+        "medicare_tax", "total_deductions", "net_pay")
+
+      expect { described_class.for(employee, payroll_item.reload).calculate }.not_to change(DeductionType, :count)
+      expect(payroll_item.attributes.slice(*totals.keys)).to eq(totals)
+    end
+  end
+
   it "calculates identical payroll amounts before reading wage warnings and after recording a review" do
     pay_period.update!(pay_date: pay_period.end_date + 8.days)
     payroll_item.update!(pay_rate: 9.24, reported_tips: 100)

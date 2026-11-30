@@ -91,7 +91,7 @@ class CompanyPayScheduleChangeService
 
     offset = @schedule_attributes[:pay_date_offset_days].to_i
     if offset < CompanyPaySchedule::MIN_AIRE_PAY_DATE_OFFSET_DAYS
-      raise ChangeError, "AIRE needs payday at least two days after period end to allow an overnight time-tracking lock before payday."
+      raise ChangeError, CompanyPaySchedule::AIRE_PAY_DATE_OFFSET_ERROR
     end
     return if @schedule_attributes[:time_tracking_cutoff_rule] == "after_previous_regular_payday"
     return if @schedule_attributes.fetch(:time_tracking_cutoff_days, 7).to_i.between?(1, offset - 1)
