@@ -57,6 +57,19 @@ RSpec.describe QuarterlyComplianceOfficialForms::ScheduleB do
       ])
     end
   end
+  it "rejects filing output when edited liabilities move to a date without wages or do not tie to line 12" do
+    report = {
+      meta: { year: 2026, quarter: 4 },
+      federal_941: { deposit_schedule: { line16_box: 3, daily_liabilities: [ { pay_date: "2026-12-10", amount: 5000 } ] } }
+    }
+    [
+      [ { pay_date: "2026-12-11", amount: 5000 }, /actual wage-paid dates/ ],
+      [ { pay_date: "2026-12-10", amount: 4999 }, /total Form 941 line 12/ ]
+    ].each do |row, message|
+      pdf = described_class.new(report: report, fields: { daily_liabilities: [ row ] })
+      expect { pdf.ensure_tied_out!(5000) }.to raise_error(ReportValidationError, message)
+    end
+  end
 end
 
 RSpec.describe QuarterlyComplianceOfficialForms::W1 do

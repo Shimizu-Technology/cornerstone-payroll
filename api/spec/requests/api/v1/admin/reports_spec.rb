@@ -730,6 +730,10 @@ RSpec.describe "Api::V1::Admin::Reports", type: :request do
       } }
       expect(response).to have_http_status(:ok)
       expect(response.parsed_body.fetch("task")).to include("status" => "ready_to_file", "due_date" => "2027-02-02", "reviewed_by" => admin_user.name)
+
+      patch endpoint, params: { task: { notes: "Synthetic revised worksheet reference" } }
+      expect(response).to have_http_status(:ok)
+      expect(response.parsed_body.fetch("task")).to include("status" => "needs_review", "reviewed_by" => nil, "reviewed_at" => nil)
     end
 
     it "keeps Schedule B in the preparation workflow instead of treating it as a separate filing" do
@@ -996,6 +1000,14 @@ RSpec.describe "Api::V1::Admin::Reports", type: :request do
       expect(data["company_city"]).to eq("Tiyan")
       expect(data["company_state"]).to eq("GU")
       expect(data["company_zip"]).to eq("96913")
+    end
+
+    it "requires a valid line 12 when an edited Form 941 supplies the field" do
+      post "/api/v1/admin/reports/quarterly_compliance_packet_official_form_preview",
+        params: { year: 2026, quarter: 2, form_type: "form_941", fields: { lines: { line12_total_after_credits: "" } } }
+
+      expect(response).to have_http_status(:unprocessable_content)
+      expect(response.parsed_body.fetch("error")).to include("line 12 must be a nonnegative dollar amount")
     end
 
     it "previews official PDFs using reviewed field overrides" do

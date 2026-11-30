@@ -275,9 +275,14 @@ module QuarterlyComplianceOfficialForms
     end
 
     def ensure_tied_out!(line12)
-      return if federal_daily_liability.sum(0.to_d) { |row| row[:amount] } == line12
-
-      raise ReportValidationError, "Schedule B liabilities must total Form 941 line 12"
+      actual_pay_dates = schedule_b_rows(report.dig(:federal_941, :deposit_schedule, :daily_liabilities)).pluck(:pay_date)
+      rows = federal_daily_liability
+      unless (rows.pluck(:pay_date) - actual_pay_dates).empty?
+        raise ReportValidationError, "Schedule B liabilities must use actual wage-paid dates"
+      end
+      unless rows.sum(0.to_d) { |row| row[:amount] } == line12
+        raise ReportValidationError, "Schedule B liabilities must total Form 941 line 12"
+      end
     end
 
     private

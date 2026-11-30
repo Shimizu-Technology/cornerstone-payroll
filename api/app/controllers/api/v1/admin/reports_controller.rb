@@ -522,9 +522,11 @@ module Api
           end
           updates = quarterly_compliance_task_params
           task.assign_attributes(updates)
-          if task.task_type == "federal_941" && task.status == "ready_to_file" &&
-              requested_status.blank? && (task.will_save_change_to_notes? || task.will_save_change_to_due_date?)
-            task.assign_attributes(status: "needs_review", reviewed_by: nil, reviewed_at: nil)
+          if task.task_type == "federal_941" && task.status_in_database == "ready_to_file"
+            if requested_status.blank? && (task.will_save_change_to_notes? || task.will_save_change_to_due_date?)
+              task.status = "needs_review"
+            end
+            task.assign_attributes(reviewed_by: nil, reviewed_at: nil) if task.status != "ready_to_file"
           end
           if requested_status == "ready_to_file"
             filing_gate = PayrollFilingResponsibilityGate.for_task(task)
@@ -1969,8 +1971,8 @@ module Api
           form_type = params[:form_type].to_s
           config = quarterly_compliance_official_form_config(form_type)
           fields = quarterly_compliance_official_form_fields(form_type)
-          line12 = fields.dig("lines", "line12_total_after_credits").presence
-          if line12 && !line12.to_s.match?(/\A\d+(?:\.\d{1,2})?\z/)
+          line12 = fields.dig("lines", "line12_total_after_credits")
+          if !line12.nil? && !line12.to_s.match?(/\A\d+(?:\.\d{1,2})?\z/)
             raise ReportValidationError, "Form 941 line 12 must be a nonnegative dollar amount"
           end
           report_data, error_response = build_quarterly_compliance_packet_data(
