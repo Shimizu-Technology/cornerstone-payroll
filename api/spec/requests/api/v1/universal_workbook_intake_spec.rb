@@ -282,6 +282,47 @@ RSpec.describe "Cornerstone universal workbook endpoints (staff + client portal)
       expect(response.parsed_body["notices"]).to eq([ PayrollSubmissions::WorkbookCheck::WORKWEEK_MISMATCH ])
     end
 
+    it "keeps the workweek notice when a lost response is replayed or a later revision keeps the workbook" do
+      ref = "#{pay_period.start_date.iso8601}_#{pay_period.end_date.iso8601}"
+      hours = CSV.generate do |csv|
+        csv << PayrollIntake::UniversalWorkbook::Template::COLUMNS
+        csv << [ employee_01.id, "Employee 01", "40", "40", *Array.new(12, "") ]
+      end
+      bytes = portal_hours_workbook(hours, company: company, start_date: pay_period.start_date, end_date: pay_period.end_date, pay_date: pay_period.pay_date)
+      send_hours = -> { portal_upload("hours.xlsx", bytes, xlsx_mime) }
+      not_set_up = [ PayrollSubmissions::WorkbookCheck::WORKWEEK_NOT_SET_UP ]
+      workweek.update_columns(confirmation_status: (CompanyWorkweek::CONFIRMATION_STATUSES - [ "confirmed" ]).first)
+
+      first = { payroll_workbook: send_hours.call, no_changes: "true", changes: "[]", idempotency_key: "send-hours-1" }
+      post "/api/v1/client/payroll_submission_periods/#{ref}/submissions", params: first
+      expect(response).to have_http_status(:created), response.body
+      expect(response.parsed_body["notices"]).to eq(not_set_up)
+      workbook_id = response.parsed_body.dig("data", "submissions", 0, "documents").find { |doc| doc["role"] == "payroll_workbook" }.dig("document", "id")
+
+      # The browser lost the first response and retries the same send.
+      expect do
+        post "/api/v1/client/payroll_submission_periods/#{ref}/submissions", params: first.merge(payroll_workbook: send_hours.call)
+      end.not_to change(PayrollSubmission, :count)
+      expect(response).to have_http_status(:ok), response.body
+      expect(response.parsed_body["outcome"]).to eq("replayed")
+      expect(response.parsed_body["notices"]).to eq(not_set_up)
+
+      # A correction that only adds a note keeps the workbook it already sent.
+      expect do
+        post "/api/v1/client/payroll_submission_periods/#{ref}/submissions",
+             params: { keep_document_ids: [ workbook_id ], no_changes: "true", changes: "[]", notes: "Adding a note", based_on_revision: "1" }
+      end.to change(PayrollSubmission, :count).by(1)
+      expect(response).to have_http_status(:created), response.body
+      expect(response.parsed_body["notices"]).to eq(not_set_up)
+
+      # Once Cornerstone confirms a workweek that lines up, the kept workbook has nothing left to check by hand.
+      workweek.update_columns(confirmation_status: "confirmed")
+      post "/api/v1/client/payroll_submission_periods/#{ref}/submissions",
+           params: { keep_document_ids: [ workbook_id ], no_changes: "true", changes: "[]", notes: "Another note", based_on_revision: "2" }
+      expect(response).to have_http_status(:created), response.body
+      expect(response.parsed_body["notices"]).to eq([])
+    end
+
     it "refuses an empty workbook and hours beyond the pay period, and keeps final-paycheck hours for leavers" do
       ref = "#{pay_period.start_date.iso8601}_#{pay_period.end_date.iso8601}"
       empty = CSV.generate { |csv| csv << PayrollIntake::UniversalWorkbook::Template::COLUMNS; csv << [ employee_01.id, "Employee 01", *Array.new(14, "") ] }

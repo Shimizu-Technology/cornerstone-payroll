@@ -10,7 +10,7 @@ module PayrollSubmissions
   # of adding a duplicate.
   class CreateRevision
     # outcome: :created, :replayed, :duplicate. notices: what Cornerstone will
-    # still check by hand on an accepted upload.
+    # still check by hand on an accepted (or kept) hours workbook.
     Result = Struct.new(:submission, :outcome, :notices, keyword_init: true) do
       def notices = self[:notices] || []
     end
@@ -140,7 +140,7 @@ module PayrollSubmissions
       end
       return replay(submission, request_fingerprint) if outcome == :replayed
 
-      Result.new(submission: submission, outcome: outcome, notices: outcome == :created ? notices : [])
+      Result.new(submission: submission, outcome: outcome, notices: outcome == :created ? notices || sent_workbook_notices(submission) : [])
     rescue StandardError
       files&.discard!
       raise
@@ -151,7 +151,19 @@ module PayrollSubmissions
     def replay(existing, request_fingerprint)
       raise Conflict, "This retry key was used for a different submission" unless existing.request_fingerprint == request_fingerprint
 
-      Result.new(submission: existing, outcome: :replayed)
+      Result.new(submission: existing, outcome: :replayed, notices: sent_workbook_notices(existing))
+    end
+
+    # A replayed send, or a revision that keeps the hours workbook, rechecks
+    # what Cornerstone will check by hand instead of reporting a clean pass.
+    def sent_workbook_notices(submission)
+      descriptor = portal_descriptor
+      return [] unless descriptor&.key == "cornerstone_workbook"
+
+      role = descriptor.portal_role_for("cornerstone_workbook")
+      return [] unless submission.submission_documents.any? { |link| link.role == role }
+
+      WorkbookCheck.new(company: @company, entry: @entry, catalog: @catalog).notices
     end
 
     def normalized_answers
@@ -216,13 +228,13 @@ module PayrollSubmissions
 
     # A new hours workbook is checked before it is saved, so the client fixes
     # wrong-period files and row mistakes themselves. Returns the notices for
-    # an accepted workbook.
+    # an accepted workbook, or nil when no new workbook was uploaded.
     def check_workbook!(descriptor, prepared)
-      return [] unless descriptor.key == "cornerstone_workbook"
+      return nil unless descriptor.key == "cornerstone_workbook"
 
       role = descriptor.portal_role_for("cornerstone_workbook")
       item = prepared.find { |candidate| candidate.role == role }
-      return [] unless item
+      return nil unless item
 
       check = WorkbookCheck.new(company: @company, entry: @entry, catalog: @catalog).call(item.file)
       return check.notices if check.problems.empty?

@@ -1340,6 +1340,60 @@ RSpec.describe "Track C B8-B9: Cornerstone universal workbook, merged apply path
         expect(Process.clock_gettime(Process::CLOCK_MONOTONIC) - started_at).to be < 2.0
       end
 
+      it "counts rows however the XML writes them: single quotes, no r attribute, or one sparse far-off index" do
+        payroll_sheet = ->(rows) { rewrite_xlsx(base_xlsx) { |name, content| name == "xl/worksheets/sheet2.xml" ? content.sub(%r{<row r="2".*?</row>}m, rows) : content } }
+        too_many = "exceeds the maximum supported 10000 rows"
+
+        single_quoted = (2..10_002).map { |number| "<row r='#{number}'><c r='C#{number}'><v>1</v></c></row>" }.join
+        expect(Roo::Excelx).not_to receive(:new)
+        expect { parse(payroll_sheet.call(single_quoted)) }.to raise_error(PayrollIntake::UniversalWorkbook::Parser::InvalidWorkbook, /#{too_many}/)
+
+        unnumbered = Array.new(10_001) { "<row><c><v>1</v></c></row>" }.join
+        expect { parse(payroll_sheet.call(unnumbered)) }.to raise_error(PayrollIntake::UniversalWorkbook::Parser::InvalidWorkbook, /#{too_many}/)
+
+        sparse = %(<row r="2"><c r="A2"><v>#{employee_01.id}</v></c></row><row spans="1:3" r="900000"><c r="A900000"><v>1</v></c></row>)
+        expect { parse(payroll_sheet.call(sparse)) }.to raise_error(PayrollIntake::UniversalWorkbook::Parser::InvalidWorkbook, /#{too_many}/)
+
+        # An unnumbered row continues from the last explicit index.
+        continued = %(<row r="10000"><c r="A10000"><v>1</v></c></row><row><c><v>1</v></c></row>)
+        expect { parse(payroll_sheet.call(continued)) }.to raise_error(PayrollIntake::UniversalWorkbook::Parser::InvalidWorkbook, /#{too_many}/)
+      end
+
+      it "stops a part mid-stream when its zip headers understate how far it inflates" do
+        # Sets the uncompressed size in the part's local and central headers to 1 byte.
+        understate = lambda do |bytes, part|
+          patched = bytes.b
+          { "PK\x03\x04".b => [ 22, 26, 30 ], "PK\x01\x02".b => [ 24, 28, 46 ] }.each do |signature, (size_at, name_length_at, name_at)|
+            offset = 0
+            while (offset = patched.index(signature, offset))
+              name_length = patched.byteslice(offset + name_length_at, 2).unpack1("v")
+              patched[offset + size_at, 4] = [ 1 ].pack("V") if patched.byteslice(offset + name_at, name_length) == part
+              offset += 4
+            end
+          end
+          patched
+        end
+        inflated = 0
+        allow_any_instance_of(Zip::InputStream).to receive(:read).and_wrap_original do |original, *args|
+          original.call(*args).tap { |chunk| inflated += chunk.to_s.bytesize }
+        end
+        expect(Roo::Excelx).not_to receive(:new)
+
+        stub_const("PayrollIntake::UniversalWorkbook::Parser::MAX_UNCOMPRESSED_TOTAL_BYTES", 1024 * 1024)
+        whole_archive = understate.call(rewrite_xlsx(base_xlsx, extra: { "xl/media/a.bin" => "\0" * (6 * 1024 * 1024) }), "xl/media/a.bin")
+        Zip::File.open_buffer(StringIO.new(whole_archive)) { |zip| expect(zip.find_entry("xl/media/a.bin").size).to eq(1) }
+        expect { parse(whole_archive) }.to raise_error(PayrollIntake::UniversalWorkbook::Parser::InvalidWorkbook, "Workbook exceeds the maximum supported uncompressed size.")
+        # Stopped within a chunk of the 1 MB budget, not after inflating all 6 MB.
+        expect(inflated).to be < (1024 * 1024) + (256 * 1024)
+
+        inflated = 0
+        stub_const("PayrollIntake::UniversalWorkbook::Parser::MAX_UNCOMPRESSED_TOTAL_BYTES", 25 * 1024 * 1024)
+        stub_const("PayrollIntake::UniversalWorkbook::Parser::MAX_UNCOMPRESSED_SHEET_XML_BYTES", 512 * 1024)
+        one_part = understate.call(rewrite_xlsx(base_xlsx, extra: { "xl/media/b.bin" => "\0" * (6 * 1024 * 1024) }), "xl/media/b.bin")
+        expect { parse(one_part) }.to raise_error(PayrollIntake::UniversalWorkbook::Parser::InvalidWorkbook, /entry xl\/media\/b\.bin exceeds the maximum supported uncompressed size/)
+        expect(inflated).to be < (512 * 1024) + (256 * 1024)
+      end
+
       it "refuses a huge cell and keeps echoed input short" do
         huge = "N" * 5_000
         bytes = build_csv_bytes(rows: [ [ employee_01.id, "Employee 01", "x" * 300, "8", *Array.new(11, ""), huge ] ])

@@ -60,7 +60,14 @@ module PayrollSubmissions
     # the client Cornerstone will finish a check by hand.
     def call(file)
       problems = problems(file)
-      Result.new(problems: problems, notices: problems.empty? ? [ workweek_notice ].compact : [])
+      Result.new(problems: problems, notices: problems.empty? ? notices : [])
+    end
+
+    # The notices for a workbook already accepted for this period. They depend
+    # on the period's workweek, not the file, so they can be rechecked when a
+    # response is replayed or a later revision keeps the workbook.
+    def notices
+      [ workweek_notice ].compact
     end
 
     # Plain-language problems, empty when the workbook is ready to send.

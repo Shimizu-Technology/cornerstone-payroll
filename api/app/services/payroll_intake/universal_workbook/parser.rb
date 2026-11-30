@@ -58,7 +58,6 @@ module PayrollIntake
       # Macro and ActiveX parts are refused whatever the file is called.
       MACRO_PART_PATTERN = %r{(?:\A|/)(?:vbaProject|vbaProjectSignature|vbaProjectSignatureAgile|vbaData)\.(?:bin|xml)\z|\Axl/(?:macrosheets|activeX)/}i
       MACRO_CONTENT_TYPE_PATTERN = /vbaProject|macroEnabled|ms-office\.activeX/i
-      XLSX_ROW_NUMBER_PATTERN = /<(?:[\w.-]+:)?row\b[^>]*?\sr="(\d+)"/
       MAX_CELL_TEXT = 1_000
       MAX_ECHOED_TEXT = 40
       COLUMN_LABELS = {
@@ -301,7 +300,7 @@ module PayrollIntake
 
       def inspect_xlsx_archive
         sheets_to_clean = []
-        total_bytes = 0
+        archive_budget = { used: 0 }
         Zip::File.open(file_path) do |zip|
           entries = zip.entries
           if entries.size > MAX_ARCHIVE_ENTRIES
@@ -318,15 +317,10 @@ module PayrollIntake
             # Stream every entry (including START HERE and PAYROLL) before Roo or
             # Nokogiri parses it, counting real bytes so spoofed headers cannot
             # bypass the per-entry or whole-archive caps.
-            data = read_bounded_zip_entry(entry)
-            total_bytes += data.bytesize
-            raise InvalidWorkbook, "Workbook exceeds the maximum supported uncompressed size." if total_bytes > MAX_UNCOMPRESSED_TOTAL_BYTES
+            data = read_bounded_zip_entry(entry, archive_budget: archive_budget)
             next unless entry.name.start_with?("xl/worksheets/") && entry.name.end_with?(".xml")
 
-            last_row = data.scan(XLSX_ROW_NUMBER_PATTERN).map { |(number)| number.to_i }.max.to_i
-            if last_row > MAX_SHEET_ROWS
-              raise InvalidWorkbook, "A workbook sheet exceeds the maximum supported #{MAX_SHEET_ROWS} rows."
-            end
+            ensure_xml_sheet_rows!(entry.name, data)
             next unless data.match?(/<(?:[\w.-]+:)?f[\s\/>]/)
 
             doc = Nokogiri::XML(data)
@@ -355,7 +349,31 @@ module PayrollIntake
         raise InvalidWorkbook, "Workbook #{sheet_name} sheet exceeds the maximum supported #{MAX_SHEET_ROWS} rows."
       end
 
-      def read_bounded_zip_entry(entry)
+      # Counts row elements as a stream (quoting, namespace prefix, and a missing
+      # r attribute all count), so neither many rows nor one far-off row index
+      # reaches Roo, which would otherwise build every row up to it.
+      def ensure_xml_sheet_rows!(name, data)
+        count = 0
+        index = 0
+        furthest = 0
+        Nokogiri::XML::Reader(data).each do |node|
+          next unless node.node_type == Nokogiri::XML::Reader::TYPE_ELEMENT && node.local_name == "row"
+
+          count += 1
+          explicit = node.attribute("r").to_s.strip
+          index = explicit.match?(/\A\d+\z/) ? explicit.to_i : index + 1
+          furthest = index if index > furthest
+          next if count <= MAX_SHEET_ROWS && furthest <= MAX_SHEET_ROWS
+
+          raise InvalidWorkbook, "A workbook sheet exceeds the maximum supported #{MAX_SHEET_ROWS} rows."
+        end
+      rescue Nokogiri::XML::SyntaxError
+        raise InvalidWorkbook, "Workbook sheet #{echo(name)} is not valid XML."
+      end
+
+      # Charges the part limit and, when given, the whole-archive budget on every
+      # inflated chunk, so headers that understate a part's size stop it mid-stream.
+      def read_bounded_zip_entry(entry, archive_budget: nil)
         if entry.size.to_i > MAX_UNCOMPRESSED_SHEET_XML_BYTES
           raise InvalidWorkbook, "Workbook XML entry #{echo(entry.name)} exceeds the maximum supported uncompressed size."
         end
@@ -367,6 +385,10 @@ module PayrollIntake
             if buffer.bytesize > MAX_UNCOMPRESSED_SHEET_XML_BYTES
               raise InvalidWorkbook, "Workbook XML entry #{echo(entry.name)} exceeds the maximum supported uncompressed size."
             end
+            next unless archive_budget
+
+            archive_budget[:used] += chunk.bytesize
+            raise InvalidWorkbook, "Workbook exceeds the maximum supported uncompressed size." if archive_budget[:used] > MAX_UNCOMPRESSED_TOTAL_BYTES
           end
         end
         buffer
