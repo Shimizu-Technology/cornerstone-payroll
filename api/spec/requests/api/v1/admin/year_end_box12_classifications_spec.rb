@@ -146,4 +146,53 @@ RSpec.describe "Api::V1::Admin::YearEndBox12Classifications", type: :request do
     get "/api/v1/admin/year_end/box12_classifications", params: { year: 2026 }, headers: headers
     expect(response).to have_http_status(:forbidden)
   end
+
+  it "clears prior check-level reviews automatically with an audit log when replace_paycheck_classifications is requested" do
+    fixture = create_historical_filing_source(
+      company: company,
+      employee: employee,
+      pay_date: Date.new(2026, 6, 18),
+      gross_pay: 2_000,
+      federal_income_tax: 150,
+      social_security_tax: 124.0,
+      medicare_tax: 29.0,
+      employer_social_security_tax: 124.0,
+      employer_medicare_tax: 29.0,
+      reported_tips: 200
+    )
+    check_cls = YearEndBox12Classification.create!(
+      company: company,
+      employee: employee,
+      tax_year: 2026,
+      source_scope: "historical_paycheck",
+      historical_paycheck: fixture[:paycheck],
+      cash_tips_reported: 200.0,
+      classification_method: "pos_tender_reconciliation",
+      evidence_reference: "Prior raw check review",
+      reviewed_by: admin,
+      reviewed_by_name: admin.name,
+      reviewed_by_email: admin.email,
+      reviewed_by_role: admin.role,
+      reviewed_at: Time.current
+    )
+
+    post "/api/v1/admin/year_end/box12_classifications", params: {
+      classification: {
+        tax_year: 2026,
+        employee_id: employee.id,
+        source_scope: "historical_balance",
+        historical_employee_ytd_balance_id: fixture[:balance].id,
+        cash_tips_reported: "200.00",
+        classification_method: "pos_tender_reconciliation",
+        evidence_reference: "Whole-balance review replacing prior check-level review",
+        expected_source_digest: YearEnd::Box12SourceEvidence.for_historical_balance(fixture[:balance]),
+        replace_paycheck_classifications: true
+      }
+    }, headers: headers
+    expect(response).to have_http_status(:ok), response.body
+
+    expect(YearEndBox12Classification.exists?(check_cls.id)).to be(false)
+    expect(YearEndBox12Classification.where(source_scope: "historical_balance", historical_employee_ytd_balance_id: fixture[:balance].id).count).to eq(1)
+    expect(AuditLog.where(action: "year_end_box12_classifications#cleared_for_balance_review", company_id: company.id).count).to eq(1)
+  end
 end

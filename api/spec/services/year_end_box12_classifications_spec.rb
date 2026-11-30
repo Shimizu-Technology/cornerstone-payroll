@@ -271,25 +271,240 @@ RSpec.describe "YearEndBox12Classification & W-2GU Box 12 TP/TT integration" do
       expect(reconciled[:tip_wage_misclassification]).to be(false)
       expect(reconciled[:missing_tip_classification]).to be(false)
     end
+
+    it "raises the non-acknowledgeable wage vs tip correction blocker for an explicit service-charge finding even when native TP exists" do
+      create(:employee_tipped_occupation, employee: employee, occupation_code: "101", effective_from: Date.new(2026, 1, 1))
+      item = commit_item(
+        reported_tips: 200.0,
+        cash_tips_reported: 200.0,
+        overtime_hours: 0.0,
+        qualified_overtime_compensation: 0.0,
+        social_security_taxable_wages: 1_000.0,
+        social_security_taxable_tips: 200.0
+      )
+
+      record_classification(
+        source_scope: "payroll_item",
+        payroll_item: item,
+        cash_tips_reported: 0.0,
+        classification_method: "service_charge_wage_reclassification",
+        evidence_reference: "Audit confirmed $200 booked as native TP/Box 7 was an 18% mandatory banquet service charge"
+      )
+
+      report = W2GuAggregator.new(company, 2026).generate
+      row = report[:employees].sole
+      expect(row[:box7_social_security_tips]).to eq(200.0)
+      expect(row[:tip_wage_misclassification]).to be(true)
+      expect(report[:compliance_issues]).to include(a_string_matching(/wage vs tip correction needed/i))
+
+      warnings = YearEnd::JudgmentWarnings.new(company: company, year: 2026, w2_report: report).call.index_by { |w| w[:code] }
+      expect(warnings).to have_key("tip_wage_misclassification")
+      expect(warnings.fetch("tip_wage_misclassification")).to include(
+        kind: "blocker",
+        status: "blocked",
+        title: "Wage vs tip correction needed"
+      )
+      expect do
+        YearEnd::AcknowledgementRecorder.new(
+          company: company, actor: reviewer, tax_year: 2026,
+          warning_code: "tip_wage_misclassification",
+          warning_digest: warnings.fetch("tip_wage_misclassification")[:digest],
+          note: "Attempting to acknowledge despite service-charge finding"
+        ).call
+      end.to raise_error(ReportValidationError, /must be fixed, not acknowledged/)
+
+      workspace = YearEnd::Box12Classifications::Workspace.new(company: company, year: 2026, user: reviewer).call
+      emp_entry = workspace[:employees].sole
+      expect(emp_entry[:tip_wage_misclassification]).to be(true)
+      expect(emp_entry[:sources].sole[:tip_wage_misclassification]).to be(true)
+      expect(emp_entry[:sources].sole[:status]).to eq("unresolved")
+
+      # Once a corrective supplemental reduces Box 7 tips to $0 and reclassifies to service charge wages, blocker clears.
+      supp_period = create(:pay_period, :committed,
+        company: company,
+        cycle: "supplemental",
+        run_purpose: "correction",
+        corrects_pay_period_id: item.pay_period_id,
+        start_date: item.pay_period.start_date,
+        end_date: item.pay_period.end_date,
+        pay_date: Date.new(2026, 9, 25))
+      create(:payroll_item,
+        company: company,
+        pay_period: supp_period,
+        employee: employee,
+        correction_for_payroll_item_id: item.id,
+        gross_pay: 0.0,
+        reported_tips: -200.0,
+        cash_tips_reported: -200.0,
+        service_charge_wages: 200.0,
+        fit_taxable_wages: 0.0,
+        social_security_taxable_wages: 200.0,
+        social_security_taxable_tips: -200.0,
+        medicare_taxable_wages: 0.0,
+        qualified_overtime_compensation: 0.0)
+
+      cleared = W2GuAggregator.new(company, 2026).generate[:employees].sole
+      expect(cleared[:box7_social_security_tips]).to eq(0.0)
+      expect(cleared[:tip_wage_misclassification]).to be(false)
+    end
   end
 
   describe "disjoint historical classifications and OT label matching" do
-    it "matches standalone QuickBooks OT, double-time aliases, and premium labels without false positives" do
-      %w[
-        OT Overtime Double\ Time Double-Time Doubletime DT 2x 2.0x 1.5x
-        Overtime\ 2 OT2 O/T Time\ and\ a\ Half Half-Time
-        Shift\ Premium Holiday\ Premium Weekend\ Premium Holiday\ Worked Call\ Back
+    it "matches standalone QuickBooks OT, double-time aliases, normalized variants, and premium labels without false positives" do
+      [
+        "OT", "Overtime", "Over Time", "Over-Time", "Over_Time", "Over  Time 2",
+        "Double Time", "Double-Time", "Doubletime", "DT", "D/T", "D.T.", "D-T",
+        "2x", "2.0x", "1.5", "1.5x", "1.5 x", "Regular (1.5)",
+        "Overtime 2", "OT2", "O/T", "O.T.", "O-T",
+        "Time and a Half", "Time & a Half", "Time and 1/2", "Time & 1/2", "Time-and-1/2", "Half-Time",
+        "Shift Premium", "Holiday Premium", "Weekend Premium", "Holiday Worked", "Call Back", "Call-Back",
+        "Gross pay - OT", "Gross pay - DT"
       ].each do |label|
         expect(YearEnd::Box12SourceEvidence.overtime_label?(label)).to be(true), "expected #{label.inspect} to match"
       end
-      expect(YearEnd::Box12SourceEvidence.overtime_label?("Gross pay - OT")).to be(true)
-      expect(YearEnd::Box12SourceEvidence.overtime_label?("Gross pay - DT")).to be(true)
-      %w[
-        Other Total Subtotal PTO Regular Regular\ Pay Salary Hourly
-        Audit Credit Width Draft PayTip Reported\ Tips Health\ Premium Insurance\ Premium Medical\ Premium
+      [
+        "Other", "Total", "Subtotal", "PTO", "Regular", "Regular Pay", "Regular 2", "Tier 2",
+        "Salary", "Hourly", "Audit", "Credit", "Width", "Draft", "PayTip", "Reported Tips",
+        "Health Premium", "Health-Premium", "Health  Premium", "Insurance Premium",
+        "Medical Premium", "Dental Premium", "Vision Premium", "401k 1.5%"
       ].each do |label|
         expect(YearEnd::Box12SourceEvidence.overtime_label?(label)).to be(false), "expected #{label.inspect} not to match"
       end
+    end
+
+    it "carries constituent check OT hours under Regular earnings into whole-bridge review (never resolves to $0 TT without explicit entry)" do
+      fixture = create_historical_filing_source(
+        company: company,
+        employee: employee,
+        pay_date: Date.new(2026, 6, 18),
+        gross_pay: 2_400,
+        federal_income_tax: 200,
+        social_security_tax: 148.80,
+        medicare_tax: 34.80,
+        employer_social_security_tax: 148.80,
+        employer_medicare_tax: 34.80,
+        reported_tips: 100
+      )
+      # Earnings booked strictly under Regular + PayTip, while OT hours are recorded in hours_breakdown.
+      fixture[:paycheck].update_columns(
+        earnings_breakdown: [
+          { "label" => "Regular", "amount" => "2300.00" },
+          { "label" => "PayTip", "amount" => "100.00" }
+        ],
+        hours_breakdown: [
+          { "label" => "Regular", "hours" => "80.0" },
+          { "label" => "Over Time", "hours" => "6.0" }
+        ]
+      )
+      fixture[:balance].update_columns(
+        source_breakdown: {
+          "earnings_breakdown" => { "Regular" => "2300.00", "PayTip" => "100.00" }
+        }
+      )
+
+      # Unrelated Regular-pay adjustment forces whole-bridge review with still no OT label in bridge earnings_breakdown.
+      HistoricalPaycheckAdjustment.create!(
+        company: company,
+        historical_paycheck: fixture[:paycheck],
+        created_by: reviewer,
+        kind: "correction",
+        effective_pay_date: fixture[:paycheck].pay_date,
+        filing_year: 2026,
+        filing_quarter: 2,
+        reason: "Unrelated $50 regular pay correction",
+        idempotency_key: "unrel-reg-adj-#{fixture[:paycheck].id}",
+        gross_pay: 50.0,
+        adjusted_gross: 50.0,
+        employee_taxes: 3.83,
+        federal_income_tax: 0.0,
+        social_security_tax: 3.10,
+        medicare_tax: 0.73,
+        net_pay: 46.17,
+        employer_taxes: 3.83,
+        total_payroll_cost: 53.83,
+        earnings_breakdown: [ { "label" => "Regular", "amount" => "50.00" } ],
+        employee_tax_breakdown: [ { "label" => "SS", "amount" => "3.10" }, { "label" => "Med", "amount" => "0.73" } ],
+        employer_tax_breakdown: [ { "label" => "Social Security Employer", "amount" => "3.10" }, { "label" => "Medicare Employer", "amount" => "0.73" } ]
+      )
+      ledger = HistoricalPayroll::Ledger.new(batch: fixture[:batch])
+      bridge2 = HistoricalYtdBridge.create!(
+        company: company,
+        historical_import_batch: fixture[:batch],
+        historical_client_bootstrap: fixture[:bridge].historical_client_bootstrap,
+        supersedes_historical_ytd_bridge: fixture[:bridge],
+        revision: 2,
+        status: "applied",
+        plan_digest: Digest::SHA256.hexdigest("ot-hours-bridge2-#{fixture[:batch].id}"),
+        preview_summary: {
+          "through_period_end" => fixture[:period].end_date.iso8601,
+          "through_pay_date" => fixture[:paycheck].pay_date.iso8601,
+          "adjustment_digest" => ledger.adjustment_digest
+        },
+        reconciliation_summary: { "passed" => true },
+        applied_at: 1.minute.from_now,
+        applied_by: reviewer,
+        apply_acknowledgement: QuickbooksHistory::YtdBridgeApplyService::ACKNOWLEDGEMENT
+      )
+      balance2 = HistoricalEmployeeYtdBalance.create!(
+        historical_ytd_bridge: bridge2,
+        company: company,
+        employee: employee,
+        tax_year: 2026,
+        through_period_end: fixture[:period].end_date,
+        through_pay_date: fixture[:paycheck].pay_date,
+        gross_pay: 2_450,
+        net_pay: fixture[:balance].net_pay + 46.17,
+        federal_income_tax: 200,
+        social_security_tax: 151.90,
+        medicare_tax: 35.53,
+        employee_taxes: fixture[:balance].employee_taxes + 3.83,
+        pretax_deductions: 0,
+        after_tax_deductions: 0,
+        non_taxable_pay: 0,
+        reported_tips: 100,
+        tips_paid_out: 100,
+        retirement: 0,
+        roth_retirement: 0,
+        fit_taxable_wages: 2_450,
+        social_security_taxable_wages: 2_350,
+        social_security_taxable_tips: 100,
+        medicare_taxable_wages: 2_450,
+        employer_social_security_tax: 151.90,
+        employer_medicare_tax: 35.53,
+        employer_taxes: fixture[:balance].employer_taxes + 3.83,
+        source_breakdown: { "earnings_breakdown" => { "Regular" => "2350.00", "PayTip" => "100.00" } }
+      )
+
+      # Even with whole-bridge review forced and NO OT earnings labels on balance2,
+      # the constituent check's OT hours MUST keep TT unresolved!
+      before_review = W2GuAggregator.new(company, 2026).generate[:employees].sole
+      expect(before_review[:missing_qualified_overtime]).to be(true)
+
+      workspace = YearEnd::Box12Classifications::Workspace.new(company: company, year: 2026, user: reviewer).call
+      bal_source = workspace[:employees].sole[:sources].sole
+      expect(bal_source[:needs_overtime_review]).to be(true)
+      expect(bal_source[:historical_overtime_labels]).to eq([ "Over Time" ])
+      expect(bal_source[:historical_overtime_hours]).to eq(6.0)
+      expect(bal_source[:status]).to eq("unresolved")
+
+      # Reviewing ONLY tips on balance2 (leaving TT nil) MUST NOT resolve TT to $0!
+      bal_cls = record_classification(
+        source_scope: "historical_balance",
+        historical_employee_ytd_balance: balance2,
+        cash_tips_reported: 100.0,
+        qualified_overtime_compensation: nil,
+        classification_method: "pos_tender_reconciliation",
+        evidence_reference: "Reviewed tips only; OT not reviewed yet"
+      )
+      partial_row = W2GuAggregator.new(company, 2026).generate[:employees].sole
+      expect(partial_row[:missing_tip_classification]).to be(false)
+      expect(partial_row[:missing_qualified_overtime]).to be(true)
+
+      # Only an explicit TT entry (including explicit reviewed $0.00) clears the TT blocker.
+      bal_cls.update!(qualified_overtime_compensation: 0.0, classification_method: "verified_nonqualifying_zero")
+      explicit_zero_row = W2GuAggregator.new(company, 2026).generate[:employees].sole
+      expect(explicit_zero_row[:missing_qualified_overtime]).to be(false)
+      expect(box12_amount(explicit_zero_row, "TT")).to be_nil
     end
 
     it "puts QuickBooks Double Time lines in the review queue without computing TT from the label and blocks filing until reviewed" do
@@ -500,19 +715,183 @@ RSpec.describe "YearEndBox12Classification & W-2GU Box 12 TP/TT integration" do
       end.to raise_error(ArgumentError, /ledger adjustment/i)
 
       # Removing the invalidated raw-check review and reviewing the full current bridge balance ($1,200)
-      # resolves the gate and files $1,200 + $400 = $1,600.
-      check_cls.destroy!
-      record_classification(
-        source_scope: "historical_balance",
-        historical_employee_ytd_balance: balance2,
-        cash_tips_reported: 1_200.0,
-        classification_method: "pos_tender_reconciliation",
-        evidence_reference: "Reviewed full Jan-Aug bridge balance including $200 August adjustment"
+      # via replace_paycheck_classifications clears the stale check review atomically with an audit log
+      # and files $1,200 + $400 = $1,600.
+      recorder.upsert!(
+        params: {
+          employee_id: employee.id,
+          source_scope: "historical_balance",
+          historical_employee_ytd_balance_id: balance2.id,
+          cash_tips_reported: "1200.00",
+          classification_method: "pos_tender_reconciliation",
+          evidence_reference: "Reviewed full Jan-Aug bridge balance including $200 August adjustment",
+          replace_paycheck_classifications: true
+        },
+        expected_source_digest: bal_source[:current_source_digest]
       )
+
+      expect(YearEndBox12Classification.exists?(check_cls.id)).to be(false)
+      expect(AuditLog.where(action: "year_end_box12_classifications#cleared_for_balance_review", company_id: company.id).count).to eq(1)
 
       final_row = W2GuAggregator.new(company, 2026).generate[:employees].sole
       expect(final_row[:missing_tip_classification]).to be(false)
       expect(box12_amount(final_row, "TP")).to eq(1_600.0)
+    end
+
+    it "uses only actual tipped check work periods for Box 14b on whole-bridge reviews so untipped September codes are not emitted" do
+      create(:employee_tipped_occupation,
+        employee: employee,
+        occupation_code: "000",
+        effective_from: Date.new(2026, 1, 1),
+        effective_to: Date.new(2026, 8, 31))
+      create(:employee_tipped_occupation,
+        employee: employee,
+        occupation_code: "101",
+        effective_from: Date.new(2026, 9, 1))
+
+      fixture = create_historical_filing_source(
+        company: company,
+        employee: employee,
+        pay_date: Date.new(2026, 1, 18),
+        period_start: Date.new(2026, 1, 1),
+        period_end: Date.new(2026, 1, 14),
+        gross_pay: 2_300,
+        federal_income_tax: 150,
+        social_security_tax: 142.60,
+        medicare_tax: 33.35,
+        employer_social_security_tax: 142.60,
+        employer_medicare_tax: 33.35,
+        reported_tips: 300
+      )
+      fixture[:paycheck].update_columns(
+        earnings_breakdown: [
+          { "label" => "Regular", "amount" => "2000.00" },
+          { "label" => "PayTip", "amount" => "300.00" }
+        ]
+      )
+
+      # Untipped September paycheck in the same import batch.
+      sep_period = HistoricalPayPeriod.create!(
+        historical_import_batch: fixture[:batch],
+        company: company,
+        external_key: "filing-period-sep-#{fixture[:batch].id}",
+        source_label: "Imported payroll 2026-09-18",
+        start_date: Date.new(2026, 9, 1),
+        end_date: Date.new(2026, 9, 14),
+        pay_date: Date.new(2026, 9, 18),
+        period_type: "regular",
+        paycheck_count: 1,
+        totals: { "gross_pay" => "2000.00" }
+      )
+      sep_check = HistoricalPaycheck.create!(
+        historical_import_batch: fixture[:batch],
+        historical_pay_period: sep_period,
+        historical_worker: fixture[:paycheck].historical_worker,
+        company: company,
+        employee: employee,
+        external_key: "filing-paycheck-sep-#{fixture[:batch].id}",
+        source_employee_name: employee.full_name,
+        source_row_number: 2,
+        source_status: "paid",
+        reconciliation_status: "matched",
+        period_start: sep_period.start_date,
+        period_end: sep_period.end_date,
+        pay_date: sep_period.pay_date,
+        gross_pay: 2_000,
+        adjusted_gross: 2_000,
+        employee_taxes: 253.0,
+        federal_income_tax: 100,
+        social_security_tax: 124.0,
+        medicare_tax: 29.0,
+        net_pay: 1_747.0,
+        earnings_breakdown: [ { "label" => "Regular", "amount" => "2000.00" } ]
+      )
+
+      # Unrelated $50 Regular adjustment on the untipped September paycheck forces whole-bridge review.
+      HistoricalPaycheckAdjustment.create!(
+        company: company,
+        historical_paycheck: sep_check,
+        created_by: reviewer,
+        kind: "correction",
+        effective_pay_date: sep_check.pay_date,
+        filing_year: 2026,
+        filing_quarter: 3,
+        reason: "Unrelated September regular pay adjustment",
+        idempotency_key: "sep-unrel-adj-#{sep_check.id}",
+        gross_pay: 50.0,
+        adjusted_gross: 50.0,
+        employee_taxes: 3.83,
+        federal_income_tax: 0.0,
+        social_security_tax: 3.10,
+        medicare_tax: 0.73,
+        net_pay: 46.17,
+        employer_taxes: 3.83,
+        total_payroll_cost: 53.83,
+        earnings_breakdown: [ { "label" => "Regular", "amount" => "50.00" } ],
+        employee_tax_breakdown: [ { "label" => "SS", "amount" => "3.10" }, { "label" => "Med", "amount" => "0.73" } ],
+        employer_tax_breakdown: [ { "label" => "Social Security Employer", "amount" => "3.10" }, { "label" => "Medicare Employer", "amount" => "0.73" } ]
+      )
+      ledger = HistoricalPayroll::Ledger.new(batch: fixture[:batch])
+      bridge2 = HistoricalYtdBridge.create!(
+        company: company,
+        historical_import_batch: fixture[:batch],
+        historical_client_bootstrap: fixture[:bridge].historical_client_bootstrap,
+        supersedes_historical_ytd_bridge: fixture[:bridge],
+        revision: 2,
+        status: "applied",
+        plan_digest: Digest::SHA256.hexdigest("jan-only-tips-bridge2-#{fixture[:batch].id}"),
+        preview_summary: {
+          "through_period_end" => sep_period.end_date.iso8601,
+          "through_pay_date" => sep_check.pay_date.iso8601,
+          "adjustment_digest" => ledger.adjustment_digest
+        },
+        reconciliation_summary: { "passed" => true },
+        applied_at: 1.minute.from_now,
+        applied_by: reviewer,
+        apply_acknowledgement: QuickbooksHistory::YtdBridgeApplyService::ACKNOWLEDGEMENT
+      )
+      balance2 = HistoricalEmployeeYtdBalance.create!(
+        historical_ytd_bridge: bridge2,
+        company: company,
+        employee: employee,
+        tax_year: 2026,
+        through_period_end: sep_period.end_date,
+        through_pay_date: sep_check.pay_date,
+        gross_pay: 4_350,
+        net_pay: fixture[:balance].net_pay + sep_check.net_pay + 46.17,
+        federal_income_tax: 250,
+        social_security_tax: 269.70,
+        medicare_tax: 63.08,
+        employee_taxes: fixture[:balance].employee_taxes + sep_check.employee_taxes + 3.83,
+        pretax_deductions: 0,
+        after_tax_deductions: 0,
+        non_taxable_pay: 0,
+        reported_tips: 300,
+        tips_paid_out: 300,
+        retirement: 0,
+        roth_retirement: 0,
+        fit_taxable_wages: 4_350,
+        social_security_taxable_wages: 4_050,
+        social_security_taxable_tips: 300,
+        medicare_taxable_wages: 4_350,
+        employer_social_security_tax: 269.70,
+        employer_medicare_tax: 63.08,
+        employer_taxes: fixture[:balance].employer_taxes + 153.0 + 3.83,
+        source_breakdown: { "earnings_breakdown" => { "Regular" => "4050.00", "PayTip" => "300.00" } }
+      )
+
+      record_classification(
+        source_scope: "historical_balance",
+        historical_employee_ytd_balance: balance2,
+        cash_tips_reported: 300.0,
+        classification_method: "pos_tender_reconciliation",
+        evidence_reference: "Confirmed $300 January-only tips; September was untipped"
+      )
+
+      row = W2GuAggregator.new(company, 2026).generate[:employees].sole
+      expect(row[:missing_tip_classification]).to be(false)
+      expect(row[:missing_box14b_occupation_code]).to be(false)
+      expect(row[:box14b_tipped_occupation_codes]).to eq([ "000" ])
     end
 
     it "requires whole bridge balance review for opening summary amounts" do
@@ -654,6 +1033,138 @@ RSpec.describe "YearEndBox12Classification & W-2GU Box 12 TP/TT integration" do
       expect(box12_amount(reconciled_row, "TT")).to eq(60.0)
       expect(original.reload.qualified_overtime_compensation).to be_nil
       expect(corrective.reload.qualified_overtime_compensation.to_d).to eq(60.to_d)
+    end
+
+    it "blocks filing rather than emitting $0 when an unrelated corrective supplemental ($0 TT delta) changes a lineage after a $40 TT review" do
+      original = commit_item(
+        pay_date: Date.new(2026, 5, 15),
+        reported_tips: 0.0,
+        cash_tips_reported: 0.0,
+        overtime_hours: 0.0,
+        qualified_overtime_compensation: nil
+      )
+
+      cls = record_classification(
+        source_scope: "payroll_item",
+        payroll_item: original,
+        qualified_overtime_compensation: 40.0,
+        classification_method: "flsa_workweek_recalculation",
+        evidence_reference: "FLSA regular-rate bonus adjustment yielded $40 qualified OT"
+      )
+      before_row = W2GuAggregator.new(company, 2026).generate[:employees].sole
+      expect(before_row[:missing_qualified_overtime]).to be(false)
+      expect(box12_amount(before_row, "TT")).to eq(40.0)
+
+      # Unrelated corrective supplemental (e.g. bonus adjustment with $0 TT delta and 0 OT hours).
+      supp_period = create(:pay_period, :committed,
+        company: company,
+        cycle: "supplemental",
+        run_purpose: "correction",
+        corrects_pay_period_id: original.pay_period_id,
+        start_date: original.pay_period.start_date,
+        end_date: original.pay_period.end_date,
+        pay_date: Date.new(2026, 5, 22))
+      create(:payroll_item,
+        company: company,
+        pay_period: supp_period,
+        employee: employee,
+        correction_for_payroll_item_id: original.id,
+        gross_pay: 100.0,
+        bonus: 100.0,
+        overtime_hours: 0.0,
+        reported_tips: 0.0,
+        cash_tips_reported: 0.0,
+        qualified_overtime_compensation: 0.0,
+        fit_taxable_wages: 100.0,
+        social_security_taxable_wages: 100.0,
+        social_security_taxable_tips: 0.0,
+        medicare_taxable_wages: 100.0,
+        calculation_context_snapshot: {
+          "corrective_paycheck" => {
+            "version" => 1,
+            "input_adjustments" => { "bonus" => { "mode" => "delta", "value" => "100.0" } }
+          }
+        })
+
+      expect(cls.reload.stale?).to be(true)
+      after_report = W2GuAggregator.new(company, 2026).generate
+      after_row = after_report[:employees].sole
+      expect(after_row[:missing_qualified_overtime]).to be(true)
+      expect(box12_amount(after_row, "TT")).to be_nil
+
+      warnings = YearEnd::JudgmentWarnings.new(company: company, year: 2026, w2_report: after_report).call.index_by { |w| w[:code] }
+      expect(warnings.fetch("qualified_overtime_unreviewed")).to include(kind: "blocker", status: "blocked")
+
+      workspace = YearEnd::Box12Classifications::Workspace.new(company: company, year: 2026, user: reviewer).call
+      source = workspace[:employees].sole[:sources].sole
+      expect(source[:status]).to eq("stale")
+
+      # Re-confirming the lineage after the bonus correction resolves the gate.
+      YearEnd::Box12Classifications::Recorder.new(company: company, actor: reviewer, tax_year: 2026).upsert!(
+        params: {
+          employee_id: employee.id,
+          source_scope: "payroll_item",
+          payroll_item_id: original.id,
+          qualified_overtime_compensation: "45.00",
+          classification_method: "flsa_workweek_recalculation",
+          evidence_reference: "Recalculated FLSA regular rate with $100 bonus -> $45.00 TT"
+        },
+        expected_source_digest: source[:current_source_digest]
+      )
+      reconciled = W2GuAggregator.new(company, 2026).generate[:employees].sole
+      expect(reconciled[:missing_qualified_overtime]).to be(false)
+      expect(box12_amount(reconciled, "TT")).to eq(45.0)
+    end
+
+    it "blocks filing rather than emitting $0 when an unrelated corrective supplemental ($0 TP delta) changes a lineage after a TP review" do
+      create(:employee_tipped_occupation, employee: employee, occupation_code: "101", effective_from: Date.new(2026, 1, 1))
+      original = commit_item(
+        pay_date: Date.new(2026, 5, 15),
+        reported_tips: 0.0,
+        cash_tips_reported: nil,
+        overtime_hours: 0.0,
+        qualified_overtime_compensation: 0.0
+      )
+
+      cls = record_classification(
+        source_scope: "payroll_item",
+        payroll_item: original,
+        cash_tips_reported: 75.0,
+        classification_method: "pos_tender_reconciliation",
+        evidence_reference: "POS tender reconciliation confirmed $75 cash tips"
+      )
+      before_row = W2GuAggregator.new(company, 2026).generate[:employees].sole
+      expect(before_row[:missing_tip_classification]).to be(false)
+      expect(box12_amount(before_row, "TP")).to eq(75.0)
+
+      supp_period = create(:pay_period, :committed,
+        company: company,
+        cycle: "supplemental",
+        run_purpose: "correction",
+        corrects_pay_period_id: original.pay_period_id,
+        start_date: original.pay_period.start_date,
+        end_date: original.pay_period.end_date,
+        pay_date: Date.new(2026, 5, 22))
+      create(:payroll_item,
+        company: company,
+        pay_period: supp_period,
+        employee: employee,
+        correction_for_payroll_item_id: original.id,
+        gross_pay: 50.0,
+        bonus: 50.0,
+        reported_tips: 0.0,
+        cash_tips_reported: 0.0,
+        overtime_hours: 0.0,
+        qualified_overtime_compensation: 0.0,
+        fit_taxable_wages: 50.0,
+        social_security_taxable_wages: 50.0,
+        social_security_taxable_tips: 0.0,
+        medicare_taxable_wages: 50.0)
+
+      expect(cls.reload.stale?).to be(true)
+      after_row = W2GuAggregator.new(company, 2026).generate[:employees].sole
+      expect(after_row[:missing_tip_classification]).to be(true)
+      expect(box12_amount(after_row, "TP")).to be_nil
     end
 
     it "ties Box 14b codes to the work period that earned the tips so a September qualifying code never satisfies January nonqualifying tips" do

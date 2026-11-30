@@ -239,4 +239,112 @@ describe('Box12Classifications', () => {
     expect(within(region).getByText(/ledger adjustment/i)).toBeTruthy();
     expect(within(region).queryByText(/Or classify individual imported checks/)).toBeNull();
   });
+
+  it('offers automatic clearing of stale check-level reviews when starting a whole-balance review', async () => {
+    mocks.list.mockResolvedValue({
+      data: {
+        ...baseWorkspace,
+        employees: [
+          {
+            ...baseWorkspace.employees[0],
+            sources: [
+              {
+                source_scope: 'historical_balance',
+                source_id: 99,
+                label: 'Historical YTD balance #99 (through 2026-08-14)',
+                through_pay_date: '2026-08-14',
+                gross_pay: 5200,
+                reported_tips: 1200,
+                overtime_info: 'Over Time / 6.00 hrs',
+                native_cash_tips_reported: null,
+                native_qualified_overtime_compensation: null,
+                effective_cash_tips_reported: 0,
+                effective_qualified_overtime_compensation: 0,
+                uses_unresolved_tip_fallback: false,
+                needs_tip_review: true,
+                needs_overtime_review: true,
+                has_paycheck_classifications: true,
+                requires_balance_review: true,
+                coverage_note: 'This applied bridge includes 1 ledger adjustment. Review the full current historical YTD balance.',
+                status: 'stale',
+                current_source_digest: 'b'.repeat(64),
+                classification: null,
+                paychecks: [
+                  {
+                    source_scope: 'historical_paycheck',
+                    source_id: 101,
+                    label: 'Imported check qb-1 · 2026-08-14',
+                    pay_date: '2026-08-14',
+                    gross_pay: 5000,
+                    reported_tips: 1000,
+                    overtime_info: 'Over Time / 6.00 hrs',
+                    native_cash_tips_reported: null,
+                    native_qualified_overtime_compensation: null,
+                    effective_cash_tips_reported: 0,
+                    effective_qualified_overtime_compensation: 0,
+                    uses_unresolved_tip_fallback: false,
+                    needs_tip_review: true,
+                    needs_overtime_review: true,
+                    status: 'stale',
+                    current_source_digest: 'c'.repeat(64),
+                    classification: {
+                      id: 55,
+                      company_id: 7,
+                      employee_id: 11,
+                      tax_year: 2026,
+                      source_scope: 'historical_paycheck',
+                      payroll_item_id: null,
+                      historical_paycheck_id: 101,
+                      historical_employee_ytd_balance_id: null,
+                      cash_tips_reported: 1000,
+                      qualified_overtime_compensation: null,
+                      classification_method: 'pos_tender_reconciliation',
+                      classification_method_label: 'POS tender & tip-out reconciliation',
+                      evidence_reference: 'Prior check review',
+                      source_evidence_digest: 'd'.repeat(64),
+                      stale: true,
+                      reviewed_by: { id: 1, name: 'Reviewer', role: 'admin' },
+                      reviewed_at: '2026-10-01T00:00:00Z',
+                    },
+                  },
+                ],
+              },
+            ],
+          },
+        ],
+      },
+    });
+    mocks.upsert.mockResolvedValue({ data: { id: 10 } });
+
+    mount();
+
+    const region = screen.getByRole('region', { name: 'Box 12 TP & TT classifications' });
+    await within(region).findByText('Sample Worker');
+
+    fireEvent.click(within(region).getByRole('button', { name: 'Enter review' }));
+    const dialog = screen.getByRole('dialog', { name: 'Record Box 12 classification' });
+    const clearCheckbox = within(dialog).getByRole('checkbox', { name: /Automatically clear 1 stale check-level review/i });
+    expect((clearCheckbox as HTMLInputElement).checked).toBe(true);
+
+    fireEvent.change(within(dialog).getByLabelText('Box 12 TP — Cash tips ($)'), { target: { value: '1200.00' } });
+    fireEvent.change(within(dialog).getByLabelText('Box 12 TT — Qualified OT ($)'), { target: { value: '0.00' } });
+    fireEvent.change(within(dialog).getByLabelText('Classification method'), { target: { value: 'pos_tender_reconciliation' } });
+    fireEvent.change(within(dialog).getByLabelText('Evidence reference'), { target: { value: 'Full bridge reconciliation after adjustment' } });
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Save classification' }));
+
+    await waitFor(() => expect(mocks.upsert).toHaveBeenCalledWith(7, {
+      tax_year: 2026,
+      employee_id: 11,
+      source_scope: 'historical_balance',
+      payroll_item_id: null,
+      historical_paycheck_id: null,
+      historical_employee_ytd_balance_id: 99,
+      cash_tips_reported: '1200.00',
+      qualified_overtime_compensation: '0.00',
+      classification_method: 'pos_tender_reconciliation',
+      evidence_reference: 'Full bridge reconciliation after adjustment',
+      expected_source_digest: 'b'.repeat(64),
+      replace_paycheck_classifications: true,
+    }));
+  });
 });

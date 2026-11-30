@@ -221,6 +221,10 @@ module YearEnd
         balance = coverage.balance
         cls = coverage.balance_classification
         ot_labels = coverage.balance_ot_labels
+        ot_parts = []
+        ot_parts << ot_labels.join("/") if ot_labels.any?
+        ot_parts << "#{format('%.2f', coverage.balance_ot_hours)} hrs" if coverage.balance_ot_hours.nonzero?
+        ot_parts << "$#{format('%.2f', coverage.balance_ot_earnings)}" if coverage.balance_ot_earnings.nonzero?
 
         {
           source_scope: "historical_balance",
@@ -232,8 +236,9 @@ module YearEnd
           reported_tips: coverage.balance_tips.to_f,
           social_security_taxable_tips: balance.social_security_taxable_tips.to_d.round(2).to_f,
           historical_overtime_earnings: coverage.balance_ot_earnings.to_f,
+          historical_overtime_hours: coverage.balance_ot_hours.round(2).to_f,
           historical_overtime_labels: ot_labels,
-          overtime_info: ot_labels.any? ? "#{ot_labels.join('/')} $#{format('%.2f', coverage.balance_ot_earnings)}" : "",
+          overtime_info: ot_parts.join(" / "),
           native_cash_tips_reported: nil,
           native_qualified_overtime_compensation: nil,
           effective_cash_tips_reported: coverage.effective_tp.to_f,

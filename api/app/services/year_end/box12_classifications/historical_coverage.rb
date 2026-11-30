@@ -26,7 +26,7 @@ module YearEnd
 
       Result = Data.define(
         :balance, :batch_id, :balance_classification, :balance_digest, :balance_stale,
-        :balance_tips, :balance_ot_earnings, :balance_ot_labels,
+        :balance_tips, :balance_ot_earnings, :balance_ot_hours, :balance_ot_labels,
         :needs_tip_review, :needs_overtime_review,
         :can_prove_via_raw_checks, :requires_balance_review, :coverage_note,
         :has_adjustments, :adjustment_count, :has_opening_summary,
@@ -64,8 +64,9 @@ module YearEnd
         balance_tips = balance.reported_tips.to_d.round(2)
         balance_has_tips = !balance_tips.zero?
         balance_ot_earnings = Box12SourceEvidence.historical_balance_overtime_earnings(balance)
-        balance_ot_labels = Box12SourceEvidence.historical_balance_overtime_labels(balance)
-        balance_has_ot = balance_ot_labels.any?
+        balance_ot_hours_raw = Box12SourceEvidence.historical_balance_overtime_hours(balance)
+        balance_ot_labels_raw = Box12SourceEvidence.historical_balance_overtime_labels(balance)
+        balance_has_ot = Box12SourceEvidence.historical_balance_overtime?(balance)
         balance_ss_tips = balance.social_security_taxable_tips.to_d.round(2)
 
         has_adjustments = adjustments.any?
@@ -108,14 +109,38 @@ module YearEnd
           )
         end
 
+        # Carry forward every constituent check's and adjustment's TP/TT candidate
+        # signal (including OT/DT hours when earnings were booked under "Regular")
+        # so whole-bridge review never silently drops a candidate to $0.
+        any_check_has_tips = check_results.any?(&:needs_tip_review)
+        any_check_has_ot = check_results.any?(&:needs_overtime_review)
+        any_adjustment_has_tips = adjustments.any? { |adj| Box12SourceEvidence.historical_adjustment_has_tips?(adj) }
+        any_adjustment_has_ot = adjustments.any? { |adj| Box12SourceEvidence.historical_adjustment_has_overtime?(adj) }
+
+        bridge_needs_tips = balance_has_tips || any_check_has_tips || any_adjustment_has_tips
+        bridge_needs_ot = balance_has_ot || any_check_has_ot || any_adjustment_has_ot
+
+        check_ot_hours = check_results.sum(0.to_d, &:overtime_hours)
+        adj_ot_hours = adjustments.sum(0.to_d) { |adj| Box12SourceEvidence.historical_adjustment_overtime_hours(adj) }
+        balance_ot_hours = (balance_ot_hours_raw.nonzero? ? balance_ot_hours_raw : (check_ot_hours + adj_ot_hours)).round(4)
+        balance_ot_labels = (
+          balance_ot_labels_raw +
+          check_results.flat_map(&:overtime_labels) +
+          adjustments.flat_map { |adj| Box12SourceEvidence.historical_adjustment_overtime_labels(adj) }
+        ).uniq.sort
+
         stale_count = (balance_stale ? 1 : 0) + check_results.count(&:stale)
 
         if balance_cls
           effective_tp = balance_fresh && !balance_cls.cash_tips_reported.nil? ? balance_cls.cash_tips_reported.to_d.round(2) : 0.to_d
           effective_tt = balance_fresh && !balance_cls.qualified_overtime_compensation.nil? ? balance_cls.qualified_overtime_compensation.to_d.round(2) : 0.to_d
-          missing_tip = balance_has_tips && !(balance_fresh && !balance_cls.cash_tips_reported.nil?)
-          missing_ot = balance_has_ot && !(balance_fresh && !balance_cls.qualified_overtime_compensation.nil?)
-          tip_wage_misclassification = balance_fresh && balance_misclassified?(balance_cls, balance_tips: balance_tips, balance_ss_tips: balance_ss_tips)
+          missing_tip = bridge_needs_tips && !(balance_fresh && !balance_cls.cash_tips_reported.nil?)
+          missing_ot = bridge_needs_ot && !(balance_fresh && !balance_cls.qualified_overtime_compensation.nil?)
+          explicit_service_charge = balance_cls.service_charge_misclassification? &&
+            (balance_tips.positive? || balance_ss_tips.positive?)
+          tip_wage_misclassification = explicit_service_charge || (
+            balance_fresh && balance_misclassified?(balance_cls, balance_tips: balance_tips, balance_ss_tips: balance_ss_tips)
+          )
           status = if balance_stale
             "stale"
           elsif !missing_tip && !missing_ot && !tip_wage_misclassification
@@ -124,7 +149,7 @@ module YearEnd
             "unresolved"
           end
           tipped_ranges = if effective_tp.positive? || (missing_tip && balance_tips.positive?)
-            balance_tipped_work_ranges(can_prove_via_raw_checks: can_prove_via_raw_checks, has_opening_summary: has_opening_summary)
+            balance_tipped_work_ranges(balance_tips: balance_tips, has_opening_summary: has_opening_summary)
           else
             []
           end
@@ -136,8 +161,8 @@ module YearEnd
           ot_unresolved = check_results.count { |c| c.needs_overtime_review && !(c.fresh && !c.classification.qualified_overtime_compensation.nil?) }
           ot_resolved = check_results.count { |c| c.needs_overtime_review && c.fresh && !c.classification.qualified_overtime_compensation.nil? }
 
-          missing_tip = tip_unresolved.positive? || (balance_has_tips && tip_resolved.zero?)
-          missing_ot = ot_unresolved.positive? || (balance_has_ot && ot_resolved.zero?)
+          missing_tip = tip_unresolved.positive? || (bridge_needs_tips && tip_resolved.zero?)
+          missing_ot = ot_unresolved.positive? || (bridge_needs_ot && ot_resolved.zero?)
           tip_wage_misclassification = check_results.any?(&:tip_wage_misclassification)
           status = if check_results.any?(&:stale)
             "stale"
@@ -159,18 +184,19 @@ module YearEnd
           effective_tt = 0.to_d
           has_tip_check_cls = check_results.any? { |c| c.classification&.cash_tips_reported.present? }
           has_ot_check_cls = check_results.any? { |c| c.classification&.qualified_overtime_compensation.present? }
-          missing_tip = balance_has_tips || has_tip_check_cls
-          missing_ot = balance_has_ot || has_ot_check_cls
-          tip_wage_misclassification = false
+          missing_tip = bridge_needs_tips || has_tip_check_cls
+          missing_ot = bridge_needs_ot || has_ot_check_cls
+          tip_wage_misclassification = check_results.any? { |c| c.classification&.service_charge_misclassification? } &&
+            (balance_tips.positive? || balance_ss_tips.positive?)
           status = if check_results.any?(&:stale)
             "stale"
-          elsif missing_tip || missing_ot
+          elsif missing_tip || missing_ot || tip_wage_misclassification
             "unresolved"
           else
             "resolved"
           end
           tipped_ranges = if missing_tip && balance_tips.positive?
-            balance_tipped_work_ranges(can_prove_via_raw_checks: false, has_opening_summary: has_opening_summary)
+            balance_tipped_work_ranges(balance_tips: balance_tips, has_opening_summary: has_opening_summary)
           else
             []
           end
@@ -184,9 +210,10 @@ module YearEnd
           balance_stale: balance_stale,
           balance_tips: balance_tips,
           balance_ot_earnings: balance_ot_earnings,
+          balance_ot_hours: balance_ot_hours,
           balance_ot_labels: balance_ot_labels,
-          needs_tip_review: balance_has_tips || check_results.any?(&:needs_tip_review),
-          needs_overtime_review: balance_has_ot || check_results.any?(&:needs_overtime_review),
+          needs_tip_review: bridge_needs_tips,
+          needs_overtime_review: bridge_needs_ot,
           can_prove_via_raw_checks: can_prove_via_raw_checks,
           requires_balance_review: requires_balance_review,
           coverage_note: coverage_note,
@@ -282,11 +309,47 @@ module YearEnd
         end
       end
 
-      def balance_tipped_work_ranges(can_prove_via_raw_checks:, has_opening_summary:)
-        if can_prove_via_raw_checks
-          tipped_checks = checks.select { |c| Box12SourceEvidence.historical_paycheck_tips(c).positive? }
-          return tipped_checks.map { |c| check_work_range(c) } if tipped_checks.any?
+      def balance_tipped_work_ranges(balance_tips:, has_opening_summary:)
+        adjustments_by_check = adjustments.group_by(&:historical_paycheck_id)
+        checks_by_id = checks.index_by(&:id)
+        ledger_tips_total = 0.to_d
+        tipped_ranges = []
+
+        checks.each do |check|
+          check_adjs = adjustments_by_check.fetch(check.id, [])
+          effective_check_tips = (
+            Box12SourceEvidence.historical_paycheck_tips(check) +
+            check_adjs.sum(0.to_d) { |adj| Box12SourceEvidence.historical_adjustment_tips(adj) }
+          ).round(2)
+          ledger_tips_total += effective_check_tips
+          next unless effective_check_tips.positive?
+
+          tipped_ranges << if Box12SourceEvidence.historical_paycheck_is_opening_summary?(check)
+            opening_start = Date.new(balance.tax_year, 1, 1)
+            opening_end = check.period_end || check.pay_date
+            [ opening_start, opening_end ].min..[ opening_start, opening_end ].max
+          else
+            check_work_range(check)
+          end
         end
+
+        adjustments.each do |adj|
+          next if checks_by_id.key?(adj.historical_paycheck_id)
+
+          adj_tips = Box12SourceEvidence.historical_adjustment_tips(adj)
+          ledger_tips_total += adj_tips
+          if adj_tips.positive?
+            date = adj.effective_pay_date
+            tipped_ranges << (date..date)
+          end
+        end
+
+        # Use the exact work periods where tips were earned whenever the
+        # itemized ledger accounts for the bridge balance's reported tips, so
+        # unrelated adjustments never drag untipped periods' Box 14b codes onto
+        # the W-2. Fall back to the full bridge span only when tipped periods
+        # cannot be proved from the itemized ledger.
+        return tipped_ranges if tipped_ranges.any? && ledger_tips_total.round(2) == balance_tips.round(2)
 
         start_date = if has_opening_summary
           Date.new(balance.tax_year, 1, 1)

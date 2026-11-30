@@ -17,25 +17,27 @@ module YearEnd
     # candidates so they enter the review queue. Never computes TT from a label
     # or multiplier alone — the review requires FLSA workweek evidence.
     #
-    # Matches overtime, standalone OT / O/T (including numbered aliases like
-    # "Overtime 2" or "OT2"), double-time aliases ("Double Time", "Double-Time",
-    # "Doubletime", standalone "DT"), multiplier labels ("1.5x", "2x", "2.0x",
-    # "Time and a Half", "Half-Time"), and premium / differential / callback /
-    # holiday-worked earnings labels without matching unrelated labels like
-    # "Other", "Total", "Subtotal", "PTO", "Regular", "Audit", or benefit
-    # insurance premiums.
+    # Matches overtime aliases ("Overtime", "Over Time", "Over-Time", "Over_Time",
+    # "Overtime 2"), standalone OT / O/T / O.T. / O-T, double-time aliases
+    # ("Double Time", "Double-Time", "Doubletime", "DT", "D/T", "D.T."),
+    # multiplier labels ("1.5", "1.5x", "2x", "2.0x", "Time and a Half",
+    # "Time & a Half", "Time and 1/2", "Time & 1/2", "Half-Time"), and premium /
+    # differential / callback / holiday-worked labels without matching unrelated
+    # labels like "Other", "Total", "Subtotal", "PTO", "Regular", "Audit",
+    # "401k 1.5%", or benefit insurance premiums.
     HISTORICAL_OVERTIME_CANDIDATE_LABEL = /
-      overtime(?:\s*\d+(?:\.\d+)?)?
-      | (?<![A-Za-z])o\/t(?![A-Za-z])
-      | (?<![A-Za-z])ot(?:\s*[\d.]+)?(?![A-Za-z])
-      | double[\s-]?time
-      | (?<![A-Za-z])dt(?:\s*[\d.]+)?(?![A-Za-z])
-      | (?<![A-Za-z0-9])(?:1\.5|2(?:\.0)?)x(?![A-Za-z0-9])
-      | time\s*(?:and|&)\s*a\s*half
-      | half[\s-]?time
-      | (?<!insurance\s)(?<!health\s)(?<!medical\s)(?<!dental\s)(?<!vision\s)\bpremium\b
-      | \b(?:shift|night|weekend|holiday)\s+(?:diff(?:erential)?|worked)\b
-      | \bcall[\s-]?back\b
+      over[\s\-_]*time(?:\s*[\d.]+)?
+      | (?<![A-Za-z])o(?:\s*[\/.\-]\s*|\s)?t(?:\s*[\d.]+)?(?![A-Za-z])
+      | double[\s\-_\/]*time
+      | (?<![A-Za-z])d(?:\s*[\/.\-]\s*|\s)?t(?:\s*[\d.]+)?(?![A-Za-z])
+      | (?<![A-Za-z0-9.%])1\.5(?:\s*x)?(?![A-Za-z0-9.%])
+      | (?<![A-Za-z0-9.%])2(?:\.0)?\s*x(?![A-Za-z0-9.%])
+      | (?<![A-Za-z0-9.])x\s*(?:1\.5|2(?:\.0)?)(?![A-Za-z0-9.%])
+      | time(?:[\s\-_]+(?:and|&|\+)[\s\-_]+|\s*&\s*|[\s\-_]+)(?:a[\s\-_]+half|1\s*\/\s*2|one[\s\-_]+half)
+      | half[\s\-_]*time
+      | (?<!insurance[\s\-])(?<!health[\s\-])(?<!medical[\s\-])(?<!dental[\s\-])(?<!vision[\s\-])\bpremium\b
+      | \b(?:shift|night|weekend|holiday)[\s\-_]+(?:diff(?:erential)?|worked)\b
+      | \bcall[\s\-_]*back\b
     /ix
     HISTORICAL_OVERTIME_LABEL = HISTORICAL_OVERTIME_CANDIDATE_LABEL
 
@@ -47,8 +49,15 @@ module YearEnd
 
     module_function
 
+    def normalize_overtime_label(label)
+      label.to_s
+        .gsub(/[\u2010-\u2015_]+/, " ")
+        .gsub(/\s+/, " ")
+        .strip
+    end
+
     def overtime_label?(label)
-      label.to_s.match?(HISTORICAL_OVERTIME_CANDIDATE_LABEL)
+      normalize_overtime_label(label).match?(HISTORICAL_OVERTIME_CANDIDATE_LABEL)
     end
 
     def for_source(source_scope, record, supplementals: nil, balance: nil)
@@ -153,77 +162,128 @@ module YearEnd
     end
 
     def historical_balance_overtime?(balance)
-      historical_balance_overtime_labels(balance).any?
+      historical_balance_overtime_labels(balance).any? || !historical_balance_overtime_hours(balance).zero?
     end
 
     def historical_balance_overtime_labels(balance)
-      earnings = balance.source_breakdown.to_h["earnings_breakdown"]
-      return [] unless earnings.is_a?(Hash)
+      breakdown = balance.source_breakdown.to_h
+      labels = []
 
-      earnings.filter_map do |label, amount|
-        label.to_s if overtime_label?(label) && decimal(amount).nonzero?
-      end.sort
+      breakdown_pairs(breakdown["earnings_breakdown"]).each do |label, amount|
+        labels << label if overtime_label?(label) && decimal(amount).nonzero?
+      end
+      breakdown_pairs(breakdown["hours_breakdown"]).each do |label, hours|
+        labels << label if overtime_label?(label) && decimal(hours).nonzero?
+      end
+      breakdown.each do |key, value|
+        next if value.is_a?(Hash) || value.is_a?(Array)
+
+        labels << key.to_s if overtime_label?(key) && decimal(value).nonzero?
+      end
+
+      labels.uniq.sort
     end
 
     def historical_balance_overtime_earnings(balance)
-      earnings = balance.source_breakdown.to_h["earnings_breakdown"]
-      return 0.to_d unless earnings.is_a?(Hash)
-
-      earnings.sum(0.to_d) do |label, amount|
+      breakdown = balance.source_breakdown.to_h
+      breakdown_pairs(breakdown["earnings_breakdown"]).sum(0.to_d) do |label, amount|
         overtime_label?(label) ? decimal(amount) : 0.to_d
       end.round(2)
+    end
+
+    def historical_balance_overtime_hours(balance)
+      breakdown = balance.source_breakdown.to_h
+      hours_entries = breakdown_pairs(breakdown["hours_breakdown"])
+      if hours_entries.any?
+        return hours_entries.sum(0.to_d) do |label, hours|
+          overtime_label?(label) ? decimal(hours) : 0.to_d
+        end.round(4)
+      end
+
+      breakdown.sum(0.to_d) do |key, value|
+        next 0.to_d if value.is_a?(Hash) || value.is_a?(Array)
+
+        overtime_label?(key) && key.to_s.match?(/hour|hr/i) ? decimal(value) : 0.to_d
+      end.round(4)
     end
 
     def historical_paycheck_tips(check)
-      Array(check.earnings_breakdown).sum(0.to_d) do |entry|
-        hash = entry.to_h
-        label = hash["label"] || hash[:label]
-        amount = hash["amount"] || hash[:amount]
-        label.to_s.match?(QuickbooksHistory::YtdBridgePlan::TIPS) ? decimal(amount) : 0.to_d
+      breakdown_pairs(check.earnings_breakdown).sum(0.to_d) do |label, amount|
+        label.match?(QuickbooksHistory::YtdBridgePlan::TIPS) ? decimal(amount) : 0.to_d
       end.round(2)
     end
 
+    def historical_adjustment_tips(adjustment)
+      historical_paycheck_tips(adjustment)
+    end
+
     def historical_paycheck_overtime_earnings(check)
-      Array(check.earnings_breakdown).sum(0.to_d) do |entry|
-        hash = entry.to_h
-        label = hash["label"] || hash[:label]
-        amount = hash["amount"] || hash[:amount]
+      breakdown_pairs(check.earnings_breakdown).sum(0.to_d) do |label, amount|
         overtime_label?(label) ? decimal(amount) : 0.to_d
       end.round(2)
     end
 
+    def historical_adjustment_overtime_earnings(adjustment)
+      historical_paycheck_overtime_earnings(adjustment)
+    end
+
     def historical_paycheck_overtime_hours(check)
-      Array(check.hours_breakdown).sum(0.to_d) do |entry|
-        hash = entry.to_h
-        label = hash["label"] || hash[:label]
-        hours = hash["hours"] || hash[:hours] || hash["amount"] || hash[:amount]
+      breakdown_pairs(check.hours_breakdown, value_keys: %w[hours amount value quantity]).sum(0.to_d) do |label, hours|
         overtime_label?(label) ? decimal(hours) : 0.to_d
       end.round(4)
     end
 
+    def historical_adjustment_overtime_hours(adjustment)
+      historical_paycheck_overtime_hours(adjustment)
+    end
+
     def historical_paycheck_overtime_labels(check)
       labels = []
-      Array(check.earnings_breakdown).each do |entry|
-        hash = entry.to_h
-        label = (hash["label"] || hash[:label]).to_s
-        amount = hash["amount"] || hash[:amount]
+      breakdown_pairs(check.earnings_breakdown).each do |label, amount|
         labels << label if overtime_label?(label) && decimal(amount).nonzero?
       end
-      Array(check.hours_breakdown).each do |entry|
-        hash = entry.to_h
-        label = (hash["label"] || hash[:label]).to_s
-        hours = hash["hours"] || hash[:hours] || hash["amount"] || hash[:amount]
+      breakdown_pairs(check.hours_breakdown, value_keys: %w[hours amount value quantity]).each do |label, hours|
         labels << label if overtime_label?(label) && decimal(hours).nonzero?
       end
       labels.uniq.sort
+    end
+
+    def historical_adjustment_overtime_labels(adjustment)
+      historical_paycheck_overtime_labels(adjustment)
     end
 
     def historical_paycheck_has_tips?(check)
       !historical_paycheck_tips(check).zero?
     end
 
+    def historical_adjustment_has_tips?(adjustment)
+      !historical_adjustment_tips(adjustment).zero?
+    end
+
     def historical_paycheck_has_overtime?(check)
       !historical_paycheck_overtime_earnings(check).zero? || !historical_paycheck_overtime_hours(check).zero?
+    end
+
+    def historical_adjustment_has_overtime?(adjustment)
+      !historical_adjustment_overtime_earnings(adjustment).zero? || !historical_adjustment_overtime_hours(adjustment).zero?
+    end
+
+    def breakdown_pairs(raw, value_keys: %w[amount hours value quantity])
+      case raw
+      when Hash
+        raw.map { |label, value| [ label.to_s, value ] }
+      when Array
+        raw.filter_map do |entry|
+          next unless entry.respond_to?(:to_h)
+
+          hash = entry.to_h
+          label = (hash["label"] || hash[:label]).to_s
+          value = value_keys.lazy.map { |k| hash.key?(k) ? hash[k] : hash[k.to_sym] }.find { |v| !v.nil? }
+          [ label, value ]
+        end
+      else
+        []
+      end
     end
 
     def decimal(value)

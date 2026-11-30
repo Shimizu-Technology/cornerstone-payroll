@@ -114,36 +114,42 @@ module YearEnd
       def evaluate_standalone(combined_gross:, combined_reported_tips:, combined_ot_hours:, combined_ss_tips:, digest:, orig_cls:, stale:, orig_cls_fresh:)
         native_tp = original.cash_tips_reported&.to_d&.round(2)
         native_tt = original.qualified_overtime_compensation&.to_d&.round(2)
-        needs_tip = !combined_reported_tips.zero? && native_tp.nil?
-        needs_ot = !combined_ot_hours.zero? && native_tt.nil?
+        has_reviewed_tp = orig_cls.present? && !orig_cls.cash_tips_reported.nil?
+        has_reviewed_tt = orig_cls.present? && !orig_cls.qualified_overtime_compensation.nil?
+        needs_tip = (!combined_reported_tips.zero? || has_reviewed_tp) && native_tp.nil?
+        needs_ot = (!combined_ot_hours.zero? || has_reviewed_tt) && native_tt.nil?
 
         if !native_tp.nil?
           effective_tp = native_tp
           missing_tp = false
           unresolved_tip_preview = false
-        elsif orig_cls_fresh && !orig_cls.cash_tips_reported.nil?
+        elsif orig_cls_fresh && has_reviewed_tp
           effective_tp = orig_cls.cash_tips_reported.to_d.round(2)
           missing_tp = false
           unresolved_tip_preview = false
         else
           effective_tp = combined_reported_tips
-          missing_tp = !combined_reported_tips.zero?
-          unresolved_tip_preview = missing_tp
+          missing_tp = !combined_reported_tips.zero? || has_reviewed_tp
+          unresolved_tip_preview = missing_tp && !effective_tp.zero?
         end
 
         if !native_tt.nil?
           effective_tt = native_tt
           missing_tt = false
-        elsif orig_cls_fresh && !orig_cls.qualified_overtime_compensation.nil?
+        elsif orig_cls_fresh && has_reviewed_tt
           effective_tt = orig_cls.qualified_overtime_compensation.to_d.round(2)
           missing_tt = false
         else
           effective_tt = 0.to_d
-          missing_tt = !combined_ot_hours.zero?
+          missing_tt = !combined_ot_hours.zero? || has_reviewed_tt
         end
 
-        tip_wage_misclassification = native_tp.nil? && orig_cls_fresh &&
+        explicit_service_charge = orig_cls&.service_charge_misclassification? &&
+          (combined_reported_tips.positive? || combined_ss_tips.positive?)
+        tip_wage_misclassification = explicit_service_charge || (
+          native_tp.nil? && orig_cls_fresh &&
           lineage_tip_misclassified?(orig_cls, reported_tips: combined_reported_tips, ss_tips: combined_ss_tips)
+        )
 
         status = if stale
           "stale"
@@ -214,11 +220,12 @@ module YearEnd
           needs_tip = true
         elsif orig_cls.present? && !orig_cls.cash_tips_reported.nil?
           # Prior reporting-only review is stale because a corrective supplemental
-          # exists in this lineage (different baseline). Never add both!
+          # changed the lineage (even with a $0 TP delta). Fail closed until
+          # re-reviewed; never emit $0 from a stale review or double-count.
           tp_conflict = supp_explicit_tp || !supp_tp_sum.zero? || supp_classifications.any?
           effective_tp = native_fallback_tp
-          missing_tp = !combined_reported_tips.zero? || !original.reported_tips.to_d.zero? || supp_explicit_tp || tp_conflict
-          unresolved_tip_preview = missing_tp && !effective_tp.zero?
+          missing_tp = true
+          unresolved_tip_preview = !effective_tp.zero?
           needs_tip = true
         elsif supp_classifications.any?
           tp_conflict = true
@@ -255,12 +262,13 @@ module YearEnd
           missing_tt = false
           needs_ot = true
         elsif orig_cls.present? && !orig_cls.qualified_overtime_compensation.nil?
-          # Prior reporting-only review on original (e.g. $40) conflicts with a
-          # corrective supplemental delta (e.g. $60 from a $0 baseline). Require
-          # lineage review and never double-count ($100)!
+          # Prior reporting-only review on original (e.g. $40) is stale because
+          # a corrective supplemental changed the lineage (even with a $0 TT
+          # delta). Fail closed until re-reviewed; never emit $0 from a stale
+          # review or double-count with a supplemental delta.
           tt_conflict = supp_explicit_tt || !supp_tt_sum.zero? || supp_classifications.any?
           effective_tt = supp_tt_sum
-          missing_tt = !combined_ot_hours.zero? || !original.overtime_hours.to_d.zero? || supp_explicit_tt || tt_conflict
+          missing_tt = true
           needs_ot = true
         elsif supp_classifications.any?
           tt_conflict = true
@@ -280,8 +288,12 @@ module YearEnd
         end
 
         lineage_baseline_conflict = tp_conflict || tt_conflict
-        tip_wage_misclassification = native_tp.nil? && orig_cls_fresh &&
+        explicit_service_charge = [ orig_cls, *supp_classifications ].compact.any?(&:service_charge_misclassification?) &&
+          (combined_reported_tips.positive? || combined_ss_tips.positive?)
+        tip_wage_misclassification = explicit_service_charge || (
+          native_tp.nil? && orig_cls_fresh &&
           lineage_tip_misclassified?(orig_cls, reported_tips: combined_reported_tips, ss_tips: combined_ss_tips)
+        )
 
         status = if stale || lineage_baseline_conflict
           "stale"
@@ -301,7 +313,8 @@ module YearEnd
           supp_count: supplementals.length,
           supp_tp_sum: supp_tp_sum,
           supp_tt_sum: supp_tt_sum,
-          conflict: lineage_baseline_conflict
+          conflict: lineage_baseline_conflict,
+          stale: stale
         )
 
         Result.new(
@@ -342,12 +355,14 @@ module YearEnd
         ss_tips.positive? && !cls.cash_tips_reported.nil? && cls.cash_tips_reported.to_d.zero?
       end
 
-      def build_lineage_note(supp_count:, supp_tp_sum:, supp_tt_sum:, conflict:)
+      def build_lineage_note(supp_count:, supp_tp_sum:, supp_tt_sum:, conflict:, stale: false)
         parts = [ "Includes #{supp_count} corrective supplemental#{'s' unless supp_count == 1}" ]
         parts << "native supplemental TP delta #{format('$%.2f', supp_tp_sum)}" if supp_tp_sum.nonzero?
         parts << "native supplemental TT delta #{format('$%.2f', supp_tt_sum)}" if supp_tt_sum.nonzero?
         if conflict
           "#{parts.join(' · ')}. Reporting-only review and corrective delta used different baselines — enter the single reconciled total for the entire correction lineage."
+        elsif stale
+          "#{parts.join(' · ')}. A corrective supplemental changed this paycheck lineage after the prior review — re-confirm the combined total for the entire lineage."
         else
           "#{parts.join(' · ')}. Any reviewed amount entered here represents the combined total for the entire correction lineage (original + supplementals)."
         end

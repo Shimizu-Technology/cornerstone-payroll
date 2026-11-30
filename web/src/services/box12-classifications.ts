@@ -49,6 +49,7 @@ export interface Box12SourceEntry {
   overtime_hours?: number;
   overtime_earnings?: number;
   historical_overtime_earnings?: number;
+  historical_overtime_hours?: number;
   historical_overtime_labels?: string[];
   overtime_info: string;
   native_cash_tips_reported: number | null;
@@ -139,6 +140,7 @@ export interface Box12ClassificationInput {
   classification_method: Box12ClassificationMethod;
   evidence_reference: string;
   expected_source_digest: string;
+  replace_paycheck_classifications?: boolean;
 }
 
 const basePath = '/admin/year_end/box12_classifications';
