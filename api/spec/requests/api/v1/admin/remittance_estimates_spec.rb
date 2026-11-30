@@ -274,7 +274,7 @@ RSpec.describe "Staff remittance estimates", type: :request do
 
   it "requires a confirmed automatic schedule and an explicit terms review for every listed recipient" do
     schedule = create(:company_pay_schedule, company: company, confirmed_by: actor,
-      pay_date_rule: "days_after_period_end", pay_date_offset_days: 9, confirmation_status: "needs_confirmation")
+      pay_date_rule: "days_after_period_end", pay_date_offset_days: 7, confirmation_status: "needs_confirmation")
     worker = create(:employee, company: company)
     create(:payroll_item, company: company, pay_period: run, employee: worker, retirement_payment: 100)
     PayrollLiabilityPostingService.post!(pay_period: run, actor: actor)
@@ -295,7 +295,7 @@ RSpec.describe "Staff remittance estimates", type: :request do
     item = response.parsed_body.fetch("modules").find { |row| row["key"] == key }
     expect(item).to include("activation_blocker" => nil)
     expect(item.fetch("remittance_readiness")).to include("schedule_id" => schedule.id,
-      "statutory_cap_warning" => true, "recipients" => [ authority ])
+      "statutory_cap_warning" => false, "recipients" => [ authority ])
     patch modules, params: params, headers: auth, as: :json
     expect(response).to have_http_status(:unprocessable_content)
 

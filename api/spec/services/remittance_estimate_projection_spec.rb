@@ -87,11 +87,20 @@ RSpec.describe RemittanceEstimateProjection do
     expect(row.fetch(:estimated_latest_on)).to eq(estimate)
   end
 
-  it "uses the capped wage-due basis for a Dec 24 payday" do
-    company.company_pay_schedules.sole.update!(pay_date_offset_days: 9)
+  it "uses the scheduled payday at the seven-day limit" do
+    company.company_pay_schedules.sole.update!(pay_date_offset_days: 7)
+    expect(row).to include(scheduled_payday: Date.new(2026, 12, 22), wage_due_on: Date.new(2026, 12, 22),
+      estimated_latest_on: Date.new(2026, 12, 27), basis_label: "Estimated from the scheduled payday")
+    expect(RemittanceEstimateReadiness.new(company: company).status).to include(statutory_cap_warning: false)
+  end
+
+  it "caps the wage-due basis when a retained schedule supplies a later payday" do
+    allow_any_instance_of(CompanyPaySchedule).to receive(:scheduled_pay_date_for).and_call_original
+    allow_any_instance_of(CompanyPaySchedule).to receive(:scheduled_pay_date_for).with(period.end_date)
+      .and_return(Date.new(2026, 12, 24))
+
     expect(row).to include(scheduled_payday: Date.new(2026, 12, 24), wage_due_on: Date.new(2026, 12, 22),
       estimated_latest_on: Date.new(2026, 12, 27), basis_label: "Estimated from the latest lawful payday")
-    expect(RemittanceEstimateReadiness.new(company: company).status).to include(statutory_cap_warning: true)
   end
 
   it "notes a pay date after the schedule without moving the estimate" do
