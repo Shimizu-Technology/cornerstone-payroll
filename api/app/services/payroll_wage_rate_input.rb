@@ -16,7 +16,7 @@ class PayrollWageRateInput
   end
 
   def self.source_locked?(item)
-    item.import_source.to_s.start_with?("time_tracking:") && item.time_tracking_entry_allocations.exists?
+    item.import_source.to_s.start_with?("time_tracking:") && item.time_tracking_entry_allocations.any?
   end
 
   def self.normalize(payroll_item:, entries:)

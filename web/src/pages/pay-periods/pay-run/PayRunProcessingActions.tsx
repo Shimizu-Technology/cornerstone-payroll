@@ -41,7 +41,8 @@ function PayrollCalculateAction({ props, primary = false, compact = false, descr
     {isDraft ? 'Calculate Payroll' : 'Recalculate'}
   </Button>;
 
-  if (compact) return button;
+  if (compact && !(reason && describedBy)) return button;
+  if (compact) return <div>{button}<p id={describedBy} className="mt-1 text-xs text-neutral-600">{reason}</p></div>;
   return <div>{button}<BusyStatus className="mt-1 max-w-xl" busy={calculating}>{status}</BusyStatus>
     {reason && describedBy && <p id={describedBy} className="mt-1 max-w-xl text-sm text-neutral-600">{reason}</p>}
   </div>;
@@ -118,7 +119,7 @@ export function PayRunProcessingActions(props: PayRunSectionProps<'processing'>)
           <Button variant="outline" onClick={openPayDateCorrection}>Correct Pay Date</Button>
         </>}
         {!isCommitted && !isVoided && <>
-          {isCalculated && canEditPayPeriod && <PayrollCalculateAction props={props} compact />}
+          {isCalculated && canEditPayPeriod && <PayrollCalculateAction props={props} compact describedBy="payroll-menu-recalculate-reason" />}
           {enabledIntakeAdapters.map((adapter) => (
             <Button key={adapter.key} variant="outline" onClick={() => openIntakeAdapter(adapter.key)}>
               {intakeMenuLabel(adapter)}

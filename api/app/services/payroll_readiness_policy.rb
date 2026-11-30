@@ -204,7 +204,7 @@ class PayrollReadinessPolicy
         snapshot = item.calculation_context_snapshot.to_h
         recorded_fingerprint = snapshot["paycheck_input_fingerprint"]
         scoped = fingerprint_scoped?(employee: employee, pay_period: pay_period, client_managed: client_managed)
-        compensation_changed = pay_period.calculated? && PayrollCompensationImpact.recalculation_required?(item)
+        compensation_changed = PayrollCompensationImpact.recalculation_required?(item)
         next unless scoped || recorded_fingerprint.present? || compensation_changed
         next if verified_correction_paycheck?(pay_period: pay_period, employee: employee, payroll_item: item)
 

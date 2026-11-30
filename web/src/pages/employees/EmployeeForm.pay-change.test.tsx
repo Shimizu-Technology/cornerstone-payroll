@@ -2,6 +2,7 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { ApiError } from '@/services/api';
 import type { Employee, EmployeeCompensationHistory } from '@/types';
 import { EmployeeForm } from './EmployeeForm';
 
@@ -223,6 +224,30 @@ describe('pay changes with an effective date', () => {
     submit();
     await screen.findByText('Saved employee profile');
     expect(mocks.notify).toHaveBeenCalledWith({ tone: 'info', message: expect.stringMatching(/starts mid-period on 2026-11-22/) });
+  });
+
+  it('preserves the attempted date, wage edit and reason after a 409 introduces a newly open payroll', async () => {
+    const dates = { ...history.effective_dates, today: '2026-11-30' };
+    await loadEmployee(employee({ compensation_history: {
+      ...history, effective_dates: { ...dates, next_payroll: null, open_payrolls: [] },
+    } }));
+    mocks.updateEmployee.mockRejectedValueOnce(new ApiError('Review payroll timing', 409, undefined, {
+      code: 'payroll_timing_confirmation_required', effective_dates: dates,
+    }));
+    changeHourlyRate('16.50');
+    fireEvent.click(await screen.findByLabelText('Today (Nov 30)'));
+    fireEvent.change(screen.getByLabelText(/^Reason for this pay change/), { target: { value: 'Annual raise' } });
+    submit();
+    await screen.findByText('Review the open payroll before saving.');
+    expect(screen.getByLabelText('Pay change effective date')).toHaveProperty('value', '2026-11-30');
+    expect(screen.getByLabelText(/^Reason for this pay change/)).toHaveProperty('value', 'Annual raise');
+    fireEvent.click(screen.getByRole('button', { name: 'Use Nov 16' }));
+    submit();
+    await screen.findByText('Saved employee profile');
+    expect(mocks.updateEmployee.mock.calls[1][1]).toMatchObject({
+      compensation_effective_on: '2026-11-16', compensation_change_reason: 'Annual raise',
+      compensation_wage_rate_edits: [expect.objectContaining({ rate: 16.5 })],
+    });
   });
 
   it.each([['Use Nov 16', '2026-11-16', []], ['Keep Nov 30', '2026-11-30', [12]]])(

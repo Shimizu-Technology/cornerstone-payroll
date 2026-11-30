@@ -110,10 +110,14 @@ class EmployeeCompensationChangeService
     # The latest pay period end date that is approved or committed for this
     # employee, or nil when no payroll for them is locked yet.
     def locked_through(employee)
-      PayPeriod.joins(:payroll_items)
+      locking_periods(employee).maximum(:end_date)
+    end
+
+    def locking_periods(employee)
+      scope = PayPeriod.joins(:payroll_items)
         .where(company_id: employee.company_id, status: LOCKING_STATUSES, run_purpose: LOCKING_RUN_PURPOSES)
-        .where(payroll_items: { employee_id: employee.id })
-        .maximum(:end_date)
+        .where(payroll_items: { company_id: employee.company_id, employee_id: employee.id })
+      employee.company.practice_copy? ? scope : scope.where(parallel_run: false)
     end
 
     # "Start of next uncommitted pay period": the day after the employee's
@@ -134,15 +138,16 @@ class EmployeeCompensationChangeService
       [ employee.hire_date, created_on ].compact.min
     end
 
-    def effective_date_options(employee)
+    def effective_date_options(employee, client_view: false)
       today = PayrollBusinessClock.today
       locked = locked_through(employee)
       earliest = locked&.next_day
-      periods = PayrollCompensationImpact.open_periods(employee)
-      saved_items = PayrollItem.financially_reportable.where(employee_id: employee.id, pay_period_id: periods.map(&:id)).index_by(&:pay_period_id)
+      periods = PayrollCompensationImpact.open_periods(employee, include_parallel: !client_view && employee.company.practice_copy?)
+      saved_items = PayrollItem.financially_reportable.where(company_id: employee.company_id, employee_id: employee.id, pay_period_id: periods.map(&:id)).index_by(&:pay_period_id)
       payrolls = periods.map do |period|
         option = PayrollCompensationImpact.payroll_option(employee, period, earliest: earliest)
-        option.merge(saved_rate: saved_items[period.id]&.pay_rate)
+        item = saved_items[period.id]
+        option.merge(saved_rate: item&.pay_rate, recalculation_required: item && PayrollCompensationImpact.recalculation_required?(item))
       end
       next_payroll = payrolls.find { |period| period[:effective_on] <= period[:end_date] }
       unless next_payroll
@@ -497,9 +502,18 @@ class EmployeeCompensationChangeService
     # Older integrations submit an effective date without the interactive confirmation.
     return if @acknowledged_payroll_ids.nil? || @historical_correction
 
-    options = self.class.effective_date_options(employee)
-    missed = options.fetch(:open_payrolls).select { |period| period[:end_date] < effective_on }.pluck(:id)
-    return if (missed - @acknowledged_payroll_ids.map(&:to_i)).empty?
+    options = if @source == "client_portal"
+      ClientCompensationEffectiveDatesSerializer.new(employee).as_json
+    else
+      self.class.effective_date_options(employee)
+    end
+
+    missed = (options.fetch(:open_payrolls) + options.fetch(:open_payroll_warnings, [])).filter_map do |period|
+      next unless period[:effective_on] <= period[:end_date] && period[:end_date] < effective_on
+
+      period[:acknowledgement_key] || period[:id]
+    end
+    return if (missed.map(&:to_s) - @acknowledged_payroll_ids.map(&:to_s)).empty?
 
     raise PayrollTimingConfirmationRequired, options
   end

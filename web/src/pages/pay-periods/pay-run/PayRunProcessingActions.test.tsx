@@ -58,6 +58,9 @@ it('uses the same hold for Recalculate in More payroll actions and the Hours ste
   await userEvent.click(screen.getByLabelText('More payroll actions'));
   const actions = screen.getAllByRole('button', { name: 'Recalculate' });
   expect(actions).toHaveLength(2);
+  const reason = document.getElementById(actions[0].getAttribute('aria-describedby') ?? '');
+  expect(reason?.textContent).toBe('Resolve the payroll hold before continuing');
+  expect(reason?.closest('details')?.open).toBe(true);
   for (const action of actions) {
     expect(action).toHaveProperty('disabled', true);
     expect(action.getAttribute('title')).toBe('Resolve the payroll hold before continuing');

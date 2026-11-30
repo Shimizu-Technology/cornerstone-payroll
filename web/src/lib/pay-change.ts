@@ -9,7 +9,7 @@ export interface PayChangeEffectiveDateValue {
   customDate: string;
   reason: string;
   historicalCorrection: boolean;
-  acknowledgedPayrollIds: number[];
+  acknowledgedPayrollIds: (number | string)[];
 }
 
 export const emptyPayChangeEffectiveDate = (): PayChangeEffectiveDateValue => ({
@@ -33,19 +33,45 @@ export function payrollDateRange(payroll: Pick<PayChangePayroll, 'start_date' | 
 
 export function payChangeMissedPayrolls(dates: PayChangeEffectiveDates, effectiveOn: string | null) {
   if (!effectiveOn) return [];
-  return (dates.open_payrolls ?? []).filter((payroll) => payroll.end_date < effectiveOn);
+  return [...(dates.open_payrolls ?? []), ...(dates.open_payroll_warnings ?? [])].filter(
+    (payroll) => payroll.effective_on <= payroll.end_date && payroll.end_date < effectiveOn
+  );
 }
 
 export function differingOpenPayroll(dates?: PayChangeEffectiveDates) {
   if (dates?.current_rate == null) return;
   return dates.open_payrolls?.find((payroll) =>
-    Number(payroll.saved_rate ?? payroll.rate) !== Number(dates.current_rate)
+    payroll.recalculation_required || (payroll.rate != null && Number(payroll.saved_rate ?? payroll.rate) !== Number(dates.current_rate))
   );
 }
 
-export function nextPayrollRateText(change: PayrollRateChange): string {
+export function payRateUnit({ employment_type, contractor_pay_type, salary_type }: {
+  employment_type: string; contractor_pay_type?: string | null; salary_type?: string | null;
+}): string {
+  if (employment_type === 'hourly' || (employment_type === 'contractor' && contractor_pay_type === 'hourly')) return 'per hour';
+  return salary_type === 'annual' && employment_type !== 'contractor' ? 'annual salary' : 'per pay period';
+}
+
+export const payrollAcknowledgement = (payroll: PayChangePayroll) => payroll.acknowledgement_key ?? payroll.id;
+
+export function payrollAcknowledged(payroll: PayChangePayroll, value: PayChangeEffectiveDateValue): boolean {
+  const key = payrollAcknowledgement(payroll);
+  return key === null || value.acknowledgedPayrollIds.includes(key);
+}
+
+export function openPayrollRateText(payroll: PayChangePayroll, unit: string): string {
+  const rate = (value: string | number | null | undefined) => `${formatCurrency(Number(value))} ${unit}`;
+  const saved = rate(payroll.saved_rate ?? payroll.rate);
+  if (payroll.recalculation_required) {
+    const updated = payroll.rate != null && Number(payroll.rate) !== Number(payroll.saved_rate);
+    return `Saved ${saved} — recalculate${updated ? ` for ${rate(payroll.rate)}` : ''}`;
+  }
+  return `This payroll uses ${saved}`;
+}
+
+export function nextPayrollRateText(change: PayrollRateChange, unit?: string): string {
   const description = Number(change.rate) > Number(change.old_rate) ? 'A raise to' : 'A new rate of';
-  return `${description} ${formatCurrency(Number(change.rate))}${change.label ? ` for ${change.label}` : ''} starts ${shortPayDate(change.effective_on)}`;
+  return `${description} ${formatCurrency(Number(change.rate))}${unit ? ` ${unit}` : ''}${change.label ? ` for ${change.label}` : ''} starts ${shortPayDate(change.effective_on)}`;
 }
 
 export function resolvePayChangeEffectiveOn(value: PayChangeEffectiveDateValue, dates: PayChangeEffectiveDates): string | null {
@@ -81,7 +107,7 @@ export function payChangeEffectiveDateErrors(
       `Payroll through ${formatDate(dates.locked_through as string)} is approved or committed. Choose a later date${canCorrect ? ' or record a historical correction' : ''}.`,
     ];
   } else if (!value.historicalCorrection && payChangeMissedPayrolls(dates, effectiveOn).some((payroll) =>
-    payroll.id !== null && !value.acknowledgedPayrollIds.includes(payroll.id)
+    !payrollAcknowledged(payroll, value)
   )) {
     errors.compensation_effective_on = ['Choose whether the open payroll should use this pay change.'];
   }

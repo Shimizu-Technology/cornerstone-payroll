@@ -183,9 +183,11 @@ export interface PayChangePayroll {
   start_date: string;
   end_date: string;
   pay_date: string | null;
-  status: 'draft' | 'calculated' | 'scheduled';
+  status: 'draft' | 'calculated' | 'scheduled' | 'open payroll';
+  acknowledgement_key?: string;
   effective_on: string;
-  rate: string | number;
+  rate?: string | number;
+  recalculation_required?: boolean | null;
   saved_rate?: string | number | null;
 }
 
@@ -196,6 +198,7 @@ export interface PayChangeEffectiveDates {
   earliest_allowed?: string | null;
   current_rate?: string | number;
   open_payrolls?: PayChangePayroll[];
+  open_payroll_warnings?: PayChangePayroll[];
   next_payroll?: PayChangePayroll | null;
 }
 
@@ -762,7 +765,7 @@ export interface EmployeeFormData {
   // Pay changes (M3-4): when they take effect, why, and whether they knowingly
   // correct history for payroll that is already approved or committed.
   compensation_effective_on?: string;
-  compensation_acknowledged_payroll_ids?: number[];
+  compensation_acknowledged_payroll_ids?: (number | string)[];
   compensation_change_reason?: string;
   compensation_historical_correction?: boolean;
   compensation_revision?: string;
@@ -1830,6 +1833,8 @@ export interface PayrollRateChange {
 export interface PayrollRateExplanation {
   period_end: string;
   applied_rate: string | number;
+  updated_rate?: string | number | null;
+  rate_unit?: string;
   basis: 'period_end' | 'saved' | 'multiple';
   recalculation_required: boolean;
   next_change?: PayrollRateChange | null;

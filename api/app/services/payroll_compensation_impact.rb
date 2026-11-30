@@ -5,10 +5,11 @@ class PayrollCompensationImpact
   RECALCULATION_KEY = "compensation_recalculation_required".freeze
   RECALCULATION_REASON = "Pay changed for this period. Recalculate to use the updated pay setup.".freeze
 
-  def self.open_periods(employee)
+  def self.open_periods(employee, include_parallel: employee.company.practice_copy?)
     scope = PayPeriod.where(company_id: employee.company_id, status: OPEN_STATUSES,
       run_purpose: EmployeeCompensationChangeService::LOCKING_RUN_PURPOSES, correction_status: nil).without_training_baselines
-    saved_period_ids = PayrollItem.financially_reportable.where(employee_id: employee.id, pay_period_id: scope.select(:id))
+    scope = scope.where(parallel_run: false) unless include_parallel
+    saved_period_ids = PayrollItem.financially_reportable.where(company_id: employee.company_id, employee_id: employee.id, pay_period_id: scope.select(:id))
       .pluck(:pay_period_id).to_set
     scope.where(id: saved_period_ids.to_a).or(scope.where(status: "draft", cycle: "regular", run_purpose: "regular"))
       .order(:start_date, :end_date, :id).select do |period|
@@ -36,6 +37,21 @@ class PayrollCompensationImpact
     return if period.voided? || item.payroll_reversed_at.present? || item.pay_rate.nil?
 
     employee = item.employee
+    saved_basis = item.calculation_context_snapshot.to_h["employee"].to_h
+    compensation = employee&.payroll_compensation_on(period.end_date)
+    return if (saved_basis["salary_type"] || compensation&.salary_type) == "variable"
+
+    employment_type = saved_basis["employment_type"] || item.employment_type
+    contractor_pay_type = saved_basis["contractor_pay_type"] || compensation&.contractor_pay_type
+    salary_type = saved_basis["salary_type"] || compensation&.salary_type
+    rate_unit = if employment_type == "hourly" || (employment_type == "contractor" && contractor_pay_type == "hourly")
+      "per hour"
+    elsif employment_type == "salary" && salary_type == "annual"
+      "annual salary"
+    else
+      "per pay period"
+    end
+
     end_date = period.end_date
     stale = recalculation_required?(item)
     reviewable = employee && period.status.in?(%w[draft calculated approved])
@@ -51,8 +67,9 @@ class PayrollCompensationImpact
     end
 
     {
-      period_end: end_date, applied_rate: item.pay_rate, basis: basis,
+      period_end: end_date, applied_rate: item.pay_rate, basis: basis, rate_unit: rate_unit,
       recalculation_required: stale,
+      updated_rate: (rate if stale),
       next_change: (next_rate_change(employee, end_date, rate) if reviewable)
     }
   end
@@ -81,11 +98,13 @@ class PayrollCompensationImpact
 
   def initialize(employee, effective_on:)
     @employee = employee
+    periods = PayPeriod.without_training_baselines
+    periods = periods.where(parallel_run: false) unless employee.company.practice_copy?
     @items = PayrollItem.financially_reportable.where(employee_id: employee.id, company_id: employee.company_id)
       .joins(:pay_period).where(pay_periods: {
-        status: "calculated", run_purpose: EmployeeCompensationChangeService::LOCKING_RUN_PURPOSES, correction_status: nil,
+        status: OPEN_STATUSES, run_purpose: EmployeeCompensationChangeService::LOCKING_RUN_PURPOSES, correction_status: nil,
         end_date: effective_on..
-      }).merge(PayPeriod.without_training_baselines).includes(:pay_period, :time_tracking_entry_allocations).to_a
+      }).merge(periods).includes(:pay_period, :time_tracking_entry_allocations).to_a
       .reject { |item| item.timekeeping_source == "correction_reference" || PayrollWageRateInput.source_locked?(item) }
     @before = @items.to_h { |item| [ item.id, setup(item.pay_period.end_date) ] }
   end

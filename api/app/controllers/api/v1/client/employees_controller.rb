@@ -65,7 +65,9 @@ module Api
             EmployeeReadinessEvaluator.evaluate(@employee, rates_on: @rates_on)
           end
           data = serialize_employee(@employee, include_department: true, include_document_readiness: true, contact_context: contact_context, readiness: readiness)
-          data["compensation_effective_dates"] = EmployeeCompensationChangeService.effective_date_options(@employee)
+          if can_edit_compensation_timing?
+            data["compensation_effective_dates"] = ClientCompensationEffectiveDatesSerializer.new(@employee).as_json
+          end
           if client_managed
             data["current_w4_election"] = client_w4_election(@employee)
             if current_user.client? && !current_user.client_viewer?
@@ -181,7 +183,9 @@ module Api
           render json: { error: e.message, code: "address_request_pending", pending_request_id: e.request_id },
             status: :conflict
         rescue EmployeeCompensationChangeService::PayrollTimingConfirmationRequired => e
-          render json: { error: e.message, code: "payroll_timing_confirmation_required", effective_dates: e.effective_dates }, status: :conflict
+          payload = { error: e.message, code: "payroll_timing_confirmation_required" }
+          payload[:effective_dates] = e.effective_dates if can_edit_compensation_timing?
+          render json: payload, status: :conflict
         rescue EmployeeProfileIdentity::LinkCheckUnavailable => e
           render json: { error: e.message }, status: :service_unavailable
         rescue EmployeeContactRevisionGuard::ConflictError => e
@@ -507,6 +511,14 @@ module Api
 
           election.as_json(only: EmployeeW4Election::SNAPSHOT_ATTRIBUTES - [ :w4_source_reference ] +
             [ :id, :employee_id, :company_id, :effective_on, :source, :created_at ])
+        end
+
+        def can_edit_compensation_timing?
+          current_user.client? && !current_user.client_viewer? && !current_company.test_workspace_read_only? &&
+            CompanyFeatures.for(current_company).client_managed_employee_lifecycle? &&
+            !EmployeeProfileIdentity.own_record_for_client_managed?(@employee, current_user)
+        rescue EmployeeProfileIdentity::LinkCheckUnavailable
+          false
         end
 
         def lifecycle_edit_context(employee, features, readiness)

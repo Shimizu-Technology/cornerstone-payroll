@@ -150,6 +150,67 @@ RSpec.describe "Effective-dated pay changes through the admin employee API", typ
     expect(response.parsed_body.fetch("compensation_warnings")).to be_empty
   end
 
+  it "does not require confirmation for an open payroll the locked date makes unreachable" do
+    period = create(:pay_period, :calculated, company: company, cycle: "supplemental", corrects_pay_period: committed,
+      start_date: Date.new(2026, 11, 5), end_date: Date.new(2026, 11, 12), pay_date: Date.new(2026, 11, 18))
+    create(:payroll_item, company: company, pay_period: period, employee: employee, pay_rate: 15)
+    update_pay(pay_rate: 16, compensation_effective_on: "2026-11-20", compensation_acknowledged_payroll_ids: [])
+    expect(response).to have_http_status(:ok), response.body
+  end
+
+  it "offers a regular draft before the employee has a saved item" do
+    draft = create(:pay_period, company: company, start_date: Date.new(2026, 11, 16),
+      end_date: Date.new(2026, 11, 29), pay_date: Date.new(2026, 12, 3))
+    get "/api/v1/admin/employees/#{employee.id}"
+    dates = response.parsed_body.dig("data", "compensation_history", "effective_dates")
+    expect(draft.payroll_items).to be_empty
+    expect(dates.fetch("next_payroll")).to include("id" => draft.id, "status" => "draft", "saved_rate" => nil)
+  end
+
+  it "excludes live comparison, off-cycle tips and correction runs while including final payroll" do
+    date = Date.new(2026, 11, 16)
+    build_period = ->(**attrs) do
+      create(:pay_period, :calculated, company: company, start_date: date, end_date: date + 13, pay_date: date + 17, corrects_pay_period: committed, **attrs)
+    end
+    comparison = build_period.call(parallel_run: true, cycle: "supplemental")
+    tips = build_period.call(run_purpose: "off_cycle_tips", cycle: "supplemental", includes_base_salary: false)
+    correction = build_period.call(run_purpose: "correction", cycle: "supplemental", correction_status: "correction", source_pay_period: committed)
+    final = build_period.call(run_purpose: "final", cycle: "supplemental")
+    [ comparison, tips, correction, final ].each do |run|
+      create(:payroll_item, company: company, pay_period: run, employee: employee, pay_rate: 15)
+    end
+    get "/api/v1/admin/employees/#{employee.id}"
+    dates = response.parsed_body.dig("data", "compensation_history", "effective_dates")
+    expect(dates.fetch("open_payrolls").pluck("id")).to eq([ final.id ])
+    update_pay(pay_rate: 16, compensation_effective_on: "2026-11-16", compensation_acknowledged_payroll_ids: [])
+    expect(response).to have_http_status(:ok), response.body
+    expect(PayrollCompensationImpact.recalculation_required?(final.payroll_items.sole)).to be(true)
+    [ comparison, tips, correction ].each do |run|
+      expect(PayrollCompensationImpact.recalculation_required?(run.payroll_items.sole)).to be(false)
+    end
+  end
+
+  it "keeps comparison payroll in compensation impact on a practice copy" do
+    source = create(:company, organization: company.organization)
+    company.update!(payroll_environment: "migration_rehearsal", test_workspace_purpose: "sandbox",
+      migration_source_company: source, migration_rehearsal_status: "ready")
+    period = create(:pay_period, :calculated, company: company, start_date: Date.new(2026, 11, 16),
+      end_date: Date.new(2026, 11, 29), pay_date: Date.new(2026, 12, 3))
+    item = create(:payroll_item, company: company, pay_period: period, employee: employee, pay_rate: 15)
+    expect(period).to be_parallel_run
+    expect(PayrollCompensationImpact.open_periods(employee.reload)).to include(period)
+    EmployeeCompensationChangeService.new(employee: employee, actor: admin_user, source: "staff",
+      effective_on: "2026-11-16", pay_rate: 16).call!
+    expect(PayrollCompensationImpact.recalculation_required?(item.reload)).to be(true)
+  end
+
+  it "omits the rate explanation when the paycheck has variable salary" do
+    item = paid_item
+    item.pay_rate = 0
+    item.calculation_context_snapshot = { "employee" => { "salary_type" => "variable" } }
+    expect(PayrollCompensationImpact.explanation(item)).to be_nil
+  end
+
   context "with a calculated payroll ending the day before the raise" do
     let(:test_time) { "2026-11-30 18:22:00 +10:00" }
     let!(:paid_item) { nil }
@@ -177,7 +238,7 @@ RSpec.describe "Effective-dated pay changes through the admin employee API", typ
 
     it "requires confirmation to keep today and explains the unchanged check on the run, item and profile" do
       options = { "id" => period.id, "start_date" => "2026-11-16", "end_date" => "2026-11-29",
-        "pay_date" => "2026-12-03", "status" => "calculated", "effective_on" => "2026-11-16", "rate" => "15.0", "saved_rate" => "15.0" }
+        "pay_date" => "2026-12-03", "status" => "calculated", "effective_on" => "2026-11-16", "rate" => "15.0", "saved_rate" => "15.0", "recalculation_required" => false }
       get "/api/v1/admin/employees/#{employee.id}"
       expect(response.parsed_body.dig("data", "compensation_history", "effective_dates", "next_payroll")).to eq(options)
 
@@ -197,7 +258,7 @@ RSpec.describe "Effective-dated pay changes through the admin employee API", typ
       expect(item.attributes.values_at("pay_rate", "gross_pay", "net_pay")).to eq(original)
       expect(item.gross_pay).to eq(120)
       explanation = { "period_end" => "2026-11-29", "applied_rate" => "15.0", "basis" => "period_end",
-        "recalculation_required" => false, "next_change" => { "effective_on" => "2026-11-30", "old_rate" => "15.0", "rate" => "16.0" } }
+        "recalculation_required" => false, "updated_rate" => nil, "rate_unit" => "per hour", "next_change" => { "effective_on" => "2026-11-30", "old_rate" => "15.0", "rate" => "16.0" } }
       payload = response.parsed_body.fetch("pay_period")
       expect(payload.fetch("stale_calculation_employees")).to be_empty
       expect(payload.fetch("payroll_items").sole.fetch("pay_rate_explanation")).to eq(explanation)
@@ -225,6 +286,47 @@ RSpec.describe "Effective-dated pay changes through the admin employee API", typ
       calculate_run
       expect(period.payroll_items.sole).to have_attributes(pay_rate: 16, gross_pay: 128)
       expect(response.parsed_body.dig("pay_period", "stale_calculation_employees")).to be_empty
+    end
+    %w[refresh_setup run_payroll].each do |action|
+      it "blocks approval and commit after a draft raise and #{action} until that employee is recalculated" do
+        period.update!(status: "draft")
+        update_pay(**raise_fields, compensation_effective_on: "2026-11-16", compensation_acknowledged_payroll_ids: [])
+        expect(response).to have_http_status(:ok), response.body
+        item = period.payroll_items.sole
+        expect(PayrollCompensationImpact.recalculation_required?(item)).to be(true)
+
+        params = if action == "run_payroll"
+          other = create(:employee, :hourly, company: company, pay_rate: 15)
+          { employee_ids: [ other.id ], hours: { other.id.to_s => { regular: 8 } } }
+        else
+          {}
+        end
+        post "/api/v1/admin/pay_periods/#{period.id}/#{action}", params: params, as: :json
+        expect(response).to have_http_status(:ok), response.body
+        expect(response.parsed_body.dig("results", "errors")).to be_empty, response.body
+        expect(item.reload.pay_rate).to eq(15)
+        expect(PayrollCompensationImpact.recalculation_required?(item)).to be(true)
+
+        post "/api/v1/admin/pay_periods/#{period.id}/approve", as: :json
+        expect(response).to have_http_status(:unprocessable_content)
+        expect(response.parsed_body.fetch("error")).to include("Recalculate")
+
+        period.update_columns(status: "approved", approved_at: Time.current)
+        post "/api/v1/admin/pay_periods/#{period.id}/commit", as: :json
+        expect(response).to have_http_status(:unprocessable_content)
+        expect(response.parsed_body.fetch("error")).to include("Recalculate")
+
+        period.update_columns(status: "calculated", approved_at: nil)
+        calculate_run
+        expect(item.reload.pay_rate).to eq(16)
+        expect(PayrollCompensationImpact.recalculation_required?(item)).to be(false)
+
+        post "/api/v1/admin/pay_periods/#{period.id}/approve", as: :json
+        expect(response).to have_http_status(:ok), response.body
+        post "/api/v1/admin/pay_periods/#{period.id}/commit", as: :json
+        expect(response).to have_http_status(:ok), response.body
+        expect(period.reload.status).to eq("committed")
+      end
     end
   end
 end

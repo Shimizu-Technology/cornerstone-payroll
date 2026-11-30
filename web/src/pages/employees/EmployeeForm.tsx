@@ -2028,6 +2028,7 @@ export function EmployeeForm() {
             {payChangeDates && (
               <PayChangeEffectiveDate
                 dates={payChangeDates}
+                primaryRateChanged={payBasisChanged || scalarPayChanged || changedRates.some(({ label }) => label === formPrimaryRate?.label)}
                 canCorrect={canCorrectPay}
                 requireReason={!isClient}
                 changedRates={changedRates}

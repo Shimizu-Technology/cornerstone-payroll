@@ -2,6 +2,8 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import {
   payChangeMissedPayrolls,
+  payrollAcknowledgement,
+  payrollAcknowledged,
   payChangeTouchesLockedPayroll,
   payrollDateRange,
   resolvePayChangeEffectiveOn,
@@ -10,7 +12,7 @@ import {
   type PayChangeTiming,
 } from '@/lib/pay-change';
 import { formatCurrency, formatDate } from '@/lib/utils';
-import type { PayChangeEffectiveDates } from '@/types';
+import type { PayChangeEffectiveDates, PayChangePayroll } from '@/types';
 
 interface PayChangeEffectiveDateProps {
   dates: PayChangeEffectiveDates;
@@ -19,17 +21,21 @@ interface PayChangeEffectiveDateProps {
   onChange: (value: PayChangeEffectiveDateValue) => void;
   errors?: Record<string, string[]>;
   requireReason?: boolean;
+  primaryRateChanged?: boolean;
   changedRates?: { label?: string; from: number; to: number }[];
 }
 
-export function PayChangeEffectiveDate({ dates, canCorrect, value, onChange, errors = {}, requireReason = true, changedRates = [] }: PayChangeEffectiveDateProps) {
+export function PayChangeEffectiveDate({ dates, canCorrect, value, onChange, errors = {}, requireReason = true, primaryRateChanged = true, changedRates = [] }: PayChangeEffectiveDateProps) {
   const update = (patch: Partial<PayChangeEffectiveDateValue>) => onChange({ ...value, ...patch });
   const next = dates.next_payroll;
   const todayMisses = payChangeMissedPayrolls(dates, dates.today);
-  const todayPayroll = todayMisses[0];
+  const existingRate = (payroll: PayChangePayroll) => primaryRateChanged && payroll.rate != null
+    ? formatCurrency(Number(payroll.saved_rate ?? payroll.rate)) : 'its existing rates';
+  const missedSummary = (payrolls: PayChangePayroll[]) => payrolls.length === 1
+    ? `the ${payrollDateRange(payrolls[0])} payroll will still use ${existingRate(payrolls[0])}`
+    : `${payrolls.length} open payrolls will still use their existing rates`;
   const choices: Array<{ timing: PayChangeTiming; label: string }> = [
-    { timing: 'today', label: `Today (${shortPayDate(dates.today)})${todayPayroll
-      ? ` — the ${payrollDateRange(todayPayroll)} payroll will still use ${formatCurrency(Number(todayPayroll.rate))}` : ''}` },
+    { timing: 'today', label: `Today (${shortPayDate(dates.today)})${todayMisses.length ? ` — ${missedSummary(todayMisses)}` : ''}` },
     { timing: 'custom', label: 'Start with a later payroll / pick a date' },
   ];
   if (next || dates.next_payroll === undefined) {
@@ -42,8 +48,8 @@ export function PayChangeEffectiveDate({ dates, canCorrect, value, onChange, err
   const touchesLocked = payChangeTouchesLockedPayroll(value, dates);
   const effectiveOn = resolvePayChangeEffectiveOn(value, dates);
   const missed = value.historicalCorrection ? [] : payChangeMissedPayrolls(dates, effectiveOn);
-  const canUsePayroll = missed.find((payroll) => payroll.effective_on <= payroll.end_date);
-  const confirmed = missed.every(({ id }) => id === null || value.acknowledgedPayrollIds.includes(id));
+  const canUsePayroll = missed[0];
+  const confirmed = missed.every((payroll) => payrollAcknowledged(payroll, value));
 
   return (
     <div className="mt-6 rounded-2xl border border-amber-200 bg-amber-50 p-4" data-testid="pay-change-effective-date">
@@ -95,9 +101,9 @@ export function PayChangeEffectiveDate({ dates, canCorrect, value, onChange, err
       {effectiveOn && missed.length > 0 && (
         <div className="mt-3 rounded-xl border border-amber-300 bg-white p-3 text-sm text-amber-950">
           <div role="status" className="space-y-1">
-            {missed.map((payroll) => (
-              <p key={payroll.id}>The {payrollDateRange(payroll)} payroll ({payroll.status}) will still use {formatCurrency(Number(payroll.rate))}.</p>
-            ))}
+            {missed.length === 1
+              ? <p>The {payrollDateRange(missed[0])} {missed[0].status === 'open payroll' ? 'open payroll' : `payroll (${missed[0].status})`} will still use {existingRate(missed[0])}.</p>
+              : <p>{missedSummary(missed)} ({missed.map(payrollDateRange).join(', ')}).</p>}
             {confirmed ? <p className="font-semibold">Keeping {shortPayDate(effectiveOn)}. Save to apply this date.</p>
               : canUsePayroll && <p className="font-semibold">Start this pay change with that payroll instead?</p>}
           </div>
@@ -109,7 +115,7 @@ export function PayChangeEffectiveDate({ dates, canCorrect, value, onChange, err
               acknowledgedPayrollIds: [],
             })}>Use {shortPayDate(canUsePayroll.effective_on)}</Button>}
             <Button type="button" size="sm" variant="outline" className="min-h-11" onClick={() => update({
-              acknowledgedPayrollIds: missed.flatMap(({ id }) => id === null ? [] : [id]),
+              acknowledgedPayrollIds: missed.map(payrollAcknowledgement).filter((key) => key !== null),
             })}>Keep {shortPayDate(effectiveOn)}</Button>
           </div>}
         </div>
