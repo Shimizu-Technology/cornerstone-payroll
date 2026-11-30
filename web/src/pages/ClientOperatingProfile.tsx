@@ -4,6 +4,8 @@ import { Info, LockKeyhole } from 'lucide-react';
 import { Link, useParams, useSearchParams } from 'react-router';
 import { LIFECYCLE_MODE_KEY } from '@/services/staff-employee-lifecycle';
 import { BlockedLifecycleActivation, LifecyclePreflightSummary } from './employees/LifecycleModePreflight';
+import { useOptionalAuth } from '@/contexts/AuthContext';
+import { CompanyModules } from './CompanyModules';
 import { useCompany } from '@/contexts/CompanyContext';
 import { Header } from '@/components/layout/Header';
 import { WorkspaceLoader } from '@/components/records/WorkspaceLoader';
@@ -178,6 +180,7 @@ function readinessWarnings(values: Settings, connectedSourceActive: boolean, ena
 }
 
 function ProfileForm({ data, companyId, reload }: { data: OperatingProfileResponse; companyId: number; reload: () => void }) {
+  const auth = useOptionalAuth();
   const [profile, setProfile] = useState(data);
   const [params] = useSearchParams();
   const { refreshCompanies } = useCompany();
@@ -345,6 +348,7 @@ function ProfileForm({ data, companyId, reload }: { data: OperatingProfileRespon
             )}
           </fieldset>
         </form>
+        {auth?.isAdmin && <CompanyModules companyId={companyId} />}
         {profile.history.length > 0 && (
           <Card>
             <CardHeader><CardTitle>Version history</CardTitle></CardHeader>

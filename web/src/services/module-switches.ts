@@ -1,0 +1,44 @@
+import api from '@/services/api';
+
+interface ModuleChange {
+  id: number;
+  on: boolean;
+  at: string;
+  by: string | null;
+  reason?: string;
+  checks?: { key: string; label: string; result: string }[];
+  catch_up_from?: string | null;
+}
+
+export interface CompanyModule {
+  key: string;
+  label: string;
+  on: boolean;
+  latest_id: number | null;
+  parent_label: string | null;
+  parent_on: boolean;
+  required_checks: Record<string, string>;
+  activation_blocker: string | null;
+  missed_notifications: number;
+  history: ModuleChange[];
+}
+
+export interface ModuleSwitchStatus {
+  practice_copy: boolean;
+  guam_today: string;
+  modules: CompanyModule[];
+}
+
+type Transition = {
+  key: string;
+  expected_id: number | null;
+} & ({ on: true; checks: Record<string, string>; catch_up_from: string | null } | { on: false; reason: string });
+
+const path = (companyId: number) => `/admin/companies/${companyId}/module_switches`;
+
+export const moduleSwitchesApi = {
+  get: (companyId: number, signal?: AbortSignal) =>
+    api.get<ModuleSwitchStatus>(path(companyId), undefined, { companyId, signal }),
+  update: (companyId: number, transition: Transition) =>
+    api.patch<ModuleSwitchStatus>(path(companyId), transition, { companyId }),
+};
