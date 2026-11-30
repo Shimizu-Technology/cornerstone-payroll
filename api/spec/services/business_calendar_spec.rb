@@ -57,20 +57,43 @@ RSpec.describe BusinessCalendar do
       end
     end
 
-    it "lists every 2026 IRS deposit legal holiday including DC Emancipation Day and excluding Guam-only holidays" do
+    it "lists every 2026 IRS deposit legal holiday (dates, DC names, and statutory citations) against IRS Pub 15" do
+      expected = [
+        [ :new_years_day, "New Year's Day", Date.new(2026, 1, 1), Date.new(2026, 1, 1), false ],
+        [ :mlk_day, "Dr. Martin Luther King, Jr.'s Birthday", Date.new(2026, 1, 19), Date.new(2026, 1, 19), false ],
+        [ :washingtons_birthday, "Washington's Birthday", Date.new(2026, 2, 16), Date.new(2026, 2, 16), false ],
+        [ :dc_emancipation_day, "District of Columbia Emancipation Day", Date.new(2026, 4, 16), Date.new(2026, 4, 16), false ],
+        [ :memorial_day, "Memorial Day", Date.new(2026, 5, 25), Date.new(2026, 5, 25), false ],
+        [ :juneteenth, "Juneteenth National Independence Day", Date.new(2026, 6, 19), Date.new(2026, 6, 19), false ],
+        [ :independence_day, "Independence Day", Date.new(2026, 7, 3), Date.new(2026, 7, 4), true ],
+        [ :labor_day, "Labor Day", Date.new(2026, 9, 7), Date.new(2026, 9, 7), false ],
+        [ :indigenous_peoples_day, "Indigenous Peoples' Day", Date.new(2026, 10, 12), Date.new(2026, 10, 12), false ],
+        [ :veterans_day, "Veterans Day", Date.new(2026, 11, 11), Date.new(2026, 11, 11), false ],
+        [ :thanksgiving_day, "Thanksgiving Day", Date.new(2026, 11, 26), Date.new(2026, 11, 26), false ],
+        [ :christmas_day, "Christmas Day", Date.new(2026, 12, 25), Date.new(2026, 12, 25), false ]
+      ]
+
       holidays = described_class.holidays_for(2026, jurisdiction: :irs_deposit)
-      dc_emancipation = described_class.holiday_on(Date.new(2026, 4, 16), jurisdiction: :irs_deposit)
 
-      expect(holidays.size).to eq(12)
-      expect(dc_emancipation).not_to be_nil
-      expect(dc_emancipation.key).to eq(:dc_emancipation_day)
-      expect(dc_emancipation.source).to include("D.C. Code § 28-2701", "IRC § 7503", "IRS Publication 15")
+      expect(holidays.map { |h| [ h.key, h.name, h.date, h.actual_date, h.observed? ] }).to eq(expected)
+      holidays.each do |entry|
+        expect(entry.source).to include(
+          "D.C. Code § 28-2701",
+          "IRC § 7503",
+          "26 CFR § 301.7503-1(b)",
+          "26 CFR § 31.6302-1(c)",
+          "IRS Publication 15"
+        )
+        expect(entry.source).not_to include("5 U.S.C.", "E.O. 11582")
+        expect(described_class.holiday?(entry.date, jurisdiction: :irs_deposit)).to be(true)
+        expect(described_class.business_day?(entry.date, jurisdiction: :irs_deposit)).to be(false)
+        expect(described_class.holiday_on(entry.date, jurisdiction: :irs_deposit)).to eq(entry)
+      end
 
-      expect(described_class.holiday?(Date.new(2026, 4, 16), jurisdiction: :irs_deposit)).to be(true)
-      expect(described_class.business_day?(Date.new(2026, 4, 16), jurisdiction: :irs_deposit)).to be(false)
       expect(described_class.holiday?(Date.new(2026, 4, 16), jurisdiction: :federal)).to be(false)
       expect(described_class.business_day?(Date.new(2026, 4, 16), jurisdiction: :federal)).to be(true)
       expect(described_class.holiday?(Date.new(2026, 4, 16), jurisdiction: :guam)).to be(false)
+      expect(described_class.holiday_on(Date.new(2026, 10, 12), jurisdiction: :federal).name).to eq("Columbus Day")
     end
   end
 
@@ -128,15 +151,38 @@ RSpec.describe BusinessCalendar do
       end
     end
 
-    it "lists every 2027 IRS deposit legal holiday including Friday DC Emancipation Day and observed dates" do
+    it "lists every 2027 IRS deposit legal holiday (dates, DC names, and statutory citations) against D.C. Code § 28-2701" do
+      expected = [
+        [ :new_years_day, "New Year's Day", Date.new(2027, 1, 1), Date.new(2027, 1, 1), false ],
+        [ :mlk_day, "Dr. Martin Luther King, Jr.'s Birthday", Date.new(2027, 1, 18), Date.new(2027, 1, 18), false ],
+        [ :washingtons_birthday, "Washington's Birthday", Date.new(2027, 2, 15), Date.new(2027, 2, 15), false ],
+        [ :dc_emancipation_day, "District of Columbia Emancipation Day", Date.new(2027, 4, 16), Date.new(2027, 4, 16), false ],
+        [ :memorial_day, "Memorial Day", Date.new(2027, 5, 31), Date.new(2027, 5, 31), false ],
+        [ :juneteenth, "Juneteenth National Independence Day", Date.new(2027, 6, 18), Date.new(2027, 6, 19), true ],
+        [ :independence_day, "Independence Day", Date.new(2027, 7, 5), Date.new(2027, 7, 4), true ],
+        [ :labor_day, "Labor Day", Date.new(2027, 9, 6), Date.new(2027, 9, 6), false ],
+        [ :indigenous_peoples_day, "Indigenous Peoples' Day", Date.new(2027, 10, 11), Date.new(2027, 10, 11), false ],
+        [ :veterans_day, "Veterans Day", Date.new(2027, 11, 11), Date.new(2027, 11, 11), false ],
+        [ :thanksgiving_day, "Thanksgiving Day", Date.new(2027, 11, 25), Date.new(2027, 11, 25), false ],
+        [ :christmas_day, "Christmas Day", Date.new(2027, 12, 24), Date.new(2027, 12, 25), true ],
+        [ :new_years_day, "New Year's Day", Date.new(2027, 12, 31), Date.new(2028, 1, 1), true ]
+      ]
+
       holidays = described_class.holidays_for(2027, jurisdiction: :irs_deposit)
 
-      expect(holidays.size).to eq(13)
-      expect(described_class.holiday?(Date.new(2027, 4, 16), jurisdiction: :irs_deposit)).to be(true)
-      expect(described_class.holiday?(Date.new(2027, 6, 18), jurisdiction: :irs_deposit)).to be(true)
-      expect(described_class.holiday?(Date.new(2027, 7, 5), jurisdiction: :irs_deposit)).to be(true)
-      expect(described_class.holiday?(Date.new(2027, 12, 24), jurisdiction: :irs_deposit)).to be(true)
-      expect(described_class.holiday?(Date.new(2027, 12, 31), jurisdiction: :irs_deposit)).to be(true)
+      expect(holidays.map { |h| [ h.key, h.name, h.date, h.actual_date, h.observed? ] }).to eq(expected)
+      holidays.each do |entry|
+        expect(entry.source).to include(
+          "D.C. Code § 28-2701",
+          "IRC § 7503",
+          "26 CFR § 301.7503-1(b)",
+          "26 CFR § 31.6302-1(c)"
+        )
+        expect(entry.source).not_to include("5 U.S.C.", "E.O. 11582")
+        expect(described_class.holiday?(entry.date, jurisdiction: :irs_deposit)).to be(true)
+        expect(described_class.business_day?(entry.date, jurisdiction: :irs_deposit)).to be(false)
+        expect(described_class.holiday_on(entry.date, jurisdiction: :irs_deposit)).to eq(entry)
+      end
     end
   end
 
@@ -343,6 +389,21 @@ RSpec.describe BusinessCalendar do
       expect(roll_forward.call(Date.new(2027, 7, 4))).to eq(Date.new(2027, 7, 6))
       expect(roll_forward.call(Date.new(2027, 7, 5))).to eq(Date.new(2027, 7, 6))
     end
+
+    it "supports the 26 CFR 31.6302-1(c)(2)(iii) semiweekly deposit rule when Memorial Day Monday shifts a Wednesday due date to Thursday" do
+      # Normal Wed-Fri semiweekly period ending Fri May 15, 2026: +3 business days -> Wed May 20, 2026
+      expect(described_class.add_business_days(Date.new(2026, 5, 15), 3, jurisdiction: :irs_deposit))
+        .to eq(Date.new(2026, 5, 20))
+
+      # Memorial Day week: Wed-Fri semiweekly period ending Fri May 22, 2026;
+      # Mon May 25 (Memorial Day) is skipped, moving the normal Wednesday (May 27) deposit to Thu May 28, 2026
+      expect(described_class.add_business_days(Date.new(2026, 5, 22), 3, jurisdiction: :irs_deposit))
+        .to eq(Date.new(2026, 5, 28))
+
+      # Same rule in 2027: Fri May 28, 2027 + 3 business days skips Mon May 31 (Memorial Day) -> Thu Jun 3, 2027
+      expect(described_class.add_business_days(Date.new(2027, 5, 28), 3, jurisdiction: :irs_deposit))
+        .to eq(Date.new(2027, 6, 3))
+    end
   end
 
   describe "non-holiday lookups and immutability" do
@@ -376,6 +437,27 @@ RSpec.describe BusinessCalendar do
           dates = described_class.holidays_for(year, jurisdiction: jurisdiction).map(&:date)
           expect(dates.uniq.size).to eq(dates.size)
         end
+      end
+    end
+
+    it "uniquely identifies entries by [key, actual_date.year] even when a key repeats in the same calendar year" do
+      described_class.supported_years.each do |year|
+        described_class.jurisdictions.each do |jurisdiction|
+          entries = described_class.holidays_for(year, jurisdiction: jurisdiction)
+          identities = entries.map { |entry| [ entry.key, entry.actual_date.year ] }
+
+          expect(identities.uniq.size).to eq(entries.size)
+        end
+      end
+
+      described_class.jurisdictions.each do |jurisdiction|
+        nyd_entries = described_class.holidays_for(2027, jurisdiction: jurisdiction)
+          .select { |entry| entry.key == :new_years_day }
+
+        expect(nyd_entries.map { |entry| [ entry.date, entry.actual_date.year ] }).to eq([
+          [ Date.new(2027, 1, 1), 2027 ],
+          [ Date.new(2027, 12, 31), 2028 ]
+        ])
       end
     end
 

@@ -11,6 +11,17 @@ class BusinessCalendar
   class UnknownJurisdictionError < Error; end
 
   Holiday = Data.define(:key, :name, :date, :actual_date, :observed, :source) do
+    def initialize(key:, name:, date:, actual_date:, observed:, source:)
+      super(
+        key: key,
+        name: name,
+        date: date,
+        actual_date: actual_date,
+        observed: !!observed,
+        source: source
+      )
+    end
+
     def observed?
       observed
     end
@@ -40,12 +51,11 @@ class BusinessCalendar
   end
   private_class_method :build_holiday
 
-  def self.build_year_table(federal:, guam:, irs_extra:)
-    irs_deposit = (federal + irs_extra).sort_by(&:date).freeze
+  def self.build_year_table(federal:, guam:, irs_deposit:)
     {
       federal: federal.sort_by(&:date).freeze,
       guam: guam.sort_by(&:date).freeze,
-      irs_deposit: irs_deposit
+      irs_deposit: irs_deposit.sort_by(&:date).freeze
     }.freeze
   end
   private_class_method :build_year_table
@@ -196,15 +206,81 @@ class BusinessCalendar
   ].freeze
   private_constant :GUAM_2026
 
-  IRS_EXTRA_2026 = [
+  IRS_DEPOSIT_2026 = [
+    build_holiday(
+      key: :new_years_day,
+      name: "New Year's Day",
+      actual_date: Date.new(2026, 1, 1),
+      source: "D.C. Code § 28-2701 (New Year's Day, January 1); IRC § 7503; 26 CFR § 301.7503-1(b); 26 CFR § 31.6302-1(c); IRS Publication 15 (2026)"
+    ),
+    build_holiday(
+      key: :mlk_day,
+      name: "Dr. Martin Luther King, Jr.'s Birthday",
+      actual_date: Date.new(2026, 1, 19),
+      source: "D.C. Code § 28-2701 (third Monday of January); IRC § 7503; 26 CFR § 301.7503-1(b); 26 CFR § 31.6302-1(c); IRS Publication 15 (2026)"
+    ),
+    build_holiday(
+      key: :washingtons_birthday,
+      name: "Washington's Birthday",
+      actual_date: Date.new(2026, 2, 16),
+      source: "D.C. Code § 28-2701 (third Monday of February); IRC § 7503; 26 CFR § 301.7503-1(b); 26 CFR § 31.6302-1(c); IRS Publication 15 (2026)"
+    ),
     build_holiday(
       key: :dc_emancipation_day,
       name: "District of Columbia Emancipation Day",
       actual_date: Date.new(2026, 4, 16),
-      source: "D.C. Code § 28-2701; IRC § 7503; 26 CFR § 301.7503-1(b); IRS Publication 15 (April 16)"
+      source: "D.C. Code § 28-2701 (April 16); IRC § 7503; 26 CFR § 301.7503-1(b); 26 CFR § 31.6302-1(c); IRS Publication 15 (2026)"
+    ),
+    build_holiday(
+      key: :memorial_day,
+      name: "Memorial Day",
+      actual_date: Date.new(2026, 5, 25),
+      source: "D.C. Code § 28-2701 (last Monday of May); IRC § 7503; 26 CFR § 301.7503-1(b); 26 CFR § 31.6302-1(c); IRS Publication 15 (2026)"
+    ),
+    build_holiday(
+      key: :juneteenth,
+      name: "Juneteenth National Independence Day",
+      actual_date: Date.new(2026, 6, 19),
+      source: "D.C. Code § 28-2701 (June 19); IRC § 7503; 26 CFR § 301.7503-1(b); 26 CFR § 31.6302-1(c); IRS Publication 15 (2026)"
+    ),
+    build_holiday(
+      key: :independence_day,
+      name: "Independence Day",
+      actual_date: Date.new(2026, 7, 4),
+      source: "D.C. Code § 28-2701 (July 4 on Saturday, observed Friday July 3 under D.C. Code § 28-2701 weekend rule); IRC § 7503; 26 CFR § 301.7503-1(b); 26 CFR § 31.6302-1(c); IRS Publication 15 (2026)"
+    ),
+    build_holiday(
+      key: :labor_day,
+      name: "Labor Day",
+      actual_date: Date.new(2026, 9, 7),
+      source: "D.C. Code § 28-2701 (first Monday of September); IRC § 7503; 26 CFR § 301.7503-1(b); 26 CFR § 31.6302-1(c); IRS Publication 15 (2026)"
+    ),
+    build_holiday(
+      key: :indigenous_peoples_day,
+      name: "Indigenous Peoples' Day",
+      actual_date: Date.new(2026, 10, 12),
+      source: "D.C. Code § 28-2701 (second Monday of October); IRC § 7503; 26 CFR § 301.7503-1(b); 26 CFR § 31.6302-1(c); IRS Publication 15 (2026)"
+    ),
+    build_holiday(
+      key: :veterans_day,
+      name: "Veterans Day",
+      actual_date: Date.new(2026, 11, 11),
+      source: "D.C. Code § 28-2701 (November 11); IRC § 7503; 26 CFR § 301.7503-1(b); 26 CFR § 31.6302-1(c); IRS Publication 15 (2026)"
+    ),
+    build_holiday(
+      key: :thanksgiving_day,
+      name: "Thanksgiving Day",
+      actual_date: Date.new(2026, 11, 26),
+      source: "D.C. Code § 28-2701 (fourth Thursday of November); IRC § 7503; 26 CFR § 301.7503-1(b); 26 CFR § 31.6302-1(c); IRS Publication 15 (2026)"
+    ),
+    build_holiday(
+      key: :christmas_day,
+      name: "Christmas Day",
+      actual_date: Date.new(2026, 12, 25),
+      source: "D.C. Code § 28-2701 (December 25); IRC § 7503; 26 CFR § 301.7503-1(b); 26 CFR § 31.6302-1(c); IRS Publication 15 (2026)"
     )
   ].freeze
-  private_constant :IRS_EXTRA_2026
+  private_constant :IRS_DEPOSIT_2026
 
   FEDERAL_2027 = [
     build_holiday(
@@ -364,19 +440,91 @@ class BusinessCalendar
   ].freeze
   private_constant :GUAM_2027
 
-  IRS_EXTRA_2027 = [
+  IRS_DEPOSIT_2027 = [
+    build_holiday(
+      key: :new_years_day,
+      name: "New Year's Day",
+      actual_date: Date.new(2027, 1, 1),
+      source: "D.C. Code § 28-2701 (New Year's Day, January 1); IRC § 7503; 26 CFR § 301.7503-1(b); 26 CFR § 31.6302-1(c)"
+    ),
+    build_holiday(
+      key: :mlk_day,
+      name: "Dr. Martin Luther King, Jr.'s Birthday",
+      actual_date: Date.new(2027, 1, 18),
+      source: "D.C. Code § 28-2701 (third Monday of January); IRC § 7503; 26 CFR § 301.7503-1(b); 26 CFR § 31.6302-1(c)"
+    ),
+    build_holiday(
+      key: :washingtons_birthday,
+      name: "Washington's Birthday",
+      actual_date: Date.new(2027, 2, 15),
+      source: "D.C. Code § 28-2701 (third Monday of February); IRC § 7503; 26 CFR § 301.7503-1(b); 26 CFR § 31.6302-1(c)"
+    ),
     build_holiday(
       key: :dc_emancipation_day,
       name: "District of Columbia Emancipation Day",
       actual_date: Date.new(2027, 4, 16),
-      source: "D.C. Code § 28-2701; IRC § 7503; 26 CFR § 301.7503-1(b); IRS Publication 15 (April 16)"
+      source: "D.C. Code § 28-2701 (April 16); IRC § 7503; 26 CFR § 301.7503-1(b); 26 CFR § 31.6302-1(c)"
+    ),
+    build_holiday(
+      key: :memorial_day,
+      name: "Memorial Day",
+      actual_date: Date.new(2027, 5, 31),
+      source: "D.C. Code § 28-2701 (last Monday of May); IRC § 7503; 26 CFR § 301.7503-1(b); 26 CFR § 31.6302-1(c)"
+    ),
+    build_holiday(
+      key: :juneteenth,
+      name: "Juneteenth National Independence Day",
+      actual_date: Date.new(2027, 6, 19),
+      source: "D.C. Code § 28-2701 (June 19 on Saturday, observed Friday June 18 under D.C. Code § 28-2701 weekend rule); IRC § 7503; 26 CFR § 301.7503-1(b); 26 CFR § 31.6302-1(c)"
+    ),
+    build_holiday(
+      key: :independence_day,
+      name: "Independence Day",
+      actual_date: Date.new(2027, 7, 4),
+      source: "D.C. Code § 28-2701 (July 4 on Sunday, observed Monday July 5 under D.C. Code § 28-2701 weekend rule); IRC § 7503; 26 CFR § 301.7503-1(b); 26 CFR § 31.6302-1(c)"
+    ),
+    build_holiday(
+      key: :labor_day,
+      name: "Labor Day",
+      actual_date: Date.new(2027, 9, 6),
+      source: "D.C. Code § 28-2701 (first Monday of September); IRC § 7503; 26 CFR § 301.7503-1(b); 26 CFR § 31.6302-1(c)"
+    ),
+    build_holiday(
+      key: :indigenous_peoples_day,
+      name: "Indigenous Peoples' Day",
+      actual_date: Date.new(2027, 10, 11),
+      source: "D.C. Code § 28-2701 (second Monday of October); IRC § 7503; 26 CFR § 301.7503-1(b); 26 CFR § 31.6302-1(c)"
+    ),
+    build_holiday(
+      key: :veterans_day,
+      name: "Veterans Day",
+      actual_date: Date.new(2027, 11, 11),
+      source: "D.C. Code § 28-2701 (November 11); IRC § 7503; 26 CFR § 301.7503-1(b); 26 CFR § 31.6302-1(c)"
+    ),
+    build_holiday(
+      key: :thanksgiving_day,
+      name: "Thanksgiving Day",
+      actual_date: Date.new(2027, 11, 25),
+      source: "D.C. Code § 28-2701 (fourth Thursday of November); IRC § 7503; 26 CFR § 301.7503-1(b); 26 CFR § 31.6302-1(c)"
+    ),
+    build_holiday(
+      key: :christmas_day,
+      name: "Christmas Day",
+      actual_date: Date.new(2027, 12, 25),
+      source: "D.C. Code § 28-2701 (December 25 on Saturday, observed Friday December 24 under D.C. Code § 28-2701 weekend rule); IRC § 7503; 26 CFR § 301.7503-1(b); 26 CFR § 31.6302-1(c)"
+    ),
+    build_holiday(
+      key: :new_years_day,
+      name: "New Year's Day",
+      actual_date: Date.new(2028, 1, 1),
+      source: "D.C. Code § 28-2701 (January 1, 2028 on Saturday, observed Friday December 31, 2027 under D.C. Code § 28-2701 weekend rule); IRC § 7503; 26 CFR § 301.7503-1(b); 26 CFR § 31.6302-1(c)"
     )
   ].freeze
-  private_constant :IRS_EXTRA_2027
+  private_constant :IRS_DEPOSIT_2027
 
   HOLIDAYS_BY_YEAR_AND_JURISDICTION = {
-    2026 => build_year_table(federal: FEDERAL_2026, guam: GUAM_2026, irs_extra: IRS_EXTRA_2026),
-    2027 => build_year_table(federal: FEDERAL_2027, guam: GUAM_2027, irs_extra: IRS_EXTRA_2027)
+    2026 => build_year_table(federal: FEDERAL_2026, guam: GUAM_2026, irs_deposit: IRS_DEPOSIT_2026),
+    2027 => build_year_table(federal: FEDERAL_2027, guam: GUAM_2027, irs_deposit: IRS_DEPOSIT_2027)
   }.freeze
   private_constant :HOLIDAYS_BY_YEAR_AND_JURISDICTION
 
@@ -397,15 +545,16 @@ class BusinessCalendar
     end
 
     def holidays_for(year, jurisdiction:)
-      validate_year!(year)
+      validate_year_type!(year)
       validate_jurisdiction!(jurisdiction)
+      validate_supported_year!(year)
       HOLIDAYS_BY_YEAR_AND_JURISDICTION.fetch(year).fetch(jurisdiction)
     end
 
     def holiday_on(date, jurisdiction:)
       validate_date!(date)
       validate_jurisdiction!(jurisdiction)
-      validate_year!(date.year)
+      validate_supported_year!(date.year)
       HOLIDAY_INDEX.fetch(date.year).fetch(jurisdiction)[date]
     end
 
@@ -416,7 +565,7 @@ class BusinessCalendar
     def business_day?(date, jurisdiction:)
       validate_date!(date)
       validate_jurisdiction!(jurisdiction)
-      validate_year!(date.year)
+      validate_supported_year!(date.year)
 
       !weekend?(date) && !holiday?(date, jurisdiction: jurisdiction)
     end
@@ -425,7 +574,7 @@ class BusinessCalendar
       validate_date!(date)
       validate_step_count!(n)
       validate_jurisdiction!(jurisdiction)
-      validate_year!(date.year)
+      validate_supported_year!(date.year)
 
       return date if n.zero?
 
@@ -453,8 +602,13 @@ class BusinessCalendar
       raise ArgumentError, "date must be a Date (got #{date.class}); convert timestamps with PayrollBusinessClock.date_for"
     end
 
-    def validate_year!(year)
-      raise ArgumentError, "year must be an Integer (got #{year.class})" unless year.is_a?(Integer)
+    def validate_year_type!(year)
+      return if year.is_a?(Integer)
+
+      raise ArgumentError, "year must be an Integer (got #{year.class})"
+    end
+
+    def validate_supported_year!(year)
       return if SUPPORTED_YEARS.include?(year)
 
       raise UnsupportedYearError, "Unsupported calendar year #{year}; supported years: #{SUPPORTED_YEARS.join(', ')}"

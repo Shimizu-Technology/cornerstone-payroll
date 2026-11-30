@@ -78,25 +78,24 @@ RSpec.describe "Contract C3: BusinessCalendar" do
   end
 
   it "raises UnsupportedYearError for unknown years without silent fallback" do
-    [ 2025, 2028 ].each do |unsupported_year|
-      date = Date.new(unsupported_year, 1, 5)
-      weekend = Date.new(unsupported_year, 1, 4) # Sat in 2025, Tue in 2028; also test explicit Saturday below
-      saturday = Date.new(2028, 1, 1)
+    [
+      [ 2025, Date.new(2025, 1, 6), Date.new(2025, 1, 4) ],
+      [ 2028, Date.new(2028, 1, 4), Date.new(2028, 1, 1) ]
+    ].each do |unsupported_year, weekday_date, weekend_date|
+      expect(weekend_date.saturday? || weekend_date.sunday?).to be(true)
 
       expect { BusinessCalendar.holidays_for(unsupported_year, jurisdiction: :federal) }
         .to raise_error(BusinessCalendar::UnsupportedYearError, /#{unsupported_year}/)
-      expect { BusinessCalendar.holiday_on(date, jurisdiction: :guam) }
+      expect { BusinessCalendar.holiday_on(weekday_date, jurisdiction: :guam) }
         .to raise_error(BusinessCalendar::UnsupportedYearError, /#{unsupported_year}/)
-      expect { BusinessCalendar.holiday?(date, jurisdiction: :irs_deposit) }
+      expect { BusinessCalendar.holiday?(weekday_date, jurisdiction: :irs_deposit) }
         .to raise_error(BusinessCalendar::UnsupportedYearError, /#{unsupported_year}/)
-      expect { BusinessCalendar.business_day?(date, jurisdiction: :federal) }
+      expect { BusinessCalendar.business_day?(weekday_date, jurisdiction: :federal) }
         .to raise_error(BusinessCalendar::UnsupportedYearError, /#{unsupported_year}/)
-      expect { BusinessCalendar.business_day?(weekend, jurisdiction: :federal) }
+      expect { BusinessCalendar.business_day?(weekend_date, jurisdiction: :federal) }
         .to raise_error(BusinessCalendar::UnsupportedYearError, /#{unsupported_year}/)
-      expect { BusinessCalendar.add_business_days(date, 0, jurisdiction: :federal) }
+      expect { BusinessCalendar.add_business_days(weekday_date, 0, jurisdiction: :federal) }
         .to raise_error(BusinessCalendar::UnsupportedYearError, /#{unsupported_year}/)
-      expect { BusinessCalendar.business_day?(saturday, jurisdiction: :federal) }
-        .to raise_error(BusinessCalendar::UnsupportedYearError, /2028/)
     end
   end
 
@@ -120,6 +119,49 @@ RSpec.describe "Contract C3: BusinessCalendar" do
       expect { BusinessCalendar.add_business_days(date, 1, jurisdiction: bad_jurisdiction) }
         .to raise_error(BusinessCalendar::UnknownJurisdictionError)
     end
+  end
+
+  it "validates types, then jurisdiction, then supported year consistently across all methods" do
+    unsupported_date = Date.new(2025, 1, 6)
+
+    expect { BusinessCalendar.holidays_for("2025", jurisdiction: :unknown) }.to raise_error(ArgumentError)
+    expect { BusinessCalendar.holiday_on("2025-01-06", jurisdiction: :unknown) }.to raise_error(ArgumentError)
+    expect { BusinessCalendar.add_business_days(unsupported_date, 1.5, jurisdiction: :unknown) }.to raise_error(ArgumentError)
+
+    expect { BusinessCalendar.holidays_for(2025, jurisdiction: :unknown) }
+      .to raise_error(BusinessCalendar::UnknownJurisdictionError)
+    expect { BusinessCalendar.holiday_on(unsupported_date, jurisdiction: :unknown) }
+      .to raise_error(BusinessCalendar::UnknownJurisdictionError)
+    expect { BusinessCalendar.holiday?(unsupported_date, jurisdiction: :unknown) }
+      .to raise_error(BusinessCalendar::UnknownJurisdictionError)
+    expect { BusinessCalendar.business_day?(unsupported_date, jurisdiction: :unknown) }
+      .to raise_error(BusinessCalendar::UnknownJurisdictionError)
+    expect { BusinessCalendar.add_business_days(unsupported_date, 1, jurisdiction: :unknown) }
+      .to raise_error(BusinessCalendar::UnknownJurisdictionError)
+  end
+
+  it "coerces Holiday observed to a strict boolean" do
+    truthy = BusinessCalendar::Holiday.new(
+      key: :sample,
+      name: "Sample",
+      date: Date.new(2026, 7, 3),
+      actual_date: Date.new(2026, 7, 4),
+      observed: "yes",
+      source: "Sample citation"
+    )
+    falsy = BusinessCalendar::Holiday.new(
+      key: :sample,
+      name: "Sample",
+      date: Date.new(2026, 1, 1),
+      actual_date: Date.new(2026, 1, 1),
+      observed: nil,
+      source: "Sample citation"
+    )
+
+    expect(truthy.observed).to be(true)
+    expect(truthy.observed?).to be(true)
+    expect(falsy.observed).to be(false)
+    expect(falsy.observed?).to be(false)
   end
 
   it "raises ArgumentError for non-Date inputs, DateTime inputs, non-Integer years, or non-Integer step counts" do
