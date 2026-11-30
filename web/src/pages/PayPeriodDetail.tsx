@@ -1,7 +1,10 @@
+import { PayRunWageWarnings } from './pay-periods/pay-run/PayRunWageWarnings';
+import { canWriteCompany } from '@/lib/company-write-access';
 import { PayrollOverrideActions } from './pay-periods/pay-run/PayrollOverrideActions';
 import { UnsavedPayrollChangesGuard } from '@/components/routing/UnsavedPayrollChangesGuard';
 import { Link, useLocation, useNavigate } from 'react-router';
 import { lazy, Suspense, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { useOptionalAuth } from '@/contexts/AuthContext';
 import { useCompany } from '@/contexts/CompanyContext';
 import { payRunPath } from '@/lib/routes';
 import { exclusionCountMessages, payRunExclusionCounts, payRunUnclassifiedExclusionCount } from '@/lib/time-tracking-exclusions';
@@ -44,6 +47,7 @@ export function PayPeriodDetail(props: PayPeriodDetailProps) {
   const opened = (tab: PayRunWorkspaceTab) => openedTabs.has(tab);
   const state = usePayRunController({ ...props, loadsNonEmployeeChecks: !opened('checks') });
   const { activeCompany } = useCompany();
+  const auth = useOptionalAuth();
   const location = useLocation();
   const navigate = useNavigate();
   const feedbackRoute = state.status === 'ready' ? payRunPath(state.sections.processing.companyId, state.sections.processing.payPeriod.id, 'work', { returnTo: state.sections.processing.returnTo }) : null;
@@ -160,6 +164,7 @@ export function PayPeriodDetail(props: PayPeriodDetailProps) {
     <div className="min-h-[24rem] space-y-4 p-4 sm:p-6 lg:px-8">
       <section hidden={activeTab !== 'work'} aria-label="Payroll workspace" className="space-y-6">
         {sections.processing.isCalculated && sections.processing.payrollItems.length === 0 && <div role="status" className="rounded-xl border border-warning-200 bg-warning-50 p-4 text-sm text-warning-900"><p className="font-semibold">This run has no saved pay</p><p>Open Hours and use Enter pay to re-enter each employee’s hours and adjustments from your source records, then calculate payroll. Recalculating alone cannot restore missing hours.</p></div>}
+        <PayRunWageWarnings payPeriod={payPeriod} canReview={auth?.hasCapability('payroll_operations') === true && !!activeCompany && activeCompany.id === payPeriod.company_id && canWriteCompany(activeCompany)} />
         <PayRunSteps sections={sections} />
         {payPeriod.status === 'committed' && <p className="text-sm text-neutral-700">Check preparation, tax checks, payment holds and manual reconciliation: <Link className="font-semibold text-primary-700 underline" to={route('checks')}>Checks &amp; payments</Link></p>}
         {payPeriod.status !== 'draft' && <p className="text-sm text-neutral-700">Payroll reports, final record, sign-off and liabilities: <Link className="font-semibold text-primary-700 underline" to={route('reports')}>Reports</Link></p>}

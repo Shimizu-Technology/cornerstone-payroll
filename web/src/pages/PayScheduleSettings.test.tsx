@@ -11,12 +11,14 @@ const mocks = vi.hoisted(() => ({
   activeCompanyId: 2 as number | null,
   companyLoading: false,
   authLoading: false,
+  isSuperAdmin: false,
   capabilities: ['manage_client_configuration'],
   get: vi.fn<() => Promise<PayScheduleSettingsResponse>>(),
   update: vi.fn<(data: ScheduleUpdate) => Promise<PayScheduleSettingsResponse>>(),
 }));
 vi.mock('@/contexts/AuthContext', () => ({ useAuth: () => ({
   isLoading: mocks.authLoading,
+  isSuperAdmin: mocks.isSuperAdmin,
   hasCapability: (capability: string) => mocks.capabilities.includes(capability),
 }) }));
 vi.mock('@/contexts/CompanyContext', () => ({ useCompany: () => ({
@@ -78,6 +80,7 @@ beforeEach(() => {
   mocks.activeCompanyId = 2;
   mocks.companyLoading = false;
   mocks.authLoading = false;
+  mocks.isSuperAdmin = false;
   mocks.capabilities = ['manage_client_configuration'];
   mocks.get.mockResolvedValue(retainedSettings);
   mocks.update.mockImplementation(async (data) => savedSettings(data));
@@ -156,6 +159,55 @@ describe('pay schedule effective configuration access', () => {
       },
       workweek: { starts_on_weekday: 3, starts_at_minutes: 0, timezone: 'Pacific/Guam', notes: 'Confirmed revised employer agreement' },
     });
+  });
+
+
+  it('rejects a retained same-day AIRE payday and clamps a newly entered zero to two days', async () => {
+    const current = structuredClone(retainedSettings);
+    current.pay_schedule_settings.aire_connected = true;
+    current.pay_schedule_settings.pay_schedule.pay_date_offset_days = 0;
+    mocks.get.mockResolvedValue(current);
+    await openPage();
+
+    expect(screen.getByText(/Enter 2–7 calendar days/)).toBeTruthy();
+    const save = screen.getByRole('button', { name: 'Confirm & save schedule' });
+    fireEvent.click(save);
+    expect(await screen.findByText('Choose between 2 and 7 calendar days after the period ends.')).toBeTruthy();
+    expect(mocks.update).not.toHaveBeenCalled();
+
+    change('Days after period end', '3');
+    change('Days after period end', '0');
+    fireEvent.click(save);
+    await waitFor(() => expect(mocks.update).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      pay_schedule: expect.objectContaining({ pay_date_offset_days: 2 }),
+    })));
+  });
+
+  it('switches a legacy AIRE schedule to a lock after period end and permits a reasoned super-admin exception', async () => {
+    mocks.isSuperAdmin = true;
+    const current = structuredClone(retainedSettings);
+    current.pay_schedule_settings.aire_connected = true;
+    Object.assign(current.pay_schedule_settings.pay_schedule, {
+      pay_date_rule: 'semimonthly_15th_and_month_end', time_tracking_cutoff_rule: 'after_previous_regular_payday', time_tracking_cutoff_days: 7,
+    });
+    mocks.get.mockResolvedValue(current);
+    await openPage();
+
+    change('Pay-date rule', 'days_after_period_end');
+    expect((screen.getByLabelText('Time-tracking lock') as HTMLSelectElement).value).toBe('before_pay_date');
+    expect((screen.getByLabelText('Calendar days before') as HTMLInputElement).value).toBe(String(Math.max(3, retainedSettings.pay_schedule_settings.pay_schedule.pay_date_offset_days ?? 0) - 1));
+    change('Days after period end', '9');
+    const button = screen.getByRole('button', { name: 'Confirm & save schedule' });
+    fireEvent.click(button);
+    expect(await screen.findByText('Enter a reason for the payday exception.')).toBeTruthy();
+    expect(mocks.update).not.toHaveBeenCalled();
+
+    change('Payday exception reason', 'Temporary funding schedule');
+    change('Exception end date (optional)', '2099-08-30');
+    fireEvent.click(button);
+    await waitFor(() => expect(mocks.update).toHaveBeenCalledWith(expect.objectContaining({
+      pay_schedule: expect.objectContaining({ pay_date_offset_days: 9, payday_exception_reason: 'Temporary funding schedule', payday_exception_ends_on: '2099-08-30' }),
+    })));
   });
 
   it('preserves the same-company draft through permission loss and restoration without reloading or auto-saving', async () => {

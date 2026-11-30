@@ -417,7 +417,8 @@ class PayrollCalculator
       ).first(12)
       label = "#{label} [field #{source_id}]"
     end
-    find_or_create_payroll_field_deduction_type(label, category: category, sub_category: entry.category, reporting_group: entry.reporting_group)
+    find_or_create_payroll_field_deduction_type(label, category: category, sub_category: entry.category,
+      reporting_group: entry.reporting_group, entry: entry)
   end
 
   def apply_named_loan_repayments!
@@ -598,7 +599,7 @@ class PayrollCalculator
     )
   end
 
-  def find_or_create_payroll_field_deduction_type(label, category:, sub_category: "other", reporting_group: nil)
+  def find_or_create_payroll_field_deduction_type(label, category:, sub_category: "other", reporting_group: nil, entry: nil)
     company = payroll_item.company || pay_period.company
     sub_category = DeductionType::SUB_CATEGORIES.include?(sub_category.to_s) ? sub_category.to_s : "other"
     normalized_group = PayrollReportingGroups.normalize(reporting_group)
@@ -615,7 +616,17 @@ class PayrollCalculator
       sub_category: sub_category
     }
     attrs[:reporting_group] = normalized_group if normalized_group.present?
-    company.deduction_types.create!(**attrs)
+    type = company.deduction_types.build(attrs)
+    if category == "pre_tax" && entry
+      if entry.restricted_pre_tax_deduction? && !entry.legacy_pre_tax_definition?
+        raise ArgumentError, "#{entry.label}: #{Section125Configuration::MESSAGE}"
+      end
+      # Classify the field's label, without the identity suffix used to name the mirror.
+      type.save!(context: :payroll_field_posting)
+    else
+      type.save!
+    end
+    type
   rescue ActiveRecord::RecordNotUnique, ActiveRecord::RecordInvalid => e
     existing = company.deduction_types.find_by(name: name, category: category)
     return existing if existing

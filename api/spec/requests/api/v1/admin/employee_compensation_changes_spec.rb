@@ -52,6 +52,18 @@ RSpec.describe "Effective-dated pay changes through the admin employee API", typ
     expect(AuditLog.where(action: "employee#compensation_changed", record_id: employee.id).sole.metadata).to include("effective_on" => "2026-12-01")
   end
 
+
+  it "saves a future below-floor rate and returns a warning for its effective date" do
+    update_pay(
+      pay_rate: 9.00, compensation_effective_on: "2026-12-01", compensation_change_reason: "Revised pay setup",
+      wage_rates: [ { id: rate.id, label: "Regular", rate: 9.00, is_primary: true, active: true } ]
+    )
+
+    expect(response).to have_http_status(:ok), response.body
+    expect(response.parsed_body.fetch("compensation_warnings")).to eq([ "Regular is below Guam's $9.25/hr minimum on 2026-12-01." ])
+    expect(employee.reload.default_payroll_rate_on(Date.new(2026, 12, 1))).to eq(9)
+  end
+
   it "returns 422 for a change dated inside committed payroll and leaves the paid check alone" do
     before_item = paid_item.reload.attributes
     update_pay(pay_rate: 18, compensation_effective_on: "2026-11-10", compensation_change_reason: "Backdated raise")

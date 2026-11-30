@@ -203,6 +203,27 @@ describe('pay changes with an effective date', () => {
     });
   });
 
+
+  it('updates a wage-rate warning when the chosen date crosses a minimum wage change', async () => {
+    await loadEmployee(employee({ guam_minimum_wages: [['2021-09-01', '9.25'], ['2026-12-01', '10.00']] }));
+    changeHourlyRate('9.50');
+    expect(screen.queryByText(/below Guam/)).toBeNull();
+
+    fireEvent.click(await screen.findByLabelText("Custom date"));
+    fireEvent.change(screen.getByLabelText('Pay change effective date'), { target: { value: '2026-12-01' } });
+    expect(await screen.findByText(/Hourly rate is below Guam’s \$10.00\/hr minimum on Dec 1, 2026/)).toBeTruthy();
+  });
+
+  it('warns about an entered nonexempt salary equivalent', async () => {
+    await loadEmployee(employee({
+      employment_type: 'salary', salary_type: 'annual', pay_rate: 41_600, wage_rates: [],
+      guam_minimum_wages: [['2021-09-01', '9.25']],
+      wage_check_work_profiles: [{ effective_on: '2024-01-01', overtime_status: 'nonexempt', salary_covers_weekly_hours: 40 }],
+    }));
+    fireEvent.change(screen.getByLabelText(/^Pay Rate/), { target: { value: '15000' } });
+    expect(await screen.findByText(/Salary equivalent is below Guam/)).toBeTruthy();
+  });
+
   it('shows the server warning when a change starts in the middle of an open payroll', async () => {
     await loadEmployee(employee());
     mocks.updateEmployee.mockResolvedValue({

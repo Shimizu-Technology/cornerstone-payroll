@@ -805,6 +805,8 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_01_010000) do
     t.string "time_tracking_cutoff_rule", default: "before_pay_date", null: false
     t.string "timezone", default: "Pacific/Guam", null: false
     t.datetime "updated_at", null: false
+    t.text "payday_exception_reason"
+    t.date "payday_exception_ends_on"
     t.index [ "company_id", "effective_on" ], name: "idx_company_pay_schedules_effective", unique: true
     t.index [ "company_id" ], name: "idx_company_pay_schedules_one_current", unique: true, where: "(ends_on IS NULL)"
     t.index [ "company_id" ], name: "index_company_pay_schedules_on_company_id"
@@ -2113,8 +2115,8 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_01_010000) do
     t.index [ "company_id", "tax_year" ], name: "idx_federal_deposit_determinations_company_year", unique: true
     t.index [ "last_edited_by_id" ], name: "idx_on_last_edited_by_id_3608f87a4b"
     t.index [ "reviewed_by_id" ], name: "idx_on_reviewed_by_id_d2e61a9743"
-    t.check_constraint "basis::text = ANY (ARRAY['filed_941'::character varying, 'form_944'::character varying, 'new_employer'::character varying]::text[])", name: "federal_deposit_determinations_basis_check"
-    t.check_constraint "schedule::text = ANY (ARRAY['monthly'::character varying, 'semiweekly'::character varying]::text[])", name: "federal_deposit_determinations_schedule_check"
+    t.check_constraint "basis::text = ANY (ARRAY['filed_941'::character varying::text, 'form_944'::character varying::text, 'new_employer'::character varying::text])", name: "federal_deposit_determinations_basis_check"
+    t.check_constraint "schedule::text = ANY (ARRAY['monthly'::character varying::text, 'semiweekly'::character varying::text])", name: "federal_deposit_determinations_schedule_check"
   end
 
   create_table "filing_status_configs", force: :cascade do |t|

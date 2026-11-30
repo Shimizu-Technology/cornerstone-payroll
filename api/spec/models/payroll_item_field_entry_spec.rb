@@ -38,4 +38,35 @@ RSpec.describe PayrollItemFieldEntry, type: :model do
 
     expect(entry).to be_valid
   end
+
+  it "refuses to save a pre-tax benefit without a legacy field definition" do
+    entry = payroll_item.payroll_item_field_entries.build(
+      label: "Medical Premium", kind: "deduction", tax_treatment: "pre_tax_deduction",
+      category: "insurance", amount: 10, source: "manual"
+    )
+
+    expect(entry.save).to be(false)
+    expect(entry.errors[:base]).to include(Section125Configuration::MESSAGE)
+  end
+
+  it "allows a pre-tax retirement entry without a field definition" do
+    entry = payroll_item.payroll_item_field_entries.create!(
+      label: "401(k)", kind: "deduction", tax_treatment: "pre_tax_deduction",
+      category: "retirement", amount: 10, source: "manual"
+    )
+
+    expect(entry).to be_persisted
+  end
+
+  it "cannot use a post-tax definition to save a pre-tax benefit" do
+    field = create(:payroll_field_definition, company: company, name: "Medical Premium",
+      kind: "deduction", tax_treatment: "post_tax_deduction", category: "insurance")
+    entry = payroll_item.payroll_item_field_entries.build(
+      payroll_field_definition: field, label: field.name, kind: "deduction", tax_treatment: "pre_tax_deduction",
+      category: "insurance", amount: 10, source: "manual"
+    )
+
+    expect(entry).not_to be_valid
+    expect(entry.errors[:base]).to include(Section125Configuration::MESSAGE)
+  end
 end

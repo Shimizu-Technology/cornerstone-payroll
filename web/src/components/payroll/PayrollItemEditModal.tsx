@@ -866,7 +866,11 @@ export function PayrollItemEditModal({
                         ×
                       </button>
                     </div>
-                    <p className="mt-1 text-xs text-slate-500">{selected.helper}</p>
+                    {adjustment.treatment === 'pre_tax_deduction' && adjustment.active
+                      && (!/\b(?:retirement|401[\s(-]*k\)?|403[\s(-]*b\)?|457[\s(-]*b\)?|simple[\s_-]+ira)\b/i.test(adjustment.label)
+                        || /(?:^|[^a-z0-9])(?:(?:section[\s_-]*|sec\.?[\s_-]*)?125|cafeteria|health|healthcare|insurance|life|cancer|aflac|premium[\s_-]+only|medical|dental|vision|fsa|hsa|flexible[\s_-]+spending)(?:$|[^a-z0-9])/i.test(adjustment.label))
+                      ? <p className="mt-1 text-xs text-warning-900">Confirm this deduction’s tax treatment with Cornerstone. Pre-tax health and other Section 125 benefits need different Social Security and Medicare treatment.</p>
+                      : <p className="mt-1 text-xs text-slate-500">{selected.helper}</p>}
                     <Input
                       className="mt-2"
                       placeholder="Source / notes"

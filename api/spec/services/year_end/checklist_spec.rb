@@ -522,7 +522,7 @@ RSpec.describe YearEnd::Checklist do
 
     it "flags FICA withheld on a Section 125 benefit from a real paycheck" do
       item = pay(Date.new(2026, 3, 6))
-      type = company.deduction_types.create!(name: "Section 125 health", category: "pre_tax", sub_category: "insurance")
+      type = persist_legacy_configuration(DeductionType, company: company, name: "Section 125 health", category: "pre_tax", sub_category: "insurance")
       # The paycheck's stored Medicare base still includes the $100 benefit.
       item.payroll_item_deductions.create!(deduction_type: type, label: type.name, category: "pre_tax", amount: 100)
       decide

@@ -180,6 +180,8 @@ module PayrollSubmissions
         next if start_date < target.effective_on || (target.ends_on && end_date > target.ends_on)
 
         pay_period = matching_pay_period(start_date, end_date)
+        next if pay_period.nil? && target.payday_exception_expired_for?(end_date)
+
         Entry.new(start_date: start_date, end_date: end_date, schedule: target, source: "schedule", pay_period: pay_period,
           pay_date: pay_period&.pay_date || target.scheduled_pay_date_for(end_date))
       end

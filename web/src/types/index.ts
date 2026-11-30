@@ -347,6 +347,8 @@ export interface Employee {
   hire_date?: string | null;
   termination_date?: string;
   current_work_profile?: EmployeeWorkProfile | null;
+  guam_minimum_wages?: [effectiveOn: string, amount: string | number][];
+  wage_check_work_profiles?: Pick<EmployeeWorkProfile, 'effective_on' | 'ends_on' | 'overtime_status' | 'salary_covers_weekly_hours'>[];
   status_history?: EmployeeStatusEvent[];
   open_pay_runs?: { action: 'remove' | 'check'; id: number; status: string; start_date: string; end_date: string }[];
   employment_type: EmploymentType;
@@ -774,6 +776,13 @@ export interface EmployeeFormData {
 // ----------------
 
 export type PayPeriodStatus = 'draft' | 'calculated' | 'approved' | 'committed' | 'retired_history';
+export type PayrollWageWarning = {
+  key: string;
+  code: 'late_payday' | 'minimum_wage' | 'minimum_wage_unchecked';
+  message: string;
+  review: { reason: string; owner: string; reviewed_at: string } | null;
+};
+
 export type PayRunPurpose = 'regular' | 'off_cycle_tips' | 'bonus' | 'commission' | 'correction' | 'final' | 'adjustment';
 
 // CPR-71: Payroll correction lifecycle
@@ -1540,6 +1549,7 @@ export interface PayPeriod {
   company_pay_schedule_id?: number | null;
   company_workweek_id?: number | null;
   compliance_warnings?: string[];
+  wage_warnings?: PayrollWageWarning[] | null;
   compensation_warnings?: string[];
   annual_fica_review_note?: string | null;
   annual_fica_review_path?: string | null;

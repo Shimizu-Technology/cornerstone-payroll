@@ -3370,7 +3370,7 @@ RSpec.describe "Api::V1::Admin::Reports", type: :request do
         "Employer Benefit" => [ "employer_contribution", "employer_contribution", 50.0 ]
       }
       treatments.each do |label, (kind, treatment, amount)|
-        field = PayrollFieldDefinition.create!(
+        field = persist_legacy_configuration(PayrollFieldDefinition,
           company: company,
           name: label,
           kind: kind,

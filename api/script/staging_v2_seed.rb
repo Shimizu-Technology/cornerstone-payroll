@@ -104,7 +104,8 @@ ActiveRecord::Base.transaction do
     notes: "Confirmed for the isolated staging v2 workflow",
     effective_on: foundation_date
   )
-  schedule = CompanyPaySchedule.create!(
+  # This staging fixture exercises the retained pre-M3.5a calendar.
+  schedule = CompanyPaySchedule.new(
     company: company,
     frequency: "semimonthly",
     period_rule: "semimonthly",
@@ -121,6 +122,7 @@ ActiveRecord::Base.transaction do
     time_tracking_cutoff_rule: "after_previous_regular_payday",
     time_tracking_cutoff_days: 7
   )
+  schedule.save!(validate: false)
   department = Department.create!(company: company, name: "Staging v2 Operations")
 
   create_employee = lambda do |id:, first_name:, last_name:, email:, rate:, label:, ssn:|

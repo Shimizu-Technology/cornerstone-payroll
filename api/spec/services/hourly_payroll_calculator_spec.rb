@@ -539,15 +539,15 @@ RSpec.describe HourlyPayrollCalculator do
     end
 
     it "does not double-count pre-tax insurance in total deductions" do
-      deduction_type = DeductionType.create!(
+      deduction_type = persist_legacy_configuration(DeductionType,
         company: company,
         name: "Pre-Tax Medical",
         category: "pre_tax",
         sub_category: "insurance",
         active: true
       )
-      EmployeeDeduction.create!(
-        employee: employee,
+      persist_legacy_configuration(EmployeeDeduction,
+        company_id: company.id, employee: employee,
         deduction_type: deduction_type,
         amount: 10.00,
         is_percentage: false,

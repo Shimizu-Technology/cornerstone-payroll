@@ -840,7 +840,10 @@ module Api
             end
           end
 
-          data["compensation_history"] = serialize_compensation_history(employee) if include_compensation_history
+          if include_compensation_history
+            data["compensation_history"] = serialize_compensation_history(employee)
+            data.merge!(minimum_wage_context(employee))
+          end
 
           if include_w4_history
             elections = employee.employee_w4_elections.includes(:created_by).recent_first.to_a
