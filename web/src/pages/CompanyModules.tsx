@@ -1,3 +1,4 @@
+import HrOffboardingOptions from '@/components/employees/HrOffboardingOptions';
 import { useEffect, useState, type FormEvent } from 'react';
 import { formatISO, parseISO, subDays } from 'date-fns';
 import { Alert } from '@/components/ui/alert';
@@ -211,6 +212,8 @@ export function CompanyModules({ companyId, canManage }: { companyId: number; ca
               </li>;
             })}
           </ul>
+          {status.modules.some(item => item.key === 'hr.checklists' && item.on) &&
+            <HrOffboardingOptions key={companyId} companyId={companyId} />}
         </>}
       </CardContent>
     </Card>

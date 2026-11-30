@@ -23,6 +23,8 @@ interface HrTask {
   activation_ended_on: string | null;
   due_on?: string;
   due_basis?: string;
+  description?: string;
+  instructions?: string;
   note?: string;
 }
 
@@ -136,6 +138,8 @@ function TaskRow({ task, staff, save, reload }: {
         <h3 className="font-medium text-neutral-950">{task.label}</h3>
         <p className="text-sm text-neutral-700">{owner} · <span aria-live="polite">{statuses[task.status]}{task.completed_on && ` ${formatDate(task.completed_on)}`}</span></p>
         {task.activation_ended_on && <p className="text-sm text-neutral-600">Activation ended {inGuam.format(new Date(task.activation_ended_on))}</p>}
+        {task.description && <p className="text-sm text-neutral-600">{task.description}</p>}
+        {task.instructions && <p className="whitespace-pre-line text-sm text-neutral-600">{task.instructions}</p>}
         {task.due_on && <p className="text-sm text-neutral-600">Due {formatDate(task.due_on)}</p>}
         {task.due_basis && <p className="whitespace-pre-line text-sm text-neutral-600">{task.due_basis}</p>}
         {task.note && <p className="whitespace-pre-line text-sm text-neutral-600">{task.note}</p>}

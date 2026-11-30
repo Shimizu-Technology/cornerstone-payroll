@@ -5,7 +5,7 @@ class HrTaskWriter
   class Invalid < StandardError; end
 
   def self.seed!(employee:, task_key:, source_type:, source_id:, module_switch_id:,
-                 source_version: nil, owner_party: nil, due_on: nil, due_basis: nil)
+                 source_version: nil, owner_party: nil, due_on: nil, due_basis: nil, instructions: nil)
     Current.prevent_view_as_side_effects!
     definition = HrTaskCatalog.fetch(task_key)
     EmployeeHrTask.transaction do
@@ -21,6 +21,7 @@ class HrTaskWriter
           task.owner_party = owner_party || definition.owner_party
           task.due_on = due_on
           task.due_basis = due_basis
+          task.instructions = instructions
           task.events.build(company: company, status: "open")
         end
       end
