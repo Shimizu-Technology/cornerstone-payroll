@@ -9,6 +9,7 @@ import { FinanceWriteNotice } from '@/components/finance/FinanceWriteNotice';
 import { canWriteCompany, companyReadOnlyMessage } from '@/lib/company-write-access';
 import { ViewOnlyNotice } from '@/components/client-portal/ViewOnlyNotice';
 import { useClientBrandLogo } from '@/hooks/useClientBrandLogo';
+import { useActivityHeartbeat } from '@/hooks/useActivityHeartbeat';
 import { useAuth } from '@/contexts/AuthContext';
 import { useCompany } from '@/contexts/CompanyContext';
 
@@ -16,6 +17,7 @@ import { supportToken } from '@/support/grant';
 
 const ORGANIZATION_WIDE_PATHS = [
   '/app/notifications',
+  '/settings/activity',
   '/settings/clients',
   '/settings/organizations',
   '/settings/tax-config',
@@ -31,6 +33,7 @@ function isEditableShortcutTarget(target: EventTarget | null) {
 }
 
 export function Layout() {
+  useActivityHeartbeat();
   const { activeCompany, activeCompanyId, activeOrganizationName, activeOrganizationId } = useCompany();
   const { user, isAdmin, isClientViewer } = useAuth();
   const isClient = user?.role === 'client';

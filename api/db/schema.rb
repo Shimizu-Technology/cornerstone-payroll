@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_11_29_120000) do
+ActiveRecord::Schema[8.1].define(version: 2026_11_30_120000) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "btree_gist"
   enable_extension "pg_catalog.plpgsql"
@@ -1230,7 +1230,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_11_29_120000) do
     t.index [ "requested_by_id" ], name: "index_employee_change_requests_on_requested_by_id"
     t.index [ "requested_by_link_id" ], name: "index_employee_change_requests_on_requested_by_link_id"
     t.index [ "reviewed_by_id" ], name: "index_employee_change_requests_on_reviewed_by_id"
-    t.check_constraint "own_record_signal IS NULL OR (own_record_signal::text = ANY (ARRAY['strong'::character varying, 'name_only'::character varying]::text[]))", name: "employee_change_requests_own_record_signal_check"
+    t.check_constraint "own_record_signal IS NULL OR (own_record_signal::text = ANY (ARRAY['strong'::character varying::text, 'name_only'::character varying::text]))", name: "employee_change_requests_own_record_signal_check"
     t.check_constraint "request_kind::text = ANY (ARRAY['create'::character varying::text, 'update'::character varying::text])", name: "employee_change_requests_kind_check"
     t.check_constraint "status = ANY (ARRAY[0, 1, 2, 3, 4])", name: "employee_change_requests_status_check"
   end
@@ -1690,7 +1690,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_11_29_120000) do
     t.check_constraint "last_worked_on IS NULL OR last_worked_on <= effective_date", name: "employee_status_events_last_worked_check"
     t.check_constraint "previous_status::text = ANY (ARRAY['active'::character varying::text, 'inactive'::character varying::text, 'terminated'::character varying::text])", name: "employee_status_events_previous_status_check"
     t.check_constraint "resulting_status::text = ANY (ARRAY['active'::character varying::text, 'inactive'::character varying::text, 'terminated'::character varying::text])", name: "employee_status_events_resulting_status_check"
-    t.check_constraint "source::text = ANY (ARRAY['operator'::character varying, 'production_migration'::character varying, 'client_portal'::character varying]::text[])", name: "employee_status_events_source_check"
+    t.check_constraint "source::text = ANY (ARRAY['operator'::character varying::text, 'production_migration'::character varying::text, 'client_portal'::character varying::text])", name: "employee_status_events_source_check"
   end
 
   create_table "employee_terms_versions", force: :cascade do |t|
@@ -1749,7 +1749,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_11_29_120000) do
     t.bigint "superseded_by_id"
     t.datetime "created_at", null: false
     t.datetime "updated_at", null: false
-    t.index [ "company_id", "employee_id", "event_kind" ], name: "idx_employee_verification_items_open_by_kind", where: "((status)::text = ANY ((ARRAY['pending_verification'::character varying, 'returned_to_client'::character varying])::text[]))"
+    t.index [ "company_id", "employee_id", "event_kind" ], name: "idx_employee_verification_items_open_by_kind", where: "((status)::text = ANY (ARRAY[('pending_verification'::character varying)::text, ('returned_to_client'::character varying)::text]))"
     t.index [ "company_id", "employee_id", "status" ], name: "idx_employee_verification_items_company_employee_status"
     t.index [ "company_id", "status", "created_at" ], name: "idx_employee_verification_items_company_status_created"
     t.index [ "id", "company_id" ], name: "idx_employee_verification_items_tenant_key", unique: true
@@ -1757,8 +1757,8 @@ ActiveRecord::Schema[8.1].define(version: 2026_11_29_120000) do
     t.index [ "source_actor_id" ], name: "index_employee_verification_items_on_source_actor_id"
     t.index [ "superseded_by_id" ], name: "idx_employee_verification_items_superseded_by", where: "(superseded_by_id IS NOT NULL)"
     t.index [ "verified_by_id" ], name: "index_employee_verification_items_on_verified_by_id"
-    t.check_constraint "event_kind::text = ANY (ARRAY['new_hire'::character varying, 'compensation_change'::character varying, 'w4_change'::character varying, 'payment_method_change'::character varying, 'identity_tax_change'::character varying, 'contractor_tax_change'::character varying, 'termination'::character varying, 'rehire'::character varying, 'profile_change'::character varying]::text[])", name: "employee_verification_items_event_kind_check"
-    t.check_constraint "status::text = ANY (ARRAY['pending_verification'::character varying, 'returned_to_client'::character varying, 'verified'::character varying, 'superseded'::character varying]::text[])", name: "employee_verification_items_status_check"
+    t.check_constraint "event_kind::text = ANY (ARRAY['new_hire'::character varying::text, 'compensation_change'::character varying::text, 'w4_change'::character varying::text, 'payment_method_change'::character varying::text, 'identity_tax_change'::character varying::text, 'contractor_tax_change'::character varying::text, 'termination'::character varying::text, 'rehire'::character varying::text, 'profile_change'::character varying::text])", name: "employee_verification_items_event_kind_check"
+    t.check_constraint "status::text = ANY (ARRAY['pending_verification'::character varying::text, 'returned_to_client'::character varying::text, 'verified'::character varying::text, 'superseded'::character varying::text])", name: "employee_verification_items_status_check"
     t.check_constraint "superseded_by_id IS NULL OR superseded_by_id <> id", name: "employee_verification_items_not_self_superseded_check"
   end
 
@@ -1788,7 +1788,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_11_29_120000) do
     t.index [ "employee_id" ], name: "index_employee_w4_elections_on_employee_id"
     t.index [ "id", "company_id" ], name: "idx_employee_w4_elections_tenant_key", unique: true
     t.check_constraint "filing_status::text = ANY (ARRAY['single'::character varying::text, 'married'::character varying::text, 'married_separate'::character varying::text, 'head_of_household'::character varying::text])", name: "employee_w4_elections_filing_status_check"
-    t.check_constraint "source::text = ANY (ARRAY['staff'::character varying, 'client_approved'::character varying, 'client_direct'::character varying, 'employee_creation'::character varying, 'legacy_profile'::character varying, 'quickbooks_history'::character varying, 'default_withholding'::character varying]::text[])", name: "employee_w4_elections_source_check"
+    t.check_constraint "source::text = ANY (ARRAY['staff'::character varying::text, 'client_approved'::character varying::text, 'client_direct'::character varying::text, 'employee_creation'::character varying::text, 'legacy_profile'::character varying::text, 'quickbooks_history'::character varying::text, 'default_withholding'::character varying::text])", name: "employee_w4_elections_source_check"
   end
 
   create_table "employee_wage_rate_versions", force: :cascade do |t|
@@ -3316,7 +3316,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_11_29_120000) do
     t.index [ "company_id", "employee_id" ], name: "idx_pp_verification_acks_company_employee"
     t.index [ "company_id", "employee_verification_item_id" ], name: "idx_pp_verification_acks_company_item"
     t.index [ "pay_period_id", "employee_verification_item_id" ], name: "idx_pp_verification_acks_period_item", unique: true
-    t.check_constraint "item_status_snapshot::text = ANY (ARRAY['pending_verification'::character varying, 'returned_to_client'::character varying]::text[])", name: "pay_period_verification_acks_status_snapshot_check"
+    t.check_constraint "item_status_snapshot::text = ANY (ARRAY['pending_verification'::character varying::text, 'returned_to_client'::character varying::text])", name: "pay_period_verification_acks_status_snapshot_check"
   end
 
   create_table "pay_periods", force: :cascade do |t|
@@ -5289,6 +5289,23 @@ ActiveRecord::Schema[8.1].define(version: 2026_11_29_120000) do
     t.index [ "updated_by_id" ], name: "index_transmittals_on_updated_by_id"
   end
 
+  create_table "user_daily_activities", force: :cascade do |t|
+    t.bigint "user_id", null: false
+    t.bigint "organization_id", null: false
+    t.date "activity_date", null: false
+    t.string "role_group", limit: 20, null: false
+    t.string "area", limit: 120, null: false
+    t.integer "hit_count", default: 1, null: false
+    t.datetime "last_seen_at", null: false
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index [ "activity_date" ], name: "idx_user_daily_activities_date"
+    t.index [ "organization_id", "activity_date" ], name: "idx_user_daily_activities_org_date"
+    t.index [ "user_id", "activity_date", "area" ], name: "idx_user_daily_activities_unique", unique: true
+    t.check_constraint "hit_count > 0", name: "user_daily_activities_hit_count_positive"
+    t.check_constraint "role_group::text = ANY (ARRAY['staff'::character varying, 'client'::character varying, 'employee'::character varying]::text[])", name: "user_daily_activities_role_group_check"
+  end
+
   create_table "user_invitations", force: :cascade do |t|
     t.datetime "accepted_at"
     t.bigint "company_id", null: false
@@ -5364,9 +5381,15 @@ ActiveRecord::Schema[8.1].define(version: 2026_11_29_120000) do
     t.boolean "view_as_allowed", default: false, null: false
     t.string "invite_email_status"
     t.datetime "invite_email_status_at"
+    t.bigint "last_active_company_id"
+    t.string "last_active_area", limit: 120
+    t.bigint "last_active_pay_period_id"
     t.index [ "clerk_id" ], name: "index_users_on_clerk_id", unique: true
     t.index [ "company_id" ], name: "index_users_on_company_id"
     t.index [ "email" ], name: "index_users_on_email", unique: true
+    t.index [ "last_active_at" ], name: "index_users_on_last_active_at"
+    t.index [ "last_active_company_id" ], name: "index_users_on_last_active_company_id"
+    t.index [ "last_active_pay_period_id" ], name: "index_users_on_last_active_pay_period_id"
     t.index [ "organization_id" ], name: "index_users_on_organization_id"
     t.index [ "platform_owner" ], name: "index_users_on_single_platform_owner", unique: true, where: "(platform_owner = true)"
     t.index [ "practice_company_id" ], name: "index_users_on_practice_company_id"
@@ -6263,6 +6286,8 @@ ActiveRecord::Schema[8.1].define(version: 2026_11_29_120000) do
   add_foreign_key "transmittals", "pay_periods"
   add_foreign_key "transmittals", "users", column: "created_by_id"
   add_foreign_key "transmittals", "users", column: "updated_by_id"
+  add_foreign_key "user_daily_activities", "organizations", on_delete: :cascade
+  add_foreign_key "user_daily_activities", "users", on_delete: :cascade
   add_foreign_key "user_invitations", "companies"
   add_foreign_key "user_invitations", "users", column: "invited_by_id"
   add_foreign_key "user_printer_profile_selections", "organizations", on_delete: :cascade
@@ -6271,8 +6296,10 @@ ActiveRecord::Schema[8.1].define(version: 2026_11_29_120000) do
   add_foreign_key "user_printer_profile_selections", "users", on_delete: :cascade
   add_foreign_key "user_sessions", "users"
   add_foreign_key "users", "companies"
+  add_foreign_key "users", "companies", column: "last_active_company_id", on_delete: :nullify
   add_foreign_key "users", "companies", column: "practice_company_id"
   add_foreign_key "users", "organizations"
+  add_foreign_key "users", "pay_periods", column: "last_active_pay_period_id", on_delete: :nullify
   add_foreign_key "users", "users", column: "invited_by_id", on_delete: :nullify
   add_foreign_key "view_as_grants", "companies", on_delete: :cascade
   add_foreign_key "w2_filing_readinesses", "companies"

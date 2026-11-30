@@ -1,0 +1,98 @@
+# frozen_string_literal: true
+
+require "rails_helper"
+
+RSpec.describe ActivityOverview::DeployReadinessEvaluator do
+  def evaluate(overrides = {})
+    defaults = {
+      now: Time.zone.parse("2026-11-30 22:30:00 +1000"), # 10:30 PM Guam (quiet hours)
+      active_users_15m: [],
+      active_users_30m: [],
+      last_other_activity_at: Time.zone.parse("2026-11-30 21:45:00 +1000"),
+      only_current_user_active: false,
+      in_flight_pay_runs: [],
+      running_jobs_count: 0,
+      queued_jobs_count: 0,
+      active_check_prints: [],
+      active_work_hour_imports_count: 0,
+      processing_timecards_count: 0,
+      recent_pending_submissions_count: 0,
+      aire_sources: [],
+      counts: {
+        active_users_5m: 0,
+        active_users_15m: 0,
+        active_users_60m: 0,
+        other_active_users_15m: 0,
+        open_pay_runs: 0,
+        in_flight_pay_runs: 0,
+        running_jobs: 0,
+        queued_jobs: 0,
+        failed_jobs_24h: 0,
+        active_check_prints: 0,
+        pending_reviews: 0
+      },
+      excluded_current_user: true
+    }
+    described_class.new(**defaults.merge(overrides)).call
+  end
+
+  it "returns safe when quiet, no in-flight runs, no jobs, and AIRE is in quiet hours" do
+    verdict = evaluate(
+      aire_sources: [ { id: 1, company_id: 1, name: "AIRE Field", last_synced_at: 2.hours.ago } ]
+    )
+
+    expect(verdict[:status]).to eq("safe")
+    expect(verdict[:safe_to_deploy]).to be(true)
+    expect(verdict[:headline]).to eq("Looks quiet")
+    expect(verdict[:summary]).to include("no one active for 45 minutes")
+    expect(verdict[:summary]).to include("no runs mid-calculation")
+    expect(verdict[:summary]).to include("no jobs running")
+    expect(verdict[:aire][:connected]).to be(true)
+    expect(verdict[:aire][:in_quiet_hours]).to be(true)
+  end
+
+  it "returns not_safe with plain reasons when people, pay runs, and jobs are active" do
+    verdict = evaluate(
+      active_users_15m: [ { id: 10 }, { id: 11 } ],
+      in_flight_pay_runs: [
+        { company_name: "Acme Bakery", short_period_label: "Nov 16–29", status: "calculated" }
+      ],
+      running_jobs_count: 1
+    )
+
+    expect(verdict[:status]).to eq("not_safe")
+    expect(verdict[:safe_to_deploy]).to be(false)
+    expect(verdict[:headline]).to eq("Not yet")
+    expect(verdict[:blocking_reasons]).to eq([
+      "2 people active in the last 15 minutes",
+      "Acme Bakery Nov 16–29 is calculated (not committed)",
+      "1 background job running"
+    ])
+    expect(verdict[:summary]).to eq(
+      "Not yet: 2 people active in the last 15 minutes; Acme Bakery Nov 16–29 is calculated (not committed); 1 background job running."
+    )
+  end
+
+  it "returns caution during AIRE active clock-in hours (05:00-20:00 Guam) when AIRE is connected" do
+    morning_guam = Time.zone.parse("2026-11-30 09:15:00 +1000")
+    verdict = evaluate(
+      now: morning_guam,
+      last_other_activity_at: morning_guam - 2.hours,
+      aire_sources: [ { id: 1, company_id: 1, name: "AIRE Field", last_synced_at: morning_guam - 10.minutes } ]
+    )
+
+    expect(verdict[:status]).to eq("caution")
+    expect(verdict[:safe_to_deploy]).to be(false)
+    expect(verdict[:aire][:in_quiet_hours]).to be(false)
+    expect(verdict[:advisory_reasons]).to include("AIRE clock-in hours are active (5:00 AM – 8:00 PM Guam (ChST))")
+  end
+
+  it "treats 04:59 Guam and 20:00 Guam as AIRE quiet hours and 05:00 / 19:59 as active" do
+    aire = [ { id: 1, company_id: 1, name: "AIRE", last_synced_at: nil } ]
+
+    expect(evaluate(now: Time.zone.parse("2026-11-30 04:59:00 +1000"), last_other_activity_at: nil, aire_sources: aire)[:aire][:in_quiet_hours]).to be(true)
+    expect(evaluate(now: Time.zone.parse("2026-11-30 05:00:00 +1000"), last_other_activity_at: nil, aire_sources: aire)[:aire][:in_quiet_hours]).to be(false)
+    expect(evaluate(now: Time.zone.parse("2026-11-30 19:59:00 +1000"), last_other_activity_at: nil, aire_sources: aire)[:aire][:in_quiet_hours]).to be(false)
+    expect(evaluate(now: Time.zone.parse("2026-11-30 20:00:00 +1000"), last_other_activity_at: nil, aire_sources: aire)[:aire][:in_quiet_hours]).to be(true)
+  end
+end

@@ -2,7 +2,7 @@
 
 [Build plan, §2.1 and PR M3-7](MILESTONE_3_FOUNDATIONS_BUILD_PLAN_2026-11-22.md#21-postgres-rls-safely-with-rails--neon)
 
-Cornerstone Payroll staff and client users operate on behalf of companies. Employee and AIRE callers use verified links or source credentials. Organization finance, identity and queue infrastructure retain their existing authorization paths. The primary schema has 200 classified tables: 134 directly protected, 10 protected through parent FKs, 37 exempt and 19 global. This includes the 26 tables promoted in #541, the four Milestone 3 tables, employee notes and payroll history review items. The classification test checks the live schema against [the registry](../api/lib/rls_tables.rb).
+Cornerstone Payroll staff and client users operate on behalf of companies. Employee and AIRE callers use verified links or source credentials. Organization finance, identity and queue infrastructure retain their existing authorization paths. The primary schema has 201 classified tables: 134 directly protected, 10 protected through parent FKs, 38 exempt and 19 global. This includes the 26 tables promoted in #541, the four Milestone 3 tables, employee notes, payroll history review items and daily activity rollups. The classification test checks the live schema against [the registry](../api/lib/rls_tables.rb).
 
 `company` uses a company selected through the existing authorization or trusted job payload. `system` is explicit cross-company access for a listed purpose. Review the application’s existing authorization and query predicates when adding a system caller. `exempt_tables_only` covers identity, organization, finance or infrastructure reads without tenant policies.
 
@@ -128,6 +128,8 @@ Paths in this table are relative to `api/app/controllers/`. The base callbacks c
 
 | Controller file | RLS mode |
 | --- | --- |
+| `api/v1/activity_heartbeats_controller.rb` | `exempt_tables_only` for throttled user presence and daily area rollups. `company` when validating an optional pay period inside the user’s authorized company. |
+| `api/v1/admin/activity_controller.rb` | `system` for admin activity overview and deploy-readiness reads scoped to the admin’s organization (or platform-wide for super admins). |
 | `api/v1/admin/aire_history_approvals_controller.rb` | `company` via base scope. |
 | `api/v1/admin/aire_payroll_calendars_controller.rb` | `company` via base scope. |
 | `api/v1/admin/aire_payroll_cockpits_controller.rb` | `company` via base scope. |

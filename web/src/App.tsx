@@ -65,6 +65,7 @@ const TaxConfigs = lazy(() => import('@/pages/TaxConfigs'));
 const Users = lazy(() => import('@/pages/Users').then((module) => ({ default: module.Users })));
 const Organizations = lazy(() => import('@/pages/Organizations').then((module) => ({ default: module.Organizations })));
 const AuditLogs = lazy(() => import('@/pages/AuditLogs').then((module) => ({ default: module.AuditLogs })));
+const Activity = lazy(() => import('@/pages/Activity').then((module) => ({ default: module.Activity })));
 const CheckSettingsPage = lazy(() => import('@/pages/CheckSettings').then((module) => ({ default: module.CheckSettingsPage })));
 const EmployeeLoans = lazy(() => import('@/pages/EmployeeLoans'));
 const PayrollFields = lazy(() => import('@/pages/PayrollFields'));
@@ -462,6 +463,7 @@ function AppRoutes() {
         <Route path="settings/organizations" element={<SuperAdminOnlyRoute><Organizations /></SuperAdminOnlyRoute>} />
         <Route path="settings/tax-config" element={<AdminOnlyRoute><TaxConfigs /></AdminOnlyRoute>} />
         <Route path="settings/audit-logs" element={<AuditHistoryRoute><AuditLogs /></AuditHistoryRoute>} />
+        <Route path="settings/activity" element={<AdminOnlyRoute><Activity /></AdminOnlyRoute>} />
         <Route path="settings/client-documents" element={<StaffOnlyRoute><AdminClientDocumentsPage /></StaffOnlyRoute>} />
         <Route path="settings/client-messages" element={<StaffOnlyRoute><AdminClientMessagesPage /></StaffOnlyRoute>} />
         <Route path="settings/payroll-submissions" element={<StaffOnlyRoute><PayrollPeriodsList audience="staff" /></StaffOnlyRoute>} />

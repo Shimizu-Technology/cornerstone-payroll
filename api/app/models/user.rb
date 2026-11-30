@@ -12,7 +12,10 @@ class User < ApplicationRecord
   belongs_to :organization
   belongs_to :company
   belongs_to :practice_company, class_name: "Company", optional: true
+  belongs_to :last_active_company, class_name: "Company", optional: true
+  belongs_to :last_active_pay_period, class_name: "PayPeriod", optional: true
   belongs_to :invited_by, class_name: "User", optional: true
+  has_many :user_daily_activities, dependent: :delete_all
   has_many :portal_document_read_receipts, dependent: :delete_all
   has_many :portal_thread_read_receipts, dependent: :delete_all
   has_many :portal_notification_deliveries, dependent: :delete_all
@@ -69,6 +72,37 @@ class User < ApplicationRecord
   scope :active, -> { where(active: true) }
 
   ACTIVITY_WRITE_INTERVAL = 5.minutes
+  PRESENCE_SAME_CONTEXT_INTERVAL = 2.minutes
+  PRESENCE_CONTEXT_CHANGE_INTERVAL = 15.seconds
+
+  def presence_heartbeat_write_due?(area:, company_id: nil, pay_period_id: nil, occurred_at: Time.current)
+    return true if last_active_at.blank? || last_active_area.blank?
+
+    context_changed = last_active_area != area ||
+      last_active_company_id != company_id ||
+      last_active_pay_period_id != pay_period_id
+
+    interval = context_changed ? PRESENCE_CONTEXT_CHANGE_INTERVAL : PRESENCE_SAME_CONTEXT_INTERVAL
+    last_active_at < occurred_at - interval
+  end
+
+  def record_presence_heartbeat!(area:, company_id: nil, pay_period_id: nil, occurred_at: Time.current)
+    return false unless presence_heartbeat_write_due?(
+      area: area,
+      company_id: company_id,
+      pay_period_id: pay_period_id,
+      occurred_at: occurred_at
+    )
+
+    update_columns(
+      last_active_at: occurred_at,
+      last_active_company_id: company_id,
+      last_active_area: area,
+      last_active_pay_period_id: pay_period_id
+    )
+    UserDailyActivity.record_hit!(user: self, area: area, occurred_at: occurred_at)
+    true
+  end
 
   def authenticated_activity_write_due?(session_id: nil, occurred_at: Time.current)
     session_digest = session_id.present? ? Digest::SHA256.hexdigest(session_id.to_s) : nil
