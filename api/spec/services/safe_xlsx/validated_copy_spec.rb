@@ -245,4 +245,116 @@ RSpec.describe SafeXlsx::ValidatedCopy do
     expect(refusal(relate.call("_rels/.rels", "#{microsoft}/other", "xl/vbaProject.bin"))).to have_attributes(reason: :macros)
     expect(refusal(relate.call("xl/worksheets/_rels/sheet1.xml.rels", "#{microsoft}/other"))).to be_nil
   end
+
+  # Round 5 review of #720 and #723.
+  describe "attributes Roo would read differently" do
+    def change(bytes, part, &edit)
+      with_crafted_part(bytes, part, &edit)
+    end
+
+    def sheet_with(rows, bytes = workbook_bytes)
+      change(bytes, "xl/worksheets/sheet1.xml") do |xml|
+        xml.sub("<worksheet ", '<worksheet xmlns:x="urn:x" ').sub("</sheetData>", "#{rows}</sheetData>")
+      end
+    end
+
+    it "refuses a row or cell reference that is prefixed or repeated, so it can't slip past the row and column limits" do
+      # The reader's attribute("r") ignored x:r, which Roo reads as r once it drops prefixes.
+      expect(refusal(sheet_with('<row r="4"><c x:r="A9999999"><v>1</v></c></row>'))).to have_attributes(reason: :damaged)
+      expect(refusal(sheet_with('<row r="4"><c x:r="XFE4" r="A4"><v>1</v></c></row>'))).to have_attributes(reason: :damaged)
+      expect(refusal(sheet_with('<row r="4"><c r="A4" x:r="A9999999"><v>1</v></c></row>'))).to have_attributes(reason: :damaged)
+      expect(refusal(sheet_with('<row x:r="9999999"><c><v>1</v></c></row>'))).to have_attributes(reason: :damaged)
+      # Twice by the same name is not XML at all.
+      expect(refusal(sheet_with('<row r="4"><c r="A4" r="A9999999"><v>1</v></c></row>'))).to have_attributes(reason: :invalid_xml)
+      # Other prefixed attributes, as Excel writes them, are fine.
+      expect(refusal(sheet_with('<row r="4" x:dyDescent="0.25"><c r="A4"><v>1</v></c></row>'))).to be_nil
+    end
+
+    it "refuses a content type whose ContentType, Extension or PartName is prefixed or repeated, so a macro type can't hide behind it" do
+      bytes = workbook_bytes
+      types = ->(element) { change(bytes, "[Content_Types].xml") { |xml| xml.sub("<Types ", '<Types xmlns:x="urn:x" ').sub("</Types>", "#{element}</Types>") } }
+      macro = "application/vnd.ms-excel.sheet.macroEnabled.main+xml"
+
+      # attribute_hash kept the last value by local name.
+      expect(refusal(types.call(%(<Default Extension="xml" ContentType="#{macro}" x:ContentType="application/xml"/>)))).to have_attributes(reason: :damaged)
+      expect(refusal(types.call(%(<Default Extension="xml" x:Extension="unused" ContentType="#{macro}"/>)))).to have_attributes(reason: :damaged)
+      expect(refusal(types.call(%(<Override PartName="/xl/workbook.xml" ContentType="#{macro}" x:ContentType="application/xml"/>)))).to have_attributes(reason: :damaged)
+      expect(refusal(types.call(%(<Override x:PartName="/xl/vbaProject.bin" PartName="/xl/unused.xml" ContentType="application/xml"/>)))).to have_attributes(reason: :damaged)
+      expect(refusal(types.call(%(<Default Extension="unused" ContentType="application/xml" x:note="#{macro}"/>)))).to have_attributes(reason: :macros)
+      expect(refusal(types.call(%(<Default Extension="unused" ContentType="application/xml" x:note="plain"/>)))).to be_nil
+    end
+
+    it "refuses a relationship whose Type or Target is prefixed or repeated, and every ActiveX or macro target however it is written" do
+      bytes = workbook_bytes
+      sheet_rels = "xl/worksheets/_rels/sheet1.xml.rels"
+      relate = lambda do |attributes, part = sheet_rels|
+        change(bytes, part) do |xml|
+          xml.sub("<Relationships ", '<Relationships xmlns:x="urn:x" ').sub("</Relationships>", %(<Relationship Id="rIdNew" #{attributes}/></Relationships>))
+        end
+      end
+      microsoft = "http://schemas.microsoft.com/office/2006/relationships"
+      official = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+
+      expect(refusal(relate.call(%(x:Type="#{microsoft}/vbaProject" Type="#{official}/image" Target="../media/a.png")))).to have_attributes(reason: :damaged)
+      expect(refusal(relate.call(%(Type="#{official}/image" x:Target="../vbaProject.bin" Target="../media/a.png")))).to have_attributes(reason: :damaged)
+      expect(refusal(relate.call(%(Type="#{official}/image" Target="../media/a.png" x:TargetMode="External")))).to have_attributes(reason: :damaged)
+      # The standard ActiveX relationship from a sheet, and its relative target.
+      expect(refusal(relate.call(%(Type="#{official}/control" Target="../media/a.png")))).to have_attributes(reason: :macros)
+      expect(refusal(relate.call(%(Type="#{official}/image" Target="../activeX/activeX1.xml")))).to have_attributes(reason: :macros)
+      expect(refusal(relate.call(%(Type="#{official}/image" Target="../macrosheets/sheet1.xml")))).to have_attributes(reason: :macros)
+      expect(refusal(relate.call(%(Type="#{official}/image" Target="/xl/macrosheets/sheet1.xml")))).to have_attributes(reason: :macros)
+      expect(refusal(relate.call(%(Type="#{official}/image" Target="/xl/activeX/activeX1.bin")))).to have_attributes(reason: :macros)
+      expect(refusal(relate.call(%(Type="#{official}/image" Target="../%61ctiveX/activeX1.xml")))).to have_attributes(reason: :macros)
+      expect(refusal(relate.call(%(Type="#{official}/image" Target="..\\vba\\x.bin")))).to have_attributes(reason: :macros)
+      expect(refusal(relate.call(%(Type="#{official}/image" Target="macrosheets/sheet1.xml"), "xl/_rels/workbook.xml.rels"))).to have_attributes(reason: :macros)
+      # Form controls, pictures and links still read.
+      expect(refusal(relate.call(%(Type="#{official}/ctrlProp" Target="../ctrlProps/ctrlProp1.xml")))).to be_nil
+      expect(refusal(relate.call(%(Type="#{official}/hyperlink" Target="https://example.com/macros?x=1" TargetMode="External")))).to be_nil
+    end
+  end
+
+  describe "entries the copy never reads" do
+    # A name alone is a folder, stored with no bytes as zip tools write one.
+    def with_entries(*extra, bytes: workbook_bytes)
+      with_crafted_parts(bytes, extra.map { |entry| entry.is_a?(String) ? { name: entry, content: "", method: 0 } : entry })
+    end
+
+    it "refuses a folder that declares or holds bytes, so a payload can't skip the size limits" do
+      # 30 MiB of zeros, about 30 KiB deflated, behind a folder name.
+      payload = { name: "hidden/", content: "\0" * (30 << 20) }
+      expect(refusal(with_entries(payload))).to have_attributes(reason: :damaged)
+      expect(refusal(with_entries(payload.merge(central: { size: 0 })))).to have_attributes(reason: :damaged)
+      expect(refusal(with_entries({ name: "hidden/", content: "", method: 0, central: { size: 1 << 20 } }))).to have_attributes(reason: :damaged)
+      # Even an empty DEFLATE stream: two bytes no reader needs, and no real workbook in the parity set has a folder at all.
+      expect(refusal(with_entries({ name: "xl/", content: "" }))).to have_attributes(reason: :damaged)
+      expect(refusal(with_entries("xl/", "xl/worksheets/", "docProps/"))).to be_nil
+    end
+
+    it "places folders' headers too, so none can share or overlap a part's bytes" do
+      expect(refusal(with_entries({ name: "shared/", content: "", method: 0, offset_of: "xl/workbook.xml" }))).to have_attributes(reason: :damaged)
+      expect(refusal(with_entries({ name: "inside/", content: "", method: 0, after: "x" * 10 }, "next/"))).to be_nil
+    end
+
+    it "checks every entry's name, folders included" do
+      expect(refusal(with_entries("../evil/"))).to have_attributes(reason: :damaged)
+      expect(refusal(with_entries("/etc/"))).to have_attributes(reason: :damaged)
+      expect(refusal(with_entries("C:/evil/"))).to have_attributes(reason: :damaged)
+      expect(refusal(with_entries({ name: "../evil.txt", content: "x" }))).to have_attributes(reason: :damaged)
+      expect(refusal(with_entries("foo/", "FOO/"))).to have_attributes(reason: :damaged)
+      expect(refusal(with_entries("xl/macrosheets/"))).to have_attributes(reason: :macros)
+      expect(refusal(with_entries("xl/activeX/"))).to have_attributes(reason: :macros)
+      expect(refusal(with_entries({ name: "xl/macrosheets/", content: "" }))).to have_attributes(reason: :macros)
+      expect(refusal(with_entries({ name: "locked/", content: "", method: 0, local: { flags: 1 }, central: { flags: 1 } }))).to have_attributes(reason: :encrypted)
+    end
+
+    it "types a part by the text after its last dot, so a dot file or a trailing dot can't dodge a macro Default" do
+      bytes = sheetjs_export_bytes
+      expect(refusal(with_entries({ name: "xl/.bin", content: "x" }, bytes: bytes))).to have_attributes(reason: :macros)
+      blank = with_crafted_part(bytes, "[Content_Types].xml") do |xml|
+        xml.sub("</Types>", '<Default Extension="" ContentType="application/vnd.ms-excel.sheet.macroEnabled.main"/></Types>')
+      end
+      expect(refusal(with_entries({ name: "xl/payload.", content: "x" }, bytes: blank))).to have_attributes(reason: :macros)
+      expect(refusal(blank)).to be_nil
+    end
+  end
 end

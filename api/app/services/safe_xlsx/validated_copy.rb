@@ -3,6 +3,7 @@
 require "nokogiri"
 require "roo"
 require "tmpdir"
+require "uri"
 require "zip"
 
 module SafeXlsx
@@ -23,7 +24,9 @@ module SafeXlsx
   # Everything else (comments, drawings, hyperlinks, external links, media) is
   # inflated, charged to the limits and dropped. Every copied part is XML with
   # no DOCTYPE, and each worksheet's rows and cell coordinates are counted as a
-  # stream before Roo builds anything from them.
+  # stream before Roo builds anything from them. Every entry is checked too,
+  # folders included, since the original upload may be stored and downloaded
+  # as it is: names, case twins, macros, encryption and where its bytes sit.
   #
   #   SafeXlsx::ValidatedCopy.open_roo(path) { |xlsx, copy| xlsx.sheet(...) }
   #
@@ -42,6 +45,30 @@ module SafeXlsx
     Sheet = Data.define(:name, :part, :source, :rows, :columns, :formulas)
     Copy = Data.define(:path, :sheets) do
       def sheet(name) = sheets.find { |sheet| sheet.name == name }
+    end
+
+    # Streams each element with every attribute it carries (local name,
+    # prefix, namespace and value, in order), which the XML reader's lookups
+    # don't give: they see one unprefixed value per name, while Roo drops
+    # prefixes. Errors raise, so a malformed part stops at the first one.
+    class ElementStream < Nokogiri::XML::SAX::Document
+      def initialize(on_start, on_end)
+        super()
+        @on_start = on_start
+        @on_end = on_end
+      end
+
+      def start_element_namespace(name, attributes = [], _prefix = nil, _uri = nil, _namespaces = [])
+        @on_start.call(name, attributes)
+      end
+
+      def end_element_namespace(_name, _prefix = nil, _uri = nil)
+        @on_end&.call
+      end
+
+      def error(message)
+        raise Nokogiri::XML::SyntaxError, message
+      end
     end
 
     MAX_PARTS = 200
@@ -66,7 +93,20 @@ module SafeXlsx
     # Macro and ActiveX parts are refused whatever the file is called.
     MACRO_PART_PATTERN = %r{(?:\A|/)(?:vbaProject|vbaProjectSignature|vbaProjectSignatureAgile|vbaData)\.(?:bin|xml)\z|\Axl/(?:macrosheets|activeX)/}i
     MACRO_CONTENT_TYPE_PATTERN = /vbaProject|macroEnabled|macrosheet|ms-office\.activeX/i
-    MACRO_RELATIONSHIP_PATTERN = /vbaProject|xlMacrosheet|xlIntlMacrosheet|activeX/i
+    MACRO_RELATIONSHIP_PATTERN = %r{vbaProject|xlMacrosheet|xlIntlMacrosheet|activeX|/relationships/control\s*\z}i
+    # A relationship target, resolved to a package path, in a macro or
+    # ActiveX folder or naming a VBA project.
+    MACRO_TARGET_PATTERN = %r{(?:\A|/)(?:macrosheets|activeX|vba)(?:/|Project)}i
+    # An entry name that is absolute, climbs out with "..", or uses a
+    # backslash or drive letter, folders included.
+    UNSAFE_NAME_PATTERN = %r{\A/|\\|\A[A-Za-z]:|(?:\A|/)\.\.(?:/|\z)}
+    # Attributes a check reads, which must each appear once and unprefixed:
+    # Roo drops prefixes, so a second spelling could say something else.
+    CHECKED_ATTRIBUTES = {
+      "row" => %w[r], "c" => %w[r],
+      "Default" => %w[ContentType Extension PartName], "Override" => %w[ContentType Extension PartName],
+      "Relationship" => %w[Id Type Target TargetMode]
+    }.freeze
     # A workbook relationship target this class will follow: a plain relative
     # or /xl/ path to an .xml part, never "..", a scheme or an escape.
     TARGET_PATTERN = %r{\A(?:/?xl/)?(?:[A-Za-z0-9._-]+/)*[A-Za-z0-9._-]+\.xml\z}
@@ -132,16 +172,15 @@ module SafeXlsx
         # Parts that share a name collapse into one entry when RubyZip reads them.
         damaged! unless zip.size == count
 
-        parts = zip.entries.reject(&:directory?)
+        entries = zip.entries
+        check_entries!(entries)
+        parts = entries.reject(&:directory?)
         by_name = parts.index_by { |part| part.name.downcase }
-        # Package part names are case-insensitive.
-        damaged! unless by_name.size == parts.size
-        macros! if parts.any? { |part| part.name.match?(MACRO_PART_PATTERN) }
         too_large! if parts.sum { |part| part.size.to_i } > @max_total_bytes
 
         File.open(@path, "rb") do |io|
           @io = io
-          @data_starts = locate_part_data!(parts)
+          @data_starts = locate_part_data!(entries)
           sheets = copy_parts(parts, by_name, copy_path)
         end
       end
@@ -151,6 +190,17 @@ module SafeXlsx
     end
 
     private
+
+    # Every entry, folders too. Package part names are case-insensitive, and a
+    # folder holds no bytes: one that declares any could carry a payload no
+    # limit or check here ever reads.
+    def check_entries!(entries)
+      damaged! unless entries.map { |entry| entry.name.downcase }.uniq.size == entries.size
+      damaged! if entries.any? { |entry| entry.name.match?(UNSAFE_NAME_PATTERN) }
+      macros! if entries.any? { |entry| entry.name.match?(MACRO_PART_PATTERN) }
+      encrypted! if entries.any?(&:encrypted?)
+      damaged! if entries.any? { |entry| entry.directory? && (entry.size.to_i.nonzero? || entry.compressed_size.to_i.nonzero?) }
+    end
 
     # The [Content_Types].xml check and the workbook's lists come first, so a
     # declared macro is refused and the parts to keep are known before
@@ -246,26 +296,43 @@ module SafeXlsx
     # types parts with its extension, so a macro type on an extension no part
     # has (SheetJS declares one for "bin" in every workbook) types nothing.
     def check_content_types!(xml, part_names)
-      extensions = part_names.filter_map { |name| File.extname(name.split("/").last.to_s).delete_prefix(".").presence }.to_set
-      each_element(CONTENT_TYPES_PART, xml) do |node|
-        values = node.attribute_hash
-        if node.local_name == "Default"
-          extension = values.delete("Extension").to_s.delete_prefix(".").downcase
-          content_type = values.delete("ContentType").to_s
-          macros! if content_type.match?(MACRO_CONTENT_TYPE_PATTERN) && extensions.include?(extension)
+      # Text after the last dot, so "_rels/.rels" has the extension "rels".
+      extensions = part_names.filter_map { |name| name.split("/").last.to_s[/\.([^.]*)\z/, 1]&.downcase }.to_set
+      each_element(CONTENT_TYPES_PART, xml) do |element, attributes, values|
+        if element == "Default"
+          extension = values["Extension"].to_s.delete_prefix(".").downcase
+          macros! if values["ContentType"].to_s.match?(MACRO_CONTENT_TYPE_PATTERN) && extensions.include?(extension)
+          attributes = attributes.reject { |attribute| attribute.localname.in?(%w[Extension ContentType]) }
         end
-        macros! if values.each_value.any? { |value| value.match?(MACRO_CONTENT_TYPE_PATTERN) || value.delete_prefix("/").match?(MACRO_PART_PATTERN) }
+        macros! if attributes.any? { |attribute| attribute.value.match?(MACRO_CONTENT_TYPE_PATTERN) || attribute.value.delete_prefix("/").match?(MACRO_PART_PATTERN) }
       end
     end
 
     # A relationship to a macro, macro sheet or ActiveX part, in any
     # relationships part (the original upload may be stored and downloaded).
     def check_relationships!(name, source)
-      each_element(name, source) do |node|
-        next unless node.local_name == "Relationship"
+      # Targets are relative to the folder of the part the relationships are for.
+      folder = name.split("/")[0...-1]
+      folder.pop if folder.last&.casecmp?("_rels")
+      each_element(name, source) do |element, _attributes, values|
+        next unless element == "Relationship"
 
-        macros! if node.attribute("Type").to_s.match?(MACRO_RELATIONSHIP_PATTERN) || node.attribute("Target").to_s.match?(MACRO_PART_PATTERN)
+        macros! if values["Type"].to_s.match?(MACRO_RELATIONSHIP_PATTERN) || macro_target?(values["Target"].to_s, folder)
       end
+    end
+
+    # The target as a package path: percent escapes decoded, a leading "/"
+    # from the package root, anything else from the folder, ".." resolved.
+    def macro_target?(target, folder)
+      path = URI.decode_uri_component(target).scrub.tr("\\", "/")
+      segments = path.start_with?("/") ? [] : folder.dup
+      path.split("/").each do |segment|
+        next if segment.empty? || segment == "."
+
+        segment == ".." ? segments.pop : segments.push(segment)
+      end
+      resolved = segments.join("/")
+      resolved.match?(MACRO_TARGET_PATTERN) || resolved.match?(MACRO_PART_PATTERN)
     end
 
     def relationships(xml)
@@ -330,22 +397,22 @@ module SafeXlsx
       count = index = 0
       # One entry per open element: a row's { row:, cells: }, or nil.
       open = []
-      each_element(name, source, ends: worksheet) do |node|
+      on_end = -> { open.pop } if worksheet
+      each_element(name, source, on_end: on_end) do |element, _attributes, values|
         next unless worksheet
-        next open.pop if node.node_type == Nokogiri::XML::Reader::TYPE_END_ELEMENT
 
         row = nil
-        case node.local_name
+        case element
         when "row"
           count += 1
-          explicit = node.attribute("r").to_s.strip
+          explicit = values["r"].to_s.strip
           index = explicit.match?(/\A\d+\z/) ? explicit.to_i : index + 1
           row = { row: count, cells: 0 }
           reach!(stats, sheet_name, [ count, index ].max, 0)
         when "c"
           parent = open.last
           parent[:cells] += 1 if parent
-          ref = node.attribute("r")
+          ref = values["r"]
           if ref
             reach!(stats, sheet_name, *cell_coordinate(ref))
           elsif parent
@@ -354,27 +421,48 @@ module SafeXlsx
         when "f"
           stats[:formulas] = true
         end
-        open.push(row) unless node.empty_element?
+        open.push(row)
       end
       stats
     end
 
     # source is the XML itself, or a Pathname to stream it from. Yields each
-    # element, and each end tag too when ends is set (an empty element has
-    # none).
-    def each_element(name, source, ends: false)
-      run = lambda do |input|
-        Nokogiri::XML::Reader(input, nil, nil, XML_PARSE_OPTIONS).each do |node|
-          case node.node_type
-          when Nokogiri::XML::Reader::TYPE_DOCUMENT_TYPE then invalid_xml!(name)
-          when Nokogiri::XML::Reader::TYPE_ELEMENT then yield node
-          when Nokogiri::XML::Reader::TYPE_END_ELEMENT then yield node if ends
-          end
+    # element's local name, its attributes and the values of the ones in
+    # CHECKED_ATTRIBUTES, and calls on_end at each end tag (an empty element
+    # has one too). An element whose checked attribute is prefixed or
+    # repeated is damaged.
+    def each_element(name, source, on_end: nil)
+      checked = lambda do |element, attributes|
+        names = CHECKED_ATTRIBUTES.fetch(element, [])
+        values = {}
+        attributes.each do |attribute|
+          next unless names.include?(attribute.localname)
+          damaged! if attribute.prefix || values.key?(attribute.localname)
+
+          values[attribute.localname] = attribute.value
         end
+        yield element, attributes, values
+      end
+      parser = Nokogiri::XML::SAX::Parser.new(ElementStream.new(checked, on_end))
+      run = lambda do |input|
+        refuse_doctype!(name, input)
+        input.rewind if input.respond_to?(:rewind)
+        input.is_a?(String) ? parser.parse_memory(input) : parser.parse_io(input)
       end
       source.is_a?(Pathname) ? source.open("rb") { |io| run.call(io) } : run.call(source)
     rescue Nokogiri::XML::SyntaxError
       invalid_xml!(name)
+    end
+
+    # The SAX parser has no DOCTYPE callback and takes no NONET option, so
+    # the prolog is read first, up to the root element, by a reader that
+    # does: a part with a DOCTYPE (and so any entity definitions) is refused
+    # before SAX reads a byte.
+    def refuse_doctype!(name, input)
+      Nokogiri::XML::Reader(input, nil, nil, XML_PARSE_OPTIONS).each do |node|
+        invalid_xml!(name) if node.node_type == Nokogiri::XML::Reader::TYPE_DOCUMENT_TYPE
+        break if node.node_type == Nokogiri::XML::Reader::TYPE_ELEMENT
+      end
     end
 
     # Roo's own reading of a cell reference ("AB12"), so the bounds checked
@@ -397,11 +485,12 @@ module SafeXlsx
       invalid!(:too_many_columns, "Workbook sheet #{echo(sheet_name)} exceeds the maximum supported #{@max_columns} columns.")
     end
 
-    # Where each part's bytes start, after its local header's name and extra
-    # field. Nothing else in the local header is used. A part whose declared
-    # bytes run into the next part's header is refused.
-    def locate_part_data!(parts)
-      spans = parts.map do |part|
+    # Where each entry's bytes start, after its local header's name and extra
+    # field. Nothing else in the local header is used. An entry whose
+    # declared bytes run into the next entry's header is refused; folders are
+    # placed too, so none can share or overlap a part's bytes.
+    def locate_part_data!(entries)
+      spans = entries.map do |part|
         offset = part.local_header_offset.to_i
         @io.seek(offset)
         header = @io.read(LOCAL_HEADER_BYTES).to_s.b
@@ -427,7 +516,7 @@ module SafeXlsx
     # directory's size and CRC.
     def read_part!(part, max_bytes: @max_part_bytes, &block)
       too_large!(part) if part.size.to_i > max_bytes
-      invalid!(:encrypted, "Encrypted workbooks are not supported.") if part.encrypted?
+      encrypted! if part.encrypted?
 
       inflater = case part.compression_method
       when Zip::Entry::DEFLATED then Zlib::Inflate.new(-Zlib::MAX_WBITS)
@@ -537,6 +626,10 @@ module SafeXlsx
 
     def damaged!
       invalid!(:damaged, "Workbook file is damaged.")
+    end
+
+    def encrypted!
+      invalid!(:encrypted, "Encrypted workbooks are not supported.")
     end
 
     def macros!
