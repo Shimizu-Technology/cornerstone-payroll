@@ -1,0 +1,511 @@
+# frozen_string_literal: true
+
+require "nokogiri"
+require "roo"
+require "tmpdir"
+require "zip"
+
+module SafeXlsx
+  # Checks an uploaded .xlsx and writes a clean copy for Roo to read, so no
+  # reader ever opens the upload itself. The upload's central directory is read
+  # once and each part is inflated from exactly its declared bytes, 1 KiB of
+  # input at a time, against per-part and archive limits, and must match its
+  # declared size and CRC. The copy holds only what Roo needs to show cell
+  # values, under fixed names:
+  #
+  # - xl/workbook.xml and xl/_rels/workbook.xml.rels, written here from the
+  #   upload's worksheet list, so Roo never builds a pattern from an uploaded
+  #   path and sees exactly the sheets checked here;
+  # - xl/worksheets/sheetN.xml for each worksheet the workbook lists;
+  # - xl/sharedStrings.xml and xl/styles.xml;
+  # - a minimal [Content_Types].xml and _rels/.rels.
+  #
+  # Everything else (comments, drawings, hyperlinks, external links, media) is
+  # inflated, charged to the limits and dropped. Every copied part is XML with
+  # no DOCTYPE, and each worksheet's rows and cell coordinates are counted as a
+  # stream before Roo builds anything from them.
+  #
+  #   SafeXlsx::ValidatedCopy.open_roo(path) { |xlsx, copy| xlsx.sheet(...) }
+  #
+  # Both helpers clean up the copy, Roo's unpacked files and their temp
+  # directory when the block returns or raises.
+  class ValidatedCopy
+    class Invalid < StandardError
+      attr_reader :reason
+
+      def initialize(reason, message)
+        @reason = reason
+        super(message)
+      end
+    end
+
+    Sheet = Data.define(:name, :part, :source, :rows, :columns, :formulas)
+    Copy = Data.define(:path, :sheets) do
+      def sheet(name) = sheets.find { |sheet| sheet.name == name }
+    end
+
+    MAX_PARTS = 200
+    MAX_PART_BYTES = 20 * 1024 * 1024
+    MAX_TOTAL_BYTES = 25 * 1024 * 1024
+    # The workbook's own lists are small in every real file.
+    MAX_STRUCTURE_PART_BYTES = 5 * 1024 * 1024
+    # Excel's own sheet size.
+    MAX_ROWS = 1_048_576
+    MAX_COLUMNS = 16_384
+    COMPRESSED_INPUT_SLICE_BYTES = 1024
+    LOCAL_HEADER_SIGNATURE = "PK\x03\x04".b.freeze
+    LOCAL_HEADER_BYTES = 30
+    XML_PARSE_OPTIONS = Nokogiri::XML::ParseOptions::STRICT | Nokogiri::XML::ParseOptions::NONET
+
+    CONTENT_TYPES_PART = "[Content_Types].xml"
+    WORKBOOK_PART = "xl/workbook.xml"
+    WORKBOOK_RELS_PART = "xl/_rels/workbook.xml.rels"
+    SHARED_STRINGS_PART = "xl/sharedStrings.xml"
+    STRUCTURE_PARTS = [ CONTENT_TYPES_PART.downcase, WORKBOOK_PART, WORKBOOK_RELS_PART ].freeze
+    STYLES_PART = "xl/styles.xml"
+    # Macro and ActiveX parts are refused whatever the file is called.
+    MACRO_PART_PATTERN = %r{(?:\A|/)(?:vbaProject|vbaProjectSignature|vbaProjectSignatureAgile|vbaData)\.(?:bin|xml)\z|\Axl/(?:macrosheets|activeX)/}i
+    MACRO_CONTENT_TYPE_PATTERN = /vbaProject|macroEnabled|macrosheet|ms-office\.activeX/i
+    # A workbook relationship target this class will follow: a plain relative
+    # or /xl/ path to an .xml part, never "..", a scheme or an escape.
+    TARGET_PATTERN = %r{\A(?:/?xl/)?(?:[A-Za-z0-9._-]+/)*[A-Za-z0-9._-]+\.xml\z}
+    RELATIONSHIP_TYPES = {
+      worksheet: %w[
+        http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet
+        http://purl.oclc.org/ooxml/officeDocument/relationships/worksheet
+      ],
+      shared_strings: %w[
+        http://schemas.openxmlformats.org/officeDocument/2006/relationships/sharedStrings
+        http://purl.oclc.org/ooxml/officeDocument/relationships/sharedStrings
+      ],
+      styles: %w[
+        http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles
+        http://purl.oclc.org/ooxml/officeDocument/relationships/styles
+      ]
+    }.freeze
+    MAX_ECHOED_TEXT = 40
+
+    # Yields a Copy whose path is the clean workbook, then deletes it.
+    # rewrite_worksheet, when given, receives each worksheet that has formulas
+    # as XML and returns the XML to copy instead (the upload parser drops
+    # formula caches Roo can't convert).
+    def self.open(path, **options, &block)
+      Dir.mktmpdir("safe-xlsx") { |dir| block.call(new(path, dir, **options).write) }
+    end
+
+    # Yields Roo opened on the clean copy (hyperlinks off, unpacking into a
+    # directory this class owns) and the Copy, then closes Roo.
+    def self.open_roo(path, **options)
+      Dir.mktmpdir("safe-xlsx") do |dir|
+        copy = new(path, dir, **options).write
+        xlsx = nil
+        begin
+          xlsx = Roo::Excelx.new(copy.path, no_hyperlinks: true, tmpdir_root: dir)
+          yield xlsx, copy
+        ensure
+          xlsx&.close
+        end
+      end
+    end
+
+    def initialize(path, dir, max_parts: MAX_PARTS, max_part_bytes: MAX_PART_BYTES, max_total_bytes: MAX_TOTAL_BYTES,
+                   max_rows: MAX_ROWS, max_columns: MAX_COLUMNS, rewrite_worksheet: nil)
+      @path = path.to_s
+      @dir = dir
+      @max_parts = max_parts
+      @max_part_bytes = max_part_bytes
+      @max_total_bytes = max_total_bytes
+      @max_rows = max_rows
+      @max_columns = max_columns
+      @rewrite_worksheet = rewrite_worksheet
+      @used = 0
+    end
+
+    def write
+      count = Zip::File.count_entries(@path)
+      invalid!(:too_many_parts, "Workbook has #{count} parts, which exceeds the maximum supported #{@max_parts}.") if count > @max_parts
+
+      copy_path = File.join(@dir, "validated.xlsx")
+      sheets = nil
+      Zip::File.open(@path) do |zip|
+        # Parts that share a name collapse into one entry when RubyZip reads them.
+        damaged! unless zip.size == count
+
+        parts = zip.entries.reject(&:directory?)
+        by_name = parts.index_by { |part| part.name.downcase }
+        # Package part names are case-insensitive.
+        damaged! unless by_name.size == parts.size
+        macros! if parts.any? { |part| part.name.match?(MACRO_PART_PATTERN) }
+        too_large! if parts.sum { |part| part.size.to_i } > @max_total_bytes
+
+        File.open(@path, "rb") do |io|
+          @io = io
+          @data_starts = locate_part_data!(parts)
+          sheets = copy_parts(parts, by_name, copy_path)
+        end
+      end
+      Copy.new(path: copy_path, sheets: sheets)
+    rescue Zip::Error
+      damaged!
+    end
+
+    private
+
+    # The [Content_Types].xml check and the workbook's lists come first, so a
+    # declared macro is refused and the parts to keep are known before
+    # anything else is read. Every other part is then read in archive order:
+    # the ones the workbook uses are checked and copied, the rest only charged.
+    def copy_parts(parts, by_name, copy_path)
+      types = by_name[CONTENT_TYPES_PART.downcase]
+      check_content_types!(read_structure(types)) if types
+
+      workbook = by_name[WORKBOOK_PART] or damaged!
+      rels = by_name[WORKBOOK_RELS_PART] or damaged!
+      listed = listed_sheets(read_structure(workbook), relationships(read_structure(rels)))
+      kept = keep_list(listed, rels, by_name)
+
+      sheets = []
+      Zip::OutputStream.open(copy_path) do |out|
+        put(out, CONTENT_TYPES_PART, content_types_xml(listed.size, kept))
+        put(out, "_rels/.rels", ROOT_RELS_XML)
+        put(out, WORKBOOK_PART, workbook_xml(listed))
+        put(out, WORKBOOK_RELS_PART, workbook_rels_xml(listed.size, kept))
+        (parts - [ types, workbook, rels ]).each do |part|
+          role = kept[part.name.downcase]
+          next read_part!(part) { |_chunk| } unless role
+
+          sheets << copy_kept_part(out, part, role)
+        end
+      end
+      sheets.compact.sort_by { |sheet| sheet.part[/\d+/].to_i }
+    end
+
+    # The parts the copy keeps, by upload name: { name => [kind, copy name, sheet] }.
+    def keep_list(listed, rels, by_name)
+      kept = {}
+      keep = lambda do |part_name, role|
+        damaged! if kept.key?(part_name) || STRUCTURE_PARTS.include?(part_name)
+        kept[part_name] = role
+      end
+      listed.each_with_index do |sheet, index|
+        keep.call(resolve_target!(sheet[:target], by_name), [ :worksheet, "xl/worksheets/sheet#{index + 1}.xml", sheet[:name] ])
+      end
+      { shared_strings: SHARED_STRINGS_PART, styles: STYLES_PART }.each do |kind, canonical|
+        target = @relationships.values.find { |rel| RELATIONSHIP_TYPES.fetch(kind).include?(rel[:type]) }&.dig(:target)
+        name = target ? resolve_target!(target, by_name) : (canonical.downcase if by_name.key?(canonical.downcase))
+        keep.call(name, [ kind, canonical, nil ]) if name
+      end
+      kept
+    end
+
+    def copy_kept_part(out, part, role)
+      kind, copy_name, sheet_name = role
+      file = Pathname(@dir).join("part.xml")
+      File.open(file, "wb") { |io| read_part!(part) { |chunk| io.write(chunk) } }
+      stats = scan!(part.name, file, worksheet: kind == :worksheet, sheet_name: sheet_name)
+      if kind == :worksheet && stats[:formulas] && @rewrite_worksheet
+        File.binwrite(file, @rewrite_worksheet.call(File.binread(file)))
+      end
+      out.put_next_entry(Zip::Entry.new("", copy_name, size: File.size(file)))
+      File.open(file, "rb") { |io| IO.copy_stream(io, out) }
+      return unless kind == :worksheet
+
+      Sheet.new(name: sheet_name, part: copy_name, source: part.name, rows: stats[:rows], columns: stats[:columns], formulas: stats[:formulas])
+    ensure
+      file&.delete if file&.exist?
+    end
+
+    # A known size keeps RubyZip from reserving ZIP64 sizes in the local header.
+    def put(out, name, xml)
+      out.put_next_entry(Zip::Entry.new("", name, size: xml.bytesize))
+      out.write(xml)
+    end
+
+    def read_structure(part)
+      too_large!(part) if part.size.to_i > MAX_STRUCTURE_PART_BYTES
+      xml = +"".b
+      read_part!(part) { |chunk| xml << chunk }
+      scan!(part.name, xml)
+      xml
+    end
+
+    # Content types are read from decoded attribute values, so an escaped
+    # character or a UTF-16 file can't hide a macro type.
+    def check_content_types!(xml)
+      each_element(CONTENT_TYPES_PART, xml) do |node|
+        macros! if node.attribute_hash.each_value.any? { |value| value.match?(MACRO_CONTENT_TYPE_PATTERN) || value.delete_prefix("/").match?(MACRO_PART_PATTERN) }
+      end
+    end
+
+    def relationships(xml)
+      doc = dom(WORKBOOK_RELS_PART, xml)
+      @relationships = doc.xpath("/Relationships/Relationship").each_with_object({}) do |node, rels|
+        id = node["Id"].to_s
+        damaged! if id.empty? || rels.key?(id)
+        rels[id] = { type: node["Type"].to_s, target: node["Target"].to_s, external: node["TargetMode"].to_s.casecmp?("External") }
+      end
+    end
+
+    # The workbook's worksheets in order, as Roo would list them: a sheet
+    # whose relationship is another kind (a chart sheet) is left out of the
+    # copy, so Roo can't show one sheet's cells under another's name.
+    def listed_sheets(xml, rels)
+      doc = dom(WORKBOOK_PART, xml)
+      @date1904 = doc.xpath("//workbookPr[@date1904]").any? { |node| node["date1904"].match?(/true|1/i) }
+      seen = {}
+      doc.xpath("/workbook/sheets/sheet").filter_map do |node|
+        name = node["name"].to_s
+        folded = name.strip.downcase(:fold)
+        invalid!(:duplicate_sheet_names, "Workbook has more than one sheet named #{echo(name.strip)}.") if seen.key?(folded)
+        seen[folded] = true
+        ids = node.attribute_nodes.select { |attribute| attribute.name == "id" }
+        damaged! unless ids.one?
+        rel = rels[ids.first.value] or damaged!
+        next unless RELATIONSHIP_TYPES[:worksheet].include?(rel[:type])
+
+        damaged! if rel[:external]
+        { name: name, state: node["state"].presence, target: rel[:target] }
+      end
+    end
+
+    # The one upload part a relationship target names. Targets are relative
+    # to xl/ unless they start with "/"; Roo matched "xl/..." as a suffix, so
+    # that spelling is also tried, but only one part may answer.
+    def resolve_target!(target, by_name)
+      damaged! unless target.match?(TARGET_PATTERN) && !target.split("/").include?("..")
+      candidates = target.start_with?("/") ? [ target.delete_prefix("/") ] : [ "xl/#{target}" ]
+      candidates << target if target.start_with?("xl/")
+      found = candidates.map(&:downcase).uniq.select { |name| by_name.key?(name) }
+      damaged! unless found.one?
+
+      found.first
+    end
+
+    def dom(name, xml)
+      Nokogiri::XML(xml, nil, nil, XML_PARSE_OPTIONS).remove_namespaces!
+    rescue Nokogiri::XML::SyntaxError
+      invalid_xml!(name)
+    end
+
+    # Streams the part once: well-formed, no DOCTYPE (so no entity
+    # definitions), and for a worksheet the furthest row and column any cell
+    # reaches, counted the way Roo places cells, plus whether it has formulas.
+    def scan!(name, source, worksheet: false, sheet_name: nil)
+      stats = { rows: 0, columns: 0, formulas: false }
+      count = index = cell_position = 0
+      row_depth = nil
+      each_element(name, source) do |node|
+        next unless worksheet
+
+        case node.local_name
+        when "row"
+          count += 1
+          explicit = node.attribute("r").to_s.strip
+          index = explicit.match?(/\A\d+\z/) ? explicit.to_i : index + 1
+          row_depth = node.depth
+          cell_position = 0
+          reach!(stats, sheet_name, [ count, index ].max, 0)
+        when "c"
+          next unless row_depth && node.depth == row_depth + 1
+
+          cell_position += 1
+          ref = node.attribute("r")
+          row, column = ref.nil? ? [ count, cell_position ] : cell_coordinate(ref)
+          reach!(stats, sheet_name, row, column)
+        when "f"
+          stats[:formulas] = true
+        end
+      end
+      stats
+    end
+
+    # source is the XML itself, or a Pathname to stream it from.
+    def each_element(name, source)
+      run = lambda do |input|
+        Nokogiri::XML::Reader(input, nil, nil, XML_PARSE_OPTIONS).each do |node|
+          invalid_xml!(name) if node.node_type == Nokogiri::XML::Reader::TYPE_DOCUMENT_TYPE
+          yield node if node.node_type == Nokogiri::XML::Reader::TYPE_ELEMENT
+        end
+      end
+      source.is_a?(Pathname) ? source.open("rb") { |io| run.call(io) } : run.call(source)
+    rescue Nokogiri::XML::SyntaxError
+      invalid_xml!(name)
+    end
+
+    # Roo's own reading of a cell reference ("AB12"), so the bounds checked
+    # here are the ones it will use.
+    def cell_coordinate(ref)
+      coordinate = Roo::Utils.extract_coordinate(ref)
+      [ coordinate.row, coordinate.column ]
+    rescue ArgumentError
+      damaged!
+    end
+
+    def reach!(stats, sheet_name, row, column)
+      stats[:rows] = row if row > stats[:rows]
+      stats[:columns] = column if column > stats[:columns]
+      if stats[:rows] > @max_rows
+        invalid!(:too_many_rows, "Workbook sheet #{echo(sheet_name)} exceeds the maximum supported #{@max_rows} rows.")
+      end
+      return unless stats[:columns] > @max_columns
+
+      invalid!(:too_many_columns, "Workbook sheet #{echo(sheet_name)} exceeds the maximum supported #{@max_columns} columns.")
+    end
+
+    # Where each part's bytes start, after its local header's name and extra
+    # field. Nothing else in the local header is used. A part whose declared
+    # bytes run into the next part's header is refused.
+    def locate_part_data!(parts)
+      spans = parts.map do |part|
+        offset = part.local_header_offset.to_i
+        @io.seek(offset)
+        header = @io.read(LOCAL_HEADER_BYTES).to_s.b
+        damaged! unless header.bytesize == LOCAL_HEADER_BYTES && header.start_with?(LOCAL_HEADER_SIGNATURE)
+
+        name_length, extra_length = header.unpack("@26vv")
+        start = offset + LOCAL_HEADER_BYTES + name_length + extra_length
+        [ part.name, offset, start, start + part.compressed_size.to_i ]
+      end
+      spans.sort_by { |span| span[1] }.each_cons(2) do |(_, _, _, finish), (_, next_offset)|
+        damaged! if finish > next_offset
+      end
+      spans.to_h { |name, _, start| [ name, start ] }
+    end
+
+    # Inflates one part from exactly its declared compressed bytes, a 1 KiB
+    # slice at a time, and charges every inflated chunk against the per-part
+    # and archive limits before passing it on. RubyZip's own reader inflates
+    # 32 KiB of input per step, which a crafted part can expand to ~32 MiB
+    # before control returns; a 1 KiB slice bounds that to about 1 MiB.
+    # A DEFLATE stream must end exactly at the declared length, a STORED
+    # part's two sizes must agree, and the bytes must match the central
+    # directory's size and CRC.
+    def read_part!(part, &block)
+      too_large!(part) if part.size.to_i > @max_part_bytes
+      invalid!(:encrypted, "Encrypted workbooks are not supported.") if part.encrypted?
+
+      inflater = case part.compression_method
+      when Zip::Entry::DEFLATED then Zlib::Inflate.new(-Zlib::MAX_WBITS)
+      when Zip::Entry::STORED
+        damaged! unless part.compressed_size.to_i == part.size.to_i
+
+        nil
+      else invalid!(:unsupported_compression, "Workbook uses an unsupported compression method.")
+      end
+
+      size = 0
+      crc = Zlib.crc32
+      charge = lambda do |chunk|
+        size += chunk.bytesize
+        too_large!(part) if size > @max_part_bytes
+        @used += chunk.bytesize
+        too_large! if @used > @max_total_bytes
+
+        crc = Zlib.crc32(chunk, crc)
+        block.call(chunk)
+      end
+
+      @io.seek(@data_starts.fetch(part.name))
+      expected = part.compressed_size.to_i
+      consumed = 0
+      while consumed < expected
+        slice = @io.read([ expected - consumed, COMPRESSED_INPUT_SLICE_BYTES ].min)
+        damaged! if slice.nil? || slice.empty?
+
+        consumed += slice.bytesize
+        inflater ? inflater.inflate(slice) { |chunk| charge.call(chunk) } : charge.call(slice)
+        damaged! if inflater&.finished? && consumed < expected
+      end
+      damaged! if inflater && !(inflater.finished? && inflater.total_in == expected)
+      damaged! unless size == part.size.to_i && crc == part.crc.to_i
+    rescue Zlib::Error
+      damaged!
+    ensure
+      inflater&.close
+    end
+
+    ROOT_RELS_XML = <<~XML.delete("\n")
+      <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+      <Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+      <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/>
+      </Relationships>
+    XML
+    SPREADSHEETML = "application/vnd.openxmlformats-officedocument.spreadsheetml"
+    MAIN_NAMESPACE = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
+    RELATIONSHIP_NAMESPACE = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+
+    def content_types_xml(sheet_count, kept)
+      build do |xml|
+        xml.Types(xmlns: "http://schemas.openxmlformats.org/package/2006/content-types") do
+          xml.Default(Extension: "rels", ContentType: "application/vnd.openxmlformats-package.relationships+xml")
+          xml.Default(Extension: "xml", ContentType: "application/xml")
+          xml.Override(PartName: "/#{WORKBOOK_PART}", ContentType: "#{SPREADSHEETML}.sheet.main+xml")
+          (1..sheet_count).each { |n| xml.Override(PartName: "/xl/worksheets/sheet#{n}.xml", ContentType: "#{SPREADSHEETML}.worksheet+xml") }
+          xml.Override(PartName: "/#{SHARED_STRINGS_PART}", ContentType: "#{SPREADSHEETML}.sharedStrings+xml") if kept?(kept, :shared_strings)
+          xml.Override(PartName: "/#{STYLES_PART}", ContentType: "#{SPREADSHEETML}.styles+xml") if kept?(kept, :styles)
+        end
+      end
+    end
+
+    def workbook_xml(listed)
+      build do |xml|
+        xml.workbook(xmlns: MAIN_NAMESPACE, "xmlns:r" => RELATIONSHIP_NAMESPACE) do
+          xml.workbookPr(date1904: "1") if @date1904
+          xml.sheets do
+            listed.each_with_index do |sheet, index|
+              attributes = { name: sheet[:name], sheetId: index + 1, "r:id" => "rId#{index + 1}" }
+              attributes[:state] = sheet[:state] if sheet[:state]
+              xml.sheet(attributes)
+            end
+          end
+        end
+      end
+    end
+
+    def workbook_rels_xml(sheet_count, kept)
+      types = RELATIONSHIP_TYPES.transform_values(&:first)
+      build do |xml|
+        xml.Relationships(xmlns: "http://schemas.openxmlformats.org/package/2006/relationships") do
+          (1..sheet_count).each { |n| xml.Relationship(Id: "rId#{n}", Type: types[:worksheet], Target: "worksheets/sheet#{n}.xml") }
+          xml.Relationship(Id: "rId#{sheet_count + 1}", Type: types[:shared_strings], Target: "sharedStrings.xml") if kept?(kept, :shared_strings)
+          xml.Relationship(Id: "rId#{sheet_count + 2}", Type: types[:styles], Target: "styles.xml") if kept?(kept, :styles)
+        end
+      end
+    end
+
+    def kept?(kept, kind)
+      kept.each_value.any? { |(role)| role == kind }
+    end
+
+    def build(&block)
+      Nokogiri::XML::Builder.new(encoding: "UTF-8", &block).to_xml.b
+    end
+
+    def echo(text)
+      text = text.to_s
+      text.length > MAX_ECHOED_TEXT ? "#{text[0, MAX_ECHOED_TEXT]}…" : text
+    end
+
+    def invalid!(reason, message)
+      raise Invalid.new(reason, message)
+    end
+
+    def damaged!
+      invalid!(:damaged, "Workbook file is damaged.")
+    end
+
+    def macros!
+      invalid!(:macros, "Workbook contains macros.")
+    end
+
+    def invalid_xml!(name)
+      invalid!(:invalid_xml, "Workbook part #{echo(name)} is not valid XML.")
+    end
+
+    def too_large!(part = nil)
+      return invalid!(:too_large, "Workbook exceeds the maximum supported uncompressed size.") unless part
+
+      invalid!(:too_large, "Workbook entry #{echo(part.name)} exceeds the maximum supported uncompressed size.")
+    end
+  end
+end

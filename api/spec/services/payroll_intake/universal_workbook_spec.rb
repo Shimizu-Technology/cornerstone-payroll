@@ -1507,9 +1507,18 @@ RSpec.describe "Track C B8-B9: Cornerstone universal workbook, merged apply path
         parts_of(bytes).select { |name, _| name.end_with?(".xml", ".rels") }.to_h
       end
 
-      def expect_validated_parse(bytes, roo, parts: xml_parts)
+      # The parts Roo is handed from the upload, byte for byte: the worksheets
+      # the workbook lists and the styles. The workbook, its relationships and
+      # the package parts are written fresh; nothing else is copied.
+      def copied_parts(bytes = base_xlsx)
+        xml_parts(bytes).slice("xl/worksheets/sheet1.xml", "xl/worksheets/sheet2.xml", "xl/sharedStrings.xml", "xl/styles.xml")
+      end
+
+      def expect_validated_parse(bytes, roo, parts: copied_parts)
         expect(parse(bytes)[:rows].map { |row| row[:employee_id] }).to eq([ employee_01.id ])
-        expect(roo[:parts]).to eq(parts)
+        expect(roo[:parts].keys).to match_array(parts.keys + [ "[Content_Types].xml", "_rels/.rels", "xl/workbook.xml", "xl/_rels/workbook.xml.rels" ])
+        expect(roo[:parts].slice(*parts.keys)).to eq(parts)
+        expect(roo[:parts]["xl/_rels/workbook.xml.rels"]).to include('Target="worksheets/sheet1.xml"', 'Target="worksheets/sheet2.xml"')
         expect(roo[:consistent]).to be(true)
       end
 
@@ -1619,7 +1628,7 @@ RSpec.describe "Track C B8-B9: Cornerstone universal workbook, merged apply path
         expect { parse(shared) }.to raise_error(invalid_workbook, damaged)
       end
 
-      it "counts rows in every XML part, wherever the workbook points Roo for a sheet" do
+      it "counts rows in the part a sheet relationship names, wherever it sits" do
         sheet = "xl/worksheets/sheet2.xml"
         rows = (2..50_001).map { |number| %(<row r="#{number}"><c r="A#{number}"><v>#{employee_01.id}</v></c><c r="C#{number}"><v>1</v></c></row>) }.join
         bigger = xml_parts.fetch(sheet).sub(%r{<row r="2".*?</row>}m, rows)
@@ -1638,16 +1647,27 @@ RSpec.describe "Track C B8-B9: Cornerstone universal workbook, merged apply path
         started_at = Process.clock_gettime(Process::CLOCK_MONOTONIC)
         expect { parse(moved) }.to raise_error(invalid_workbook, /exceeds the maximum supported 10000 rows/)
         expect(Process.clock_gettime(Process::CLOCK_MONOTONIC) - started_at).to be < 3.0
-
-        # A second part Roo's suffix match would pick for worksheets/sheet2.xml.
-        shadow = crafted { |parts| parts + [ { name: "a/worksheets/sheet2.xml", content: bigger } ] }
-        expect { parse(shadow) }.to raise_error(invalid_workbook, /exceeds the maximum supported 10000 rows/)
       end
 
-      it "refuses a sheet relationship more than one part could satisfy" do
+      it "reads only the part a sheet relationship names; a look-alike part elsewhere is never copied" do
+        roo = watch_roo
         sheet = xml_parts.fetch("xl/worksheets/sheet2.xml")
-        shadow = crafted { |parts| parts + [ { name: "a/worksheets/sheet2.xml", content: sheet.sub(">40<", ">80<") } ] }
-        expect { parse(shadow) }.to raise_error(invalid_workbook, damaged)
+        rows = (2..50_001).map { |number| %(<row r="#{number}"><c r="A#{number}"><v>#{employee_01.id}</v></c></row>) }.join
+        # Roo's suffix match would have found these for worksheets/sheet2.xml.
+        shadow = crafted do |parts|
+          parts + [ { name: "a/worksheets/sheet2.xml", content: sheet.sub(">40<", ">80<") },
+                    { name: "b/worksheets/sheet2.xml", content: sheet.sub(%r{<row r="2".*?</row>}m, rows) } ]
+        end
+        expect(parse(shadow)[:rows].sole).to include(employee_id: employee_01.id, week1_hours: BigDecimal("40"))
+        expect(roo[:parts].keys).not_to include(a_string_starting_with("a/"), a_string_starting_with("b/"))
+
+        # The same part named by "/xl/..." (absolute) and "xl/..." (Roo's suffix spelling) still reads.
+        %w[/xl/worksheets/sheet2.xml xl/worksheets/sheet2.xml].each do |target|
+          moved = crafted do |parts|
+            parts.map { |part| part[:name] == "xl/_rels/workbook.xml.rels" ? part.merge(content: part[:content].sub('Target="worksheets/sheet2.xml"', %(Target="#{target}"))) : part }
+          end
+          expect_validated_parse(moved, roo)
+        end
       end
 
       it "refuses a part whose declared length disagrees with its DEFLATE stream" do
@@ -1684,6 +1704,161 @@ RSpec.describe "Track C B8-B9: Cornerstone universal workbook, merged apply path
         # Both lengths one byte short: the stream is cut off.
         short = patch.call(bytes, "xl/media/c.bin", local: { 18 => ->(size) { size - 1 } }, central: { 20 => ->(size) { size - 1 } })
         expect { parse(short) }.to raise_error(invalid_workbook, damaged)
+      end
+
+      # Review of the clean copy (#720 round 3): what reached Roo through the copy.
+      def with_part(bytes, name, &change)
+        crafted(bytes) { |parts| parts.map { |part| part[:name] == name ? part.merge(content: change.call(part[:content])) : part } }
+      end
+
+      def utf16(xml)
+        ("\uFEFF" + xml.force_encoding(Encoding::UTF_8).sub('encoding="UTF-8"', 'encoding="UTF-16"')).encode(Encoding::UTF_16LE).b
+      end
+
+      it "leaves comment, sheet and drawing relationship parts out of the copy, whatever number they carry" do
+        roo = watch_roo
+        huge = crafted do |parts|
+          parts + [ { name: "xl/comments1000000000.xml", content: %(<comments xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"/>) },
+                    { name: "xl/worksheets/_rels/sheet1000000000.xml.rels", content: %(<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"/>) },
+                    { name: "xl/drawings/_rels/drawing1000000000.xml.rels", content: %(<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"/>) } ]
+        end
+        started_at = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+        expect_validated_parse(huge, roo)
+        expect(Process.clock_gettime(Process::CLOCK_MONOTONIC) - started_at).to be < 3.0
+      end
+
+      it "refuses a sheet relationship target that isn't a plain path to one part, before Roo sees it" do
+        expect(Roo::Excelx).not_to receive(:new)
+        [ "worksheets/((a+)+)\\1.xml", "worksheets/sheet2.xml?x", "../xl/worksheets/sheet2.xml", "worksheets/../worksheets/sheet2.xml",
+          "http://example.com/sheet2.xml", "worksheets/sheet%32.xml", "worksheets/missing.xml" ].each do |target|
+          bytes = with_part(base_xlsx, "xl/_rels/workbook.xml.rels") { |rels| rels.sub('Target="worksheets/sheet2.xml"', %(Target="#{target.encode(xml: :attr)[1..-2]}")) }
+          expect { parse(bytes) }.to raise_error(invalid_workbook, damaged), target
+        end
+        external = with_part(base_xlsx, "xl/_rels/workbook.xml.rels") { |rels| rels.sub('Target="worksheets/sheet2.xml"', 'Target="worksheets/sheet2.xml" TargetMode="External"') }
+        expect { parse(external) }.to raise_error(invalid_workbook, damaged)
+        # Two sheets naming one part would copy it twice.
+        twice = with_part(base_xlsx, "xl/_rels/workbook.xml.rels") { |rels| rels.sub('Target="worksheets/sheet1.xml"', 'Target="worksheets/sheet2.xml"') }
+        expect { parse(twice) }.to raise_error(invalid_workbook, damaged)
+      end
+
+      it "reads a sheet whose hyperlink covers every cell without expanding it" do
+        rels_namespace = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+        link = %(<Relationship Id="rIdLink" Type="#{rels_namespace}/hyperlink" Target="https://example.com" TargetMode="External"/>)
+        linked = crafted do |parts|
+          parts.map do |part|
+            case part[:name]
+            when "xl/worksheets/sheet2.xml"
+              part.merge(content: part[:content].sub("</sheetData>", %(</sheetData><hyperlinks><hyperlink xmlns:r="#{rels_namespace}" ref="A1:XFD1048576" r:id="rIdLink"/></hyperlinks>)))
+            when "xl/worksheets/_rels/sheet2.xml.rels" then part.merge(content: part[:content].sub("</Relationships>", "#{link}</Relationships>"))
+            else part
+            end
+          end
+        end
+        expect(parts_of(linked).to_h.fetch("xl/worksheets/_rels/sheet2.xml.rels")).to include("rIdLink")
+        copied = nil
+        expect(Roo::Excelx).to receive(:new).and_wrap_original do |original, path, options|
+          expect(options).to include(no_hyperlinks: true)
+          copied = Zip::File.open(path) { |zip| zip.entries.map(&:name) }
+          original.call(path, options)
+        end
+        started_at = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+        expect(parse(linked)[:rows].map { |row| row[:employee_id] }).to eq([ employee_01.id ])
+        expect(Process.clock_gettime(Process::CLOCK_MONOTONIC) - started_at).to be < 3.0
+        expect(copied).not_to include("xl/worksheets/_rels/sheet2.xml.rels")
+      end
+
+      it "refuses a cell past Excel's last column before Roo or the header loop reads it" do
+        expect(Roo::Excelx).not_to receive(:new)
+        far = with_part(base_xlsx, "xl/worksheets/sheet2.xml") { |sheet| sheet.sub(%r{(<row r="1"[^>]*>)}, '\\1<c r="ZZZZZZ1" t="inlineStr"><is><t>x</t></is></c>') }
+        expect { parse(far) }.to raise_error(invalid_workbook, /PAYROLL exceeds the maximum supported 16384 columns/)
+
+        # Cells without r count across the row, as Roo places them.
+        cells = Array.new(16_385) { "<c><v>1</v></c>" }.join
+        wide = with_part(base_xlsx, "xl/worksheets/sheet2.xml") { |sheet| sheet.sub("</sheetData>", "<row>#{cells}</row></sheetData>") }
+        expect { parse(wide) }.to raise_error(invalid_workbook, /exceeds the maximum supported 16384 columns/)
+
+        stub_const("PayrollIntake::UniversalWorkbook::Parser::MAX_SHEET_COLUMNS", 3)
+        expect { parse(base_xlsx) }.to raise_error(invalid_workbook, /exceeds the maximum supported 3 columns/)
+      end
+
+      it "removes the copy and Roo's unpacked files after every parse, read or refused" do
+        made = []
+        allow(Dir).to receive(:mktmpdir).and_wrap_original do |original, *args, &block|
+          next original.call(*args).tap { |dir| made << dir } unless block
+
+          original.call(*args) do |dir|
+            made << dir
+            block.call(dir)
+          end
+        end
+        closed = 0
+        allow_any_instance_of(Roo::Excelx).to receive(:close).and_wrap_original do |original|
+          closed += 1
+          original.call
+        end
+
+        parse(base_xlsx)
+        # Roo raises while reading this one.
+        allow_any_instance_of(Roo::Excelx::Sheet).to receive(:last_row).and_raise(RuntimeError, "unreadable")
+        expect { parse(base_xlsx) }.to raise_error(invalid_workbook, /couldn’t read the Excel workbook/)
+        expect { parse(with_part(base_xlsx, "xl/worksheets/sheet2.xml") { |sheet| sheet.sub("</sheetData>", "<row r=\"20000\"/></sheetData>") }) }
+          .to raise_error(invalid_workbook)
+        expect(closed).to eq(2)
+        expect(made.size).to be >= 5
+        expect(made.select { |dir| File.exist?(dir) }).to be_empty
+      end
+
+      it "reads content types and formulas from decoded XML, not raw bytes" do
+        expect(Roo::Excelx).not_to receive(:new)
+        declare = ->(content_type) { with_part(base_xlsx, "[Content_Types].xml") { |types| types.sub("</Types>", %(<Default Extension="bin" ContentType="#{content_type}"/></Types>)) } }
+        expect { parse(declare.call("application/vnd.ms-office.vbaProj&#x65;ct")) }.to raise_error(invalid_workbook, /contains macros/)
+        expect { parse(declare.call("application/vnd.ms-excel.sheet.macro&#x45;nabled.main+xml")) }.to raise_error(invalid_workbook, /contains macros/)
+        override = with_part(base_xlsx, "[Content_Types].xml") { |types| types.sub("</Types>", '<Override PartName="/xl/vba&#80;roject.bin" ContentType="application/octet-stream"/></Types>') }
+        expect { parse(override) }.to raise_error(invalid_workbook, /contains macros/)
+        wide = with_part(base_xlsx, "[Content_Types].xml") { |types| utf16(types.sub("</Types>", '<Default Extension="bin" ContentType="application/vnd.ms-office.vbaProject"/></Types>')) }
+        expect { parse(wide) }.to raise_error(invalid_workbook, /contains macros/)
+
+        # A DOCTYPE could define entities; no workbook part needs one.
+        doctype = with_part(base_xlsx, "xl/worksheets/sheet2.xml") { |sheet| sheet.sub("?>", '?><!DOCTYPE worksheet [<!ENTITY hours "40">]>') }
+        expect { parse(doctype) }.to raise_error(invalid_workbook, /sheet2\.xml is not valid XML/)
+      end
+
+      it "finds formulas in a UTF-16 sheet, so an unusable cache is reported on its row" do
+        uncached = with_part(base_xlsx, "xl/worksheets/sheet2.xml") do |sheet|
+          utf16(sheet.sub(%r{<c r="C2"[^>]*>.*?</c>}m, '<c r="C2"><f>1+1</f><v></v></c>'))
+        end
+        row = parse(uncached)[:rows].sole
+        expect(row[:parse_errors].map { |error| error[:code] }).to include("formula_value_unavailable")
+      end
+
+      it "ignores rows inside parts the copy leaves out, like external link caches" do
+        rows = (1..20_000).map { |number| %(<row r="#{number}"><cell r="A#{number}"><v>1</v></cell></row>) }.join
+        linked = crafted do |parts|
+          parts + [ { name: "xl/externalLinks/externalLink1.xml",
+                      content: %(<externalLink xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><externalBook><sheetDataSet><sheetData sheetId="0">#{rows}</sheetData></sheetDataSet></externalBook></externalLink>) } ]
+        end
+        expect(parse(linked)[:rows].map { |row| row[:employee_id] }).to eq([ employee_01.id ])
+      end
+
+      it "refuses two sheets whose names differ only in case, and keeps chart sheets from shifting the others" do
+        expect { parse(with_part(base_xlsx, "xl/workbook.xml") { |workbook| workbook.sub('name="START HERE"', 'name="payroll "') }) }
+          .to raise_error(invalid_workbook, /more than one sheet named PAYROLL/)
+
+        roo = watch_roo
+        chart = crafted do |parts|
+          parts.map do |part|
+            case part[:name]
+            when "xl/workbook.xml" then part.merge(content: part[:content].sub("<sheets>", '<sheets><sheet name="Chart" sheetId="9" r:id="rIdChart"/>'))
+            when "xl/_rels/workbook.xml.rels"
+              part.merge(content: part[:content].sub("</Relationships>", '<Relationship Id="rIdChart" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/chartsheet" Target="chartsheets/sheet1.xml"/></Relationships>'))
+            else part
+            end
+          end + [ { name: "xl/chartsheets/sheet1.xml", content: %(<chartsheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"/>) } ]
+        end
+        parsed = parse(chart)
+        expect(parsed[:rows].map { |row| row[:employee_id] }).to eq([ employee_01.id ])
+        expect(parsed[:metadata]).to include(company_id: company.id)
+        expect(roo[:parts]["xl/workbook.xml"]).not_to include("Chart")
       end
 
       it "refuses a huge cell and keeps echoed input short" do
