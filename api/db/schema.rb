@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_11_29_120000) do
+ActiveRecord::Schema[8.1].define(version: 2026_11_30_120000) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "btree_gist"
   enable_extension "pg_catalog.plpgsql"
@@ -795,6 +795,8 @@ ActiveRecord::Schema[8.1].define(version: 2026_11_29_120000) do
     t.text "notes"
     t.integer "pay_date_offset_days"
     t.string "pay_date_rule", default: "manual", null: false
+    t.date "payday_exception_ends_on"
+    t.text "payday_exception_reason"
     t.integer "payroll_cutoff_at_minutes", default: 1020, null: false
     t.integer "payroll_cutoff_days_before", default: 7, null: false
     t.date "period_anchor_date"

@@ -11,7 +11,7 @@ import type { PayPeriod } from '@/types';
 
 type Props = {
   open: boolean;
-  payPeriod: Pick<PayPeriod, 'id' | 'company_id' | 'status' | 'start_date' | 'end_date' | 'pay_date' | 'compliance_warnings' | 'annual_fica_review' | 'annual_fica_review_note' | 'correction_status' | 'payroll_review' | 'client_payroll_approval_required' | 'check_number_summary' | 'payroll_items' | 'outstanding_file_requests' | 'client_file_link_error' | 'unverified_employee_changes'>;
+  payPeriod: Pick<PayPeriod, 'id' | 'company_id' | 'status' | 'start_date' | 'end_date' | 'pay_date' | 'compliance_warnings' | 'wage_warnings' | 'annual_fica_review' | 'annual_fica_review_note' | 'correction_status' | 'payroll_review' | 'client_payroll_approval_required' | 'check_number_summary' | 'payroll_items' | 'outstanding_file_requests' | 'client_file_link_error' | 'unverified_employee_changes'>;
   companyName: string;
   processing: boolean;
   onCancel: () => void;
@@ -44,7 +44,10 @@ export function PayrollCommitDialog({ open, payPeriod: initialPeriod, companyNam
   const requests = payPeriod.outstanding_file_requests ?? [];
   const unverifiedChanges = payPeriod.unverified_employee_changes ?? [];
   const items = payPeriod.payroll_items?.filter(item => item.payroll_included !== false) ?? [];
-  const warnings = payPeriod.compliance_warnings?.filter(warning => warning !== payPeriod.annual_fica_review_note) ?? [];
+  const warnings = [
+    ...payPeriod.compliance_warnings?.filter(warning => warning !== payPeriod.annual_fica_review_note) ?? [],
+    ...payPeriod.wage_warnings?.filter(warning => !warning.review).map(warning => warning.message) ?? [],
+  ];
   const totalNet = items.reduce((sum, item) => sum + Number(item.net_pay || 0), 0);
 
   const [checkedVerificationKeys, setCheckedVerificationKeys] = useState<Set<string>>(() => new Set());
@@ -170,7 +173,7 @@ export function PayrollCommitDialog({ open, payPeriod: initialPeriod, companyNam
         <FicaHistoryReviewNotice payPeriod={payPeriod} />
         {warnings.length > 0 && <div className={warningStyle}>
           <p className="font-semibold">Review these warnings before committing</p>
-          <ul className="mt-2 list-disc space-y-1 pl-5">{warnings.map((warning, index) => <li key={index}>{warning}</li>)}</ul>
+          <ul className="mt-2 list-disc space-y-1 pl-5">{warnings.map((warning, index) => <li className="break-words" key={index}>{warning}</li>)}</ul>
         </div>}
         {(!!requests.length || conflict?.kind === 'requests') && <section aria-label="Outstanding client file requests" className="space-y-3 text-sm">
           {conflict?.kind === 'requests' && <div role="alert" ref={conflictAlert} tabIndex={-1} className={warningStyle}>

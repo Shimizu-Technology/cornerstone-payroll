@@ -221,6 +221,23 @@ RSpec.describe "Api::V1::Admin::PayrollFields", type: :request do
       ])
     end
 
+
+    it "moves an unsupported pre-tax item to inactive setup with a named review flag" do
+      health = { label: "Health Insurance", amount: 65, treatment: "pre_tax_deduction", active: true }
+      employee.update!(default_payroll_adjustments: [ health ])
+      post "/api/v1/admin/employees/#{employee.id}/payroll_fields/convert_legacy", params: {
+        legacy: health.merge(kind: "adjustment"), payroll_field: { name: "Health Insurance", category: "insurance" },
+        employee_payroll_field: { notes: "Imported setup" }
+      }, as: :json
+
+      expect(response).to have_http_status(:created), response.body
+      expect(response.parsed_body.fetch("warning")).to include("Health Insurance: imported inactive")
+      assignment = employee.employee_payroll_fields.sole
+      expect(assignment).to have_attributes(active: false, notes: /Cornerstone must confirm/)
+      expect(assignment.payroll_field_definition).to have_attributes(active: false, tax_treatment: "pre_tax_deduction")
+      expect(employee.reload.default_payroll_adjustments).to be_empty
+    end
+
     it "atomically replaces one legacy loan and leaves a separate loan untouched" do
       expect {
         post "/api/v1/admin/employees/#{employee.id}/payroll_fields/convert_legacy", params: conversion_payload

@@ -82,6 +82,33 @@ RSpec.describe "AIRE lock-time publication contract" do
       .to raise_error(AirePayrollCalendar::Contract::Error) { |error| expect(error.code).to eq("cutoff_after_payday") }
   end
 
+
+  [
+    [ 7, "after_previous_regular_payday", 7 ],
+    [ 7, "before_pay_date", 7 ],
+    [ 9, "before_pay_date", 9 ]
+  ].each do |offset, rule, days|
+    it "refuses a lock before all hours are worked (#{offset}-day payday; #{days} days #{rule})" do
+      schedule.update!(pay_date_rule: "days_after_period_end", pay_date_offset_days: 7)
+      previous_regular.reload.update!(pay_date: previous_regular.end_date + 7)
+      previous_regular.update_columns(company_pay_schedule_id: nil)
+      if offset > 7
+        schedule.update!(pay_date_offset_days: offset, confirmed_by: create(:user, role: "super_admin"),
+          payday_exception_reason: "Temporary extension")
+      end
+      schedule.update!(time_tracking_cutoff_rule: rule, time_tracking_cutoff_days: days)
+      period = create(:pay_period, company: company, start_date: Date.new(2026, 11, 1),
+        end_date: Date.new(2026, 11, 15), pay_date: Date.new(2026, 11, 15) + offset)
+
+      expect { AirePayrollCalendar::Contract.new(period, source: source).payload }
+        .to raise_error(AirePayrollCalendar::Contract::Error) { |error| expect(error.code).to eq("cutoff_before_period_end") }
+
+      schedule.update!(time_tracking_cutoff_rule: "before_pay_date", time_tracking_cutoff_days: 1)
+      expect(AirePayrollCalendar::Contract.new(period.reload, source: source).payload.fetch("cutoff_at"))
+        .to eq(guam.local(2026, 11, 15 + offset - 1, 17).iso8601)
+    end
+  end
+
   it "publishes exactly the pinned override payload" do
     AirePayrollCalendar::Publisher.new(pay_period: pay_period, source: source, actor: chels).call.publication
       .update_columns(delivery_status: "delivered", delivered_at: Time.current, next_delivery_attempt_at: nil)

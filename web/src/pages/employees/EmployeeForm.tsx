@@ -1,3 +1,4 @@
+import { guamBusinessDate } from '@/lib/payrollBusinessDate';
 import { useFeedbackState, ActionFeedback, useFeedback } from '@/components/ui/action-feedback';
 import { useState, useEffect, useLayoutEffect, useCallback, useRef } from 'react';
 import { Link, useLocation, useNavigate, useParams, useSearchParams } from 'react-router';
@@ -720,7 +721,7 @@ export function EmployeeForm() {
         end_date: quickPayrollField.end_date || null,
         notes: quickPayrollField.notes.trim(),
       };
-      await (legacyPayItemSource
+      const result = await (legacyPayItemSource
         ? employeePayrollFieldsApi.convertLegacy(Number(id), {
           kind: legacyPayItemSource.kind,
           label: legacyPayItemSource.row.label,
@@ -732,6 +733,7 @@ export function EmployeeForm() {
         }, payload, assignment, requestedCompanyId)
         : employeePayrollFieldsApi.createPersonal(Number(id), payload, assignment, requestedCompanyId));
       if (!isCurrentRequest()) return;
+      if ('warning' in result && typeof result.warning === 'string') notify({ tone: 'warning', message: result.warning });
       setPayItemRefreshVersion((version) => version + 1);
       if (legacyPayItemSource?.kind === 'adjustment') {
         setDefaultPayrollAdjustments((prev) => prev.filter((row) => row.temp_id !== legacyPayItemSource.row.temp_id));
@@ -839,6 +841,25 @@ export function EmployeeForm() {
   const clientW4Date = w4ElectionReceived ? form.w4_effective_on || '' : '';
   const earliestClientPayDate = lifecycleContext?.earliest_compensation_effective_on;
   const canCorrectPay = compensationHistory?.can_correct ?? canManageClientConfiguration;
+  const wageCheckDate = (compensationHistory && resolvePayChangeEffectiveOn(payChangeTiming, compensationHistory.effective_dates))
+    || (clientManaged && clientPayDate) || form.hire_date || guamBusinessDate();
+  const wageFloor = [...(loadedEmployee?.guam_minimum_wages ?? [])].reverse()
+    .find(([effectiveOn]) => effectiveOn <= wageCheckDate)?.[1];
+  const workProfile = loadedEmployee?.wage_check_work_profiles?.find(profile =>
+    profile.effective_on <= wageCheckDate && (!profile.ends_on || profile.ends_on >= wageCheckDate));
+  const weeklyHours = Number(workProfile?.salary_covers_weekly_hours);
+  const periodsPerYear: Record<string, number> = { weekly: 52, biweekly: 26, semimonthly: 24, monthly: 12 };
+  const annualSalary = form.salary_type === 'per_period' ? formPayRate * periodsPerYear[form.pay_frequency] : formPayRate;
+  const salaryEquivalent = workProfile?.overtime_status === 'nonexempt' && weeklyHours > 0 && form.salary_type !== 'variable'
+    ? annualSalary / (52 * weeklyHours) : undefined;
+  const wageEntryWarning = (rate: number | undefined, equivalent = false) => {
+    const floor = Number(wageFloor);
+    if (rate === undefined || rate <= 0 || !(rate < floor)) return null;
+    return <p className="mt-1 text-xs text-warning-900" role="status">
+      {equivalent ? 'Salary equivalent' : 'Hourly rate'} is below Guam’s ${floor.toFixed(2)}/hr minimum on {formatDate(wageCheckDate)}.
+    </p>;
+  };
+
 
   const cancelScheduledPay = async (date: string, reason: string) => {
     if (!id || !compensationHistory?.revision) return;
@@ -1807,6 +1828,10 @@ export function EmployeeForm() {
                     className={getFieldError('pay_rate') ? 'border-danger-300 focus-visible:border-danger-500 focus-visible:ring-danger-200' : undefined}
                   />
                   {getFieldError('pay_rate') && <p className="mt-1 text-sm text-red-600">{getFieldError('pay_rate')}</p>}
+                  {(scalarPayChanged || payBasisChanged) && wageEntryWarning(
+                    form.employment_type === 'salary' ? salaryEquivalent : form.employment_type === 'hourly' ? formPayRate : undefined,
+                    form.employment_type === 'salary',
+                  )}
                   <p className="mt-1 text-xs text-gray-500">
                     {form.employment_type === 'salary'
                       ? form.salary_type === 'per_period' ? 'Amount paid each pay period' : 'Annual salary'
@@ -1965,6 +1990,7 @@ export function EmployeeForm() {
                           min={0}
                           fixedDecimalsOnBlur={2}
                         />
+                        {form.employment_type === 'hourly' && (scalarPayChanged || wageRateEdits.length > 0) && wageEntryWarning(Number(rate.rate))}
                       </div>
                       <label className="flex items-center gap-2 text-sm text-gray-700 h-10">
                         <input
@@ -2024,7 +2050,11 @@ export function EmployeeForm() {
           <EmployeeWorkProfilePanel
             employee={loadedEmployee}
             canManage={canManageClientConfiguration}
-            onUpdated={(profile) => setLoadedEmployee((current) => current ? { ...current, current_work_profile: profile } : current)}
+            onUpdated={(profile) => setLoadedEmployee((current) => {
+              if (!current || !profile) return current;
+              const prior = (current.wage_check_work_profiles ?? []).filter(version => version.effective_on < profile.effective_on);
+              return { ...current, current_work_profile: profile, wage_check_work_profiles: [profile, ...prior] };
+            })}
           />
         )}
 

@@ -1,4 +1,5 @@
 import { useFeedbackState, ActionFeedback } from '@/components/ui/action-feedback';
+import { formatDate } from '@/lib/display-date';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { AlertTriangle, CalendarClock, CheckCircle2, History, Scale } from 'lucide-react';
 import { MAX_PAY_DATE_OFFSET_DAYS } from '@/components/payroll/PaydayTimingWarning';
@@ -27,6 +28,8 @@ type FormState = {
   period_anchor_date: string;
   pay_date_rule: 'manual' | 'days_after_period_end' | 'semimonthly_15th_and_month_end';
   pay_date_offset_days: number;
+  payday_exception_reason: string;
+  payday_exception_ends_on: string;
   payroll_cutoff_days_before: number;
   time_tracking_cutoff_rule: 'before_pay_date' | 'after_previous_regular_payday';
   time_tracking_cutoff_days: number;
@@ -64,6 +67,8 @@ function buildForm(data: PayScheduleSettingsResponse): FormState {
     period_anchor_date: schedule.period_anchor_date || '',
     pay_date_rule: schedule.pay_date_rule,
     pay_date_offset_days: schedule.pay_date_offset_days ?? 0,
+    payday_exception_reason: '',
+    payday_exception_ends_on: '',
     payroll_cutoff_days_before: schedule.payroll_cutoff_days_before ?? 7,
     time_tracking_cutoff_rule: schedule.time_tracking_cutoff_rule ?? 'before_pay_date',
     time_tracking_cutoff_days: schedule.time_tracking_cutoff_days ?? 7,
@@ -75,7 +80,7 @@ function buildForm(data: PayScheduleSettingsResponse): FormState {
 }
 
 export function PayScheduleSettings() {
-  const { isLoading: authLoading } = useAuth();
+  const { isLoading: authLoading, isSuperAdmin } = useAuth();
   const { activeCompany, activeCompanyId, loading: companyLoading } = useCompany();
   const companyReady = !authLoading && !companyLoading && activeCompany != null && activeCompanyId != null && activeCompany.id === activeCompanyId;
   const [scopeCompanyId] = useState(activeCompanyId);
@@ -110,6 +115,11 @@ export function PayScheduleSettings() {
   useEffect(() => { void load(); }, [load]);
 
   const current = response?.pay_schedule_settings;
+  const aireConnected = current?.aire_connected === true;
+  const minimumOffset = aireConnected ? 2 : 0;
+  const maximumOffset = isSuperAdmin ? 31 : MAX_PAY_DATE_OFFSET_DAYS;
+  const requiresException = form?.pay_date_rule === 'days_after_period_end' && form.pay_date_offset_days > MAX_PAY_DATE_OFFSET_DAYS;
+  const savedExceptions = [current?.pay_schedule, current?.upcoming_pay_schedule].filter(schedule => schedule?.payday_exception_reason);
   const needsConfirmation = current?.pay_schedule.confirmation_status !== 'confirmed' || current?.workweek.confirmation_status !== 'confirmed';
   const sourceLabel = useMemo(() => ({
     operator_confirmed: 'Operator confirmed',
@@ -151,9 +161,13 @@ export function PayScheduleSettings() {
       return;
     }
     if (form.pay_date_rule === 'days_after_period_end' && (
-      !Number.isInteger(form.pay_date_offset_days) || form.pay_date_offset_days < 0 || form.pay_date_offset_days > MAX_PAY_DATE_OFFSET_DAYS
+      !Number.isInteger(form.pay_date_offset_days) || form.pay_date_offset_days < minimumOffset || form.pay_date_offset_days > maximumOffset
     )) {
-      setError(`Choose between zero and ${MAX_PAY_DATE_OFFSET_DAYS} calendar days after the period ends.`);
+      setError(`Choose between ${minimumOffset} and ${maximumOffset} calendar days after the period ends.`);
+      return;
+    }
+    if (requiresException && !form.payday_exception_reason.trim()) {
+      setError('Enter a reason for the payday exception.');
       return;
     }
     if (form.payroll_cutoff_days_before !== 7) {
@@ -177,6 +191,10 @@ export function PayScheduleSettings() {
           period_anchor_date: form.period_rule === 'biweekly' ? form.period_anchor_date : null,
           pay_date_rule: form.pay_date_rule,
           pay_date_offset_days: form.pay_date_rule === 'days_after_period_end' ? form.pay_date_offset_days : null,
+          ...(requiresException ? {
+            payday_exception_reason: form.payday_exception_reason.trim(),
+            payday_exception_ends_on: form.payday_exception_ends_on || null,
+          } : {}),
           payroll_cutoff_days_before: form.payroll_cutoff_days_before,
           time_tracking_cutoff_rule: form.time_tracking_cutoff_rule,
           time_tracking_cutoff_days: form.time_tracking_cutoff_days,
@@ -228,6 +246,12 @@ export function PayScheduleSettings() {
           </CardContent>
         </Card>
 
+        {savedExceptions.map(schedule => schedule && <div key={schedule.effective_on} className="rounded-xl border border-warning-300 bg-warning-50 px-4 py-3 text-sm text-warning-950">
+          <p className="font-semibold">Exception: more than 7 days</p>
+          <p className="mt-1 break-words">{schedule.payday_exception_reason}</p>
+          <p className="mt-1">Effective {formatDate(schedule.effective_on)}{schedule.payday_exception_ends_on && ` · Applies to periods ending through ${formatDate(schedule.payday_exception_ends_on)}`}</p>
+        </div>)}
+
         {!canConfigure && <p id="pay-schedule-read-only" role="status" className="rounded-xl border border-neutral-200 bg-neutral-50 px-4 py-3 text-sm leading-6 text-neutral-700"><strong>Read-only schedule.</strong> {readOnlyReason}</p>}
 
         <fieldset className="grid min-w-0 gap-6 border-0 p-0 xl:grid-cols-2" disabled={saving || !canConfigure} aria-label="Pay schedule and legal workweek configuration" aria-describedby={!canConfigure ? 'pay-schedule-read-only' : undefined}>
@@ -242,8 +266,31 @@ export function PayScheduleSettings() {
               <div className="space-y-2"><Label htmlFor="period-rule">Period boundary rule</Label><Select id="period-rule" value={form.period_rule} onChange={(event) => setForm({ ...form, period_rule: event.target.value as FormState['period_rule'] })}><option value="manual">Manual dates</option><option value="weekly">Weekly</option><option value="biweekly">Biweekly</option><option value="semimonthly">1st–15th / 16th–month end</option></Select></div>
               {(form.period_rule === 'weekly' || form.period_rule === 'biweekly') && <div className="space-y-2"><Label htmlFor="period-weekday">Period starts on</Label><Select id="period-weekday" value={form.period_start_weekday} onChange={(event) => setForm({ ...form, period_start_weekday: Number(event.target.value) })}>{WEEKDAYS.map((day, index) => <option key={day} value={index}>{day}</option>)}</Select></div>}
               {form.period_rule === 'biweekly' && <div className="space-y-2 sm:col-span-2"><Label htmlFor="period-anchor">Known period start date</Label><Input id="period-anchor" type="date" required value={form.period_anchor_date} onChange={(event) => setForm({ ...form, period_anchor_date: event.target.value })} /><p className="text-xs leading-5 text-neutral-500">Use the first day of any confirmed two-week pay period. This anchors which alternating week begins each cycle.</p></div>}
-              <div className="space-y-2"><Label htmlFor="pay-date-rule">Pay-date rule</Label><Select id="pay-date-rule" value={form.pay_date_rule} onChange={(event) => setForm({ ...form, pay_date_rule: event.target.value as FormState['pay_date_rule'] })}><option value="manual">Manual pay date</option><option value="days_after_period_end">Days after period ends</option>{current?.pay_schedule.pay_date_rule === 'semimonthly_15th_and_month_end' && <option value="semimonthly_15th_and_month_end" disabled>15th and month end (current legacy rule)</option>}</Select></div>
-              {form.pay_date_rule === 'days_after_period_end' && <div className="space-y-2"><Label htmlFor="pay-date-offset">Days after period end</Label><NumericInput id="pay-date-offset" inputMode="numeric" min={0} value={form.pay_date_offset_days} restoreOnEmpty onValueChange={(days) => setForm({ ...form, pay_date_offset_days: days ?? form.pay_date_offset_days })} /><p className="text-xs text-neutral-600">Enter 0–{MAX_PAY_DATE_OFFSET_DAYS} calendar days.</p></div>}
+              <div className="space-y-2"><Label htmlFor="pay-date-rule">Pay-date rule</Label><Select id="pay-date-rule" value={form.pay_date_rule} onChange={(event) => {
+                const payDateRule = event.target.value as FormState['pay_date_rule'];
+                const offset = Math.min(maximumOffset, Math.max(3, form.pay_date_offset_days));
+                setForm(payDateRule === 'days_after_period_end'
+                  ? { ...form, pay_date_rule: payDateRule, pay_date_offset_days: offset, time_tracking_cutoff_rule: 'before_pay_date', time_tracking_cutoff_days: offset - 1 }
+                  : { ...form, pay_date_rule: payDateRule });
+              }}><option value="manual">Manual pay date</option><option value="days_after_period_end">Days after period ends</option>{current?.pay_schedule.pay_date_rule === 'semimonthly_15th_and_month_end' && <option value="semimonthly_15th_and_month_end" disabled>15th and month end (current legacy rule)</option>}</Select></div>
+              {form.pay_date_rule === 'days_after_period_end' && <div className="space-y-2"><Label htmlFor="pay-date-offset">Days after period end</Label><NumericInput id="pay-date-offset" inputMode="numeric" min={minimumOffset} value={form.pay_date_offset_days} restoreOnEmpty onValueChange={(days) => {
+                if (days == null) return;
+                const cutoff = form.time_tracking_cutoff_rule === 'before_pay_date' && form.time_tracking_cutoff_days >= days
+                  ? Math.max(1, days - 1) : form.time_tracking_cutoff_days;
+                setForm({ ...form, pay_date_offset_days: days, time_tracking_cutoff_days: cutoff });
+              }} /><p className="text-xs text-neutral-600">Enter {minimumOffset}–{maximumOffset} calendar days.{aireConnected && ' AIRE needs a full calendar day for the lock between period end and payday.'}</p></div>}
+              {requiresException && isSuperAdmin && <>
+                <div className="space-y-2 sm:col-span-2">
+                  <Label htmlFor="payday-exception-reason">Payday exception reason</Label>
+                  <Textarea id="payday-exception-reason" required maxLength={1000} value={form.payday_exception_reason} onChange={(event) => setForm({ ...form, payday_exception_reason: event.target.value })} />
+                  <p className="text-xs text-neutral-600">Payroll will still warn about a payday more than 7 days after period end.</p>
+                </div>
+                <div className="space-y-2 sm:col-span-2">
+                  <Label htmlFor="payday-exception-ends-on">Exception end date (optional)</Label>
+                  <Input id="payday-exception-ends-on" type="date" min={form.effective_on} value={form.payday_exception_ends_on} onChange={(event) => setForm({ ...form, payday_exception_ends_on: event.target.value })} />
+                  <p className="text-xs text-neutral-600">Periods ending after this date need a new approval or a schedule of 7 days or fewer.</p>
+                </div>
+              </>}
               <div className="space-y-2 sm:col-span-2"><Label htmlFor="time-cutoff-rule">Time-tracking lock</Label><Select id="time-cutoff-rule" value={form.time_tracking_cutoff_rule} onChange={(event) => setForm({ ...form, time_tracking_cutoff_rule: event.target.value as FormState['time_tracking_cutoff_rule'] })}><option value="before_pay_date">Before this payroll's pay date</option><option value="after_previous_regular_payday">After the previous regular payday</option></Select><p className="text-xs leading-5 text-neutral-500">The lock determines which submitted hours can enter this payroll. Adjustment runs and check delivery dates do not move it.</p></div>
               <div className="space-y-2"><Label htmlFor="time-cutoff-days">Calendar days {form.time_tracking_cutoff_rule === 'before_pay_date' ? 'before' : 'after'}</Label><NumericInput id="time-cutoff-days" inputMode="numeric" min={0} value={form.time_tracking_cutoff_days} restoreOnEmpty onValueChange={(days) => setForm({ ...form, time_tracking_cutoff_days: days ?? form.time_tracking_cutoff_days })} /></div>
               <div className="space-y-2"><Label htmlFor="cutoff-time">Lock time (Guam)</Label><Input id="cutoff-time" type="time" value={form.payroll_cutoff_time} onChange={(event) => setForm({ ...form, payroll_cutoff_time: event.target.value })} /><p className="text-xs leading-5 text-neutral-500">Cornerstone publishes this exact rule and local time to the connected time-tracking system.</p></div>

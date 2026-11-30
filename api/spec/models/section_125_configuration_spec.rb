@@ -13,6 +13,15 @@ RSpec.describe Section125Configuration do
     end
   end
 
+  it "blocks unsupported pre-tax categories and benefit labels even under retirement" do
+    %w[benefit other loan].each do |category|
+      expect(company.deduction_types.build(name: "Unknown deduction", category: "pre_tax", sub_category: category)).not_to be_valid
+    end
+    [ "healthcare", "health_insurance", "Life", "Cancer", "Aflac", "Premium Only", "125", "Medical", "Dental", "Vision", "FSA", "HSA" ].each do |name|
+      expect(company.deduction_types.build(name: name, category: "pre_tax", sub_category: "retirement")).not_to be_valid
+    end
+  end
+
   it "preserves post-tax benefits and traditional retirement and refuses pre-tax conversion" do
     type = company.deduction_types.create!(name: "Cafeteria Plan", category: "post_tax")
     expect(type.update(category: "pre_tax")).to be(false)

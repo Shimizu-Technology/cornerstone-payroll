@@ -114,6 +114,9 @@ module AirePayrollCalendar
       unless rollout_source&.cutoff_enforcement_starts_on
         fail_contract!("Configure the AIRE payroll lock rollout boundary before publishing.", "lock_rollout_required")
       end
+      if policy_cutoff_at < self.class.earliest_override_at(pay_period)
+        fail_contract!("The time-tracking lock must start after the payroll period ends.", "cutoff_before_period_end")
+      end
       if policy_cutoff_at.to_date >= pay_period.pay_date
         fail_contract!("The time-tracking lock must fall before this payroll's pay date.", "cutoff_after_payday")
       end
@@ -187,7 +190,11 @@ module AirePayrollCalendar
       unless date && date < pay_period.pay_date
         fail_contract!("The previous regular payday must precede this payroll's pay date.", "previous_regular_payday_invalid")
       end
-      previous_schedule = legacy_fixed_paydays? ? pay_schedule : previous.company_pay_schedule
+      previous_schedule = if legacy_fixed_paydays?
+        pay_schedule
+      else
+        previous.company_pay_schedule || CompanyPaySchedule.for_date(previous.company_id, previous.start_date)
+      end
       unless date == previous_schedule&.scheduled_pay_date_for(previous.end_date)
         message = if legacy_fixed_paydays?
           "The previous regular payday must use the fixed scheduled date."
@@ -206,7 +213,9 @@ module AirePayrollCalendar
     def supported_pay_date_rule?
       legacy_fixed_paydays? || (
         pay_schedule.pay_date_rule == "days_after_period_end" &&
-        pay_schedule.pay_date_offset_days&.between?(1, CompanyPaySchedule::MAX_PAY_DATE_OFFSET_DAYS)
+        pay_schedule.pay_date_offset_days.to_i >= CompanyPaySchedule::MIN_AIRE_PAY_DATE_OFFSET_DAYS &&
+        (!pay_schedule.payday_exception? || pay_schedule.payday_exception_reason.present?) &&
+        !pay_schedule.payday_exception_expired_for?(pay_period.end_date)
       )
     end
 

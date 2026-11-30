@@ -23,7 +23,7 @@ async function fixture(page: Page, run: object = payPeriod, reviewWarning?: (bod
       return;
     }
     let body: unknown = { data: [], meta: { total_pages: 1 } };
-    if (path.endsWith('/auth/me')) body = { user: { id: 1, name: 'Review Admin', email: 'review@example.test', role: 'admin', company_id: 1, assigned_company_ids: [1], capabilities: [] } };
+    if (path.endsWith('/auth/me')) body = { user: { id: 1, name: 'Review Admin', email: 'review@example.test', role: 'admin', company_id: 1, assigned_company_ids: [1], capabilities: ['payroll_operations'] } };
     else if (path.endsWith('/companies')) body = { companies: [{ id: 1, name: 'Synthetic Payroll', active: true, payroll_environment: 'live' }], current_company_id: 1, can_switch_company: false };
     else if (path.endsWith('/companies/1')) body = { company: { id: 1, name: 'Synthetic Payroll' } };
     else if (path === '/admin/pay_periods/2') body = { pay_period: run };
@@ -78,7 +78,7 @@ for (const width of [390, 1280]) {
       wage_warnings: [
         {
           key: 'late-payday', code: 'late_payday',
-          message: 'Payday is 8 days after the period ends. Guam generally requires regular wages within 7 days (22 GCA § 3201).',
+          message: 'Payday is 8 days after the period ends. Guam generally requires regular wages within 7 days (22 GCA § 3201). Schedule exception reason: Temporary funding schedule.',
           review: null as { reason: string; owner: string; reviewed_at: string } | null,
         },
         {
@@ -97,7 +97,7 @@ for (const width of [390, 1280]) {
     });
     await page.goto('/companies/1/pay-runs/2/work');
     const warnings = page.getByRole('region', { name: 'Guam wage-law warnings' });
-    await expect(warnings.getByText(/8 days after the period ends/)).toBeVisible();
+    await expect(warnings.getByText(/8 days after the period ends.*Temporary funding schedule/)).toBeVisible();
     await expect(warnings.getByText(/\$9\.24\/hr.*Tips/)).toBeVisible();
     const box = await warnings.boundingBox();
     expect(box!.x).toBeGreaterThanOrEqual(0);

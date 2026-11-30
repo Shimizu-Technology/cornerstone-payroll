@@ -76,6 +76,7 @@ class PayrollFieldDefinition < ApplicationRecord
 
   def supported_pretax_configuration
     return unless section_125?
+    return if new_record? && !active? && validation_context == Section125Configuration::INACTIVE_IMPORT_CONTEXT
 
     previously_covered = Section125Configuration.covered?(
       name: name_in_database, category: category_in_database, pre_tax: tax_treatment_in_database == "pre_tax_deduction"

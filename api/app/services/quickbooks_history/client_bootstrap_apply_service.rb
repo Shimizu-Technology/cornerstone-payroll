@@ -115,24 +115,34 @@ module QuickbooksHistory
     def create_payroll_fields!(employee, payroll_fields, definition_cache)
       payroll_fields.each do |field|
         name = field.fetch(:name)
-        definition = definition_cache[name] ||= bootstrap.company.payroll_field_definitions.find_by(name: name) ||
-          bootstrap.company.payroll_field_definitions.create!(
+        inactive = Section125Configuration.covered?(
+          name: name, category: field.fetch(:category), pre_tax: field.fetch(:tax_treatment) == "pre_tax_deduction"
+        )
+        review_message = Section125Configuration.review_message(name) if inactive
+        definition = definition_cache[name] ||= bootstrap.company.payroll_field_definitions.find_by(name: name, owner_employee_id: nil)
+        unless definition
+          definition = bootstrap.company.payroll_field_definitions.new(
             name: name,
             kind: field.fetch(:kind),
             tax_treatment: field.fetch(:tax_treatment),
             category: field.fetch(:category),
             amount_type: field.fetch(:amount_type),
             reporting_group: field.fetch(:reporting_group),
+            active: !inactive,
+            description: review_message,
             show_in_payroll_grid: true,
             sort_order: bootstrap.company.payroll_field_definitions.maximum(:sort_order).to_i + 1
           )
+          definition.save!(context: Section125Configuration::INACTIVE_IMPORT_CONTEXT)
+          definition_cache[name] = definition
+        end
         ensure_definition_matches!(definition, field)
         employee.employee_payroll_fields.create!(
           payroll_field_definition: definition,
           amount: field.fetch(:amount),
           percentage: field.fetch(:percentage),
-          active: true,
-          notes: "Prepared from retained QuickBooks employee setup; review before first committed payroll"
+          active: !inactive,
+          notes: review_message || "Prepared from retained QuickBooks employee setup; review before first committed payroll"
         )
       end
     end

@@ -811,7 +811,7 @@ export const employeePayrollFieldsApi = {
     field: Partial<PayrollFieldDefinition>,
     assignment: Partial<EmployeePayrollField>,
     companyId?: number,
-  ) => api.post<{ payroll_field: PayrollFieldDefinition; employee_payroll_field: EmployeePayrollField }>(
+  ) => api.post<{ payroll_field: PayrollFieldDefinition; employee_payroll_field: EmployeePayrollField; warning?: string | null }>(
     `/admin/employees/${employeeId}/payroll_fields/convert_legacy`,
     { legacy, payroll_field: field, employee_payroll_field: assignment },
     { companyId },
@@ -4783,6 +4783,8 @@ export interface CompanyPayScheduleSetting {
   period_anchor_date?: string | null;
   pay_date_rule: 'manual' | 'days_after_period_end' | 'semimonthly_15th_and_month_end';
   pay_date_offset_days?: number | null;
+  payday_exception_reason?: string | null;
+  payday_exception_ends_on?: string | null;
   payroll_cutoff_days_before: number;
   time_tracking_cutoff_rule: 'before_pay_date' | 'after_previous_regular_payday';
   time_tracking_cutoff_days: number;
@@ -4812,6 +4814,8 @@ export interface CompanyWorkweekSetting {
 export interface PayScheduleSettingsResponse {
   pay_schedule_settings: {
     pay_schedule: CompanyPayScheduleSetting;
+    upcoming_pay_schedule?: CompanyPayScheduleSetting | null;
+    aire_connected?: boolean;
     workweek: CompanyWorkweekSetting;
   };
 }
@@ -4820,7 +4824,7 @@ export const payScheduleSettingsApi = {
   get: () => api.get<PayScheduleSettingsResponse>('/admin/pay_schedule_settings'),
   update: (data: {
     effective_on: string;
-    pay_schedule: Pick<CompanyPayScheduleSetting, 'frequency' | 'period_rule' | 'period_start_weekday' | 'period_anchor_date' | 'pay_date_rule' | 'pay_date_offset_days' | 'payroll_cutoff_days_before' | 'payroll_cutoff_at_minutes' | 'time_tracking_cutoff_rule' | 'time_tracking_cutoff_days' | 'timezone' | 'notes'>;
+    pay_schedule: Pick<CompanyPayScheduleSetting, 'frequency' | 'period_rule' | 'period_start_weekday' | 'period_anchor_date' | 'pay_date_rule' | 'pay_date_offset_days' | 'payroll_cutoff_days_before' | 'payroll_cutoff_at_minutes' | 'time_tracking_cutoff_rule' | 'time_tracking_cutoff_days' | 'timezone' | 'notes' | 'payday_exception_reason' | 'payday_exception_ends_on'>;
     workweek: Pick<CompanyWorkweekSetting, 'starts_on_weekday' | 'starts_at_minutes' | 'timezone' | 'notes'>;
   }) => api.put<PayScheduleSettingsResponse>('/admin/pay_schedule_settings', { pay_schedule_settings: data }),
 };

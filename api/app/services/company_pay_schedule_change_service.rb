@@ -35,11 +35,13 @@ class CompanyPayScheduleChangeService
       validate_effective_date!(current_schedule, current_workweek)
       validate_published_calendars!
 
+      validate_aire_cutoff!
       close_record!(current_schedule)
       close_record!(current_workweek)
 
       schedule = @company.company_pay_schedules.create!(
-        @schedule_attributes.merge(
+        @schedule_attributes.except(:payday_exception_reason, :payday_exception_ends_on).merge(
+          payday_exception_attributes,
           effective_on: @effective_on,
           source: "operator_confirmed",
           confirmation_status: "confirmed",
@@ -58,11 +60,44 @@ class CompanyPayScheduleChangeService
       )
 
       @company.update!(pay_frequency: schedule.frequency)
+      if schedule.payday_exception?
+        AuditLog.record!(
+          user: @actor, company_id: @company.id, action: "approve_payday_exception",
+          record_type: "company_pay_schedules", record_id: schedule.id,
+          metadata: { reason: schedule.payday_exception_reason, ends_on: schedule.payday_exception_ends_on,
+                      offset_days: schedule.pay_date_offset_days, effective_on: schedule.effective_on }
+        )
+      end
       [ schedule, workweek ]
     end
   end
 
   private
+
+  def payday_exception_attributes
+    return {} unless @schedule_attributes[:pay_date_rule] == "days_after_period_end" &&
+      @schedule_attributes[:pay_date_offset_days].to_i > CompanyPaySchedule::MAX_PAY_DATE_OFFSET_DAYS
+
+    raw_end = @schedule_attributes[:payday_exception_ends_on].presence
+    { payday_exception_reason: @schedule_attributes[:payday_exception_reason].to_s.strip,
+      payday_exception_ends_on: raw_end && Date.iso8601(raw_end.to_s) }
+  rescue Date::Error
+    raise ChangeError, "Enter a valid payday exception end date."
+  end
+
+  def validate_aire_cutoff!
+    return unless @schedule_attributes[:pay_date_rule] == "days_after_period_end"
+    return unless @company.time_tracking_sources.active.exists?(source_type: "aire_services")
+
+    offset = @schedule_attributes[:pay_date_offset_days].to_i
+    if offset < CompanyPaySchedule::MIN_AIRE_PAY_DATE_OFFSET_DAYS
+      raise ChangeError, "AIRE needs payday at least two days after period end to allow an overnight time-tracking lock before payday."
+    end
+    return if @schedule_attributes[:time_tracking_cutoff_rule] == "after_previous_regular_payday"
+    return if @schedule_attributes.fetch(:time_tracking_cutoff_days, 7).to_i.between?(1, offset - 1)
+
+    raise ChangeError, "Set the AIRE time-tracking lock after the period ends and before payday."
+  end
 
   def validate_no_queued_configuration!(*records)
     queued_effective_on = records.compact.map(&:effective_on).compact.select { |date| date > configuration_date }.min

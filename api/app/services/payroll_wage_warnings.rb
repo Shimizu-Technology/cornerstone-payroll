@@ -6,6 +6,24 @@ class PayrollWageWarnings
   MINIMUM_WAGES = Rails.application.config_for(:guam_minimum_wages).to_h
     .map { |date, amount| [ Date.iso8601(date.to_s), BigDecimal(amount) ] }.sort.freeze
 
+  def self.floor_on(date)
+    MINIMUM_WAGES.reverse_each.find { |effective_on, _| effective_on <= date }&.last
+  end
+
+  def self.salary_rate(pay_rate:, salary_type:, frequency:, covered_hours:, override: nil)
+    return unless covered_hours.to_d.positive? && salary_type.present?
+
+    periods = SalaryPayrollCalculator::PERIODS_PER_YEAR[frequency]
+    annual_salary = if override.to_d.positive?
+      override.to_d * periods if periods
+    elsif salary_type == "annual"
+      pay_rate.to_d
+    elsif salary_type == "per_period"
+      pay_rate.to_d * periods if periods
+    end
+    annual_salary / (52 * covered_hours.to_d) if annual_salary
+  end
+
   def initialize(period)
     @period = period
   end
@@ -25,16 +43,20 @@ class PayrollWageWarnings
   def late_payday
     return unless @period.regular_cycle? && @period.regular_run? && !@period.correction_run?
 
+    return if @period.parallel_run? || @period.payroll_parallel_run_review.present? || @period.correction_status == "voided"
+
     days = (@period.pay_date - @period.end_date).to_i
     return if days <= CompanyPaySchedule::MAX_PAY_DATE_OFFSET_DAYS
 
-    warning("late_payday", [ @period.start_date, @period.end_date, @period.pay_date ],
-            "Payday is #{days} days after the period ends. Guam generally requires regular wages within 7 days (22 GCA § 3201).")
+    reason = @period.company_pay_schedule&.payday_exception_reason.presence
+    message = "Payday is #{days} days after the period ends. Guam generally requires regular wages within 7 days (22 GCA § 3201)."
+    message += " Schedule exception reason: #{reason}" if reason
+    warning("late_payday", [ @period.start_date, @period.end_date, @period.pay_date, *Array(reason) ], message)
   end
 
   def minimum_wage_warnings
     # Compensation for a run resolves at the end of its earning period.
-    floor = MINIMUM_WAGES.reverse_each.find { |date, _| date <= @period.end_date }&.last
+    floor = self.class.floor_on(@period.end_date)
     return [] unless floor
 
     ActiveRecord::Associations::Preloader.new(records: @period.payroll_items.to_a, associations: :employee).call
@@ -42,6 +64,10 @@ class PayrollWageWarnings
       next [] if item.correction_entry? || item.timekeeping_source == "correction_reference"
 
       rates(item).filter_map do |rate_id, label, rate|
+        if rate.nil? && rate_id == "salary"
+          next warning("minimum_wage_unchecked", [ @period.start_date, @period.end_date, item.employee_id ],
+            "#{item.employee.full_name}: Couldn't check minimum wage. Confirm weekly hours and salary setup.")
+        end
         next unless rate && rate < floor
 
         warning("minimum_wage", [ @period.start_date, @period.end_date, item.employee_id, rate_id, rate.to_s("F"), floor.to_s("F") ],
@@ -53,47 +79,39 @@ class PayrollWageWarnings
   def rates(item)
     case item.employment_type
     when "hourly"
-      entries = item.wage_rate_hours
-      return [ [ "base", "hourly rate", item.pay_rate ] ] if entries.empty?
-
-      entries.filter_map do |entry|
+      worked_rates = item.wage_rate_hours.filter_map do |entry|
         next unless entry.values_at("regular_hours", "overtime_hours", "holiday_hours", "pto_hours").any?(&:positive?)
 
         [ entry["employee_wage_rate_id"] || entry["label"], entry["label"], entry["rate"].to_d ]
       end
+      unless worked_rates.any? { |_, _, rate| rate == item.pay_rate }
+        worked_rates.unshift([ "base", "hourly rate", item.pay_rate ])
+      end
+      worked_rates
     when "salary"
-      [ [ "salary", "salary equivalent", salary_rate(item) ] ]
+      return [] unless @period.includes_base_salary?
+
+      timekeeping = item.timekeeping_context_snapshot.to_h
+      profile = item.employee.work_profile_on(@period.end_date) if timekeeping["overtime_status"].blank?
+      status = timekeeping["overtime_status"].presence || profile&.overtime_status
+      return [] if status == "exempt"
+
+      rate = if status == "nonexempt"
+        covered_hours = profile ? profile.salary_covers_weekly_hours : timekeeping["salary_covers_weekly_hours"]
+        salary_rate(item, covered_hours)
+      end
+      [ [ "salary", "salary equivalent", rate ] ]
     else
       []
     end
   end
 
-  def salary_rate(item)
-    return unless @period.includes_base_salary?
-
-    timekeeping = item.timekeeping_context_snapshot.to_h
-    if timekeeping["overtime_status"].present?
-      return unless timekeeping["overtime_status"] == "nonexempt"
-
-      covered_hours = timekeeping["salary_covers_weekly_hours"]
-    else
-      profile = item.employee.work_profile_on(@period.end_date)
-      return unless profile&.nonexempt?
-
-      covered_hours = profile.salary_covers_weekly_hours
-    end
-    return unless covered_hours.to_d.positive?
-
+  def salary_rate(item, covered_hours)
     basis = item.calculation_context_snapshot.to_h["employee"].to_h
     compensation = item.employee.payroll_compensation_on(@period.end_date) if basis.blank?
-    frequency = basis["pay_frequency"] || compensation&.pay_frequency
-    periods_per_year = SalaryPayrollCalculator::PERIODS_PER_YEAR[frequency]
-    annual_salary = case basis["salary_type"] || compensation&.salary_type
-    when "annual" then item.pay_rate
-    when "per_period" then item.pay_rate * periods_per_year if periods_per_year
-    when "variable" then item.salary_override * periods_per_year if item.salary_override&.positive? && periods_per_year
-    end
-    annual_salary / (52 * covered_hours.to_d) if annual_salary
+    self.class.salary_rate(pay_rate: item.pay_rate, override: item.salary_override,
+      salary_type: basis["salary_type"] || compensation&.salary_type,
+      frequency: basis["pay_frequency"] || compensation&.pay_frequency, covered_hours: covered_hours)
   end
 
   def money(amount)
