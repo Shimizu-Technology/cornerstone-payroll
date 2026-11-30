@@ -14,6 +14,7 @@ import type {
   PayrollLiabilityCenterObligation,
   PayrollLiabilityObligationStatus,
 } from '@/types';
+import { RemittanceRecordingPanel } from './RecordPaymentDialog';
 
 interface Props {
   center: PayrollLiabilityCenterData | null;
@@ -165,6 +166,7 @@ export function PayrollLiabilityCenter({ center, selectedCompanyId, loading, err
         </div>
       )}
 
+      <RemittanceRecordingPanel key={`remittance-recording-${center.company_id}`} center={center} onUpdated={onUpdated} />
       <div className="flex gap-2 border-t border-neutral-200 bg-neutral-50 p-4 text-xs leading-5 text-neutral-600 sm:px-6"><CalendarClock className="mt-2 h-4 w-4 shrink-0" /><p>Due dates are reviewed by Cornerstone staff. The system does not guess legal deposit deadlines. Voiding a payment releases its reserved liabilities while preserving the payment and audit history.</p></div>
     </Card>
   );

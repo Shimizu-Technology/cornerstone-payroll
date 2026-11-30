@@ -1036,6 +1036,19 @@ module Api
 
         # POST /api/v1/admin/pay_periods/:id/generate_fit_check
         def generate_fit_check
+          Company.transaction do
+            Company.lock.find(@pay_period.company_id)
+            @pay_period.lock!
+            generate_locked_fit_check
+          end
+        rescue PayrollLiabilityCheckAllocationService::Error, PayrollLiabilityPostingService::Error => e
+          render json: { error: "FIT payment could not be connected to payroll liabilities: #{e.message}" },
+                 status: :unprocessable_entity
+        end
+
+        private
+
+        def generate_locked_fit_check
           if @pay_period.voided?
             return render json: { error: "Cannot generate a FIT check for a voided payroll" }, status: :unprocessable_entity
           end
@@ -1052,6 +1065,10 @@ module Api
           }
 
           existing = NonEmployeeCheck.find_by(fit_query)
+          if (proof = RemittanceSettlements::FitCheckStatus.for(@pay_period, automatic_check_exists: existing.present?))
+            return render json: proof, status: proof.key?(:error) ? :unprocessable_entity : :ok
+          end
+
           if existing
             PayrollLiabilityFitPaymentConnector.connect!(
               non_employee_check: existing,
@@ -1083,12 +1100,7 @@ module Api
           else
             render json: { error: "No FIT withholding to create a check for (total is $0)" }, status: :unprocessable_entity
           end
-        rescue PayrollLiabilityCheckAllocationService::Error, PayrollLiabilityPostingService::Error => e
-          render json: { error: "FIT payment could not be connected to payroll liabilities: #{e.message}" },
-                 status: :unprocessable_entity
         end
-
-        private
 
         # Both full-run calculation paths use this decision under the financial
         # lock. Refresh must check before invalidating approval or changing scope.
@@ -1251,7 +1263,7 @@ module Api
           total_fit = w2_items.sum(&:total_income_tax_withheld)
           return if total_fit <= 0
 
-          NonEmployeeCheck.transaction do
+          NonEmployeeCheck.transaction(requires_new: true) do
             check = NonEmployeeCheck.create!(
               pay_period: @pay_period,
               company_id: @pay_period.company_id,

@@ -1422,3 +1422,55 @@ FOR EACH ROW EXECUTE FUNCTION protect_company_module_switch();
 DROP TRIGGER IF EXISTS company_module_switches_no_truncate ON company_module_switches;
 CREATE TRIGGER company_module_switches_no_truncate BEFORE TRUNCATE ON company_module_switches
 FOR EACH STATEMENT EXECUTE FUNCTION protect_company_module_switch();
+
+-- 20261130170000_create_remittance_evidence.rb
+CREATE OR REPLACE FUNCTION protect_remittance_evidence_history() RETURNS trigger
+LANGUAGE plpgsql AS $$
+BEGIN
+  IF TG_OP <> 'UPDATE' THEN
+    RAISE EXCEPTION 'Remittance and wage delivery evidence must be retained' USING ERRCODE = 'check_violation';
+  END IF;
+  IF OLD.superseded_by_id IS NOT NULL OR NEW.superseded_by_id IS NULL OR NEW.superseded_by_id = OLD.id
+    OR (to_jsonb(NEW) - ARRAY['superseded_by_id', 'updated_at'])
+      IS DISTINCT FROM (to_jsonb(OLD) - ARRAY['superseded_by_id', 'updated_at'])
+  THEN
+    RAISE EXCEPTION 'Evidence can only be superseded once' USING ERRCODE = 'check_violation';
+  END IF;
+  RETURN NEW;
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION protect_remittance_application_history() RETURNS trigger
+LANGUAGE plpgsql AS $$
+BEGIN
+  IF TG_OP <> 'UPDATE' THEN
+    RAISE EXCEPTION 'Remittance applications must be retained' USING ERRCODE = 'check_violation';
+  END IF;
+  IF OLD.state <> 'active' OR NEW.state <> 'released'
+    OR (to_jsonb(NEW) - ARRAY['state', 'released_reason', 'released_at', 'released_by_id', 'updated_at'])
+      IS DISTINCT FROM (to_jsonb(OLD) - ARRAY['state', 'released_reason', 'released_at', 'released_by_id', 'updated_at'])
+  THEN
+    RAISE EXCEPTION 'An application can only be released once' USING ERRCODE = 'check_violation';
+  END IF;
+  RETURN NEW;
+END;
+$$;
+
+DROP TRIGGER IF EXISTS remittance_settlements_supersede_only ON remittance_settlements;
+CREATE TRIGGER remittance_settlements_supersede_only BEFORE UPDATE OR DELETE ON remittance_settlements
+FOR EACH ROW EXECUTE FUNCTION protect_remittance_evidence_history();
+DROP TRIGGER IF EXISTS remittance_settlements_no_truncate ON remittance_settlements;
+CREATE TRIGGER remittance_settlements_no_truncate BEFORE TRUNCATE ON remittance_settlements
+FOR EACH STATEMENT EXECUTE FUNCTION protect_remittance_evidence_history();
+DROP TRIGGER IF EXISTS wage_delivery_attestations_supersede_only ON wage_delivery_attestations;
+CREATE TRIGGER wage_delivery_attestations_supersede_only BEFORE UPDATE OR DELETE ON wage_delivery_attestations
+FOR EACH ROW EXECUTE FUNCTION protect_remittance_evidence_history();
+DROP TRIGGER IF EXISTS wage_delivery_attestations_no_truncate ON wage_delivery_attestations;
+CREATE TRIGGER wage_delivery_attestations_no_truncate BEFORE TRUNCATE ON wage_delivery_attestations
+FOR EACH STATEMENT EXECUTE FUNCTION protect_remittance_evidence_history();
+DROP TRIGGER IF EXISTS remittance_applications_release_only ON remittance_settlement_applications;
+CREATE TRIGGER remittance_applications_release_only BEFORE UPDATE OR DELETE ON remittance_settlement_applications
+FOR EACH ROW EXECUTE FUNCTION protect_remittance_application_history();
+DROP TRIGGER IF EXISTS remittance_applications_no_truncate ON remittance_settlement_applications;
+CREATE TRIGGER remittance_applications_no_truncate BEFORE TRUNCATE ON remittance_settlement_applications
+FOR EACH STATEMENT EXECUTE FUNCTION protect_remittance_application_history();
