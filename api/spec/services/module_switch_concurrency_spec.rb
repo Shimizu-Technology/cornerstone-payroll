@@ -89,6 +89,8 @@ RSpec.describe "Module switch concurrency", :postgres_concurrency, :portal_notif
           User.where(company: @company).delete_all
           Company.where(id: @company.id).delete_all
           Organization.where(id: @company.organization_id).delete_all
+          # Tax years this file verified for itself; later files create their own.
+          @verification_tables&.each(&:destroy!)
         end
       end
     end
@@ -577,7 +579,7 @@ RSpec.describe "Module switch concurrency", :postgres_concurrency, :portal_notif
 
   it "avoids deadlock when credential termination reconciliation and ReminderRunner run concurrently with a late-hours payroll import holding employee B before employee A" do
     today = PayrollBusinessClock.today
-    ensure_verified_test_tax_years(2026)
+    @verification_tables = ensure_verified_test_tax_years(2026)
 
     setup = in_company do
       @actor.update!(role: "admin")
