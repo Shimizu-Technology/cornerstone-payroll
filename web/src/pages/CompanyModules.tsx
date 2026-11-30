@@ -1,4 +1,5 @@
 import { useEffect, useState, type FormEvent } from 'react';
+import { formatISO, parseISO, subDays } from 'date-fns';
 import { Alert } from '@/components/ui/alert';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -13,7 +14,7 @@ const guamTime = new Intl.DateTimeFormat('en-US', {
 });
 const displayTime = (at: string) => guamTime.format(new Date(at));
 
-export function CompanyModules({ companyId }: { companyId: number }) {
+export function CompanyModules({ companyId, canManage }: { companyId: number; canManage: boolean }) {
   const [status, setStatus] = useState<ModuleSwitchStatus>();
   const [loadError, setLoadError] = useState('');
   const [attempt, setAttempt] = useState(0);
@@ -80,12 +81,12 @@ export function CompanyModules({ companyId }: { companyId: number }) {
         {status && <>
           {status.practice_copy
             ? <p className="text-sm text-neutral-600">Modules are off in practice copies.</p>
-            : <p className="text-sm text-neutral-600">Changes take effect immediately. Times shown are Guam time.</p>}
+            : <p className="text-sm text-neutral-600">{canManage && 'Changes take effect immediately. '}Times shown are Guam time.</p>}
           {saved && <Alert tone="success" role="status">{saved}</Alert>}
           <ul className="divide-y divide-neutral-200">
             {status.modules.map(item => {
               const latest = item.history[0];
-              const open = editing === item.key;
+              const open = canManage && editing === item.key;
               const blocker = item.activation_blocker || (!item.parent_on && `Turn on ${item.parent_label} first.`);
               const children = status.modules.filter(child => child.on && child.parent_label === item.label);
               return <li key={item.key} className="min-w-0 space-y-2 py-3">
@@ -104,7 +105,7 @@ export function CompanyModules({ companyId }: { companyId: number }) {
                     </p>}
                     {!status.practice_copy && !item.on && blocker && <p className="text-sm text-neutral-600">{blocker}</p>}
                   </div>
-                  {!status.practice_copy && (item.on || !blocker) && <Button type="button" variant="outline"
+                  {canManage && !status.practice_copy && (item.on || !blocker) && <Button type="button" variant="outline"
                     aria-label={`Turn ${item.on ? 'off' : 'on'} ${item.label}`} aria-expanded={open} disabled={saving}
                     onClick={() => { setEditing(open ? undefined : item.key); setError(undefined); setSaved(''); }}>
                     Turn {item.on ? 'off' : 'on'}
@@ -124,7 +125,8 @@ export function CompanyModules({ companyId }: { companyId: number }) {
                     </> : <>
                       {Object.entries(item.required_checks).map(([key, label]) =>
                         <Input key={key} name={key} label={label} required maxLength={500} />)}
-                      {item.key.startsWith('hr.') && <Input type="date" name="catch_up_from" label="Catch-up from (optional)"
+                      {item.key === 'hr.checklists' && <Input type="date" name="catch_up_from" label="Catch-up from (optional)"
+                        min={formatISO(subDays(parseISO(status.guam_today), 60), { representation: 'date' })}
                         max={status.guam_today} helperText="Choose a date within the last 60 Guam days." />}
                     </>}
                     {error && <Alert tone="error" role="alert">{error.message}</Alert>}

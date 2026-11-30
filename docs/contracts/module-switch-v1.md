@@ -20,5 +20,9 @@ Create switch-controlled notification events in the block and pass
 `module_switch_id: switch.id`. Dispatch rechecks that activation before
 authorizing a send. Legacy events can omit the ID.
 
-Use the caller's tenant context. If an existing write locks the company
-row, take that lock before the activation lock.
+Use the caller's tenant context. A writer that locks the company row must do
+so before taking `FOR SHARE` on the activation. A toggle takes the family
+advisory lock, then `FOR KEY SHARE` on the company row for the audit foreign
+key, then `FOR UPDATE` on the activation rows it may close. The company lock
+is compatible across families. Dispatch takes `FOR SHARE` on the activation
+in its pre-send transaction and releases it before calling the provider.

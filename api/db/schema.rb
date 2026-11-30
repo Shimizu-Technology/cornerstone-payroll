@@ -4453,7 +4453,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_11_30_130100) do
     t.index [ "batch_key" ], name: "index_portal_notification_deliveries_on_batch_key"
     t.index [ "company_id" ], name: "index_portal_notification_deliveries_on_company_id"
     t.index [ "deliver_after", "recipient_key" ], name: "idx_portal_notification_deliveries_due", where: "((status)::text = 'pending'::text)"
-    t.index [ "module_send_authorization_key" ], name: "idx_portal_notification_module_send", unique: true, where: "(module_send_authorization_key IS NOT NULL)"
+    t.index [ "module_send_authorization_key" ], name: "idx_portal_notification_module_send", unique: true, where: "((module_send_authorization_key IS NOT NULL) AND ((status)::text = 'pending'::text))"
     t.index [ "portal_notification_event_id", "channel", "recipient_key" ], name: "idx_portal_notification_deliveries_once", unique: true
     t.index [ "portal_notification_event_id" ], name: "idx_portal_notification_deliveries_event"
     t.index [ "user_id", "created_at" ], name: "index_portal_notification_deliveries_on_user_id_and_created_at"

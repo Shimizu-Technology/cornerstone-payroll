@@ -126,7 +126,19 @@ The 26 [promoted children](../api/db/migrate/support/m3_7_child_companies.rb) no
 
 The staff Modules endpoints use the route company's tenant scope. Work created under a module stores its activation ID. A composite foreign key prevents notification events from referencing another company's activation. Staff audit actors are user identities that can administer several companies.
 
-The system-scoped portal dispatcher rechecks the activation under a share lock before committing a send authorization. The delivery ledger keeps one reservation per recipient key and activation until the provider attempt finishes. If a worker exits before releasing a reservation, dispatch defers that recipient's affected batches. To recover, hold dispatch and verify the authorizing worker has stopped. Clear only the affected delivery's `module_send_authorization_key`, preserving its attempted payload and batch key so a retry uses the same provider idempotency key. A closed activation still skips on retry.
+The system-scoped portal dispatcher rechecks the activation under a share lock before committing a send authorization. The pending delivery ledger keeps one reservation per recipient key and activation until the provider attempt finishes. `Dispatcher::CLAIM_TIMEOUT` (10 minutes) lets another worker reclaim an ordinary stale claim. A pending reservation survives that timeout and continues to defer other batches for the same recipient and activation.
+
+To recover, hold dispatch and verify the authorizing worker has stopped. Run the detection query through a connection inside `TenantScope.as_system(reason: "Inspect stale module send reservations")` for a cross-company sweep. For one company, use `TenantScope.with_company(company_id)` and filter by that company. Use the same scope for the repair.
+
+```sql
+SELECT id, company_id, status, claimed_at
+FROM portal_notification_deliveries
+WHERE module_send_authorization_key IS NOT NULL
+  AND (status <> 'pending'
+       OR (status = 'pending' AND claimed_at < CURRENT_TIMESTAMP - INTERVAL '10 minutes'));
+```
+
+Clear only the confirmed delivery's `module_send_authorization_key`. Preserve its attempted payload and batch key so a retry uses the same provider idempotency key. A closed activation still skips on retry.
 
 ## HTTP controllers
 
@@ -151,6 +163,7 @@ Paths in this table are relative to `api/app/controllers/`. The base callbacks c
 | `api/v1/admin/client_profitability_controller.rb` | `system` for org profitability across clients. |
 | `api/v1/admin/companies_controller.rb` | `system` for authorized company administration, cloning and promotion. |
 | `api/v1/admin/company_assignments_controller.rb` | `system` for managing assignments and org audit. |
+| `api/v1/admin/company_module_switches_controller.rb` | `company` from the authorized route company. |
 | `api/v1/admin/departments_controller.rb` | `company` via base scope. |
 | `api/v1/admin/employee_bulk_imports_controller.rb` | `company` via base scope. |
 | `api/v1/admin/employee_change_requests_controller.rb` | `company` via base scope. |

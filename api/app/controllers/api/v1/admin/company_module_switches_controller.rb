@@ -4,8 +4,9 @@ module Api
   module V1
     module Admin
       class CompanyModuleSwitchesController < BaseController
+        skip_before_action :enforce_high_impact_role_policy!
         before_action :load_module_company!
-        before_action :require_module_access!
+        before_action :enforce_high_impact_role_policy!
 
         def show
           render_status
@@ -60,15 +61,28 @@ module Api
           skip_default_audit_log!
           response.headers["Cache-Control"] = "private, no-store"
           @module_company = Company.find_by(id: rls_company_id)
-          return if @module_company
+          unless @module_company
+            return render json: { error: "Company not found" }, status: :not_found
+          end
 
-          render json: { error: "Company not found" }, status: :not_found
-        end
+          return unless @module_company.test_workspace?
 
-        def require_module_access!
-          return if ModuleSwitch.allowed?(current_user, @module_company) && !Current.view_as_grant
+          unless TestWorkspaceAccessPolicy.allowed?(
+            user: current_user,
+            company: @module_company,
+            request_method: request.request_method,
+            capability: StaffRolePolicy.capability_for(controller_path: controller_path, action_name: action_name),
+            controller_path: controller_path,
+            action_name: action_name
+          )
+            return render json: { error: @module_company.demo? ? Company::DEMO_ACCESS_DENIED_MESSAGE : "Your test workspace access does not allow this action" }, status: :forbidden
+          end
 
-          render json: { error: "Staff administrator access required" }, status: :forbidden
+          return if @module_company.migration_rehearsal_status == "ready"
+
+          render json: {
+            error: "This test workspace is still being prepared. Try again after its verified copy is ready."
+          }, status: :conflict
         end
 
         def render_status

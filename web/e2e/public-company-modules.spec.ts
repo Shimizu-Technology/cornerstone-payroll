@@ -11,8 +11,13 @@ const profile = {
   history: [], catalog: [], editable_keys: [], locked_keys: [], offering_presets: {}, connected_source_active: false,
 };
 
-for (const width of [390, 1440]) {
-  test(`staff turns a client module on and off at ${width}px`, async ({ page }) => {
+for (const { width, role } of [
+  { width: 390, role: 'org_admin' },
+  { width: 1440, role: 'org_admin' },
+  { width: 1440, role: 'accountant' },
+]) {
+  const canManage = role === 'org_admin';
+  test(`${role} ${canManage ? 'toggles' : 'views'} a client module at ${width}px`, async ({ page }) => {
     await page.setViewportSize({ width, height: 850 });
     let module: CompanyModule = {
       key, label: 'Staff checklists', on: false, latest_id: null, parent_label: null, parent_on: true,
@@ -23,7 +28,11 @@ for (const width of [390, 1440]) {
       const path = new URL(request.url()).pathname;
       let body: unknown = { data: [], meta: { current_page: 1, total_pages: 1, total_count: 0 } };
       if (path.endsWith('/auth/me')) {
-        body = { user: { id: 2, email: 'admin@example.test', name: actor, role: 'org_admin', organization_id: 1, company_id: companyId } };
+        body = { user: {
+          id: 2, email: 'staff@example.test', name: actor, role, organization_id: 1, company_id: companyId,
+          capabilities: ['payroll_operations', ...(canManage ? ['manage_organization'] : [])],
+          company_capabilities: { [companyId]: ['manage_client_configuration'] },
+        } };
       } else if (path.endsWith('/companies')) {
         body = { companies: [{ id: companyId, name: 'Example Client', pay_frequency: 'biweekly', active: true, payroll_environment: 'live' }],
           current_company_id: companyId, can_switch_company: false };
@@ -32,6 +41,7 @@ for (const width of [390, 1440]) {
         body = profile;
       } else if (path.endsWith('/module_switches')) {
         if (request.method() === 'PATCH') {
+          expect(canManage).toBe(true);
           const input = request.postDataJSON();
           expect(input.key).toBe(key);
           expect(input.expected_id).toBe(module.latest_id);
@@ -45,7 +55,14 @@ for (const width of [390, 1440]) {
     });
 
     await page.goto(`/companies/${companyId}/operating-profile`);
+    if (!canManage) {
+      await expect(page.getByRole('heading', { name: 'Staff checklists' })).toBeVisible();
+      await expect(page.getByRole('button', { name: 'Turn on Staff checklists' })).toHaveCount(0);
+      return;
+    }
     await page.getByRole('button', { name: 'Turn on Staff checklists' }).click();
+    await expect(page.getByLabel('Catch-up from (optional)')).toHaveAttribute('min', '2026-10-03');
+    await expect(page.getByLabel('Catch-up from (optional)')).toHaveAttribute('max', '2026-12-02');
     await page.getByRole('button', { name: 'Confirm turn on' }).click();
     await expect(page.getByText('Staff checklists turned on.')).toBeVisible();
     await page.getByRole('button', { name: 'Turn off Staff checklists' }).click();

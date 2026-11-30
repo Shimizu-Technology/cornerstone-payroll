@@ -348,7 +348,9 @@ function ProfileForm({ data, companyId, reload }: { data: OperatingProfileRespon
             )}
           </fieldset>
         </form>
-        {auth?.isAdmin && <CompanyModules companyId={companyId} />}
+        {auth?.hasCapability('payroll_operations') && (
+          <CompanyModules companyId={companyId} canManage={auth.isAdmin && auth.hasCapability('manage_organization')} />
+        )}
         {profile.history.length > 0 && (
           <Card>
             <CardHeader><CardTitle>Version history</CardTitle></CardHeader>

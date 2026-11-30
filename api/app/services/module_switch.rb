@@ -73,8 +73,8 @@ module ModuleSwitch
     end
 
     def allowed?(actor, company)
-      actor&.organization_admin? && actor.payroll_access_allowed? && actor.can_access_company?(company.id) &&
-        StaffRolePolicy.allowed?(actor, :manage_client_configuration, company: company)
+      StaffRolePolicy.allowed?(actor, :manage_organization) &&
+        actor.payroll_access_allowed? && actor.can_access_company?(company.id)
     end
 
     def turn_on!(company, key, actor:, expected_id:, checks: {}, catch_up_from: nil)
@@ -137,6 +137,9 @@ module ModuleSwitch
           lock_name = connection.quote("module-switch:#{company.id}:#{PARENTS.fetch(key, key)}")
           connection.execute("SELECT pg_advisory_xact_lock(hashtextextended(#{lock_name}, 0))")
         end
+        # Acquire the company FK lock before the activation, in the same
+        # order as business writers that lock the company before with_open!.
+        Company.lock("FOR KEY SHARE").find(company.id)
         latest = history.order(id: :desc).lock.first
         unless latest&.id == expected_id && (latest&.open? || false) == currently_on
           raise Conflict, "This module changed. Reload its status and try again."

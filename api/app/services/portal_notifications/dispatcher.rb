@@ -358,8 +358,12 @@ module PortalNotifications
       false
     ensure
       if (authorization = prepared&.fetch(:authorization))
-        PortalNotificationDelivery.where(id: authorization.fetch(:id), module_send_authorization_key: authorization.fetch(:key))
+        cleared = owned_scope([ authorization.fetch(:id) ]).where(module_send_authorization_key: authorization.fetch(:key))
           .update_all(module_send_authorization_key: nil)
+        if cleared.positive?
+          Rails.logger.warn({ event: "portal_notification.module_send_reservation_released_by_ensure",
+                              delivery_id: authorization.fetch(:id) }.to_json)
+        end
       end
     end
 
@@ -431,6 +435,8 @@ module PortalNotifications
           # Another batch for this recipient is in flight. This claim consumed
           # no provider attempt, and any earlier attempted payload stays intact.
           owned_scope(kept_ids).update_all([ "attempts = attempts - 1, claimed_at = NULL, claimed_by = NULL, updated_at = ?", now ])
+          Rails.logger.warn({ event: "portal_notification.module_send_deferred", company_id: first.company_id,
+                              module_switch_id: first.event.module_switch_id, delivery_count: kept_ids.size }.to_json)
           return nil
         end
 
@@ -532,7 +538,8 @@ module PortalNotifications
 
     def complete!(group, **attributes)
       owned_scope(group[:ids]).update_all(
-        attributes.merge(attempted_payload: nil, claimed_at: nil, claimed_by: nil, next_attempt_at: nil, last_error_class: nil, completed_at: now, updated_at: now))
+        attributes.merge(attempted_payload: nil, claimed_at: nil, claimed_by: nil, next_attempt_at: nil,
+          module_send_authorization_key: nil, last_error_class: nil, completed_at: now, updated_at: now))
     end
 
     # Only the error class is kept or logged: provider messages can echo
@@ -542,12 +549,12 @@ module PortalNotifications
         if row.attempts >= MAX_ATTEMPTS
           owned_scope([ row.id ]).update_all(
             status: "failed", attempted_payload: nil, claimed_at: nil, claimed_by: nil, next_attempt_at: nil,
-            last_error_class: error.class.name, completed_at: now, updated_at: now
+            module_send_authorization_key: nil, last_error_class: error.class.name, completed_at: now, updated_at: now
           )
         else
           owned_scope([ row.id ]).update_all(
             claimed_at: nil, claimed_by: nil, next_attempt_at: now + RETRY_BACKOFF.fetch(row.attempts - 1),
-            last_error_class: error.class.name, updated_at: now
+            module_send_authorization_key: nil, last_error_class: error.class.name, updated_at: now
           )
         end
       end

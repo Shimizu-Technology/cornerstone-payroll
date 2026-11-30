@@ -142,8 +142,33 @@ RSpec.describe "Module switch concurrency", :postgres_concurrency, :portal_notif
     2.times { release << true }
   end
 
+  it "waits for a company-first writer before taking the activation lock" do
+    locked, write, closing = Array.new(3) { Queue.new }
+    writer = worker do
+      Company.transaction do
+        company = Company.lock.find(@company.id)
+        locked << pg_pid
+        pop(write)
+        ModuleSwitch.with_open!(company, key) { |activation| record_event("company-first", activation_id: activation.id).id }
+      end
+    end
+
+    holder = pop(locked)
+    closer = worker { closing << pg_pid; turn_off }
+    wait_until_blocked(pop(closing), holder)
+    write << true
+
+    event_id = outcome(writer)
+    expect(outcome(closer)).not_to be_open
+    in_company do
+      expect(PortalNotificationEvent.find(event_id).module_switch_id).to eq(@activation.id)
+    end
+  ensure
+    write << true
+  end
+
   it "allows only one already-authorized send across a fresh batch and a due retry" do
-    authorized, release = Queue.new, Queue.new
+    preparing, commit, authorized, release, closing = Array.new(5) { Queue.new }
     with_portal_email do
       in_company do
         retry_event = record_event("retry", occurred_at: now - 10.minutes)
@@ -155,6 +180,17 @@ RSpec.describe "Module switch concurrency", :postgres_concurrency, :portal_notif
         @fresh = record_event("fresh").deliveries.sole
       end
 
+      allow_any_instance_of(PortalNotifications::Dispatcher).to receive(:reserve_module_send).and_wrap_original do |method, row|
+        if row.id == @fresh.id
+          reservation = method.call(row)
+          preparing << pg_pid
+          pop(commit)
+          reservation
+        else
+          preparing << pg_pid
+          method.call(row)
+        end
+      end
       allow(PortalNotifications::Transport).to receive(:deliver) do |payload, idempotency_key:|
         authorized << [ payload.fetch(:to), idempotency_key ]
         pop(release)
@@ -162,6 +198,18 @@ RSpec.describe "Module switch concurrency", :postgres_concurrency, :portal_notif
       end
 
       first = worker { dispatch }
+      first_pid = pop(preparing)
+      second = worker { dispatch(now + 4.minutes) }
+      second_pid = pop(preparing)
+      wait_until_blocked(second_pid, first_pid)
+      closer = worker { closing << pg_pid; turn_off }
+      wait_until_blocked(pop(closing), first_pid)
+
+      # The closer holds the company FK lock while waiting on these workers.
+      # A toggle in another family must still be able to commit.
+      other_family = worker { ModuleSwitch.turn_on!(@company, "hr.w4_summary", actor: @actor, expected_id: nil) }
+      expect(outcome(other_family)).to be_open
+      commit << true
       address, fresh_batch = pop(authorized)
       expect(address).to eq(@recipient.email)
       expect(fresh_batch).not_to eq(@retry_row.batch_key)
@@ -169,11 +217,10 @@ RSpec.describe "Module switch concurrency", :postgres_concurrency, :portal_notif
         expect(@fresh.reload.module_send_authorization_key).to be_present
       end
 
-      second = worker { dispatch(now + 4.minutes) }
       expect(outcome(second)).to eq(0)
+      expect(outcome(closer)).not_to be_open
       in_company do
         expect(@retry_row.reload).to have_attributes(status: "pending", attempts: 1, claimed_by: nil)
-        turn_off
       end
       release << true
       expect(outcome(first)).to eq(1)
@@ -185,6 +232,7 @@ RSpec.describe "Module switch concurrency", :postgres_concurrency, :portal_notif
         expect(@retry_row.reload).to have_attributes(status: "skipped", skip_reason: "module_switched_off")
       end
     ensure
+      commit << true
       release << true
     end
   end

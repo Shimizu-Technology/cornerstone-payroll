@@ -35,7 +35,7 @@ class CreateCompanyModuleSwitches < ActiveRecord::Migration[8.1]
     execute <<~SQL
       CREATE OR REPLACE FUNCTION protect_company_module_switch() RETURNS trigger AS $$
       BEGIN
-        IF TG_OP = 'DELETE' THEN
+        IF TG_OP IN ('DELETE', 'TRUNCATE') THEN
           RAISE EXCEPTION 'Company module switch history must be retained' USING ERRCODE = 'check_violation';
         END IF;
         IF OLD.turned_off_at IS NOT NULL OR NEW.turned_off_at IS NULL
@@ -51,6 +51,10 @@ class CreateCompanyModuleSwitches < ActiveRecord::Migration[8.1]
       DROP TRIGGER IF EXISTS company_module_switches_close_once ON company_module_switches;
       CREATE TRIGGER company_module_switches_close_once BEFORE UPDATE OR DELETE ON company_module_switches
       FOR EACH ROW EXECUTE FUNCTION protect_company_module_switch();
+
+      DROP TRIGGER IF EXISTS company_module_switches_no_truncate ON company_module_switches;
+      CREATE TRIGGER company_module_switches_no_truncate BEFORE TRUNCATE ON company_module_switches
+      FOR EACH STATEMENT EXECUTE FUNCTION protect_company_module_switch();
     SQL
     add_column :portal_notification_events, :module_switch_id, :bigint
     add_foreign_key :portal_notification_events, :company_module_switches,
@@ -72,6 +76,6 @@ class CreateCompanyModuleSwitches < ActiveRecord::Migration[8.1]
     remove_foreign_key :portal_notification_events, name: "fk_portal_notification_events_module_switch"
     remove_column :portal_notification_events, :module_switch_id
     drop_table :company_module_switches
-    execute "DROP FUNCTION protect_company_module_switch()"
+    execute "DROP FUNCTION IF EXISTS protect_company_module_switch()"
   end
 end

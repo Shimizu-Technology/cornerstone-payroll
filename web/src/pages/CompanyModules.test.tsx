@@ -29,7 +29,7 @@ describe('CompanyModules', () => {
     vi.mocked(moduleSwitchesApi.get).mockResolvedValue(defaultStatus);
     vi.mocked(moduleSwitchesApi.update).mockResolvedValue({ ...defaultStatus, modules: [on] });
     const user = userEvent.setup();
-    render(<CompanyModules companyId={7} />);
+    render(<CompanyModules companyId={7} canManage />);
     await user.click(await screen.findByRole('button', { name: 'Turn on Staff checklists' }));
     await user.click(screen.getByRole('button', { name: 'Confirm turn on' }));
 
@@ -47,7 +47,7 @@ describe('CompanyModules', () => {
       .mockResolvedValueOnce(defaultStatus);
     vi.mocked(moduleSwitchesApi.update).mockRejectedValue(new ApiError('This module changed.', 409));
     const user = userEvent.setup();
-    render(<CompanyModules companyId={7} />);
+    render(<CompanyModules companyId={7} canManage />);
     await user.click(await screen.findByRole('button', { name: 'Turn off Staff checklists' }));
     const form = within(screen.getByRole('form', { name: 'Turn off Staff checklists' }));
     expect(form.getByText('Also turns off Client checklists.')).toBeTruthy();
@@ -63,8 +63,22 @@ describe('CompanyModules', () => {
 
   it('renders practice modules off without toggle controls', async () => {
     vi.mocked(moduleSwitchesApi.get).mockResolvedValue({ ...defaultStatus, practice_copy: true });
-    render(<CompanyModules companyId={7} />);
+    render(<CompanyModules companyId={7} canManage />);
     expect(await screen.findByText('Modules are off in practice copies.')).toBeTruthy();
     expect(screen.queryByRole('button', { name: 'Turn on Staff checklists' })).toBeNull();
+  });
+
+  it('offers catch-up only for the task-seeding module and bounds the date in Guam', async () => {
+    const child = { ...off, key: 'hr.checklists.client_view', label: 'Client checklists', parent_label: 'Staff checklists' };
+    vi.mocked(moduleSwitchesApi.get).mockResolvedValue({ ...defaultStatus, modules: [off, child] });
+    const user = userEvent.setup();
+    render(<CompanyModules companyId={7} canManage />);
+
+    await user.click(await screen.findByRole('button', { name: 'Turn on Client checklists' }));
+    expect(screen.queryByLabelText('Catch-up from (optional)')).toBeNull();
+    await user.click(screen.getByRole('button', { name: 'Turn on Staff checklists' }));
+    const catchUp = screen.getByLabelText('Catch-up from (optional)');
+    expect(catchUp.getAttribute('min')).toBe('2026-10-03');
+    expect(catchUp.getAttribute('max')).toBe('2026-12-02');
   });
 });

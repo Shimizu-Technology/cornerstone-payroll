@@ -15,9 +15,18 @@ RSpec.describe CreateCompanyModuleSwitches do
         described_class.new.down
         described_class.new.up
 
+        expect(DatabaseIntegrity.verify!(connection)).to be(true)
         expect(RlsDatabase.table_status(connection).find { |row| row.fetch("table") == "company_module_switches" })
           .to include("policy" => true, "enabled" => enforced, "forced" => enforced)
       end
     end
+  end
+
+  it "rejects truncation of module activation history" do
+    expect do
+      ApplicationRecord.transaction(requires_new: true) do
+        ApplicationRecord.with_connection { |connection| connection.execute("TRUNCATE company_module_switches CASCADE") }
+      end
+    end.to raise_error(ActiveRecord::StatementInvalid, /Company module switch history must be retained/)
   end
 end

@@ -14,7 +14,9 @@ class IndexModuleNotificationAuthorizations < ActiveRecord::Migration[8.1]
       if connection.indexes(table).any? { |index| index.name == name && !index.valid? }
         remove_index table, name: name, algorithm: :concurrently
       end
-      add_index table, column, unique: unique, where: "#{column} IS NOT NULL",
+      predicate = "#{column} IS NOT NULL"
+      predicate += " AND status = 'pending'" if table == :portal_notification_deliveries
+      add_index table, column, unique: unique, where: predicate,
         name: name, algorithm: :concurrently, if_not_exists: true
     end
     validate_foreign_key :portal_notification_events, name: "fk_portal_notification_events_module_switch"
@@ -23,8 +25,11 @@ class IndexModuleNotificationAuthorizations < ActiveRecord::Migration[8.1]
   end
 
   def down
+    execute "SET lock_timeout = '5s'"
     INDEXES.each do |table, (_column, name, _unique)|
       remove_index table, name: name, algorithm: :concurrently, if_exists: true
     end
+  ensure
+    execute "RESET lock_timeout"
   end
 end
