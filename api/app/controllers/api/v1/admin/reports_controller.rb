@@ -4,6 +4,8 @@ module Api
   module V1
     module Admin
       class ReportsController < BaseController
+        include RecentVerification
+
         class FilingValidationError < ArgumentError; end
         DEFAULT_REPORT_ERROR_MESSAGE = "We couldn't prepare this report. Try again or contact support."
 
@@ -359,7 +361,7 @@ module Api
           determination = FederalDepositScheduleDetermination.for_company_year(
             company: current_company, year: federal_determination_year
           )
-          render json: { determination: determination&.staff_payload }
+          render json: { determination: determination&.staff_payload(actor: current_user) }
         rescue ReportValidationError => e
           render_report_argument_error(e)
         end
@@ -383,7 +385,7 @@ module Api
             row.update!(evidence.to_h.merge(last_edited_by: current_user, reviewed_by: nil, reviewed_at: nil))
             row
           end
-          render json: { determination: determination.staff_payload }
+          render json: { determination: determination.staff_payload(actor: current_user) }
         rescue ReportValidationError => e
           render_report_argument_error(e)
         rescue ActiveRecord::RecordInvalid => e
@@ -391,18 +393,35 @@ module Api
         end
 
         def confirm_federal_deposit_schedule_determination
-          year = federal_determination_year
-          determination = current_company.with_lock do
-            revalidate_current_company_write_access!(capability: :manage_client_administration)
+          record_deposit_schedule_review do |row|
             unless StaffRolePolicy.allowed?(current_user.reload, :manage_client_administration)
               raise CompanyWriteAccessChanged
             end
 
+            row.confirm!(reviewer: current_user, version: params[:lock_version], override_reason: params[:override_reason])
+          end
+        end
+
+        def second_review_federal_deposit_schedule_determination
+          record_deposit_schedule_review do |row|
+            row.second_review!(reviewer: current_user, version: params[:lock_version])
+          end
+        end
+
+        private def record_deposit_schedule_review
+          if impersonated_session?
+            return render json: { error: "Exit Sign in as before reviewing deposit evidence" }, status: :forbidden
+          end
+
+          year = federal_determination_year
+          determination = current_company.with_lock do
+            revalidate_current_company_write_access!(capability: :manage_client_administration)
+
             row = FederalDepositScheduleDetermination.find_by!(company: current_company, tax_year: year)
-            row.confirm!(reviewer: current_user, version: params[:lock_version])
+            yield row
             row
           end
-          render json: { determination: determination.staff_payload }
+          render json: { determination: determination.staff_payload(actor: current_user) }
         rescue ActiveRecord::RecordNotFound
           render json: { error: "Save the deposit evidence before confirming" }, status: :not_found
         rescue ReportValidationError => e
