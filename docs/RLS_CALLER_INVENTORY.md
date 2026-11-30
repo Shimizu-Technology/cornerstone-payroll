@@ -2,7 +2,7 @@
 
 [Build plan, §2.1 and PR M3-7](MILESTONE_3_FOUNDATIONS_BUILD_PLAN_2026-11-22.md#21-postgres-rls-safely-with-rails--neon)
 
-Cornerstone Payroll staff and client users operate on behalf of companies. Employee and AIRE callers use verified links or source credentials. Organization finance, identity and queue infrastructure retain their existing authorization paths. The primary schema has 200 classified tables: 134 directly protected, 10 protected through parent FKs, 37 exempt and 19 global. This includes the 26 tables promoted in #541, the four Milestone 3 tables, employee notes and payroll history review items. The classification test checks the live schema against [the registry](../api/lib/rls_tables.rb).
+Cornerstone Payroll staff and client users operate on behalf of companies. Employee and AIRE callers use verified links or source credentials. Organization finance, identity and queue infrastructure retain their existing authorization paths. The primary schema has 223 classified tables: 152 directly protected, 10 protected through parent FKs, 39 exempt and 22 global. This includes the 26 tables promoted in #541, the four Milestone 3 tables, employee notes and payroll history review items. The classification test checks the live schema against [the registry](../api/lib/rls_tables.rb).
 
 `company` uses a company selected through the existing authorization or trusted job payload. `system` is explicit cross-company access for a listed purpose. Review the application’s existing authorization and query predicates when adding a system caller. `exempt_tables_only` covers identity, organization, finance or infrastructure reads without tenant policies.
 
@@ -10,7 +10,7 @@ Cornerstone Payroll staff and client users operate on behalf of companies. Emplo
 
 1. Confirm direct connection capacity for both web and worker and allow headroom for advisory-lock connections, maintenance and other apps. Set the primary pool budget per process using existing `DB_POOL_MAX` or `RAILS_MAX_THREADS`. The primary pool uses the new direct URL. Queue, cache and cable keep their current URLs.
 2. Use the direct `MIGRATION_DATABASE_URL` as the migration owner. On a fresh environment, run the Rails migrations first: they create `payroll_employee_login_link_decision`, which the script grants. In a lead-controlled `psql` session, run [`db/rls_runtime_role.sql`](../api/db/rls_runtime_role.sql) with `ON_ERROR_STOP` enabled. Set the password at the prompt. Create the role through SQL so it receives only the declared privileges. Keep the owner connection separate and ensure `payroll_app` neither owns the schema/tables nor inherits the owner role.
-3. From `api/`, run `RLS_CONTEXT_GUARD_MODE=off bundle exec rails rls:install` with the direct migration-owner URL available as `MIGRATION_DATABASE_URL`; never run it over the runtime or pooled connection. Run this during low traffic. The installer takes table locks with a three-second lock timeout. The installer commits each table’s policies separately so previously staged tables release their locks promptly. It also creates `rls_admin.rls_kill_switch` with SELECT-only runtime privileges. Existing deployments require this explicit command. Fresh Rails schema loads stage policies automatically. Check `bundle exec rails rls:status` for 144 tables with staged policies and both enforcement flags false.
+3. From `api/`, run `RLS_CONTEXT_GUARD_MODE=off bundle exec rails rls:install` with the direct migration-owner URL available as `MIGRATION_DATABASE_URL`; never run it over the runtime or pooled connection. Run this during low traffic. The installer takes table locks with a three-second lock timeout. The installer commits each table’s policies separately so previously staged tables release their locks promptly. It also creates `rls_admin.rls_kill_switch` with SELECT-only runtime privileges. Existing deployments require this explicit command. Fresh Rails schema loads stage policies automatically. Check `bundle exec rails rls:status` for 162 tables with staged policies and both enforcement flags false.
 4. On **both web and worker**, add `RLS_DATABASE_URL` containing a direct PostgreSQL URL for `payroll_app` on the same primary database. Keep the existing pooled `DATABASE_URL` and owner-only migration credentials. Set `RLS_CONTEXT_GUARD_MODE=log` in production and `raise` in the configured staging rehearsal. Leave `RLS_EXPECT_ENFORCED` unset in step 2. Restart the processes and check the runtime role, guard and policies with `rls:status` and production readiness. Boot verifies the runtime role and kill-switch grants when the guard is enabled.
 5. Process one full pay cycle and collect warnings from both processes. Filter for `rls_missing_context` and `rls_unclassified_sql`. Export the application JSON-lines messages and feed them to `bundle exec rails rls:shadow_report < exported.log` from `api/`. It groups by event, call site and sorted table names. The event contains application stack frames, process role and request ID when available. SQL text and bind values stay out of the event. Step 3 needs a full warning-free cycle and its own enforcement window.
 
@@ -122,6 +122,24 @@ The schema audit reconciled every nullable `company_id` against the expand migra
 
 The 26 [promoted children](../api/db/migrate/support/m3_7_child_companies.rb) no longer allow NULL. The contract migration requires `company_id` after the backfill. The global reference and framework tables in the registry carry no `company_id`. The parent-protected tables derive ownership from their declared relationships.
 
+## Module switch callers
+
+The staff Modules endpoints use the route company's tenant scope. Work created under a module stores its activation ID. A composite foreign key prevents notification events from referencing another company's activation. Staff audit actors are user identities that can administer several companies.
+
+The system-scoped portal dispatcher rechecks the activation under a share lock before committing a send authorization. The pending delivery ledger keeps one reservation per recipient key and activation until the provider attempt finishes. `Dispatcher::CLAIM_TIMEOUT` (10 minutes) lets another worker reclaim an ordinary stale claim. A pending reservation survives that timeout and continues to defer other batches for the same recipient and activation.
+
+To recover, hold dispatch and verify the authorizing worker has stopped. Run the detection query through a connection inside `TenantScope.as_system(reason: "Inspect stale module send reservations")` for a cross-company sweep. For one company, use `TenantScope.with_company(company_id)` and filter by that company. Use the same scope for the repair.
+
+```sql
+SELECT id, company_id, status, claimed_at
+FROM portal_notification_deliveries
+WHERE module_send_authorization_key IS NOT NULL
+  AND (status <> 'pending'
+       OR (status = 'pending' AND claimed_at < CURRENT_TIMESTAMP - INTERVAL '10 minutes'));
+```
+
+Clear only the confirmed delivery's `module_send_authorization_key`. Preserve its attempted payload and batch key so a retry uses the same provider idempotency key. A closed activation still skips on retry.
+
 ## HTTP controllers
 
 Paths in this table are relative to `api/app/controllers/`. The base callbacks cover record lookups, the action, serializers, audit callbacks and action-level exception handlers. The portal failure audit uses a narrow system block because it can run before authentication or after a company scope has closed. Streamed CSV exports open a system scope for each authorized batch. Clerk authentication and MFA run before business scoping. An accepted invitation checks MFA against the locked Payroll user before the system-scoped binding write. MFA denial is an organization security audit written in system mode without opening company scope.
@@ -145,6 +163,7 @@ Paths in this table are relative to `api/app/controllers/`. The base callbacks c
 | `api/v1/admin/client_profitability_controller.rb` | `system` for org profitability across clients. |
 | `api/v1/admin/companies_controller.rb` | `system` for authorized company administration, cloning and promotion. |
 | `api/v1/admin/company_assignments_controller.rb` | `system` for managing assignments and org audit. |
+| `api/v1/admin/company_module_switches_controller.rb` | `company` from the authorized route company. |
 | `api/v1/admin/departments_controller.rb` | `company` via base scope. |
 | `api/v1/admin/employee_bulk_imports_controller.rb` | `company` via base scope. |
 | `api/v1/admin/employee_change_requests_controller.rb` | `company` via base scope. |

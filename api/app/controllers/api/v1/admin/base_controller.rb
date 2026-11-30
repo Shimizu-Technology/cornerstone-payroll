@@ -177,7 +177,7 @@ module Api
           # Company routes identify their resource independently of the header.
           target_id = if controller_path == "api/v1/admin/companies"
             params[:id]
-          elsif controller_path == "api/v1/admin/client_operating_profiles"
+          elsif controller_path.in?(%w[api/v1/admin/client_operating_profiles api/v1/admin/company_module_switches])
             params[:company_id]
           elsif controller_path == "api/v1/admin/employee_contact_hygiene" && params[:company_id].present?
             params[:company_id]

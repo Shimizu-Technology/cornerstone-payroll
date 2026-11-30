@@ -1,0 +1,103 @@
+# frozen_string_literal: true
+
+require "rails_helper"
+
+RSpec.describe "Payroll with the module switches off", :portal_notifications do
+  include ActiveSupport::Testing::TimeHelpers
+
+  let(:company) { create(:company, demo: demo_company, auto_create_fit_check: false) }
+  let(:actor) { create(:user, company: company) }
+  let(:employee) { create(:employee, company: company, pay_rate: 25, pay_frequency: "biweekly", allowances: 0) }
+  let(:period) { create(:pay_period, :calculated, company: company) }
+
+  def run_payroll
+    payroll = PayPeriod.find(period.id)
+    item = payroll.payroll_items.build(employee: employee, employment_type: "hourly", pay_rate: 25, hours_worked: 60)
+    PayrollCalculator.for(employee, item).calculate
+    item.save!
+    lifecycle = PayPeriodLifecycleService.new(pay_period: payroll, actor: actor)
+    lifecycle.approve!
+    expect(payroll.reload).to be_approved
+    lifecycle.commit!
+    expect(payroll.reload).to be_committed
+
+    packet = QuarterlyCompliancePacketBuilder.new(company, 2024, 1).generate
+    final_record = PayrollFinalRecordService.new(pay_period: payroll).call
+    {
+      pay: item.reload.attributes.slice("gross_pay", "net_pay", "withholding_tax", "social_security_tax", "medicare_tax", "check_number"),
+      company_features: CompanyFeatures.for(company.reload, on: payroll.pay_date).profile.attributes,
+      liability_postings: PayrollLiabilityEntry.joins(:payroll_liability_posting)
+        .where(payroll_liability_postings: { pay_period_id: payroll.id }).order(:component_key)
+        .pluck(:component_key, :amount),
+      final_record: final_record.slice(:journal, :ytd_reconciliation),
+      form_941: Form941GuAggregator.new(company, 2024, 1, include_historical: false).generate.fetch(:lines),
+      w1: packet.fetch(:w1).slice(:daily_liabilities, :monthly_liabilities, :total_guam_withholding),
+      w2gu: W2GuAggregator.new(company, 2024, include_historical: false).generate.fetch(:employees),
+      form_1099: Form1099NecAggregator.new(company, 2024).generate.slice(:all_contractors, :totals),
+      legacy_notifications: PortalNotificationEvent.where(company: company, subject: payroll).order(:event_type, :category)
+        .pluck(:event_type, :category, :recipient_status, :module_switch_id)
+    }
+  end
+
+  [ false, true ].each do |demo|
+    context "with demo mode #{demo}" do
+      let(:demo_company) { demo }
+
+      it "preserves calculation, approval, commit, postings, filings and notification ledger with closed history (demo=#{demo})" do
+        travel_to(Time.utc(2024, 1, 20, 2)) do
+          create(:tax_table)
+          create(:information_return_threshold, tax_year: 2024)
+          create(:non_employee_check, company: company, check_type: "contractor", payable_to: "Example Vendor",
+            payment_date: Date.new(2024, 1, 10), amount: 900, printed_at: Time.current)
+          period
+          employee
+          actor
+          create(:user, :with_client_assignment, company: company, role: "client") unless demo
+
+          baseline = nil
+          with_portal_email do
+            CompanyModuleSwitch.transaction(requires_new: true) do
+              baseline = run_payroll
+              raise ActiveRecord::Rollback
+            end
+
+            activations = ModuleSwitch::KEYS.excluding("hr.pto_handoff").map do |key|
+              checks = ModuleSwitch::CHECKS.fetch(key, {}).transform_values { "Verified fixture" }
+              ModuleSwitch.turn_on!(company, key, actor: actor, expected_id: nil, checks: checks)
+            end
+            # PTO support is later. Insert a historical row to include its storage
+            # in the off-state comparison without enabling any payroll PTO behavior.
+            activations << CompanyModuleSwitch.create!(company: company, key: "hr.pto_handoff", turned_on_at: Time.current, turned_on_by: actor)
+            activations.reverse_each do |switch|
+              ModuleSwitch.turn_off!(company, switch.key, actor: actor, expected_id: switch.id, reason: "Pause rollout")
+            end
+
+            expect(CompanyModuleSwitch.where(company: company).count).to eq(ModuleSwitch::KEYS.size)
+            expect(ModuleSwitch::KEYS.none? { |key| ModuleSwitch.on?(company, key) }).to be(true)
+            expect(baseline.fetch(:liability_postings)).not_to be_empty
+            expect(baseline.fetch(:legacy_notifications)).not_to be_empty
+            expect(baseline.dig(:form_1099, :all_contractors)).not_to be_empty
+            expect(run_payroll).to eq(baseline)
+          end
+        end
+      end
+    end
+  end
+
+  it "keeps switch logic outside the protected payroll and filing services" do
+    models = %w[pay_period payroll_item annual_tax_config filing_status_config tax_bracket]
+    services = %w[
+      payroll_calculator hourly_payroll_calculator salary_payroll_calculator contractor_payroll_calculator
+      guam_tax_calculator guam_tax_calculator_v2 check_generator pay_period_lifecycle_service
+      payroll_liability_posting_service issue_corrective_paycheck_service employee_year_fica_context
+      payroll_final_record_service form_941_gu_aggregator quarterly_compliance_packet_builder
+      w2_gu_aggregator form_1099_nec_aggregator
+    ]
+    { models: models, services: services }.each do |folder, names|
+      names.each do |name|
+        path = Rails.root.join("app", folder.to_s, "#{name}.rb")
+        expect(path.read).not_to match(/ModuleSwitch|company_module_switches|module_switch_id/), path.to_s
+      end
+    end
+  end
+end

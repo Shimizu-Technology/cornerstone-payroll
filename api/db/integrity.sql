@@ -1398,3 +1398,27 @@ CREATE TRIGGER pay_period_verification_acknowledgements_append_only BEFORE UPDAT
 DROP TRIGGER IF EXISTS pay_period_verification_acknowledgements_no_truncate ON pay_period_verification_acknowledgements;
 CREATE TRIGGER pay_period_verification_acknowledgements_no_truncate BEFORE TRUNCATE ON pay_period_verification_acknowledgements
   FOR EACH STATEMENT EXECUTE FUNCTION reject_pay_period_verification_acknowledgement_mutation();
+
+-- 20261130130000_create_company_module_switches.rb
+CREATE OR REPLACE FUNCTION protect_company_module_switch() RETURNS trigger AS $$
+BEGIN
+  IF TG_OP IN ('DELETE', 'TRUNCATE') THEN
+    RAISE EXCEPTION 'Company module switch history must be retained' USING ERRCODE = 'check_violation';
+  END IF;
+  IF OLD.turned_off_at IS NOT NULL OR NEW.turned_off_at IS NULL
+    OR (to_jsonb(NEW) - ARRAY['turned_off_at', 'turned_off_by_id', 'off_reason'])
+       IS DISTINCT FROM (to_jsonb(OLD) - ARRAY['turned_off_at', 'turned_off_by_id', 'off_reason'])
+  THEN
+    RAISE EXCEPTION 'A module activation can only be closed once' USING ERRCODE = 'check_violation';
+  END IF;
+  RETURN NEW;
+END;
+$$ LANGUAGE plpgsql;
+
+DROP TRIGGER IF EXISTS company_module_switches_close_once ON company_module_switches;
+CREATE TRIGGER company_module_switches_close_once BEFORE UPDATE OR DELETE ON company_module_switches
+FOR EACH ROW EXECUTE FUNCTION protect_company_module_switch();
+
+DROP TRIGGER IF EXISTS company_module_switches_no_truncate ON company_module_switches;
+CREATE TRIGGER company_module_switches_no_truncate BEFORE TRUNCATE ON company_module_switches
+FOR EACH STATEMENT EXECUTE FUNCTION protect_company_module_switch();

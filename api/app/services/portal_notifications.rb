@@ -290,7 +290,7 @@ module PortalNotifications
 
     # Repeating an event (a retried request, a replayed job) returns the saved
     # event instead of creating more alerts.
-    def record!(event_type:, company:, actor:, subject:, dedupe_key:, metadata: {}, occurred_at: Time.current, w2_posting_availability: {})
+    def record!(event_type:, company:, actor:, subject:, dedupe_key:, metadata: {}, occurred_at: Time.current, w2_posting_availability: {}, module_switch_id: nil)
       # Practice copies never notify. A demo company notifies like a client,
       # but only allow-listed recipients (DemoOutbound) are ever sent to.
       return if company.nil? || company.practice_copy?
@@ -312,7 +312,8 @@ module PortalNotifications
       event = PortalNotificationEvent.new(
         organization_id: company.organization_id, company: company, actor: actor,
         event_type: event_type, category: category,
-        subject: subject, dedupe_key: dedupe_key, metadata: metadata, occurred_at: occurred_at || Time.current
+        subject: subject, dedupe_key: dedupe_key, metadata: metadata, occurred_at: occurred_at || Time.current,
+        module_switch_id: module_switch_id
       )
       targets, event.recipient_status = Recipients.resolve(event, now: event.occurred_at, w2_posting_availability: w2_posting_availability)
       begin

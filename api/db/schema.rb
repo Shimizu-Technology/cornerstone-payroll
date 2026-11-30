@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_11_29_120000) do
+ActiveRecord::Schema[8.1].define(version: 2026_11_30_130100) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "btree_gist"
   enable_extension "pg_catalog.plpgsql"
@@ -781,6 +781,26 @@ ActiveRecord::Schema[8.1].define(version: 2026_11_29_120000) do
     t.index [ "company_id", "name" ], name: "index_company_job_roles_on_company_id_and_name", unique: true
     t.index [ "company_id" ], name: "index_company_job_roles_on_company_id"
     t.index [ "id", "company_id" ], name: "index_company_job_roles_on_id_and_company_id", unique: true
+  end
+
+  create_table "company_module_switches", force: :cascade do |t|
+    t.bigint "company_id", null: false
+    t.string "key", null: false
+    t.datetime "turned_on_at", null: false
+    t.bigint "turned_on_by_id", null: false
+    t.date "catch_up_from"
+    t.jsonb "checks", default: [], null: false
+    t.datetime "turned_off_at"
+    t.bigint "turned_off_by_id"
+    t.text "off_reason"
+    t.index [ "company_id", "key", "id" ], name: "idx_company_module_switches_history"
+    t.index [ "company_id", "key" ], name: "idx_company_module_switches_open", unique: true, where: "(turned_off_at IS NULL)"
+    t.index [ "id", "company_id" ], name: "index_company_module_switches_on_id_and_company_id", unique: true
+    t.index [ "turned_off_by_id" ], name: "index_company_module_switches_on_turned_off_by_id"
+    t.index [ "turned_on_by_id" ], name: "index_company_module_switches_on_turned_on_by_id"
+    t.check_constraint "jsonb_typeof(checks) = 'array'::text", name: "company_module_switches_checks_array"
+    t.check_constraint "key::text = ANY (ARRAY['hr.checklists'::character varying, 'hr.checklists.client_view'::character varying, 'hr.i9_dates'::character varying, 'hr.new_hire_report'::character varying, 'hr.policies'::character varying, 'hr.credentials'::character varying, 'hr.final_pay_proof'::character varying, 'hr.w4_summary'::character varying, 'hr.pto_handoff'::character varying, 'payroll.remittance_estimates'::character varying, 'payroll.remittance_recording'::character varying, 'payroll.remittance_tax_dates'::character varying, 'payroll.remittance_client_view'::character varying, 'payroll.remittance_queue'::character varying]::text[])", name: "company_module_switches_key_check"
+    t.check_constraint "turned_off_at IS NULL AND turned_off_by_id IS NULL AND off_reason IS NULL OR turned_off_at IS NOT NULL AND turned_off_at >= turned_on_at AND turned_off_by_id IS NOT NULL AND off_reason IS NOT NULL AND btrim(off_reason) <> ''::text", name: "company_module_switches_close_fields"
   end
 
   create_table "company_pay_schedules", force: :cascade do |t|
@@ -4429,9 +4449,11 @@ ActiveRecord::Schema[8.1].define(version: 2026_11_29_120000) do
     t.string "intended_recipient_email"
     t.string "claimed_by", limit: 64
     t.text "attempted_payload"
+    t.string "module_send_authorization_key"
     t.index [ "batch_key" ], name: "index_portal_notification_deliveries_on_batch_key"
     t.index [ "company_id" ], name: "index_portal_notification_deliveries_on_company_id"
     t.index [ "deliver_after", "recipient_key" ], name: "idx_portal_notification_deliveries_due", where: "((status)::text = 'pending'::text)"
+    t.index [ "module_send_authorization_key" ], name: "idx_portal_notification_module_send", unique: true, where: "((module_send_authorization_key IS NOT NULL) AND ((status)::text = 'pending'::text))"
     t.index [ "portal_notification_event_id", "channel", "recipient_key" ], name: "idx_portal_notification_deliveries_once", unique: true
     t.index [ "portal_notification_event_id" ], name: "idx_portal_notification_deliveries_event"
     t.index [ "user_id", "created_at" ], name: "index_portal_notification_deliveries_on_user_id_and_created_at"
@@ -4451,9 +4473,11 @@ ActiveRecord::Schema[8.1].define(version: 2026_11_29_120000) do
     t.datetime "occurred_at", null: false
     t.datetime "created_at", null: false
     t.datetime "updated_at", null: false
+    t.bigint "module_switch_id"
     t.index [ "actor_id" ], name: "index_portal_notification_events_on_actor_id"
     t.index [ "company_id" ], name: "index_portal_notification_events_on_company_id"
     t.index [ "dedupe_key" ], name: "index_portal_notification_events_on_dedupe_key", unique: true
+    t.index [ "module_switch_id" ], name: "idx_portal_notification_events_module_switch", where: "(module_switch_id IS NOT NULL)"
     t.index [ "organization_id", "recipient_status", "occurred_at" ], name: "idx_portal_notification_events_recipient_warning"
     t.index [ "organization_id" ], name: "index_portal_notification_events_on_organization_id"
     t.index [ "subject_type", "subject_id" ], name: "idx_portal_notification_events_subject"
@@ -5625,6 +5649,9 @@ ActiveRecord::Schema[8.1].define(version: 2026_11_29_120000) do
   add_foreign_key "company_assignments", "users", column: "granted_by_id"
   add_foreign_key "company_help_contacts", "companies", on_delete: :cascade
   add_foreign_key "company_job_roles", "companies", on_delete: :cascade
+  add_foreign_key "company_module_switches", "companies", on_delete: :restrict
+  add_foreign_key "company_module_switches", "users", column: "turned_off_by_id", on_delete: :restrict
+  add_foreign_key "company_module_switches", "users", column: "turned_on_by_id", on_delete: :restrict
   add_foreign_key "company_pay_schedules", "companies"
   add_foreign_key "company_pay_schedules", "users", column: "confirmed_by_id"
   add_foreign_key "company_workweeks", "companies"
@@ -6150,6 +6177,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_11_29_120000) do
   add_foreign_key "portal_notification_deliveries", "portal_notification_events", on_delete: :cascade
   add_foreign_key "portal_notification_deliveries", "users", on_delete: :cascade
   add_foreign_key "portal_notification_events", "companies", on_delete: :cascade
+  add_foreign_key "portal_notification_events", "company_module_switches", column: [ "module_switch_id", "company_id" ], primary_key: [ "id", "company_id" ], name: "fk_portal_notification_events_module_switch", on_delete: :restrict
   add_foreign_key "portal_notification_events", "organizations", on_delete: :cascade
   add_foreign_key "portal_notification_events", "users", column: "actor_id", on_delete: :nullify
   add_foreign_key "portal_notification_preferences", "users", on_delete: :cascade

@@ -286,6 +286,7 @@ Rails.application.routes.draw do
         delete "printer_profile_selections/:check_stock_type", to: "printer_profile_selections#destroy"
 
         resources :companies, only: [ :index, :show, :create, :update ] do
+          resource :module_switches, only: [ :show, :update ], controller: :company_module_switches
           resource :operating_profile, only: [ :show ], controller: :client_operating_profiles do
             patch :update, on: :member, path: ""
             post :activate_lifecycle_mode, on: :member

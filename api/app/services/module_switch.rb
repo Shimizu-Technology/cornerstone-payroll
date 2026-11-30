@@ -1,0 +1,191 @@
+# frozen_string_literal: true
+
+module ModuleSwitch
+  KEYS = %w[
+    hr.checklists
+    hr.checklists.client_view
+    hr.i9_dates
+    hr.new_hire_report
+    hr.policies
+    hr.credentials
+    hr.final_pay_proof
+    hr.w4_summary
+    hr.pto_handoff
+    payroll.remittance_estimates
+    payroll.remittance_recording
+    payroll.remittance_tax_dates
+    payroll.remittance_client_view
+    payroll.remittance_queue
+  ].freeze
+
+  PARENTS = {
+    "hr.checklists.client_view" => "hr.checklists",
+    "hr.i9_dates" => "hr.checklists",
+    "hr.new_hire_report" => "hr.checklists",
+    "hr.policies" => "hr.checklists",
+    "hr.credentials" => "hr.checklists",
+    "hr.final_pay_proof" => "hr.checklists",
+    "payroll.remittance_tax_dates" => "payroll.remittance_estimates",
+    "payroll.remittance_client_view" => "payroll.remittance_recording",
+    "payroll.remittance_queue" => "payroll.remittance_estimates"
+  }.freeze
+
+  LABELS = KEYS.zip([
+    "Staff checklists", "Client checklists", "Paper I-9 dates", "New-hire reporting", "Policies",
+    "Credentials", "Final-pay proof", "Paper W-4 summary", "PTO handoff", "Remittance estimates",
+    "Remittance recording", "Tax deposit dates", "Client remittance view", "Remittance queue"
+  ]).to_h.freeze
+
+  CHECKS = {
+    "hr.checklists.client_view" => { "staff_script" => "Staff checklist walkthrough passed for this client" },
+    "hr.new_hire_report" => { "submitter" => "Who submits new-hire reports for this employer?" },
+    "hr.credentials" => { "credential_type" => "Credential type already defined" },
+    "hr.final_pay_proof" => {
+      "discharge_ui" => "Confirmation that the discharge workflow is available",
+      "discharge_rule" => "Recorded counsel-approved discharge rule, or “none yet”"
+    },
+    "payroll.remittance_estimates" => {
+      "pay_schedule" => "Confirmed regular pay schedule",
+      "counting_rule" => "Approved counting rule",
+      "earlier_terms" => "Confirmation that earlier terms were reviewed for each recipient"
+    },
+    "payroll.remittance_recording" => { "payer" => "Approved payer for each recipient" },
+    "payroll.remittance_tax_dates" => { "deposit_schedule" => "Confirmed deposit schedule" },
+    "payroll.remittance_client_view" => { "recording_period" => "Full pay period with remittance recording in use" }
+  }.freeze
+
+  class Off < StandardError; end
+  class Conflict < StandardError; end
+  class Forbidden < StandardError; end
+  class Invalid < StandardError; end
+
+  class << self
+    def on?(company, key)
+      !company.practice_copy? && switches_for(company, key).open.exists?
+    end
+
+    def with_open!(company, key)
+      with_activation(company, key, required: true) { |activation| yield activation }
+    end
+
+    def with_open_or_skip(company, key)
+      with_activation(company, key, required: false) { |activation| yield activation }
+    end
+
+    def allowed?(actor, company)
+      StaffRolePolicy.allowed?(actor, :manage_organization) &&
+        actor.payroll_access_allowed? && actor.can_access_company?(company.id)
+    end
+
+    def turn_on!(company, key, actor:, expected_id:, checks: {}, catch_up_from: nil)
+      transition(company, key, actor, expected_id, currently_on: false) do
+        parent = PARENTS[key]
+        if parent && switches_for(company, parent).open.lock("FOR SHARE").first.nil?
+          raise Invalid, "Turn on #{LABELS.fetch(parent)} first"
+        end
+        raise Invalid, "PTO handoff requires an effective payroll PTO setting" if key == "hr.pto_handoff"
+
+        now = Time.current
+        activation = CompanyModuleSwitch.create!(company: company, key: key, turned_on_at: now, turned_on_by: actor,
+          checks: recorded_checks(key, checks), catch_up_from: catch_up_date(catch_up_from, now))
+        audit!(activation, actor, "turned_on", { checks: activation.checks, catch_up_from: activation.catch_up_from })
+        activation
+      end
+    end
+
+    def turn_off!(company, key, actor:, expected_id:, reason:)
+      reason = reason.strip if reason.is_a?(String)
+      raise Invalid, "Enter a reason of up to 500 characters" unless reason.is_a?(String) && reason.present? && reason.length <= 500
+
+      transition(company, key, actor, expected_id, currently_on: true) do |activation|
+        children = CompanyModuleSwitch.where(company_id: company.id, key: PARENTS.select { |_, parent| parent == key }.keys)
+          .open.order(:id).lock.to_a
+        now = Time.current
+        close!(activation, actor, now, reason)
+        children.each { |child| close!(child, actor, now, "Parent #{key} turned off: #{reason}") }
+        activation
+      end
+    end
+
+    private
+
+    def with_activation(company, key, required:)
+      CompanyModuleSwitch.transaction do
+        activation = switches_for(company, key).open.lock("FOR SHARE").first unless company.practice_copy?
+        raise Off, "This module is off" if required && !activation
+
+        yield activation if activation
+      end
+    end
+
+    def switches_for(company, key)
+      raise Invalid, "Unknown module key" unless KEYS.include?(key)
+
+      CompanyModuleSwitch.where(company_id: company.id, key: key)
+    end
+
+    # One lock for the key's family keeps a parent close and a child open
+    # mutually exclusive. Business writers only need the activation row lock.
+    def transition(company, key, actor, expected_id, currently_on:)
+      Current.prevent_view_as_side_effects!
+      raise Forbidden, "Staff administrator access required" unless allowed?(actor, company)
+      raise Invalid, "Modules stay off in practice copies" if company.practice_copy?
+
+      history = switches_for(company, key)
+      CompanyModuleSwitch.transaction do
+        CompanyModuleSwitch.with_connection do |connection|
+          lock_name = connection.quote("module-switch:#{company.id}:#{PARENTS.fetch(key, key)}")
+          connection.execute("SELECT pg_advisory_xact_lock(hashtextextended(#{lock_name}, 0))")
+        end
+        # Acquire the company FK lock before the activation, in the same
+        # order as business writers that lock the company before with_open!.
+        Company.lock("FOR KEY SHARE").find(company.id)
+        latest = history.order(id: :desc).lock.first
+        unless latest&.id == expected_id && (latest&.open? || false) == currently_on
+          raise Conflict, "This module changed. Reload its status and try again."
+        end
+
+        yield latest
+      end
+    end
+
+    def recorded_checks(key, values)
+      requirements = CHECKS.fetch(key, {})
+      raise Invalid, "Supply a result for each readiness check" unless values.is_a?(Hash) && values.keys.to_set == requirements.keys.to_set
+
+      requirements.map do |check, label|
+        value = values.fetch(check)
+        unless value.is_a?(String) && value.strip.present? && value.length <= 500
+          raise Invalid, "Enter a readiness result of up to 500 characters"
+        end
+
+        { "key" => check, "label" => label, "result" => value.strip }
+      end
+    end
+
+    def catch_up_date(raw_date, now)
+      return if raw_date.blank?
+
+      raise Invalid, "Enter a valid catch-up date" unless raw_date.to_s.match?(/\A\d{4}-\d{2}-\d{2}\z/)
+
+      date = Date.iso8601(raw_date.to_s)
+      today = PayrollBusinessClock.date_for(now)
+      raise Invalid, "Catch-up must be within the last 60 Guam days" unless date.between?(today - 60, today)
+
+      date
+    rescue Date::Error
+      raise Invalid, "Enter a valid catch-up date"
+    end
+
+    def close!(activation, actor, now, reason)
+      activation.update!(turned_off_at: now, turned_off_by: actor, off_reason: reason)
+      audit!(activation, actor, "turned_off", { reason: reason })
+    end
+
+    def audit!(activation, actor, event, details)
+      AuditLog.record!(user: actor, company_id: activation.company_id, organization_id: activation.company.organization_id,
+        action: "module_switch##{event}", record_type: "CompanyModuleSwitch", record_id: activation.id,
+        event_category: "configuration", metadata: { key: activation.key }.merge(details))
+    end
+  end
+end

@@ -244,6 +244,44 @@ RSpec.describe "Company RLS", :rls do
   # Step 3 SQL rehearsal. This explicit transaction rolls back the role,
   # fixtures, grants and per-table enforcement before returning the connection.
   context "with Step 3 enforcement applied inside a test transaction only" do
+    it "isolates module activations and prevents a notification from pinning another company's switch", :raises_without_context do
+      pool.with_connection do |connection|
+        connection.transaction do
+          own, foreign, organization_id = TenantScope.as_system(reason: "Create module switch isolation fixtures") do
+            switches = Array.new(2) do
+              company = create(:company)
+              actor = create(:user, company: company)
+              ModuleSwitch.turn_on!(company, "hr.checklists", actor: actor, expected_id: nil)
+            end
+            organization_id = switches.first.company.organization_id
+            setup_step_three(connection, tables: %w[company_module_switches portal_notification_events])
+            [ *switches, organization_id ]
+          end
+
+          expect { CompanyModuleSwitch.count }.to raise_error(TenantScope::MissingContextError)
+          TenantScope.with_company(own.company_id) do
+            expect(CompanyModuleSwitch.pluck(:id)).to eq([ own.id ])
+            expect(CompanyModuleSwitch.find_by(id: foreign.id)).to be_nil
+            expect do
+              CompanyModuleSwitch.transaction(requires_new: true) do
+                CompanyModuleSwitch.insert_all!([ { company_id: foreign.company_id, key: "hr.w4_summary",
+                  turned_on_at: Time.current, turned_on_by_id: own.turned_on_by_id } ])
+              end
+            end.to raise_error(ActiveRecord::StatementInvalid) { |error| expect(error.cause).to be_a(PG::InsufficientPrivilege) }
+            expect do
+              PortalNotificationEvent.transaction(requires_new: true) do
+                PortalNotificationEvent.insert_all!([ { company_id: own.company_id, organization_id: organization_id,
+                  module_switch_id: foreign.id, event_type: "admin_override", category: "admin_override_staff",
+                  dedupe_key: "module-switch-isolation", occurred_at: Time.current, recipient_status: "recipients",
+                  subject_type: "Company", subject_id: own.company_id } ])
+              end
+            end.to raise_error(ActiveRecord::InvalidForeignKey)
+          end
+          raise ActiveRecord::Rollback
+        end
+      end
+    end
+
     it "filters wrong-company rows and rejects mismatched writes under payroll_app" do
       pool.with_connection do |connection|
         connection.transaction do
