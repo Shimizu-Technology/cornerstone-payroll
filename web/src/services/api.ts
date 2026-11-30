@@ -3339,6 +3339,35 @@ export interface Form941GuReport {
   }[];
 }
 
+export type FederalDepositBasis = 'filed_941' | 'form_944' | 'new_employer';
+
+export interface FederalDepositEvidence {
+  line12: string;
+  source: string;
+}
+
+export interface FederalDepositDeterminationInput {
+  basis: FederalDepositBasis;
+  basis_source: string | null;
+  employer_started_on: string | null;
+  form_944_line9: string | null;
+  lookback_quarters: Record<string, FederalDepositEvidence>;
+  next_day_trigger_on: string | null;
+  next_day_trigger_source: string | null;
+  prior_year_trigger_on: string | null;
+  prior_year_no_trigger: boolean;
+  prior_year_trigger_source: string | null;
+  prior_quarter_overrides: Record<string, FederalDepositEvidence>;
+}
+
+export interface FederalDepositDetermination extends FederalDepositDeterminationInput {
+  schedule: 'monthly' | 'semiweekly' | null;
+  confirmed: boolean;
+  reviewed_at: string | null;
+  reviewed_by: string | null;
+  lock_version: number;
+}
+
 export interface QuarterlyCompliancePacketReport {
   employee_completeness?: import('@/types').FilingEmployeeCompleteness;
   official_form_template?: OfficialFormTemplateStatus;
@@ -3480,7 +3509,15 @@ export interface QuarterlyCompliancePacketReport {
   federal_941: {
     report: Form941GuReport;
     deposit_schedule: {
-      suggested_schedule: string;
+      suggested_schedule: string | null;
+      confirmed: boolean;
+      line16_box: 1 | 2 | 3 | null;
+      next_day_trigger_on: string | null;
+      liability_ties_out: boolean;
+      employer_rounding_residual?: number;
+      employer_rounding_date?: string | null;
+      unallocated_reduction?: number;
+      monthly_liabilities: { month: string; total_liability: number }[];
       schedule_b_required: boolean;
       firm_payment_policy: string;
       note: string;
@@ -3754,6 +3791,12 @@ export const reportsApi = {
     api.getBlobWithParams('/admin/reports/employer_liability_pdf', params),
   employerLiabilityXlsx: (params: PayrollReportPeriodParams & { quarter?: number }) =>
     api.getBlobWithParams('/admin/reports/employer_liability_xlsx', params),
+  federalDepositDetermination: (year: number, companyId: number) =>
+    api.get<{ determination: FederalDepositDetermination | null }>('/admin/reports/federal_deposit_schedule_determination', { year }, { companyId }),
+  saveFederalDepositDetermination: (year: number, companyId: number, determination: FederalDepositDeterminationInput) =>
+    api.put<{ determination: FederalDepositDetermination }>('/admin/reports/federal_deposit_schedule_determination', { year, determination }, { companyId }),
+  confirmFederalDepositDetermination: (year: number, companyId: number, lockVersion: number) =>
+    api.post<{ determination: FederalDepositDetermination }>('/admin/reports/federal_deposit_schedule_determination/confirm', { year, lock_version: lockVersion }, { companyId }),
   quarterlyCompliancePacket: (year: number, quarter: number) =>
     api.get<{ report: QuarterlyCompliancePacketReport }>('/admin/reports/quarterly_compliance_packet', { year, quarter }),
   startQuarterlyCompliancePacketWorkflow: (year: number, quarter: number) =>

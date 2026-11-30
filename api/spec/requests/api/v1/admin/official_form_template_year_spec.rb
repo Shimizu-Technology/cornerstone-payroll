@@ -67,6 +67,22 @@ RSpec.describe "Official quarterly template tax years", type: :request do
 
   %w[schedule_b w1 swica].each do |form_type|
     it "retains #{form_type} defaults and prior-year dynamic PDF output" do
+      if form_type == "schedule_b"
+        period = create(:pay_period, :committed, company: company, start_date: Date.new(2025, 6, 1),
+          end_date: Date.new(2025, 6, 15), pay_date: Date.new(2025, 6, 20))
+        create(:payroll_item, pay_period: period, employee: create(:employee, company: company),
+          gross_pay: 20_000, social_security_tax: 1_240, employer_social_security_tax: 1_240,
+          medicare_tax: 290, employer_medicare_tax: 290, check_date: period.pay_date)
+        determination = create(:federal_deposit_schedule_determination, company: company, tax_year: 2025,
+          lookback_quarters: FederalDepositScheduleDetermination.lookback_keys(2025, basis: "filed_941").index_with do |key|
+            { "line12" => "12500.01", "source" => "Synthetic filed return #{key}" }
+          end,
+          prior_quarter_overrides: { "2025_q1" => { "line12" => "3000.00", "source" => "Synthetic filed Q1 return" } },
+          last_edited_by: user)
+        reviewer = create(:user, :admin, company: company)
+        determination.confirm!(reviewer: reviewer, version: determination.lock_version)
+      end
+
       get "/api/v1/admin/reports/quarterly_compliance_packet_official_form_defaults",
         params: { year: 2025, quarter: 2, form_type: form_type }
       expect(response).to have_http_status(:ok)

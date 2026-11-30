@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_11_30_170000) do
+ActiveRecord::Schema[8.1].define(version: 2026_12_01_010000) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "btree_gist"
   enable_extension "pg_catalog.plpgsql"
@@ -2311,6 +2311,35 @@ ActiveRecord::Schema[8.1].define(version: 2026_11_30_170000) do
     t.index [ "updated_by_id" ], name: "index_expenses_on_updated_by_id"
     t.check_constraint "currency::text ~ '^[A-Z]{3}$'::text", name: "check_expense_currency"
     t.check_constraint "total_amount > 0::numeric", name: "check_expense_total_positive"
+  end
+
+  create_table "federal_deposit_schedule_determinations", force: :cascade do |t|
+    t.bigint "company_id", null: false
+    t.integer "tax_year", null: false
+    t.string "basis", null: false
+    t.jsonb "lookback_quarters", default: {}, null: false
+    t.decimal "form_944_line9", precision: 12, scale: 2
+    t.text "basis_source"
+    t.date "employer_started_on"
+    t.string "schedule"
+    t.date "next_day_trigger_on"
+    t.text "next_day_trigger_source"
+    t.date "prior_year_trigger_on"
+    t.boolean "prior_year_no_trigger", default: false, null: false
+    t.text "prior_year_trigger_source"
+    t.bigint "last_edited_by_id"
+    t.jsonb "confirmation_history", default: [], null: false
+    t.integer "lock_version", default: 0, null: false
+    t.jsonb "prior_quarter_overrides", default: {}, null: false
+    t.bigint "reviewed_by_id"
+    t.datetime "reviewed_at"
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index [ "company_id", "tax_year" ], name: "idx_federal_deposit_determinations_company_year", unique: true
+    t.index [ "last_edited_by_id" ], name: "idx_on_last_edited_by_id_3608f87a4b"
+    t.index [ "reviewed_by_id" ], name: "idx_on_reviewed_by_id_d2e61a9743"
+    t.check_constraint "basis::text = ANY (ARRAY['filed_941'::character varying, 'form_944'::character varying, 'new_employer'::character varying]::text[])", name: "federal_deposit_determinations_basis_check"
+    t.check_constraint "schedule::text = ANY (ARRAY['monthly'::character varying, 'semiweekly'::character varying]::text[])", name: "federal_deposit_determinations_schedule_check"
   end
 
   create_table "filing_status_configs", force: :cascade do |t|
@@ -6194,6 +6223,9 @@ ActiveRecord::Schema[8.1].define(version: 2026_11_30_170000) do
   add_foreign_key "expenses", "organizations"
   add_foreign_key "expenses", "users", column: "created_by_id"
   add_foreign_key "expenses", "users", column: "updated_by_id"
+  add_foreign_key "federal_deposit_schedule_determinations", "companies", on_delete: :restrict
+  add_foreign_key "federal_deposit_schedule_determinations", "users", column: "last_edited_by_id", on_delete: :nullify
+  add_foreign_key "federal_deposit_schedule_determinations", "users", column: "reviewed_by_id", on_delete: :nullify
   add_foreign_key "filing_status_configs", "annual_tax_configs"
   add_foreign_key "filing_submitters", "organizations"
   add_foreign_key "finance_api_requests", "finance_api_tokens"

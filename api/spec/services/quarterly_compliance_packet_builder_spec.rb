@@ -82,7 +82,109 @@ RSpec.describe QuarterlyCompliancePacketBuilder do
       expect(report.dig(:federal_941, :report, :lines, :line5d_add_medicare_tax)).to eq(4.5)
     end
 
-    it "includes Additional Medicare Tax in the federal deposit schedule lookback" do
+    it "moves weekend deadlines and allocates federal liability by actual wage-paid date" do
+      period = create_committed_period(start_date: Date.new(2026, 9, 14),
+        end_date: Date.new(2026, 9, 27), pay_date: Date.new(2026, 9, 30))
+      create(:payroll_item, company: company, employee: employee, pay_period: period,
+        check_date: Date.new(2026, 10, 1), gross_pay: 20_000, withholding_tax: 100,
+        social_security_tax: 1240, employer_social_security_tax: 1240, medicare_tax: 290, employer_medicare_tax: 290)
+      create(:federal_deposit_schedule_determination, :reviewed, company: company, filed_total: "50000.01")
+      report = described_class.new(company, 2026, 4).generate
+      expect(report.dig(:due_dates, :official_due_date)).to eq("2027-02-01")
+      expect(report.dig(:federal_941, :report, :lines, :line12_total_after_credits)).to eq(3060)
+      expect(report.dig(:federal_941, :report, :meta, :pay_periods_included)).to eq(1)
+      expect(report.dig(:federal_941, :deposit_schedule)).to include(line16_box: 3, liability_ties_out: true,
+        daily_liabilities: [ { pay_date: "2026-10-01", amount: 3060 } ])
+      expect(report.dig(:w1, :total_guam_withholding)).to eq(100)
+      expect(report.dig(:swica, :employees, 0, :pay_dates)).to eq([ "2026-10-01" ])
+      expect(report.dig(:meta, :source_summary, :cornerstone, :payroll_item_count)).to eq(1)
+      expect(report.dig(:form_500, :deposits)).to be_empty
+      previous = described_class.new(company, 2026, 3).generate
+      expect(previous.dig(:federal_941, :report, :lines, :line12_total_after_credits)).to eq(0)
+      expect(previous.dig(:w1, :total_guam_withholding)).to eq(0)
+      expect(previous.dig(:swica, :employees)).to be_empty
+      expect(previous.dig(:form_500, :deposits, 0)).to include(pay_date: "2026-09-30", expected_amount: 100)
+    end
+
+    it "carries a negative liability forward without reporting a negative bucket" do
+      range = Date.new(2026, 10, 1)..Date.new(2026, 12, 31)
+      liabilities = Federal941FilingLiabilities.new(range: range, line12: 5000,
+        raw: { Date.new(2026, 10, 1) => -200, Date.new(2026, 11, 1) => 5200 })
+      expect(liabilities.monthly.pluck(:total_liability)).to eq([ 0, 5000, 0 ])
+      expect(liabilities.ties_out?).to be(true)
+    end
+
+    it "applies a trailing negative balance backward and exposes a reduction that cannot be allocated" do
+      range = Date.new(2026, 10, 1)..Date.new(2026, 12, 31)
+      first = Date.new(2026, 10, 1)
+      raw = { first => 5000, first + 1 => -1000, first + 2 => 500 }
+      liabilities = Federal941FilingLiabilities.new(range: range, line12: 4500, raw: raw)
+      expect(liabilities.daily.pluck(:amount)).to eq([ 4500, 0, 0 ])
+      expect(liabilities.ties_out?).to be(true)
+
+      liabilities = Federal941FilingLiabilities.new(range: range, line12: 0, raw: raw.merge(first + 1 => -6000))
+      expect(liabilities.daily.pluck(:amount)).to eq([ 0, 0, 0 ])
+      expect(liabilities.unallocated_reduction).to eq(500)
+      expect(liabilities.ties_out?).to be(false)
+    end
+
+    it "requires the filed prior-quarter amount when in-app wages may qualify for box 1" do
+      [ [ 1, 10_240 ], [ 4, 65_740 ] ].each do |month, gross|
+        start = Date.new(2026, month, 1)
+        period = create_committed_period(start_date: start, end_date: start + 13, pay_date: start + 15)
+        create_item(pay_period: period, gross_pay: gross).update!(
+          social_security_tax: (gross * 0.062).round(2), employer_social_security_tax: (gross * 0.062).round(2))
+      end
+      record = create(:federal_deposit_schedule_determination, :reviewed, company: company)
+      report = described_class.new(company, 2026, 2).generate
+      expect(report.dig(:federal_941, :deposit_schedule)).to include(line16_box: nil, prior_quarter_line12_required: true)
+      expect(report[:review_checks]).to include(a_hash_including(status: "needs_review", message: /enter the filed Q1 line 12/))
+
+      record.update!(prior_quarter_overrides: { "2026_q1" => { "line12" => "1566.72", "source" => "Synthetic filed Q1" } })
+      expect(described_class.new(company, 2026, 2).federal_filing_preparation).to include(line16_box: 1)
+    end
+
+    it "carries a prior-year in-app $105,000 payday into 2027 without a 2026 determination" do
+      stub_const("Form941GuAggregator::SS_WAGE_BASE_BY_YEAR", Form941GuAggregator::SS_WAGE_BASE_BY_YEAR.merge(2027 => 200_000))
+      period = create_committed_period(start_date: Date.new(2026, 12, 1), end_date: Date.new(2026, 12, 14), pay_date: Date.new(2026, 12, 16))
+      create_item(pay_period: period, gross_pay: 20_000).update!(medicare_tax: 105_000, employer_medicare_tax: 0)
+      period = create_committed_period(start_date: Date.new(2027, 1, 1), end_date: Date.new(2027, 1, 14), pay_date: Date.new(2027, 1, 16))
+      create_item(pay_period: period, gross_pay: 20_000).update!(social_security_tax: 1240, employer_social_security_tax: 1240)
+      create(:federal_deposit_schedule_determination, :reviewed, company: company, tax_year: 2027)
+      expect(described_class.new(company, 2027, 1).federal_filing_preparation)
+        .to include(confirmed: true, suggested_schedule: "semiweekly", line16_box: 3, prior_year_carry_forward_on: "2026-12-16")
+    end
+
+    it "ties representative Q1–Q3 monthly and semiweekly schedules to line 12 after employer rounding" do
+      record = create(:federal_deposit_schedule_determination, :reviewed, company: company)
+      [ 1, 4, 7 ].each do |month|
+        start = Date.new(2026, month, 1)
+        period = create_committed_period(start_date: start, end_date: start + 13, pay_date: start + 15)
+        3.times do
+          worker = create(:employee, company: company, department: department)
+          create_item(pay_period: period, gross_pay: 10_000.02, employee: worker).update!(
+            social_security_tax: 620, employer_social_security_tax: 620)
+        end
+      end
+      (1..3).each do |quarter|
+        schedule = described_class.new(company, 2026, quarter).federal_filing_preparation
+        expect(schedule).to include(line16_box: 2, liability_ties_out: true, employer_rounding_residual: 0.01)
+        expect(schedule[:monthly_liabilities].sum { |row| row[:total_liability] }).to eq(4590.01)
+      end
+      record.lookback_quarters["2024_q3"]["line12"] = "50000.01"
+      record.save!
+      (1..3).each do |quarter|
+        schedule = described_class.new(company, 2026, quarter).federal_filing_preparation
+        expect(schedule).to include(line16_box: 3, liability_ties_out: true, employer_rounding_residual: 0.01)
+        expect(schedule[:daily_liabilities].sum { |row| row[:amount] }).to eq(4590.01)
+      end
+      packet = QuarterlyCompliancePacket.find_or_create_for!(company: company, year: 2026, quarter: 3)
+      packet.quarterly_compliance_tasks.find_by!(task_type: "federal_941").update!(data: { "final_line12" => "4590.00" })
+      expect(described_class.new(company, 2026, 3).federal_filing_preparation)
+        .to include(line16_box: 3, liability_ties_out: true, employer_rounding_residual: 0)
+    end
+
+    it "does not infer a deposit schedule from a partial in-app lookback" do
       lookback_period = create_committed_period(
         start_date: Date.new(2025, 6, 1),
         end_date: Date.new(2025, 6, 14),
@@ -103,8 +205,9 @@ RSpec.describe QuarterlyCompliancePacketBuilder do
 
       report = described_class.new(company, 2026, 2).generate
 
-      expect(report.dig(:federal_941, :deposit_schedule, :suggested_schedule)).to eq("semiweekly")
-      expect(report.dig(:federal_941, :deposit_schedule, :schedule_b_required)).to be(true)
+      expect(report.dig(:federal_941, :deposit_schedule)).to include(
+        suggested_schedule: nil, confirmed: false, line16_box: nil, schedule_b_required: false
+      )
     end
 
     it "includes W-4 Step 4(c) extra withholding in Form 500 and W-1 reconciliation" do

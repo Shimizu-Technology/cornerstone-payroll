@@ -4,13 +4,16 @@ import { UNSAFE_DataRouterContext, useBeforeUnload, useBlocker, useLocation } fr
 
 export const UNSAVED_PAYROLL_MESSAGE = 'You have unsaved payroll changes. Stay here and calculate payroll to save them. Leave without saving?';
 
-function PayrollRouteBlocker({ dirty, message }: { dirty: boolean; message: string }) {
+type GuardProps = { dirty: boolean; message?: string; blockSearchChanges?: boolean };
+
+function PayrollRouteBlocker({ dirty, message, blockSearchChanges }: Required<GuardProps>) {
   const location = useLocation();
   const acceptedScopeChange = useRef<string | null>(null);
   const blocker = useBlocker(({ currentLocation, nextLocation }) => {
     const scopeAccepted = acceptedScopeChange.current === currentLocation.key;
-    return dirty && currentLocation.pathname !== nextLocation.pathname
-      && !scopeAccepted && !window.confirm(message);
+    const leavesForm = currentLocation.pathname !== nextLocation.pathname
+      || (blockSearchChanges && currentLocation.search !== nextLocation.search);
+    return dirty && leavesForm && !scopeAccepted && !window.confirm(message);
   });
   useEffect(() => {
     const onScopeChange = (event: Event) => {
@@ -39,9 +42,11 @@ function PayrollRouteBlocker({ dirty, message }: { dirty: boolean; message: stri
   return null;
 }
 
-export function UnsavedPayrollChangesGuard({ dirty, message = UNSAVED_PAYROLL_MESSAGE }: { dirty: boolean; message?: string }) {
+export function UnsavedPayrollChangesGuard({
+  dirty, message = UNSAVED_PAYROLL_MESSAGE, blockSearchChanges = false,
+}: GuardProps) {
   const router = useContext(UNSAFE_DataRouterContext);
   // The application uses a data router. Isolated declarative-router embeds
   // can render the worksheet without registering a second navigation owner.
-  return router ? <PayrollRouteBlocker dirty={dirty} message={message} /> : null;
+  return router ? <PayrollRouteBlocker dirty={dirty} message={message} blockSearchChanges={blockSearchChanges} /> : null;
 }

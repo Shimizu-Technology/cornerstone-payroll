@@ -10,9 +10,11 @@ class QuarterlyCompliancePacketBuilder
 
   attr_reader :company, :year, :quarter
 
-  def initialize(company, year, quarter, pay_period_scope: PayPeriod.reportable_committed, client_view: false)
+  def initialize(company, year, quarter, pay_period_scope: PayPeriod.reportable_committed, client_view: false, federal_line12_override: nil, federal_task_data: nil)
     @pay_period_scope = pay_period_scope
     @client_view = client_view
+    @federal_line12_override = federal_line12_override
+    @federal_941_task_data = federal_task_data
     @company = company
     @year = Integer(year)
     @quarter = Integer(quarter)
@@ -49,12 +51,30 @@ class QuarterlyCompliancePacketBuilder
       report[:w1].except!(:filing_steps, :tie_out)
       report[:swica].except!(:filing_steps, :tie_out)
       report[:federal_941][:deposit_schedule].delete(:firm_payment_policy)
-      report[:federal_941][:deposit_schedule].delete(:note)
+      report[:federal_941][:deposit_schedule].except!(:note, :determination_version, :stored_line16_box, :stored_line12, :worksheet_fingerprint)
     end
     report
   end
 
+  def federal_report
+    federal_941_section.fetch(:report)
+  end
+
+  def federal_filing_preparation
+    federal_941_section.fetch(:deposit_schedule)
+  end
+
+  def federal_confirmation_snapshot
+    federal_determination&.confirmation_history&.last
+  end
+
   private
+
+  def federal_determination
+    return @federal_determination if defined?(@federal_determination)
+
+    @federal_determination = FederalDepositScheduleDetermination.for_company_year(company: company, year: year)
+  end
 
   def quarter_start
     @quarter_start ||= Date.new(year, MONTHS_BY_QUARTER.fetch(quarter).first, 1)
@@ -65,11 +85,11 @@ class QuarterlyCompliancePacketBuilder
   end
 
   def due_date
-    @due_date ||= (quarter_end >> 1).end_of_month
+    @due_date ||= QuarterlyFilingDeadline.weekday(QuarterlyFilingDeadline.nominal(year, quarter))
   end
 
   def internal_target_date
-    @internal_target_date ||= quarter_end + 7.days
+    @internal_target_date ||= QuarterlyFilingDeadline.weekday(quarter_end + 7.days)
   end
 
   def pay_periods
@@ -101,25 +121,28 @@ class QuarterlyCompliancePacketBuilder
   end
 
   def payroll_items
-    @payroll_items ||= PayrollItem.includes(:payroll_item_earnings, :payroll_item_deductions, :employee, :pay_period)
-                                  .joins(:employee, :pay_period)
-                                  .merge(pay_periods)
-                                  .financially_reportable.reportable
-                                  .where.not(employment_type: "contractor")
-                                  .order("employees.last_name ASC, employees.first_name ASC, pay_periods.pay_date ASC")
-                                  .references(:employees, :pay_periods)
-                                  .to_a
+    @payroll_items ||= wage_paid_items(quarter_start..quarter_end)
+      .includes(:payroll_item_earnings, :payroll_item_deductions, :employee, :pay_period)
+      .where.not(employment_type: "contractor")
+      .to_a
   end
 
   def excluded_contractor_items
-    @excluded_contractor_items ||= PayrollItem.includes(:employee, :pay_period)
-                                              .joins(:pay_period)
-                                              .merge(pay_periods)
-                                              .financially_reportable.reportable
-                                              .where(employment_type: "contractor")
-                                              .order("pay_periods.pay_date ASC", :id)
-                                              .references(:pay_periods)
-                                              .to_a
+    @excluded_contractor_items ||= wage_paid_items(quarter_start..quarter_end)
+      .includes(:employee, :pay_period).where(employment_type: "contractor").to_a
+  end
+
+  def wage_paid_items(range)
+    PayrollItem.joins(:pay_period)
+      .where(company_id: company.id, pay_period_id: @pay_period_scope.where(company_id: company.id).select(:id))
+      .financially_reportable.reportable
+      .where("COALESCE(payroll_items.check_date, pay_periods.pay_date) >= ?", range.begin)
+      .where("COALESCE(payroll_items.check_date, pay_periods.pay_date) #{range.exclude_end? ? '<' : '<='} ?", range.end)
+  end
+
+  def form500_payroll_items
+    @form500_payroll_items ||= PayrollItem.where(company_id: company.id, pay_period_id: pay_periods.select(:id))
+      .financially_reportable.reportable.where.not(employment_type: "contractor").to_a
   end
 
   def meta
@@ -138,7 +161,7 @@ class QuarterlyCompliancePacketBuilder
       quarter_label: "Q#{quarter} #{year}",
       quarter_start: quarter_start.iso8601,
       quarter_end: quarter_end.iso8601,
-      period_basis: "pay_date",
+      period_basis: "wage_paid_date",
       generated_at: Time.current.iso8601,
       pay_periods_included: native_pay_period_rows.length + historical_pay_period_count,
       source_summary: {
@@ -195,15 +218,16 @@ class QuarterlyCompliancePacketBuilder
   end
 
   def native_pay_period_rows
-    @native_pay_period_rows ||= pay_periods.map do |period|
-      period_items = payroll_items.select { |item| item.pay_period_id == period.id }
+    @native_pay_period_rows ||= payroll_items.group_by(&:pay_period_id).values.map do |period_items|
+      period = period_items.first.pay_period
       {
         id: period.id,
         source: "cornerstone",
         read_only: false,
         start_date: period.start_date.iso8601,
         end_date: period.end_date.iso8601,
-        pay_date: period.pay_date.iso8601,
+        pay_date: period_items.map { |item| pay_date_for_record(item) }.max.iso8601,
+        wage_paid_dates: period_items.map { |item| pay_date_for_record(item).iso8601 }.uniq.sort,
         employee_count: period_items.map(&:employee_id).uniq.count,
         gross_pay: money(period_items.sum(&:gross_pay)),
         net_pay: money(period_items.sum(&:net_pay)),
@@ -215,7 +239,7 @@ class QuarterlyCompliancePacketBuilder
         employer_medicare_tax: money(period_items.sum(&:employer_medicare_tax)),
         federal_941_liability: money(federal_liability_for_items(period_items))
       }
-    end
+    end.sort_by { |row| [ row[:pay_date], row[:id] ] }
   end
 
   def historical_pay_period_rows
@@ -265,14 +289,15 @@ class QuarterlyCompliancePacketBuilder
 
   def form_500_section
     @form_500_section ||= begin
-      deposits = native_pay_period_rows.map do |period|
-        filing = form500_filings_by_pay_period_id[period[:id]]
+      items_by_period = form500_payroll_items.group_by(&:pay_period_id)
+      deposits = pay_periods.map do |period|
+        filing = form500_filings_by_pay_period_id[period.id]
         {
-          pay_period_id: period[:id],
-          pay_date: period[:pay_date],
+          pay_period_id: period.id,
+          pay_date: period.pay_date.iso8601,
           quarter_ending: quarter_end.iso8601,
           amount: filing&.payment_amount.nil? ? nil : money(filing.payment_amount),
-          expected_amount: period[:guam_withholding],
+          expected_amount: money(total_income_tax_withheld(items_by_period.fetch(period.id, []))),
           status: filing&.status || "needs_payment_confirmation",
           payment_date: filing&.payment_date&.iso8601,
           confirmation_number: filing&.confirmation_number,
@@ -283,13 +308,14 @@ class QuarterlyCompliancePacketBuilder
 
       {
         policy: "per_pay_period",
-        total_guam_withholding: money(total_income_tax_withheld(payroll_items)),
+        period_basis: "pay_period_pay_date",
+        total_guam_withholding: money(total_income_tax_withheld(form500_payroll_items)),
         historical_payroll_excluded: true,
         excluded_historical_withholding: money(total_income_tax_withheld(historical_records)),
         historical_exclusion_note: "#{prior_provider_history? ? 'Historical' : 'QuickBooks'} payroll was paid before Cornerstone and does not create a second Form 500 deposit or payment task.",
         total_confirmed_payments: money(deposits.select { |row| row[:payment_date].present? && !row[:amount].nil? }.sum { |row| row[:amount].to_f }),
         unconfirmed_amount_count: deposits.count { |row| row[:payment_date].present? && row[:amount].nil? },
-        unreconciled_balance: money(total_income_tax_withheld(payroll_items).to_f - deposits.select { |row| row[:payment_date].present? && !row[:amount].nil? }.sum { |row| row[:amount].to_f }),
+        unreconciled_balance: money(total_income_tax_withheld(form500_payroll_items).to_f - deposits.select { |row| row[:payment_date].present? && !row[:amount].nil? }.sum { |row| row[:amount].to_f }),
         deposits: deposits
       }
     end
@@ -365,20 +391,71 @@ class QuarterlyCompliancePacketBuilder
     end
   end
 
+  def federal_941_task_data
+    @federal_941_task_data ||= persisted_packet&.quarterly_compliance_tasks&.find_by(task_type: "federal_941")&.data || {}
+  end
+
+  def worksheet_fingerprint
+    fields = federal_941_task_data.slice(*QuarterlyComplianceTask::FEDERAL_WORKSHEET_FIELDS)
+    Digest::SHA256.hexdigest(JSON.generate(fields.sort.to_h)) if fields.present?
+  end
+
+  def estimated_prior_line12(current, line12)
+    return unless current&.confirmed? && line12 >= 2_500 && line12 < 100_000
+
+    prior_end = quarter_start - 1
+    prior_quarter = (prior_end.month + 2) / 3
+    return if current.filed_line12("#{prior_end.year}_q#{prior_quarter}")
+
+    report = Form941GuAggregator.new(company, prior_end.year, prior_quarter, pay_period_scope: @pay_period_scope).generate
+    report.dig(:lines, :line12_total_after_credits).to_d if report.dig(:meta, :pay_periods_included).positive?
+  end
+
   def federal_941_section
     @federal_941_section ||= begin
-      report = Form941GuAggregator.new(company, year, quarter, pay_period_scope: @pay_period_scope).generate
-      schedule = suggested_federal_deposit_schedule
+      aggregator = Form941GuAggregator.new(company, year, quarter, pay_period_scope: @pay_period_scope)
+      report = aggregator.generate
+      calculated_line12 = report.dig(:lines, :line12_total_after_credits).to_d
+      line12 = (@federal_line12_override || federal_941_task_data["final_line12"].presence || calculated_line12).to_d
+      report[:lines][:line12_total_after_credits] = line12.to_f
+      if federal_941_task_data["line13_deposits"].present?
+        report[:lines][:line13_total_deposits] = federal_941_task_data["line13_deposits"].to_d.to_f
+      end
+      range = quarter_start..quarter_end
+      current = federal_determination
+      previous = FederalDepositScheduleDetermination.for_company_year(company: company, year: year - 1)
+      raw = aggregator.recorded_daily_liabilities(range: Date.new(year, 1, 1)..quarter_end)
+      previous_raw = Form941GuAggregator.new(company, year - 1, 4, include_historical: false, pay_period_scope: @pay_period_scope)
+        .recorded_daily_liabilities(range: Date.new(year - 1, 1, 1)..Date.new(year - 1, 12, 31))
+      resolution = FederalDepositScheduleResolver.new(
+        determination: current, previous_determination: previous, quarter_range: range,
+        liabilities: raw, previous_liabilities: previous_raw, line12: line12,
+        estimated_prior_line12: estimated_prior_line12(current, line12)
+      ).call
+      rounding = report.dig(:withholding_reconciliation, :employer_rounding_residual).to_d
+      recorded_total = raw.sum(0.to_d) { |date, amount| range.cover?(date) ? amount : 0 }
+      reviewed_rounding = line12 - recorded_total == rounding ? rounding : 0
+      liabilities = Federal941FilingLiabilities.new(raw: raw, range: range, line12: line12, reviewed_rounding: reviewed_rounding)
       {
         filing_channel: "IRS Form 941",
         filing_status: "not_started",
         report: report,
-        deposit_schedule: {
-          suggested_schedule: schedule,
-          schedule_b_required: schedule == "semiweekly",
+        deposit_schedule: resolution.merge(
+          final_line12: line12.to_s("F"),
+          stored_line16_box: federal_941_task_data["final_line16_box"],
+          stored_line12: federal_941_task_data["final_line12"].presence,
+          determination_version: current&.lock_version,
+          worksheet_fingerprint: worksheet_fingerprint,
+          liability_ties_out: liabilities.ties_out?,
+          worksheet_reconciled: quarter == 4 && QuarterlyComplianceTask.reconciled_worksheet?(federal_941_task_data),
+          employer_rounding_residual: liabilities.rounding_residual.to_f,
+          employer_rounding_date: liabilities.rounding_date,
+          unallocated_reduction: liabilities.unallocated_reduction.to_f,
+          monthly_liabilities: resolution[:line16_box] == 2 ? liabilities.monthly.map { |row| row.merge(total_liability: row[:total_liability].to_f) } : [],
+          daily_liabilities: resolution[:line16_box] == 3 ? liabilities.daily.map { |row| row.merge(amount: row[:amount].to_f) } : [],
           firm_payment_policy: "pay_each_pay_period",
-          note: "Firm payment policy can be earlier than the IRS deposit schedule. Schedule B is based on liability dates, not payment dates."
-        },
+          note: "Use wages-paid dates to report federal liabilities. Firm payments and EFTPS receipt dates are tracked separately."
+        ),
         filing_steps: [
           "Prepare IRS Form 941 for #{report.dig(:meta, :quarter_label)}.",
           "For Guam employers, leave lines 2 and 3 blank unless employees are subject to U.S. federal income tax withholding.",
@@ -455,7 +532,7 @@ class QuarterlyCompliancePacketBuilder
       true,
       "Packet uses committed payroll selected by pay date/check date.",
       details: {
-        basis: "pay_date",
+        basis: "wage_paid_date",
         quarter_start: quarter_start.iso8601,
         quarter_end: quarter_end.iso8601,
         pay_periods_included: pay_period_rows.length,
@@ -519,6 +596,31 @@ class QuarterlyCompliancePacketBuilder
       details: { mapped_components: component_taxability.length },
       href: "/pay-periods"
     )
+    federal = federal_filing_preparation
+    checks << review_check(
+      "deposit_schedule_confirmed", federal[:confirmed],
+      "Review the filed lookback evidence and confirm the annual federal deposit schedule."
+    )
+    checks << review_check(
+      "federal_liability_ties_to_line12", (federal[:line16_box] == 1 || federal[:liability_ties_out]) && federal[:unallocated_reduction].zero?,
+      "Reconcile federal liabilities by wage-paid date to Form 941 line 12. Retain a signed worksheet for manual adjustments."
+    )
+    if federal[:prior_quarter_line12_required]
+      checks << review_check("filed_prior_quarter_line12", false,
+        "Prior quarter may qualify for box 1 — enter the filed Q#{quarter == 1 ? 4 : quarter - 1} line 12.")
+    end
+    if federal[:negative_deposit_period_needs_review] || federal[:prior_year_trigger_needs_review]
+      checks << review_check("next_day_trigger_evidence", false,
+        "Review prior-year trigger evidence or negative liabilities that may affect the $100,000 next-day threshold.")
+    end
+    if federal[:employer_rounding_residual].nonzero?
+      checks << review_check("employer_fractions_of_cents", true,
+        "Employer fractions-of-cents adjustment of #{format('$%.2f', federal[:employer_rounding_residual])} on #{federal[:employer_rounding_date]}.")
+    end
+    if federal[:unallocated_reduction].positive?
+      checks << review_check("unallocated_liability_reduction", false,
+        "Review the unallocated federal liability reduction of #{format('$%.2f', federal[:unallocated_reduction])}.")
+    end
     reconciliation = federal_941_section.dig(:report, :withholding_reconciliation)
     checks << review_check(
       "form_941_withholding_reconciled",
@@ -590,7 +692,7 @@ class QuarterlyCompliancePacketBuilder
         payroll_item_id: item.id,
         employee_id: item.employee_id,
         employee_name: item.employee.full_name,
-        pay_date: item.pay_period.pay_date.iso8601,
+        pay_date: pay_date_for_record(item).iso8601,
         gross_pay: money(item.gross_pay),
         employee_tax: money(employee_tax),
         employer_tax: money(employer_tax)
@@ -627,10 +729,10 @@ class QuarterlyCompliancePacketBuilder
   end
 
   def additional_medicare_tax_allocations(items)
-    Array(items).group_by { |item| [ item.employee_id, item.pay_period.pay_date.year ] }.each_with_object(Hash.new(0.0)) do |((employee_id, _tax_year), employee_items), allocations|
-      running_wages = prior_medicare_wages_by_employee_before(employee_items.map { |item| item.pay_period.pay_date }.min)[employee_id].to_f
+    Array(items).group_by { |item| [ item.employee_id, pay_date_for_record(item).year ] }.each_with_object(Hash.new(0.0)) do |((employee_id, _tax_year), employee_items), allocations|
+      running_wages = prior_medicare_wages_by_employee_before(employee_items.map { |item| pay_date_for_record(item) }.min)[employee_id].to_f
 
-      employee_items.sort_by { |item| [ item.pay_period.pay_date, item.id ] }.each do |item|
+      employee_items.sort_by { |item| [ pay_date_for_record(item), item.id ] }.each do |item|
         # Modern committed items already include Additional Medicare in the
         # stored employee Medicare amount. Reconstruct only legacy rows whose
         # committed snapshot predates the taxable-base field.
@@ -655,27 +757,12 @@ class QuarterlyCompliancePacketBuilder
     @prior_medicare_wages_by_employee_before[date] ||= begin
       tax_year_start = Date.new(date.year, 1, 1)
 
-      PayrollItem.joins(:pay_period)
-                 .where(company_id: company.id)
-                 .financially_reportable.reportable
+      wage_paid_items(tax_year_start...date)
                  .where.not(employment_type: "contractor")
-                 .where(pay_periods: {
-                   id: @pay_period_scope
-                     .where(company_id: company.id, pay_date: tax_year_start...date)
-                     .select(:id)
-                 })
                  .group(:employee_id)
                  .sum(:gross_pay)
                  .transform_values(&:to_f)
     end
-  end
-
-  def prior_medicare_wages_by_employee
-    prior_medicare_wages_by_employee_before(quarter_start)
-  end
-
-  def additional_medicare_tax_for_lookback_items(items)
-    additional_medicare_tax_allocations(items).values.sum
   end
 
   def historical_record?(record)
@@ -683,7 +770,7 @@ class QuarterlyCompliancePacketBuilder
   end
 
   def pay_date_for_record(record)
-    historical_record?(record) ? record.pay_date : record.pay_period.pay_date
+    historical_record?(record) ? record.pay_date : (record.check_date || record.pay_period.pay_date)
   end
 
   def historical_period_group_key(record)
@@ -782,16 +869,6 @@ class QuarterlyCompliancePacketBuilder
 
   def total_income_tax_withheld(items)
     items.sum(&:total_income_tax_withheld).round(2)
-  end
-
-  def suggested_federal_deposit_schedule
-    liability = [ [ year - 2, 3 ], [ year - 2, 4 ], [ year - 1, 1 ], [ year - 1, 2 ] ].sum do |lookback_year, lookback_quarter|
-      Form941GuAggregator.new(company, lookback_year, lookback_quarter, pay_period_scope: @pay_period_scope)
-                         .generate
-                         .dig(:lines, :line12_total_after_credits)
-                         .to_f
-    end
-    liability > 50_000 ? "semiweekly" : "monthly"
   end
 
   def tie_out(label:, expected:, actual:)
