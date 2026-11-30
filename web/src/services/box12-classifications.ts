@@ -7,6 +7,7 @@ export type Box12ClassificationMethod =
   | 'flsa_workweek_recalculation'
   | 'source_payroll_review'
   | 'verified_nonqualifying_zero'
+  | 'service_charge_wage_reclassification'
   | 'employer_attestation';
 
 export interface Box12MethodOption {
@@ -44,6 +45,7 @@ export interface Box12SourceEntry {
   through_pay_date?: string;
   gross_pay: number;
   reported_tips: number;
+  social_security_taxable_tips?: number;
   overtime_hours?: number;
   overtime_earnings?: number;
   historical_overtime_earnings?: number;
@@ -56,7 +58,13 @@ export interface Box12SourceEntry {
   uses_unresolved_tip_fallback: boolean;
   needs_tip_review: boolean;
   needs_overtime_review: boolean;
+  tip_wage_misclassification?: boolean;
+  correction_count?: number;
+  lineage_baseline_conflict?: boolean;
   has_paycheck_classifications?: boolean;
+  can_prove_via_raw_checks?: boolean;
+  requires_balance_review?: boolean;
+  coverage_note?: string | null;
   status: 'resolved' | 'unresolved' | 'stale';
   current_source_digest: string;
   classification: Box12ClassificationRecord | null;
@@ -69,6 +77,8 @@ export interface Box12EmployeeRow {
   missing_tip_classification: boolean;
   missing_qualified_overtime: boolean;
   unresolved_tip_preview: boolean;
+  tip_wage_misclassification?: boolean;
+  missing_box14b_occupation_code?: boolean;
   reported_tips_total: number;
   box12_tp: number;
   box12_tt: number;
@@ -91,6 +101,8 @@ export interface Box12CsvPreviewRow {
   reviewed_tt: number | null;
   effective_tt: number;
   status: 'resolved' | 'unresolved' | 'stale';
+  tip_wage_misclassification?: boolean;
+  coverage_note?: string | null;
   classification_method: string | null;
   evidence_reference: string | null;
   reviewed_by: string | null;
@@ -105,6 +117,8 @@ export interface Box12ClassificationsWorkspace {
     employee_count: number;
     unresolved_tip_employees: number;
     unresolved_overtime_employees: number;
+    tip_wage_misclassification_employees?: number;
+    missing_box14b_employees?: number;
     stale_classification_count: number;
     total_box12_tp: number;
     total_box12_tt: number;

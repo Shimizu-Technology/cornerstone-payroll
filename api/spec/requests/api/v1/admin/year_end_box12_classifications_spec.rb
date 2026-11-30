@@ -83,7 +83,7 @@ RSpec.describe "Api::V1::Admin::YearEndBox12Classifications", type: :request do
     expect(source["source_scope"]).to eq("payroll_item")
     expect(source["source_id"]).to eq(payroll_item.id)
 
-    # Save reviewed $0.00 for TP and leave TT blank (NULL).
+    # Save reviewed $0.00 for TP (mandatory service charge booked in Box 7) and leave TT blank (NULL).
     post "/api/v1/admin/year_end/box12_classifications", params: {
       classification: {
         tax_year: 2026,
@@ -92,7 +92,7 @@ RSpec.describe "Api::V1::Admin::YearEndBox12Classifications", type: :request do
         payroll_item_id: payroll_item.id,
         cash_tips_reported: "0.00",
         qualified_overtime_compensation: "",
-        classification_method: "verified_nonqualifying_zero",
+        classification_method: "service_charge_wage_reclassification",
         evidence_reference: "=Verified mandatory service charges on POS report",
         expected_source_digest: source["current_source_digest"]
       }
@@ -103,7 +103,7 @@ RSpec.describe "Api::V1::Admin::YearEndBox12Classifications", type: :request do
     expect(saved["cash_tips_reported"]).to eq(0.0)
     expect(saved["qualified_overtime_compensation"]).to be_nil
 
-    # Download CSV preview: preserves "0.00" vs blank "" and sanitizes leading "=".
+    # Download CSV preview: preserves "0.00" vs blank "", flags wage-vs-tip correction needed, and sanitizes leading "=".
     get "/api/v1/admin/year_end/box12_classifications/csv_preview", params: { year: 2026 }, headers: headers
     expect(response).to have_http_status(:ok)
     expect(response.media_type).to eq("text/csv")
@@ -113,6 +113,7 @@ RSpec.describe "Api::V1::Admin::YearEndBox12Classifications", type: :request do
     csv_row = parsed_csv.first
     expect(csv_row["Reviewed Box 12 TP"]).to eq("0.00")
     expect(csv_row["Reviewed Box 12 TT"]).to eq("")
+    expect(csv_row["Wage vs Tip Correction Needed?"]).to eq("Yes")
     expect(csv_row["Evidence Reference"]).to eq("'=Verified mandatory service charges on POS report")
 
     # Rejects stale digest with 409 Conflict.

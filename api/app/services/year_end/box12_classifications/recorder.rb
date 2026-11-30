@@ -110,13 +110,19 @@ module YearEnd
           item = YearEnd::W2PayrollItems.scope(company.id, tax_year)
             .where(employee_id: employee.id)
             .find(params[:payroll_item_id])
+          if item.correction_for_payroll_item_id.present?
+            raise ArgumentError, "Classify the original paycheck's combined correction lineage rather than the corrective supplemental item."
+          end
+
           [ item, { payroll_item_id: item.id } ]
         when "historical_paycheck"
           range = Date.new(tax_year, 1, 1)..Date.new(tax_year, 12, 31)
           check = HistoricalPaycheck.joins(:historical_import_batch)
+            .includes(:historical_pay_period)
             .where(company_id: company.id, employee_id: employee.id, pay_date: range,
                    historical_import_batches: { status: "locked" })
             .find(params[:historical_paycheck_id])
+          validate_historical_paycheck_coverage_allowed!(check)
           [ check, { historical_paycheck_id: check.id } ]
         when "historical_balance"
           balance = HistoricalEmployeeYtdBalance.joins(:historical_ytd_bridge)
@@ -125,6 +131,39 @@ module YearEnd
             .find(params[:historical_employee_ytd_balance_id])
           [ balance, { historical_employee_ytd_balance_id: balance.id } ]
         end
+      end
+
+      def validate_historical_paycheck_coverage_allowed!(check)
+        balance = Box12SourceEvidence.latest_applied_balance_for_paycheck(check)
+        raise ArgumentError, "An applied historical YTD bridge is required before classifying imported checks." unless balance
+
+        range = Date.new(tax_year, 1, 1)..Date.new(tax_year, 12, 31)
+        checks = HistoricalPaycheck.includes(:historical_pay_period).where(
+          company_id: company.id,
+          historical_import_batch_id: check.historical_import_batch_id,
+          employee_id: check.employee_id,
+          pay_date: range
+        ).to_a
+        adjustments = HistoricalPaycheckAdjustment.joins(:historical_paycheck).where(
+          company_id: company.id,
+          effective_pay_date: range,
+          historical_paychecks: {
+            historical_import_batch_id: check.historical_import_batch_id,
+            employee_id: check.employee_id
+          }
+        ).to_a
+
+        coverage = HistoricalCoverage.evaluate(
+          balance: balance,
+          batch_id: check.historical_import_batch_id,
+          checks: checks,
+          adjustments: adjustments,
+          balance_classification: nil,
+          paycheck_classifications_by_check_id: {}
+        )
+        return if coverage.can_prove_via_raw_checks
+
+        raise ArgumentError, coverage.coverage_note || "Review the full current historical YTD balance instead of individual checks."
       end
 
       # Preserves NULL (blank/omitted) vs reviewed 0.00!

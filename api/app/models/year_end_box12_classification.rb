@@ -24,7 +24,11 @@ class YearEndBox12Classification < ApplicationRecord
     },
     "verified_nonqualifying_zero" => {
       label: "Verified nonqualifying (reviewed $0.00)",
-      description: "Confirmed $0.00 qualifying TP or TT (e.g., mandatory service charges, exempt employee, or non-FLSA contractual/daily overtime)."
+      description: "Confirmed $0.00 qualifying TP or TT where Box 7 tips are $0 (e.g., non-cash tips excluded from Box 7, exempt employee, or non-FLSA contractual/daily overtime). Do not use for mandatory service charges still booked in Box 7."
+    },
+    "service_charge_wage_reclassification" => {
+      label: "Mandatory service charges booked as tips (correction needed)",
+      description: "Amounts booked as tips are actually mandatory service charges (regular wages). Blocks W-2 close-out until Box 3/Box 7 and affected 941s are corrected through the payroll correction or historical adjustment process."
     },
     "employer_attestation" => {
       label: "Employer attestation & worksheet",
@@ -80,16 +84,20 @@ class YearEndBox12Classification < ApplicationRecord
     end
   end
 
-  def source_evidence_current_for_payroll_item?(item)
-    source_scope == "payroll_item" &&
-      payroll_item_id == item.id &&
-      source_evidence_digest == YearEnd::Box12SourceEvidence.for_payroll_item(item)
+  def service_charge_misclassification?
+    classification_method == "service_charge_wage_reclassification"
   end
 
-  def source_evidence_current_for_historical_paycheck?(check)
+  def source_evidence_current_for_payroll_item?(item, supplementals: nil)
+    source_scope == "payroll_item" &&
+      payroll_item_id == item.id &&
+      source_evidence_digest == YearEnd::Box12SourceEvidence.for_payroll_item(item, supplementals: supplementals)
+  end
+
+  def source_evidence_current_for_historical_paycheck?(check, balance: nil)
     source_scope == "historical_paycheck" &&
       historical_paycheck_id == check.id &&
-      source_evidence_digest == YearEnd::Box12SourceEvidence.for_historical_paycheck(check)
+      source_evidence_digest == YearEnd::Box12SourceEvidence.for_historical_paycheck(check, balance: balance)
   end
 
   def source_evidence_current_for_historical_balance?(balance)

@@ -831,6 +831,10 @@ RSpec.describe "Year-end checklist", type: :request do
       expect(checklist_step("mark_ready").dig("data", "filing", "stale")).to be(true)
       post path, params: { occupation_code: "000", effective_from: "2026-09-01", replace_id: replacement_id }
       expect(response).to have_http_status(:created), response.body
+      pay(company, Date.new(2026, 7, 17), worker: employee, reported_tips: 150, cash_tips_reported: 150,
+        social_security_taxable_wages: 1_850, social_security_taxable_tips: 150)
+      pay(company, Date.new(2026, 9, 18), worker: employee, reported_tips: 100, cash_tips_reported: 100,
+        social_security_taxable_wages: 1_900, social_security_taxable_tips: 100)
       row = W2GuAggregator.new(company, 2026).generate.fetch(:employees).sole
       expect(row.fetch(:box14b_tipped_occupation_codes)).to include("000")
       expect(row.fetch(:box14b_tipped_occupation_codes).size).to eq(2)

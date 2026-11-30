@@ -127,11 +127,17 @@ function ClassificationDialog({
           <div className="rounded-lg border border-neutral-200 bg-neutral-50 p-3 text-xs text-neutral-700 space-y-1">
             <p>
               <strong>Source facts (read-only):</strong> Gross {formatCurrency(source.gross_pay)} · Reported tips {formatCurrency(source.reported_tips)}
-              {source.overtime_info ? ` · Overtime ${source.overtime_info}` : ''}
+              {source.overtime_info ? ` · Overtime/premium ${source.overtime_info}` : ''}
             </p>
             <p>
-              Leave a field blank if it is not reviewed yet. Enter <strong>0.00</strong> to record a reviewed zero (for example, mandatory service charges or non-FLSA overtime).
+              Leave a field blank if it is not reviewed yet. Enter <strong>0.00</strong> for verified nonqualifying pay (e.g., non-FLSA overtime or non-cash tips with $0 in Box 7). Never calculate TT from an earnings label or multiplier alone — verify FLSA workweek hours and regular rate.
             </p>
+            <p>
+              If amounts booked in Box 7 tips are actually <strong>mandatory service charges (wages)</strong>, choose the mandatory service charge method — W-2 close-out stays blocked until payroll/reconciliation moves them out of Box 7.
+            </p>
+            {source.coverage_note && (
+              <p className="font-medium text-warning-800">{source.coverage_note}</p>
+            )}
           </div>
 
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
@@ -246,6 +252,7 @@ function SourceRow({
   employee,
   source,
   canReview,
+  allowEdit = true,
   disabledReason,
   onSelect,
   onRemove,
@@ -254,6 +261,7 @@ function SourceRow({
   employee: Box12EmployeeRow;
   source: Box12SourceEntry;
   canReview: boolean;
+  allowEdit?: boolean;
   disabledReason?: string;
   onSelect: (employee: Box12EmployeeRow, source: Box12SourceEntry) => void;
   onRemove: (id: number) => Promise<void>;
@@ -273,8 +281,23 @@ function SourceRow({
             {source.overtime_info ? ` · Overtime: ${source.overtime_info}` : ''}
           </p>
         </div>
-        <StatusBadge status={source.status} />
+        <div className="flex flex-wrap gap-1.5">
+          {source.tip_wage_misclassification && <Badge variant="danger">Wage vs tip correction needed</Badge>}
+          <StatusBadge status={source.status} />
+        </div>
       </div>
+
+      {source.coverage_note && (
+        <p className="rounded-lg border border-warning-200 bg-warning-50 px-2.5 py-2 text-xs text-warning-900">
+          {source.coverage_note}
+        </p>
+      )}
+
+      {source.tip_wage_misclassification && (
+        <p className="rounded-lg border border-danger-200 bg-danger-50 px-2.5 py-2 text-xs text-danger-800">
+          Amounts booked in Box 7 Social Security tips were reviewed as mandatory service charges or non-tip wages. Issue a corrective paycheck (or historical adjustment) and reconcile affected 941s before close-out.
+        </p>
+      )}
 
       <div className="grid grid-cols-1 gap-2 text-xs sm:grid-cols-2">
         <div className="rounded-lg bg-neutral-50 px-2.5 py-2">
@@ -316,16 +339,18 @@ function SourceRow({
         <p className="text-xs text-neutral-600">{disabledReason}</p>
       )}
 
-      {canReview && !disabledReason && (
+      {canReview && (!disabledReason || cls) && (
         <div className="flex flex-wrap gap-2">
-          <Button
-            size="sm"
-            variant={cls && !cls.stale ? 'outline' : 'primary'}
-            className="min-h-11"
-            onClick={() => onSelect(employee, source)}
-          >
-            {cls ? (cls.stale ? 'Re-review' : 'Edit review') : 'Enter review'}
-          </Button>
+          {allowEdit && !disabledReason && (
+            <Button
+              size="sm"
+              variant={cls && !cls.stale ? 'outline' : 'primary'}
+              className="min-h-11"
+              onClick={() => onSelect(employee, source)}
+            >
+              {cls ? (cls.stale ? 'Re-review' : 'Edit review') : 'Enter review'}
+            </Button>
+          )}
           {cls && (
             <Button
               size="sm"
@@ -487,8 +512,13 @@ export function Box12Classifications({
   }
 
   const employees = workspace?.employees ?? [];
+  const isEmployeeActionNeeded = (employee: Box12EmployeeRow): boolean =>
+    employee.missing_tip_classification ||
+    employee.missing_qualified_overtime ||
+    employee.tip_wage_misclassification === true ||
+    employee.missing_box14b_occupation_code === true;
   const filteredEmployees = employees.filter((employee) => {
-    const unresolved = employee.missing_tip_classification || employee.missing_qualified_overtime;
+    const unresolved = isEmployeeActionNeeded(employee);
     if (filter === 'unresolved') return unresolved;
     if (filter === 'resolved') return !unresolved;
     return true;
@@ -594,8 +624,8 @@ export function Box12Classifications({
                     <div className="flex flex-wrap gap-1.5" role="group" aria-label="Filter employees">
                       {([
                         ['all', `All (${employees.length})`],
-                        ['unresolved', `Needs review (${employees.filter((e) => e.missing_tip_classification || e.missing_qualified_overtime).length})`],
-                        ['resolved', `Reviewed (${employees.filter((e) => !e.missing_tip_classification && !e.missing_qualified_overtime).length})`],
+                        ['unresolved', `Needs review (${employees.filter(isEmployeeActionNeeded).length})`],
+                        ['resolved', `Reviewed (${employees.filter((e) => !isEmployeeActionNeeded(e)).length})`],
                       ] as const).map(([key, label]) => (
                         <Button
                           key={key}
@@ -618,7 +648,7 @@ export function Box12Classifications({
                   ) : (
                     <ul className="space-y-3">
                       {filteredEmployees.map((employee) => {
-                        const unresolved = employee.missing_tip_classification || employee.missing_qualified_overtime;
+                        const unresolved = isEmployeeActionNeeded(employee);
                         return (
                           <li key={employee.employee_id} className="rounded-2xl border border-neutral-200 bg-neutral-50/50 p-3.5 space-y-3 sm:p-4">
                             <div className="flex flex-wrap items-start justify-between gap-2">
@@ -636,6 +666,8 @@ export function Box12Classifications({
                               <div className="flex flex-wrap gap-1.5">
                                 {employee.missing_tip_classification && <Badge variant="danger">Tips unreviewed</Badge>}
                                 {employee.missing_qualified_overtime && <Badge variant="danger">OT unreviewed</Badge>}
+                                {employee.tip_wage_misclassification && <Badge variant="danger">Wage vs tip correction needed</Badge>}
+                                {employee.missing_box14b_occupation_code && <Badge variant="danger">Box 14b gap</Badge>}
                                 {!unresolved && <Badge variant="success">Complete</Badge>}
                               </div>
                             </div>
@@ -649,7 +681,7 @@ export function Box12Classifications({
                                     canReview={workspace.can_review}
                                     disabledReason={
                                       source.source_scope === 'historical_balance' && source.has_paycheck_classifications
-                                        ? 'Individual imported checks are classified below. Remove check-level reviews first to classify at the balance level.'
+                                        ? 'Individual imported checks have recorded classifications below. Remove check-level reviews first to classify at the balance level.'
                                         : undefined
                                     }
                                     onSelect={(emp, src) => setSelected({ employee: emp, source: src })}
@@ -657,23 +689,39 @@ export function Box12Classifications({
                                     removingId={removingId}
                                   />
 
-                                  {source.source_scope === 'historical_balance' && (source.paychecks?.length ?? 0) > 0 && !source.classification && (
-                                    <details className="rounded-xl border border-neutral-200 bg-white px-3 py-2">
+                                  {source.source_scope === 'historical_balance' &&
+                                    (source.paychecks?.length ?? 0) > 0 &&
+                                    !source.classification &&
+                                    (!source.requires_balance_review || source.has_paycheck_classifications) && (
+                                    <details
+                                      className="rounded-xl border border-neutral-200 bg-white px-3 py-2"
+                                      open={Boolean(source.requires_balance_review && source.has_paycheck_classifications)}
+                                    >
                                       <summary className="min-h-10 cursor-pointer py-1.5 text-xs font-semibold text-primary-700 underline">
-                                        Or classify individual imported checks ({source.paychecks!.length})
+                                        {source.requires_balance_review
+                                          ? `Invalidated check-level reviews (${source.paychecks!.filter((p) => p.classification).length}) — remove to review full bridge balance`
+                                          : `Or classify individual imported checks (${source.paychecks!.length})`}
                                       </summary>
                                       <div className="mt-2 space-y-2 pb-1">
-                                        {source.paychecks!.map((check) => (
-                                          <SourceRow
-                                            key={`historical_paycheck:${check.source_id}`}
-                                            employee={employee}
-                                            source={check}
-                                            canReview={workspace.can_review}
-                                            onSelect={(emp, src) => setSelected({ employee: emp, source: src })}
-                                            onRemove={handleRemove}
-                                            removingId={removingId}
-                                          />
-                                        ))}
+                                        {source.paychecks!
+                                          .filter((check) => !source.requires_balance_review || check.classification)
+                                          .map((check) => (
+                                            <SourceRow
+                                              key={`historical_paycheck:${check.source_id}`}
+                                              employee={employee}
+                                              source={check}
+                                              canReview={workspace.can_review}
+                                              allowEdit={!source.requires_balance_review}
+                                              disabledReason={
+                                                source.requires_balance_review
+                                                  ? 'This check review is invalidated by the updated bridge balance. Remove it, then review the full historical YTD balance above.'
+                                                  : undefined
+                                              }
+                                              onSelect={(emp, src) => setSelected({ employee: emp, source: src })}
+                                              onRemove={handleRemove}
+                                              removingId={removingId}
+                                            />
+                                          ))}
                                       </div>
                                     </details>
                                   )}

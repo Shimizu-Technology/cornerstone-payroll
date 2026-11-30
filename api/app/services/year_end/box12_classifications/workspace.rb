@@ -4,6 +4,10 @@ module YearEnd
   module Box12Classifications
     # Builds the staff review workspace and CSV preview rows for 2026+ W-2GU
     # Box 12 TP (cash tips) and TT (qualified overtime) classifications.
+    #
+    # Shares NativeLineage and HistoricalCoverage with W2GuAggregator so
+    # workspace, CSV preview, and filing gates always report one consistent
+    # coverage and classification result.
     class Workspace
       def initialize(company:, year:, user: nil)
         @company = company
@@ -24,12 +28,12 @@ module YearEnd
         by_check = classifications.select { |c| c.source_scope == "historical_paycheck" }.index_by(&:historical_paycheck_id)
 
         native_items_by_emp = YearEnd::W2PayrollItems.scope(company.id, year)
-          .includes(:pay_period)
+          .includes(:pay_period, { payroll_item_field_entries: :payroll_field_definition }, payroll_item_deductions: :deduction_type)
           .order("pay_periods.pay_date ASC, payroll_items.id ASC")
           .to_a
           .group_by(&:employee_id)
 
-        balances_by_emp, bridge_batch_ids, checks_by_emp_batch = load_historical_data(employee_ids)
+        balances_by_emp, bridge_batch_ids, checks_by_emp_batch, adjustments_by_emp_batch = load_historical_data(employee_ids)
 
         stale_count = 0
         csv_rows = []
@@ -40,61 +44,33 @@ module YearEnd
           balances = balances_by_emp.fetch(employee_id, [])
           sources = []
 
-          native_items.each do |item|
-            cls = by_item[item.id]
-            needs_tip = item.reported_tips.to_d.nonzero? && item.cash_tips_reported.nil?
-            needs_ot = item.overtime_hours.to_d.nonzero? && item.qualified_overtime_compensation.nil?
-            next unless needs_tip || needs_ot || cls
+          NativeLineage.group_and_evaluate(items: native_items, classifications_by_item_id: by_item).each do |lineage|
+            next unless lineage.should_display?
 
-            digest = Box12SourceEvidence.for_payroll_item(item)
-            stale = cls.present? && cls.source_evidence_digest != digest
-            stale_count += 1 if stale
-
-            entry = build_native_source(item, cls, digest: digest, stale: stale, needs_tip: needs_tip, needs_ot: needs_ot)
+            stale_count += 1 if lineage.stale
+            entry = build_native_source(lineage)
             sources << entry
             csv_rows << build_csv_row(employee_name: w2_row[:employee_name], source: entry)
           end
 
           balances.each do |balance|
             batch_id = bridge_batch_ids[balance.historical_ytd_bridge_id]
-            checks = checks_by_emp_batch.fetch([ employee_id, batch_id ], [])
-            bal_cls = by_balance[balance.id]
-            relevant_checks = checks.select do |check|
-              by_check.key?(check.id) ||
-                Box12SourceEvidence.historical_paycheck_has_tips?(check) ||
-                Box12SourceEvidence.historical_paycheck_has_overtime?(check)
-            end
-            balance_has_tips = balance.reported_tips.to_d.nonzero?
-            balance_has_ot = Box12SourceEvidence.historical_balance_overtime?(balance)
-            has_check_cls = relevant_checks.any? { |check| by_check.key?(check.id) }
-            next unless balance_has_tips || balance_has_ot || bal_cls || has_check_cls
-
-            bal_digest = Box12SourceEvidence.for_historical_balance(balance)
-            bal_stale = bal_cls.present? && bal_cls.source_evidence_digest != bal_digest
-            stale_count += 1 if bal_stale
-
-            check_entries = relevant_checks.map do |check|
-              chk_cls = by_check[check.id]
-              chk_digest = Box12SourceEvidence.for_historical_paycheck(check)
-              chk_stale = chk_cls.present? && chk_cls.source_evidence_digest != chk_digest
-              stale_count += 1 if chk_stale
-
-              build_historical_paycheck_source(check, chk_cls, digest: chk_digest, stale: chk_stale)
-            end
-
-            balance_entry = build_historical_balance_source(
-              balance, bal_cls,
+            coverage = HistoricalCoverage.evaluate(
+              balance: balance,
               batch_id: batch_id,
-              digest: bal_digest,
-              stale: bal_stale,
-              needs_tip: balance_has_tips,
-              needs_ot: balance_has_ot,
-              has_paycheck_classifications: has_check_cls,
-              paychecks: check_entries
+              checks: checks_by_emp_batch.fetch([ employee_id, batch_id ], []),
+              adjustments: adjustments_by_emp_batch.fetch([ employee_id, batch_id ], []),
+              balance_classification: by_balance[balance.id],
+              paycheck_classifications_by_check_id: by_check
             )
+            next unless coverage.should_display?
+
+            stale_count += coverage.stale_count
+            check_entries = coverage.relevant_checks.map { |check_result| build_historical_paycheck_source(check_result) }
+            balance_entry = build_historical_balance_source(coverage, paychecks: check_entries)
             sources << balance_entry
 
-            if has_check_cls && bal_cls.nil?
+            if coverage.can_prove_via_raw_checks && coverage.has_paycheck_classifications && coverage.balance_classification.nil?
               check_entries.each { |chk| csv_rows << build_csv_row(employee_name: w2_row[:employee_name], source: chk) }
             else
               csv_rows << build_csv_row(employee_name: w2_row[:employee_name], source: balance_entry)
@@ -109,6 +85,8 @@ module YearEnd
             missing_tip_classification: w2_row[:missing_tip_classification],
             missing_qualified_overtime: w2_row[:missing_qualified_overtime],
             unresolved_tip_preview: w2_row[:unresolved_tip_preview],
+            tip_wage_misclassification: w2_row[:tip_wage_misclassification],
+            missing_box14b_occupation_code: w2_row[:missing_box14b_occupation_code],
             reported_tips_total: w2_row[:reported_tips_total],
             box12_tp: box12_amount(w2_row, "TP"),
             box12_tt: box12_amount(w2_row, "TT"),
@@ -118,7 +96,9 @@ module YearEnd
         end
 
         employee_entries.sort_by! do |emp|
-          [ (emp[:missing_tip_classification] || emp[:missing_qualified_overtime]) ? 0 : 1, emp[:employee_name].to_s.downcase ]
+          needs_action = emp[:missing_tip_classification] || emp[:missing_qualified_overtime] ||
+            emp[:tip_wage_misclassification] || emp[:missing_box14b_occupation_code]
+          [ needs_action ? 0 : 1, emp[:employee_name].to_s.downcase ]
         end
 
         {
@@ -131,6 +111,8 @@ module YearEnd
             employee_count: employee_entries.length,
             unresolved_tip_employees: employee_entries.count { |e| e[:missing_tip_classification] },
             unresolved_overtime_employees: employee_entries.count { |e| e[:missing_qualified_overtime] },
+            tip_wage_misclassification_employees: employee_entries.count { |e| e[:tip_wage_misclassification] },
+            missing_box14b_employees: employee_entries.count { |e| e[:missing_box14b_occupation_code] },
             stale_classification_count: stale_count,
             total_box12_tp: report.dig(:totals, :box12_code_tp_total).to_f,
             total_box12_tt: report.dig(:totals, :box12_code_tt_total).to_f
@@ -154,161 +136,130 @@ module YearEnd
       end
 
       def load_historical_data(employee_ids)
-        return [ {}, {}, {} ] if employee_ids.empty?
+        return [ {}, {}, {}, {} ] if employee_ids.empty?
 
         range = Date.new(year, 1, 1)..Date.new(year, 12, 31)
         has_locked = company.historical_import_batches
           .joins(:historical_paychecks)
           .where(status: "locked", historical_paychecks: { pay_date: range })
           .exists?
-        return [ {}, {}, {} ] unless has_locked
+        return [ {}, {}, {}, {} ] unless has_locked
 
         source = HistoricalPayrollFilingSource.new(company)
         source.validate!(range: range)
         balances = source.annual_balances(year)
         bridge_batch_ids = HistoricalYtdBridge.where(id: balances.map(&:historical_ytd_bridge_id).uniq)
           .pluck(:id, :historical_import_batch_id).to_h
-        checks = HistoricalPaycheck.where(
+        batch_ids = bridge_batch_ids.values.uniq
+        checks = HistoricalPaycheck.includes(:historical_pay_period).where(
           company_id: company.id,
-          historical_import_batch_id: bridge_batch_ids.values.uniq,
+          historical_import_batch_id: batch_ids,
           employee_id: employee_ids,
           pay_date: range
         ).order(:pay_date, :id).to_a
+        adjustments = HistoricalPaycheckAdjustment
+          .joins(:historical_paycheck)
+          .where(
+            company_id: company.id,
+            effective_pay_date: range,
+            historical_paychecks: {
+              historical_import_batch_id: batch_ids,
+              employee_id: employee_ids
+            }
+          )
+          .select(
+            "historical_paycheck_adjustments.*",
+            "historical_paychecks.employee_id AS ledger_employee_id",
+            "historical_paychecks.historical_import_batch_id AS ledger_batch_id"
+          )
+          .chronological
+          .to_a
 
         [
           balances.group_by(&:employee_id),
           bridge_batch_ids,
-          checks.group_by { |c| [ c.employee_id, c.historical_import_batch_id ] }
+          checks.group_by { |c| [ c.employee_id, c.historical_import_batch_id ] },
+          adjustments.group_by { |a| [ a.ledger_employee_id, a.ledger_batch_id ] }
         ]
       end
 
-      def build_native_source(item, cls, digest:, stale:, needs_tip:, needs_ot:)
-        fresh = cls && !stale
-        effective_tp = if !item.cash_tips_reported.nil?
-          item.cash_tips_reported.to_d.round(2).to_f
-        elsif fresh && !cls.cash_tips_reported.nil?
-          cls.cash_tips_reported.to_d.round(2).to_f
-        else
-          item.reported_tips.to_d.round(2).to_f
-        end
-        effective_tt = if !item.qualified_overtime_compensation.nil?
-          item.qualified_overtime_compensation.to_d.round(2).to_f
-        elsif fresh && !cls.qualified_overtime_compensation.nil?
-          cls.qualified_overtime_compensation.to_d.round(2).to_f
-        else
-          0.0
-        end
-
-        tip_resolved = !needs_tip || (fresh && !cls.cash_tips_reported.nil?)
-        ot_resolved = !needs_ot || (fresh && !cls.qualified_overtime_compensation.nil?)
-        status = if stale
-          "stale"
-        elsif tip_resolved && ot_resolved
-          "resolved"
-        else
-          "unresolved"
-        end
+      def build_native_source(lineage)
+        item = lineage.original_item
+        cls = lineage.classification
+        supp_count = lineage.supplementals.length
+        label = "Paycheck ##{item.id} · #{item.pay_period.pay_date.iso8601}"
+        label = "#{label} (+#{supp_count} corrective)" if supp_count.positive?
 
         {
           source_scope: "payroll_item",
           source_id: item.id,
-          label: "Paycheck ##{item.id} · #{item.pay_period.pay_date.iso8601}",
+          label: label,
           pay_date: item.pay_period.pay_date.iso8601,
-          gross_pay: item.gross_pay.to_d.round(2).to_f,
-          reported_tips: item.reported_tips.to_d.round(2).to_f,
-          overtime_hours: item.overtime_hours.to_d.round(2).to_f,
-          overtime_info: item.overtime_hours.to_d.nonzero? ? "#{format('%.2f', item.overtime_hours.to_d)} hrs" : "",
-          native_cash_tips_reported: item.cash_tips_reported&.to_d&.round(2)&.to_f,
-          native_qualified_overtime_compensation: item.qualified_overtime_compensation&.to_d&.round(2)&.to_f,
-          effective_cash_tips_reported: effective_tp,
-          effective_qualified_overtime_compensation: effective_tt,
-          uses_unresolved_tip_fallback: needs_tip && !(fresh && !cls.cash_tips_reported.nil?),
-          needs_tip_review: needs_tip,
-          needs_overtime_review: needs_ot,
-          status: status,
-          current_source_digest: digest,
-          classification: cls&.payload(stale: stale)
+          gross_pay: lineage.combined_gross_pay.to_f,
+          reported_tips: lineage.combined_reported_tips.to_f,
+          social_security_taxable_tips: lineage.combined_ss_tips.to_f,
+          overtime_hours: lineage.combined_overtime_hours.round(2).to_f,
+          overtime_info: lineage.combined_overtime_hours.nonzero? ? "#{format('%.2f', lineage.combined_overtime_hours)} hrs" : "",
+          native_cash_tips_reported: lineage.native_tp&.to_f,
+          native_qualified_overtime_compensation: lineage.native_tt&.to_f,
+          effective_cash_tips_reported: lineage.effective_tp.to_f,
+          effective_qualified_overtime_compensation: lineage.effective_tt.to_f,
+          uses_unresolved_tip_fallback: lineage.uses_unresolved_tip_fallback,
+          needs_tip_review: lineage.needs_tip_review,
+          needs_overtime_review: lineage.needs_overtime_review,
+          tip_wage_misclassification: lineage.tip_wage_misclassification,
+          correction_count: supp_count,
+          lineage_baseline_conflict: lineage.lineage_baseline_conflict,
+          coverage_note: lineage.lineage_note,
+          status: lineage.status,
+          current_source_digest: lineage.digest,
+          classification: cls&.payload(stale: lineage.stale)
         }
       end
 
-      def build_historical_balance_source(balance, cls, batch_id:, digest:, stale:, needs_tip:, needs_ot:, has_paycheck_classifications:, paychecks:)
-        fresh = cls && !stale
-        ot_earnings = Box12SourceEvidence.historical_balance_overtime_earnings(balance)
-        ot_labels = Box12SourceEvidence.historical_balance_overtime_labels(balance)
-
-        effective_tp = if fresh && !cls.cash_tips_reported.nil?
-          cls.cash_tips_reported.to_d.round(2).to_f
-        elsif has_paycheck_classifications
-          paychecks.sum(0.to_d) { |p| p[:effective_cash_tips_reported].to_d }.round(2).to_f
-        else
-          0.0
-        end
-
-        effective_tt = if fresh && !cls.qualified_overtime_compensation.nil?
-          cls.qualified_overtime_compensation.to_d.round(2).to_f
-        elsif has_paycheck_classifications
-          paychecks.sum(0.to_d) { |p| p[:effective_qualified_overtime_compensation].to_d }.round(2).to_f
-        else
-          0.0
-        end
-
-        status = if stale
-          "stale"
-        elsif has_paycheck_classifications && cls.nil?
-          paychecks.all? { |p| p[:status] == "resolved" } ? "resolved" : "unresolved"
-        elsif (!needs_tip || (fresh && !cls.cash_tips_reported.nil?)) &&
-              (!needs_ot || (fresh && !cls.qualified_overtime_compensation.nil?))
-          "resolved"
-        else
-          "unresolved"
-        end
+      def build_historical_balance_source(coverage, paychecks:)
+        balance = coverage.balance
+        cls = coverage.balance_classification
+        ot_labels = coverage.balance_ot_labels
 
         {
           source_scope: "historical_balance",
           source_id: balance.id,
-          historical_import_batch_id: batch_id,
+          historical_import_batch_id: coverage.batch_id,
           label: "Historical YTD balance ##{balance.id} (through #{balance.through_pay_date.iso8601})",
           through_pay_date: balance.through_pay_date.iso8601,
           gross_pay: balance.gross_pay.to_d.round(2).to_f,
-          reported_tips: balance.reported_tips.to_d.round(2).to_f,
-          historical_overtime_earnings: ot_earnings.to_f,
+          reported_tips: coverage.balance_tips.to_f,
+          social_security_taxable_tips: balance.social_security_taxable_tips.to_d.round(2).to_f,
+          historical_overtime_earnings: coverage.balance_ot_earnings.to_f,
           historical_overtime_labels: ot_labels,
-          overtime_info: ot_labels.any? ? "#{ot_labels.join('/')} $#{format('%.2f', ot_earnings)}" : "",
+          overtime_info: ot_labels.any? ? "#{ot_labels.join('/')} $#{format('%.2f', coverage.balance_ot_earnings)}" : "",
           native_cash_tips_reported: nil,
           native_qualified_overtime_compensation: nil,
-          effective_cash_tips_reported: effective_tp,
-          effective_qualified_overtime_compensation: effective_tt,
+          effective_cash_tips_reported: coverage.effective_tp.to_f,
+          effective_qualified_overtime_compensation: coverage.effective_tt.to_f,
           uses_unresolved_tip_fallback: false,
-          needs_tip_review: needs_tip,
-          needs_overtime_review: needs_ot,
-          has_paycheck_classifications: has_paycheck_classifications,
-          status: status,
-          current_source_digest: digest,
-          classification: cls&.payload(stale: stale),
+          needs_tip_review: coverage.needs_tip_review,
+          needs_overtime_review: coverage.needs_overtime_review,
+          tip_wage_misclassification: coverage.tip_wage_misclassification,
+          has_paycheck_classifications: coverage.has_paycheck_classifications,
+          can_prove_via_raw_checks: coverage.can_prove_via_raw_checks,
+          requires_balance_review: coverage.requires_balance_review,
+          coverage_note: coverage.coverage_note,
+          status: coverage.status,
+          current_source_digest: coverage.balance_digest,
+          classification: cls&.payload(stale: coverage.balance_stale),
           paychecks: paychecks
         }
       end
 
-      def build_historical_paycheck_source(check, cls, digest:, stale:)
-        fresh = cls && !stale
-        tips = Box12SourceEvidence.historical_paycheck_tips(check)
-        ot_earnings = Box12SourceEvidence.historical_paycheck_overtime_earnings(check)
-        ot_hours = Box12SourceEvidence.historical_paycheck_overtime_hours(check)
-        needs_tip = tips.nonzero?
-        needs_ot = ot_earnings.nonzero? || ot_hours.nonzero?
-
-        status = if stale
-          "stale"
-        elsif (!needs_tip || (fresh && !cls.cash_tips_reported.nil?)) &&
-              (!needs_ot || (fresh && !cls.qualified_overtime_compensation.nil?))
-          "resolved"
-        else
-          "unresolved"
-        end
-
+      def build_historical_paycheck_source(check_result)
+        check = check_result.check
+        cls = check_result.classification
         ot_parts = []
-        ot_parts << "#{format('%.2f', ot_hours)} hrs" if ot_hours.nonzero?
-        ot_parts << "$#{format('%.2f', ot_earnings)}" if ot_earnings.nonzero?
+        ot_parts << check_result.overtime_labels.join("/") if check_result.overtime_labels.any?
+        ot_parts << "#{format('%.2f', check_result.overtime_hours)} hrs" if check_result.overtime_hours.nonzero?
+        ot_parts << "$#{format('%.2f', check_result.overtime_earnings)}" if check_result.overtime_earnings.nonzero?
 
         {
           source_scope: "historical_paycheck",
@@ -316,20 +267,21 @@ module YearEnd
           label: "Imported check #{check.external_key} · #{check.pay_date.iso8601}",
           pay_date: check.pay_date.iso8601,
           gross_pay: check.gross_pay.to_d.round(2).to_f,
-          reported_tips: tips.to_f,
-          overtime_earnings: ot_earnings.to_f,
-          overtime_hours: ot_hours.round(2).to_f,
+          reported_tips: check_result.tips.to_f,
+          overtime_earnings: check_result.overtime_earnings.to_f,
+          overtime_hours: check_result.overtime_hours.round(2).to_f,
           overtime_info: ot_parts.join(" / "),
           native_cash_tips_reported: nil,
           native_qualified_overtime_compensation: nil,
-          effective_cash_tips_reported: (fresh && !cls.cash_tips_reported.nil?) ? cls.cash_tips_reported.to_d.round(2).to_f : 0.0,
-          effective_qualified_overtime_compensation: (fresh && !cls.qualified_overtime_compensation.nil?) ? cls.qualified_overtime_compensation.to_d.round(2).to_f : 0.0,
+          effective_cash_tips_reported: check_result.effective_tp.to_f,
+          effective_qualified_overtime_compensation: check_result.effective_tt.to_f,
           uses_unresolved_tip_fallback: false,
-          needs_tip_review: needs_tip,
-          needs_overtime_review: needs_ot,
-          status: status,
-          current_source_digest: digest,
-          classification: cls&.payload(stale: stale)
+          needs_tip_review: check_result.needs_tip_review,
+          needs_overtime_review: check_result.needs_overtime_review,
+          tip_wage_misclassification: check_result.tip_wage_misclassification,
+          status: check_result.status,
+          current_source_digest: check_result.digest,
+          classification: cls&.payload(stale: check_result.stale)
         }
       end
 
@@ -350,6 +302,8 @@ module YearEnd
           reviewed_tt: cls ? cls[:qualified_overtime_compensation] : nil,
           effective_tt: source[:effective_qualified_overtime_compensation],
           status: source[:status],
+          tip_wage_misclassification: source[:tip_wage_misclassification] == true,
+          coverage_note: source[:coverage_note],
           classification_method: cls ? cls[:classification_method_label] : nil,
           evidence_reference: cls ? cls[:evidence_reference] : nil,
           reviewed_by: cls ? cls.dig(:reviewed_by, :name) : nil,

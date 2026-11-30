@@ -30,7 +30,8 @@ const baseWorkspace: Box12ClassificationsWorkspace = {
   methods: [
     { value: 'pos_tender_reconciliation', label: 'POS tender & tip-out reconciliation', description: 'Voluntary cash/charged/tip-pool tips verified from POS.' },
     { value: 'flsa_workweek_recalculation', label: 'FLSA workweek recalculation', description: 'FLSA 0.5x half-time premium from weekly hours.' },
-    { value: 'verified_nonqualifying_zero', label: 'Verified nonqualifying (reviewed $0.00)', description: 'Mandatory service charges or non-FLSA OT.' },
+    { value: 'verified_nonqualifying_zero', label: 'Verified nonqualifying (reviewed $0.00)', description: 'Non-cash tips excluded from Box 7 or non-FLSA OT.' },
+    { value: 'service_charge_wage_reclassification', label: 'Mandatory service charges booked as tips (correction needed)', description: 'Blocks close-out until Box 7 tips are reclassified to wages.' },
   ],
   summary: {
     employee_count: 1,
@@ -126,7 +127,7 @@ describe('Box12Classifications', () => {
 
     const setZeroButtons = within(dialog).getAllByRole('button', { name: 'Set reviewed $0.00' });
     fireEvent.click(setZeroButtons[0]);
-    fireEvent.change(within(dialog).getByLabelText('Classification method'), { target: { value: 'verified_nonqualifying_zero' } });
+    fireEvent.change(within(dialog).getByLabelText('Classification method'), { target: { value: 'service_charge_wage_reclassification' } });
     fireEvent.change(within(dialog).getByLabelText('Evidence reference'), { target: { value: 'POS report confirms mandatory service charge' } });
     fireEvent.click(within(dialog).getByRole('button', { name: 'Save classification' }));
 
@@ -139,7 +140,7 @@ describe('Box12Classifications', () => {
       historical_employee_ytd_balance_id: null,
       cash_tips_reported: '0.00',
       qualified_overtime_compensation: null,
-      classification_method: 'verified_nonqualifying_zero',
+      classification_method: 'service_charge_wage_reclassification',
       evidence_reference: 'POS report confirms mandatory service charge',
       expected_source_digest: 'a'.repeat(64),
     }));
@@ -161,5 +162,81 @@ describe('Box12Classifications', () => {
 
     expect(await within(dialog).findByRole('alert')).toHaveProperty('textContent', 'The underlying payroll source changed.');
     expect(within(dialog).getByRole('button', { name: 'Refresh sources' })).toBeTruthy();
+  });
+
+  it('surfaces wage-vs-tip misclassification, Box 14b gap, and full-balance review guidance', async () => {
+    mocks.list.mockResolvedValue({
+      data: {
+        ...baseWorkspace,
+        employees: [
+          {
+            ...baseWorkspace.employees[0],
+            missing_tip_classification: false,
+            missing_qualified_overtime: false,
+            tip_wage_misclassification: true,
+            missing_box14b_occupation_code: true,
+            sources: [
+              {
+                ...baseWorkspace.employees[0].sources[0],
+                tip_wage_misclassification: true,
+                coverage_note: 'Includes 1 corrective supplemental. Enter the reconciled lineage total.',
+              },
+              {
+                source_scope: 'historical_balance',
+                source_id: 99,
+                label: 'Historical YTD balance #99 (through 2026-08-14)',
+                through_pay_date: '2026-08-14',
+                gross_pay: 5200,
+                reported_tips: 1200,
+                overtime_info: 'Double Time $400.00',
+                native_cash_tips_reported: null,
+                native_qualified_overtime_compensation: null,
+                effective_cash_tips_reported: 0,
+                effective_qualified_overtime_compensation: 0,
+                uses_unresolved_tip_fallback: false,
+                needs_tip_review: true,
+                needs_overtime_review: true,
+                has_paycheck_classifications: false,
+                requires_balance_review: true,
+                coverage_note: 'This applied bridge includes 1 ledger adjustment. Review the full current historical YTD balance.',
+                status: 'unresolved',
+                current_source_digest: 'b'.repeat(64),
+                classification: null,
+                paychecks: [
+                  {
+                    source_scope: 'historical_paycheck',
+                    source_id: 101,
+                    label: 'Imported check qb-1 · 2026-08-14',
+                    pay_date: '2026-08-14',
+                    gross_pay: 5000,
+                    reported_tips: 1000,
+                    overtime_info: '',
+                    native_cash_tips_reported: null,
+                    native_qualified_overtime_compensation: null,
+                    effective_cash_tips_reported: 0,
+                    effective_qualified_overtime_compensation: 0,
+                    uses_unresolved_tip_fallback: false,
+                    needs_tip_review: true,
+                    needs_overtime_review: false,
+                    status: 'unresolved',
+                    current_source_digest: 'c'.repeat(64),
+                    classification: null,
+                  },
+                ],
+              },
+            ],
+          },
+        ],
+      },
+    });
+
+    mount();
+
+    const region = screen.getByRole('region', { name: 'Box 12 TP & TT classifications' });
+    await within(region).findByText('Sample Worker');
+    expect(within(region).getAllByText('Wage vs tip correction needed').length).toBeGreaterThanOrEqual(1);
+    expect(within(region).getByText('Box 14b gap')).toBeTruthy();
+    expect(within(region).getByText(/ledger adjustment/i)).toBeTruthy();
+    expect(within(region).queryByText(/Or classify individual imported checks/)).toBeNull();
   });
 });

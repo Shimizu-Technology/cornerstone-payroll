@@ -51,7 +51,7 @@ class CreateYearEndBox12Classifications < ActiveRecord::Migration[8.1]
       t.check_constraint "cash_tips_reported IS NOT NULL OR qualified_overtime_compensation IS NOT NULL",
         name: "year_end_box12_classifications_amount_present"
       t.check_constraint(
-        "classification_method IN ('pos_tender_reconciliation', 'flsa_workweek_recalculation', 'source_payroll_review', 'verified_nonqualifying_zero', 'employer_attestation')",
+        "classification_method IN ('pos_tender_reconciliation', 'flsa_workweek_recalculation', 'source_payroll_review', 'verified_nonqualifying_zero', 'service_charge_wage_reclassification', 'employer_attestation')",
         name: "year_end_box12_classifications_method_check"
       )
       t.check_constraint "char_length(btrim(evidence_reference)) BETWEEN 5 AND 2000",

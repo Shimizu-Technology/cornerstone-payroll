@@ -64,6 +64,10 @@ class W2FilingInputsFingerprint
       box12_classifications: YearEndBox12Classification.for_company_year(company.id, year).order(:id).map do |entry|
         entry.attributes.slice(*BOX12_CLASSIFICATION_FIELDS).merge("reviewed_at" => entry.reviewed_at&.iso8601)
       end,
+      tipped_occupations: year >= 2026 ? EmployeeTippedOccupation.where(employee_id: ids).effective_during(year_range)
+        .order(:employee_id, :effective_from, :occupation_code, :id)
+        .pluck(:employee_id, :occupation_code, :effective_from, :effective_to)
+        .map { |emp_id, code, from_date, to_date| [ emp_id, code, from_date&.iso8601, to_date&.iso8601 ] } : [],
       responsibility: PayrollFilingResponsibilityGate.annual(company: company, tax_year: year).dig(:filings, "w2_gu")
     }
     # Native paychecks inside an opening balance block filing, so a year

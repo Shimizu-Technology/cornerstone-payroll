@@ -151,24 +151,24 @@ RSpec.describe "YearEndBox12Classification & W-2GU Box 12 TP/TT integration" do
       expect(PayPeriod.where(company: company, cycle: "supplemental").count).to eq(0)
     end
 
-    it "preserves NULL (unresolved) versus reviewed zero (0.00 replacing fallback and clearing gate)" do
+    it "preserves NULL (unresolved) versus reviewed zero (0.00 replacing fallback and clearing gate when Box 7 tips are $0)" do
       item = commit_item(
         reported_tips: 200.0,
         cash_tips_reported: nil,
         overtime_hours: 4.0,
         qualified_overtime_compensation: nil,
-        social_security_taxable_wages: 1_000.0,
-        social_security_taxable_tips: 200.0
+        social_security_taxable_wages: 1_200.0,
+        social_security_taxable_tips: 0.0
       )
 
-      # Review ONLY TP as $0.00 (mandatory service charges); leave TT as NULL.
+      # Review ONLY TP as $0.00 (non-cash tip award already excluded from Box 7); leave TT as NULL.
       classification = record_classification(
         source_scope: "payroll_item",
         payroll_item: item,
         cash_tips_reported: 0.0,
         qualified_overtime_compensation: nil,
         classification_method: "verified_nonqualifying_zero",
-        evidence_reference: "Confirmed 18% mandatory banquet service charge; regular wages, not tips"
+        evidence_reference: "Confirmed non-cash merchandise tip excluded from Box 7 and cash tips"
       )
 
       expect(classification.cash_tips_reported).to eq(0.to_d)
@@ -176,7 +176,9 @@ RSpec.describe "YearEndBox12Classification & W-2GU Box 12 TP/TT integration" do
 
       row = W2GuAggregator.new(company, 2026).generate[:employees].sole
       expect(box12_amount(row, "TP")).to be_nil
+      expect(row[:box7_social_security_tips]).to eq(0.0)
       expect(row[:missing_tip_classification]).to be(false)
+      expect(row[:tip_wage_misclassification]).to be(false)
       expect(row[:unresolved_tip_preview]).to be(false)
       expect(row[:missing_qualified_overtime]).to be(true)
 
@@ -186,17 +188,532 @@ RSpec.describe "YearEndBox12Classification & W-2GU Box 12 TP/TT integration" do
       expect(box12_amount(row, "TT")).to be_nil
       expect(row[:missing_qualified_overtime]).to be(false)
     end
+
+    it "blocks close-out with wage vs tip correction needed when reviewed $0 TP or service charge review would leave $200 in Box 7" do
+      item = commit_item(
+        reported_tips: 200.0,
+        cash_tips_reported: nil,
+        overtime_hours: 0.0,
+        qualified_overtime_compensation: 0.0,
+        social_security_taxable_wages: 1_000.0,
+        social_security_taxable_tips: 200.0
+      )
+
+      # Even when staff record $0.00 TP because the $200 was a mandatory service charge,
+      # reporting-only review must NOT silently leave $200 in Box 7.
+      classification = record_classification(
+        source_scope: "payroll_item",
+        payroll_item: item,
+        cash_tips_reported: 0.0,
+        classification_method: "service_charge_wage_reclassification",
+        evidence_reference: "Confirmed 18% mandatory banquet service charge; regular wages, not tips"
+      )
+
+      report = W2GuAggregator.new(company, 2026).generate
+      row = report[:employees].sole
+      expect(row[:box7_social_security_tips]).to eq(200.0)
+      expect(box12_amount(row, "TP")).to be_nil
+      expect(row[:tip_wage_misclassification]).to be(true)
+      expect(report[:compliance_issues]).to include(a_string_matching(/wage vs tip correction needed/i))
+
+      warnings = YearEnd::JudgmentWarnings.new(company: company, year: 2026, w2_report: report).call.index_by { |w| w[:code] }
+      expect(warnings).to have_key("tip_wage_misclassification")
+      expect(warnings.fetch("tip_wage_misclassification")).to include(
+        kind: "blocker",
+        status: "blocked",
+        title: "Wage vs tip correction needed"
+      )
+      expect do
+        YearEnd::AcknowledgementRecorder.new(
+          company: company, actor: reviewer, tax_year: 2026,
+          warning_code: "tip_wage_misclassification",
+          warning_digest: warnings.fetch("tip_wage_misclassification")[:digest],
+          note: "Attempting to acknowledge instead of correcting Box 7"
+        ).call
+      end.to raise_error(ReportValidationError, /must be fixed, not acknowledged/)
+
+      # Using verified_nonqualifying_zero with $0.00 TP while $200 stays in Box 7 is ALSO blocked!
+      classification.update!(classification_method: "verified_nonqualifying_zero")
+      zero_report = W2GuAggregator.new(company, 2026).generate
+      expect(zero_report[:employees].sole[:tip_wage_misclassification]).to be(true)
+      expect(zero_report[:employees].sole[:box7_social_security_tips]).to eq(200.0)
+
+      # Once a corrective supplemental reclassifies the $200 from tips to service_charge_wages (Box 7 -> $0),
+      # and the lineage is re-reviewed, the blocker clears.
+      supp_period = create(:pay_period, :committed,
+        company: company,
+        cycle: "supplemental",
+        run_purpose: "correction",
+        corrects_pay_period_id: item.pay_period_id,
+        start_date: item.pay_period.start_date,
+        end_date: item.pay_period.end_date,
+        pay_date: Date.new(2026, 9, 25))
+      create(:payroll_item,
+        company: company,
+        pay_period: supp_period,
+        employee: employee,
+        correction_for_payroll_item_id: item.id,
+        gross_pay: 0.0,
+        reported_tips: -200.0,
+        cash_tips_reported: -200.0,
+        service_charge_wages: 200.0,
+        fit_taxable_wages: 0.0,
+        social_security_taxable_wages: 200.0,
+        social_security_taxable_tips: -200.0,
+        medicare_taxable_wages: 0.0,
+        qualified_overtime_compensation: 0.0,
+        calculation_context_snapshot: { "corrective_paycheck" => { "version" => 1, "input_adjustments" => { "reported_tips" => { "mode" => "delta", "value" => "-200.0" }, "service_charge_wages" => { "mode" => "delta", "value" => "200.0" } } } })
+      classification.destroy!
+
+      reconciled = W2GuAggregator.new(company, 2026).generate[:employees].sole
+      expect(reconciled[:box7_social_security_tips]).to eq(0.0)
+      expect(reconciled[:box3_social_security_wages]).to eq(1_200.0)
+      expect(reconciled[:tip_wage_misclassification]).to be(false)
+      expect(reconciled[:missing_tip_classification]).to be(false)
+    end
   end
 
   describe "disjoint historical classifications and OT label matching" do
-    it "matches standalone QuickBooks OT labels as well as overtime without false positives" do
-      expect(YearEnd::Box12SourceEvidence.overtime_label?("OT")).to be(true)
+    it "matches standalone QuickBooks OT, double-time aliases, and premium labels without false positives" do
+      %w[
+        OT Overtime Double\ Time Double-Time Doubletime DT 2x 2.0x 1.5x
+        Overtime\ 2 OT2 O/T Time\ and\ a\ Half Half-Time
+        Shift\ Premium Holiday\ Premium Weekend\ Premium Holiday\ Worked Call\ Back
+      ].each do |label|
+        expect(YearEnd::Box12SourceEvidence.overtime_label?(label)).to be(true), "expected #{label.inspect} to match"
+      end
       expect(YearEnd::Box12SourceEvidence.overtime_label?("Gross pay - OT")).to be(true)
-      expect(YearEnd::Box12SourceEvidence.overtime_label?("Overtime Pay")).to be(true)
-      expect(YearEnd::Box12SourceEvidence.overtime_label?("Other")).to be(false)
-      expect(YearEnd::Box12SourceEvidence.overtime_label?("Total")).to be(false)
-      expect(YearEnd::Box12SourceEvidence.overtime_label?("PTO")).to be(false)
-      expect(YearEnd::Box12SourceEvidence.overtime_label?("Subtotal")).to be(false)
+      expect(YearEnd::Box12SourceEvidence.overtime_label?("Gross pay - DT")).to be(true)
+      %w[
+        Other Total Subtotal PTO Regular Regular\ Pay Salary Hourly
+        Audit Credit Width Draft PayTip Reported\ Tips Health\ Premium Insurance\ Premium Medical\ Premium
+      ].each do |label|
+        expect(YearEnd::Box12SourceEvidence.overtime_label?(label)).to be(false), "expected #{label.inspect} not to match"
+      end
+    end
+
+    it "puts QuickBooks Double Time lines in the review queue without computing TT from the label and blocks filing until reviewed" do
+      fixture = create_historical_filing_source(
+        company: company,
+        employee: employee,
+        pay_date: Date.new(2026, 6, 18),
+        gross_pay: 2_400,
+        federal_income_tax: 200,
+        social_security_tax: 148.80,
+        medicare_tax: 34.80,
+        employer_social_security_tax: 148.80,
+        employer_medicare_tax: 34.80,
+        reported_tips: 0
+      )
+      fixture[:balance].update_columns(
+        source_breakdown: {
+          "earnings_breakdown" => { "Regular" => "2000.00", "Double Time" => "400.00" }
+        }
+      )
+      fixture[:paycheck].update_columns(
+        earnings_breakdown: [
+          { "label" => "Regular", "amount" => "2000.00" },
+          { "label" => "Double Time", "amount" => "400.00" }
+        ],
+        hours_breakdown: [ { "label" => "Double Time", "hours" => "10.0" } ]
+      )
+
+      report = W2GuAggregator.new(company, 2026).generate
+      row = report[:employees].sole
+      expect(row[:missing_qualified_overtime]).to be(true)
+      # Never auto-computes TT from label/multiplier alone.
+      expect(box12_amount(row, "TT")).to be_nil
+
+      workspace = YearEnd::Box12Classifications::Workspace.new(company: company, year: 2026, user: reviewer).call
+      emp_entry = workspace[:employees].sole
+      expect(emp_entry[:missing_qualified_overtime]).to be(true)
+      expect(emp_entry[:sources].sole[:historical_overtime_labels]).to eq([ "Double Time" ])
+      expect(emp_entry[:sources].sole[:effective_qualified_overtime_compensation]).to eq(0.0)
+
+      warnings = YearEnd::JudgmentWarnings.new(company: company, year: 2026, w2_report: report).call
+      expect(warnings.map { |w| w[:code] }).to include("qualified_overtime_unreviewed")
+
+      # Once reviewed with FLSA workweek evidence, filing clears.
+      record_classification(
+        source_scope: "historical_balance",
+        historical_employee_ytd_balance: fixture[:balance],
+        qualified_overtime_compensation: 100.0,
+        classification_method: "flsa_workweek_recalculation",
+        evidence_reference: "Verified weekly hours >40 from timecards; FLSA 0.5x half-time premium = $100.00"
+      )
+      reviewed_row = W2GuAggregator.new(company, 2026).generate[:employees].sole
+      expect(reviewed_row[:missing_qualified_overtime]).to be(false)
+      expect(box12_amount(reviewed_row, "TT")).to eq(100.0)
+    end
+
+    it "requires complete effective-ledger coverage when a $200 August ledger adjustment updates the applied bridge (files $1,600, never $1,400)" do
+      create(:employee_tipped_occupation, employee: employee, occupation_code: "101", effective_from: Date.new(2026, 1, 1))
+      fixture = create_historical_filing_source(
+        company: company,
+        employee: employee,
+        pay_date: Date.new(2026, 8, 14),
+        gross_pay: 5_000,
+        federal_income_tax: 400,
+        social_security_tax: 310,
+        medicare_tax: 72.50,
+        employer_social_security_tax: 310,
+        employer_medicare_tax: 72.50,
+        reported_tips: 1_000
+      )
+      fixture[:balance].update_columns(
+        source_breakdown: { "earnings_breakdown" => { "Regular" => "4000.00", "PayTip" => "1000.00" } }
+      )
+      fixture[:paycheck].update_columns(
+        earnings_breakdown: [
+          { "label" => "Regular", "amount" => "4000.00" },
+          { "label" => "PayTip", "amount" => "1000.00" }
+        ]
+      )
+
+      # Cornerstone Sep-Dec tips = $400 (native authoritative)
+      commit_item(
+        pay_date: Date.new(2026, 9, 18),
+        reported_tips: 400.0,
+        cash_tips_reported: 400.0,
+        social_security_taxable_wages: 800.0,
+        social_security_taxable_tips: 400.0,
+        qualified_overtime_compensation: 0.0
+      )
+
+      # Reviewer reviews the Jan-Aug QB raw paycheck for $1,000 TP (before any adjustment).
+      check_cls = record_classification(
+        source_scope: "historical_paycheck",
+        historical_paycheck: fixture[:paycheck],
+        cash_tips_reported: 1_000.0,
+        classification_method: "pos_tender_reconciliation",
+        evidence_reference: "Jan-Aug QuickBooks check reconciled to POS tender"
+      )
+      before_adj = W2GuAggregator.new(company, 2026).generate[:employees].sole
+      expect(before_adj[:missing_tip_classification]).to be(false)
+      expect(box12_amount(before_adj, "TP")).to eq(1_400.0)
+
+      # Now add a $200 August ledger adjustment (PayTip +$200) and apply a new YTD bridge ($1,200 tips).
+      adjustment = HistoricalPaycheckAdjustment.create!(
+        company: company,
+        historical_paycheck: fixture[:paycheck],
+        created_by: reviewer,
+        kind: "correction",
+        effective_pay_date: fixture[:paycheck].pay_date,
+        filing_year: 2026,
+        filing_quarter: 3,
+        reason: "Unrecorded August tip pool payout",
+        idempotency_key: "aug-tip-adj-#{fixture[:paycheck].id}",
+        gross_pay: 200.0,
+        adjusted_gross: 200.0,
+        employee_taxes: 15.30,
+        federal_income_tax: 0.0,
+        social_security_tax: 12.40,
+        medicare_tax: 2.90,
+        net_pay: 184.70,
+        employer_taxes: 15.30,
+        total_payroll_cost: 215.30,
+        earnings_breakdown: [ { "label" => "PayTip", "amount" => "200.00" } ],
+        employee_tax_breakdown: [
+          { "label" => "SS", "amount" => "12.40" },
+          { "label" => "Med", "amount" => "2.90" }
+        ],
+        employer_tax_breakdown: [
+          { "label" => "Social Security Employer", "amount" => "12.40" },
+          { "label" => "Medicare Employer", "amount" => "2.90" }
+        ]
+      )
+      ledger = HistoricalPayroll::Ledger.new(batch: fixture[:batch])
+      bridge2 = HistoricalYtdBridge.create!(
+        company: company,
+        historical_import_batch: fixture[:batch],
+        historical_client_bootstrap: fixture[:bridge].historical_client_bootstrap,
+        supersedes_historical_ytd_bridge: fixture[:bridge],
+        revision: 2,
+        status: "applied",
+        plan_digest: Digest::SHA256.hexdigest("filing-bridge2-#{fixture[:batch].id}"),
+        preview_summary: {
+          "through_period_end" => fixture[:period].end_date.iso8601,
+          "through_pay_date" => fixture[:paycheck].pay_date.iso8601,
+          "adjustment_digest" => ledger.adjustment_digest
+        },
+        reconciliation_summary: { "passed" => true },
+        applied_at: 1.minute.from_now,
+        applied_by: reviewer,
+        apply_acknowledgement: QuickbooksHistory::YtdBridgeApplyService::ACKNOWLEDGEMENT
+      )
+      balance2 = HistoricalEmployeeYtdBalance.create!(
+        historical_ytd_bridge: bridge2,
+        company: company,
+        employee: employee,
+        tax_year: 2026,
+        through_period_end: fixture[:period].end_date,
+        through_pay_date: fixture[:paycheck].pay_date,
+        gross_pay: 5_200,
+        net_pay: fixture[:balance].net_pay + adjustment.net_pay,
+        federal_income_tax: 400,
+        social_security_tax: 322.40,
+        medicare_tax: 75.40,
+        employee_taxes: fixture[:balance].employee_taxes + adjustment.employee_taxes,
+        pretax_deductions: 0,
+        after_tax_deductions: 0,
+        non_taxable_pay: 0,
+        reported_tips: 1_200,
+        tips_paid_out: 1_200,
+        retirement: 0,
+        roth_retirement: 0,
+        fit_taxable_wages: 5_200,
+        social_security_taxable_wages: 4_000,
+        social_security_taxable_tips: 1_200,
+        medicare_taxable_wages: 5_200,
+        employer_social_security_tax: 322.40,
+        employer_medicare_tax: 75.40,
+        employer_taxes: fixture[:balance].employer_taxes + adjustment.employer_taxes,
+        source_breakdown: { "earnings_breakdown" => { "Regular" => "4000.00", "PayTip" => "1200.00" } }
+      )
+
+      # Bridge change MUST invalidate the raw-check review and block filing — NEVER file $1,400!
+      expect(check_cls.reload.stale?).to be(true)
+      after_adj = W2GuAggregator.new(company, 2026).generate[:employees].sole
+      expect(after_adj[:missing_tip_classification]).to be(true)
+      expect(box12_amount(after_adj, "TP")).to eq(400.0) # Only native Cornerstone $400, not partial $1,400!
+
+      # Workspace and CSV share the exact same coverage result.
+      workspace = YearEnd::Box12Classifications::Workspace.new(company: company, year: 2026, user: reviewer).call
+      bal_source = workspace[:employees].sole[:sources].find { |s| s[:source_scope] == "historical_balance" }
+      expect(bal_source[:requires_balance_review]).to be(true)
+      expect(bal_source[:status]).to eq("stale")
+      expect(bal_source[:coverage_note]).to include("ledger adjustment")
+      csv = YearEnd::Box12Classifications::CsvPreviewExporter.new(company: company, year: 2026, rows: workspace[:csv_preview_rows]).generate
+      expect(csv).to include("Stale — re-review required", "ledger adjustment")
+
+      # Recorder refuses new raw-check classifications while bridge includes ledger adjustments.
+      recorder = YearEnd::Box12Classifications::Recorder.new(company: company, actor: reviewer, tax_year: 2026)
+      expect do
+        recorder.upsert!(params: {
+          employee_id: employee.id,
+          source_scope: "historical_paycheck",
+          historical_paycheck_id: fixture[:paycheck].id,
+          cash_tips_reported: "1000.00",
+          classification_method: "pos_tender_reconciliation",
+          evidence_reference: "Attempting raw check review despite adjustment"
+        })
+      end.to raise_error(ArgumentError, /ledger adjustment/i)
+
+      # Removing the invalidated raw-check review and reviewing the full current bridge balance ($1,200)
+      # resolves the gate and files $1,200 + $400 = $1,600.
+      check_cls.destroy!
+      record_classification(
+        source_scope: "historical_balance",
+        historical_employee_ytd_balance: balance2,
+        cash_tips_reported: 1_200.0,
+        classification_method: "pos_tender_reconciliation",
+        evidence_reference: "Reviewed full Jan-Aug bridge balance including $200 August adjustment"
+      )
+
+      final_row = W2GuAggregator.new(company, 2026).generate[:employees].sole
+      expect(final_row[:missing_tip_classification]).to be(false)
+      expect(box12_amount(final_row, "TP")).to eq(1_600.0)
+    end
+
+    it "requires whole bridge balance review for opening summary amounts" do
+      fixture = create_historical_filing_source(
+        company: company,
+        employee: employee,
+        pay_date: Date.new(2026, 6, 30),
+        period_type: "opening_summary",
+        gross_pay: 5_000,
+        federal_income_tax: 400,
+        social_security_tax: 310,
+        medicare_tax: 72.50,
+        employer_social_security_tax: 310,
+        employer_medicare_tax: 72.50,
+        reported_tips: 800
+      )
+
+      workspace = YearEnd::Box12Classifications::Workspace.new(company: company, year: 2026, user: reviewer).call
+      bal_source = workspace[:employees].sole[:sources].sole
+      expect(bal_source[:requires_balance_review]).to be(true)
+      expect(bal_source[:coverage_note]).to include("opening summary")
+
+      recorder = YearEnd::Box12Classifications::Recorder.new(company: company, actor: reviewer, tax_year: 2026)
+      expect do
+        recorder.upsert!(params: {
+          employee_id: employee.id,
+          source_scope: "historical_paycheck",
+          historical_paycheck_id: fixture[:paycheck].id,
+          cash_tips_reported: "800.00",
+          classification_method: "source_payroll_review",
+          evidence_reference: "Trying to review opening summary as a single paycheck"
+        })
+      end.to raise_error(ArgumentError, /opening summary/i)
+    end
+
+    it "reconciles original + corrective supplemental as one correction lineage without double-counting ($40 reviewed + $60 supplemental != $100)" do
+      tax_config = create(:annual_tax_config, tax_year: 2026, ss_wage_base: 184_500.0)
+      fsc = create(:filing_status_config, :single, annual_tax_config: tax_config)
+      create(:tax_bracket, filing_status_config: fsc, bracket_order: 1, min_income: 0, max_income: nil, rate: 0.10)
+      hourly_emp = create(:employee,
+        company: company,
+        department: department,
+        employment_type: "hourly",
+        pay_rate: 20.0,
+        first_name: "Taylor",
+        last_name: "Reyes",
+        ssn_encrypted: "123-45-6780",
+        address_line1: "456 Chalan San Antonio",
+        city: "Tamuning",
+        state: "GU",
+        zip: "96913")
+      period = create(:pay_period, :committed,
+        company: company,
+        start_date: Date.new(2026, 4, 1),
+        end_date: Date.new(2026, 4, 14),
+        pay_date: Date.new(2026, 4, 17))
+      original = create(:payroll_item,
+        company: company,
+        pay_period: period,
+        employee: hourly_emp,
+        employment_type: "hourly",
+        pay_rate: 20.0,
+        hours_worked: 80.0,
+        overtime_hours: 4.0,
+        reported_tips: 0.0,
+        cash_tips_reported: 0.0,
+        qualified_overtime_compensation: nil)
+      original.calculate!
+      original.update_columns(qualified_overtime_compensation: nil)
+
+      # Step 1: Reviewer enters a reporting-only $40 TT classification on the original item.
+      cls = record_classification(
+        worker: hourly_emp,
+        source_scope: "payroll_item",
+        payroll_item: original,
+        qualified_overtime_compensation: 40.0,
+        classification_method: "flsa_workweek_recalculation",
+        evidence_reference: "Initial workweek review: 4 OT hrs * $10 half-time = $40"
+      )
+      before_supp = W2GuAggregator.new(company, 2026).generate[:employees].find { |r| r[:employee_id] == hourly_emp.id }
+      expect(box12_amount(before_supp, "TT")).to eq(40.0)
+      expect(before_supp[:missing_qualified_overtime]).to be(false)
+
+      # Step 2: Operator issues a corrective supplemental setting qualified_overtime_compensation = $60 (delta from $0 baseline!).
+      _, corrective = IssueCorrectivePaycheckService.issue!(
+        original_pay_period: period,
+        employee: hourly_emp,
+        corrected_inputs: { overtime_hours: 6.0, qualified_overtime_compensation: 60.0 },
+        pay_date: Date.new(2026, 4, 24),
+        reason: "Added 2 missed OT hours and corrected qualified overtime to $60",
+        actor: reviewer
+      )
+      expect(corrective.correction_for_payroll_item_id).to eq(original.id)
+      expect(corrective.qualified_overtime_compensation.to_d).to eq(60.to_d)
+
+      # Both original and corrective records are preserved untouched.
+      expect(original.reload.qualified_overtime_compensation).to be_nil
+      expect(corrective.reload.qualified_overtime_compensation.to_d).to eq(60.to_d)
+
+      # Step 3: Prior $40 review MUST be invalidated (stale) and NEVER double-counted to $100!
+      expect(cls.reload.stale?).to be(true)
+      conflict_row = W2GuAggregator.new(company, 2026).generate[:employees].find { |r| r[:employee_id] == hourly_emp.id }
+      expect(conflict_row[:missing_qualified_overtime]).to be(true)
+      expect(box12_amount(conflict_row, "TT")).to eq(60.0) # Never $100!
+
+      workspace = YearEnd::Box12Classifications::Workspace.new(company: company, year: 2026, user: reviewer).call
+      lineage_src = workspace[:employees].find { |e| e[:employee_id] == hourly_emp.id }[:sources].sole
+      expect(lineage_src[:status]).to eq("stale")
+      expect(lineage_src[:lineage_baseline_conflict]).to be(true)
+      expect(lineage_src[:correction_count]).to eq(1)
+
+      # Recorder rejects classifying the corrective supplemental directly.
+      recorder = YearEnd::Box12Classifications::Recorder.new(company: company, actor: reviewer, tax_year: 2026)
+      expect do
+        recorder.upsert!(params: {
+          employee_id: hourly_emp.id,
+          source_scope: "payroll_item",
+          payroll_item_id: corrective.id,
+          qualified_overtime_compensation: "60.00",
+          classification_method: "flsa_workweek_recalculation",
+          evidence_reference: "Trying to review supplemental separately"
+        })
+      end.to raise_error(ArgumentError, /combined correction lineage/i)
+
+      # Step 4: Re-reviewing the combined lineage on the original item as $60 reconciles to $60 (never $120 or $100).
+      recorder.upsert!(
+        params: {
+          employee_id: hourly_emp.id,
+          source_scope: "payroll_item",
+          payroll_item_id: original.id,
+          qualified_overtime_compensation: "60.00",
+          classification_method: "flsa_workweek_recalculation",
+          evidence_reference: "Reconciled original + corrective supplemental lineage total = $60.00"
+        },
+        expected_source_digest: lineage_src[:current_source_digest]
+      )
+      reconciled_row = W2GuAggregator.new(company, 2026).generate[:employees].find { |r| r[:employee_id] == hourly_emp.id }
+      expect(reconciled_row[:missing_qualified_overtime]).to be(false)
+      expect(box12_amount(reconciled_row, "TT")).to eq(60.0)
+      expect(original.reload.qualified_overtime_compensation).to be_nil
+      expect(corrective.reload.qualified_overtime_compensation.to_d).to eq(60.to_d)
+    end
+
+    it "ties Box 14b codes to the work period that earned the tips so a September qualifying code never satisfies January nonqualifying tips" do
+      # January tips (work period Jan 1 - Jan 14, paid Jan 18) under an earlier nonqualifying role (no code yet).
+      jan_item = commit_item(
+        pay_date: Date.new(2026, 1, 18),
+        reported_tips: 300.0,
+        cash_tips_reported: nil,
+        overtime_hours: 0.0,
+        qualified_overtime_compensation: 0.0,
+        social_security_taxable_wages: 900.0,
+        social_security_taxable_tips: 300.0
+      )
+      record_classification(
+        source_scope: "payroll_item",
+        payroll_item: jan_item,
+        cash_tips_reported: 300.0,
+        classification_method: "pos_tender_reconciliation",
+        evidence_reference: "January voluntary cash tips reconciled to POS"
+      )
+
+      # Later September transfer to qualifying occupation "101" (effective Sep 1 onward).
+      create(:employee_tipped_occupation, employee: employee, occupation_code: "101", effective_from: Date.new(2026, 9, 1))
+
+      # September "101" MUST NOT satisfy Box 14b for January's tips!
+      jan_only_report = W2GuAggregator.new(company, 2026).generate
+      jan_only_row = jan_only_report[:employees].sole
+      expect(jan_only_row[:box14b_tipped_occupation_codes]).to be_empty
+      expect(jan_only_row[:missing_box14b_occupation_code]).to be(true)
+      expect(jan_only_report[:compliance_issues]).to include("1 tipped employee(s) missing Treasury tipped occupation code")
+
+      # Even if the employee ALSO earns tips in September under "101", January's uncovered tips still block filing!
+      commit_item(
+        pay_date: Date.new(2026, 9, 18),
+        reported_tips: 200.0,
+        cash_tips_reported: 200.0,
+        overtime_hours: 0.0,
+        qualified_overtime_compensation: 0.0,
+        social_security_taxable_wages: 1_000.0,
+        social_security_taxable_tips: 200.0
+      )
+      mixed_uncovered = W2GuAggregator.new(company, 2026).generate
+      mixed_row = mixed_uncovered[:employees].sole
+      expect(mixed_row[:box14b_tipped_occupation_codes]).to eq([ "101" ])
+      expect(mixed_row[:missing_box14b_occupation_code]).to be(true)
+      warnings = YearEnd::JudgmentWarnings.new(company: company, year: 2026, w2_report: mixed_uncovered).call
+      expect(warnings.map { |w| w[:code] }).to include("tipped_occupation_code_missing")
+
+      # Assigning "000" for Jan 1 - Aug 31 covers January's nonqualifying work; Box 14b now carries ["000", "101"] and clears.
+      create(:employee_tipped_occupation,
+        employee: employee,
+        occupation_code: "000",
+        effective_from: Date.new(2026, 1, 1),
+        effective_to: Date.new(2026, 8, 31))
+      covered_report = W2GuAggregator.new(company, 2026).generate
+      covered_row = covered_report[:employees].sole
+      expect(covered_row[:box14b_tipped_occupation_codes]).to eq(%w[000 101])
+      expect(covered_row[:missing_box14b_occupation_code]).to be(false)
+      covered_warnings = YearEnd::JudgmentWarnings.new(company: company, year: 2026, w2_report: covered_report).call
+      expect(covered_warnings.map { |w| w[:code] }).not_to include("tipped_occupation_code_missing")
     end
 
     it "flags historical balances with standalone OT label, adds disjoint reviewed history to native, and prevents balance/paycheck overlap" do
