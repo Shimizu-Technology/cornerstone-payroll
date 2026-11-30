@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_12_01_010000) do
+ActiveRecord::Schema[8.1].define(version: 2026_12_01_030000) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "btree_gist"
   enable_extension "pg_catalog.plpgsql"
@@ -2117,8 +2117,8 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_01_010000) do
     t.index [ "company_id", "tax_year" ], name: "idx_federal_deposit_determinations_company_year", unique: true
     t.index [ "last_edited_by_id" ], name: "idx_on_last_edited_by_id_3608f87a4b"
     t.index [ "reviewed_by_id" ], name: "idx_on_reviewed_by_id_d2e61a9743"
-    t.check_constraint "basis::text = ANY (ARRAY['filed_941'::character varying::text, 'form_944'::character varying::text, 'new_employer'::character varying::text])", name: "federal_deposit_determinations_basis_check"
-    t.check_constraint "schedule::text = ANY (ARRAY['monthly'::character varying::text, 'semiweekly'::character varying::text])", name: "federal_deposit_determinations_schedule_check"
+    t.check_constraint "basis::text = ANY (ARRAY['filed_941'::character varying, 'form_944'::character varying, 'new_employer'::character varying]::text[])", name: "federal_deposit_determinations_basis_check"
+    t.check_constraint "schedule::text = ANY (ARRAY['monthly'::character varying, 'semiweekly'::character varying]::text[])", name: "federal_deposit_determinations_schedule_check"
   end
 
   create_table "federal_deposit_schedule_second_reviews", force: :cascade do |t|

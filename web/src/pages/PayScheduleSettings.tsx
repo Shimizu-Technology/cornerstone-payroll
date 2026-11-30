@@ -160,6 +160,10 @@ export function PayScheduleSettings() {
       setError('Choose a different pay-date rule for the new schedule. The current legacy schedule can continue until the change takes effect.');
       return;
     }
+    if (form.pay_date_rule === 'days_after_period_end' && aireConnected && form.pay_date_offset_days < minimumOffset) {
+      setError('AIRE needs payday at least 2 days after period end.');
+      return;
+    }
     if (form.pay_date_rule === 'days_after_period_end' && (
       !Number.isInteger(form.pay_date_offset_days) || form.pay_date_offset_days < minimumOffset || form.pay_date_offset_days > maximumOffset
     )) {
@@ -273,9 +277,10 @@ export function PayScheduleSettings() {
                   ? { ...form, pay_date_rule: payDateRule, pay_date_offset_days: offset, time_tracking_cutoff_rule: 'before_pay_date', time_tracking_cutoff_days: offset - 1 }
                   : { ...form, pay_date_rule: payDateRule });
               }}><option value="manual">Manual pay date</option><option value="days_after_period_end">Days after period ends</option>{current?.pay_schedule.pay_date_rule === 'semimonthly_15th_and_month_end' && <option value="semimonthly_15th_and_month_end" disabled>15th and month end (current legacy rule)</option>}</Select></div>
-              {form.pay_date_rule === 'days_after_period_end' && <div className="space-y-2"><Label htmlFor="pay-date-offset">Days after period end</Label><NumericInput id="pay-date-offset" inputMode="numeric" min={minimumOffset} value={form.pay_date_offset_days} restoreOnEmpty onValueChange={(days) => {
+              {form.pay_date_rule === 'days_after_period_end' && <div className="space-y-2"><Label htmlFor="pay-date-offset">Days after period end</Label><NumericInput id="pay-date-offset" inputMode="numeric" value={form.pay_date_offset_days} restoreOnEmpty onValueChange={(days) => {
                 if (days == null) return;
-                const cutoff = form.time_tracking_cutoff_rule === 'before_pay_date' && form.time_tracking_cutoff_days >= days
+                const validOffset = Number.isInteger(days) && days >= minimumOffset && days <= maximumOffset;
+                const cutoff = validOffset && form.time_tracking_cutoff_rule === 'before_pay_date' && form.time_tracking_cutoff_days >= days
                   ? Math.max(1, days - 1) : form.time_tracking_cutoff_days;
                 setForm({ ...form, pay_date_offset_days: days, time_tracking_cutoff_days: cutoff });
               }} /><p className="text-xs text-neutral-600">Enter {minimumOffset}–{maximumOffset} calendar days.{aireConnected && ' AIRE needs a full calendar day for the lock between period end and payday.'}</p></div>}

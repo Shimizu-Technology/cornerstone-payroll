@@ -43,10 +43,9 @@ class PayrollWageWarnings
   def late_payday
     return unless @period.regular_cycle? && @period.regular_run? && !@period.correction_run?
 
-    return if @period.parallel_run? || @period.payroll_parallel_run_review.present? || @period.correction_status == "voided"
-
     days = (@period.pay_date - @period.end_date).to_i
     return if days <= CompanyPaySchedule::MAX_PAY_DATE_OFFSET_DAYS
+    return if @period.parallel_run? || @period.correction_status == "voided" || @period.payroll_parallel_run_review.present?
 
     reason = @period.company_pay_schedule&.payday_exception_reason.presence
     message = "Payday is #{days} days after the period ends. Guam generally requires regular wages within 7 days (22 GCA § 3201)."
@@ -59,11 +58,11 @@ class PayrollWageWarnings
     floor = self.class.floor_on(@period.end_date)
     return [] unless floor
 
-    ActiveRecord::Associations::Preloader.new(records: @period.payroll_items.to_a, associations: :employee).call
-    @period.payroll_items.sort_by(&:id).flat_map do |item|
-      next [] if item.correction_entry? || item.timekeeping_source == "correction_reference"
-
-      rates(item).filter_map do |rate_id, label, rate|
+    items = @period.payroll_items.reject { |item| item.correction_entry? || item.timekeeping_source == "correction_reference" }
+    ActiveRecord::Associations::Preloader.new(records: items, associations: :employee).call
+    profiles = preload_salary_context(items)
+    items.sort_by(&:id).flat_map do |item|
+      rates(item, profiles[item.employee_id]).filter_map do |rate_id, label, rate|
         if rate.nil? && rate_id == "salary"
           next warning("minimum_wage_unchecked", [ @period.start_date, @period.end_date, item.employee_id ],
             "#{item.employee.full_name}: Couldn't check minimum wage. Confirm weekly hours and salary setup.")
@@ -76,7 +75,23 @@ class PayrollWageWarnings
     end.uniq { |entry| entry.fetch(:key) }
   end
 
-  def rates(item)
+  def preload_salary_context(items)
+    return {} unless @period.includes_base_salary?
+
+    salaries = items.select { |item| item.employment_type == "salary" }
+    missing_profiles = salaries.select { |item| item.timekeeping_context_snapshot.to_h["overtime_status"].blank? }
+    profiles = EmployeeWorkProfile.effective_on(@period.end_date)
+      .where(company_id: @period.company_id, employee_id: missing_profiles.map(&:employee_id))
+      .to_a.uniq(&:employee_id).index_by(&:employee_id)
+    missing_compensation = salaries.filter_map do |item|
+      status = item.timekeeping_context_snapshot.to_h["overtime_status"].presence || profiles[item.employee_id]&.overtime_status
+      item.employee if status == "nonexempt" && item.calculation_context_snapshot.to_h["employee"].blank?
+    end
+    ActiveRecord::Associations::Preloader.new(records: missing_compensation, associations: :employee_compensation_changes).call
+    profiles
+  end
+
+  def rates(item, profile)
     case item.employment_type
     when "hourly"
       worked_rates = item.wage_rate_hours.filter_map do |entry|
@@ -92,7 +107,7 @@ class PayrollWageWarnings
       return [] unless @period.includes_base_salary?
 
       timekeeping = item.timekeeping_context_snapshot.to_h
-      profile = item.employee.work_profile_on(@period.end_date) if timekeeping["overtime_status"].blank?
+      profile = nil if timekeeping["overtime_status"].present?
       status = timekeeping["overtime_status"].presence || profile&.overtime_status
       return [] if status == "exempt"
 
