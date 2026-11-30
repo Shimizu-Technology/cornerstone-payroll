@@ -15,6 +15,7 @@ const companyState = vi.hoisted(() => ({
   activeCompany: { id: 1, test_workspace: true, practice_portal: true, workspace_can_write: false } as Record<string, unknown>,
 }));
 vi.mock('@/services/api', () => ({
+  default: { get: async () => undefined },
   apiClient: { get: apiMocks.appGet, post: apiMocks.appPost },
   clientEmployeesApi: { get: apiMocks.get, update: apiMocks.update },
   clientPayStubsApi: { history: async () => ({ pay_stubs: [] }) },

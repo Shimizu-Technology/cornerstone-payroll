@@ -1474,3 +1474,35 @@ FOR EACH ROW EXECUTE FUNCTION protect_remittance_application_history();
 DROP TRIGGER IF EXISTS remittance_applications_no_truncate ON remittance_settlement_applications;
 CREATE TRIGGER remittance_applications_no_truncate BEFORE TRUNCATE ON remittance_settlement_applications
 FOR EACH STATEMENT EXECUTE FUNCTION protect_remittance_application_history();
+
+CREATE OR REPLACE FUNCTION protect_employee_hr_task_identity() RETURNS trigger AS $$
+BEGIN
+  IF (NEW.company_id, NEW.employee_id, NEW.module_switch_id, NEW.task_key, NEW.lifecycle_kind,
+      NEW.source_type, NEW.source_id, NEW.source_version)
+    IS DISTINCT FROM
+     (OLD.company_id, OLD.employee_id, OLD.module_switch_id, OLD.task_key, OLD.lifecycle_kind,
+      OLD.source_type, OLD.source_id, OLD.source_version)
+  THEN
+    RAISE EXCEPTION 'HR task identity is immutable' USING ERRCODE = 'check_violation';
+  END IF;
+  RETURN NEW;
+END;
+$$ LANGUAGE plpgsql;
+
+DROP TRIGGER IF EXISTS employee_hr_tasks_immutable_identity ON employee_hr_tasks;
+CREATE TRIGGER employee_hr_tasks_immutable_identity BEFORE UPDATE ON employee_hr_tasks
+FOR EACH ROW EXECUTE FUNCTION protect_employee_hr_task_identity();
+
+CREATE OR REPLACE FUNCTION protect_employee_hr_task_event() RETURNS trigger AS $$
+BEGIN
+  RAISE EXCEPTION 'HR task history is append-only' USING ERRCODE = 'check_violation';
+END;
+$$ LANGUAGE plpgsql;
+
+DROP TRIGGER IF EXISTS employee_hr_task_events_append_only ON employee_hr_task_events;
+CREATE TRIGGER employee_hr_task_events_append_only BEFORE UPDATE OR DELETE ON employee_hr_task_events
+FOR EACH ROW EXECUTE FUNCTION protect_employee_hr_task_event();
+
+DROP TRIGGER IF EXISTS employee_hr_task_events_no_truncate ON employee_hr_task_events;
+CREATE TRIGGER employee_hr_task_events_no_truncate BEFORE TRUNCATE ON employee_hr_task_events
+FOR EACH STATEMENT EXECUTE FUNCTION protect_employee_hr_task_event();

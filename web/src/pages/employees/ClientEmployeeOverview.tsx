@@ -1,3 +1,4 @@
+import HrTaskCardSlot from '@/components/employees/HrTaskCardSlot';
 import { EmployeeAppPanel } from '@/components/employee-app/EmployeeAppPanel';
 import { ClientPayStubHistory } from '@/components/client-portal/ClientPayStubHistory';
 import { EmployeeContactCard } from '@/components/employees/EmployeeContactCard';
@@ -137,6 +138,7 @@ export function ClientEmployeeOverview() {
               businessNameMissing={Boolean(employee.first_name?.trim() && employee.last_name?.trim() && !employee.business_name?.trim())}
               setupPath={canEditContact ? employeeEditPath(companyId, employeeId, { returnTo }) : undefined}
             />}
+            <HrTaskCardSlot key={lifecycleVersion} companyId={companyId} employeeId={employeeId} audience="client" />
             <EmployeeContactCard
               key={`contact:${companyId}:${employeeId}`}
               employee={employee}

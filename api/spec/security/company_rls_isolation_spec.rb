@@ -282,6 +282,44 @@ RSpec.describe "Company RLS", :rls do
       end
     end
 
+    it "isolates HR tasks, history and company options under forced RLS", :raises_without_context do
+      pool.with_connection do |connection|
+        connection.transaction do
+          fixtures = TenantScope.as_system(reason: "Create HR task isolation fixtures") do
+            Array.new(2) do
+              company = create(:company)
+              employee = create(:employee, company: company)
+              actor = create(:user, company: company)
+              switch = ModuleSwitch.turn_on!(company, "hr.checklists", actor: actor, expected_id: nil)
+              task = HrTaskWriter.seed!(employee: employee, task_key: "onboarding_paperwork",
+                module_switch_id: switch.id, source_type: "employee_created", source_id: employee.id)
+              option = CompanyHrTaskOption.create!(company: company, task_key: "property_return", items: [ "Example badge" ])
+              [ task, task.events.sole, option ]
+            end
+          end
+          own, foreign = fixtures
+          TenantScope.as_system(reason: "Enforce HR task isolation fixture policies") do
+            setup_step_three(connection, tables: %w[employee_hr_tasks employee_hr_task_events company_hr_task_options])
+          end
+          fixtures.flatten.map(&:class).uniq.each do |model|
+            expect { model.count }.to raise_error(TenantScope::MissingContextError)
+          end
+          TenantScope.with_company(own.first.company_id) do
+            own.zip(foreign).each do |visible, hidden|
+              expect(visible.class.pluck(:id)).to eq([ visible.id ])
+              expect(visible.class.where(id: hidden.id).update_all(company_id: visible.company_id)).to eq(0)
+              expect do
+                connection.transaction(requires_new: true) do
+                  visible.class.insert_all!([ hidden.attributes.except("id").merge("company_id" => hidden.company_id) ])
+                end
+              end.to raise_error(ActiveRecord::StatementInvalid) { |error| expect(error.cause).to be_a(PG::InsufficientPrivilege) }
+            end
+          end
+          raise ActiveRecord::Rollback
+        end
+      end
+    end
+
     it "filters wrong-company rows and rejects mismatched writes under payroll_app" do
       pool.with_connection do |connection|
         connection.transaction do

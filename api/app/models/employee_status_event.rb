@@ -21,10 +21,17 @@ class EmployeeStatusEvent < ApplicationRecord
   validate :last_worked_not_after_effective_date
   validate :valid_transition
 
+  after_create_commit :enqueue_hr_tasks
   before_update :prevent_mutation
   before_destroy :prevent_mutation
 
   private
+
+  def enqueue_hr_tasks
+    return unless event_type == "reactivated" && previous_status == "terminated"
+
+    HrTaskSources.enqueue(self, "status_event")
+  end
 
   def company_matches_employee
     errors.add(:company, "must match the employee's company") if employee && company_id != employee.company_id

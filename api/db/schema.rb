@@ -771,6 +771,18 @@ ActiveRecord::Schema[8.1].define(version: 2026_11_30_170000) do
     t.check_constraint "num_nonnulls(phone, email) >= 1", name: "company_help_contact_reachable"
   end
 
+  create_table "company_hr_task_options", force: :cascade do |t|
+    t.bigint "company_id", null: false
+    t.string "task_key", null: false
+    t.string "owner_party"
+    t.jsonb "items", default: [], null: false
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index [ "company_id", "task_key" ], name: "index_company_hr_task_options_on_company_id_and_task_key", unique: true
+    t.check_constraint "jsonb_typeof(items) = 'array'::text", name: "company_hr_task_options_items"
+    t.check_constraint "owner_party::text = ANY (ARRAY['client'::character varying, 'cornerstone'::character varying, 'employee'::character varying]::text[])", name: "company_hr_task_options_owner"
+  end
+
   create_table "company_job_roles", force: :cascade do |t|
     t.bigint "company_id", null: false
     t.string "name", null: false
@@ -1485,6 +1497,50 @@ ActiveRecord::Schema[8.1].define(version: 2026_11_30_170000) do
     t.datetime "created_at", null: false
     t.datetime "updated_at", null: false
     t.index [ "company_id", "employee_id", "id" ], name: "idx_emergency_contacts_employee"
+  end
+
+  create_table "employee_hr_task_events", force: :cascade do |t|
+    t.bigint "company_id", null: false
+    t.bigint "employee_hr_task_id", null: false
+    t.bigint "actor_id"
+    t.string "status", null: false
+    t.text "note"
+    t.datetime "created_at", null: false
+    t.index [ "actor_id" ], name: "index_employee_hr_task_events_on_actor_id"
+    t.index [ "company_id", "employee_hr_task_id" ], name: "idx_on_company_id_employee_hr_task_id_1a527db50d"
+    t.check_constraint "status::text = ANY (ARRAY['open'::character varying, 'done'::character varying, 'waived'::character varying, 'not_applicable'::character varying, 'cancelled'::character varying]::text[])", name: "employee_hr_task_events_status"
+  end
+
+  create_table "employee_hr_tasks", force: :cascade do |t|
+    t.bigint "company_id", null: false
+    t.bigint "employee_id", null: false
+    t.bigint "module_switch_id", null: false
+    t.string "lifecycle_kind", null: false
+    t.string "task_key", null: false
+    t.string "owner_party", null: false
+    t.date "due_on"
+    t.text "due_basis"
+    t.string "status", default: "open", null: false
+    t.date "completed_on"
+    t.bigint "completed_by_id"
+    t.text "note"
+    t.string "source_type", null: false
+    t.bigint "source_id", null: false
+    t.integer "source_version"
+    t.integer "lock_version", default: 0, null: false
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index "company_id, employee_id, task_key, source_type, source_id, COALESCE(source_version, 0)", name: "idx_employee_hr_tasks_source", unique: true
+    t.index [ "company_id", "employee_id", "lifecycle_kind" ], name: "idx_on_company_id_employee_id_lifecycle_kind_957fc0b8e7"
+    t.index [ "company_id", "module_switch_id" ], name: "index_employee_hr_tasks_on_company_id_and_module_switch_id"
+    t.index [ "completed_by_id" ], name: "index_employee_hr_tasks_on_completed_by_id"
+    t.index [ "id", "company_id" ], name: "index_employee_hr_tasks_on_id_and_company_id", unique: true
+    t.check_constraint "(status::text = 'open'::text) = (completed_on IS NULL)", name: "employee_hr_tasks_completion_date"
+    t.check_constraint "lifecycle_kind::text = ANY (ARRAY['onboarding'::character varying, 'offboarding'::character varying, 'standing'::character varying]::text[])", name: "employee_hr_tasks_lifecycle"
+    t.check_constraint "owner_party::text = ANY (ARRAY['client'::character varying, 'cornerstone'::character varying, 'employee'::character varying]::text[])", name: "employee_hr_tasks_owner"
+    t.check_constraint "source_id > 0 AND (source_version IS NULL OR source_version > 0)", name: "employee_hr_tasks_source_ids"
+    t.check_constraint "source_type::text = ANY (ARRAY['employee_created'::character varying, 'status_event'::character varying, 'policy_version'::character varying, 'credential'::character varying]::text[])", name: "employee_hr_tasks_source_type"
+    t.check_constraint "status::text = ANY (ARRAY['open'::character varying, 'done'::character varying, 'waived'::character varying, 'not_applicable'::character varying, 'cancelled'::character varying]::text[])", name: "employee_hr_tasks_status"
   end
 
   create_table "employee_loans", force: :cascade do |t|
@@ -5730,6 +5786,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_11_30_170000) do
   add_foreign_key "company_assignments", "users"
   add_foreign_key "company_assignments", "users", column: "granted_by_id"
   add_foreign_key "company_help_contacts", "companies", on_delete: :cascade
+  add_foreign_key "company_hr_task_options", "companies", on_delete: :restrict
   add_foreign_key "company_job_roles", "companies", on_delete: :cascade
   add_foreign_key "company_module_switches", "companies", on_delete: :restrict
   add_foreign_key "company_module_switches", "users", column: "turned_off_by_id", on_delete: :restrict
@@ -5824,6 +5881,13 @@ ActiveRecord::Schema[8.1].define(version: 2026_11_30_170000) do
   add_foreign_key "employee_email_change_notices", "employees", on_delete: :restrict
   add_foreign_key "employee_emergency_contacts", "companies"
   add_foreign_key "employee_emergency_contacts", "employees", column: [ "employee_id", "company_id" ], primary_key: [ "id", "company_id" ], name: "fk_emergency_contacts_employee", on_delete: :cascade
+  add_foreign_key "employee_hr_task_events", "companies", on_delete: :restrict
+  add_foreign_key "employee_hr_task_events", "employee_hr_tasks", column: [ "employee_hr_task_id", "company_id" ], primary_key: [ "id", "company_id" ], name: "fk_employee_hr_task_events_task", on_delete: :restrict
+  add_foreign_key "employee_hr_task_events", "users", column: "actor_id", on_delete: :restrict
+  add_foreign_key "employee_hr_tasks", "companies", on_delete: :restrict
+  add_foreign_key "employee_hr_tasks", "company_module_switches", column: [ "module_switch_id", "company_id" ], primary_key: [ "id", "company_id" ], name: "fk_employee_hr_tasks_activation", on_delete: :restrict
+  add_foreign_key "employee_hr_tasks", "employees", column: [ "employee_id", "company_id" ], primary_key: [ "id", "company_id" ], name: "fk_employee_hr_tasks_employee", on_delete: :restrict
+  add_foreign_key "employee_hr_tasks", "users", column: "completed_by_id", on_delete: :restrict
   add_foreign_key "employee_loans", "companies"
   add_foreign_key "employee_loans", "deduction_types"
   add_foreign_key "employee_loans", "employees"
