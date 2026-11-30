@@ -5,9 +5,9 @@ import { TaxYearVerification } from './TaxYearVerification';
 import { TaxYearWarning } from './TaxYearWarning';
 import type { TaxConfig } from '@/services/api';
 
-const mocks = vi.hoisted(() => ({ verify: vi.fn(), readiness: vi.fn() }));
+const mocks = vi.hoisted(() => ({ verify: vi.fn(), replaceWithholding: vi.fn(), readiness: vi.fn() }));
 vi.mock('@/services/api', () => ({
-  taxConfigsApi: { verify: mocks.verify },
+  taxConfigsApi: { verify: mocks.verify, replaceWithholding: mocks.replaceWithholding },
   taxYearReadinessApi: { get: mocks.readiness },
 }));
 afterEach(() => { cleanup(); vi.clearAllMocks(); });
@@ -63,6 +63,34 @@ describe('tax year operator guidance', () => {
 
     expect(screen.getByRole('heading', { name: '2027 · Withholding unavailable' })).toBeTruthy();
     expect(screen.getByRole('status').textContent).toBe(holdMessage);
+    expect(screen.queryByRole('button', { name: 'Verify 2027 tax tables' })).toBeNull();
+  });
+
+  it('reviews and edits separate 2027 schedules and submits their published amounts in a draft', async () => {
+    const row = { id: 1, bracket_order: 1, min_income: 0, max_income: null, rate: 0.1, rate_percent: 10, base_tax: 0, excess_threshold: 0 };
+    mocks.replaceWithholding.mockResolvedValueOnce({});
+    const onSaved = vi.fn().mockResolvedValue(undefined);
+    render(<TaxYearVerification config={{
+      ...config, tax_year: 2027, verification_hold_message: holdMessage,
+      filing_statuses: [{ id: 1, filing_status: 'single', standard_deduction: 8600, brackets: [row], step2_brackets: [{ ...row, rate: 0.12 }] }],
+    }} previous={null} onSaved={onSaved} />);
+
+    expect(screen.getByText('$0.00–No limit · $0.00 plus 12.00% over $0.00')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Enter withholding tables' }));
+    expect(screen.getByRole('region', { name: 'single Standard schedule' })).toBeTruthy();
+    expect(screen.getByRole('region', { name: 'single Step 2(c) checkbox schedule' })).toBeTruthy();
+    const baseTax = screen.getByLabelText('single Step 2(c) checkbox schedule bracket 1 Base tax (C)');
+    fireEvent.change(baseTax, { target: { value: '21.09' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save draft tables' }));
+    await waitFor(() => expect(onSaved).toHaveBeenCalledOnce());
+    expect(mocks.replaceWithholding).toHaveBeenCalledWith(7, expect.arrayContaining([
+      expect.objectContaining({
+        filing_status: 'single',
+        brackets: [{ min_income: 0, max_income: null, rate: 0.1, base_tax: 0, excess_threshold: 0 }],
+        step2_brackets: [{ min_income: 0, max_income: null, rate: 0.12, base_tax: 21.09, excess_threshold: 0 }],
+      }),
+    ]));
+    expect(screen.queryByRole('region', { name: 'single Step 2(c) checkbox schedule' })).toBeNull();
     expect(screen.queryByRole('button', { name: 'Verify 2027 tax tables' })).toBeNull();
   });
 

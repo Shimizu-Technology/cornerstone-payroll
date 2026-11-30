@@ -9,8 +9,9 @@ class TaxYearReadiness
 
   def as_json(*)
     years = ([ @today.year, (@today + 60.days).year ] + @pay_dates.compact.map(&:year)).uniq.sort
-    verified_years = AnnualTaxConfig.where(verification_status: "verified").pluck(:tax_year)
-                                    .select { |year| AnnualTaxConfig.supported_withholding_year?(year) }
+    verified_years = AnnualTaxConfig.where(verification_status: "verified").filter_map do |config|
+      config.tax_year if AnnualTaxConfig.supported_withholding_year?(config.tax_year) && config.usable_withholding?
+    end
     legacy_years = TaxTable.where(verification_status: "verified", tax_year: ..AnnualTaxConfig::LAST_LEGACY_WITHHOLDING_YEAR)
                            .distinct.pluck(:tax_year)
     draft_years = AnnualTaxConfig.where(verification_status: "draft").pluck(:tax_year)

@@ -163,7 +163,8 @@ class EmployeeYearFicaContext
         ss_tips -= excess_tips
       end
     end
-    additional_base = excess(after, 200_000.to_d) - recorded_additional_base(rules)
+    threshold = rules["withholding_method"] == Worksheet1a::METHOD ? rules.fetch("additional_medicare_threshold").to_d : 200_000.to_d
+    additional_base = excess(after, threshold) - recorded_additional_base(rules)
     ss_tax = money(ss_total * rules.fetch("social_security_rate").to_d)
     base_medicare = money(delta * rules.fetch("medicare_rate").to_d)
     additional = money(additional_base * rules.fetch("additional_medicare_rate").to_d)

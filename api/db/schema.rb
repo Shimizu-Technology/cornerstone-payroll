@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_11_29_120000) do
+ActiveRecord::Schema[8.1].define(version: 2026_11_30_090000) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "btree_gist"
   enable_extension "pg_catalog.plpgsql"
@@ -295,6 +295,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_11_29_120000) do
     t.string "verification_status", default: "draft", null: false
     t.datetime "verified_at"
     t.string "verified_by"
+    t.jsonb "withholding_source"
     t.index [ "is_active" ], name: "index_annual_tax_configs_on_is_active"
     t.index [ "tax_year" ], name: "index_annual_tax_configs_on_tax_year", unique: true
     t.check_constraint "verification_status::text = ANY (ARRAY['draft'::character varying::text, 'verified'::character varying::text])", name: "annual_tax_verification_status"
@@ -4778,15 +4779,20 @@ ActiveRecord::Schema[8.1].define(version: 2026_11_29_120000) do
   end
 
   create_table "tax_brackets", force: :cascade do |t|
+    t.decimal "base_tax", precision: 12, scale: 2
     t.integer "bracket_order", null: false
     t.datetime "created_at", null: false
+    t.decimal "excess_threshold", precision: 12, scale: 2
     t.bigint "filing_status_config_id", null: false
     t.decimal "max_income", precision: 12, scale: 2
     t.decimal "min_income", precision: 12, scale: 2, null: false
     t.decimal "rate", precision: 6, scale: 5, null: false
+    t.string "schedule_type", default: "standard", null: false
     t.datetime "updated_at", null: false
     t.index [ "filing_status_config_id", "bracket_order" ], name: "idx_tax_brackets_order_unique", unique: true
+    t.index [ "filing_status_config_id", "schedule_type", "bracket_order" ], name: "idx_tax_brackets_schedule_order_unique", unique: true
     t.index [ "filing_status_config_id" ], name: "index_tax_brackets_on_filing_status_config_id"
+    t.check_constraint "schedule_type::text = 'standard'::text AND bracket_order >= 1 AND bracket_order <= 1000 OR schedule_type::text = 'step2'::text AND bracket_order >= 1001 AND bracket_order <= 2000", name: "tax_brackets_schedule_order_range"
   end
 
   create_table "tax_config_audit_logs", force: :cascade do |t|

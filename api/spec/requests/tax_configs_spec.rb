@@ -136,7 +136,9 @@ RSpec.describe "Tax Configs Admin API", type: :request do
     let!(:config) { create(:annual_tax_config, tax_year: 2027, verification_status: "draft") }
     let(:tables) do
       FilingStatusConfig::FILING_STATUSES.map do |status|
-        { filing_status: status, standard_deduction: 100, brackets: [ { min_income: 0, max_income: nil, rate: 0.10 } ] }
+        { filing_status: status, standard_deduction: 100,
+          brackets: [ { min_income: 0, max_income: nil, rate: 0.10, base_tax: 0, excess_threshold: 0 } ],
+          step2_brackets: [ { min_income: 0, max_income: nil, rate: 0.12, base_tax: 0, excess_threshold: 0 } ] }
       end
     end
 
@@ -145,6 +147,16 @@ RSpec.describe "Tax Configs Admin API", type: :request do
       expect(response).to have_http_status(:ok)
       expect(config.reload).not_to be_verified
       expect(config.tax_brackets.count).to eq(3)
+      expect(config.config_for("single").step2_tax_brackets.first.bracket_order).to eq(1001)
+      row = response.parsed_body.dig("tax_config", "filing_statuses", 0, "step2_brackets", 0)
+      expect(row).to include("bracket_order" => 1, "base_tax" => 0.0, "excess_threshold" => 0.0, "rate" => 0.12)
+    end
+
+    it "rejects standard-only updates without saving any filing status" do
+      tables.last.delete(:step2_brackets)
+      post "/api/v1/admin/tax_configs/#{config.id}/replace_withholding", params: { filing_statuses: tables }, as: :json
+      expect(response).to have_http_status(:unprocessable_entity)
+      expect(config.filing_status_configs.count).to eq(0)
     end
 
     it "rolls back the entire replacement for invalid brackets" do

@@ -73,8 +73,8 @@ class PayrollCalculator
           pay_frequency: employee_value(:pay_frequency),
           allowances: employee_value(:allowances),
           w4_step2_multiple_jobs: employee_value(:w4_step2_multiple_jobs),
-          w4_step4a_other_income: employee_value(:w4_step4a_other_income).to_f,
-          w4_step4b_deductions: employee_value(:w4_step4b_deductions).to_f,
+          w4_step4a_other_income: employee_value(:w4_step4a_other_income),
+          w4_step4b_deductions: employee_value(:w4_step4b_deductions),
           w4_form_version: employee_value(:w4_form_version)
         )
       else
@@ -135,7 +135,8 @@ class PayrollCalculator
       ytd_medicare_wages: ytd_medicare_wages_before
     }
     if tax_calculator.method(:calculate).parameters.any? { |type, name| [ :key, :keyreq ].include?(type) && name == :w4_dependent_credit }
-      tax_args[:w4_dependent_credit] = employee_value(:w4_dependent_credit).to_f
+      credit = employee_value(:w4_dependent_credit)
+      tax_args[:w4_dependent_credit] = tax_calculator.is_a?(GuamTaxCalculatorV2) && tax_calculator.worksheet_1a? ? credit.to_d : credit.to_f
     end
 
     taxes = tax_calculator.calculate(**tax_args)
@@ -1001,8 +1002,8 @@ class PayrollCalculator
       GuamTaxCalculatorV2.new(
         **args,
         w4_step2_multiple_jobs: employee_value(:w4_step2_multiple_jobs),
-        w4_step4a_other_income: employee_value(:w4_step4a_other_income).to_f,
-        w4_step4b_deductions: employee_value(:w4_step4b_deductions).to_f,
+        w4_step4a_other_income: employee_value(:w4_step4a_other_income),
+        w4_step4b_deductions: employee_value(:w4_step4b_deductions),
         w4_form_version: employee_value(:w4_form_version)
       )
     elsif snapshot["engine"] == "legacy_tax_table"
