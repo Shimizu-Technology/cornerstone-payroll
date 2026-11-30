@@ -1136,4 +1136,55 @@ RSpec.describe "Track C B8-B9: Cornerstone universal workbook, merged apply path
       expect(session.reload.status).to eq("applied")
     end
   end
+  describe "Client-friendly template and hours entry" do
+    it "puts plain week-dated steps first and hides the hour columns a biweekly weekly-split client doesn't use" do
+      bytes = PayrollIntake::UniversalWorkbook::Template.new(pay_period: pay_period).generate_xlsx
+      tempfile = Tempfile.new([ "template", ".xlsx" ])
+      tempfile.binmode
+      tempfile.write(bytes)
+      tempfile.close
+      (@tempfiles ||= []) << tempfile
+
+      zip_xml = ->(name) { Zip::File.open(tempfile.path) { |zip| zip.read(name) } }
+      start_text = Roo::Spreadsheet.open(tempfile.path, extension: :xlsx).sheet("START HERE").to_a.flatten.compact.join("\n")
+      expect(start_text).to include("Week 1 Hours (Jun 14 – Jun 20, 2026) and Week 2 Hours (Jun 21 – Jun 27, 2026)")
+      expect(start_text).to include("New hire?")
+      expect(start_text).to include("Cornerstone use only")
+
+      payroll_xml = zip_xml.call("xl/worksheets/sheet2.xml")
+      hidden = Nokogiri::XML(payroll_xml).remove_namespaces!.xpath("//col[@hidden='1']").map { |col| col["min"].to_i }
+      regular_index = PayrollIntake::UniversalWorkbook::Template::COLUMNS.index("Regular Hours") + 1
+      overtime_index = PayrollIntake::UniversalWorkbook::Template::COLUMNS.index("Overtime Hours") + 1
+      expect(hidden).to contain_exactly(regular_index, overtime_index)
+
+      parsed = PayrollIntake::UniversalWorkbook::Parser.new(tempfile.path, company: company, pay_period: pay_period).parse
+      expect(parsed[:metadata]).to include(company_id: company.id, period_start: period_start, period_end: period_end)
+    end
+
+    it "rejects 7:30 typed into Excel (saved as a clock time) instead of reading it as 27,000 hours" do
+      package = Axlsx::Package.new
+      time_style = nil
+      package.workbook.add_worksheet(name: PayrollIntake::UniversalWorkbook::Template::PAYROLL_SHEET) do |sheet|
+        time_style = package.workbook.styles.add_style(format_code: "h:mm")
+        sheet.add_row(PayrollIntake::UniversalWorkbook::Template::COLUMNS)
+        sheet.add_row([ employee_01.id, "Employee 01", 0.3125, 10, nil, nil, 0.3125 ], style: [ nil, nil, time_style, nil, nil, nil, time_style ])
+      end
+      upload = upload_for("hours.xlsx", package.to_stream.read, xlsx_mime)
+
+      row = PayrollIntake::UniversalWorkbook::Parser.parse_file(upload, company: company, pay_period: pay_period)[:rows].sole
+      expect(row[:week1_hours]).to be_nil
+      expect(row[:pto_hours]).to be_nil
+      messages = row[:parse_errors].map { |error| error[:message] }
+      expect(messages).to include(a_string_including("Week 1 Hours (7:30) was saved by Excel as a clock time", "type 7.5 for 7:30"))
+      expect(messages).to include(a_string_including("PTO Hours (7:30) was saved by Excel as a clock time"))
+    end
+
+    it "tells the client how to write hours and minutes typed as text" do
+      bytes = build_csv_bytes(rows: [ [ employee_01.id, "Employee 01", "8:15", "8 hrs", "", "", "", "", "", "", "", "", "", "", "", "" ] ])
+      row = PayrollIntake::UniversalWorkbook::Parser.parse_file(upload_for("hours.csv", bytes, csv_mime), company: company, pay_period: pay_period)[:rows].sole
+      messages = row[:parse_errors].map { |error| error[:message] }
+      expect(messages).to include("Row 2: Week 1 Hours \"8:15\" looks like hours and minutes. Enter hours as a decimal: type 8.25 instead.")
+      expect(messages).to include("Row 2: Week 2 Hours must be a number of hours like 8 or 7.5 (got \"8 hrs\").")
+    end
+  end
 end

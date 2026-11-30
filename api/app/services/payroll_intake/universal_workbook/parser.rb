@@ -34,9 +34,14 @@ module PayrollIntake
         end
       end
       NumericXmlValue = Data.define(:raw)
+      # Excel turns "7:30" typed into a cell into a clock time (and "11/15" into
+      # a date). Its stored number is not hours, so it is rejected, never read.
+      ClockCell = Data.define(:display)
       XLSX_FORMULA_CELLS = "//*[local-name()='sheetData']/*[local-name()='row']/*[local-name()='c'][*[local-name()='f']]"
 
       STRICT_NUMBER_PATTERN = /\A[+-]?(?:\d+(?:\.\d+)?|\.\d+)\z/
+      CLOCK_TEXT_PATTERN = /\A(\d{1,3}):([0-5]\d)\z/
+      CLOCK_CELL_TYPES = %i[time datetime date].freeze
       GROUPED_MONEY_PATTERN = /\A[+-]?\d{1,3}(?:,\d{3})+(?:\.\d+)?\z/
       MAX_HOURS_VALUE = BigDecimal("999999.99")
       MAX_MONEY_VALUE = BigDecimal("99999999.99")
@@ -199,8 +204,8 @@ module PayrollIntake
 
         rows = []
         (2..last_row).each do |row_num|
-          values = column_map.transform_values do |col_index|
-            read_xlsx_cell(sheet, row_num, col_index + 1, formula_cells)
+          values = column_map.to_h do |field, col_index|
+            [ field, read_xlsx_cell(sheet, row_num, col_index + 1, formula_cells, clock_check: numeric_input_field?(field)) ]
           end
           parsed = parse_row(values, row_num: row_num)
           rows << parsed if parsed
@@ -209,7 +214,11 @@ module PayrollIntake
         { rows: rows, metadata: metadata.merge(format: "xlsx"), warnings: [] }
       end
 
-      def read_xlsx_cell(sheet, row_num, col_num, formula_cells, exact_numeric: true)
+      def numeric_input_field?(field)
+        HOUR_FIELDS.key?(field) || MONEY_FIELDS.key?(field) || field == :one_time_item_amount
+      end
+
+      def read_xlsx_cell(sheet, row_num, col_num, formula_cells, exact_numeric: true, clock_check: false)
         if (formula = formula_cells[[ row_num, col_num ]])
           return FormulaCell.new(expression: formula.expression) unless formula.usable?
 
@@ -221,6 +230,10 @@ module PayrollIntake
         end
 
         return FormulaCell.new(expression: sheet.formula(row_num, col_num).to_s) if sheet.formula?(row_num, col_num)
+
+        if clock_check && CLOCK_CELL_TYPES.include?(sheet.celltype(row_num, col_num))
+          return ClockCell.new(display: sheet.formatted_value(row_num, col_num).to_s.strip)
+        end
 
         if exact_numeric && sheet.celltype(row_num, col_num) == :float
           raw = sheet.excelx_value(row_num, col_num)
@@ -611,6 +624,9 @@ module PayrollIntake
         if raw == true || raw == false
           return [ nil, row_error("invalid_#{field}", "Row #{row_num}: #{label} must be a non-negative number, not a boolean (#{raw.inspect}).") ]
         end
+        if raw.is_a?(ClockCell)
+          return [ nil, row_error("clock_value_#{field}", clock_cell_message(row_num, label, raw.display, money: money)) ]
+        end
 
         parsed = case raw
         when Integer
@@ -626,7 +642,7 @@ module PayrollIntake
         end
 
         if parsed.nil? || !parsed.finite?
-          return [ nil, row_error("invalid_#{field}", "Row #{row_num}: #{label} must be a valid non-negative number (got #{display_raw(raw)}).") ]
+          return [ nil, row_error("invalid_#{field}", invalid_number_message(row_num, label, raw, money: money)) ]
         end
 
         if parsed.negative?
@@ -647,6 +663,33 @@ module PayrollIntake
         end
 
         [ rounded, nil ]
+      end
+
+      def clock_cell_message(row_num, label, display, money:)
+        shown = display.presence ? " (#{display})" : ""
+        return "Row #{row_num}: #{label}#{shown} was saved by Excel as a date or time, not an amount. Type just the amount, like 45.50." if money
+
+        decimal = clock_text_to_decimal(display)
+        example = decimal ? "type #{decimal} for #{display}" : "type 7.5 for 7 hours 30 minutes"
+        "Row #{row_num}: #{label}#{shown} was saved by Excel as a clock time or date, not a number of hours. Enter hours as a decimal: #{example}."
+      end
+
+      def invalid_number_message(row_num, label, raw, money:)
+        text = raw.is_a?(String) ? raw.strip : nil
+        if !money && text && (decimal = clock_text_to_decimal(text))
+          return "Row #{row_num}: #{label} \"#{text}\" looks like hours and minutes. Enter hours as a decimal: type #{decimal} instead."
+        end
+
+        example = money ? "an amount like 45.50" : "a number of hours like 8 or 7.5"
+        "Row #{row_num}: #{label} must be #{example} (got #{display_raw(raw)})."
+      end
+
+      # "7:30" -> "7.5", "8:15" -> "8.25"; nil when the text is not hours:minutes.
+      def clock_text_to_decimal(text)
+        match = CLOCK_TEXT_PATTERN.match(text.to_s.strip)
+        return nil unless match
+
+        (BigDecimal(match[1]) + (BigDecimal(match[2]) / 60)).round(2).to_s("F").sub(/\.0\z/, "")
       end
 
       def parse_numeric_xml_decimal(raw)
@@ -779,7 +822,7 @@ module PayrollIntake
 
       def cell_blank?(value)
         return true if value.nil?
-        return false if value.is_a?(FormulaCell)
+        return false if value.is_a?(FormulaCell) || value.is_a?(ClockCell)
         return value.raw.strip.empty? if value.is_a?(NumericXmlValue)
         return value.strip.empty? if value.is_a?(String)
 

@@ -79,7 +79,7 @@ module PayrollIntake
           detected_period: {
             start_date: pay_period.start_date.iso8601,
             end_date: pay_period.end_date.iso8601,
-            pay_date: pay_period.pay_date.iso8601,
+            pay_date: pay_period.pay_date&.iso8601,
             workbook: parsed.fetch(:metadata, {})
           },
           warnings: Array(parsed[:warnings]),

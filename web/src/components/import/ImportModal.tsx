@@ -1787,6 +1787,7 @@ export function ImportModal({ initialPreview, open, onOpenChange, payPeriodId, c
                   : reviewTipsPaid
                     ? 'Tips were already paid daily and will offset employee checks.'
                     : 'Tips were not already paid daily and will remain in employee checks.'}
+                {reviewTipsPaid !== null && ' This is the default. A row where the client answered YES or NO for tips already paid uses that answer.'}
               </div>
               <p>
                 {previewData.preview.pdf_count} PDF records, {previewData.preview.excel_count} Excel records, {reviewedEmployeeCount} to import

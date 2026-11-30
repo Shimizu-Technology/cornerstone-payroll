@@ -117,6 +117,7 @@ module PayrollIntake
           section: workbook.styles.add_style(bg_color: "DCEAF3", fg_color: "17324D", b: true),
           header: workbook.styles.add_style(bg_color: "17324D", fg_color: "FFFFFF", b: true, alignment: { wrap_text: true }),
           note: workbook.styles.add_style(fg_color: "52606D", italic: true, alignment: { wrap_text: true }),
+          wrap: workbook.styles.add_style(alignment: { wrap_text: true, vertical: :top }),
           input: workbook.styles.add_style(bg_color: "FFF7D6"),
           hours: workbook.styles.add_style(num_fmt: 2, bg_color: "FFF7D6"),
           money: workbook.styles.add_style(num_fmt: 4, bg_color: "FFF7D6"),
@@ -124,14 +125,29 @@ module PayrollIntake
         }
       end
 
+      # Plain, client-specific instructions first; the dates and settings
+      # Cornerstone reads back stay at the bottom under their original labels.
       def add_start_sheet(workbook, styles)
         workbook.add_worksheet(name: START_SHEET) do |sheet|
-          sheet.add_row([ "Cornerstone universal payroll workbook" ], style: styles[:title])
+          sheet.add_row([ "#{company.name}: hours for payroll #{date_range(start_date, end_date)}" ], style: styles[:title], escape_formulas: true)
           sheet.merge_cells("A1:D1")
-          sheet.add_row([ "Fill in the PAYROLL sheet for this pay period. Employees are matched strictly by Employee ID." ], style: styles[:note])
+          sheet.add_row([ pay_date ? "Pay date: #{long_date(pay_date)}" : "Cornerstone will confirm the pay date." ], style: styles[:note])
           sheet.merge_cells("A2:D2")
           sheet.add_row([])
 
+          sheet.add_row([ "What to do" ], style: styles[:section])
+          instructions.each_with_index do |line, index|
+            sheet.add_row([ index + 1, line ], style: [ nil, styles[:wrap] ], escape_formulas: true)
+          end
+
+          sheet.add_row([])
+          sheet.add_row([ "Example (fill in the PAYROLL sheet, not this one)" ], style: styles[:section])
+          example_header, example_row = example_rows
+          sheet.add_row(example_header, style: styles[:header])
+          sheet.add_row(example_row)
+
+          sheet.add_row([])
+          sheet.add_row([ "Cornerstone use only. Please don't change these." ], style: styles[:section])
           metadata = [
             [ "Schema version", SCHEMA_VERSION ],
             [ "Company ID", company.id ],
@@ -143,21 +159,85 @@ module PayrollIntake
             [ "Overtime mode", effective_settings.overtime_mode ],
             [ "Tip treatment default", effective_settings.tips_default ]
           ]
-
-          metadata.each_with_index do |(label, value), index|
-            value_style = index.in?([ 3, 4, 5 ]) && value.is_a?(Date) ? styles[:date] : nil
-            sheet.add_row([ label, value ], style: [ styles[:section], value_style ], escape_formulas: true)
+          metadata.each do |label, value|
+            sheet.add_row([ label, value ], style: [ styles[:note], value.is_a?(Date) ? styles[:date] : styles[:note] ], escape_formulas: true)
           end
-
-          sheet.add_row([])
-          sheet.add_row([ "How to use this workbook" ], style: styles[:section])
-          sheet.add_row([ "1", "Do not change Employee ID values. Cornerstone matches rows by Employee ID only, never by name." ])
-          sheet.add_row([ "2", "Weekly/biweekly schedules using Payroll-calculated overtime: enter Week 1 Hours (and Week 2 Hours for biweekly)." ])
-          sheet.add_row([ "3", "Semimonthly/monthly schedules (or source-reported overtime): enter Regular Hours and Overtime Hours." ])
-          sheet.add_row([ "4", "Enter optional PTO Hours, Holiday Hours, Tips, Bonus, One-Time Items, and Loan Deductions in the matching columns." ])
-          sheet.add_row([ "5", "Leave rows blank for employees with no hours or pay inputs this period. Negative hours and amounts are rejected." ])
-          sheet.column_widths(30, 74, 16, 16)
+          sheet.column_widths(12, 90, 16, 16, 12)
         end
+      end
+
+      def instructions
+        [
+          "Open the PAYROLL sheet. Every employee already has a row. Don't change the Employee IDs or add rows.",
+          hours_instruction,
+          tips_instruction,
+          "Everything else (PTO, holiday hours, bonus, one-time items, loan deductions, notes) is optional. Leave a row blank if that person didn't work.",
+          "New hire? Add them under \"New hire\" on the page where you upload this file. Someone left? Leave their row blank and add a note for Cornerstone.",
+          "Save the file and upload it on the Pay period files page. Cornerstone checks it right away and tells you the row if anything needs fixing."
+        ]
+      end
+
+      def hours_instruction
+        case hour_columns
+        when :weekly_one
+          "Type each person's hours worked in Week 1 Hours (#{date_range(start_date, start_date + 6)}). Use decimals: 7.5 means 7 hours 30 minutes. Cornerstone works out overtime."
+        when :weekly_two
+          "Type each person's hours worked in Week 1 Hours (#{date_range(start_date, start_date + 6)}) and Week 2 Hours (#{date_range(start_date + 7, start_date + 13)}). Type 0 for a week they didn't work. Use decimals: 7.5 means 7 hours 30 minutes. Cornerstone works out overtime."
+        when :regular_overtime
+          "Type each person's Regular Hours and Overtime Hours for the whole pay period. Use decimals: 7.5 means 7 hours 30 minutes."
+        else
+          "Type each person's hours for the pay period. Use decimals: 7.5 means 7 hours 30 minutes."
+        end
+      end
+
+      def tips_instruction
+        if effective_settings.tips_already_paid_default?
+          "Tips: type each person's tips for the period. Cornerstone has your tips as already paid out, so they are reported but not added to the paycheck. Type NO in Tips Already Paid only for tips to pay in this check."
+        else
+          "Tips: type the tips to pay in this paycheck. If some tips were already paid out in cash, type YES in Tips Already Paid for that person. No tips? Leave it blank."
+        end
+      end
+
+      def example_rows
+        case hour_columns
+        when :regular_overtime
+          [ [ "Employee ID", "Employee", "Regular Hours", "Overtime Hours", "Tips" ], [ 1234, "Sample Person", 80, 2.5, 85.25 ] ]
+        when :weekly_one
+          [ [ "Employee ID", "Employee", "Week 1 Hours", "Tips" ], [ 1234, "Sample Person", 38.5, 85.25 ] ]
+        else
+          [ [ "Employee ID", "Employee", "Week 1 Hours", "Week 2 Hours", "Tips" ], [ 1234, "Sample Person", 32, 28.5, 85.25 ] ]
+        end
+      end
+
+      # Which hour columns this client fills in; the others are hidden so the
+      # sheet only shows what applies to them.
+      def hour_columns
+        @hour_columns ||= if effective_settings.overtime_mode == "weekly_split" && pay_frequency == "weekly"
+          :weekly_one
+        elsif effective_settings.overtime_mode == "weekly_split" && pay_frequency == "biweekly"
+          :weekly_two
+        elsif effective_settings.overtime_mode == "source_reports"
+          :regular_overtime
+        else
+          :all
+        end
+      end
+
+      def hidden_columns
+        case hour_columns
+        when :weekly_one then [ "Week 2 Hours", "Regular Hours", "Overtime Hours" ]
+        when :weekly_two then [ "Regular Hours", "Overtime Hours" ]
+        when :regular_overtime then [ "Week 1 Hours", "Week 2 Hours" ]
+        else []
+        end
+      end
+
+      def date_range(first, last)
+        first.year == last.year ? "#{first.strftime('%b %-d')} – #{last.strftime('%b %-d, %Y')}" : "#{long_date(first)} – #{long_date(last)}"
+      end
+
+      def long_date(date)
+        date.strftime("%b %-d, %Y")
       end
 
       def add_payroll_sheet(workbook, styles)
@@ -197,6 +277,7 @@ module PayrollIntake
             )
           end
 
+          hidden_columns.each { |name| sheet.column_info[COLUMNS.index(name)].hidden = true }
           sheet.auto_filter = "A1:P#{[ employees.length + 1, 2 ].max}"
           freeze_header!(sheet)
           sheet.column_widths(14, 28, 14, 14, 15, 16, 12, 14, 14, 24, 14, 24, 24, 20, 16, 32)

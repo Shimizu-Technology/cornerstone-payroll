@@ -25,6 +25,9 @@ function submissionReceipt(detail: PeriodDetail): string {
   const changed = sent?.changes.filter(row => !row.skipped).length || 0;
   const skipped = sent?.changes.filter(row => row.skipped).length || 0;
   const descriptor = detail.intake_descriptor;
+  if (descriptor?.key === 'cornerstone_workbook' && sent?.documents.some(doc => doc.role !== 'attachment')) {
+    return `Sent. Revision ${detail.current_revision} is with Cornerstone. Your hours workbook passed the checks, and Cornerstone will review it next. Need to fix something? Send an update here.${changed ? ` · ${changed} ${changed === 1 ? 'change' : 'changes'}` : ''}`;
+  }
   if (descriptor && descriptor.key !== 'mosa_revel') {
     const fileLabel = descriptor.label || 'Payroll files';
     const hasFiles = Boolean(sent?.documents.some(doc => doc.role !== 'attachment'));

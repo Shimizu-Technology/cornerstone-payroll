@@ -130,7 +130,7 @@ it('only carries supporting attachments from the previous Revel revision after a
   expect(screen.queryByText(/Keeping (revel.pdf|old.xlsx)/)).toBeNull();
   expect(screen.getByRole('checkbox', { name: 'Keep support.txt' })).toHaveProperty('checked', true);
 
-  await userEvent.upload(screen.getByLabelText('Cornerstone payroll workbook (.xlsx or .csv)'), workbook());
+  await userEvent.upload(screen.getByLabelText('Hours workbook (Excel or CSV)'), workbook());
   fireEvent.click(screen.getByRole('button', { name: 'Send update' }));
 
   await waitFor(() => expect(mocks.submit).toHaveBeenCalledOnce());
@@ -529,7 +529,7 @@ it('formats extra-hours rates with two decimals, uses intake-driven hints, and h
         required_by_default: true,
         waivable: null,
         portal_role: 'payroll_workbook',
-        portal_label: 'Cornerstone payroll workbook (.xlsx or .csv)',
+        portal_label: 'Hours workbook (Excel or CSV)',
         portal_hint: 'Upload workbook.',
         supports_link: false,
         provides: ['regular_hours'],

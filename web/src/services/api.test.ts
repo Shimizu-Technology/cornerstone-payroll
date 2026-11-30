@@ -532,6 +532,12 @@ describe('actionable API errors', () => {
     expect(apiErrorMessage({ errors: { pay_date: ['must be after the period'] } }, 422)).toBe('pay date: must be after the period');
     expect(apiErrorMessage('proxy returned HTML', 503)).toContain('Check whether your changes were saved');
   });
+  it('lists the failed import rows instead of dropping them', () => {
+    expect(apiErrorMessage({
+      error: 'Nothing was imported because one or more payroll rows failed. Correct the listed rows and retry.',
+      details: { row_errors: [{ employee_id: 7, error: 'Sample Person: Open Employees → Pay setup → Set up retirement.' }] },
+    }, 422)).toBe('Nothing was imported because one or more payroll rows failed. Correct the listed rows and retry.; Sample Person: Open Employees → Pay setup → Set up retirement.');
+  });
   it('offers recovery for expired sessions and concurrent edits while preserving server context', () => {
     expect(apiErrorMessage({ error: 'Token expired' }, 401)).toBe('Token expired Sign in again, then retry.');
     expect(apiErrorMessage({ error: 'Payroll revision changed' }, 409)).toContain('Reload the record');

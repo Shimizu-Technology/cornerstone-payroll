@@ -174,6 +174,50 @@ RSpec.describe "Cornerstone universal workbook endpoints (staff + client portal)
       expect(submission_docs.sole).to include("role" => "payroll_workbook", "file_name" => "client-filled.csv")
     end
 
+    it "checks the workbook while the client sends it and lists each problem by row in plain words" do
+      ref = "#{pay_period.start_date.iso8601}_#{pay_period.end_date.iso8601}"
+      blank = Array.new(12, "")
+      workbook_csv = CSV.generate do |csv|
+        csv << PayrollIntake::UniversalWorkbook::Template::COLUMNS
+        csv << [ employee_01.id, "Employee 01", "7:30", "8", *blank ]
+        csv << [ 999_999, "Someone New", "10", "10", *blank ]
+        csv << [ "", "Jamie Newhire", "12", "12", *blank ]
+        csv << [ "", "TOTAL", "=SUM(C2:C4)", "30", *blank ]
+      end
+
+      expect do
+        post "/api/v1/client/payroll_submission_periods/#{ref}/submissions",
+             params: { payroll_workbook: portal_upload("hours.csv", workbook_csv, csv_mime), no_changes: "true", changes: "[]" }
+      end.not_to change(PayrollSubmission, :count)
+
+      expect(response).to have_http_status(:unprocessable_entity)
+      problems = response.parsed_body.dig("details", "payroll_workbook")
+      expect(problems.first).to eq("Fix these in your workbook, then upload it again:")
+      expect(problems).to include(
+        "Row 2 (Employee 01): Week 1 Hours \"7:30\" looks like hours and minutes. Enter hours as a decimal: type 7.5 instead.",
+        a_string_starting_with("Row 3 (Someone New): Employee ID 999999 isn't on your Cornerstone employee list."),
+        a_string_starting_with("Row 4 (Jamie Newhire): has hours but no Employee ID. For a new hire"),
+        "Row 5 (TOTAL): looks like a totals row. Delete it; Cornerstone adds up the hours."
+      )
+      expect(problems.grep(/Row 5/).size).to eq(1)
+      expect(problems.join).not_to include("enter both Week 1 and Week 2")
+    end
+
+    it "refuses last period's workbook at upload and tells the client to use this period's template" do
+      ref = "#{pay_period.start_date.iso8601}_#{pay_period.end_date.iso8601}"
+      old_template = PayrollIntake::UniversalWorkbook::Template.new(
+        company: company, start_date: pay_period.start_date - 14, end_date: pay_period.end_date - 14, pay_date: pay_period.pay_date - 14
+      ).generate_xlsx
+
+      post "/api/v1/client/payroll_submission_periods/#{ref}/submissions",
+           params: { payroll_workbook: portal_upload("old.xlsx", old_template, xlsx_mime), no_changes: "true", changes: "[]" }
+
+      expect(response).to have_http_status(:unprocessable_entity)
+      expect(response.parsed_body.dig("details", "payroll_workbook")).to include(
+        a_string_starting_with("This workbook is for a different pay period. Download the template on this page")
+      )
+    end
+
     it "forbids template download when payroll files are not enabled for the client" do
       company.update!(payroll_intake_source_types: [ "spike_email" ])
       ref = "#{pay_period.start_date.iso8601}_#{pay_period.end_date.iso8601}"
