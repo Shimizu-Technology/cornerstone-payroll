@@ -76,8 +76,10 @@ RSpec.describe "Employee HR checklist access", type: :request do
     expect(rows.fetch(other.id)).not_to have_key("note")
     update_task("client", manager, other)
     expect(response).to have_http_status(:forbidden)
+    expect(response.parsed_body.fetch("error")).to include("Only Cornerstone")
     update_task("client", manager, own, status: "waived")
     expect(response).to have_http_status(:forbidden)
+    expect(response.parsed_body.fetch("error")).to eq("Clients can only mark tasks done")
     update_task("client", manager, own)
     expect(response).to have_http_status(:ok)
     expect(own.reload).to have_attributes(status: "done", completed_by: manager)
@@ -97,7 +99,7 @@ RSpec.describe "Employee HR checklist access", type: :request do
   it "enforces a staff note and rejects stale completions" do
     task = seed
     update_task("admin", staff, task)
-    expect(response).to have_http_status(:unprocessable_content)
+    expect(response).to have_http_status(:unprocessable_entity)
     update_task("admin", staff, task, lock_version: 99, note: "Fixture note")
     expect(response).to have_http_status(:conflict)
     update_task("admin", staff, task, status: "waived", note: "Fixture note")
@@ -118,9 +120,77 @@ RSpec.describe "Employee HR checklist access", type: :request do
       params: { status: "done", lock_version: 0 }
     expect(response).to have_http_status(:not_found)
 
-    employee_user = create(:user, role: "employee", company: company, clerk_id: "user_hr_employee")
-    get path("client"), headers: headers(employee_user)
+    employee_user = create(:user, role: "portal_employee", company: company, clerk_id: "user_hr_employee")
+    %w[client admin].each do |audience|
+      get path(audience), headers: headers(employee_user)
+      expect(response).to have_http_status(:forbidden)
+      update_task(audience, employee_user, task)
+      expect(response).to have_http_status(:forbidden)
+    end
+  end
+
+  it "allows an assigned payroll accountant to manage tasks and preview catch-up without module toggle authority" do
+    task = seed
+    accountant = create(:user, role: "accountant", company: company, clerk_id: "user_hr_accountant")
+    create(:company_assignment, company: company, user: accountant, granted_by: staff)
+    expect(StaffRolePolicy.allowed?(accountant, :payroll_operations)).to be(true)
+    expect(StaffRolePolicy.allowed?(accountant, :manage_organization)).to be(false)
+
+    get path("admin"), headers: headers(accountant)
+    expect(response).to have_http_status(:ok)
+    update_task("admin", accountant, task, note: "Reviewed paperwork")
+    expect(response).to have_http_status(:ok)
+    switch_path = "/api/v1/admin/companies/#{company.id}/module_switches"
+    get switch_path, headers: headers(accountant), params: { catch_up_from: PayrollBusinessClock.today.iso8601 }
+    expect(response).to have_http_status(:ok)
+    patch switch_path, headers: headers(accountant), as: :json,
+      params: { key: activation.key, on: false, expected_id: activation.id, reason: "Pause" }
     expect(response).to have_http_status(:forbidden)
+    expect(activation.reload).to be_open
+  end
+
+  it "denies a mismatched header for staff task access and catch-up preview" do
+    task = seed
+    other = create(:company)
+    wrong_headers = headers(staff, company_id: other.id)
+    get path("admin"), headers: wrong_headers
+    expect(response).to have_http_status(:not_found)
+    patch "#{path("admin")}/#{task.id}", headers: wrong_headers, as: :json,
+      params: { status: "done", lock_version: 0, note: "Wrong client" }
+    expect(response).to have_http_status(:not_found)
+    get "/api/v1/admin/companies/#{company.id}/module_switches", headers: wrong_headers,
+      params: { catch_up_from: PayrollBusinessClock.today.iso8601 }
+    expect(response).to have_http_status(:not_found)
+    expect(task.reload).to be_open
+  end
+
+  it "gives clients status-only access to employee-owned tasks" do
+    task = seed(owner: "employee")
+    update_task("admin", staff, task, note: "Private fixture note")
+    expect(response).to have_http_status(:ok)
+    client_view!
+
+    get path("client"), headers: headers(manager)
+    expect(response).to have_http_status(:ok)
+    row = response.parsed_body.fetch("tasks").sole
+    expect(row).to include("owner_party" => "employee", "writable" => false, "status" => "done")
+    expect(row.keys & %w[note due_on due_basis]).to be_empty
+    expect { update_task("client", manager, task.reload) }.not_to change(EmployeeHrTaskEvent, :count)
+    expect(response).to have_http_status(:forbidden)
+  end
+
+  it "rejects client completion when the task's child switch is off despite client view being open" do
+    activation
+    client_switch = client_view!
+    child = ModuleSwitch.turn_on!(company, "hr.i9_dates", actor: staff, expected_id: nil)
+    task = HrTaskWriter.seed!(employee: worker, task_key: "i9_section_2", module_switch_id: child.id,
+      source_type: "employee_created", source_id: worker.id)
+    ModuleSwitch.turn_off!(company, child.key, actor: staff, expected_id: child.id, reason: "Pause paper I-9")
+
+    expect { update_task("client", manager, task) }.not_to change(EmployeeHrTaskEvent, :count)
+    expect(response).to have_http_status(:not_found)
+    expect(task.reload).to be_open
+    expect(client_switch.reload).to be_open
   end
 
   it "serves status in view-as without offering or accepting writes" do
@@ -147,7 +217,9 @@ RSpec.describe "Employee HR checklist access", type: :request do
     end.not_to change(EmployeeHrTask, :count)
     expect(response).to have_http_status(:ok)
     expect(response.parsed_body).to eq("employees" => 1, "sources" => 1)
-    get switch_path, headers: headers(staff), params: { catch_up_from: (PayrollBusinessClock.today - 61).iso8601 }
-    expect(response).to have_http_status(:unprocessable_content)
+    [ (PayrollBusinessClock.today - 61).iso8601, PayrollBusinessClock.today.strftime("%Y%m%d"), "" ].each do |date|
+      get switch_path, headers: headers(staff), params: { catch_up_from: date }
+      expect(response).to have_http_status(:unprocessable_entity)
+    end
   end
 end

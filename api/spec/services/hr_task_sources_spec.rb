@@ -85,6 +85,27 @@ RSpec.describe HrTaskSources do
       .to contain_exactly([ "employee_created", worker.id ], [ "status_event", worker.id ])
   end
 
+  it "skips enqueueing and scanning practice copies that carry a copied switch" do
+    practice = create(:company, organization: company.organization, payroll_environment: "migration_rehearsal",
+      test_workspace_purpose: "sandbox", migration_source_company: company, migration_rehearsal_status: "ready")
+    switch = CompanyModuleSwitch.create!(company: practice, key: key, turned_on_at: Time.current, turned_on_by: actor)
+    assert_no_enqueued_jobs(only: SeedHrTasksJob) { create(:employee, company: practice) }
+
+    expect(HrTaskSources).not_to receive(:missing_sources).with(practice.id, anything)
+    RepairHrTasksJob.perform_now
+    RepairHrTasksJob.perform_now(practice.id, switch.id)
+  end
+
+  it "includes sources stamped exactly at the preview and repair cutoff" do
+    freeze_time do
+      activate
+      employee = create(:employee, company: company)
+      expect(described_class.preview(company.id, PayrollBusinessClock.today)).to eq(employees: 1, sources: 1)
+      RepairHrTasksJob.perform_now
+      expect(EmployeeHrTask.where(employee: employee)).to exist
+    end
+  end
+
   it "does not fail a legitimate hire if its job cannot enqueue" do
     activate
     allow(SeedHrTasksJob).to receive(:perform_later).and_raise(ActiveJob::EnqueueError)

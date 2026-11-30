@@ -12,7 +12,7 @@ module EmployeeHrTaskActions
       render json: { error: error.message }, status: :conflict
     end
     rescue_from HrTaskWriter::Invalid do |error|
-      render json: { error: error.message }, status: :unprocessable_content
+      render json: { error: error.message }, status: :unprocessable_entity
     end
   end
 

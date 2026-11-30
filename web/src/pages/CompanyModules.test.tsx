@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, render, screen, within } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ApiError } from '@/services/api';
@@ -7,7 +7,7 @@ import { moduleSwitchesApi, type CompanyModule, type ModuleSwitchStatus } from '
 import { CompanyModules } from './CompanyModules';
 
 vi.mock('@/services/module-switches', () => ({
-  moduleSwitchesApi: { get: vi.fn(), update: vi.fn() },
+  moduleSwitchesApi: { get: vi.fn(), update: vi.fn(), previewCatchUp: vi.fn() },
 }));
 
 const off: CompanyModule = {
@@ -66,6 +66,28 @@ describe('CompanyModules', () => {
     render(<CompanyModules companyId={7} canManage />);
     expect(await screen.findByText('Modules are off in practice copies.')).toBeTruthy();
     expect(screen.queryByRole('button', { name: 'Turn on Staff checklists' })).toBeNull();
+  });
+
+  it('requires a successful catch-up preview for the selected date before confirming', async () => {
+    vi.mocked(moduleSwitchesApi.get).mockResolvedValue(defaultStatus);
+    vi.mocked(moduleSwitchesApi.previewCatchUp)
+      .mockRejectedValueOnce(new Error('Preview failed'))
+      .mockResolvedValueOnce({ employees: 2, sources: 3 });
+    vi.mocked(moduleSwitchesApi.update).mockResolvedValue({ ...defaultStatus, modules: [on] });
+    const user = userEvent.setup();
+    render(<CompanyModules companyId={7} canManage />);
+    await user.click(await screen.findByRole('button', { name: 'Turn on Staff checklists' }));
+    const date = screen.getByLabelText('Catch-up from (optional)');
+    const confirm = screen.getByRole<HTMLButtonElement>('button', { name: 'Confirm turn on' });
+
+    fireEvent.change(date, { target: { value: '2026-11-29' } });
+    expect(await screen.findByText(/The preview could not be loaded/)).toBeTruthy();
+    expect(confirm.disabled).toBe(true);
+    fireEvent.change(date, { target: { value: '2026-11-30' } });
+    expect(await screen.findByText(/2 employees across 3 hires or status changes/)).toBeTruthy();
+    expect(moduleSwitchesApi.previewCatchUp).toHaveBeenLastCalledWith(7, '2026-11-30', expect.any(AbortSignal));
+    await user.click(confirm);
+    expect(moduleSwitchesApi.update).toHaveBeenCalledWith(7, expect.objectContaining({ catch_up_from: '2026-11-30' }));
   });
 
   it('offers catch-up only for the task-seeding module and bounds the date in Guam', async () => {

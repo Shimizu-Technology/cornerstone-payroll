@@ -7,7 +7,8 @@ class RepairHrTasksJob < ApplicationJob
     end
 
     active = TenantScope.as_system(reason: "Discover active HR checklist switches") do
-      CompanyModuleSwitch.open.where(key: HrTaskSources::KEY).pluck(:company_id, :id)
+      companies = Company.where.not(id: Company.test_workspace.not_demo.select(:id))
+      CompanyModuleSwitch.open.where(key: HrTaskSources::KEY, company_id: companies.select(:id)).pluck(:company_id, :id)
     end
     active.each do |company_id, switch_id|
       HrTaskSources.scoped(company_id) { repair(company_id, switch_id) }
@@ -18,9 +19,9 @@ class RepairHrTasksJob < ApplicationJob
 
   def repair(company_id, switch_id)
     switch = CompanyModuleSwitch.open.find_by(id: switch_id, company_id: company_id)
-    return unless switch
+    return unless switch && !switch.company.practice_copy?
 
-    HrTaskSources.missing_sources(company_id, HrTaskSources.cutoff(switch)...Time.current).each do |type, sources|
+    HrTaskSources.missing_sources(company_id, HrTaskSources.cutoff(switch)..Time.current).each do |type, sources|
       sources.find_each do |source|
         HrTaskSources.seed(company_id, switch_id, type, source.id)
       rescue StandardError => error

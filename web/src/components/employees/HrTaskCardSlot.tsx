@@ -75,7 +75,12 @@ function ChecklistCards({ companyId, employeeId, audience }: HrTaskCardSlotProps
     <span role="alert">{error}</span>
     <Button type="button" variant="outline" className="ml-2" onClick={() => { setError(''); setAttempt(value => value + 1); }}>Retry</Button>
   </Alert>;
-  if (!checklist || (!checklist.turned_off_at && checklist.tasks.length === 0)) return null;
+  function reload() {
+    setChecklist(undefined);
+    setAttempt(value => value + 1);
+  }
+
+  if (!checklist?.tasks.length) return null;
 
   return <div className="space-y-4">
     {checklist.turned_off_at && <Alert tone="info">HR checklists turned off on {inGuam.format(new Date(checklist.turned_off_at))}.</Alert>}
@@ -90,7 +95,7 @@ function ChecklistCards({ companyId, employeeId, audience }: HrTaskCardSlotProps
         </CardHeader>
         <CardContent>
           <ul className="divide-y divide-neutral-200">
-            {tasks.map(task => <TaskRow key={task.id} task={task} staff={audience === 'staff'} save={save} reload={() => setAttempt(value => value + 1)} />)}
+            {tasks.map(task => <TaskRow key={task.id} task={task} staff={audience === 'staff'} save={save} reload={reload} />)}
           </ul>
         </CardContent>
       </Card>;
@@ -107,7 +112,7 @@ function TaskRow({ task, staff, save, reload }: {
   const [editing, setEditing] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
-  const owner = { client: staff ? 'Client' : (task.writable ? 'You' : 'Client'), cornerstone: 'Cornerstone', employee: 'Employee (on paper)' }[task.owner_party];
+  const owner = { client: staff ? 'Client' : 'You', cornerstone: 'Cornerstone', employee: 'Employee (on paper)' }[task.owner_party];
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();

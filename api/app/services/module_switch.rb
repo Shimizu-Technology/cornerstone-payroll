@@ -107,6 +107,18 @@ module ModuleSwitch
       end
     end
 
+    def parse_catch_up_date(raw_date, now: Time.current)
+      raise Invalid, "Enter a valid catch-up date" unless raw_date.to_s.match?(/\A\d{4}-\d{2}-\d{2}\z/)
+
+      date = Date.iso8601(raw_date.to_s)
+      today = PayrollBusinessClock.date_for(now)
+      raise Invalid, "Catch-up must be within the last 60 Guam days" unless date.between?(today - 60, today)
+
+      date
+    rescue Date::Error
+      raise Invalid, "Enter a valid catch-up date"
+    end
+
     private
 
     def with_activation(company, key, required:)
@@ -164,17 +176,7 @@ module ModuleSwitch
     end
 
     def catch_up_date(raw_date, now)
-      return if raw_date.blank?
-
-      raise Invalid, "Enter a valid catch-up date" unless raw_date.to_s.match?(/\A\d{4}-\d{2}-\d{2}\z/)
-
-      date = Date.iso8601(raw_date.to_s)
-      today = PayrollBusinessClock.date_for(now)
-      raise Invalid, "Catch-up must be within the last 60 Guam days" unless date.between?(today - 60, today)
-
-      date
-    rescue Date::Error
-      raise Invalid, "Enter a valid catch-up date"
+      parse_catch_up_date(raw_date, now: now) unless raw_date.blank?
     end
 
     def close!(activation, actor, now, reason)

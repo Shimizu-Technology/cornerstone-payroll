@@ -2,6 +2,7 @@
 
 require "rails_helper"
 require Rails.root.join("db/migrate/20261130130000_create_company_module_switches")
+require Rails.root.join("db/migrate/20261130131000_create_hr_tasks")
 
 RSpec.describe CreateCompanyModuleSwitches do
   [ false, true ].each do |enforced|
@@ -12,8 +13,14 @@ RSpec.describe CreateCompanyModuleSwitches do
           connection.execute("ALTER TABLE portal_notification_events FORCE ROW LEVEL SECURITY")
         end
 
-        described_class.new.down
-        described_class.new.up
+        hr_tasks = CreateHrTasks.new
+        switches = described_class.new
+        hr_tasks.suppress_messages { hr_tasks.down }
+        switches.suppress_messages do
+          switches.down
+          switches.up
+        end
+        hr_tasks.suppress_messages { hr_tasks.up }
 
         expect(DatabaseIntegrity.verify!(connection)).to be(true)
         expect(RlsDatabase.table_status(connection).find { |row| row.fetch("table") == "company_module_switches" })

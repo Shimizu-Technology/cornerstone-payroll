@@ -114,7 +114,7 @@ class CreateHrTasks < ActiveRecord::Migration[8.1]
   def down
     execute "SET LOCAL lock_timeout = '5s'"
     TABLES.reverse_each { |table| drop_table table }
-    execute "DROP FUNCTION protect_employee_hr_task_identity()"
-    execute "DROP FUNCTION protect_employee_hr_task_event()"
+    execute "DROP FUNCTION IF EXISTS protect_employee_hr_task_identity()"
+    execute "DROP FUNCTION IF EXISTS protect_employee_hr_task_event()"
   end
 end

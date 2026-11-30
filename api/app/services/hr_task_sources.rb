@@ -5,7 +5,7 @@ module HrTaskSources
   module_function
 
   def enqueue(source, source_type)
-    return if Current.view_as_grant
+    return if Current.view_as_grant || source.company.practice_copy?
 
     scoped(source.company_id) do
       switch = CompanyModuleSwitch.open.find_by(company_id: source.company_id, key: KEY)
@@ -58,13 +58,14 @@ module HrTaskSources
     }
   end
 
-  def missing_sources(company_id, range)
+  def missing_sources(company_id, range = nil)
     source_scopes(company_id).to_h do |type, scope|
       # Each seed transaction creates an anchor, including when all optional
       # items are omitted. Completed anchors still count as seeded.
       seeded = EmployeeHrTask.where(company_id: company_id, source_type: type,
         task_key: anchor_keys).select(:source_id)
-      [ type, scope.where(created_at: range).where.not(id: seeded) ]
+      scope = scope.where(created_at: range) if range
+      [ type, scope.where.not(id: seeded) ]
     end
   end
 
@@ -73,7 +74,7 @@ module HrTaskSources
   end
 
   def preview(company_id, from, now: Time.current)
-    scopes = missing_sources(company_id, guam_midnight(from)...now)
+    scopes = missing_sources(company_id, guam_midnight(from)..now)
     employees = scopes.fetch("employee_created")
     events = scopes.fetch("status_event")
     employee_ids = employees.select(:id)
@@ -86,20 +87,17 @@ module HrTaskSources
   end
 
   def preview_date(raw)
-    date = Date.iso8601(raw.to_s)
-    today = PayrollBusinessClock.today
-    raise Date::Error unless date.between?(today - 60, today)
-
-    date
-  rescue Date::Error
-    raise ModuleSwitch::Invalid, "Choose a date within the last 60 Guam days"
+    ModuleSwitch.parse_catch_up_date(raw)
   end
 
   def missed_while_on(company_id)
-    CompanyModuleSwitch.where(company_id: company_id, key: KEY).where.not(turned_off_at: nil)
-      .sum do |switch|
-        missing_sources(company_id, switch.turned_on_at...switch.turned_off_at).values.sum(&:count)
-      end
+    windows = CompanyModuleSwitch.where(company_id: company_id, key: KEY).where.not(turned_off_at: nil)
+    switches = CompanyModuleSwitch.arel_table
+    missing_sources(company_id).values.sum do |scope|
+      created_at = scope.klass.arel_table[:created_at]
+      window = windows.where(switches[:turned_on_at].lteq(created_at).and(switches[:turned_off_at].gt(created_at)))
+      scope.where(window.arel.exists).count
+    end
   end
 
   def cutoff(switch)
