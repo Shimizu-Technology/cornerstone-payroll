@@ -40,6 +40,28 @@ describe('CompanyModules', () => {
     expect(screen.getByText(/Dec 2, 2026.*by Example Administrator/)).toBeTruthy();
   });
 
+  it.each(['Client', 'Cornerstone'])('requires selecting %s as the Guam new-hire report submitter before saving', async submitter => {
+    const report = { ...off, key: 'hr.new_hire_report', label: 'Guam new-hire reports',
+      required_checks: { submitter: 'Who submits?' }, missed_task_sources: 2 };
+    vi.mocked(moduleSwitchesApi.get).mockResolvedValue({ ...defaultStatus, modules: [report] });
+    vi.mocked(moduleSwitchesApi.update).mockResolvedValue({ ...defaultStatus, modules: [{ ...report, on: true }] });
+    const user = userEvent.setup();
+    render(<CompanyModules companyId={7} canManage />);
+    await user.click(await screen.findByRole('button', { name: 'Turn on Guam new-hire reports' }));
+    expect(screen.getByText(/2 hires or rehires missing Guam new-hire reporting tasks/)).toBeTruthy();
+    const select = screen.getByRole<HTMLSelectElement>('combobox', { name: 'Who submits?' });
+    const confirm = screen.getByRole('button', { name: 'Confirm turn on' });
+    expect(select.value).toBe('');
+    await user.click(confirm);
+    expect(moduleSwitchesApi.update).not.toHaveBeenCalled();
+    await user.selectOptions(select, submitter);
+    await user.click(confirm);
+    expect(moduleSwitchesApi.update).toHaveBeenCalledWith(7, {
+      key: report.key, on: true, expected_id: null, checks: { submitter }, catch_up_from: null,
+    });
+    expect(await screen.findByText('Guam new-hire reports turned on.')).toBeTruthy();
+  });
+
   it('asks for a reason, discloses closing open children and reloads state on a conflict', async () => {
     const child = { ...on, key: 'hr.checklists.client_view', label: 'Client checklists', parent_label: 'Staff checklists' };
     vi.mocked(moduleSwitchesApi.get)
@@ -118,6 +140,18 @@ describe('CompanyModules', () => {
     expect(moduleSwitchesApi.update).toHaveBeenCalledWith(7, expect.objectContaining({ catch_up_from: '2026-11-30' }));
   });
 
+  it('explains that turning off the W-4 summary hides it and keeps saved elections', async () => {
+    const summary = { ...on, key: 'hr.w4_summary', label: 'Paper W-4 summary' };
+    vi.mocked(moduleSwitchesApi.get).mockResolvedValue({ ...defaultStatus, modules: [summary] });
+    const user = userEvent.setup();
+    render(<CompanyModules companyId={7} canManage />);
+
+    await user.click(await screen.findByRole('button', { name: 'Turn off Paper W-4 summary' }));
+    const form = within(screen.getByRole('form', { name: 'Turn off Paper W-4 summary' }));
+    expect(form.getByText('Turning this off hides the W-4 summary. Saved W-4 elections stay unchanged. Nothing is deleted.')).toBeTruthy();
+    expect(form.queryByText(/stops new messages/)).toBeNull();
+  });
+
   it('offers catch-up only for the task-seeding module and bounds the date in Guam', async () => {
     const child = { ...off, key: 'hr.checklists.client_view', label: 'Client checklists', parent_label: 'Staff checklists' };
     vi.mocked(moduleSwitchesApi.get).mockResolvedValue({ ...defaultStatus, modules: [off, child] });
@@ -130,5 +164,60 @@ describe('CompanyModules', () => {
     const catchUp = screen.getByLabelText('Catch-up from (optional)');
     expect(catchUp.getAttribute('min')).toBe('2026-10-03');
     expect(catchUp.getAttribute('max')).toBe('2026-12-02');
+  });
+
+  it('shows pre-activation setup links for policies and credentials and blocks credentials turn-on until an active type exists', async () => {
+    const policiesOff: CompanyModule = {
+      ...off, key: 'hr.policies', label: 'Policies', parent_label: 'Staff checklists', parent_on: true,
+    };
+    const credsBlocked: CompanyModule = {
+      ...off,
+      key: 'hr.credentials',
+      label: 'Credentials',
+      parent_label: 'Staff checklists',
+      parent_on: true,
+      activation_blocker: 'Add at least one active credential type before turning on Credentials.',
+    };
+    vi.mocked(moduleSwitchesApi.get).mockResolvedValue({ ...defaultStatus, modules: [on, policiesOff, credsBlocked] });
+    render(<CompanyModules companyId={7} canManage />);
+
+    const policiesLink = await screen.findByRole('link', { name: 'Set up policies (not active yet)' });
+    expect(policiesLink.getAttribute('href')).toBe('/companies/7/policies');
+    const credsLink = screen.getByRole('link', { name: 'Set up credential types (not active yet)' });
+    expect(credsLink.getAttribute('href')).toBe('/companies/7/credentials');
+    expect(screen.getByText('Add at least one active credential type before turning on Credentials.')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Turn on Credentials' })).toBeNull();
+  });
+
+  it('turns on credentials without a typed attestation once an active credential type exists', async () => {
+    const credsReady: CompanyModule = {
+      ...off, key: 'hr.credentials', label: 'Credentials', parent_label: 'Staff checklists', parent_on: true,
+    };
+    const credsOn: CompanyModule = {
+      ...credsReady,
+      on: true,
+      latest_id: 22,
+      history: [{
+        id: 22,
+        on: true,
+        at: '2026-12-01T18:00:00Z',
+        by: 'Example Administrator',
+        checks: [{ key: 'credential_type', label: 'At least one active credential type defined', result: '1 active type: DPHSS Health Certificate' }],
+      }],
+    };
+    vi.mocked(moduleSwitchesApi.get).mockResolvedValue({ ...defaultStatus, modules: [on, credsReady] });
+    vi.mocked(moduleSwitchesApi.update).mockResolvedValue({ ...defaultStatus, modules: [on, credsOn] });
+    const user = userEvent.setup();
+    render(<CompanyModules companyId={7} canManage />);
+
+    await user.click(await screen.findByRole('button', { name: 'Turn on Credentials' }));
+    const form = within(screen.getByRole('form', { name: 'Turn on Credentials' }));
+    expect(form.queryByRole('textbox')).toBeNull();
+    await user.click(form.getByRole('button', { name: 'Confirm turn on' }));
+
+    expect(moduleSwitchesApi.update).toHaveBeenCalledWith(7, {
+      key: 'hr.credentials', on: true, expected_id: null, checks: {}, catch_up_from: null,
+    });
+    expect(await screen.findByText('Credentials turned on.')).toBeTruthy();
   });
 });

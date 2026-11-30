@@ -1,0 +1,51 @@
+@media print {
+  body:has(.w4-summary-print-dialog) > :not([data-dialog-portal]:has(.w4-summary-print-dialog)) {
+    display: none !important;
+  }
+
+  [data-dialog-portal]:has(.w4-summary-print-dialog) {
+    display: contents !important;
+  }
+
+  [data-dialog-portal]:has(.w4-summary-print-dialog) > div:not([data-dialog-backdrop]),
+  [data-dialog-portal]:has(.w4-summary-print-dialog) > div > div,
+  [data-dialog-portal]:has(.w4-summary-print-dialog) > div > div > div {
+    position: static !important;
+    display: block !important;
+    background: white !important;
+    height: auto !important;
+    min-height: 0 !important;
+    max-width: none !important;
+    overflow: visible !important;
+    padding: 0 !important;
+  }
+
+  [data-dialog-portal]:has(.w4-summary-print-dialog) > [data-dialog-backdrop] {
+    display: none !important;
+  }
+
+  .w4-summary-print-dialog {
+    position: static !important;
+    width: auto !important;
+    max-width: none !important;
+    max-height: none !important;
+    overflow: visible !important;
+    border: 0 !important;
+    box-shadow: none !important;
+    transform: none !important;
+    padding: 0 !important;
+  }
+
+  .w4-summary-print-sheet {
+    border: 0 !important;
+    border-radius: 0 !important;
+    box-shadow: none !important;
+    background: white !important;
+    color: black !important;
+    padding: 0 !important;
+  }
+
+  .w4-summary-print-section {
+    break-inside: avoid;
+  }
+}

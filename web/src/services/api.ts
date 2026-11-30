@@ -4368,6 +4368,7 @@ export const printerProfilesApi = {
 export interface CompanyListItem {
   client_managed_employee_lifecycle?: boolean;
   staff_employee_lifecycle_available?: boolean;
+  w4_summary_enabled?: boolean;
   has_blocked_lifecycle_activation?: boolean;
   has_open_employee_verifications?: boolean;
   employee_lifecycle_mode?: import('@/services/clientEmployeeLifecycle').EmployeeLifecycleMode;

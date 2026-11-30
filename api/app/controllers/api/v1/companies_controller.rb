@@ -26,6 +26,7 @@ module Api
           end.to_set
         end
         descriptor_audience = current_user.staff_member? ? :staff : :client
+        @w4_summary_company_ids = w4_summary_enabled_company_ids(companies)
 
         render json: {
           companies: companies.map do |company|
@@ -104,6 +105,7 @@ module Api
         summary[:has_open_employee_verifications] = true if @open_employee_verification_company_ids&.include?(company.id)
         summary[:client_managed_employee_lifecycle] = true if @active_employee_lifecycle_company_ids&.include?(company.id)
         summary[:staff_employee_lifecycle_available] = true if @staff_employee_lifecycle_company_ids&.include?(company.id)
+        summary[:w4_summary_enabled] = true if @w4_summary_company_ids&.include?(company.id)
         if @active_employee_lifecycle_company_ids
           if preloaded_profile&.client_portal_enabled? && preloaded_profile.lifecycle_mode_activation_failed_at.present? &&
               preloaded_profile.lifecycle_mode_activated_at.nil? && preloaded_profile.option_value("client_portal.employee_lifecycle_mode") == "client_managed"
@@ -145,6 +147,22 @@ module Api
         scope = Employee.where(company_id: company_ids)
         scope = scope.active if active_only
         scope.group(:company_id).count
+      end
+
+      def w4_summary_enabled_company_ids(companies)
+        eligible_ids = companies.reject(&:practice_copy?).map(&:id)
+        return Set.new if eligible_ids.empty?
+
+        if current_user.client?
+          w4_ids = CompanyModuleSwitch.open.where(company_id: eligible_ids, key: "hr.w4_summary").distinct.pluck(:company_id).to_set
+          return Set.new if w4_ids.empty?
+
+          CompanyModuleSwitch.open.where(company_id: w4_ids.to_a, key: "hr.checklists.client_view").distinct.pluck(:company_id).to_set
+        elsif StaffRolePolicy.allowed?(current_user, :payroll_operations)
+          CompanyModuleSwitch.open.where(company_id: eligible_ids, key: "hr.w4_summary").distinct.pluck(:company_id).to_set
+        else
+          Set.new
+        end
       end
     end
   end
