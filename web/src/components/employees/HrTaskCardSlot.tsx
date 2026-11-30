@@ -3,7 +3,7 @@ import { Alert } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { formatDate } from '@/lib/display-date';
-import api from '@/services/api';
+import api, { ApiError } from '@/services/api';
 
 export interface HrTaskCardSlotProps {
   companyId: number;
@@ -52,8 +52,17 @@ function ChecklistCards({ companyId, employeeId, audience }: HrTaskCardSlotProps
   useEffect(() => {
     const controller = new AbortController();
     void api.get<Checklist | undefined>(path, undefined, { companyId, signal: controller.signal })
-      .then(result => { if (!controller.signal.aborted) setChecklist(result); })
-      .catch(() => { if (!controller.signal.aborted) setError('The HR checklist could not be loaded.'); });
+      .then(result => {
+        if (!controller.signal.aborted) setChecklist(Array.isArray(result?.tasks) ? result : undefined);
+      })
+      .catch((problem: unknown) => {
+        if (controller.signal.aborted) return;
+        if (problem instanceof ApiError && (problem.status === 403 || problem.status === 404)) {
+          setChecklist(undefined);
+        } else {
+          setError('The HR checklist could not be loaded.');
+        }
+      });
     return () => controller.abort();
   }, [path, companyId, attempt]);
 
