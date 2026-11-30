@@ -37,6 +37,8 @@ module RemittanceSettlements
           record!(activation, attributes)
         end
       end
+    rescue NonEmployeeCheck::PaymentStateError => error
+      raise Error, error.message
     end
 
     private
@@ -364,7 +366,8 @@ module RemittanceSettlements
     end
 
     def issued_paper?(check)
-      check.payment_method == "check" && (check.printed? || check.recorded_delivery_evidence? || check.check_reconciliation_events.exists?)
+      check.payment_method == "check" && (check.prepared_at.present? || check.printed? ||
+        check.recorded_delivery_evidence? || check.check_reconciliation_events.exists?)
     end
 
     def issued_review(check, same_instrument)

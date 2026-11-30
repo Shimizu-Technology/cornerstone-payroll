@@ -53,6 +53,10 @@ function message(caught: unknown) {
   return caught instanceof Error ? caught.message : 'The evidence could not be saved. Try again.';
 }
 
+function mergeById<T extends { id: number }>(current: T[], next: T[]): T[] {
+  return [...new Map([...current, ...next].map((row) => [row.id, row])).values()];
+}
+
 interface RecordingProps {
   center: PayrollLiabilityCenter;
   onUpdated: (center: PayrollLiabilityCenter) => void;
@@ -68,7 +72,6 @@ function CompanyRemittanceRecordingPanel({ center, onUpdated }: RecordingProps) 
   const companyId = center.company_id;
   const [recording, setRecording] = useState<RecordingContext | null>(null);
   const [loadingMore, setLoadingMore] = useState(false);
-  const switchOff = useRef(false);
   const pagination = useRef<AbortController | null>(null);
   const [editor, setEditor] = useState<{ kind: 'payment'; proof?: RecordedProof } | { kind: 'wages' } | { kind: 'withdraw'; proof: RecordedProof } | null>(null);
   const [notice, setNotice] = useState('');
@@ -86,8 +89,6 @@ function CompanyRemittanceRecordingPanel({ center, onUpdated }: RecordingProps) 
   }, []);
 
   useEffect(() => {
-    if (switchOff.current) return;
-
     pagination.current?.abort();
     const controller = new AbortController();
     void remittanceRecording.get(companyId, controller.signal).then((data) => {
@@ -98,7 +99,6 @@ function CompanyRemittanceRecordingPanel({ center, onUpdated }: RecordingProps) 
       if (controller.signal.aborted) return;
       setLoadingMore(false);
       if (caught instanceof ApiError && caught.status === 404) {
-        switchOff.current = true;
         setRecording(null);
       } else {
         setNotice(message(caught));
@@ -117,11 +117,16 @@ function CompanyRemittanceRecordingPanel({ center, onUpdated }: RecordingProps) 
     try {
       const next = await remittanceRecording.get(companyId, controller.signal, recording.next_page);
       if (!controller.signal.aborted) {
+        if (recording.withdraw_only !== next.withdraw_only) {
+          setRefresh((value) => value + 1);
+          return;
+        }
         setRecording({
+          withdraw_only: next.withdraw_only,
           next_page: next.next_page,
-          periods: [...recording.periods, ...next.periods],
-          reservations: [...recording.reservations, ...next.reservations],
-          settlements: [...recording.settlements, ...next.settlements],
+          periods: mergeById(recording.periods, next.periods),
+          reservations: mergeById(recording.reservations, next.reservations),
+          settlements: mergeById(recording.settlements, next.settlements),
         });
       }
     } catch (caught) {
@@ -151,12 +156,12 @@ function CompanyRemittanceRecordingPanel({ center, onUpdated }: RecordingProps) 
 
   return (
     <section className="space-y-4 border-t border-neutral-200 p-4 sm:p-6" aria-label="Payment and wage evidence">
-      <div className="flex flex-wrap items-center gap-2">
+      {!recording.withdraw_only && <div className="flex flex-wrap items-center gap-2">
         <Button type="button" onClick={() => setEditor({ kind: 'payment' })} disabled={!center.obligations.some(({ pay_period_id }) => recording.periods.some(({ id }) => id === pay_period_id))}>Record payment</Button>
         <Button type="button" variant="outline" onClick={() => setEditor({ kind: 'wages' })} disabled={!recording.periods.length}>Attest wage delivery</Button>
-      </div>
+      </div>}
       {notice && <p className="text-sm text-neutral-800" role="status">{notice}</p>}
-      {hasHistorical && <p className="text-sm text-neutral-600">Payer not recorded for historical payments without proof.</p>}
+      {!recording.withdraw_only && hasHistorical && <p className="text-sm text-neutral-600">Payer not recorded for historical payments without proof.</p>}
       {recording.settlements.length > 0 && (
         <ul className="divide-y divide-neutral-200 rounded-xl border border-neutral-200">
           {recording.settlements.map((proof) => (
@@ -170,7 +175,7 @@ function CompanyRemittanceRecordingPanel({ center, onUpdated }: RecordingProps) 
                 {Number(proof.unapplied_amount) === 0 && proof.review_message && <p className="text-sm text-warning-900">{proof.review_message}</p>}
               </div>
               <div className="flex flex-wrap gap-2">
-                <Button type="button" size="sm" variant="outline" onClick={() => setEditor({ kind: 'payment', proof })}>Correct evidence</Button>
+                {!recording.withdraw_only && <Button type="button" size="sm" variant="outline" onClick={() => setEditor({ kind: 'payment', proof })}>Correct evidence</Button>}
                 {proof.can_withdraw && <Button type="button" size="sm" variant="outline" onClick={() => setEditor({ kind: 'withdraw', proof })}>Withdraw proof</Button>}
               </div>
             </li>
@@ -179,10 +184,10 @@ function CompanyRemittanceRecordingPanel({ center, onUpdated }: RecordingProps) 
       )}
       {recording.next_page && <Button type="button" variant="outline" onClick={() => void loadMore()} disabled={loadingMore}>{loadingMore ? 'Loading…' : 'Load more evidence and payrolls'}</Button>}
       {editor?.kind === 'withdraw' && <WithdrawDialog companyId={companyId} proof={editor.proof} onClose={() => setEditor(null)} onSaved={saved} />}
-      {editor?.kind === 'payment' && (
+      {!recording.withdraw_only && editor?.kind === 'payment' && (
         <RecordPaymentDialog center={center} recording={recording} previous={editor.proof} onClose={() => setEditor(null)} onSaved={saved} />
       )}
-      {editor?.kind === 'wages' && (
+      {!recording.withdraw_only && editor?.kind === 'wages' && (
         <WageDeliveryDialog companyId={companyId} periods={recording.periods} onClose={() => setEditor(null)} onSaved={saved} />
       )}
     </section>
@@ -249,8 +254,9 @@ export function RecordPaymentDialog({ center, recording, previous, onClose, onSa
     payment.lines.some((line) => enteredKeys.has(lineKey(line.pay_period_id, line.category))) ||
     (payment.auto_generated_type === 'fit_deposit' && payment.pay_period_id != null &&
       enteredKeys.has(lineKey(payment.pay_period_id, 'guam_income_tax_withheld'))));
-  const selected = reservations.filter((payment) => selectedIds.includes(payment.id) &&
-    (payment.payment_method !== 'check' || (!payment.printed_at && payment.id !== instrument)));
+  const canReplace = (payment: RecordingContext['reservations'][number]) =>
+    payment.payment_method !== 'check' || (!payment.prepared_at && !payment.printed_at && payment.id !== instrument);
+  const selected = reservations.filter((payment) => selectedIds.includes(payment.id) && canReplace(payment));
   const available = enteredLines.reduce((total, { key, unreserved }) => {
     const released = reservations.filter((payment) => payment.id === instrument || (replace && selected.includes(payment)))
       .flatMap((payment) => payment.lines)
@@ -363,10 +369,10 @@ export function RecordPaymentDialog({ center, recording, previous, onClose, onSa
               <p className="text-sm text-neutral-700">Matching proof can settle a prepared payment. If the receipt differs, select the unpaid reservations to replace.</p>
               {reservations.map((payment) => (
                 <label className="flex items-center gap-2 py-1 text-sm" key={payment.id}>
-                  <input type="checkbox" checked={selected.includes(payment)} disabled={payment.payment_method === "check" && (!!payment.printed_at || payment.id === instrument)}
+                  <input type="checkbox" checked={selected.includes(payment)} disabled={!canReplace(payment)}
                     onChange={(event) => setSelectedIds((current) => event.target.checked ? [...current, payment.id] : current.filter((id) => id !== payment.id))} />
                   {payment.check_number ? `Check #${payment.check_number}` : `Payment #${payment.id}`} · {formatCurrency(Number(payment.amount))}
-                  {payment.printed_at ? ' · printed' : ''}
+                  {payment.printed_at ? ' · printed' : payment.prepared_at ? ' · package prepared' : ''}
                 </label>
               ))}
               {selected.length > 0 && (

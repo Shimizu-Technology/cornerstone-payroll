@@ -26,15 +26,16 @@ const center: PayrollLiabilityCenter = {
   }],
 };
 const recording: RecordingContext = {
+  withdraw_only: false,
   periods: [{ id: 12, start_date: '2026-10-01', end_date: '2026-10-14', delivered_on: null }],
   next_page: null,
   settlements: [],
   reservations: [
     { id: 61, payable_to: ' Treasurer    of Guam ', amount: '100', payment_method: 'ach',
-      check_number: null, printed_at: null, auto_generated_type: null, pay_period_id: 12,
+      check_number: null, prepared_at: null, printed_at: null, auto_generated_type: null, pay_period_id: 12,
       lines: [{ pay_period_id: 12, category, amount: '100' }] },
     { id: 62, payable_to: 'Treasurer of Guam', amount: '40', payment_method: 'ach',
-      check_number: null, printed_at: null, auto_generated_type: null, pay_period_id: 99,
+      check_number: null, prepared_at: null, printed_at: null, auto_generated_type: null, pay_period_id: 99,
       lines: [{ pay_period_id: 99, category, amount: '40' }] },
   ],
 };
@@ -67,12 +68,46 @@ it('previews receipt totals and open amounts, and only offers reservations on in
 });
 
 
-it('does not refetch a switched-off module when the Liability Center refreshes', async () => {
+const proof = {
+  id: 71, authority, payer: 'client', payer_name: 'Example Client', method: 'ach', amount: '100',
+  settled_on: '2026-10-15', reference: 'TEST-ACH', evidence_kind: 'electronic_confirmation',
+  verification_source: null, note: null, instrument_check_id: null, can_withdraw: true,
+  payment_ids: [], intended_allocation: [], unapplied_amount: '100', review_message: null,
+};
+
+it('exposes withdrawal when unresolved proof appears with recording switched off', async () => {
   get.mockRejectedValue(new ApiError('Recording is off', 404));
   const onUpdated = vi.fn();
   const { rerender } = render(<RemittanceRecordingPanel center={center} onUpdated={onUpdated} />);
   await waitFor(() => expect(get).toHaveBeenCalledTimes(1));
+
+  get.mockResolvedValue({ ...recording, withdraw_only: true, periods: [], reservations: [], settlements: [proof] });
   rerender(<RemittanceRecordingPanel center={{ ...center }} onUpdated={onUpdated} />);
-  expect(get).toHaveBeenCalledTimes(1);
+  expect(await screen.findByRole('button', { name: 'Withdraw proof' })).toBeTruthy();
+  expect(screen.queryByRole('button', { name: 'Correct evidence' })).toBeNull();
   expect(screen.queryByRole('button', { name: 'Record payment' })).toBeNull();
+  expect(screen.queryByRole('button', { name: 'Attest wage delivery' })).toBeNull();
+});
+
+it('merges overlapping pages using the latest row for each proof, payroll, and reservation', async () => {
+  const payment = recording.reservations[0];
+  get.mockResolvedValueOnce({ ...recording, next_page: 2, settlements: [proof] })
+    .mockResolvedValueOnce({
+      ...recording,
+      settlements: [{ ...proof, reference: 'UPDATED-ACH' }],
+      reservations: [{ ...payment, payment_method: 'check', check_number: '7000', prepared_at: '2026-10-15' }],
+    });
+
+  render(<RemittanceRecordingPanel center={center} onUpdated={vi.fn()} />);
+  fireEvent.click(await screen.findByRole('button', { name: 'Load more evidence and payrolls' }));
+  await screen.findByText(/UPDATED-ACH/);
+  expect(screen.queryByText(/TEST-ACH/)).toBeNull();
+
+  fireEvent.click(screen.getByRole('button', { name: 'Record payment' }));
+  fireEvent.change(screen.getByLabelText('Total payment'), { target: { value: '100' } });
+  fireEvent.change(screen.getByRole('spinbutton', { name: /Amount for guam income tax withheld/ }), { target: { value: '100' } });
+  const prepared = screen.getByRole<HTMLInputElement>('checkbox', { name: /Check #7000.*package prepared/ });
+  expect(prepared.disabled).toBe(true);
+  expect(screen.queryByRole('checkbox', { name: /Payment #61/ })).toBeNull();
+  expect(screen.getAllByRole('spinbutton', { name: /Amount for guam income tax withheld/ })).toHaveLength(1);
 });

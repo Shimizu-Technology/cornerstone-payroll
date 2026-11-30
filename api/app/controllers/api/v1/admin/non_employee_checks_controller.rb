@@ -293,19 +293,28 @@ module Api
 
         # DELETE /api/v1/admin/non_employee_checks/:id
         def destroy
-          if @check.paid_at.present?
-            return render json: { error: "Void a paid payment instead of deleting it" }, status: :unprocessable_entity
-          end
-          if @check.payroll_liability_check_allocations.exists?
-            return render json: {
-              error: "Void a prepared liability payment instead of deleting it so its history is preserved"
-            }, status: :unprocessable_entity
-          end
-          if @check.prepared_at.present? || @check.printed?
-            return render json: { error: "Cannot delete a prepared check; void it instead" }, status: :unprocessable_entity
-          end
+          NonEmployeeCheck.transaction do
+            Company.lock.find(@check.company_id)
+            @check.lock!
+            if RemittanceSettlement.where(company_id: @check.company_id).naming_payments(@check.id).exists?
+              return render json: { error: "This check is linked to recorded remittance proof and must remain in payment history" },
+                status: :unprocessable_entity
+            end
 
-          @check.destroy!
+            if @check.paid_at.present?
+              return render json: { error: "Void a paid payment instead of deleting it" }, status: :unprocessable_entity
+            end
+            if @check.payroll_liability_check_allocations.exists?
+              return render json: {
+                error: "Void a prepared liability payment instead of deleting it so its history is preserved"
+              }, status: :unprocessable_entity
+            end
+            if @check.prepared_at.present? || @check.printed?
+              return render json: { error: "Cannot delete a prepared check; void it instead" }, status: :unprocessable_entity
+            end
+
+            @check.destroy!
+          end
           render json: { message: "Non-employee check deleted" }
         end
 

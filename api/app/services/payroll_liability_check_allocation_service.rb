@@ -79,7 +79,7 @@ class PayrollLiabilityCheckAllocationService
         .where("intended_allocation @> ?::jsonb", [ { pay_period_id: period_id, category: } ].to_json))
     end
     if unresolved.exists?
-      raise Error, "Recorded remittance proof is unresolved. Apply, correct or withdraw it before preparing another payment."
+      raise Error, "Recorded remittance proof is unresolved. Apply, correct or withdraw it in the Liability Center before preparing another payment."
     end
   end
 

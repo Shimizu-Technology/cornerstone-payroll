@@ -33,6 +33,7 @@ interface Reservation {
   amount: string;
   payment_method: string;
   check_number: string | null;
+  prepared_at: string | null;
   printed_at: string | null;
   auto_generated_type: string | null;
   pay_period_id: number | null;
@@ -40,6 +41,7 @@ interface Reservation {
 }
 
 export interface RecordingContext {
+  withdraw_only: boolean;
   next_page: number | null;
   reservations: Reservation[];
   periods: { id: number; start_date: string; end_date: string; delivered_on: string | null }[];

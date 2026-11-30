@@ -15,11 +15,14 @@ module Api
         end
 
         def show
-          raise ModuleSwitch::Off unless ModuleSwitch.on?(current_company, RemittanceSettlement::SWITCH_KEY)
-
           page = Integer(params.fetch(:page, "1").to_s, 10, exception: false)
           unless page&.between?(1, 1000)
             return render json: { error: "Choose a valid page" }, status: :unprocessable_entity
+          end
+
+          proof_scope = RemittanceSettlement.current.where(company_id: current_company_id)
+          unless ModuleSwitch.on?(current_company, RemittanceSettlement::SWITCH_KEY)
+            return show_unresolved_proof(proof_scope.unapplied, page)
           end
 
           company_id = current_company_id
@@ -46,18 +49,18 @@ module Api
           payments = page_of(open_payments.where(id: PayrollLiabilityCheckAllocation.where(company_id:).select(:non_employee_check_id))
             .or(open_payments.where(auto_generated_type: "fit_deposit"))
             .includes(payroll_liability_check_allocations: { payroll_liability_entry: :payroll_liability_posting }).order(:id), page)
-          proof_scope = RemittanceSettlement.current.where(company_id:)
           settlements = page_of(proof_scope.where(settled_on: recent..).or(proof_scope.unapplied)
             .includes(:applications).order(id: :desc), page)
           more = [ periods, payments, settlements ].any? { |rows| rows.length > PAGE_SIZE }
           render json: {
+            withdraw_only: false,
             next_page: (page + 1 if more),
             periods: periods.first(PAGE_SIZE).map do |period|
               { id: period.id, start_date: period.start_date, end_date: period.end_date,
                 delivered_on: attestations[period.id]&.delivered_on }
             end,
             reservations: payments.first(PAGE_SIZE).map do |payment|
-              payment.as_json(only: %i[id payable_to amount check_number payment_method printed_at auto_generated_type pay_period_id]).merge(
+              payment.as_json(only: %i[id payable_to amount check_number payment_method prepared_at printed_at auto_generated_type pay_period_id]).merge(
                 lines: payment.payroll_liability_check_allocations.map do |allocation|
                   entry = allocation.payroll_liability_entry
                   { pay_period_id: entry.payroll_liability_posting.pay_period_id, category: entry.category, amount: allocation.amount }
@@ -104,11 +107,24 @@ module Api
           scope.offset((page - 1) * PAGE_SIZE).limit(PAGE_SIZE + 1).to_a
         end
 
+        def show_unresolved_proof(scope, page)
+          settlements = page_of(scope.includes(:applications).order(id: :desc), page)
+          raise ModuleSwitch::Off if settlements.empty? && page == 1
+
+          render json: {
+            withdraw_only: true,
+            next_page: (page + 1 if settlements.length > PAGE_SIZE),
+            periods: [],
+            reservations: [],
+            settlements: settlements.first(PAGE_SIZE).map { |settlement| settlement_payload(settlement) }
+          }
+        end
+
         def settlement_payload(settlement)
           active = settlement.applications.select { |application| application.state == "active" }
           settlement.as_json(only: %i[id authority payer payer_name amount settled_on method reference
             evidence_kind verification_source intended_allocation note]).merge(
-              unapplied_amount: settlement.superseded_by_id || settlement.returned_at ? 0 : settlement.amount - active.sum(&:amount),
+              unapplied_amount: settlement.superseded_by_id || settlement.returned_at || settlement.withdrawn_at ? 0 : settlement.amount - active.sum(&:amount),
               can_withdraw: active.empty? && settlement.superseded_by_id.nil? && !settlement.returned_at && !settlement.withdrawn_at,
               payment_ids: active.map(&:non_employee_check_id),
               instrument_check_id: settlement.instrument_check_id,

@@ -1,6 +1,8 @@
 # frozen_string_literal: true
 
 class NonEmployeeCheck < ApplicationRecord
+  class PaymentStateError < ArgumentError; end
+
   CHECK_TYPES = %w[
     contractor tax_deposit grt estimated_tax w1_balance swica
     child_support garnishment vendor reimbursement other
@@ -125,17 +127,17 @@ class NonEmployeeCheck < ApplicationRecord
     Company.transaction do
       Company.lock.find(company_id)
       with_lock do
-        raise ArgumentError, "Cannot mark a voided payment as paid" if voided?
-        raise ArgumentError, "This software check is superseded by a payroll check" if non_employee_check_supersession
+        raise PaymentStateError, "Cannot mark a voided payment as paid" if voided?
+        raise PaymentStateError, "This software check is superseded by a payroll check" if non_employee_check_supersession
         next false if paid_at.present?
         if !recording_remittance && RemittanceSettlement.current.unapplied.where(company_id:).naming_payments(id).exists?
-          raise ArgumentError, "Resolve the recorded remittance proof for this payment in the Liability Center before marking it paid"
+          raise PaymentStateError, "Resolve or withdraw the recorded remittance proof for this payment in the Liability Center before marking it paid"
         end
         if payment_method == "check" && !printed? && (!prepared? || !CheckPackagePreparation.current_for?(self))
-          raise ArgumentError, "Generate a current check package before marking it paid"
+          raise PaymentStateError, "Generate a current check package before marking it paid"
         end
         if payment_method.in?(%w[ach eftps wire card]) && confirmation_number.to_s.strip.blank?
-          raise ArgumentError, "Confirmation number is required for electronic payments"
+          raise PaymentStateError, "Confirmation number is required for electronic payments"
         end
 
         update!(
@@ -148,27 +150,27 @@ class NonEmployeeCheck < ApplicationRecord
       end
     end
   rescue Date::Error
-    raise ArgumentError, "Payment date is invalid"
+    raise PaymentStateError, "Payment date is invalid"
   end
 
   def void!(reason:, confirmed_destroyed_or_unsent: false)
-    raise ArgumentError, "Void reason is required" if reason.blank?
+    raise PaymentStateError, "Void reason is required" if reason.blank?
 
     with_lock do
-      raise ArgumentError, "Already voided" if voided?
-      raise ArgumentError, "This software check is superseded by a payroll check" if non_employee_check_supersession
+      raise PaymentStateError, "Already voided" if voided?
+      raise PaymentStateError, "This software check is superseded by a payroll check" if non_employee_check_supersession
       if (settlement_id = remittance_settlement_applications.active.pick(:settlement_id))
-        raise ArgumentError, "This payment is linked to recorded settlement ##{settlement_id}. Use Void payment record."
+        raise PaymentStateError, "This payment is linked to recorded settlement ##{settlement_id}. Use Void payment record."
       end
       if issued_reservation_with_unresolved_proof?
         if RemittanceSettlement.current.unapplied.exists?(company_id:, instrument_check_id: id)
-          raise ArgumentError, "Resolve the remittance proof for this instrument before voiding it"
+          raise PaymentStateError, "Resolve the remittance proof for this instrument before voiding it"
         end
         unless confirmed_destroyed_or_unsent && !recorded_delivery_evidence? && !check_reconciliation_events.exists?
-          raise ArgumentError, "Confirm the issued check was destroyed or never sent before voiding it"
+          raise PaymentStateError, "Confirm the issued check was destroyed or never sent before voiding it"
         end
       end
-      raise ArgumentError, "Reverse the clearing evidence before voiding this check" if CheckReconciliationStatus.for(self) == "cleared"
+      raise PaymentStateError, "Reverse the clearing evidence before voiding this check" if CheckReconciliationStatus.for(self) == "cleared"
 
       update!(
         voided: true,

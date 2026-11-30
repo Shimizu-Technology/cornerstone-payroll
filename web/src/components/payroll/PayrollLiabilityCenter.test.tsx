@@ -8,9 +8,15 @@ import { PayrollLiabilityCenter } from './PayrollLiabilityCenter';
 
 const apiMocks = vi.hoisted(() => ({ updateDueDate: vi.fn() }));
 
-vi.mock('@/services/api', () => ({
+vi.mock('@/services/api', async (importOriginal) => ({
+  ...await importOriginal<typeof import('@/services/api')>(),
   payrollLiabilityCenterApi: { updateDueDate: apiMocks.updateDueDate },
 }));
+
+vi.mock('@/services/remittance-recording', async () => {
+  const { ApiError } = await import('@/services/api');
+  return { remittanceRecording: { get: async () => { throw new ApiError('Recording is off', 404); } } };
+});
 
 const center: PayrollLiabilityCenterData = {
   company_id: 7,

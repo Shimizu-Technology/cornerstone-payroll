@@ -9,6 +9,7 @@ RSpec.describe "Remittance recording access", type: :request do
   let(:staff) { create(:user, company:, role: "accountant", clerk_id: "synthetic_payroll_staff") }
   let(:client) { create(:user, :with_client_assignment, company:, role: "client", clerk_id: "synthetic_payroll_client") }
   let(:endpoint) { "/api/v1/admin/remittance_recording" }
+  let(:admin) { create(:user, company:, role: "org_admin") }
 
   def headers_for(user, company_id: company.id)
     bearer(user.clerk_id, fva: [ 0, 0 ], two_factor_enabled: true).merge("X-Company-Id" => company_id.to_s)
@@ -20,8 +21,7 @@ RSpec.describe "Remittance recording access", type: :request do
     }, as: :json
   end
 
-  before do
-    admin = create(:user, company:, role: "org_admin")
+  let!(:activation) do
     ModuleSwitch.turn_on!(company, RemittanceSettlement::SWITCH_KEY, actor: admin, expected_id: nil,
       checks: { "payer" => "Synthetic payer approved" })
   end
@@ -36,9 +36,11 @@ RSpec.describe "Remittance recording access", type: :request do
     expect(WageDeliveryAttestation.current.sole.attested_by).to eq(staff)
   end
 
-  it "returns 403 to a client user" do
+  it "returns 403 to a client user even when recording is off" do
     get endpoint, headers: headers_for(client)
     expect(response).to have_http_status(:forbidden)
+    ModuleSwitch.turn_off!(company, RemittanceSettlement::SWITCH_KEY, actor: admin, expected_id: activation.id,
+      reason: "Pause recording")
     post "#{endpoint}/withdraw", headers: headers_for(client), params: {
       withdrawal: { settlement_id: 1, reason: "duplicate" }
     }, as: :json

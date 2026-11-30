@@ -57,12 +57,16 @@ class RemittanceSettlement < ApplicationRecord
     payments = payments.where(payroll_liability_entries: { category: }) if category
     payments = payments.where(payroll_liability_entries: { authority: }) if authority
 
-    direct = NonEmployeeCheck.where(company_id: pay_period.company_id, pay_period_id: pay_period.id)
-    direct = direct.where(auto_generated_type: "fit_deposit") if category
-    named_ids = direct.or(NonEmployeeCheck.where(company_id: pay_period.company_id,
-      id: payments.select(:non_employee_check_id))).select(:id)
+    checks = NonEmployeeCheck.where(company_id: pay_period.company_id)
+    named = checks.where(id: payments.select(:non_employee_check_id))
+    direct = checks.where(pay_period_id: pay_period.id)
+    if category.nil?
+      named = named.or(direct)
+    elsif category == RemittanceSettlements::FitCheckStatus::FIT_CATEGORY
+      named = named.or(direct.where(auto_generated_type: "fit_deposit"))
+    end
     unresolved_for(pay_period, category:, authority:).or(
-      current.unapplied.where(company_id: pay_period.company_id).naming_payments(named_ids)
+      current.unapplied.where(company_id: pay_period.company_id).naming_payments(named.select(:id))
     )
   end
 

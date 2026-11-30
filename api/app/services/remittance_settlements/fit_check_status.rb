@@ -8,7 +8,7 @@ module RemittanceSettlements
     def self.for(period, automatic_check_exists:)
       authority = PayrollLiabilityPostingService::GUAM_DRT
       if RemittanceSettlement.unresolved_for_period(period, category: FIT_CATEGORY, authority:).exists?
-        return { error: "Recorded FIT proof is unresolved. Apply or correct it before generating a FIT check." }
+        return { error: "Recorded FIT proof is unresolved. Apply, correct or withdraw it in the Liability Center before generating a FIT check." }
       end
 
       return if automatic_check_exists
