@@ -1,0 +1,28 @@
+{
+  "ignored_warnings": [
+    {
+      "warning_type": "SQL Injection",
+      "warning_code": 0,
+      "fingerprint": "87777ad0022a57a82176c610f14e49a4f5be3d798a3978d12160f9fc1984186c",
+      "check_name": "SQL",
+      "message": "Possible SQL injection",
+      "file": "app/services/overrides_report.rb",
+      "line": 167,
+      "link": "https://brakemanscanner.org/docs/warning_types/sql_injection/",
+      "code": "scope.where(\"#{\"#{scope.table_name}.created_at\"} >= ? AND #{\"#{scope.table_name}.created_at\"} < ?\", ActiveSupport::TimeZone[\"Guam\"].local((parse_date(filters[:from]) or ((parse_date(filters[:through]) or PayrollBusinessClock.today) - 89)).year, (parse_date(filters[:from]) or ((parse_date(filters[:through]) or PayrollBusinessClock.today) - 89)).month, (parse_date(filters[:from]) or ((parse_date(filters[:through]) or PayrollBusinessClock.today) - 89)).day).utc, ActiveSupport::TimeZone[\"Guam\"].local((parse_date(filters[:through]) or PayrollBusinessClock.today).next_day.year, (parse_date(filters[:through]) or PayrollBusinessClock.today).next_day.month, (parse_date(filters[:through]) or PayrollBusinessClock.today).next_day.day).utc).where(\"(#{status}) = ?\", filters[:status])",
+      "render_path": null,
+      "location": {
+        "type": "method",
+        "class": "OverridesReport",
+        "method": "select_rows"
+      },
+      "user_input": "status",
+      "confidence": "Weak",
+      "cwe_id": [
+        89
+      ],
+      "note": "False positive. select_rows interpolates only SQL fragments written in OverridesReport: the default \"<table_name>.created_at\" from the scoped model, or a literal column expression passed by each adapter. No request value reaches the string; the report window dates are bound parameters."
+    }
+  ],
+  "brakeman_version": "8.1.1"
+}
