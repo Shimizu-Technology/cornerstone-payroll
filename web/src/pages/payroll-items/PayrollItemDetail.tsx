@@ -207,7 +207,9 @@ export function PayrollItemDetail({ record, embedded = false }: PayrollItemDetai
               <ContextRow icon={FileInput} label="Input source" value={inputSource} />
               <ContextRow icon={Clock3} label="Regular hours" value={Number(payrollItem.hours_worked || 0).toFixed(2)} />
               <ContextRow icon={Clock3} label="Overtime hours" value={Number(payrollItem.overtime_hours || 0).toFixed(2)} />
-              <ContextRow icon={Banknote} label="Applied pay rate" value={formatCurrency(Number(payrollItem.pay_rate || 0))} />
+              {payrollItem.pay_rate_explanation
+                ? <PayrollRateDetails rate={payrollItem.pay_rate_explanation} />
+                : <ContextRow icon={Banknote} label="Applied pay rate" value={formatCurrency(Number(payrollItem.pay_rate || 0))} />}
               {payrollItem.period_pay_evidence && <ContextRow icon={Banknote} label="Pay this person" value={formatCurrency(Number(payrollItem.period_pay_evidence.amount || 0))} />}
               <ContextRow icon={Banknote} label="One-time bonus" value={formatCurrency(Number(payrollItem.bonus || 0))} />
               <ContextRow icon={ReceiptText} label="Reported tips" value={formatCurrency(Number(payrollItem.reported_tips || 0))} />
@@ -317,3 +319,4 @@ interface ContextRowProps {
 function ContextRow({ icon: Icon, label, value, verbatim = false }: ContextRowProps): ReactElement {
   return <div className="flex items-start gap-4"><span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-neutral-100 text-neutral-600"><Icon className="h-4 w-4" /></span><div className="min-w-0"><p className="text-xs font-bold uppercase tracking-[0.1em] text-neutral-400">{label}</p><p className="mt-2 text-sm font-semibold capitalize text-neutral-800" style={verbatim ? { textTransform: 'none', overflowWrap: 'anywhere' } : undefined}>{value}</p></div></div>;
 }
+import { PayrollRateDetails } from '@/components/payroll/PayrollRateDetails';

@@ -695,6 +695,7 @@ module Api
           }
 
           if detailed
+            json[:pay_rate_explanation] = PayrollCompensationImpact.explanation(item, period: @pay_period)
             json[:check_status] = item.check_status
             confirmation = item.direct_deposit_payment_confirmation
             json[:payment_confirmation] = confirmation && {

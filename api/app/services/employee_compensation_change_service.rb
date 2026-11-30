@@ -23,6 +23,14 @@ class EmployeeCompensationChangeService
   # that is already approved or committed.
   class LockedPeriodError < Error; end
   class ConflictError < Error; end
+  class PayrollTimingConfirmationRequired < ConflictError
+    attr_reader :effective_dates
+
+    def initialize(effective_dates)
+      @effective_dates = effective_dates
+      super("Confirm which open payroll should use this pay change.")
+    end
+  end
   # Raised by the model guards when code bypasses this service.
   class CompensationMutationError < StandardError; end
 
@@ -129,11 +137,27 @@ class EmployeeCompensationChangeService
     def effective_date_options(employee)
       today = PayrollBusinessClock.today
       locked = locked_through(employee)
+      earliest = locked&.next_day
+      periods = PayrollCompensationImpact.open_periods(employee)
+      saved_items = PayrollItem.financially_reportable.where(employee_id: employee.id, pay_period_id: periods.map(&:id)).index_by(&:pay_period_id)
+      payrolls = periods.map do |period|
+        option = PayrollCompensationImpact.payroll_option(employee, period, earliest: earliest)
+        option.merge(saved_rate: saved_items[period.id]&.pay_rate)
+      end
+      next_payroll = payrolls.find { |period| period[:effective_on] <= period[:end_date] }
+      unless next_payroll
+        reference = [ today, earliest, employee.hire_date ].compact.max
+        scheduled = PayrollSubmissions::Catalog.new(company: employee.company, today: today).next_scheduled_entry(on_or_after: reference)
+        next_payroll = PayrollCompensationImpact.payroll_option(employee, scheduled, earliest: earliest) if scheduled
+      end
       {
-        next_uncommitted_period: next_uncommitted_period_start(employee),
+        next_uncommitted_period: earliest || baseline_effective_on(employee),
         today: today,
         locked_through: locked,
-        earliest_allowed: locked ? locked + 1 : nil
+        earliest_allowed: earliest,
+        current_rate: employee.default_payroll_rate_on(today),
+        open_payrolls: payrolls,
+        next_payroll: next_payroll
       }
     end
 
@@ -346,7 +370,7 @@ class EmployeeCompensationChangeService
   def initialize(employee:, actor:, source:, reason: nil, effective_on: nil, pay_rate: UNCHANGED,
                  wage_rates: nil, replace_missing_wage_rates: false, wage_rate_edits: [],
                  historical_correction: false, basis: {}, expected_revision: UNCHANGED, cancel: false,
-                 reject_scheduled_conflict: false, require_revision: false)
+                 reject_scheduled_conflict: false, require_revision: false, acknowledged_payroll_ids: nil)
     @employee = employee
     @actor = actor || Current.user || Current.actor
     @source = source.to_s
@@ -356,6 +380,7 @@ class EmployeeCompensationChangeService
     @require_revision = require_revision
     @cancel = cancel
     @reject_scheduled_conflict = reject_scheduled_conflict
+    @acknowledged_payroll_ids = acknowledged_payroll_ids
     @requested_effective_on = effective_on
     @pay_rate = pay_rate
     @wage_rates = wage_rates
@@ -397,6 +422,10 @@ class EmployeeCompensationChangeService
     self.class.validate_basis_transition!(employee, effective_on, changes.slice(*BASIS_ATTRIBUTES),
                                          historical_correction: @historical_correction, source: source)
     validate_scheduled_conflict!(effective_on) if @reject_scheduled_conflict && (changes.any? || edits.any?)
+    if changes.any? || edits.any?
+      validate_payroll_timing!(effective_on)
+      @payroll_impact = PayrollCompensationImpact.new(employee, effective_on: effective_on)
+    end
 
     compensation_change = if changes.any?
       apply_version!(employee.employee_compensation_changes, effective_on, current.merge(changes), restore: current)
@@ -431,6 +460,7 @@ class EmployeeCompensationChangeService
       employee.employee_wage_rate_versions.where(effective_on: effective_on).to_a
     raise ConflictError, "There is no longer a scheduled change on that date." if versions.empty?
 
+    @payroll_impact = PayrollCompensationImpact.new(employee, effective_on: effective_on)
     versions.each do |version|
       scope = version.is_a?(EmployeeCompensationChange) ? employee.employee_compensation_changes : version.employee_wage_rate.employee_wage_rate_versions
       previous = scope.where(effective_on: ...effective_on).chronological.last
@@ -446,6 +476,7 @@ class EmployeeCompensationChangeService
     self.class.reset_history_associations!(employee)
     validate_wage_timeline!(effective_on)
     self.class.sync_cache!(employee)
+    @payroll_impact&.flag_changed!
     invalidate_intake_confirmation!
     audit!(effective_on, current, before_rates, mid_period_warnings(effective_on), cancelled: cancelled)
   end
@@ -460,6 +491,17 @@ class EmployeeCompensationChangeService
     return if @expected_revision.equal?(UNCHANGED) || @expected_revision == self.class.revision(employee)
 
     raise ConflictError, "Pay settings changed. Reload the employee before editing compensation."
+  end
+
+  def validate_payroll_timing!(effective_on)
+    # Older integrations submit an effective date without the interactive confirmation.
+    return if @acknowledged_payroll_ids.nil? || @historical_correction
+
+    options = self.class.effective_date_options(employee)
+    missed = options.fetch(:open_payrolls).select { |period| period[:end_date] < effective_on }.pluck(:id)
+    return if (missed - @acknowledged_payroll_ids.map(&:to_i)).empty?
+
+    raise PayrollTimingConfirmationRequired, options
   end
 
   def validate_scheduled_conflict!(effective_on)
@@ -526,7 +568,8 @@ class EmployeeCompensationChangeService
   def desired_wage_rate_edits(before_rates)
     edits = wage_rate_edits.map { |edit| edit.to_h.symbolize_keys }
     unless wage_rates.nil?
-      edits += EmployeeWageRateSyncService.normalize_payload(wage_rates)
+      primary_id = before_rates.find { |_, row| row["active"] && row["is_primary"] }&.first
+      edits += EmployeeWageRateSyncService.normalize_payload(wage_rates, primary_id: primary_id)
       if @replace_missing_wage_rates
         ids = edits.filter_map { |edit| edit[:id] }
         edits += before_rates.filter_map { |id, row| { id: id, remove: true } if row["active"] && !ids.include?(id) }

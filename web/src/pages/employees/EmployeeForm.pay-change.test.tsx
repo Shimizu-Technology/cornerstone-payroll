@@ -34,10 +34,16 @@ vi.mock('@/services/api', async (importOriginal) => {
   };
 });
 
+const calculatedPayroll = {
+  id: 12, start_date: '2026-11-16', end_date: '2026-11-29', pay_date: '2026-12-03',
+  status: 'calculated', effective_on: '2026-11-16', rate: '15.0',
+} as const;
+
 const history: EmployeeCompensationHistory = {
   revision: 'pay-revision',
   can_correct: true,
-  effective_dates: { next_uncommitted_period: '2026-11-16', today: '2026-11-22', locked_through: '2026-11-15' },
+  effective_dates: { next_uncommitted_period: '2026-11-16', today: '2026-11-22', locked_through: '2026-11-15',
+    next_payroll: calculatedPayroll, open_payrolls: [calculatedPayroll] },
   pay_rate_changes: [
     { id: 1, effective_on: '2024-01-01', ends_on: '2026-11-30', pay_rate: '15.0', employment_type: 'hourly', reason: 'Baseline recorded from the existing employee setup', source: 'backfill', historical_correction: false, status: 'current' },
   ],
@@ -129,7 +135,7 @@ describe('pay changes with an effective date', () => {
   it('clears a historical correction when changing back to an open date', async () => {
     await loadEmployee(employee());
     changeHourlyRate('16');
-    fireEvent.click(screen.getByRole('radio', { name: 'Custom date' }));
+    fireEvent.click(screen.getByRole('radio', { name: 'Start with a later payroll / pick a date' }));
     fireEvent.change(screen.getByLabelText('Pay change effective date'), { target: { value: '2026-11-10' } });
     fireEvent.click(screen.getByRole('checkbox', { name: /Record as a historical correction/ }));
     fireEvent.click(screen.getByRole('radio', { name: /Today/ }));
@@ -145,9 +151,10 @@ describe('pay changes with an effective date', () => {
     const selector = await screen.findByTestId('pay-change-effective-date');
     const choices = within(selector).getAllByRole('radio').map((radio) => (radio as HTMLInputElement).checked);
     expect(choices).toEqual([false, false, false]);
-    expect(within(selector).getByLabelText('Start of next uncommitted pay period (Nov 16, 2026)')).toBeTruthy();
-    expect(within(selector).getByLabelText('Today (Nov 22, 2026)')).toBeTruthy();
-    expect(within(selector).getByLabelText('Custom date')).toBeTruthy();
+    expect(within(selector).getByLabelText('Start with the Nov 16–29 payroll (paid Dec 3)')).toBeTruthy();
+    expect(within(selector).getByLabelText('Today (Nov 22)')).toBeTruthy();
+    expect(within(selector).getByLabelText('Start with a later payroll / pick a date')).toBeTruthy();
+    expect(within(selector).getByText('Regular · $15.00 → $16.50')).toBeTruthy();
 
     submit();
     expect(await screen.findByText('Choose when this pay change takes effect.')).toBeTruthy();
@@ -155,10 +162,11 @@ describe('pay changes with an effective date', () => {
     expect(mocks.updateEmployee).not.toHaveBeenCalled();
   });
 
-  it('saves the new rate with the next uncommitted period start in one request', async () => {
+  it('saves the new rate with the named payroll in one request', async () => {
     await loadEmployee(employee());
     changeHourlyRate('16.50');
-    fireEvent.click(await screen.findByLabelText('Start of next uncommitted pay period (Nov 16, 2026)'));
+    fireEvent.click(await screen.findByLabelText('Start with the Nov 16–29 payroll (paid Dec 3)'));
+    expect(screen.queryByRole('button', { name: /^Keep/ })).toBeNull();
     fireEvent.change(screen.getByLabelText(/^Reason for this pay change/), { target: { value: 'Annual raise' } });
     submit();
     await screen.findByText('Saved employee profile');
@@ -177,7 +185,7 @@ describe('pay changes with an effective date', () => {
   it('sends today when Today is chosen', async () => {
     await loadEmployee(employee());
     changeHourlyRate('16.50');
-    fireEvent.click(await screen.findByLabelText('Today (Nov 22, 2026)'));
+    fireEvent.click(await screen.findByLabelText('Today (Nov 22)'));
     fireEvent.change(screen.getByLabelText(/^Reason for this pay change/), { target: { value: 'Promotion' } });
     submit();
     await screen.findByText('Saved employee profile');
@@ -187,7 +195,7 @@ describe('pay changes with an effective date', () => {
   it('requires a historical correction for a custom date inside approved or committed payroll', async () => {
     await loadEmployee(employee());
     changeHourlyRate('16.50');
-    fireEvent.click(await screen.findByLabelText('Custom date'));
+    fireEvent.click(await screen.findByLabelText('Start with a later payroll / pick a date'));
     fireEvent.change(screen.getByLabelText('Pay change effective date'), { target: { value: '2026-11-01' } });
     fireEvent.change(screen.getByLabelText(/^Reason for this pay change/), { target: { value: 'Raise agreed on Nov 1' } });
     submit();
@@ -210,12 +218,35 @@ describe('pay changes with an effective date', () => {
       compensation_warnings: ['The 2026-11-16 to 2026-11-30 payroll is open and this change starts mid-period on 2026-11-22.'],
     });
     changeHourlyRate('16.50');
-    fireEvent.click(await screen.findByLabelText('Today (Nov 22, 2026)'));
+    fireEvent.click(await screen.findByLabelText('Today (Nov 22)'));
     fireEvent.change(screen.getByLabelText(/^Reason for this pay change/), { target: { value: 'Promotion' } });
     submit();
     await screen.findByText('Saved employee profile');
     expect(mocks.notify).toHaveBeenCalledWith({ tone: 'info', message: expect.stringMatching(/starts mid-period on 2026-11-22/) });
   });
+
+  it.each([['Use Nov 16', '2026-11-16', []], ['Keep Nov 30', '2026-11-30', [12]]])(
+    'requires the operator to choose %s after Today would skip payroll',
+    async (button, effectiveOn, acknowledged) => {
+      await loadEmployee(employee({ compensation_history: {
+        ...history, effective_dates: { ...history.effective_dates, today: '2026-11-30' },
+      } }));
+      changeHourlyRate('16.50');
+      fireEvent.click(await screen.findByLabelText('Today (Nov 30) — the Nov 16–29 payroll will still use $15.00'));
+      expect(screen.getByText('The Nov 16–29 payroll (calculated) will still use $15.00.')).toBeTruthy();
+      fireEvent.change(screen.getByLabelText(/^Reason for this pay change/), { target: { value: 'Annual raise' } });
+
+      submit();
+      expect(mocks.updateEmployee).not.toHaveBeenCalled();
+      fireEvent.click(screen.getByRole('button', { name: button }));
+      submit();
+
+      await screen.findByText('Saved employee profile');
+      expect(mocks.updateEmployee.mock.calls[0][1]).toMatchObject({
+        compensation_effective_on: effectiveOn, compensation_acknowledged_payroll_ids: acknowledged,
+      });
+    },
+  );
 });
 
 it('warns about client re-approval before saving a verification fix and hands off the displayed revision', async () => {

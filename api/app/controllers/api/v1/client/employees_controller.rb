@@ -65,6 +65,7 @@ module Api
             EmployeeReadinessEvaluator.evaluate(@employee, rates_on: @rates_on)
           end
           data = serialize_employee(@employee, include_department: true, include_document_readiness: true, contact_context: contact_context, readiness: readiness)
+          data["compensation_effective_dates"] = EmployeeCompensationChangeService.effective_date_options(@employee)
           if client_managed
             data["current_w4_election"] = client_w4_election(@employee)
             if current_user.client? && !current_user.client_viewer?
@@ -179,6 +180,8 @@ module Api
         rescue ClientEmployeeUpdateService::PendingAddressRequest => e
           render json: { error: e.message, code: "address_request_pending", pending_request_id: e.request_id },
             status: :conflict
+        rescue EmployeeCompensationChangeService::PayrollTimingConfirmationRequired => e
+          render json: { error: e.message, code: "payroll_timing_confirmation_required", effective_dates: e.effective_dates }, status: :conflict
         rescue EmployeeProfileIdentity::LinkCheckUnavailable => e
           render json: { error: e.message }, status: :service_unavailable
         rescue EmployeeContactRevisionGuard::ConflictError => e
@@ -602,6 +605,7 @@ module Api
             :payment_delivery_method,
             :compensation_effective_on,
             :effective_on,
+            compensation_acknowledged_payroll_ids: [],
             default_custom_earnings: [ :label, :amount ],
             default_payroll_adjustments: [ :label, :amount, :treatment, :notes, :active ],
             wage_rates: [ :id, :label, :rate, :is_primary, :active ]

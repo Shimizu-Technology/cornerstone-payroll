@@ -89,6 +89,7 @@ export function usePayRunController({
   const [worksheetRefreshWarning, setWorksheetRefreshWarning] = useState<string | null>(null);
   const [processing, setProcessing] = useState(false);
   const [processingAction, setProcessingAction] = useState<'calculate' | 'approve' | 'unapprove' | 'commit' | 'refresh' | 'restore' | null>(null);
+  const calculationInFlightRef = useRef(false);
   const [sourceCoverageOpen, setSourceCoverageOpen] = useState(false);
   const [sourceCoverageReason, setSourceCoverageReason] = useState('');
   const [sourceCoverageAcknowledged, setSourceCoverageAcknowledged] = useState(false);
@@ -614,6 +615,8 @@ export function usePayRunController({
   };
 
   const handleRunPayroll = async (coverage?: CoverageAcknowledgement, entry?: { field: ExpectedEntries['fields'][number]; value: number }) => {
+    if (processing || calculationInFlightRef.current) return;
+
     const entryFieldEmployeeId = entry?.field.employee_id;
     let calculationHours = hoursMap;
     let calculationSalaries = salaryOverrideMap;
@@ -638,6 +641,7 @@ export function usePayRunController({
       requestSourceCoverage('calculate');
       return;
     }
+    calculationInFlightRef.current = true;
     try {
       setProcessingAction('calculate');
       setProcessing(true);
@@ -702,11 +706,17 @@ export function usePayRunController({
       // Build hours payload
       const hours: Record<string, { regular?: number; overtime?: number; wage_rates?: PayrollItemWageRateHours[] }> = {};
       Object.entries(calculationHours).forEach(([empId, entry]) => {
-        if (!selectedEmployeeIds.has(Number(empId))) return;
-        const preservesSourceRates = payrollItems.some(item => item.employee_id === Number(empId)
-          && (item.timekeeping_source === 'correction_reference' || item.import_source?.startsWith('time_tracking:')));
+        const employeeId = Number(empId);
+        if (!selectedEmployeeIds.has(employeeId)) return;
+        const savedItem = payrollItemByEmployeeId.get(employeeId);
+        // A worksheet template can show empty job buckets for saved aggregate
+        // hours. Leave those inputs in place unless the operator edits them.
+        if (savedItem && !savedItem.wage_rate_hours?.length && employeeId !== entryFieldEmployeeId
+          && hoursRecordsEqual({ [empId]: entry }, { [empId]: calculatedHoursMap[empId] })) return;
+        const preservesSourceRates = savedItem
+          && (savedItem.timekeeping_source === 'correction_reference' || savedItem.import_source?.startsWith('time_tracking:'));
         hours[empId] = entry.wage_rates && entry.wage_rates.length > 0
-          && (preservesWorksheetJobHours(employees.find(employee => employee.id === Number(empId)), entry.wage_rates) || preservesSourceRates || Number(empId) === entryFieldEmployeeId)
+          && (preservesWorksheetJobHours(employees.find(employee => employee.id === employeeId), entry.wage_rates) || preservesSourceRates || employeeId === entryFieldEmployeeId)
           ? {
               regular: entry.regular,
               overtime: entry.overtime,
@@ -838,6 +848,7 @@ export function usePayRunController({
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to run payroll');
     } finally {
+      calculationInFlightRef.current = false;
       setProcessing(false);
       setProcessingAction(null);
     }

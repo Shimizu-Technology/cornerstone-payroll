@@ -177,7 +177,8 @@ class PayrollReadinessPolicy
       scope = pay_period.payroll_items.financially_reportable
       unless client_managed
         scope = scope.joins(:employee).where(
-          "employees.readiness_gate_enforced = TRUE OR payroll_items.calculation_context_snapshot ? 'paycheck_input_fingerprint'"
+          "employees.readiness_gate_enforced = TRUE OR payroll_items.calculation_context_snapshot ? 'paycheck_input_fingerprint' " \
+          "OR payroll_items.calculation_context_snapshot ? 'compensation_recalculation_required'"
         )
       end
 
@@ -203,10 +204,15 @@ class PayrollReadinessPolicy
         snapshot = item.calculation_context_snapshot.to_h
         recorded_fingerprint = snapshot["paycheck_input_fingerprint"]
         scoped = fingerprint_scoped?(employee: employee, pay_period: pay_period, client_managed: client_managed)
-        next unless scoped || recorded_fingerprint.present?
+        compensation_changed = pay_period.calculated? && PayrollCompensationImpact.recalculation_required?(item)
+        next unless scoped || recorded_fingerprint.present? || compensation_changed
         next if verified_correction_paycheck?(pay_period: pay_period, employee: employee, payroll_item: item)
 
-        reason = staleness_reason(item: item, employee: employee, pay_period: pay_period, snapshot: snapshot, stage: resolved_stage)
+        reason = if compensation_changed
+          PayrollCompensationImpact::RECALCULATION_REASON
+        else
+          staleness_reason(item: item, employee: employee, pay_period: pay_period, snapshot: snapshot, stage: resolved_stage)
+        end
         next unless reason
 
         {

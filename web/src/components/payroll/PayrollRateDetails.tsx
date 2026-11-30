@@ -1,0 +1,16 @@
+import { nextPayrollRateText, shortPayDate } from '@/lib/pay-change';
+import { formatCurrency } from '@/lib/utils';
+import type { PayrollRateExplanation } from '@/types';
+
+export function PayrollRateDetails({ rate }: { rate?: PayrollRateExplanation | null }) {
+  if (!rate) return null;
+
+  const amount = formatCurrency(Number(rate.applied_rate));
+  return <div className="mt-1 space-y-1 text-xs leading-5 text-neutral-700">
+    {rate.basis === 'period_end' && <p>Rate in effect on {shortPayDate(rate.period_end)} (period end): {amount}</p>}
+    {rate.basis === 'saved' && <p>Saved payroll rate: {amount}</p>}
+    {rate.basis === 'multiple' && <p>Multiple job rates applied.</p>}
+    {rate.next_change && <p className="text-warning-800">{nextPayrollRateText(rate.next_change)} (after this payroll).</p>}
+    {rate.recalculation_required && <p className="font-semibold text-danger-700">Pay changed. Recalculate this payroll.</p>}
+  </div>;
+}

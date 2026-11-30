@@ -1598,11 +1598,19 @@ module Api
               :payroll_item_earnings, :payroll_item_deductions, :direct_deposit_payment_confirmation,
               :financial_correction_origin_item, :correction_for_payroll_item,
               :time_tracking_entry_allocations, employee: :department
-            ).to_a
+            )
+            if pay_period.status.in?(%w[draft calculated approved])
+              items = items.preload(employee: %i[employee_compensation_changes employee_wage_rates employee_wage_rate_versions])
+            end
+            items = items.to_a
             payment_lookup = PayrollPaymentEligibilityLookup.new(items)
             statement_ytd.prime(items)
             json[:payroll_items] = items.map do |item|
-              payroll_item_json(item, print_activity: print_activity, payment_lookup: payment_lookup)
+              payroll_item_json(item, pay_period: pay_period, print_activity: print_activity, payment_lookup: payment_lookup)
+            end
+            json[:pay_changes_after_period] = json[:payroll_items].filter_map do |item|
+              change = item.dig(:pay_rate_explanation, :next_change)
+              change&.merge(employee_id: item[:employee_id], employee_name: item[:employee_name])
             end
             json[:default_employee_ids] = PayPeriodDefaultRoster.new(pay_period).employee_ids(excluded_employee_ids: json[:excluded_employee_ids])
             # Shown before Approve so a new hire's missing documents aren't a surprise.
@@ -1636,7 +1644,7 @@ module Api
           user
         end
 
-        def payroll_item_json(item, print_activity: nil, payment_lookup: nil)
+        def payroll_item_json(item, pay_period:, print_activity: nil, payment_lookup: nil)
           {
             id: item.id,
             payroll_included: item.payroll_included?,
@@ -1647,6 +1655,7 @@ module Api
             employment_type: item.employment_type,
             contractor_pay_type: item.employee&.contractor_pay_type,
             pay_rate: item.pay_rate,
+            pay_rate_explanation: PayrollCompensationImpact.explanation(item, period: pay_period),
             salary_override: item.salary_override,
             period_pay_evidence: item.custom_columns_data.to_h["period_pay_evidence"],
             non_taxable_pay: item.non_taxable_pay,
