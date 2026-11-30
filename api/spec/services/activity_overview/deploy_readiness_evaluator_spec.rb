@@ -15,6 +15,7 @@ RSpec.describe ActivityOverview::DeployReadinessEvaluator do
       queue_available: true,
       running_jobs_count: 0,
       queued_jobs_count: 0,
+      blocked_jobs_count: 0,
       active_check_prints: [],
       active_work_hour_imports_count: 0,
       processing_timecards_count: 0,
@@ -29,6 +30,7 @@ RSpec.describe ActivityOverview::DeployReadinessEvaluator do
         in_flight_pay_runs: 0,
         running_jobs: 0,
         queued_jobs: 0,
+        blocked_jobs: 0,
         failed_jobs_24h: 0,
         active_check_prints: 0,
         pending_reviews: 0
@@ -117,6 +119,20 @@ RSpec.describe ActivityOverview::DeployReadinessEvaluator do
     expect(verdict[:queue_available]).to be(false)
     expect(verdict[:blocking_reasons]).to include("Background job queue could not be checked")
     expect(verdict[:quiet_signals]).not_to include("no jobs running")
+  end
+
+  it "forces not_safe when background jobs are waiting on a lock and omits no-jobs-running signal" do
+    single = evaluate(blocked_jobs_count: 1)
+    expect(single[:status]).to eq("not_safe")
+    expect(single[:safe_to_deploy]).to be(false)
+    expect(single[:blocking_reasons]).to include("1 background job waiting on a lock")
+    expect(single[:quiet_signals]).not_to include("no jobs running")
+
+    multiple = evaluate(blocked_jobs_count: 3)
+    expect(multiple[:status]).to eq("not_safe")
+    expect(multiple[:safe_to_deploy]).to be(false)
+    expect(multiple[:blocking_reasons]).to include("3 background jobs waiting on a lock")
+    expect(multiple[:quiet_signals]).not_to include("no jobs running")
   end
 
   it "returns caution rather than safe when presence coverage is unknown" do

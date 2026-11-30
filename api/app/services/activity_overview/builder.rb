@@ -161,6 +161,7 @@ module ActivityOverview
         in_flight_pay_runs: data[:blocking_pay_runs_count],
         running_jobs: jobs[:running_count],
         queued_jobs: jobs[:queued_count],
+        blocked_jobs: jobs[:blocked_count],
         failed_jobs_24h: jobs[:failed_24h_count],
         active_check_prints: data[:active_check_prints_count],
         pending_reviews: data[:pending_reviews_count]
@@ -178,6 +179,7 @@ module ActivityOverview
         queue_available: jobs[:available],
         running_jobs_count: jobs[:running_count],
         queued_jobs_count: jobs[:queued_count],
+        blocked_jobs_count: jobs[:blocked_count],
         active_check_prints_count: data[:active_check_prints_count],
         active_work_hour_imports_count: data[:active_work_hour_imports_count],
         processing_timecards_count: data[:processing_timecards_count],

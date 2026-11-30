@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { MemoryRouter } from 'react-router';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Activity } from './Activity';
@@ -60,6 +60,7 @@ function buildSampleResponse(overrides: Partial<ActivityOverviewResponse> = {}):
         in_flight_pay_runs: 1,
         running_jobs: 1,
         queued_jobs: 0,
+        blocked_jobs: 0,
         failed_jobs_24h: 0,
         active_check_prints: 0,
         pending_reviews: 1,
@@ -211,6 +212,7 @@ describe('Activity page', () => {
 
   afterEach(() => {
     cleanup();
+    vi.useRealTimers();
     vi.restoreAllMocks();
   });
 
@@ -364,6 +366,132 @@ describe('Activity page', () => {
 
     const liveSection = screen.getByRole('status');
     expect(liveSection.getAttribute('aria-live')).toBe('assertive');
+  });
+
+  it('coalesces overlapping timer and visibilitychange refreshes while a request is in flight', async () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+
+    const base = buildSampleResponse();
+    let resolvePending!: (value: ActivityOverviewResponse) => void;
+    const pendingRefresh = new Promise<ActivityOverviewResponse>((resolve) => {
+      resolvePending = resolve;
+    });
+
+    mocks.overview.mockResolvedValueOnce(base).mockReturnValueOnce(pendingRefresh);
+
+    render(
+      <MemoryRouter>
+        <Activity />
+      </MemoryRouter>
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText(/Safe to deploy\? — Not yet/)).toBeTruthy();
+    });
+    expect(mocks.overview).toHaveBeenCalledTimes(1);
+
+    // 30s auto-refresh starts request #2 (still in flight).
+    act(() => {
+      vi.advanceTimersByTime(30_000);
+    });
+    expect(mocks.overview).toHaveBeenCalledTimes(2);
+
+    // Overlapping visibilitychange and another 30s tick must coalesce instead of starting new requests.
+    act(() => {
+      document.dispatchEvent(new Event('visibilitychange'));
+      vi.advanceTimersByTime(30_000);
+    });
+    expect(mocks.overview).toHaveBeenCalledTimes(2);
+
+    await act(async () => {
+      resolvePending(base);
+      await pendingRefresh;
+    });
+  });
+
+  it('keeps the banner stale when an older safe response arrives after a newer refresh failure', async () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+
+    const base = buildSampleResponse();
+    const safeResponse = buildSampleResponse({
+      deploy_readiness: {
+        ...base.deploy_readiness!,
+        status: 'safe',
+        safe_to_deploy: true,
+        headline: 'Looks quiet',
+        summary: 'Looks quiet: no one active for 35 minutes, no runs mid-calculation, no jobs running.',
+        checked_at: '2026-11-30T12:30:00Z',
+        blocking_reasons: [],
+        advisory_reasons: [],
+        quiet_signals: ['no one active for 35 minutes', 'no runs mid-calculation', 'no jobs running'],
+      },
+      online_now: { counts: { last_5m: 0, last_15m: 0, last_60m: 0, staff_15m: 0, client_15m: 0 }, users: [] },
+      work_in_progress: {
+        pay_runs: [],
+        pending_reviews: [],
+        background_jobs: { available: true, worker_online: true, running_count: 0, queued_count: 0, blocked_count: 0, failed_24h_count: 0, jobs: [] },
+        mid_flight_tasks: [],
+        counts: { open_pay_runs: 0, in_flight_pay_runs: 0, pending_reviews: 0, active_check_prints: 0, mid_flight_tasks: 0 },
+      },
+    });
+
+    let resolveOlder!: (value: ActivityOverviewResponse) => void;
+    const olderRequest = new Promise<ActivityOverviewResponse>((resolve) => {
+      resolveOlder = resolve;
+    });
+
+    let rejectNewer!: (reason?: unknown) => void;
+    const newerRequest = new Promise<ActivityOverviewResponse>((_resolve, reject) => {
+      rejectNewer = reject;
+    });
+
+    mocks.overview
+      .mockResolvedValueOnce(safeResponse)
+      .mockReturnValueOnce(olderRequest)
+      .mockReturnValueOnce(newerRequest);
+
+    render(
+      <MemoryRouter>
+        <Activity />
+      </MemoryRouter>
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText(/Safe to deploy\? — Looks quiet/)).toBeTruthy();
+    });
+
+    // Older background refresh starts and stays in flight.
+    act(() => {
+      vi.advanceTimersByTime(30_000);
+    });
+    expect(mocks.overview).toHaveBeenCalledTimes(2);
+
+    // Newer manual refresh starts, superseding the older request.
+    fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
+    expect(mocks.overview).toHaveBeenCalledTimes(3);
+
+    // Newer request fails -> banner becomes stale.
+    await act(async () => {
+      rejectNewer(new Error('Network timeout'));
+      await newerRequest.catch(() => {});
+    });
+
+    await waitFor(() => {
+      expect(screen.getByText(/Safe to deploy\? — Unavailable/)).toBeTruthy();
+    });
+    expect(screen.getByText('Stale')).toBeTruthy();
+    expect(screen.queryByText('Safe window')).toBeNull();
+
+    // Older request resolves safe AFTER the newer failure -> must be ignored; banner stays stale.
+    await act(async () => {
+      resolveOlder(safeResponse);
+      await olderRequest;
+    });
+
+    expect(screen.getByText(/Safe to deploy\? — Unavailable/)).toBeTruthy();
+    expect(screen.getByText('Stale')).toBeTruthy();
+    expect(screen.queryByText('Safe window')).toBeNull();
+    expect(screen.queryByText(/Looks quiet/)).toBeNull();
   });
 
   it('shows an error alert when the initial overview request fails', async () => {

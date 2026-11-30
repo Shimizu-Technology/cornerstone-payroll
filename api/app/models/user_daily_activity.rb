@@ -1,81 +1,13 @@
 # frozen_string_literal: true
 
 class UserDailyActivity < ApplicationRecord
-  class UnscopedReadError < StandardError; end
   class UnauthorizedScopeError < StandardError; end
 
   ROLE_GROUPS = %w[staff client employee].freeze
 
   # Organization-level table (exempt from company-scoped RLS like `users` and
-  # `user_sessions`), so reads are guarded at the model layer: callers must
-  # explicitly scope by organization_id via `.for_organization(id)` or enter
-  # platform context via `.for_platform(viewer: super_admin)`.
-  module ScopedReadGuard
-    def exec_queries(...)
-      ensure_authorized_read_scope!
-      super
-    end
-
-    def pluck(...)
-      ensure_authorized_read_scope!
-      super
-    end
-
-    def calculate(...)
-      ensure_authorized_read_scope!
-      super
-    end
-
-    def exists?(...)
-      ensure_authorized_read_scope!
-      super
-    end
-
-    def empty?
-      ensure_authorized_read_scope!
-      super
-    end
-
-    def any?(...)
-      ensure_authorized_read_scope!
-      super
-    end
-
-    def find_by(...)
-      ensure_authorized_read_scope!
-      super
-    end
-
-    def find_by!(...)
-      ensure_authorized_read_scope!
-      super
-    end
-
-    def find(...)
-      ensure_authorized_read_scope!
-      super
-    end
-
-    def mark_authorized_read_scope!(mode)
-      @uda_read_scope_mode = mode
-      self
-    end
-
-    private
-
-    def ensure_authorized_read_scope!
-      case @uda_read_scope_mode
-      when :platform
-        return
-      when :organization
-        return if where_values_hash.key?("organization_id") && where_values_hash["organization_id"].present?
-      end
-
-      raise UnscopedReadError,
-        "UserDailyActivity reads must use .for_organization(organization_id) or .for_platform(viewer: super_admin)"
-    end
-  end
-
+  # `user_sessions`). Application reads should enter through the explicit
+  # `.for_organization(org)` or `.for_platform(viewer: super_admin)` scopes.
   belongs_to :user
   belongs_to :organization
 
@@ -86,40 +18,21 @@ class UserDailyActivity < ApplicationRecord
   validates :last_seen_at, presence: true
   validate :user_belongs_to_organization
 
-  def self.relation
-    super.extending(ScopedReadGuard)
+  def self.for_organization(organization)
+    raw_id = organization.is_a?(Organization) ? organization.id : organization
+    org_id = Integer(raw_id, exception: false)
+    raise ArgumentError, "organization must be an Organization or positive organization_id" unless org_id&.positive?
+
+    where(organization_id: org_id)
   end
 
-  def self.find(*)
-    raise UnscopedReadError,
-      "UserDailyActivity reads must use .for_organization(organization_id) or .for_platform(viewer: super_admin)"
-  end
-
-  def self.find_by(*)
-    raise UnscopedReadError,
-      "UserDailyActivity reads must use .for_organization(organization_id) or .for_platform(viewer: super_admin)"
-  end
-
-  def self.find_by!(*)
-    raise UnscopedReadError,
-      "UserDailyActivity reads must use .for_organization(organization_id) or .for_platform(viewer: super_admin)"
-  end
-
-  def self.for_organization(organization_id)
-    org_id = Integer(organization_id, exception: false)
-    raise ArgumentError, "organization_id must be a positive integer" unless org_id&.positive?
-
-    where(organization_id: org_id).mark_authorized_read_scope!(:organization)
-  end
-
-  def self.for_platform(viewer: nil, system: false)
-    authorized = viewer&.super_admin? || (system && TenantScope.current&.mode == "system")
-    unless authorized
+  def self.for_platform(viewer: nil)
+    unless viewer&.super_admin?
       raise UnauthorizedScopeError,
-        "Platform-wide UserDailyActivity reads require a super_admin viewer or active TenantScope.as_system"
+        "Platform-wide UserDailyActivity reads require a super_admin viewer"
     end
 
-    all.mark_authorized_read_scope!(:platform)
+    all
   end
 
   def self.role_group_for(user)
@@ -164,18 +77,6 @@ class UserDailyActivity < ApplicationRecord
       timestamp
     ])
     connection.execute(sql)
-  end
-
-  def reload(options = nil)
-    if organization_id.present?
-      fresh = self.class.for_organization(organization_id).find(id)
-      @attributes = fresh.instance_variable_get(:@attributes)
-      @new_record = false
-      clear_changes_information
-      self
-    else
-      super
-    end
   end
 
   private

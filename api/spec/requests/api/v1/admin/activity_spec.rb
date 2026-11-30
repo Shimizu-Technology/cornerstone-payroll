@@ -364,6 +364,38 @@ RSpec.describe "Admin activity overview and deploy readiness", type: :request do
       end
     end
 
+    it "forces not_safe when Solid Queue has only a blocked execution waiting on a lock" do
+      travel_to Time.zone.parse("2026-11-30 22:30:00 +1000") do
+        now = Time.current
+        super_admin.update_columns(last_active_at: now - 5.seconds, last_active_area: "admin_activity")
+        accountant.update_columns(last_active_at: now - 2.hours, last_active_area: "dashboard")
+
+        sq_job = SolidQueue::Job.create!(
+          queue_name: "default",
+          class_name: "CheckPrintGenerationJob",
+          arguments: "{}",
+          priority: 0,
+          concurrency_key: "payroll_company_#{company.id}"
+        )
+        SolidQueue::ReadyExecution.where(job_id: sq_job.id).delete_all
+        SolidQueue::BlockedExecution.create!(
+          job: sq_job,
+          queue_name: sq_job.queue_name,
+          priority: sq_job.priority,
+          concurrency_key: sq_job.concurrency_key,
+          expires_at: now + 5.minutes
+        )
+
+        get "/api/v1/admin/activity/deploy_readiness"
+        expect(response).to have_http_status(:ok)
+        expect(json["status"]).to eq("not_safe")
+        expect(json["safe_to_deploy"]).to be(false)
+        expect(json["counts"]).to include("running_jobs" => 0, "queued_jobs" => 0, "blocked_jobs" => 1)
+        expect(json["blocking_reasons"]).to include("1 background job waiting on a lock")
+        expect(json["quiet_signals"]).not_to include("no jobs running")
+      end
+    end
+
     it "scopes org_admin to their own organization, omits deploy verdict and platform jobs, and enforces org predicate on usage" do
       travel_to Time.zone.parse("2026-11-30 22:30:00 +1000") do
         other_user = create(:user, company: other_org_company, organization: other_organization, role: :manager, name: "Other Org Staff")

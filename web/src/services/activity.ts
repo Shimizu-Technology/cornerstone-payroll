@@ -25,6 +25,7 @@ export interface DeployReadinessCounts {
   in_flight_pay_runs: number;
   running_jobs: number;
   queued_jobs: number;
+  blocked_jobs: number;
   failed_jobs_24h: number;
   active_check_prints: number;
   pending_reviews: number;
@@ -194,7 +195,8 @@ export interface HeartbeatPayload {
 }
 
 export const activityApi = {
-  overview: () => api.get<ActivityOverviewResponse>('/admin/activity', undefined, NO_COMPANY),
+  overview: (options?: { signal?: AbortSignal }) =>
+    api.get<ActivityOverviewResponse>('/admin/activity', undefined, { ...NO_COMPANY, signal: options?.signal }),
   deployReadiness: (excludeSelf = true) =>
     api.get<DeployReadinessVerdict>('/admin/activity/deploy_readiness', { exclude_self: excludeSelf }, NO_COMPANY),
   heartbeat: (payload: HeartbeatPayload) =>

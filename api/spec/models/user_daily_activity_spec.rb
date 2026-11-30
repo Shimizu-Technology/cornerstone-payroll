@@ -40,54 +40,98 @@ RSpec.describe UserDailyActivity, type: :model do
     end
   end
 
-  describe "model-level read scope guard" do
-    it "refuses unscoped reads across all query entry points" do
-      expect { described_class.all.to_a }.to raise_error(described_class::UnscopedReadError)
-      expect { described_class.count }.to raise_error(described_class::UnscopedReadError)
-      expect { described_class.pluck(:user_id) }.to raise_error(described_class::UnscopedReadError)
-      expect { described_class.where(area: "employees").to_a }.to raise_error(described_class::UnscopedReadError)
-      expect { described_class.exists?(area: "employees") }.to raise_error(described_class::UnscopedReadError)
-      expect { described_class.find_by(user: user_one) }.to raise_error(described_class::UnscopedReadError)
-      expect { described_class.find_by!(user: user_one) }.to raise_error(described_class::UnscopedReadError)
-      expect { described_class.where(area: "employees").find_by(user: user_one) }.to raise_error(described_class::UnscopedReadError)
-      row_id = described_class.for_organization(org_one.id).first!.id
-      expect { described_class.find(row_id) }.to raise_error(described_class::UnscopedReadError)
-    end
-
-    it "requires a positive organization_id for .for_organization and cannot be bypassed via unscope" do
+  describe "explicit query entry points" do
+    it "scopes .for_organization to a single organization from an Organization or positive integer ID" do
       expect { described_class.for_organization(nil) }.to raise_error(ArgumentError)
       expect { described_class.for_organization(0) }.to raise_error(ArgumentError)
+      expect { described_class.for_organization(-5) }.to raise_error(ArgumentError)
+      expect { described_class.for_organization(Organization.new) }.to raise_error(ArgumentError)
 
-      rows = described_class.for_organization(org_one.id).to_a
-      expect(rows.map(&:user_id)).to eq([ user_one.id ])
-
-      expect do
-        described_class.for_organization(org_one.id).unscope(where: :organization_id).to_a
-      end.to raise_error(described_class::UnscopedReadError)
+      expect(described_class.for_organization(org_one).pluck(:user_id)).to eq([ user_one.id ])
+      expect(described_class.for_organization(org_one.id).pluck(:user_id)).to eq([ user_one.id ])
+      expect(described_class.for_organization(org_two).pluck(:user_id)).to eq([ user_two.id ])
     end
 
-    it "restricts .for_platform to super_admin or active TenantScope.as_system" do
+    it "restricts .for_platform to super_admin callers" do
       expect { described_class.for_platform(viewer: org_admin) }.to raise_error(described_class::UnauthorizedScopeError)
+      expect { described_class.for_platform(viewer: user_one) }.to raise_error(described_class::UnauthorizedScopeError)
+      expect { described_class.for_platform(viewer: nil) }.to raise_error(described_class::UnauthorizedScopeError)
       expect { described_class.for_platform }.to raise_error(described_class::UnauthorizedScopeError)
 
       platform_rows = described_class.for_platform(viewer: super_admin).to_a
       expect(platform_rows.map(&:user_id)).to contain_exactly(user_one.id, user_two.id)
     end
+  end
 
-    it "ensures no controller or service reads UserDailyActivity without an authorized scope" do
-      files = Dir.glob(Rails.root.join("app/{controllers,services}/**/*.rb"))
+  describe "standard ActiveRecord behavior" do
+    it "supports association .count and .find on user.user_daily_activities" do
+      row = described_class.for_organization(org_one).first!
+
+      expect(user_one.user_daily_activities.count).to eq(1)
+      expect(user_one.user_daily_activities.find(row.id)).to eq(row)
+      expect(user_one.user_daily_activities.find_by(area: "employees")).to eq(row)
+    end
+
+    it "supports scoped finders, scoping blocks, and reload" do
+      row = described_class.for_organization(org_one).first!
+
+      expect(described_class.for_organization(org_one).find(row.id)).to eq(row)
+      expect(described_class.for_organization(org_one).find_by!(area: "employees")).to eq(row)
+      expect(described_class.for_organization(org_one).scoping { described_class.find(row.id) }).to eq(row)
+      expect(row.reload).to eq(row)
+
+      expect do
+        described_class.for_organization(org_two).find(row.id)
+      end.to raise_error(ActiveRecord::RecordNotFound)
+    end
+
+    it "supports user dependent: :delete_all deletion without raising" do
+      disposable_user = create(:user, company: company_one, organization: org_one, role: :manager)
+      described_class.record_hit!(user: disposable_user, area: "reports", occurred_at: Time.current)
+
+      expect(disposable_user.user_daily_activities.count).to eq(1)
+      expect { disposable_user.destroy! }.to change { described_class.for_organization(org_one).count }.by(-1)
+      expect(described_class.for_organization(org_one).where(user_id: disposable_user.id)).to be_empty
+      expect(described_class.for_organization(org_one).pluck(:user_id)).to eq([ user_one.id ])
+    end
+  end
+
+  describe "static caller guard" do
+    it "forbids direct UserDailyActivity reads in app/ and lib/ outside the model and ActivityOverview::Builder" do
+      allowed_read_files = %w[
+        app/models/user_daily_activity.rb
+        app/services/activity_overview/builder.rb
+      ]
+      non_read_methods = %w[record_hit! role_group_for]
+      builder_allowed_methods = %w[for_organization for_platform]
+
       offenders = []
 
-      files.each do |file|
-        File.readlines(file, chomp: true).each_with_index do |line, idx|
-          next unless line.include?("UserDailyActivity.")
-          next if line.match?(/UserDailyActivity\.(for_organization|for_platform|record_hit!|role_group_for)/)
+      Dir.glob(Rails.root.join("{app,lib}/**/*.rb")).sort.each do |file|
+        rel_path = Pathname.new(file).relative_path_from(Rails.root).to_s
+        next if rel_path == "app/models/user_daily_activity.rb"
 
-          offenders << "#{Pathname.new(file).relative_path_from(Rails.root)}:#{idx + 1}: #{line.strip}"
+        File.readlines(file, chomp: true).each_with_index do |line, idx|
+          next if line.lstrip.start_with?("#")
+          next unless line.include?("UserDailyActivity.")
+
+          methods = line.scan(/UserDailyActivity\.([a-zA-Z0-9_]+[!?]?)/).flatten
+          if rel_path == "app/services/activity_overview/builder.rb"
+            disallowed = methods - builder_allowed_methods
+          elsif allowed_read_files.include?(rel_path)
+            disallowed = []
+          else
+            disallowed = methods - non_read_methods
+          end
+
+          next if disallowed.empty?
+
+          offenders << "#{rel_path}:#{idx + 1}: #{line.strip}"
         end
       end
 
-      expect(offenders).to be_empty, "Found unscoped UserDailyActivity calls:\n#{offenders.join("\n")}"
+      expect(offenders).to be_empty,
+        "Found direct UserDailyActivity reads outside the model and ActivityOverview::Builder:\n#{offenders.join("\n")}"
     end
   end
 end

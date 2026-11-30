@@ -33,6 +33,7 @@ module ActivityOverview
       queue_available: true,
       running_jobs_count:,
       queued_jobs_count:,
+      blocked_jobs_count: 0,
       active_check_prints: [],
       active_check_prints_count: nil,
       active_work_hour_imports_count:,
@@ -53,6 +54,7 @@ module ActivityOverview
       @queue_available = !!queue_available
       @running_jobs_count = running_jobs_count.to_i
       @queued_jobs_count = queued_jobs_count.to_i
+      @blocked_jobs_count = blocked_jobs_count.to_i
       @active_check_prints_count = (active_check_prints_count.nil? ? active_check_prints.size : active_check_prints_count).to_i
       @active_work_hour_imports_count = active_work_hour_imports_count.to_i
       @processing_timecards_count = processing_timecards_count.to_i
@@ -149,6 +151,10 @@ module ActivityOverview
         reasons << "#{@queued_jobs_count} background #{@queued_jobs_count == 1 ? 'job' : 'jobs'} queued"
       end
 
+      if @queue_available && @blocked_jobs_count.positive?
+        reasons << "#{@blocked_jobs_count} background #{@blocked_jobs_count == 1 ? 'job' : 'jobs'} waiting on a lock"
+      end
+
       if @active_work_hour_imports_count.positive?
         reasons << "#{@active_work_hour_imports_count} Cornerstone Tax hours #{@active_work_hour_imports_count == 1 ? 'refresh is' : 'refreshes are'} in progress"
       end
@@ -206,7 +212,7 @@ module ActivityOverview
         signals << "no runs mid-calculation"
       end
 
-      if @queue_available && @running_jobs_count.zero? && @queued_jobs_count.zero? && @active_check_prints_count.zero?
+      if @queue_available && @running_jobs_count.zero? && @queued_jobs_count.zero? && @blocked_jobs_count.zero? && @active_check_prints_count.zero?
         signals << "no jobs running"
       end
 

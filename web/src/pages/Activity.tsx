@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link } from 'react-router';
 import {
   Activity as ActivityIcon,
@@ -100,30 +100,73 @@ export function Activity() {
   const [autoRefresh, setAutoRefresh] = useState(true);
   const [copiedEndpoint, setCopiedEndpoint] = useState(false);
 
-  const load = useCallback(async (isRefresh = false) => {
-    if (isRefresh) {
+  const requestSeqRef = useRef(0);
+  const inFlightRef = useRef<{ seq: number; source: 'initial' | 'auto' | 'manual'; controller: AbortController } | null>(null);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      inFlightRef.current?.controller.abort();
+      inFlightRef.current = null;
+    };
+  }, []);
+
+  const load = useCallback(async (source: 'initial' | 'auto' | 'manual' = 'manual') => {
+    // Coalesce overlapping background refreshes (timer / visibilitychange) and duplicate manual clicks.
+    if (source === 'auto' && inFlightRef.current !== null) {
+      return;
+    }
+    if (source === 'manual' && inFlightRef.current?.source === 'manual') {
+      return;
+    }
+
+    // A manual refresh (or initial load) supersedes any hanging background request.
+    if (inFlightRef.current !== null) {
+      inFlightRef.current.controller.abort();
+    }
+
+    const seq = ++requestSeqRef.current;
+    const controller = new AbortController();
+    inFlightRef.current = { seq, source, controller };
+
+    const isRefresh = source !== 'initial';
+    if (source === 'manual') {
       setRefreshing(true);
-    } else {
+    } else if (source === 'initial') {
       setLoading(true);
     }
+
     try {
-      const response = await activityApi.overview();
+      const response = await activityApi.overview({ signal: controller.signal });
+      if (!mountedRef.current || seq !== requestSeqRef.current || controller.signal.aborted) {
+        return;
+      }
       setData(response);
       setError(null);
       setRefreshFailed(false);
     } catch (loadError: unknown) {
+      if (!mountedRef.current || seq !== requestSeqRef.current || controller.signal.aborted) {
+        return;
+      }
       setError(loadError instanceof Error ? loadError.message : 'Could not load activity right now.');
       if (isRefresh) {
         setRefreshFailed(true);
       }
     } finally {
-      setLoading(false);
-      setRefreshing(false);
+      if (inFlightRef.current?.seq === seq) {
+        inFlightRef.current = null;
+      }
+      if (mountedRef.current && seq === requestSeqRef.current) {
+        setLoading(false);
+        setRefreshing(false);
+      }
     }
   }, []);
 
   useEffect(() => {
-    void load(false);
+    void load('initial');
   }, [load]);
 
   // Visibility-aware 30s auto-refresh so the tab stays live when open and quiet when hidden.
@@ -132,13 +175,13 @@ export function Activity() {
 
     const tick = () => {
       if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
-      void load(true);
+      void load('auto');
     };
 
     const intervalId = window.setInterval(tick, AUTO_REFRESH_MS);
     const onVisible = () => {
       if (document.visibilityState === 'visible') {
-        void load(true);
+        void load('auto');
       }
     };
     document.addEventListener('visibilitychange', onVisible);
@@ -175,7 +218,7 @@ export function Activity() {
   const tone = readiness ? verdictTone(readiness.status) : null;
   const jobs = data?.work_in_progress.background_jobs ?? null;
   const wipCounts = data?.work_in_progress.counts;
-  const totalJobsInFlight = jobs?.available ? jobs.running_count + jobs.queued_count : 0;
+  const totalJobsInFlight = jobs?.available ? jobs.running_count + jobs.queued_count + jobs.blocked_count : 0;
   const isPlatformScope = data?.meta.scope === 'platform' && readiness !== null;
   const lastCheckedClock = data ? formatCheckedClock(readiness?.checked_at ?? data.meta.generated_at) : null;
   const staleVerdict = Boolean(refreshFailed && readiness);
@@ -210,7 +253,7 @@ export function Activity() {
             </button>
             <button
               type="button"
-              onClick={() => void load(true)}
+              onClick={() => void load('manual')}
               disabled={refreshing}
               className="inline-flex min-h-10 items-center justify-center gap-2 rounded-xl bg-primary-700 px-4 text-sm font-semibold text-white shadow-xs transition-colors hover:bg-primary-800 disabled:opacity-60"
             >
@@ -275,7 +318,7 @@ export function Activity() {
                     </div>
                     <button
                       type="button"
-                      onClick={() => void load(true)}
+                      onClick={() => void load('manual')}
                       disabled={refreshing}
                       className="inline-flex min-h-10 shrink-0 items-center justify-center gap-2 rounded-xl border border-neutral-300 bg-white px-4 text-sm font-semibold text-neutral-800 shadow-xs transition-colors hover:bg-neutral-50 disabled:opacity-60 dark:border-neutral-600 dark:bg-neutral-900 dark:text-neutral-100"
                     >
@@ -427,6 +470,7 @@ export function Activity() {
                     {jobs.available ? (
                       <>
                         {jobs.running_count} running · {jobs.queued_count} queued
+                        {jobs.blocked_count > 0 ? ` · ${jobs.blocked_count} waiting on lock` : ''}
                         {jobs.worker_online === false ? ' · worker offline' : ''}
                       </>
                     ) : (
