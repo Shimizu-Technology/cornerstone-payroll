@@ -44,6 +44,23 @@ vi.mock('@/hooks/useSelectedCompanyCapability', async (importOriginal) => ({
 vi.mock('@/services/employee-tax-forms-api', () => ({
   employeeTaxFormsApi: () => ({ list: mocks.listCopies, markPaperMailed: mocks.markPaperMailed }),
 }));
+vi.mock('@/services/box12-classifications', () => ({
+  box12ClassificationsApi: {
+    list: vi.fn(async () => ({
+      data: {
+        tax_year: 2026,
+        can_review: false,
+        methods: [],
+        summary: { employee_count: 0, unresolved_tip_employees: 0, unresolved_overtime_employees: 0, stale_classification_count: 0, total_box12_tp: 0, total_box12_tt: 0 },
+        employees: [],
+        csv_preview_rows: [],
+      },
+    })),
+    upsert: vi.fn(),
+    remove: vi.fn(),
+    downloadCsvPreview: vi.fn(),
+  },
+}));
 
 const employerData: ActiveYearEndStep<'employer'>['data'] = {
   name: 'Tumon Bakery', ein: '98-7654321', address_line1: '1 Marine Dr', address_line2: null,

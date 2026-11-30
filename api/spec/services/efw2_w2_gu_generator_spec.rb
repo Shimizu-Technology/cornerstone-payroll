@@ -33,7 +33,7 @@ RSpec.describe Efw2W2GuGenerator do
     expect(generator.structured_problems).to include(hash_including(employee_id: employee.id, message: /first name contains letters/))
   end
 
-  it "leaves tip judgments to warnings and writes only the first two codes" do
+  it "writes only the first two occupation codes and rejects missing Box 14b when Box 12 TP is positive" do
     row[:excess_box14b_tipped_occupation_codes] = true
     row[:box14b_tipped_occupation_codes] = %w[101 102 103]
     expect(generator.problems).to be_empty
@@ -43,7 +43,36 @@ RSpec.describe Efw2W2GuGenerator do
     row[:box14b_tipped_occupation_codes] = %w[101 000]
     expect(field(generator.generate.split("\r\n"), "RW", 490, 495)).to eq("101000")
     row[:box14b_tipped_occupation_codes] = []
+    expect(generator.structured_problems).to include(hash_including(code: :occupation_code_missing))
+    expect { generator.generate }.to raise_error(described_class::InvalidFile, /Box 14b/)
+    row[:box12].reject! { |entry| entry[:code] == "TP" }
+    report[:totals][:box12_code_tp_total] = 0
     expect(generator.problems).to be_empty
+  end
+
+  it "refuses to generate a wage file with unresolved TP/TT, negative annual TP/TT, wage/tip misclassification, or missing 14b coverage" do
+    row[:missing_tip_classification] = true
+    expect { generator.generate }.to raise_error(described_class::InvalidFile, /Box 12 TP.*unresolved/i)
+    row[:missing_tip_classification] = false
+
+    row[:missing_qualified_overtime] = true
+    expect { generator.generate }.to raise_error(described_class::InvalidFile, /Box 12 TT.*unresolved/i)
+    row[:missing_qualified_overtime] = false
+
+    row[:negative_box12_tp] = true
+    expect { generator.generate }.to raise_error(described_class::InvalidFile, /Box 12 TP.*negative/i)
+    row[:negative_box12_tp] = false
+
+    row[:negative_box12_tt] = true
+    expect { generator.generate }.to raise_error(described_class::InvalidFile, /Box 12 TT.*negative/i)
+    row[:negative_box12_tt] = false
+
+    row[:tip_wage_misclassification] = true
+    expect { generator.generate }.to raise_error(described_class::InvalidFile, /wage vs tip correction/i)
+    row[:tip_wage_misclassification] = false
+
+    row[:missing_box14b_occupation_code] = true
+    expect { generator.generate }.to raise_error(described_class::InvalidFile, /Box 14b/i)
   end
 
   it "does not treat blank SSNs as duplicates and names actual duplicates" do

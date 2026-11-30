@@ -299,8 +299,9 @@ RSpec.describe YearEnd::Checklist do
     expect(step(checklist, "people")[:status]).to eq("done")
   end
 
-  it "blocks on a fixable judgment warning and needs an acknowledgement for a judgment call" do
-    pay(Date.new(2026, 4, 3), reported_tips: 200, gross_pay: 2_200, cash_tips_reported: nil,
+  it "blocks on fixable warnings (including unreviewed tips) and needs an acknowledgement for a judgment call" do
+    item = pay(Date.new(2026, 4, 3), reported_tips: 200, gross_pay: 2_200, cash_tips_reported: nil,
+      fit_taxable_wages: 2_000,
       social_security_taxable_wages: 2_000, social_security_taxable_tips: 200, medicare_taxable_wages: 2_200,
       social_security_tax: 136.40, employer_social_security_tax: 136.40, medicare_tax: 31.90, employer_medicare_tax: 31.90)
     decide
@@ -309,23 +310,35 @@ RSpec.describe YearEnd::Checklist do
     codes = warnings[:issues].map { |issue| [ issue[:code], issue[:warning_code] ] }
     expect(codes).to contain_exactly(
       [ "JUDGMENT_WARNING_BLOCKING", "tipped_occupation_code_missing" ],
-      [ "JUDGMENT_WARNING_UNREVIEWED", "tip_classification_unreviewed" ]
+      [ "JUDGMENT_WARNING_BLOCKING", "tip_classification_unreviewed" ],
+      [ "JUDGMENT_WARNING_UNREVIEWED", "inconsistent_fit_taxable_wages" ]
     )
     tips = warnings.dig(:data, :warnings).find { |warning| warning[:code] == "tip_classification_unreviewed" }
-    expect(tips).to include(kind: "acknowledge", status: "needs_review")
+    expect(tips).to include(kind: "blocker", status: "blocked")
+    fit = warnings.dig(:data, :warnings).find { |warning| warning[:code] == "inconsistent_fit_taxable_wages" }
+    expect(fit).to include(kind: "acknowledge", status: "needs_review")
 
     create(:employee_tipped_occupation, employee: employee)
+    YearEndBox12Classification.create!(
+      company: company, employee: employee, tax_year: 2026,
+      source_scope: "payroll_item", payroll_item: item,
+      cash_tips_reported: 200.0, classification_method: "pos_tender_reconciliation",
+      evidence_reference: "Checked the tip log; all tips were cash tips.",
+      reviewed_by: accountant, reviewed_by_name: accountant.name,
+      reviewed_by_email: accountant.email, reviewed_by_role: accountant.role,
+      reviewed_at: Time.current
+    )
     YearEnd::AcknowledgementRecorder.new(
-      company: company, actor: accountant, tax_year: 2026, warning_code: "tip_classification_unreviewed",
-      warning_digest: tips[:digest], note: "Checked the tip log; all tips were cash tips."
+      company: company, actor: accountant, tax_year: 2026, warning_code: "inconsistent_fit_taxable_wages",
+      warning_digest: fit[:digest], note: "Confirmed FIT taxable wages against saved paycheck."
     ).call
 
     warnings = step(checklist, "review_warnings")
     expect(warnings[:status]).to eq("done")
-    expect(warnings.dig(:data, :warnings, 0)).to include(status: "reviewed", acknowledgement: a_hash_including(note: "Checked the tip log; all tips were cash tips."))
+    expect(warnings.dig(:data, :warnings, 0)).to include(status: "reviewed", acknowledgement: a_hash_including(note: "Confirmed FIT taxable wages against saved paycheck."))
 
-    pay(Date.new(2026, 5, 1), reported_tips: 50, gross_pay: 2_050, cash_tips_reported: nil,
-      social_security_taxable_wages: 2_000, social_security_taxable_tips: 50, medicare_taxable_wages: 2_050)
+    pay(Date.new(2026, 5, 1), reported_tips: 0, gross_pay: 2_050, fit_taxable_wages: 2_000,
+      social_security_taxable_wages: 2_050, social_security_taxable_tips: 0, medicare_taxable_wages: 2_050)
     warnings = step(checklist, "review_warnings")
     expect(warnings[:issues]).to contain_exactly(a_hash_including(code: "JUDGMENT_WARNING_UNREVIEWED", message: a_string_including("data changed")))
   end
