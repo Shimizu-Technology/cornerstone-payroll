@@ -4,13 +4,18 @@ import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/re
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { PayrollLiabilityCenter as PayrollLiabilityCenterData } from '@/types';
+import fixture from '../../../../docs/contracts/fixtures/remittance_estimate.v1.json';
+import { getRemittanceEstimates, type RemittanceEstimates } from '@/services/remittance-estimates';
 import { PayrollLiabilityCenter } from './PayrollLiabilityCenter';
+
+vi.mock('@/services/remittance-estimates', () => ({ getRemittanceEstimates: vi.fn() }));
 
 const apiMocks = vi.hoisted(() => ({ updateDueDate: vi.fn() }));
 
-vi.mock('@/services/api', () => ({
-  payrollLiabilityCenterApi: { updateDueDate: apiMocks.updateDueDate },
-}));
+vi.mock(import('@/services/api'), async importOriginal => {
+  const actual = await importOriginal();
+  return { ...actual, payrollLiabilityCenterApi: { ...actual.payrollLiabilityCenterApi, updateDueDate: apiMocks.updateDueDate } };
+});
 
 const center: PayrollLiabilityCenterData = {
   company_id: 7,
@@ -86,13 +91,60 @@ const center: PayrollLiabilityCenterData = {
 };
 
 describe('PayrollLiabilityCenter', () => {
-  beforeEach(() => apiMocks.updateDueDate.mockReset());
+  beforeEach(() => {
+    apiMocks.updateDueDate.mockReset();
+    vi.mocked(getRemittanceEstimates).mockReset().mockResolvedValue(null);
+  });
   afterEach(cleanup);
+
+  it('shows the shared estimate contract in an independent collapsible panel', async () => {
+    vi.mocked(getRemittanceEstimates).mockResolvedValue(fixture.remittance_estimates as RemittanceEstimates);
+    render(<PayrollLiabilityCenter center={center} selectedCompanyId={7} loading={false} error={null} onPrepare={vi.fn()} onUpdated={vi.fn()} />);
+    const summary = await screen.findByText('Due-date estimates');
+    expect(summary.parentElement?.hasAttribute('open')).toBe(false);
+    await userEvent.click(summary);
+    expect(summary.parentElement?.hasAttribute('open')).toBe(true);
+    expect(screen.getByText('Estimated latest date Dec 25, 2026')).toBeTruthy();
+    expect(screen.getByText(/Estimated from the scheduled payday \(Dec 20\)/)).toBeTruthy();
+    expect(screen.getByText('$100.00 employee withheld')).toBeTruthy();
+    expect(screen.getByText('$50.00 employer contribution')).toBeTruthy();
+    expect(screen.getByText('Payment date unverified.')).toBeTruthy();
+    expect(screen.getByText(/Example union dues/)).toBeTruthy();
+    expect(getRemittanceEstimates).toHaveBeenCalledWith(7, expect.any(AbortSignal), 1);
+  });
+
+  it('leaves the Center working with estimates off', async () => {
+    render(<PayrollLiabilityCenter center={center} selectedCompanyId={7} loading={false} error={null} onPrepare={vi.fn()} onUpdated={vi.fn()} />);
+    await waitFor(() => expect(getRemittanceEstimates).toHaveBeenCalledTimes(1));
+    expect(screen.queryByText('Due-date estimates')).toBeNull();
+    expect(screen.getByText('United States Treasury')).toBeTruthy();
+  });
+
+  it('shows an initial error and retries without affecting the Center', async () => {
+    vi.mocked(getRemittanceEstimates)
+      .mockRejectedValueOnce(new Error('Synthetic failure'))
+      .mockResolvedValueOnce(fixture.remittance_estimates as RemittanceEstimates);
+    render(<PayrollLiabilityCenter center={center} selectedCompanyId={7} loading={false} error={null} onPrepare={vi.fn()} onUpdated={vi.fn()} />);
+    expect((await screen.findByText('Due-date estimates could not be loaded.')).closest('details')?.open).toBe(true);
+    expect(screen.getByText('United States Treasury')).toBeTruthy();
+    await userEvent.click(screen.getByRole('button', { name: 'Retry estimates' }));
+    expect(await screen.findByText('Estimated latest date Dec 25, 2026')).toBeTruthy();
+  });
+
+  it('removes the panel during a client change even if the previous Center response is still present', async () => {
+    vi.mocked(getRemittanceEstimates).mockResolvedValue(fixture.remittance_estimates as RemittanceEstimates);
+    const props = { center, loading: false, error: null, onPrepare: vi.fn(), onUpdated: vi.fn() };
+    const { rerender } = render(<PayrollLiabilityCenter {...props} selectedCompanyId={7} />);
+    expect(await screen.findByText('Due-date estimates')).toBeTruthy();
+    rerender(<PayrollLiabilityCenter {...props} selectedCompanyId={19} />);
+    expect(screen.queryByText('Due-date estimates')).toBeNull();
+    expect(getRemittanceEstimates).toHaveBeenCalledTimes(1);
+  });
 
   it('distinguishes prepared from paid and prepares the exact available obligation', async () => {
     const user = userEvent.setup();
     const onPrepare = vi.fn();
-    render(<PayrollLiabilityCenter center={center} loading={false} error={null} onPrepare={onPrepare} onUpdated={vi.fn()} />);
+    render(<PayrollLiabilityCenter center={center} selectedCompanyId={7} loading={false} error={null} onPrepare={onPrepare} onUpdated={vi.fn()} />);
 
     expect(screen.getByText('Prepared · not paid')).toBeTruthy();
     expect(screen.getByText('Employee Social Security · $62.00')).toBeTruthy();
@@ -105,7 +157,7 @@ describe('PayrollLiabilityCenter', () => {
     const updated = { ...center, as_of: '2026-09-15' };
     apiMocks.updateDueDate.mockResolvedValue({ payroll_liability_center: updated });
     const onUpdated = vi.fn();
-    render(<PayrollLiabilityCenter center={center} loading={false} error={null} onPrepare={vi.fn()} onUpdated={onUpdated} />);
+    render(<PayrollLiabilityCenter center={center} selectedCompanyId={7} loading={false} error={null} onPrepare={vi.fn()} onUpdated={onUpdated} />);
 
     const input = screen.getByLabelText('Due date for United States Treasury 2026-08-31');
     fireEvent.change(input, { target: { value: '2026-09-20' } });
