@@ -9,8 +9,10 @@ RSpec.describe ActivityOverview::DeployReadinessEvaluator do
       active_users_15m: [],
       active_users_30m: [],
       last_other_activity_at: Time.zone.parse("2026-11-30 21:45:00 +1000"),
+      presence_coverage_known: true,
       only_current_user_active: false,
       in_flight_pay_runs: [],
+      queue_available: true,
       running_jobs_count: 0,
       queued_jobs_count: 0,
       active_check_prints: [],
@@ -36,13 +38,15 @@ RSpec.describe ActivityOverview::DeployReadinessEvaluator do
     described_class.new(**defaults.merge(overrides)).call
   end
 
-  it "returns safe when quiet, no in-flight runs, no jobs, and AIRE is in quiet hours" do
+  it "returns safe when quiet, presence is observed, no in-flight runs, no jobs, and AIRE is in quiet hours" do
     verdict = evaluate(
       aire_sources: [ { id: 1, company_id: 1, name: "AIRE Field", last_synced_at: 2.hours.ago } ]
     )
 
     expect(verdict[:status]).to eq("safe")
     expect(verdict[:safe_to_deploy]).to be(true)
+    expect(verdict[:presence_coverage_known]).to be(true)
+    expect(verdict[:queue_available]).to be(true)
     expect(verdict[:headline]).to eq("Looks quiet")
     expect(verdict[:summary]).to include("no one active for 45 minutes")
     expect(verdict[:summary]).to include("no runs mid-calculation")
@@ -71,6 +75,65 @@ RSpec.describe ActivityOverview::DeployReadinessEvaluator do
     expect(verdict[:summary]).to eq(
       "Not yet: 2 people active in the last 15 minutes; Acme Bakery Nov 16–29 is calculated (not committed); 1 background job running."
     )
+  end
+
+  it "forces not_safe when another user is active within 15 minutes even with zero visible pay runs" do
+    verdict = evaluate(
+      active_users_15m_count: 1,
+      in_flight_pay_runs: [],
+      in_flight_pay_runs_count: 0
+    )
+
+    expect(verdict[:status]).to eq("not_safe")
+    expect(verdict[:safe_to_deploy]).to be(false)
+    expect(verdict[:blocking_reasons]).to eq([ "1 person active in the last 15 minutes" ])
+  end
+
+  it "forces not_safe when uncapped blocking pay run count exceeds displayed examples" do
+    verdict = evaluate(
+      in_flight_pay_runs: [
+        { company_name: "Acme Bakery", short_period_label: "Nov 16–29", status: "approved" }
+      ],
+      in_flight_pay_runs_count: 4
+    )
+
+    expect(verdict[:status]).to eq("not_safe")
+    expect(verdict[:safe_to_deploy]).to be(false)
+    expect(verdict[:blocking_reasons]).to include(
+      "Acme Bakery Nov 16–29 is approved (not committed)",
+      "3 more uncommitted pay runs in progress"
+    )
+  end
+
+  it "forces not_safe when the background job queue could not be checked" do
+    verdict = evaluate(
+      queue_available: false,
+      running_jobs_count: 0,
+      queued_jobs_count: 0
+    )
+
+    expect(verdict[:status]).to eq("not_safe")
+    expect(verdict[:safe_to_deploy]).to be(false)
+    expect(verdict[:queue_available]).to be(false)
+    expect(verdict[:blocking_reasons]).to include("Background job queue could not be checked")
+    expect(verdict[:quiet_signals]).not_to include("no jobs running")
+  end
+
+  it "returns caution rather than safe when presence coverage is unknown" do
+    verdict = evaluate(
+      last_other_activity_at: nil,
+      presence_coverage_known: false,
+      only_current_user_active: true
+    )
+
+    expect(verdict[:status]).to eq("caution")
+    expect(verdict[:safe_to_deploy]).to be(false)
+    expect(verdict[:presence_coverage_known]).to be(false)
+    expect(verdict[:advisory_reasons]).to include(
+      "User presence data is unavailable (no activity recorded yet for other users)"
+    )
+    expect(verdict[:quiet_signals]).not_to include("no recent user activity")
+    expect(verdict[:quiet_signals]).not_to include("only you are active right now")
   end
 
   it "returns caution during AIRE active clock-in hours (05:00-20:00 Guam) when AIRE is connected" do

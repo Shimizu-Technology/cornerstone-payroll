@@ -3,9 +3,10 @@
 module Api
   module V1
     module Admin
-      # Read-only admin overview of who is online, work in progress, 30-day
-      # usage analytics, and deploy readiness. Restricted to super_admin,
-      # org_admin, and admin via StaffRolePolicy (:view_system_activity).
+      # Read-only admin overview of who is online, work in progress, and 30-day
+      # usage analytics (super_admin, org_admin, and admin via :view_system_activity).
+      # Platform deploy-readiness verdict and /deploy_readiness are super_admin only
+      # via :view_deploy_readiness.
       class ActivityController < BaseController
         def show
           response.headers["Cache-Control"] = "no-store"

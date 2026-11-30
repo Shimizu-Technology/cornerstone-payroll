@@ -94,14 +94,56 @@ class User < ApplicationRecord
       occurred_at: occurred_at
     )
 
-    update_columns(
-      last_active_at: occurred_at,
-      last_active_company_id: company_id,
-      last_active_area: area,
-      last_active_pay_period_id: pay_period_id
-    )
-    UserDailyActivity.record_hit!(user: self, area: area, occurred_at: occurred_at)
-    true
+    same_context_cutoff = occurred_at - PRESENCE_SAME_CONTEXT_INTERVAL
+    context_change_cutoff = occurred_at - PRESENCE_CONTEXT_CHANGE_INTERVAL
+    updated = false
+
+    # Atomic conditional UPDATE prevents concurrent tabs from racing the
+    # throttle, and commits both presence and daily rollup in one transaction.
+    transaction do
+      rows = self.class.where(id: id).where(
+        <<~SQL.squish,
+          last_active_at IS NULL
+          OR last_active_area IS NULL
+          OR last_active_at < :same_cutoff
+          OR (
+            last_active_at < :change_cutoff
+            AND (
+              last_active_area IS DISTINCT FROM :area
+              OR last_active_company_id IS DISTINCT FROM :company_id
+              OR last_active_pay_period_id IS DISTINCT FROM :pay_period_id
+            )
+          )
+        SQL
+        same_cutoff: same_context_cutoff,
+        change_cutoff: context_change_cutoff,
+        area: area,
+        company_id: company_id,
+        pay_period_id: pay_period_id
+      ).update_all(
+        last_active_at: occurred_at,
+        last_active_company_id: company_id,
+        last_active_area: area,
+        last_active_pay_period_id: pay_period_id
+      )
+
+      if rows.positive?
+        UserDailyActivity.record_hit!(user: self, area: area, occurred_at: occurred_at)
+        updated = true
+      end
+    end
+
+    if updated
+      assign_attributes(
+        last_active_at: occurred_at,
+        last_active_company_id: company_id,
+        last_active_area: area,
+        last_active_pay_period_id: pay_period_id
+      )
+      clear_changes_information
+    end
+
+    updated
   end
 
   def authenticated_activity_write_due?(session_id: nil, occurred_at: Time.current)

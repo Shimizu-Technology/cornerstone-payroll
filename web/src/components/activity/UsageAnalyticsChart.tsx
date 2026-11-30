@@ -1,5 +1,5 @@
-import { useMemo, useState } from 'react';
-import { BarChart3, Table2 } from 'lucide-react';
+import { useCallback, useMemo, useRef, useState } from 'react';
+import { BarChart3, ChevronLeft, ChevronRight, Table2 } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import type { ActivityOverviewResponse, DailyActiveUsersPoint } from '@/services/activity';
 
@@ -12,12 +12,14 @@ const PLOT_TOP = 16;
 const PLOT_BOTTOM = 168;
 const PLOT_LEFT = 36;
 const PLOT_RIGHT = 640;
+const VIEWBOX_WIDTH = PLOT_RIGHT + 12;
 const PLOT_WIDTH = PLOT_RIGHT - PLOT_LEFT;
 const PLOT_HEIGHT = PLOT_BOTTOM - PLOT_TOP;
 
 export function UsageAnalyticsChart({ analytics }: UsageAnalyticsChartProps) {
   const [viewMode, setViewMode] = useState<'chart' | 'table'>('chart');
   const [selectedIndex, setSelectedIndex] = useState<number | null>(null);
+  const svgRef = useRef<SVGSVGElement | null>(null);
 
   const series = analytics.daily_active_users;
   const maxTotal = useMemo(() => {
@@ -31,12 +33,68 @@ export function UsageAnalyticsChart({ analytics }: UsageAnalyticsChartProps) {
     return [0, mid, maxTotal];
   }, [maxTotal]);
 
+  const effectiveIndex =
+    series.length === 0
+      ? null
+      : selectedIndex !== null && selectedIndex >= 0 && selectedIndex < series.length
+        ? selectedIndex
+        : series.length - 1;
+
   const activePoint: DailyActiveUsersPoint | null =
-    selectedIndex !== null ? series[selectedIndex] ?? null : series[series.length - 1] ?? null;
+    effectiveIndex !== null ? series[effectiveIndex] ?? null : null;
 
   const hasAnyUsage = series.some((d) => d.total > 0);
   const topAreas = analytics.top_areas;
   const maxAreaVisits = topAreas.reduce((acc, item) => Math.max(acc, item.visits), 1);
+
+  const selectIndexFromClientX = useCallback(
+    (clientX: number) => {
+      const svg = svgRef.current;
+      if (!svg || series.length === 0) return;
+      const rect = svg.getBoundingClientRect();
+      if (rect.width <= 0) return;
+
+      const svgX = ((clientX - rect.left) / rect.width) * VIEWBOX_WIDTH;
+      const relative = (svgX - PLOT_LEFT) / PLOT_WIDTH;
+      const rawIndex = Math.floor(relative * series.length);
+      const clamped = Math.max(0, Math.min(series.length - 1, rawIndex));
+      setSelectedIndex(clamped);
+    },
+    [series.length]
+  );
+
+  const stepSelection = useCallback(
+    (delta: number) => {
+      if (series.length === 0) return;
+      setSelectedIndex((prev) => {
+        const base = prev === null ? series.length - 1 : prev;
+        return Math.max(0, Math.min(series.length - 1, base + delta));
+      });
+    },
+    [series.length]
+  );
+
+  const handleChartKeyDown = (event: React.KeyboardEvent<HTMLDivElement>) => {
+    if (series.length === 0) return;
+    switch (event.key) {
+      case 'ArrowLeft':
+        event.preventDefault();
+        stepSelection(-1);
+        break;
+      case 'ArrowRight':
+        event.preventDefault();
+        stepSelection(1);
+        break;
+      case 'Home':
+        event.preventDefault();
+        setSelectedIndex(0);
+        break;
+      case 'End':
+        event.preventDefault();
+        setSelectedIndex(series.length - 1);
+        break;
+    }
+  };
 
   return (
     <div className="grid grid-cols-1 gap-5 lg:grid-cols-3">
@@ -114,30 +172,72 @@ export function UsageAnalyticsChart({ analytics }: UsageAnalyticsChartProps) {
           </div>
         ) : viewMode === 'chart' ? (
           <div className="mt-4">
-            {/* Selected day readout */}
-            <div className="mb-2 flex flex-wrap items-center justify-between gap-2 rounded-xl bg-neutral-50 px-3 py-2 text-xs text-neutral-700 dark:bg-neutral-800/70 dark:text-neutral-200" aria-live="polite">
-              {activePoint ? (
-                <>
-                  <span className="font-semibold text-neutral-950 dark:text-white">
-                    {activePoint.label} ({activePoint.date})
-                  </span>
-                  <span className="tabular-nums">
-                    <strong className="text-neutral-950 dark:text-white">{activePoint.total}</strong> total ·{' '}
-                    <span className="font-semibold text-[#1d5fd2] dark:text-[#60a5fa]">{activePoint.staff} staff</span> ·{' '}
-                    <span className="font-semibold text-[#0d9488] dark:text-[#2dd4bf]">{activePoint.client} {activePoint.client === 1 ? 'client' : 'clients'}</span>
-                  </span>
-                </>
-              ) : (
-                <span>Hover or focus a day to inspect staff and client counts.</span>
+            {/* Selected day readout + touch-friendly day steppers */}
+            <div className="mb-2 flex items-center justify-between gap-2 rounded-xl bg-neutral-50 px-3 py-2 text-xs text-neutral-700 dark:bg-neutral-800/70 dark:text-neutral-200">
+              <div className="flex min-w-0 flex-1 flex-wrap items-center justify-between gap-x-3 gap-y-1" aria-live="polite" aria-atomic="true">
+                {activePoint ? (
+                  <>
+                    <span className="font-semibold text-neutral-950 dark:text-white">
+                      {activePoint.label} ({activePoint.date})
+                    </span>
+                    <span className="tabular-nums">
+                      <strong className="text-neutral-950 dark:text-white">{activePoint.total}</strong> total ·{' '}
+                      <span className="font-semibold text-[#1d5fd2] dark:text-[#60a5fa]">{activePoint.staff} staff</span> ·{' '}
+                      <span className="font-semibold text-[#0d9488] dark:text-[#2dd4bf]">{activePoint.client} {activePoint.client === 1 ? 'client' : 'clients'}</span>
+                    </span>
+                  </>
+                ) : (
+                  <span>Tap, hover, or use arrow keys to inspect a day.</span>
+                )}
+              </div>
+              {series.length > 1 && (
+                <div className="flex shrink-0 items-center gap-1">
+                  <button
+                    type="button"
+                    onClick={() => stepSelection(-1)}
+                    disabled={effectiveIndex === 0}
+                    aria-label="Previous day"
+                    className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-neutral-200 bg-white text-neutral-700 hover:bg-neutral-100 disabled:opacity-40 dark:border-neutral-700 dark:bg-neutral-900 dark:text-neutral-200"
+                  >
+                    <ChevronLeft className="h-4 w-4" aria-hidden="true" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => stepSelection(1)}
+                    disabled={effectiveIndex === series.length - 1}
+                    aria-label="Next day"
+                    className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-neutral-200 bg-white text-neutral-700 hover:bg-neutral-100 disabled:opacity-40 dark:border-neutral-700 dark:bg-neutral-900 dark:text-neutral-200"
+                  >
+                    <ChevronRight className="h-4 w-4" aria-hidden="true" />
+                  </button>
+                </div>
               )}
             </div>
 
-            <div className="w-full overflow-x-auto">
+            {/* Single focusable chart group with arrow-key navigation and touch tap/scrub support */}
+            <div
+              role="group"
+              tabIndex={0}
+              aria-label={`Daily active staff and client users over the last ${analytics.days} days. Use left and right arrow keys to inspect each day.`}
+              onKeyDown={handleChartKeyDown}
+              onFocus={() => {
+                if (selectedIndex === null && series.length > 0) {
+                  setSelectedIndex(series.length - 1);
+                }
+              }}
+              className="w-full overflow-x-auto rounded-xl focus:outline-none focus-visible:ring-2 focus-visible:ring-primary-500 focus-visible:ring-offset-2 dark:focus-visible:ring-offset-neutral-900"
+            >
               <svg
-                viewBox={`0 0 ${PLOT_RIGHT + 12} ${CHART_HEIGHT}`}
-                role="img"
-                aria-label={`Stacked bar chart of daily active staff and client users over the last ${analytics.days} days`}
-                className="h-[200px] w-full min-w-[320px] text-neutral-600 dark:text-neutral-400"
+                ref={svgRef}
+                viewBox={`0 0 ${VIEWBOX_WIDTH} ${CHART_HEIGHT}`}
+                aria-hidden="true"
+                onPointerDown={(event) => selectIndexFromClientX(event.clientX)}
+                onPointerMove={(event) => {
+                  if (event.pointerType === 'touch' || event.buttons === 1) {
+                    selectIndexFromClientX(event.clientX);
+                  }
+                }}
+                className="h-[200px] w-full min-w-[300px] cursor-pointer touch-pan-y select-none text-neutral-600 dark:text-neutral-400"
               >
                 {/* Horizontal grid lines & Y-axis labels */}
                 {yTicks.map((tick) => {
@@ -167,7 +267,7 @@ export function UsageAnalyticsChart({ analytics }: UsageAnalyticsChartProps) {
                   );
                 })}
 
-                {/* Stacked bars */}
+                {/* Stacked bars (non-focusable; keyboard navigation handled by parent group) */}
                 {series.map((point, index) => {
                   const slotWidth = PLOT_WIDTH / Math.max(series.length, 1);
                   const barWidth = Math.max(6, Math.min(14, slotWidth * 0.68));
@@ -177,7 +277,7 @@ export function UsageAnalyticsChart({ analytics }: UsageAnalyticsChartProps) {
                   const clientHeight = (point.client / maxTotal) * PLOT_HEIGHT;
                   const staffY = PLOT_BOTTOM - staffHeight;
                   const clientY = staffY - clientHeight;
-                  const isSelected = selectedIndex === index || (selectedIndex === null && index === series.length - 1);
+                  const isSelected = effectiveIndex === index;
                   const showTick =
                     index === 0 ||
                     index === series.length - 1 ||
@@ -186,28 +286,17 @@ export function UsageAnalyticsChart({ analytics }: UsageAnalyticsChartProps) {
                   return (
                     <g
                       key={point.date}
-                      role="button"
-                      tabIndex={0}
-                      aria-label={`${point.label}: ${point.total} active (${point.staff} staff, ${point.client} clients)`}
                       onMouseEnter={() => setSelectedIndex(index)}
-                      onFocus={() => setSelectedIndex(index)}
                       onClick={() => setSelectedIndex(index)}
-                      onKeyDown={(event) => {
-                        if (event.key === 'Enter' || event.key === ' ') {
-                          event.preventDefault();
-                          setSelectedIndex(index);
-                        }
-                      }}
-                      className="cursor-pointer outline-none"
                     >
-                      {/* Invisible full-column hit target */}
+                      {/* Full-column hit target */}
                       <rect
                         x={PLOT_LEFT + index * slotWidth}
                         y={PLOT_TOP}
                         width={slotWidth}
                         height={PLOT_HEIGHT}
                         fill="currentColor"
-                        fillOpacity={isSelected ? 0.06 : 0}
+                        fillOpacity={isSelected ? 0.08 : 0}
                         rx={3}
                       />
                       {point.staff > 0 && (

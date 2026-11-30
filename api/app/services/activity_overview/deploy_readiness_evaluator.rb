@@ -4,6 +4,12 @@ module ActivityOverview
   # Evaluates whether it is quiet enough to deploy or run maintenance,
   # producing a plain-language verdict, structured blocking/advisory reasons,
   # and AIRE quiet-hours awareness in Guam local time (ChST, UTC+10).
+  #
+  # LEAD decision on in-progress payroll calculations:
+  # Pay period calculation runs synchronously inside a staff HTTP request, so
+  # the operator running it is captured by the 15-minute active-user guard
+  # (any non-requester staff or client active within 15 minutes => not_safe)
+  # rather than introducing a separate DB in-calculation marker.
   class DeployReadinessEvaluator
     ACTIVE_BLOCKING_WINDOW = 15.minutes
     RECENT_CAUTION_WINDOW = 30.minutes
@@ -15,14 +21,20 @@ module ActivityOverview
 
     def initialize(
       now: Time.current,
-      active_users_15m:,
-      active_users_30m:,
+      active_users_15m: [],
+      active_users_15m_count: nil,
+      active_users_30m: [],
+      active_users_30m_count: nil,
       last_other_activity_at:,
+      presence_coverage_known: nil,
       only_current_user_active:,
-      in_flight_pay_runs:,
+      in_flight_pay_runs: [],
+      in_flight_pay_runs_count: nil,
+      queue_available: true,
       running_jobs_count:,
       queued_jobs_count:,
-      active_check_prints:,
+      active_check_prints: [],
+      active_check_prints_count: nil,
       active_work_hour_imports_count:,
       processing_timecards_count:,
       recent_pending_submissions_count:,
@@ -31,17 +43,20 @@ module ActivityOverview
       excluded_current_user: true
     )
       @now = now
-      @active_users_15m = active_users_15m
-      @active_users_30m = active_users_30m
+      @active_users_15m_count = (active_users_15m_count.nil? ? active_users_15m.size : active_users_15m_count).to_i
+      @active_users_30m_count = (active_users_30m_count.nil? ? active_users_30m.size : active_users_30m_count).to_i
       @last_other_activity_at = last_other_activity_at
+      @presence_coverage_known = presence_coverage_known.nil? ? @last_other_activity_at.present? : !!presence_coverage_known
       @only_current_user_active = only_current_user_active
       @in_flight_pay_runs = in_flight_pay_runs
-      @running_jobs_count = running_jobs_count
-      @queued_jobs_count = queued_jobs_count
-      @active_check_prints = active_check_prints
-      @active_work_hour_imports_count = active_work_hour_imports_count
-      @processing_timecards_count = processing_timecards_count
-      @recent_pending_submissions_count = recent_pending_submissions_count
+      @in_flight_pay_runs_count = (in_flight_pay_runs_count.nil? ? in_flight_pay_runs.size : in_flight_pay_runs_count).to_i
+      @queue_available = !!queue_available
+      @running_jobs_count = running_jobs_count.to_i
+      @queued_jobs_count = queued_jobs_count.to_i
+      @active_check_prints_count = (active_check_prints_count.nil? ? active_check_prints.size : active_check_prints_count).to_i
+      @active_work_hour_imports_count = active_work_hour_imports_count.to_i
+      @processing_timecards_count = processing_timecards_count.to_i
+      @recent_pending_submissions_count = recent_pending_submissions_count.to_i
       @aire_sources = aire_sources
       @counts = counts
       @excluded_current_user = excluded_current_user
@@ -73,6 +88,8 @@ module ActivityOverview
         checked_at: @now.iso8601,
         guam_time: guam_now.strftime("%-I:%M %p ChST"),
         minutes_since_last_activity: minutes_since(@last_other_activity_at),
+        presence_coverage_known: @presence_coverage_known,
+        queue_available: @queue_available,
         excluded_current_user: @excluded_current_user,
         only_current_user_active: @only_current_user_active,
         blocking_reasons: blocking_reasons,
@@ -88,9 +105,11 @@ module ActivityOverview
     def build_blocking_reasons
       reasons = []
 
-      if @active_users_15m.any?
-        count = @active_users_15m.size
-        reasons << "#{count} #{count == 1 ? 'person' : 'people'} active in the last 15 minutes"
+      # Synchronous payroll calculations run inside staff HTTP requests, so any
+      # non-requester user active within 15 minutes forces not_safe even if no
+      # uncommitted pay run is visible yet.
+      if @active_users_15m_count.positive?
+        reasons << "#{@active_users_15m_count} #{@active_users_15m_count == 1 ? 'person' : 'people'} active in the last 15 minutes"
       end
 
       @in_flight_pay_runs.each do |run|
@@ -105,16 +124,28 @@ module ActivityOverview
         end
       end
 
-      if @active_check_prints.any?
-        count = @active_check_prints.size
-        reasons << "#{count} check print #{count == 1 ? 'batch is' : 'batches are'} currently generating"
+      if @in_flight_pay_runs_count > @in_flight_pay_runs.size
+        remaining = @in_flight_pay_runs_count - @in_flight_pay_runs.size
+        reasons << if @in_flight_pay_runs.any?
+          "#{remaining} more uncommitted pay #{'run'.pluralize(remaining)} in progress"
+        else
+          "#{@in_flight_pay_runs_count} uncommitted pay #{'run'.pluralize(@in_flight_pay_runs_count)} in progress"
+        end
       end
 
-      if @running_jobs_count.positive?
+      unless @queue_available
+        reasons << "Background job queue could not be checked"
+      end
+
+      if @active_check_prints_count.positive?
+        reasons << "#{@active_check_prints_count} check print #{@active_check_prints_count == 1 ? 'batch is' : 'batches are'} currently generating"
+      end
+
+      if @queue_available && @running_jobs_count.positive?
         reasons << "#{@running_jobs_count} background #{@running_jobs_count == 1 ? 'job' : 'jobs'} running"
       end
 
-      if @queued_jobs_count.positive?
+      if @queue_available && @queued_jobs_count.positive?
         reasons << "#{@queued_jobs_count} background #{@queued_jobs_count == 1 ? 'job' : 'jobs'} queued"
       end
 
@@ -132,10 +163,17 @@ module ActivityOverview
     def build_advisory_reasons(aire)
       reasons = []
 
-      if @active_users_15m.empty? && @active_users_30m.any?
+      if @active_users_15m_count.zero? && @active_users_30m_count.positive?
         mins = minutes_since(@last_other_activity_at)
-        count = @active_users_30m.size
-        reasons << "#{count} #{count == 1 ? 'person was' : 'people were'} active #{mins} minutes ago"
+        reasons << "#{@active_users_30m_count} #{@active_users_30m_count == 1 ? 'person was' : 'people were'} active #{mins} minutes ago"
+      elsif @active_users_15m_count.zero? && !@presence_coverage_known
+        # Unknown coverage (no heartbeat and no authenticated-request last_active_at
+        # recorded for other users) must not be mistaken for observed inactivity.
+        reasons << if @excluded_current_user
+          "User presence data is unavailable (no activity recorded yet for other users)"
+        else
+          "User presence data is unavailable (no user activity recorded yet)"
+        end
       end
 
       if aire[:connected] && !aire[:in_quiet_hours]
@@ -153,22 +191,22 @@ module ActivityOverview
     def build_quiet_signals(aire)
       signals = []
 
-      if @active_users_15m.empty?
+      if @active_users_15m_count.zero? && @presence_coverage_known
         mins = minutes_since(@last_other_activity_at)
-        if mins.nil?
-          signals << (@only_current_user_active ? "only you are active right now" : "no recent user activity")
-        elsif @only_current_user_active
-          signals << "only you are active (no one else for #{format_duration(mins)})"
-        else
-          signals << "no one active for #{format_duration(mins)}"
+        if mins.present?
+          if @only_current_user_active
+            signals << "only you are active (no one else for #{format_duration(mins)})"
+          else
+            signals << "no one active for #{format_duration(mins)}"
+          end
         end
       end
 
-      if @in_flight_pay_runs.empty?
+      if @in_flight_pay_runs_count.zero?
         signals << "no runs mid-calculation"
       end
 
-      if @running_jobs_count.zero? && @queued_jobs_count.zero? && @active_check_prints.empty?
+      if @queue_available && @running_jobs_count.zero? && @queued_jobs_count.zero? && @active_check_prints_count.zero?
         signals << "no jobs running"
       end
 

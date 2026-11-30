@@ -30,6 +30,8 @@ function buildSampleResponse(overrides: Partial<ActivityOverviewResponse> = {}):
       checked_at: '2026-11-30T12:30:00Z',
       guam_time: '10:30 PM ChST',
       minutes_since_last_activity: 3,
+      presence_coverage_known: true,
+      queue_available: true,
       excluded_current_user: true,
       only_current_user_active: false,
       blocking_reasons: [
@@ -164,17 +166,25 @@ function buildSampleResponse(overrides: Partial<ActivityOverviewResponse> = {}):
         ],
       },
       mid_flight_tasks: [],
+      counts: {
+        open_pay_runs: 1,
+        in_flight_pay_runs: 1,
+        pending_reviews: 1,
+        active_check_prints: 0,
+        mid_flight_tasks: 0,
+      },
     },
     analytics: {
       days: 30,
       daily_active_users: [
+        { date: '2026-11-28', label: 'Nov 28', staff: 1, client: 1, total: 2 },
         { date: '2026-11-29', label: 'Nov 29', staff: 2, client: 1, total: 3 },
         { date: '2026-11-30', label: 'Nov 30', staff: 3, client: 2, total: 5 },
       ],
       summary: {
         unique_staff: 4,
         unique_clients: 2,
-        avg_daily_active: 4,
+        avg_daily_active: 3.3,
         peak_day: { date: '2026-11-30', label: 'Nov 30', total: 5 },
       },
       top_areas: [
@@ -204,10 +214,10 @@ describe('Activity page', () => {
     vi.restoreAllMocks();
   });
 
-  it('renders deploy verdict, online users with window/role filters, work in progress, and usage analytics', async () => {
+  it('renders deploy verdict, online users with window/role filters, work in progress, and usage analytics for super_admin', async () => {
     mocks.overview.mockResolvedValue(buildSampleResponse());
 
-    render(
+    const { container } = render(
       <MemoryRouter>
         <Activity />
       </MemoryRouter>
@@ -241,31 +251,45 @@ describe('Activity page', () => {
     expect(screen.getByText('CheckPrintGenerationJob')).toBeTruthy();
     expect(screen.getByText('Sent to Cornerstone')).toBeTruthy();
 
+    // Chart accessibility: no focusable bars inside SVG, single focusable group with arrow-key navigation
+    expect(container.querySelector('svg[role="img"]')).toBeNull();
+    expect(container.querySelectorAll('svg [tabindex]').length).toBe(0);
+
+    const chartGroup = screen.getByRole('group', { name: /Daily active staff and client users/i });
+    expect(chartGroup.getAttribute('tabindex')).toBe('0');
+    expect(screen.getByText('Nov 30 (2026-11-30)')).toBeTruthy();
+
+    fireEvent.keyDown(chartGroup, { key: 'ArrowLeft' });
+    expect(screen.getByText('Nov 29 (2026-11-29)')).toBeTruthy();
+
+    fireEvent.keyDown(chartGroup, { key: 'Home' });
+    expect(screen.getByText('Nov 28 (2026-11-28)')).toBeTruthy();
+
+    fireEvent.keyDown(chartGroup, { key: 'End' });
+    expect(screen.getByText('Nov 30 (2026-11-30)')).toBeTruthy();
+
+    // Touch-friendly day stepper button also navigates days
+    fireEvent.click(screen.getByRole('button', { name: 'Previous day' }));
+    expect(screen.getByText('Nov 29 (2026-11-29)')).toBeTruthy();
+
     // Toggle 30-day usage from Chart to Table
     fireEvent.click(screen.getByRole('button', { name: 'Table' }));
     expect(screen.getByText('(2026-11-30)')).toBeTruthy();
   });
 
-  it('shows a quiet safe-to-deploy state when no one is active and nothing is running', async () => {
+  it('hides the deploy verdict banner and platform jobs for org_admin scope', async () => {
     const base = buildSampleResponse();
     mocks.overview.mockResolvedValue(
       buildSampleResponse({
-        deploy_readiness: {
-          ...base.deploy_readiness,
-          status: 'safe',
-          safe_to_deploy: true,
-          headline: 'Looks quiet',
-          summary: 'Looks quiet: no one active for 35 minutes, no runs mid-calculation, no jobs running.',
-          blocking_reasons: [],
-          advisory_reasons: [],
-          quiet_signals: ['no one active for 35 minutes', 'no runs mid-calculation', 'no jobs running'],
-        },
-        online_now: { counts: { last_5m: 0, last_15m: 0, last_60m: 0, staff_15m: 0, client_15m: 0 }, users: [] },
+        deploy_readiness: null,
         work_in_progress: {
-          pay_runs: [],
-          pending_reviews: [],
-          background_jobs: { available: true, worker_online: true, running_count: 0, queued_count: 0, blocked_count: 0, failed_24h_count: 0, jobs: [] },
-          mid_flight_tasks: [],
+          ...base.work_in_progress,
+          background_jobs: null,
+        },
+        meta: {
+          ...base.meta,
+          scope: 'organization',
+          organization_name: 'Harbor Services',
         },
       })
     );
@@ -277,14 +301,72 @@ describe('Activity page', () => {
     );
 
     await waitFor(() => {
+      expect(screen.getByText("Who's online now")).toBeTruthy();
+    });
+
+    expect(screen.queryByText(/Safe to deploy\?/)).toBeNull();
+    expect(screen.queryByText(/deploy_readiness/)).toBeNull();
+    expect(screen.queryByText('Background jobs')).toBeNull();
+    expect(screen.queryByText('CheckPrintGenerationJob')).toBeNull();
+    expect(screen.getByRole('heading', { name: 'Mid-flight tasks' })).toBeTruthy();
+    expect(screen.getAllByText('Alex Rivera').length).toBeGreaterThan(0);
+    expect(screen.getByText('Uncommitted pay runs')).toBeTruthy();
+    expect(screen.getByText('Active users per day')).toBeTruthy();
+  });
+
+  it('replaces a stale green safe banner with an unavailable grey status announced via aria-live when refresh fails', async () => {
+    const base = buildSampleResponse();
+    const safeResponse = buildSampleResponse({
+      deploy_readiness: {
+        ...base.deploy_readiness!,
+        status: 'safe',
+        safe_to_deploy: true,
+        headline: 'Looks quiet',
+        summary: 'Looks quiet: no one active for 35 minutes, no runs mid-calculation, no jobs running.',
+        checked_at: '2026-11-30T12:30:00Z',
+        blocking_reasons: [],
+        advisory_reasons: [],
+        quiet_signals: ['no one active for 35 minutes', 'no runs mid-calculation', 'no jobs running'],
+      },
+      online_now: { counts: { last_5m: 0, last_15m: 0, last_60m: 0, staff_15m: 0, client_15m: 0 }, users: [] },
+      work_in_progress: {
+        pay_runs: [],
+        pending_reviews: [],
+        background_jobs: { available: true, worker_online: true, running_count: 0, queued_count: 0, blocked_count: 0, failed_24h_count: 0, jobs: [] },
+        mid_flight_tasks: [],
+        counts: { open_pay_runs: 0, in_flight_pay_runs: 0, pending_reviews: 0, active_check_prints: 0, mid_flight_tasks: 0 },
+      },
+    });
+
+    mocks.overview.mockResolvedValueOnce(safeResponse).mockRejectedValueOnce(new Error('Network timeout'));
+
+    render(
+      <MemoryRouter>
+        <Activity />
+      </MemoryRouter>
+    );
+
+    await waitFor(() => {
       expect(screen.getByText(/Safe to deploy\? — Looks quiet/)).toBeTruthy();
     });
     expect(screen.getByText('Safe window')).toBeTruthy();
-    expect(screen.getByText('No people active in the last 15 minutes.')).toBeTruthy();
-    expect(screen.getByText('No open live pay runs right now.')).toBeTruthy();
+
+    // Trigger refresh -> fails -> old green safe banner must be replaced by grey stale state.
+    fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
+
+    await waitFor(() => {
+      expect(screen.getByText(/Safe to deploy\? — Unavailable/)).toBeTruthy();
+    });
+    expect(screen.queryByText('Safe window')).toBeNull();
+    expect(screen.queryByText(/Looks quiet/)).toBeNull();
+    expect(screen.getByText('Stale')).toBeTruthy();
+    expect(screen.getByText(/Couldn't refresh, last checked 22:30/)).toBeTruthy();
+
+    const liveSection = screen.getByRole('status');
+    expect(liveSection.getAttribute('aria-live')).toBe('assertive');
   });
 
-  it('shows an error alert when the overview request fails', async () => {
+  it('shows an error alert when the initial overview request fails', async () => {
     mocks.overview.mockRejectedValue(new Error('Admin access required'));
 
     render(

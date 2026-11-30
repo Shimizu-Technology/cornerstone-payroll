@@ -45,16 +45,29 @@ RSpec.describe "Admin activity overview and deploy readiness", type: :request do
   end
 
   describe "authorization" do
-    it "allows super_admin, org_admin, and admin on both activity and deploy_readiness" do
-      [ super_admin, org_admin, legacy_admin ].each do |allowed_user|
+    it "allows super_admin on both activity and deploy_readiness" do
+      get "/api/v1/admin/activity"
+      expect(response).to have_http_status(:ok)
+      expect(response.headers["Cache-Control"]).to include("no-store")
+      expect(json["deploy_readiness"]).to be_a(Hash)
+
+      get "/api/v1/admin/activity/deploy_readiness"
+      expect(response).to have_http_status(:ok)
+      expect(response.headers["Cache-Control"]).to include("no-store")
+    end
+
+    it "allows org_admin and admin on activity overview only, and denies them deploy_readiness" do
+      [ org_admin, legacy_admin ].each do |allowed_user|
         allow_any_instance_of(Api::V1::Admin::ActivityController).to receive(:current_user).and_return(allowed_user)
 
         get "/api/v1/admin/activity"
         expect(response).to have_http_status(:ok), "expected #{allowed_user.role} to access /admin/activity"
         expect(response.headers["Cache-Control"]).to include("no-store")
+        expect(json["deploy_readiness"]).to be_nil
+        expect(json["work_in_progress"]["background_jobs"]).to be_nil
 
         get "/api/v1/admin/activity/deploy_readiness"
-        expect(response).to have_http_status(:ok), "expected #{allowed_user.role} to access /admin/activity/deploy_readiness"
+        expect(response).to have_http_status(:forbidden), "expected #{allowed_user.role} to be denied /admin/activity/deploy_readiness"
       end
     end
 
@@ -82,7 +95,7 @@ RSpec.describe "Admin activity overview and deploy readiness", type: :request do
       ENV["REQUIRE_MFA"] = saved_mfa
     end
 
-    it "denies access during a view-as support session even for a super_admin" do
+    it "returns explicit 403 Forbidden during a view-as support session even for a super_admin" do
       allow_any_instance_of(Api::V1::Admin::ActivityController).to receive(:current_user).and_call_original
       allow_any_instance_of(Api::V1::Admin::ActivityController).to receive(:current_company_id).and_call_original
 
@@ -95,12 +108,12 @@ RSpec.describe "Admin activity overview and deploy readiness", type: :request do
       token = response.parsed_body.fetch("token")
 
       get "/api/v1/admin/activity", headers: headers.merge(ViewAsGrant::HEADER => token)
-      expect(response).to have_http_status(:not_found)
-      expect(json["code"]).to eq("view_as_unavailable")
+      expect(response).to have_http_status(:forbidden)
+      expect(json["code"]).to eq("view_as_forbidden")
 
       get "/api/v1/admin/activity/deploy_readiness", headers: headers.merge(ViewAsGrant::HEADER => token)
-      expect(response).to have_http_status(:not_found)
-      expect(json["code"]).to eq("view_as_unavailable")
+      expect(response).to have_http_status(:forbidden)
+      expect(json["code"]).to eq("view_as_forbidden")
     end
   end
 
@@ -219,6 +232,7 @@ RSpec.describe "Admin activity overview and deploy readiness", type: :request do
 
         wip = json["work_in_progress"]
         expect(wip["pay_runs"].size).to eq(1)
+        expect(wip["counts"]).to include("open_pay_runs" => 1, "in_flight_pay_runs" => 1, "pending_reviews" => 1)
         expect(wip["pay_runs"].first).to include(
           "company_name" => "Acme Bakery",
           "status" => "calculated",
@@ -242,14 +256,17 @@ RSpec.describe "Admin activity overview and deploy readiness", type: :request do
       end
     end
 
-    it "returns safe when only the checking admin is active, and supports exclude_self=false for scripts" do
+    it "returns safe when only the checking admin is active and other users have observed inactivity via last_active_at fallback" do
       travel_to Time.zone.parse("2026-11-30 22:30:00 +1000") do
         super_admin.update_columns(last_active_at: Time.current - 5.seconds, last_active_area: "admin_activity")
+        # Authenticated-request fallback: last_active_at is set without any heartbeat (last_active_area: nil).
+        accountant.update_columns(last_active_at: Time.current - 2.hours, last_active_area: nil)
 
         get "/api/v1/admin/activity/deploy_readiness"
         expect(response).to have_http_status(:ok)
         expect(json["status"]).to eq("safe")
         expect(json["safe_to_deploy"]).to be(true)
+        expect(json["presence_coverage_known"]).to be(true)
         expect(json["only_current_user_active"]).to be(true)
 
         get "/api/v1/admin/activity/deploy_readiness", params: { exclude_self: "false" }
@@ -260,7 +277,94 @@ RSpec.describe "Admin activity overview and deploy readiness", type: :request do
       end
     end
 
-    it "scopes org_admin to their own organization and hides other organizations and global job details" do
+    it "returns caution (not safe) when presence coverage for other users is unknown" do
+      travel_to Time.zone.parse("2026-11-30 22:30:00 +1000") do
+        super_admin.update_columns(last_active_at: Time.current - 5.seconds, last_active_area: "admin_activity")
+        # No other users have last_active_at recorded yet.
+
+        get "/api/v1/admin/activity/deploy_readiness"
+        expect(response).to have_http_status(:ok)
+        expect(json["status"]).to eq("caution")
+        expect(json["safe_to_deploy"]).to be(false)
+        expect(json["presence_coverage_known"]).to be(false)
+        expect(json["advisory_reasons"]).to include(
+          "User presence data is unavailable (no activity recorded yet for other users)"
+        )
+      end
+    end
+
+    it "forces not_safe when any non-requester user is active within 15 minutes even with zero visible pay runs" do
+      travel_to Time.zone.parse("2026-11-30 22:30:00 +1000") do
+        super_admin.update_columns(last_active_at: Time.current - 5.seconds, last_active_area: "admin_activity")
+        accountant.update_columns(last_active_at: Time.current - 4.minutes, last_active_area: nil)
+
+        get "/api/v1/admin/activity/deploy_readiness"
+        expect(response).to have_http_status(:ok)
+        expect(json["status"]).to eq("not_safe")
+        expect(json["safe_to_deploy"]).to be(false)
+        expect(json["counts"]["open_pay_runs"]).to eq(0)
+        expect(json["blocking_reasons"]).to include("1 person active in the last 15 minutes")
+      end
+    end
+
+    it "detects an older approved uncommitted pay run even behind more than 50 newer drafts" do
+      travel_to Time.zone.parse("2026-11-30 22:30:00 +1000") do
+        now = Time.current
+        super_admin.update_columns(last_active_at: now - 5.seconds, last_active_area: "admin_activity")
+        accountant.update_columns(last_active_at: now - 2.hours, last_active_area: "dashboard")
+
+        # One older approved run that would fall behind a 50-row updated_at cap.
+        create(
+          :pay_period,
+          company: company,
+          start_date: Date.new(2026, 10, 1),
+          end_date: Date.new(2026, 10, 14),
+          pay_date: Date.new(2026, 10, 18),
+          status: "approved",
+          approved_at: now - 5.days,
+          updated_at: now - 5.days
+        )
+
+        # 55 newer non-blocking drafts (updated 2 hours ago, outside 30m draft window).
+        55.times do |i|
+          start_d = Date.new(2025, 1, 1) + (i * 14).days
+          create(
+            :pay_period,
+            company: company,
+            start_date: start_d,
+            end_date: start_d + 13.days,
+            pay_date: start_d + 18.days,
+            status: "draft",
+            updated_at: now - 2.hours
+          )
+        end
+
+        get "/api/v1/admin/activity/deploy_readiness"
+        expect(response).to have_http_status(:ok)
+        expect(json["status"]).to eq("not_safe")
+        expect(json["safe_to_deploy"]).to be(false)
+        expect(json["counts"]["open_pay_runs"]).to eq(56)
+        expect(json["counts"]["in_flight_pay_runs"]).to eq(1)
+        expect(json["blocking_reasons"]).to include("Acme Bakery Oct 1–14 is approved (not committed)")
+      end
+    end
+
+    it "forces not_safe when Solid Queue inspection fails" do
+      travel_to Time.zone.parse("2026-11-30 22:30:00 +1000") do
+        super_admin.update_columns(last_active_at: Time.current - 5.seconds, last_active_area: "admin_activity")
+        accountant.update_columns(last_active_at: Time.current - 2.hours, last_active_area: "dashboard")
+        allow(SolidQueue::ClaimedExecution).to receive(:joins).and_raise(ActiveRecord::StatementInvalid, "queue DB unavailable")
+
+        get "/api/v1/admin/activity/deploy_readiness"
+        expect(response).to have_http_status(:ok)
+        expect(json["status"]).to eq("not_safe")
+        expect(json["safe_to_deploy"]).to be(false)
+        expect(json["queue_available"]).to be(false)
+        expect(json["blocking_reasons"]).to include("Background job queue could not be checked")
+      end
+    end
+
+    it "scopes org_admin to their own organization, omits deploy verdict and platform jobs, and enforces org predicate on usage" do
       travel_to Time.zone.parse("2026-11-30 22:30:00 +1000") do
         other_user = create(:user, company: other_org_company, organization: other_organization, role: :manager, name: "Other Org Staff")
         other_user.update_columns(last_active_at: Time.current - 2.minutes, last_active_area: "employees", last_active_company_id: other_org_company.id)
@@ -273,16 +377,56 @@ RSpec.describe "Admin activity overview and deploy readiness", type: :request do
 
         allow_any_instance_of(Api::V1::Admin::ActivityController).to receive(:current_user).and_return(org_admin)
 
-        get "/api/v1/admin/activity"
+        uda_queries = []
+        subscriber = ActiveSupport::Notifications.subscribe("sql.active_record") do |_name, _start, _finish, _id, payload|
+          sql = payload[:sql].to_s
+          uda_queries << sql if sql.include?("user_daily_activities") && sql.start_with?("SELECT")
+        end
+
+        begin
+          get "/api/v1/admin/activity"
+        ensure
+          ActiveSupport::Notifications.unsubscribe(subscriber)
+        end
+
         expect(response).to have_http_status(:ok)
         expect(json["meta"]["scope"]).to eq("organization")
+        expect(json["deploy_readiness"]).to be_nil
+        expect(json["work_in_progress"]["background_jobs"]).to be_nil
         expect(json["online_now"]["users"].map { |u| u["id"] }).not_to include(other_user.id)
         expect(json["work_in_progress"]["pay_runs"]).to be_empty
         expect(json["analytics"]["top_areas"]).to be_empty
-        expect(json["work_in_progress"]["background_jobs"]["running_count"]).to eq(1)
-        expect(json["work_in_progress"]["background_jobs"]["jobs"]).to be_empty
         expect(response.body).not_to include("Coral Hardware")
         expect(response.body).not_to include("Other Org Staff")
+        expect(response.body).not_to include("InvoiceSendJob")
+        expect(uda_queries).not_to be_empty
+        expect(uda_queries).to all(include("organization_id"))
+      end
+    end
+
+    it "caches 30-day usage analytics per organization for 10 minutes" do
+      travel_to Time.zone.parse("2026-11-30 22:30:00 +1000") do
+        memory_cache = ActiveSupport::Cache::MemoryStore.new
+        allow(Rails).to receive(:cache).and_return(memory_cache)
+
+        UserDailyActivity.record_hit!(user: accountant, area: "employees", occurred_at: Time.current)
+        allow_any_instance_of(Api::V1::Admin::ActivityController).to receive(:current_user).and_return(org_admin)
+
+        get "/api/v1/admin/activity"
+        expect(response).to have_http_status(:ok)
+        expect(json["analytics"]["top_areas"].first["visits"]).to eq(1)
+
+        # Record another hit; within the 10-minute cache window the cached analytics are served.
+        UserDailyActivity.record_hit!(user: accountant, area: "employees", occurred_at: Time.current)
+        get "/api/v1/admin/activity"
+        expect(response).to have_http_status(:ok)
+        expect(json["analytics"]["top_areas"].first["visits"]).to eq(1)
+
+        # After 11 minutes, the cache expires and recomputes.
+        travel 11.minutes
+        get "/api/v1/admin/activity"
+        expect(response).to have_http_status(:ok)
+        expect(json["analytics"]["top_areas"].first["visits"]).to eq(2)
       end
     end
   end

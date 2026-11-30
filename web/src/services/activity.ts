@@ -38,6 +38,8 @@ export interface DeployReadinessVerdict {
   checked_at: string;
   guam_time: string;
   minutes_since_last_activity: number | null;
+  presence_coverage_known: boolean;
+  queue_available: boolean;
   excluded_current_user: boolean;
   only_current_user_active: boolean;
   blocking_reasons: string[];
@@ -112,6 +114,14 @@ export interface MidFlightTaskEntry {
   by_name: string | null;
 }
 
+export interface WorkInProgressCounts {
+  open_pay_runs: number;
+  in_flight_pay_runs: number;
+  pending_reviews: number;
+  active_check_prints: number;
+  mid_flight_tasks: number;
+}
+
 export interface DailyActiveUsersPoint {
   date: string;
   label: string;
@@ -130,7 +140,7 @@ export interface TopAreaEntry {
 }
 
 export interface ActivityOverviewResponse {
-  deploy_readiness: DeployReadinessVerdict;
+  deploy_readiness: DeployReadinessVerdict | null;
   online_now: {
     counts: {
       last_5m: number;
@@ -152,8 +162,9 @@ export interface ActivityOverviewResponse {
       blocked_count: number;
       failed_24h_count: number;
       jobs: BackgroundJobEntry[];
-    };
+    } | null;
     mid_flight_tasks: MidFlightTaskEntry[];
+    counts: WorkInProgressCounts;
   };
   analytics: {
     days: number;

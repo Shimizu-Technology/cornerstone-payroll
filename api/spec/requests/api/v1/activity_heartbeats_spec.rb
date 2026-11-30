@@ -41,7 +41,7 @@ RSpec.describe "Activity heartbeats", type: :request do
       expect(staff.last_active_at).to be_within(1.second).of(Time.current)
       expect(AuditLog.count).to eq(0)
 
-      daily = UserDailyActivity.find_by!(user: staff, area: "pay_run_detail")
+      daily = UserDailyActivity.for_organization(organization.id).find_by!(user: staff, area: "pay_run_detail")
       expect(daily.role_group).to eq("staff")
       expect(daily.hit_count).to eq(1)
       expect(daily.activity_date).to eq(Date.new(2026, 11, 30))
@@ -62,7 +62,7 @@ RSpec.describe "Activity heartbeats", type: :request do
       staff.reload
       expect(staff.last_active_area).to eq("employees")
       expect(staff.last_active_pay_period_id).to be_nil
-      expect(UserDailyActivity.find_by!(user: staff, area: "employees").hit_count).to eq(1)
+      expect(UserDailyActivity.for_organization(organization.id).find_by!(user: staff, area: "employees").hit_count).to eq(1)
 
       # Same context after 2 minutes refreshes timestamp and increments hit count.
       travel 3.minutes
@@ -70,7 +70,33 @@ RSpec.describe "Activity heartbeats", type: :request do
         params: { area: "employees", company_id: company.id },
         as: :json
       expect(response).to have_http_status(:no_content)
-      expect(UserDailyActivity.find_by!(user: staff, area: "employees").hit_count).to eq(2)
+      expect(UserDailyActivity.for_organization(organization.id).find_by!(user: staff, area: "employees").hit_count).to eq(2)
+    end
+  end
+
+  it "prevents concurrent tabs from racing the throttle and rolls back presence if rollup fails" do
+    travel_to Time.zone.parse("2026-11-30 09:00:00 +1000") do
+      # Load two stale copies simulating two concurrent browser tabs reading the same user row.
+      tab_one_user = User.find(staff.id)
+      tab_two_user = User.find(staff.id)
+
+      expect(tab_one_user.record_presence_heartbeat!(area: "employees", company_id: company.id)).to be(true)
+      expect(tab_two_user.record_presence_heartbeat!(area: "employees", company_id: company.id)).to be(false)
+
+      daily = UserDailyActivity.for_organization(organization.id).find_by!(user: staff, area: "employees")
+      expect(daily.hit_count).to eq(1)
+
+      # Rollback atomicity: if the daily rollup write raises, users.last_active_* must roll back too.
+      travel 3.minutes
+      allow(UserDailyActivity).to receive(:record_hit!).and_raise(ActiveRecord::StatementInvalid, "simulated rollup failure")
+
+      expect do
+        staff.reload.record_presence_heartbeat!(area: "reports", company_id: company.id)
+      end.to raise_error(ActiveRecord::StatementInvalid)
+
+      staff.reload
+      expect(staff.last_active_area).to eq("employees")
+      expect(UserDailyActivity.for_organization(organization.id).where(user: staff, area: "reports")).to be_empty
     end
   end
 
@@ -111,6 +137,6 @@ RSpec.describe "Activity heartbeats", type: :request do
     post "/api/v1/activity/heartbeat", params: { area: "dashboard", company_id: company.id }, as: :json
     expect(response).to have_http_status(:no_content)
     expect(portal_emp.reload.last_active_area).to be_nil
-    expect(UserDailyActivity.where(user: portal_emp)).to be_empty
+    expect(UserDailyActivity.for_organization(organization.id).where(user: portal_emp)).to be_empty
   end
 end
