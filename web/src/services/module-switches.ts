@@ -6,7 +6,7 @@ interface ModuleChange {
   at: string;
   by: string | null;
   reason?: string;
-  checks?: { key: string; label: string; result: string; recipients?: Record<string, string> }[];
+  checks?: { key: string; label: string; result: string; recipients?: Record<string, string>; schedule_id?: number }[];
   catch_up_from?: string | null;
 }
 
@@ -26,6 +26,7 @@ export interface CompanyModule {
     pay_date_offset_days: number | null;
     statutory_cap_warning: boolean;
     recipients: string[];
+    generic_order_recipients: string[];
   };
   missed_notifications: number;
   history: ModuleChange[];

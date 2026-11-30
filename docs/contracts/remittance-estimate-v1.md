@@ -1,16 +1,73 @@
 # C4 · Remittance estimate v1
 
 `GET /api/v1/admin/payroll_liability_center/estimates` returns
-`{ remittance_estimates: { schema_version, rows, coverage, uncovered_deductions } }`.
+`{ remittance_estimates: { schema_version, rows, coverage, uncovered_deductions, pagination } }`.
 `schema_version` is `remittance_estimate.v1`. Each row is keyed by
-`pay_period_id` and `authority`, with ISO date strings or null, dollar amounts
-as JSON numbers, and stable `review_reasons` and `flags` codes. The estimate
-applies to the positive employee-withheld amount only. `remittance` describes
-the evidence for allocations that cover that share, with the date the full
-share was first covered. Consumers display the basis and review context along
-with the date. An estimate passing is informational and does not change the
-existing Liability Center status.
+`pay_period_id` and `authority`, with ISO date strings or null, dollar
+amounts as JSON numbers, and stable `review_reasons` and `flags` codes.
+
+The estimate applies to positive covered employee withholding.
+`withheld_amount` also includes employee tax on tax rows, where the estimate
+is null. `remittance` gives the evidence state, the date when dated
+allocations first covered the withheld share, and the `settlement_id` from
+the completing evidence when it identifies a single settlement on that date.
+The ID is null when the evidence is unverified, supplies no ID, or multiple
+settlements completed the amount on the same date. Consumers display the
+basis and review context with the date. An estimate passing is informational
+and leaves the existing Liability Center status intact.
+
+The endpoint includes obligations with a positive unpaid balance or a pay
+date at or after the Guam business date six calendar months ago. Request
+`?page=1` (the default) and follow `pagination.next_page` until it is null.
+Each page selects up to 50 obligations ordered by pay date descending, period
+ID descending, then recipient name ascending. Coverage and uncovered
+deductions summarize the same six-month window across pages. Coverage counts
+reportable committed periods in mutually exclusive buckets. Uncovered
+deductions are grouped by label and include a dollar amount and the number
+of periods with a nonzero amount for that label. A canceled database read
+returns HTTP 503 with code `remittance_estimates_timeout`.
 
 See the [shared fixture](fixtures/remittance_estimate.v1.json) for the shape.
-Coverage counts use reportable committed periods and mutually exclusive
-buckets. The uncovered deduction list aggregates by label.
+
+## Review reasons
+
+The projection checks the scope reasons first, in this order. It returns the
+first match and appends `recipient_terms_unreviewed` if the row includes a
+default child-support or garnishment payee.
+
+| Code | Meaning |
+| --- | --- |
+| `tax_deposits_out_of_scope` | The row contains tax liabilities. |
+| `employer_only` | The row contains employer contributions only and has no positive covered withholding. |
+| `no_positive_withholding` | The row has no positive covered withholding and is not employer-only. |
+
+For remaining rows, the projection appends every applicable reason in order.
+Any reason suppresses the estimate.
+
+| Code | Meaning |
+| --- | --- |
+| `non_regular_run` | The run is supplemental, corrective, or has a purpose other than regular payroll. |
+| `schedule_unconfirmed` | The period has no confirmed schedule that calculates an automatic payday. |
+| `possible_final_wages` | A paid employee may have received final wages, based on termination and reactivation history or an undated legacy separation. |
+| `recipient_terms_unreviewed` | Earlier terms have not been reviewed, or the recipient is a generic order payee whose deadline depends on the individual order. |
+| `earlier_term_applies` | Staff recorded that an earlier term applies. Emitted in place of `recipient_terms_unreviewed` for eligible reviewed recipients. |
+
+## Flags
+
+Flags are appended in the order below. The wage delivery checks form an
+exclusive branch. Payment date and recording flags apply to positive covered
+withholding. The final four flags require an estimate, and the two dated
+remittance comparisons are mutually exclusive.
+
+| Code | Meaning |
+| --- | --- |
+| `pay_date_after_scheduled_payday` | The run's pay date follows its scheduled payday. |
+| `wage_delivery_after_scheduled_payday` | Dated wage delivery evidence places delivery after the scheduled payday. |
+| `wage_delivery_after_wage_due_on` | Dated wage delivery evidence places delivery after the wage-due date and on or before the scheduled payday. |
+| `delivery_date_unverified` | Positive covered withholding has no dated wage delivery evidence. |
+| `payment_date_unverified` | Dated remittance evidence does not cover the full withheld amount. |
+| `no_payment_recorded` | Payroll has no active paid allocations for the withheld amount. |
+| `estimate_passed_no_record` | The estimate passed and Payroll lacks a payment record for some or all of the withheld amount. |
+| `typed_date_later` | The staff-entered due date follows the estimate. |
+| `paid_after_estimate` | Dated wage and remittance evidence are present, and remittance completed after the estimate. |
+| `paid_by_estimate` | Dated wage and remittance evidence are present, and remittance completed on or before the estimate. |

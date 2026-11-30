@@ -145,6 +145,9 @@ export function CompanyModules({ companyId, canManage }: { companyId: number; ca
                         </Alert>}
                         <Input name="counting_rule" label="Calendar-day counting approval" required maxLength={500}
                           helperText="Reference Dafne’s approval and counsel’s guidance." />
+                        {readiness.generic_order_recipients.length > 0 && <Alert tone="warning">
+                          {readiness.generic_order_recipients.join(', ')} will always need review. Check the deadline on each order.
+                        </Alert>}
                         {readiness.recipients.length > 0 && <div className="space-y-2">
                           <p className="text-sm font-medium">Earlier terms for recipients in the last 90 days</p>
                           {readiness.recipients.map((recipient, index) => <label key={recipient} className="block break-words text-sm">

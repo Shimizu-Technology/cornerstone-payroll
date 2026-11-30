@@ -1,12 +1,13 @@
 # frozen_string_literal: true
 
 class RemittanceEstimateCoverage
-  def initialize(company:)
+  def initialize(company:, recent_since:)
     @company = company
+    @recent_since = recent_since
   end
 
   def call
-    periods = @company.pay_periods.reportable_committed
+    periods = @company.pay_periods.reportable_committed.where(pay_date: @recent_since..)
     postings = PayrollLiabilityPosting.where(company: @company, pay_period_id: periods.select(:id))
     sources = postings.source_postings.pluck(:pay_period_id, :id).group_by(&:first)
     reversed = postings.reversals.pluck(:source_posting_id).to_set
@@ -46,21 +47,24 @@ class RemittanceEstimateCoverage
   end
 
   def uncovered_deductions(items)
-    totals = Hash.new(0.to_d)
+    by_label = Hash.new { |labels, label| labels[label] = Hash.new(0.to_d) }
     items.each do |item|
       item.payroll_item_field_entries.each do |entry|
         next unless entry.active? && entry.kind == "deduction" && !mapped_field?(entry)
 
-        totals[entry.label] += entry.amount.to_d
+        by_label[entry.label][item.pay_period_id] += entry.amount.to_d
       end
       item.payroll_item_deductions.each do |deduction|
         next if deduction.employer_contribution? || mapped_deduction?(deduction) || deduction.amount.to_d.zero?
         next if PayrollComponentMirrors.field_for(item, deduction)
 
-        totals[deduction.label] += deduction.amount.to_d
+        by_label[deduction.label][item.pay_period_id] += deduction.amount.to_d
       end
     end
-    totals.sort.filter_map { |label, amount| { label:, amount: amount.round(2).to_f } unless amount.zero? }
+    by_label.sort.filter_map do |label, by_period|
+      amounts = by_period.values.reject(&:zero?)
+      { label:, amount: amounts.sum.round(2).to_f, period_count: amounts.size } if amounts.any?
+    end
   end
 
   def mapped_field?(entry)

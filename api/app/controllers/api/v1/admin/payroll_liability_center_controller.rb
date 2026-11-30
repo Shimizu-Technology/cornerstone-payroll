@@ -10,17 +10,18 @@ module Api
 
         def estimates
           response.headers["Cache-Control"] = "private, no-store"
-          key = RemittanceEstimateReadiness::KEY
-          company = current_company
-          if company && !Current.view_as_grant && ModuleSwitch.on?(company, key)
-            activation = CompanyModuleSwitch.open.find_by(company: company, key: key)
-          end
-          return head :not_found unless activation
+          return head :not_found if Current.view_as_grant
 
-          center = PayrollLiabilityCenterService.new(company: company, include_payments: false).call
-          projection = RemittanceEstimateProjection.new(company: company, center: center,
-            recipient_reviews: RemittanceEstimateReadiness.recipient_reviews(activation))
-          render json: { remittance_estimates: projection.call }
+          page = Integer(params.fetch(:page, "1"), exception: false)
+          return head :bad_request unless page&.between?(1, 2**31 - 1)
+
+          payload = read_estimates(page)
+          return head :not_found unless payload
+
+          render json: { remittance_estimates: payload }
+        rescue ActiveRecord::QueryCanceled
+          render json: { error: "Due-date estimates took too long to load. Try again.",
+                         code: "remittance_estimates_timeout" }, status: :service_unavailable
         end
 
         def update_due_date
@@ -54,6 +55,33 @@ module Api
         end
 
         private
+
+        def read_estimates(page)
+          payload = nil
+          ApplicationRecord.with_connection do |connection|
+            connection.transaction(requires_new: true) do
+              connection.execute("SET TRANSACTION READ ONLY")
+              connection.execute("SET LOCAL statement_timeout = '5s'")
+              payload = estimate_payload(page)
+              # Roll back the local settings even when the caller already owns a transaction.
+              raise ActiveRecord::Rollback
+            end
+          end
+          payload
+        end
+
+        def estimate_payload(page)
+          company = current_company
+          return unless company && !company.practice_copy?
+
+          activation = CompanyModuleSwitch.open.find_by(company: company, key: RemittanceEstimateReadiness::KEY)
+          return unless activation
+
+          center = PayrollLiabilityCenterService.new(company: company).estimate_page(page: page)
+          projection = RemittanceEstimateProjection.new(company: company, center: center,
+            recipient_reviews: RemittanceEstimateReadiness.recipient_reviews(activation))
+          projection.call.merge(center.slice(:pagination))
+        end
 
         def require_explicit_company_access
           return super unless action_name == "estimates"

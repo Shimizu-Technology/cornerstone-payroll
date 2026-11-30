@@ -12,9 +12,10 @@ vi.mock('@/services/remittance-estimates', () => ({ getRemittanceEstimates: vi.f
 
 const apiMocks = vi.hoisted(() => ({ updateDueDate: vi.fn() }));
 
-vi.mock('@/services/api', () => ({
-  payrollLiabilityCenterApi: { updateDueDate: apiMocks.updateDueDate },
-}));
+vi.mock(import('@/services/api'), async importOriginal => {
+  const actual = await importOriginal();
+  return { ...actual, payrollLiabilityCenterApi: { ...actual.payrollLiabilityCenterApi, updateDueDate: apiMocks.updateDueDate } };
+});
 
 const center: PayrollLiabilityCenterData = {
   company_id: 7,
@@ -109,16 +110,25 @@ describe('PayrollLiabilityCenter', () => {
     expect(screen.getByText('$50.00 employer contribution')).toBeTruthy();
     expect(screen.getByText('Payment date unverified.')).toBeTruthy();
     expect(screen.getByText(/Example union dues/)).toBeTruthy();
-    expect(getRemittanceEstimates).toHaveBeenCalledWith(7, expect.any(AbortSignal));
+    expect(getRemittanceEstimates).toHaveBeenCalledWith(7, expect.any(AbortSignal), 1);
   });
 
-  it.each(['off', 'unavailable'])('leaves the Center working while estimates are %s', async state => {
-    if (state === 'off') vi.mocked(getRemittanceEstimates).mockResolvedValue(null);
-    else vi.mocked(getRemittanceEstimates).mockRejectedValue(new Error('Synthetic failure'));
+  it('leaves the Center working with estimates off', async () => {
     render(<PayrollLiabilityCenter center={center} selectedCompanyId={7} loading={false} error={null} onPrepare={vi.fn()} onUpdated={vi.fn()} />);
     await waitFor(() => expect(getRemittanceEstimates).toHaveBeenCalledTimes(1));
     expect(screen.queryByText('Due-date estimates')).toBeNull();
     expect(screen.getByText('United States Treasury')).toBeTruthy();
+  });
+
+  it('shows an initial error and retries without affecting the Center', async () => {
+    vi.mocked(getRemittanceEstimates)
+      .mockRejectedValueOnce(new Error('Synthetic failure'))
+      .mockResolvedValueOnce(fixture.remittance_estimates as RemittanceEstimates);
+    render(<PayrollLiabilityCenter center={center} selectedCompanyId={7} loading={false} error={null} onPrepare={vi.fn()} onUpdated={vi.fn()} />);
+    expect((await screen.findByText('Due-date estimates could not be loaded.')).closest('details')?.open).toBe(true);
+    expect(screen.getByText('United States Treasury')).toBeTruthy();
+    await userEvent.click(screen.getByRole('button', { name: 'Retry estimates' }));
+    expect(await screen.findByText('Estimated latest date Dec 25, 2026')).toBeTruthy();
   });
 
   it('removes the panel during a client change even if the previous Center response is still present', async () => {

@@ -15,8 +15,9 @@ even when the ledger has a payment date or a reference. Authorize neither
 writes nor timing flags from a reference-only settlement or a paper-check event.
 Scope every query to the reader's company.
 
-R1 ships `RemittanceEvidenceReader`. The projection defaults to
-`Rails.configuration.x.remittance_evidence_reader.presence || RemittanceEvidenceReader`.
-R2 can supply its reader class via its own initializer under that key without
-changing R1. Readers may reuse the direct-deposit implementation for periods
-without wage attestations.
+R1 defaults to `RemittanceEvidenceReader`. R2 can set
+`Rails.configuration.x.remittance_evidence_reader = "YourReaderClassName"`
+in its initializer. Store the fully qualified class name as a string. The
+projection resolves it with `constantize` for each new projection so Rails
+can reload the reader in development. Readers may reuse the direct-deposit
+implementation for periods without wage attestations.

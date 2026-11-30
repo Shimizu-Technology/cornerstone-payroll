@@ -68,9 +68,23 @@ RSpec.describe RemittanceEstimateProjection do
     contract = JSON.parse(Rails.root.join("../docs/contracts/fixtures/remittance_estimate.v1.json").read)
       .fetch("remittance_estimates")
     actual = JSON.parse(projection.to_json)
+    contract.delete("pagination")
     contract.fetch("rows").first.merge!("pay_period_id" => period.id, "authority" => authority)
 
     expect(actual).to eq(contract)
+  end
+
+  it "resolves the configured evidence reader by name for each projection" do
+    allow(Rails.configuration.x).to receive(:remittance_evidence_reader).and_return("ExampleRemittanceReader")
+    first = Class.new(RemittanceEvidenceReader)
+    second = Class.new(RemittanceEvidenceReader)
+    stub_const("ExampleRemittanceReader", first)
+    expect(first).to receive(:new).with(company: company).and_call_original
+    expect(row.fetch(:estimated_latest_on)).to eq(estimate)
+
+    stub_const("ExampleRemittanceReader", second)
+    expect(second).to receive(:new).with(company: company).and_call_original
+    expect(row.fetch(:estimated_latest_on)).to eq(estimate)
   end
 
   it "uses the capped wage-due basis for a Dec 24 payday" do
@@ -91,7 +105,9 @@ RSpec.describe RemittanceEstimateProjection do
       schedule = company.company_pay_schedules.sole
       case kind
       when "manual" then schedule.update!(pay_date_rule: "manual")
-      when "missing" then schedule.update!(effective_on: "2027-01-01")
+      when "missing"
+        period.update_columns(company_pay_schedule_id: nil)
+        schedule.update!(effective_on: "2027-01-01")
       else schedule.update!(confirmation_status: kind)
       end
       expect(row).to include(estimated_latest_on: nil, review_reasons: [ "schedule_unconfirmed" ])
@@ -123,6 +139,54 @@ RSpec.describe RemittanceEstimateProjection do
     expect(row).to include(estimated_latest_on: nil, review_reasons: [ "possible_final_wages" ])
   end
 
+  it "flags final wages paid in a later period, even when termination predates its start" do
+    worker.update_columns(status: "terminated", termination_date: Date.new(2026, 11, 30))
+    expect(row.fetch(:review_reasons)).to eq([ "possible_final_wages" ])
+    worker.update_columns(status: "active", termination_date: nil)
+    EmployeeStatusEvent.create!(company: company, employee: worker, event_type: "terminated", source: "operator",
+      previous_status: "active", resulting_status: "terminated", effective_date: "2026-11-30")
+    expect(row.fetch(:review_reasons)).to eq([ "possible_final_wages" ])
+    EmployeeStatusEvent.create!(company: company, employee: worker, event_type: "reactivated", source: "operator",
+      previous_status: "terminated", resulting_status: "active", effective_date: "2026-12-01")
+    expect(row.fetch(:review_reasons)).to be_empty
+  end
+
+  it "does not flag an old run for a legacy termination after its payday" do
+    worker.update_columns(status: "terminated", termination_date: Date.new(2027, 10, 1))
+    expect(row).to include(estimated_latest_on: estimate, review_reasons: [])
+  end
+
+  it "uses the saved schedule and falls back to the schedule at period start" do
+    company.company_pay_schedules.sole.update!(ends_on: "2026-12-09")
+    create(:company_pay_schedule, company: company, confirmed_by: actor, effective_on: "2026-12-10", pay_date_offset_days: 6)
+    expect(row).to include(estimated_latest_on: estimate)
+    period.update_columns(company_pay_schedule_id: nil)
+    expect(row).to include(estimated_latest_on: estimate)
+  end
+
+  it "keeps default order recipients unreviewed even with stored earlier-terms reviews" do
+    posting = period.payroll_liability_postings.sole
+    { "Child support agency" => "child_support", "Garnishment payee" => "garnishment" }.each do |name, category|
+      posting.entries.create!(company: company, payroll_item: item, authority: name, category: category, amount: 25, component_key: name)
+      terms[name] = "no_earlier_term"
+    end
+    rows = projection.fetch(:rows).index_by { |entry| entry.fetch(:authority) }
+    expect(rows.fetch(authority)).to include(estimated_latest_on: estimate)
+    terms.except(authority).each_key do |name|
+      expect(rows.fetch(name)).to include(estimated_latest_on: nil, review_reasons: [ "recipient_terms_unreviewed" ])
+    end
+  end
+
+  it "omits the unverified delivery flag on tax and employer-only rows" do
+    posting = period.payroll_liability_postings.sole
+    { "Tax authority" => "guam_income_tax_withheld", "Employer plan" => "retirement_employer" }.each do |name, category|
+      posting.entries.create!(company: company, payroll_item: item, authority: name, category: category, amount: 25, component_key: name)
+    end
+    rows = projection.fetch(:rows).index_by { |entry| entry.fetch(:authority) }
+    expect(rows.fetch("Tax authority")).to include(withheld_amount: 25.0, review_reasons: [ "tax_deposits_out_of_scope" ], flags: [])
+    expect(rows.fetch("Employer plan")).to include(employer_amount: 25.0, review_reasons: [ "employer_only" ], flags: [])
+  end
+
   it "detects a legacy separation without a status event or termination date" do
     worker.update_columns(status: "inactive")
     expect(row).to include(estimated_latest_on: nil, review_reasons: [ "possible_final_wages" ])
@@ -143,16 +207,16 @@ RSpec.describe RemittanceEstimateProjection do
     record_delivery
     allocate(amount: 100)
     expect(row.fetch(:flags)).to eq([ "payment_date_unverified" ])
-    expect(row.fetch(:remittance)).to eq(state: "unverified", date: nil)
+    expect(row.fetch(:remittance)).to eq(state: "unverified", date: nil, settlement_id: nil)
   end
 
   it "counts covered, reversed-only, no liability expected and missing periods separately" do
-    create(:pay_period, :committed, company: company)
-    missing = create(:pay_period, :committed, company: company, start_date: "2024-02-01",
-      end_date: "2024-02-14", pay_date: "2024-02-19")
+    create(:pay_period, :committed, company: company, start_date: "2026-08-01", end_date: "2026-08-15", pay_date: "2026-08-20")
+    missing = create(:pay_period, :committed, company: company, start_date: "2026-09-01",
+      end_date: "2026-09-14", pay_date: "2026-09-19")
     create(:payroll_item, company: company, employee: worker, pay_period: missing, withholding_tax: 25)
-    reversed = create(:pay_period, :committed, company: company, start_date: "2024-03-01",
-      end_date: "2024-03-14", pay_date: "2024-03-19")
+    reversed = create(:pay_period, :committed, company: company, start_date: "2026-10-01",
+      end_date: "2026-10-14", pay_date: "2026-10-19")
     attrs = { company: company, pay_period: reversed, liability_date: reversed.pay_date, posted_at: Time.current }
     source = PayrollLiabilityPosting.create!(**attrs, posting_type: "commit", idempotency_key: "synthetic-source")
     PayrollLiabilityPosting.create!(**attrs, posting_type: "reversal", idempotency_key: "synthetic-reversal", source_posting: source)
@@ -183,6 +247,7 @@ RSpec.describe RemittanceEstimateProjection do
       expect(row.fetch(:flags)).to eq([ "payment_date_unverified" ])
       payments[allocation.id] = dated("2026-12-29").merge(settlement_id: 2)
       expect(row.fetch(:flags)).to eq([ "paid_after_estimate" ])
+      expect(row.fetch(:remittance)).to include(settlement_id: 2)
     end
 
     it "does not use the date of a reserved or employer-only allocation" do
@@ -200,7 +265,7 @@ RSpec.describe RemittanceEstimateProjection do
       delivery[period.id] = dated("2026-12-20")
       payments[second.id] = dated("2026-12-29", state: "attested")
       payments[first.id] = dated("2026-12-23")
-      expect(row.fetch(:remittance)).to eq(state: "attested", date: Date.new(2026, 12, 29))
+      expect(row.fetch(:remittance)).to eq(state: "attested", date: Date.new(2026, 12, 29), settlement_id: nil)
       expect(row.fetch(:flags)).to eq([ "paid_after_estimate" ])
       payments[second.id] = dated("2026-12-24")
       expect(row.fetch(:flags)).to eq([ "paid_by_estimate" ])

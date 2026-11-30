@@ -15,6 +15,7 @@ class RemittanceEstimateReadiness
 
   def status
     current = schedule
+    groups = recipient_groups
     {
       schedule_id: current&.id,
       schedule_frequency: current&.frequency,
@@ -22,7 +23,8 @@ class RemittanceEstimateReadiness
       pay_date_offset_days: current&.pay_date_offset_days,
       activation_blocker: (BLOCKER unless confirmed_schedule?),
       statutory_cap_warning: confirmed_schedule? && later_than_cap?,
-      recipients: recent_recipients
+      recipients: groups.fetch(false, []),
+      generic_order_recipients: groups.fetch(true, [])
     }
   end
 
@@ -39,13 +41,14 @@ class RemittanceEstimateReadiness
     end
 
     reviews = values["earlier_terms"]
-    unless reviews.is_a?(Hash) && reviews.keys.sort == recent_recipients && reviews.values.all? { |term| TERMS.include?(term) }
+    unless reviews.is_a?(Hash) && reviews.keys.to_set == reviewable_recipients.to_set && reviews.values.all? { |term| TERMS.include?(term) }
       raise ModuleSwitch::Invalid, "Review earlier terms for every listed recipient. Reload modules if the list changed."
     end
 
     labels = ModuleSwitch::CHECKS.fetch(KEY)
     [
-      { "key" => "pay_schedule", "label" => labels.fetch("pay_schedule"), "result" => "#{schedule.frequency.humanize} schedule ##{schedule.id}" },
+      { "key" => "pay_schedule", "label" => labels.fetch("pay_schedule"), "result" => "#{schedule.frequency.humanize} schedule ##{schedule.id}",
+        "schedule_id" => schedule.id },
       { "key" => "counting_rule", "label" => labels.fetch("counting_rule"), "result" => approval.strip },
       { "key" => "earlier_terms", "label" => labels.fetch("earlier_terms"), "result" => "#{reviews.size} recipients reviewed", "recipients" => reviews }
     ]
@@ -67,13 +70,19 @@ class RemittanceEstimateReadiness
     schedule.pay_date_rule == "semimonthly_15th_and_month_end" || schedule.pay_date_offset_days.to_i > 7
   end
 
-  def recent_recipients
+  def reviewable_recipients
+    recipient_groups.fetch(false, [])
+  end
+
+  def recipient_groups
     today = PayrollBusinessClock.today
     periods = @company.pay_periods.reportable_committed.where(pay_date: (today - 90)..today)
     postings = PayrollLiabilityPosting.where(company: @company, pay_period_id: periods.select(:id))
     active = postings.source_postings.where.not(id: postings.reversals.select(:source_posting_id))
     @company.payroll_liability_entries.where(payroll_liability_posting_id: active.select(:id))
       .where(category: RemittanceEstimateProjection::WITHHELD)
-      .distinct.order(:authority).pluck(:authority)
+      .distinct.order(:authority).pluck(:authority, :category)
+      .group_by { |authority, category| RemittanceEstimateProjection.generic_order_recipient?(category, authority) }
+      .transform_values { |pairs| pairs.map(&:first).uniq }
   end
 end

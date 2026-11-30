@@ -3,9 +3,11 @@ import { CalendarClock, ChevronDown } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { formatDate, formatDateRange, shortDate } from '@/lib/display-date';
 import { formatCurrency } from '@/lib/utils';
-import { getRemittanceEstimates, type RemittanceEstimateRow, type RemittanceEstimates } from '@/services/remittance-estimates';
+import { ApiError } from '@/services/api';
+import { getRemittanceEstimates, type RemittanceEstimateFlag, type RemittanceEstimateReviewReason,
+  type RemittanceEstimateRow, type RemittanceEstimates } from '@/services/remittance-estimates';
 
-const REVIEW_TEXT: Record<string, string> = {
+const REVIEW_TEXT: Record<RemittanceEstimateReviewReason, string> = {
   tax_deposits_out_of_scope: 'Tax deposit dates come later.',
   employer_only: 'Employer amounts follow plan or carrier terms and are outside §3217(b).',
   no_positive_withholding: 'There is no positive covered withholding for this recipient.',
@@ -18,66 +20,89 @@ const REVIEW_TEXT: Record<string, string> = {
 
 export function RemittanceEstimatePanel({ companyId, revision }: { companyId: number; revision: object }) {
   const [data, setData] = useState<RemittanceEstimates | null>(null);
-  const [failed, setFailed] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [open, setOpen] = useState(false);
+  const [page, setPage] = useState(1);
   const [attempt, setAttempt] = useState(0);
 
   useEffect(() => {
     const controller = new AbortController();
-    void getRemittanceEstimates(companyId, controller.signal).then(result => {
+    void getRemittanceEstimates(companyId, controller.signal, page).then(result => {
       if (controller.signal.aborted) return;
       setData(result);
-      setFailed(false);
-    }).catch(() => {
-      if (!controller.signal.aborted) setFailed(true);
+      setError(null);
+    }).catch((failure: unknown) => {
+      if (controller.signal.aborted) return;
+      setOpen(true);
+      const timedOut = failure instanceof ApiError && failure.status === 503 &&
+        (failure.data as { code?: string } | null | undefined)?.code === 'remittance_estimates_timeout';
+      setError(timedOut ? 'Due-date estimates took too long to load. Try again.' : 'Due-date estimates could not be loaded.');
     });
     return () => controller.abort();
-  }, [companyId, revision, attempt]);
+  }, [companyId, revision, attempt, page]);
 
-  if (!data) return null;
+  if (!data && !error) return null;
 
-  const { coverage, rows, uncovered_deductions } = data;
   return (
-    <details className="group border-b border-neutral-200 bg-neutral-50">
+    <details open={open} onToggle={event => setOpen(event.currentTarget.open)} className="group border-b border-neutral-200 bg-neutral-50">
       <summary className="flex min-h-11 cursor-pointer list-none items-center gap-2 px-4 py-3 font-semibold text-neutral-950 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-primary-600 sm:px-6 [&::-webkit-details-marker]:hidden">
         <CalendarClock aria-hidden="true" className="h-4 w-4 text-primary-700" />
         Due-date estimates
         <ChevronDown aria-hidden="true" className="ml-auto h-4 w-4 group-open:rotate-180" />
       </summary>
-      {failed ? (
+      {error ? (
         <div className="space-y-2 px-4 pb-4 sm:px-6">
-          <p role="status" className="text-sm text-neutral-700">Due-date estimates could not be refreshed.</p>
+          <p role="status" className="text-sm text-neutral-700">{error}</p>
           <Button variant="outline" size="sm" onClick={() => setAttempt(value => value + 1)}>Retry estimates</Button>
         </div>
-      ) : (
-        <div className="space-y-4 px-4 pb-4 text-sm text-neutral-700 sm:px-6 sm:pb-6">
-          <p>Liability postings cover {coverage.covered} of {coverage.total} committed periods.
-            {' '}{coverage.reversed_only} reversed only · {coverage.no_liability_expected} no liability expected · {coverage.missing} missing.
-            {coverage.missing > 0 && <> <a className="font-medium text-primary-800 underline"
-              href="https://github.com/Shimizu-Technology/cornerstone-payroll/blob/main/docs/PHASE_1A_PAYROLL_LIABILITY_FOUNDATION_2026-07-13.md#historical-payroll">Liability backfill procedure</a></>}
-          </p>
-          {uncovered_deductions.length > 0 && (
-            <div>
-              <h3 className="font-semibold text-neutral-950">Deductions not tracked here</h3>
-              <ul className="mt-1 list-disc space-y-1 pl-5">
-                {uncovered_deductions.map(({ label, amount }) => (
-                  <li className="break-words" key={label}>{label} · {formatCurrency(amount)}</li>
-                ))}
-              </ul>
-            </div>
-          )}
-          {rows.length === 0 ? <p>No liability rows to review.</p> : (
-            <ul className="divide-y divide-neutral-200 rounded-lg border border-neutral-200 bg-white">
-              {rows.map(row => <EstimateRow key={JSON.stringify([row.pay_period_id, row.authority])} row={row} />)}
-            </ul>
-          )}
-        </div>
-      )}
+      ) : data && <EstimateResults data={data} loading={data.pagination.page !== page} onPage={setPage} />}
     </details>
   );
 }
 
+function EstimateResults({ data, loading, onPage }: {
+  data: RemittanceEstimates;
+  loading: boolean;
+  onPage: (page: number) => void;
+}) {
+  const { coverage, rows, uncovered_deductions, pagination } = data;
+  return (
+    <div className="space-y-4 px-4 pb-4 text-sm text-neutral-700 sm:px-6 sm:pb-6" aria-busy={loading}>
+      <p>Liability postings cover {coverage.covered} of {coverage.total} committed periods in the last six months.
+        {' '}{coverage.reversed_only} reversed only · {coverage.no_liability_expected} no liability expected · {coverage.missing} missing.
+        {coverage.missing > 0 && ' Ask Leon to run the liability preview for missing periods.'}
+      </p>
+      {uncovered_deductions.length > 0 && (
+        <div>
+          <h3 className="font-semibold text-neutral-950">Deductions not tracked here</h3>
+          <p>Track them outside Payroll.</p>
+          <ul className="mt-1 list-disc space-y-1 pl-5">
+            {uncovered_deductions.map(({ label, amount, period_count }) => (
+              <li className="break-words" key={label}>{label} · {formatCurrency(amount)} across {period_count} {period_count === 1 ? 'period' : 'periods'}</li>
+            ))}
+          </ul>
+        </div>
+      )}
+      {rows.length === 0 ? <p>No liability rows to review on this page.</p> : (
+        <ul className="divide-y divide-neutral-200 rounded-lg border border-neutral-200 bg-white">
+          {rows.map(row => <EstimateRow key={JSON.stringify([row.pay_period_id, row.authority])} row={row} />)}
+        </ul>
+      )}
+      {(pagination.page > 1 || pagination.next_page !== null) && (
+        <nav className="flex flex-wrap items-center gap-2" aria-label="Estimate pages">
+          <Button variant="outline" size="sm" disabled={loading || pagination.page === 1}
+            onClick={() => onPage(pagination.page - 1)}>Previous</Button>
+          <span aria-live="polite">Page {pagination.page}</span>
+          <Button variant="outline" size="sm" disabled={loading || pagination.next_page === null}
+            onClick={() => onPage(pagination.page + 1)}>Next</Button>
+        </nav>
+      )}
+    </div>
+  );
+}
+
 function EstimateRow({ row }: { row: RemittanceEstimateRow }) {
-  const hasFlag = (flag: string) => row.flags.includes(flag);
+  const hasFlag = (flag: RemittanceEstimateFlag) => row.flags.includes(flag);
   const wageEvidence = row.wage_delivery;
   const payment = row.remittance;
   const estimate = row.estimated_latest_on;
@@ -98,9 +123,9 @@ function EstimateRow({ row }: { row: RemittanceEstimateRow }) {
         {row.review_reasons.map(reason => <p key={reason}>{REVIEW_TEXT[reason]}</p>)}
         {wageEvidence.date ? (
           <p>Wages delivered {shortDate(wageEvidence.date)} ({wageEvidence.state})
-            {hasFlag('wage_delivery_after_scheduled_payday') ? ', after the scheduled payday. Review with Dafne.' : '.'}</p>
-        ) : <p>Delivery date unverified.</p>}
-        {hasFlag('wage_delivery_after_wage_due_on') && <p>Wages were delivered after the wage-due date. Review with Dafne.</p>}
+            {hasFlag('wage_delivery_after_scheduled_payday') ? ', after the scheduled payday. Review with Cornerstone’s payroll lead.' : '.'}</p>
+        ) : hasFlag('delivery_date_unverified') && <p>Delivery date unverified.</p>}
+        {hasFlag('wage_delivery_after_wage_due_on') && <p>Wages were delivered after the wage-due date. Review with Cornerstone’s payroll lead.</p>}
         {hasFlag('pay_date_after_scheduled_payday') && (
           <p>Pay date {shortDate(row.pay_date)} is after the scheduled {shortDate(row.scheduled_payday)} payday.</p>
         )}
