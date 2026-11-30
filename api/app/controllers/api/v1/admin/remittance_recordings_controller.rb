@@ -13,6 +13,10 @@ module Api
                     PayrollLiabilityCheckAllocationService::Error do |error|
           render json: { error: error.message }, status: :unprocessable_entity
         end
+        rescue_from RemittanceSettlements::RecordRemittanceService::DuplicateReceipt do |error|
+          render json: { error: error.message, code: "duplicate_remittance_receipt", settlement_id: error.settlement_id,
+            recorded_on: error.recorded_on, can_apply_reviewed_duplicate: error.can_apply_reviewed_duplicate }, status: :conflict
+        end
 
         def show
           page = Integer(params.fetch(:page, "1").to_s, 10, exception: false)
@@ -73,9 +77,10 @@ module Api
         def create
           input = params.require(:settlement).permit(:authority, :payer, :payer_name, :method, :reference,
             :amount, :settled_on, :evidence_kind, :verification_source, :idempotency_key, :note, :replace,
-            :supersedes_id, :instrument_check_id, reservation_ids: [],
+            :supersedes_id, :instrument_check_id, :confirm_duplicate_id, :apply_reviewed_duplicate, reservation_ids: [],
             intended_allocation: %i[pay_period_id category amount]).to_h.deep_symbolize_keys
-          options = input.extract!(:replace, :supersedes_id, :instrument_check_id, :reservation_ids)
+          options = input.extract!(:replace, :supersedes_id, :instrument_check_id, :reservation_ids,
+            :confirm_duplicate_id, :apply_reviewed_duplicate)
           result = RemittanceSettlements::RecordRemittanceService.new(company: current_company, actor: current_user,
             evidence: input, **options).call
           skip_default_audit_log!

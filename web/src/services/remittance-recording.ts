@@ -52,6 +52,8 @@ type ProofInput = Pick<RecordedProof, 'authority' | 'payer' | 'payer_name' | 'am
   'reference' | 'evidence_kind' | 'verification_source' | 'note' | 'instrument_check_id' | 'intended_allocation'> & {
   idempotency_key: string;
   supersedes_id?: number;
+  confirm_duplicate_id?: number;
+  apply_reviewed_duplicate?: boolean;
   reservation_ids: number[];
   replace: boolean;
 };

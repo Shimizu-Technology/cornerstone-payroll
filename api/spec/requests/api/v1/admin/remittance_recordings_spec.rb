@@ -569,12 +569,30 @@ RSpec.describe "Remittance recording", type: :request do
     expect(allocations(check)).to eq([ p1.id, category ] => 100)
   end
 
-  it "warns about a duplicate receipt and withdraws only the unapplied copy with an audit trail" do
+  it "requires confirmation before recording a normalized duplicate and leaves every dollar unapplied" do
     activate
-    original = record([ line(p1, 100) ])
-    duplicate = record([ line(p1, 100) ])
-    expect(response.parsed_body["review_message"]).to include("Possible duplicate: settlement ##{original.id}")
+    lines = [ line(p1, 40), line(p2, 60) ]
+    original = record(lines, reference: "Example  ACH-123")
+    original_payment = recorded_payment(original)
+    key = SecureRandom.uuid
+    identity = { reference: "  example ACH-123 ", method: "ACH", idempotency_key: key, amount: "100.00" }
+
+    expect { submit(lines, **identity) }.not_to change(RemittanceSettlement, :count)
+    expect(response).to have_http_status(:conflict)
+    expect(response.parsed_body).to include("code" => "duplicate_remittance_receipt", "settlement_id" => original.id,
+      "recorded_on" => PayrollBusinessClock.date_for(original.created_at).iso8601, "can_apply_reviewed_duplicate" => false)
+    expect { submit(lines, **identity, confirm_duplicate_id: original.id, apply_reviewed_duplicate: true) }
+      .not_to change(RemittanceSettlement, :count)
+    expect(response).to have_http_status(:unprocessable_content)
+
+    duplicate = nil
+    expect { duplicate = record(lines, **identity, confirm_duplicate_id: original.id) }.not_to change(NonEmployeeCheck, :count)
+    expect(response.parsed_body["review_message"]).to include("Possible duplicate of settlement ##{original.id}")
     expect(duplicate.unapplied_amount).to eq(100)
+    expect(duplicate.applications).to be_empty
+    expect(allocations(original_payment)).to eq([ p1.id, category ] => 40, [ p2.id, category ] => 60)
+    expect(record(lines, **identity, confirm_duplicate_id: original.id)).to eq(duplicate)
+
     withdraw(duplicate, reason: "duplicate")
     expect(response).to have_http_status(:no_content)
     withdrawn = duplicate.reload.superseded_by
@@ -585,6 +603,33 @@ RSpec.describe "Remittance recording", type: :request do
 
     withdraw(original, reason: "entered_in_error")
     expect(response).to have_http_status(:not_found)
+  end
+
+  it "applies a different receipt even when its recipient and reference match" do
+    activate
+    lines = [ line(p1, 40), line(p2, 60) ]
+    original = record(lines)
+    distinct = record([ line(p3, 100) ], settled_on: "2026-09-24")
+
+    expect(recorded_payment(distinct).amount).to eq(100)
+    expect(recorded_payment(distinct)).not_to eq(recorded_payment(original))
+    expect(distinct.unapplied_amount).to eq(0)
+  end
+
+  it "applies a held receipt only from a separately confirmed review of that saved proof" do
+    activate
+    lines = [ line(p1, 40), line(p2, 60) ]
+    original = record(lines)
+    held = record(lines, confirm_duplicate_id: original.id)
+
+    expect { submit(lines, supersedes_id: held.id) }.not_to change(NonEmployeeCheck, :count)
+    expect(response).to have_http_status(:conflict)
+    expect(response.parsed_body).to include("can_apply_reviewed_duplicate" => true)
+    reviewed = record([ line(p3, 100) ], supersedes_id: held.id, confirm_duplicate_id: original.id, apply_reviewed_duplicate: true)
+    expect(recorded_payment(reviewed).amount).to eq(100)
+    expect(held.reload.superseded_by).to eq(reviewed)
+    expect(AuditLog.find_by!(action: "remittance_settlements#recorded", record_id: reviewed.id).metadata)
+      .to include("duplicate_of_id" => original.id, "duplicate_reviewed" => true)
   end
 
   it "allows withdrawal with recording off and unblocks legacy mark-paid, allocation and correction" do

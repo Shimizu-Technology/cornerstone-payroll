@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
+import { UnsavedPayrollChangesGuard } from '@/components/routing/UnsavedPayrollChangesGuard';
 import { Button } from '@/components/ui/button';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
@@ -51,6 +52,16 @@ const WAGE_BASES = [
 
 function message(caught: unknown) {
   return caught instanceof Error ? caught.message : 'The evidence could not be saved. Try again.';
+}
+
+type DuplicateReceipt = { id: number; recordedOn: string; canApplyAfterReview: boolean };
+const UNSAVED_PAYMENT_MESSAGE = 'You have unsaved payment evidence. Leave without saving?';
+
+function duplicateReceipt(caught: unknown): DuplicateReceipt | null {
+  if (!(caught instanceof ApiError) || caught.status !== 409 || !caught.data || typeof caught.data !== 'object') return null;
+  const data = caught.data as Record<string, unknown>;
+  if (data.code !== 'duplicate_remittance_receipt' || typeof data.settlement_id !== 'number' || typeof data.recorded_on !== 'string') return null;
+  return { id: data.settlement_id, recordedOn: data.recorded_on, canApplyAfterReview: data.can_apply_reviewed_duplicate === true };
 }
 
 function mergeById<T extends { id: number }>(current: T[], next: T[]): T[] {
@@ -229,7 +240,9 @@ export function RecordPaymentDialog({ center, recording, previous, onClose, onSa
   const [instrument, setInstrument] = useState<number | null>(previous?.instrument_check_id ?? null);
   const [replace, setReplace] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [dirty, setDirty] = useState(false);
   const [error, setError] = useState('');
+  const [duplicate, setDuplicate] = useState<DuplicateReceipt | null>(null);
   const pending = useRef(false);
   const requestKey = useRef(crypto.randomUUID());
 
@@ -265,12 +278,12 @@ export function RecordPaymentDialog({ center, recording, previous, onClose, onSa
     return total + Math.min(cents(amountFor(key)), Math.max(0, cents(unreserved) + released));
   }, 0);
   const appliedRevision = !!previous?.payment_ids.length;
-  const estimatedUnapplied = appliedRevision ? cents(previous.unapplied_amount) : Math.max(0, cents(amount) - available);
+  const estimatedUnapplied = duplicate && !duplicate.canApplyAfterReview ? cents(amount)
+    : appliedRevision ? cents(previous.unapplied_amount) : Math.max(0, cents(amount) - available);
 
-  async function submit(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
+  async function save(form: HTMLFormElement, confirmation?: DuplicateReceipt) {
     if (pending.current) return;
-    const fields = new FormData(event.currentTarget);
+    const fields = new FormData(form);
     const text = (key: string) => String(fields.get(key) ?? '').trim();
     const intended_allocation = enteredLines
       .map(({ obligation, category, key }) => ({ pay_period_id: obligation.pay_period_id, category, amount: amountFor(key) }));
@@ -293,13 +306,21 @@ export function RecordPaymentDialog({ center, recording, previous, onClose, onSa
         note: text('note'), intended_allocation, instrument_check_id: appliedRevision ? previous.instrument_check_id :
           canIdentifyInstrument && matchingInstruments.some(({ id }) => id === instrument) ? instrument : null,
         idempotency_key: requestKey.current, supersedes_id: previous?.id, reservation_ids: selected.map(({ id }) => id), replace,
+        ...(confirmation && { confirm_duplicate_id: confirmation.id, apply_reviewed_duplicate: confirmation.canApplyAfterReview }),
       });
       const unapplied = Number(result.settlement.unapplied_amount);
+      setDirty(false);
       onSaved(unapplied > 0
         ? `Payment recorded. ${formatCurrency(unapplied)} unapplied. ${result.review_message ?? 'Review with the recipient.'}`
         : result.review_message ?? 'Payment recorded.');
     } catch (caught) {
-      setError(message(caught));
+      const match = duplicateReceipt(caught);
+      if (match) {
+        setDuplicate(match);
+      } else {
+        if (caught instanceof ApiError && caught.status >= 400 && caught.status < 500) setDuplicate(null);
+        setError(message(caught));
+      }
     } finally {
       pending.current = false;
       setBusy(false);
@@ -307,13 +328,19 @@ export function RecordPaymentDialog({ center, recording, previous, onClose, onSa
   }
 
   return (
-    <Dialog open onOpenChange={(open) => { if (!open && !busy) onClose(); }} dismissOnEscape={!busy}>
+    <Dialog open onOpenChange={(open) => {
+      if (!open && !busy && (!dirty || window.confirm(UNSAVED_PAYMENT_MESSAGE))) onClose();
+    }} dismissOnEscape={!busy}>
+      {dirty && <UnsavedPayrollChangesGuard dirty message={UNSAVED_PAYMENT_MESSAGE} />}
       <DialogContent className="w-full max-w-2xl">
         <DialogHeader>
           <DialogTitle>{previous ? 'Correct payment evidence' : 'Record payment'}</DialogTitle>
           <DialogDescription>Enter the payer and the breakdown on the recipient’s receipt. Any amount that cannot be applied stays available for review.</DialogDescription>
         </DialogHeader>
-        <form className="space-y-4" onSubmit={(event) => void submit(event)}>
+        <form className="space-y-4" onChange={() => { setDirty(true); setDuplicate(null); }} onSubmit={(event) => {
+          event.preventDefault();
+          if (!duplicate) void save(event.currentTarget);
+        }}>
           <fieldset className="grid min-w-0 gap-3 sm:grid-cols-2" disabled={busy}>
             <div className="sm:col-span-2">
               <Select label="Recipient" value={authority} disabled={!!previous} onChange={(event) => {
@@ -384,10 +411,20 @@ export function RecordPaymentDialog({ center, recording, previous, onClose, onSa
             </fieldset>
           )}
           <label className="block text-sm font-medium">Note (optional)<Textarea name="note" className="mt-1" defaultValue={previous?.note ?? ''} disabled={busy} /></label>
+          {duplicate && <div role="alert" className="space-y-1 rounded-lg border border-warning-200 bg-warning-50 p-3 text-sm text-warning-900">
+            <p>This looks like a receipt already recorded on {formatDate(duplicate.recordedOn)}. {duplicate.canApplyAfterReview
+              ? 'Apply this proof only after verifying that it represents a separate payment.'
+              : 'Record it anyway as a separate payment?'}</p>
+            {!duplicate.canApplyAfterReview && <p>It will stay unapplied until staff review it.</p>}
+          </div>}
           {error && <p role="alert" className="text-sm text-danger-700">{error}</p>}
           <DialogFooter>
             <Button type="button" variant="outline" onClick={onClose} disabled={busy}>Cancel</Button>
-            <Button type="submit" disabled={busy}>{busy ? 'Saving…' : 'Save payment evidence'}</Button>
+            {duplicate ? <Button type="button" disabled={busy} onClick={(event) => {
+              const form = event.currentTarget.form;
+              if (form?.reportValidity()) void save(form, duplicate);
+            }}>{busy ? 'Saving…' : duplicate.canApplyAfterReview ? 'Apply reviewed payment' : 'Record as separate payment'}</Button>
+              : <Button type="submit" disabled={busy}>{busy ? 'Saving…' : 'Save payment evidence'}</Button>}
           </DialogFooter>
         </form>
       </DialogContent>

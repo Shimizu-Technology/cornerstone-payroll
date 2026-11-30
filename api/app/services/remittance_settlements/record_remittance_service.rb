@@ -4,12 +4,23 @@ module RemittanceSettlements
   class RecordRemittanceService
     Result = Data.define(:settlement, :review_message)
     class Error < StandardError; end
+    class DuplicateReceipt < Error
+      attr_reader :settlement_id, :recorded_on, :can_apply_reviewed_duplicate
+
+      def initialize(settlement, can_apply_reviewed_duplicate:)
+        @settlement_id = settlement.id
+        @recorded_on = PayrollBusinessClock.date_for(settlement.created_at)
+        @can_apply_reviewed_duplicate = can_apply_reviewed_duplicate
+        super("This looks like a receipt already recorded on #{@recorded_on}.")
+      end
+    end
 
     MIN_DATE = Date.new(1900, 1, 1)
     MAX_AMOUNT = BigDecimal("999999999999.99")
     MAX_PAYMENT_AMOUNT = BigDecimal("99999999.99")
 
-    def initialize(company:, actor:, evidence:, reservation_ids: [], replace: false, supersedes_id: nil, instrument_check_id: nil)
+    def initialize(company:, actor:, evidence:, reservation_ids: [], replace: false, supersedes_id: nil, instrument_check_id: nil,
+      confirm_duplicate_id: nil, apply_reviewed_duplicate: false)
       @company = company
       @actor = actor
       @evidence = evidence
@@ -17,6 +28,8 @@ module RemittanceSettlements
       @replace = replace == true
       @supersedes_id = parse_id(supersedes_id) if supersedes_id.present?
       @instrument_check_id = parse_id(instrument_check_id) if instrument_check_id.present?
+      @confirm_duplicate_id = parse_id(confirm_duplicate_id) if confirm_duplicate_id.present?
+      @apply_reviewed_duplicate = apply_reviewed_duplicate == true
     end
 
     def call
@@ -49,29 +62,35 @@ module RemittanceSettlements
       previous = settlements.current.lock.find(@supersedes_id) if @supersedes_id
       raise Error, "Use the same recipient when correcting evidence" if previous && previous.authority != attributes[:authority]
 
+      applied_revision = previous&.applications&.active&.exists?
+      duplicate = matching_receipt(attributes, except: previous)
+      hold = hold_duplicate?(duplicate, previous, attributes, applied_revision:)
+
       entry_scope = active_entries(attributes[:authority], @line_amounts.keys.map(&:first))
       payments, replaceable_ids = lock_reservations(entry_scope, attributes)
       PayPeriod.where(company_id: company.id, id: @line_amounts.keys.map(&:first)).order(:id).lock.load
-      payments.each do |payment|
-        next unless replaceable_ids.include?(payment.id) && payment.auto_generated_type == "fit_deposit"
+      unless hold
+        payments.each do |payment|
+          next unless replaceable_ids.include?(payment.id) && payment.auto_generated_type == "fit_deposit"
 
-        PayrollLiabilityFitPaymentConnector.connect!(non_employee_check: payment, pay_period: payment.pay_period,
-          actor:, recording_remittance: true)
+          PayrollLiabilityFitPaymentConnector.connect!(non_employee_check: payment, pay_period: payment.pay_period,
+            actor:, recording_remittance: true)
+        end
       end
       entries = entry_scope.order(:id).lock("FOR UPDATE OF payroll_liability_entries").includes(:payroll_liability_posting)
         .select { |entry| @line_amounts.key?(line_for(entry)) }
       if (@line_amounts.keys - entries.map { |entry| line_for(entry) }).any?
         raise Error, "Every proof line must name a current payroll and category for this recipient"
       end
+      return record_duplicate!(activation, attributes, duplicate, previous, payments) if hold
 
-      if previous&.applications&.active&.exists?
+      if applied_revision
         return revise_applied_evidence!(previous, attributes, activation)
       end
-      duplicate = duplicate_warning(attributes, except: previous)
       instrument = identify_instrument(payments, attributes)
       paper_instrument = identify_paper_instrument(payments, attributes)
       if (paid = payments.find { |check| check.paid_at.present? })
-        return attach_legacy_proof!(paid, instrument, entries, attributes.merge(review_message: duplicate), activation, previous)
+        return attach_legacy_proof!(paid, instrument, entries, attributes, activation, previous)
       end
 
       selected = payments.select { |check| @reservation_ids.include?(check.id) }
@@ -86,7 +105,6 @@ module RemittanceSettlements
       if issued
         settlement.assign_attributes(issued_reservation_id: issued.id, review_message: issued_review(issued, paper_instrument == issued))
       end
-      settlement.review_message = [ settlement.review_message, duplicate ].compact.join(" ") if duplicate
       settlement.save!
       previous&.update!(superseded_by: settlement)
 
@@ -97,7 +115,7 @@ module RemittanceSettlements
         apply!(settlement, entries, reservations, selected, voided_ids)
       end
       review = recorded_review(settlement)
-      audit!(settlement, exact: !!exact, voided_ids:, review:)
+      audit!(settlement, exact: !!exact, voided_ids:, review:, duplicate_of_id: duplicate&.id, duplicate_reviewed: @apply_reviewed_duplicate)
       Result.new(settlement, review)
     end
 
@@ -124,6 +142,7 @@ module RemittanceSettlements
 
       attrs = evidence.slice(:authority, :payer, :payer_name, :method, :reference, :evidence_kind,
         :idempotency_key, :verification_source, :note).transform_values { |value| value.to_s.strip.presence }
+      attrs[:method] = attrs[:method]&.downcase
       raise Error, "Request key is required" if attrs[:idempotency_key].blank?
 
       if (attrs[:method] == "check" && attrs[:payer] != "cornerstone") ||
@@ -141,6 +160,7 @@ module RemittanceSettlements
       end
       attrs.merge!(amount:, settled_on: date, intended_allocation: lines.sort_by { |line| line.values_at(:pay_period_id, :category) })
       fields = attrs.except(:idempotency_key, :verified_by, :verified_on)
+      fields[:apply_reviewed_duplicate] = true if @apply_reviewed_duplicate
       fingerprint = Digest::SHA256.hexdigest([
         actor.id, @instrument_check_id, @supersedes_id, @replace, @reservation_ids.sort, fields.sort.to_h
       ].to_json)
@@ -318,7 +338,7 @@ module RemittanceSettlements
         raise Error, "Void the payment record for bookkeeping reallocation before changing the instrument"
       end
       settlement = settlements.create!(attributes.merge(module_switch: activation, instrument_check_id: previous.instrument_check_id,
-        recorded_by: previous.recorded_by, review_message: duplicate_warning(attributes, except: previous)))
+        recorded_by: previous.recorded_by))
       previous.applications.active.order(:id).lock.each do |application|
         application.release!(reason: "bookkeeping_reallocation", actor:)
         settlement.applications.create!(company:, non_employee_check_id: application.non_employee_check_id, amount: application.amount)
@@ -357,12 +377,13 @@ module RemittanceSettlements
       settlement.applications.create!(company:, non_employee_check: payment, amount: payment.amount)
     end
 
-    def audit!(settlement, exact:, voided_ids:, review:)
+    def audit!(settlement, exact:, voided_ids:, review:, duplicate_of_id: nil, duplicate_reviewed: false)
       AuditLog.record!(user: actor, company_id: company.id, organization_id: company.organization_id,
         action: "remittance_settlements#recorded", record_type: "RemittanceSettlement", record_id: settlement.id,
         event_category: "activity", metadata: { settlement_id: settlement.id, payer: settlement.payer,
           evidence_kind: settlement.evidence_kind, idempotency_key: settlement.idempotency_key,
-          exact_match: exact, voided_reservation_ids: voided_ids, review_message: review }.compact)
+          exact_match: exact, voided_reservation_ids: voided_ids, review_message: review,
+          duplicate_of_id:, duplicate_reviewed: (duplicate_reviewed if duplicate_of_id) }.compact)
     end
 
     def issued_paper?(check)
@@ -377,10 +398,52 @@ module RemittanceSettlements
         "Confirm the issued check was destroyed or never sent before voiding it, then correct the recorded evidence."
     end
 
-    def duplicate_warning(attributes, except:)
-      duplicate_id = settlements.current.where(authority: attributes[:authority], reference: attributes[:reference])
-        .where.not(id: except&.id).order(:id).pick(:id)
-      "Possible duplicate: settlement ##{duplicate_id} already has this recipient and reference." if duplicate_id
+    def matching_receipt(attributes, except:)
+      receipt = normalized_recipient_and_reference(attributes)
+      settlements.current.where(**attributes.slice(:amount, :settled_on, :method)).where.not(id: except&.id)
+        .order(:id).select(:id, :created_at, :authority, :reference).detect do |candidate|
+          normalized_recipient_and_reference(candidate) == receipt
+        end
+    end
+
+    def normalized_recipient_and_reference(attributes)
+      %i[authority reference].map { |field| attributes[field].to_s.unicode_normalize(:nfkc).squish.downcase }
+    end
+
+    def hold_duplicate?(duplicate, previous, attributes, applied_revision:)
+      unless duplicate
+        raise Error, "The matching receipt is no longer current. Review the evidence and save again." if @confirm_duplicate_id || @apply_reviewed_duplicate
+
+        return false
+      end
+
+      if applied_revision
+        raise Error, "This evidence matches another receipt. Void the applied payment for bookkeeping reallocation before resolving the duplicate."
+      end
+
+      can_apply = previous.present? && normalized_recipient_and_reference(previous) == normalized_recipient_and_reference(attributes) &&
+        previous.attributes.symbolize_keys.slice(:amount, :settled_on, :method) == attributes.slice(:amount, :settled_on, :method)
+      unless @confirm_duplicate_id == duplicate.id
+        raise DuplicateReceipt.new(duplicate, can_apply_reviewed_duplicate: can_apply)
+      end
+      if @apply_reviewed_duplicate && !can_apply
+        raise Error, "Record the separate payment as unapplied before reviewing it for application."
+      end
+
+      !@apply_reviewed_duplicate
+    end
+
+    def record_duplicate!(activation, attributes, duplicate, previous, payments)
+      named = payments.find { |check| check.id == @instrument_check_id } || identify_paper_instrument(payments, attributes)
+      if @instrument_check_id && !named
+        raise Error, "The specified Payroll instrument is unavailable for this recipient"
+      end
+
+      review = "Possible duplicate of settlement ##{duplicate.id}. Open Correct evidence to review it for application, or withdraw this proof."
+      settlement = settlements.create!(attributes.merge(module_switch: activation, instrument_check: named, review_message: review))
+      previous&.update!(superseded_by: settlement)
+      audit!(settlement, exact: false, voided_ids: [], review:, duplicate_of_id: duplicate.id)
+      Result.new(settlement, review)
     end
 
     def recorded_review(settlement)
