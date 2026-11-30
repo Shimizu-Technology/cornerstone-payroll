@@ -136,11 +136,16 @@ module PayrollIntake
     end
 
     # The tip treatment saved on a profile for another upload format. A manual
-    # or connected-hours profile (no format) keeps the format's default.
+    # or connected-hours profile (no format) only overrides the format's
+    # default when it says tips are already paid out; its backfilled
+    # "paid in check" default is not a choice anyone made.
     def saved_profile_tips_default(features)
-      return nil unless features&.persisted? && features.intake_adapter.present?
+      return nil unless features&.persisted?
 
-      features.profile.options.to_h.dig("tips", "default").presence
+      saved = features.profile.options.to_h.dig("tips", "default").presence
+      return saved if features.intake_adapter.present?
+
+      saved if saved == "already_paid_out"
     end
 
     def use_operating_profile?(features)

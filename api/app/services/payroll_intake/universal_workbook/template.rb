@@ -212,11 +212,12 @@ module PayrollIntake
       # Which hour columns this client fills in; the others are hidden so the
       # sheet only shows what applies to them.
       def hour_columns
-        @hour_columns ||= if effective_settings.overtime_mode == "weekly_split" && pay_frequency == "weekly"
-          :weekly_one
-        elsif effective_settings.overtime_mode == "weekly_split" && pay_frequency == "biweekly"
-          :weekly_two
-        elsif effective_settings.overtime_mode == "source_reports"
+        @hour_columns ||= if pay_frequency.in?(%w[semimonthly monthly])
+          # Pay periods that don't line up with workweeks report period totals.
+          :regular_overtime
+        elsif effective_settings.overtime_mode == "weekly_split"
+          pay_frequency == "weekly" ? :weekly_one : :weekly_two
+        elsif effective_settings.overtime_mode.in?(%w[source_reports total_as_regular_warn_over_80])
           :regular_overtime
         else
           :all

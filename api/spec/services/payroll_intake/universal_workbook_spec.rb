@@ -1179,6 +1179,58 @@ RSpec.describe "Track C B8-B9: Cornerstone universal workbook, merged apply path
       expect(messages).to include(a_string_including("PTO Hours (7:30) was saved by Excel as a clock time"))
     end
 
+    it "rejects formula results formatted as clock times or dates (=OUT-IN shown as 7:30) without raw Ruby values" do
+      package = Axlsx::Package.new
+      styles = package.workbook.styles
+      time_style = styles.add_style(format_code: "h:mm")
+      elapsed_style = styles.add_style(format_code: "[h]:mm")
+      date_style = styles.add_style(format_code: "m/d/yyyy")
+      package.workbook.add_worksheet(name: PayrollIntake::UniversalWorkbook::Template::PAYROLL_SHEET) do |sheet|
+        sheet.add_row(PayrollIntake::UniversalWorkbook::Template::COLUMNS)
+        row = sheet.add_row([ employee_01.id, "Employee 01", "=Q2-R2", 10, nil, nil, "=Q2+R2", "=Q2" ],
+          style: [ nil, nil, time_style, nil, nil, nil, elapsed_style, date_style ], escape_formulas: false)
+        row.cells[2].formula_value = 0.3125
+        row.cells[6].formula_value = 1.5
+        row.cells[7].formula_value = 46341
+      end
+      upload = upload_for("formulas.xlsx", package.to_stream.read, xlsx_mime)
+
+      row = PayrollIntake::UniversalWorkbook::Parser.parse_file(upload, company: company, pay_period: pay_period)[:rows].sole
+      expect(row.values_at(:week1_hours, :pto_hours, :holiday_hours)).to all(be_nil)
+      messages = row[:parse_errors].map { |error| error[:message] }
+      expect(messages).to include(
+        a_string_including("Week 1 Hours (7:30) was saved by Excel as a clock time", "type 7.5 for 7:30"),
+        a_string_including("PTO Hours (36:00)", "type 36 for 36:00"),
+        a_string_including("Holiday Hours (11/15/2026)")
+      )
+      expect(messages.join).not_to match(/#<|Roo|BigDecimal/)
+    end
+
+    it "accepts 7:30:00 typed as text as hours and minutes advice" do
+      bytes = build_csv_bytes(rows: [ [ employee_01.id, "Employee 01", "7:30:00", "8", "", "", "", "", "", "", "", "", "", "", "", "" ] ])
+      row = PayrollIntake::UniversalWorkbook::Parser.parse_file(upload_for("hours.csv", bytes, csv_mime), company: company, pay_period: pay_period)[:rows].sole
+      expect(row[:parse_errors].sole[:message]).to include("type 7.5 instead")
+    end
+
+    it "stops reading a CSV past the row limit" do
+      stub_const("PayrollIntake::UniversalWorkbook::Parser::MAX_SHEET_ROWS", 3)
+      rows = Array.new(5) { [ employee_01.id, "Employee 01", "1", "1", "", "", "", "", "", "", "", "", "", "", "", "" ] }
+      expect do
+        PayrollIntake::UniversalWorkbook::Parser.parse_file(upload_for("big.csv", build_csv_bytes(rows: rows), csv_mime), company: company, pay_period: pay_period)
+      end.to raise_error(PayrollIntake::UniversalWorkbook::Parser::InvalidWorkbook, /exceeds the maximum supported 3 rows/)
+    end
+
+    it "accepts a workbook whose pay date Cornerstone moved later, with a warning, and tolerates a period with no pay date" do
+      moved = Struct.new(:start_date, :end_date, :pay_date).new(period_start, period_end, pay_date + 1)
+      bytes = build_xlsx_bytes(rows: [ [ employee_01.id, "Employee 01", 40, 40 ] ])
+      parsed = PayrollIntake::UniversalWorkbook::Parser.parse_file(upload_for("moved.xlsx", bytes, xlsx_mime), company: company, pay_period: moved)
+      expect(parsed[:rows].sole[:week1_hours]).to eq(BigDecimal("40"))
+      expect(parsed[:warnings].sole).to include(code: "pay_date_changed", severity: "warning")
+
+      undated = Struct.new(:start_date, :end_date, :pay_date).new(period_start, period_end, nil)
+      expect(PayrollIntake::UniversalWorkbook::Parser.parse_file(upload_for("undated.xlsx", bytes, xlsx_mime), company: company, pay_period: undated)[:rows].size).to eq(1)
+    end
+
     it "tells the client how to write hours and minutes typed as text" do
       bytes = build_csv_bytes(rows: [ [ employee_01.id, "Employee 01", "8:15", "8 hrs", "", "", "", "", "", "", "", "", "", "", "", "" ] ])
       row = PayrollIntake::UniversalWorkbook::Parser.parse_file(upload_for("hours.csv", bytes, csv_mime), company: company, pay_period: pay_period)[:rows].sole

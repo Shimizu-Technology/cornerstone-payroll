@@ -40,7 +40,8 @@ module PayrollIntake
       XLSX_FORMULA_CELLS = "//*[local-name()='sheetData']/*[local-name()='row']/*[local-name()='c'][*[local-name()='f']]"
 
       STRICT_NUMBER_PATTERN = /\A[+-]?(?:\d+(?:\.\d+)?|\.\d+)\z/
-      CLOCK_TEXT_PATTERN = /\A(\d{1,3}):([0-5]\d)\z/
+      CLOCK_TEXT_PATTERN = /\A(\d{1,3}):([0-5]\d)(?::[0-5]\d)?\z/
+      EXCEL_EPOCH = Date.new(1899, 12, 30)
       CLOCK_CELL_TYPES = %i[time datetime date].freeze
       GROUPED_MONEY_PATTERN = /\A[+-]?\d{1,3}(?:,\d{3})+(?:\.\d+)?\z/
       MAX_HOURS_VALUE = BigDecimal("999999.99")
@@ -211,7 +212,7 @@ module PayrollIntake
           rows << parsed if parsed
         end
 
-        { rows: rows, metadata: metadata.merge(format: "xlsx"), warnings: [] }
+        { rows: rows, metadata: metadata.merge(format: "xlsx"), warnings: metadata_warnings }
       end
 
       def numeric_input_field?(field)
@@ -221,6 +222,10 @@ module PayrollIntake
       def read_xlsx_cell(sheet, row_num, col_num, formula_cells, exact_numeric: true, clock_check: false)
         if (formula = formula_cells[[ row_num, col_num ]])
           return FormulaCell.new(expression: formula.expression) unless formula.usable?
+          # =OUT-IN shown as 7:30 caches 0.3125 days, not hours.
+          if clock_check && (type = clock_format_type(sheet, row_num, col_num))
+            return ClockCell.new(display: clock_display(formula.value, type))
+          end
 
           resolved = sheet.cell(row_num, col_num)
           if exact_numeric && resolved.is_a?(Numeric) && formula.type.in?([ nil, "n" ])
@@ -231,8 +236,11 @@ module PayrollIntake
 
         return FormulaCell.new(expression: sheet.formula(row_num, col_num).to_s) if sheet.formula?(row_num, col_num)
 
-        if clock_check && CLOCK_CELL_TYPES.include?(sheet.celltype(row_num, col_num))
-          return ClockCell.new(display: sheet.formatted_value(row_num, col_num).to_s.strip)
+        if clock_check && (type = clock_format_type(sheet, row_num, col_num))
+          raw = sheet.excelx_value(row_num, col_num)
+          return nil if raw.nil? || raw.to_s.strip.empty?
+
+          return ClockCell.new(display: clock_display(raw, type))
         end
 
         if exact_numeric && sheet.celltype(row_num, col_num) == :float
@@ -353,7 +361,11 @@ module PayrollIntake
       def parse_csv
         raw_bytes = File.binread(file_path)
         text = decode_csv_text!(raw_bytes)
-        csv_rows = CSV.parse(text)
+        csv_rows = []
+        CSV.new(text).each do |csv_row|
+          csv_rows << csv_row
+          ensure_sheet_row_bounds!("CSV", csv_rows.length)
+        end
         raise InvalidWorkbook, "CSV file is empty." if csv_rows.empty?
 
         column_map = resolve_headers!(csv_rows.first)
@@ -452,12 +464,28 @@ module PayrollIntake
         if pay_period
           validate_metadata_date!(metadata[:period_start], pay_period.start_date, "start date")
           validate_metadata_date!(metadata[:period_end], pay_period.end_date, "end date")
-          validate_metadata_date!(metadata[:pay_date], pay_period.pay_date, "pay date") if metadata[:pay_date].present?
+          note_pay_date_change(metadata[:pay_date], pay_period.pay_date)
         end
       end
 
+      # The hours period already matched; a pay date Cornerstone moved later
+      # (a holiday, say) is not a reason to refuse the workbook.
+      def note_pay_date_change(actual, expected)
+        return if actual.blank? || expected.blank? || actual == expected
+
+        metadata_warnings << {
+          code: "pay_date_changed",
+          message: "The workbook was downloaded when the pay date was #{actual.iso8601}; this payroll now pays on #{expected.iso8601}. The hours period matches, so the workbook was accepted.",
+          severity: "warning"
+        }
+      end
+
+      def metadata_warnings
+        @metadata_warnings ||= []
+      end
+
       def validate_metadata_date!(actual, expected, label)
-        return if actual.blank?
+        return if actual.blank? || expected.blank?
         return if actual == expected
 
         raise InvalidWorkbook,
@@ -663,6 +691,29 @@ module PayrollIntake
         end
 
         [ rounded, nil ]
+      end
+
+      # :time, :date or :datetime when the cell's number format shows a clock
+      # time or date (h:mm, [h]:mm, h:mm:ss, m/d/yyyy, ...); nil otherwise.
+      def clock_format_type(sheet, row_num, col_num)
+        type = Roo::Excelx::Format.to_type(sheet.excelx_format(row_num, col_num).to_s)
+        type if CLOCK_CELL_TYPES.include?(type)
+      rescue StandardError
+        nil
+      end
+
+      # Shows the stored day fraction the way the client typed it: 0.3125 -> "7:30",
+      # 1.5 -> "36:00", 46341 -> "11/15/2026".
+      def clock_display(raw, type)
+        value = BigDecimal(raw.to_s.strip, exception: false)
+        return raw.to_s.strip unless value&.finite?
+
+        if type == :time || (type == :datetime && value < 1)
+          minutes = (value * 1440).round
+          return "#{minutes / 60}:#{format('%02d', minutes % 60)}"
+        end
+
+        (EXCEL_EPOCH + value.floor).strftime("%-m/%-d/%Y")
       end
 
       def clock_cell_message(row_num, label, display, money:)

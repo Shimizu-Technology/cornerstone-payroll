@@ -216,6 +216,8 @@ module PayrollIntake
 
         pto_hours = to_decimal(raw_row[:pto_hours])
         holiday_hours = to_decimal(raw_row[:holiday_hours])
+        errors.concat(period_hour_cap_errors(row_num, "PTO Hours" => pto_hours, "Holiday Hours" => holiday_hours,
+          "Regular + Overtime Hours" => explicit_regular + explicit_overtime))
         tips = to_decimal(raw_row[:tips])
         bonus = raw_row[:bonus].nil? ? nil : to_decimal(raw_row[:bonus])
         loan_deduction = to_decimal(raw_row[:loan_deduction])
@@ -245,7 +247,7 @@ module PayrollIntake
         serialized_components = Array(raw_row[:payroll_components]).map do |component|
           data = component.to_h.deep_stringify_keys
           data["amount"] = to_decimal(data["amount"]).to_s("F")
-          data["effective_pay_date"] ||= pay_period.pay_date.iso8601
+          data["effective_pay_date"] ||= pay_period.pay_date&.iso8601
           data
         end
 
@@ -511,6 +513,16 @@ module PayrollIntake
 
       def reconciles?(left, right)
         (to_decimal(left) - to_decimal(right)).abs <= RECONCILIATION_TOLERANCE
+      end
+
+      # No single kind of hours can exceed every hour in the pay period.
+      def period_hour_cap_errors(row_num, values)
+        limit = BigDecimal(((pay_period.end_date - pay_period.start_date).to_i + 1) * 24)
+        values.filter_map do |label, hours|
+          next unless hours > limit
+
+          error("hours_exceed_period", "Row #{row_num}: #{label} (#{hours.to_s('F')}) is more than the #{limit.to_i} hours in this pay period. Check for a typo.")
+        end
       end
 
       def error(code, message)

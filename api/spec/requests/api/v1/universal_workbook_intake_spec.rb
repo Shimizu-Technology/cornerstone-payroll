@@ -218,6 +218,29 @@ RSpec.describe "Cornerstone universal workbook endpoints (staff + client portal)
       )
     end
 
+    it "refuses an empty workbook and hours beyond the pay period, and keeps final-paycheck hours for leavers" do
+      ref = "#{pay_period.start_date.iso8601}_#{pay_period.end_date.iso8601}"
+      empty = CSV.generate { |csv| csv << PayrollIntake::UniversalWorkbook::Template::COLUMNS; csv << [ employee_01.id, "Employee 01", *Array.new(14, "") ] }
+      post "/api/v1/client/payroll_submission_periods/#{ref}/submissions",
+           params: { payroll_workbook: portal_upload("empty.csv", empty, csv_mime), no_changes: "true", changes: "[]" }
+      expect(response).to have_http_status(:unprocessable_entity)
+      expect(response.parsed_body.dig("details", "payroll_workbook")).to include(a_string_starting_with("No hours or pay entries were found."))
+
+      leaver = create(:employee, company: company, first_name: "Former", last_name: "Worker", pay_rate: 15.00, status: "terminated", termination_date: pay_period.start_date + 2)
+      rows = CSV.generate do |csv|
+        csv << PayrollIntake::UniversalWorkbook::Template::COLUMNS
+        csv << [ employee_01.id, "Employee 01", "40", "40", "", "", "400", *Array.new(9, "") ]
+        csv << [ leaver.id, "Former Worker", "8", "0", *Array.new(12, "") ]
+      end
+      post "/api/v1/client/payroll_submission_periods/#{ref}/submissions",
+           params: { payroll_workbook: portal_upload("caps.csv", rows, csv_mime), no_changes: "true", changes: "[]" }
+      problems = response.parsed_body.dig("details", "payroll_workbook")
+      expect(problems).to include(a_string_including("Row 2 (Employee 01): PTO Hours (400.0) is more than the 336 hours in this pay period."))
+      leaver_line = problems.find { |line| line.start_with?("Row 3 (Former Worker)") }
+      expect(leaver_line).to include("need a final paycheck, message Cornerstone before uploading")
+      expect(leaver_line).not_to include("Clear the row")
+    end
+
     it "forbids template download when payroll files are not enabled for the client" do
       company.update!(payroll_intake_source_types: [ "spike_email" ])
       ref = "#{pay_period.start_date.iso8601}_#{pay_period.end_date.iso8601}"
@@ -247,11 +270,13 @@ RSpec.describe "Cornerstone universal workbook endpoints (staff + client portal)
       # Staff previews the client-submitted universal workbook via the portal import bridge
       stub_portal_user(Api::V1::Admin::PayrollImportsController, staff, company)
       post "/api/v1/admin/pay_periods/#{pay_period.id}/preview_import",
-           params: { submission_id: submission_id },
+           params: { submission_id: submission_id, tips_paid_out_from_tips: true },
            as: :json
       expect(response).to have_http_status(:ok), response.body
 
       preview = response.parsed_body.fetch("preview")
+      # A staff toggle can't contradict the client's tip setting that apply uses.
+      expect(preview.fetch("tips_paid_out_from_tips")).to be(false)
       expect(preview.fetch("matched_count")).to eq(1)
       expect(preview.fetch("can_apply")).to be(true)
       expect(preview.fetch("matched").sole).to include(

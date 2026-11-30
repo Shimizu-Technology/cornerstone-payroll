@@ -50,7 +50,12 @@ export function apiErrorMessage(
   const details = Object.entries(fields).flatMap(([field, value]) => {
     if (!Array.isArray(value)) return [];
     // Row errors arrive as objects ({ error: "Name: what to fix" }); keep their text.
-    if (field === 'row_errors') return messages(value);
+    // Apply row errors: { name, error }. Lead with the employee unless the text already does.
+    if (field === 'row_errors') return value.flatMap((item) => {
+      const entry = record(item);
+      const name = typeof entry.name === 'string' ? entry.name.trim() : '';
+      return messages(entry.error ?? entry.message).map((text) => (name && !text.startsWith(name) ? `${name}: ${text}` : text));
+    });
     if (!value.every((item) => typeof item === 'string')) return [];
     return value.map((message) => field === 'base' ? message : `${errorFieldLabel(field)}: ${message}`);
   });

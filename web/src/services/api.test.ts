@@ -532,6 +532,10 @@ describe('actionable API errors', () => {
     expect(apiErrorMessage({ errors: { pay_date: ['must be after the period'] } }, 422)).toBe('pay date: must be after the period');
     expect(apiErrorMessage('proxy returned HTML', 503)).toContain('Check whether your changes were saved');
   });
+  it('names the employee on each failed import row', () => {
+    expect(apiErrorMessage({ error: 'Nothing was imported.', details: { row_errors: [{ name: 'Sample Person', error: 'Duplicate hours.' }] } }, 422))
+      .toBe('Nothing was imported.; Sample Person: Duplicate hours.');
+  });
   it('lists the failed import rows instead of dropping them', () => {
     expect(apiErrorMessage({
       error: 'Nothing was imported because one or more payroll rows failed. Correct the listed rows and retry.',
