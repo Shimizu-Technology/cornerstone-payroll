@@ -155,7 +155,7 @@ function PolicyRow({ policy, audience, companyId, employeeId, guamToday, onSaved
               {!policy.status_only && ack.recorded_by_name && ` · Recorded by ${ack.recorded_by_name}`}
             </p>
           ) : (
-            policy.latest_version && (
+            !policy.status_only && policy.latest_version?.master_copy_location && (
               <p className="text-sm text-neutral-600">
                 Master copy: {policy.latest_version.master_copy_location}
               </p>

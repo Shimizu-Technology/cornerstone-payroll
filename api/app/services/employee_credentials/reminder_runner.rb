@@ -3,6 +3,8 @@
 module EmployeeCredentials
   module ReminderRunner
     KEY = "hr.credentials"
+    CLIENT_VIEW_KEY = "hr.checklists.client_view"
+    PARENT_KEY = "hr.checklists"
     module_function
 
     def run_for_company!(company_id, switch_id: nil, today: PayrollBusinessClock.today, now: Time.current)
@@ -10,8 +12,19 @@ module EmployeeCredentials
         company = Company.lock("FOR KEY SHARE").find_by(id: company_id)
         next { tasks_seeded: 0, due_count: 0, notified: false } unless company && !company.practice_copy?
 
-        ModuleSwitch.with_open_or_skip(company, KEY) do |switch|
+        ModuleSwitch.with_open_family(
+          company,
+          parent_key: PARENT_KEY,
+          required_keys: [ KEY ],
+          optional_keys: [ CLIENT_VIEW_KEY ]
+        ) do |switches|
+          switch = switches.fetch(KEY)
           next { tasks_seeded: 0, due_count: 0, notified: false } if switch_id && switch.id != switch_id
+
+          client_view_switch = switches[CLIENT_VIEW_KEY]
+
+          # Reconcile any pre-termination credentials left active while the switch was off.
+          EmployeeCredentials::Manager.reconcile_terminations_for_company!(company: company, switch: switch)
 
           credentials = EmployeeCredential
             .joins(:employee, :company_credential_type)
@@ -28,8 +41,14 @@ module EmployeeCredentials
 
           tasks_seeded = 0
           expiring_due = []
-          expired_due = []
-          already_expired_notified_ids = notified_expired_credential_ids(company.id)
+          staff_expired_due = []
+          client_expired_due = []
+          staff_notified_expired_ids = notified_expired_credential_ids(company.id, event_type: "credential_expiry_reminder_staff")
+          client_notified_expired_ids = if client_view_switch
+            notified_expired_credential_ids(company.id, event_type: "credential_expiry_reminder_client")
+          else
+            Set.new
+          end
 
           credentials.each do |credential|
             days_until = (credential.expires_on - today).to_i
@@ -52,19 +71,23 @@ module EmployeeCredentials
 
             if reminder_days.include?(days_until)
               expiring_due << credential
-            elsif days_until.negative? && !already_expired_notified_ids.include?(credential.id)
-              expired_due << credential
+            elsif days_until.negative?
+              staff_expired_due << credential unless staff_notified_expired_ids.include?(credential.id)
+              if client_view_switch && !client_notified_expired_ids.include?(credential.id)
+                client_expired_due << credential
+              end
             end
           end
 
-          due_total = expiring_due.size + expired_due.size
-          notified = false
-          if due_total.positive?
-            metadata = {
+          staff_notified = false
+          client_notified = false
+
+          if expiring_due.any? || staff_expired_due.any?
+            staff_metadata = {
               due_date: today.iso8601,
               expiring_count: expiring_due.size,
-              expired_count: expired_due.size,
-              expired_credential_ids: expired_due.map(&:id).sort
+              expired_count: staff_expired_due.size,
+              expired_credential_ids: staff_expired_due.map(&:id).sort
             }
             PortalNotifications.record!(
               event_type: "credential_expiry_reminder_staff",
@@ -72,33 +95,50 @@ module EmployeeCredentials
               actor: nil,
               subject: company,
               dedupe_key: "credential_expiry_reminder_staff:#{company.id}:#{switch.id}:#{today.iso8601}",
-              metadata: metadata,
+              metadata: staff_metadata,
               occurred_at: now,
               module_switch_id: switch.id
             )
-            ModuleSwitch.with_open_or_skip(company, "hr.checklists.client_view") do
-              PortalNotifications.record!(
-                event_type: "credential_expiry_reminder_client",
-                company: company,
-                actor: nil,
-                subject: company,
-                dedupe_key: "credential_expiry_reminder_client:#{company.id}:#{switch.id}:#{today.iso8601}",
-                metadata: metadata.except(:expired_credential_ids),
-                occurred_at: now,
-                module_switch_id: switch.id
-              )
-            end
-            notified = true
+            staff_notified = true
           end
 
-          { tasks_seeded: tasks_seeded, due_count: due_total, notified: notified }
+          if client_view_switch && (expiring_due.any? || client_expired_due.any?)
+            client_metadata = {
+              due_date: today.iso8601,
+              expiring_count: expiring_due.size,
+              expired_count: client_expired_due.size,
+              expired_credential_ids: client_expired_due.map(&:id).sort,
+              client_view_module_switch_id: client_view_switch.id
+            }
+            PortalNotifications.record!(
+              event_type: "credential_expiry_reminder_client",
+              company: company,
+              actor: nil,
+              subject: company,
+              dedupe_key: "credential_expiry_reminder_client:#{company.id}:#{switch.id}:#{client_view_switch.id}:#{today.iso8601}",
+              metadata: client_metadata,
+              occurred_at: now,
+              module_switch_id: switch.id
+            )
+            client_notified = true
+          end
+
+          due_total = (expiring_due + staff_expired_due + client_expired_due).uniq(&:id).size
+          { tasks_seeded: tasks_seeded, due_count: due_total, notified: staff_notified || client_notified }
         end || { tasks_seeded: 0, due_count: 0, notified: false }
       end
     end
 
-    def notified_expired_credential_ids(company_id)
+    # Only queued ("pending") or actually delivered ("sent") digests suppress
+    # repeat overdue notices for that audience; skipped/failed digests do not.
+    def notified_expired_credential_ids(company_id, event_type:)
       PortalNotificationEvent
-        .where(company_id: company_id, event_type: "credential_expiry_reminder_staff")
+        .where(company_id: company_id, event_type: event_type)
+        .where(
+          id: PortalNotificationDelivery
+            .where(company_id: company_id, status: %w[pending sent])
+            .select(:portal_notification_event_id)
+        )
         .pluck(:metadata)
         .flat_map { |meta| Array(meta["expired_credential_ids"]).map(&:to_i) }
         .to_set

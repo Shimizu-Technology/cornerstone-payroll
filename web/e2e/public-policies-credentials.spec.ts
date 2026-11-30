@@ -174,7 +174,6 @@ for (const width of [390, 1280]) {
           status_only: true, writable: false,
           latest_version: {
             id: 111, version_number: 1, version_label: 'v1', effective_on: '2026-11-01',
-            summary: 'Cornerstone managed', master_copy_location: 'Cornerstone cabinet',
             published_at: '2026-11-01T00:00:00Z', requires_reacknowledgment: true,
           },
           current_acknowledgment: null,

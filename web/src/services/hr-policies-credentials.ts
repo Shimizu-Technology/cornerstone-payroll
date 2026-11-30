@@ -14,8 +14,8 @@ export interface PolicyVersionSummary {
   version_number: number;
   version_label: string;
   effective_on: string;
-  summary: string;
-  master_copy_location: string;
+  summary?: string;
+  master_copy_location?: string;
   published_at: string;
   published_by_name?: string | null;
   requires_reacknowledgment: boolean;
@@ -32,6 +32,7 @@ export interface CompanyPolicyRecord {
   ack_due_days: number;
   status: 'active' | 'archived';
   archived_at: string | null;
+  status_only?: boolean;
   latest_version: PolicyVersionSummary | null;
   versions: PolicyVersionSummary[];
 }
@@ -107,7 +108,7 @@ export interface CompanyCredentialTypeRecord {
   owner_party: HrOwnerParty;
   applies_to?: AudienceRule;
   reminder_days: number[];
-  renewal_note: string | null;
+  renewal_note?: string | null;
   status?: 'active' | 'archived';
   archived_at?: string | null;
   writable?: boolean;
@@ -153,18 +154,18 @@ export interface EmployeeCredentialRecord {
   credential_type_name: string;
   category: CredentialCategory;
   owner_party: HrOwnerParty;
-  renewal_note: string | null;
+  renewal_note?: string | null;
   issued_on: string;
   expires_on: string | null;
   days_until_expiry: number | null;
   state: 'active' | 'replaced' | 'waived' | 'inactive';
   derived_status: CredentialDerivedStatus;
-  identifier_last4: string | null;
+  identifier_last4?: string | null;
   verified_at: string | null;
-  verified_by_name: string | null;
-  recorded_by_name: string | null;
-  replaces_credential_id: number | null;
-  replaced_by_credential_id: number | null;
+  verified_by_name?: string | null;
+  recorded_by_name?: string | null;
+  replaces_credential_id?: number | null;
+  replaced_by_credential_id?: number | null;
   status_only: boolean;
   writable: boolean;
   can_waive: boolean;

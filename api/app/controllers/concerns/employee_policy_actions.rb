@@ -29,7 +29,7 @@ module EmployeePolicyActions
       .order(acknowledged_on: :desc, id: :desc)
       .to_a
     acks_by_policy = acks.group_by { |ack| ack.company_policy_version.company_policy_id }
-    recorder_names = User.where(id: acks.map(&:recorded_by_id).uniq).pluck(:id, :name).to_h
+    recorder_names = lookup_recorder_names(acks.map(&:recorded_by_id).uniq)
 
     relevant = policies.select do |policy|
       (policy.active? && HrAudienceRule.matches?(@policy_employee, policy.audience_rule)) ||
@@ -41,36 +41,12 @@ module EmployeePolicyActions
       active: state[:active],
       guam_today: PayrollBusinessClock.today.iso8601,
       policies: relevant.map do |policy|
-        latest = policy.latest_version
-        policy_acks = acks_by_policy.fetch(policy.id, [])
-        current_ack = latest && policy_acks.find { |ack| ack.company_policy_version_id == latest.id }
-        if !current_ack && latest && !latest.requires_reacknowledgment?
-          current_ack = policy_acks.first
-        end
-        status_only = client_audience? && policy.owner_party != "client"
-        writable = state[:active] && policy.active? && latest.present? && current_ack.nil? &&
-          !Current.view_as_grant && (!client_audience? || (!current_user.client_viewer? && !status_only))
-
-        {
-          id: policy.id,
-          title: policy.title,
-          owner_party: policy.owner_party,
-          status: policy.status,
-          status_only: status_only,
-          writable: writable,
-          latest_version: latest && {
-            id: latest.id,
-            version_number: latest.version_number,
-            version_label: latest.version_label,
-            effective_on: latest.effective_on,
-            summary: latest.summary,
-            master_copy_location: latest.master_copy_location,
-            published_at: latest.published_at,
-            requires_reacknowledgment: latest.requires_reacknowledgment
-          },
-          current_acknowledgment: serialize_acknowledgment(current_ack, recorder_names: recorder_names, status_only: status_only),
-          acknowledgments: policy_acks.map { |ack| serialize_acknowledgment(ack, recorder_names: recorder_names, status_only: status_only) }
-        }
+        serialize_employee_policy(
+          policy,
+          policy_acks: acks_by_policy.fetch(policy.id, []),
+          active_switch: state[:active],
+          recorder_names: recorder_names
+        )
       end
     }
   end
@@ -86,7 +62,8 @@ module EmployeePolicyActions
       client_audience: client_audience?
     ) { revalidate_policy_write! }
 
-    render json: serialize_acknowledgment(ack, recorder_names: { current_user.id => current_user.name }, status_only: false),
+    recorder_names = { current_user.id => current_user.name }
+    render json: serialize_acknowledgment(ack, recorder_names: recorder_names, status_only: false),
       status: :created
   end
 
@@ -112,6 +89,98 @@ module EmployeePolicyActions
     { active: policies_switch.open?, turned_off_at: policies_switch.turned_off_at }
   end
 
+  def lookup_recorder_names(user_ids)
+    return {} if user_ids.empty?
+
+    scope = User.where(id: user_ids)
+    scope = scope.where(role: "client") if client_audience?
+    scope.pluck(:id, :name).to_h
+  end
+
+  def resolve_current_acknowledgment(policy, latest, policy_acks)
+    return nil unless latest
+
+    satisfying_ids = policy.satisfying_version_ids_for(latest).to_set
+    policy_acks
+      .select { |ack| satisfying_ids.include?(ack.company_policy_version_id) }
+      .max_by { |ack| [ ack.company_policy_version.version_number, ack.id ] }
+  end
+
+  def serialize_employee_policy(policy, policy_acks:, active_switch:, recorder_names:)
+    if client_audience?
+      serialize_client_employee_policy(
+        policy, policy_acks: policy_acks, active_switch: active_switch, recorder_names: recorder_names
+      )
+    else
+      serialize_staff_employee_policy(
+        policy, policy_acks: policy_acks, active_switch: active_switch, recorder_names: recorder_names
+      )
+    end
+  end
+
+  def serialize_staff_employee_policy(policy, policy_acks:, active_switch:, recorder_names:)
+    latest = policy.latest_version
+    current_ack = resolve_current_acknowledgment(policy, latest, policy_acks)
+    writable = active_switch && policy.active? && latest.present? && current_ack.nil? && !Current.view_as_grant
+
+    {
+      id: policy.id,
+      title: policy.title,
+      owner_party: policy.owner_party,
+      status: policy.status,
+      status_only: false,
+      writable: writable,
+      latest_version: latest && {
+        id: latest.id,
+        version_number: latest.version_number,
+        version_label: latest.version_label,
+        effective_on: latest.effective_on,
+        summary: latest.summary,
+        master_copy_location: latest.master_copy_location,
+        published_at: latest.published_at,
+        requires_reacknowledgment: latest.requires_reacknowledgment
+      },
+      current_acknowledgment: serialize_acknowledgment(current_ack, recorder_names: recorder_names, status_only: false),
+      acknowledgments: policy_acks.map { |ack| serialize_acknowledgment(ack, recorder_names: recorder_names, status_only: false) }
+    }
+  end
+
+  def serialize_client_employee_policy(policy, policy_acks:, active_switch:, recorder_names:)
+    latest = policy.latest_version
+    current_ack = resolve_current_acknowledgment(policy, latest, policy_acks)
+    status_only = policy.owner_party != "client"
+    writable = active_switch && policy.active? && latest.present? && current_ack.nil? &&
+      !Current.view_as_grant && !current_user.client_viewer? && !status_only
+
+    latest_payload = if latest
+      base = {
+        id: latest.id,
+        version_number: latest.version_number,
+        version_label: latest.version_label,
+        effective_on: latest.effective_on,
+        published_at: latest.published_at,
+        requires_reacknowledgment: latest.requires_reacknowledgment
+      }
+      unless status_only
+        base[:summary] = latest.summary
+        base[:master_copy_location] = latest.master_copy_location
+      end
+      base
+    end
+
+    {
+      id: policy.id,
+      title: policy.title,
+      owner_party: policy.owner_party,
+      status: policy.status,
+      status_only: status_only,
+      writable: writable,
+      latest_version: latest_payload,
+      current_acknowledgment: serialize_acknowledgment(current_ack, recorder_names: recorder_names, status_only: status_only),
+      acknowledgments: policy_acks.map { |ack| serialize_acknowledgment(ack, recorder_names: recorder_names, status_only: status_only) }
+    }
+  end
+
   def serialize_acknowledgment(ack, recorder_names:, status_only:)
     return nil unless ack
 
@@ -123,11 +192,9 @@ module EmployeePolicyActions
       acknowledged_on: ack.acknowledged_on
     }
     unless status_only
-      payload.merge!(
-        paper_location: ack.paper_location,
-        recorded_by_name: recorder_names[ack.recorded_by_id],
-        note: ack.note
-      )
+      payload[:paper_location] = ack.paper_location
+      payload[:note] = ack.note
+      payload[:recorded_by_name] = recorder_names[ack.recorded_by_id] if !client_audience? || recorder_names.key?(ack.recorded_by_id)
     end
     payload
   end

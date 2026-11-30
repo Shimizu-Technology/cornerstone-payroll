@@ -1530,12 +1530,17 @@ BEGIN
     RAISE EXCEPTION 'Credential history is retained and cannot be deleted' USING ERRCODE = 'check_violation';
   END IF;
   IF (NEW.company_id, NEW.employee_id, NEW.company_credential_type_id, NEW.module_switch_id,
-      NEW.issued_on, NEW.expires_on, NEW.identifier_last4, NEW.replaces_credential_id, NEW.recorded_by_id)
+      NEW.issued_on, NEW.expires_on, NEW.identifier_last4, NEW.replaces_credential_id, NEW.recorded_by_id,
+      NEW.prior_termination_event_id)
     IS DISTINCT FROM
      (OLD.company_id, OLD.employee_id, OLD.company_credential_type_id, OLD.module_switch_id,
-      OLD.issued_on, OLD.expires_on, OLD.identifier_last4, OLD.replaces_credential_id, OLD.recorded_by_id)
+      OLD.issued_on, OLD.expires_on, OLD.identifier_last4, OLD.replaces_credential_id, OLD.recorded_by_id,
+      OLD.prior_termination_event_id)
   THEN
     RAISE EXCEPTION 'Credential printed facts and lineage are immutable' USING ERRCODE = 'check_violation';
+  END IF;
+  IF OLD.client_document_id IS NOT NULL AND NEW.client_document_id IS DISTINCT FROM OLD.client_document_id THEN
+    RAISE EXCEPTION 'Linked credential evidence document is immutable once attached' USING ERRCODE = 'check_violation';
   END IF;
   IF OLD.state IN ('replaced', 'inactive') AND NEW.state IS DISTINCT FROM OLD.state THEN
     RAISE EXCEPTION 'Replaced or inactive credentials cannot change state' USING ERRCODE = 'check_violation';

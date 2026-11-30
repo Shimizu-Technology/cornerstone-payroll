@@ -52,7 +52,6 @@ describe('EmployeePoliciesCard & EmployeeCredentialsCard', () => {
           writable: false,
           latest_version: {
             id: 22, version_number: 1, version_label: 'v1', effective_on: '2026-11-01',
-            summary: 'Internal policy', master_copy_location: 'Cornerstone cabinet',
             published_at: '2026-11-01T00:00:00Z', requires_reacknowledgment: true,
           },
           current_acknowledgment: {

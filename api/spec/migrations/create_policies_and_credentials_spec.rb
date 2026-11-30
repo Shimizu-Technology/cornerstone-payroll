@@ -55,17 +55,28 @@ RSpec.describe CreatePoliciesAndCredentials do
       employee: employee, actor: actor, version_id: version.id,
       acknowledged_on: PayrollBusinessClock.today, paper_location: "HR cabinet A"
     )
+    doc = ClientDocument.create!(
+      company: company, employee: employee, uploaded_by: actor, title: "Health Cert Scan",
+      category: "misc", file_name: "scan.pdf", file_key: "uploads/test/mig-scan.pdf",
+      content_type: "application/pdf", file_size: 1024, scan_status: "clean", visible_to_client: true
+    )
+    other_doc = ClientDocument.create!(
+      company: company, employee: employee, uploaded_by: actor, title: "Other Scan",
+      category: "misc", file_name: "scan2.pdf", file_key: "uploads/test/mig-scan2.pdf",
+      content_type: "application/pdf", file_size: 1024, scan_status: "clean", visible_to_client: true
+    )
     cred_type = EmployeeCredentials::Manager.create_type!(
       company: company, actor: actor, attrs: { name: "DPHSS Health Certificate" }
     )
     cred = EmployeeCredentials::Manager.record!(
       employee: employee, actor: actor,
-      attrs: { company_credential_type_id: cred_type.id, issued_on: Date.new(2026, 1, 1), expires_on: Date.new(2027, 1, 1) }
+      attrs: { company_credential_type_id: cred_type.id, issued_on: Date.new(2026, 1, 1), expires_on: Date.new(2027, 1, 1),
+               client_document_id: doc.id }
     )
     renewed = EmployeeCredentials::Manager.record!(
       employee: employee, actor: actor,
       attrs: { company_credential_type_id: cred_type.id, issued_on: Date.new(2026, 11, 1), expires_on: Date.new(2027, 11, 1),
-               replaces_credential_id: cred.id }
+               replaces_credential_id: cred.id, client_document_id: doc.id }
     )
 
     statements = {
@@ -77,6 +88,9 @@ RSpec.describe CreatePoliciesAndCredentials do
       "DELETE FROM company_credential_types WHERE id = #{cred_type.id}" => /archived instead of deleted/,
       "DELETE FROM employee_credentials WHERE id = #{renewed.id}" => /Credential history is retained/,
       "UPDATE employee_credentials SET expires_on = '2029-01-01' WHERE id = #{renewed.id}" => /printed facts and lineage are immutable/,
+      "UPDATE employee_credentials SET client_document_id = NULL WHERE id = #{renewed.id}" => /Linked credential evidence document is immutable/,
+      "UPDATE employee_credentials SET client_document_id = #{other_doc.id} WHERE id = #{renewed.id}" => /Linked credential evidence document is immutable/,
+      "UPDATE employee_credentials SET client_document_id = NULL WHERE id = #{cred.id}" => /Linked credential evidence document is immutable/,
       "UPDATE employee_credentials SET state = 'active' WHERE id = #{cred.id}" => /Replaced or inactive credentials cannot change state/
     }
 

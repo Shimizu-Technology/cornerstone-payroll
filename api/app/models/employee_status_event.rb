@@ -21,17 +21,32 @@ class EmployeeStatusEvent < ApplicationRecord
   validate :last_worked_not_after_effective_date
   validate :valid_transition
 
-  after_create :deactivate_credentials_on_termination
   after_create_commit :enqueue_hr_tasks
+  after_create_commit :enqueue_credential_lifecycle_job
   before_update :prevent_mutation
   before_destroy :prevent_mutation
 
   private
 
-  def deactivate_credentials_on_termination
-    return unless event_type == "terminated"
+  def enqueue_credential_lifecycle_job
+    return if Current.view_as_grant || company.practice_copy?
+    return unless event_type == "terminated" || (event_type == "reactivated" && previous_status == "terminated")
 
-    EmployeeCredentials::Manager.deactivate_for_termination!(employee, actor: actor)
+    HrTaskSources.scoped(company_id) do
+      switch = CompanyModuleSwitch.open.find_by(company_id: company_id, key: EmployeeCredentials::Manager::KEY)
+      next unless switch
+
+      termination_event_id = if event_type == "terminated"
+        id
+      else
+        EmployeeStatusEvent.where(company_id: company_id, employee_id: employee_id, event_type: "terminated").maximum(:id)
+      end
+      next unless termination_event_id
+
+      DeactivateEmployeeCredentialsForTerminationJob.perform_later(company_id, switch.id, termination_event_id)
+    end
+  rescue StandardError => error
+    Rails.logger.error("[Credential lifecycle enqueue] status_event=#{id} error=#{error.class}")
   end
 
   def enqueue_hr_tasks

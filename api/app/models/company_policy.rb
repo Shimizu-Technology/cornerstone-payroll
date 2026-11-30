@@ -39,6 +39,22 @@ class CompanyPolicy < ApplicationRecord
     end
   end
 
+  # Only acknowledgments at or after the latest version requiring re-sign
+  # (at or before +version+) carry forward to satisfy +version+.
+  def satisfying_version_ids_for(version)
+    return [] unless version
+
+    ordered = if versions.loaded?
+      versions.select { |v| v.version_number <= version.version_number }.sort_by(&:version_number)
+    else
+      versions.where("version_number <= ?", version.version_number).order(:version_number).to_a
+    end
+    return [ version.id ] if ordered.empty?
+
+    baseline = ordered.reverse.find(&:requires_reacknowledgment?) || ordered.first
+    ordered.select { |v| v.version_number >= baseline.version_number }.map(&:id)
+  end
+
   private
 
   def normalize_fields

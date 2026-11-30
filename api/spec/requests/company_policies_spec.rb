@@ -282,4 +282,154 @@ RSpec.describe "Company policies and paper acknowledgments", type: :request do
     get "/api/v1/admin/policies/#{policy_id}", headers: headers(staff, company_id: other_company.id)
     expect(response).to have_http_status(:no_content)
   end
+
+  it "uses status-only client serializers for Cornerstone-owned policies across manager, viewer, and view-as" do
+    enable_policies!(company, client_view: true)
+
+    post "/api/v1/admin/policies", headers: headers(staff), as: :json, params: {
+      title: "Cornerstone Privacy Standard",
+      owner_party: "cornerstone",
+      version_label: "v1",
+      effective_on: "2026-11-01",
+      summary: "Confidential internal Cornerstone policy summary",
+      master_copy_location: "Cornerstone HQ Vault, Drawer 9"
+    }
+    expect(response).to have_http_status(:created)
+    policy_id = response.parsed_body.fetch("id")
+    v1_id = response.parsed_body.dig("latest_version", "id")
+
+    post "/api/v1/admin/employees/#{worker_a.id}/policy_acknowledgments", headers: headers(staff), as: :json, params: {
+      company_policy_version_id: v1_id,
+      acknowledged_on: PayrollBusinessClock.today.iso8601,
+      paper_location: "Cornerstone HR Cabinet 4",
+      note: "Private Cornerstone staff note"
+    }
+    expect(response).to have_http_status(:created)
+
+    post "/api/v1/auth/view_as", headers: headers(staff), as: :json, params: {
+      target_type: "client", target_id: manager.id, reason: "Verify policy client serializer"
+    }
+    view_as_headers = headers(staff).merge(ViewAsGrant::HEADER => response.parsed_body.fetch("token"))
+
+    [ headers(manager), headers(viewer), view_as_headers ].each do |client_headers|
+      # Company policies index
+      get "/api/v1/client/policies", headers: client_headers
+      expect(response).to have_http_status(:ok)
+      pol = response.parsed_body.fetch("policies").sole
+      expect(pol).to include("id" => policy_id, "status_only" => true)
+      %w[summary master_copy_location published_by_name].each do |key|
+        expect(pol.fetch("latest_version")).not_to have_key(key)
+        expect(pol.fetch("versions").sole).not_to have_key(key)
+      end
+      expect(response.body).not_to include("Confidential internal Cornerstone", "Cornerstone HQ Vault", staff.name)
+
+      # Company policy detail / compliance report
+      get "/api/v1/client/policies/#{policy_id}", headers: client_headers
+      expect(response).to have_http_status(:ok)
+      expect(response.parsed_body).to include("status_only" => true)
+      %w[summary master_copy_location published_by_name].each do |key|
+        expect(response.parsed_body.dig("policy", "latest_version")).not_to have_key(key)
+      end
+      row = response.parsed_body.fetch("acknowledgments_report").find { |r| r.fetch("employee_id") == worker_a.id }
+      expect(row).to include("status" => "acknowledged")
+      %w[paper_location recorded_by_name note].each do |key|
+        expect(row).not_to have_key(key)
+      end
+      expect(response.body).not_to include("Cornerstone HR Cabinet 4", "Private Cornerstone staff note", staff.name)
+
+      # Employee policy card
+      get "/api/v1/client/employees/#{worker_a.id}/policies", headers: client_headers
+      expect(response).to have_http_status(:ok)
+      emp_pol = response.parsed_body.fetch("policies").sole
+      expect(emp_pol).to include("status_only" => true, "writable" => false)
+      %w[summary master_copy_location published_by_name].each do |key|
+        expect(emp_pol.fetch("latest_version")).not_to have_key(key)
+      end
+      %w[paper_location recorded_by_name note].each do |key|
+        expect(emp_pol.fetch("current_acknowledgment")).not_to have_key(key)
+        expect(emp_pol.fetch("acknowledgments").sole).not_to have_key(key)
+      end
+    end
+  end
+
+  it "carries forward only acknowledgments satisfying the latest mandatory version across seeder, employee card, and company report" do
+    enable_policies!(company, client_view: true)
+
+    # Publish v1 (mandatory by default).
+    post "/api/v1/admin/policies", headers: headers(staff), as: :json, params: {
+      title: "Safety Handbook",
+      owner_party: "client",
+      audience_rule: { scope: "all_active" },
+      version_label: "v1",
+      effective_on: "2026-10-01",
+      summary: "Initial handbook",
+      master_copy_location: "Office binder"
+    }
+    expect(response).to have_http_status(:created)
+    policy_id = response.parsed_body.fetch("id")
+    v1_id = response.parsed_body.dig("latest_version", "id")
+
+    # worker_a signs v1; worker_b also signs v1.
+    [ worker_a, worker_b ].each do |emp|
+      post "/api/v1/admin/employees/#{emp.id}/policy_acknowledgments", headers: headers(staff), as: :json, params: {
+        company_policy_version_id: v1_id, acknowledged_on: "2026-10-05", paper_location: "Binder tab 1"
+      }
+      expect(response).to have_http_status(:created)
+    end
+
+    # Publish v2 (MANDATORY re-sign).
+    post "/api/v1/admin/policies/#{policy_id}/versions", headers: headers(staff), as: :json, params: {
+      version_label: "v2",
+      effective_on: "2026-11-01",
+      summary: "Major safety revision",
+      master_copy_location: "Office binder tab 2",
+      requires_reacknowledgment: true
+    }
+    expect(response).to have_http_status(:created)
+    v2_id = response.parsed_body.dig("latest_version", "id")
+
+    # worker_b signs v2; worker_a MISSES v2!
+    post "/api/v1/admin/employees/#{worker_b.id}/policy_acknowledgments", headers: headers(staff), as: :json, params: {
+      company_policy_version_id: v2_id, acknowledged_on: "2026-11-02", paper_location: "Binder tab 2"
+    }
+    expect(response).to have_http_status(:created)
+
+    # Publish v3 (NO re-sign required).
+    post "/api/v1/admin/policies/#{policy_id}/versions", headers: headers(staff), as: :json, params: {
+      version_label: "v3",
+      effective_on: "2026-11-15",
+      summary: "Minor typo fix",
+      master_copy_location: "Office binder tab 3",
+      requires_reacknowledgment: false
+    }
+    expect(response).to have_http_status(:created)
+    v3_id = response.parsed_body.dig("latest_version", "id")
+
+    # Seeder: worker_a (missed mandatory v2) gets open v3 task (old open v2 task cancelled);
+    # worker_b (signed mandatory v2) does NOT get a v3 task!
+    expect(EmployeeHrTask.find_by!(company: company, employee: worker_a, source_id: v2_id).status).to eq("cancelled")
+    expect(EmployeeHrTask.exists?(company: company, employee: worker_a, task_key: "policy_ack", source_id: v3_id, status: "open")).to be(true)
+    expect(EmployeeHrTask.exists?(company: company, employee: worker_b, task_key: "policy_ack", source_id: v3_id)).to be(false)
+
+    # Employee card: worker_a is STILL PENDING (current_acknowledgment nil, writable true); worker_b is ACKNOWLEDGED!
+    get "/api/v1/admin/employees/#{worker_a.id}/policies", headers: headers(staff)
+    expect(response).to have_http_status(:ok)
+    a_card = response.parsed_body.fetch("policies").sole
+    expect(a_card.fetch("current_acknowledgment")).to be_nil
+    expect(a_card.fetch("writable")).to be(true)
+
+    get "/api/v1/admin/employees/#{worker_b.id}/policies", headers: headers(staff)
+    expect(response).to have_http_status(:ok)
+    b_card = response.parsed_body.fetch("policies").sole
+    expect(b_card.fetch("current_acknowledgment")).to include("company_policy_version_id" => v2_id, "version_label" => "v2")
+    expect(b_card.fetch("writable")).to be(false)
+
+    # Company compliance report & counts for v3: worker_a is PENDING, worker_b is ACKNOWLEDGED!
+    get "/api/v1/admin/policies/#{policy_id}", headers: headers(staff)
+    expect(response).to have_http_status(:ok)
+    expect(response.parsed_body.dig("policy", "latest_version")).to include("acknowledged_count" => 1, "covered_count" => 2, "pending_count" => 1)
+    report = response.parsed_body.fetch("acknowledgments_report").index_by { |r| r.fetch("employee_id") }
+    expect(report.fetch(worker_a.id)).to include("status" => "pending", "acknowledged_on" => nil)
+    expect(report.fetch(worker_b.id)).to include("status" => "acknowledged", "acknowledged_on" => "2026-11-02")
+  end
 end

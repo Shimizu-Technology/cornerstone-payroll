@@ -72,6 +72,54 @@ module ModuleSwitch
       with_activation(company, key, required: false) { |activation| yield activation }
     end
 
+    # Locks a parent activation first, then any open children in ascending id
+    # order, matching #turn_off! so multi-switch readers/writers never deadlock
+    # with a concurrent parent switch-off.
+    def with_open_family(company, parent_key:, required_keys:, optional_keys: [], raise_if_off: false)
+      all_keys = (Array(required_keys) + Array(optional_keys)).uniq
+      all_keys.each do |key|
+        raise Invalid, "Unknown module key" unless KEYS.include?(key)
+        unless key == parent_key || PARENTS[key] == parent_key
+          raise Invalid, "#{key} does not belong to #{parent_key}"
+        end
+      end
+
+      CompanyModuleSwitch.transaction do
+        if company.practice_copy?
+          raise Off, "This module is off" if raise_if_off
+          next nil
+        end
+
+        parent = switches_for(company, parent_key).open.lock("FOR SHARE").first
+        unless parent
+          raise Off, "This module is off" if raise_if_off
+          next nil
+        end
+
+        child_keys = all_keys - [ parent_key ]
+        activations = { parent_key => parent }
+        if child_keys.any?
+          CompanyModuleSwitch.where(company_id: company.id, key: child_keys)
+            .open.order(:id).lock("FOR SHARE").each do |child|
+              activations[child.key] = child
+            end
+        end
+
+        missing = Array(required_keys).any? { |key| activations[key].nil? }
+        if missing
+          raise Off, "This module is off" if raise_if_off
+          next nil
+        end
+
+        yield activations
+      end
+    end
+
+    def with_open_family!(company, parent_key:, required_keys:, optional_keys: [], &block)
+      with_open_family(company, parent_key: parent_key, required_keys: required_keys,
+        optional_keys: optional_keys, raise_if_off: true, &block)
+    end
+
     def allowed?(actor, company)
       StaffRolePolicy.allowed?(actor, :manage_organization) &&
         actor.payroll_access_allowed? && actor.can_access_company?(company.id)

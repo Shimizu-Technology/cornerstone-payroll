@@ -15,6 +15,7 @@ class EmployeeCredential < ApplicationRecord
   has_one :replaced_by_credential, class_name: "EmployeeCredential", foreign_key: :replaces_credential_id,
     dependent: :restrict_with_error
   belongs_to :state_changed_by, class_name: "User", optional: true
+  belongs_to :prior_termination_event, class_name: "EmployeeStatusEvent", optional: true
 
   before_validation :normalize_fields
   before_destroy :prevent_delete
@@ -30,12 +31,18 @@ class EmployeeCredential < ApplicationRecord
   validate :state_reason_present_when_required
   validate :verification_pair_consistency
   validate :company_and_lineage_consistency
+  validate :client_document_link_immutable, on: :update
   validate :client_document_eligible
 
   scope :active_state, -> { where(state: "active") }
 
   def active?
     state == "active"
+  end
+
+  def stale_after_termination?(latest_termination_event_id)
+    active? && latest_termination_event_id.present? &&
+      (prior_termination_event_id.nil? || prior_termination_event_id < latest_termination_event_id)
   end
 
   def days_until_expiry(as_of: PayrollBusinessClock.today)
@@ -97,10 +104,22 @@ class EmployeeCredential < ApplicationRecord
       end
       errors.add(:replaces_credential, "cannot reference itself") if persisted? && replaces_credential_id == id
     end
+    if prior_termination_event
+      if prior_termination_event.company_id != company_id || prior_termination_event.employee_id != employee_id
+        errors.add(:prior_termination_event, "must belong to the same employee and company")
+      end
+    end
+  end
+
+  def client_document_link_immutable
+    return unless client_document_id_was.present? && will_save_change_to_client_document_id?
+
+    errors.add(:client_document_id, "is immutable once linked; record a new credential row for corrections")
   end
 
   def client_document_eligible
     return unless client_document_id.present?
+    return if persisted? && !will_save_change_to_client_document_id?
 
     doc = client_document
     return errors.add(:client_document, "was not found") unless doc

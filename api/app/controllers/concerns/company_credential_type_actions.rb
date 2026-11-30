@@ -32,6 +32,12 @@ module CompanyCredentialTypeActions
       .order(Arel.sql("expires_on ASC NULLS LAST"), :id)
       .to_a
 
+    latest_terms = EmployeeCredentials::Manager.latest_termination_event_ids(
+      current_company_id,
+      active_credentials.map(&:employee_id)
+    )
+    active_credentials.reject! { |cred| cred.stale_after_termination?(latest_terms[cred.employee_id]) }
+
     counts_by_type = Hash.new { |hash, key| hash[key] = { current: 0, expiring_soon: 0, expired: 0, total_active: 0 } }
     summary = { current: 0, expiring_soon: 0, expired: 0, total_active: 0 }
     credential_rows = active_credentials.map do |cred|
@@ -43,20 +49,7 @@ module CompanyCredentialTypeActions
         bucket[derived.to_sym] += 1
         summary[derived.to_sym] += 1
       end
-      {
-        id: cred.id,
-        employee_id: cred.employee_id,
-        employee_name: cred.employee.full_name,
-        employee_status: cred.employee.status,
-        company_credential_type_id: cred.company_credential_type_id,
-        credential_type_name: cred.company_credential_type.name,
-        owner_party: cred.company_credential_type.owner_party,
-        issued_on: cred.issued_on,
-        expires_on: cred.expires_on,
-        days_until_expiry: cred.days_until_expiry(as_of: today),
-        derived_status: derived,
-        verified_at: cred.verified_at
-      }
+      serialize_credential_overview_row(cred, today: today, derived: derived)
     end
 
     render json: {
@@ -92,6 +85,14 @@ module CompanyCredentialTypeActions
   end
 
   def serialize_credential_type(type, counts: nil)
+    if client_audience?
+      serialize_client_credential_type(type, counts: counts)
+    else
+      serialize_staff_credential_type(type, counts: counts)
+    end
+  end
+
+  def serialize_staff_credential_type(type, counts: nil)
     {
       id: type.id,
       name: type.name,
@@ -103,6 +104,42 @@ module CompanyCredentialTypeActions
       status: type.status,
       archived_at: type.archived_at,
       counts: counts || { current: 0, expiring_soon: 0, expired: 0, total_active: 0 }
+    }
+  end
+
+  def serialize_client_credential_type(type, counts: nil)
+    status_only = type.owner_party != "client"
+    payload = {
+      id: type.id,
+      name: type.name,
+      category: type.category,
+      owner_party: type.owner_party,
+      reminder_days: type.reminder_days,
+      status: type.status,
+      archived_at: type.archived_at,
+      counts: counts || { current: 0, expiring_soon: 0, expired: 0, total_active: 0 }
+    }
+    unless status_only
+      payload[:applies_to] = type.applies_to
+      payload[:renewal_note] = type.renewal_note
+    end
+    payload
+  end
+
+  def serialize_credential_overview_row(cred, today:, derived:)
+    {
+      id: cred.id,
+      employee_id: cred.employee_id,
+      employee_name: cred.employee.full_name,
+      employee_status: cred.employee.status,
+      company_credential_type_id: cred.company_credential_type_id,
+      credential_type_name: cred.company_credential_type.name,
+      owner_party: cred.company_credential_type.owner_party,
+      issued_on: cred.issued_on,
+      expires_on: cred.expires_on,
+      days_until_expiry: cred.days_until_expiry(as_of: today),
+      derived_status: derived,
+      verified_at: cred.verified_at
     }
   end
 end

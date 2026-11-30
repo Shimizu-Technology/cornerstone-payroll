@@ -234,13 +234,16 @@ export function CompanyPolicies() {
                             <p className="font-medium text-neutral-900">
                               Current version: {latest.version_label} · Effective {formatDate(latest.effective_on)}
                             </p>
-                            <p className="mt-1 text-neutral-700">{latest.summary}</p>
-                            <p className="mt-1 text-neutral-600">
-                              Master copy: {latest.master_copy_location}
-                              {latest.covered_count !== undefined && (
-                                <> · {latest.acknowledged_count ?? 0} of {latest.covered_count} acknowledged</>
-                              )}
-                            </p>
+                            {latest.summary && <p className="mt-1 text-neutral-700">{latest.summary}</p>}
+                            {(latest.master_copy_location || latest.covered_count !== undefined) && (
+                              <p className="mt-1 text-neutral-600">
+                                {latest.master_copy_location && <>Master copy: {latest.master_copy_location}</>}
+                                {latest.master_copy_location && latest.covered_count !== undefined && ' · '}
+                                {latest.covered_count !== undefined && (
+                                  <>{latest.acknowledged_count ?? 0} of {latest.covered_count} acknowledged</>
+                                )}
+                              </p>
+                            )}
                           </div>
                         )}
 

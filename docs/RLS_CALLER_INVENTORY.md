@@ -168,7 +168,7 @@ Paths in this table are relative to `api/app/controllers/`. The base callbacks c
 | `api/v1/{admin,client}/employee_policies_controller.rb` | Selected company from the authorized company header. |
 | `api/v1/{admin,client}/company_credential_types_controller.rb` | Selected company from the authorized company header. |
 | `api/v1/{admin,client}/employee_credentials_controller.rb` | Selected company from the authorized company header. |
-| `SeedHrTasksJob`, `RepairHrTasksJob`, `SendCredentialExpiryRemindersJob` | Company ID from the queued source. Nightly repair and credential reminders discover active switches in system scope, then visit each in company scope. |
+| `SeedHrTasksJob`, `RepairHrTasksJob`, `SendCredentialExpiryRemindersJob`, `DeactivateEmployeeCredentialsForTerminationJob` | Company ID from the queued source. Nightly repair and credential reminders discover active switches in system scope, then visit each in company scope. |
 | `api/v1/admin/company_module_switches_controller.rb` | `company` from the authorized route company. |
 | `api/v1/admin/departments_controller.rb` | `company` via base scope. |
 | `api/v1/admin/employee_bulk_imports_controller.rb` | `company` via base scope. |

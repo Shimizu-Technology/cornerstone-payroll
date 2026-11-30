@@ -30,28 +30,25 @@ module EmployeeCredentialActions
       .order(Arel.sql("CASE WHEN state = 'active' THEN 0 ELSE 1 END"), created_at: :desc, id: :desc)
       .to_a
 
+    latest_term_id = EmployeeCredentials::Manager.latest_termination_event_id(current_company_id, @credential_employee.id)
     user_ids = credentials.flat_map { |c| [ c.recorded_by_id, c.verified_by_id, c.state_changed_by_id ] }.compact.uniq
-    user_names = User.where(id: user_ids).pluck(:id, :name).to_h
+    user_names = lookup_display_names(user_ids)
 
     render json: {
       turned_off_at: state[:turned_off_at],
       active: state[:active],
       guam_today: today.iso8601,
-      credential_types: types.map do |type|
-        status_only = client_audience? && type.owner_party != "client"
-        {
-          id: type.id,
-          name: type.name,
-          category: type.category,
-          owner_party: type.owner_party,
-          reminder_days: type.reminder_days,
-          renewal_note: type.renewal_note,
-          writable: state[:active] && !Current.view_as_grant &&
-            (!client_audience? || (!current_user.client_viewer? && !status_only))
-        }
-      end,
+      credential_types: types.map { |type| serialize_credential_type_option(type, active_switch: state[:active]) },
       linkable_documents: linkable_documents_payload,
-      credentials: credentials.map { |cred| serialize_credential(cred, today: today, active_switch: state[:active], user_names: user_names) }
+      credentials: credentials.map do |cred|
+        serialize_credential(
+          cred,
+          today: today,
+          active_switch: state[:active],
+          user_names: user_names,
+          latest_termination_event_id: latest_term_id
+        )
+      end
     }
   end
 
@@ -63,7 +60,8 @@ module EmployeeCredentialActions
       client_audience: client_audience?
     ) { revalidate_credential_write! }
 
-    user_names = User.where(id: [ credential.recorded_by_id, credential.verified_by_id ].compact.uniq).pluck(:id, :name).to_h
+    user_ids = [ credential.recorded_by_id, credential.verified_by_id, credential.state_changed_by_id ].compact.uniq
+    user_names = lookup_display_names(user_ids)
     render json: serialize_credential(credential, today: PayrollBusinessClock.today, active_switch: true, user_names: user_names),
       status: :created
   end
@@ -78,7 +76,7 @@ module EmployeeCredentialActions
     ) { revalidate_credential_write! }
 
     user_ids = [ updated.recorded_by_id, updated.verified_by_id, updated.state_changed_by_id ].compact.uniq
-    user_names = User.where(id: user_ids).pluck(:id, :name).to_h
+    user_names = lookup_display_names(user_ids)
     render json: serialize_credential(updated, today: PayrollBusinessClock.today, active_switch: true, user_names: user_names)
   end
 
@@ -119,7 +117,7 @@ module EmployeeCredentialActions
   def credential_create_params
     params.permit(
       :company_credential_type_id, :issued_on, :expires_on, :identifier_last4,
-      :paper_location, :client_document_id, :replaces_credential_id, :verify, :note
+      :paper_location, :client_document_id, :replaces_credential_id, :verify, :note, :state_reason
     ).to_h.symbolize_keys
   end
 
@@ -130,13 +128,142 @@ module EmployeeCredentialActions
     ).to_h.symbolize_keys
   end
 
-  def serialize_credential(cred, today:, active_switch:, user_names:)
-    type = cred.company_credential_type
-    status_only = client_audience? && type.owner_party != "client"
-    can_write = active_switch && !Current.view_as_grant &&
-      (!client_audience? || (!current_user.client_viewer? && !status_only)) &&
-      %w[active waived].include?(cred.state)
+  def lookup_display_names(user_ids)
+    return {} if user_ids.empty?
 
+    scope = User.where(id: user_ids)
+    scope = scope.where(role: "client") if client_audience?
+    scope.pluck(:id, :name).to_h
+  end
+
+  def serialize_credential_type_option(type, active_switch:)
+    if client_audience?
+      serialize_client_credential_type_option(type, active_switch: active_switch)
+    else
+      serialize_staff_credential_type_option(type, active_switch: active_switch)
+    end
+  end
+
+  def serialize_staff_credential_type_option(type, active_switch:)
+    {
+      id: type.id,
+      name: type.name,
+      category: type.category,
+      owner_party: type.owner_party,
+      reminder_days: type.reminder_days,
+      renewal_note: type.renewal_note,
+      writable: active_switch && !Current.view_as_grant
+    }
+  end
+
+  def serialize_client_credential_type_option(type, active_switch:)
+    status_only = type.owner_party != "client"
+    payload = {
+      id: type.id,
+      name: type.name,
+      category: type.category,
+      owner_party: type.owner_party,
+      reminder_days: type.reminder_days,
+      writable: active_switch && !Current.view_as_grant && !current_user.client_viewer? && !status_only
+    }
+    payload[:renewal_note] = type.renewal_note unless status_only
+    payload
+  end
+
+  def serialize_credential(cred, today:, active_switch:, user_names:, latest_termination_event_id: nil)
+    if client_audience?
+      serialize_client_credential(
+        cred,
+        today: today,
+        active_switch: active_switch,
+        user_names: user_names,
+        latest_termination_event_id: latest_termination_event_id
+      )
+    else
+      serialize_staff_credential(
+        cred,
+        today: today,
+        active_switch: active_switch,
+        user_names: user_names,
+        latest_termination_event_id: latest_termination_event_id
+      )
+    end
+  end
+
+  def effective_credential_state(cred, today:, latest_termination_event_id:)
+    stale = cred.stale_after_termination?(latest_termination_event_id)
+    state = stale ? "inactive" : cred.state
+    derived = stale ? "inactive" : cred.derived_status(as_of: today)
+    reason = stale ? "Employee terminated" : cred.state_reason
+    days = state == "active" ? cred.days_until_expiry(as_of: today) : nil
+    [ state, derived, reason, days ]
+  end
+
+  def serialize_staff_credential(cred, today:, active_switch:, user_names:, latest_termination_event_id:)
+    type = cred.company_credential_type
+    state, derived, reason, days = effective_credential_state(cred, today: today, latest_termination_event_id: latest_termination_event_id)
+    can_write = active_switch && !Current.view_as_grant && %w[active waived].include?(state)
+
+    {
+      id: cred.id,
+      company_credential_type_id: cred.company_credential_type_id,
+      credential_type_name: type.name,
+      category: type.category,
+      owner_party: type.owner_party,
+      renewal_note: type.renewal_note,
+      issued_on: cred.issued_on,
+      expires_on: cred.expires_on,
+      days_until_expiry: days,
+      state: state,
+      derived_status: derived,
+      identifier_last4: cred.identifier_last4,
+      verified_at: cred.verified_at,
+      verified_by_name: user_names[cred.verified_by_id],
+      recorded_by_name: user_names[cred.recorded_by_id],
+      replaces_credential_id: cred.replaces_credential_id,
+      replaced_by_credential_id: cred.replaced_by_credential&.id,
+      status_only: false,
+      writable: can_write,
+      can_waive: can_write,
+      paper_location: cred.paper_location,
+      state_reason: reason,
+      state_changed_by_name: user_names[cred.state_changed_by_id],
+      state_changed_at: cred.state_changed_at,
+      note: cred.note,
+      client_document: cred.client_document && {
+        id: cred.client_document.id,
+        title: cred.client_document.title,
+        file_name: cred.client_document.file_name,
+        scan_status: cred.client_document.scan_status
+      }
+    }
+  end
+
+  def serialize_client_credential(cred, today:, active_switch:, user_names:, latest_termination_event_id:)
+    type = cred.company_credential_type
+    state, derived, reason, days = effective_credential_state(cred, today: today, latest_termination_event_id: latest_termination_event_id)
+    status_only = type.owner_party != "client"
+
+    if status_only
+      return {
+        id: cred.id,
+        company_credential_type_id: cred.company_credential_type_id,
+        credential_type_name: type.name,
+        category: type.category,
+        owner_party: type.owner_party,
+        issued_on: cred.issued_on,
+        expires_on: cred.expires_on,
+        days_until_expiry: days,
+        state: state,
+        derived_status: derived,
+        verified_at: cred.verified_at,
+        status_only: true,
+        writable: false,
+        can_waive: false
+      }
+    end
+
+    can_write = active_switch && !Current.view_as_grant && !current_user.client_viewer? && %w[active waived].include?(state)
     payload = {
       id: cred.id,
       company_credential_type_id: cred.company_credential_type_id,
@@ -146,33 +273,33 @@ module EmployeeCredentialActions
       renewal_note: type.renewal_note,
       issued_on: cred.issued_on,
       expires_on: cred.expires_on,
-      days_until_expiry: cred.days_until_expiry(as_of: today),
-      state: cred.state,
-      derived_status: cred.derived_status(as_of: today),
+      days_until_expiry: days,
+      state: state,
+      derived_status: derived,
       identifier_last4: cred.identifier_last4,
       verified_at: cred.verified_at,
       verified_by_name: user_names[cred.verified_by_id],
       recorded_by_name: user_names[cred.recorded_by_id],
       replaces_credential_id: cred.replaces_credential_id,
       replaced_by_credential_id: cred.replaced_by_credential&.id,
-      status_only: status_only,
+      status_only: false,
       writable: can_write,
-      can_waive: can_write && !client_audience?
+      can_waive: false,
+      paper_location: cred.paper_location,
+      state_reason: reason,
+      state_changed_by_name: user_names[cred.state_changed_by_id],
+      state_changed_at: cred.state_changed_at,
+      note: cred.note
     }
-    unless status_only
-      payload.merge!(
-        paper_location: cred.paper_location,
-        state_reason: cred.state_reason,
-        state_changed_by_name: user_names[cred.state_changed_by_id],
-        state_changed_at: cred.state_changed_at,
-        note: cred.note,
-        client_document: cred.client_document && {
-          id: cred.client_document.id,
-          title: cred.client_document.title,
-          file_name: cred.client_document.file_name,
-          scan_status: cred.client_document.scan_status
-        }
-      )
+
+    doc = cred.client_document
+    if doc&.visible_to_client?
+      payload[:client_document] = {
+        id: doc.id,
+        title: doc.title,
+        file_name: doc.file_name,
+        scan_status: doc.scan_status
+      }
     end
     payload
   end

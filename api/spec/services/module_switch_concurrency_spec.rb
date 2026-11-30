@@ -40,8 +40,18 @@ RSpec.describe "Module switch concurrency", :postgres_concurrency, :portal_notif
             EmployeeHrTaskEvent.where(employee_hr_task_id: task_ids).delete_all
             connection.execute("ALTER TABLE employee_hr_task_events ENABLE TRIGGER employee_hr_task_events_append_only")
             EmployeeHrTask.where(employee: @hr_employee).delete_all
-            @hr_employee.destroy!
           end
+          if EmployeeCredential.where(company: @company).exists?
+            connection.execute("ALTER TABLE employee_credentials DISABLE TRIGGER employee_credentials_history_integrity")
+            EmployeeCredential.where(company: @company).delete_all
+            connection.execute("ALTER TABLE employee_credentials ENABLE TRIGGER employee_credentials_history_integrity")
+          end
+          if CompanyCredentialType.where(company: @company).exists?
+            connection.execute("ALTER TABLE company_credential_types DISABLE TRIGGER company_credential_types_retention")
+            CompanyCredentialType.where(company: @company).delete_all
+            connection.execute("ALTER TABLE company_credential_types ENABLE TRIGGER company_credential_types_retention")
+          end
+          @hr_employee&.destroy!
           PortalNotificationEvent.where(company: @company).delete_all
           PortalNotificationRecipient.where(company: @company).delete_all
           connection.execute("ALTER TABLE company_module_switches DISABLE TRIGGER company_module_switches_close_once")
@@ -389,5 +399,82 @@ RSpec.describe "Module switch concurrency", :postgres_concurrency, :portal_notif
       commit << true
       release << true
     end
+  end
+
+  it "avoids deadlock between ReminderRunner and parent switch-off when client_view has a lower id than credentials" do
+    today = Date.new(2026, 12, 10)
+    in_company do
+      # Inverted child-id order: client_view is created BEFORE credentials (client_view.id < credentials.id).
+      @cv_switch = ModuleSwitch.turn_on!(@company, "hr.checklists.client_view", actor: @actor, expected_id: nil,
+        checks: { "staff_script" => "Passed" })
+      @cred_switch = ModuleSwitch.turn_on!(@company, "hr.credentials", actor: @actor, expected_id: nil,
+        checks: { "credential_type" => "DPHSS Health Certificate" })
+      expect(@cv_switch.id).to be < @cred_switch.id
+
+      @hr_employee = create(:employee, company: @company, department: nil, skip_initial_compensation_history: true)
+      cred_type = EmployeeCredentials::Manager.create_type!(
+        company: @company, actor: @actor, attrs: { name: "DPHSS Health Certificate", reminder_days: [ 7 ] }
+      )
+      EmployeeCredentials::Manager.record!(
+        employee: @hr_employee, actor: @actor,
+        attrs: { company_credential_type_id: cred_type.id, issued_on: today - 358, expires_on: today + 7 }
+      )
+    end
+
+    # Direction 1: ReminderRunner holds parent+child locks first; parent turn_off! waits cleanly without deadlock.
+    locked, release, closing = Array.new(3) { Queue.new }
+    allow(EmployeeCredentials::Manager).to receive(:reconcile_terminations_for_company!).and_wrap_original do |method, **kwargs|
+      locked << pg_pid
+      pop(release)
+      method.call(**kwargs)
+    end
+
+    runner = worker { EmployeeCredentials::ReminderRunner.run_for_company!(@company.id, today: today, now: now) }
+    runner_pid = pop(locked)
+    closer = worker { closing << pg_pid; turn_off }
+    wait_until_blocked(pop(closing), runner_pid)
+    release << true
+
+    expect(outcome(runner)).to include(due_count: 1, notified: true)
+    expect(outcome(closer)).not_to be_open
+    in_company do
+      expect(@cv_switch.reload).not_to be_open
+      expect(@cred_switch.reload).not_to be_open
+    end
+
+    # Direction 2: Re-open in inverted order; parent turn_off! locks parent first, ReminderRunner waits on parent and skips cleanly.
+    in_company do
+      @activation = ModuleSwitch.turn_on!(@company, key, actor: @actor, expected_id: @activation.id)
+      @cv_switch = ModuleSwitch.turn_on!(@company, "hr.checklists.client_view", actor: @actor, expected_id: @cv_switch.id,
+        checks: { "staff_script" => "Passed again" })
+      @cred_switch = ModuleSwitch.turn_on!(@company, "hr.credentials", actor: @actor, expected_id: @cred_switch.id,
+        checks: { "credential_type" => "DPHSS Health Certificate" })
+      expect(@cv_switch.id).to be < @cred_switch.id
+    end
+
+    allow(EmployeeCredentials::Manager).to receive(:reconcile_terminations_for_company!).and_call_original
+    closer_locked, release_closer, runner_started = Array.new(3) { Queue.new }
+    allow(ModuleSwitch).to receive(:close!).and_wrap_original do |method, activation, *rest|
+      if activation.id == @activation.id
+        closer_locked << pg_pid
+        pop(release_closer)
+      end
+      method.call(activation, *rest)
+    end
+
+    closer2 = worker { turn_off }
+    closer2_pid = pop(closer_locked)
+    runner2 = worker do
+      runner_started << pg_pid
+      EmployeeCredentials::ReminderRunner.run_for_company!(@company.id, today: today + 1, now: now)
+    end
+    wait_until_blocked(pop(runner_started), closer2_pid)
+    release_closer << true
+
+    expect(outcome(closer2)).not_to be_open
+    expect(outcome(runner2)).to eq(tasks_seeded: 0, due_count: 0, notified: false)
+  ensure
+    release << true
+    release_closer << true if defined?(release_closer) && release_closer
   end
 end

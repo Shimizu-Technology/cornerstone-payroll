@@ -151,4 +151,115 @@ RSpec.describe EmployeeCredentials::ReminderRunner, :portal_notifications do
     expect(PortalNotificationEvent.where(company: company, event_type: "credential_expiry_reminder_staff").count).to eq(1)
     expect(PortalNotificationEvent.where(company: other_company).count).to eq(0)
   end
+
+  it "pins client reminders to both hr.credentials and hr.checklists.client_view activations across revocation and off/on cycles" do
+    today = Date.new(2026, 12, 10)
+    cv_v1 = ModuleSwitch.turn_on!(company, "hr.checklists.client_view", actor: staff, expected_id: nil,
+      checks: { "staff_script" => "Passed" })
+    type = create_type(name: "DPHSS Health Certificate", reminder_days: [ 7 ])
+    EmployeeCredentials::Manager.record!(
+      employee: employee, actor: staff,
+      attrs: { company_credential_type_id: type.id, issued_on: today - 358, expires_on: today + 7 }
+    )
+
+    sent = []
+    allow(PortalNotifications::Transport).to receive(:deliver) do |payload, **_opts|
+      sent << payload
+      { "id" => "msg_#{sent.size}" }
+    end
+
+    # Case 1: client-view-only revocation with a pending delivery -> staff sends, client skipped as module_switched_off.
+    with_portal_email do
+      run_time = Time.use_zone(PayrollBusinessClock::TIME_ZONE) { Time.zone.local(2026, 12, 10, 3, 45) }
+      described_class.run_for_company!(company.id, today: today, now: run_time)
+      client_event = PortalNotificationEvent.find_by!(company: company, event_type: "credential_expiry_reminder_client")
+      expect(client_event.metadata["client_view_module_switch_id"]).to eq(cv_v1.id)
+
+      ModuleSwitch.turn_off!(company, "hr.checklists.client_view", actor: staff, expected_id: cv_v1.id, reason: "Pause client view")
+
+      dispatch_time = Time.use_zone(PayrollBusinessClock::TIME_ZONE) { Time.zone.local(2026, 12, 10, 7, 5) }
+      PortalNotifications::Dispatcher.run!(now: dispatch_time, company_id: company.id)
+      expect(sent.map { |p| p[:to] }).to eq([ staff.email ])
+      expect(client_event.deliveries.reload.pluck(:status, :skip_reason)).to eq([ [ "skipped", "module_switched_off" ] ])
+    end
+
+    # Case 2: client-view off/on with a pending delivery -> old activation is closed, so NO send under new activation!
+    sent.clear
+    cv_v2 = ModuleSwitch.turn_on!(company, "hr.checklists.client_view", actor: staff, expected_id: cv_v1.id,
+      checks: { "staff_script" => "Re-enabled" })
+    next_day = today + 1
+    EmployeeCredentials::Manager.record!(
+      employee: create(:employee, company: company, first_name: "Second", last_name: "Worker"), actor: staff,
+      attrs: { company_credential_type_id: type.id, issued_on: next_day - 358, expires_on: next_day + 7 }
+    )
+
+    with_portal_email do
+      run_time = Time.use_zone(PayrollBusinessClock::TIME_ZONE) { Time.zone.local(2026, 12, 11, 3, 45) }
+      described_class.run_for_company!(company.id, today: next_day, now: run_time)
+      pending_client_event = PortalNotificationEvent
+        .where(company: company, event_type: "credential_expiry_reminder_client")
+        .order(:id).last
+      expect(pending_client_event.metadata["client_view_module_switch_id"]).to eq(cv_v2.id)
+
+      # Toggle client_view OFF and immediately back ON before dispatch -> new activation cv_v3 != cv_v2.
+      ModuleSwitch.turn_off!(company, "hr.checklists.client_view", actor: staff, expected_id: cv_v2.id, reason: "Reset")
+      cv_v3 = ModuleSwitch.turn_on!(company, "hr.checklists.client_view", actor: staff, expected_id: cv_v2.id,
+        checks: { "staff_script" => "Restarted" })
+      expect(cv_v3.id).not_to eq(cv_v2.id)
+
+      dispatch_time = Time.use_zone(PayrollBusinessClock::TIME_ZONE) { Time.zone.local(2026, 12, 11, 7, 5) }
+      PortalNotifications::Dispatcher.run!(now: dispatch_time, company_id: company.id)
+      expect(sent.map { |p| p[:to] }).to eq([ staff.email ])
+      expect(pending_client_event.deliveries.reload.pluck(:status, :skip_reason)).to eq([ [ "skipped", "module_switched_off" ] ])
+    end
+  end
+
+  it "tracks overdue reminder suppression per audience and per delivery state so a skipped first digest does not permanently suppress" do
+    today = Date.new(2026, 12, 15)
+    type = create_type(name: "DPHSS Health Certificate", reminder_days: [ 30, 7, 0 ])
+    EmployeeCredentials::Manager.record!(
+      employee: employee, actor: staff,
+      attrs: { company_credential_type_id: type.id, issued_on: Date.new(2025, 12, 1), expires_on: today - 3 }
+    )
+
+    sent = []
+    allow(PortalNotifications::Transport).to receive(:deliver) do |payload, **_opts|
+      sent << payload
+      { "id" => "msg_#{sent.size}" }
+    end
+
+    # Day 1: email delivery is OFF -> staff digest is recorded with skipped delivery -> must NOT permanently suppress!
+    day1_run = Time.use_zone(PayrollBusinessClock::TIME_ZONE) { Time.zone.local(2026, 12, 15, 3, 45) }
+    described_class.run_for_company!(company.id, today: today, now: day1_run)
+    day1_event = PortalNotificationEvent.find_by!(company: company, event_type: "credential_expiry_reminder_staff")
+    expect(day1_event.deliveries.pluck(:status)).to eq([ "skipped" ])
+
+    # Day 2: email delivery enabled, client_view still OFF -> staff IS notified now and sent!
+    with_portal_email do
+      day2 = today + 1
+      day2_run = Time.use_zone(PayrollBusinessClock::TIME_ZONE) { Time.zone.local(2026, 12, 16, 3, 45) }
+      expect(described_class.run_for_company!(company.id, today: day2, now: day2_run)[:notified]).to be(true)
+      day2_dispatch = Time.use_zone(PayrollBusinessClock::TIME_ZONE) { Time.zone.local(2026, 12, 16, 7, 5) }
+      PortalNotifications::Dispatcher.run!(now: day2_dispatch, company_id: company.id)
+      expect(sent.map { |p| p[:to] }).to eq([ staff.email ])
+    end
+
+    # Day 3: turn ON client_view -> staff is already sent (suppressed), client has NOT been notified yet -> client gets its one overdue digest!
+    sent.clear
+    ModuleSwitch.turn_on!(company, "hr.checklists.client_view", actor: staff, expected_id: nil,
+      checks: { "staff_script" => "Passed" })
+    with_portal_email do
+      day3 = today + 2
+      day3_run = Time.use_zone(PayrollBusinessClock::TIME_ZONE) { Time.zone.local(2026, 12, 17, 3, 45) }
+      expect(described_class.run_for_company!(company.id, today: day3, now: day3_run)[:notified]).to be(true)
+      day3_dispatch = Time.use_zone(PayrollBusinessClock::TIME_ZONE) { Time.zone.local(2026, 12, 17, 7, 5) }
+      PortalNotifications::Dispatcher.run!(now: day3_dispatch, company_id: company.id)
+      expect(sent.map { |p| p[:to] }).to eq([ client_manager.email ])
+
+      # Day 4: both audiences now have sent deliveries -> neither is spammed again.
+      day4 = today + 3
+      day4_run = Time.use_zone(PayrollBusinessClock::TIME_ZONE) { Time.zone.local(2026, 12, 18, 3, 45) }
+      expect(described_class.run_for_company!(company.id, today: day4, now: day4_run)[:notified]).to be(false)
+    end
+  end
 end

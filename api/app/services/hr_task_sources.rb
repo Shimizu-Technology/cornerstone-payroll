@@ -8,10 +8,20 @@ module HrTaskSources
     return if Current.view_as_grant || source.company.practice_copy?
 
     scoped(source.company_id) do
-      switch = CompanyModuleSwitch.open.find_by(company_id: source.company_id, key: KEY)
+      switches = CompanyModuleSwitch.open
+        .where(company_id: source.company_id, key: [ KEY, CompanyPolicies::TaskSeeder::KEY ])
+        .index_by(&:key)
+      switch = switches[KEY]
       next unless switch && in_window?(source, switch)
 
-      SeedHrTasksJob.perform_later(source.company_id, switch.id, source_type, source.id)
+      policies_switch = switches[CompanyPolicies::TaskSeeder::KEY]
+      policies_switch_id = policies_switch && in_window?(source, policies_switch) ? policies_switch.id : nil
+
+      if policies_switch_id
+        SeedHrTasksJob.perform_later(source.company_id, switch.id, source_type, source.id, policies_switch_id)
+      else
+        SeedHrTasksJob.perform_later(source.company_id, switch.id, source_type, source.id)
+      end
     end
   rescue StandardError => error
     Rails.logger.error("[HR task enqueue] #{source_type}=#{source.id} error=#{error.class}")
@@ -29,27 +39,36 @@ module HrTaskSources
     TenantScope.with_company(company_id, &block)
   end
 
-  def seed(company_id, switch_id, type, source_id)
+  def seed(company_id, switch_id, type, source_id, policies_switch_id: nil)
     EmployeeHrTask.transaction do
       company = Company.lock("FOR KEY SHARE").find_by(id: company_id)
       next unless company
 
-      ModuleSwitch.with_open_or_skip(company, KEY) do |switch|
+      optional = policies_switch_id ? [ CompanyPolicies::TaskSeeder::KEY ] : []
+      ModuleSwitch.with_open_family(company, parent_key: KEY, required_keys: [ KEY ], optional_keys: optional) do |switches|
+        switch = switches.fetch(KEY)
         next unless switch.id == switch_id
 
         source = source_scopes(company_id).fetch(type).find_by(id: source_id)
         next unless source && in_window?(source, switch)
 
         employee = type == "employee_created" ? source : source.employee
-        seed_tasks(employee, type, source, switch)
+        policies_switch = switches[CompanyPolicies::TaskSeeder::KEY]
+        verified_policies_switch = if policies_switch_id && policies_switch&.id == policies_switch_id &&
+            in_window?(source, policies_switch)
+          policies_switch
+        end
+        seed_tasks(employee, type, source, switch, policies_switch: verified_policies_switch)
       end
     end
   end
 
-  def seed_tasks(employee, type, source, switch)
+  def seed_tasks(employee, type, source, switch, policies_switch: nil)
     HrTaskWriter.seed!(employee: employee, task_key: "onboarding_paperwork",
       source_type: type, source_id: source.id, module_switch_id: switch.id)
-    CompanyPolicies::TaskSeeder.seed_for_employee!(employee)
+    if policies_switch
+      CompanyPolicies::TaskSeeder.seed_for_employee!(employee, switch: policies_switch, source: source)
+    end
   end
 
   def source_scopes(company_id)

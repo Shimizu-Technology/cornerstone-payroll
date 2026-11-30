@@ -78,16 +78,20 @@ module EmployeeCredentials
         Current.prevent_view_as_side_effects!
         EmployeeCredential.transaction do
           company = Company.lock.find(employee.company_id)
+          employee = Employee.where(company_id: company.id).lock.find(employee.id)
           revalidate&.call
-          ModuleSwitch.with_open!(company, KEY) do |switch|
-            if client_audience
-              ModuleSwitch.with_open!(company, "hr.checklists.client_view") { }
-            end
+          required_keys = client_audience ? [ KEY, "hr.checklists.client_view" ] : [ KEY ]
+          ModuleSwitch.with_open_family!(company, parent_key: "hr.checklists", required_keys: required_keys) do |switches|
+            switch = switches.fetch(KEY)
             credential_type = CompanyCredentialType.where(company_id: company.id).find(attrs[:company_credential_type_id])
             raise Invalid, "This credential type is archived" unless credential_type.active?
             if client_audience && credential_type.owner_party != "client"
               raise Forbidden, "Only Cornerstone can record this credential type"
             end
+
+            reconcile_terminations_for_employee!(company: company, employee: employee, switch: switch, actor: actor)
+            latest_term_id = latest_termination_event_id(company.id, employee.id)
+            terminated_employee = employee.status == "terminated"
 
             document = resolve_client_document!(company: company, employee: employee,
               document_id: attrs[:client_document_id], client_audience: client_audience)
@@ -114,12 +118,13 @@ module EmployeeCredentials
               end
 
               prior.update!(state: "replaced", state_changed_by: actor, state_changed_at: Time.current)
-            elsif existing_active
+            elsif existing_active && !terminated_employee
               raise Conflict, "An active credential already exists for this type. Renew it to keep history."
             end
 
             verify = ActiveModel::Type::Boolean.new.cast(attrs[:verify])
             now = Time.current
+            credential_state = terminated_employee ? "inactive" : "active"
             credential = EmployeeCredential.create!(
               company: company,
               employee: employee,
@@ -134,7 +139,11 @@ module EmployeeCredentials
               verified_at: verify ? now : nil,
               recorded_by: actor,
               replaces_credential: prior,
-              state: "active",
+              prior_termination_event_id: latest_term_id,
+              state: credential_state,
+              state_reason: terminated_employee ? (attrs[:state_reason].presence || "Employee terminated") : nil,
+              state_changed_by: terminated_employee ? actor : nil,
+              state_changed_at: terminated_employee ? now : nil,
               note: attrs[:note]
             )
 
@@ -147,7 +156,7 @@ module EmployeeCredentials
               record: credential, metadata: {
                 credential_id: credential.id, employee_id: employee.id,
                 credential_type_id: credential_type.id, replaces_credential_id: prior&.id,
-                module_switch_id: switch.id
+                state: credential.state, module_switch_id: switch.id
               }.compact)
             credential
           end
@@ -162,11 +171,12 @@ module EmployeeCredentials
         Current.prevent_view_as_side_effects!
         EmployeeCredential.transaction do
           company = Company.lock.find(credential.company_id)
+          employee = Employee.where(company_id: company.id).lock.find(credential.employee_id)
           revalidate&.call
-          ModuleSwitch.with_open!(company, KEY) do |switch|
-            if client_audience
-              ModuleSwitch.with_open!(company, "hr.checklists.client_view") { }
-            end
+          required_keys = client_audience ? [ KEY, "hr.checklists.client_view" ] : [ KEY ]
+          ModuleSwitch.with_open_family!(company, parent_key: "hr.checklists", required_keys: required_keys) do |switches|
+            switch = switches.fetch(KEY)
+            reconcile_terminations_for_employee!(company: company, employee: employee, switch: switch, actor: actor)
             credential.lock!
             if client_audience && credential.company_credential_type.owner_party != "client"
               raise Forbidden, "Only Cornerstone can update this credential"
@@ -180,12 +190,23 @@ module EmployeeCredentials
             updates[:paper_location] = attrs[:paper_location] if attrs.key?(:paper_location)
             updates[:note] = attrs[:note] if attrs.key?(:note)
             if attrs.key?(:client_document_id)
-              updates[:client_document] = resolve_client_document!(
-                company: company,
-                employee: credential.employee,
-                document_id: attrs[:client_document_id],
-                client_audience: client_audience
-              )
+              raw_doc_id = attrs[:client_document_id]
+              requested_doc_id = (raw_doc_id.nil? || (raw_doc_id.is_a?(String) && raw_doc_id.strip.empty?)) ? nil : raw_doc_id.to_i
+              if credential.client_document_id.present?
+                if requested_doc_id != credential.client_document_id
+                  raise Invalid, "Linked document is immutable once attached; record a new credential row for corrections"
+                end
+              elsif requested_doc_id.present?
+                if %w[replaced inactive].include?(credential.state)
+                  raise Conflict, "This credential is already #{credential.state} and cannot link a document."
+                end
+                updates[:client_document] = resolve_client_document!(
+                  company: company,
+                  employee: employee,
+                  document_id: requested_doc_id,
+                  client_audience: client_audience
+                )
+              end
             end
             if ActiveModel::Type::Boolean.new.cast(attrs[:verify]) && credential.verified_at.nil?
               updates[:verified_by] = actor
@@ -211,7 +232,7 @@ module EmployeeCredentials
 
             if %w[waived inactive].include?(updates[:state])
               task_status = updates[:state] == "waived" ? "waived" : "cancelled"
-              close_renewal_task!(company: company, employee: credential.employee, credential: credential,
+              close_renewal_task!(company: company, employee: employee, credential: credential,
                 switch: switch, actor: actor, status: task_status,
                 note: "Credential marked #{updates[:state]}: #{credential.state_reason}")
             end
@@ -226,41 +247,126 @@ module EmployeeCredentials
         raise Invalid, error.record.errors.full_messages.to_sentence
       end
 
-      def deactivate_for_termination!(employee, actor: nil)
-        return 0 if Current.view_as_grant || employee.nil?
+      def deactivate_for_termination_event!(company_id:, module_switch_id:, status_event_id: nil)
+        return 0 if Current.view_as_grant
 
-        now = Time.current
-        deactivated = []
-        EmployeeCredential.where(company_id: employee.company_id, employee_id: employee.id, state: "active").lock.find_each do |credential|
-          credential.update!(
-            state: "inactive",
-            state_reason: "Employee terminated",
-            state_changed_by: actor,
-            state_changed_at: now
-          )
-          deactivated << credential
-        end
-        return 0 if deactivated.empty?
+        EmployeeCredential.transaction do
+          company = Company.lock("FOR KEY SHARE").find_by(id: company_id)
+          next 0 unless company && !company.practice_copy?
 
-        unless employee.company.practice_copy?
-          ModuleSwitch.with_open_or_skip(employee.company, KEY) do |switch|
-            deactivated.each do |credential|
-              close_renewal_task!(
-                company: employee.company,
+          ModuleSwitch.with_open_family(company, parent_key: "hr.checklists", required_keys: [ KEY ]) do |switches|
+            switch = switches.fetch(KEY)
+            next 0 unless switch.id == module_switch_id
+
+            if status_event_id.present?
+              event = EmployeeStatusEvent.where(company_id: company.id, event_type: "terminated").find_by(id: status_event_id)
+              next 0 unless event
+
+              employee = Employee.where(company_id: company.id).lock.find_by(id: event.employee_id)
+              next 0 unless employee
+
+              deactivate_pre_termination_credentials!(
+                company: company,
                 employee: employee,
-                credential: credential,
+                termination_event_id: event.id,
                 switch: switch,
-                actor: actor,
-                status: "cancelled",
-                note: "Employee terminated; credential reminders stopped"
+                actor: event.actor
               )
+            else
+              reconcile_terminations_for_company!(company: company, switch: switch)
             end
-          end
+          end || 0
         end
-        deactivated.size
+      end
+
+      def reconcile_terminations_for_company!(company:, switch:)
+        return 0 if Current.view_as_grant || company.nil? || company.practice_copy?
+
+        terminated_employee_ids = EmployeeStatusEvent
+          .where(company_id: company.id, event_type: "terminated")
+          .distinct.pluck(:employee_id)
+        return 0 if terminated_employee_ids.empty?
+
+        candidate_ids = EmployeeCredential
+          .where(company_id: company.id, employee_id: terminated_employee_ids, state: "active")
+          .distinct.order(:employee_id).pluck(:employee_id)
+        return 0 if candidate_ids.empty?
+
+        candidate_ids.sum do |employee_id|
+          employee = Employee.where(company_id: company.id).lock.find_by(id: employee_id)
+          next 0 unless employee
+
+          reconcile_terminations_for_employee!(company: company, employee: employee, switch: switch)
+        end
+      end
+
+      def reconcile_terminations_for_employee!(company:, employee:, switch:, actor: nil)
+        return 0 if Current.view_as_grant || employee.nil? || company.nil? || company.practice_copy?
+
+        latest_term = EmployeeStatusEvent
+          .where(company_id: company.id, employee_id: employee.id, event_type: "terminated")
+          .order(id: :desc).first
+        return 0 unless latest_term
+
+        deactivate_pre_termination_credentials!(
+          company: company,
+          employee: employee,
+          termination_event_id: latest_term.id,
+          switch: switch,
+          actor: latest_term.actor || actor
+        )
+      end
+
+      def latest_termination_event_id(company_id, employee_id)
+        EmployeeStatusEvent
+          .where(company_id: company_id, employee_id: employee_id, event_type: "terminated")
+          .maximum(:id)
+      end
+
+      def latest_termination_event_ids(company_id, employee_ids)
+        ids = Array(employee_ids).compact.uniq
+        return {} if ids.empty?
+
+        EmployeeStatusEvent
+          .where(company_id: company_id, employee_id: ids, event_type: "terminated")
+          .group(:employee_id)
+          .maximum(:id)
       end
 
       private
+
+      def deactivate_pre_termination_credentials!(company:, employee:, termination_event_id:, switch:, actor:)
+        now = Time.current
+        deactivated = []
+        EmployeeCredential
+          .where(company_id: company.id, employee_id: employee.id, state: "active")
+          .where("prior_termination_event_id IS NULL OR prior_termination_event_id < ?", termination_event_id)
+          .order(:id).lock.each do |credential|
+            # Targeted update avoids revalidating archived or scanner-blocked linked documents.
+            credential.update_columns(
+              state: "inactive",
+              state_reason: "Employee terminated",
+              state_changed_by_id: actor&.id,
+              state_changed_at: now,
+              updated_at: now
+            )
+            deactivated << credential
+          end
+        return 0 if deactivated.empty?
+
+        deactivated.each do |credential|
+          close_renewal_task!(
+            company: company,
+            employee: employee,
+            credential: credential,
+            switch: switch,
+            actor: actor,
+            status: "cancelled",
+            note: "Employee terminated; credential reminders stopped"
+          )
+        end
+        deactivated.size
+      end
 
       def parse_date!(raw, label)
         return raw if raw.is_a?(Date)
@@ -280,14 +386,13 @@ module EmployeeCredentials
       def resolve_client_document!(company:, employee:, document_id:, client_audience:)
         return nil if document_id.nil? || (document_id.is_a?(String) && document_id.strip.empty?)
 
-        doc = ClientDocument.where(company_id: company.id).find_by(id: document_id)
+        scope = ClientDocument.where(company_id: company.id)
+        scope = scope.client_visible if client_audience
+        doc = scope.find_by(id: document_id)
         raise Invalid, "Linked document was not found for this company" unless doc
         raise Invalid, "Archived documents cannot be linked" if doc.archived?
         if doc.employee_id.present? && doc.employee_id != employee.id
           raise Invalid, "Linked document belongs to another employee"
-        end
-        if client_audience && !doc.visible_to_client?
-          raise Invalid, "Linked document is not available in the client portal"
         end
 
         ClientDocumentScanner.ensure_allowed!(doc, purpose: :download)

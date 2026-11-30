@@ -147,7 +147,7 @@ module PortalNotifications
         end
         if event.event_type == "credential_expiry_reminder_client"
           return subject.is_a?(Company) && subject.id == event.company_id &&
-            CompanyModuleSwitch.open.exists?(company_id: event.company_id, key: "hr.checklists.client_view")
+            event.module_switch_id.present? && event.metadata["client_view_module_switch_id"].to_i.positive?
         end
 
         case subject

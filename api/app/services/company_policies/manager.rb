@@ -111,7 +111,7 @@ module CompanyPolicies
               requires_reacknowledgment: requires_reack
             )
 
-            if requires_reack && prior_version_ids.any?
+            if prior_version_ids.any?
               cancel_superseded_open_tasks!(company: company, prior_version_ids: prior_version_ids,
                 new_version: version, switch: switch, actor: actor)
             end
@@ -133,10 +133,9 @@ module CompanyPolicies
         PolicyAcknowledgment.transaction do
           company = Company.lock.find(employee.company_id)
           revalidate&.call
-          ModuleSwitch.with_open!(company, KEY) do |switch|
-            if client_audience
-              ModuleSwitch.with_open!(company, "hr.checklists.client_view") { }
-            end
+          required_keys = client_audience ? [ KEY, "hr.checklists.client_view" ] : [ KEY ]
+          ModuleSwitch.with_open_family!(company, parent_key: "hr.checklists", required_keys: required_keys) do |switches|
+            switch = switches.fetch(KEY)
             version = CompanyPolicyVersion.where(company_id: company.id).includes(:company_policy).find(version_id)
             policy = version.company_policy
             raise Invalid, "This policy is archived and no longer accepts acknowledgments" unless policy.active?

@@ -28,8 +28,8 @@ module Api
 
           versions = updated.versions.to_a
           names = User.where(id: versions.map(&:published_by_id).uniq).pluck(:id, :name).to_h
-          ack_counts = versions.any? ? PolicyAcknowledgment.where(company_id: current_company_id, company_policy_version_id: versions.map(&:id)).group(:company_policy_version_id).count : {}
-          render json: serialize_policy(updated, names: names, ack_counts: ack_counts)
+          acks_by_version = load_acked_employee_ids_by_version(versions.map(&:id))
+          render json: serialize_policy(updated, names: names, acks_by_version: acks_by_version)
         end
 
         def publish_version
@@ -43,8 +43,8 @@ module Api
           policy.reload
           versions = policy.versions.to_a
           names = User.where(id: versions.map(&:published_by_id).uniq).pluck(:id, :name).to_h
-          ack_counts = PolicyAcknowledgment.where(company_id: current_company_id, company_policy_version_id: versions.map(&:id)).group(:company_policy_version_id).count
-          render json: serialize_policy(policy, names: names, ack_counts: ack_counts), status: :created
+          acks_by_version = load_acked_employee_ids_by_version(versions.map(&:id))
+          render json: serialize_policy(policy, names: names, acks_by_version: acks_by_version), status: :created
         end
 
         private
