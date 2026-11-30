@@ -183,6 +183,7 @@ class PayrollReadinessPolicy
       end
 
       items = scope.includes(
+        :time_tracking_entry_allocations,
         :correction_for_payroll_item,
         :financial_correction_origin_item,
         employee: [
@@ -204,7 +205,7 @@ class PayrollReadinessPolicy
         snapshot = item.calculation_context_snapshot.to_h
         recorded_fingerprint = snapshot["paycheck_input_fingerprint"]
         scoped = fingerprint_scoped?(employee: employee, pay_period: pay_period, client_managed: client_managed)
-        compensation_changed = PayrollCompensationImpact.recalculation_required?(item)
+        compensation_changed = PayrollCompensationImpact.recalculation_required?(item) && PayrollCompensationImpact.applies_to?(item)
         next unless scoped || recorded_fingerprint.present? || compensation_changed
         next if verified_correction_paycheck?(pay_period: pay_period, employee: employee, payroll_item: item)
 
@@ -258,8 +259,7 @@ class PayrollReadinessPolicy
     end
 
     def stale_item_rates?(item:, employee:, pay_period:, snapshot: {})
-      return false if item.timekeeping_source == "correction_reference"
-      return false if PayrollWageRateInput.source_locked?(item)
+      return false unless PayrollCompensationImpact.applies_to?(item)
 
       compensation = employee.payroll_compensation_on(pay_period.end_date)
       return true if item.employment_type.present? && item.employment_type != compensation.employment_type

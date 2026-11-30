@@ -287,6 +287,56 @@ RSpec.describe "Effective-dated pay changes through the admin employee API", typ
       expect(period.payroll_items.sole).to have_attributes(pay_rate: 16, gross_pay: 128)
       expect(response.parsed_body.dig("pay_period", "stale_calculation_employees")).to be_empty
     end
+    [
+      { description: "a switch to salary", legacy_hours: 2, salary: true, gross: 900 },
+      { description: "an empty legacy job", legacy_hours: 0, salary: false, gross: 128 },
+      { description: "a legacy job with paid hours", legacy_hours: 2, salary: false, gross: 272 }
+    ].each do |scenario|
+      it "recalculates and commits after #{scenario.fetch(:description)}" do
+        item = period.payroll_items.sole
+        legacy_hours = scenario.fetch(:legacy_hours)
+        item.wage_rate_hours = [
+          { label: "Regular", employee_wage_rate_id: rate.id, rate: 15, regular_hours: 8, is_primary: true },
+          { label: "Old job", rate: 12, regular_hours: legacy_hours, overtime_hours: legacy_hours,
+            holiday_hours: legacy_hours, pto_hours: legacy_hours, active: false }
+        ]
+        item.calculate!
+
+        fields = scenario.fetch(:salary) ? { employment_type: "salary", salary_type: "per_period", pay_rate: 900 } : raise_fields
+        update_pay(**fields, compensation_effective_on: "2026-11-16", compensation_acknowledged_payroll_ids: [])
+        expect(response).to have_http_status(:ok), response.body
+        expect(PayrollCompensationImpact.recalculation_required?(item.reload)).to be(true)
+
+        post "/api/v1/admin/pay_periods/#{period.id}/approve", as: :json
+        expect(response).to have_http_status(:unprocessable_content)
+        expect(response.parsed_body.fetch("error")).to include("Recalculate")
+
+        params = { employee_ids: [ employee.id ] }
+        if !scenario.fetch(:salary) && legacy_hours.positive?
+          params[:hours] = { employee.id.to_s => { wage_rates: item.wage_rate_hours } }
+        end
+        post "/api/v1/admin/pay_periods/#{period.id}/run_payroll", params: params, as: :json
+        expect(response).to have_http_status(:ok), response.body
+        expect(response.parsed_body.dig("results", "errors")).to be_empty, response.body
+        expect(PayrollCompensationImpact.recalculation_required?(item.reload)).to be(false)
+        if scenario.fetch(:salary)
+          expect(item.wage_rate_hours).to be_empty
+          expect(item).to have_attributes(employment_type: "salary", pay_rate: 900)
+        else
+          expect(item.wage_rate_hours).to contain_exactly(include("employee_wage_rate_id" => rate.id, "rate" => 16,
+            "regular_hours" => 8 + legacy_hours, "overtime_hours" => legacy_hours,
+            "holiday_hours" => legacy_hours, "pto_hours" => legacy_hours))
+        end
+
+        post "/api/v1/admin/pay_periods/#{period.id}/approve", as: :json
+        expect(response).to have_http_status(:ok), response.body
+        post "/api/v1/admin/pay_periods/#{period.id}/commit", as: :json
+        expect(response).to have_http_status(:ok), response.body
+        expect(period.reload.status).to eq("committed")
+        expect(item.reload.gross_pay).to eq(scenario.fetch(:gross))
+      end
+    end
+
     %w[refresh_setup run_payroll].each do |action|
       it "blocks approval and commit after a draft raise and #{action} until that employee is recalculated" do
         period.update!(status: "draft")

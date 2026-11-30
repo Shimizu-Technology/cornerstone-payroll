@@ -829,13 +829,11 @@ class PayrollItem < ApplicationRecord
       end
 
       synchronize_mosa_reviewed_hours!
-      # Archived and unlinked buckets can retain their saved rates even on
-      # a regular recalculation. Preserve an existing hold for those items.
       if PayrollCompensationImpact.recalculation_required?(self)
-        rate_hours = wage_rate_hours
         preserve_entered_pay_rates ||= timekeeping_source == "correction_reference" ||
-          (rate_hours.present? && (PayrollWageRateInput.source_locked?(self) ||
-            rate_hours.any? { |entry| entry["employee_wage_rate_id"].blank? }))
+          (PayrollCompensationImpact.applies_to?(self) &&
+            employee.payroll_compensation_on(calculation_period.end_date).hourly_pay_basis? &&
+            PayrollWageRateInput.unpriced_legacy_hours?(self))
       end
       calculator = PayrollCalculator.for(
         employee,

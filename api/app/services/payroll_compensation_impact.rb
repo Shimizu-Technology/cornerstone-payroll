@@ -28,6 +28,11 @@ class PayrollCompensationImpact
     }
   end
 
+  # Corrections and finalized imports use source pricing instead of employee setup.
+  def self.applies_to?(item)
+    item.timekeeping_source != "correction_reference" && !PayrollWageRateInput.source_locked?(item)
+  end
+
   def self.recalculation_required?(item)
     item.calculation_context_snapshot.to_h[RECALCULATION_KEY] == true
   end
@@ -53,7 +58,7 @@ class PayrollCompensationImpact
     end
 
     end_date = period.end_date
-    stale = recalculation_required?(item)
+    stale = recalculation_required?(item) && applies_to?(item)
     reviewable = employee && period.status.in?(%w[draft calculated approved])
     rate = employee.default_payroll_rate_on(end_date) if reviewable
     basis = if stale || !reviewable || item.timekeeping_source == "correction_reference"
@@ -105,7 +110,7 @@ class PayrollCompensationImpact
         status: OPEN_STATUSES, run_purpose: EmployeeCompensationChangeService::LOCKING_RUN_PURPOSES, correction_status: nil,
         end_date: effective_on..
       }).merge(periods).includes(:pay_period, :time_tracking_entry_allocations).to_a
-      .reject { |item| item.timekeeping_source == "correction_reference" || PayrollWageRateInput.source_locked?(item) }
+      .select { |item| self.class.applies_to?(item) }
     @before = @items.to_h { |item| [ item.id, setup(item.pay_period.end_date) ] }
   end
 

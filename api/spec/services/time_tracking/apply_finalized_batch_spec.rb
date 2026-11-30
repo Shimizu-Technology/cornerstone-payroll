@@ -140,7 +140,14 @@ RSpec.describe TimeTracking::ApplyImportService, "finalized AIRE batches" do
       start_date: "2026-09-01", end_date: "2026-09-15", pay_date: "2026-09-18")
     preview_date = Date.new(2026, 8, 28)
     allow(PayrollBusinessClock).to receive(:today).and_return(preview_date)
+    item = create(:payroll_item, pay_period: later, company: company, employee: pilot, pay_rate: 30, hours_worked: 8)
+    item.calculate!
+    later.update!(status: "calculated")
     change_wage_rate!(rate, effective_on: later.start_date, rate: 34)
+    expect(PayrollCompensationImpact.recalculation_required?(item.reload)).to be(true)
+    expect { PayPeriodLifecycleService.new(pay_period: later, actor: actor).approve! }
+      .to raise_error(PayPeriodLifecycleService::InvalidTransitionError, /Recalculate/)
+
     confirm_mapping!(company: company, source: source, employee: pilot)
     TimeTrackingEarningChoice.create!(time_tracking_source: source, employee: pilot, employee_wage_rate: rate,
       reviewed_by: actor, source_category_key: "solo",
@@ -171,6 +178,14 @@ RSpec.describe TimeTracking::ApplyImportService, "finalized AIRE batches" do
         source_kind: "current", employee_wage_rate_id: rate.id }
     ] } ]
     expect(described_class.new(import: future_import, mappings: selected_future, applied_by: actor).call.fetch(:errors)).to be_empty
+    expect(PayrollWageRateInput.source_locked?(item.reload)).to be(true)
+    expect(PayrollCompensationImpact.recalculation_required?(item)).to be(false)
+
+    # Older source-locked rows can still carry the flag. Readiness uses the
+    # same exemption even before their next calculation refreshes the snapshot.
+    snapshot = item.calculation_context_snapshot
+    item.update!(calculation_context_snapshot: snapshot.merge(PayrollCompensationImpact::RECALCULATION_KEY => true))
+    expect(PayrollReadinessPolicy.stale_calculation_employees_for(later.reload)).to be_empty
 
     SyncEffectiveCompensationJob.perform_now(as_of: later.start_date)
     expect(rate.reload.rate).to eq(34)

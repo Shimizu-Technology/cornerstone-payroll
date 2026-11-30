@@ -580,6 +580,11 @@ module Api
               # Calculate payroll
               PayrollItem.transaction(requires_new: true) do
                 unless @preserve_entered_pay_rates || payroll_item.timekeeping_source == "correction_reference"
+                  if !preserve_correction_rate && PayrollCompensationImpact.applies_to?(payroll_item) &&
+                      PayrollCompensationImpact.recalculation_required?(payroll_item) &&
+                      employee.payroll_compensation_on(@pay_period.end_date).hourly_pay_basis?
+                    PayrollWageRateInput.reprice_legacy_hours!(payroll_item)
+                  end
                   PayrollTimeAllocationService.call!(payroll_item: payroll_item)
                 end
                 payroll_item.calculate!(
@@ -1866,10 +1871,15 @@ module Api
 
         # Open payroll pays the rate in effect on the pay period end date (M3-4).
         def sync_pay_rate_from_employee(payroll_item, employee)
-          return if payroll_item.timekeeping_source == "correction_reference"
-          if employee.payroll_compensation_on(@pay_period.end_date).hourly_pay_basis? && payroll_item.wage_rate_hours.present?
-            PayrollWageRateInput.reprice_saved!(payroll_item)
-            return
+          return unless PayrollCompensationImpact.applies_to?(payroll_item)
+
+          if employee.payroll_compensation_on(@pay_period.end_date).hourly_pay_basis?
+            if payroll_item.wage_rate_hours.present?
+              PayrollWageRateInput.reprice_saved!(payroll_item)
+              return
+            end
+          else
+            payroll_item.clear_wage_rate_hours!
           end
 
           payroll_item.pay_rate = employee.default_payroll_rate_on(@pay_period.end_date)
