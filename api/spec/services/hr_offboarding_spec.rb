@@ -51,15 +51,18 @@ RSpec.describe HrOffboarding do
     expect(by_key.fetch("employee_app_access").status).to eq("done")
     expect(by_key.fetch("credential_cleanup").status).to eq("done")
     expect(by_key.fetch("support_order_notice").owner_party).to eq("cornerstone")
-    expect(by_key.fetch("property_return").instructions.lines.map(&:strip)).to eq([ "• Example badge", "• Demo laptop" ])
+    property_task = by_key.fetch("property_return")
+    expect(property_task.instructions.lines.map(&:strip)).to eq([ "• Example badge", "• Demo laptop" ])
+    expect(property_task.lock_version).to eq(0)
     expect(by_key.values.map(&:module_switch_id).uniq).to eq([ activation.id ])
     expect(active.reload).to be_former
     expect(portal.reload).to be_active
     expect(described_class.credential_reminders_allowed?(employee.reload)).to be(false)
 
+    HrTaskWriter.complete!(task: property_task, actor: actor, note: "Property returned")
     property.update!(items: [ "Changed fixture" ])
     expect { seed(event) }.not_to change(EmployeeHrTaskEvent, :count)
-    expect(by_key.fetch("property_return").reload.instructions).to include("Demo laptop")
+    expect(property_task.reload).to have_attributes(instructions: "• Example badge\n• Demo laptop", status: "done", lock_version: 1)
   end
 
   it "records completed app access after termination revokes an unused invite" do
@@ -70,6 +73,22 @@ RSpec.describe HrOffboarding do
 
     expect(invite.reload).to be_revoked
     expect(tasks(event).find_by!(task_key: "employee_app_access").status).to eq("done")
+  end
+
+  %w[active invited].each do |status|
+    it "leaves app access open while a pre-termination #{status} link still needs retirement" do
+      activation
+      user = create(:user, company: company, role: "portal_employee") if status == "active"
+      EmployeeAccountLink.create!(company: company, employee: employee, user: user, status: status, created_at: 1.hour.ago)
+
+      # Exercise replay of a recorded termination whose link retirement has not run.
+      event = EmployeeStatusEvent.create!(employee: employee, company: company, actor: actor,
+        event_type: "terminated", previous_status: "active", resulting_status: "terminated",
+        effective_date: PayrollBusinessClock.today, source: "operator")
+      seed(event)
+
+      expect(tasks(event).find_by!(task_key: "employee_app_access")).to be_open
+    end
   end
 
   it "omits inactive deductions and unspecified property, and creates a new set on a second separation" do

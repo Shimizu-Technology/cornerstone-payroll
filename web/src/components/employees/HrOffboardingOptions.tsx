@@ -2,40 +2,52 @@ import { useEffect, useState, type FormEvent } from 'react';
 import { Alert } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
-import api from '@/services/api';
+import api, { ApiError } from '@/services/api';
 
 interface Options {
+  can_manage_offboarding: boolean;
   property_items: string[];
   support_order_owner: 'client' | 'cornerstone';
 }
 
-const path = '/admin/hr_offboarding_options';
+function optionsForm(options?: Options) {
+  if (!options?.can_manage_offboarding) return undefined;
+
+  return { items: options.property_items.join('\n'), owner: options.support_order_owner };
+}
 
 export default function HrOffboardingOptions({ companyId }: { companyId: number }) {
-  const [options, setOptions] = useState<Options>();
+  const [form, setForm] = useState<ReturnType<typeof optionsForm>>();
   const [loadError, setLoadError] = useState(false);
   const [attempt, setAttempt] = useState(0);
   const [saving, setSaving] = useState(false);
   const [message, setMessage] = useState<{ text: string; error: boolean }>();
 
+  const path = `/admin/companies/${companyId}/hr_offboarding_options`;
+
   useEffect(() => {
     const controller = new AbortController();
     void api.get<Options | undefined>(path, undefined, { companyId, signal: controller.signal })
-      .then(data => { if (!controller.signal.aborted) setOptions(data); })
-      .catch(() => { if (!controller.signal.aborted) setLoadError(true); });
+      .then(data => { if (!controller.signal.aborted) setForm(optionsForm(data)); })
+      .catch((error: unknown) => {
+        if (controller.signal.aborted || (error instanceof ApiError && [403, 404].includes(error.status))) return;
+
+        setLoadError(true);
+      });
     return () => controller.abort();
-  }, [companyId, attempt]);
+  }, [path, companyId, attempt]);
 
   async function save(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    const form = new FormData(event.currentTarget);
+    if (!form) return;
     setMessage(undefined);
     setSaving(true);
     try {
-      await api.patch<Options>(path, {
-        property_items: String(form.get('items') ?? '').split('\n').map(item => item.trim()).filter(Boolean),
-        support_order_owner: form.get('owner'),
+      const options = await api.patch<Options>(path, {
+        property_items: form.items.split('\n'),
+        support_order_owner: form.owner,
       }, { companyId });
+      setForm(optionsForm(options));
       setMessage({ text: 'Offboarding settings saved.', error: false });
     } catch (error) {
       setMessage({ text: error instanceof Error ? error.message : 'Settings could not be saved.', error: true });
@@ -48,7 +60,7 @@ export default function HrOffboardingOptions({ companyId }: { companyId: number 
     <span role="alert">Offboarding settings could not be loaded.</span>
     <Button type="button" variant="outline" className="ml-2" onClick={() => { setLoadError(false); setAttempt(value => value + 1); }}>Retry</Button>
   </Alert>;
-  if (!options) return null;
+  if (!form) return null;
 
   return <Card>
     <CardHeader>
@@ -60,11 +72,11 @@ export default function HrOffboardingOptions({ companyId }: { companyId: number 
         <fieldset disabled={saving} className="space-y-4">
           <label className="block text-sm font-medium">Company property to collect
             <span className="block font-normal text-neutral-600">Enter one item per line, up to 20 items.</span>
-            <textarea name="items" rows={4} defaultValue={options.property_items.join('\n')} maxLength={2420}
+            <textarea name="items" rows={4} value={form.items} onChange={event => setForm({ ...form, items: event.target.value })} maxLength={2420}
               className="mt-1 block w-full rounded-md border border-neutral-300 bg-white p-2 text-base" />
           </label>
           <label className="block text-sm font-medium">Support order or garnishment notice owner
-            <select name="owner" defaultValue={options.support_order_owner}
+            <select name="owner" value={form.owner} onChange={event => setForm({ ...form, owner: event.target.value as Options['support_order_owner'] })}
               className="mt-1 block min-h-11 max-w-full rounded-md border border-neutral-300 bg-white px-3 text-base">
               <option value="client">Client</option>
               <option value="cornerstone">Cornerstone</option>

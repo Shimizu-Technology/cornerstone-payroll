@@ -287,6 +287,7 @@ Rails.application.routes.draw do
         delete "printer_profile_selections/:check_stock_type", to: "printer_profile_selections#destroy"
 
         resources :companies, only: [ :index, :show, :create, :update ] do
+          resource :hr_offboarding_options, only: [ :show, :update ]
           resource :module_switches, only: [ :show, :update ], controller: :company_module_switches
           resource :operating_profile, only: [ :show ], controller: :client_operating_profiles do
             patch :update, on: :member, path: ""
@@ -479,7 +480,6 @@ Rails.application.routes.draw do
         end
         resources :user_invitations, only: [ :create ]
 
-        resource :hr_offboarding_options, only: [ :show, :update ]
 
         resources :payroll_fields, except: [ :new, :edit ], controller: :payroll_fields
         resources :pay_component_tax_rules, only: [ :index, :create, :update ]

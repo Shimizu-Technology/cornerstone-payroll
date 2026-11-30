@@ -18,8 +18,8 @@ module HrOffboarding
 
     property = options["property_return"]
     if property&.items.present?
-      task = seed_task(employee, event, switch, "property_return")
-      task.update!(instructions: property.items.map { |item| "• #{item}" }.join("\n"))
+      instructions = property.items.map { |item| "• #{item}" }.join("\n")
+      seed_task(employee, event, switch, "property_return", instructions: instructions)
     end
 
     # The credentials track gates reminder eligibility on active employment.
@@ -33,9 +33,9 @@ module HrOffboarding
     seed_task(employee, event, switch, "personal_contact_on_file")
   end
 
-  def seed_task(employee, event, switch, key, owner_party: nil)
+  def seed_task(employee, event, switch, key, **attributes)
     HrTaskWriter.seed!(employee: employee, task_key: key, source_type: "status_event", source_id: event.id,
-      module_switch_id: switch.id, owner_party: owner_party)
+      module_switch_id: switch.id, **attributes)
   end
 
   def auto_complete(task)

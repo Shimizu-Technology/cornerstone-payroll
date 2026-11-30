@@ -1,4 +1,3 @@
-import { useOptionalSelectedCompanyCapability } from '@/hooks/useSelectedCompanyCapability';
 import { formatDate, formatDateRange } from '@/lib/display-date';
 import { useEffect, useId, useRef, useState, type FormEvent } from 'react';
 import { Info, LockKeyhole } from 'lucide-react';
@@ -182,7 +181,6 @@ function readinessWarnings(values: Settings, connectedSourceActive: boolean, ena
 
 function ProfileForm({ data, companyId, reload }: { data: OperatingProfileResponse; companyId: number; reload: () => void }) {
   const auth = useOptionalAuth();
-  const canManageOffboarding = useOptionalSelectedCompanyCapability('manage_client_configuration', companyId);
   const [profile, setProfile] = useState(data);
   const [params] = useSearchParams();
   const { refreshCompanies } = useCompany();
@@ -351,8 +349,7 @@ function ProfileForm({ data, companyId, reload }: { data: OperatingProfileRespon
           </fieldset>
         </form>
         {auth?.hasCapability('payroll_operations') && (
-          <CompanyModules companyId={companyId} canManage={auth.isAdmin && auth.hasCapability('manage_organization')}
-            canManageOffboarding={canManageOffboarding} />
+          <CompanyModules companyId={companyId} canManage={auth.isAdmin && auth.hasCapability('manage_organization')} />
         )}
         {profile.history.length > 0 && (
           <Card>

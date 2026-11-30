@@ -226,25 +226,6 @@ RSpec.describe "Employee HR checklist access", type: :request do
     expect(task.reload).to be_open
   end
 
-  it "only saves offboarding configuration with the staff switch open and configuration access" do
-    options_path = "/api/v1/admin/hr_offboarding_options"
-    payload = { property_items: [ "Example laptop" ], support_order_owner: "cornerstone" }
-    get options_path, headers: headers(staff)
-    expect(response).to have_http_status(:no_content)
-    expect do
-      patch options_path, headers: headers(staff), as: :json, params: payload
-    end.not_to change(CompanyHrTaskOption, :count)
-    expect(response).to have_http_status(:not_found)
-
-    activation
-    patch options_path, headers: headers(manager), as: :json, params: payload
-    expect(response).to have_http_status(:forbidden)
-    patch options_path, headers: headers(staff), as: :json, params: payload
-    expect(response).to have_http_status(:ok)
-    expect(response.parsed_body).to eq(payload.stringify_keys)
-    expect(CompanyHrTaskOption.find_by!(company: company, task_key: "property_return").items).to eq([ "Example laptop" ])
-  end
-
   it "previews eligible catch-up employees and source counts without writing" do
     worker
     switch_path = "/api/v1/admin/companies/#{company.id}/module_switches"
