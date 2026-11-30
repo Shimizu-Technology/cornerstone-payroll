@@ -5,6 +5,8 @@ require "digest"
 # Stores tax configuration for a specific tax year.
 # Each year has one config with SS wage base, rates, and filing status configs.
 class AnnualTaxConfig < ApplicationRecord
+  # Legacy withholding must never be used for a later year.
+  LAST_LEGACY_WITHHOLDING_YEAR = 2026
   OFFICIAL_2026_PAYROLL_TAX_SOURCE = {
     "name" => "IRS Publication 15 (2026), Employer's Tax Guide",
     "url" => "https://www.irs.gov/publications/p15",
@@ -88,35 +90,46 @@ class AnnualTaxConfig < ApplicationRecord
 
   RULE_ATTRIBUTES = %w[tax_year ss_wage_base ss_rate medicare_rate additional_medicare_rate additional_medicare_threshold].freeze
   validates :verification_status, inclusion: { in: %w[draft verified] }
+  validate :supported_withholding_for_verification, if: :will_save_change_to_verification_status?
   before_update :invalidate_changed_rules
 
   def verified?
     verification_status == "verified"
   end
 
+  # Add later years here once their official Worksheet 1A method is implemented.
+  def self.supported_withholding_year?(year)
+    year.to_i <= 2026
+  end
+
   def self.unverified_message(year)
+    unless supported_withholding_year?(year)
+      return "#{year} withholding can't be verified yet. The official IRS Pub. 15-T Worksheet 1A method for #{year} is unavailable. Contact Shimizu Technology."
+    end
+
     "#{year} tax tables have not been verified. An administrator must verify them before #{year} payroll can be calculated."
   end
 
   def self.verified_for_year?(year, lock: false)
+    return false unless supported_withholding_year?(year)
+
     config = for_year(year, lock: lock)
     return config.verified? if config
-
-    # Only grandfathered legacy years can use the legacy calculation path.
-    return false if year.to_i > 2026
+    return false if year.to_i > LAST_LEGACY_WITHHOLDING_YEAR
 
     legacy = TaxTable.where(tax_year: year, verification_status: "verified")
     lock ? legacy.lock("FOR SHARE").first.present? : legacy.exists?
   end
 
   def self.require_verified!(year, lock: false)
-    raise ArgumentError, unverified_message(year) unless verified_for_year?(year, lock: lock)
+    raise UnverifiedTaxYearError, unverified_message(year) unless verified_for_year?(year, lock: lock)
   end
 
   def invalidate_verification!
     update_columns(verification_status: "draft", verified_by: nil, verified_at: nil) if persisted? && verified?
   end
 
+  class UnverifiedTaxYearError < ArgumentError; end
   class StaleReviewError < ArgumentError; end
 
   def review_digest
@@ -128,6 +141,10 @@ class AnnualTaxConfig < ApplicationRecord
     raise ArgumentError, "A source note is required to verify tax tables" if source_note.to_s.strip.blank?
 
     with_lock do
+      unless self.class.supported_withholding_year?(tax_year)
+        raise UnverifiedTaxYearError, self.class.unverified_message(tax_year)
+      end
+
       unless FilingStatusConfig::FILING_STATUSES.all? { |status| complete_withholding?(config_for(status)) }
         raise ArgumentError, "Complete withholding tables for every filing status before verification"
       end
@@ -187,6 +204,8 @@ class AnnualTaxConfig < ApplicationRecord
   # Select rules strictly by the requested tax year. `is_active` controls the
   # admin UI/default setup flow; it must never override a pay date's year.
   def self.current(year = Date.current.year, lock: false)
+    return unless supported_withholding_year?(year)
+
     for_year(year, lock: lock)&.then { |config| config if config.verified? }
   end
 
@@ -273,5 +292,13 @@ class AnnualTaxConfig < ApplicationRecord
   # Get filing status config
   def config_for(filing_status)
     filing_status_configs.find_by(filing_status: FilingStatusConfig.normalize(filing_status))
+  end
+
+  private
+
+  def supported_withholding_for_verification
+    if verified? && !self.class.supported_withholding_year?(tax_year)
+      errors.add(:base, self.class.unverified_message(tax_year))
+    end
   end
 end

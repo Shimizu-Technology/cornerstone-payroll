@@ -39,14 +39,17 @@ export function TaxYearVerification({ config, previous, onSaved, onReload }: {
     catch (cause) { setError(cause instanceof Error ? cause.message : 'Could not reload. Try again.'); }
     finally { setSaving(false); }
   };
+  const holdMessage = config.verification_hold_message;
+  const needsVerification = config.verification_status !== 'verified';
   return <section aria-label="Tax year verification" className="mb-6 space-y-4 rounded-lg border border-neutral-200 p-4">
-    <h3 className="text-lg font-semibold">{config.tax_year} · {config.verification_status === 'verified' ? 'Verified' : 'Draft — payroll blocked'}</h3>
-    {config.verification_status !== 'verified' && <p role="status" className="text-warning-800">
-      {config.tax_year} tax tables have not been verified. An administrator must verify them before {config.tax_year} payroll can be calculated.
-      {' '}Copied values and the active/default flag do not establish verification. Review against sources for this year.
-    </p>}
+    <h3 className="text-lg font-semibold">{config.tax_year} · {holdMessage ? 'Withholding unavailable' : needsVerification ? 'Draft — payroll blocked' : 'Verified'}</h3>
+    {holdMessage ? <p role="status" className="text-warning-800">{holdMessage}</p> :
+      needsVerification && <p role="status" className="text-warning-800">
+        {config.tax_year} tax tables have not been verified. An administrator must verify them before {config.tax_year} payroll can be calculated.
+        {' '}Copied values and the active/default flag do not establish verification. Review against sources for this year.
+      </p>}
     <p className="break-words text-sm text-neutral-700">{config.source_references || 'No source references recorded.'}</p>
-    {config.verified_at && <p className="text-sm">Verified by {config.verified_by} on {formatGuamDateTime(config.verified_at)}. Editing values requires verification again.</p>}
+    {!holdMessage && config.verified_at && <p className="text-sm">Verified by {config.verified_by} on {formatGuamDateTime(config.verified_at)}. Editing values requires verification again.</p>}
     <div className="overflow-x-auto">
       <table className="w-full text-left text-sm">
         <caption className="mb-2 text-left font-medium">Compare with the prior year</caption>
@@ -77,7 +80,7 @@ export function TaxYearVerification({ config, previous, onSaved, onReload }: {
     {editingTables && <TaxWithholdingEditor config={config} saving={saving}
       onSave={tables => void act(() => taxConfigsApi.replaceWithholding(config.id, tables))}
       onCancel={() => setEditingTables(false)} />}
-    {config.verification_status !== 'verified' && <form className="space-y-2" onSubmit={event => { event.preventDefault(); void act(() => taxConfigsApi.verify(config.id, sourceNote, config.review_digest ?? '')); }}>
+    {!holdMessage && needsVerification && <form className="space-y-2" onSubmit={event => { event.preventDefault(); void act(() => taxConfigsApi.verify(config.id, sourceNote, config.review_digest ?? '')); }}>
       <label htmlFor="tax-source-note" className="block text-xs font-medium text-neutral-600">Verification source note (required)</label>
       <p className="text-sm">Record the year, publication URLs and what you checked, including all withholding schedules. Verification authorizes live payroll for this year. Recalculate existing drafts after verification, before approval.</p>
       <Textarea id="tax-source-note" required value={sourceNote} onChange={event => setSourceNote(event.target.value)} className="w-full rounded border border-neutral-300 p-2 text-base sm:text-sm" rows={3} />

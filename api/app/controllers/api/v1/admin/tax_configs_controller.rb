@@ -249,6 +249,7 @@ module Api
         end
 
         def serialize_config_values(config, include_brackets:)
+          hold_message = AnnualTaxConfig.unverified_message(config.tax_year) unless AnnualTaxConfig.supported_withholding_year?(config.tax_year)
           {
             id: config.id,
             tax_year: config.tax_year,
@@ -259,6 +260,7 @@ module Api
             additional_medicare_threshold: config.additional_medicare_threshold.to_f,
             is_active: config.is_active,
             verification_status: config.verification_status,
+            verification_hold_message: hold_message,
             verified_by: config.verified_by,
             verified_at: config.verified_at,
             source_references: config.source_references,

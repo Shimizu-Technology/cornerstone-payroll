@@ -44,17 +44,33 @@ RSpec.describe "Tax Configs Admin API", type: :request do
       expect(response.parsed_body["error"]).to include("source note")
     end
 
-    it "verifies an organization admin's reviewed draft and audits the source" do
+    it "verifies an organization admin's reviewed 2026 draft and audits the source" do
+      prior_config = create(:annual_tax_config, tax_year: 2026, verification_status: "draft")
       admin_user.update!(role: "org_admin")
+      FilingStatusConfig::FILING_STATUSES.each do |status|
+        filing = create(:filing_status_config, annual_tax_config: prior_config, filing_status: status)
+        create(:tax_bracket, filing_status_config: filing, bracket_order: 1, max_income: nil)
+      end
+      prior_config.invalidate_verification!
+      post "/api/v1/admin/tax_configs/#{prior_config.id}/verify", params: { source_note: "Synthetic January rehearsal: https://www.ssa.gov/oact/COLA/cbb.html", reviewed_digest: prior_config.reload.review_digest }
+      expect(response).to have_http_status(:ok)
+      expect(prior_config.reload.verified_by).to eq(admin_user.id.to_s)
+      expect(prior_config.audit_logs.last.new_value).to include("Synthetic January rehearsal")
+    end
+
+    it "returns a usable error and leaves a reviewed 2027 draft unverified" do
       FilingStatusConfig::FILING_STATUSES.each do |status|
         filing = create(:filing_status_config, annual_tax_config: config, filing_status: status)
         create(:tax_bracket, filing_status_config: filing, bracket_order: 1, max_income: nil)
       end
-      config.update_columns(verification_status: "draft")
-      post "/api/v1/admin/tax_configs/#{config.id}/verify", params: { source_note: "Synthetic January rehearsal: https://www.ssa.gov/oact/COLA/cbb.html", reviewed_digest: config.reload.review_digest }
-      expect(response).to have_http_status(:ok)
-      expect(config.reload.verified_by).to eq(admin_user.id.to_s)
-      expect(config.audit_logs.last.new_value).to include("Synthetic January rehearsal")
+
+      expect {
+        post "/api/v1/admin/tax_configs/#{config.id}/verify",
+          params: { source_note: "Reviewed standard schedules", reviewed_digest: config.review_digest }
+      }.not_to change { config.audit_logs.count }
+      expect(response).to have_http_status(:unprocessable_entity)
+      expect(response.parsed_body.fetch("error")).to include("2027 withholding can't be verified yet", "Contact Shimizu Technology")
+      expect(config.reload).not_to be_verified
     end
 
     it "does not accept verification through the ordinary update endpoint" do
@@ -68,13 +84,15 @@ RSpec.describe "Tax Configs Admin API", type: :request do
       get "/api/v1/admin/tax_configs/#{config.id}"
       expect(response.parsed_body.dig("previous_year", "id")).to eq(previous.id)
       expect(response.parsed_body.dig("tax_config", "verification_status")).to eq("draft")
+      expect(response.parsed_body.dig("tax_config", "verification_hold_message")).to eq(AnnualTaxConfig.unverified_message(2027))
+      expect(response.parsed_body.dig("previous_year", "verification_hold_message")).to be_nil
     end
   end
 
   describe "verification from two administrator sessions" do
     %w[fica withholding].each do |change|
       it "rejects a stale review after another admin changes #{change}, then permits a fresh review" do
-        config = create(:annual_tax_config, tax_year: 2027, verification_status: "draft", ss_wage_base: 192_300)
+        config = create(:annual_tax_config, tax_year: 2026, verification_status: "draft", ss_wage_base: 184_500)
         FilingStatusConfig::FILING_STATUSES.each do |status|
           filing = create(:filing_status_config, annual_tax_config: config, filing_status: status)
           create(:tax_bracket, filing_status_config: filing, bracket_order: 1, max_income: nil)
@@ -101,7 +119,7 @@ RSpec.describe "Tax Configs Admin API", type: :request do
         expect(response).to have_http_status(:conflict)
         expect(response.parsed_body["error"]).to include("changed after")
         expect(config.reload).not_to be_verified
-        expect(AnnualTaxConfig.current(2027)).to be_nil
+        expect(AnnualTaxConfig.current(2026)).to be_nil
 
         get "/api/v1/admin/tax_configs/#{config.id}"
         fresh_digest = response.parsed_body.dig("tax_config", "review_digest")
