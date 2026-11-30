@@ -23,11 +23,16 @@ RSpec.describe CreatePoliciesAndCredentials do
           protect_policy_acknowledgment_append_only()
           protect_company_credential_type_retention()
           protect_employee_credential_history()
+          validate_employee_credential_prior_termination_event()
         ].each do |fn|
           expect(connection.select_value("SELECT to_regprocedure('#{fn}')::text")).to be_nil
         end
+        expect(connection.index_exists?(:employee_status_events, %i[id employee_id company_id],
+          name: "idx_employee_status_events_id_employee_company")).to be(false)
 
         migration.suppress_messages { migration.up }
+        expect(connection.index_exists?(:employee_status_events, %i[id employee_id company_id],
+          unique: true, name: "idx_employee_status_events_id_employee_company")).to be(true)
         expect(DatabaseIntegrity.verify!(connection)).to be(true)
         statuses = RlsDatabase.table_status(connection).index_by { |row| row.fetch("table") }
         described_class::TABLES.each do |table|
@@ -101,5 +106,70 @@ RSpec.describe CreatePoliciesAndCredentials do
         end
       end.to raise_error(ActiveRecord::StatementInvalid, message)
     end
+
+    # Composite FK and trigger refuse invalid prior_termination_event_id at the DB level.
+    cred_switch = CompanyModuleSwitch.open.find_by!(company: company, key: "hr.credentials")
+    other_employee = create(:employee, company: company)
+    other_company = create(:company)
+    other_company_actor = create(:user, company: other_company)
+    other_company_employee = create(:employee, company: other_company)
+    today = PayrollBusinessClock.today
+
+    other_emp_term = EmployeeStatusTransitionService.terminate!(
+      employee: other_employee, actor: actor,
+      attributes: { effective_date: today - 3, reason_category: "voluntary" }
+    )
+    other_co_term = EmployeeStatusTransitionService.terminate!(
+      employee: other_company_employee, actor: other_company_actor,
+      attributes: { effective_date: today - 3, reason_category: "voluntary" }
+    )
+    own_term = EmployeeStatusTransitionService.terminate!(
+      employee: employee, actor: actor,
+      attributes: { effective_date: today - 3, reason_category: "voluntary" }
+    )
+    own_reactivate = EmployeeStatusTransitionService.reactivate!(
+      employee: employee.reload, actor: actor,
+      attributes: { effective_date: today - 2 }
+    )
+    own_deactivate = EmployeeStatusTransitionService.deactivate!(
+      employee: employee.reload, actor: actor,
+      attributes: { effective_date: today - 1, reason_category: "leave_of_absence" }
+    )
+
+    insert_with_event = lambda do |event_id|
+      <<~SQL
+        INSERT INTO employee_credentials (
+          company_id, employee_id, company_credential_type_id, module_switch_id,
+          issued_on, recorded_by_id, state, state_reason, prior_termination_event_id,
+          created_at, updated_at
+        ) VALUES (
+          #{company.id}, #{employee.id}, #{cred_type.id}, #{cred_switch.id},
+          '2026-11-15', #{actor.id}, 'inactive', 'Lineage DB check', #{event_id},
+          NOW(), NOW()
+        )
+      SQL
+    end
+
+    [ other_emp_term.id, other_co_term.id ].each do |foreign_event_id|
+      expect do
+        ApplicationRecord.transaction(requires_new: true) do
+          ApplicationRecord.with_connection { |connection| connection.execute(insert_with_event.call(foreign_event_id)) }
+        end
+      end.to raise_error(ActiveRecord::InvalidForeignKey, /fk_employee_credentials_prior_termination_event/)
+    end
+
+    [ own_reactivate.id, own_deactivate.id ].each do |non_term_event_id|
+      expect do
+        ApplicationRecord.transaction(requires_new: true) do
+          ApplicationRecord.with_connection { |connection| connection.execute(insert_with_event.call(non_term_event_id)) }
+        end
+      end.to raise_error(ActiveRecord::StatementInvalid, /Credential prior termination event must be a termination event/)
+    end
+
+    expect do
+      ApplicationRecord.transaction(requires_new: true) do
+        ApplicationRecord.with_connection { |connection| connection.execute(insert_with_event.call(own_term.id)) }
+      end
+    end.not_to raise_error
   end
 end

@@ -78,11 +78,11 @@ module EmployeeCredentials
         Current.prevent_view_as_side_effects!
         EmployeeCredential.transaction do
           company = Company.lock.find(employee.company_id)
-          employee = Employee.where(company_id: company.id).lock.find(employee.id)
           revalidate&.call
           required_keys = client_audience ? [ KEY, "hr.checklists.client_view" ] : [ KEY ]
           ModuleSwitch.with_open_family!(company, parent_key: "hr.checklists", required_keys: required_keys) do |switches|
             switch = switches.fetch(KEY)
+            employee = Employee.where(company_id: company.id).lock.find(employee.id)
             credential_type = CompanyCredentialType.where(company_id: company.id).find(attrs[:company_credential_type_id])
             raise Invalid, "This credential type is archived" unless credential_type.active?
             if client_audience && credential_type.owner_party != "client"
@@ -171,11 +171,11 @@ module EmployeeCredentials
         Current.prevent_view_as_side_effects!
         EmployeeCredential.transaction do
           company = Company.lock.find(credential.company_id)
-          employee = Employee.where(company_id: company.id).lock.find(credential.employee_id)
           revalidate&.call
           required_keys = client_audience ? [ KEY, "hr.checklists.client_view" ] : [ KEY ]
           ModuleSwitch.with_open_family!(company, parent_key: "hr.checklists", required_keys: required_keys) do |switches|
             switch = switches.fetch(KEY)
+            employee = Employee.where(company_id: company.id).lock.find(credential.employee_id)
             reconcile_terminations_for_employee!(company: company, employee: employee, switch: switch, actor: actor)
             credential.lock!
             if client_audience && credential.company_credential_type.owner_party != "client"
@@ -250,54 +250,49 @@ module EmployeeCredentials
       def deactivate_for_termination_event!(company_id:, module_switch_id:, status_event_id: nil)
         return 0 if Current.view_as_grant
 
-        EmployeeCredential.transaction do
-          company = Company.lock("FOR KEY SHARE").find_by(id: company_id)
-          next 0 unless company && !company.practice_copy?
-
-          ModuleSwitch.with_open_family(company, parent_key: "hr.checklists", required_keys: [ KEY ]) do |switches|
-            switch = switches.fetch(KEY)
-            next 0 unless switch.id == module_switch_id
-
-            if status_event_id.present?
-              event = EmployeeStatusEvent.where(company_id: company.id, event_type: "terminated").find_by(id: status_event_id)
-              next 0 unless event
-
-              employee = Employee.where(company_id: company.id).lock.find_by(id: event.employee_id)
-              next 0 unless employee
-
-              deactivate_pre_termination_credentials!(
-                company: company,
-                employee: employee,
-                termination_event_id: event.id,
-                switch: switch,
-                actor: event.actor
-              )
-            else
-              reconcile_terminations_for_company!(company: company, switch: switch)
-            end
-          end || 0
+        if status_event_id.present?
+          deactivate_single_termination_event!(
+            company_id: company_id,
+            module_switch_id: module_switch_id,
+            status_event_id: status_event_id
+          )
+        else
+          reconcile_terminations_for_company!(
+            company_id: company_id,
+            module_switch_id: module_switch_id
+          )
         end
       end
 
-      def reconcile_terminations_for_company!(company:, switch:)
-        return 0 if Current.view_as_grant || company.nil? || company.practice_copy?
+      # Reconciles stale pre-termination credentials one employee per short transaction
+      # (companies -> switches -> one employee) so employee locks are never held across
+      # employees while concurrent payroll imports lock employees in selected-case order.
+      def reconcile_terminations_for_company!(company_id:, module_switch_id: nil)
+        return 0 if Current.view_as_grant
 
-        terminated_employee_ids = EmployeeStatusEvent
-          .where(company_id: company.id, event_type: "terminated")
-          .distinct.pluck(:employee_id)
-        return 0 if terminated_employee_ids.empty?
+        company = Company.find_by(id: company_id)
+        return 0 unless company && !company.practice_copy?
 
-        candidate_ids = EmployeeCredential
-          .where(company_id: company.id, employee_id: terminated_employee_ids, state: "active")
-          .distinct.order(:employee_id).pluck(:employee_id)
+        open_switch = CompanyModuleSwitch.open.find_by(company_id: company.id, key: KEY)
+        return 0 unless open_switch
+        return 0 if module_switch_id && open_switch.id != module_switch_id
+
+        target_switch_id = module_switch_id || open_switch.id
+        candidate_ids = candidate_reconciliation_employee_ids(company.id)
         return 0 if candidate_ids.empty?
 
-        candidate_ids.sum do |employee_id|
-          employee = Employee.where(company_id: company.id).lock.find_by(id: employee_id)
-          next 0 unless employee
+        total = 0
+        candidate_ids.each do |employee_id|
+          deactivated = reconcile_employee_in_transaction!(
+            company_id: company.id,
+            employee_id: employee_id,
+            module_switch_id: target_switch_id
+          )
+          break if deactivated.nil?
 
-          reconcile_terminations_for_employee!(company: company, employee: employee, switch: switch)
+          total += deactivated
         end
+        total
       end
 
       def reconcile_terminations_for_employee!(company:, employee:, switch:, actor: nil)
@@ -334,6 +329,67 @@ module EmployeeCredentials
       end
 
       private
+
+      def deactivate_single_termination_event!(company_id:, module_switch_id:, status_event_id:)
+        EmployeeCredential.transaction do
+          company = Company.lock("FOR KEY SHARE").find_by(id: company_id)
+          next 0 unless company && !company.practice_copy?
+
+          ModuleSwitch.with_open_family(company, parent_key: "hr.checklists", required_keys: [ KEY ]) do |switches|
+            switch = switches.fetch(KEY)
+            next 0 unless switch.id == module_switch_id
+
+            event = EmployeeStatusEvent.where(company_id: company.id, event_type: "terminated").find_by(id: status_event_id)
+            next 0 unless event
+
+            employee = Employee.where(company_id: company.id).lock.find_by(id: event.employee_id)
+            next 0 unless employee
+
+            deactivate_pre_termination_credentials!(
+              company: company,
+              employee: employee,
+              termination_event_id: event.id,
+              switch: switch,
+              actor: event.actor
+            )
+          end || 0
+        end
+      end
+
+      def candidate_reconciliation_employee_ids(company_id)
+        latest_terms = EmployeeStatusEvent
+          .where(company_id: company_id, event_type: "terminated")
+          .group(:employee_id)
+          .maximum(:id)
+        return [] if latest_terms.empty?
+
+        EmployeeCredential
+          .where(company_id: company_id, employee_id: latest_terms.keys, state: "active")
+          .pluck(:employee_id, :prior_termination_event_id)
+          .filter_map do |employee_id, prior_term_id|
+            latest_term_id = latest_terms[employee_id]
+            employee_id if latest_term_id && (prior_term_id.nil? || prior_term_id < latest_term_id)
+          end
+          .uniq
+          .sort
+      end
+
+      def reconcile_employee_in_transaction!(company_id:, employee_id:, module_switch_id:)
+        EmployeeCredential.transaction do
+          company = Company.lock("FOR KEY SHARE").find_by(id: company_id)
+          next nil unless company && !company.practice_copy?
+
+          ModuleSwitch.with_open_family(company, parent_key: "hr.checklists", required_keys: [ KEY ]) do |switches|
+            switch = switches.fetch(KEY)
+            next nil unless switch.id == module_switch_id
+
+            employee = Employee.where(company_id: company.id).lock.find_by(id: employee_id)
+            next 0 unless employee
+
+            reconcile_terminations_for_employee!(company: company, employee: employee, switch: switch)
+          end
+        end
+      end
 
       def deactivate_pre_termination_credentials!(company:, employee:, termination_event_id:, switch:, actor:)
         now = Time.current

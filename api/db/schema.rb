@@ -1443,7 +1443,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_11_30_140000) do
     t.index [ "company_id", "replaces_credential_id" ], name: "idx_employee_credentials_unique_replaces", unique: true, where: "(replaces_credential_id IS NOT NULL)"
     t.index [ "company_id", "state", "expires_on" ], name: "idx_employee_credentials_expiry_scan"
     t.index [ "id", "company_id" ], name: "index_employee_credentials_on_id_and_company_id", unique: true
-    t.index [ "prior_termination_event_id" ], name: "index_employee_credentials_on_prior_termination_event_id"
+    t.index [ "prior_termination_event_id", "employee_id", "company_id" ], name: "idx_employee_credentials_prior_termination_event", where: "(prior_termination_event_id IS NOT NULL)"
     t.index [ "recorded_by_id" ], name: "index_employee_credentials_on_recorded_by_id"
     t.index [ "state_changed_by_id" ], name: "index_employee_credentials_on_state_changed_by_id"
     t.index [ "verified_by_id" ], name: "index_employee_credentials_on_verified_by_id"
@@ -1881,6 +1881,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_11_30_140000) do
     t.index [ "company_id" ], name: "index_employee_status_events_on_company_id"
     t.index [ "employee_id", "effective_date", "id" ], name: "idx_employee_status_events_timeline"
     t.index [ "employee_id" ], name: "index_employee_status_events_on_employee_id"
+    t.index [ "id", "employee_id", "company_id" ], name: "idx_employee_status_events_id_employee_company", unique: true
     t.check_constraint "event_type::text = ANY (ARRAY['terminated'::character varying::text, 'reactivated'::character varying::text, 'deactivated'::character varying::text])", name: "employee_status_events_type_check"
     t.check_constraint "last_worked_on IS NULL OR last_worked_on <= effective_date", name: "employee_status_events_last_worked_check"
     t.check_constraint "previous_status::text = ANY (ARRAY['active'::character varying::text, 'inactive'::character varying::text, 'terminated'::character varying::text])", name: "employee_status_events_previous_status_check"
@@ -5926,7 +5927,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_11_30_140000) do
   add_foreign_key "employee_credentials", "company_credential_types", column: [ "company_credential_type_id", "company_id" ], primary_key: [ "id", "company_id" ], name: "fk_employee_credentials_type", on_delete: :restrict
   add_foreign_key "employee_credentials", "company_module_switches", column: [ "module_switch_id", "company_id" ], primary_key: [ "id", "company_id" ], name: "fk_employee_credentials_activation", on_delete: :restrict
   add_foreign_key "employee_credentials", "employee_credentials", column: [ "replaces_credential_id", "company_id" ], primary_key: [ "id", "company_id" ], name: "fk_employee_credentials_replaces", on_delete: :restrict
-  add_foreign_key "employee_credentials", "employee_status_events", column: "prior_termination_event_id", on_delete: :restrict
+  add_foreign_key "employee_credentials", "employee_status_events", column: [ "prior_termination_event_id", "employee_id", "company_id" ], primary_key: [ "id", "employee_id", "company_id" ], name: "fk_employee_credentials_prior_termination_event", on_delete: :restrict
   add_foreign_key "employee_credentials", "employees", column: [ "employee_id", "company_id" ], primary_key: [ "id", "company_id" ], name: "fk_employee_credentials_employee", on_delete: :restrict
   add_foreign_key "employee_credentials", "users", column: "recorded_by_id", on_delete: :restrict
   add_foreign_key "employee_credentials", "users", column: "state_changed_by_id", on_delete: :restrict

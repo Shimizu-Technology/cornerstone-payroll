@@ -138,7 +138,7 @@ class CreatePoliciesAndCredentials < ActiveRecord::Migration[8.1]
       t.text :state_reason
       t.references :state_changed_by, foreign_key: { to_table: :users, on_delete: :restrict }
       t.datetime :state_changed_at
-      t.references :prior_termination_event, foreign_key: { to_table: :employee_status_events, on_delete: :restrict }
+      t.bigint :prior_termination_event_id
       t.text :note
       t.timestamps
 
@@ -151,6 +151,9 @@ class CreatePoliciesAndCredentials < ActiveRecord::Migration[8.1]
       t.index %i[company_id state expires_on], name: "idx_employee_credentials_expiry_scan"
       t.index %i[company_id client_document_id], where: "client_document_id IS NOT NULL",
         name: "idx_employee_credentials_document"
+      t.index %i[prior_termination_event_id employee_id company_id],
+        where: "prior_termination_event_id IS NOT NULL",
+        name: "idx_employee_credentials_prior_termination_event"
       t.index %i[company_id module_switch_id]
       t.check_constraint "expires_on IS NULL OR expires_on >= issued_on", name: "employee_credentials_dates"
       t.check_constraint "identifier_last4 IS NULL OR identifier_last4 ~ '^[A-Za-z0-9]{1,4}$'",
@@ -174,9 +177,15 @@ class CreatePoliciesAndCredentials < ActiveRecord::Migration[8.1]
     add_foreign_key :employee_credentials, :client_documents,
       column: %i[client_document_id company_id], primary_key: %i[id company_id],
       on_delete: :restrict, name: "fk_employee_credentials_document"
+    add_index :employee_status_events, %i[id employee_id company_id],
+      unique: true, name: "idx_employee_status_events_id_employee_company"
     add_foreign_key :employee_credentials, :employee_credentials,
       column: %i[replaces_credential_id company_id], primary_key: %i[id company_id],
       on_delete: :restrict, name: "fk_employee_credentials_replaces"
+    add_foreign_key :employee_credentials, :employee_status_events,
+      column: %i[prior_termination_event_id employee_id company_id],
+      primary_key: %i[id employee_id company_id],
+      on_delete: :restrict, name: "fk_employee_credentials_prior_termination_event"
 
     execute <<~SQL
       CREATE OR REPLACE FUNCTION protect_company_policy_retention() RETURNS trigger AS $$
@@ -279,6 +288,25 @@ class CreatePoliciesAndCredentials < ActiveRecord::Migration[8.1]
       DROP TRIGGER IF EXISTS employee_credentials_no_truncate ON employee_credentials;
       CREATE TRIGGER employee_credentials_no_truncate BEFORE TRUNCATE ON employee_credentials
       FOR EACH STATEMENT EXECUTE FUNCTION protect_employee_credential_history();
+
+      CREATE OR REPLACE FUNCTION validate_employee_credential_prior_termination_event() RETURNS trigger AS $$
+      BEGIN
+        IF NEW.prior_termination_event_id IS NOT NULL AND EXISTS (
+          SELECT 1 FROM employee_status_events
+          WHERE id = NEW.prior_termination_event_id
+            AND employee_id = NEW.employee_id
+            AND company_id = NEW.company_id
+            AND event_type IS DISTINCT FROM 'terminated'
+        ) THEN
+          RAISE EXCEPTION 'Credential prior termination event must be a termination event' USING ERRCODE = 'check_violation';
+        END IF;
+        RETURN NEW;
+      END;
+      $$ LANGUAGE plpgsql;
+
+      DROP TRIGGER IF EXISTS employee_credentials_prior_termination_event_type ON employee_credentials;
+      CREATE TRIGGER employee_credentials_prior_termination_event_type BEFORE INSERT OR UPDATE ON employee_credentials
+      FOR EACH ROW EXECUTE FUNCTION validate_employee_credential_prior_termination_event();
     SQL
 
     execute File.read(Rails.root.join("db/rls_policies.sql"))
@@ -295,6 +323,8 @@ class CreatePoliciesAndCredentials < ActiveRecord::Migration[8.1]
   def down
     execute "SET LOCAL lock_timeout = '5s'"
     TABLES.reverse_each { |table| drop_table table }
+    remove_index :employee_status_events, name: "idx_employee_status_events_id_employee_company", if_exists: true
+    execute "DROP FUNCTION IF EXISTS validate_employee_credential_prior_termination_event()"
     execute "DROP FUNCTION IF EXISTS protect_employee_credential_history()"
     execute "DROP FUNCTION IF EXISTS protect_company_credential_type_retention()"
     execute "DROP FUNCTION IF EXISTS protect_policy_acknowledgment_append_only()"

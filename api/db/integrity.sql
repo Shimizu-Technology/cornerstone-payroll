@@ -1556,3 +1556,22 @@ FOR EACH ROW EXECUTE FUNCTION protect_employee_credential_history();
 DROP TRIGGER IF EXISTS employee_credentials_no_truncate ON employee_credentials;
 CREATE TRIGGER employee_credentials_no_truncate BEFORE TRUNCATE ON employee_credentials
 FOR EACH STATEMENT EXECUTE FUNCTION protect_employee_credential_history();
+
+CREATE OR REPLACE FUNCTION validate_employee_credential_prior_termination_event() RETURNS trigger AS $$
+BEGIN
+  IF NEW.prior_termination_event_id IS NOT NULL AND EXISTS (
+    SELECT 1 FROM employee_status_events
+    WHERE id = NEW.prior_termination_event_id
+      AND employee_id = NEW.employee_id
+      AND company_id = NEW.company_id
+      AND event_type IS DISTINCT FROM 'terminated'
+  ) THEN
+    RAISE EXCEPTION 'Credential prior termination event must be a termination event' USING ERRCODE = 'check_violation';
+  END IF;
+  RETURN NEW;
+END;
+$$ LANGUAGE plpgsql;
+
+DROP TRIGGER IF EXISTS employee_credentials_prior_termination_event_type ON employee_credentials;
+CREATE TRIGGER employee_credentials_prior_termination_event_type BEFORE INSERT OR UPDATE ON employee_credentials
+FOR EACH ROW EXECUTE FUNCTION validate_employee_credential_prior_termination_event();

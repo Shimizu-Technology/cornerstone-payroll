@@ -104,9 +104,17 @@ class EmployeeCredential < ApplicationRecord
       end
       errors.add(:replaces_credential, "cannot reference itself") if persisted? && replaces_credential_id == id
     end
-    if prior_termination_event
-      if prior_termination_event.company_id != company_id || prior_termination_event.employee_id != employee_id
-        errors.add(:prior_termination_event, "must belong to the same employee and company")
+    if prior_termination_event_id.present?
+      event = prior_termination_event
+      if event.nil?
+        errors.add(:prior_termination_event, "was not found")
+      else
+        if event.company_id != company_id || event.employee_id != employee_id
+          errors.add(:prior_termination_event, "must belong to the same employee and company")
+        end
+        if event.event_type != "terminated"
+          errors.add(:prior_termination_event, "must be a termination event")
+        end
       end
     end
   end
