@@ -387,6 +387,41 @@ RSpec.describe PayrollRetirementCalculation do
     end
   end
 
+  context "with independently configured 2027 limits" do
+    before do
+      pay_period.update!(start_date: Date.new(2026, 12, 20), end_date: Date.new(2026, 12, 31), pay_date: Date.new(2027, 1, 1))
+      AnnualRetirementLimit.create!(tax_year: 2027, elective_deferral_limit: 25_500, catch_up_limit: 8_500,
+        enhanced_catch_up_limit: 11_750, roth_catch_up_wage_threshold: 155_000, annual_additions_limit: 75_000,
+        compensation_limit: 375_000, source_name: "IRS Notice 2026-66", source_url: "https://www.irs.gov/pub/irs-drop/n-26-66.pdf")
+    end
+
+    [ [ 49, 0 ], [ 50, 8_500 ], [ 59, 8_500 ], [ 60, 11_750 ], [ 63, 11_750 ], [ 64, 8_500 ] ].each do |age, allowance|
+      it "uses the 2027 limit for age #{age} at year end" do
+        employee.update!(date_of_birth: Date.new(2027 - age, 12, 31))
+        payroll_item.update!(gross_pay: 12_000)
+        create_election(catch_up_enabled: true, traditional_amount: 12_000, roth_amount: 0)
+        year_evidence(tax_year: 2027)
+        calculate(ytd: ytd_before.merge(retirement: 25_500))
+        expect(payroll_item.retirement_payment).to eq(allowance)
+        expect(payroll_item.retirement_rule_snapshot.fetch("annual_limit")).to include(
+          "elective_deferral_limit" => "25500.0", "annual_additions_limit" => "75000.0", "compensation_limit" => "375000.0"
+        )
+      end
+    end
+
+    [ [ "155000.00", false ], [ "155000.01", true ] ].each do |wages, roth_required|
+      it "evaluates Roth-only catch-up on prior-year wages of $#{wages}" do
+        employee.update!(date_of_birth: Date.new(1967, 12, 31))
+        create_election(catch_up_enabled: true, traditional_amount: 500, roth_amount: 500)
+        year_evidence(tax_year: 2027, wages: wages.to_d)
+        calculate(ytd: ytd_before.merge(retirement: 25_500))
+        expect(payroll_item.retirement_rule_snapshot.fetch("roth_catch_up_required")).to eq(roth_required)
+        expect(payroll_item.retirement_payment).to eq(roth_required ? 0 : 500)
+        expect(payroll_item.roth_retirement_payment).to eq(500)
+      end
+    end
+  end
+
   it "includes non-Roth after-tax employee contributions in additions without consuming elective-deferral capacity" do
     create_election(traditional_amount: 0, roth_amount: 0)
     year_evidence(employer_additions_before_system: 45_000, eligible_compensation_before_system: 100_000, opening_balances_verified: true)

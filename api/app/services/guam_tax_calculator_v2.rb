@@ -9,7 +9,7 @@
 # - Database-driven tax tables via normalized schema
 # - SS wage base cap - stops withholding after cap
 # - Additional Medicare Tax (0.9% on wages over threshold)
-# - IRS Publication 15-T Worksheet 1A for official 2026 configurations
+# - IRS Publication 15-T Worksheet 1A for approved annual configurations
 #
 class GuamTaxCalculatorV2
   # Pay frequency to periods per year mapping
@@ -35,11 +35,14 @@ class GuamTaxCalculatorV2
       normalized_filing_status = FilingStatusConfig.normalize(filing_status)
       @filing_status_config = @annual_config.config_for(normalized_filing_status) ||
                               raise(ArgumentError, "No filing status config found for #{filing_status}")
-      @rules_digest = @annual_config.rules_digest(@filing_status_config.filing_status)
-      @withholding_method = @annual_config.official_2026_withholding_config?(@filing_status_config) ?
-        "irs_pub_15_t_worksheet_1a_2026" : "legacy_progressive"
-      if @withholding_method == "legacy_progressive" && @annual_config.tax_year > AnnualTaxConfig::LAST_LEGACY_WITHHOLDING_YEAR
-        raise AnnualTaxConfig::UnverifiedTaxYearError, AnnualTaxConfig.unverified_message(tax_year)
+      if @annual_config.worksheet_1a_year?
+        @withholding_method = Worksheet1a::METHOD
+        @worksheet_evidence = @annual_config.worksheet_evidence(@filing_status_config.filing_status)
+        @rules_digest = Worksheet1a.digest(@worksheet_evidence)
+      else
+        @rules_digest = @annual_config.rules_digest(@filing_status_config.filing_status)
+        @withholding_method = @annual_config.official_2026_withholding_config?(@filing_status_config) ?
+          "irs_pub_15_t_worksheet_1a_2026" : "legacy_progressive"
       end
     end
     if w4_form_version.to_i < Employee::MIN_SUPPORTED_W4_FORM_VERSION
@@ -50,8 +53,12 @@ class GuamTaxCalculatorV2
                         raise(ArgumentError, "Unknown pay frequency: #{pay_frequency}")
     @allowances = allowances
     @w4_step2_multiple_jobs = w4_step2_multiple_jobs
-    @w4_step4a_other_income = w4_step4a_other_income.to_f
-    @w4_step4b_deductions = w4_step4b_deductions.to_f
+    @w4_step4a_other_income = worksheet_1a? ? w4_step4a_other_income.to_d : w4_step4a_other_income.to_f
+    @w4_step4b_deductions = worksheet_1a? ? w4_step4b_deductions.to_d : w4_step4b_deductions.to_f
+  end
+
+  def worksheet_1a?
+    @withholding_method == Worksheet1a::METHOD
   end
 
   # Calculate all taxes for a pay period
@@ -99,6 +106,8 @@ class GuamTaxCalculatorV2
 
   def rule_snapshot
     return @source_rule_snapshot.deep_dup if @source_rule_snapshot.present?
+
+    return worksheet_snapshot if worksheet_1a?
 
     snapshot = {
       "engine" => "annual_tax_config_v2",
@@ -187,6 +196,7 @@ class GuamTaxCalculatorV2
   # @param gross_pay [Decimal] Gross pay subject to withholding
   # @param w4_dependent_credit [Decimal] Annual W-4 Step 3 credit (default 0)
   def calculate_withholding(gross_pay, w4_dependent_credit: 0)
+    return calculate_worksheet_1a(gross_pay, w4_dependent_credit:) if worksheet_1a?
     return calculate_pub_15_t_withholding(gross_pay, w4_dependent_credit:) if @withholding_method == "irs_pub_15_t_worksheet_1a_2026"
 
     calculate_legacy_withholding(gross_pay, w4_dependent_credit:)
@@ -269,6 +279,54 @@ class GuamTaxCalculatorV2
 
   private
 
+  WORKSHEET_FICA_SNAPSHOT_KEYS = {
+    "ss_wage_base" => "social_security_wage_base",
+    "ss_rate" => "social_security_rate",
+    "medicare_rate" => "medicare_rate",
+    "additional_medicare_rate" => "additional_medicare_rate",
+    "additional_medicare_threshold" => "additional_medicare_threshold"
+  }.freeze
+
+  def worksheet_snapshot
+    {
+      "engine" => "annual_tax_config_v2",
+      "annual_tax_config_id" => annual_config.id,
+      "tax_year_verification_at" => annual_config.verified_at.utc.iso8601(6),
+      "tax_year_rules_digest" => @rules_digest,
+      "tax_year" => annual_config.tax_year,
+      "annual_tax_config_updated_at" => annual_config.updated_at&.iso8601,
+      "withholding_method" => Worksheet1a::METHOD,
+      "filing_status_config_id" => filing_status_config.id,
+      "filing_status" => filing_status_config.filing_status,
+      "worksheet_inputs" => @worksheet_evidence.deep_dup
+    }.merge(WORKSHEET_FICA_SNAPSHOT_KEYS.values.zip(@worksheet_evidence.fetch("fica").values_at(*WORKSHEET_FICA_SNAPSHOT_KEYS.keys)).to_h)
+  end
+
+  def self.valid_worksheet_snapshot?(snapshot)
+    evidence = snapshot["worksheet_inputs"]
+    return false unless evidence.is_a?(Hash) && evidence["filings"].is_a?(Array) && evidence["filings"].one? && evidence["fica"].is_a?(Hash)
+
+    filing = evidence["filings"].first
+    evidence["withholding_method"] == Worksheet1a::METHOD && snapshot["withholding_method"] == Worksheet1a::METHOD &&
+      evidence["rounding"] == Worksheet1a::ROUNDING && evidence["tax_year"] == snapshot["tax_year"] &&
+      filing.is_a?(Hash) && filing["filing_status"] == snapshot["filing_status"] &&
+      Worksheet1a.complete_filing?(filing) &&
+      WORKSHEET_FICA_SNAPSHOT_KEYS.all? { |field, key| evidence.dig("fica", field) == snapshot[key] && Worksheet1a.decimal(snapshot[key]) } &&
+      Worksheet1a.digest(evidence) == snapshot["tax_year_rules_digest"]
+  end
+
+  def calculate_worksheet_1a(gross_pay, w4_dependent_credit:)
+    filing = @worksheet_evidence.fetch("filings").first
+    schedule = w4_step2_multiple_jobs ? "step2" : "standard"
+    adjustment = w4_step2_multiple_jobs ? 0.to_d : filing.fetch("standard_deduction").to_d
+    adjusted = [ gross_pay.to_d * periods_per_year + w4_step4a_other_income - w4_step4b_deductions - adjustment, 0.to_d ].max
+    annual_tax = Worksheet1a.tentative_annual_tax(adjusted, filing.fetch("schedules").fetch(schedule))
+
+    # The existing payroll layer applies Step 4(c) separately in whole cents,
+    # including overrides and available-pay caps.
+    [ annual_tax - w4_dependent_credit.to_d, 0.to_d ].max.div(periods_per_year, 32).round(2, BigDecimal::ROUND_HALF_UP)
+  end
+
   SnapshotAnnualConfig = Struct.new(
     :id,
     :tax_year,
@@ -300,6 +358,23 @@ class GuamTaxCalculatorV2
       additional_medicare_rate: snapshot.fetch("additional_medicare_rate").to_d,
       additional_medicare_threshold: snapshot.fetch("additional_medicare_threshold").to_d
     )
+    @withholding_method = snapshot.fetch("withholding_method", "legacy_progressive")
+    case @withholding_method
+    when Worksheet1a::METHOD
+      raise ArgumentError, "Worksheet 1A schedule or digest mismatch" unless self.class.valid_worksheet_snapshot?(snapshot)
+
+      @worksheet_evidence = snapshot.fetch("worksheet_inputs")
+      @filing_status_config = SnapshotFilingStatusConfig.new(
+        id: snapshot["filing_status_config_id"], filing_status: snapshot["filing_status"],
+        standard_deduction: @worksheet_evidence["filings"].first["standard_deduction"].to_d
+      )
+      return
+    when "irs_pub_15_t_worksheet_1a_2026", "legacy_progressive"
+      raise ArgumentError, "Worksheet 1A method mismatch" if snapshot.key?("worksheet_inputs")
+    else
+      raise ArgumentError, "Unsupported withholding method"
+    end
+
     brackets = SnapshotBrackets.new(Array(snapshot["brackets"]).map do |bracket|
       SnapshotBracket.new(
         id: bracket["id"],
@@ -315,7 +390,6 @@ class GuamTaxCalculatorV2
       standard_deduction: snapshot.fetch("standard_deduction").to_d,
       tax_brackets: brackets
     )
-    @withholding_method = snapshot.fetch("withholding_method", "legacy_progressive")
     @snapshot_step2_brackets = Array(snapshot["step2_brackets"]).map do |bracket|
       SnapshotBracket.new(
         min_income: bracket.fetch("min_income").to_d,

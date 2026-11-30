@@ -90,14 +90,14 @@ class AnnualTaxConfig < ApplicationRecord
 
   RULE_ATTRIBUTES = %w[tax_year ss_wage_base ss_rate medicare_rate additional_medicare_rate additional_medicare_threshold].freeze
   validates :verification_status, inclusion: { in: %w[draft verified] }
-  validate :supported_withholding_for_verification, if: :will_save_change_to_verification_status?
+  validate :supported_withholding_for_verification, if: -> { will_save_change_to_verification_status? || will_save_change_to_tax_year? }
   before_update :invalidate_changed_rules
 
   def verified?
     verification_status == "verified"
   end
 
-  # Add later years here once their official Worksheet 1A method is implemented.
+  # Enable a later year here only after its final rules and release are approved.
   def self.supported_withholding_year?(year)
     year.to_i <= 2026
   end
@@ -114,7 +114,7 @@ class AnnualTaxConfig < ApplicationRecord
     return false unless supported_withholding_year?(year)
 
     config = for_year(year, lock: lock)
-    return config.verified? if config
+    return config.usable_withholding? if config
     return false if year.to_i > LAST_LEGACY_WITHHOLDING_YEAR
 
     legacy = TaxTable.where(tax_year: year, verification_status: "verified")
@@ -145,7 +145,9 @@ class AnnualTaxConfig < ApplicationRecord
         raise UnverifiedTaxYearError, self.class.unverified_message(tax_year)
       end
 
-      unless FilingStatusConfig::FILING_STATUSES.all? { |status| complete_withholding?(config_for(status)) }
+      if worksheet_1a_year?
+        raise ArgumentError, "Import complete standard and Step 2 schedules from the final Worksheet 1A manifest before verification" unless final_worksheet_1a?
+      elsif !FilingStatusConfig::FILING_STATUSES.all? { |status| complete_withholding?(config_for(status)) }
         raise ArgumentError, "Complete withholding tables for every filing status before verification"
       end
       unless reviewed_digest.present? && reviewed_digest == review_digest
@@ -170,6 +172,8 @@ class AnnualTaxConfig < ApplicationRecord
   # Include rule contents as well as the verification time: a frozen or adjusted
   # clock must not allow old calculated amounts to pass a later verification.
   def rules_digest(filing_status = nil)
+    return Worksheet1a.digest(worksheet_evidence(filing_status)) if worksheet_1a_year?
+
     values = RULE_ATTRIBUTES.map do |attribute|
       attribute == "tax_year" ? tax_year : public_send(attribute).to_d.to_s("F")
     end
@@ -185,8 +189,45 @@ class AnnualTaxConfig < ApplicationRecord
     Digest::SHA256.hexdigest(values.to_json)
   end
 
+  def worksheet_1a_year?
+    tax_year.to_i > LAST_LEGACY_WITHHOLDING_YEAR
+  end
+
+  def worksheet_dataset(filing_status = nil)
+    statuses = filing_status ? [ FilingStatusConfig.normalize(filing_status) ] : FilingStatusConfig::FILING_STATUSES
+    filings = filing_status_configs.where(filing_status: statuses).includes(:tax_brackets, :step2_tax_brackets).index_by(&:filing_status)
+    {
+      "tax_year" => tax_year,
+      "fica" => Worksheet1a::FICA_FIELDS.index_with { |field| public_send(field).to_s("F") },
+      "filings" => statuses.filter_map { |status| Worksheet1a.filing_inputs(filings[status]) if filings.key?(status) }
+    }
+  end
+
+  def worksheet_evidence(filing_status)
+    dataset = worksheet_dataset(filing_status)
+    dataset.merge(
+      "withholding_method" => Worksheet1a::METHOD,
+      "rounding" => Worksheet1a::ROUNDING,
+      "source" => withholding_source
+    )
+  end
+
+  def final_worksheet_1a?
+    return false unless Worksheet1a.final_source?(withholding_source, tax_year) &&
+                        Worksheet1a.sha256?(withholding_source["manifest_sha256"])
+
+    dataset = worksheet_dataset
+    dataset.fetch("filings").size == FilingStatusConfig::FILING_STATUSES.size &&
+      dataset.fetch("filings").all? { |filing| Worksheet1a.complete_filing?(filing) } &&
+      Worksheet1a.digest(dataset) == withholding_source["dataset_sha256"]
+  end
+
+  def usable_withholding?
+    verified? && (!worksheet_1a_year? || (verified_at.present? && verified_by.present? && final_worksheet_1a?))
+  end
+
   def invalidate_changed_rules
-    return unless RULE_ATTRIBUTES.any? { |attribute| will_save_change_to_attribute?(attribute) }
+    return unless (RULE_ATTRIBUTES + [ "withholding_source" ]).any? { |attribute| will_save_change_to_attribute?(attribute) }
 
     self.verification_status = "draft"
     self.verified_by = nil
@@ -206,7 +247,7 @@ class AnnualTaxConfig < ApplicationRecord
   def self.current(year = Date.current.year, lock: false)
     return unless supported_withholding_year?(year)
 
-    for_year(year, lock: lock)&.then { |config| config if config.verified? }
+    for_year(year, lock: lock)&.then { |config| config if config.usable_withholding? }
   end
 
   # The importer must reproduce retained history before a client's tax setup
@@ -246,9 +287,8 @@ class AnnualTaxConfig < ApplicationRecord
 
   # Create a new year's config by copying from a previous year
   def self.create_from_previous(new_year, source_year: new_year - 1)
-    source = find_by!(tax_year: source_year)
-
     transaction do
+      source = lock("FOR SHARE").find_by!(tax_year: source_year)
       new_config = create!(
         tax_year: new_year,
         ss_wage_base: source.ss_wage_base,
@@ -267,13 +307,8 @@ class AnnualTaxConfig < ApplicationRecord
           standard_deduction: fsc.standard_deduction
         )
 
-        fsc.tax_brackets.each do |bracket|
-          new_fsc.tax_brackets.create!(
-            bracket_order: bracket.bracket_order,
-            min_income: bracket.min_income,
-            max_income: bracket.max_income,
-            rate: bracket.rate
-          )
+        Worksheet1a::SCHEDULES.each do |schedule|
+          new_fsc.replace_schedule!(schedule, fsc.withholding_brackets(schedule).map { |bracket| Worksheet1a.row(bracket) })
         end
       end
 
@@ -297,8 +332,12 @@ class AnnualTaxConfig < ApplicationRecord
   private
 
   def supported_withholding_for_verification
-    if verified? && !self.class.supported_withholding_year?(tax_year)
+    return unless verified?
+
+    if !self.class.supported_withholding_year?(tax_year)
       errors.add(:base, self.class.unverified_message(tax_year))
+    elsif worksheet_1a_year? && !final_worksheet_1a?
+      errors.add(:base, "Complete final Worksheet 1A schedules are required")
     end
   end
 end

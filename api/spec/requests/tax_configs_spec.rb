@@ -136,7 +136,9 @@ RSpec.describe "Tax Configs Admin API", type: :request do
     let!(:config) { create(:annual_tax_config, tax_year: 2027, verification_status: "draft") }
     let(:tables) do
       FilingStatusConfig::FILING_STATUSES.map do |status|
-        { filing_status: status, standard_deduction: 100, brackets: [ { min_income: 0, max_income: nil, rate: 0.10 } ] }
+        { filing_status: status, standard_deduction: 100,
+          brackets: [ { min_income: 0, max_income: nil, rate: 0.10, base_tax: 0, excess_threshold: 0 } ],
+          step2_brackets: [ { min_income: 0, max_income: nil, rate: 0.12, base_tax: 0, excess_threshold: 0 } ] }
       end
     end
 
@@ -145,6 +147,16 @@ RSpec.describe "Tax Configs Admin API", type: :request do
       expect(response).to have_http_status(:ok)
       expect(config.reload).not_to be_verified
       expect(config.tax_brackets.count).to eq(3)
+      expect(config.config_for("single").step2_tax_brackets.first.bracket_order).to eq(1001)
+      row = response.parsed_body.dig("tax_config", "filing_statuses", 0, "step2_brackets", 0)
+      expect(row).to include("bracket_order" => 1, "base_tax" => 0.0, "excess_threshold" => 0.0, "rate" => 0.12)
+    end
+
+    it "rejects standard-only updates without saving any filing status" do
+      tables.last.delete(:step2_brackets)
+      post "/api/v1/admin/tax_configs/#{config.id}/replace_withholding", params: { filing_statuses: tables }, as: :json
+      expect(response).to have_http_status(:unprocessable_entity)
+      expect(config.filing_status_configs.count).to eq(0)
     end
 
     it "rolls back the entire replacement for invalid brackets" do
@@ -158,6 +170,30 @@ RSpec.describe "Tax Configs Admin API", type: :request do
       allow_any_instance_of(Api::V1::Admin::TaxConfigsController).to receive(:current_user).and_return(accountant_user)
       post "/api/v1/admin/tax_configs/#{config.id}/replace_withholding", params: { filing_statuses: tables }, as: :json
       expect(response).to have_http_status(:forbidden)
+    end
+
+    it "keeps imported draft rules and their review digest locked across all editor endpoints" do
+      path = "/api/v1/admin/tax_configs/#{config.id}"
+      post "#{path}/replace_withholding", params: { filing_statuses: tables }, as: :json
+      expect(response).to have_http_status(:ok)
+      config.update!(withholding_source: { "manifest_sha256" => "a" * 64, "dataset_sha256" => "b" * 64 })
+      original_digest = config.review_digest
+      original_audits = config.audit_logs.count
+
+      [
+        [ :patch, path, { ss_wage_base: 200_000 } ],
+        [ :patch, "#{path}/filing_status/single", { standard_deduction: 123 } ],
+        [ :patch, "#{path}/brackets/single", { brackets: [ { bracket_order: 1, min_income: 0, rate: 0.20 } ] } ],
+        [ :post, "#{path}/replace_withholding", { filing_statuses: tables } ],
+        [ :delete, path, {} ]
+      ].each do |method, url, payload|
+        public_send(method, url, params: payload, as: :json)
+        expect(response).to have_http_status(:unprocessable_entity)
+        expect(response.parsed_body.fetch("error")).to include("reviewed manifest import")
+      end
+
+      expect(config.reload.review_digest).to eq(original_digest)
+      expect(config.audit_logs.count).to eq(original_audits)
     end
   end
 

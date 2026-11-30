@@ -23,3 +23,21 @@ it('names each editable global tax setting and both new-year controls by its vis
  expect(screen.getByLabelText('Tax year',{exact:true}).tagName).toBe('INPUT');
  expect(screen.getByLabelText('Copy from (optional)',{exact:true}).tagName).toBe('SELECT');
 });
+
+it('discards unsaved global edits when reopening a configuration', async () => {
+  const user = userEvent.setup();
+  render(<TaxConfigs />);
+  const openDetails = async () => {
+    await user.click((await screen.findAllByRole('button', { name: 'View details' }))[0]);
+    const heading = await screen.findByRole('heading', { name: 'Tax Rates & Thresholds' });
+    return within(heading.parentElement!);
+  };
+
+  const initial = await openDetails();
+  await user.click(initial.getByRole('button', { name: 'Edit' }));
+  expect(initial.getByRole('button', { name: 'Save' })).toBeTruthy();
+  await user.click(screen.getByRole('button', { name: 'Close tax configuration' }));
+  const reopened = await openDetails();
+  expect(reopened.getByRole('button', { name: 'Edit' })).toBeTruthy();
+  expect(reopened.queryByRole('button', { name: 'Save' })).toBeNull();
+});

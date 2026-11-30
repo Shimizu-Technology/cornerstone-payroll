@@ -73,8 +73,8 @@ class PayrollCalculator
           pay_frequency: employee_value(:pay_frequency),
           allowances: employee_value(:allowances),
           w4_step2_multiple_jobs: employee_value(:w4_step2_multiple_jobs),
-          w4_step4a_other_income: employee_value(:w4_step4a_other_income).to_f,
-          w4_step4b_deductions: employee_value(:w4_step4b_deductions).to_f,
+          w4_step4a_other_income: employee_value(:w4_step4a_other_income),
+          w4_step4b_deductions: employee_value(:w4_step4b_deductions),
           w4_form_version: employee_value(:w4_form_version)
         )
       else
@@ -124,6 +124,32 @@ class PayrollCalculator
     ytd_before_totals[:medicare_taxable_wages]
   end
 
+  def taxable_wages_for_withholding
+    pre_tax_ded = pre_tax_employee_deductions_total
+    if worksheet_1a_withholding?
+      pre_tax_fields = payroll_item.pre_tax_payroll_field_entries_total.to_d.round(2)
+      return worksheet_1a_taxable_wages(pre_tax_ded.to_d.round(2) + pre_tax_fields)
+    end
+
+    [
+      payroll_item.gross_pay.to_f - payroll_item.retirement_payment.to_f - pre_tax_ded - pre_tax_payroll_adjustments_total - payroll_item.pre_tax_payroll_field_entries_total,
+      0.0
+    ].max
+  end
+
+  def worksheet_1a_withholding?
+    pay_period.pay_date.year > AnnualTaxConfig::LAST_LEGACY_WITHHOLDING_YEAR &&
+      tax_calculator.is_a?(GuamTaxCalculatorV2) && tax_calculator.worksheet_1a?
+  end
+
+  def worksheet_1a_taxable_wages(pre_tax_deductions)
+    # Normalize Float-backed totals before subtracting, so binary rounding
+    # cannot move exact half-cent withholding below the rounding boundary.
+    taxable = payroll_item.gross_pay.to_d - payroll_item.retirement_payment.to_d - pre_tax_deductions -
+      pre_tax_payroll_adjustments_total.to_d.round(2)
+    [ taxable, 0.to_d ].max
+  end
+
   def calculate_taxes(withholding_gross: payroll_item.gross_pay)
     tax_args = {
       gross_pay: payroll_item.gross_pay,
@@ -135,7 +161,8 @@ class PayrollCalculator
       ytd_medicare_wages: ytd_medicare_wages_before
     }
     if tax_calculator.method(:calculate).parameters.any? { |type, name| [ :key, :keyreq ].include?(type) && name == :w4_dependent_credit }
-      tax_args[:w4_dependent_credit] = employee_value(:w4_dependent_credit).to_f
+      credit = employee_value(:w4_dependent_credit)
+      tax_args[:w4_dependent_credit] = tax_calculator.is_a?(GuamTaxCalculatorV2) && tax_calculator.worksheet_1a? ? credit.to_d : credit.to_f
     end
 
     taxes = tax_calculator.calculate(**tax_args)
@@ -524,8 +551,13 @@ class PayrollCalculator
       cap_deductions_to_available_pay!
       if @retirement_engine
         itemized_pre_tax = payroll_item.payroll_item_deductions.select(&:pre_tax?).sum { |row| row.amount.to_d }
-        withholding_gross = [ payroll_item.gross_pay.to_d - payroll_item.retirement_payment.to_d -
-          itemized_pre_tax - pre_tax_payroll_adjustments_total.to_d, 0.to_d ].max
+        withholding_gross = if worksheet_1a_withholding?
+          # The saved deduction rows already include mirrored payroll fields.
+          worksheet_1a_taxable_wages(itemized_pre_tax)
+        else
+          [ payroll_item.gross_pay.to_d - payroll_item.retirement_payment.to_d -
+            itemized_pre_tax - pre_tax_payroll_adjustments_total.to_d, 0.to_d ].max
+        end
         calculate_taxes(withholding_gross: withholding_gross)
       end
       calculate_totals
@@ -1001,8 +1033,8 @@ class PayrollCalculator
       GuamTaxCalculatorV2.new(
         **args,
         w4_step2_multiple_jobs: employee_value(:w4_step2_multiple_jobs),
-        w4_step4a_other_income: employee_value(:w4_step4a_other_income).to_f,
-        w4_step4b_deductions: employee_value(:w4_step4b_deductions).to_f,
+        w4_step4a_other_income: employee_value(:w4_step4a_other_income),
+        w4_step4b_deductions: employee_value(:w4_step4b_deductions),
         w4_form_version: employee_value(:w4_form_version)
       )
     elsif snapshot["engine"] == "legacy_tax_table"
