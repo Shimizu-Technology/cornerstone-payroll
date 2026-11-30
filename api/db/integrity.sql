@@ -1399,7 +1399,7 @@ DROP TRIGGER IF EXISTS pay_period_verification_acknowledgements_no_truncate ON p
 CREATE TRIGGER pay_period_verification_acknowledgements_no_truncate BEFORE TRUNCATE ON pay_period_verification_acknowledgements
   FOR EACH STATEMENT EXECUTE FUNCTION reject_pay_period_verification_acknowledgement_mutation();
 
--- 20261130120000_create_year_end_box12_classifications.rb
+-- 20261201040000_create_year_end_box12_classifications.rb
 CREATE OR REPLACE FUNCTION validate_year_end_box12_classification_integrity()
 RETURNS trigger AS $$
 DECLARE

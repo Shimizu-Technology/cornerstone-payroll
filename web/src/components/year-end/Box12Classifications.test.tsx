@@ -327,4 +327,92 @@ describe('Box12Classifications', () => {
     fireEvent.click(within(region).getByRole('button', { name: 'Remove' }));
     await waitFor(() => expect(mocks.remove).toHaveBeenCalledWith(7, 55));
   });
+
+  it('explains why TP must be set to $0.00 when choosing mandatory service charges in a whole-bridge review', async () => {
+    mocks.list.mockResolvedValue({
+      data: {
+        ...baseWorkspace,
+        employees: [
+          {
+            ...baseWorkspace.employees[0],
+            sources: [
+              {
+                source_scope: 'historical_balance',
+                source_id: 99,
+                label: 'Historical YTD balance #99 (through 2026-08-14)',
+                through_pay_date: '2026-08-14',
+                gross_pay: 5200,
+                reported_tips: 1200,
+                overtime_info: '',
+                native_cash_tips_reported: null,
+                native_qualified_overtime_compensation: null,
+                effective_cash_tips_reported: 1200,
+                effective_qualified_overtime_compensation: 0,
+                uses_unresolved_tip_fallback: true,
+                needs_tip_review: true,
+                needs_overtime_review: false,
+                has_paycheck_classifications: false,
+                requires_balance_review: true,
+                status: 'unresolved',
+                current_source_digest: 'b'.repeat(64),
+                classification: null,
+              },
+            ],
+          },
+        ],
+      },
+    });
+    mocks.upsert.mockResolvedValue({ data: { id: 12 } });
+
+    mount();
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Enter review' }));
+    const dialog = screen.getByRole('dialog', { name: 'Record Box 12 classification' });
+
+    fireEvent.change(within(dialog).getByLabelText('Classification method'), {
+      target: { value: 'service_charge_wage_reclassification' },
+    });
+    fireEvent.change(within(dialog).getByLabelText('Evidence reference'), {
+      target: { value: 'POS export shows 18% mandatory banquet service charge' },
+    });
+
+    expect(
+      within(dialog).getByText(
+        'Service charges are wages, not tips. Enter $0.00 for tips here and save; Payroll will then block close-out until the payroll correction moves these amounts out of Box 7.',
+      ),
+    ).toBeTruthy();
+
+    const saveButton = within(dialog).getByRole('button', { name: 'Save classification' }) as HTMLButtonElement;
+    expect(saveButton.disabled).toBe(true);
+
+    // Switching away does not silently populate TP.
+    fireEvent.change(within(dialog).getByLabelText('Classification method'), {
+      target: { value: 'pos_tender_reconciliation' },
+    });
+    expect(within(dialog).queryByText(/Service charges are wages, not tips/)).toBeNull();
+    expect((within(dialog).getByLabelText('Box 12 TP — Cash tips ($)') as HTMLInputElement).value).toBe('');
+
+    // Selecting service charge again and setting TP to $0.00 enables saving.
+    fireEvent.change(within(dialog).getByLabelText('Classification method'), {
+      target: { value: 'service_charge_wage_reclassification' },
+    });
+    const setZeroButtons = within(dialog).getAllByRole('button', { name: 'Set reviewed $0.00' });
+    fireEvent.click(setZeroButtons[0]);
+    expect(saveButton.disabled).toBe(false);
+
+    fireEvent.click(saveButton);
+    await waitFor(() => expect(mocks.upsert).toHaveBeenCalledWith(7, {
+      tax_year: 2026,
+      employee_id: 11,
+      source_scope: 'historical_balance',
+      payroll_item_id: null,
+      historical_paycheck_id: null,
+      historical_employee_ytd_balance_id: 99,
+      cash_tips_reported: '0.00',
+      qualified_overtime_compensation: null,
+      classification_method: 'service_charge_wage_reclassification',
+      evidence_reference: 'POS export shows 18% mandatory banquet service charge',
+      expected_source_digest: 'b'.repeat(64),
+    }));
+  });
 });

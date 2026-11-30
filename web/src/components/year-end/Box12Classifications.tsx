@@ -208,9 +208,13 @@ function ClassificationDialog({
               disabled={saving || staleConflict}
               options={methods.map((entry) => ({ value: entry.value, label: entry.label }))}
             />
-            {selectedMethod && (
+            {method === 'service_charge_wage_reclassification' && !nativeTpLocked ? (
+              <p className="rounded-lg border border-warning-200 bg-warning-50 px-2.5 py-2 text-xs text-warning-900">
+                Service charges are wages, not tips. Enter $0.00 for tips here and save; Payroll will then block close-out until the payroll correction moves these amounts out of Box 7.
+              </p>
+            ) : selectedMethod ? (
               <p className="text-xs text-neutral-600">{selectedMethod.description}</p>
-            )}
+            ) : null}
           </div>
 
           <div className="space-y-1.5">
