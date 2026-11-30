@@ -219,7 +219,9 @@ Paths in this table are relative to `api/app/controllers/`. The base callbacks c
 | `api/v1/admin/payroll_intake_imports_controller.rb` | `company` via base scope. |
 | `api/v1/admin/payroll_items_controller.rb` | `company` via base scope. |
 | `api/v1/admin/payroll_liabilities_controller.rb` | `company` via base scope. |
-| `api/v1/admin/payroll_liability_center_controller.rb` | `company` via base scope. |
+| `api/v1/admin/payroll_liability_center_controller.rb` | `company` via base scope. The configured evidence reader uses this scope and the supplied company ID. |
+| `api/v1/admin/remittance_recordings_controller.rb` | `company` via base scope for settlements, applications and wage-delivery attestations. Recording and attestation share-lock the active module switch inside their company transaction. |
+| `RemittanceSettlements::VoidPaymentRecord`, `RemittanceSettlements::FitCheckStatus`, `PayrollLiabilityPaymentGuard` and `PayrollRevisionPaymentPreflight` | Reuse the caller's company scope for settlement lookups. Void and correction use the same company lock as settlement recording. |
 | `api/v1/admin/payroll_reminder_configs_controller.rb` | `company` via base scope. |
 | `api/v1/admin/payroll_standing_changes_controller.rb` | `company` via base scope. |
 | `api/v1/admin/payroll_submission_periods_controller.rb` | `company` via base scope. |

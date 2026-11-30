@@ -2838,7 +2838,11 @@ export type NonEmployeeCheckType =
 export type PaymentPeriodType = 'none' | 'pay_period' | 'month' | 'quarter' | 'year';
 export type OutgoingPaymentMethod = 'check' | 'ach' | 'eftps' | 'wire' | 'card' | 'cash' | 'other';
 
+export type PaymentReleaseReason = 'bookkeeping_reallocation' | 'payment_returned';
+
 export interface NonEmployeeCheck {
+  remittance_settlement_id?: number;
+  confirm_destroyed_or_unsent?: boolean;
   supersession?: { payroll_item_id: number; payroll_check_number: string; reason: string; linked_at: string } | null;
   id: number;
   pay_period_id: number | null;

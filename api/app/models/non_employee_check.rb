@@ -43,6 +43,7 @@ class NonEmployeeCheck < ApplicationRecord
            dependent: :restrict_with_error
   has_one :non_employee_check_supersession, dependent: :restrict_with_error
   has_many :check_reconciliation_events, dependent: :restrict_with_error
+  has_many :remittance_settlement_applications, dependent: :restrict_with_error
 
   accepts_nested_attributes_for :line_items, allow_destroy: true
 
@@ -80,6 +81,10 @@ class NonEmployeeCheck < ApplicationRecord
             allow_blank: true
 
   scope :active, -> { where(voided: false).where.not(id: NonEmployeeCheckSupersession.select(:non_employee_check_id)) }
+  scope :without_externally_paid_remittances, -> {
+    where.not(id: RemittanceSettlementApplication.active.joins(:settlement)
+      .where(remittance_settlements: { payer: %w[client other] }).select(:non_employee_check_id))
+  }
   scope :printed, -> { where.not(printed_at: nil) }
   scope :unprinted, -> { where(printed_at: nil, voided: false) }
   scope :standalone, -> { where(pay_period_id: nil) }
@@ -140,12 +145,23 @@ class NonEmployeeCheck < ApplicationRecord
     raise ArgumentError, "Payment date is invalid"
   end
 
-  def void!(reason:)
+  def void!(reason:, confirmed_destroyed_or_unsent: false)
     raise ArgumentError, "Void reason is required" if reason.blank?
 
     with_lock do
       raise ArgumentError, "Already voided" if voided?
       raise ArgumentError, "This software check is superseded by a payroll check" if non_employee_check_supersession
+      if (settlement_id = remittance_settlement_applications.active.pick(:settlement_id))
+        raise ArgumentError, "This payment is linked to recorded settlement ##{settlement_id}. Use Void payment record."
+      end
+      if issued_reservation_with_unresolved_proof?
+        if RemittanceSettlement.current.unapplied.exists?(company_id:, instrument_check_id: id)
+          raise ArgumentError, "Resolve the remittance proof for this instrument before voiding it"
+        end
+        unless confirmed_destroyed_or_unsent && !recorded_delivery_evidence? && !check_reconciliation_events.exists?
+          raise ArgumentError, "Confirm the issued check was destroyed or never sent before voiding it"
+        end
+      end
       raise ArgumentError, "Reverse the clearing evidence before voiding this check" if CheckReconciliationStatus.for(self) == "cleared"
 
       update!(
@@ -166,6 +182,16 @@ class NonEmployeeCheck < ApplicationRecord
     "pending"
   end
 
+
+  def issued_reservation_with_unresolved_proof?
+    paid_at.nil? && payment_method == "check" && RemittanceSettlement.current.unapplied.exists?(company_id:, issued_reservation_id: id)
+  end
+
+  # Delivery events belong to employee checks. A matching number in the same
+  # company is still evidence to review before releasing a paper instrument.
+  def recorded_delivery_evidence?
+    check_number.present? && CheckEvent.deliveries.where(company_id:, check_number:).exists?
+  end
 
   def liability_payment?
     payroll_liability_check_allocations.exists?

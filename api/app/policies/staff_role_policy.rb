@@ -110,6 +110,7 @@ class StaffRolePolicy
     "api/v1/admin/payroll_filing_records" => :payroll_operations,
     "api/v1/admin/year_end" => :payroll_operations,
     "api/v1/admin/payroll_liability_center" => :payroll_operations,
+    "api/v1/admin/remittance_recordings" => :payroll_operations,
     "api/v1/admin/check_register" => :payroll_operations,
     "api/v1/admin/payroll_final_records" => :payroll_operations,
     "api/v1/admin/tax_configs" => :manage_organization,

@@ -848,6 +848,10 @@ Rails.application.routes.draw do
         end
 
         # Non-Employee Checks
+        resource :remittance_recording, only: %i[show create], controller: "remittance_recordings" do
+          post :attest
+        end
+
         resources :non_employee_checks, except: [ :new, :edit ] do
           collection do
             post :batch_pdf

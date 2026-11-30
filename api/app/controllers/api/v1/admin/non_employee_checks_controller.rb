@@ -34,7 +34,7 @@ module Api
           # only an `id → count` map in a single grouped query, then pass
           # those counts into `check_payload` via `edit_count:`.
           checks = NonEmployeeCheck.where(company_id: current_company_id)
-            .includes(:pay_period, :created_by, :paid_by, :line_items, :payroll_liability_check_allocations, :non_employee_check_supersession)
+            .includes(:pay_period, :created_by, :paid_by, :line_items, :payroll_liability_check_allocations, :non_employee_check_supersession, :remittance_settlement_applications)
 
           checks = checks.where(pay_period_id: params[:pay_period_id]) if params[:pay_period_id].present?
           checks = checks.standalone if params[:standalone] == "true"
@@ -334,7 +334,10 @@ module Api
         # POST /api/v1/admin/non_employee_checks/:id/void_check
         def void_check
           reason = params[:reason]
-          @check.void!(reason: reason)
+          recorded = RemittanceSettlements::VoidPaymentRecord.call(payment: @check, actor: current_user,
+            reason:, released_reason: params[:released_reason],
+            confirmed_destroyed_or_unsent: params[:confirmed_destroyed_or_unsent] == true)
+          skip_default_audit_log! if recorded
           render json: { non_employee_check: check_payload(@check.reload) }
         rescue ArgumentError => e
           render json: { error: e.message }, status: :unprocessable_entity
@@ -585,6 +588,7 @@ module Api
         end
 
         def check_payload(check, edit_count: nil)
+          recorded = check.remittance_settlement_applications.find { |application| application.state == "active" }
           {
             id: check.id,
             pay_period_id: check.pay_period_id,
@@ -630,7 +634,13 @@ module Api
             created_by_name: check.created_by&.name,
             created_at: check.created_at,
             updated_at: check.updated_at
-          }
+          }.tap do |payload|
+            if recorded
+              payload[:remittance_settlement_id] = recorded.settlement_id
+            elsif !check.voided? && check.printed? && check.issued_reservation_with_unresolved_proof?
+              payload[:confirm_destroyed_or_unsent] = true
+            end
+          end
         end
 
         def check_number_value(attrs)

@@ -33,6 +33,7 @@ module RlsTables
     payroll_item_field_entries payroll_item_legacy_dispositions payroll_items
     payroll_liability_check_allocations payroll_liability_entries payroll_liability_obligation_due_dates
     payroll_liability_postings payroll_parallel_run_reviews payroll_reminder_configs
+    remittance_settlement_applications remittance_settlements wage_delivery_attestations
     payroll_reminder_logs payroll_review_packages payroll_standing_changes payroll_submission_documents
     payroll_submission_drafts payroll_submission_imports payroll_submission_periods
     payroll_submission_status_events payroll_submissions payroll_time_allocations portal_file_requests
