@@ -197,7 +197,7 @@ module PayrollImport
     def workbook_metadata(xlsx)
       if xlsx.sheets.include?("START HERE")
         sheet = xlsx.sheet("START HERE")
-        values = (1..sheet.last_row).each_with_object({}) do |row, result|
+        values = (1..sheet.last_row.to_i).each_with_object({}) do |row, result|
           label = sheet.cell(row, 1).to_s.strip.downcase
           result[label] = sheet.cell(row, 2) if label.present?
         end

@@ -157,10 +157,10 @@ RSpec.describe SpreadsheetPreview do
 
     it "refuses macros declared in content types however they are encoded, and archives that disagree with themselves" do
       bytes = sample_workbook_bytes
-      declare = ->(content_type) { with_crafted_part(bytes, "[Content_Types].xml") { |types| types.sub("</Types>", %(<Default Extension="bin" ContentType="#{content_type}"/></Types>)) } }
+      declare = ->(content_type) { with_crafted_part(bytes, "[Content_Types].xml") { |types| types.sub("</Types>", %(<Default Extension="xml" ContentType="#{content_type}"/></Types>)) } }
       expect { preview(declare.call("application/vnd.ms-office.vbaProj&#x65;ct")) }.to raise_error(described_class::Error, /contains macros/)
       utf16 = with_crafted_part(bytes, "[Content_Types].xml") do |types|
-        ("\uFEFF" + types.force_encoding(Encoding::UTF_8).sub('encoding="UTF-8"', 'encoding="UTF-16"').sub("</Types>", '<Default Extension="bin" ContentType="application/vnd.ms-office.vbaProject"/></Types>'))
+        ("\uFEFF" + types.force_encoding(Encoding::UTF_8).sub('encoding="UTF-8"', 'encoding="UTF-16"').sub("</Types>", '<Default Extension="rels" ContentType="application/vnd.ms-office.vbaProject"/></Types>'))
           .encode(Encoding::UTF_16LE).b
       end
       expect { preview(utf16) }.to raise_error(described_class::Error, /contains macros/)
@@ -169,6 +169,27 @@ RSpec.describe SpreadsheetPreview do
       parts = parts_of(bytes).map { |name, content| { name: name, content: content } }
       shared = craft_zip(parts + [ { name: "xl/media/copy.bin", content: parts.first[:content], offset_of: parts.first[:name] } ])
       expect { preview(shared) }.to raise_error(described_class::Error, /could not be read/)
+    end
+
+    # Round 4 review of #723.
+    it "refuses unsafe, macro and twin folder entries, and macro relationships, before Roo reads anything" do
+      bytes = sample_workbook_bytes
+      expect(Roo::Excelx).not_to receive(:new)
+      folders = ->(*names) { with_crafted_parts(bytes, names.map { |name| { name: name, content: "" } }) }
+      [ [ "../evil/" ], [ "/etc/" ], [ "foo/", "FOO/" ] ].each do |names|
+        expect { preview(folders.call(*names)) }.to raise_error(described_class::Error, /could not be read/), names.inspect
+      end
+      [ "xl/vba/", "xl/macrosheets/" ].each do |name|
+        expect { preview(folders.call(name)) }.to raise_error(described_class::Error, /contains macros/), name
+      end
+      macro = %(<Relationship Id="rIdVba" Type="http://schemas.microsoft.com/office/2006/relationships/vbaProject" Target="vbaProject.bin"/></Relationships>)
+      expect { preview(with_crafted_part(bytes, "xl/_rels/workbook.xml.rels") { |rels| rels.sub("</Relationships>", macro) }) }
+        .to raise_error(described_class::Error, /contains macros/)
+    end
+
+    it "shows a SheetJS export, whose content types declare a macro type for an extension no part has" do
+      sheet = preview(sheetjs_export_bytes, "book.xlsx")[:sheets].first
+      expect(sheet[:rows].map { |row| row[:cells].compact }).to include([ "1", "Avery Sample", "Sample", "Avery", "Cook", "125.5" ])
     end
   end
 end

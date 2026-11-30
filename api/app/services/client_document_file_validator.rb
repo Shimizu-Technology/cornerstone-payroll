@@ -143,7 +143,11 @@ class ClientDocumentFileValidator
     mismatch! unless names.map(&:downcase).include?("_rels/.rels") && metadata.key?(main)
     types = safe_xml(metadata.fetch("[Content_Types].xml", ""))
     overrides = types.xpath("//*[local-name()='Override']")
-    mismatch! if types.xpath("//*[local-name()='Override' or local-name()='Default']").any? { |node| node["ContentType"].to_s.match?(/macro|vba|activeX/i) }
+    # A Default types only the parts with its extension: SheetJS declares a
+    # macro type for "bin" in every export without writing a .bin part.
+    extensions = names.filter_map { |name| name.split("/").last.to_s[/\.([^.]*)\z/, 1]&.downcase }
+    defaults = types.xpath("//*[local-name()='Default']").select { |node| extensions.include?(node["Extension"].to_s.delete_prefix(".").downcase) }
+    mismatch! if (overrides.to_a + defaults).any? { |node| node["ContentType"].to_s.match?(/macro|vba|activeX/i) }
     expected = "application/vnd.openxmlformats-officedocument.#{main_type}.main+xml"
     mismatch! unless overrides.any? { |node| node["PartName"] == "/#{main}" && node["ContentType"] == expected }
     root = safe_xml(metadata.fetch(main)).root
@@ -152,10 +156,11 @@ class ClientDocumentFileValidator
 
   # A workbook's parts are read by SafeXlsx, which inflates each one from
   # exactly its central-directory bytes against the shared budget and checks
-  # its size and CRC, the part count, duplicates and overlaps, then confirms
-  # the workbook itself is one Roo can read safely.
+  # its size and CRC, the entry count, duplicates and overlaps, then confirms
+  # the workbook itself is one Roo can read safely. Every entry name, folders
+  # included, is checked here too; only files are returned.
   def read_workbook_parts!(bytes, budget, &inspect)
-    Dir.mktmpdir("client-document-xlsx") do |dir|
+    names = Dir.mktmpdir("client-document-xlsx") do |dir|
       path = File.join(dir, "upload.xlsx")
       File.binwrite(path, bytes)
       expanded = budget[:expanded]
@@ -164,7 +169,9 @@ class ClientDocumentFileValidator
         budget[:entries] += copy.parts.size
         copy.parts
       end
-    end.each { |name| check_part_name!(name) }
+    end
+    names.each { |name| check_part_name!(name) }
+    names.reject { |name| name.end_with?("/") }
   rescue SafeXlsx::ValidatedCopy::Invalid => error
     mismatch! if error.reason == :encrypted
     raise InvalidFile, WORKBOOK_REFUSALS.fetch(error.reason, UNREADABLE)

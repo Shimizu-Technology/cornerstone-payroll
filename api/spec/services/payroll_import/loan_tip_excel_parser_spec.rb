@@ -212,6 +212,32 @@ RSpec.describe PayrollImport::LoanTipExcelParser do
       expect { parse_bytes(far) }.to raise_error(described_class::InvalidWorkbook, /exceeds the maximum supported 16384 columns/)
     end
 
+    # Round 4 review of #723.
+    it "reads an empty START HERE sheet as no metadata instead of looping forever" do
+      package = Axlsx::Package.new
+      package.workbook.add_worksheet(name: "START HERE")
+      package.workbook.add_worksheet(name: described_class::TIPS_BOH_SHEET) { |sheet| sheet.add_row([ "x" ]) }
+      bytes = package.to_stream.read
+      expect { Timeout.timeout(5) { parse_bytes(bytes) } }.to raise_error(described_class::InvalidWorkbook, /change workbook version is not supported/)
+    end
+
+    it "refuses a far cell hidden after a nested row before Roo walks the sheet" do
+      bytes = File.binread(build_workbook.path)
+      expect(Roo::Excelx).not_to receive(:new)
+      nested = with_crafted_part(bytes, "xl/worksheets/sheet1.xml") do |sheet|
+        sheet.sub("</sheetData>", '<row r="9"><c r="A9"><extLst><row/></extLst></c><c r="F99999999"><v>1</v></c></row></sheetData>')
+      end
+      started_at = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+      expect { Timeout.timeout(10) { parse_bytes(nested) } }.to raise_error(described_class::InvalidWorkbook, /TIPS - BOH exceeds the maximum supported 10000 rows/)
+      expect(Process.clock_gettime(Process::CLOCK_MONOTONIC) - started_at).to be < 3.0
+    end
+
+    it "reads a SheetJS export, whose content types declare a macro type for an extension no part has" do
+      parsed = parse_bytes(sheetjs_export_bytes)
+      expect(parsed[:rows].map { |row| row.values_at(:last_name, :first_name, :tips_boh) }).to eq([ [ "Sample", "Avery", 125.5 ], [ "Example", "Blake", 80.0 ] ])
+      expect(parsed[:metadata]).to include(schema_version: "mosa-legacy-workbook")
+    end
+
     it "reads a workbook whose numbered parts and hyperlinks once reached Roo, quickly" do
       tempfile = build_workbook
       bytes = File.binread(tempfile.path)

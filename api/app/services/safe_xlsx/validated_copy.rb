@@ -43,7 +43,7 @@ module SafeXlsx
     end
 
     Sheet = Data.define(:name, :part, :source, :rows, :columns, :formulas)
-    # parts: every part name in the upload, in archive order.
+    # parts: every entry name in the upload, folders included, in archive order.
     Copy = Data.define(:path, :sheets, :parts) do
       def sheet(name) = sheets.find { |sheet| sheet.name == name }
     end
@@ -176,7 +176,7 @@ module SafeXlsx
       invalid!(:too_many_parts, "Workbook has #{count} parts, which exceeds the maximum supported #{@max_parts}.") if count > @max_parts
 
       copy_path = File.join(@dir, "validated.xlsx")
-      sheets = parts = nil
+      sheets = entries = nil
       Zip::File.open(@path) do |zip|
         # Parts that share a name collapse into one entry when RubyZip reads them.
         damaged! unless zip.size == count
@@ -193,7 +193,7 @@ module SafeXlsx
           sheets = copy_parts(parts, by_name, copy_path)
         end
       end
-      Copy.new(path: copy_path, sheets: sheets, parts: parts.map(&:name))
+      Copy.new(path: copy_path, sheets: sheets, parts: entries.map(&:name))
     rescue Zip::Error
       damaged!
     end
