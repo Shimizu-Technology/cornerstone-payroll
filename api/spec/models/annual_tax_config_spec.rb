@@ -46,6 +46,15 @@ RSpec.describe AnnualTaxConfig, type: :model do
       expect(config.verified_at).to be_nil
     end
 
+    it "refuses to create a 2027 row as verified" do
+      attributes = attributes_for(:annual_tax_config, tax_year: 2027, verification_status: "verified")
+
+      expect {
+        described_class.create!(attributes)
+      }.to raise_error(ActiveRecord::RecordInvalid, /2027 withholding can't be verified yet.*Worksheet 1A/)
+      expect(described_class.for_year(2027)).to be_nil
+    end
+
     it "refuses to mark a later year verified through a direct model write" do
       expect {
         config.update!(verification_status: "verified", verified_at: Time.current, verified_by: "seed")

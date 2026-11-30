@@ -25,6 +25,11 @@ interface EditableConfig {
   additional_medicare_threshold: number;
 }
 
+function verificationStatusLabel(config: TaxConfig) {
+  if (config.verification_hold_message) return 'Withholding unavailable';
+  return config.verification_status === 'verified' ? 'Verified' : 'Draft — payroll blocked';
+}
+
 export default function TaxConfigs() {
   const { notify } = useFeedback();
   const [configs, setConfigs] = useState<TaxConfig[]>([]);
@@ -300,7 +305,7 @@ export default function TaxConfigs() {
             </div>
             <div className="mt-4 grid grid-cols-2 gap-3">
               <MobileField label="SS wage base" value={formatCurrency(config.ss_wage_base)} />
-              <MobileField label="Verification" value={config.verification_status === 'verified' ? 'Verified' : 'Draft — payroll blocked'} />
+              <MobileField label="Verification" value={verificationStatusLabel(config)} />
             </div>
             <MobileCardActions>
               <Button size="sm" variant="outline" onClick={() => fetchConfigDetails(config.id)}>
@@ -368,7 +373,7 @@ export default function TaxConfigs() {
                   {formatCurrency(config.ss_wage_base)}
                 </td>
                 <td className="px-6 py-4 whitespace-nowrap">
-                  <p className="text-sm font-medium">{config.verification_status === 'verified' ? 'Verified' : 'Draft — payroll blocked'}</p>
+                  <p className="text-sm font-medium">{verificationStatusLabel(config)}</p>
                   {config.is_active ? (
                     <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium bg-green-100 text-green-800">
                       Active

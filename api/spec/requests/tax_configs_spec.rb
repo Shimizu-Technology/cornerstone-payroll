@@ -84,6 +84,8 @@ RSpec.describe "Tax Configs Admin API", type: :request do
       get "/api/v1/admin/tax_configs/#{config.id}"
       expect(response.parsed_body.dig("previous_year", "id")).to eq(previous.id)
       expect(response.parsed_body.dig("tax_config", "verification_status")).to eq("draft")
+      expect(response.parsed_body.dig("tax_config", "verification_hold_message")).to eq(AnnualTaxConfig.unverified_message(2027))
+      expect(response.parsed_body.dig("previous_year", "verification_hold_message")).to be_nil
     end
   end
 

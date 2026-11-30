@@ -2462,6 +2462,23 @@ RSpec.describe "Api::V1::Admin::PayPeriods", type: :request do
       )
     end
 
+    it "returns the withholding hold when committing a 2027 period with a manually verified year" do
+      config = create(:annual_tax_config, tax_year: 2027)
+      config.update_columns(verification_status: "verified", verified_at: Time.current, verified_by: "manual update")
+      pay_period.update!(start_date: "2026-12-14", end_date: "2026-12-27", pay_date: "2027-01-01")
+      item = pay_period.payroll_items.first
+      item.update!(tax_rule_snapshot: { "annual_fica_context" => EmployeeYearFicaContext.new(employee: employee,
+        year: 2027, excluding_pay_period_id: pay_period.id).snapshot })
+
+      post "/api/v1/admin/pay_periods/#{pay_period.id}/commit"
+
+      expect(response).to have_http_status(:unprocessable_entity)
+      expect(response.parsed_body.fetch("error")).to eq(AnnualTaxConfig.unverified_message(2027))
+      expect(pay_period.reload).to have_attributes(status: "approved", committed_at: nil)
+      expect(item.reload.check_number).to be_nil
+      expect(EmployeeYtdTotal.find_by(employee: employee, year: 2027)).to be_nil
+    end
+
     it "defaults an unreviewed employee to paper check without blocking payroll" do
       post "/api/v1/admin/pay_periods/#{pay_period.id}/commit"
 

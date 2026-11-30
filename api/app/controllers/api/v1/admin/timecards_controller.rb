@@ -210,6 +210,8 @@ module Api
                 applied_to_payroll_at: Time.current
               )
             end
+          rescue AnnualTaxConfig::UnverifiedTaxYearError => e
+            return render json: { error: e.message }, status: :unprocessable_entity
           rescue ActiveRecord::RecordInvalid, ActiveRecord::RecordNotSaved => e
             Rails.logger.warn("apply_to_payroll validation failed for timecard #{timecard.id}: #{e.class}: #{e.message}")
             return render json: { error: e.message.presence || "Could not apply timecard to payroll" }, status: :unprocessable_entity

@@ -55,6 +55,18 @@ RSpec.describe GuamTaxCalculatorV2 do
     }.to raise_error(ArgumentError, /2027 withholding can't be verified yet.*Worksheet 1A/)
   end
 
+  it "rejects a bracketless 2027 seed marked verified outside the model" do
+    load Rails.root.join("db/seeds/tax_config_2027_draft.rb")
+    config = AnnualTaxConfig.for_year(2027)
+    config.update_columns(verification_status: "verified", verified_at: Time.current, verified_by: "manual update")
+
+    expect(AnnualTaxConfig.current(2027)).to be_nil
+    expect(AnnualTaxConfig.current("2027")).to be_nil
+    expect {
+      described_class.new(tax_year: 2027, filing_status: "single", pay_frequency: "biweekly")
+    }.to raise_error(AnnualTaxConfig::UnverifiedTaxYearError, /2027 withholding can't be verified yet.*Worksheet 1A/)
+  end
+
   it "returns the committed taxable bases and separate Additional Medicare amount" do
     calculator = described_class.new(
       tax_year: 2025,

@@ -31,7 +31,7 @@ class GuamTaxCalculatorV2
       build_config_from_snapshot!
     else
       @annual_config = AnnualTaxConfig.current(tax_year, lock: true) ||
-                       raise(ArgumentError, AnnualTaxConfig.unverified_message(tax_year))
+                       raise(AnnualTaxConfig::UnverifiedTaxYearError, AnnualTaxConfig.unverified_message(tax_year))
       normalized_filing_status = FilingStatusConfig.normalize(filing_status)
       @filing_status_config = @annual_config.config_for(normalized_filing_status) ||
                               raise(ArgumentError, "No filing status config found for #{filing_status}")
@@ -39,7 +39,7 @@ class GuamTaxCalculatorV2
       @withholding_method = @annual_config.official_2026_withholding_config?(@filing_status_config) ?
         "irs_pub_15_t_worksheet_1a_2026" : "legacy_progressive"
       if @withholding_method == "legacy_progressive" && @annual_config.tax_year > AnnualTaxConfig::LAST_LEGACY_WITHHOLDING_YEAR
-        raise ArgumentError, AnnualTaxConfig.unverified_message(tax_year)
+        raise AnnualTaxConfig::UnverifiedTaxYearError, AnnualTaxConfig.unverified_message(tax_year)
       end
     end
     if w4_form_version.to_i < Employee::MIN_SUPPORTED_W4_FORM_VERSION
@@ -64,7 +64,7 @@ class GuamTaxCalculatorV2
                 reported_tips: 0, ytd_ss_taxable_wages: nil, ytd_medicare_wages: nil)
     unless @source_rule_snapshot.present?
       current = AnnualTaxConfig.current(annual_config.tax_year, lock: true)
-      raise ArgumentError, AnnualTaxConfig.unverified_message(annual_config.tax_year) unless current
+      raise AnnualTaxConfig::UnverifiedTaxYearError, AnnualTaxConfig.unverified_message(annual_config.tax_year) unless current
       if current.verified_at != annual_config.verified_at || current.rules_digest(filing_status_config.filing_status) != @rules_digest
         raise ArgumentError, "#{annual_config.tax_year} tax verification changed. Calculate payroll again using the reviewed rules."
       end

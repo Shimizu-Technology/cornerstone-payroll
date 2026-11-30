@@ -1163,6 +1163,7 @@ export interface TaxConfig {
   updated_at: string;
   filing_statuses: TaxConfigFilingStatus[];
   verification_status: 'draft' | 'verified';
+  verification_hold_message?: string | null;
   verified_by: string | null;
   verified_at: string | null;
   source_references: string | null;

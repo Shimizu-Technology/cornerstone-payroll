@@ -221,6 +221,22 @@ RSpec.describe "Api::V1::Admin::Timecards", type: :request do
       expect(payload[:department_name]).to be_nil
     end
 
+    it "returns the withholding hold without applying timecard hours to 2027 payroll" do
+      config = create(:annual_tax_config, tax_year: 2027)
+      config.update_columns(verification_status: "verified", verified_at: Time.current, verified_by: "manual update")
+      pay_period.update!(start_date: "2026-12-14", end_date: "2026-12-27", pay_date: "2027-01-01")
+      allow_any_instance_of(PayrollItem).to receive(:calculate!).and_call_original
+
+      expect {
+        post "/api/v1/admin/timecards/#{timecard.id}/apply_to_payroll",
+          params: { pay_period_id: pay_period.id, employee_id: employee.id, wage_rate_id: flight_rate.id }
+      }.not_to change(PayrollItem, :count)
+
+      expect(response).to have_http_status(:unprocessable_entity)
+      expect(response.parsed_body.fetch("error")).to eq(AnnualTaxConfig.unverified_message(2027))
+      expect(timecard.reload).to have_attributes(applied_payroll_item_id: nil, applied_to_payroll_at: nil)
+    end
+
     it "returns a friendly error when payroll calculation fails" do
       allow_any_instance_of(PayrollItem).to receive(:calculate!).and_raise(StandardError, "calculation exploded")
 
