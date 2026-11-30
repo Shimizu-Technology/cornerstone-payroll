@@ -97,11 +97,22 @@ RSpec.describe UserDailyActivity, type: :model do
   end
 
   describe "static caller guard" do
+    # Matches `UserDailyActivity.count`, `UserDailyActivity .count`,
+    # `UserDailyActivity&.count` and a call chained onto the next line.
+    def direct_calls(source)
+      source.to_enum(:scan, /\bUserDailyActivity\s*&?\.\s*([a-zA-Z0-9_]+[!?]?)/m).map do
+        match = Regexp.last_match
+        [ match[1], source[0...match.begin(0)].count("\n") + 1 ]
+      end
+    end
+
+    it "finds calls however the dot is spaced or wrapped" do
+      source = "UserDailyActivity.count\nUserDailyActivity .where(x: 1)\nUserDailyActivity&.first\nUserDailyActivity\n  .pluck(:id)\n"
+
+      expect(direct_calls(source)).to eq([ [ "count", 1 ], [ "where", 2 ], [ "first", 3 ], [ "pluck", 4 ] ])
+    end
+
     it "forbids direct UserDailyActivity reads in app/ and lib/ outside the model and ActivityOverview::Builder" do
-      allowed_read_files = %w[
-        app/models/user_daily_activity.rb
-        app/services/activity_overview/builder.rb
-      ]
       non_read_methods = %w[record_hit! role_group_for]
       builder_allowed_methods = %w[for_organization for_platform]
 
@@ -111,22 +122,11 @@ RSpec.describe UserDailyActivity, type: :model do
         rel_path = Pathname.new(file).relative_path_from(Rails.root).to_s
         next if rel_path == "app/models/user_daily_activity.rb"
 
-        File.readlines(file, chomp: true).each_with_index do |line, idx|
-          next if line.lstrip.start_with?("#")
-          next unless line.include?("UserDailyActivity.")
+        source = File.read(file).gsub(/^\s*#.*$/) { |comment| comment.gsub(/[^\n]/, " ") }
+        allowed = rel_path == "app/services/activity_overview/builder.rb" ? builder_allowed_methods : non_read_methods
 
-          methods = line.scan(/UserDailyActivity\.([a-zA-Z0-9_]+[!?]?)/).flatten
-          if rel_path == "app/services/activity_overview/builder.rb"
-            disallowed = methods - builder_allowed_methods
-          elsif allowed_read_files.include?(rel_path)
-            disallowed = []
-          else
-            disallowed = methods - non_read_methods
-          end
-
-          next if disallowed.empty?
-
-          offenders << "#{rel_path}:#{idx + 1}: #{line.strip}"
+        direct_calls(source).each do |method, line|
+          offenders << "#{rel_path}:#{line}: UserDailyActivity.#{method}" unless allowed.include?(method)
         end
       end
 
