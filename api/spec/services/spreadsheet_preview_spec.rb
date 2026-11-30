@@ -175,7 +175,7 @@ RSpec.describe SpreadsheetPreview do
     it "refuses unsafe, macro and twin folder entries, and macro relationships, before Roo reads anything" do
       bytes = sample_workbook_bytes
       expect(Roo::Excelx).not_to receive(:new)
-      folders = ->(*names) { with_crafted_parts(bytes, names.map { |name| { name: name, content: "" } }) }
+      folders = ->(*names) { with_crafted_parts(bytes, names.map { |name| { name: name, content: "", method: 0 } }) }
       [ [ "../evil/" ], [ "/etc/" ], [ "foo/", "FOO/" ] ].each do |names|
         expect { preview(folders.call(*names)) }.to raise_error(described_class::Error, /could not be read/), names.inspect
       end
@@ -185,6 +185,28 @@ RSpec.describe SpreadsheetPreview do
       macro = %(<Relationship Id="rIdVba" Type="http://schemas.microsoft.com/office/2006/relationships/vbaProject" Target="vbaProject.bin"/></Relationships>)
       expect { preview(with_crafted_part(bytes, "xl/_rels/workbook.xml.rels") { |rels| rels.sub("</Relationships>", macro) }) }
         .to raise_error(described_class::Error, /contains macros/)
+    end
+
+    # Round 5 review of #720 and #723.
+    it "refuses attributes Roo would read differently, folders that hold bytes and ActiveX targets, before Roo reads anything" do
+      bytes = sample_workbook_bytes
+      expect(Roo::Excelx).not_to receive(:new)
+      prefixed = lambda do |part, tag, closing, element|
+        with_crafted_part(bytes, part) { |xml| xml.sub("<#{tag} ", %(<#{tag} xmlns:x="urn:x" )).sub(closing, "#{element}#{closing}") }
+      end
+
+      far_cell = prefixed.call("xl/worksheets/sheet1.xml", "worksheet", "</sheetData>", '<row r="4"><c x:r="A9999999"><v>1</v></c></row>')
+      expect { preview(far_cell) }.to raise_error(described_class::Error, /could not be read/)
+      shadowed = prefixed.call("[Content_Types].xml", "Types", "</Types>",
+        '<Default Extension="xml" ContentType="application/vnd.ms-excel.sheet.macroEnabled.main+xml" x:ContentType="application/xml"/>')
+      expect { preview(shadowed) }.to raise_error(described_class::Error, /could not be read/)
+      control = prefixed.call("xl/worksheets/_rels/sheet1.xml.rels", "Relationships", "</Relationships>",
+        '<Relationship Id="rIdX" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/control" Target="../activeX/activeX1.xml"/>')
+      expect { preview(control) }.to raise_error(described_class::Error, /contains macros/)
+      hidden = with_crafted_parts(bytes, [ { name: "hidden/", content: "\0" * (30 << 20) } ])
+      expect { preview(hidden) }.to raise_error(described_class::Error, /could not be read/)
+      dot_file = with_crafted_parts(sheetjs_export_bytes, [ { name: "xl/.bin", content: "x" } ])
+      expect { preview(dot_file) }.to raise_error(described_class::Error, /contains macros/)
     end
 
     it "shows a SheetJS export, whose content types declare a macro type for an extension no part has" do

@@ -232,6 +232,25 @@ RSpec.describe PayrollImport::LoanTipExcelParser do
       expect(Process.clock_gettime(Process::CLOCK_MONOTONIC) - started_at).to be < 3.0
     end
 
+    # Round 5 review of #720 and #723: Roo reads x:r as r once it drops prefixes.
+    it "refuses a prefixed cell reference or a folder holding bytes before Roo walks the sheet, so neither can hang it" do
+      tempfile = build_workbook
+      bytes = File.binread(tempfile.path)
+      expect(Roo::Excelx).not_to receive(:new)
+      [ '<c x:r="F99999999"><v>1</v></c>', '<c x:r="F99999999" r="F9"><v>1</v></c>' ].each do |cells|
+        far = with_crafted_part(bytes, "xl/worksheets/sheet1.xml") do |sheet|
+          sheet.sub("<worksheet ", '<worksheet xmlns:x="urn:x" ').sub("</sheetData>", %(<row r="9">#{cells}</row></sheetData>))
+        end
+        started_at = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+        expect { Timeout.timeout(10) { parse_bytes(far) } }.to raise_error(described_class::InvalidWorkbook, described_class::UNREADABLE), cells
+        expect(Process.clock_gettime(Process::CLOCK_MONOTONIC) - started_at).to be < 3.0
+      end
+      hidden = with_crafted_parts(bytes, [ { name: "hidden/", content: "\0" * (30 << 20) } ])
+      expect { parse_bytes(hidden) }.to raise_error(described_class::InvalidWorkbook, described_class::UNREADABLE)
+    ensure
+      tempfile&.unlink
+    end
+
     it "reads a SheetJS export, whose content types declare a macro type for an extension no part has" do
       parsed = parse_bytes(sheetjs_export_bytes)
       expect(parsed[:rows].map { |row| row.values_at(:last_name, :first_name, :tips_boh) }).to eq([ [ "Sample", "Avery", 125.5 ], [ "Example", "Blake", 80.0 ] ])

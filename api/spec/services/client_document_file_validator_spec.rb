@@ -103,7 +103,7 @@ RSpec.describe ClientDocumentFileValidator do
     # briefly skipped when SafeXlsx took over reading the parts.
     it "checks folder entries like files: names, macros, case twins, encryption and the entry count" do
       bytes = sample_workbook_bytes
-      folders = ->(*names, **fields) { with_crafted_parts(bytes, names.map { |name| { name: name, content: "", **fields } }) }
+      folders = ->(*names, **fields) { with_crafted_parts(bytes, names.map { |name| { name: name, content: "", method: 0, **fields } }) }
       refused = "could not be read as a supported file"
 
       expect(errors(folders.call("../evil/"))).to include(refused)
@@ -119,6 +119,24 @@ RSpec.describe ClientDocumentFileValidator do
       expect(errors(folders.call("xl/", "xl/worksheets/", "docProps/"))).to be_empty
       stub_const("ClientDocumentFileValidator::MAX_ZIP_ENTRIES", parts_of(bytes).size + 1)
       expect(errors(folders.call("a/", "b/"))).to include("too many items")
+    end
+
+    # Round 5 review of #720 and #723.
+    it "refuses folders that hold bytes, attributes Roo would read differently, and ActiveX or dot-file macros" do
+      bytes = sample_workbook_bytes
+      refused = "could not be read as a supported file"
+      # No part check ever read a folder's bytes, so a program could sit behind one.
+      expect(errors(with_crafted_parts(bytes, [ { name: "hidden/", content: "MZ#{"\0" * 2_000}" } ]))).to include(refused)
+      expect(errors(with_crafted_parts(bytes, [ { name: "hidden/", content: "", method: 0, central: { size: 150 << 20 } } ]))).to include(refused)
+
+      prefixed = lambda do |part, tag, closing, element|
+        with_crafted_part(bytes, part) { |xml| xml.sub("<#{tag} ", %(<#{tag} xmlns:x="urn:x" )).sub(closing, "#{element}#{closing}") }
+      end
+      expect(errors(prefixed.call("xl/worksheets/sheet1.xml", "worksheet", "</sheetData>", '<row r="4"><c x:r="A9999999"><v>1</v></c></row>'))).to include(refused)
+      control = prefixed.call("xl/worksheets/_rels/sheet1.xml.rels", "Relationships", "</Relationships>",
+        '<Relationship Id="rIdX" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/control" Target="../activeX/activeX1.xml"/>')
+      expect(errors(control)).to include("macros")
+      expect(errors(with_crafted_parts(sheetjs_export_bytes, [ { name: "xl/.bin", content: "x" } ]))).to include("macros")
     end
 
     it "accepts a SheetJS export, whose content types declare a macro type for an extension no part has" do
