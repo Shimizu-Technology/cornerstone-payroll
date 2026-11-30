@@ -145,7 +145,9 @@ export function CompanyModules({ companyId, canManage }: { companyId: number; ca
                   <fieldset disabled={saving} className="space-y-3">
                     {item.on ? <>
                       <p className="text-sm text-neutral-700">
-                        Turning this off stops new messages at once. A message that was already being sent (at most one per person) may still arrive.
+                        {item.key === 'hr.w4_summary'
+                          ? 'Turning this off hides the W-4 summary. Saved W-4 elections stay unchanged. Nothing is deleted.'
+                          : 'Turning this off stops new messages at once. A message that was already being sent (at most one per person) may still arrive.'}
                       </p>
                       {children.length > 0 && <p className="text-sm text-neutral-700">
                         Also turns off {children.map(child => child.label).join(', ')}.

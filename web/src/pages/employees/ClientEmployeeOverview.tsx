@@ -4,6 +4,7 @@ import { ClientPayStubHistory } from '@/components/client-portal/ClientPayStubHi
 import { EmployeeContactCard } from '@/components/employees/EmployeeContactCard';
 import { EmployeeDocumentReadinessNotice } from '@/components/employees/EmployeeDocumentReadinessNotice';
 import { EmployeeDocumentsPanel } from '@/components/employees/EmployeeDocumentsPanel';
+import { EmployeeW4SummaryPanel } from '@/components/employees/EmployeeW4SummaryPanel';
 import { useCallback, useEffect, useState } from 'react';
 import { Link, Navigate, useLocation, useParams, useSearchParams } from 'react-router';
 import { ArrowLeft, FileText, Pencil, UserRound } from 'lucide-react';
@@ -182,6 +183,15 @@ export function ClientEmployeeOverview() {
                 <Detail label="Pay rate" value={payRate} />
               </CardContent>
             </Card>
+            {activeCompany?.w4_summary_enabled === true && employee.employment_type !== 'contractor' && (
+              <EmployeeW4SummaryPanel
+                key={`w4-summary:${companyId}:${employeeId}`}
+                companyId={companyId}
+                employeeId={employeeId}
+                audience="client"
+                documentsHref={documentsHref}
+              />
+            )}
             <ClientPayStubHistory key={employeeId} employeeId={employeeId} />
           </>
         )}
