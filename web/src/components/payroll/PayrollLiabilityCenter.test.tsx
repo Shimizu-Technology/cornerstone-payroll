@@ -17,6 +17,11 @@ vi.mock(import('@/services/api'), async importOriginal => {
   return { ...actual, payrollLiabilityCenterApi: { ...actual.payrollLiabilityCenterApi, updateDueDate: apiMocks.updateDueDate } };
 });
 
+vi.mock('@/services/remittance-recording', async () => {
+  const { ApiError } = await import('@/services/api');
+  return { remittanceRecording: { get: async () => { throw new ApiError('Recording is off', 404); } } };
+});
+
 const center: PayrollLiabilityCenterData = {
   company_id: 7,
   as_of: '2026-09-14',

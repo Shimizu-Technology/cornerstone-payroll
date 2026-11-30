@@ -15,13 +15,17 @@ class CheckReconciliationEventService
     return verify_replay!(existing) if existing
 
     source = resolve_source!
-    event = nil
-    source.with_lock do
-      status = CheckReconciliationStatus.for(source)
-      validate_transition!(source, status)
-      event = ActiveRecord::Base.transaction(requires_new: true) { create_event!(source) }
+    Company.transaction do
+      Company.lock.find(company.id)
+      existing = company.check_reconciliation_events.find_by(idempotency_key: attributes[:idempotency_key])
+      next verify_replay!(existing) if existing
+
+      source.with_lock do
+        status = CheckReconciliationStatus.for(source)
+        validate_transition!(source, status)
+        ActiveRecord::Base.transaction(requires_new: true) { create_event!(source) }
+      end
     end
-    event
   rescue ActiveRecord::RecordNotUnique
     existing = company.check_reconciliation_events.find_by!(idempotency_key: attributes[:idempotency_key])
     verify_replay!(existing)

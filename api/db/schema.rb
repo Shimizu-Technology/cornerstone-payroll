@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_11_30_130100) do
+ActiveRecord::Schema[8.1].define(version: 2026_11_30_170000) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "btree_gist"
   enable_extension "pg_catalog.plpgsql"
@@ -4680,6 +4680,70 @@ ActiveRecord::Schema[8.1].define(version: 2026_11_30_130100) do
     t.index [ "reviewed_by_id" ], name: "index_quarterly_compliance_tasks_on_reviewed_by_id"
   end
 
+  create_table "remittance_settlement_applications", force: :cascade do |t|
+    t.bigint "company_id", null: false
+    t.bigint "settlement_id", null: false
+    t.bigint "non_employee_check_id", null: false
+    t.decimal "amount", precision: 14, scale: 2, null: false
+    t.string "state", default: "active", null: false
+    t.string "released_reason"
+    t.datetime "released_at"
+    t.bigint "released_by_id"
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index [ "company_id", "settlement_id" ], name: "idx_on_company_id_settlement_id_ef75c5419a"
+    t.index [ "non_employee_check_id" ], name: "idx_on_non_employee_check_id_eff2c80a6a"
+    t.index [ "released_by_id" ], name: "index_remittance_settlement_applications_on_released_by_id"
+    t.index [ "settlement_id", "non_employee_check_id" ], name: "idx_active_remittance_applications", unique: true, where: "((state)::text = 'active'::text)"
+    t.check_constraint "amount > 0::numeric", name: "remittance_application_positive"
+    t.check_constraint "state::text = 'active'::text AND released_reason IS NULL AND released_at IS NULL AND released_by_id IS NULL OR state::text = 'released'::text AND released_reason IS NOT NULL AND (released_reason::text = ANY (ARRAY['bookkeeping_reallocation'::character varying, 'payment_returned'::character varying]::text[])) AND released_at IS NOT NULL AND released_by_id IS NOT NULL", name: "remittance_application_release"
+  end
+
+  create_table "remittance_settlements", force: :cascade do |t|
+    t.bigint "company_id", null: false
+    t.string "authority", null: false
+    t.string "payer", null: false
+    t.string "payer_name", null: false
+    t.decimal "amount", precision: 14, scale: 2, null: false
+    t.date "settled_on", null: false
+    t.string "method", null: false
+    t.string "reference", null: false
+    t.bigint "instrument_check_id"
+    t.bigint "issued_reservation_id"
+    t.string "evidence_kind", null: false
+    t.bigint "verified_by_id"
+    t.date "verified_on"
+    t.string "verification_source"
+    t.bigint "date_attested_by_id"
+    t.jsonb "intended_allocation", null: false
+    t.string "idempotency_key", null: false
+    t.bigint "recorded_by_id", null: false
+    t.bigint "module_switch_id"
+    t.bigint "superseded_by_id"
+    t.string "review_message"
+    t.datetime "withdrawn_at"
+    t.string "withdrawal_reason"
+    t.string "request_fingerprint"
+    t.datetime "returned_at"
+    t.text "note"
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index [ "company_id", "idempotency_key" ], name: "index_remittance_settlements_on_company_id_and_idempotency_key", unique: true
+    t.index [ "company_id", "issued_reservation_id" ], name: "idx_on_company_id_issued_reservation_id_03c8252a97", where: "(superseded_by_id IS NULL)"
+    t.index [ "company_id", "superseded_by_id" ], name: "idx_on_company_id_superseded_by_id_aae40cc035", unique: true, where: "(superseded_by_id IS NOT NULL)"
+    t.index [ "date_attested_by_id" ], name: "index_remittance_settlements_on_date_attested_by_id"
+    t.index [ "id", "company_id" ], name: "index_remittance_settlements_on_id_and_company_id", unique: true
+    t.index [ "instrument_check_id" ], name: "index_remittance_settlements_on_instrument_check_id"
+    t.index [ "intended_allocation" ], name: "index_remittance_settlements_on_intended_allocation", using: :gin
+    t.index [ "recorded_by_id" ], name: "index_remittance_settlements_on_recorded_by_id"
+    t.index [ "verified_by_id" ], name: "index_remittance_settlements_on_verified_by_id"
+    t.check_constraint "(evidence_kind::text = ANY (ARRAY['electronic_confirmation'::character varying, 'reference_only'::character varying, 'independently_verified'::character varying]::text[])) AND (evidence_kind::text <> 'independently_verified'::text OR verified_by_id IS NOT NULL AND verified_on IS NOT NULL AND verification_source IS NOT NULL)", name: "remittance_evidence_kind"
+    t.check_constraint "amount > 0::numeric AND jsonb_typeof(intended_allocation) = 'array'::text", name: "remittance_proof_shape"
+    t.check_constraint "method::text = ANY (ARRAY['check'::character varying, 'client_paper_check'::character varying, 'ach'::character varying, 'eftps'::character varying, 'wire'::character varying, 'card'::character varying, 'cash'::character varying, 'other'::character varying]::text[])", name: "remittance_method"
+    t.check_constraint "module_switch_id IS NOT NULL OR returned_at IS NOT NULL", name: "remittance_activation_required"
+    t.check_constraint "payer::text = ANY (ARRAY['cornerstone'::character varying, 'client'::character varying, 'other'::character varying]::text[])", name: "remittance_payer"
+  end
+
   create_table "solid_queue_blocked_executions", force: :cascade do |t|
     t.string "concurrency_key", null: false
     t.datetime "created_at", null: false
@@ -5440,6 +5504,24 @@ ActiveRecord::Schema[8.1].define(version: 2026_11_30_130100) do
     t.index [ "company_id", "year" ], name: "index_w2_filing_readinesses_on_company_id_and_year", unique: true
     t.index [ "company_id" ], name: "index_w2_filing_readinesses_on_company_id"
     t.index [ "marked_ready_by_id" ], name: "index_w2_filing_readinesses_on_marked_ready_by_id"
+  end
+
+  create_table "wage_delivery_attestations", force: :cascade do |t|
+    t.bigint "company_id", null: false
+    t.bigint "pay_period_id", null: false
+    t.date "delivered_on", null: false
+    t.string "basis", null: false
+    t.text "note"
+    t.bigint "attested_by_id", null: false
+    t.bigint "module_switch_id", null: false
+    t.bigint "superseded_by_id"
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index [ "attested_by_id" ], name: "index_wage_delivery_attestations_on_attested_by_id"
+    t.index [ "company_id", "pay_period_id" ], name: "idx_current_wage_delivery_attestations", unique: true, where: "(superseded_by_id IS NULL)"
+    t.index [ "company_id", "pay_period_id" ], name: "idx_on_company_id_pay_period_id_ef026a35de"
+    t.index [ "id", "company_id" ], name: "index_wage_delivery_attestations_on_id_and_company_id", unique: true
+    t.check_constraint "basis::text = ANY (ARRAY['signed_receipts'::character varying, 'client_confirmation'::character varying, 'bank_statement'::character varying, 'other'::character varying]::text[])", name: "wage_delivery_basis"
   end
 
   create_table "work_hour_client_links", force: :cascade do |t|
@@ -6206,6 +6288,18 @@ ActiveRecord::Schema[8.1].define(version: 2026_11_30_130100) do
   add_foreign_key "quarterly_compliance_tasks", "quarterly_compliance_packets"
   add_foreign_key "quarterly_compliance_tasks", "users", column: "assigned_to_id"
   add_foreign_key "quarterly_compliance_tasks", "users", column: "reviewed_by_id"
+  add_foreign_key "remittance_settlement_applications", "companies", on_delete: :restrict
+  add_foreign_key "remittance_settlement_applications", "non_employee_checks", column: [ "non_employee_check_id", "company_id" ], primary_key: [ "id", "company_id" ]
+  add_foreign_key "remittance_settlement_applications", "remittance_settlements", column: [ "settlement_id", "company_id" ], primary_key: [ "id", "company_id" ]
+  add_foreign_key "remittance_settlement_applications", "users", column: "released_by_id", on_delete: :restrict
+  add_foreign_key "remittance_settlements", "companies", on_delete: :restrict
+  add_foreign_key "remittance_settlements", "company_module_switches", column: [ "module_switch_id", "company_id" ], primary_key: [ "id", "company_id" ]
+  add_foreign_key "remittance_settlements", "non_employee_checks", column: [ "instrument_check_id", "company_id" ], primary_key: [ "id", "company_id" ]
+  add_foreign_key "remittance_settlements", "non_employee_checks", column: [ "issued_reservation_id", "company_id" ], primary_key: [ "id", "company_id" ]
+  add_foreign_key "remittance_settlements", "remittance_settlements", column: [ "superseded_by_id", "company_id" ], primary_key: [ "id", "company_id" ]
+  add_foreign_key "remittance_settlements", "users", column: "date_attested_by_id", on_delete: :restrict
+  add_foreign_key "remittance_settlements", "users", column: "recorded_by_id", on_delete: :restrict
+  add_foreign_key "remittance_settlements", "users", column: "verified_by_id", on_delete: :restrict
   add_foreign_key "solid_queue_blocked_executions", "solid_queue_jobs", column: "job_id", on_delete: :cascade
   add_foreign_key "solid_queue_claimed_executions", "solid_queue_jobs", column: "job_id", on_delete: :cascade
   add_foreign_key "solid_queue_failed_executions", "solid_queue_jobs", column: "job_id", on_delete: :cascade
@@ -6305,6 +6399,11 @@ ActiveRecord::Schema[8.1].define(version: 2026_11_30_130100) do
   add_foreign_key "view_as_grants", "companies", on_delete: :cascade
   add_foreign_key "w2_filing_readinesses", "companies"
   add_foreign_key "w2_filing_readinesses", "users", column: "marked_ready_by_id"
+  add_foreign_key "wage_delivery_attestations", "companies", on_delete: :restrict
+  add_foreign_key "wage_delivery_attestations", "company_module_switches", column: [ "module_switch_id", "company_id" ], primary_key: [ "id", "company_id" ]
+  add_foreign_key "wage_delivery_attestations", "pay_periods", column: [ "pay_period_id", "company_id" ], primary_key: [ "id", "company_id" ]
+  add_foreign_key "wage_delivery_attestations", "users", column: "attested_by_id", on_delete: :restrict
+  add_foreign_key "wage_delivery_attestations", "wage_delivery_attestations", column: [ "superseded_by_id", "company_id" ], primary_key: [ "id", "company_id" ], deferrable: :deferred
   add_foreign_key "work_hour_client_links", "companies", on_delete: :cascade
   add_foreign_key "work_hour_client_links", "invoice_recipients"
   add_foreign_key "work_hour_client_links", "organizations"

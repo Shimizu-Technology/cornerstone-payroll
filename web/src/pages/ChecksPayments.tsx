@@ -1,3 +1,5 @@
+import { PaymentReleaseReasonSelect } from '@/components/checks/PaymentReleaseReasonSelect';
+import type { PaymentReleaseReason } from '@/types';
 import { formatDate } from '@/lib/display-date';
 import { stagingCsv, stagingFilename } from '../lib/staging';
 import { useFeedbackState, ActionFeedback } from '@/components/ui/action-feedback';
@@ -191,6 +193,8 @@ export function ChecksPayments() {
   const [historyIds, setHistoryIds] = useState<Set<number>>(new Set());
   const [voidingId, setVoidingId] = useState<number | null>(null);
   const [voidReason, setVoidReason] = useState('');
+  const [releasedReason, setReleasedReason] = useState<PaymentReleaseReason | ''>('');
+  const [confirmedUnsent, setConfirmedUnsent] = useState(false);
   const [busyId, setBusyId] = useState<number | null>(null);
   const [previewBusyId, setPreviewBusyId] = useState<number | null>(null);
   const [preview, setPreview] = useState<PdfArtifact | null>(null);
@@ -438,10 +442,16 @@ export function ChecksPayments() {
   };
 
   const handleVoid = async (check: NonEmployeeCheck) => {
-    if (!voidReason.trim()) return;
+    if (!voidReason.trim() || (check.remittance_settlement_id && !releasedReason) || (check.confirm_destroyed_or_unsent && !confirmedUnsent)) return;
     setBusyId(check.id);
     try {
-      await nonEmployeeChecksApi.voidCheck(check.id, voidReason.trim());
+      if (check.remittance_settlement_id && releasedReason) {
+        await nonEmployeeChecksApi.voidCheck(check.id, voidReason.trim(), { released_reason: releasedReason });
+      } else if (check.confirm_destroyed_or_unsent) {
+        await nonEmployeeChecksApi.voidCheck(check.id, voidReason.trim(), { confirmed_destroyed_or_unsent: confirmedUnsent });
+      } else {
+        await nonEmployeeChecksApi.voidCheck(check.id, voidReason.trim());
+      }
       await Promise.all([loadChecks(), loadLiabilities()]);
       setVoidingId(null);
       setVoidReason('');
@@ -773,7 +783,7 @@ export function ChecksPayments() {
           loading={liabilityLoading}
           error={liabilityError}
           onPrepare={handlePrepareLiabilities}
-          onUpdated={setLiabilityCenter}
+          onUpdated={(updated) => { setLiabilityCenter(updated); void loadChecks(); }}
         />
 
         <CheckRegister companyId={activeCompanyId} refreshVersion={checkRegisterRefreshVersion} />
@@ -912,12 +922,21 @@ export function ChecksPayments() {
                       </Button>}
                       {!check.voided && !check.supersession && <Button size="sm" variant="outline" onClick={() => setEditingCheck(check)}>Edit</Button>}
                       {!check.voided && !check.supersession && voidingId !== check.id && (
-                        <Button size="sm" variant="outline" className="border-red-300 text-red-600" onClick={() => setVoidingId(check.id)}>Void</Button>
+                        <Button size="sm" variant="outline" className="border-red-300 text-red-600" onClick={() => { setVoidingId(check.id); setVoidReason(''); setReleasedReason(''); setConfirmedUnsent(false); setError(''); }}>{check.remittance_settlement_id ? 'Void payment record' : 'Void'}</Button>
                       )}
                       {voidingId === check.id && (
                         <>
                           <Input className="col-span-2 h-10 w-full sm:w-44" placeholder="Void reason" value={voidReason} onChange={e => setVoidReason(e.target.value)} />
-                          <Button size="sm" variant="destructive" onClick={() => handleVoid(check)} disabled={busyId === check.id}>Confirm</Button>
+                          {check.remittance_settlement_id && <div className="col-span-2"><PaymentReleaseReasonSelect paper={check.payment_method === "check"} value={releasedReason} onChange={setReleasedReason} /></div>}
+                          {check.confirm_destroyed_or_unsent && (
+                            <label className="col-span-2 flex items-center gap-2 text-sm">
+                              <input type="checkbox" checked={confirmedUnsent} onChange={(event) => setConfirmedUnsent(event.target.checked)} />
+                              This check was destroyed or never sent
+                            </label>
+                          )}
+                          <Button size="sm" variant="destructive" onClick={() => handleVoid(check)} disabled={busyId === check.id || (!!check.remittance_settlement_id && !releasedReason) || (!!check.confirm_destroyed_or_unsent && !confirmedUnsent)}>Confirm</Button>
+                          <Button size="sm" variant="outline" disabled={busyId === check.id}
+                            onClick={() => { setVoidingId(null); setVoidReason(''); setReleasedReason(''); setConfirmedUnsent(false); setError(''); }}>Cancel</Button>
                         </>
                       )}
                       {!check.liability_payment && !check.printed_at && !check.prepared_at && !check.paid_at && !check.voided && (
