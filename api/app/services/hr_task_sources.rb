@@ -11,7 +11,11 @@ module HrTaskSources
       switch = CompanyModuleSwitch.open.find_by(company_id: source.company_id, key: KEY)
       next unless switch && in_window?(source, switch)
 
-      SeedHrTasksJob.perform_later(source.company_id, switch.id, source_type, source.id)
+      family_ids = CompanyModuleSwitch.open.where(company_id: source.company_id, key: HrComplianceTasks::KEYS)
+        .order(:id).pluck(:key, :id).to_h
+      args = [ source.company_id, switch.id, source_type, source.id ]
+      args << family_ids if family_ids.any?
+      SeedHrTasksJob.perform_later(*args)
     end
   rescue StandardError => error
     Rails.logger.error("[HR task enqueue] #{source_type}=#{source.id} error=#{error.class}")
@@ -29,7 +33,7 @@ module HrTaskSources
     TenantScope.with_company(company_id, &block)
   end
 
-  def seed(company_id, switch_id, type, source_id)
+  def seed(company_id, switch_id, type, source_id, family_ids = {}, base_tasks: true)
     EmployeeHrTask.transaction do
       company = Company.lock("FOR KEY SHARE").find_by(id: company_id)
       next unless company
@@ -38,10 +42,11 @@ module HrTaskSources
         next unless switch.id == switch_id
 
         source = source_scopes(company_id).fetch(type).find_by(id: source_id)
-        next unless source && in_window?(source, switch)
+        next unless source
 
         employee = type == "employee_created" ? source : source.employee
-        seed_tasks(employee, type, source, switch)
+        seed_tasks(employee, type, source, switch) if base_tasks && in_window?(source, switch)
+        HrComplianceTasks.seed(employee, type, source, family_ids) if family_ids.any?
       end
     end
   end
@@ -73,8 +78,9 @@ module HrTaskSources
     [ "onboarding_paperwork" ]
   end
 
-  def preview(company_id, from, now: Time.current)
-    scopes = missing_sources(company_id, guam_midnight(from)..now)
+  def preview(company_id, from, now: Time.current, key: KEY)
+    range = guam_midnight(from)..now
+    scopes = key == KEY ? missing_sources(company_id, range) : HrComplianceTasks.missing_sources(company_id, key, range)
     employees = scopes.fetch("employee_created")
     events = scopes.fetch("status_event")
     employee_ids = employees.select(:id)
@@ -90,10 +96,11 @@ module HrTaskSources
     ModuleSwitch.parse_catch_up_date(raw)
   end
 
-  def missed_while_on(company_id)
-    windows = CompanyModuleSwitch.where(company_id: company_id, key: KEY).where.not(turned_off_at: nil)
+  def missed_while_on(company_id, key: KEY)
+    windows = CompanyModuleSwitch.where(company_id: company_id, key: key).where.not(turned_off_at: nil)
     switches = CompanyModuleSwitch.arel_table
-    missing_sources(company_id).values.sum do |scope|
+    scopes = key == KEY ? missing_sources(company_id) : HrComplianceTasks.missing_sources(company_id, key)
+    scopes.values.sum do |scope|
       created_at = scope.klass.arel_table[:created_at]
       window = windows.where(switches[:turned_on_at].lteq(created_at).and(switches[:turned_off_at].gt(created_at)))
       scope.where(window.arel.exists).count

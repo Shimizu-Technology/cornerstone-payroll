@@ -11,6 +11,12 @@ module EmployeeHrTaskActions
     rescue_from HrTaskWriter::Conflict do |error|
       render json: { error: error.message }, status: :conflict
     end
+    rescue_from ModuleSwitch::Forbidden do |error|
+      render json: { error: error.message }, status: :forbidden
+    end
+    rescue_from ActiveRecord::RecordInvalid do |error|
+      render json: { error: error.record.errors.full_messages.to_sentence }, status: :unprocessable_entity
+    end
     rescue_from HrTaskWriter::Invalid do |error|
       render json: { error: error.message }, status: :unprocessable_entity
     end
@@ -30,6 +36,20 @@ module EmployeeHrTaskActions
       tasks = tasks.where(module_switch_id: switches.where(key: latest.values.select(&:open?).map(&:key)).select(:id))
     end
 
+    if params.key?(:report_roster_for)
+      roster_task_id = params[:report_roster_for]
+      raise ActiveRecord::RecordNotFound unless roster_task_id.is_a?(String) && roster_task_id.match?(/\A[1-9]\d{0,18}\z/)
+
+      task = tasks.where(task_key: NewHireReportTracking::TASK_KEY, status: "open").find(roster_task_id)
+      active = latest[HrComplianceTasks::CSED_KEY]
+      raise ModuleSwitch::Off unless parent.open? && active&.open? && active.id == task.module_switch_id
+      if Current.view_as_grant || (client_audience? && (current_user.client_viewer? || task.owner_party != "client"))
+        raise ModuleSwitch::Forbidden, "You cannot record this submission"
+      end
+
+      return render json: { roster: NewHireReportTracking.roster(task, staff: !client_audience?) }
+    end
+
     render json: {
       turned_off_at: parent.turned_off_at,
       tasks: tasks.map { |task| task_json(task, active: latest[task.module_switch.key]&.id == task.module_switch_id && task.module_switch.open?) }
@@ -47,14 +67,42 @@ module EmployeeHrTaskActions
       ModuleSwitch.with_open!(current_company, HrTaskSources::KEY) do
         task = hr_employee_tasks.find(params[:id])
         authorize_hr_change!(task)
-        HrTaskWriter.complete!(task: task, actor: current_user, status: params[:status],
-          note: params[:note], lock_version: params[:lock_version])
+        if HrComplianceTasks.family_for(task)
+          update_compliance!(task)
+        else
+          HrTaskWriter.complete!(task: task, actor: current_user, status: params[:status],
+            note: params[:note], lock_version: params[:lock_version])
+        end
         render json: task_json(task, active: true)
       end
     end
   end
 
   private
+
+  def update_compliance!(task)
+    key = HrComplianceTasks.family_for(task)
+    ModuleSwitch.with_open!(current_company, key) do |switch|
+      raise ModuleSwitch::Off unless task.module_switch_id == switch.id
+
+      task.lock!
+      raise HrTaskWriter::Conflict, "This task changed. Reload the checklist and try again." if task.lock_version != params[:lock_version]
+
+      input = params[:compliance]
+      if input.is_a?(ActionController::Parameters)
+        Current.prevent_view_as_side_effects!
+        HrComplianceTasks.handling(task).save!(task, input, current_user, switch, staff: !client_audience?)
+        task.touch
+        AuditLog.record!(user: current_user, company_id: current_company_id, organization_id: current_company.organization_id,
+          action: "hr_compliance#record", record_type: "EmployeeHrTask", record_id: task.id, event_category: "configuration",
+          metadata: { task_key: task.task_key, status: task.status })
+      elsif !client_audience? && key == HrComplianceTasks::I9_KEY && params[:status] == "waived"
+        HrTaskWriter.complete!(task: task, actor: current_user, note: params[:note], status: "waived")
+      else
+        raise HrTaskWriter::Invalid, "Use the paperwork fields to record this task"
+      end
+    end
+  end
 
   def load_hr_employee!
     skip_default_audit_log!
@@ -76,7 +124,15 @@ module EmployeeHrTaskActions
         (!client_audience? || (!current_user.client_viewer? && !status_only)),
       lock_version: task.lock_version, activation_ended_on: task.module_switch.turned_off_at
     }
-    payload.merge!(due_on: task.due_on, due_basis: task.due_basis, note: task.note) unless status_only
+    unless status_only
+      payload.merge!(due_on: task.due_on, due_basis: task.due_basis, note: task.note)
+      if HrComplianceTasks.family_for(task)
+        payload[:compliance] = HrComplianceTasks.handling(task).payload(task, staff: !client_audience?)
+        permitted = !client_audience? || (!current_user.client_viewer? &&
+          !(task.task_key == "i9_section_2" && payload.dig(:compliance, :form_choice).nil?))
+        payload[:writable] = active && payload[:compliance].present? && !Current.view_as_grant && permitted
+      end
+    end
     payload
   end
 end

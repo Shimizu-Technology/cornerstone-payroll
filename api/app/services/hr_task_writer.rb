@@ -51,4 +51,22 @@ class HrTaskWriter
       end
     end
   end
+
+  def self.reopen!(task:, actor:, note:)
+    Current.prevent_view_as_side_effects!
+    EmployeeHrTask.transaction do
+      company = Company.lock("FOR KEY SHARE").find(task.company_id)
+      key = HrTaskCatalog.fetch(task.task_key).switch_key
+      ModuleSwitch.with_open!(company, key) do |switch|
+        raise ModuleSwitch::Off, "This task's activation has ended" unless task.module_switch_id == switch.id
+
+        task.lock!
+        unless task.open?
+          task.update!(status: "open", completed_on: nil, completed_by: nil, note: nil)
+          task.events.create!(company: company, actor: actor, status: "open", note: note)
+        end
+        task
+      end
+    end
+  end
 end

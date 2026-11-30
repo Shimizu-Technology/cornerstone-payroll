@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_11_30_131000) do
+ActiveRecord::Schema[8.1].define(version: 2026_11_30_142000) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "btree_gist"
   enable_extension "pg_catalog.plpgsql"
@@ -1543,6 +1543,32 @@ ActiveRecord::Schema[8.1].define(version: 2026_11_30_131000) do
     t.check_constraint "status::text = ANY (ARRAY['open'::character varying, 'done'::character varying, 'waived'::character varying, 'not_applicable'::character varying, 'cancelled'::character varying]::text[])", name: "employee_hr_tasks_status"
   end
 
+  create_table "employee_i9_records", force: :cascade do |t|
+    t.bigint "company_id", null: false
+    t.bigint "employee_id", null: false
+    t.bigint "employment_event_id"
+    t.date "employment_span_start"
+    t.date "first_work_day"
+    t.boolean "expected_short_employment", default: false, null: false
+    t.string "form_choice"
+    t.date "section1_completed_on"
+    t.string "section1_completed_by_name"
+    t.date "section2_completed_on"
+    t.string "section2_completed_by_name"
+    t.date "reverification_due_on"
+    t.date "reverified_on"
+    t.bigint "prior_i9_record_id"
+    t.date "supplement_b_completed_on"
+    t.string "paper_location"
+    t.text "note"
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index [ "company_id", "employee_id", "employment_event_id" ], name: "idx_employee_i9_records_span", unique: true, nulls_not_distinct: true
+    t.index [ "id", "company_id" ], name: "index_employee_i9_records_on_id_and_company_id", unique: true
+    t.check_constraint "form_choice::text = ANY (ARRAY['new_form'::character varying, 'supplement_b'::character varying]::text[])", name: "employee_i9_records_form_choice"
+    t.check_constraint "form_choice::text IS DISTINCT FROM 'supplement_b'::text OR prior_i9_record_id IS NOT NULL", name: "employee_i9_records_supplement_prior"
+  end
+
   create_table "employee_loans", force: :cascade do |t|
     t.date "balance_as_of"
     t.string "balance_source"
@@ -1761,6 +1787,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_11_30_131000) do
     t.index [ "actor_id" ], name: "index_employee_status_events_on_actor_id"
     t.index [ "company_id" ], name: "index_employee_status_events_on_company_id"
     t.index [ "employee_id", "effective_date", "id" ], name: "idx_employee_status_events_timeline"
+    t.index [ "id", "company_id" ], name: "idx_employee_status_events_tenant_key", unique: true
     t.index [ "employee_id" ], name: "index_employee_status_events_on_employee_id"
     t.check_constraint "event_type::text = ANY (ARRAY['terminated'::character varying::text, 'reactivated'::character varying::text, 'deactivated'::character varying::text])", name: "employee_status_events_type_check"
     t.check_constraint "last_worked_on IS NULL OR last_worked_on <= effective_date", name: "employee_status_events_last_worked_check"
@@ -3179,6 +3206,36 @@ ActiveRecord::Schema[8.1].define(version: 2026_11_30_131000) do
     t.index [ "transaction_type" ], name: "index_loan_transactions_on_transaction_type"
     t.check_constraint "balance_before IS NULL AND balance_after IS NULL OR balance_before IS NOT NULL AND balance_after IS NOT NULL", name: "loan_transactions_balance_pair"
     t.check_constraint "source::text = ANY (ARRAY['opening_balance'::character varying::text, 'payroll'::character varying::text, 'manual'::character varying::text])", name: "loan_transactions_source_check"
+  end
+
+  create_table "new_hire_report_submission_items", force: :cascade do |t|
+    t.bigint "company_id", null: false
+    t.bigint "new_hire_report_submission_id"
+    t.bigint "employee_hr_task_id", null: false
+    t.bigint "employment_event_id"
+    t.date "first_work_day", null: false
+    t.date "first_compensated_on", null: false
+    t.string "result"
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index [ "company_id", "employee_hr_task_id" ], name: "idx_on_company_id_employee_hr_task_id_7ae461f7d8"
+    t.index [ "company_id", "new_hire_report_submission_id", "employee_hr_task_id" ], name: "idx_csed_item_once_per_submission", unique: true, nulls_not_distinct: true
+    t.check_constraint "(result IS NULL) = (new_hire_report_submission_id IS NULL)", name: "csed_submission_items_evidence"
+    t.check_constraint "result::text = ANY (ARRAY['submitted'::character varying, 'accepted'::character varying, 'rejected'::character varying, 'resubmit'::character varying]::text[])", name: "csed_submission_items_result"
+  end
+
+  create_table "new_hire_report_submissions", force: :cascade do |t|
+    t.bigint "company_id", null: false
+    t.date "submitted_on", null: false
+    t.string "channel", null: false
+    t.string "submitted_by_name", null: false
+    t.string "reference"
+    t.bigint "recorded_by_id", null: false
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index [ "id", "company_id" ], name: "index_new_hire_report_submissions_on_id_and_company_id", unique: true
+    t.index [ "recorded_by_id" ], name: "index_new_hire_report_submissions_on_recorded_by_id"
+    t.check_constraint "channel::text = ANY (ARRAY['mail'::character varying, 'fax'::character varying, 'electronic'::character varying, 'other'::character varying]::text[])", name: "new_hire_report_submissions_channel"
   end
 
   create_table "non_employee_check_edits", force: :cascade do |t|
@@ -5805,6 +5862,10 @@ ActiveRecord::Schema[8.1].define(version: 2026_11_30_131000) do
   add_foreign_key "employee_hr_tasks", "companies", on_delete: :restrict
   add_foreign_key "employee_hr_tasks", "company_module_switches", column: [ "module_switch_id", "company_id" ], primary_key: [ "id", "company_id" ], name: "fk_employee_hr_tasks_activation", on_delete: :restrict
   add_foreign_key "employee_hr_tasks", "employees", column: [ "employee_id", "company_id" ], primary_key: [ "id", "company_id" ], name: "fk_employee_hr_tasks_employee", on_delete: :restrict
+  add_foreign_key "employee_i9_records", "companies", on_delete: :restrict
+  add_foreign_key "employee_i9_records", "employee_i9_records", column: [ "prior_i9_record_id", "company_id" ], primary_key: [ "id", "company_id" ], name: "fk_i9_prior", on_delete: :restrict
+  add_foreign_key "employee_i9_records", "employee_status_events", column: [ "employment_event_id", "company_id" ], primary_key: [ "id", "company_id" ], name: "fk_i9_employment_event", on_delete: :restrict
+  add_foreign_key "employee_i9_records", "employees", column: [ "employee_id", "company_id" ], primary_key: [ "id", "company_id" ], name: "fk_i9_employee", on_delete: :restrict
   add_foreign_key "employee_hr_tasks", "users", column: "completed_by_id", on_delete: :restrict
   add_foreign_key "employee_loans", "companies"
   add_foreign_key "employee_loans", "deduction_types"
@@ -6042,6 +6103,12 @@ ActiveRecord::Schema[8.1].define(version: 2026_11_30_131000) do
   add_foreign_key "loan_transactions", "pay_periods"
   add_foreign_key "loan_transactions", "payroll_items"
   add_foreign_key "loan_transactions", "users", column: "recorded_by_id", on_delete: :nullify
+  add_foreign_key "new_hire_report_submission_items", "companies", on_delete: :restrict
+  add_foreign_key "new_hire_report_submission_items", "employee_hr_tasks", column: [ "employee_hr_task_id", "company_id" ], primary_key: [ "id", "company_id" ], name: "fk_csed_item_task", on_delete: :restrict
+  add_foreign_key "new_hire_report_submission_items", "employee_status_events", column: [ "employment_event_id", "company_id" ], primary_key: [ "id", "company_id" ], name: "fk_csed_item_employment_event", on_delete: :restrict
+  add_foreign_key "new_hire_report_submission_items", "new_hire_report_submissions", column: [ "new_hire_report_submission_id", "company_id" ], primary_key: [ "id", "company_id" ], name: "fk_csed_item_submission", on_delete: :restrict
+  add_foreign_key "new_hire_report_submissions", "companies", on_delete: :restrict
+  add_foreign_key "new_hire_report_submissions", "users", column: "recorded_by_id", on_delete: :restrict
   add_foreign_key "non_employee_check_edits", "non_employee_checks", column: [ "non_employee_check_id", "company_id" ], primary_key: [ "id", "company_id" ], name: "fk_non_employee_check_edits_company_parent", on_delete: :cascade
   add_foreign_key "non_employee_check_edits", "non_employee_checks", on_delete: :cascade
   add_foreign_key "non_employee_check_edits", "users", column: "edited_by_id"

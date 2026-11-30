@@ -12,6 +12,7 @@ import { moduleSwitchesApi, type CompanyModule, type ModuleSwitchStatus } from '
 const guamTime = new Intl.DateTimeFormat('en-US', {
   timeZone: 'Pacific/Guam', dateStyle: 'medium', timeStyle: 'short',
 });
+const catchUpKeys = ['hr.checklists', 'hr.i9_dates', 'hr.new_hire_report'];
 const displayTime = (at: string) => guamTime.format(new Date(at));
 
 export function CompanyModules({ companyId, canManage }: { companyId: number; canManage: boolean }) {
@@ -26,9 +27,12 @@ export function CompanyModules({ companyId, canManage }: { companyId: number; ca
   const [catchUp, setCatchUp] = useState<{ date: string; employees?: number; sources?: number }>();
 
   useEffect(() => {
-    if (!catchUpFrom || editing !== 'hr.checklists') return;
+    if (!catchUpFrom || !editing || !catchUpKeys.includes(editing)) return;
     const controller = new AbortController();
-    void moduleSwitchesApi.previewCatchUp(companyId, catchUpFrom, controller.signal)
+    const preview = editing === 'hr.checklists'
+      ? moduleSwitchesApi.previewCatchUp(companyId, catchUpFrom, controller.signal)
+      : moduleSwitchesApi.previewCatchUp(companyId, catchUpFrom, controller.signal, editing);
+    void preview
       .then(data => { if (!controller.signal.aborted) setCatchUp({ date: catchUpFrom, ...data }); })
       .catch(() => { if (!controller.signal.aborted) setCatchUp({ date: catchUpFrom }); });
     return () => controller.abort();
@@ -100,7 +104,7 @@ export function CompanyModules({ companyId, canManage }: { companyId: number; ca
             {status.modules.map(item => {
               const latest = item.history[0];
               const open = canManage && editing === item.key;
-              const needsCatchUpPreview = !item.on && item.key === 'hr.checklists' && Boolean(catchUpFrom);
+              const needsCatchUpPreview = !item.on && catchUpKeys.includes(item.key) && Boolean(catchUpFrom);
               const blocker = item.activation_blocker || (!item.parent_on && `Turn on ${item.parent_label} first.`);
               const children = status.modules.filter(child => child.on && child.parent_label === item.label);
               return <li key={item.key} className="min-w-0 space-y-2 py-3">
@@ -141,8 +145,16 @@ export function CompanyModules({ companyId, canManage }: { companyId: number; ca
                       <Input name="reason" label="Reason for turning off" required maxLength={500} />
                     </> : <>
                       {Object.entries(item.required_checks).map(([key, label]) =>
-                        <Input key={key} name={key} label={label} required maxLength={500} />)}
-                      {item.key === 'hr.checklists' && <Input type="date" name="catch_up_from" label="Catch-up from (optional)"
+                        item.key === 'hr.new_hire_report' && key === 'submitter' ?
+                          <label className="block text-sm font-medium" key={key}>{label}
+                            <select name={key} defaultValue="" required
+                              className="mt-1 block min-h-11 w-full rounded-md border border-neutral-300 bg-white px-3 text-base">
+                              <option value="">Choose who submits</option>
+                              <option value="Client">Client</option>
+                              <option value="Cornerstone">Cornerstone</option>
+                            </select>
+                          </label> : <Input key={key} name={key} label={label} required maxLength={500} />)}
+                      {catchUpKeys.includes(item.key) && <Input type="date" name="catch_up_from" label="Catch-up from (optional)"
                         min={formatISO(subDays(parseISO(status.guam_today), 60), { representation: 'date' })}
                         max={status.guam_today} value={catchUpFrom} onChange={event => { setCatchUp(undefined); setCatchUpFrom(event.target.value); }} helperText="Choose a date within the last 60 Guam days." />}
                     </>}

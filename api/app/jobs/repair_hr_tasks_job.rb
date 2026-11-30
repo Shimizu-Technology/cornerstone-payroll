@@ -3,7 +3,7 @@
 class RepairHrTasksJob < ApplicationJob
   def perform(company_id = nil, switch_id = nil)
     if company_id && switch_id
-      return HrTaskSources.scoped(company_id) { repair(company_id, switch_id) }
+      return HrTaskSources.scoped(company_id) { repair_catch_up(company_id, switch_id) }
     end
 
     active = TenantScope.as_system(reason: "Discover active HR checklist switches") do
@@ -17,9 +17,27 @@ class RepairHrTasksJob < ApplicationJob
 
   private
 
-  def repair(company_id, switch_id)
+  def repair_catch_up(company_id, switch_id)
+    switch = CompanyModuleSwitch.open.find_by(id: switch_id, company_id: company_id)
+    return unless switch
+
+    if switch.key == HrTaskSources::KEY
+      repair(company_id, switch_id, include_families: false)
+    else
+      parent = CompanyModuleSwitch.open.find_by(company_id: company_id, key: HrTaskSources::KEY)
+      HrComplianceTasks.repair(company_id, parent, switch) if parent && !switch.company.practice_copy?
+    end
+  end
+
+  def repair(company_id, switch_id, include_families: true)
     switch = CompanyModuleSwitch.open.find_by(id: switch_id, company_id: company_id)
     return unless switch && !switch.company.practice_copy?
+
+    if include_families
+      CompanyModuleSwitch.open.where(company_id: company_id, key: HrComplianceTasks::KEYS).find_each do |activation|
+        HrComplianceTasks.repair(company_id, switch, activation)
+      end
+    end
 
     HrTaskSources.missing_sources(company_id, HrTaskSources.cutoff(switch)..Time.current).each do |type, sources|
       sources.find_each do |source|

@@ -36,6 +36,7 @@ RSpec.describe "Module switch concurrency", :postgres_concurrency, :portal_notif
         connection.transaction do
           if @hr_employee
             task_ids = EmployeeHrTask.where(employee: @hr_employee).select(:id)
+            EmployeeI9Record.where(employee: @hr_employee).delete_all
             connection.execute("ALTER TABLE employee_hr_task_events DISABLE TRIGGER employee_hr_task_events_append_only")
             EmployeeHrTaskEvent.where(employee_hr_task_id: task_ids).delete_all
             connection.execute("ALTER TABLE employee_hr_task_events ENABLE TRIGGER employee_hr_task_events_append_only")
@@ -148,6 +149,36 @@ RSpec.describe "Module switch concurrency", :postgres_concurrency, :portal_notif
       task = EmployeeHrTask.where(employee: @hr_employee).sole
       expect(task.module_switch_id).to eq(@activation.id)
       expect(task.events.pluck(:status)).to eq([ "open" ])
+    end
+  ensure
+    attempts&.size.to_i.times { release << true }
+  end
+
+  it "seeds one I-9 record and one task per kind across concurrent family deliveries" do
+    family_ids = in_company do
+      i9 = ModuleSwitch.turn_on!(@company, "hr.i9_dates", actor: @actor, expected_id: nil)
+      report = ModuleSwitch.turn_on!(@company, "hr.new_hire_report", actor: @actor, expected_id: nil, checks: { "submitter" => "Client" })
+      @hr_employee = create(:employee, company: @company, department: nil, skip_initial_compensation_history: true)
+      { i9.key => i9.id, report.key => report.id }
+    end
+    ready, release = Array.new(2) { Queue.new }
+    attempts = Array.new(2) do
+      thread = Thread.new do
+        ready << true
+        pop(release)
+        SeedHrTasksJob.perform_now(@company.id, @activation.id, "employee_created", @hr_employee.id, family_ids)
+      end
+      @workers << thread
+      thread
+    end
+    attempts.size.times { pop(ready) }
+    attempts.size.times { release << true }
+    attempts.each { |thread| outcome(thread) }
+    in_company do
+      expect(EmployeeI9Record.where(employee: @hr_employee).count).to eq(1)
+      tasks = EmployeeHrTask.where(employee: @hr_employee)
+      expect(tasks.pluck(:task_key)).to match_array(%w[onboarding_paperwork i9_section_1 i9_section_2 csed_new_hire_report])
+      expect(tasks.map { |task| task.events.pluck(:status) }).to all(eq([ "open" ]))
     end
   ensure
     attempts&.size.to_i.times { release << true }

@@ -13,7 +13,12 @@ module Api
             return head :no_content if @module_company.practice_copy?
 
             date = HrTaskSources.preview_date(params[:catch_up_from])
-            return render json: HrTaskSources.preview(@module_company.id, date)
+            key = params[:key] || HrTaskSources::KEY
+            unless hr_catch_up_keys.include?(key)
+              raise ModuleSwitch::Invalid, "This module does not support HR catch-up"
+            end
+
+            return render json: HrTaskSources.preview(@module_company.id, date, key: key)
           end
 
           render_status
@@ -105,24 +110,27 @@ module Api
           names = User.where(id: people).pluck(:id, :name).to_h
           missed = practice ? {} : missed_notifications
 
-          missed_tasks = !practice && histories.fetch(HrTaskSources::KEY).any? ? HrTaskSources.missed_while_on(@module_company.id) : 0
-
           render json: {
             practice_copy: practice,
             guam_today: PayrollBusinessClock.today.iso8601,
             modules: histories.map do |key, rows|
               parent = ModuleSwitch::PARENTS[key]
+              missed_tasks = HrTaskSources.missed_while_on(@module_company.id, key: key) if rows.any? && hr_catch_up_keys.include?(key)
               {
                 key: key, label: ModuleSwitch::LABELS.fetch(key), on: rows.first&.open? == true, latest_id: rows.first&.id,
                 parent_label: ModuleSwitch::LABELS[parent], parent_on: parent.nil? || histories.fetch(parent).first&.open? == true,
                 required_checks: ModuleSwitch::CHECKS.fetch(key, {}),
                 activation_blocker: ("PTO handoff requires an effective payroll PTO setting." if key == "hr.pto_handoff"),
                 missed_notifications: missed.fetch(key, 0),
-                missed_task_sources: (missed_tasks if key == HrTaskSources::KEY),
+                missed_task_sources: missed_tasks,
                 history: rows.flat_map { |row| changes_for(row, names) }.first(5)
               }
             end
           }
+        end
+
+        def hr_catch_up_keys
+          [ HrTaskSources::KEY, *HrComplianceTasks::KEYS ]
         end
 
         def missed_notifications

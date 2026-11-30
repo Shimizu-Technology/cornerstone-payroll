@@ -72,11 +72,29 @@ RSpec.describe "Payroll with the module switches off", :portal_notifications do
             task = HrTaskWriter.seed!(employee: employee, task_key: "onboarding_paperwork", module_switch_id: checklists.id,
               source_type: "employee_created", source_id: employee.id)
             expect(task).to be_open
+            compliance = activations.select { |switch| HrComplianceTasks::KEYS.include?(switch.key) }
+            compliance_tasks = compliance.flat_map do |switch|
+              span = HrEmploymentSpan.new(employee)
+              if switch.key == HrComplianceTasks::I9_KEY
+                PaperI9Tracking.seed(span, switch)
+                EmployeeHrTask.where(company: company, module_switch: switch).to_a
+              else
+                [ NewHireReportTracking.seed(span, switch) ]
+              end
+            end
+            expect(compliance_tasks.map(&:task_key)).to match_array(%w[i9_section_1 i9_section_2 csed_new_hire_report])
+            expect(compliance_tasks).to all(be_open)
             expect(ModuleSwitch::KEYS.all? { |key| ModuleSwitch.on?(company, key) }).to be(true)
             CompanyModuleSwitch.transaction(requires_new: true) do
               expect(run_payroll).to eq(baseline)
               raise ActiveRecord::Rollback
             end
+
+            report = compliance_tasks.find { |row| row.task_key == "csed_new_hire_report" }
+            NewHireReportTracking.submit!(report, {
+              first_work_day: "2024-01-03", first_compensated_on: "2024-01-02", submitted_on: "2024-01-04",
+              channel: "mail", submitted_by_name: "Sample Reviewer", reference: "Sample postmark"
+            }, actor, staff: true)
 
             activations.reverse_each do |switch|
               ModuleSwitch.turn_off!(company, switch.key, actor: actor, expected_id: switch.id, reason: "Pause rollout")
@@ -88,6 +106,8 @@ RSpec.describe "Payroll with the module switches off", :portal_notifications do
             expect(baseline.fetch(:legacy_notifications)).not_to be_empty
             expect(baseline.dig(:form_1099, :all_contractors)).not_to be_empty
             expect(task.reload).to be_open
+            expect(NewHireReportSubmission.where(company: company).count).to eq(1)
+            expect(EmployeeI9Record.where(company: company).count).to eq(1)
             expect(run_payroll).to eq(baseline)
           end
         end
