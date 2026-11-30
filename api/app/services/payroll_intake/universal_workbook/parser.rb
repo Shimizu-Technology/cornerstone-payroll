@@ -54,6 +54,7 @@ module PayrollIntake
       # opens the file, so a small upload cannot expand into a large one.
       MAX_UNCOMPRESSED_SHEET_XML_BYTES = 20 * 1024 * 1024
       MAX_UNCOMPRESSED_TOTAL_BYTES = 25 * 1024 * 1024
+      COMPRESSED_INPUT_SLICE_BYTES = 1024
       MAX_ARCHIVE_ENTRIES = 200
       # Macro and ActiveX parts are refused whatever the file is called.
       MACRO_PART_PATTERN = %r{(?:\A|/)(?:vbaProject|vbaProjectSignature|vbaProjectSignatureAgile|vbaData)\.(?:bin|xml)\z|\Axl/(?:macrosheets|activeX)/}i
@@ -356,7 +357,7 @@ module PayrollIntake
         count = 0
         index = 0
         furthest = 0
-        Nokogiri::XML::Reader(data).each do |node|
+        Nokogiri::XML::Reader(data, nil, nil, Nokogiri::XML::ParseOptions::STRICT | Nokogiri::XML::ParseOptions::NONET).each do |node|
           next unless node.node_type == Nokogiri::XML::Reader::TYPE_ELEMENT && node.local_name == "row"
 
           count += 1
@@ -373,25 +374,60 @@ module PayrollIntake
 
       # Charges the part limit and, when given, the whole-archive budget on every
       # inflated chunk, so headers that understate a part's size stop it mid-stream.
+      # Inflates one archive part from its raw bytes, a small compressed slice at
+      # a time, and charges every inflated chunk against the per-part and
+      # archive budgets before it is kept. RubyZip's own reader inflates 32 KiB
+      # of input per step, which a crafted part can expand to ~32 MiB before
+      # control returns; a 1 KiB slice bounds that overshoot to about 1 MiB.
       def read_bounded_zip_entry(entry, archive_budget: nil)
         if entry.size.to_i > MAX_UNCOMPRESSED_SHEET_XML_BYTES
           raise InvalidWorkbook, "Workbook XML entry #{echo(entry.name)} exceeds the maximum supported uncompressed size."
         end
+        raise InvalidWorkbook, "Encrypted workbooks are not supported." if entry.encrypted?
 
-        buffer = +""
-        entry.get_input_stream do |stream|
-          while (chunk = stream.read(65_536))
-            buffer << chunk
-            if buffer.bytesize > MAX_UNCOMPRESSED_SHEET_XML_BYTES
-              raise InvalidWorkbook, "Workbook XML entry #{echo(entry.name)} exceeds the maximum supported uncompressed size."
-            end
-            next unless archive_budget
-
-            archive_budget[:used] += chunk.bytesize
-            raise InvalidWorkbook, "Workbook exceeds the maximum supported uncompressed size." if archive_budget[:used] > MAX_UNCOMPRESSED_TOTAL_BYTES
+        buffer = +"".b
+        charge = lambda do |chunk|
+          buffer << chunk
+          if buffer.bytesize > MAX_UNCOMPRESSED_SHEET_XML_BYTES
+            raise InvalidWorkbook, "Workbook XML entry #{echo(entry.name)} exceeds the maximum supported uncompressed size."
           end
+          next unless archive_budget
+
+          archive_budget[:used] += chunk.bytesize
+          raise InvalidWorkbook, "Workbook exceeds the maximum supported uncompressed size." if archive_budget[:used] > MAX_UNCOMPRESSED_TOTAL_BYTES
+        end
+
+        each_raw_entry_slice(entry) do |slice, inflater|
+          inflater ? inflater.inflate(slice) { |chunk| charge.call(chunk) } : charge.call(slice)
         end
         buffer
+      end
+
+      def each_raw_entry_slice(entry)
+        inflater = case entry.compression_method
+        when Zip::Entry::DEFLATED then Zlib::Inflate.new(-Zlib::MAX_WBITS)
+        when Zip::Entry::STORED then nil
+        else raise InvalidWorkbook, "Workbook uses an unsupported compression method."
+        end
+
+        entry.get_raw_input_stream do |io|
+          io.seek(entry.local_header_offset)
+          raise InvalidWorkbook, "Workbook file is damaged." unless Zip::Entry.read_local_entry(io)
+
+          remaining = entry.compressed_size.to_i
+          while remaining.positive?
+            slice = io.read([ remaining, COMPRESSED_INPUT_SLICE_BYTES ].min)
+            break if slice.nil? || slice.empty?
+
+            remaining -= slice.bytesize
+            yield slice, inflater
+          end
+        end
+        raise InvalidWorkbook, "Workbook file is damaged." if inflater && !inflater.finished?
+      rescue Zlib::Error
+        raise InvalidWorkbook, "Workbook file is damaged."
+      ensure
+        inflater&.close
       end
 
       def resolve_xlsx_sheet_entry(zip, sheet_name)

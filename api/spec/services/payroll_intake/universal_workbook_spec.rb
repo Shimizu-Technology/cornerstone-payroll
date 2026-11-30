@@ -1373,25 +1373,45 @@ RSpec.describe "Track C B8-B9: Cornerstone universal workbook, merged apply path
           end
           patched
         end
+        # Counts every inflated byte, and the most any single inflate call
+        # produced, so the test proves the overshoot per step stays small.
         inflated = 0
-        allow_any_instance_of(Zip::InputStream).to receive(:read).and_wrap_original do |original, *args|
-          original.call(*args).tap { |chunk| inflated += chunk.to_s.bytesize }
+        largest_step = 0
+        allow_any_instance_of(Zlib::Inflate).to receive(:inflate).and_wrap_original do |original, *args, &block|
+          step = 0
+          count = lambda do |chunk|
+            inflated += chunk.bytesize
+            step += chunk.bytesize
+            largest_step = step if step > largest_step
+          end
+          if block
+            original.call(*args) do |chunk|
+              count.call(chunk)
+              block.call(chunk)
+            end
+          else
+            original.call(*args).tap { |chunk| count.call(chunk.to_s) }
+          end
         end
         expect(Roo::Excelx).not_to receive(:new)
 
         stub_const("PayrollIntake::UniversalWorkbook::Parser::MAX_UNCOMPRESSED_TOTAL_BYTES", 1024 * 1024)
         whole_archive = understate.call(rewrite_xlsx(base_xlsx, extra: { "xl/media/a.bin" => "\0" * (6 * 1024 * 1024) }), "xl/media/a.bin")
         Zip::File.open_buffer(StringIO.new(whole_archive)) { |zip| expect(zip.find_entry("xl/media/a.bin").size).to eq(1) }
-        expect { parse(whole_archive) }.to raise_error(PayrollIntake::UniversalWorkbook::Parser::InvalidWorkbook, "Workbook exceeds the maximum supported uncompressed size.")
-        # Stopped within a chunk of the 1 MB budget, not after inflating all 6 MB.
-        expect(inflated).to be < (1024 * 1024) + (256 * 1024)
-
         inflated = 0
+        largest_step = 0
+        expect { parse(whole_archive) }.to raise_error(PayrollIntake::UniversalWorkbook::Parser::InvalidWorkbook, "Workbook exceeds the maximum supported uncompressed size.")
+        # Stopped within one inflated chunk of the 1 MB budget, not after inflating all 6 MB,
+        # and no single 1 KiB compressed slice expanded past about 1 MiB.
+        expect(inflated).to be < (1024 * 1024) + (64 * 1024)
+        expect(largest_step).to be <= 1100 * 1024
+
         stub_const("PayrollIntake::UniversalWorkbook::Parser::MAX_UNCOMPRESSED_TOTAL_BYTES", 25 * 1024 * 1024)
         stub_const("PayrollIntake::UniversalWorkbook::Parser::MAX_UNCOMPRESSED_SHEET_XML_BYTES", 512 * 1024)
         one_part = understate.call(rewrite_xlsx(base_xlsx, extra: { "xl/media/b.bin" => "\0" * (6 * 1024 * 1024) }), "xl/media/b.bin")
+        inflated = 0
         expect { parse(one_part) }.to raise_error(PayrollIntake::UniversalWorkbook::Parser::InvalidWorkbook, /entry xl\/media\/b\.bin exceeds the maximum supported uncompressed size/)
-        expect(inflated).to be < (512 * 1024) + (256 * 1024)
+        expect(inflated).to be < (512 * 1024) + (64 * 1024)
       end
 
       it "refuses a huge cell and keeps echoed input short" do
