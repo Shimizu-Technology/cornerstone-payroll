@@ -7,6 +7,8 @@ class FederalDepositScheduleDetermination < ApplicationRecord
   belongs_to :reviewed_by, class_name: "User", optional: true
   belongs_to :last_edited_by, class_name: "User", optional: true
 
+  has_many :second_reviews, class_name: "FederalDepositScheduleSecondReview", foreign_key: :determination_id, inverse_of: :determination
+
   EVIDENCE_FIELDS = %w[
     basis lookback_quarters form_944_line9 basis_source employer_started_on next_day_trigger_on next_day_trigger_source
     prior_year_trigger_on prior_year_no_trigger prior_year_trigger_source prior_quarter_overrides
@@ -65,20 +67,30 @@ class FederalDepositScheduleDetermination < ApplicationRecord
   end
 
   def second_review!(reviewer:, version:)
-    raise ReportValidationError, "Reload the saved evidence before reviewing" unless version.to_s == lock_version.to_s
-    unless needs_second_review? && reviewer.id != reviewed_by_id
-      raise ReportValidationError, "A different eligible staff member must review the current single-person confirmation"
-    end
+    with_lock do
+      raise ReportValidationError, "Reload the saved evidence before reviewing" unless version.to_s == lock_version.to_s
+      unless needs_second_review? && reviewer.id != reviewed_by_id
+        raise ReportValidationError, "A different eligible staff member must review the current single-person confirmation"
+      end
 
-    self.confirmation_history += [ {
-      "event" => "second_review", "confirmation_index" => confirmation_history.length - 1,
-      "reviewed_by_id" => reviewer.id, "reviewed_by_name" => reviewer.name, "reviewed_at" => Time.current.as_json
-    } ]
-    save!
+      second_reviews.create!(company_id: company_id, confirmation_index: confirmation_index, reviewer: reviewer,
+        reviewer_name: reviewer.name, reviewed_at: Time.current)
+    end
+  end
+
+  def confirmation_snapshot
+    index = confirmation_index
+    confirmation_history[index] if index
   end
 
   def needs_second_review?
-    confirmed? && confirmation_history.last&.fetch("single_person_override", false) == true
+    confirmed? && confirmation_snapshot&.fetch("single_person_override", false) == true &&
+      !second_reviews.exists?(confirmation_index: confirmation_index) &&
+      confirmation_history.none? { |event| event["event"] == "second_review" && event["confirmation_index"] == confirmation_index }
+  end
+
+  def confirmation_index
+    confirmation_history.rindex { |event| event["event"] != "second_review" }
   end
 
   def filed_line12(key)
@@ -89,14 +101,15 @@ class FederalDepositScheduleDetermination < ApplicationRecord
   end
 
   def staff_payload(actor:)
+    needs_review = needs_second_review?
     attributes.slice(*EVIDENCE_FIELDS, "reviewed_at", "schedule", "lock_version").merge(
       "form_944_line9" => form_944_line9&.to_s("F"),
       "reviewed_by" => reviewed_by&.name,
       "confirmed" => confirmed?,
       "last_edited_by_current_user" => last_edited_by_id == actor.id,
-      "needs_second_review" => needs_second_review?,
-      "can_record_second_review" => needs_second_review? && reviewed_by_id != actor.id &&
-        StaffRolePolicy.allowed?(actor, :manage_client_administration)
+      "needs_second_review" => needs_review,
+      "can_record_second_review" => needs_review && reviewed_by_id != actor.id &&
+        StaffRolePolicy.allowed?(actor, :manage_client_administration, company: company)
     )
   end
 

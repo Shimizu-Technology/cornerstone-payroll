@@ -394,6 +394,10 @@ module Api
 
         def confirm_federal_deposit_schedule_determination
           record_deposit_schedule_review do |row|
+            unless StaffRolePolicy.allowed?(current_user.reload, :manage_client_administration)
+              raise CompanyWriteAccessChanged
+            end
+
             row.confirm!(reviewer: current_user, version: params[:lock_version], override_reason: params[:override_reason])
           end
         end
@@ -412,9 +416,6 @@ module Api
           year = federal_determination_year
           determination = current_company.with_lock do
             revalidate_current_company_write_access!(capability: :manage_client_administration)
-            unless StaffRolePolicy.allowed?(current_user.reload, :manage_client_administration)
-              raise CompanyWriteAccessChanged
-            end
 
             row = FederalDepositScheduleDetermination.find_by!(company: current_company, tax_year: year)
             yield row

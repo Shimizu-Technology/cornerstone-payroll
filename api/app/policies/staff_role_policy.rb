@@ -79,7 +79,7 @@ class StaffRolePolicy
   }.freeze
 
   CONTROLLER_CAPABILITIES = {
-    "api/v1/admin/overrides_report" => :payroll_operations,
+    "api/v1/admin/overrides_report" => :manage_client_administration,
     "api/v1/admin/payroll_entry_resolutions" => :payroll_operations,
     "api/v1/admin/payroll_standing_changes" => :manage_client_configuration,
     "api/v1/admin/time_tracking_imports" => :payroll_operations,

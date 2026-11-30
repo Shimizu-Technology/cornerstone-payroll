@@ -188,7 +188,7 @@ Paths in this table are relative to `api/app/controllers/`. The base callbacks c
 | `api/v1/admin/pay_periods_controller.rb` | `company` via base scope. |
 | `api/v1/admin/pay_schedule_settings_controller.rb` | `company` via base scope. |
 | `api/v1/admin/pay_stubs_controller.rb` | `company` via base scope. |
-| `api/v1/admin/overrides_report_controller.rb` | Read-only `system` scope for the list and CSV. All source relations filter on the signed-in staff member’s accessible company IDs and workspace access policy before reading records. |
+| `api/v1/admin/overrides_report_controller.rb` | `system` scope for the list and CSV. Source relations, including `federal_deposit_schedule_second_reviews`, filter by authorized company and workspace. CSV export writes an organization-level audit event with the effective filters and row count. |
 | `api/v1/admin/payroll_entry_resolutions_controller.rb` | `company` via base scope. |
 | `api/v1/admin/payroll_fields_controller.rb` | `company` via base scope. |
 | `api/v1/admin/payroll_filing_records_controller.rb` | `company` via base scope. |
@@ -214,7 +214,7 @@ Paths in this table are relative to `api/app/controllers/`. The base callbacks c
 | `api/v1/admin/prior_provider_histories_controller.rb` | `company` via base scope. |
 | `api/v1/admin/punch_entries_controller.rb` | `company` via base scope. |
 | `api/v1/admin/record_activities_controller.rb` | `company` via base scope. |
-| `api/v1/admin/reports_controller.rb` | `company` via base scope. |
+| `api/v1/admin/reports_controller.rb` | `company` via base scope, including inserts and reads on `federal_deposit_schedule_second_reviews` for the evidence editor and Form 941 packet. |
 | `api/v1/admin/tax_configs_controller.rb` | `company` via base scope. |
 | `api/v1/admin/tax_year_readiness_controller.rb` | `company` via base scope. |
 | `api/v1/admin/time_tracking_imports_controller.rb` | `company` via base scope. |

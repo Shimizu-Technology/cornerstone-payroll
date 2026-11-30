@@ -169,6 +169,28 @@ RSpec.describe PayrollFilingEvidenceRecorder do
     end
   end
 
+  it "retains the prepared Form 941 and its evidence after a second look" do
+    confirmer = create(:user, company: company, role: "super_admin")
+    reviewer = create(:user, company: company, role: "manager")
+    determination = create(:federal_deposit_schedule_determination, company: company, last_edited_by: confirmer)
+    determination.confirm!(reviewer: confirmer, version: determination.lock_version, override_reason: "Checked the synthetic filing evidence")
+    snapshot = determination.confirmation_snapshot
+    packet = ready_quarterly_workflow
+    task = packet.quarterly_compliance_tasks.find_by!(task_type: "federal_941")
+    builder = QuarterlyCompliancePacketBuilder.new(company, 2026, 2)
+    preparation = builder.federal_filing_preparation
+    expect(preparation).to include(needs_second_review: true)
+    task.update!(data: { "reviewed_preparation" => task.federal_review_snapshot(preparation) })
+    packet.quarterly_compliance_tasks.find_by!(task_type: "schedule_b").update!(status: "not_required")
+
+    determination.second_review!(reviewer: reviewer, version: determination.lock_version)
+
+    after_review = QuarterlyCompliancePacketBuilder.new(company, 2026, 2).federal_filing_preparation
+    expect(after_review).to include(needs_second_review: false, determination_version: preparation.fetch(:determination_version))
+    event = record_event(event_type: "submitted", filing_type: "federal_941")
+    expect(event.source_snapshot.dig("federal_941", "determination")).to eq(snapshot)
+  end
+
   it "requires the Form 941 task and Schedule B attachment to be ready together" do
     create(:federal_deposit_schedule_determination, :reviewed, company: company,
       next_day_trigger_on: Date.new(2026, 4, 16), next_day_trigger_source: "Synthetic reviewed trigger")

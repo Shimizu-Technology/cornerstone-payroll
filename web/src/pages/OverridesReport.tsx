@@ -8,14 +8,14 @@ import { overridesReportApi, type OverrideReportPage } from '@/services/api';
 const dateTime = new Intl.DateTimeFormat('en-US', {
   dateStyle: 'medium', timeStyle: 'short', timeZone: 'Pacific/Guam',
 });
-const filterKeys = ['company_id', 'type', 'status', 'from', 'through'] as const;
+const filterKeys = ['company_id', 'type', 'status', 'from', 'through', 'include_test_workspaces'] as const;
 const control = controlClassName('mt-1 w-full min-w-0');
 
 export default function OverridesReport() {
   const [search, setSearch] = useSearchParams();
   const query = search.toString();
   const [result, setResult] = useState<{ query: string; data?: OverrideReportPage; error?: string }>();
-  const [options, setOptions] = useState<Pick<OverrideReportPage, 'clients' | 'types' | 'statuses'>>();
+  const [options, setOptions] = useState<Pick<OverrideReportPage, 'clients' | 'types' | 'statuses' | 'from' | 'through'>>();
   const [exporting, setExporting] = useState(false);
   const [exportError, setExportError] = useState('');
   const data = result?.query === query ? result.data : undefined;
@@ -27,7 +27,7 @@ export default function OverridesReport() {
     overridesReportApi.list(Object.fromEntries(new URLSearchParams(query))).then((data) => {
       if (cancelled) return;
       setResult({ query, data });
-      setOptions({ clients: data.clients, types: data.types, statuses: data.statuses });
+      setOptions({ clients: data.clients, types: data.types, statuses: data.statuses, from: data.from, through: data.through });
     }).catch((cause: unknown) => {
       if (!cancelled) setResult({ query, error: cause instanceof Error ? cause.message : 'Could not load the report.' });
     });
@@ -98,10 +98,23 @@ export default function OverridesReport() {
           </select>
         </label>
         <label className="min-w-0 text-sm font-medium">From (ChST)
-          <input type="date" className={control} value={search.get('from') ?? ''} onChange={(event) => filter('from', event.target.value)} />
+          <input type="date" className={control} value={search.get('from') ?? options?.from ?? ''} onChange={(event) => filter('from', event.target.value)} />
         </label>
         <label className="min-w-0 text-sm font-medium">Through (ChST)
-          <input type="date" className={control} value={search.get('through') ?? ''} onChange={(event) => filter('through', event.target.value)} />
+          <input type="date" className={control} value={search.get('through') ?? options?.through ?? ''} onChange={(event) => filter('through', event.target.value)} />
+        </label>
+        <label className="flex min-h-10 items-center gap-2 text-sm font-medium sm:col-span-2">
+          <input type="checkbox" checked={search.get('include_test_workspaces') === 'true'}
+            onChange={(event) => {
+              const next = new URLSearchParams(search);
+              next.delete('company_id');
+              next.delete('page');
+              if (event.target.checked) next.set('include_test_workspaces', 'true');
+              else next.delete('include_test_workspaces');
+              setExportError('');
+              setSearch(next);
+            }} />
+          Include test workspaces
         </label>
       </section>
       {exportError && <p role="alert" className="text-sm text-red-800">{exportError}</p>}
@@ -118,8 +131,8 @@ export default function OverridesReport() {
                   <div>
                     <p className="font-semibold text-neutral-950">{row.client}</p>
                     <p className="text-neutral-600">{data.types[row.type]}</p>
-                    <Link className="mt-2 inline-block font-medium text-primary-700 underline" to={row.path}
-                      aria-label={`Open record for ${row.client}, ${row.description}`}>Open record</Link>
+                    {row.path && <Link className="mt-2 inline-block font-medium text-primary-700 underline" to={row.path}
+                      aria-label={`Open record for ${row.client}, ${row.description}`}>Open record</Link>}
                   </div>
                   <div>
                     <p className="font-medium">{row.description}</p>

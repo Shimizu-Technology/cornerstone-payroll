@@ -3506,6 +3506,7 @@ export interface QuarterlyCompliancePacketReport {
     deposit_schedule: {
       suggested_schedule: string | null;
       confirmed: boolean;
+      needs_second_review?: boolean;
       line16_box: 1 | 2 | 3 | null;
       next_day_trigger_on: string | null;
       liability_ties_out: boolean;
@@ -3754,7 +3755,7 @@ export interface OverrideReportRow {
   reason: string | null;
   expires_on: string | null;
   status: string;
-  path: string;
+  path: string | null;
   second_reviewer?: string | null;
   second_reviewed_at?: string | null;
 }
@@ -3767,6 +3768,8 @@ export interface OverrideReportPage {
   page: number;
   per_page: number;
   total: number;
+  from: string;
+  through: string;
 }
 
 export const overridesReportApi = {

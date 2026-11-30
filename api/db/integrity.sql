@@ -1398,3 +1398,18 @@ CREATE TRIGGER pay_period_verification_acknowledgements_append_only BEFORE UPDAT
 DROP TRIGGER IF EXISTS pay_period_verification_acknowledgements_no_truncate ON pay_period_verification_acknowledgements;
 CREATE TRIGGER pay_period_verification_acknowledgements_no_truncate BEFORE TRUNCATE ON pay_period_verification_acknowledgements
   FOR EACH STATEMENT EXECUTE FUNCTION reject_pay_period_verification_acknowledgement_mutation();
+
+CREATE OR REPLACE FUNCTION reject_federal_deposit_second_review_mutation() RETURNS trigger
+LANGUAGE plpgsql AS $$
+BEGIN
+  RAISE EXCEPTION 'federal_deposit_schedule_second_reviews is append-only';
+END;
+$$;
+
+DROP TRIGGER IF EXISTS federal_deposit_second_reviews_append_only ON federal_deposit_schedule_second_reviews;
+CREATE TRIGGER federal_deposit_second_reviews_append_only BEFORE UPDATE OR DELETE ON federal_deposit_schedule_second_reviews
+  FOR EACH ROW EXECUTE FUNCTION reject_federal_deposit_second_review_mutation();
+
+DROP TRIGGER IF EXISTS federal_deposit_second_reviews_no_truncate ON federal_deposit_schedule_second_reviews;
+CREATE TRIGGER federal_deposit_second_reviews_no_truncate BEFORE TRUNCATE ON federal_deposit_schedule_second_reviews
+  FOR EACH STATEMENT EXECUTE FUNCTION reject_federal_deposit_second_review_mutation();

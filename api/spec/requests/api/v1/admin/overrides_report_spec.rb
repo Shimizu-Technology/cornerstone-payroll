@@ -74,19 +74,20 @@ RSpec.describe "Overrides report and deposit schedule reviews", type: :request d
     expect(response).to have_http_status(:forbidden)
     change_review("second_review", manager, record.lock_version - 1)
     expect(response).to have_http_status(:unprocessable_content)
-    change_review("second_review", manager, record.lock_version)
+    version = record.lock_version
+    change_review("second_review", manager, version)
     expect(response).to have_http_status(:ok), response.body
     expect(response.parsed_body.fetch("determination")).to include("confirmed" => true, "needs_second_review" => false)
-    expect(record.reload.confirmation_history).to match([
-      snapshot, include("event" => "second_review", "confirmation_index" => 0, "reviewed_by_id" => manager.id)
-    ])
+    expect(record.reload.confirmation_history).to eq([ snapshot ])
+    expect(record.lock_version).to eq(version)
+    expect(record.second_reviews.sole).to have_attributes(confirmation_index: 0, reviewer_id: manager.id)
     expect(resolver.call(record)).to eq(original_result)
     change_review("second_review", manager, record.lock_version)
     expect(response).to have_http_status(:unprocessable_content)
-    expect(record.reload.confirmation_history.size).to eq(2)
+    expect(record.reload.second_reviews.count).to eq(1)
     expect(record.update(confirmation_history: [])).to be(false)
 
-    get report_url, headers: headers(accountant), params: { type: "deposit_schedule" }
+    get report_url, headers: headers(manager), params: { type: "deposit_schedule" }
     expect(response).to have_http_status(:ok), response.body
     expect(response.parsed_body.fetch("rows")).to match([
       include("status" => "reviewed", "second_reviewer" => manager.name, "reason" => reason)
@@ -101,35 +102,43 @@ RSpec.describe "Overrides report and deposit schedule reviews", type: :request d
   end
 
   it "filters and exports the same tenant-scoped rows, using ChST dates" do
-    past = wage_review!(manager, at: Time.iso8601("2026-11-27T17:00:00Z"), code: "minimum_wage", reason: "=1+1")
-    newest = wage_review!(manager, at: Time.iso8601("2026-11-28T17:00:00Z"))
+    today = PayrollBusinessClock.today
+    midnight = ActiveSupport::TimeZone["Guam"].local(today.year, today.month, today.day)
+    past = wage_review!(manager, at: midnight - 1.second, code: "minimum_wage", reason: "=1+1 987-65-4320")
+    newest = wage_review!(manager, at: midnight)
     foreign_actor = create(:user, company: other_company, role: "manager")
-    foreign = wage_review!(foreign_actor, at: Time.iso8601("2026-11-28T18:00:00Z"))
+    foreign = wage_review!(foreign_actor, at: midnight + 1.second)
     record = create(:federal_deposit_schedule_determination, company: company, last_edited_by: super_admin)
     change_review("confirm", super_admin, record.lock_version, override_reason: reason)
     expect(response).to have_http_status(:ok), response.body
 
     RlsSpecContext.strict do
-      get report_url, headers: headers(accountant), params: { type: "wage_warning" }
+      get report_url, headers: headers(manager), params: { type: "wage_warning" }
       expect(response).to have_http_status(:ok), response.body
       expect(response.parsed_body.fetch("rows").pluck("id")).to eq([ "wage_warning:#{newest.id}", "wage_warning:#{past.id}" ])
       expect(response.parsed_body.fetch("clients").pluck("id")).to eq([ company.id ])
 
-      get report_url, headers: headers(accountant), params: { company_id: other_company.id }
+      get report_url, headers: headers(manager), params: { company_id: other_company.id }
       expect(response).to have_http_status(:ok), response.body
       expect(response.parsed_body.fetch("rows")).to be_empty
 
-      get report_url, headers: headers(accountant), params: { status: "needs_review" }
+      get report_url, headers: headers(manager), params: { status: "needs_review" }
       expect(response).to have_http_status(:ok), response.body
       expect(response.parsed_body.fetch("rows")).to match([ include("type" => "deposit_schedule", "reason" => reason) ])
 
-      get "#{report_url}.csv", headers: headers(accountant),
-        params: { company_id: company.id, type: "wage_warning", from: "2026-11-28", through: "2026-11-28", page: 2 }
+      get "#{report_url}.csv", headers: headers(manager),
+        params: { company_id: company.id, type: "wage_warning", from: today.yesterday.iso8601, through: today.yesterday.iso8601, page: 2 }
       expect(response).to have_http_status(:ok), response.body
       expect(response.media_type).to eq("text/csv")
       expect(CSV.parse(response.body, headers: true).map(&:to_h)).to match([
-        include("Client" => company.name, "What changed" => "Minimum wage", "Reason" => "'=1+1")
+        include("Client" => company.name, "What changed" => "Minimum wage", "Reason" => "'=1+1 [redacted]")
       ])
+
+      audit = TenantScope.as_system(reason: "Verify organization export log") do
+        AuditLog.find_by!(action: "overrides_report#export", user: manager)
+      end
+      expect(audit.metadata).to include("row_count" => 1, "filters" => include("from" => today.yesterday.iso8601,
+        "through" => today.yesterday.iso8601, "type" => "wage_warning", "include_test_workspaces" => false))
 
       get report_url, headers: headers(super_admin), params: { company_id: other_company.id }
       expect(response).to have_http_status(:ok), response.body
@@ -160,17 +169,21 @@ RSpec.describe "Overrides report and deposit schedule reviews", type: :request d
       input = AuditLog.record!(user: manager, company_id: company.id, action: "payroll_items#update",
         record_type: "payroll_items", record_id: 1, metadata: { changed_fields: [ "salary_override" ], pay_period_id: period.id })
 
-      get report_url, headers: headers(accountant)
+      get report_url, headers: headers(manager)
       expect(response).to have_http_status(:ok), response.body
       expect(response.parsed_body.fetch("rows")).to contain_exactly(
         include("id" => "payday:#{schedule.id}", "status" => "expired", "expires_on" => "2026-11-15"),
-        include("id" => "readiness:#{readiness.id}", "status" => "active", "reason" => admin_record.reason),
+        include("id" => "readiness:#{readiness.id}", "status" => "active", "reason" => "Restricted — ask an admin"),
         include("id" => "document_waiver:#{waiver.id}", "status" => "active", "reason" => "Synthetic waiver"),
         include("id" => "payroll_input:#{input.id}", "description" => "Salary for this pay run")
       )
-      get report_url, headers: headers(accountant), params: { status: "expired" }
+      get report_url, headers: headers(super_admin), params: { type: "readiness" }
+      expect(response).to have_http_status(:ok), response.body
+      expect(response.parsed_body.fetch("rows")).to match([ include("reason" => admin_record.reason) ])
+
+      get report_url, headers: headers(manager), params: { status: "expired" }
       expect(response.parsed_body.fetch("rows").pluck("id")).to eq([ "payday:#{schedule.id}" ])
-      get report_url, headers: headers(accountant), params: { status: "active" }
+      get report_url, headers: headers(manager), params: { status: "active" }
       expect(response.parsed_body.fetch("rows").pluck("id")).to contain_exactly("readiness:#{readiness.id}", "document_waiver:#{waiver.id}")
     end
   end
@@ -192,6 +205,64 @@ RSpec.describe "Overrides report and deposit schedule reviews", type: :request d
     expect(CSV.parse(response.body, headers: true).size).to eq(26)
   end
 
+  it "allows a delegated accountant to record the second look on the assigned client" do
+    record = create(:federal_deposit_schedule_determination, company: company, last_edited_by: super_admin)
+    record.confirm!(reviewer: super_admin, version: record.lock_version, override_reason: reason)
+    accountant.company_assignments.find_or_create_by!(company: company).update!(client_management: true, granted_by: super_admin)
+
+    get determination_url, headers: headers(accountant, company_id: company.id), params: { year: 2026 }
+    expect(response).to have_http_status(:ok), response.body
+    expect(response.parsed_body.fetch("determination")).to include("can_record_second_review" => true)
+    change_review("second_review", accountant, record.lock_version)
+    expect(response).to have_http_status(:ok), response.body
+    expect(record.second_reviews.sole.reviewer).to eq(accountant)
+
+    get report_url, headers: headers(accountant, company_id: company.id)
+    expect(response).to have_http_status(:forbidden)
+  end
+
+  it "restricts break-glass reasons and audit links, masks SSNs, and only includes test workspaces on request" do
+    practice = create(:company, organization: company.organization, payroll_environment: "migration_rehearsal",
+      test_workspace_purpose: "sandbox", migration_source_company: company, migration_rehearsal_status: "ready")
+    admin_record = AdminOverride.create!(company: company, actor: super_admin, subject: company,
+      action: "employee_app_switch", reason: "Synthetic 123456789 and 987-65-4320", before_snapshot: {}, after_snapshot: {}, preflight_result: {})
+    practice_log = AuditLog.record!(user: super_admin, company_id: practice.id, action: PayrollWageWarnings::REVIEW_ACTION,
+      record_type: "pay_periods", record_id: 1, metadata: { reason: "Synthetic test workspace review" })
+
+    get report_url, headers: headers(manager), params: { type: "admin" }
+    expect(response).to have_http_status(:ok), response.body
+    expect(response.parsed_body.fetch("rows")).to match([
+      include("id" => "admin:#{admin_record.id}", "reason" => "Restricted — ask an admin", "path" => nil)
+    ])
+    get "#{report_url}.csv", headers: headers(manager), params: { type: "admin" }
+    expect(CSV.parse(response.body, headers: true).map(&:to_h)).to match([
+      include("Reason" => "Restricted — ask an admin", "Record" => nil)
+    ])
+    get report_url, headers: headers(super_admin)
+    expect(response).to have_http_status(:ok), response.body
+    expect(response.parsed_body.fetch("rows")).to match([
+      include("reason" => "Synthetic [redacted] and [redacted]", "path" => a_string_including("/audit-logs"))
+    ])
+    expect(response.parsed_body.fetch("clients").pluck("id")).not_to include(practice.id)
+
+    get report_url, headers: headers(super_admin), params: { include_test_workspaces: "true" }
+    expect(response).to have_http_status(:ok), response.body
+    expect(response.parsed_body.fetch("rows").pluck("id")).to include("wage_warning:#{practice_log.id}")
+    expect(response.parsed_body.fetch("clients").pluck("id")).to include(practice.id)
+  end
+
+  it "returns controlled errors for invalid or overlong date ranges" do
+    [
+      [ { company_id: "invalid" }, "Choose a valid client." ],
+      [ { from: "2026-02-31" }, "Enter valid dates." ],
+      [ { from: "2023-01-01", through: "2026-11-30" }, "Choose a date range of at most two years." ]
+    ].each do |filters, message|
+      get report_url, headers: headers(manager), params: filters
+      expect(response).to have_http_status(:unprocessable_content)
+      expect(response.parsed_body).to eq("error" => message)
+    end
+  end
+
   it "requires direct payroll staff access for both listing and CSV" do
     employee = create(:user, company: company, role: "employee", clerk_id: "user_overrides_employee")
     post "/api/v1/auth/view_as", headers: headers(super_admin, company_id: company.id), params: {
@@ -204,6 +275,8 @@ RSpec.describe "Overrides report and deposit schedule reviews", type: :request d
     [ report_url, "#{report_url}.csv" ].each do |url|
       get url
       expect(response).to have_http_status(:unauthorized)
+      get url, headers: headers(accountant)
+      expect(response).to have_http_status(:forbidden)
       get url, headers: headers(client)
       expect(response).to have_http_status(:forbidden)
       get url, headers: headers(employee)

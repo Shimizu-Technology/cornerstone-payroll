@@ -2780,7 +2780,12 @@ export function QuarterlyCompliancePacketPanel() {
                     <div key={task.id} className="rounded-2xl border border-neutral-200 bg-white p-4">
                       <div className="flex items-start justify-between gap-3">
                         <div>
-                          <p className="font-semibold text-neutral-950">{task.title}</p>
+                          <div className="flex flex-wrap items-center gap-2">
+                            <p className="font-semibold text-neutral-950">{task.title}</p>
+                            {task.task_type === 'federal_941' && deposit?.needs_second_review && (
+                              <Badge variant="warning">Needs a second look</Badge>
+                            )}
+                          </div>
                           <p className="mt-1 text-xs text-neutral-600">
                             Due {task.due_date || report.due_dates.official_due_date} · Target {task.internal_target_date || report.due_dates.internal_target_date}
                           </p>
@@ -2943,7 +2948,10 @@ export function QuarterlyCompliancePacketPanel() {
 
             <Card>
               <CardHeader>
-                <CardTitle className="text-base">Federal Form 941</CardTitle>
+                <div className="flex flex-wrap items-center gap-2">
+                  <CardTitle className="text-base">Federal Form 941</CardTitle>
+                  {deposit?.needs_second_review && <Badge variant="warning">Needs a second look</Badge>}
+                </div>
                 <CardDescription>{report.federal_941.deposit_schedule.note}</CardDescription>
               </CardHeader>
               <CardContent>
@@ -4472,7 +4480,7 @@ function ReportsContent() {
               </div>
             </div>
 
-            {hasCapability('payroll_operations') && (
+            {hasCapability('manage_client_administration') && (
               <Link to="/reports/overrides"
                 className="mt-6 flex min-h-12 items-center justify-between gap-3 rounded-xl border border-primary-200 bg-white px-4 py-3 text-sm font-semibold text-primary-800 hover:border-primary-300">
                 <span>Overrides<span className="block text-xs font-normal text-neutral-600">Review exceptions and approvals across your clients.</span></span>

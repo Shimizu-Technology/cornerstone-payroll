@@ -25,6 +25,33 @@ RSpec.describe "RLS enforced end to end", :rls, type: :request do
     enforce_as_runtime_role!
   end
 
+  it "isolates second reviews by company and rejects a determination from another company" do
+    attrs = { reviewer: admin_user, reviewer_name: admin_user.name, confirmation_index: 0, reviewed_at: Time.current }
+    other = TenantScope.with_company(other_company.id) do
+      create(:federal_deposit_schedule_determination, company: other_company)
+    end
+
+    TenantScope.with_company(company.id) do
+      own = create(:federal_deposit_schedule_determination, company: company)
+      review = own.second_reviews.create!(company: company, **attrs)
+      expect(FederalDepositScheduleSecondReview.pluck(:id)).to eq([ review.id ])
+      expect do
+        connection.transaction(requires_new: true) do
+          FederalDepositScheduleSecondReview.new(company: company, determination_id: other.id, **attrs).save!(validate: false)
+        end
+      end.to raise_error(ActiveRecord::InvalidForeignKey)
+      expect do
+        connection.transaction(requires_new: true) do
+          FederalDepositScheduleSecondReview.where(id: review.id).update_all(reviewer_name: "Changed")
+        end
+      end.to raise_error(ActiveRecord::StatementInvalid, /is append-only/)
+    end
+
+    TenantScope.with_company(other_company.id) do
+      expect(FederalDepositScheduleSecondReview.all).to be_empty
+    end
+  end
+
   it "serves a company-scoped admin request and refuses another company's row" do
     get "/api/v1/admin/departments", params: { company_id: company.id }
     expect(response).to have_http_status(:ok)

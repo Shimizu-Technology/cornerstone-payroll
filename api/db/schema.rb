@@ -322,6 +322,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_01_010000) do
     t.bigint "real_user_id"
     t.bigint "view_as_grant_id"
     t.index "company_id, ((metadata ->> 'pay_period_id'::text))", name: "idx_audit_logs_company_pay_period"
+    t.index [ "company_id", "action", "created_at" ], name: "idx_audit_logs_company_action_created_at"
     t.index [ "company_id", "actor_type", "created_at" ], name: "idx_audit_logs_company_actor_type_created_at"
     t.index [ "company_id", "created_at", "id" ], name: "idx_audit_logs_support_access", where: "((action)::text = 'view_as#started'::text)"
     t.index [ "company_id", "user_id", "created_at" ], name: "idx_audit_logs_employee_app_opens", order: { created_at: :desc }, where: "((action)::text = 'employee_portal/context#show'::text)"
@@ -2112,11 +2113,25 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_01_010000) do
     t.datetime "reviewed_at"
     t.datetime "created_at", null: false
     t.datetime "updated_at", null: false
+    t.index [ "company_id", "id" ], name: "idx_federal_deposit_determinations_company_id", unique: true
     t.index [ "company_id", "tax_year" ], name: "idx_federal_deposit_determinations_company_year", unique: true
     t.index [ "last_edited_by_id" ], name: "idx_on_last_edited_by_id_3608f87a4b"
     t.index [ "reviewed_by_id" ], name: "idx_on_reviewed_by_id_d2e61a9743"
     t.check_constraint "basis::text = ANY (ARRAY['filed_941'::character varying::text, 'form_944'::character varying::text, 'new_employer'::character varying::text])", name: "federal_deposit_determinations_basis_check"
     t.check_constraint "schedule::text = ANY (ARRAY['monthly'::character varying::text, 'semiweekly'::character varying::text])", name: "federal_deposit_determinations_schedule_check"
+  end
+
+  create_table "federal_deposit_schedule_second_reviews", force: :cascade do |t|
+    t.bigint "company_id", null: false
+    t.bigint "determination_id", null: false
+    t.integer "confirmation_index", null: false
+    t.bigint "reviewer_id", null: false
+    t.string "reviewer_name", null: false
+    t.datetime "reviewed_at", null: false
+    t.index [ "company_id" ], name: "index_federal_deposit_schedule_second_reviews_on_company_id"
+    t.index [ "determination_id", "confirmation_index" ], name: "idx_deposit_second_reviews_confirmation", unique: true
+    t.index [ "reviewer_id" ], name: "index_federal_deposit_schedule_second_reviews_on_reviewer_id"
+    t.check_constraint "confirmation_index >= 0", name: "deposit_second_review_confirmation_index_check"
   end
 
   create_table "filing_status_configs", force: :cascade do |t|
@@ -5827,6 +5842,9 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_01_010000) do
   add_foreign_key "federal_deposit_schedule_determinations", "companies", on_delete: :restrict
   add_foreign_key "federal_deposit_schedule_determinations", "users", column: "last_edited_by_id", on_delete: :nullify
   add_foreign_key "federal_deposit_schedule_determinations", "users", column: "reviewed_by_id", on_delete: :nullify
+  add_foreign_key "federal_deposit_schedule_second_reviews", "companies", on_delete: :restrict
+  add_foreign_key "federal_deposit_schedule_second_reviews", "federal_deposit_schedule_determinations", column: [ "company_id", "determination_id" ], primary_key: [ "company_id", "id" ], on_delete: :restrict
+  add_foreign_key "federal_deposit_schedule_second_reviews", "users", column: "reviewer_id", on_delete: :restrict
   add_foreign_key "filing_status_configs", "annual_tax_configs"
   add_foreign_key "filing_submitters", "organizations"
   add_foreign_key "finance_api_requests", "finance_api_tokens"
