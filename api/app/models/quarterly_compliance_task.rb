@@ -22,8 +22,8 @@ class QuarterlyComplianceTask < ApplicationRecord
       task_type: task_type,
       title: title,
       status: status,
-      due_date: due_date&.iso8601,
-      internal_target_date: internal_target_date&.iso8601,
+      due_date: displayed_due_date&.iso8601,
+      internal_target_date: displayed_internal_target_date&.iso8601,
       assigned_to: assigned_to&.name,
       reviewed_by: reviewed_by&.name,
       reviewed_at: reviewed_at&.iso8601,
@@ -38,6 +38,21 @@ class QuarterlyComplianceTask < ApplicationRecord
     }
   end
 
+  def federal_preparation_error(preparation)
+    return "Confirm the annual federal deposit schedule before marking this filing ready" unless preparation[:confirmed]
+    return "Review the Form 941 line 12 amount before marking this filing ready" unless preparation[:line16_box]
+    if task_type == "schedule_b" && preparation[:line16_box] != 3
+      return "Schedule B is required only for Form 941 line 16 box 3"
+    end
+    if task_type == "federal_941" && quarterly_compliance_packet.quarter == 4
+      return "Record the signed Form 941 reconciliation worksheet reference and notes" unless notes.present?
+    elsif preparation[:line16_box] != 1 && !preparation[:liability_ties_out] &&
+        quarterly_compliance_packet.quarter != 4
+      return "Reconcile the wage-paid liabilities to Form 941 line 12"
+    end
+    nil
+  end
+
   def title
     {
       "form_500" => "Form 500 deposits",
@@ -49,6 +64,21 @@ class QuarterlyComplianceTask < ApplicationRecord
   end
 
   private
+
+  def displayed_due_date
+    packet = quarterly_compliance_packet
+    if due_date == QuarterlyFilingDeadline.nominal(packet.year, packet.quarter)
+      QuarterlyFilingDeadline.weekday(due_date)
+    else
+      due_date
+    end
+  end
+
+  def displayed_internal_target_date
+    packet = quarterly_compliance_packet
+    nominal = Date.new(packet.year, packet.quarter * 3, -1) + 7
+    internal_target_date == nominal ? QuarterlyFilingDeadline.weekday(nominal) : internal_target_date
+  end
 
   def infer_status_from_dates
     return unless will_save_change_to_filed_at? || will_save_change_to_paid_at?

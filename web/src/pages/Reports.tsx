@@ -33,6 +33,7 @@ import { PdfPreviewProvider, useMountedPdfPreview, usePdfPreview } from '@/compo
 import { ReportDownloadMenu, type ReportDownloadFormat } from '@/components/reports/ReportDownloadMenu';
 import { PayrollSourceNotice } from '@/components/reports/PayrollSourceNotice';
 import { FilingResponsibilityPanel } from '@/components/reports/FilingResponsibilityPanel';
+import { FederalDepositDeterminationEditor } from '@/components/reports/FederalDepositDeterminationEditor';
 import { FilingEvidencePanel } from '@/components/reports/FilingEvidencePanel';
 import { buildPayrollHistoryPackage } from '@/lib/payrollHistoryPackage';
 import { yearEndChecklistPath } from '@/lib/routes';
@@ -2471,9 +2472,13 @@ function EmployerLiabilityPanel() {
 // ─── Quarterly Compliance Packet Panel ───────────────────────────────────────
 
 export function QuarterlyCompliancePacketPanel() {
+  const { activeCompany, activeCompanyId } = useCompany();
+  const { user } = useAuth();
+  const canEditDetermination = user?.capabilities?.includes('manage_filing_review') &&
+    canWriteCompany(activeCompany, 'manage_filing_review');
   const previewPdf = useMountedPdfPreview();
   const currentYear = new Date().getFullYear();
-  const yearOptions = Array.from({ length: currentYear - 2020 + 1 }, (_, i) => currentYear - i);
+  const yearOptions = Array.from({ length: currentYear - 2020 + 2 }, (_, i) => currentYear + 1 - i);
   const currentQuarter = Math.ceil((new Date().getMonth() + 1) / 3);
   const [searchParams] = useSearchParams();
   const [year, setYear] = useState(() => linkedReportYear(searchParams, yearOptions) ?? currentYear);
@@ -2608,6 +2613,8 @@ export function QuarterlyCompliancePacketPanel() {
     }
   }
 
+  const deposit = report?.federal_941.deposit_schedule;
+  const requiresScheduleB = deposit?.line16_box === 3;
   const form941Available = report?.meta.year === year && report.official_form_template?.available === true;
   const templateMessage = report?.official_form_template?.message || (!form941Available
     ? 'View the packet to check official Form 941 PDF availability. If availability remains unknown, reload the report.'
@@ -2692,6 +2699,13 @@ export function QuarterlyCompliancePacketPanel() {
         </CardContent>
       </Card>
 
+      {canEditDetermination && activeCompanyId && (
+        <FederalDepositDeterminationEditor
+          key={`${activeCompanyId}:${year}`} year={year} companyId={activeCompanyId}
+          onSaved={() => { if (report) void loadReport(); }}
+        />
+      )}
+
       {report && (
         <>
           <div className="rounded-2xl border border-red-200 bg-red-50 px-5 py-4 text-red-900" role="status">
@@ -2745,7 +2759,7 @@ export function QuarterlyCompliancePacketPanel() {
               </CardHeader>
               <CardContent>
                 <div className="grid gap-3 lg:grid-cols-2">
-                  {report.workflow.tasks.map((task) => {
+                  {report.workflow.tasks.filter((task) => task.task_type !== 'schedule_b' || requiresScheduleB || !QUARTERLY_PREPARATION_STATUSES.includes(task.status)).map((task) => {
                     const filingType = task.task_type === 'form_500'
                       ? 'form_500_payment'
                       : task.task_type === 'w1' || task.task_type === 'swica' || task.task_type === 'federal_941'
@@ -2753,7 +2767,7 @@ export function QuarterlyCompliancePacketPanel() {
                         : null;
                     const scheduleB = report.workflow?.tasks.find((candidate) => candidate.task_type === 'schedule_b');
                     const preparationReady = task.status === 'ready_to_file' && (
-                      task.task_type !== 'federal_941' || scheduleB?.status === 'ready_to_file' || scheduleB?.status === 'not_required'
+                      task.task_type !== 'federal_941' || (deposit?.confirmed === true && (!requiresScheduleB || scheduleB?.status === 'ready_to_file'))
                     );
                     return (
                     <div key={task.id} className="rounded-2xl border border-neutral-200 bg-white p-4">
@@ -2781,10 +2795,17 @@ export function QuarterlyCompliancePacketPanel() {
                               <option value={task.status}>Legacy: {task.status.replaceAll('_', ' ')}</option>
                             )}
                             {QUARTERLY_PREPARATION_STATUSES.map((status) => (
-                              <option key={status} value={status}>{status.replaceAll('_', ' ')}</option>
+                              <option key={status} value={status} disabled={status === 'ready_to_file' && !deposit?.confirmed && ['federal_941', 'schedule_b'].includes(task.task_type)}>
+                                {status.replaceAll('_', ' ')}
+                              </option>
                             ))}
                           </select>
                         </label>
+                        {task.task_type === 'federal_941' && quarter === 4 && (
+                          <Federal941WorksheetNotes key={`${task.id}:${task.notes}:${task.due_date}`} task={task}
+                            disabled={savingTaskId === task.id || !QUARTERLY_PREPARATION_STATUSES.includes(task.status)}
+                            onSave={(updates) => updateTask(task, updates)} />
+                        )}
                       </div>
                       {filingType && (
                         <FilingEvidencePanel
@@ -2792,7 +2813,7 @@ export function QuarterlyCompliancePacketPanel() {
                           taxYear={year}
                           quarter={quarter}
                           preparationReady={preparationReady}
-                          readinessMessage={task.task_type === 'federal_941' && !preparationReady
+                          readinessMessage={task.task_type === 'federal_941' && requiresScheduleB && !preparationReady
                             ? 'Mark both Form 941 and its Schedule B attachment ready before recording submission.'
                             : `Mark ${task.title} ready before recording external evidence.`}
                         />
@@ -2842,12 +2863,12 @@ export function QuarterlyCompliancePacketPanel() {
                 >
                   Review 941
                 </Button>
-                <Button
+                {requiresScheduleB && <Button
                   variant="outline"
                   onClick={() => setReviewFormType('schedule_b')}
                 >
                   Review Schedule B
-                </Button>
+                </Button>}
                 <Button
                   variant="outline"
                   onClick={() => setReviewFormType('w1')}
@@ -2920,14 +2941,28 @@ export function QuarterlyCompliancePacketPanel() {
               </CardHeader>
               <CardContent>
                 <div className="space-y-3 text-sm">
+                  {deposit?.next_day_trigger_on && <p>Next-day deposit triggered on {formatDate(deposit.next_day_trigger_on)}.</p>}
                   <div className="flex justify-between">
-                    <span className="text-neutral-600">Suggested deposit schedule</span>
-                    <span className="font-medium capitalize">{report.federal_941.deposit_schedule.suggested_schedule}</span>
+                    <span className="text-neutral-600">Federal deposit schedule</span>
+                    <span className="font-medium capitalize">{deposit?.confirmed ? deposit.suggested_schedule : 'Unconfirmed'}</span>
                   </div>
                   <div className="flex justify-between">
-                    <span className="text-neutral-600">Schedule B required</span>
-                    <span className="font-medium">{report.federal_941.deposit_schedule.schedule_b_required ? 'Yes' : 'No'}</span>
+                    <span className="text-neutral-600">Form 941 line 16</span>
+                    <span className="font-medium">{deposit?.line16_box ? `Box ${deposit.line16_box}${requiresScheduleB ? ' · Schedule B' : ''}` : 'Pending evidence'}</span>
                   </div>
+                  {deposit?.line16_box === 2 && (
+                    <dl className="space-y-1 border-y py-2">
+                      {deposit.monthly_liabilities.map((row) => (
+                        <div className="flex justify-between gap-3" key={row.month}>
+                          <dt className="text-neutral-600">{row.month}</dt>
+                          <dd className="tabular-nums">{fmt(row.total_liability)}</dd>
+                        </div>
+                      ))}
+                    </dl>
+                  )}
+                  {deposit?.line16_box && deposit.line16_box !== 1 && !deposit.liability_ties_out && (
+                    <p className="text-amber-900">Reconcile wage-paid liabilities to line 12 before filing.</p>
+                  )}
                   <div className="flex justify-between">
                     <span className="text-neutral-600">Line 5e SS/Medicare</span>
                     <span className="font-medium tabular-nums">{fmt(report.federal_941.report.lines.line5e_total_ss_medicare)}</span>
@@ -3028,6 +3063,37 @@ export function QuarterlyCompliancePacketPanel() {
         />
       )}
     </div>
+  );
+}
+
+function Federal941WorksheetNotes({ task, disabled, onSave }: {
+  task: QuarterlyComplianceTask;
+  disabled: boolean;
+  onSave: (updates: Partial<QuarterlyComplianceTask>) => void;
+}) {
+  const [notes, setNotes] = useState(task.notes ?? '');
+  const [dueDate, setDueDate] = useState(task.due_date ?? '');
+  return (
+    <>
+      <label className="text-xs font-semibold text-neutral-600">
+        Q4 filing due date
+        <input type="date" className={controlClassName('mt-1 w-full min-w-0')} value={dueDate} disabled={disabled}
+          onChange={(event) => setDueDate(event.target.value)} />
+      </label>
+      <label className="text-xs font-semibold text-neutral-600">
+        Signed worksheet reference and reconciliation notes
+        <textarea className={controlClassName('mt-1 w-full min-w-0')} value={notes} rows={3} disabled={disabled}
+          onChange={(event) => setNotes(event.target.value)} />
+      </label>
+      <p className="text-xs text-neutral-600">
+        Retain the signed worksheet for lines 8, 9 and 11. Reconcile line 13 to EFTPS receipts and applied credits, then verify line 14.
+        Retain the line 12 and liability tie-out and document any holiday date adjustment here.
+      </p>
+      <Button variant="outline" disabled={disabled || !dueDate || (notes === (task.notes ?? '') && dueDate === task.due_date)}
+        onClick={() => onSave({ notes, due_date: dueDate, ...(task.status === 'ready_to_file' ? { status: 'needs_review' } : {}) })}>
+        Save worksheet notes and date
+      </Button>
+    </>
   );
 }
 

@@ -88,8 +88,37 @@ This example represents a typical Guam employer without wages subject to U.S. in
 2. **Review `meta.caveats`** — read all caveats before filing.
 3. **Verify pay period count** — `meta.pay_periods_included` should match expected payrolls.
 4. **Complete placeholder lines manually** — consult your accountant for lines 7–14.
-5. **Cross-reference monthly_liability** — use for Schedule B (semiweekly depositor worksheet).
+5. **Open the Quarterly Compliance Packet** to review the line 16 result and any Schedule B attachment.
 6. **File** the completed standard Form 941 with the IRS using the current official instructions. File Guam withholding through the separate Guam DRT Form 500/W-1 workflow.
+
+### Confirm the annual deposit schedule and prepare Q4
+
+In the client workspace, open **Reports → Quarterly Compliance Packet** and
+select the effective year. Under **Federal deposit determination**, enter line
+12 from each originally filed return and identify its source. Use July 2024
+through June 2025 for 2026 and July 2025 through June 2026 for 2027. Choose the
+documented Form 944 or new-employer basis when applicable. Enter any verified
+next-day trigger and the filed prior-quarter line 12 if the exception depends
+on it. Review the source records and select **Confirm reviewed schedule**.
+Incomplete or unreviewed annual evidence blocks federal sign-off.
+
+Check the packet's single line 16 result. Box 2 shows monthly liabilities.
+For box 3, review Schedule B against actual wage-paid dates and mark the
+attachment ready. Reconcile the total to line 12 before filing.
+
+For Q4, retain the signed manual worksheet with any lines 8, 9 and 11
+adjustments, EFTPS receipts and applied credits supporting line 13, and the
+line 14 balance. Reconcile line 12 and the monthly or daily liability schedule
+on that worksheet when manual adjustments are necessary. Save its reference
+and reconciliation notes on the Federal Form 941 workflow task before marking
+it ready. Record any verified holiday adjustment to the Q4 deadline on that
+task. The packet shifts weekend dates automatically.
+
+Regenerated earlier-quarter drafts use these same rules. The changes correct
+unverified lookbacks, duplicate boxes, unnecessary Schedule B attachments,
+and liability dates attributed to the wrong quarter. Retained filings and
+agency evidence stay on their existing records.
+
 
 ### Key Caveats
 

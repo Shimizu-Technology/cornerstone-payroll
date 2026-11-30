@@ -146,11 +146,13 @@ RSpec.describe PayrollFilingEvidenceRecorder do
   end
 
   it "requires the Form 941 task and Schedule B attachment to be ready together" do
+    create(:federal_deposit_schedule_determination, :reviewed, company: company,
+      next_day_trigger_on: Date.new(2026, 4, 16), next_day_trigger_source: "Synthetic reviewed trigger")
     packet = ready_quarterly_workflow
     packet.quarterly_compliance_tasks.find_by!(task_type: "schedule_b").update_column(:status, "needs_review")
 
     expect { record_event(event_type: "submitted", filing_type: "federal_941") }
-      .to raise_error(described_class::Error, /Mark Schedule b ready/)
+      .to raise_error(described_class::Error, /Mark Schedule B ready/)
   end
 
   it "requires retained internal evidence from the same company" do

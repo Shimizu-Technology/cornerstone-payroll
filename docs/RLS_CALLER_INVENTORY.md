@@ -414,3 +414,14 @@ The Rake re-audit traced task calls into their services. `mosa:rebuild` scopes t
 ## Verification boundary
 
 The backend suite defaults to guard mode `raise`. Request and Active Job entry points and `:rls` examples have no implicit tenant scope. Legacy fixture setup and direct unit calls use the test owner exemption. The isolation spec uses direct sessions and temporarily enables the staged policy in a rollback-only test transaction. CI's transaction-lock lane uses a real PgBouncer service in transaction mode, separate from session-based tenant scoping. The production shadow run is still needed to observe live callers and direct-connection usage.
+
+### Federal deposit schedule determinations
+
+| Caller | Scope | Operation |
+| --- | --- | --- |
+| Staff quarterly report and evidence editor | company | Read the selected company's current and preceding effective years. Save evidence for the selected company and year only. |
+| Client quarterly preparation report | company | Read the determination to compute line 16. The client payload excludes the filed evidence, source references and reviewer. |
+| Quarterly filing readiness and submission | company | Recheck the same company's current evidence before federal sign-off or recording a submission. |
+| C6 date projection accessor | company | Read by explicit company and year. The caller owns scope establishment. |
+
+The migration stages the company policy and mirrors the existing enforcement phase.

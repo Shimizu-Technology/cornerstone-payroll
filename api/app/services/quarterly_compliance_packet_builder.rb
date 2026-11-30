@@ -10,9 +10,10 @@ class QuarterlyCompliancePacketBuilder
 
   attr_reader :company, :year, :quarter
 
-  def initialize(company, year, quarter, pay_period_scope: PayPeriod.reportable_committed, client_view: false)
+  def initialize(company, year, quarter, pay_period_scope: PayPeriod.reportable_committed, client_view: false, federal_line12_override: nil)
     @pay_period_scope = pay_period_scope
     @client_view = client_view
+    @federal_line12_override = federal_line12_override
     @company = company
     @year = Integer(year)
     @quarter = Integer(quarter)
@@ -54,6 +55,10 @@ class QuarterlyCompliancePacketBuilder
     report
   end
 
+  def federal_filing_preparation
+    federal_941_section.fetch(:deposit_schedule)
+  end
+
   private
 
   def quarter_start
@@ -65,11 +70,11 @@ class QuarterlyCompliancePacketBuilder
   end
 
   def due_date
-    @due_date ||= (quarter_end >> 1).end_of_month
+    @due_date ||= QuarterlyFilingDeadline.weekday(QuarterlyFilingDeadline.nominal(year, quarter))
   end
 
   def internal_target_date
-    @internal_target_date ||= quarter_end + 7.days
+    @internal_target_date ||= QuarterlyFilingDeadline.weekday(quarter_end + 7.days)
   end
 
   def pay_periods
@@ -367,18 +372,35 @@ class QuarterlyCompliancePacketBuilder
 
   def federal_941_section
     @federal_941_section ||= begin
-      report = Form941GuAggregator.new(company, year, quarter, pay_period_scope: @pay_period_scope).generate
-      schedule = suggested_federal_deposit_schedule
+      aggregator = Form941GuAggregator.new(company, year, quarter, pay_period_scope: @pay_period_scope)
+      report = aggregator.generate
+      line12 = @federal_line12_override || report.dig(:lines, :line12_total_after_credits)
+      range = quarter_start..quarter_end
+      current = FederalDepositScheduleDetermination.for_company_year(company: company, year: year)
+      previous = FederalDepositScheduleDetermination.for_company_year(company: company, year: year - 1)
+      raw = aggregator.recorded_daily_liabilities(range: Date.new(year, 1, 1)..quarter_end)
+      previous_raw = if previous&.confirmed? && previous.schedule == "monthly" && !previous.reviewed_trigger
+        Form941GuAggregator.new(company, year - 1, 4, pay_period_scope: @pay_period_scope)
+          .recorded_daily_liabilities(range: Date.new(year - 1, 1, 1)..Date.new(year - 1, 12, 31))
+      else
+        {}
+      end
+      resolution = FederalDepositScheduleResolver.new(
+        determination: current, previous_determination: previous, quarter_range: range,
+        liabilities: raw, previous_liabilities: previous_raw, line12: line12
+      ).call
+      liabilities = Federal941FilingLiabilities.new(raw: raw, range: range, line12: line12)
       {
         filing_channel: "IRS Form 941",
         filing_status: "not_started",
         report: report,
-        deposit_schedule: {
-          suggested_schedule: schedule,
-          schedule_b_required: schedule == "semiweekly",
+        deposit_schedule: resolution.merge(
+          liability_ties_out: liabilities.ties_out?,
+          monthly_liabilities: resolution[:line16_box] == 2 ? liabilities.monthly.map { |row| row.merge(total_liability: row[:total_liability].to_f) } : [],
+          daily_liabilities: resolution[:line16_box] == 3 ? liabilities.daily.map { |row| row.merge(amount: row[:amount].to_f) } : [],
           firm_payment_policy: "pay_each_pay_period",
-          note: "Firm payment policy can be earlier than the IRS deposit schedule. Schedule B is based on liability dates, not payment dates."
-        },
+          note: "Use wages-paid dates to report federal liabilities. Firm payments and EFTPS receipt dates are tracked separately."
+        ),
         filing_steps: [
           "Prepare IRS Form 941 for #{report.dig(:meta, :quarter_label)}.",
           "For Guam employers, leave lines 2 and 3 blank unless employees are subject to U.S. federal income tax withholding.",
@@ -518,6 +540,15 @@ class QuarterlyCompliancePacketBuilder
       "Pay component taxability map is present for payroll items with earnings detail.",
       details: { mapped_components: component_taxability.length },
       href: "/pay-periods"
+    )
+    federal = federal_filing_preparation
+    checks << review_check(
+      "deposit_schedule_confirmed", federal[:confirmed],
+      "Review the filed lookback evidence and confirm the annual federal deposit schedule."
+    )
+    checks << review_check(
+      "federal_liability_ties_to_line12", federal[:line16_box] == 1 || federal[:liability_ties_out],
+      "Reconcile federal liabilities by wage-paid date to Form 941 line 12. Retain a signed worksheet for manual adjustments."
     )
     reconciliation = federal_941_section.dig(:report, :withholding_reconciliation)
     checks << review_check(
@@ -782,16 +813,6 @@ class QuarterlyCompliancePacketBuilder
 
   def total_income_tax_withheld(items)
     items.sum(&:total_income_tax_withheld).round(2)
-  end
-
-  def suggested_federal_deposit_schedule
-    liability = [ [ year - 2, 3 ], [ year - 2, 4 ], [ year - 1, 1 ], [ year - 1, 2 ] ].sum do |lookback_year, lookback_quarter|
-      Form941GuAggregator.new(company, lookback_year, lookback_quarter, pay_period_scope: @pay_period_scope)
-                         .generate
-                         .dig(:lines, :line12_total_after_credits)
-                         .to_f
-    end
-    liability > 50_000 ? "semiweekly" : "monthly"
   end
 
   def tie_out(label:, expected:, actual:)

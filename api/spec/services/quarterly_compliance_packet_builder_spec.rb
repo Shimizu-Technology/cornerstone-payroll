@@ -82,7 +82,31 @@ RSpec.describe QuarterlyCompliancePacketBuilder do
       expect(report.dig(:federal_941, :report, :lines, :line5d_add_medicare_tax)).to eq(4.5)
     end
 
-    it "includes Additional Medicare Tax in the federal deposit schedule lookback" do
+    it "moves weekend deadlines and allocates federal liability by actual wage-paid date" do
+      period = create_committed_period(start_date: Date.new(2026, 9, 14),
+        end_date: Date.new(2026, 9, 27), pay_date: Date.new(2026, 9, 30))
+      create(:payroll_item, company: company, employee: employee, pay_period: period,
+        check_date: Date.new(2026, 10, 1), gross_pay: 20_000, withholding_tax: 0,
+        social_security_tax: 1240, employer_social_security_tax: 1240, medicare_tax: 290, employer_medicare_tax: 290)
+      create(:federal_deposit_schedule_determination, :reviewed, company: company, filed_total: "50000.01")
+      report = described_class.new(company, 2026, 4).generate
+      expect(report.dig(:due_dates, :official_due_date)).to eq("2027-02-01")
+      expect(report.dig(:federal_941, :report, :lines, :line12_total_after_credits)).to eq(3060)
+      expect(report.dig(:federal_941, :report, :meta, :pay_periods_included)).to eq(1)
+      expect(report.dig(:federal_941, :deposit_schedule)).to include(line16_box: 3, liability_ties_out: true,
+        daily_liabilities: [ { pay_date: "2026-10-01", amount: 3060 } ])
+      expect(described_class.new(company, 2026, 3).generate.dig(:federal_941, :report, :lines, :line12_total_after_credits)).to eq(0)
+    end
+
+    it "carries a negative liability forward without reporting a negative bucket" do
+      range = Date.new(2026, 10, 1)..Date.new(2026, 12, 31)
+      liabilities = Federal941FilingLiabilities.new(range: range, line12: 5000,
+        raw: { Date.new(2026, 10, 1) => -200, Date.new(2026, 11, 1) => 5200 })
+      expect(liabilities.monthly.pluck(:total_liability)).to eq([ 0, 5000, 0 ])
+      expect(liabilities.ties_out?).to be(true)
+    end
+
+    it "does not infer a deposit schedule from a partial in-app lookback" do
       lookback_period = create_committed_period(
         start_date: Date.new(2025, 6, 1),
         end_date: Date.new(2025, 6, 14),
@@ -103,8 +127,9 @@ RSpec.describe QuarterlyCompliancePacketBuilder do
 
       report = described_class.new(company, 2026, 2).generate
 
-      expect(report.dig(:federal_941, :deposit_schedule, :suggested_schedule)).to eq("semiweekly")
-      expect(report.dig(:federal_941, :deposit_schedule, :schedule_b_required)).to be(true)
+      expect(report.dig(:federal_941, :deposit_schedule)).to include(
+        suggested_schedule: nil, confirmed: false, line16_box: 1, schedule_b_required: false
+      )
     end
 
     it "includes W-4 Step 4(c) extra withholding in Form 500 and W-1 reconciliation" do

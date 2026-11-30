@@ -238,6 +238,7 @@ class StaffRolePolicy
     "api/v1/admin/employee_app_rollouts#change" => :manage_client_configuration,
     "api/v1/admin/employee_app_rollouts#bulk_invite" => :manage_client_configuration,
     "api/v1/admin/employee_intake_settings#update" => :manage_client_administration,
+    "api/v1/admin/reports#update_federal_deposit_schedule_determination" => :manage_filing_review,
     "api/v1/admin/reports#w2_gu_mark_ready" => :manage_client_administration,
     # Full SSNs: the same access as the W-2 sign-off.
     "api/v1/admin/reports#w2_gu_copy_1_drt" => :manage_client_administration,

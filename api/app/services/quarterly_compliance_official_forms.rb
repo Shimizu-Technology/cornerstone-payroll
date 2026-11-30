@@ -202,7 +202,6 @@ module QuarterlyComplianceOfficialForms
       draw_text_box(pdf, HEADER[:zip], company_zip, size: 8, align: :center)
       draw_checkbox(pdf, HEADER[:quarters][quarter - 1], true)
 
-      lines = report.dig(:federal_941, :report, :lines) || {}
       LINE_RECTS.each do |key, rects|
         value = line_value(key)
         next if value.nil?
@@ -219,20 +218,17 @@ module QuarterlyComplianceOfficialForms
       draw_text_box(pdf, PAGE2[:name], company_name, size: 8.5)
       draw_ein_digits(pdf, split_rect_horizontally(PAGE2[:ein_prefix], 2) + split_rect_horizontally(PAGE2[:ein_suffix], 7))
 
-      line12 = line_value(:line12_total_after_credits).to_f
-      schedule = report.dig(:federal_941, :deposit_schedule, :suggested_schedule)
-      schedule_b_required = report.dig(:federal_941, :deposit_schedule, :schedule_b_required)
-      draw_checkbox(pdf, PAGE2[:under_2500], line12 < 2500)
-      draw_checkbox(pdf, PAGE2[:monthly], !schedule_b_required && schedule == "monthly" && line12 >= 2500)
-      draw_checkbox(pdf, PAGE2[:semiweekly], schedule_b_required)
+      box = report.dig(:federal_941, :deposit_schedule, :line16_box)
+      %i[under_2500 monthly semiweekly].each_with_index do |key, index|
+        draw_checkbox(pdf, PAGE2.fetch(key), box == index + 1)
+      end
+      return unless box == 2
 
-      return if schedule_b_required || line12 < 2500
-
-      monthly = Array(report.dig(:federal_941, :report, :monthly_liability))
+      monthly = report.dig(:federal_941, :deposit_schedule, :monthly_liabilities)
       monthly.first(3).each_with_index do |row, index|
         amount_fields(pdf, PAGE2.fetch(:"month#{index + 1}").first, PAGE2.fetch(:"month#{index + 1}").last, row[:total_liability])
       end
-      amount_fields(pdf, PAGE2[:quarter_total].first, PAGE2[:quarter_total].last, line12)
+      amount_fields(pdf, *PAGE2[:quarter_total], monthly.sum(0.to_d) { |row| row[:total_liability].to_d })
     end
 
     def draw_ein_digits(pdf, rects)
@@ -278,6 +274,12 @@ module QuarterlyComplianceOfficialForms
       super(report: report, fields: fields, template_path: TEMPLATE_PATH, page_sizes: [ PAGE_SIZE ], demo: demo)
     end
 
+    def ensure_tied_out!(line12)
+      return if federal_daily_liability.sum(0.to_d) { |row| row[:amount] } == line12
+
+      raise ReportValidationError, "Schedule B liabilities must total Form 941 line 12"
+    end
+
     private
 
     def draw_page(pdf, _page_number)
@@ -287,11 +289,11 @@ module QuarterlyComplianceOfficialForms
       draw_checkbox(pdf, QUARTERS[quarter - 1], true)
 
       daily = federal_daily_liability
-      monthly_totals = Hash.new(0.0)
+      monthly_totals = Hash.new(0.to_d)
       daily.each do |row|
         month_index = quarter_months.index(row[:month].to_i) + 1
         day = Date.parse(row[:pay_date].to_s).day
-        monthly_totals[month_index] += row[:amount].to_f
+        monthly_totals[month_index] += row[:amount].to_d
         amount_fields(pdf, *day_rects(month_index, day), row[:amount], size: 7.5)
       end
 
@@ -304,27 +306,25 @@ module QuarterlyComplianceOfficialForms
     def federal_daily_liability
       return editable_daily_liability if fields[:daily_liabilities].present?
 
-      grouped = Array(report[:pay_periods])
-        .select { |period| Date.parse(period[:pay_date].to_s).month.in?(quarter_months) }
-        .group_by { |period| period[:pay_date] }
-
-      grouped.map do |pay_date, periods|
-        {
-          pay_date: pay_date,
-          month: Date.parse(pay_date.to_s).month,
-          amount: periods.sum { |period| period[:federal_941_liability].to_f }
-        }
-      end.sort_by { |row| row[:pay_date] }
+      schedule_b_rows(report.dig(:federal_941, :deposit_schedule, :daily_liabilities))
     end
 
     def editable_daily_liability
-      Array(fields[:daily_liabilities]).map do |row|
-        pay_date = row[:pay_date]
-        parsed = Date.parse(pay_date.to_s)
-        next unless parsed.month.in?(quarter_months)
+      schedule_b_rows(fields[:daily_liabilities])
+    end
 
-        { pay_date: pay_date, month: parsed.month, amount: row[:amount].to_f }
-      end.compact.sort_by { |row| row[:pay_date] }
+    def schedule_b_rows(rows)
+      Array(rows).filter_map do |row|
+        parsed = Date.iso8601(row[:pay_date].to_s)
+        next unless parsed.year == year && parsed.month.in?(quarter_months)
+
+        amount = BigDecimal(row[:amount].to_s, exception: false)
+        raise ReportValidationError, "Schedule B liabilities must be nonnegative amounts" unless amount&.finite? && amount >= 0
+
+        { pay_date: parsed.iso8601, month: parsed.month, amount: amount.round(2) }
+      end.group_by { |row| row[:pay_date] }.sort.map do |_date, daily_rows|
+        daily_rows.first.merge(amount: daily_rows.sum { |row| row[:amount] })
+      end
     end
 
     def quarter_months

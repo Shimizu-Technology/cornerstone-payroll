@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_11_29_120000) do
+ActiveRecord::Schema[8.1].define(version: 2026_11_30_130000) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "btree_gist"
   enable_extension "pg_catalog.plpgsql"
@@ -2096,6 +2096,28 @@ ActiveRecord::Schema[8.1].define(version: 2026_11_29_120000) do
     t.datetime "updated_at", null: false
     t.index [ "annual_tax_config_id", "filing_status" ], name: "idx_filing_status_configs_unique", unique: true
     t.index [ "annual_tax_config_id" ], name: "index_filing_status_configs_on_annual_tax_config_id"
+  end
+
+  create_table "federal_deposit_schedule_determinations", force: :cascade do |t|
+    t.bigint "company_id", null: false
+    t.integer "tax_year", null: false
+    t.string "basis", null: false
+    t.jsonb "lookback_quarters", default: {}, null: false
+    t.decimal "form_944_line9", precision: 12, scale: 2
+    t.text "basis_source"
+    t.date "employer_started_on"
+    t.string "schedule"
+    t.date "next_day_trigger_on"
+    t.text "next_day_trigger_source"
+    t.jsonb "prior_quarter_overrides", default: {}, null: false
+    t.bigint "reviewed_by_id"
+    t.datetime "reviewed_at"
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index [ "company_id", "tax_year" ], name: "idx_federal_deposit_determinations_company_year", unique: true
+    t.index [ "reviewed_by_id" ], name: "idx_on_reviewed_by_id_d2e61a9743"
+    t.check_constraint "basis::text = ANY (ARRAY['filed_941'::character varying, 'form_944'::character varying, 'new_employer'::character varying]::text[])", name: "federal_deposit_determinations_basis_check"
+    t.check_constraint "schedule::text = ANY (ARRAY['monthly'::character varying, 'semiweekly'::character varying]::text[])", name: "federal_deposit_determinations_schedule_check"
   end
 
   create_table "filing_submitters", force: :cascade do |t|
@@ -5810,6 +5832,8 @@ ActiveRecord::Schema[8.1].define(version: 2026_11_29_120000) do
   add_foreign_key "finance_books", "companies", column: [ "company_id", "organization_id" ], primary_key: [ "id", "organization_id" ], name: "fk_finance_books_company_id_book_scope", deferrable: :deferred
   add_foreign_key "finance_books", "organizations", on_delete: :cascade
   add_foreign_key "finance_books", "users", column: "owner_user_id"
+  add_foreign_key "federal_deposit_schedule_determinations", "companies", on_delete: :restrict
+  add_foreign_key "federal_deposit_schedule_determinations", "users", column: "reviewed_by_id", on_delete: :nullify
   add_foreign_key "form500_filings", "companies"
   add_foreign_key "form500_filings", "pay_periods"
   add_foreign_key "form500_filings", "users", column: "created_by_id"

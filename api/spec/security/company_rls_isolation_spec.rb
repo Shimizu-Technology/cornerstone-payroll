@@ -751,6 +751,32 @@ RSpec.describe "Company RLS", :rls do
       end
     end
 
+    it "isolates federal deposit evidence reads and writes by company" do
+      pool.with_connection do |connection|
+        connection.transaction do
+          company = create(:company)
+          other_company = create(:company, organization: company.organization)
+          own, foreign = TenantScope.as_system(reason: "Create federal deposit evidence isolation fixtures") do
+            rows = [ company, other_company ].map { |owner| create(:federal_deposit_schedule_determination, company: owner) }
+            setup_step_three(connection, tables: %w[federal_deposit_schedule_determinations])
+            rows
+          end
+
+          TenantScope.with_company(company.id) do
+            expect(FederalDepositScheduleDetermination.pluck(:id)).to eq([ own.id ])
+            expect(FederalDepositScheduleDetermination.for_company_year(company: other_company, year: 2026)).to be_nil
+            expect(FederalDepositScheduleDetermination.where(id: foreign.id).update_all(basis_source: "blocked")).to eq(0)
+            expect do
+              connection.transaction(requires_new: true) do
+                FederalDepositScheduleDetermination.insert_all!([ { company_id: other_company.id, tax_year: 2027, basis: "filed_941" } ])
+              end
+            end.to raise_error(ActiveRecord::StatementInvalid) { |error| expect(error.cause).to be_a(PG::InsufficientPrivilege) }
+          end
+          raise ActiveRecord::Rollback
+        end
+      end
+    end
+
     it "isolates employee verification items, commit acknowledgements, and readiness overrides with composite tenant FKs" do
       pool.with_connection do |connection|
         connection.transaction do

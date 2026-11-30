@@ -187,14 +187,20 @@ class PayrollFilingEvidenceRecorder
       "form_500_payment" => %w[form_500],
       "w1" => %w[w1],
       "swica" => %w[swica],
-      "federal_941" => %w[federal_941 schedule_b]
+      "federal_941" => %w[federal_941]
     }.fetch(filing_type)
     tasks = packet.quarterly_compliance_tasks.where(task_type: task_types).index_by(&:task_type)
     primary_task = tasks[task_types.first]
     raise Error, "Mark #{task_types.first.humanize} ready before recording the submission" unless primary_task&.status == "ready_to_file"
 
-    incomplete = task_types.drop(1).reject { |type| tasks[type]&.status.in?(%w[ready_to_file not_required]) }
-    raise Error, "Mark #{incomplete.map(&:humanize).join(' and ')} ready before recording the submission" if incomplete.any?
+    if filing_type == "federal_941"
+      preparation = QuarterlyCompliancePacketBuilder.new(company, tax_year, quarter).federal_filing_preparation
+      error = primary_task.federal_preparation_error(preparation)
+      raise Error, error if error
+      if preparation[:line16_box] == 3 && packet.quarterly_compliance_tasks.find_by(task_type: "schedule_b")&.status != "ready_to_file"
+        raise Error, "Mark Schedule B ready before recording the submission"
+      end
+    end
 
     filing_gate = PayrollFilingResponsibilityGate.new(
       company: company,

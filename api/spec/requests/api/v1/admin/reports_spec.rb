@@ -503,6 +503,37 @@ RSpec.describe "Api::V1::Admin::Reports", type: :request do
     end
   end
 
+  describe "federal deposit schedule evidence" do
+    let(:endpoint) { "/api/v1/admin/reports/federal_deposit_schedule_determination" }
+
+    it "saves filed amounts and stamps the authorized reviewer when confirming" do
+      evidence = build(:federal_deposit_schedule_determination, company: company).lookback_quarters
+      put endpoint, params: { year: 2026, confirm: true, determination: {
+        basis: "filed_941", lookback_quarters: evidence,
+        prior_quarter_overrides: { "2026_q3" => { "line12" => "2499.99", "source" => "Synthetic filed Q3 return" } }
+      } }, as: :json
+
+      expect(response).to have_http_status(:ok)
+      expect(response.parsed_body.fetch("determination")).to include(
+        "confirmed" => true, "schedule" => "monthly", "lookback_quarters" => evidence, "reviewed_by" => admin_user.name
+      )
+      get endpoint, params: { year: 2026 }
+      expect(response.parsed_body.dig("determination", "prior_quarter_overrides", "2026_q3", "line12")).to eq("2499.99")
+    end
+
+    it "rejects incomplete confirmation and leaves the prior draft available for editing" do
+      draft = { year: 2026, determination: { basis: "filed_941", lookback_quarters: {
+        "2024_q3" => { "line12" => "0", "source" => "Synthetic filed return" }
+      } } }
+      put endpoint, params: draft, as: :json
+      expect(response).to have_http_status(:ok)
+      put endpoint, params: draft.merge(confirm: true), as: :json
+      expect(response).to have_http_status(:unprocessable_content)
+      get endpoint, params: { year: 2026 }
+      expect(response.parsed_body.fetch("determination")).to include("confirmed" => false, "schedule" => nil)
+    end
+  end
+
   describe "GET /api/v1/admin/reports/quarterly_compliance_packet" do
     let!(:pay_period_q1) do
       create(:pay_period, :committed,
@@ -680,6 +711,27 @@ RSpec.describe "Api::V1::Admin::Reports", type: :request do
       expect(QuarterlyComplianceTask.find(task.fetch("id")).status).to eq("filed")
     end
 
+    it "blocks Q4 sign-off without confirmed evidence and records the signed worksheet and adjusted deadline" do
+      packet = QuarterlyCompliancePacket.find_or_create_for!(company: company, year: 2026, quarter: 4)
+      task = packet.quarterly_compliance_tasks.find_by!(task_type: "federal_941")
+      expect(task.due_date).to eq(Date.new(2027, 2, 1))
+      endpoint = "/api/v1/admin/reports/quarterly_compliance_packet_task/#{task.id}"
+      patch endpoint, params: { task: { status: "ready_to_file" } }
+      expect(response).to have_http_status(:unprocessable_content)
+      expect(response.parsed_body.fetch("error")).to include("Confirm the annual federal deposit schedule")
+
+      create(:federal_deposit_schedule_determination, :reviewed, company: company)
+      patch endpoint, params: { task: { status: "ready_to_file" } }
+      expect(response).to have_http_status(:unprocessable_content)
+      expect(response.parsed_body.fetch("error")).to include("signed Form 941 reconciliation worksheet")
+
+      patch endpoint, params: { task: {
+        status: "ready_to_file", due_date: "2027-02-02", notes: "Synthetic signed worksheet and verified holiday adjustment"
+      } }
+      expect(response).to have_http_status(:ok)
+      expect(response.parsed_body.fetch("task")).to include("status" => "ready_to_file", "due_date" => "2027-02-02", "reviewed_by" => admin_user.name)
+    end
+
     it "keeps Schedule B in the preparation workflow instead of treating it as a separate filing" do
       post "/api/v1/admin/reports/quarterly_compliance_packet_workflow", params: { year: 2026, quarter: 2 }
 
@@ -811,6 +863,8 @@ RSpec.describe "Api::V1::Admin::Reports", type: :request do
       "quarterly_compliance_packet_swica_pdf" => "guam_sw2_draft_2026_q2.pdf"
     }.each do |endpoint, filename|
       it "returns a prefilled official PDF from #{endpoint}" do
+        create(:federal_deposit_schedule_determination, :reviewed, company: company,
+          next_day_trigger_on: Date.new(2026, 4, 16), next_day_trigger_source: "Synthetic reviewed trigger") if endpoint.include?("schedule_b")
         get "/api/v1/admin/reports/#{endpoint}", params: { year: 2026, quarter: 2 }
 
         expect(response).to have_http_status(:ok)
@@ -909,6 +963,21 @@ RSpec.describe "Api::V1::Admin::Reports", type: :request do
       expect(response.parsed_body["error"]).to eq("Could not prepare the wage record file.")
     end
 
+    it "attaches Schedule B only for line 16 box 3" do
+      record = create(:federal_deposit_schedule_determination, :reviewed, company: company, filed_total: "50000.01")
+      endpoint = "/api/v1/admin/reports/quarterly_compliance_packet_pdf"
+      get endpoint, params: { year: 2026, quarter: 2 }
+      expect(response).to have_http_status(:ok)
+      without_schedule = PDF::Reader.new(StringIO.new(response.body)).page_count
+      get "/api/v1/admin/reports/quarterly_compliance_packet_schedule_b_pdf", params: { year: 2026, quarter: 2 }
+      expect(response).to have_http_status(:unprocessable_content)
+
+      record.update!(next_day_trigger_on: Date.new(2026, 4, 16), next_day_trigger_source: "Synthetic reviewed trigger")
+      get endpoint, params: { year: 2026, quarter: 2 }
+      expect(response).to have_http_status(:ok)
+      expect(PDF::Reader.new(StringIO.new(response.body)).page_count).to eq(without_schedule + 1)
+    end
+
     it "returns editable official form defaults with split employer address fields" do
       company.update!(
         address_line1: "1780 Admiral Sherman Boulevard",
@@ -930,6 +999,9 @@ RSpec.describe "Api::V1::Admin::Reports", type: :request do
     end
 
     it "previews official PDFs using reviewed field overrides" do
+      create(:federal_deposit_schedule_determination, :reviewed, company: company,
+        next_day_trigger_on: Date.new(2026, 4, 16), next_day_trigger_source: "Synthetic reviewed trigger")
+
       post "/api/v1/admin/reports/quarterly_compliance_packet_official_form_preview",
         params: {
           year: 2026,

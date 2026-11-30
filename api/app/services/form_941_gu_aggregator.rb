@@ -33,7 +33,7 @@
 # - Additional Medicare Tax (line 5d) uses stored Medicare taxable wage bases
 #   when available; legacy rows use a compatibility reconstruction.
 # - Tips on line 5b are sourced from `reported_tips` on payroll_items.
-# - Only "committed" pay periods are included (pay_date falls in the quarter).
+# - Only reportable checks from the selected payroll scope are included by wage-paid date.
 
 class Form941GuAggregator
   class MissingWageBase < ArgumentError; end
@@ -146,7 +146,7 @@ class Form941GuAggregator
         quarter_start:  quarter_start_date.iso8601,
         quarter_end:    quarter_end_date.iso8601,
         generated_at:   Time.current.iso8601,
-        pay_periods_included: pay_period_count,
+        pay_periods_included: pay_period_count(items),
         source_summary: source_summary(items),
         caveats: [
           "Line 7 compares recorded employee SS and Medicare withholding with the statutory employee share on quarter wage bases. Employer rounding is reviewed separately.",
@@ -162,7 +162,7 @@ class Form941GuAggregator
           "The combined Social Security amount in the tax detail is based on recorded SS taxes, so it can differ from lines 5a + 5b by a few cents due to rounding.",
           "Line 5d (Additional Medicare Tax) is estimated from year-to-date Medicare wages; verify against prior-quarter history.",
           "If prior-quarter payroll was committed before tips were included in gross pay, verify transition-year Additional Medicare carry-forward manually.",
-          "Only committed pay periods with a pay date in the quarter are included.",
+          "Federal totals use actual check dates, with the pay-period pay date used for checks without a separate date.",
           *historical_caveats
         ]
       },
@@ -244,6 +244,20 @@ class Form941GuAggregator
     end
   end
 
+  # Native checks can have their own wage-paid date. Locked imports expose
+  # their recorded check date through the filing source.
+  def recorded_daily_liabilities(range:)
+    historical_source.validate!(range: range) if include_historical
+    records = native_items_paid_in(range).includes(:pay_period).to_a
+    records += historical_source.records(range: range) if include_historical
+    records.group_by { |record| record_pay_date(record) }.transform_values do |rows|
+      rows.sum(0.to_d) do |record|
+        record.social_security_tax.to_d + record.employer_social_security_tax.to_d +
+          record.medicare_tax.to_d + record.employer_medicare_tax.to_d
+      end.round(2)
+    end
+  end
+
   private
 
   def quarter_records
@@ -260,26 +274,29 @@ class Form941GuAggregator
     Date.new(year, end_month, -1)
   end
 
-  def committed_pay_periods
-    @committed_pay_periods ||= @pay_period_scope
-                                        .where(company_id: company.id)
-                                        .where(pay_date: quarter_start_date..quarter_end_date)
-  end
-
-  def pay_period_count
-    committed_pay_periods.count + historical_quarter_records
+  def pay_period_count(items)
+    native_pay_period_count(items) + historical_quarter_records
       .select { |record| record.record_type == "source_snapshot" }
       .map(&:historical_pay_period_id)
       .uniq
       .length
   end
 
+  def native_pay_period_count(items)
+    @native_pay_period_count ||= items.distinct.count(:pay_period_id)
+  end
+
   def qualifying_payroll_items
-    PayrollItem.includes(:pay_period)
-               .where(company_id: company.id)
-               .where(pay_period_id: committed_pay_periods.select(:id))
+    native_items_paid_in(quarter_start_date..quarter_end_date).includes(:pay_period)
+  end
+
+  def native_items_paid_in(range)
+    PayrollItem.joins(:pay_period)
+               .where(company_id: company.id, pay_period_id: @pay_period_scope.where(company_id: company.id).select(:id))
                .financially_reportable.reportable
                .where.not(employment_type: "contractor")
+               .where("COALESCE(payroll_items.check_date, pay_periods.pay_date) >= ?", range.begin)
+               .where("COALESCE(payroll_items.check_date, pay_periods.pay_date) #{range.exclude_end? ? '<' : '<='} ?", range.end)
   end
 
   def sum(items, column)
@@ -497,15 +514,7 @@ class Form941GuAggregator
   end
 
   def prior_payroll_items
-    PayrollItem.joins(:pay_period)
-               .where(company_id: company.id)
-               .financially_reportable.reportable
-               .where.not(employment_type: "contractor")
-               .where(pay_periods: {
-                 id: @pay_period_scope
-                   .where(company_id: company.id, pay_date: Date.new(year, 1, 1)...quarter_start_date)
-                   .select(:id)
-               })
+    native_items_paid_in(Date.new(year, 1, 1)...quarter_start_date)
   end
 
   def line1_employee_count
@@ -562,7 +571,7 @@ class Form941GuAggregator
   end
 
   def record_pay_date(record)
-    historical_record?(record) ? record.pay_date : record.pay_period.pay_date
+    historical_record?(record) ? record.pay_date : (record.check_date || record.pay_period.pay_date)
   end
 
   def record_key(record)
@@ -593,7 +602,7 @@ class Form941GuAggregator
       **(systems.include?("prior_provider") ? { historical_source_systems: systems } : {}),
       cornerstone: {
         payroll_item_count: items.count,
-        pay_period_count: committed_pay_periods.count
+        pay_period_count: native_pay_period_count(items)
       },
       quickbooks: {
         included: include_historical,

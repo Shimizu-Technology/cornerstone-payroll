@@ -53,6 +53,7 @@ module Api
           with: :render_component_history_error
 
         before_action :pause_persisted_reports, only: %i[transmittal_log_pdf full_print_package_pdf check_signoff_sheet], prepend: true
+        around_action :lock_quarterly_preparation, only: :update_quarterly_compliance_packet_task
 
         # GET /api/v1/admin/reports/dashboard
         # Dashboard stats and metrics
@@ -354,6 +355,45 @@ module Api
           render json: { report: report_data }
         end
 
+        def federal_deposit_schedule_determination
+          determination = FederalDepositScheduleDetermination.for_company_year(
+            company: current_company, year: federal_determination_year
+          )
+          render json: { determination: determination&.staff_payload }
+        rescue ReportValidationError => e
+          render_report_argument_error(e)
+        end
+
+        def update_federal_deposit_schedule_determination
+          year = federal_determination_year
+          raw_evidence = params[:determination]
+          basis = raw_evidence[:basis] if raw_evidence.is_a?(ActionController::Parameters)
+          lookback_keys = FederalDepositScheduleDetermination.lookback_keys(year, basis: basis)
+          override_keys = FederalDepositScheduleDetermination.override_keys(year)
+          evidence = params.expect(determination: [
+            :basis, :basis_source, :form_944_line9, :employer_started_on, :next_day_trigger_on, :next_day_trigger_source,
+            { lookback_quarters: lookback_keys.index_with { %i[line12 source] },
+              prior_quarter_overrides: override_keys.index_with { %i[line12 source] } }
+          ])
+          # Serialize initial creation and review changes for this company.
+          determination = current_company.with_lock do
+            revalidate_current_company_write_access!
+            row = FederalDepositScheduleDetermination.find_or_initialize_by(company: current_company, tax_year: year)
+            confirm = params[:confirm] == true
+            row.update!(
+              evidence.to_h.merge(
+                reviewed_by: confirm ? current_user : nil, reviewed_at: confirm ? Time.current : nil
+              )
+            )
+            row
+          end
+          render json: { determination: determination.staff_payload }
+        rescue ReportValidationError => e
+          render_report_argument_error(e)
+        rescue ActiveRecord::RecordInvalid => e
+          render json: { error: e.record.errors.full_messages.to_sentence }, status: :unprocessable_entity
+        end
+
         def start_quarterly_compliance_packet_workflow
           year, quarter, company, error_response = quarterly_compliance_packet_context
           return error_response if error_response
@@ -480,6 +520,12 @@ module Api
               error: "Filing and payment outcomes must be recorded with retained agency evidence"
             }, status: :unprocessable_entity
           end
+          updates = quarterly_compliance_task_params
+          task.assign_attributes(updates)
+          if task.task_type == "federal_941" && task.status == "ready_to_file" &&
+              requested_status.blank? && (task.will_save_change_to_notes? || task.will_save_change_to_due_date?)
+            task.assign_attributes(status: "needs_review", reviewed_by: nil, reviewed_at: nil)
+          end
           if requested_status == "ready_to_file"
             filing_gate = PayrollFilingResponsibilityGate.for_task(task)
             unless filing_gate.dig(:capabilities, :can_mark_filing_ready)
@@ -489,12 +535,22 @@ module Api
               }, status: :unprocessable_entity
             end
           end
-          task.update!(quarterly_compliance_task_params)
+          if task.task_type.in?(%w[federal_941 schedule_b]) && task.status == "ready_to_file"
+            packet = task.quarterly_compliance_packet
+            preparation = QuarterlyCompliancePacketBuilder.new(packet.company, packet.year, packet.quarter).federal_filing_preparation
+            error = task.federal_preparation_error(preparation)
+            return render json: { error: error }, status: :unprocessable_entity if error
+
+            task.assign_attributes(reviewed_by: current_user, reviewed_at: Time.current)
+          end
+          task.save!
           render json: { task: task.workflow_payload }
         rescue ActiveRecord::RecordNotFound
           render json: { error: "Task not found" }, status: :not_found
         rescue ActiveRecord::RecordInvalid => e
           render json: { error: e.record.errors.full_messages.join(", ") }, status: :unprocessable_entity
+        rescue ArgumentError => e
+          render_report_argument_error(e)
         end
 
         def quarterly_compliance_packet_official_form_defaults
@@ -1804,7 +1860,7 @@ module Api
           [ nil, render_report_argument_error(e, fallback: "Could not prepare the tax summary.") ]
         end
 
-        def build_quarterly_compliance_packet_data(official_form_941: false)
+        def build_quarterly_compliance_packet_data(official_form_941: false, federal_line12_override: nil)
           raw_year = params[:year]
           year = raw_year.present? ? Integer(raw_year, exception: false) : PayrollBusinessClock.today.year
           quarter = params[:quarter]&.to_i
@@ -1825,7 +1881,7 @@ module Api
           end
 
           company = Company.find(current_company_id)
-          report = QuarterlyCompliancePacketBuilder.new(company, year, quarter, pay_period_scope: annual_report_pay_periods, client_view: client_report_view?).generate
+          report = QuarterlyCompliancePacketBuilder.new(company, year, quarter, pay_period_scope: annual_report_pay_periods, client_view: client_report_view?, federal_line12_override: federal_line12_override).generate
           report[:official_form_template] = QuarterlyComplianceOfficialForms::Form941.template_status(year)
           report[:filing_gate] = PayrollFilingResponsibilityGate.quarterly(
             company: company,
@@ -1849,6 +1905,10 @@ module Api
           [ nil, render_report_argument_error(e, fallback: "Could not prepare the quarterly compliance packet.") ]
         end
 
+        def lock_quarterly_preparation(&action)
+          current_company.with_lock(&action)
+        end
+
         def quarterly_compliance_task_params
           params.require(:task).permit(
             :status,
@@ -1857,6 +1917,13 @@ module Api
             :notes,
             data: {}
           )
+        end
+
+        def federal_determination_year
+          year = Integer(params[:year].to_s, exception: false)
+          return year if year && year.between?(2001, PayrollBusinessClock.today.year + 1)
+
+          raise ReportValidationError, "year must be a valid effective tax year"
         end
 
         def quarterly_compliance_packet_context
@@ -1879,19 +1946,39 @@ module Api
           report_data, error_response = build_quarterly_compliance_packet_data(official_form_941: generator == QuarterlyComplianceOfficialForms::Form941)
           return error_response if error_response
 
+          if generator == QuarterlyComplianceOfficialForms::ScheduleB
+            require_schedule_b!(report_data)
+          end
           send_data generator.new(report: report_data, demo: current_company&.demo?).generate,
             filename: "#{filename_prefix}_#{report_data.dig(:meta, :year)}_q#{report_data.dig(:meta, :quarter)}.pdf",
             type: "application/pdf",
             disposition: "attachment"
         rescue OfficialPdfOverlay::TemplateUnavailableError => e
           render json: { error: e.message }, status: :unprocessable_entity
+        rescue ArgumentError => e
+          render_report_argument_error(e)
+        end
+
+        def require_schedule_b!(report)
+          return if report.dig(:federal_941, :deposit_schedule, :line16_box) == 3
+
+          raise ReportValidationError, "Schedule B is required only for Form 941 line 16 box 3"
         end
 
         def send_quarterly_compliance_official_form_from_params!(disposition:)
-          report_data, error_response = build_quarterly_compliance_packet_data(official_form_941: params[:form_type].to_s == "form_941")
+          form_type = params[:form_type].to_s
+          config = quarterly_compliance_official_form_config(form_type)
+          fields = quarterly_compliance_official_form_fields(form_type)
+          line12 = fields.dig("lines", "line12_total_after_credits").presence
+          if line12 && !line12.to_s.match?(/\A\d+(?:\.\d{1,2})?\z/)
+            raise ReportValidationError, "Form 941 line 12 must be a nonnegative dollar amount"
+          end
+          report_data, error_response = build_quarterly_compliance_packet_data(
+            official_form_941: form_type == "form_941", federal_line12_override: line12
+          )
           return error_response if error_response
 
-          config = quarterly_compliance_official_form_config(params[:form_type])
+          require_schedule_b!(report_data) if form_type == "schedule_b"
           if disposition == "attachment"
             filing_type = PayrollFilingResponsibilityGate::OFFICIAL_FORM_FILING_TYPES.fetch(params[:form_type].to_s)
             filing_gate = report_data.dig(:filing_gate, :filings, filing_type)
@@ -1902,7 +1989,16 @@ module Api
               }, status: :unprocessable_entity
             end
           end
-          fields = quarterly_compliance_official_form_fields(params[:form_type])
+          if disposition == "attachment" && form_type.in?(%w[form_941 schedule_b])
+            preparation = report_data.dig(:federal_941, :deposit_schedule)
+            unless preparation[:confirmed] && (preparation[:line16_box] == 1 || preparation[:liability_ties_out])
+              raise ReportValidationError, "Confirm the deposit schedule and reconcile liabilities to line 12 before downloading filing output"
+            end
+            if form_type == "schedule_b"
+              expected = report_data.dig(:federal_941, :report, :lines, :line12_total_after_credits).to_d
+              config.fetch(:generator).new(report: report_data, fields: fields).ensure_tied_out!(expected)
+            end
+          end
           send_data config.fetch(:generator).new(report: report_data, fields: fields, demo: current_company&.demo?).generate,
             filename: "#{config.fetch(:filename_prefix)}_#{report_data.dig(:meta, :year)}_q#{report_data.dig(:meta, :quarter)}.pdf",
             type: "application/pdf",
@@ -1992,16 +2088,12 @@ module Api
               lines: report.dig(:federal_941, :report, :lines)
             }
           when "schedule_b"
+            require_schedule_b!(report)
             {
               form_type: "schedule_b",
               title: "Federal Form 941 Schedule B",
               **quarterly_compliance_company_fields(report),
-              daily_liabilities: Array(report[:pay_periods]).group_by { |period| period[:pay_date] }.map do |pay_date, periods|
-                {
-                  pay_date: pay_date,
-                  amount: periods.sum { |period| period[:federal_941_liability].to_f }
-                }
-              end.sort_by { |row| row[:pay_date] }
+              daily_liabilities: report.dig(:federal_941, :deposit_schedule, :daily_liabilities)
             }
           when "w1"
             {

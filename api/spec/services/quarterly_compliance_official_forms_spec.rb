@@ -14,12 +14,11 @@ RSpec.describe QuarterlyComplianceOfficialForms::ScheduleB do
           quarter: 2,
           quarter_end: "2026-06-30"
         },
-        federal_941: { report: { employer_info: {}, lines: {} } },
-        pay_periods: [
-          { pay_date: "2026-04-16", federal_941_liability: 100.25 },
-          { pay_date: "2026-04-16", federal_941_liability: 50.75 },
-          { pay_date: "2026-05-01", federal_941_liability: 25.00 }
-        ]
+        federal_941: { deposit_schedule: { line16_box: 3, daily_liabilities: [
+          { pay_date: "2026-04-16", amount: 100.25 },
+          { pay_date: "2026-04-16", amount: 50.75 },
+          { pay_date: "2026-05-01", amount: 25.00 }
+        ] } }
       }
 
       rows = described_class.new(report: report).send(:federal_daily_liability)

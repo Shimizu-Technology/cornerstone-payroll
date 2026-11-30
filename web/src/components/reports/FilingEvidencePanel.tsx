@@ -9,7 +9,7 @@ const LABELS: Record<PayrollFilingEvidenceType, string> = {
   form_500_payment: 'Form 500 deposit',
   w1: 'Guam W-1',
   swica: 'SWICA / SW-2',
-  federal_941: 'Federal Form 941 + Schedule B',
+  federal_941: 'Federal Form 941',
   w2_gu_w3_ss: 'W-2GU / W-3SS wage submission',
   form_1099_nec: '1099-NEC / 1096 information return',
 };

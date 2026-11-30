@@ -19,7 +19,7 @@ class QuarterlyCompliancePacketPdfGenerator
     packet = CombinePDF.new
     packet << CombinePDF.parse(summary_pdf)
     packet << CombinePDF.parse(QuarterlyComplianceOfficialForms::Form941.new(report: @report, demo: @demo).generate)
-    if @report.dig(:federal_941, :deposit_schedule, :schedule_b_required)
+    if @report.dig(:federal_941, :deposit_schedule, :line16_box) == 3
       packet << CombinePDF.parse(QuarterlyComplianceOfficialForms::ScheduleB.new(report: @report, demo: @demo).generate)
     end
     packet << CombinePDF.parse(QuarterlyComplianceOfficialForms::W1.new(report: @report, demo: @demo).generate)
@@ -87,7 +87,7 @@ class QuarterlyCompliancePacketPdfGenerator
 
     pdf.fill_color "607089"
     pdf.font_size(8) do
-      pdf.text "The following pages are draft Form 941#{' and Schedule B' if @report.dig(:federal_941, :deposit_schedule, :schedule_b_required)}, Guam W-1, and Guam SW-2/SWICA preparation copies generated from the same committed payroll data. Review all fields and file through the appropriate agency channel."
+      pdf.text "The following pages are draft Form 941#{' and Schedule B' if @report.dig(:federal_941, :deposit_schedule, :line16_box) == 3}, Guam W-1, and Guam SW-2/SWICA preparation copies generated from the same committed payroll data. Review all fields and file through the appropriate agency channel."
     end
     DemoPdfFooter.draw_prawn_footer(pdf, demo: @demo)
     pdf.render
