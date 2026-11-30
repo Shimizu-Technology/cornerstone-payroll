@@ -1,3 +1,4 @@
+import { RemittanceEstimatePanel } from './RemittanceEstimatePanel';
 import { formatDate, formatDateRange } from '@/lib/display-date';
 import { useFeedbackState, ActionFeedback } from '@/components/ui/action-feedback';
 import { useMemo, useState } from 'react';
@@ -16,6 +17,7 @@ import type {
 
 interface Props {
   center: PayrollLiabilityCenterData | null;
+  selectedCompanyId: number | null;
   loading: boolean;
   error: string | null;
   onPrepare: (obligations: PayrollLiabilityCenterObligation[]) => void;
@@ -51,7 +53,7 @@ const CATEGORY_LABELS: Record<string, string> = {
   other_payroll_liability: 'Other payroll liability',
 };
 
-export function PayrollLiabilityCenter({ center, loading, error, onPrepare, onUpdated }: Props) {
+export function PayrollLiabilityCenter({ center, selectedCompanyId, loading, error, onPrepare, onUpdated }: Props) {
   const [dueDrafts, setDueDrafts] = useState<Record<string, string>>({});
   const [savingKey, setSavingKey] = useState<string | null>(null);
   const [actionError, setActionError, actionErrorFeedbackAttempt] = useFeedbackState<string | null>(null);
@@ -115,6 +117,10 @@ export function PayrollLiabilityCenter({ center, loading, error, onPrepare, onUp
           </div>
         </div>
       </div>
+
+      {(selectedCompanyId === null || selectedCompanyId === center.company_id) && (
+        <RemittanceEstimatePanel key={center.company_id} companyId={center.company_id} revision={center} />
+      )}
 
       {actionError && <ActionFeedback retryKey={actionErrorFeedbackAttempt} tone="error" message={actionError} />}
 

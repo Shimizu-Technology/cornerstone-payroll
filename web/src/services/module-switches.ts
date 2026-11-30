@@ -6,7 +6,7 @@ interface ModuleChange {
   at: string;
   by: string | null;
   reason?: string;
-  checks?: { key: string; label: string; result: string }[];
+  checks?: { key: string; label: string; result: string; recipients?: Record<string, string> }[];
   catch_up_from?: string | null;
 }
 
@@ -19,6 +19,14 @@ export interface CompanyModule {
   parent_on: boolean;
   required_checks: Record<string, string>;
   activation_blocker: string | null;
+  remittance_readiness?: {
+    schedule_id: number | null;
+    schedule_frequency: string | null;
+    pay_date_rule: string | null;
+    pay_date_offset_days: number | null;
+    statutory_cap_warning: boolean;
+    recipients: string[];
+  };
   missed_notifications: number;
   history: ModuleChange[];
 }
@@ -32,7 +40,7 @@ export interface ModuleSwitchStatus {
 type Transition = {
   key: string;
   expected_id: number | null;
-} & ({ on: true; checks: Record<string, string>; catch_up_from: string | null } | { on: false; reason: string });
+} & ({ on: true; checks: Record<string, string | number | null | Record<string, string>>; catch_up_from: string | null } | { on: false; reason: string });
 
 const path = (companyId: number) => `/admin/companies/${companyId}/module_switches`;
 

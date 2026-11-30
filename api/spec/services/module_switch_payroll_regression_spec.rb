@@ -61,8 +61,12 @@ RSpec.describe "Payroll with the module switches off", :portal_notifications do
               raise ActiveRecord::Rollback
             end
 
+            schedule = create(:company_pay_schedule, company: company, confirmed_by: actor, effective_on: Date.new(2023, 1, 1))
             activations = ModuleSwitch::KEYS.excluding("hr.pto_handoff").map do |key|
               checks = ModuleSwitch::CHECKS.fetch(key, {}).transform_values { "Verified fixture" }
+              if key == "payroll.remittance_estimates"
+                checks.merge!("pay_schedule" => schedule.id, "earlier_terms" => {})
+              end
               ModuleSwitch.turn_on!(company, key, actor: actor, expected_id: nil, checks: checks)
             end
             # PTO support is later. Insert a historical row to include its storage

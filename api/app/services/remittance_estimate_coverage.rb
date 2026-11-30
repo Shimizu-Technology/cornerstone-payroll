@@ -1,0 +1,73 @@
+# frozen_string_literal: true
+
+class RemittanceEstimateCoverage
+  def initialize(company:)
+    @company = company
+  end
+
+  def call
+    periods = @company.pay_periods.reportable_committed
+    postings = PayrollLiabilityPosting.where(company: @company, pay_period_id: periods.select(:id))
+    sources = postings.source_postings.pluck(:pay_period_id, :id).group_by(&:first)
+    reversed = postings.reversals.pluck(:source_posting_id).to_set
+    items = PayrollItem.where(company: @company, pay_period_id: periods.select(:id)).financially_reportable
+      .includes(:payroll_item_field_entries, payroll_item_deductions: :deduction_type)
+    items_by_period = items.group_by(&:pay_period_id)
+    counts = { total: 0, covered: 0, reversed_only: 0, no_liability_expected: 0, missing: 0 }
+
+    periods.ids.each do |period_id|
+      period_sources = sources.fetch(period_id, [])
+      bucket = if period_sources.any? { |_, id| !reversed.include?(id) }
+        :covered
+      elsif period_sources.any?
+        :reversed_only
+      elsif items_by_period.fetch(period_id, []).any? { |item| liability_expected?(item) }
+        :missing
+      else
+        :no_liability_expected
+      end
+      counts[:total] += 1
+      counts[bucket] += 1
+    end
+
+    { coverage: counts, uncovered_deductions: uncovered_deductions(items) }
+  end
+
+  private
+
+  def liability_expected?(item)
+    PayrollLiabilityPostingService::CORE_COMPONENTS.values.any? { |field, _, _| item.public_send(field).to_d.nonzero? } ||
+      item.payroll_item_field_entries.any? do |entry|
+        entry.active? && entry.amount.to_d.nonzero? && (entry.employer_contribution? || mapped_field?(entry))
+      end ||
+      item.payroll_item_deductions.any? do |deduction|
+        deduction.amount.to_d.nonzero? && (deduction.employer_contribution? || mapped_deduction?(deduction))
+      end
+  end
+
+  def uncovered_deductions(items)
+    totals = Hash.new(0.to_d)
+    items.each do |item|
+      item.payroll_item_field_entries.each do |entry|
+        next unless entry.active? && entry.kind == "deduction" && !mapped_field?(entry)
+
+        totals[entry.label] += entry.amount.to_d
+      end
+      item.payroll_item_deductions.each do |deduction|
+        next if deduction.employer_contribution? || mapped_deduction?(deduction) || deduction.amount.to_d.zero?
+        next if PayrollComponentMirrors.field_for(item, deduction)
+
+        totals[deduction.label] += deduction.amount.to_d
+      end
+    end
+    totals.sort.filter_map { |label, amount| { label:, amount: amount.round(2).to_f } unless amount.zero? }
+  end
+
+  def mapped_field?(entry)
+    entry.kind == "deduction" && PayrollLiabilityPostingService::FIELD_CATEGORY_MAP.key?(entry.category)
+  end
+
+  def mapped_deduction?(deduction)
+    deduction.deduction_type&.sub_category.in?(%w[retirement garnishment child_support benefit])
+  end
+end

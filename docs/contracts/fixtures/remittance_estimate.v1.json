@@ -18,7 +18,7 @@
         "review_reasons": [],
         "wage_delivery": { "state": "verified", "date": "2026-12-20", "basis": "direct_deposit_confirmations" },
         "remittance": { "state": "unverified", "date": null },
-        "flags": ["payment_date_unverified", "estimate_passed_no_record"]
+        "flags": ["payment_date_unverified", "no_payment_recorded", "estimate_passed_no_record"]
       }
     ],
     "coverage": { "total": 1, "covered": 1, "reversed_only": 0, "no_liability_expected": 0, "missing": 0 },

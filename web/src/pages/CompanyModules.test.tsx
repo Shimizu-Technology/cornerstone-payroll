@@ -61,6 +61,32 @@ describe('CompanyModules', () => {
     expect(await screen.findByRole('button', { name: 'Turn on Staff checklists' })).toBeTruthy();
   });
 
+  it('shows the schedule cap warning and records the selected recipient terms', async () => {
+    const remittance = {
+      ...off, key: 'payroll.remittance_estimates', label: 'Remittance estimates',
+      remittance_readiness: {
+        schedule_id: 27, schedule_frequency: 'semimonthly', pay_date_rule: 'days_after_period_end',
+        pay_date_offset_days: 9, statutory_cap_warning: true, recipients: ['Example Retirement'],
+      },
+    };
+    vi.mocked(moduleSwitchesApi.get).mockResolvedValue({ ...defaultStatus, modules: [remittance] });
+    vi.mocked(moduleSwitchesApi.update).mockResolvedValue({ ...defaultStatus, modules: [{ ...remittance, on: true }] });
+    const user = userEvent.setup();
+    render(<CompanyModules companyId={7} canManage />);
+    await user.click(await screen.findByRole('button', { name: 'Turn on Remittance estimates' }));
+    expect(screen.getByText(/more than seven days/)).toBeTruthy();
+    await user.type(screen.getByLabelText('Calendar-day counting approval'), 'Synthetic approval');
+    await user.selectOptions(screen.getByRole('combobox', { name: 'Example Retirement' }), 'earlier_term_applies');
+    await user.click(screen.getByRole('button', { name: 'Confirm turn on' }));
+
+    expect(moduleSwitchesApi.update).toHaveBeenCalledWith(7, {
+      key: remittance.key, on: true, expected_id: null, catch_up_from: null,
+      checks: {
+        pay_schedule: 27, counting_rule: 'Synthetic approval', earlier_terms: { 'Example Retirement': 'earlier_term_applies' },
+      },
+    });
+  });
+
   it('renders practice modules off without toggle controls', async () => {
     vi.mocked(moduleSwitchesApi.get).mockResolvedValue({ ...defaultStatus, practice_copy: true });
     render(<CompanyModules companyId={7} canManage />);

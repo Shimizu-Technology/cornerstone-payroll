@@ -8,6 +8,21 @@ module Api
           render json: { payroll_liability_center: center_payload }
         end
 
+        def estimates
+          response.headers["Cache-Control"] = "private, no-store"
+          key = RemittanceEstimateReadiness::KEY
+          company = current_company
+          if company && !Current.view_as_grant && ModuleSwitch.on?(company, key)
+            activation = CompanyModuleSwitch.open.find_by(company: company, key: key)
+          end
+          return head :not_found unless activation
+
+          center = PayrollLiabilityCenterService.new(company: company, include_payments: false).call
+          projection = RemittanceEstimateProjection.new(company: company, center: center,
+            recipient_reviews: RemittanceEstimateReadiness.recipient_reviews(activation))
+          render json: { remittance_estimates: projection.call }
+        end
+
         def update_due_date
           period = PayPeriod.where(company_id: current_company_id).find(due_date_params.fetch(:pay_period_id))
           authority = due_date_params.fetch(:authority).to_s.strip
@@ -39,6 +54,16 @@ module Api
         end
 
         private
+
+        def require_explicit_company_access
+          return super unless action_name == "estimates"
+
+          requested = request.headers["X-Company-Id"]
+          return if Current.view_as_grant || requested.nil? || current_user.nil?
+
+          @current_company_id = authorized_explicit_company_id(requested)
+          head :not_found unless @current_company_id
+        end
 
         def due_date_params
           params.require(:payroll_liability_obligation).permit(:pay_period_id, :authority, :due_date)

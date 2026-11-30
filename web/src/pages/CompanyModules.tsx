@@ -12,6 +12,10 @@ import { moduleSwitchesApi, type CompanyModule, type ModuleSwitchStatus } from '
 const guamTime = new Intl.DateTimeFormat('en-US', {
   timeZone: 'Pacific/Guam', dateStyle: 'medium', timeStyle: 'short',
 });
+const TERM_LABELS: Record<string, string> = {
+  no_earlier_term: 'No earlier term',
+  earlier_term_applies: 'Earlier term applies',
+};
 const displayTime = (at: string) => guamTime.format(new Date(at));
 
 export function CompanyModules({ companyId, canManage }: { companyId: number; canManage: boolean }) {
@@ -45,6 +49,12 @@ export function CompanyModules({ companyId, canManage }: { companyId: number; ca
     event.preventDefault();
     const form = new FormData(event.currentTarget);
     const options = { key: item.key, expected_id: item.latest_id };
+    const readiness = item.remittance_readiness;
+    const checks = readiness ? {
+      pay_schedule: readiness.schedule_id,
+      counting_rule: String(form.get('counting_rule') ?? '').trim(),
+      earlier_terms: Object.fromEntries(readiness.recipients.map((recipient, index) => [recipient, String(form.get(`recipient-${index}`))])),
+    } : Object.fromEntries(Object.keys(item.required_checks).map(key => [key, String(form.get(key) ?? '').trim()]));
     setSaving(true);
     setError(undefined);
     setSaved('');
@@ -53,7 +63,7 @@ export function CompanyModules({ companyId, canManage }: { companyId: number; ca
         ? { ...options, on: false, reason: String(form.get('reason') ?? '').trim() }
         : {
           ...options, on: true,
-          checks: Object.fromEntries(Object.keys(item.required_checks).map(key => [key, String(form.get(key) ?? '').trim()])),
+          checks,
           catch_up_from: String(form.get('catch_up_from') ?? '') || null,
         });
       setStatus(updated);
@@ -85,6 +95,7 @@ export function CompanyModules({ companyId, canManage }: { companyId: number; ca
           {saved && <Alert tone="success" role="status">{saved}</Alert>}
           <ul className="divide-y divide-neutral-200">
             {status.modules.map(item => {
+              const readiness = item.remittance_readiness;
               const latest = item.history[0];
               const open = canManage && editing === item.key;
               const blocker = item.activation_blocker || (!item.parent_on && `Turn on ${item.parent_label} first.`);
@@ -123,7 +134,28 @@ export function CompanyModules({ companyId, canManage }: { companyId: number; ca
                       </p>}
                       <Input name="reason" label="Reason for turning off" required maxLength={500} />
                     </> : <>
-                      {Object.entries(item.required_checks).map(([key, label]) =>
+                      {readiness ? <>
+                        <p className="text-sm text-neutral-700">
+                          Confirmed {readiness.schedule_frequency} schedule · {readiness.pay_date_rule === 'days_after_period_end'
+                            ? `payday ${readiness.pay_date_offset_days} days after period end`
+                            : '15th and month-end paydays'}
+                        </p>
+                        {readiness.statutory_cap_warning && <Alert tone="warning">
+                          This schedule pays more than seven days after some periods end. Estimates use the earlier wage-due date under §3201.
+                        </Alert>}
+                        <Input name="counting_rule" label="Calendar-day counting approval" required maxLength={500}
+                          helperText="Reference Dafne’s approval and counsel’s guidance." />
+                        {readiness.recipients.length > 0 && <div className="space-y-2">
+                          <p className="text-sm font-medium">Earlier terms for recipients in the last 90 days</p>
+                          {readiness.recipients.map((recipient, index) => <label key={recipient} className="block break-words text-sm">
+                            {recipient}
+                            <select name={`recipient-${index}`} required defaultValue="" className="mt-1 block min-h-11 w-full rounded-lg border border-neutral-300 bg-white px-2">
+                              <option value="" disabled>Select review result</option>
+                              {Object.entries(TERM_LABELS).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+                            </select>
+                          </label>)}
+                        </div>}
+                      </> : Object.entries(item.required_checks).map(([key, label]) =>
                         <Input key={key} name={key} label={label} required maxLength={500} />)}
                       {item.key === 'hr.checklists' && <Input type="date" name="catch_up_from" label="Catch-up from (optional)"
                         min={formatISO(subDays(parseISO(status.guam_today), 60), { representation: 'date' })}
@@ -142,7 +174,12 @@ export function CompanyModules({ companyId, canManage }: { companyId: number; ca
                       <strong>{change.on ? 'On' : 'Off'}</strong> · {displayTime(change.at)}{change.by && ` · ${change.by}`}
                       {change.reason && <p>{change.reason}</p>}
                       {change.catch_up_from && <p>Catch-up from {formatDate(change.catch_up_from)}</p>}
-                      {change.checks?.map(check => <p key={check.key}>{check.label} · {check.result}</p>)}
+                      {change.checks?.map(check => <div key={check.key}>
+                        <p>{check.label} · {check.result}</p>
+                        {Object.entries(check.recipients ?? {}).map(([name, term]) => <p key={name} className="pl-3">
+                          {name} · {TERM_LABELS[term]}
+                        </p>)}
+                      </div>)}
                     </li>)}
                   </ol>
                 </details>}

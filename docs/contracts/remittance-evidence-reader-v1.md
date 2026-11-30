@@ -16,7 +16,7 @@ writes nor timing flags from a reference-only settlement or a paper-check event.
 Scope every query to the reader's company.
 
 R1 ships `RemittanceEvidenceReader`. The projection defaults to
-`Rails.configuration.x.remittance_evidence_reader || RemittanceEvidenceReader`.
+`Rails.configuration.x.remittance_evidence_reader.presence || RemittanceEvidenceReader`.
 R2 can supply its reader class via its own initializer under that key without
 changing R1. Readers may reuse the direct-deposit implementation for periods
 without wage attestations.
