@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { UnsavedPayrollChangesGuard } from '@/components/routing/UnsavedPayrollChangesGuard';
+import { useEffect, useState } from 'react';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { controlClassName } from '@/components/ui/field-styles';
@@ -56,10 +57,12 @@ function EvidenceRows({ keys, entries, update }: {
   ));
 }
 
-export function FederalDepositDeterminationEditor({ year, companyId, canConfirm, onSaved }: {
+export function FederalDepositDeterminationEditor({ year, companyId, canConfirm, canSelfConfirm, initiallyOpen = false, onSaved }: {
   year: number;
   companyId: number;
   canConfirm: boolean;
+  canSelfConfirm: boolean;
+  initiallyOpen?: boolean;
   onSaved: () => void;
 }) {
   const [draft, setDraft] = useState(blank);
@@ -68,6 +71,8 @@ export function FederalDepositDeterminationEditor({ year, companyId, canConfirm,
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
+  const [overrideReason, setOverrideReason] = useState('');
+  const selfConfirmation = record?.last_edited_by_current_user === true;
   const lookback = draft.basis === 'form_944'
     ? [1, 2, 3, 4].map((quarter) => `${year - 2}_q${quarter}`)
     : [`${year - 2}_q3`, `${year - 2}_q4`, `${year - 1}_q1`, `${year - 1}_q2`];
@@ -87,6 +92,20 @@ export function FederalDepositDeterminationEditor({ year, companyId, canConfirm,
       setBusy(false);
     }
   }
+
+  useEffect(() => {
+    if (!initiallyOpen) return;
+    let cancelled = false;
+    reportsApi.federalDepositDetermination(year, companyId).then(({ determination }) => {
+      if (cancelled) return;
+      setRecord(determination);
+      setDraft(determination ?? blank);
+      setOpen(true);
+    }).catch((cause: unknown) => {
+      if (!cancelled) setError(cause instanceof Error ? cause.message : 'Could not load the determination.');
+    });
+    return () => { cancelled = true; };
+  }, [initiallyOpen, year, companyId]);
 
   function updateEntry(group: 'lookback_quarters' | 'prior_quarter_overrides') {
     return (key: string, field: keyof FederalDepositEvidence, value: string) => {
@@ -108,15 +127,17 @@ export function FederalDepositDeterminationEditor({ year, companyId, canConfirm,
     }));
   }
 
-  async function save(confirm: boolean) {
-    if (confirm && (!record || draft !== record)) return;
+  async function save(action: 'save' | 'confirm' | 'second_review') {
+    if (action !== 'save' && (!record || draft !== record)) return;
     setBusy(true);
     setError('');
     setNotice('');
     try {
-      const { determination } = confirm && record
-        ? await reportsApi.confirmFederalDepositDetermination(year, companyId, record.lock_version)
-        : await reportsApi.saveFederalDepositDetermination(year, companyId, {
+      const { determination } = action === 'second_review' && record
+        ? await reportsApi.secondReviewFederalDepositDetermination(year, companyId, record.lock_version)
+        : action === 'confirm' && record
+          ? await reportsApi.confirmFederalDepositDetermination(year, companyId, record.lock_version, selfConfirmation ? overrideReason.trim() : undefined)
+          : await reportsApi.saveFederalDepositDetermination(year, companyId, {
             basis: draft.basis,
             basis_source: draft.basis === 'filed_941' ? '' : (draft.basis_source ?? '').trim(),
             employer_started_on: draft.basis === 'new_employer' ? draft.employer_started_on ?? '' : '',
@@ -131,7 +152,8 @@ export function FederalDepositDeterminationEditor({ year, companyId, canConfirm,
           });
       setRecord(determination);
       setDraft(determination);
-      setNotice(confirm ? 'Determination confirmed.' : 'Evidence saved for review.');
+      setOverrideReason('');
+      setNotice({ save: 'Evidence saved for review.', confirm: 'Determination confirmed.', second_review: 'Second look recorded.' }[action]);
       onSaved();
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : 'Could not save the determination.');
@@ -154,6 +176,13 @@ export function FederalDepositDeterminationEditor({ year, companyId, canConfirm,
           <p className="text-sm [overflow-wrap:anywhere]">
             {record?.confirmed ? `Confirmed · ${record.schedule} · ${record.reviewed_by} · ${record.reviewed_at?.slice(0, 10)}` : 'Unconfirmed'}
           </p>
+          {record?.needs_second_review && (
+            <div className="space-y-2 rounded-md border border-amber-300 bg-amber-50 p-3 text-sm text-amber-950">
+              <p className="font-semibold">Confirmed by one person — needs a second look</p>
+              {record.can_record_second_review && <Button variant="outline" disabled={busy || draft !== record}
+                onClick={() => save('second_review')}>Record second look</Button>}
+            </div>
+          )}
           <fieldset disabled={busy} className="grid min-w-0 gap-4">
             <label className="min-w-0 text-sm">
               Lookback basis
@@ -222,11 +251,19 @@ export function FederalDepositDeterminationEditor({ year, companyId, canConfirm,
                 <EvidenceRows keys={prior} entries={draft.prior_quarter_overrides} update={updateEntry('prior_quarter_overrides')} />
               </div>
             </details>
-            <p className="text-sm text-neutral-600">A manager or admin who did not last edit the evidence confirms the saved schedule.</p>
+            <p className="text-sm text-neutral-600">Ask another manager or admin to confirm the saved schedule.</p>
+            {canConfirm && canSelfConfirm && selfConfirmation && record && !record.confirmed && (
+              <label className="min-w-0 text-sm">
+                Reason for confirming your own evidence (at least 10 characters)
+                <textarea className={fieldClass} maxLength={1000} rows={3} value={overrideReason}
+                  onChange={(event) => setOverrideReason(event.target.value)} />
+              </label>
+            )}
             <div className="flex flex-wrap gap-2">
-              <Button variant="outline" onClick={() => save(false)}>Save for review</Button>
-              {canConfirm && <Button disabled={!record || draft !== record || record.confirmed}
-                onClick={() => save(true)}>Confirm saved schedule</Button>}
+              <Button variant="outline" onClick={() => save('save')}>Save for review</Button>
+              {canConfirm && (!selfConfirmation || canSelfConfirm) &&
+                <Button disabled={!record || draft !== record || record.confirmed || (selfConfirmation && overrideReason.trim().length < 10)}
+                  onClick={() => save('confirm')}>{selfConfirmation ? 'Confirm with override' : 'Confirm saved schedule'}</Button>}
             </div>
           </fieldset>
         </>}

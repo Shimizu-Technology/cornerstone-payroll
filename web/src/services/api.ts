@@ -3358,6 +3358,9 @@ export interface FederalDepositDetermination extends FederalDepositDetermination
   reviewed_at: string | null;
   reviewed_by: string | null;
   lock_version: number;
+  last_edited_by_current_user: boolean;
+  needs_second_review: boolean;
+  can_record_second_review: boolean;
 }
 
 export interface QuarterlyCompliancePacketReport {
@@ -3740,6 +3743,39 @@ export const filingSubmitterApi = {
   update: (profile: Record<string, string | null>) => api.patch('/admin/filing_submitter', { profile }),
 };
 
+export interface OverrideReportRow {
+  id: string;
+  client: string;
+  company_id: number;
+  type: string;
+  description: string;
+  actor: string | null;
+  occurred_at: string;
+  reason: string | null;
+  expires_on: string | null;
+  status: string;
+  path: string;
+  second_reviewer?: string | null;
+  second_reviewed_at?: string | null;
+}
+
+export interface OverrideReportPage {
+  rows: OverrideReportRow[];
+  clients: { id: number; name: string }[];
+  types: Record<string, string>;
+  statuses: Record<string, string>;
+  page: number;
+  per_page: number;
+  total: number;
+}
+
+export const overridesReportApi = {
+  list: (params: Record<string, string | number>) =>
+    api.get<OverrideReportPage>('/admin/reports/overrides', params, { companyId: null }),
+  export: (params: Record<string, string | number>) =>
+    api.getBlobWithParams('/admin/reports/overrides.csv', params, { companyId: null }),
+};
+
 export const reportsApi = {
   dashboard: () =>
     api.get<DashboardResponse>('/admin/reports/dashboard'),
@@ -3787,8 +3823,10 @@ export const reportsApi = {
     api.get<{ determination: FederalDepositDetermination | null }>('/admin/reports/federal_deposit_schedule_determination', { year }, { companyId }),
   saveFederalDepositDetermination: (year: number, companyId: number, determination: FederalDepositDeterminationInput) =>
     api.put<{ determination: FederalDepositDetermination }>('/admin/reports/federal_deposit_schedule_determination', { year, determination }, { companyId }),
-  confirmFederalDepositDetermination: (year: number, companyId: number, lockVersion: number) =>
-    api.post<{ determination: FederalDepositDetermination }>('/admin/reports/federal_deposit_schedule_determination/confirm', { year, lock_version: lockVersion }, { companyId }),
+  confirmFederalDepositDetermination: (year: number, companyId: number, lockVersion: number, overrideReason?: string) =>
+    api.post<{ determination: FederalDepositDetermination }>('/admin/reports/federal_deposit_schedule_determination/confirm', { year, lock_version: lockVersion, override_reason: overrideReason }, { companyId }),
+  secondReviewFederalDepositDetermination: (year: number, companyId: number, lockVersion: number) =>
+    api.post<{ determination: FederalDepositDetermination }>('/admin/reports/federal_deposit_schedule_determination/second_review', { year, lock_version: lockVersion }, { companyId }),
   quarterlyCompliancePacket: (year: number, quarter: number) =>
     api.get<{ report: QuarterlyCompliancePacketReport }>('/admin/reports/quarterly_compliance_packet', { year, quarter }),
   startQuarterlyCompliancePacketWorkflow: (year: number, quarter: number) =>

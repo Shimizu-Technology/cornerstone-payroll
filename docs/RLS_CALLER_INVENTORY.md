@@ -188,6 +188,7 @@ Paths in this table are relative to `api/app/controllers/`. The base callbacks c
 | `api/v1/admin/pay_periods_controller.rb` | `company` via base scope. |
 | `api/v1/admin/pay_schedule_settings_controller.rb` | `company` via base scope. |
 | `api/v1/admin/pay_stubs_controller.rb` | `company` via base scope. |
+| `api/v1/admin/overrides_report_controller.rb` | Read-only `system` scope for the list and CSV. All source relations filter on the signed-in staff member’s accessible company IDs and workspace access policy before reading records. |
 | `api/v1/admin/payroll_entry_resolutions_controller.rb` | `company` via base scope. |
 | `api/v1/admin/payroll_fields_controller.rb` | `company` via base scope. |
 | `api/v1/admin/payroll_filing_records_controller.rb` | `company` via base scope. |

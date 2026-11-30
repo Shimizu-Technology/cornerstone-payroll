@@ -2706,7 +2706,8 @@ export function QuarterlyCompliancePacketPanel() {
       </Card>
 
       {canEditDetermination && activeCompanyId && (
-        <FederalDepositDeterminationEditor canConfirm={Boolean(canConfirmDetermination)}
+        <FederalDepositDeterminationEditor canConfirm={Boolean(canConfirmDetermination)} canSelfConfirm={user?.role === 'super_admin'}
+          initiallyOpen={searchParams.get('deposit_evidence') === '1'}
           key={`${activeCompanyId}:${year}`} year={year} companyId={activeCompanyId}
           onSaved={() => { if (report) void loadReport(); }}
         />
@@ -4470,6 +4471,14 @@ function ReportsContent() {
                 </div>
               </div>
             </div>
+
+            {hasCapability('payroll_operations') && (
+              <Link to="/reports/overrides"
+                className="mt-6 flex min-h-12 items-center justify-between gap-3 rounded-xl border border-primary-200 bg-white px-4 py-3 text-sm font-semibold text-primary-800 hover:border-primary-300">
+                <span>Overrides<span className="block text-xs font-normal text-neutral-600">Review exceptions and approvals across your clients.</span></span>
+                <span aria-hidden="true">→</span>
+              </Link>
+            )}
 
             {hasCapability('view_client_profitability') && (
               <Link to="/reports/client-profitability"

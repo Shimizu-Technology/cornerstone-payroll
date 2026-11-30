@@ -42,18 +42,43 @@ class FederalDepositScheduleDetermination < ApplicationRecord
     next_day_trigger_on if confirmed?
   end
 
-  def confirm!(reviewer:, version:)
+  def confirm!(reviewer:, version:, override_reason: nil)
     raise ReportValidationError, "Reload the saved evidence before confirming" unless version.to_s == lock_version.to_s
-    if last_edited_by_id.blank? || last_edited_by_id == reviewer.id
+    self_confirmation = last_edited_by_id == reviewer.id
+    if last_edited_by_id.blank? || (self_confirmation && !reviewer.super_admin?)
       raise ReportValidationError, "A different staff member must confirm the saved evidence"
     end
     raise ReportValidationError, "This determination is already confirmed" if confirmed?
 
+    reason = override_reason.strip if override_reason.is_a?(String)
+    if self_confirmation && !reason.to_s.length.between?(10, 1000)
+      raise ReportValidationError, "Enter a reason of 10 to 1,000 characters to confirm your own evidence"
+    end
+
     assign_attributes(reviewed_by: reviewer, reviewed_at: Time.current)
-    self.confirmation_history += [
-      attributes.slice(*EVIDENCE_FIELDS, "schedule", "tax_year", "reviewed_at", "reviewed_by_id", "last_edited_by_id").as_json
-    ]
+    snapshot = attributes.slice(*EVIDENCE_FIELDS, "schedule", "tax_year", "reviewed_at", "reviewed_by_id", "last_edited_by_id").as_json
+    if self_confirmation
+      snapshot.merge!("single_person_override" => true, "override_reason" => reason, "reviewed_by_name" => reviewer.name)
+    end
+    self.confirmation_history += [ snapshot ]
     save!
+  end
+
+  def second_review!(reviewer:, version:)
+    raise ReportValidationError, "Reload the saved evidence before reviewing" unless version.to_s == lock_version.to_s
+    unless needs_second_review? && reviewer.id != reviewed_by_id
+      raise ReportValidationError, "A different eligible staff member must review the current single-person confirmation"
+    end
+
+    self.confirmation_history += [ {
+      "event" => "second_review", "confirmation_index" => confirmation_history.length - 1,
+      "reviewed_by_id" => reviewer.id, "reviewed_by_name" => reviewer.name, "reviewed_at" => Time.current.as_json
+    } ]
+    save!
+  end
+
+  def needs_second_review?
+    confirmed? && confirmation_history.last&.fetch("single_person_override", false) == true
   end
 
   def filed_line12(key)
@@ -63,11 +88,15 @@ class FederalDepositScheduleDetermination < ApplicationRecord
     evidence_amount(entry)
   end
 
-  def staff_payload
+  def staff_payload(actor:)
     attributes.slice(*EVIDENCE_FIELDS, "reviewed_at", "schedule", "lock_version").merge(
       "form_944_line9" => form_944_line9&.to_s("F"),
       "reviewed_by" => reviewed_by&.name,
-      "confirmed" => confirmed?
+      "confirmed" => confirmed?,
+      "last_edited_by_current_user" => last_edited_by_id == actor.id,
+      "needs_second_review" => needs_second_review?,
+      "can_record_second_review" => needs_second_review? && reviewed_by_id != actor.id &&
+        StaffRolePolicy.allowed?(actor, :manage_client_administration)
     )
   end
 

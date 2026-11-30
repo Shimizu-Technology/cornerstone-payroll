@@ -79,6 +79,7 @@ class StaffRolePolicy
   }.freeze
 
   CONTROLLER_CAPABILITIES = {
+    "api/v1/admin/overrides_report" => :payroll_operations,
     "api/v1/admin/payroll_entry_resolutions" => :payroll_operations,
     "api/v1/admin/payroll_standing_changes" => :manage_client_configuration,
     "api/v1/admin/time_tracking_imports" => :payroll_operations,
@@ -241,6 +242,7 @@ class StaffRolePolicy
     "api/v1/admin/employee_intake_settings#update" => :manage_client_administration,
     "api/v1/admin/reports#update_federal_deposit_schedule_determination" => :manage_filing_review,
     "api/v1/admin/reports#confirm_federal_deposit_schedule_determination" => :manage_client_administration,
+    "api/v1/admin/reports#second_review_federal_deposit_schedule_determination" => :manage_client_administration,
     "api/v1/admin/reports#w2_gu_mark_ready" => :manage_client_administration,
     # Full SSNs: the same access as the W-2 sign-off.
     "api/v1/admin/reports#w2_gu_copy_1_drt" => :manage_client_administration,
