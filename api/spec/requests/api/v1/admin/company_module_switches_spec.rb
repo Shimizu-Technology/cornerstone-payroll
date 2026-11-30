@@ -1,0 +1,213 @@
+# frozen_string_literal: true
+
+require "rails_helper"
+
+RSpec.describe "Staff module switches", type: :request do
+  include EmployeeLinkHelpers
+
+  let(:company) { create(:company) }
+  let(:actor) { create(:user, company: company, role: "org_admin") }
+  let(:path) { "/api/v1/admin/companies/#{company.id}/module_switches" }
+  let(:key) { "hr.checklists" }
+  let(:headers) { { "X-Company-Id" => company.id.to_s } }
+
+  def sign_in(user)
+    allow_any_instance_of(ApplicationController).to receive(:auth_disabled?).and_return(true)
+    allow_any_instance_of(ApplicationController).to receive(:current_user).and_return(user)
+    allow_any_instance_of(ApplicationController).to receive(:current_user_id).and_return(user.id)
+  end
+
+  def toggle_module(request_headers: headers, **attributes)
+    patch path, params: { key: key }.merge(attributes), headers: request_headers, as: :json
+  end
+
+  def module_status
+    response.parsed_body.fetch("modules").find { |item| item.fetch("key") == key }
+  end
+
+  it "reports every key off without creating switch or configuration rows" do
+    sign_in(actor)
+    expect { get path, headers: headers }.not_to change(CompanyModuleSwitch, :count)
+    expect(response).to have_http_status(:ok)
+    expect(response.parsed_body.fetch("modules").pluck("key")).to eq(ModuleSwitch::KEYS)
+    expect(response.parsed_body.fetch("modules").pluck("on").uniq).to eq([ false ])
+    expect(response.headers.fetch("Cache-Control")).to include("no-store")
+  end
+
+  it "toggles immediately alongside scheduled pay settings and rejects a stale second edit" do
+    profile = ClientOperatingProfile.create!(company: company, effective_on: PayrollBusinessClock.today + 30,
+      version: 1, offering: "payroll_service", hours_source: "manual", reason: "Scheduled pay setup")
+    profile_snapshot = profile.attributes
+    sign_in(actor)
+
+    expect { toggle_module(on: true, expected_id: nil) }.to change(CompanyModuleSwitch, :count).by(1)
+    expect(response).to have_http_status(:ok), response.body
+    expect(module_status).to include("on" => true)
+    activation_id = module_status.fetch("latest_id")
+
+    expect { toggle_module(on: true, expected_id: nil) }.not_to change(CompanyModuleSwitch, :count)
+    expect(response).to have_http_status(:conflict)
+
+    toggle_module(on: false, expected_id: activation_id, reason: "Pause rollout")
+    expect(response).to have_http_status(:ok)
+    expect(module_status).to include("on" => false)
+    expect(module_status.fetch("history").pluck("on")).to eq([ false, true ])
+    expect(ClientOperatingProfile.where(company: company).map(&:attributes)).to eq([ profile_snapshot ])
+    expect(AuditLog.where(record_type: "CompanyModuleSwitch", company: company).pluck(:event_category)).to eq(%w[configuration configuration])
+  end
+
+  it "returns 404 for an inaccessible or mismatched route company with the guard in raise mode" do
+    sign_in(actor)
+    foreign = create(:company)
+    foreign_path = "/api/v1/admin/companies/#{foreign.id}/module_switches"
+
+    get foreign_path, headers: headers
+    expect(response).to have_http_status(:not_found)
+    patch foreign_path, params: { key: key, on: true, expected_id: nil }, headers: headers, as: :json
+    expect(response).to have_http_status(:not_found)
+    get foreign_path, headers: { "X-Company-Id" => foreign.id.to_s }
+    expect(response).to have_http_status(:not_found)
+  end
+
+  it "records a supplied catch-up date on the task-seeding activation" do
+    sign_in(actor)
+    date = PayrollBusinessClock.today - 60
+
+    toggle_module(on: true, expected_id: nil, checks: {}, catch_up_from: date.iso8601)
+
+    expect(response).to have_http_status(:ok), response.body
+    expect(module_status.fetch("history").first).to include("catch_up_from" => date.iso8601)
+    expect(CompanyModuleSwitch.find(module_status.fetch("latest_id")).catch_up_from).to eq(date)
+  end
+
+  it "records readiness results submitted in the request" do
+    sign_in(actor)
+    module_key = "payroll.remittance_recording"
+    toggle_module(key: module_key, on: true, expected_id: nil, checks: { payer: "  Example employer  " })
+
+    expect(response).to have_http_status(:ok), response.body
+    activation = CompanyModuleSwitch.find_by!(company: company, key: module_key)
+    expect(activation.checks).to contain_exactly(include("key" => "payer", "result" => "Example employer"))
+  end
+
+  it "counts notifications skipped because their activation closed" do
+    activation = ModuleSwitch.turn_on!(company, key, actor: actor, expected_id: nil)
+    event = PortalNotificationEvent.create!(organization: company.organization, company: company, module_switch: activation,
+      subject: company, event_type: "admin_override", category: "admin_override_staff", recipient_status: "recipients",
+      dedupe_key: "module-switch-request", occurred_at: Time.current)
+    ModuleSwitch.turn_off!(company, key, actor: actor, expected_id: activation.id, reason: "Pause rollout")
+    event.deliveries.create!(company: company, recipient_key: "example-recipient", channel: "email", delivery_mode: "immediate",
+      status: "skipped", skip_reason: "module_switched_off", deliver_after: Time.current)
+    sign_in(actor)
+
+    get path, headers: headers
+
+    expect(response).to have_http_status(:ok), response.body
+    expect(module_status.fetch("missed_notifications")).to eq(1)
+  end
+
+  it "keeps remittance queue activation scoped to the selected client" do
+    other = create(:company, organization: company.organization)
+    parent = "payroll.remittance_estimates"
+    checks = ModuleSwitch::CHECKS.fetch(parent).transform_values { "Confirmed in rehearsal" }
+    ModuleSwitch.turn_on!(company, parent, actor: actor, expected_id: nil, checks: checks)
+    ModuleSwitch.turn_on!(company, "payroll.remittance_queue", actor: actor, expected_id: nil)
+    sign_in(actor)
+
+    [ company, other ].each do |client|
+      get "/api/v1/admin/companies/#{client.id}/module_switches", headers: { "X-Company-Id" => client.id.to_s }
+      expect(response).to have_http_status(:ok)
+      item = response.parsed_body.fetch("modules").find { |row| row.fetch("key") == "payroll.remittance_queue" }
+      expect(item.fetch("on")).to eq(client == company)
+    end
+  end
+
+  it "preserves the legacy due-date write and audit when the queue is off and a reason is supplied" do
+    sign_in(actor)
+    period = create(:pay_period, :committed, company: company)
+    worker = create(:employee, company: company)
+    create(:payroll_item, pay_period: period, company: company, employee: worker, withholding_tax: 100)
+    PayrollLiabilityPostingService.post!(pay_period: period, actor: actor)
+
+    result = [ {}, { reason: "Example future metadata" } ].map do |extras|
+      snapshot = nil
+      PayrollLiabilityObligationDueDate.transaction(requires_new: true) do
+        post "/api/v1/admin/payroll_liability_center/due_date", headers: headers, params: {
+          payroll_liability_obligation: {
+            pay_period_id: period.id, authority: PayrollLiabilityPostingService::GUAM_DRT, due_date: "2024-02-02"
+          }.merge(extras)
+        }, as: :json
+        expect(response).to have_http_status(:ok)
+        audit = AuditLog.where(action: "payroll_liability_obligation_due_dates#updated", company: company).sole
+        saved = PayrollLiabilityObligationDueDate.find_by!(pay_period: period)
+        snapshot = [ response.parsed_body, saved.attributes.except("id", "created_at", "updated_at"), audit.metadata ]
+        raise ActiveRecord::Rollback
+      end
+      snapshot
+    end
+    expect(result.first).to eq(result.last)
+  end
+
+  it "lets payroll staff read but denies writes, including with delegated client management" do
+    manager = create(:user, company: company, role: "manager")
+    accountant = create(:user, role: "accountant", company: create(:company, organization: company.organization))
+    create(:company_assignment, company: company, user: accountant, client_management: true, granted_by: actor)
+    expect(StaffRolePolicy.allowed?(accountant, :manage_client_configuration, company: company)).to be(true)
+
+    [ manager, accountant ].each do |user|
+      sign_in(user)
+      get path, headers: headers
+      expect(response).to have_http_status(:ok)
+      expect(ModuleSwitch.allowed?(user, company)).to be(false)
+      toggle_module(on: true, expected_id: nil)
+      expect(response).to have_http_status(:forbidden)
+    end
+    expect(CompanyModuleSwitch.where(company: company)).to be_empty
+  end
+
+  it "denies clients both entry points" do
+    client = create(:user, :with_client_assignment, company: company, role: "client")
+    sign_in(client)
+    get path, headers: headers
+    expect(response).to have_http_status(:forbidden)
+    toggle_module(on: true, expected_id: nil)
+    expect(response).to have_http_status(:forbidden)
+    expect(CompanyModuleSwitch.where(company: company)).to be_empty
+  end
+
+  it "denies writes in an active view-only support session" do
+    staff = create(:user, company: company, role: "super_admin", clerk_id: "module_switch_reviewer", view_as_allowed: true)
+    client = create(:user, :with_client_assignment, company: company, role: "client")
+    staff_headers = bearer(staff.clerk_id, fva: [ 0, 0 ], two_factor_enabled: true).merge(headers)
+    post "/api/v1/auth/view_as", headers: staff_headers, params: {
+      target_type: "client", target_id: client.id, reason: "Review the synthetic client experience."
+    }, as: :json
+    expect(response).to have_http_status(:created), response.body
+    expect(ViewAsGrant.find_by!(staff_user: staff)).to be_open
+    support_headers = staff_headers.merge(ViewAsGrant::HEADER => response.parsed_body.fetch("token"))
+
+    expect { toggle_module(request_headers: support_headers, on: true, expected_id: nil) }.not_to change(CompanyModuleSwitch, :count)
+    expect(response).to have_http_status(:forbidden)
+    expect(response.parsed_body.fetch("code")).to eq("view_as_read_only")
+  end
+
+  it "checks test workspace readiness for the route company without a header" do
+    practice = create(:company, organization: company.organization, payroll_environment: "migration_rehearsal",
+      test_workspace_purpose: "sandbox", migration_source_company: company, migration_rehearsal_status: "pending")
+    sign_in(actor)
+
+    get "/api/v1/admin/companies/#{practice.id}/module_switches"
+    expect(response).to have_http_status(:conflict), response.body
+  end
+
+  it "rejects module keys through the operating-profile editor" do
+    sign_in(actor)
+    patch "/api/v1/admin/companies/#{company.id}/operating_profile", headers: headers, params: {
+      effective_on: PayrollBusinessClock.today.iso8601, reason: "Change module", lock_version: 0, changes: { key => true }
+    }, as: :json
+
+    expect(response).to have_http_status(:unprocessable_entity)
+    expect(response.parsed_body.fetch("error")).to include("Unknown operating profile setting")
+    expect(CompanyModuleSwitch.where(company: company)).to be_empty
+  end
+end

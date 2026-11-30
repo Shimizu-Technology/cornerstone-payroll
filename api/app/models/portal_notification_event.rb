@@ -8,6 +8,7 @@ class PortalNotificationEvent < ApplicationRecord
 
   belongs_to :organization
   belongs_to :company
+  belongs_to :module_switch, class_name: "CompanyModuleSwitch", optional: true
   belongs_to :actor, class_name: "User", optional: true
   belongs_to :subject, polymorphic: true, optional: true
   has_many :deliveries, class_name: "PortalNotificationDelivery", dependent: :delete_all
