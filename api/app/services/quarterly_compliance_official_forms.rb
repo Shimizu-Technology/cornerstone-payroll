@@ -15,6 +15,12 @@ module QuarterlyComplianceOfficialForms
 
     private
 
+    def draw_federal_draft_notice(pdf)
+      pdf.fill_color "B42318"
+      pdf.text_box("DRAFT — FOR REVIEW ONLY", at: [ 18, pdf.bounds.height - 8 ], width: pdf.bounds.width - 36,
+        height: 12, size: 9, style: :bold, align: :center)
+    end
+
     def draw_document_status(pdf, _page_number)
       pdf.fill_color "B42318"
       pdf.font("Helvetica-Bold") do
@@ -186,6 +192,11 @@ module QuarterlyComplianceOfficialForms
       page.delete(:Annots) if page[:Annots]&.empty?
     end
 
+    def draw_document_status(pdf, page_number)
+      super
+      draw_federal_draft_notice(pdf)
+    end
+
     def draw_page(pdf, page_number)
       case page_number
       when 1 then draw_page_one(pdf)
@@ -224,7 +235,7 @@ module QuarterlyComplianceOfficialForms
       end
       return unless box == 2
 
-      monthly = report.dig(:federal_941, :deposit_schedule, :monthly_liabilities)
+      monthly = Array(report.dig(:federal_941, :deposit_schedule, :monthly_liabilities))
       monthly.first(3).each_with_index do |row, index|
         amount_fields(pdf, PAGE2.fetch(:"month#{index + 1}").first, PAGE2.fetch(:"month#{index + 1}").last, row[:total_liability])
       end
@@ -287,6 +298,11 @@ module QuarterlyComplianceOfficialForms
 
     private
 
+    def draw_document_status(pdf, page_number)
+      super
+      draw_federal_draft_notice(pdf)
+    end
+
     def draw_page(pdf, _page_number)
       ein_digits(ein).each_with_index { |digit, index| draw_text_box(pdf, EIN_RECTS[index], digit, size: 9, align: :center) }
       draw_text_box(pdf, NAME_RECT, company_name, size: 8.5)
@@ -309,19 +325,17 @@ module QuarterlyComplianceOfficialForms
     end
 
     def federal_daily_liability
-      return editable_daily_liability if fields[:daily_liabilities].present?
+      return schedule_b_rows(fields[:daily_liabilities]) if fields.key?(:daily_liabilities)
 
       schedule_b_rows(report.dig(:federal_941, :deposit_schedule, :daily_liabilities))
     end
 
-    def editable_daily_liability
-      schedule_b_rows(fields[:daily_liabilities])
-    end
-
     def schedule_b_rows(rows)
-      Array(rows).filter_map do |row|
+      Array(rows).map do |row|
         parsed = Date.iso8601(row[:pay_date].to_s)
-        next unless parsed.year == year && parsed.month.in?(quarter_months)
+        unless parsed.year == year && parsed.month.in?(quarter_months)
+          raise ReportValidationError, "Schedule B liabilities must fall within the selected quarter"
+        end
 
         amount = BigDecimal(row[:amount].to_s, exception: false)
         raise ReportValidationError, "Schedule B liabilities must be nonnegative amounts" unless amount&.finite? && amount >= 0

@@ -3342,6 +3342,9 @@ export interface FederalDepositDeterminationInput {
   lookback_quarters: Record<string, FederalDepositEvidence>;
   next_day_trigger_on: string | null;
   next_day_trigger_source: string | null;
+  prior_year_trigger_on: string | null;
+  prior_year_no_trigger: boolean;
+  prior_year_trigger_source: string | null;
   prior_quarter_overrides: Record<string, FederalDepositEvidence>;
 }
 
@@ -3350,6 +3353,7 @@ export interface FederalDepositDetermination extends FederalDepositDetermination
   confirmed: boolean;
   reviewed_at: string | null;
   reviewed_by: string | null;
+  lock_version: number;
 }
 
 export interface QuarterlyCompliancePacketReport {
@@ -3498,6 +3502,9 @@ export interface QuarterlyCompliancePacketReport {
       line16_box: 1 | 2 | 3 | null;
       next_day_trigger_on: string | null;
       liability_ties_out: boolean;
+      employer_rounding_residual?: number;
+      employer_rounding_date?: string | null;
+      unallocated_reduction?: number;
       monthly_liabilities: { month: string; total_liability: number }[];
       schedule_b_required: boolean;
       firm_payment_policy: string;
@@ -3774,8 +3781,10 @@ export const reportsApi = {
     api.getBlobWithParams('/admin/reports/employer_liability_xlsx', params),
   federalDepositDetermination: (year: number, companyId: number) =>
     api.get<{ determination: FederalDepositDetermination | null }>('/admin/reports/federal_deposit_schedule_determination', { year }, { companyId }),
-  saveFederalDepositDetermination: (year: number, companyId: number, determination: FederalDepositDeterminationInput, confirm: boolean) =>
-    api.put<{ determination: FederalDepositDetermination }>('/admin/reports/federal_deposit_schedule_determination', { year, determination, confirm }, { companyId }),
+  saveFederalDepositDetermination: (year: number, companyId: number, determination: FederalDepositDeterminationInput) =>
+    api.put<{ determination: FederalDepositDetermination }>('/admin/reports/federal_deposit_schedule_determination', { year, determination }, { companyId }),
+  confirmFederalDepositDetermination: (year: number, companyId: number, lockVersion: number) =>
+    api.post<{ determination: FederalDepositDetermination }>('/admin/reports/federal_deposit_schedule_determination/confirm', { year, lock_version: lockVersion }, { companyId }),
   quarterlyCompliancePacket: (year: number, quarter: number) =>
     api.get<{ report: QuarterlyCompliancePacketReport }>('/admin/reports/quarterly_compliance_packet', { year, quarter }),
   startQuarterlyCompliancePacketWorkflow: (year: number, quarter: number) =>

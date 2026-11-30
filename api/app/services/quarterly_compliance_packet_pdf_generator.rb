@@ -64,7 +64,7 @@ class QuarterlyCompliancePacketPdfGenerator
       [ "Official due date", @report.dig(:due_dates, :official_due_date) ],
       [ "Internal target", @report.dig(:due_dates, :internal_target_date) ],
       [ "Pay periods included", meta[:pay_periods_included] ],
-      [ "Form 500 / W-1 withholding", money(@report.dig(:w1, :total_guam_withholding)) ],
+      [ "Guam W-1 withholding", money(@report.dig(:w1, :total_guam_withholding)) ],
       [ "SWICA wages", money(@report.dig(:swica, :totals, :total_wages)) ],
       [ "Federal 941 liability", money(@report.dig(:federal_941, :report, :lines, :line12_total_after_credits)) ]
     ]

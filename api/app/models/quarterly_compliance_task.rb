@@ -14,6 +14,10 @@ class QuarterlyComplianceTask < ApplicationRecord
   validates :task_type, uniqueness: { scope: :quarterly_compliance_packet_id }
   validates :payment_amount, numericality: { greater_than_or_equal_to: 0 }, allow_nil: true
 
+  FEDERAL_WORKSHEET_FIELDS = %w[worksheet_reference final_line12 line13_deposits reconciles_to_line12].freeze
+  MONEY_AMOUNT = /\A\d{1,10}(?:\.\d{1,2})?\z/
+
+  validate :validate_federal_worksheet, if: -> { task_type == "federal_941" }
   before_validation :infer_status_from_dates
 
   def workflow_payload
@@ -38,19 +42,44 @@ class QuarterlyComplianceTask < ApplicationRecord
     }
   end
 
+  def self.reconciled_worksheet?(data)
+    data["worksheet_reference"].is_a?(String) && data["worksheet_reference"].strip.present? &&
+      %w[final_line12 line13_deposits].all? { |key| MONEY_AMOUNT.match?(data[key].to_s) } &&
+      data["reconciles_to_line12"] == true
+  end
+
   def federal_preparation_error(preparation)
     return "Confirm the annual federal deposit schedule before marking this filing ready" unless preparation[:confirmed]
+    if preparation[:prior_quarter_line12_required]
+      return "Prior quarter may qualify for box 1 — enter the filed prior-quarter line 12"
+    end
+    if preparation[:negative_deposit_period_needs_review] || preparation[:prior_year_trigger_needs_review]
+      return "Review the recorded liabilities and prior-year evidence for a $100,000 next-day obligation"
+    end
     return "Review the Form 941 line 12 amount before marking this filing ready" unless preparation[:line16_box]
+    if preparation[:unallocated_reduction].to_d.positive? && !preparation[:worksheet_reconciled]
+      return "Review the unallocated federal liability reduction with the signed worksheet"
+    end
     if task_type == "schedule_b" && preparation[:line16_box] != 3
       return "Schedule B is required only for Form 941 line 16 box 3"
     end
-    if task_type == "federal_941" && quarterly_compliance_packet.quarter == 4
-      return "Record the signed Form 941 reconciliation worksheet reference and notes" unless notes.present?
-    elsif preparation[:line16_box] != 1 && !preparation[:liability_ties_out] &&
-        quarterly_compliance_packet.quarter != 4
+    if task_type == "federal_941" && quarterly_compliance_packet.quarter == 4 && !preparation[:worksheet_reconciled]
+      return "Enter the signed worksheet reference, final line 12, line 13 deposits and line 12 reconciliation confirmation"
+    end
+    if preparation[:line16_box] != 1 && !preparation[:liability_ties_out] && !preparation[:worksheet_reconciled]
       return "Reconcile the wage-paid liabilities to Form 941 line 12"
     end
     nil
+  end
+
+  def federal_preparation_current?(preparation)
+    data["reviewed_preparation"] == federal_review_snapshot(preparation)
+  end
+
+  def federal_review_snapshot(preparation)
+    preparation.slice(:line16_box, :final_line12, :worksheet_reconciled, :worksheet_fingerprint, :determination_version,
+      :next_day_trigger_on, :prior_year_carry_forward_on, :suggested_schedule, :liability_ties_out,
+      :daily_liabilities, :monthly_liabilities, :unallocated_reduction).as_json
   end
 
   def title
@@ -64,6 +93,18 @@ class QuarterlyComplianceTask < ApplicationRecord
   end
 
   private
+
+  def validate_federal_worksheet
+    %w[final_line12 line13_deposits].each do |key|
+      next if data[key].blank? || MONEY_AMOUNT.match?(data[key].to_s)
+
+      errors.add(:data, "#{key.humanize} must be a nonnegative dollar amount with at most two decimal places")
+    end
+    if data["worksheet_reference"].present? &&
+        (!data["worksheet_reference"].is_a?(String) || data["worksheet_reference"].length > 500)
+      errors.add(:data, "Worksheet reference must be at most 500 characters")
+    end
+  end
 
   def displayed_due_date
     packet = quarterly_compliance_packet

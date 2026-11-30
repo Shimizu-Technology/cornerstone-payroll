@@ -18,6 +18,9 @@ const blank: FederalDepositDeterminationInput = {
   lookback_quarters: {},
   next_day_trigger_on: '',
   next_day_trigger_source: '',
+  prior_year_trigger_on: '',
+  prior_year_no_trigger: false,
+  prior_year_trigger_source: '',
   prior_quarter_overrides: {},
 };
 
@@ -52,9 +55,10 @@ function EvidenceRows({ keys, entries, update }: {
   ));
 }
 
-export function FederalDepositDeterminationEditor({ year, companyId, onSaved }: {
+export function FederalDepositDeterminationEditor({ year, companyId, canConfirm, onSaved }: {
   year: number;
   companyId: number;
+  canConfirm: boolean;
   onSaved: () => void;
 }) {
   const [draft, setDraft] = useState(blank);
@@ -104,20 +108,26 @@ export function FederalDepositDeterminationEditor({ year, companyId, onSaved }: 
   }
 
   async function save(confirm: boolean) {
+    if (confirm && (!record || draft !== record)) return;
     setBusy(true);
     setError('');
     setNotice('');
     try {
-      const { determination } = await reportsApi.saveFederalDepositDetermination(year, companyId, {
-        basis: draft.basis,
-        basis_source: draft.basis === 'filed_941' ? '' : (draft.basis_source ?? '').trim(),
-        employer_started_on: draft.basis === 'new_employer' ? draft.employer_started_on ?? '' : '',
-        form_944_line9: draft.basis === 'form_944' ? (draft.form_944_line9 ?? '').trim() : '',
-        lookback_quarters: entriesFor(draft.lookback_quarters, lookback),
-        next_day_trigger_on: draft.next_day_trigger_on ?? '',
-        next_day_trigger_source: (draft.next_day_trigger_source ?? '').trim(),
-        prior_quarter_overrides: entriesFor(draft.prior_quarter_overrides, prior),
-      }, confirm);
+      const { determination } = confirm && record
+        ? await reportsApi.confirmFederalDepositDetermination(year, companyId, record.lock_version)
+        : await reportsApi.saveFederalDepositDetermination(year, companyId, {
+            basis: draft.basis,
+            basis_source: draft.basis === 'filed_941' ? '' : (draft.basis_source ?? '').trim(),
+            employer_started_on: draft.basis === 'new_employer' ? draft.employer_started_on ?? '' : '',
+            form_944_line9: draft.basis === 'form_944' ? (draft.form_944_line9 ?? '').trim() : '',
+            lookback_quarters: draft.basis === 'form_944' && draft.form_944_line9?.trim() ? {} : entriesFor(draft.lookback_quarters, lookback),
+            prior_year_trigger_on: draft.prior_year_no_trigger ? '' : draft.prior_year_trigger_on ?? '',
+            prior_year_no_trigger: draft.prior_year_no_trigger,
+            prior_year_trigger_source: (draft.prior_year_trigger_source ?? '').trim(),
+            next_day_trigger_on: draft.next_day_trigger_on ?? '',
+            next_day_trigger_source: (draft.next_day_trigger_source ?? '').trim(),
+            prior_quarter_overrides: entriesFor(draft.prior_quarter_overrides, prior),
+          });
       setRecord(determination);
       setDraft(determination);
       setNotice(confirm ? 'Determination confirmed.' : 'Evidence saved for review.');
@@ -160,7 +170,7 @@ export function FederalDepositDeterminationEditor({ year, companyId, onSaved }: 
             </label>}
             {draft.basis === 'form_944' && <label className="min-w-0 text-sm">
               {year - 2} Form 944 line 9 ($)
-              <input className={fieldClass} inputMode="decimal" value={draft.form_944_line9 ?? ''}
+              <input className={fieldClass} inputMode="decimal" maxLength={13} value={draft.form_944_line9 ?? ''}
                 onChange={(event) => setDraft({ ...draft, form_944_line9: event.target.value })} />
               <span className="mt-1 block text-neutral-600">Leave blank if using all four filed Forms 941 for that calendar year.</span>
             </label>}
@@ -173,6 +183,25 @@ export function FederalDepositDeterminationEditor({ year, companyId, onSaved }: 
             {!(draft.basis === 'form_944' && draft.form_944_line9) && (
               <EvidenceRows keys={lookback} entries={draft.lookback_quarters} update={updateEntry('lookback_quarters')} />
             )}
+            <fieldset className="grid min-w-0 gap-2">
+              <legend className="mb-1 font-medium">{year - 1} next-day deposit obligation</legend>
+              <label className="min-w-0 text-sm">
+                Earliest prior-year $100,000 trigger date
+                <input type="date" className={fieldClass} disabled={draft.prior_year_no_trigger}
+                  min={`${year - 1}-01-01`} max={`${year - 1}-12-31`} value={draft.prior_year_trigger_on ?? ''}
+                  onChange={(event) => setDraft({ ...draft, prior_year_trigger_on: event.target.value })} />
+              </label>
+              <label className="flex items-start gap-2 text-sm">
+                <input type="checkbox" checked={draft.prior_year_no_trigger}
+                  onChange={(event) => setDraft({ ...draft, prior_year_no_trigger: event.target.checked, prior_year_trigger_on: '' })} />
+                No next-day deposit obligation in {year - 1}
+              </label>
+              <label className="min-w-0 text-sm">
+                Prior-year source reference
+                <input className={fieldClass} maxLength={500} value={draft.prior_year_trigger_source ?? ''}
+                  onChange={(event) => setDraft({ ...draft, prior_year_trigger_source: event.target.value })} />
+              </label>
+            </fieldset>
             <details className="rounded-md border p-3">
               <summary className="cursor-pointer font-medium">Next-day trigger and prior-quarter overrides</summary>
               <div className="mt-3 grid min-w-0 gap-3">
@@ -190,9 +219,11 @@ export function FederalDepositDeterminationEditor({ year, companyId, onSaved }: 
                 <EvidenceRows keys={prior} entries={draft.prior_quarter_overrides} update={updateEntry('prior_quarter_overrides')} />
               </div>
             </details>
+            <p className="text-sm text-neutral-600">A manager or admin who did not last edit the evidence confirms the saved schedule.</p>
             <div className="flex flex-wrap gap-2">
               <Button variant="outline" onClick={() => save(false)}>Save for review</Button>
-              <Button onClick={() => save(true)}>Confirm reviewed schedule</Button>
+              {canConfirm && <Button disabled={!record || draft !== record || record.confirmed}
+                onClick={() => save(true)}>Confirm saved schedule</Button>}
             </div>
           </fieldset>
         </>}

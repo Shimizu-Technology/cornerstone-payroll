@@ -2476,6 +2476,8 @@ export function QuarterlyCompliancePacketPanel() {
   const { user } = useAuth();
   const canEditDetermination = user?.capabilities?.includes('manage_filing_review') &&
     canWriteCompany(activeCompany, 'manage_filing_review');
+  const canConfirmDetermination = user?.capabilities?.includes('manage_client_administration') &&
+    user.role !== 'accountant' && canWriteCompany(activeCompany, 'manage_client_administration');
   const previewPdf = useMountedPdfPreview();
   const currentYear = new Date().getFullYear();
   const yearOptions = Array.from({ length: currentYear - 2020 + 2 }, (_, i) => currentYear + 1 - i);
@@ -2582,6 +2584,10 @@ export function QuarterlyCompliancePacketPanel() {
     setBridgeRecoveryPath(null);
     try {
       const res = await reportsApi.updateQuarterlyComplianceTask(task.id, updates);
+      if (task.task_type === 'federal_941' && updates.data) {
+        await loadReport();
+        return;
+      }
       setReport((current) => {
         if (!current?.workflow) return current;
         return {
@@ -2700,7 +2706,7 @@ export function QuarterlyCompliancePacketPanel() {
       </Card>
 
       {canEditDetermination && activeCompanyId && (
-        <FederalDepositDeterminationEditor
+        <FederalDepositDeterminationEditor canConfirm={Boolean(canConfirmDetermination)}
           key={`${activeCompanyId}:${year}`} year={year} companyId={activeCompanyId}
           onSaved={() => { if (report) void loadReport(); }}
         />
@@ -2724,13 +2730,13 @@ export function QuarterlyCompliancePacketPanel() {
             <CardHeader>
               <CardTitle>{report.meta.company_name} - {report.meta.quarter_label}</CardTitle>
               <CardDescription>
-                Pay-date basis: {report.meta.quarter_start} to {report.meta.quarter_end} | Official due {report.due_dates.official_due_date} | Internal target {report.due_dates.internal_target_date}
+                Wage-paid dates {report.meta.quarter_start} to {report.meta.quarter_end} | Official due {report.due_dates.official_due_date} | Internal target {report.due_dates.internal_target_date}
               </CardDescription>
             </CardHeader>
             <CardContent>
               <div className="grid gap-4 md:grid-cols-4">
                 <div className="rounded-md border p-4">
-                  <p className="text-sm text-neutral-500">Form 500 / W-1</p>
+                  <p className="text-sm text-neutral-500">Guam W-1 withholding</p>
                   <p className="mt-1 text-xl font-semibold">{fmt(report.w1.total_guam_withholding)}</p>
                 </div>
                 <div className="rounded-md border p-4">
@@ -2767,7 +2773,7 @@ export function QuarterlyCompliancePacketPanel() {
                         : null;
                     const scheduleB = report.workflow?.tasks.find((candidate) => candidate.task_type === 'schedule_b');
                     const preparationReady = task.status === 'ready_to_file' && (
-                      task.task_type !== 'federal_941' || (deposit?.confirmed === true && (!requiresScheduleB || scheduleB?.status === 'ready_to_file'))
+                      task.task_type !== 'federal_941' || (deposit?.confirmed === true && Boolean(deposit.line16_box) && (!requiresScheduleB || scheduleB?.status === 'ready_to_file'))
                     );
                     return (
                     <div key={task.id} className="rounded-2xl border border-neutral-200 bg-white p-4">
@@ -2795,14 +2801,14 @@ export function QuarterlyCompliancePacketPanel() {
                               <option value={task.status}>Legacy: {task.status.replaceAll('_', ' ')}</option>
                             )}
                             {QUARTERLY_PREPARATION_STATUSES.map((status) => (
-                              <option key={status} value={status} disabled={status === 'ready_to_file' && !deposit?.confirmed && ['federal_941', 'schedule_b'].includes(task.task_type)}>
+                              <option key={status} value={status} disabled={status === 'ready_to_file' && (!deposit?.confirmed || !deposit.line16_box) && ['federal_941', 'schedule_b'].includes(task.task_type)}>
                                 {status.replaceAll('_', ' ')}
                               </option>
                             ))}
                           </select>
                         </label>
-                        {task.task_type === 'federal_941' && quarter === 4 && (
-                          <Federal941WorksheetNotes key={`${task.id}:${task.notes}:${task.due_date}`} task={task}
+                        {task.task_type === 'federal_941' && (
+                          <Federal941WorksheetFields key={task.id} task={task} q4={quarter === 4}
                             disabled={savingTaskId === task.id || !QUARTERLY_PREPARATION_STATUSES.includes(task.status)}
                             onSave={(updates) => updateTask(task, updates)} />
                         )}
@@ -2941,7 +2947,9 @@ export function QuarterlyCompliancePacketPanel() {
               </CardHeader>
               <CardContent>
                 <div className="space-y-3 text-sm">
-                  {deposit?.next_day_trigger_on && <p>Next-day deposit triggered on {formatDate(deposit.next_day_trigger_on)}.</p>}
+                  {deposit?.next_day_trigger_on && (
+                    <p>{deposit.confirmed || requiresScheduleB ? 'Next-day deposit triggered on' : 'Unconfirmed next-day trigger on'} {formatDate(deposit.next_day_trigger_on)}.</p>
+                  )}
                   <div className="flex justify-between">
                     <span className="text-neutral-600">Federal deposit schedule</span>
                     <span className="font-medium capitalize">{deposit?.confirmed ? deposit.suggested_schedule : 'Unconfirmed'}</span>
@@ -2963,6 +2971,18 @@ export function QuarterlyCompliancePacketPanel() {
                   {deposit?.line16_box && deposit.line16_box !== 1 && !deposit.liability_ties_out && (
                     <p className="text-amber-900">Reconcile wage-paid liabilities to line 12 before filing.</p>
                   )}
+                  {deposit?.employer_rounding_residual ? (
+                    <p className="text-neutral-700">
+                      Employer fractions-of-cents adjustment of {fmt(deposit.employer_rounding_residual)} on {deposit.employer_rounding_date}.
+                    </p>
+                  ) : null}
+                  {deposit?.unallocated_reduction ? (
+                    <p className="text-amber-900">Unallocated liability reduction of {fmt(deposit.unallocated_reduction)}.</p>
+                  ) : null}
+                  <div className="flex justify-between">
+                    <span className="text-neutral-600">Line 12 total after credits</span>
+                    <span className="font-medium tabular-nums">{fmt(report.federal_941.report.lines.line12_total_after_credits)}</span>
+                  </div>
                   <div className="flex justify-between">
                     <span className="text-neutral-600">Line 5e SS/Medicare</span>
                     <span className="font-medium tabular-nums">{fmt(report.federal_941.report.lines.line5e_total_ss_medicare)}</span>
@@ -3066,34 +3086,64 @@ export function QuarterlyCompliancePacketPanel() {
   );
 }
 
-function Federal941WorksheetNotes({ task, disabled, onSave }: {
+function Federal941WorksheetFields({ task, q4, disabled, onSave }: {
   task: QuarterlyComplianceTask;
+  q4: boolean;
   disabled: boolean;
   onSave: (updates: Partial<QuarterlyComplianceTask>) => void;
 }) {
   const [notes, setNotes] = useState(task.notes ?? '');
   const [dueDate, setDueDate] = useState(task.due_date ?? '');
+  const [line12, setLine12] = useState(String(task.data.final_line12 ?? ''));
+  const [line13, setLine13] = useState(String(task.data.line13_deposits ?? ''));
+  const [reference, setReference] = useState(String(task.data.worksheet_reference ?? ''));
+  const [reconciled, setReconciled] = useState(task.data.reconciles_to_line12 === true);
+  const field = controlClassName('mt-1 w-full min-w-0');
   return (
-    <>
+    <fieldset className="grid min-w-0 gap-3" disabled={disabled}>
       <label className="text-xs font-semibold text-neutral-600">
-        Q4 filing due date
-        <input type="date" className={controlClassName('mt-1 w-full min-w-0')} value={dueDate} disabled={disabled}
-          onChange={(event) => setDueDate(event.target.value)} />
+        Reviewed final line 12 ($)
+        <input inputMode="decimal" maxLength={13} className={field} value={line12}
+          onChange={(event) => { setLine12(event.target.value); setReconciled(false); }} />
       </label>
-      <label className="text-xs font-semibold text-neutral-600">
-        Signed worksheet reference and reconciliation notes
-        <textarea className={controlClassName('mt-1 w-full min-w-0')} value={notes} rows={3} disabled={disabled}
-          onChange={(event) => setNotes(event.target.value)} />
-      </label>
-      <p className="text-xs text-neutral-600">
-        Retain the signed worksheet for lines 8, 9 and 11. Reconcile line 13 to EFTPS receipts and applied credits, then verify line 14.
-        Retain the line 12 and liability tie-out and document any holiday date adjustment here.
-      </p>
-      <Button variant="outline" disabled={disabled || !dueDate || (notes === (task.notes ?? '') && dueDate === task.due_date)}
-        onClick={() => onSave({ notes, due_date: dueDate, ...(task.status === 'ready_to_file' ? { status: 'needs_review' } : {}) })}>
-        Save worksheet notes and date
+      {q4 && <>
+        <label className="text-xs font-semibold text-neutral-600">
+          Signed worksheet reference
+          <input className={field} maxLength={500} value={reference}
+            onChange={(event) => { setReference(event.target.value); setReconciled(false); }} />
+        </label>
+        <label className="text-xs font-semibold text-neutral-600">
+          Line 13 deposits ($)
+          <input inputMode="decimal" maxLength={13} className={field} value={line13}
+            onChange={(event) => { setLine13(event.target.value); setReconciled(false); }} />
+        </label>
+        <label className="flex items-start gap-2 text-xs font-semibold text-neutral-600">
+          <input type="checkbox" checked={reconciled} onChange={(event) => setReconciled(event.target.checked)} />
+          The signed worksheet reconciles the applicable liability schedule to final line 12.
+        </label>
+        <label className="text-xs font-semibold text-neutral-600">
+          Q4 filing due date
+          <input type="date" className={field} value={dueDate} onChange={(event) => setDueDate(event.target.value)} />
+        </label>
+        <label className="text-xs font-semibold text-neutral-600">
+          Filing notes
+          <textarea className={field} value={notes} rows={3} onChange={(event) => setNotes(event.target.value)} />
+        </label>
+        <p className="text-xs text-neutral-600">
+          Retain the signed worksheet for lines 8, 9 and 11. Reconcile line 13 to EFTPS receipts and applied credits, then verify line 14.
+        </p>
+      </>}
+      <Button variant="outline" disabled={q4 && !dueDate} onClick={() => onSave({
+        ...(q4 ? { notes, due_date: dueDate } : {}),
+        data: {
+          final_line12: line12.trim(),
+          ...(q4 ? { worksheet_reference: reference.trim(), line13_deposits: line13.trim(), reconciles_to_line12: reconciled } : {}),
+        },
+        ...(task.status === 'ready_to_file' ? { status: 'needs_review' } : {}),
+      })}>
+        {q4 ? 'Save worksheet and date' : 'Save final line 12'}
       </Button>
-    </>
+    </fieldset>
   );
 }
 

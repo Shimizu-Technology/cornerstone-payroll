@@ -82,4 +82,38 @@ RSpec.describe FederalDepositScheduleResolver do
     liabilities = { Date.new(2026, 10, 1) => 50_000, Date.new(2026, 10, 2) => 50_000 }
     expect(resolve(current: record, line12: 2_499, liabilities: liabilities)).to include(line16_box: 3, next_day_trigger_on: "2026-10-02")
   end
+
+  it "leaves unconfirmed small quarters blank even if an unconfirmed trigger was entered" do
+    date = Date.new(2026, 10, 1)
+    pending = create(:federal_deposit_schedule_determination, company: company,
+      next_day_trigger_on: date, next_day_trigger_source: "Synthetic evidence")
+    expect(resolve(current: pending, line12: 2_000)).to include(confirmed: false, line16_box: nil, next_day_trigger_on: "2026-10-01")
+    expect(resolve(current: pending, line12: 2_000, liabilities: { date => 100_000 })).to include(confirmed: false, line16_box: 3)
+  end
+
+  it "uses a sourced prior-year trigger with no prior determination" do
+    current = create(:federal_deposit_schedule_determination, :reviewed, company: company,
+      prior_year_trigger_on: Date.new(2025, 12, 30), prior_year_no_trigger: false)
+    expect(resolve(current: current, line12: 3_000)).to include(confirmed: true, suggested_schedule: "semiweekly", line16_box: 3)
+  end
+
+  it "scans a previous-year carry-forward on semiweekly periods" do
+    previous = create(:federal_deposit_schedule_determination, :reviewed, company: company,
+      prior_year_trigger_on: Date.new(2025, 12, 30), prior_year_no_trigger: false)
+    current = create(:federal_deposit_schedule_determination, :reviewed, company: company, tax_year: 2027)
+    range = Date.new(2027, 1, 1)..Date.new(2027, 3, 31)
+    separated = { Date.new(2026, 10, 1) => 50_000, Date.new(2026, 10, 3) => 50_000 }
+    expect(resolve(current: current, previous: previous, previous_liabilities: separated, line12: 3_000, range: range))
+      .to include(line16_box: 2)
+    same_period = { Date.new(2026, 10, 1) => 50_000, Date.new(2026, 10, 2) => 50_000 }
+    expect(resolve(current: current, previous: previous, previous_liabilities: same_period, line12: 3_000, range: range))
+      .to include(line16_box: 3)
+  end
+
+  it "flags a negative recorded day that could mask a next-day obligation" do
+    record = create(:federal_deposit_schedule_determination, :reviewed, company: company)
+    liabilities = { Date.new(2026, 10, 1) => 60_000, Date.new(2026, 10, 2) => -20_000, Date.new(2026, 10, 3) => 40_000 }
+    expect(resolve(current: record, line12: 80_000, liabilities: liabilities))
+      .to include(line16_box: nil, negative_deposit_period_needs_review: true)
+  end
 end

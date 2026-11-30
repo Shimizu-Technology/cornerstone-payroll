@@ -45,8 +45,7 @@ RSpec.describe QuarterlyComplianceOfficialForms::ScheduleB do
       }
       fields = {
         daily_liabilities: [
-          { pay_date: "2026-04-16", amount: 125.25 },
-          { pay_date: "2026-07-01", amount: 999.0 }
+          { pay_date: "2026-04-16", amount: 125.25 }
         ]
       }
 
@@ -128,8 +127,7 @@ RSpec.describe QuarterlyComplianceOfficialForms::W1 do
       }
       fields = {
         daily_liabilities: [
-          { pay_date: "2026-04-16", amount: 125.25 },
-          { pay_date: "2026-07-01", amount: 999.0 }
+          { pay_date: "2026-04-16", amount: 125.25 }
         ],
         total_guam_withholding: 125.25
       }

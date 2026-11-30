@@ -297,7 +297,7 @@ module Api
           end
 
           company = Company.find(current_company_id)
-          report  = Form941GuAggregator.new(company, year, quarter, pay_period_scope: annual_report_pay_periods).generate
+          report  = QuarterlyCompliancePacketBuilder.new(company, year, quarter, pay_period_scope: annual_report_pay_periods).federal_report
           report[:official_form_template] = QuarterlyComplianceOfficialForms::Form941.template_status(year)
           report[:filing_gate] = PayrollFilingResponsibilityGate.new(
             company: company,
@@ -325,7 +325,7 @@ module Api
           end
 
           company = Company.find(current_company_id)
-          report = Form941GuAggregator.new(company, year, quarter, pay_period_scope: annual_report_pay_periods).generate
+          report = QuarterlyCompliancePacketBuilder.new(company, year, quarter, pay_period_scope: annual_report_pay_periods).federal_report
           send_spreadsheet!(
             filename: "federal_form_941_#{year}_q#{quarter}.xlsx",
             sheets: form_941_gu_sheets(report)
@@ -372,6 +372,7 @@ module Api
           override_keys = FederalDepositScheduleDetermination.override_keys(year)
           evidence = params.expect(determination: [
             :basis, :basis_source, :form_944_line9, :employer_started_on, :next_day_trigger_on, :next_day_trigger_source,
+            :prior_year_trigger_on, :prior_year_no_trigger, :prior_year_trigger_source,
             { lookback_quarters: lookback_keys.index_with { %i[line12 source] },
               prior_quarter_overrides: override_keys.index_with { %i[line12 source] } }
           ])
@@ -379,15 +380,31 @@ module Api
           determination = current_company.with_lock do
             revalidate_current_company_write_access!
             row = FederalDepositScheduleDetermination.find_or_initialize_by(company: current_company, tax_year: year)
-            confirm = params[:confirm] == true
-            row.update!(
-              evidence.to_h.merge(
-                reviewed_by: confirm ? current_user : nil, reviewed_at: confirm ? Time.current : nil
-              )
-            )
+            row.update!(evidence.to_h.merge(last_edited_by: current_user, reviewed_by: nil, reviewed_at: nil))
             row
           end
           render json: { determination: determination.staff_payload }
+        rescue ReportValidationError => e
+          render_report_argument_error(e)
+        rescue ActiveRecord::RecordInvalid => e
+          render json: { error: e.record.errors.full_messages.to_sentence }, status: :unprocessable_entity
+        end
+
+        def confirm_federal_deposit_schedule_determination
+          year = federal_determination_year
+          determination = current_company.with_lock do
+            revalidate_current_company_write_access!(capability: :manage_client_administration)
+            unless StaffRolePolicy.allowed?(current_user.reload, :manage_client_administration)
+              raise CompanyWriteAccessChanged
+            end
+
+            row = FederalDepositScheduleDetermination.find_by!(company: current_company, tax_year: year)
+            row.confirm!(reviewer: current_user, version: params[:lock_version])
+            row
+          end
+          render json: { determination: determination.staff_payload }
+        rescue ActiveRecord::RecordNotFound
+          render json: { error: "Save the deposit evidence before confirming" }, status: :not_found
         rescue ReportValidationError => e
           render_report_argument_error(e)
         rescue ActiveRecord::RecordInvalid => e
@@ -521,9 +538,19 @@ module Api
             }, status: :unprocessable_entity
           end
           updates = quarterly_compliance_task_params
+          data_updates = updates.delete(:data)&.to_h || {}
+          worksheet_keys = QuarterlyComplianceTask::FEDERAL_WORKSHEET_FIELDS
+          data_updates.except!("reviewed_preparation", "final_line16_box")
+          data_updates.except!(*worksheet_keys) unless task.task_type == "federal_941"
           task.assign_attributes(updates)
+          data = task.data.merge(data_updates)
+          if task.task_type == "federal_941" && !data_updates.key?("reconciles_to_line12") &&
+              worksheet_keys.excluding("reconciles_to_line12").any? { |key| data[key] != task.data[key] }
+            data["reconciles_to_line12"] = false
+          end
+          task.data = data
           if task.task_type == "federal_941" && task.status_in_database == "ready_to_file"
-            if requested_status.blank? && (task.will_save_change_to_notes? || task.will_save_change_to_due_date?)
+            if requested_status.blank? && (task.will_save_change_to_notes? || task.will_save_change_to_due_date? || task.will_save_change_to_data?)
               task.status = "needs_review"
             end
             task.assign_attributes(reviewed_by: nil, reviewed_at: nil) if task.status != "ready_to_file"
@@ -537,13 +564,24 @@ module Api
               }, status: :unprocessable_entity
             end
           end
-          if task.task_type.in?(%w[federal_941 schedule_b]) && task.status == "ready_to_file"
-            packet = task.quarterly_compliance_packet
-            preparation = QuarterlyCompliancePacketBuilder.new(packet.company, packet.year, packet.quarter).federal_filing_preparation
-            error = task.federal_preparation_error(preparation)
-            return render json: { error: error }, status: :unprocessable_entity if error
+          reviewing_federal = task.task_type.in?(%w[federal_941 schedule_b]) && task.status == "ready_to_file"
+          saving_worksheet = task.task_type == "federal_941" && (data_updates.keys & worksheet_keys).any?
+          if reviewing_federal || saving_worksheet
+            raise ActiveRecord::RecordInvalid.new(task) unless task.valid?
 
-            task.assign_attributes(reviewed_by: current_user, reviewed_at: Time.current)
+            packet = task.quarterly_compliance_packet
+            preparation = QuarterlyCompliancePacketBuilder.new(packet.company, packet.year, packet.quarter,
+              federal_task_data: task.task_type == "federal_941" ? task.data : nil).federal_filing_preparation
+            if reviewing_federal
+              error = task.federal_preparation_error(preparation)
+              return render json: { error: error }, status: :unprocessable_entity if error
+
+              task.assign_attributes(reviewed_by: current_user, reviewed_at: Time.current)
+              task.data = task.data.merge("reviewed_preparation" => task.federal_review_snapshot(preparation))
+            end
+            if task.task_type == "federal_941"
+              task.data = task.data.merge("final_line16_box" => preparation[:line16_box])
+            end
           end
           task.save!
           render json: { task: task.workflow_payload }
@@ -1976,7 +2014,7 @@ module Api
             raise ReportValidationError, "Form 941 line 12 must be a nonnegative dollar amount"
           end
           report_data, error_response = build_quarterly_compliance_packet_data(
-            official_form_941: form_type == "form_941", federal_line12_override: line12
+            official_form_941: form_type == "form_941", federal_line12_override: disposition == "inline" ? line12 : nil
           )
           return error_response if error_response
 
@@ -1993,12 +2031,26 @@ module Api
           end
           if disposition == "attachment" && form_type.in?(%w[form_941 schedule_b])
             preparation = report_data.dig(:federal_941, :deposit_schedule)
-            unless preparation[:confirmed] && (preparation[:line16_box] == 1 || preparation[:liability_ties_out])
-              raise ReportValidationError, "Confirm the deposit schedule and reconcile liabilities to line 12 before downloading filing output"
+            unless preparation[:confirmed] && preparation[:line16_box] &&
+                !preparation[:negative_deposit_period_needs_review] && !preparation[:prior_year_trigger_needs_review]
+              raise ReportValidationError, "Confirm the deposit schedule and review line 16 before downloading filing output"
+            end
+            stored_box = preparation[:stored_line16_box]
+            if stored_box && stored_box != preparation[:line16_box]
+              raise ReportValidationError, "Line 16 differs from the stored box. Review and save the federal task again."
+            end
+            stored_line12 = preparation[:stored_line12]
+            if line12 && (stored_line12 || preparation[:final_line12]).to_d != line12.to_d
+              raise ReportValidationError, "Save the final line 12 on the federal task before downloading"
+            end
+            if form_type == "form_941" && report_data.dig(:meta, :quarter) == 4 && !preparation[:worksheet_reconciled]
+              raise ReportValidationError, "Record the signed Q4 worksheet and its line 12 reconciliation before downloading"
             end
             if form_type == "schedule_b"
-              expected = report_data.dig(:federal_941, :report, :lines, :line12_total_after_credits).to_d
-              config.fetch(:generator).new(report: report_data, fields: fields).ensure_tied_out!(expected)
+              config.fetch(:generator).new(report: report_data, fields: fields).ensure_tied_out!(preparation[:final_line12].to_d)
+            elsif preparation[:line16_box] != 1 && !preparation[:liability_ties_out] &&
+                !(preparation[:line16_box] == 3 && preparation[:worksheet_reconciled])
+              raise ReportValidationError, "Reconcile liabilities to Form 941 line 12 before downloading"
             end
           end
           send_data config.fetch(:generator).new(report: report_data, fields: fields, demo: current_company&.demo?).generate,

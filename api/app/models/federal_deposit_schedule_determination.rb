@@ -5,10 +5,16 @@ class FederalDepositScheduleDetermination < ApplicationRecord
 
   belongs_to :company
   belongs_to :reviewed_by, class_name: "User", optional: true
+  belongs_to :last_edited_by, class_name: "User", optional: true
+
+  EVIDENCE_FIELDS = %w[
+    basis lookback_quarters form_944_line9 basis_source employer_started_on next_day_trigger_on next_day_trigger_source
+    prior_year_trigger_on prior_year_no_trigger prior_year_trigger_source prior_quarter_overrides
+  ].freeze
 
   validates :tax_year, inclusion: { in: 2001..9999 }, uniqueness: { scope: :company_id }
   validates :basis, inclusion: { in: BASES }
-  validates :basis_source, :next_day_trigger_source, length: { maximum: 500 }
+  validates :basis_source, :next_day_trigger_source, :prior_year_trigger_source, length: { maximum: 500 }
   validates :form_944_line9, numericality: { greater_than_or_equal_to: 0, less_than: 10_000_000_000 }, allow_nil: true
   validate :validate_evidence
 
@@ -29,11 +35,25 @@ class FederalDepositScheduleDetermination < ApplicationRecord
   end
 
   def confirmed?
-    reviewed_by_id.present? && reviewed_at.present? && schedule.present?
+    reviewed_by_id.present? && reviewed_at.present? && schedule.present? && prior_year_evidence_complete?
   end
 
   def reviewed_trigger
-    next_day_trigger_on if reviewed_by_id.present? && reviewed_at.present? && next_day_trigger_source.present?
+    next_day_trigger_on if confirmed?
+  end
+
+  def confirm!(reviewer:, version:)
+    raise ReportValidationError, "Reload the saved evidence before confirming" unless version.to_s == lock_version.to_s
+    if last_edited_by_id.blank? || last_edited_by_id == reviewer.id
+      raise ReportValidationError, "A different staff member must confirm the saved evidence"
+    end
+    raise ReportValidationError, "This determination is already confirmed" if confirmed?
+
+    assign_attributes(reviewed_by: reviewer, reviewed_at: Time.current)
+    self.confirmation_history += [
+      attributes.slice(*EVIDENCE_FIELDS, "schedule", "tax_year", "reviewed_at", "reviewed_by_id", "last_edited_by_id").as_json
+    ]
+    save!
   end
 
   def filed_line12(key)
@@ -44,10 +64,7 @@ class FederalDepositScheduleDetermination < ApplicationRecord
   end
 
   def staff_payload
-    attributes.slice(
-      "basis", "lookback_quarters", "form_944_line9", "basis_source", "employer_started_on",
-      "next_day_trigger_on", "next_day_trigger_source", "prior_quarter_overrides", "reviewed_at", "schedule"
-    ).merge(
+    attributes.slice(*EVIDENCE_FIELDS, "reviewed_at", "schedule", "lock_version").merge(
       "form_944_line9" => form_944_line9&.to_s("F"),
       "reviewed_by" => reviewed_by&.name,
       "confirmed" => confirmed?
@@ -86,6 +103,11 @@ class FederalDepositScheduleDetermination < ApplicationRecord
     self.schedule = total && (total > 50_000 ? "semiweekly" : "monthly")
   end
 
+  def prior_year_evidence_complete?
+    prior_year_trigger_source.present? &&
+      (prior_year_no_trigger ? prior_year_trigger_on.nil? : prior_year_trigger_on&.year == tax_year - 1)
+  end
+
   def validate_evidence
     return if tax_year.blank?
 
@@ -97,6 +119,18 @@ class FederalDepositScheduleDetermination < ApplicationRecord
     end
     if employer_started_on && employer_started_on.year > tax_year
       errors.add(:employer_started_on, "must be in or before the effective tax year")
+    end
+    raw_line9 = form_944_line9_before_type_cast
+    if raw_line9.present? && !(raw_line9.is_a?(Numeric) ? raw_line9.to_d == raw_line9.to_d.round(2) : raw_line9.to_s.match?(/\A\d{1,10}(?:\.\d{1,2})?\z/))
+      errors.add(:form_944_line9, "must be a dollar amount with at most two decimal places")
+    end
+    if (prior_year_trigger_on.present? || prior_year_no_trigger || prior_year_trigger_source.present? || reviewed_at.present?) &&
+        !prior_year_evidence_complete?
+      errors.add(:base, "Enter a sourced prior-year trigger date or attest that there was no prior-year next-day obligation")
+    end
+    if will_save_change_to_confirmation_history? &&
+        confirmation_history.take(Array(confirmation_history_in_database).length) != Array(confirmation_history_in_database)
+      errors.add(:confirmation_history, "is append-only")
     end
     if reviewed_at.present? && schedule.blank?
       errors.add(:base, "Complete the lookback evidence before confirming the schedule")

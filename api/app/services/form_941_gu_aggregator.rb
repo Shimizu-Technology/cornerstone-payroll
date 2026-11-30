@@ -332,9 +332,15 @@ class Form941GuAggregator
     rounding_bound = records.length.to_d * "0.015".to_d + "0.02".to_d
     unexplained = difference.abs > rounding_bound
     suggestion = unexplained || difference.zero? ? nil : difference.to_f
-    recorded_employer = sum(records, :employer_social_security_tax).to_d + sum(records, :employer_medicare_tax).to_d
+    employer_ss = sum(records, :employer_social_security_tax).to_d
+    employer_medicare = sum(records, :employer_medicare_tax).to_d
+    recorded_employer = employer_ss + employer_medicare
     recorded_liability = recorded + recorded_employer
     residual = (recorded_liability - line6.to_d - suggestion.to_d).round(2, BigDecimal::ROUND_HALF_UP)
+    employer_component_bound = records.length.to_d * "0.005".to_d + "0.02".to_d
+    employer_rounding = !unexplained && residual.abs <= rounding_bound &&
+      (employer_ss - expected_ss).abs <= employer_component_bound &&
+      (employer_medicare - expected_medicare).abs <= employer_component_bound
 
     {
       method: "employee_withholding_vs_quarter_statutory_share",
@@ -349,6 +355,7 @@ class Form941GuAggregator
       recorded_employer_total: recorded_employer.round(2, BigDecimal::ROUND_HALF_UP).to_f,
       recorded_total_liability: recorded_liability.round(2, BigDecimal::ROUND_HALF_UP).to_f,
       recorded_liability_residual: residual.to_f,
+      employer_rounding_residual: employer_rounding ? -residual.to_f : nil,
       requires_review: unexplained || !residual.zero?,
       explanation: unexplained ?
         "The employee difference is not explained by ordinary cents rounding. Review source records and adjustments; no automatic line 7 amount is supplied." :

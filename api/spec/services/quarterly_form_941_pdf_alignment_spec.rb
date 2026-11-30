@@ -115,7 +115,7 @@ RSpec.describe QuarterlyComplianceOfficialForms::Form941 do
 
   it "marks exactly one line 16 box even when line 12 is small or legacy flags disagree" do
     boxes = described_class::PAGE2.values_at(:under_2500, :monthly, :semiweekly)
-    (1..3).each do |box|
+    [ nil, 1, 2, 3 ].each do |box|
       report[:federal_941][:deposit_schedule] = { line16_box: box, schedule_b_required: true, monthly_liabilities: [] }
       page = PDF::Reader.new(StringIO.new(described_class.new(report: report).generate)).pages.second
       expect(boxes.map { |rect| text_in_field(page, rect) }).to eq(

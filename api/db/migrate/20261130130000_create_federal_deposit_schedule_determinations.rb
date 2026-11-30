@@ -15,6 +15,12 @@ class CreateFederalDepositScheduleDeterminations < ActiveRecord::Migration[8.1]
       t.string :schedule
       t.date :next_day_trigger_on
       t.text :next_day_trigger_source
+      t.date :prior_year_trigger_on
+      t.boolean :prior_year_no_trigger, null: false, default: false
+      t.text :prior_year_trigger_source
+      t.references :last_edited_by, foreign_key: { to_table: :users, on_delete: :nullify }
+      t.jsonb :confirmation_history, null: false, default: []
+      t.integer :lock_version, null: false, default: 0
       t.jsonb :prior_quarter_overrides, null: false, default: {}
       t.references :reviewed_by, foreign_key: { to_table: :users, on_delete: :nullify }
       t.datetime :reviewed_at

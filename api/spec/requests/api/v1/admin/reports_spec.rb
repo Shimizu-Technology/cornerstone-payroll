@@ -506,31 +506,80 @@ RSpec.describe "Api::V1::Admin::Reports", type: :request do
   describe "federal deposit schedule evidence" do
     let(:endpoint) { "/api/v1/admin/reports/federal_deposit_schedule_determination" }
 
-    it "saves filed amounts and stamps the authorized reviewer when confirming" do
-      evidence = build(:federal_deposit_schedule_determination, company: company).lookback_quarters
-      put endpoint, params: { year: 2026, confirm: true, determination: {
-        basis: "filed_941", lookback_quarters: evidence,
+    let(:evidence) do
+      {
+        basis: "filed_941",
+        lookback_quarters: build(:federal_deposit_schedule_determination, company: company).lookback_quarters,
+        prior_year_no_trigger: true, prior_year_trigger_source: "Synthetic deposit register",
         prior_quarter_overrides: { "2026_q3" => { "line12" => "2499.99", "source" => "Synthetic filed Q3 return" } }
-      } }, as: :json
-
-      expect(response).to have_http_status(:ok)
-      expect(response.parsed_body.fetch("determination")).to include(
-        "confirmed" => true, "schedule" => "monthly", "lookback_quarters" => evidence, "reviewed_by" => admin_user.name
-      )
-      get endpoint, params: { year: 2026 }
-      expect(response.parsed_body.dig("determination", "prior_quarter_overrides", "2026_q3", "line12")).to eq("2499.99")
+      }
     end
 
-    it "rejects incomplete confirmation and leaves the prior draft available for editing" do
-      draft = { year: 2026, determination: { basis: "filed_941", lookback_quarters: {
-        "2024_q3" => { "line12" => "0", "source" => "Synthetic filed return" }
-      } } }
-      put endpoint, params: draft, as: :json
+    def act_as(user)
+      allow_any_instance_of(Api::V1::Admin::ReportsController).to receive(:current_user).and_return(user)
+    end
+
+    it "separates editing and confirmation and retains each confirmed snapshot" do
+      put endpoint, params: { year: 2026, confirm: true, determination: evidence }, as: :json
       expect(response).to have_http_status(:ok)
-      put endpoint, params: draft.merge(confirm: true), as: :json
+      expect(response.parsed_body.dig("determination", "confirmed")).to be(false)
+      version = response.parsed_body.dig("determination", "lock_version")
+      post "#{endpoint}/confirm", params: { year: 2026, lock_version: version }, as: :json
       expect(response).to have_http_status(:unprocessable_content)
+      expect(response.parsed_body.fetch("error")).to include("different staff member")
+
+      reviewer = create(:user, company: company, organization: company.organization, role: "manager")
+      act_as(reviewer)
+      post "#{endpoint}/confirm", params: { year: 2026, lock_version: version + 1 }, as: :json
+      expect(response).to have_http_status(:unprocessable_content)
+      post "#{endpoint}/confirm", params: { year: 2026, lock_version: version }, as: :json
+      expect(response).to have_http_status(:ok)
+      expect(response.parsed_body.fetch("determination")).to include(
+        "confirmed" => true, "schedule" => "monthly", "reviewed_by" => reviewer.name
+      )
+
+      act_as(admin_user)
+      put endpoint, params: { year: 2026, determination: evidence.merge(prior_year_trigger_source: "Revised deposit register") }, as: :json
+      version = response.parsed_body.dig("determination", "lock_version")
+      act_as(reviewer)
+      post "#{endpoint}/confirm", params: { year: 2026, lock_version: version }, as: :json
+      expect(response).to have_http_status(:ok)
+      record = FederalDepositScheduleDetermination.find_by!(company: company, tax_year: 2026)
+      expect(record.confirmation_history.pluck("prior_year_trigger_source")).to eq([ "Synthetic deposit register", "Revised deposit register" ])
+      expect(record.confirmation_history.pluck("reviewed_by_id")).to eq([ reviewer.id, reviewer.id ])
+    end
+
+    it "denies even a delegated accountant confirmation" do
+      put endpoint, params: { year: 2026, determination: evidence }, as: :json
+      version = response.parsed_body.dig("determination", "lock_version")
+      accountant = create(:user, company: company, organization: company.organization, role: "accountant")
+      create(:company_assignment, user: accountant, company: company, client_management: true, granted_by: admin_user)
+      act_as(accountant)
+
+      post "#{endpoint}/confirm", params: { year: 2026, lock_version: version }, as: :json
+      expect(response).to have_http_status(:forbidden)
+      expect(FederalDepositScheduleDetermination.find_by!(company: company, tax_year: 2026)).not_to be_confirmed
+    end
+
+    it "requires prior-year trigger evidence and preserves the draft on failure" do
+      put endpoint, params: { year: 2026, determination: evidence.except(:prior_year_no_trigger, :prior_year_trigger_source) }, as: :json
+      expect(response).to have_http_status(:ok)
+      version = response.parsed_body.dig("determination", "lock_version")
+      act_as(create(:user, company: company, organization: company.organization, role: "manager"))
+
+      post "#{endpoint}/confirm", params: { year: 2026, lock_version: version }, as: :json
+      expect(response).to have_http_status(:unprocessable_content)
+      expect(response.parsed_body.fetch("error")).to include("prior-year trigger date")
       get endpoint, params: { year: 2026 }
-      expect(response.parsed_body.fetch("determination")).to include("confirmed" => false, "schedule" => nil)
+      expect(response.parsed_body.fetch("determination")).to include("confirmed" => false, "schedule" => "monthly")
+    end
+
+    it "rejects Form 944 line 9 precision beyond cents" do
+      put endpoint, params: { year: 2026, determination: evidence.merge(
+        basis: "form_944", form_944_line9: "49999.999", basis_source: "Synthetic 944", lookback_quarters: {}
+      ) }, as: :json
+      expect(response).to have_http_status(:unprocessable_content)
+      expect(response.parsed_body.fetch("error")).to include("at most two decimal places")
     end
   end
 
@@ -602,7 +651,7 @@ RSpec.describe "Api::V1::Admin::Reports", type: :request do
       expect(response).to have_http_status(:ok)
       report = response.parsed_body["report"]
 
-      expect(report.dig("meta", "period_basis")).to eq("pay_date")
+      expect(report.dig("meta", "period_basis")).to eq("wage_paid_date")
       expect(report.dig("meta", "pay_periods_included")).to eq(2)
       expect(report.dig("w1", "total_guam_withholding").to_f).to eq(170.0)
       expect(report.dig("swica", "totals", "employee_count")).to eq(1)
@@ -723,17 +772,42 @@ RSpec.describe "Api::V1::Admin::Reports", type: :request do
       create(:federal_deposit_schedule_determination, :reviewed, company: company)
       patch endpoint, params: { task: { status: "ready_to_file" } }
       expect(response).to have_http_status(:unprocessable_content)
-      expect(response.parsed_body.fetch("error")).to include("signed Form 941 reconciliation worksheet")
+      expect(response.parsed_body.fetch("error")).to include("signed worksheet reference")
+
+      task.update!(notes: "Pre-existing signed worksheet note")
+      patch endpoint, params: { task: { status: "ready_to_file" } }
+      expect(response).to have_http_status(:unprocessable_content)
 
       patch endpoint, params: { task: {
-        status: "ready_to_file", due_date: "2027-02-02", notes: "Synthetic signed worksheet and verified holiday adjustment"
-      } }
+        status: "ready_to_file", due_date: "2027-02-02", notes: "Verified holiday adjustment",
+        data: { worksheet_reference: "Synthetic signed worksheet", final_line12: "0.00", line13_deposits: "0.00", reconciles_to_line12: true }
+      } }, as: :json
       expect(response).to have_http_status(:ok)
       expect(response.parsed_body.fetch("task")).to include("status" => "ready_to_file", "due_date" => "2027-02-02", "reviewed_by" => admin_user.name)
 
       patch endpoint, params: { task: { notes: "Synthetic revised worksheet reference" } }
       expect(response).to have_http_status(:ok)
       expect(response.parsed_body.fetch("task")).to include("status" => "needs_review", "reviewed_by" => nil, "reviewed_at" => nil)
+    end
+
+    it "requires a tie-out or a reconciled signed Q4 worksheet before Schedule B is ready" do
+      create(:federal_deposit_schedule_determination, :reviewed, company: company, filed_total: "60000")
+      packet = QuarterlyCompliancePacket.find_or_create_for!(company: company, year: 2026, quarter: 4)
+      federal = packet.quarterly_compliance_tasks.find_by!(task_type: "federal_941")
+      schedule_b = packet.quarterly_compliance_tasks.find_by!(task_type: "schedule_b")
+      federal.update!(notes: "Legacy note", data: { "final_line12" => "3000.00" })
+      endpoint = "/api/v1/admin/reports/quarterly_compliance_packet_task/#{schedule_b.id}"
+      patch endpoint, params: { task: { status: "ready_to_file" } }
+      expect(response).to have_http_status(:unprocessable_content)
+      expect(response.parsed_body.fetch("error")).to include("Reconcile the wage-paid liabilities")
+
+      patch "/api/v1/admin/reports/quarterly_compliance_packet_task/#{federal.id}", params: { task: { data: {
+        worksheet_reference: "Signed worksheet and reconciled daily schedule", final_line12: "3000.00",
+        line13_deposits: "3000.00", reconciles_to_line12: true
+      } } }, as: :json
+      expect(response).to have_http_status(:ok)
+      patch endpoint, params: { task: { status: "ready_to_file" } }
+      expect(response).to have_http_status(:ok)
     end
 
     it "keeps Schedule B in the preparation workflow instead of treating it as a separate filing" do
@@ -1032,6 +1106,48 @@ RSpec.describe "Api::V1::Admin::Reports", type: :request do
       expect(response.content_type).to include("application/pdf")
       expect(response.headers["Content-Disposition"]).to include("inline")
       expect(response.body.bytes.first(4)).to eq([ 0x25, 0x50, 0x44, 0x46 ])
+    end
+
+    it "uses stored final line 12 everywhere and rejects conflicting downloads" do
+      determination = create(:federal_deposit_schedule_determination, :reviewed, company: company)
+      packet = QuarterlyCompliancePacket.find_or_create_for!(company: company, year: 2026, quarter: 2)
+      task = packet.quarterly_compliance_tasks.find_by!(task_type: "federal_941")
+      expect(QuarterlyCompliancePacketBuilder.new(company, 2026, 2).federal_filing_preparation[:line16_box]).to eq(1)
+      patch "/api/v1/admin/reports/quarterly_compliance_packet_task/#{task.id}",
+        params: { task: { data: { final_line12: "3000.00" } } }, as: :json
+      expect(response).to have_http_status(:ok)
+      expect(task.reload.data["final_line16_box"]).to eq(2)
+      get "/api/v1/admin/reports/quarterly_compliance_packet_official_form_defaults",
+        params: { year: 2026, quarter: 2, form_type: "form_941" }
+      expect(response.parsed_body.dig("data", "lines", "line12_total_after_credits")).to eq(3000)
+
+      post "/api/v1/admin/reports/quarterly_compliance_packet_official_form_download",
+        params: { year: 2026, quarter: 2, form_type: "form_941", fields: { lines: { line12_total_after_credits: "2000.00" } } }
+      expect(response).to have_http_status(:unprocessable_content)
+      expect(response.parsed_body.fetch("error")).to include("Save the final line 12")
+
+      determination.update!(next_day_trigger_on: Date.new(2026, 4, 16), next_day_trigger_source: "Synthetic trigger evidence")
+      post "/api/v1/admin/reports/quarterly_compliance_packet_official_form_download",
+        params: { year: 2026, quarter: 2, form_type: "schedule_b", fields: {} }
+      expect(response).to have_http_status(:unprocessable_content)
+      expect(response.parsed_body.fetch("error")).to include("Line 16 differs from the stored box")
+    end
+
+    it "downloads an edited Schedule B that ties out even when the computed rows do not" do
+      create(:federal_deposit_schedule_determination, :reviewed, company: company,
+        next_day_trigger_on: Date.new(2026, 4, 16), next_day_trigger_source: "Synthetic reviewed trigger")
+      packet = QuarterlyCompliancePacket.find_or_create_for!(company: company, year: 2026, quarter: 2)
+      packet.quarterly_compliance_tasks.find_by!(task_type: "federal_941").update!(data: { "final_line12" => "183.61", "final_line16_box" => 3 })
+      expect(QuarterlyCompliancePacketBuilder.new(company, 2026, 2).federal_filing_preparation[:liability_ties_out]).to be(false)
+      endpoint = "/api/v1/admin/reports/quarterly_compliance_packet_official_form_download"
+      payload = { year: 2026, quarter: 2, form_type: "schedule_b" }
+      post endpoint, params: payload.merge(fields: { daily_liabilities: [ { pay_date: "2026-03-31", amount: 183.61 } ] })
+      expect(response).to have_http_status(:unprocessable_content)
+      expect(response.parsed_body.fetch("error")).to include("within the selected quarter")
+
+      post endpoint, params: payload.merge(fields: { daily_liabilities: [ { pay_date: "2026-04-16", amount: 183.61 } ] })
+      expect(response).to have_http_status(:ok)
+      expect(PDF::Reader.new(StringIO.new(response.body)).pages.first.text).to include("FOR REVIEW ONLY")
     end
 
     it "rejects oversized official form field overrides" do
