@@ -26,6 +26,17 @@ export function CompanyModules({ companyId, canManage }: { companyId: number; ca
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<{ message: string; conflict: boolean }>();
   const [saved, setSaved] = useState('');
+  const [catchUpFrom, setCatchUpFrom] = useState('');
+  const [catchUp, setCatchUp] = useState<{ date: string; employees?: number; sources?: number }>();
+
+  useEffect(() => {
+    if (!catchUpFrom || editing !== 'hr.checklists') return;
+    const controller = new AbortController();
+    void moduleSwitchesApi.previewCatchUp(companyId, catchUpFrom, controller.signal)
+      .then(data => { if (!controller.signal.aborted) setCatchUp({ date: catchUpFrom, ...data }); })
+      .catch(() => { if (!controller.signal.aborted) setCatchUp({ date: catchUpFrom }); });
+    return () => controller.abort();
+  }, [companyId, catchUpFrom, editing]);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -39,6 +50,8 @@ export function CompanyModules({ companyId, canManage }: { companyId: number; ca
 
   function reload() {
     setStatus(undefined);
+    setCatchUpFrom('');
+    setCatchUp(undefined);
     setEditing(undefined);
     setError(undefined);
     setLoadError('');
@@ -98,6 +111,7 @@ export function CompanyModules({ companyId, canManage }: { companyId: number; ca
               const readiness = item.remittance_readiness;
               const latest = item.history[0];
               const open = canManage && editing === item.key;
+              const needsCatchUpPreview = !item.on && item.key === 'hr.checklists' && Boolean(catchUpFrom);
               const blocker = item.activation_blocker || (!item.parent_on && `Turn on ${item.parent_label} first.`);
               const children = status.modules.filter(child => child.on && child.parent_label === item.label);
               return <li key={item.key} className="min-w-0 space-y-2 py-3">
@@ -114,11 +128,14 @@ export function CompanyModules({ companyId, canManage }: { companyId: number; ca
                     {item.missed_notifications > 0 && <p className="text-sm text-neutral-600">
                       Missed while on · {item.missed_notifications} skipped {item.missed_notifications === 1 ? 'notification' : 'notifications'}
                     </p>}
+                    {!!item.missed_task_sources && <p className="text-sm text-neutral-600">
+                      Missed while on · {item.missed_task_sources} unseeded checklist sources
+                    </p>}
                     {!status.practice_copy && !item.on && blocker && <p className="text-sm text-neutral-600">{blocker}</p>}
                   </div>
                   {canManage && !status.practice_copy && (item.on || !blocker) && <Button type="button" variant="outline"
                     aria-label={`Turn ${item.on ? 'off' : 'on'} ${item.label}`} aria-expanded={open} disabled={saving}
-                    onClick={() => { setEditing(open ? undefined : item.key); setError(undefined); setSaved(''); }}>
+                    onClick={() => { setEditing(open ? undefined : item.key); setError(undefined); setSaved(''); setCatchUpFrom(''); setCatchUp(undefined); }}>
                     Turn {item.on ? 'off' : 'on'}
                   </Button>}
                 </div>
@@ -162,12 +179,17 @@ export function CompanyModules({ companyId, canManage }: { companyId: number; ca
                         <Input key={key} name={key} label={label} required maxLength={500} />)}
                       {item.key === 'hr.checklists' && <Input type="date" name="catch_up_from" label="Catch-up from (optional)"
                         min={formatISO(subDays(parseISO(status.guam_today), 60), { representation: 'date' })}
-                        max={status.guam_today} helperText="Choose a date within the last 60 Guam days." />}
+                        max={status.guam_today} value={catchUpFrom} onChange={event => { setCatchUp(undefined); setCatchUpFrom(event.target.value); }} helperText="Choose a date within the last 60 Guam days." />}
                     </>}
+                    {needsCatchUpPreview && <p role="status" className="text-sm text-neutral-700">
+                      {!catchUp || catchUp.date !== catchUpFrom ? 'Checking how many checklists to add…'
+                        : catchUp.sources === undefined ? 'The preview could not be loaded. Re-enter the date to retry.'
+                          : `Adds checklists for ${catchUp.employees} employees across ${catchUp.sources} hires or status changes, including eligible events while the switch was off.`}
+                    </p>}
                     {error && <Alert tone="error" role="alert">{error.message}</Alert>}
                     {error?.conflict
                       ? <Button type="button" variant="outline" onClick={reload}>Reload modules</Button>
-                      : <Button type="submit">{saving ? 'Saving…' : `Confirm turn ${item.on ? 'off' : 'on'}`}</Button>}
+                      : <Button type="submit" disabled={needsCatchUpPreview && (catchUp?.date !== catchUpFrom || catchUp.sources === undefined)}>{saving ? 'Saving…' : `Confirm turn ${item.on ? 'off' : 'on'}`}</Button>}
                   </fieldset>
                 </form>}
                 {item.history.length > 0 && <details className="text-sm text-neutral-700">

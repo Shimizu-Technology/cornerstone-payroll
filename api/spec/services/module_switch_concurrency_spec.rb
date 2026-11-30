@@ -34,6 +34,14 @@ RSpec.describe "Module switch concurrency", :postgres_concurrency, :portal_notif
     TenantScope.as_system(reason: "Remove switch concurrency fixtures") do
       pool.with_connection do |connection|
         connection.transaction do
+          if @hr_employee
+            task_ids = EmployeeHrTask.where(employee: @hr_employee).select(:id)
+            connection.execute("ALTER TABLE employee_hr_task_events DISABLE TRIGGER employee_hr_task_events_append_only")
+            EmployeeHrTaskEvent.where(employee_hr_task_id: task_ids).delete_all
+            connection.execute("ALTER TABLE employee_hr_task_events ENABLE TRIGGER employee_hr_task_events_append_only")
+            EmployeeHrTask.where(employee: @hr_employee).delete_all
+            @hr_employee.destroy!
+          end
           PortalNotificationEvent.where(company: @company).delete_all
           PortalNotificationRecipient.where(company: @company).delete_all
           connection.execute("ALTER TABLE company_module_switches DISABLE TRIGGER company_module_switches_close_once")
@@ -114,6 +122,94 @@ RSpec.describe "Module switch concurrency", :postgres_concurrency, :portal_notif
     in_company do
       expect(PortalNotificationEvent.find(outcome(writer)).module_switch_id).to eq(@activation.id)
       expect { ModuleSwitch.with_open!(@company, key) { raise "unexpected write" } }.to raise_error(ModuleSwitch::Off)
+    end
+  ensure
+    release << true
+  end
+
+  it "commits a single onboarding task and audit event across concurrent job deliveries" do
+    @hr_employee = in_company do
+      create(:employee, company: @company, department: nil, skip_initial_compensation_history: true)
+    end
+    ready, release = Array.new(2) { Queue.new }
+    attempts = Array.new(2) do
+      thread = Thread.new do
+        ready << true
+        pop(release)
+        SeedHrTasksJob.perform_now(@company.id, @activation.id, "employee_created", @hr_employee.id)
+      end
+      @workers << thread
+      thread
+    end
+    attempts.size.times { pop(ready) }
+    attempts.size.times { release << true }
+    attempts.each { |thread| outcome(thread) }
+    in_company do
+      task = EmployeeHrTask.where(employee: @hr_employee).sole
+      expect(task.module_switch_id).to eq(@activation.id)
+      expect(task.events.pluck(:status)).to eq([ "open" ])
+    end
+  ensure
+    attempts&.size.to_i.times { release << true }
+  end
+
+  def seed_onboarding_task
+    in_company do
+      @hr_employee = create(:employee, company: @company, department: nil, skip_initial_compensation_history: true)
+      HrTaskWriter.seed!(employee: @hr_employee, task_key: "onboarding_paperwork", source_type: "employee_created",
+        source_id: @hr_employee.id, module_switch_id: @activation.id)
+    end
+  end
+
+  it "lets completion finish while switch-off waits and rejects writes after closing" do
+    task = seed_onboarding_task
+    locked, release, closing = Array.new(3) { Queue.new }
+    allow(task).to receive(:lock!).and_wrap_original do |method|
+      method.call
+      locked << pg_pid
+      pop(release)
+    end
+    writer = worker { HrTaskWriter.complete!(task: task, actor: @actor, note: "Reviewed") }
+    holder = pop(locked)
+    closer = worker { closing << pg_pid; turn_off }
+    wait_until_blocked(pop(closing), holder)
+    release << true
+
+    expect(outcome(writer).status).to eq("done")
+    expect(outcome(closer)).not_to be_open
+    in_company do
+      expect { HrTaskWriter.complete!(task: task, actor: @actor, note: "Late") }.to raise_error(ModuleSwitch::Off)
+      expect(task.events.order(:id).pluck(:status)).to eq(%w[open done])
+    end
+  ensure
+    release << true
+  end
+
+  it "serializes two completions and writes one completion event" do
+    task = seed_onboarding_task
+    locked, release, completing = Array.new(3) { Queue.new }
+    allow(task).to receive(:lock!).and_wrap_original do |method|
+      method.call
+      locked << pg_pid
+      pop(release)
+    end
+    first = worker { HrTaskWriter.complete!(task: task, actor: @actor, note: "First", lock_version: 0) }
+    holder = pop(locked)
+    second = worker do
+      copy = EmployeeHrTask.find(task.id)
+      completing << pg_pid
+      HrTaskWriter.complete!(task: copy, actor: @actor, note: "Second", lock_version: 0)
+    rescue HrTaskWriter::Conflict
+      :conflict
+    end
+    wait_until_blocked(pop(completing), holder)
+    release << true
+
+    expect(outcome(first).status).to eq("done")
+    expect(outcome(second)).to eq(:conflict)
+    in_company do
+      expect(task.reload).to have_attributes(note: "First", lock_version: 1)
+      expect(task.events.order(:id).pluck(:status)).to eq(%w[open done])
     end
   ensure
     release << true

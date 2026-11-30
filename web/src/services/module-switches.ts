@@ -29,6 +29,7 @@ export interface CompanyModule {
     generic_order_recipients: string[];
   };
   missed_notifications: number;
+  missed_task_sources?: number;
   history: ModuleChange[];
 }
 
@@ -48,6 +49,8 @@ const path = (companyId: number) => `/admin/companies/${companyId}/module_switch
 export const moduleSwitchesApi = {
   get: (companyId: number, signal?: AbortSignal) =>
     api.get<ModuleSwitchStatus>(path(companyId), undefined, { companyId, signal }),
+  previewCatchUp: (companyId: number, from: string, signal: AbortSignal) =>
+    api.get<{ employees: number; sources: number }>(path(companyId), { catch_up_from: from }, { companyId, signal }),
   update: (companyId: number, transition: Transition) =>
     api.patch<ModuleSwitchStatus>(path(companyId), transition, { companyId }),
 };

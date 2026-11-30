@@ -1,0 +1,114 @@
+# frozen_string_literal: true
+
+require "rails_helper"
+
+RSpec.describe HrTaskSources do
+  include ActiveSupport::Testing::TimeHelpers
+  include ActiveJob::TestHelper
+
+  let(:company) { create(:company) }
+  let(:actor) { create(:user, company: company) }
+  let(:key) { "hr.checklists" }
+
+  def activate(previous_id = nil, **options)
+    ModuleSwitch.turn_on!(company, key, actor: actor, expected_id: previous_id, **options)
+  end
+
+  def close(switch)
+    ModuleSwitch.turn_off!(company, key, actor: actor, expected_id: switch.id, reason: "Pause")
+  end
+
+  def run_seed(switch, source, type = "employee_created")
+    SeedHrTasksJob.perform_now(company.id, switch.id, type, source.id)
+  end
+
+  it "queues a new hire after commit and leaves the original done row on repeated delivery" do
+    switch = activate
+    worker = nil
+    assert_enqueued_jobs 1, only: SeedHrTasksJob do
+      worker = create(:employee, company: company)
+    end
+    assert_enqueued_with(job: SeedHrTasksJob, args: [ company.id, switch.id, "employee_created", worker.id ])
+    run_seed(switch, worker)
+    task = EmployeeHrTask.find_by!(employee: worker)
+    HrTaskWriter.complete!(task: task, actor: actor, note: "Fixture reviewed")
+    expect { run_seed(switch, worker) }.not_to change(EmployeeHrTaskEvent, :count)
+    expect(task.reload).to have_attributes(status: "done", module_switch_id: switch.id)
+    expect(EmployeeDocumentRequirement.where(employee: worker)).to be_empty
+  end
+
+  it "recovers only the current activation and never seeds a hire from the off gap by default" do
+    travel_to(Time.utc(2026, 11, 30, 1)) do
+      before = create(:employee, company: company, created_at: 1.minute.ago)
+      a = activate
+      travel 1.minute
+      seeded = create(:employee, company: company)
+      unseeded = create(:employee, company: company)
+      run_seed(a, seeded)
+      travel 1.minute
+      close(a)
+      travel 1.minute
+      gap = create(:employee, company: company)
+      travel 1.minute
+      b = activate(a.id)
+      travel 1.minute
+      current = create(:employee, company: company)
+
+      expect(described_class.missed_while_on(company.id)).to eq(1)
+      expect { run_seed(a, unseeded) }.not_to change(EmployeeHrTask, :count)
+      travel 1.minute
+      RepairHrTasksJob.perform_now
+      expect(EmployeeHrTask.where(company: company).pluck(:employee_id, :module_switch_id))
+        .to contain_exactly([ seeded.id, a.id ], [ current.id, b.id ])
+
+      close(b)
+      travel 1.minute
+      c = activate(b.id, catch_up_from: PayrollBusinessClock.today)
+      expect { RepairHrTasksJob.perform_now(company.id, b.id) }.not_to change(EmployeeHrTask, :count)
+      RepairHrTasksJob.perform_now(company.id, c.id)
+      expect(EmployeeHrTask.where(module_switch_id: c.id).pluck(:employee_id)).to contain_exactly(before.id, unseeded.id, gap.id)
+      expect(described_class.missed_while_on(company.id)).to eq(0)
+    end
+  end
+
+  it "seeds rehire once, skips return from inactive, and separates colliding source IDs" do
+    switch = activate
+    worker = create(:employee, company: company)
+    attributes = { employee: worker, company: company, actor: actor, event_type: "reactivated",
+                   resulting_status: "active", effective_date: PayrollBusinessClock.today, source: "operator" }
+    inactive = EmployeeStatusEvent.create!(**attributes, previous_status: "inactive", id: worker.id + 10)
+    rehire = EmployeeStatusEvent.create!(**attributes, previous_status: "terminated", id: worker.id)
+    run_seed(switch, worker)
+    run_seed(switch, inactive, "status_event")
+    2.times { run_seed(switch, rehire, "status_event") }
+    expect(EmployeeHrTask.where(employee: worker).pluck(:source_type, :source_id))
+      .to contain_exactly([ "employee_created", worker.id ], [ "status_event", worker.id ])
+  end
+
+  it "skips enqueueing and scanning practice copies that carry a copied switch" do
+    practice = create(:company, organization: company.organization, payroll_environment: "migration_rehearsal",
+      test_workspace_purpose: "sandbox", migration_source_company: company, migration_rehearsal_status: "ready")
+    switch = CompanyModuleSwitch.create!(company: practice, key: key, turned_on_at: Time.current, turned_on_by: actor)
+    assert_no_enqueued_jobs(only: SeedHrTasksJob) { create(:employee, company: practice) }
+
+    expect(HrTaskSources).not_to receive(:missing_sources).with(practice.id, anything)
+    RepairHrTasksJob.perform_now
+    RepairHrTasksJob.perform_now(practice.id, switch.id)
+  end
+
+  it "includes sources stamped exactly at the preview and repair cutoff" do
+    freeze_time do
+      activate
+      employee = create(:employee, company: company)
+      expect(described_class.preview(company.id, PayrollBusinessClock.today)).to eq(employees: 1, sources: 1)
+      RepairHrTasksJob.perform_now
+      expect(EmployeeHrTask.where(employee: employee)).to exist
+    end
+  end
+
+  it "does not fail a legitimate hire if its job cannot enqueue" do
+    activate
+    allow(SeedHrTasksJob).to receive(:perform_later).and_raise(ActiveJob::EnqueueError)
+    expect(create(:employee, company: company)).to be_persisted
+  end
+end
