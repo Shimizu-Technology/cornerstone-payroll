@@ -2,6 +2,8 @@
 
 module PaperI9Tracking
   TAG = "Paper I-9 Section 2 internal target"
+  STAFF_REVIEW = "Cornerstone must review paper I-9 dates for this earlier hire"
+  REVERIFICATION_REMOVED = "Paper I-9 reverification date removed"
   module_function
 
   def seed(span, activation)
@@ -13,13 +15,19 @@ module PaperI9Tracking
       row.form_choice = "new_form" unless span.event
     end
 
-    seed_task(span, activation, "i9_section_1", record.first_work_day, "First work day")
-    seed_task(span, activation, "i9_section_2", record.section2_target_on, TAG)
+    if span.overdue_at_creation?(3)
+      %w[i9_section_1 i9_section_2].each do |key|
+        seed_task(span, activation, key, nil, STAFF_REVIEW, owner_party: "cornerstone")
+      end
+    else
+      seed_task(span, activation, "i9_section_1", record.first_work_day, record.first_work_day && "First work day")
+      seed_task(span, activation, "i9_section_2", record.section2_target_on, record.section2_target_on && TAG)
+    end
   end
 
-  def seed_task(span, activation, key, due_on, basis)
+  def seed_task(span, activation, key, due_on, basis, **options)
     HrTaskWriter.seed!(employee: span.employee, task_key: key, source_type: span.source_type, source_id: span.source_id,
-      module_switch_id: activation.id, due_on: due_on, due_basis: due_on && basis)
+      module_switch_id: activation.id, due_on: due_on, due_basis: basis, **options)
   end
 
   def record_for(task)
@@ -37,13 +45,15 @@ module PaperI9Tracking
       common.merge(completed_on: record.section1_completed_on, completed_by_name: record.section1_completed_by_name)
     when "i9_section_2"
       prior = record.prior_i9_record || (record.employment_event_id? && previous_form(record))
-      common.merge(expected_short_employment: record.expected_short_employment, target_on: record.section2_target_on,
+      common.merge(expected_short_employment: record.expected_short_employment, target_on: task.due_on,
         completed_on: record.section2_completed_on, completed_by_name: record.section2_completed_by_name,
         supplement_b_completed_on: record.supplement_b_completed_on, reverification_due_on: record.reverification_due_on,
-        retain_until: record.retain_until, paper_location: record.paper_location, note: staff ? record.note : nil,
-        prior: prior && prior.as_json(only: %i[first_work_day section1_completed_on section2_completed_on]))
+        paper_location: record.paper_location, note: staff ? record.note : nil,
+        prior: prior && prior.as_json(only: %i[first_work_day section1_completed_on section2_completed_on]),
+        **record.retention_details)
     when "i9_reverification"
-      common.merge(reverification_due_on: record.reverification_due_on, reverified_on: record.reverified_on)
+      reverified_on = task.status == "done" ? task.completed_on : nil
+      common.merge(reverification_due_on: task.due_on, reverified_on: reverified_on)
     end
   end
 
@@ -60,10 +70,16 @@ module PaperI9Tracking
     when "i9_section_2"
       save_section_two!(record, task, input, actor, activation, staff: staff)
     when "i9_reverification"
+      raise HrTaskWriter::Invalid, "This reverification is already recorded" unless task.open?
+
       date = HrComplianceTasks.date!(input, :reverified_on, required: true)
       validate_work_date!(record, date)
+      if record.reverified_on && date <= record.reverified_on
+        raise HrTaskWriter::Invalid, "Enter a completion date after the previous reverification"
+      end
+
       record.update!(reverified_on: date)
-      finish(task, actor, "Recorded paper I-9 reverification")
+      HrTaskWriter.complete!(task: task, actor: actor, note: "Recorded paper I-9 reverification", completed_on: date)
     end
   end
 
@@ -73,21 +89,18 @@ module PaperI9Tracking
     date = HrComplianceTasks.date!(input, :completed_on, required: true)
     validate_completed_date!(date)
     record.update!(section1_completed_on: date,
-      section1_completed_by_name: HrComplianceTasks.text!(input, :completed_by_name, required: true))
+      section1_completed_by_name: HrComplianceTasks.evidence_text!(input, :completed_by_name, required: true))
     finish(task, actor, "Recorded paper I-9 Section 1")
   end
 
   def save_section_two!(record, task, input, actor, activation, staff:)
-    set_form_choice!(record, input[:form_choice], staff)
     record.first_work_day = HrComplianceTasks.date!(input, :first_work_day, required: true)
+    set_form_choice!(record, input[:form_choice], staff)
     record.employment_span_start ||= record.first_work_day
     record.expected_short_employment = input[:expected_short_employment] == true
-    record.paper_location = HrComplianceTasks.text!(input, :paper_location)
-    record.note = HrComplianceTasks.text!(input, :note, max: 500) if staff
+    record.paper_location = HrComplianceTasks.evidence_text!(input, :paper_location)
+    record.note = HrComplianceTasks.evidence_text!(input, :note, max: 500) if staff
     record.reverification_due_on = HrComplianceTasks.date!(input, :reverification_due_on)
-    if record.reverified_on? && record.will_save_change_to_reverification_due_on?
-      raise HrTaskWriter::Invalid, "The recorded reverification must stay linked to its original date"
-    end
 
     date = HrComplianceTasks.date!(input, :completed_on,
       required: record.section2_completed_on? || record.supplement_b_completed_on?)
@@ -96,7 +109,7 @@ module PaperI9Tracking
       record.supplement_b_completed_on = date if date
     elsif date
       record.section2_completed_on = date
-      record.section2_completed_by_name = HrComplianceTasks.text!(input, :completed_by_name, required: true)
+      record.section2_completed_by_name = HrComplianceTasks.evidence_text!(input, :completed_by_name, required: true)
     end
     record.save!
 
@@ -128,11 +141,18 @@ module PaperI9Tracking
         raise HrTaskWriter::Invalid, "The form choice is fixed once completion is recorded"
       end
       record.form_choice = choice
-      record.prior_i9_record = previous_form(record)
+      record.prior_i9_record = previous_form(record) if choice == "supplement_b"
+      record.prior_i9_record = nil if choice == "new_form"
     end
     raise HrTaskWriter::Invalid, "Cornerstone must choose the paper form for this rehire" unless record.form_choice
-    if record.form_choice == "supplement_b" && !record.prior_i9_record
-      raise HrTaskWriter::Invalid, "Supplement B requires a tracked prior paper I-9"
+    return unless record.form_choice == "supplement_b"
+
+    completed_on = record.prior_i9_record&.section2_completed_on
+    unless completed_on
+      raise HrTaskWriter::Invalid, "Supplement B requires a prior paper I-9 with Section 2 completed. Use a new form."
+    end
+    if [ record.employment_event.effective_date, record.first_work_day ].max > completed_on.advance(years: 3)
+      raise HrTaskWriter::Invalid, "This rehire is more than three years after the prior Section 2 completion. Use a new form."
     end
   end
 
@@ -148,19 +168,20 @@ module PaperI9Tracking
   end
 
   def update_reverification!(record, task, activation, tasks, actor)
-    existing = tasks.find_by(task_key: "i9_reverification")
-    if record.reverification_due_on
-      if existing
-        if existing.status == "cancelled" && existing.note == "Paper I-9 reverification date removed"
+    existing = tasks.where(task_key: "i9_reverification").order(id: :desc).first
+    due_on = record.reverification_due_on
+    if due_on
+      if existing&.open? || (existing&.status == "cancelled" && existing.note == REVERIFICATION_REMOVED)
+        if existing.status == "cancelled"
           HrTaskWriter.reopen!(task: existing, actor: actor, note: "Paper I-9 reverification date restored")
         end
-        existing.update!(due_on: record.reverification_due_on, due_basis: "Recorded reverification date")
-      else
-        seed_task(HrEmploymentSpan.for_task(task), activation, "i9_reverification", record.reverification_due_on,
-          "Recorded reverification date")
+        existing.update!(due_on: due_on)
+      elsif existing&.due_on != due_on
+        seed_task(HrEmploymentSpan.for_task(task), activation, "i9_reverification", due_on, "Recorded reverification date",
+          source_version: existing&.source_version.to_i + 1, owner_party: task.owner_party)
       end
     elsif existing&.open?
-      finish(existing, actor, "Paper I-9 reverification date removed", status: "cancelled")
+      finish(existing, actor, REVERIFICATION_REMOVED, status: "cancelled")
     end
   end
 

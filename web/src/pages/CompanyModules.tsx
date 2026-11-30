@@ -13,6 +13,11 @@ const guamTime = new Intl.DateTimeFormat('en-US', {
   timeZone: 'Pacific/Guam', dateStyle: 'medium', timeStyle: 'short',
 });
 const catchUpKeys = ['hr.checklists', 'hr.i9_dates', 'hr.new_hire_report'];
+const missedTaskLabels: Record<string, string> = {
+  'hr.checklists': 'unseeded checklist sources',
+  'hr.i9_dates': 'hires or rehires missing paper I-9 tasks',
+  'hr.new_hire_report': 'hires or rehires missing Guam new-hire reporting tasks',
+};
 const displayTime = (at: string) => guamTime.format(new Date(at));
 
 export function CompanyModules({ companyId, canManage }: { companyId: number; canManage: boolean }) {
@@ -122,7 +127,7 @@ export function CompanyModules({ companyId, canManage }: { companyId: number; ca
                       Missed while on · {item.missed_notifications} skipped {item.missed_notifications === 1 ? 'notification' : 'notifications'}
                     </p>}
                     {!!item.missed_task_sources && <p className="text-sm text-neutral-600">
-                      Missed while on · {item.missed_task_sources} unseeded checklist sources
+                      Missed while on · {item.missed_task_sources} {missedTaskLabels[item.key]}
                     </p>}
                     {!status.practice_copy && !item.on && blocker && <p className="text-sm text-neutral-600">{blocker}</p>}
                   </div>

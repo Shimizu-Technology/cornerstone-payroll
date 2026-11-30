@@ -5,6 +5,12 @@ module HrComplianceTasks
   CSED_KEY = "hr.new_hire_report"
   KEYS = [ I9_KEY, CSED_KEY ].freeze
   ANCHORS = { I9_KEY => "i9_section_2", CSED_KEY => "csed_new_hire_report" }.freeze
+  SSN_PATTERN = /(?<!\d)\d{3}[\s-]*\d{2}[\s-]*\d{4}(?!\d)/
+  DOCUMENT_NUMBER_PATTERN = /
+    \b(?:passport|document|alien\s+registration|uscis|i-94|driver'?s?\s+licen[cs]e)\s*
+    (?:number|no\.?|\#|:)\s*[:\#]?\s*[a-z0-9-]*\d[a-z0-9-]*
+    |\bA[\s-]?\d{7,9}\b
+  /ix
 
   module_function
 
@@ -85,5 +91,14 @@ module HrComplianceTasks
     end
 
     value.strip.presence
+  end
+
+  def evidence_text!(input, field, **options)
+    value = text!(input, field, **options)
+    if value&.match?(SSN_PATTERN) || value&.match?(DOCUMENT_NUMBER_PATTERN)
+      raise HrTaskWriter::Invalid, "Remove document numbers and Social Security numbers from the record"
+    end
+
+    value
   end
 end

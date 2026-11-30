@@ -14,16 +14,23 @@ class EmployeeI9Record < ApplicationRecord
     first_work_day && first_work_day + (expected_short_employment? ? 0 : 3)
   end
 
-  def retain_until
+  def retention_details
     root = form_choice == "supplement_b" ? prior_i9_record : self
-    original_hire = root.employment_span_start || root.first_work_day
-    return unless original_hire
-
     records = self.class.where(company_id: company_id, employee_id: employee_id, prior_i9_record_id: root.id,
       form_choice: "supplement_b").includes(:employment_event)
-    separations = [ root, *records ].filter_map do |record|
+    separations = [ root, *records ].map do |record|
       HrEmploymentSpan.new(employee, record.employment_event).separation
     end
-    [ original_hire.advance(years: 3), separations.max&.advance(years: 1) ].compact.max
+    if separations.any? { |date| date.nil? || date > PayrollBusinessClock.today }
+      return { keep_while_employed: true, retain_until: nil }
+    end
+
+    original_hire = root.first_work_day || root.employment_span_start
+    start = records.any? ? [ original_hire, root.section2_completed_on ].compact.max : original_hire
+    { keep_while_employed: false, retain_until: start && [ start.advance(years: 3), separations.max.advance(years: 1) ].max }
+  end
+
+  def retain_until
+    retention_details.fetch(:retain_until)
   end
 end

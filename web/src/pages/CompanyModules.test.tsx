@@ -40,6 +40,28 @@ describe('CompanyModules', () => {
     expect(screen.getByText(/Dec 2, 2026.*by Example Administrator/)).toBeTruthy();
   });
 
+  it.each(['Client', 'Cornerstone'])('requires selecting %s as the Guam new-hire report submitter before saving', async submitter => {
+    const report = { ...off, key: 'hr.new_hire_report', label: 'Guam new-hire reports',
+      required_checks: { submitter: 'Who submits?' }, missed_task_sources: 2 };
+    vi.mocked(moduleSwitchesApi.get).mockResolvedValue({ ...defaultStatus, modules: [report] });
+    vi.mocked(moduleSwitchesApi.update).mockResolvedValue({ ...defaultStatus, modules: [{ ...report, on: true }] });
+    const user = userEvent.setup();
+    render(<CompanyModules companyId={7} canManage />);
+    await user.click(await screen.findByRole('button', { name: 'Turn on Guam new-hire reports' }));
+    expect(screen.getByText(/2 hires or rehires missing Guam new-hire reporting tasks/)).toBeTruthy();
+    const select = screen.getByRole<HTMLSelectElement>('combobox', { name: 'Who submits?' });
+    const confirm = screen.getByRole('button', { name: 'Confirm turn on' });
+    expect(select.value).toBe('');
+    await user.click(confirm);
+    expect(moduleSwitchesApi.update).not.toHaveBeenCalled();
+    await user.selectOptions(select, submitter);
+    await user.click(confirm);
+    expect(moduleSwitchesApi.update).toHaveBeenCalledWith(7, {
+      key: report.key, on: true, expected_id: null, checks: { submitter }, catch_up_from: null,
+    });
+    expect(await screen.findByText('Guam new-hire reports turned on.')).toBeTruthy();
+  });
+
   it('asks for a reason, discloses closing open children and reloads state on a conflict', async () => {
     const child = { ...on, key: 'hr.checklists.client_view', label: 'Client checklists', parent_label: 'Staff checklists' };
     vi.mocked(moduleSwitchesApi.get)

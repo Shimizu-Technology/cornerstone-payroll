@@ -15,6 +15,11 @@ RSpec.describe CreateHrComplianceRecords do
         migration = described_class.new
         migration.suppress_messages { migration.down }
         expect(described_class::TABLES).to all(satisfy { |table| !connection.table_exists?(table) })
+        expect(connection.select_values(<<~SQL)).to be_empty
+          SELECT proname FROM pg_proc WHERE pronamespace = current_schema()::regnamespace AND proname IN (
+            'prevent_new_hire_report_submission_mutation', 'guard_new_hire_report_item_evidence', 'guard_completed_paper_i9_identity'
+          )
+        SQL
         migration.suppress_messages { migration.up }
 
         expect(DatabaseIntegrity.verify!(connection)).to be(true)

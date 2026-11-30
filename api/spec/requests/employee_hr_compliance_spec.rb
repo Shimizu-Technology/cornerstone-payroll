@@ -62,12 +62,18 @@ RSpec.describe "Employee HR compliance tracking", type: :request do
       submitted_by_name: "Sample Reporter", reference: "Sample postmark evidence")
   end
 
-  around { |example| travel_to(Time.utc(2026, 11, 1, 3)) { example.run } }
+  around do |example|
+    travel_to(Time.utc(2026, 1, 2, 3))
+    example.run
+  ensure
+    travel_back
+  end
 
   before do
-    # Load all switches before the employee to meet the timestamp cutoff.
     i9_switch
     csed_switch
+    worker
+    travel_to(Time.utc(2026, 11, 1, 3))
   end
 
   it "records paper dates and a short-employment internal target with the proper owners" do
@@ -87,7 +93,8 @@ RSpec.describe "Employee HR compliance tracking", type: :request do
       completed_on: "2025-12-31", completed_by_name: "Sample Reviewer", paper_location: "HR cabinet",
       reverification_due_on: "2026-06-01")
     expect(response).to have_http_status(:ok)
-    expect(response.parsed_body.fetch("compliance")).to include("target_on" => "2025-12-31")
+    expect(response.parsed_body.fetch("compliance")).to include("target_on" => "2025-12-31",
+      "keep_while_employed" => true, "retain_until" => nil)
     expect(EmployeeI9Record.find_by!(employee: worker)).to have_attributes(section1_completed_by_name: "Sample Worker",
       section2_completed_by_name: "Sample Reviewer", expected_short_employment: true)
     expect(task("i9_reverification").due_on).to eq(Date.new(2026, 6, 1))
@@ -106,7 +113,7 @@ RSpec.describe "Employee HR compliance tracking", type: :request do
     second = task("i9_section_2")
     save(second, first_work_day: "2025-12-29")
     expect(response.parsed_body.fetch("compliance")).to include("target_on" => "2026-01-01")
-    save(second, first_work_day: "2026-01-03")
+    save(second, first_work_day: "2026-01-03", completed_on: "2026-01-06", completed_by_name: "Sample Reviewer")
     expect(response.parsed_body.fetch("compliance")).to include("target_on" => "2026-01-06")
     expect(EmployeeHrTask.where(task_key: "i9_reverification")).not_to exist
 
@@ -116,24 +123,100 @@ RSpec.describe "Employee HR compliance tracking", type: :request do
     save(task("i9_section_2", event: rehire), form_choice: "supplement_b", first_work_day: "2026-05-01",
       completed_on: "2026-05-01")
     expect(response).to have_http_status(:ok)
+    expect(response.parsed_body.fetch("compliance")).to include("keep_while_employed" => true, "retain_until" => nil)
     expect(task("i9_section_1", event: rehire)).to have_attributes(status: "not_applicable")
-    expect(EmployeeI9Record.find_by!(employment_event_id: rehire.id).prior_i9_record).to eq(EmployeeI9Record.find_by!(employment_event_id: nil))
-    lifecycle_event("terminated", from: "active", to: "terminated", on: Date.new(2029, 6, 1))
-    expect(EmployeeI9Record.find_by!(employment_event_id: nil).retain_until).to eq(Date.new(2030, 6, 1))
+    original = EmployeeI9Record.find_by!(employment_event_id: nil)
+    supplement = EmployeeI9Record.find_by!(employment_event_id: rehire.id)
+    expect(supplement.prior_i9_record).to eq(original)
+    expect(original.retain_until).to be_nil
 
-    later = lifecycle_event("reactivated", from: "terminated", to: "active", on: Date.new(2029, 9, 1))
+    lifecycle_event("terminated", from: "active", to: "terminated", on: Date.new(2026, 6, 1))
+    expect([ original.retain_until, supplement.retain_until ]).to all(eq(Date.new(2029, 1, 6)))
+    travel_to(Time.utc(2027, 5, 1))
+    later = lifecycle_event("reactivated", from: "terminated", to: "active", on: Date.new(2027, 5, 1))
     seed(worker, source: later)
-    save(task("i9_section_2", event: later), form_choice: "new_form", first_work_day: "2029-09-01")
+    save(task("i9_section_2", event: later), form_choice: "supplement_b", first_work_day: "2027-05-01",
+      completed_on: "2027-05-01")
     expect(response).to have_http_status(:ok)
-    expect(EmployeeI9Record.find_by!(employment_event_id: later.id).retain_until).to eq(Date.new(2032, 9, 1))
-    expect(task("i9_section_1", event: later)).to be_open
+    lifecycle_event("terminated", from: "active", to: "terminated", on: Date.new(2029, 6, 1))
+    expect(original.retain_until).to be_nil
+    travel_to(Time.utc(2029, 6, 2))
+    expect([ original.retain_until, supplement.retain_until ]).to all(eq(Date.new(2030, 6, 1)))
+  end
+
+  it "uses the entered hire date on a terminated form with no Supplement B" do
+    seed
+    save(task("i9_section_2"), first_work_day: "2026-01-03", completed_on: "2026-01-06",
+      completed_by_name: "Sample Reviewer")
+    expect(response).to have_http_status(:ok)
+    lifecycle_event("terminated", from: "active", to: "terminated", on: Date.new(2026, 3, 1))
+    expect(EmployeeI9Record.sole.retain_until).to eq(Date.new(2029, 1, 3))
+  end
+
+  it "requires prior Section 2 completion and limits Supplement B to three years from it" do
+    seed
+    lifecycle_event("terminated", from: "active", to: "terminated", on: Date.new(2026, 3, 1))
+    rehire = lifecycle_event("reactivated", from: "terminated", to: "active", on: Date.new(2029, 1, 6))
+    seed(worker, source: rehire)
+    second = task("i9_section_2", event: rehire)
+    save(second, form_choice: "supplement_b", first_work_day: "2029-01-07")
+    expect(response).to have_http_status(:unprocessable_entity)
+    expect(response.parsed_body.fetch("error")).to include("with Section 2 completed", "Use a new form")
+    save(task("i9_section_2"), first_work_day: "2026-01-03", completed_on: "2026-01-06",
+      completed_by_name: "Sample Reviewer")
+    expect(response).to have_http_status(:ok)
+    save(second, form_choice: "supplement_b", first_work_day: "2029-01-07")
+    expect(response).to have_http_status(:unprocessable_entity)
+    expect(response.parsed_body.fetch("error")).to include("more than three years", "Use a new form")
+    save(second, form_choice: "supplement_b", first_work_day: "2029-01-06")
+    expect(response).to have_http_status(:ok)
+  end
+
+  it "keeps two consecutive reverifications on separate checklist tasks" do
+    seed
+    second = task("i9_section_2")
+    details = { first_work_day: "2025-12-31", completed_on: "2026-01-02", completed_by_name: "Sample Reviewer" }
+    save(second, **details, reverification_due_on: "2026-06-01")
+    expect(response).to have_http_status(:ok)
+    first_renewal = task("i9_reverification")
+    save(first_renewal, reverified_on: "2026-05-31")
+    expect(response).to have_http_status(:ok)
+    save(second, **details, reverification_due_on: "2027-06-01")
+    expect(response).to have_http_status(:ok)
+    next_renewal = EmployeeHrTask.where(employee: worker, task_key: "i9_reverification").order(:id).last
+    expect(next_renewal).to have_attributes(status: "open", due_on: Date.new(2027, 6, 1))
+    travel_to(Time.utc(2027, 6, 1))
+    save(next_renewal, reverified_on: "2027-05-30")
+    expect(response).to have_http_status(:ok)
+
+    get path("admin"), headers: headers(staff)
+    renewals = response.parsed_body.fetch("tasks").select { |row| row["task_key"] == "i9_reverification" }
+    expect(renewals).to match_array([
+      include("id" => first_renewal.id, "writable" => false, "due_on" => "2026-06-01", "compliance" => include("reverified_on" => "2026-05-31")),
+      include("id" => next_renewal.id, "writable" => false, "due_on" => "2027-06-01", "compliance" => include("reverified_on" => "2027-05-30"))
+    ])
+  end
+
+  it "rejects SSNs and document numbers in paper I-9 names, notes, and locations" do
+    seed
+    record = EmployeeI9Record.sole
+    expect { save(task("i9_section_1"), completed_on: "2026-01-02", completed_by_name: "000-00-0000") }
+      .not_to change { record.reload.section1_completed_on }
+    expect(response).to have_http_status(:unprocessable_entity)
+    %i[paper_location note completed_by_name].each do |field|
+      details = { first_work_day: "2026-01-02", completed_on: "2026-01-02", completed_by_name: "Sample Reviewer" }
+      expect { save(task("i9_section_2"), **details.merge(field => "Passport number AB000001")) }
+        .not_to change { record.reload.section2_completed_on }
+      expect(response).to have_http_status(:unprocessable_entity)
+      expect(response.body).not_to include("AB000001")
+    end
   end
 
   it "uses the earlier day, files only selected employees and keeps rejected and replacement evidence" do
     seed
     client_view!
     other_task, excluded = 2.times.map do
-      employee = create(:employee, company: company)
+      employee = create(:employee, company: company, hire_date: PayrollBusinessClock.today)
       seed(employee)
       task("csed_new_hire_report", employee: employee).tap do |record|
         save(record, action: "dates", **hire_dates)
@@ -141,11 +224,12 @@ RSpec.describe "Employee HR compliance tracking", type: :request do
       end
     end
     report = task("csed_new_hire_report")
+    excluded.reload.update!(owner_party: "cornerstone")
     save(report, action: "dates", **hire_dates)
     expect(response.parsed_body).to include("due_on" => "2026-01-20", "compliance" => include("hire_on" => "2025-12-31"))
 
     get path("client"), headers: headers(manager), params: { report_roster_for: report.id }
-    expect(response.parsed_body.fetch("roster").pluck("id")).to match_array([ other_task.id, excluded.id ])
+    expect(response.parsed_body.fetch("roster").pluck("id")).to eq([ other_task.id ])
     save(report, user: manager, audience: "client", **submission_data,
       additional_tasks: [ { id: other_task.id, lock_version: other_task.reload.lock_version } ])
     expect(response).to have_http_status(:ok)
@@ -178,12 +262,49 @@ RSpec.describe "Employee HR compliance tracking", type: :request do
     rehire = lifecycle_event("reactivated", from: "terminated", to: "active", on: Date.new(2026, 3, 1))
     seed(worker, source: rehire)
     report = task("csed_new_hire_report", event: rehire)
+    expect(report).to have_attributes(owner_party: "cornerstone", due_on: nil, due_basis: NewHireReportTracking::STAFF_REVIEW)
+    get path("admin"), headers: headers(staff)
+    row = response.parsed_body.fetch("tasks").find { |entry| entry["id"] == report.id }
+    expect(row.fetch("compliance")).to include("days_separated" => 13, "separation_estimated" => true)
     data = submission_data.merge(first_work_day: "2026-03-01", first_compensated_on: "2026-03-01", submitted_on: "2026-03-03")
     expect { save(report, **data) }.not_to change(NewHireReportSubmissionItem, :count)
     expect(response).to have_http_status(:unprocessable_entity)
     save(report, action: "not_reportable", reason: "Sample agency determination")
     expect(response).to have_http_status(:ok)
     expect(report.reload).to have_attributes(status: "not_applicable", note: "Sample agency determination")
+  end
+
+  it "sends overdue earlier hires entered in-window to Cornerstone for review" do
+    earlier = create(:employee, company: company, hire_date: PayrollBusinessClock.today - 45)
+    seed(earlier)
+    client_view!
+    compliance_tasks = EmployeeHrTask.where(employee: earlier, task_key: %w[i9_section_1 i9_section_2 csed_new_hire_report])
+    expect(compliance_tasks.count).to eq(3)
+    expect(compliance_tasks).to all(have_attributes(owner_party: "cornerstone", due_on: nil, due_basis: /earlier hire/))
+    get path("client", earlier), headers: headers(manager)
+    expect(response.parsed_body.fetch("tasks").select { |row| row["owner_party"] == "cornerstone" })
+      .to all(include("writable" => false))
+  end
+
+  it "resumes an earlier CSED attempt after same-day reactivation" do
+    seed
+    client_view!
+    report = task("csed_new_hire_report")
+    save(report, user: manager, audience: "client", **submission_data)
+    expect(response).to have_http_status(:ok)
+    ModuleSwitch.turn_off!(company, csed_switch.key, actor: staff, expected_id: csed_switch.id, reason: "Pause reporting")
+    ModuleSwitch.turn_on!(company, csed_switch.key, actor: staff, expected_id: csed_switch.id, checks: { "submitter" => "Client" })
+    get path("admin"), headers: headers(staff)
+    expect(response.parsed_body.fetch("tasks")).to include(include("id" => report.id, "writable" => true,
+      "compliance" => include("can_record_outcome" => true)))
+    save(report, action: "outcome", result: "resubmit")
+    expect(response).to have_http_status(:ok)
+    get path("client"), headers: headers(manager), params: { report_roster_for: report.id }
+    expect(response).to have_http_status(:ok)
+    save(report, user: manager, audience: "client", **submission_data.merge(submitted_on: "2026-01-06"))
+    expect(response).to have_http_status(:ok)
+    expect(response.parsed_body.dig("compliance", "attempts").pluck("result")).to eq(%w[submitted resubmit])
+    expect(report.reload.module_switch_id).to eq(csed_switch.id)
   end
 
   it "tracks a covered rehire separately and gives the configured Cornerstone owner write access" do
@@ -222,6 +343,12 @@ RSpec.describe "Employee HR compliance tracking", type: :request do
     expect(response).to have_http_status(:conflict)
     expect(report.reload).to be_open
     expect(NewHireReportSubmission.count).to eq(0)
+  end
+
+  it "redacts compliance inputs while leaving unrelated compliance keys in logs" do
+    filter = ActiveSupport::ParameterFilter.new(Rails.application.config.filter_parameters)
+    expect(filter.filter("compliance" => { "note" => "paper location" }, "quarterly_compliance_task" => "due"))
+      .to eq("compliance" => "[FILTERED]", "quarterly_compliance_task" => "due")
   end
 
   it "blocks viewers, employees, view-as writes, and wrong-company requests" do

@@ -173,7 +173,8 @@ function TaskRow({ task, staff, save, reload, loadReportRoster }: {
         <p className="text-sm text-neutral-700">{owner} · <span aria-live="polite">{statuses[task.status]}{task.completed_on && ` ${formatDate(task.completed_on)}`}</span></p>
         {task.activation_ended_on && <p className="text-sm text-neutral-600">Activation ended {inGuam.format(new Date(task.activation_ended_on))}</p>}
         {task.due_on && taskKey !== 'i9_section_2' && <p className="text-sm text-neutral-600">Due {formatDate(task.due_on)}</p>}
-        {task.due_basis && taskKey !== 'i9_section_2' && <p className="whitespace-pre-line text-sm text-neutral-600">{task.due_basis}</p>}
+        {task.due_basis && (taskKey !== 'i9_section_2' || !task.due_on) &&
+          <p className="whitespace-pre-line text-sm text-neutral-600">{task.due_basis}</p>}
         {task.note && <p className="whitespace-pre-line text-sm text-neutral-600">{task.note}</p>}
       </div>
       {canEdit && !editing && <Button type="button" variant="outline" className="min-h-11" aria-label={`Update ${task.label}`}

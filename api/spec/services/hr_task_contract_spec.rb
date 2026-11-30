@@ -25,7 +25,7 @@ RSpec.describe "C5 HR task contract" do
       [ :key, :owner_party ], [ :key, :due_on ], [ :key, :due_basis ]
     ])
     expect(HrTaskWriter.method(:complete!).parameters).to eq([
-      [ :keyreq, :task ], [ :keyreq, :actor ], [ :key, :note ], [ :key, :status ], [ :key, :lock_version ]
+      [ :keyreq, :task ], [ :keyreq, :actor ], [ :key, :note ], [ :key, :status ], [ :key, :lock_version ], [ :key, :completed_on ]
     ])
   end
 end

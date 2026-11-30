@@ -30,6 +30,12 @@ class HrEmploymentSpan
     event&.effective_date || employee.hire_date
   end
 
+  def overdue_at_creation?(target_days)
+    return false if event || !start_on
+
+    start_on + target_days < employee.created_at.in_time_zone(PayrollBusinessClock::TIME_ZONE).to_date
+  end
+
   def previous_separation
     return unless event
 

@@ -42,17 +42,17 @@ module EmployeeHrTaskActions
 
       task = tasks.where(task_key: NewHireReportTracking::TASK_KEY, status: "open").find(roster_task_id)
       active = latest[HrComplianceTasks::CSED_KEY]
-      raise ModuleSwitch::Off unless parent.open? && active&.open? && active.id == task.module_switch_id
+      raise ModuleSwitch::Off unless parent.open? && HrTaskWriter.active?(task, active)
       if Current.view_as_grant || (client_audience? && (current_user.client_viewer? || task.owner_party != "client"))
         raise ModuleSwitch::Forbidden, "You cannot record this submission"
       end
 
-      return render json: { roster: NewHireReportTracking.roster(task, staff: !client_audience?) }
+      return render json: { roster: NewHireReportTracking.roster(task, active, staff: !client_audience?) }
     end
 
     render json: {
       turned_off_at: parent.turned_off_at,
-      tasks: tasks.map { |task| task_json(task, active: latest[task.module_switch.key]&.id == task.module_switch_id && task.module_switch.open?) }
+      tasks: tasks.map { |task| task_json(task, active: parent.open? && HrTaskWriter.active?(task, latest[task.module_switch.key])) }
     }
   end
 
@@ -83,7 +83,7 @@ module EmployeeHrTaskActions
   def update_compliance!(task)
     key = HrComplianceTasks.family_for(task)
     ModuleSwitch.with_open!(current_company, key) do |switch|
-      raise ModuleSwitch::Off unless task.module_switch_id == switch.id
+      HrTaskWriter.assert_active!(task, switch)
 
       task.lock!
       raise HrTaskWriter::Conflict, "This task changed. Reload the checklist and try again." if task.lock_version != params[:lock_version]
@@ -130,6 +130,7 @@ module EmployeeHrTaskActions
         payload[:compliance] = HrComplianceTasks.handling(task).payload(task, staff: !client_audience?)
         permitted = !client_audience? || (!current_user.client_viewer? &&
           !(task.task_key == "i9_section_2" && payload.dig(:compliance, :form_choice).nil?))
+        permitted = false if task.task_key == "i9_reverification" && !task.open?
         payload[:writable] = active && payload[:compliance].present? && !Current.view_as_grant && permitted
       end
     end

@@ -24,6 +24,7 @@ export interface ComplianceDetails {
   reverification_due_on?: string | null;
   reverified_on?: string | null;
   retain_until?: string | null;
+  keep_while_employed?: boolean;
   paper_location?: string | null;
   note?: string | null;
   prior?: { first_work_day: string | null; section1_completed_on: string | null; section2_completed_on: string | null } | null;
@@ -31,6 +32,7 @@ export interface ComplianceDetails {
   previous_separation_on?: string | null;
   hire_on?: string | null;
   days_separated?: number | null;
+  separation_estimated?: boolean;
   can_record_outcome?: boolean;
   attempts?: ReportAttempt[];
 }
@@ -50,6 +52,7 @@ const grid = 'grid gap-3 sm:grid-cols-2';
 const channelLabels = { mail: 'Mail', fax: 'Fax', electronic: 'Electronic', other: 'Other' };
 const dateLabels = { mail: 'Postmark date', fax: 'Fax transmission date', electronic: 'Electronic transmission date', other: 'Submission evidence date' };
 const outcomes = { submitted: 'Submitted', accepted: 'Accepted', rejected: 'Rejected', resubmit: 'Resubmit' };
+const evidenceHint = "Don't record document numbers or SSNs";
 
 function DateField({ label, name, value, required }: { label: string; name: string; value?: string | null; required?: boolean }) {
   return <label className="block min-w-0 text-sm font-medium">{label}
@@ -66,7 +69,7 @@ function TextField({ label, name, value, required, max = 160 }: { label: string;
 export function ComplianceSummary({ taskKey, details }: { taskKey: string; details: ComplianceDetails }) {
   if (taskKey === csedKey) return <div className="space-y-2 text-sm text-neutral-700">
     {details.rehire && <p>Rehire{details.previous_separation_on && ` · Prior separation ${formatDate(details.previous_separation_on)}`}
-      {details.days_separated != null && ` · ${details.days_separated} days separated`}</p>}
+      {details.days_separated != null && ` · ${details.separation_estimated ? 'Estimated ' : ''}${details.days_separated} days separated`}</p>}
     {details.hire_on ? <p>Reporting hire date {formatDate(details.hire_on)}</p> : <p>Enter both hire dates to calculate the 20-day reporting target.</p>}
     {!!details.attempts?.length && <ul className="space-y-2 rounded-md bg-neutral-50 p-3">
       {details.attempts.map(attempt => <li key={attempt.id} className="break-words">
@@ -90,6 +93,7 @@ export function ComplianceSummary({ taskKey, details }: { taskKey: string; detai
       {details.prior.section1_completed_on && ` · Section 1 ${formatDate(details.prior.section1_completed_on)}`}
       {details.prior.section2_completed_on && ` · Section 2 ${formatDate(details.prior.section2_completed_on)}`}</p>}
     {details.retain_until && <p>Keep the paper form through at least {formatDate(details.retain_until)}.</p>}
+    {details.keep_while_employed && <p>Keep while employed; then the later of 3 years after hire or 1 year after termination</p>}
     {details.paper_location && <p className="break-words">Paper location {details.paper_location}</p>}
     {details.note && <p className="whitespace-pre-line break-words">{details.note}</p>}
   </div>;
@@ -112,6 +116,7 @@ export function ComplianceFields({ taskId, taskKey, details, staff, open, action
   if (taskKey === 'i9_section_1') return <div className={grid}>
     <DateField label="Section 1 completed on" name="completed_on" value={details.completed_on} required />
     <TextField label="Completed by" name="completed_by_name" value={details.completed_by_name} required />
+    <p className="text-sm text-neutral-700">{evidenceHint}</p>
   </div>;
   return <SectionTwoFields details={details} staff={staff} />;
 }
@@ -127,12 +132,14 @@ function SectionTwoFields({ details, staff }: { details: ComplianceDetails; staf
       <select className={control} name="form_choice" value={choice} onChange={event => setChoice(event.target.value)} required>
         <option value="">Choose form</option>
         <option value="new_form">New paper I-9</option>
-        <option value="supplement_b" disabled={!details.prior}>Supplement B on the prior form</option>
+        <option value="supplement_b" disabled={!details.prior?.section2_completed_on}>Supplement B on the prior form</option>
       </select>
     </label>}
+    {staff && details.rehire && !details.prior?.section2_completed_on &&
+      <p className="text-sm text-neutral-700">Use a new paper I-9 if the prior form has no recorded Section 2 completion.</p>}
     <div className={grid}>
       <DateField label="First work day" name="first_work_day" value={details.first_work_day} required />
-      <DateField label="Reverification due on (if applicable)" name="reverification_due_on" value={details.reverification_due_on} />
+      <DateField label="Next reverification due on (if applicable)" name="reverification_due_on" value={details.reverification_due_on} />
     </div>
     {!supplement && <label className="flex min-h-11 items-center gap-2 text-sm">
       <input type="checkbox" name="expected_short_employment" defaultChecked={details.expected_short_employment} />
@@ -146,6 +153,7 @@ function SectionTwoFields({ details, staff }: { details: ComplianceDetails; staf
       <TextField label="Paper location (optional)" name="paper_location" value={details.paper_location} />
       {staff && <TextField label="Staff note (optional)" name="note" value={details.note} max={500} />}
     </div>
+    <p className="text-sm text-neutral-700">{evidenceHint}</p>
   </>;
 }
 

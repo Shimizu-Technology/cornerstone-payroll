@@ -7,7 +7,8 @@ const employee = {
 const taskDefaults = { lifecycle_kind: 'onboarding', status: 'open', writable: true, owner_party: 'client', lock_version: 0 };
 const paperTask = {
   ...taskDefaults, id: 1, task_key: 'i9_section_2', label: 'Record paper I-9 Section 2',
-  compliance: { first_work_day: '2026-01-03', target_on: '2026-01-06', rehire: false, expected_short_employment: false },
+  compliance: { first_work_day: '2026-01-03', target_on: '2026-01-06', rehire: false, expected_short_employment: false,
+    keep_while_employed: true, retain_until: null },
 };
 const reportTask = {
   ...taskDefaults, id: 2, task_key: 'csed_new_hire_report', label: 'Record Guam new-hire report',
@@ -68,9 +69,11 @@ for (const [width, staff] of [[390, false], [1280, true]] as const) {
     const requests = await mockEmployee(page, staff);
     await page.goto(`/companies/1/employees/31/${staff ? 'pay-setup' : 'overview'}`);
     await expect(page.getByText('Section 2 internal target Jan 6, 2026')).toBeVisible();
+    await expect(page.getByText('Keep while employed; then the later of 3 years after hire or 1 year after termination')).toBeVisible();
 
     await page.getByRole('button', { name: 'Update Record paper I-9 Section 2' }).click();
     const i9 = page.getByRole('form', { name: 'Record paper I-9 Section 2' });
+    await expect(i9.getByText("Don't record document numbers or SSNs")).toBeVisible();
     await expect(i9.getByLabel('First work day')).toHaveCSS('font-size', '16px');
     await expect(i9.locator('input[type=file]')).toHaveCount(0);
     await i9.getByLabel('Employment is expected to last fewer than three business days').check();
@@ -90,7 +93,7 @@ for (const [width, staff] of [[390, false], [1280, true]] as const) {
     await report.getByLabel('Submitted by').fill('Synthetic Reporter');
     await report.getByLabel('Evidence reference').fill('Synthetic postmark reference');
     await report.getByLabel(/Synthetic Additional Worker/).check();
-    await expect(report.getByRole('button', { name: 'Save details' })).toHaveCSS('min-height', '44px');
+    await expect(report.getByRole('button', { name: 'Save details' })).toHaveCSS('min-height', staff ? '40px' : '44px');
     expect(await report.evaluate(form => form.scrollWidth <= form.clientWidth &&
       document.documentElement.scrollWidth <= document.documentElement.clientWidth)).toBe(true);
     await report.getByRole('button', { name: 'Save details' }).click();

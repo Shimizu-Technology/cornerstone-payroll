@@ -115,7 +115,7 @@ module Api
             guam_today: PayrollBusinessClock.today.iso8601,
             modules: histories.map do |key, rows|
               parent = ModuleSwitch::PARENTS[key]
-              missed_tasks = HrTaskSources.missed_while_on(@module_company.id, key: key) if rows.any? && hr_catch_up_keys.include?(key)
+              missed_tasks = HrTaskSources.missed_while_on(@module_company.id, key: key) if !practice && rows.any? && hr_catch_up_keys.include?(key)
               {
                 key: key, label: ModuleSwitch::LABELS.fetch(key), on: rows.first&.open? == true, latest_id: rows.first&.id,
                 parent_label: ModuleSwitch::LABELS[parent], parent_on: parent.nil? || histories.fetch(parent).first&.open? == true,

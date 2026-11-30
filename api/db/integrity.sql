@@ -1454,3 +1454,90 @@ FOR EACH ROW EXECUTE FUNCTION protect_employee_hr_task_event();
 DROP TRIGGER IF EXISTS employee_hr_task_events_no_truncate ON employee_hr_task_events;
 CREATE TRIGGER employee_hr_task_events_no_truncate BEFORE TRUNCATE ON employee_hr_task_events
 FOR EACH STATEMENT EXECUTE FUNCTION protect_employee_hr_task_event();
+
+CREATE OR REPLACE FUNCTION prevent_new_hire_report_submission_mutation()
+RETURNS trigger AS $$
+BEGIN
+  RAISE EXCEPTION 'Guam new-hire report submissions are immutable';
+END;
+$$ LANGUAGE plpgsql;
+
+DROP TRIGGER IF EXISTS new_hire_report_submissions_immutable ON new_hire_report_submissions;
+CREATE TRIGGER new_hire_report_submissions_immutable
+BEFORE UPDATE OR DELETE ON new_hire_report_submissions
+FOR EACH ROW EXECUTE FUNCTION prevent_new_hire_report_submission_mutation();
+
+DROP TRIGGER IF EXISTS new_hire_report_submissions_no_truncate ON new_hire_report_submissions;
+CREATE TRIGGER new_hire_report_submissions_no_truncate
+BEFORE TRUNCATE ON new_hire_report_submissions
+FOR EACH STATEMENT EXECUTE FUNCTION prevent_new_hire_report_submission_mutation();
+
+CREATE OR REPLACE FUNCTION guard_new_hire_report_item_evidence()
+RETURNS trigger AS $$
+BEGIN
+  IF TG_OP IN ('DELETE', 'TRUNCATE') THEN
+    RAISE EXCEPTION 'Guam new-hire report items cannot be deleted';
+  END IF;
+
+  IF TG_OP = 'INSERT' THEN
+    IF NEW.result IS NOT NULL AND NEW.result <> 'submitted' THEN
+      RAISE EXCEPTION 'A Guam new-hire report item must be submitted before recording an outcome';
+    END IF;
+    RETURN NEW;
+  END IF;
+
+  IF OLD.result IS NULL THEN
+    IF NEW.result IS NOT NULL AND NEW.result <> 'submitted' THEN
+      RAISE EXCEPTION 'A Guam new-hire report item must be submitted before recording an outcome';
+    END IF;
+    RETURN NEW;
+  END IF;
+
+  IF (NEW.id, NEW.company_id, NEW.employee_hr_task_id, NEW.employment_event_id,
+      NEW.new_hire_report_submission_id, NEW.first_work_day, NEW.first_compensated_on, NEW.created_at)
+     IS DISTINCT FROM
+     (OLD.id, OLD.company_id, OLD.employee_hr_task_id, OLD.employment_event_id,
+      OLD.new_hire_report_submission_id, OLD.first_work_day, OLD.first_compensated_on, OLD.created_at) THEN
+    RAISE EXCEPTION 'Submitted Guam new-hire report evidence is immutable';
+  END IF;
+  IF NEW.result IS DISTINCT FROM OLD.result AND
+     (OLD.result <> 'submitted' OR NEW.result IS NULL OR NEW.result NOT IN ('accepted', 'rejected', 'resubmit')) THEN
+    RAISE EXCEPTION 'A Guam new-hire report outcome can only be recorded once';
+  END IF;
+  RETURN NEW;
+END;
+$$ LANGUAGE plpgsql;
+
+DROP TRIGGER IF EXISTS new_hire_report_items_guard_evidence ON new_hire_report_submission_items;
+CREATE TRIGGER new_hire_report_items_guard_evidence
+BEFORE INSERT OR UPDATE OR DELETE ON new_hire_report_submission_items
+FOR EACH ROW EXECUTE FUNCTION guard_new_hire_report_item_evidence();
+
+DROP TRIGGER IF EXISTS new_hire_report_items_no_truncate ON new_hire_report_submission_items;
+CREATE TRIGGER new_hire_report_items_no_truncate
+BEFORE TRUNCATE ON new_hire_report_submission_items
+FOR EACH STATEMENT EXECUTE FUNCTION guard_new_hire_report_item_evidence();
+
+CREATE OR REPLACE FUNCTION guard_completed_paper_i9_identity()
+RETURNS trigger AS $$
+BEGIN
+  IF COALESCE(OLD.section1_completed_on, OLD.section2_completed_on, OLD.supplement_b_completed_on, OLD.reverified_on) IS NOT NULL
+     AND (NEW.id, NEW.company_id, NEW.employee_id, NEW.employment_event_id, NEW.prior_i9_record_id, NEW.form_choice)
+       IS DISTINCT FROM
+         (OLD.id, OLD.company_id, OLD.employee_id, OLD.employment_event_id, OLD.prior_i9_record_id, OLD.form_choice) THEN
+    RAISE EXCEPTION 'Completed paper I-9 identity cannot change';
+  END IF;
+  IF (OLD.section1_completed_on IS NOT NULL AND NEW.section1_completed_on IS NULL)
+     OR (OLD.section2_completed_on IS NOT NULL AND NEW.section2_completed_on IS NULL)
+     OR (OLD.supplement_b_completed_on IS NOT NULL AND NEW.supplement_b_completed_on IS NULL)
+     OR (OLD.reverified_on IS NOT NULL AND NEW.reverified_on IS NULL) THEN
+    RAISE EXCEPTION 'Recorded paper I-9 completion cannot be cleared';
+  END IF;
+  RETURN NEW;
+END;
+$$ LANGUAGE plpgsql;
+
+DROP TRIGGER IF EXISTS employee_i9_records_guard_completed_identity ON employee_i9_records;
+CREATE TRIGGER employee_i9_records_guard_completed_identity
+BEFORE UPDATE ON employee_i9_records
+FOR EACH ROW EXECUTE FUNCTION guard_completed_paper_i9_identity();
