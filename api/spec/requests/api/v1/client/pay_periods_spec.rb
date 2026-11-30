@@ -452,7 +452,7 @@ RSpec.describe "Api::V1::Client::PayPeriods", type: :request do
       company: company, name: "401(k) Pre-Tax", kind: "deduction", tax_treatment: "pre_tax_deduction",
       category: "retirement", reporting_group: "401k_pre_tax", amount_type: "fixed"
     )
-    insurance_def = PayrollFieldDefinition.create!(
+    insurance_def = persist_legacy_configuration(PayrollFieldDefinition,
       company: company, name: "Health Premium", kind: "deduction", tax_treatment: "pre_tax_deduction",
       category: "insurance", amount_type: "fixed"
     )
@@ -488,7 +488,7 @@ RSpec.describe "Api::V1::Client::PayPeriods", type: :request do
       [ insurance_def, "pre_tax", 25.0, "insurance", nil ],
       [ garnishment_def, "post_tax", 45.0, "garnishment", nil ]
     ].each do |definition, ded_cat, amount, sub_cat, group|
-      ded_type = DeductionType.create!(
+      ded_type = persist_legacy_configuration(DeductionType,
         company: company, name: "Payroll Field: #{definition.name}", category: ded_cat,
         sub_category: sub_cat, reporting_group: group
       )

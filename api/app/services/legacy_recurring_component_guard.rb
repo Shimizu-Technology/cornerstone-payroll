@@ -27,8 +27,12 @@ class LegacyRecurringComponentGuard
   def self.validate_reduction!(current:, proposed:, label:)
     current_counts = Array(current).map { |entry| canonical(entry) }.tally
     proposed_counts = Array(proposed).map { |entry| canonical(entry) }.tally
-    added_or_changed = proposed_counts.any? { |signature, count| count > current_counts.fetch(signature, 0) }
-    return unless added_or_changed
+    additions = proposed_counts.select { |signature, count| count > current_counts.fetch(signature, 0) }
+    return if additions.empty?
+
+    if additions.keys.any? { |signature| Section125Configuration.recurring_adjustment_covered?(JSON.parse(signature)) }
+      raise Error, Section125Configuration::MESSAGE
+    end
 
     raise Error, "New or changed #{label} must use Assigned Payroll Fields so type, effective dates, reporting, and payee behavior are explicit. Existing legacy rows may only be removed."
   end

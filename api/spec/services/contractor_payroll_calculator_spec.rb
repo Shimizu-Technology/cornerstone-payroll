@@ -154,7 +154,7 @@ RSpec.describe ContractorPayrollCalculator do
       amount_type: "fixed",
       default_amount: 25.00
     )
-    pre_tax_field = PayrollFieldDefinition.create!(
+    pre_tax_field = persist_legacy_configuration(PayrollFieldDefinition,
       company: company,
       name: "Contractor Plan Deduction",
       kind: "deduction",
@@ -164,7 +164,7 @@ RSpec.describe ContractorPayrollCalculator do
       default_amount: 10.00
     )
     EmployeePayrollField.create!(employee: employee, payroll_field_definition: post_tax_field, amount: 25.00)
-    EmployeePayrollField.create!(employee: employee, payroll_field_definition: pre_tax_field, amount: 10.00)
+    persist_legacy_configuration(EmployeePayrollField, employee: employee, company_id: company.id, payroll_field_definition: pre_tax_field, amount: 10.00)
 
     described_class.new(employee, payroll_item).calculate
 
@@ -178,7 +178,7 @@ RSpec.describe ContractorPayrollCalculator do
   end
 
   it "itemizes payroll field deductions when the field label collides with another deduction type category" do
-    DeductionType.create!(
+    persist_legacy_configuration(DeductionType,
       company: company,
       name: "Health Insurance",
       category: "pre_tax",
@@ -206,7 +206,7 @@ RSpec.describe ContractorPayrollCalculator do
   end
 
   it "uses a collision-safe payroll field deduction type name when a legacy type already owns the generated name" do
-    DeductionType.create!(
+    persist_legacy_configuration(DeductionType,
       company: company,
       name: "Payroll Field: Health Insurance (Post Tax)",
       category: "pre_tax",

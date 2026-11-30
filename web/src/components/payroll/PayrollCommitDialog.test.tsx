@@ -54,6 +54,20 @@ describe('Payroll commit confirmation', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Confirm commit' }));
     expect(state.onConfirm).toHaveBeenCalledExactlyOnceWith(12, { acknowledged_outstanding_file_request_ids: [], expected_next_check_number: 1200 });
   });
+
+  it('lists unreviewed wage warnings and leaves committing available', async () => {
+    api.get.mockResolvedValue({ pay_period: { ...period, wage_warnings: [
+      { key: 'late', code: 'late_payday', message: 'Payday is 9 days after the period ends.', review: null },
+      { key: 'rate', code: 'minimum_wage', message: 'Reviewed wage warning', review: { reason: 'Verified', owner: 'Review Admin', reviewed_at: '2026-09-16' } },
+    ] } });
+    render(<PayrollCommitDialog {...props()} />);
+    await loaded();
+
+    expect(screen.getByText('Review these warnings before committing')).toBeTruthy();
+    expect(screen.getByText('Payday is 9 days after the period ends.')).toBeTruthy();
+    expect(screen.queryByText('Reviewed wage warning')).toBeNull();
+    expect(screen.getByRole('button', { name: 'Confirm commit' })).toHaveProperty('disabled', false);
+  });
   it('cancels without confirming', async () => {
     const state = props(); render(<PayrollCommitDialog {...state} />); await loaded();
     fireEvent.click(screen.getByRole('button', { name: 'Keep reviewing' }));

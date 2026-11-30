@@ -6,6 +6,24 @@ RSpec.describe CompanyPaySchedule do
   let(:company) { create(:company) }
   let(:confirmer) { create(:user, company: company) }
 
+  it "rejects new or changed same-day AIRE paydays and permits closing an existing schedule" do
+    create(:time_tracking_source, company: company, source_type: "aire_services")
+    schedule = company.company_pay_schedules.build(
+      frequency: "weekly", period_rule: "manual", pay_date_rule: "days_after_period_end", pay_date_offset_days: 0,
+      timezone: "Pacific/Guam", source: "legacy_system_default", confirmation_status: "needs_confirmation",
+      effective_on: Date.new(2026, 1, 1)
+    )
+
+    expect(schedule.save).to be(false)
+    expect(schedule.errors[:pay_date_offset_days]).to include(described_class::AIRE_PAY_DATE_OFFSET_ERROR)
+
+    schedule.save!(validate: false)
+    expect(schedule.update(ends_on: Date.new(2026, 6, 30))).to be(true)
+    schedule.update!(pay_date_offset_days: 2)
+    expect(schedule.update(pay_date_offset_days: 0)).to be(false)
+    expect(schedule.reload.pay_date_offset_days).to eq(2)
+  end
+
   describe "scheduled_pay_date_for" do
     it "returns no scheduled date without a period end" do
       schedule = described_class.new(pay_date_rule: "days_after_period_end", pay_date_offset_days: 5)

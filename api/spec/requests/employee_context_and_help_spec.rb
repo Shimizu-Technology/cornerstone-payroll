@@ -75,7 +75,7 @@ RSpec.describe "Employee context and help", type: :request do
         confirmed_at: Time.current, notes: "Confirmed biweekly calendar")
       expect(context.fetch("next_payday")).to be_nil
 
-      schedule.update!(frequency: "semimonthly", period_rule: "semimonthly", pay_date_rule: "semimonthly_15th_and_month_end")
+      schedule.update_columns(frequency: "semimonthly", period_rule: "semimonthly", pay_date_rule: "semimonthly_15th_and_month_end")
       expect(context.fetch("next_payday")).to eq((today + 9).iso8601)
     end
 

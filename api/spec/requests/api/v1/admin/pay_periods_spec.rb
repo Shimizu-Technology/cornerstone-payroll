@@ -67,6 +67,33 @@ RSpec.describe "Api::V1::Admin::PayPeriods", type: :request do
       .to have_attributes(user_id: nil, actor_type: "kiosk", actor_id: "lobby", actor_name: "Lobby kiosk")
   end
 
+  it "records a wage review with a server-owned identity and time for the current warning only" do
+    pay_period.update!(pay_date: pay_period.end_date + 8.days)
+    url = "/api/v1/admin/pay_periods/#{pay_period.id}"
+    get url
+    warning = response.parsed_body.dig("pay_period", "wage_warnings").find { |entry| entry["code"] == "late_payday" }
+    expect(warning).to include("review" => nil)
+
+    post "#{url}/review_wage_warning", params: { warning_key: warning.fetch("key"), reason: "  " }
+    expect(response).to have_http_status(:unprocessable_entity)
+
+    expect do
+      post "#{url}/review_wage_warning", params: { warning_key: warning.fetch("key"), reason: " Confirmed delivery date ", owner: "Other" }
+      expect(response).to have_http_status(:ok)
+    end.to change { AuditLog.where(action: PayrollWageWarnings::REVIEW_ACTION).count }.by(1)
+
+    get url
+    review = response.parsed_body.dig("pay_period", "wage_warnings", 0, "review")
+    expect(review).to include("reason" => "Confirmed delivery date", "owner" => admin_user.name)
+    expect(Time.iso8601(review.fetch("reviewed_at"))).to be_within(10.seconds).of(Time.current)
+
+    pay_period.update!(pay_date: pay_period.end_date + 9.days)
+    post "#{url}/review_wage_warning", params: { warning_key: warning.fetch("key"), reason: "Old date" }
+    expect(response).to have_http_status(:conflict)
+    get url
+    expect(response.parsed_body.dig("pay_period", "wage_warnings", 0, "review")).to be_nil
+  end
+
   describe "check numbering permissions and summary" do
     it "rejects a starting number from an accountant without changing the company" do
       admin_user.update!(role: "accountant")
@@ -2426,6 +2453,21 @@ RSpec.describe "Api::V1::Admin::PayPeriods", type: :request do
         tax_rule_snapshot: { "annual_fica_context" => EmployeeYearFicaContext.new(employee: employee,
           year: pay_period.pay_date.year, excluding_pay_period_id: pay_period.id).snapshot }
       )
+    end
+
+    it "approves and commits with an unreviewed wage warning" do
+      pay_period.update!(status: "calculated", pay_date: pay_period.end_date + 8.days)
+      url = "/api/v1/admin/pay_periods/#{pay_period.id}"
+      get url
+      expect(response.parsed_body.dig("pay_period", "wage_warnings")).to include(
+        include("code" => "late_payday", "review" => nil)
+      )
+
+      post "#{url}/approve"
+      expect(response).to have_http_status(:ok)
+      post "#{url}/commit"
+      expect(response).to have_http_status(:ok)
+      expect(pay_period.reload).to be_committed
     end
 
     it "commits an approved pay period and updates YTD" do

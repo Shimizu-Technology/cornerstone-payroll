@@ -5,7 +5,8 @@ module Api
     module Admin
       class PayScheduleSettingsController < BaseController
         def show
-          render json: payload(current_schedule, current_workweek)
+          upcoming = current_company.company_pay_schedules.where(effective_on: (configuration_date + 1)..).order(:effective_on).first
+          render json: payload(current_schedule, current_workweek, upcoming: upcoming)
         end
 
         def update
@@ -33,7 +34,7 @@ module Api
             :effective_on,
             pay_schedule: [ :frequency, :period_rule, :period_start_weekday, :period_anchor_date, :pay_date_rule, :pay_date_offset_days,
                             :payroll_cutoff_days_before, :payroll_cutoff_at_minutes, :time_tracking_cutoff_rule,
-                            :time_tracking_cutoff_days, :timezone, :notes ],
+                            :time_tracking_cutoff_days, :timezone, :notes, :payday_exception_reason, :payday_exception_ends_on ],
             workweek: [ :starts_on_weekday, :starts_at_minutes, :timezone, :notes ]
           )
         end
@@ -58,10 +59,12 @@ module Api
           PayrollBusinessClock.today
         end
 
-        def payload(schedule, workweek)
+        def payload(schedule, workweek, upcoming: nil)
           {
             pay_schedule_settings: {
+              aire_connected: current_company.time_tracking_sources.active.exists?(source_type: "aire_services"),
               pay_schedule: serialize_schedule(schedule),
+              upcoming_pay_schedule: upcoming && serialize_schedule(upcoming),
               workweek: serialize_workweek(workweek)
             }
           }
@@ -81,7 +84,7 @@ module Api
             :id, :frequency, :period_rule, :period_start_weekday, :period_anchor_date, :pay_date_rule,
             :pay_date_offset_days, :payroll_cutoff_days_before, :payroll_cutoff_at_minutes,
             :time_tracking_cutoff_rule, :time_tracking_cutoff_days, :timezone, :source, :confirmation_status,
-            :confirmed_at, :effective_on, :ends_on, :notes
+            :confirmed_at, :effective_on, :ends_on, :notes, :payday_exception_reason, :payday_exception_ends_on
           ])
         end
 

@@ -545,14 +545,14 @@ RSpec.describe IssueCorrectivePaycheckService do
     end
 
     it "recomputes exclusively from committed employee, deduction, field, and tax snapshots" do
-      retirement_type = DeductionType.create!(
+      retirement_type = persist_legacy_configuration(DeductionType,
         company: company,
         name: "Historical insurance",
         category: "pre_tax",
         sub_category: "insurance"
       )
-      employee.employee_deductions.create!(
-        deduction_type: retirement_type,
+      persist_legacy_configuration(EmployeeDeduction,
+        company_id: company.id, employee: employee, deduction_type: retirement_type,
         amount: 2.5,
         is_percentage: true
       )

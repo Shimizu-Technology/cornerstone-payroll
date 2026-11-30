@@ -47,6 +47,23 @@ function mountSaved(item = savedItem) {
   return { onSaved, onOpenChange };
 }
 
+it('warns about a one-run pre-tax benefit and still permits saving it', async () => {
+  const user = userEvent.setup();
+  mountSaved({ ...savedItem, payroll_adjustments: [
+    { label: '401(k)', amount: 20, treatment: 'pre_tax_deduction', active: true },
+  ] });
+  expect(screen.queryByText(/Confirm this deduction’s tax treatment/)).toBeNull();
+
+  const label = screen.getByPlaceholderText('Label (e.g. Uniform repayment)');
+  await user.clear(label);
+  await user.type(label, 'Health insurance');
+  expect(screen.getByText(/Confirm this deduction’s tax treatment/)).toBeTruthy();
+  await user.click(screen.getByRole('button', { name: 'Save & Recalculate' }));
+  expect(mocks.update.mock.calls[0][2].payroll_adjustments).toEqual([
+    expect.objectContaining({ label: 'Health insurance', treatment: 'pre_tax_deduction' }),
+  ]);
+});
+
 it('counts retained same-rate earning entries without claiming different pay rates or changing source hours on cancel', async () => {
   const user = userEvent.setup();
   const buckets = [

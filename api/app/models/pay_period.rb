@@ -913,6 +913,9 @@ class PayPeriod < ApplicationRecord
     return unless regular_cycle? && regular_run? && start_date && end_date && pay_date
 
     schedule = company_pay_schedule
+    if schedule&.payday_exception_expired_for?(end_date)
+      errors.add(:base, "The payday exception has expired for this period. Confirm a new exception or choose a schedule of 7 days or fewer.")
+    end
     return unless schedule&.pay_date_rule == "semimonthly_15th_and_month_end"
 
     first_half = start_date.day == 1 && end_date == start_date.change(day: 15)
