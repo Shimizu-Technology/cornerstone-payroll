@@ -12,7 +12,7 @@ The rollout lead ran the owner-side read-only SQL. These results matched the exp
 | --- | --- |
 | PostgreSQL and maintenance owner | PostgreSQL 16 or newer. Owner bypasses RLS. |
 | Release migrations | 2 applied |
-| Protected tables | 154 registered, 154 present, 0 enabled, 0 forced, 0 flag mismatches, 0 without a staged policy |
+| Protected tables | 154 registered, 154 present, 0 enabled, 0 forced, 0 flag mismatches, 0 without a staged policy. Seven tables registered on Nov 27–28 bring the current count to **161**; each migration staged its policy and follows the enforcement phase. A read-only check on Nov 30 found 161 registered, 161 present, 0 enabled, 0 forced, 0 mismatched and 0 without a policy. |
 | Protected table ownership | 0 table owners that the runtime role is a member of |
 | Kill switch | `bypass_enabled=false` |
 | Login-link decision function | `SECURITY DEFINER`, stable, pinned search path, `row_security=off`, owner bypasses RLS, runtime can execute, 2 grantees, 0 unexpected ACL entries |
@@ -75,6 +75,58 @@ Zero observed violations do not establish execution of rare year-end tasks or al
 - Two initial diagnostic examples confirmed the release inventory failure and the retirement audit gap. The three regression examples in the code PR then failed on the baseline for the expected reasons. The affected suite passed 245 examples, and 146 retirement-related examples passed again after the lock-order adjustment.
 - The code PR's separate PostgreSQL 16 rehearsal ran real preview and digest-locked apply with the restricted runtime role, the guard in `raise`, and all 154 policies forced. The two selected synthetic employers received proofs and the unselected employer received none. In another forced-RLS exercise, two concurrent retirement attempts produced one organization audit and an organization lock deferred retirement to a retry.
 - The owner-side production baseline above is complete. The production runtime role checks, deployed versions, complete pay-cycle evidence, UI and provider checks remain open.
+
+## Full-size rehearsal
+
+On 2026-11-30 the runbook's flip and rollback were rehearsed on a sanitized local copy of the production database at `origin/main` `6ce64e4b2`.
+
+**Setup.** The copy ran on an isolated PostgreSQL 17 cluster with a non-superuser owner that bypasses RLS, like the production owner. Encrypted fields were replaced with dummy values under a local key. Tokens and secrets were removed, outbound keys were blank, and the copy was dropped afterwards. The runtime role came from `api/db/rls_runtime_role.sql`, and the app ran as `payroll_app`. A dump taken with `--no-privileges` lacks the runtime grants, so the copy was prepared with `rls:install`. A second, untouched restore of the same dump with only the grants applied passed the owner dry run's preflight, so the production policy definitions showed no drift.
+
+**Flip** (command time, including Rails boot):
+
+| Step | Time | Result |
+| --- | --- | --- |
+| Baseline `rls:status`, `production:readiness`, `payroll_child_companies:verify` | 1.5 s, 3.2 s, 1.5 s | `payroll_app`, `shadow`, 0/161, switch off; RLS readiness checks pass; 26 promoted tables `nulls=0 parent_fk=valid` |
+| `rls:enforce DRY_RUN=1` | 2.3 s | 161 of 161 pending, 17 batches |
+| Pilot batch (10 tables) | 2.3 s | `partial`, 10/161 |
+| Remaining 151 tables | 77.4 s | `enforced`, 161/161; about 75 s of this is the default five-second pause between batches |
+| `CloseExpiredDemoEarlyAccessJob.perform_now` as the runtime role | 4.2 s | 1 window retired with one audit |
+| `production:readiness` with `RLS_EXPECT_ENFORCED=true` | 3.0 s | runtime role, phase, login-link function and kill switch pass, with employee API and staff settings |
+
+**Rollback**, with the app running and serving requests:
+
+| Step | Time | Result |
+| --- | --- | --- |
+| Kill switch on (owner SQL) | 0.03 s | `UPDATE 1`, `t`; app requests still succeed; readiness kill-switch check fails as expected |
+| `rls:disable LOCK_WAIT=60` | 1.24 s | 161 tables disabled |
+| `rls:status` | 1.5 s | `shadow`, 0/161, no mixed flags |
+| Kill switch off (owner SQL) | 0.03 s | `UPDATE 1`, `f` |
+| Shadow `production:readiness` (guard `log`, then `raise` with `employee_web`) and child verifier | 2.7 s, 3.1 s, 1.5 s | RLS checks pass; 26/26 |
+
+The database part of the rollback took about 30 seconds, including checks. In production the three Render deploys that revert the environment take most of the time. The demo window stays retired after a rollback, so the runbook's fresh-window step applies.
+
+**Rare paths under full enforcement**, with the guard in `raise`, on a demo company unless noted:
+
+- Year End checklist edits, W-2 preflight and mark-ready.
+- W-2GU JSON, PDFs, CSV and XLSX.
+- `PostEmployeeW2GuCopiesJob` (posted 10 copies; a rerun posted none).
+- 1099-NEC preview and PDF for a company with contractors.
+- `YearEndEfileCheckJob`.
+- Bulk employee import with a synthetic file: preview, cancel and apply.
+- The AIRE event receiver with signed synthetic requests: replay, wrong secret, duplicate batch, first delivery, and the verification job.
+- Year-end release runner preview, with a full cross-company inventory.
+- Payroll calculate, approve and commit on a local-only run.
+- Check print package generation and PDF.
+- The client portal as a client manager: dashboard, documents with a test upload, messages, pay periods, and cross-company requests refused with 403.
+
+None produced an RLS marker, `MissingContextError`, `InsufficientPrivilege`, SQLSTATE `42501` or a permission error. That covers 394 API requests plus the jobs run directly.
+
+Not covered:
+
+- The Render environment sequence.
+- Lock contention from live traffic.
+- The employee API and app.
+- View As.
 
 ## Read-only production queries for the lead
 
