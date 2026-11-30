@@ -1414,37 +1414,243 @@ RSpec.describe "Track C B8-B9: Cornerstone universal workbook, merged apply path
         expect(inflated).to be < (512 * 1024) + (64 * 1024)
       end
 
-      # Repackages a workbook the way streaming writers such as LibreOffice do:
-      # general-purpose bit 3 set, zero sizes in each local header, and the
-      # real sizes in a data descriptor after the part (signed or unsigned).
-      def with_data_descriptors(bytes, signed:)
+      # The upload's parts as [name, content] pairs, in archive order.
+      def parts_of(bytes)
         parts = []
-        Zip::InputStream.open(StringIO.new(bytes)) { |input| while (entry = input.get_next_entry) do parts << [ entry.name, input.read ] end }
+        Zip::InputStream.open(StringIO.new(bytes)) { |input| while (entry = input.get_next_entry) do parts << [ entry.name, input.read.b ] end }
+        parts
+      end
+
+      # 2026-11-15 00:00:00 as a DOS date and time.
+      def dos_stamp
+        [ 0, ((2026 - 1980) << 9) | (11 << 5) | 15 ]
+      end
+
+      # Writes a zip by hand so a test can set every header field. Each part is
+      # { name:, content: } plus, optionally: method (8 DEFLATE, 0 STORED);
+      # data, the raw bytes written for it; local: and central: field overrides
+      # (flags, method, crc, csize, size); descriptor (:signed, :unsigned, or raw
+      # bytes) as streaming writers such as LibreOffice add one, with bit 3 set
+      # and zero sizes in the local header; after, bytes written after it; and
+      # offset_of, another part whose local header its central record points at.
+      def craft_zip(parts, zip64: false)
+        time, date = dos_stamp
         out = +"".b
         central = +"".b
-        parts.each do |name, content|
-          deflater = Zlib::Deflate.new(Zlib::DEFAULT_COMPRESSION, -Zlib::MAX_WBITS)
-          data = deflater.deflate(content, Zlib::FINISH).b
-          deflater.close
-          crc = Zlib.crc32(content)
+        offsets = {}
+        parts.each do |part|
+          name = part.fetch(:name).b
+          content = part.fetch(:content).b
+          method = part.fetch(:method, 8)
+          data = part[:data] || (method == 8 ? Zlib::Deflate.deflate(content, Zlib::DEFAULT_COMPRESSION).byteslice(2..-5) : content)
+          real = { flags: 0, method: method, crc: Zlib.crc32(content), csize: data.bytesize, size: content.bytesize }
+          descriptor = part[:descriptor]
+          local = real.merge(descriptor ? { flags: 0x08, crc: 0, csize: 0, size: 0 } : {}).merge(part.fetch(:local, {}))
+          record = real.merge(descriptor ? { flags: 0x08 } : {}).merge(part.fetch(:central, {}))
           offset = out.bytesize
-          out << [ 0x04034b50, 20, 0x08, 8, 0, 0, 0, 0, 0, name.bytesize, 0 ].pack("VvvvvvVVVvv") << name.b << data
-          out << (signed ? [ 0x08074b50 ].pack("V") : "".b) << [ crc, data.bytesize, content.bytesize ].pack("VVV")
-          central << [ 0x02014b50, 20, 20, 0x08, 8, 0, 0, crc, data.bytesize, content.bytesize, name.bytesize, 0, 0, 0, 0, 0, offset ].pack("VvvvvvvVVVvvvvvVV") << name.b
+          offsets[part[:name]] ||= offset
+          version = zip64 ? 45 : 20
+          local_extra = zip64 ? [ 1, 16, local[:size], local[:csize] ].pack("vvQ<Q<") : "".b
+          local_sizes = zip64 ? [ 0xFFFFFFFF, 0xFFFFFFFF ] : local.values_at(:csize, :size)
+          out << [ 0x04034b50, version, local[:flags], local[:method], time, date, local[:crc], *local_sizes, name.bytesize, local_extra.bytesize ].pack("VvvvvvVVVvv")
+          out << name << local_extra << data
+          out << case descriptor
+          when :signed then [ 0x08074b50, real[:crc], real[:csize], real[:size] ].pack("VVVV")
+          when :unsigned then [ real[:crc], real[:csize], real[:size] ].pack("VVV")
+          else descriptor.to_s.b
+          end
+          out << part.fetch(:after, "".b).b
+          header_offset = part[:offset_of] ? offsets.fetch(part[:offset_of]) : offset
+          central_extra = zip64 ? [ 1, 24, record[:size], record[:csize], header_offset ].pack("vvQ<Q<Q<") : "".b
+          central_fields = zip64 ? [ 0xFFFFFFFF, 0xFFFFFFFF ] : record.values_at(:csize, :size)
+          central << [ 0x02014b50, version, version, record[:flags], record[:method], time, date, record[:crc], *central_fields,
+            name.bytesize, central_extra.bytesize, 0, 0, 0, 0, zip64 ? 0xFFFFFFFF : header_offset ].pack("VvvvvvvVVVvvvvvVV")
+          central << name << central_extra
         end
         central_offset = out.bytesize
-        out << central << [ 0x06054b50, 0, 0, parts.size, parts.size, central.bytesize, central_offset, 0 ].pack("VvvvvVVv")
-      end
-
-      it "reads workbooks written with data descriptors, as LibreOffice saves them" do
-        expected = parse(base_xlsx)[:rows].map { |row| row[:employee_id] }
-        [ true, false ].each do |signed|
-          rows = parse(with_data_descriptors(base_xlsx, signed: signed))[:rows]
-          expect(rows.map { |row| row[:employee_id] }).to eq(expected)
+        out << central
+        if zip64
+          end_offset = out.bytesize
+          out << [ 0x06064b50, 44, 45, 45, 0, 0, parts.size, parts.size, central.bytesize, central_offset ].pack("VQ<vvVVQ<Q<Q<Q<")
+          out << [ 0x07064b50, 0, end_offset, 1 ].pack("VVQ<V")
+          out << [ 0x06054b50, 0, 0, 0xFFFF, 0xFFFF, 0xFFFFFFFF, 0xFFFFFFFF, 0 ].pack("VvvvvVVv")
+        else
+          out << [ 0x06054b50, 0, 0, parts.size, parts.size, central.bytesize, central_offset, 0 ].pack("VvvvvVVv")
         end
       end
 
-      it "refuses a part whose local header disagrees with the central directory or overruns its length" do
+      def crafted(bytes = base_xlsx, **options)
+        parts = parts_of(bytes).map { |name, content| { name: name, content: content } }
+        parts = yield(parts) if block_given?
+        craft_zip(parts, **options)
+      end
+
+      # What Roo is handed: the copy's parts by name, and whether every local
+      # header in it has bit 3 clear and agrees with its central record.
+      def watch_roo
+        seen = { parts: nil, consistent: nil }
+        allow(Roo::Excelx).to receive(:new).and_wrap_original do |original, path, *rest|
+          bytes = File.binread(path)
+          Zip::File.open(path) do |zip|
+            seen[:parts] = zip.entries.to_h { |entry| [ entry.name, entry.get_input_stream(&:read).b ] }
+            seen[:consistent] = zip.entries.all? do |entry|
+              flags, method, _, _, crc, csize, size = bytes.byteslice(entry.local_header_offset + 6, 20).unpack("vvvvVVV")
+              flags.nobits?(0x08) && [ method, crc, csize, size ] == [ entry.compression_method, entry.crc, entry.compressed_size, entry.size ]
+            end
+          end
+          original.call(path, *rest)
+        end
+        seen
+      end
+
+      def xml_parts(bytes = base_xlsx)
+        parts_of(bytes).select { |name, _| name.end_with?(".xml", ".rels") }.to_h
+      end
+
+      def expect_validated_parse(bytes, roo, parts: xml_parts)
+        expect(parse(bytes)[:rows].map { |row| row[:employee_id] }).to eq([ employee_01.id ])
+        expect(roo[:parts]).to eq(parts)
+        expect(roo[:consistent]).to be(true)
+      end
+
+      let(:invalid_workbook) { PayrollIntake::UniversalWorkbook::Parser::InvalidWorkbook }
+      let(:damaged) { PayrollIntake::UniversalWorkbook::Parser::DAMAGED_WORKBOOK }
+
+      it "reads workbooks however their zip is written: data descriptors signed or unsigned, ZIP64" do
+        roo = watch_roo
+        expect_validated_parse(crafted, roo)
+        [ :signed, :unsigned ].each do |descriptor|
+          expect_validated_parse(crafted { |parts| parts.map { |part| part.merge(descriptor: descriptor) } }, roo)
+        end
+        expect_validated_parse(crafted(zip64: true), roo)
+        expect_validated_parse(crafted(zip64: true) { |parts| parts.map { |part| part.merge(descriptor: :signed) } }, roo)
+      end
+
+      it "reads a workbook LibreOffice saved" do
+        soffice = %w[soffice libreoffice].find { |command| system("command -v #{command} > /dev/null 2>&1") }
+        skip "LibreOffice is not installed" unless soffice
+
+        Dir.mktmpdir do |dir|
+          File.binwrite(File.join(dir, "hours.xlsx"), base_xlsx)
+          out_dir = File.join(dir, "out")
+          converted = system(soffice, "-env:UserInstallation=file://#{dir}/profile", "--headless", "--convert-to", "xlsx",
+            "--outdir", out_dir, File.join(dir, "hours.xlsx"), out: File::NULL, err: File::NULL)
+          expect(converted).to be(true)
+          saved = File.binread(File.join(out_dir, "hours.xlsx"))
+          expect(saved).not_to eq(base_xlsx)
+
+          parsed = parse(saved)
+          expect(parsed[:rows].map { |row| row[:employee_id] }).to eq([ employee_01.id ])
+          expect(parsed[:metadata]).to include(company_id: company.id, period_start: period_start, period_end: period_end)
+        end
+      end
+
+      it "reads a STORED part only as far as its central record says, and refuses one whose two sizes disagree" do
+        roo = watch_roo
+        types = xml_parts.fetch("[Content_Types].xml")
+        macro_types = types.sub("</Types>", '<Default Extension="bin" ContentType="application/vnd.ms-office.vbaProject"/></Types>')
+        stored = ->(name, content, **fields) { ->(parts) { parts.map { |part| part[:name] == name ? part.merge(content: content, method: 0, **fields) : part } } }
+
+        # A macro content type hidden behind a short local header is still read.
+        hidden = crafted(&stored.call("[Content_Types].xml", macro_types, local: { csize: 10, size: 10 }))
+        expect { parse(hidden) }.to raise_error(invalid_workbook, /contains macros/)
+
+        # Compressed and uncompressed sizes that differ (RubyZip would read the other one).
+        split = crafted(&stored.call("[Content_Types].xml", macro_types, central: { csize: types.bytesize - 7 }))
+        expect { parse(split) }.to raise_error(invalid_workbook, damaged)
+
+        # A local header claiming 30 MiB is ignored; the copy has exactly the declared bytes.
+        big_local = crafted(&stored.call("[Content_Types].xml", types, local: { csize: 30 << 20, size: 30 << 20 }, after: macro_types))
+        expect_validated_parse(big_local, roo)
+
+        # Declared sizes over the limits are refused before any bytes are read.
+        over = crafted { |parts| parts + [ { name: "xl/media/big.bin", content: "x" * 100, method: 0, central: { csize: 21 << 20, size: 21 << 20 } } ] }
+        expect { parse(over) }.to raise_error(invalid_workbook, /exceeds the maximum supported uncompressed size/)
+
+        # Truncated: the CRC of the full sheet no longer matches, and a CRC that
+        # matches the shorter bytes leaves the sheet as broken XML.
+        sheet = xml_parts.fetch("xl/worksheets/sheet2.xml")
+        cut = sheet.byteslice(0, sheet.bytesize - 50)
+        expect { parse(crafted(&stored.call("xl/worksheets/sheet2.xml", sheet, central: { csize: cut.bytesize, size: cut.bytesize }))) }
+          .to raise_error(invalid_workbook, damaged)
+        expect { parse(crafted(&stored.call("xl/worksheets/sheet2.xml", cut, after: sheet.byteslice(-50, 50)))) }
+          .to raise_error(invalid_workbook, /Workbook part xl\/worksheets\/sheet2\.xml is not valid XML/)
+      end
+
+      it "ignores local headers and data descriptors that disagree with the central directory" do
+        roo = watch_roo
+        sheet = "xl/worksheets/sheet2.xml"
+        every = ->(change) { crafted { |parts| parts.map { |part| change.call(part) } } }
+        wrong = [ 0xDEADBEEF, 1, 999_999 ].pack("VVV")
+
+        variants = {
+          "bit 3 only in the local header" => every.call(->(part) { part.merge(local: { flags: 0x08, crc: 0, csize: 0, size: 0 }) }),
+          "bit 3 only in the central record" => every.call(->(part) { part.merge(central: { flags: 0x08 }) }),
+          "a descriptor without bit 3 in the central record" => every.call(->(part) { part.merge(descriptor: :signed, central: { flags: 0 }) }),
+          "a signed descriptor with the wrong values" => every.call(->(part) { part.merge(descriptor: "PK\x07\x08".b + wrong) }),
+          "an unsigned descriptor with the wrong values" => every.call(->(part) { part.merge(descriptor: wrong) }),
+          "a descriptor signature followed by junk" => every.call(->(part) { part.merge(descriptor: "PK\x07\x08junk-and-more-junk".b) }),
+          "a local header that says STORED" => every.call(->(part) { part[:name] == sheet ? part.merge(local: { method: 0 }) : part })
+        }
+        variants.each_value { |bytes| expect_validated_parse(bytes, roo) }
+      end
+
+      it "refuses duplicate part names and parts that share or overrun their bytes" do
+        expect(Roo::Excelx).not_to receive(:new)
+        sheet = "xl/worksheets/sheet2.xml"
+        content = xml_parts.fetch(sheet)
+
+        many = crafted { |parts| parts + Array.new(300) { { name: sheet, content: content } } }
+        expect { parse(many) }.to raise_error(invalid_workbook, /has 312 parts, which exceeds the maximum supported 200/)
+
+        bigger = content.sub(%r{<row r="2".*?</row>}m, (2..50_001).map { |number| %(<row r="#{number}"><c r="C#{number}"><v>1</v></c></row>) }.join)
+        twice = crafted { |parts| parts + [ { name: sheet, content: bigger } ] }
+        expect { parse(twice) }.to raise_error(invalid_workbook, damaged)
+
+        # A STORED part whose declared length runs on into the next part's header.
+        overrun = crafted do |parts|
+          longer = parts.first[:content].bytesize + 40
+          [ parts.first.merge(method: 0, central: { csize: longer, size: longer }), *parts.drop(1) ]
+        end
+        expect { parse(overrun) }.to raise_error(invalid_workbook, damaged)
+
+        # Two names whose central records point at the same bytes.
+        shared = crafted { |parts| parts + [ { name: "xl/media/copy.bin", content: parts.first[:content], offset_of: parts.first[:name] } ] }
+        expect { parse(shared) }.to raise_error(invalid_workbook, damaged)
+      end
+
+      it "counts rows in every XML part, wherever the workbook points Roo for a sheet" do
+        sheet = "xl/worksheets/sheet2.xml"
+        rows = (2..50_001).map { |number| %(<row r="#{number}"><c r="A#{number}"><v>#{employee_01.id}</v></c><c r="C#{number}"><v>1</v></c></row>) }.join
+        bigger = xml_parts.fetch(sheet).sub(%r{<row r="2".*?</row>}m, rows)
+        expect(Roo::Excelx).not_to receive(:new)
+
+        # The PAYROLL sheet moved to xl/sheet2.xml and pointed at by its relationship.
+        moved = crafted do |parts|
+          parts.map do |part|
+            case part[:name]
+            when sheet then part.merge(name: "xl/sheet2.xml", content: bigger)
+            when "xl/_rels/workbook.xml.rels" then part.merge(content: part[:content].sub('Target="worksheets/sheet2.xml"', 'Target="sheet2.xml"'))
+            else part
+            end
+          end
+        end
+        started_at = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+        expect { parse(moved) }.to raise_error(invalid_workbook, /exceeds the maximum supported 10000 rows/)
+        expect(Process.clock_gettime(Process::CLOCK_MONOTONIC) - started_at).to be < 3.0
+
+        # A second part Roo's suffix match would pick for worksheets/sheet2.xml.
+        shadow = crafted { |parts| parts + [ { name: "a/worksheets/sheet2.xml", content: bigger } ] }
+        expect { parse(shadow) }.to raise_error(invalid_workbook, /exceeds the maximum supported 10000 rows/)
+      end
+
+      it "refuses a sheet relationship more than one part could satisfy" do
+        sheet = xml_parts.fetch("xl/worksheets/sheet2.xml")
+        shadow = crafted { |parts| parts + [ { name: "a/worksheets/sheet2.xml", content: sheet.sub(">40<", ">80<") } ] }
+        expect { parse(shadow) }.to raise_error(invalid_workbook, damaged)
+      end
+
+      it "refuses a part whose declared length disagrees with its DEFLATE stream" do
         # Overwrites fields of one part's local ("PK\3\4") and/or central ("PK\1\2") header.
         patch = lambda do |bytes, part, local: {}, central: {}|
           patched = bytes.b
@@ -1466,23 +1672,18 @@ RSpec.describe "Track C B8-B9: Cornerstone universal workbook, merged apply path
         end
         bytes = rewrite_xlsx(base_xlsx, extra: { "xl/media/c.bin" => "z" * 200_000 })
         expect(Roo::Excelx).not_to receive(:new)
-        damaged = PayrollIntake::UniversalWorkbook::Parser::DAMAGED_WORKBOOK
 
-        # Local header says STORED while the central directory says DEFLATE (Roo trusts the local one).
-        stored_locally = patch.call(bytes, "xl/media/c.bin", local: { 8 => ->(_) { 0 } })
-        expect { parse(stored_locally) }.to raise_error(PayrollIntake::UniversalWorkbook::Parser::InvalidWorkbook, damaged)
-
-        # Central compressed length 64 bytes too long, local unchanged: the headers disagree.
+        # Central compressed length 64 bytes too long: the stream ends early.
         central_only = patch.call(bytes, "xl/media/c.bin", central: { 20 => ->(size) { size + 64 } })
-        expect { parse(central_only) }.to raise_error(PayrollIntake::UniversalWorkbook::Parser::InvalidWorkbook, damaged)
+        expect { parse(central_only) }.to raise_error(invalid_workbook, damaged)
 
-        # Both lengths 64 bytes too long: the DEFLATE stream ends before the declared length.
+        # Both lengths 64 bytes too long.
         both = patch.call(bytes, "xl/media/c.bin", local: { 18 => ->(size) { size + 64 } }, central: { 20 => ->(size) { size + 64 } })
-        expect { parse(both) }.to raise_error(PayrollIntake::UniversalWorkbook::Parser::InvalidWorkbook, damaged)
+        expect { parse(both) }.to raise_error(invalid_workbook, damaged)
 
         # Both lengths one byte short: the stream is cut off.
         short = patch.call(bytes, "xl/media/c.bin", local: { 18 => ->(size) { size - 1 } }, central: { 20 => ->(size) { size - 1 } })
-        expect { parse(short) }.to raise_error(PayrollIntake::UniversalWorkbook::Parser::InvalidWorkbook, damaged)
+        expect { parse(short) }.to raise_error(invalid_workbook, damaged)
       end
 
       it "refuses a huge cell and keeps echoed input short" do

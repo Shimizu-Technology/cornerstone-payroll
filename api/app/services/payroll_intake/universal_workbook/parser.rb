@@ -2,7 +2,6 @@
 
 require "bigdecimal"
 require "csv"
-require "fileutils"
 require "nokogiri"
 require "roo"
 require "tempfile"
@@ -56,7 +55,12 @@ module PayrollIntake
       MAX_UNCOMPRESSED_TOTAL_BYTES = 25 * 1024 * 1024
       COMPRESSED_INPUT_SLICE_BYTES = 1024
       DAMAGED_WORKBOOK = "Workbook file is damaged. Download a fresh template and try again."
+      MACROS_REFUSED = "Workbook contains macros, which Cornerstone does not accept."
       MAX_ARCHIVE_ENTRIES = 200
+      CONTENT_TYPES_PART = "[Content_Types].xml"
+      LOCAL_HEADER_SIGNATURE = "PK\x03\x04".b.freeze
+      LOCAL_HEADER_BYTES = 30
+      XML_PARSE_OPTIONS = Nokogiri::XML::ParseOptions::STRICT | Nokogiri::XML::ParseOptions::NONET
       # Macro and ActiveX parts are refused whatever the file is called.
       MACRO_PART_PATTERN = %r{(?:\A|/)(?:vbaProject|vbaProjectSignature|vbaProjectSignatureAgile|vbaData)\.(?:bin|xml)\z|\Axl/(?:macrosheets|activeX)/}i
       MACRO_CONTENT_TYPE_PATTERN = /vbaProject|macroEnabled|ms-office\.activeX/i
@@ -175,22 +179,13 @@ module PayrollIntake
 
       attr_reader :file_path, :extension, :company, :pay_period, :require_template
 
+      # Roo never opens the upload. It opens a copy this parser wrote from the
+      # parts it validated, so both read exactly the same bytes.
       def parse_xlsx
-        sheets_to_clean = inspect_xlsx_archive
-        return parse_xlsx_sheets(Roo::Spreadsheet.open(file_path, extension: :xlsx)) if sheets_to_clean.empty?
-
-        # Roo tries to convert an empty or error-valued numeric cache before it
-        # exposes a cell. Remove only the unusable cache entries from its copy.
-        # Row errors still use the original XML, including formula-only rows.
-        Tempfile.create([ "cornerstone-readable", ".xlsx" ]) do |copy|
-          FileUtils.cp(file_path, copy.path)
-          Zip::File.open(copy.path) do |zip|
-            sheets_to_clean.each do |name|
-              doc = Nokogiri::XML(read_bounded_zip_entry(zip.find_entry(name)))
-              unusable_formula_caches(doc).each(&:remove)
-              zip.get_output_stream(name) { |out| out.write(doc.to_xml) }
-            end
-          end
+        Tempfile.create([ "cornerstone-validated", ".xlsx" ]) do |copy|
+          copy.close
+          write_validated_copy(copy.path)
+          @validated_path = copy.path
           parse_xlsx_sheets(Roo::Excelx.new(copy.path))
         end
       rescue InvalidWorkbook
@@ -276,12 +271,11 @@ module PayrollIntake
 
       def extract_xlsx_formula_cells(sheet_name)
         formulas = {}
-        Zip::File.open(file_path) do |zip|
-          sheet_entry_name = resolve_xlsx_sheet_entry(zip, sheet_name)
-          sheet_entry = sheet_entry_name && zip.find_entry(sheet_entry_name)
+        Zip::File.open(@validated_path) do |zip|
+          sheet_entry = resolve_xlsx_sheet_entry(zip, sheet_name)
           return formulas unless sheet_entry
 
-          doc = Nokogiri::XML(read_bounded_zip_entry(sheet_entry))
+          doc = Nokogiri::XML(sheet_entry.get_input_stream(&:read))
           doc.xpath(XLSX_FORMULA_CELLS).each do |cell_node|
             ref = cell_node["r"].to_s
             coords = parse_cell_reference(ref)
@@ -300,43 +294,103 @@ module PayrollIntake
         )
       end
 
-      def inspect_xlsx_archive
-        sheets_to_clean = []
-        archive_budget = { used: 0 }
+      # Reads each part the upload's central directory lists exactly once and
+      # writes its XML parts into a fresh workbook at copy_path. The copy has one
+      # entry per name, sizes in every header and no data descriptors, so Roo
+      # reads exactly what was checked here, however the upload's local headers,
+      # descriptors or overlapping parts would have been read:
+      # - at most MAX_ARCHIVE_ENTRIES parts, no two sharing a name or bytes;
+      # - no macro parts, by name or by [Content_Types].xml;
+      # - every part inflated from its declared bytes, matching the central
+      #   directory's size and CRC, within the per-part and archive limits;
+      # - every XML part well-formed and within the row limit wherever it sits,
+      #   because a workbook's relationships can point Roo at any part.
+      # Other parts (images, printer settings, embedded files) are checked and
+      # left out of the copy; neither Roo nor this parser reads them.
+      def write_validated_copy(copy_path)
+        count = Zip::File.count_entries(file_path)
+        if count > MAX_ARCHIVE_ENTRIES
+          raise InvalidWorkbook, "Workbook has #{count} parts, which exceeds the maximum supported #{MAX_ARCHIVE_ENTRIES}."
+        end
+
         Zip::File.open(file_path) do |zip|
-          entries = zip.entries
-          if entries.size > MAX_ARCHIVE_ENTRIES
-            raise InvalidWorkbook, "Workbook has #{entries.size} parts, which exceeds the maximum supported #{MAX_ARCHIVE_ENTRIES}."
-          end
-          refuse_macro_parts!(zip, entries)
-          if entries.sum { |entry| entry.size.to_i } > MAX_UNCOMPRESSED_TOTAL_BYTES
+          # Parts that share a name collapse into one entry when RubyZip reads them.
+          raise InvalidWorkbook, DAMAGED_WORKBOOK unless zip.size == count
+
+          parts = zip.entries.reject(&:directory?)
+          raise InvalidWorkbook, MACROS_REFUSED if parts.any? { |part| part.name.match?(MACRO_PART_PATTERN) }
+          if parts.sum { |part| part.size.to_i } > MAX_UNCOMPRESSED_TOTAL_BYTES
             raise InvalidWorkbook, "Workbook exceeds the maximum supported uncompressed size."
           end
 
-          entries.each do |entry|
-            next if entry.directory?
-
-            # Stream every entry (including START HERE and PAYROLL) before Roo or
-            # Nokogiri parses it, counting real bytes so spoofed headers cannot
-            # bypass the per-entry or whole-archive caps.
-            data = read_bounded_zip_entry(entry, archive_budget: archive_budget)
-            next unless entry.name.start_with?("xl/worksheets/") && entry.name.end_with?(".xml")
-
-            ensure_xml_sheet_rows!(entry.name, data)
-            next unless data.match?(/<(?:[\w.-]+:)?f[\s\/>]/)
-
-            doc = Nokogiri::XML(data)
-            sheets_to_clean << entry.name if unusable_formula_caches(doc).any?
+          File.open(file_path, "rb") do |io|
+            data_starts = locate_part_data!(io, parts)
+            budget = { used: 0 }
+            # [Content_Types].xml first, so a declared macro is refused before
+            # anything else is read.
+            types, rest = parts.partition { |part| content_types_part?(part.name) }
+            Zip::OutputStream.open(copy_path) do |out|
+              (types + rest).each { |part| copy_validated_part(io, part, data_starts.fetch(part.name), budget, out) }
+            end
           end
         end
-        sheets_to_clean
       end
 
-      def refuse_macro_parts!(zip, entries)
-        macro = entries.any? { |entry| entry.name.match?(MACRO_PART_PATTERN) }
-        types = zip.find_entry("[Content_Types].xml")
-        macro ||= types && read_bounded_zip_entry(types).match?(MACRO_CONTENT_TYPE_PATTERN)
-        raise InvalidWorkbook, "Workbook contains macros, which Cornerstone does not accept." if macro
+      # Where each part's bytes start, after its local header's name and extra
+      # field. Nothing else in the local header is used. A part whose declared
+      # bytes run into the next part's header is refused.
+      def locate_part_data!(io, parts)
+        spans = parts.map do |part|
+          offset = part.local_header_offset.to_i
+          io.seek(offset)
+          header = io.read(LOCAL_HEADER_BYTES).to_s.b
+          unless header.bytesize == LOCAL_HEADER_BYTES && header.start_with?(LOCAL_HEADER_SIGNATURE)
+            raise InvalidWorkbook, DAMAGED_WORKBOOK
+          end
+
+          name_length, extra_length = header.unpack("@26vv")
+          start = offset + LOCAL_HEADER_BYTES + name_length + extra_length
+          [ part.name, offset, start, start + part.compressed_size.to_i ]
+        end
+        spans.sort_by { |span| span[1] }.each_cons(2) do |(_, _, _, finish), (_, next_offset)|
+          raise InvalidWorkbook, DAMAGED_WORKBOOK if finish > next_offset
+        end
+        spans.to_h { |name, _, start| [ name, start ] }
+      end
+
+      # XML parts are held only until they are counted and written; other parts
+      # are inflated, charged and dropped.
+      def copy_validated_part(io, part, data_start, budget, out)
+        xml = part.name.downcase.end_with?(".xml", ".rels") ? +"".b : nil
+        read_part!(io, part, data_start, budget) { |chunk| xml << chunk if xml }
+        return unless xml
+
+        raise InvalidWorkbook, MACROS_REFUSED if content_types_part?(part.name) && xml.match?(MACRO_CONTENT_TYPE_PATTERN)
+
+        ensure_part_rows!(part.name, xml)
+        xml = without_unusable_formula_caches(xml)
+        # A known size keeps RubyZip from reserving ZIP64 sizes in the local header.
+        out.put_next_entry(Zip::Entry.new("", part.name, size: xml.bytesize))
+        out.write(xml)
+      end
+
+      def content_types_part?(name)
+        name.casecmp?(CONTENT_TYPES_PART)
+      end
+
+      # Roo converts a numeric formula cache before it exposes the cell, so an
+      # empty or error-valued cache would stop it. Those caches are left out of
+      # the copy. The formula stays, and a formula without a usable cache reads
+      # the same either way, so its row still reports it.
+      def without_unusable_formula_caches(xml)
+        return xml unless xml.match?(/<(?:[\w.-]+:)?f[\s\/>]/)
+
+        doc = Nokogiri::XML(xml, nil, nil, XML_PARSE_OPTIONS)
+        caches = unusable_formula_caches(doc)
+        return xml if caches.empty?
+
+        caches.each(&:remove)
+        doc.to_xml
       end
 
       def unusable_formula_caches(doc)
@@ -353,12 +407,13 @@ module PayrollIntake
 
       # Counts row elements as a stream (quoting, namespace prefix, and a missing
       # r attribute all count), so neither many rows nor one far-off row index
-      # reaches Roo, which would otherwise build every row up to it.
-      def ensure_xml_sheet_rows!(name, data)
+      # reaches Roo, which would otherwise build every row up to it. Only
+      # worksheets hold rows, but every XML part is counted, whatever its path.
+      def ensure_part_rows!(name, data)
         count = 0
         index = 0
         furthest = 0
-        Nokogiri::XML::Reader(data, nil, nil, Nokogiri::XML::ParseOptions::STRICT | Nokogiri::XML::ParseOptions::NONET).each do |node|
+        Nokogiri::XML::Reader(data, nil, nil, XML_PARSE_OPTIONS).each do |node|
           next unless node.node_type == Nokogiri::XML::Reader::TYPE_ELEMENT && node.local_name == "row"
 
           count += 1
@@ -370,108 +425,77 @@ module PayrollIntake
           raise InvalidWorkbook, "A workbook sheet exceeds the maximum supported #{MAX_SHEET_ROWS} rows."
         end
       rescue Nokogiri::XML::SyntaxError
-        raise InvalidWorkbook, "Workbook sheet #{echo(name)} is not valid XML."
+        raise InvalidWorkbook, "Workbook part #{echo(name)} is not valid XML."
       end
 
-      # Charges the part limit and, when given, the whole-archive budget on every
-      # inflated chunk, so headers that understate a part's size stop it mid-stream.
-      # Inflates one archive part from its raw bytes, a small compressed slice at
-      # a time, and charges every inflated chunk against the per-part and
-      # archive budgets before it is kept. RubyZip's own reader inflates 32 KiB
-      # of input per step, which a crafted part can expand to ~32 MiB before
-      # control returns; a 1 KiB slice bounds that overshoot to about 1 MiB.
-      def read_bounded_zip_entry(entry, archive_budget: nil)
-        if entry.size.to_i > MAX_UNCOMPRESSED_SHEET_XML_BYTES
-          raise InvalidWorkbook, "Workbook XML entry #{echo(entry.name)} exceeds the maximum supported uncompressed size."
-        end
-        raise InvalidWorkbook, "Encrypted workbooks are not supported." if entry.encrypted?
+      # Inflates one part from exactly its declared compressed bytes, a 1 KiB
+      # slice at a time, and charges every inflated chunk against the per-part
+      # and archive limits before passing it on. RubyZip's own reader inflates
+      # 32 KiB of input per step, which a crafted part can expand to ~32 MiB
+      # before control returns; a 1 KiB slice bounds that to about 1 MiB.
+      # A DEFLATE stream must end exactly at the declared length, a STORED
+      # part's two sizes must agree, and the bytes must match the central
+      # directory's size and CRC.
+      def read_part!(io, part, data_start, budget, &block)
+        raise InvalidWorkbook, part_too_large(part) if part.size.to_i > MAX_UNCOMPRESSED_SHEET_XML_BYTES
+        raise InvalidWorkbook, "Encrypted workbooks are not supported." if part.encrypted?
 
-        buffer = +"".b
-        charge = lambda do |chunk|
-          buffer << chunk
-          if buffer.bytesize > MAX_UNCOMPRESSED_SHEET_XML_BYTES
-            raise InvalidWorkbook, "Workbook XML entry #{echo(entry.name)} exceeds the maximum supported uncompressed size."
-          end
-          next unless archive_budget
-
-          archive_budget[:used] += chunk.bytesize
-          raise InvalidWorkbook, "Workbook exceeds the maximum supported uncompressed size." if archive_budget[:used] > MAX_UNCOMPRESSED_TOTAL_BYTES
-        end
-
-        each_raw_entry_slice(entry) do |slice, inflater|
-          inflater ? inflater.inflate(slice) { |chunk| charge.call(chunk) } : charge.call(slice)
-        end
-        buffer
-      end
-
-      # Yields exactly the part's declared compressed bytes, 1 KiB at a time.
-      # The local header must agree with the central directory (Roo reads the
-      # local one), a DEFLATE stream must end exactly at the declared length,
-      # and the bytes after the part must start the next zip record, so a part
-      # can't be read as STORED here and inflated by Roo, or run into its
-      # neighbour.
-      def each_raw_entry_slice(entry)
-        inflater = case entry.compression_method
+        inflater = case part.compression_method
         when Zip::Entry::DEFLATED then Zlib::Inflate.new(-Zlib::MAX_WBITS)
-        when Zip::Entry::STORED then nil
+        when Zip::Entry::STORED
+          raise InvalidWorkbook, DAMAGED_WORKBOOK unless part.compressed_size.to_i == part.size.to_i
+
+          nil
         else raise InvalidWorkbook, "Workbook uses an unsupported compression method."
         end
 
-        entry.get_raw_input_stream do |io|
-          io.seek(entry.local_header_offset)
-          ensure_local_header_matches!(entry, Zip::Entry.read_local_entry(io))
+        size = 0
+        crc = Zlib.crc32
+        charge = lambda do |chunk|
+          size += chunk.bytesize
+          raise InvalidWorkbook, part_too_large(part) if size > MAX_UNCOMPRESSED_SHEET_XML_BYTES
 
-          expected = entry.compressed_size.to_i
-          consumed = 0
-          while consumed < expected
-            slice = io.read([ expected - consumed, COMPRESSED_INPUT_SLICE_BYTES ].min)
-            raise InvalidWorkbook, DAMAGED_WORKBOOK if slice.nil? || slice.empty?
+          budget[:used] += chunk.bytesize
+          raise InvalidWorkbook, "Workbook exceeds the maximum supported uncompressed size." if budget[:used] > MAX_UNCOMPRESSED_TOTAL_BYTES
 
-            consumed += slice.bytesize
-            yield slice, inflater
-            raise InvalidWorkbook, DAMAGED_WORKBOOK if inflater&.finished? && consumed < expected
-          end
-          raise InvalidWorkbook, DAMAGED_WORKBOOK if inflater && !(inflater.finished? && inflater.total_in == expected)
-
-          ensure_zip_record_follows!(io, entry)
+          crc = Zlib.crc32(chunk, crc)
+          block.call(chunk)
         end
+
+        io.seek(data_start)
+        expected = part.compressed_size.to_i
+        consumed = 0
+        while consumed < expected
+          slice = io.read([ expected - consumed, COMPRESSED_INPUT_SLICE_BYTES ].min)
+          raise InvalidWorkbook, DAMAGED_WORKBOOK if slice.nil? || slice.empty?
+
+          consumed += slice.bytesize
+          inflater ? inflater.inflate(slice) { |chunk| charge.call(chunk) } : charge.call(slice)
+          raise InvalidWorkbook, DAMAGED_WORKBOOK if inflater&.finished? && consumed < expected
+        end
+        raise InvalidWorkbook, DAMAGED_WORKBOOK if inflater && !(inflater.finished? && inflater.total_in == expected)
+        raise InvalidWorkbook, DAMAGED_WORKBOOK unless size == part.size.to_i && crc == part.crc.to_i
       rescue Zlib::Error
         raise InvalidWorkbook, DAMAGED_WORKBOOK
       ensure
         inflater&.close
       end
 
-      def ensure_local_header_matches!(entry, local)
-        raise InvalidWorkbook, DAMAGED_WORKBOOK unless local
-
-        descriptor = local.gp_flags.to_i.anybits?(0x08)
-        agrees = local.name == entry.name &&
-          local.compression_method == entry.compression_method &&
-          local.gp_flags.to_i.anybits?(0x01) == entry.gp_flags.to_i.anybits?(0x01) &&
-          (descriptor || local.compressed_size.to_i == entry.compressed_size.to_i)
-        raise InvalidWorkbook, DAMAGED_WORKBOOK unless agrees
+      def part_too_large(part)
+        "Workbook XML entry #{echo(part.name)} exceeds the maximum supported uncompressed size."
       end
 
-      # A part is followed by the next local header, the central directory, or
-      # a data descriptor (signed, or unsigned with 32- or 64-bit sizes).
-      def ensure_zip_record_follows!(io, entry)
-        headers = [ "PK\x03\x04".b, "PK\x01\x02".b ]
-        following = io.read(4).to_s.b
-        return if headers.include?(following) || following == "PK\x07\x08".b
-
-        if entry.gp_flags.to_i.anybits?(0x08)
-          rest = io.read(20).to_s.b
-          return if [ 8, 16 ].any? { |at| headers.include?(rest.byteslice(at, 4)) }
-        end
-        raise InvalidWorkbook, DAMAGED_WORKBOOK
-      end
-
+      # Finds a sheet's part in the validated copy the way Roo does: the part
+      # whose name ends in workbook.xml, the one ending in workbook.xml.rels,
+      # then the one ending in the sheet's relationship target (Roo matches
+      # each as a pattern and takes the first). A lookup more than one part
+      # satisfies is refused, so formula caches come from the part Roo shows.
       def resolve_xlsx_sheet_entry(zip, sheet_name)
-        workbook_entry = zip.find_entry("xl/workbook.xml")
-        rels_entry = zip.find_entry("xl/_rels/workbook.xml.rels")
+        workbook_entry = sole_part(zip) { |name| name.match?(/workbook.xml$/) }
+        rels_entry = sole_part(zip) { |name| name.match?(/workbook.xml.rels$/) }
         return nil unless workbook_entry && rels_entry
 
-        workbook_doc = Nokogiri::XML(read_bounded_zip_entry(workbook_entry))
+        workbook_doc = Nokogiri::XML(workbook_entry.get_input_stream(&:read))
         workbook_doc.remove_namespaces!
         sheet_node = workbook_doc.xpath("//sheets/sheet").find do |node|
           node["name"].to_s.strip.casecmp?(sheet_name.to_s.strip)
@@ -479,14 +503,23 @@ module PayrollIntake
         rel_id = sheet_node && (sheet_node["id"] || sheet_node.attributes.values.find { |attr| attr.name == "id" }&.value)
         return nil unless rel_id
 
-        rels_doc = Nokogiri::XML(read_bounded_zip_entry(rels_entry))
+        rels_doc = Nokogiri::XML(rels_entry.get_input_stream(&:read))
         rels_doc.remove_namespaces!
         rel_node = rels_doc.xpath("//Relationship").find { |node| node["Id"] == rel_id }
         target = rel_node&.[]("Target").to_s
         return nil if target.empty?
 
-        target = target.delete_prefix("/")
-        target.start_with?("xl/") ? target : "xl/#{target}"
+        pattern = Regexp.new("#{target}$")
+        sole_part(zip) { |name| "/#{name}".match?(pattern) }
+      rescue RegexpError
+        raise InvalidWorkbook, DAMAGED_WORKBOOK
+      end
+
+      def sole_part(zip)
+        found = zip.entries.select { |entry| yield entry.name }
+        raise InvalidWorkbook, DAMAGED_WORKBOOK if found.size > 1
+
+        found.first
       end
 
       def parse_cell_reference(ref)
