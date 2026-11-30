@@ -95,21 +95,29 @@ module AirePayrollCalendar
         end
         fail_contract!("Confirm a semimonthly pay schedule before publishing this period to AIRE.", "pay_schedule_confirmation_required")
       end
-      unless pay_schedule.pay_date_rule == "semimonthly_15th_and_month_end" &&
-             pay_schedule.time_tracking_cutoff_rule == "after_previous_regular_payday" &&
-             pay_schedule.time_tracking_cutoff_days == 7 && pay_schedule.payroll_cutoff_at_minutes == 1_020
+      unless supported_pay_date_rule?
+        fail_contract!("Confirm AIRE’s scheduled paydays before publishing.", "cutoff_rule_invalid")
+      end
+      if legacy_fixed_paydays? && !(pay_schedule.time_tracking_cutoff_rule == "after_previous_regular_payday" &&
+         pay_schedule.time_tracking_cutoff_days == 7 && pay_schedule.payroll_cutoff_at_minutes == 1_020)
         fail_contract!("Confirm AIRE's fixed 15th/month-end paydays and seven days after the previous regular payday at 17:00 Guam", "cutoff_rule_invalid")
       end
       fail_contract!("AIRE payroll periods must be the 1st–15th or 16th–month end", "period_dates_invalid") unless semimonthly_dates?
       unless pay_period.pay_date == pay_schedule.scheduled_pay_date_for(pay_period.end_date)
-        fail_contract!("Use the fixed regular scheduled payday before publishing to AIRE.", "pay_date_invalid")
+        message = if legacy_fixed_paydays?
+          "Use the fixed regular scheduled payday before publishing to AIRE."
+        else
+          "Use the regular payday from the effective schedule before publishing to AIRE."
+        end
+        fail_contract!(message, "pay_date_invalid")
       end
       unless rollout_source&.cutoff_enforcement_starts_on
         fail_contract!("Configure the AIRE payroll lock rollout boundary before publishing.", "lock_rollout_required")
       end
-      previous_regular_pay_date if pay_schedule.time_tracking_cutoff_rule == "after_previous_regular_payday"
-      if pay_schedule.time_tracking_cutoff_rule == "after_previous_regular_payday" &&
-         previous_regular_pay_date + pay_schedule.time_tracking_cutoff_days >= pay_period.pay_date
+      if policy_cutoff_at < self.class.earliest_override_at(pay_period)
+        fail_contract!("The time-tracking lock must start after the payroll period ends.", "cutoff_before_period_end")
+      end
+      if policy_cutoff_at.to_date >= pay_period.pay_date
         fail_contract!("The time-tracking lock must fall before this payroll's pay date.", "cutoff_after_payday")
       end
       workweek = pay_period.resolved_company_workweek
@@ -173,18 +181,42 @@ module AirePayrollCalendar
         run_purpose: "regular",
         correction_status: nil,
         parallel_run: false
-      ).where.not(id: pay_period.id).limit(2).pluck(:pay_date)
+      ).where.not(id: pay_period.id).includes(:company_pay_schedule).limit(2).to_a
       if candidates.length != 1
         fail_contract!("Enter the adjacent previous regular payroll period before publishing this calendar.", "previous_regular_payday_required")
       end
-      date = candidates.first
+      previous = candidates.first
+      date = previous.pay_date
       unless date && date < pay_period.pay_date
         fail_contract!("The previous regular payday must precede this payroll's pay date.", "previous_regular_payday_invalid")
       end
-      unless date == pay_schedule.scheduled_pay_date_for(pay_period.start_date - 1.day)
-        fail_contract!("The previous regular payday must use the fixed scheduled date.", "previous_regular_payday_invalid")
+      previous_schedule = if legacy_fixed_paydays?
+        pay_schedule
+      else
+        previous.company_pay_schedule || CompanyPaySchedule.for_date(previous.company_id, previous.start_date)
+      end
+      unless date == previous_schedule&.scheduled_pay_date_for(previous.end_date)
+        message = if legacy_fixed_paydays?
+          "The previous regular payday must use the fixed scheduled date."
+        else
+          "The previous regular payday must match its effective schedule."
+        end
+        fail_contract!(message, "previous_regular_payday_invalid")
       end
       @previous_regular_pay_date = date
+    end
+
+    def legacy_fixed_paydays?
+      pay_schedule.pay_date_rule == "semimonthly_15th_and_month_end"
+    end
+
+    def supported_pay_date_rule?
+      legacy_fixed_paydays? || (
+        pay_schedule.pay_date_rule == "days_after_period_end" &&
+        pay_schedule.pay_date_offset_days.to_i >= CompanyPaySchedule::MIN_AIRE_PAY_DATE_OFFSET_DAYS &&
+        (!pay_schedule.payday_exception? || pay_schedule.payday_exception_reason.present?) &&
+        !pay_schedule.payday_exception_expired_for?(pay_period.end_date)
+      )
     end
 
     def confirmed_semimonthly_schedule?

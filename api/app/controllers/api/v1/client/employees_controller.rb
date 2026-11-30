@@ -65,6 +65,7 @@ module Api
             EmployeeReadinessEvaluator.evaluate(@employee, rates_on: @rates_on)
           end
           data = serialize_employee(@employee, include_department: true, include_document_readiness: true, contact_context: contact_context, readiness: readiness)
+          data.merge!(minimum_wage_context(@employee))
           if client_managed
             data["current_w4_election"] = client_w4_election(@employee)
             if current_user.client? && !current_user.client_viewer?

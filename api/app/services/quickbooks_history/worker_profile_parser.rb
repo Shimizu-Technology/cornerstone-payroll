@@ -429,6 +429,10 @@ module QuickbooksHistory
       when /401\(k\).*After Tax/i
         errors << "QuickBooks after-tax retirement '#{safe_label(label)}' needs explicit Roth or non-Roth verification"
         [ "post_tax_deduction", "retirement", PayrollReportingGroups::GROUP_RETIREMENT_OTHER ]
+      when ->(name) { name.match?(Section125Configuration::BENEFIT_NAME) && name.match?(/pre[\s_-]*tax|cafeteria|125|\b[fh]sa\b/i) }
+        warnings << Section125Configuration.review_message(safe_label(label))
+        review(code: "pretax_benefit_review", message: Section125Configuration.review_message(safe_label(label)), fields: [])
+        [ "pre_tax_deduction", "insurance", nil ]
       when /Health Insurance/i
         [ "post_tax_deduction", "insurance", nil ]
       when /\bRent\b/i

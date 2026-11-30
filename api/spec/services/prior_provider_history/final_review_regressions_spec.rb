@@ -85,7 +85,7 @@ RSpec.describe "Prior-provider final review regressions" do
   it "prefills 401(k) separately from other pre-tax deductions without changing the total" do
     @company, _actor, _employees, runs, = history_fixture(period_count: 1)
     item = runs.first.payroll_items.first
-    type = DeductionType.create!(company: @company, name: "Example pre-tax benefit", category: "pre_tax")
+    type = persist_legacy_configuration(DeductionType, company: @company, name: "Example pre-tax benefit", category: "pre_tax")
     item.payroll_item_deductions.create!(deduction_type: type, label: type.name, category: "pre_tax", amount: 25)
     item.update!(retirement_payment: 100, total_deductions: 478, net_pay: 1522)
     row = PriorProviderHistory::SourceAdapter.candidate(runs.first).fetch("paychecks").find { |check| check["employee_id"] == item.employee_id }

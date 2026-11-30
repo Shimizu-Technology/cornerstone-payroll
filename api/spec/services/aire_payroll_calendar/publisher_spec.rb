@@ -15,7 +15,7 @@ RSpec.describe AirePayrollCalendar::Publisher do
   let(:activation_date) { Date.new(2026, 10, 1) }
   let(:source) { create(:time_tracking_source, company: company, source_type: "aire_services", cutoff_enforcement_starts_on: activation_date) }
   let!(:schedule) do
-    CompanyPaySchedule.create!(
+    persist_legacy_configuration(CompanyPaySchedule,
       company: company,
       frequency: "semimonthly",
       period_rule: "semimonthly",

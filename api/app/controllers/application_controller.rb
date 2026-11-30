@@ -103,6 +103,15 @@ class ApplicationController < ActionController::API
     Rails.env.test? && ENV["E2E_TEST_MODE"] == "true" && request.headers[E2E_USER_EMAIL_HEADER].present?
   end
 
+  def minimum_wage_context(employee)
+    {
+      "guam_minimum_wages" => PayrollWageWarnings::MINIMUM_WAGES,
+      "wage_check_work_profiles" => employee.employee_work_profiles.as_json(only: [
+        :effective_on, :ends_on, :overtime_status, :salary_covers_weekly_hours
+      ])
+    }
+  end
+
   def current_organization
     return current_user&.organization unless finance_request?
 

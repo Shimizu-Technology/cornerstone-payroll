@@ -451,9 +451,38 @@ class EmployeeCompensationChangeService
   end
 
   def result(effective_on, compensation_change, wage_rate_versions)
-    warnings = (compensation_change || wage_rate_versions.any?) ? mid_period_warnings(effective_on) : []
+    warnings = []
+    if compensation_change || wage_rate_versions.any?
+      warnings = mid_period_warnings(effective_on) + minimum_wage_warnings(effective_on, compensation_change, wage_rate_versions)
+    end
     Result.new(employee: employee, effective_on: effective_on, compensation_change: compensation_change,
                wage_rate_versions: wage_rate_versions, warnings: warnings)
+  end
+
+  def minimum_wage_warnings(effective_on, compensation_change, wage_rate_versions)
+    floor = PayrollWageWarnings.floor_on(effective_on)
+    return [] unless floor
+
+    basis = self.class.snapshot(employee, effective_on)
+    rates = case basis["employment_type"]
+    when "hourly"
+      wage_rate_versions.select(&:active?).map { |version| [ version.label, version.rate ] }.tap do |rows|
+        rows << [ "Hourly rate", basis["pay_rate"].to_d ] if compensation_change && rows.empty?
+      end
+    when "salary"
+      profile = employee.work_profile_on(effective_on)
+      return [] unless compensation_change && profile&.nonexempt?
+
+      [ [ "Salary equivalent", PayrollWageWarnings.salary_rate(pay_rate: basis["pay_rate"],
+        salary_type: basis["salary_type"], frequency: basis["pay_frequency"], covered_hours: profile.salary_covers_weekly_hours) ] ]
+    else
+      []
+    end
+    rates.filter_map do |label, rate|
+      next unless rate&.positive? && rate < floor
+
+      "#{label} is below Guam's $#{format('%.2f', floor)}/hr minimum on #{effective_on.iso8601}."
+    end
   end
 
   def validate_revision!
