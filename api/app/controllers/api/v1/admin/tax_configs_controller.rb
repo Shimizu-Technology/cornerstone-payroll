@@ -55,8 +55,10 @@ module Api
         def verify
           @config.with_lock do
             @config.verify!(actor: current_user, source_note: params[:source_note], reviewed_digest: params[:reviewed_digest])
+            review = "verified: #{params[:source_note]}"
+            review += " / review SHA-256: #{params[:reviewed_digest]}" if @config.worksheet_1a_year?
             TaxConfigAuditLog.log_updated(
-              @config, field_name: "verification_status", old_value: "draft", new_value: "verified: #{params[:source_note]}",
+              @config, field_name: "verification_status", old_value: "draft", new_value: review,
               user_id: current_user_id, ip_address: request.remote_ip
             )
           end
@@ -70,21 +72,20 @@ module Api
         # Explicit replacement supports years seeded without unpublished tables.
         def replace_withholding
           tables = params.require(:filing_statuses)
-          unless tables.is_a?(Array) && tables.size == 3 && tables.map { |table| table[:filing_status] }.sort == FilingStatusConfig::FILING_STATUSES.sort
+          unless tables.is_a?(Array) && tables.size == 3 && tables.all?(ActionController::Parameters) &&
+              tables.map { |table| table[:filing_status].to_s }.sort == FilingStatusConfig::FILING_STATUSES.sort
             raise ArgumentError, "Provide withholding tables for single, married and head_of_household"
           end
           @config.with_lock do
+            require_editable_rules!
+
             tables.each do |table|
               filing = @config.filing_status_configs.find_or_initialize_by(filing_status: table[:filing_status])
               filing.update!(standard_deduction: table[:standard_deduction])
-              brackets = table[:brackets]
-              raise ArgumentError, "Each filing status requires 1–100 brackets" unless brackets.is_a?(Array) && brackets.size.between?(1, 100)
-
-              filing.tax_brackets.destroy_all
-              brackets.each_with_index do |bracket, index|
-                filing.tax_brackets.create!(bracket_order: index + 1, min_income: bracket[:min_income], max_income: bracket[:max_income], rate: bracket[:rate])
+              replace_schedule!(filing, "standard", table[:brackets], worksheet: @config.worksheet_1a_year?)
+              if @config.worksheet_1a_year?
+                replace_schedule!(filing, "step2", table[:step2_brackets], worksheet: true)
               end
-              raise ArgumentError, "Withholding brackets must cover all income without gaps" unless @config.complete_withholding?(filing)
             end
             TaxConfigAuditLog.log_updated(@config, field_name: "withholding_tables", old_value: "previous tables", new_value: "draft replacement",
                                          user_id: current_user_id, ip_address: request.remote_ip)
@@ -96,9 +97,11 @@ module Api
 
         # PATCH /api/v1/admin/tax_configs/:id
         def update
-          changes = track_changes(@config, config_params)
+          updated = @config.with_lock do
+            require_editable_rules!
+            changes = track_changes(@config, config_params)
+            next false unless @config.update(config_params)
 
-          if @config.update(config_params)
             # Log each changed field
             changes.each do |field, (old_val, new_val)|
               TaxConfigAuditLog.log_updated(
@@ -111,6 +114,9 @@ module Api
               )
             end
 
+            true
+          end
+          if updated
             render json: {
               tax_config: serialize_config(@config, include_brackets: true),
               message: "Tax configuration updated"
@@ -118,17 +124,21 @@ module Api
           else
             render json: { error: @config.errors.full_messages }, status: :unprocessable_entity
           end
+        rescue ArgumentError => e
+          render json: { error: e.message }, status: :unprocessable_entity
         end
 
         # DELETE /api/v1/admin/tax_configs/:id
         def destroy
-          if @config.is_active
-            render json: { error: "Cannot delete the active tax configuration" }, status: :unprocessable_entity
-            return
-          end
+          @config.with_lock do
+            require_editable_rules!
+            raise ArgumentError, "Cannot delete the active tax configuration" if @config.is_active
 
-          @config.destroy
+            @config.destroy!
+          end
           render json: { message: "Tax configuration for #{@config.tax_year} deleted" }
+        rescue ArgumentError => e
+          render json: { error: e.message }, status: :unprocessable_entity
         end
 
         # POST /api/v1/admin/tax_configs/:id/activate
@@ -162,7 +172,11 @@ module Api
 
           old_std_deduction = fsc.standard_deduction
 
-          if fsc.update(filing_status_params)
+          updated = @config.with_lock do
+            require_editable_rules!
+            fsc.update(filing_status_params)
+          end
+          if updated
             if old_std_deduction != fsc.standard_deduction
               TaxConfigAuditLog.log_updated(
                 @config,
@@ -181,6 +195,8 @@ module Api
           else
             render json: { error: fsc.errors.full_messages }, status: :unprocessable_entity
           end
+        rescue ArgumentError => e
+          render json: { error: e.message }, status: :unprocessable_entity
         end
 
         # PATCH /api/v1/admin/tax_configs/:id/brackets/:filing_status
@@ -188,7 +204,8 @@ module Api
           @config = AnnualTaxConfig.find(params[:id])
           fsc = @config.filing_status_configs.find_by!(filing_status: params[:filing_status])
 
-          ActiveRecord::Base.transaction do
+          @config.with_lock do
+            require_editable_rules!
             params[:brackets].each do |bracket_data|
               bracket = fsc.tax_brackets.find_by!(bracket_order: bracket_data[:bracket_order])
               bracket.update!(
@@ -212,14 +229,42 @@ module Api
             filing_status_config: serialize_filing_status(fsc, include_brackets: true),
             message: "Tax brackets updated"
           }
-        rescue ActiveRecord::RecordInvalid => e
+        rescue ArgumentError, ActiveRecord::RecordInvalid => e
           render json: { error: e.message }, status: :unprocessable_entity
         end
 
         private
 
+        def require_editable_rules!
+          return unless @config.worksheet_1a_year?
+
+          if @config.verified?
+            raise ArgumentError, "Use the reviewed manifest import to replace verified Worksheet 1A rules"
+          end
+          if @config.withholding_source.present?
+            raise ArgumentError, "Use the reviewed manifest import to revise imported Worksheet 1A rules"
+          end
+        end
+
+        def replace_schedule!(filing, schedule, brackets, worksheet:)
+          unless brackets.is_a?(Array) && brackets.size.between?(1, 100) &&
+              brackets.all? { |row| row.is_a?(ActionController::Parameters) }
+            raise ArgumentError, "Each filing status requires 1–100 #{schedule} brackets"
+          end
+
+          fields = worksheet ? TaxBracket::WORKSHEET_FIELDS : %w[min_income max_income rate]
+          rows = brackets.map { |row| row.permit(*fields).to_h }
+          filing.replace_schedule!(schedule, rows)
+          valid = if worksheet
+            Worksheet1a.complete_schedule?(filing.withholding_brackets(schedule).reload.map { |bracket| Worksheet1a.row(bracket) })
+          else
+            @config.complete_withholding?(filing)
+          end
+          raise ArgumentError, "Withholding brackets must cover all income without gaps and include all published worksheet values" unless valid
+        end
+
         def set_tax_config
-          @config = AnnualTaxConfig.includes(filing_status_configs: :tax_brackets).find(params[:id])
+          @config = AnnualTaxConfig.includes(filing_status_configs: [ :tax_brackets, :step2_tax_brackets ]).find(params[:id])
         end
 
         def config_params
@@ -264,6 +309,8 @@ module Api
             verified_by: config.verified_by,
             verified_at: config.verified_at,
             source_references: config.source_references,
+            withholding_source: config.withholding_source,
+            final_worksheet_1a: include_brackets && config.worksheet_1a_year? ? config.final_worksheet_1a? : nil,
             review_digest: include_brackets ? config.review_digest : nil,
             created_at: config.created_at,
             updated_at: config.updated_at,
@@ -280,6 +327,9 @@ module Api
 
           if include_brackets
             data[:brackets] = fsc.tax_brackets.map { |b| serialize_bracket(b) }
+            if fsc.annual_tax_config.worksheet_1a_year?
+              data[:step2_brackets] = fsc.step2_tax_brackets.map { |b| serialize_bracket(b) }
+            end
           end
 
           data
@@ -288,7 +338,9 @@ module Api
         def serialize_bracket(bracket)
           {
             id: bracket.id,
-            bracket_order: bracket.bracket_order,
+            bracket_order: bracket.schedule_order,
+            base_tax: bracket.base_tax&.to_f,
+            excess_threshold: bracket.excess_threshold&.to_f,
             min_income: bracket.min_income.to_f,
             max_income: bracket.max_income&.to_f,
             rate: bracket.rate.to_f,

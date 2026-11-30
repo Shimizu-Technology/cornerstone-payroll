@@ -1,0 +1,437 @@
+{
+  "schema_version": 1,
+  "tax_year": 2027,
+  "source": {
+    "status": "projection",
+    "tax_year": 2027,
+    "revision": "Test-only projection from R3-2 \u00a74 and early-release mechanics",
+    "url": "https://www.irs.gov/pub/irs-dft/p15t--dft.pdf",
+    "pages": [
+      10,
+      12
+    ]
+  },
+  "fica": {
+    "ss_wage_base": "192300",
+    "ss_rate": "0.062",
+    "medicare_rate": "0.0145",
+    "additional_medicare_rate": "0.009",
+    "additional_medicare_threshold": "200000"
+  },
+  "filings": [
+    {
+      "filing_status": "married",
+      "standard_deduction": "12900",
+      "schedules": {
+        "step2": [
+          {
+            "order": 1,
+            "min_income": "0",
+            "max_income": "16600",
+            "base_tax": "0",
+            "rate": "0",
+            "excess_threshold": "0"
+          },
+          {
+            "order": 2,
+            "min_income": "16600",
+            "max_income": "29400",
+            "base_tax": "0",
+            "rate": "0.10",
+            "excess_threshold": "16600"
+          },
+          {
+            "order": 3,
+            "min_income": "29400",
+            "max_income": "68625",
+            "base_tax": "1280",
+            "rate": "0.12",
+            "excess_threshold": "29400"
+          },
+          {
+            "order": 4,
+            "min_income": "68625",
+            "max_income": "125725",
+            "base_tax": "5987",
+            "rate": "0.22",
+            "excess_threshold": "68625"
+          },
+          {
+            "order": 5,
+            "min_income": "125725",
+            "max_income": "224925",
+            "base_tax": "18549",
+            "rate": "0.24",
+            "excess_threshold": "125725"
+          },
+          {
+            "order": 6,
+            "min_income": "224925",
+            "max_income": "281150",
+            "base_tax": "42357",
+            "rate": "0.32",
+            "excess_threshold": "224925"
+          },
+          {
+            "order": 7,
+            "min_income": "281150",
+            "max_income": "413425",
+            "base_tax": "60349",
+            "rate": "0.35",
+            "excess_threshold": "281150"
+          },
+          {
+            "order": 8,
+            "min_income": "413425",
+            "max_income": null,
+            "base_tax": "106645.25",
+            "rate": "0.37",
+            "excess_threshold": "413425"
+          }
+        ],
+        "standard": [
+          {
+            "order": 1,
+            "min_income": "0",
+            "max_income": "20300",
+            "base_tax": "0",
+            "rate": "0",
+            "excess_threshold": "0"
+          },
+          {
+            "order": 2,
+            "min_income": "20300",
+            "max_income": "45900",
+            "base_tax": "0",
+            "rate": "0.10",
+            "excess_threshold": "20300"
+          },
+          {
+            "order": 3,
+            "min_income": "45900",
+            "max_income": "124350",
+            "base_tax": "2560",
+            "rate": "0.12",
+            "excess_threshold": "45900"
+          },
+          {
+            "order": 4,
+            "min_income": "124350",
+            "max_income": "238550",
+            "base_tax": "11974",
+            "rate": "0.22",
+            "excess_threshold": "124350"
+          },
+          {
+            "order": 5,
+            "min_income": "238550",
+            "max_income": "436950",
+            "base_tax": "37098",
+            "rate": "0.24",
+            "excess_threshold": "238550"
+          },
+          {
+            "order": 6,
+            "min_income": "436950",
+            "max_income": "549400",
+            "base_tax": "84714",
+            "rate": "0.32",
+            "excess_threshold": "436950"
+          },
+          {
+            "order": 7,
+            "min_income": "549400",
+            "max_income": "813950",
+            "base_tax": "120698",
+            "rate": "0.35",
+            "excess_threshold": "549400"
+          },
+          {
+            "order": 8,
+            "min_income": "813950",
+            "max_income": null,
+            "base_tax": "213290.50",
+            "rate": "0.37",
+            "excess_threshold": "813950"
+          }
+        ]
+      }
+    },
+    {
+      "filing_status": "single",
+      "standard_deduction": "8600",
+      "schedules": {
+        "step2": [
+          {
+            "order": 1,
+            "min_income": "0",
+            "max_income": "8300",
+            "base_tax": "0",
+            "rate": "0",
+            "excess_threshold": "0"
+          },
+          {
+            "order": 2,
+            "min_income": "8300",
+            "max_income": "14700",
+            "base_tax": "0",
+            "rate": "0.10",
+            "excess_threshold": "8300"
+          },
+          {
+            "order": 3,
+            "min_income": "14700",
+            "max_income": "34313",
+            "base_tax": "640",
+            "rate": "0.12",
+            "excess_threshold": "14700"
+          },
+          {
+            "order": 4,
+            "min_income": "34313",
+            "max_income": "62863",
+            "base_tax": "2993.50",
+            "rate": "0.22",
+            "excess_threshold": "34313"
+          },
+          {
+            "order": 5,
+            "min_income": "62863",
+            "max_income": "112463",
+            "base_tax": "9274.50",
+            "rate": "0.24",
+            "excess_threshold": "62863"
+          },
+          {
+            "order": 6,
+            "min_income": "112463",
+            "max_income": "140575",
+            "base_tax": "21178.50",
+            "rate": "0.32",
+            "excess_threshold": "112463"
+          },
+          {
+            "order": 7,
+            "min_income": "140575",
+            "max_income": "338988",
+            "base_tax": "30174.50",
+            "rate": "0.35",
+            "excess_threshold": "140575"
+          },
+          {
+            "order": 8,
+            "min_income": "338988",
+            "max_income": null,
+            "base_tax": "99618.88",
+            "rate": "0.37",
+            "excess_threshold": "338988"
+          }
+        ],
+        "standard": [
+          {
+            "order": 1,
+            "min_income": "0",
+            "max_income": "8000",
+            "base_tax": "0",
+            "rate": "0",
+            "excess_threshold": "0"
+          },
+          {
+            "order": 2,
+            "min_income": "8000",
+            "max_income": "20800",
+            "base_tax": "0",
+            "rate": "0.10",
+            "excess_threshold": "8000"
+          },
+          {
+            "order": 3,
+            "min_income": "20800",
+            "max_income": "60025",
+            "base_tax": "1280",
+            "rate": "0.12",
+            "excess_threshold": "20800"
+          },
+          {
+            "order": 4,
+            "min_income": "60025",
+            "max_income": "117125",
+            "base_tax": "5987",
+            "rate": "0.22",
+            "excess_threshold": "60025"
+          },
+          {
+            "order": 5,
+            "min_income": "117125",
+            "max_income": "216325",
+            "base_tax": "18549",
+            "rate": "0.24",
+            "excess_threshold": "117125"
+          },
+          {
+            "order": 6,
+            "min_income": "216325",
+            "max_income": "272550",
+            "base_tax": "42357",
+            "rate": "0.32",
+            "excess_threshold": "216325"
+          },
+          {
+            "order": 7,
+            "min_income": "272550",
+            "max_income": "669375",
+            "base_tax": "60349",
+            "rate": "0.35",
+            "excess_threshold": "272550"
+          },
+          {
+            "order": 8,
+            "min_income": "669375",
+            "max_income": null,
+            "base_tax": "199237.75",
+            "rate": "0.37",
+            "excess_threshold": "669375"
+          }
+        ]
+      }
+    },
+    {
+      "filing_status": "head_of_household",
+      "standard_deduction": "8600",
+      "schedules": {
+        "step2": [
+          {
+            "order": 1,
+            "min_income": "0",
+            "max_income": "12463",
+            "base_tax": "0",
+            "rate": "0",
+            "excess_threshold": "0"
+          },
+          {
+            "order": 2,
+            "min_income": "12463",
+            "max_income": "21588",
+            "base_tax": "0",
+            "rate": "0.10",
+            "excess_threshold": "12463"
+          },
+          {
+            "order": 3,
+            "min_income": "21588",
+            "max_income": "47288",
+            "base_tax": "912.50",
+            "rate": "0.12",
+            "excess_threshold": "21588"
+          },
+          {
+            "order": 4,
+            "min_income": "47288",
+            "max_income": "67013",
+            "base_tax": "3996.50",
+            "rate": "0.22",
+            "excess_threshold": "47288"
+          },
+          {
+            "order": 5,
+            "min_income": "67013",
+            "max_income": "116613",
+            "base_tax": "8336",
+            "rate": "0.24",
+            "excess_threshold": "67013"
+          },
+          {
+            "order": 6,
+            "min_income": "116613",
+            "max_income": "144738",
+            "base_tax": "20240",
+            "rate": "0.32",
+            "excess_threshold": "116613"
+          },
+          {
+            "order": 7,
+            "min_income": "144738",
+            "max_income": "343138",
+            "base_tax": "29240",
+            "rate": "0.35",
+            "excess_threshold": "144738"
+          },
+          {
+            "order": 8,
+            "min_income": "343138",
+            "max_income": null,
+            "base_tax": "98680",
+            "rate": "0.37",
+            "excess_threshold": "343138"
+          }
+        ],
+        "standard": [
+          {
+            "order": 1,
+            "min_income": "0",
+            "max_income": "16325",
+            "base_tax": "0",
+            "rate": "0",
+            "excess_threshold": "0"
+          },
+          {
+            "order": 2,
+            "min_income": "16325",
+            "max_income": "34575",
+            "base_tax": "0",
+            "rate": "0.10",
+            "excess_threshold": "16325"
+          },
+          {
+            "order": 3,
+            "min_income": "34575",
+            "max_income": "85975",
+            "base_tax": "1825",
+            "rate": "0.12",
+            "excess_threshold": "34575"
+          },
+          {
+            "order": 4,
+            "min_income": "85975",
+            "max_income": "125425",
+            "base_tax": "7993",
+            "rate": "0.22",
+            "excess_threshold": "85975"
+          },
+          {
+            "order": 5,
+            "min_income": "125425",
+            "max_income": "224625",
+            "base_tax": "16672",
+            "rate": "0.24",
+            "excess_threshold": "125425"
+          },
+          {
+            "order": 6,
+            "min_income": "224625",
+            "max_income": "280875",
+            "base_tax": "40480",
+            "rate": "0.32",
+            "excess_threshold": "224625"
+          },
+          {
+            "order": 7,
+            "min_income": "280875",
+            "max_income": "677675",
+            "base_tax": "58480",
+            "rate": "0.35",
+            "excess_threshold": "280875"
+          },
+          {
+            "order": 8,
+            "min_income": "677675",
+            "max_income": null,
+            "base_tax": "197360",
+            "rate": "0.37",
+            "excess_threshold": "677675"
+          }
+        ]
+      }
+    }
+  ]
+}

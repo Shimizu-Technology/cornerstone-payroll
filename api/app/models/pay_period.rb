@@ -188,7 +188,12 @@ class PayPeriod < ApplicationRecord
       when "contractor_no_withholding" then :contractor
       end
       signature = signatures[status] ||= config.rules_digest(status == :contractor ? nil : status) if status
-      verification.nil? || snapshot["tax_year_verification_at"] != verification ||
+      invalid_worksheet = config.worksheet_1a_year? && (
+        snapshot["tax_year"] != pay_date.year ||
+        (status == :contractor) != (item.employment_type == "contractor") ||
+        (status != :contractor && !GuamTaxCalculatorV2.valid_worksheet_snapshot?(snapshot))
+      )
+      invalid_worksheet || verification.nil? || snapshot["tax_year_verification_at"] != verification ||
         signature.nil? || snapshot["tax_year_rules_digest"] != signature
     end
     if stale

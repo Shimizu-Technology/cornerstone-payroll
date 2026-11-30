@@ -1132,6 +1132,8 @@ export interface TaxConfigBracket {
   max_income: number | null;
   rate: number;
   rate_percent: number;
+  base_tax?: number | null;
+  excess_threshold?: number | null;
 }
 
 export interface TaxConfigFilingStatus {
@@ -1139,6 +1141,7 @@ export interface TaxConfigFilingStatus {
   filing_status: string;
   standard_deduction: number;
   brackets?: TaxConfigBracket[];
+  step2_brackets?: TaxConfigBracket[];
 }
 
 export interface TaxYearReadiness {
@@ -1164,6 +1167,15 @@ export interface TaxConfig {
   filing_statuses: TaxConfigFilingStatus[];
   verification_status: 'draft' | 'verified';
   verification_hold_message?: string | null;
+  final_worksheet_1a?: boolean | null;
+  withholding_source?: {
+    revision: string;
+    url: string;
+    pages: number[];
+    sha256: string;
+    manifest_sha256: string;
+    dataset_sha256: string;
+  } | null;
   verified_by: string | null;
   verified_at: string | null;
   source_references: string | null;
