@@ -160,7 +160,7 @@ module PaperI9Tracking
     older = EmployeeI9Record.where(company_id: record.company_id, employee_id: record.employee_id)
       .where.not(form_choice: nil)
     record_event = record.employment_event
-    prior_event_ids = EmployeeStatusEvent.where(company_id: record.company_id, employee_id: record.employee_id)
+    prior_event_ids = HrEmploymentSpan.rehire_events.where(company_id: record.company_id, employee_id: record.employee_id)
       .where("(effective_date, id) < (?, ?)", record_event.effective_date, record_event.id).select(:id)
     recent = older.where(employment_event_id: prior_event_ids).order(employment_span_start: :desc, employment_event_id: :desc).first ||
       older.find_by(employment_event_id: nil)

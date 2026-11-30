@@ -5,8 +5,17 @@ module EmployeeHrTaskActions
 
   included do
     before_action :load_hr_employee!
-    rescue_from ModuleSwitch::Off, ActiveRecord::RecordNotFound do
+    rescue_from ActiveRecord::RecordNotFound do
       render json: { error: "Checklist or task unavailable" }, status: :not_found
+    end
+    rescue_from ModuleSwitch::Off do
+      if action_name == "update"
+        render json: { code: "hr_checklist_off",
+          error: "This checklist was turned off for this client while you were editing. Your change wasn't saved. Reload to see the current state." },
+          status: :not_found
+      else
+        render json: { error: "Checklist or task unavailable" }, status: :not_found
+      end
     end
     rescue_from HrTaskWriter::Conflict do |error|
       render json: { error: error.message }, status: :conflict
@@ -64,8 +73,8 @@ module EmployeeHrTaskActions
     EmployeeHrTask.transaction do
       Company.lock.find(current_company_id)
       revalidate_hr_write!
+      task = hr_employee_tasks.find(params[:id])
       ModuleSwitch.with_open!(current_company, HrTaskSources::KEY) do
-        task = hr_employee_tasks.find(params[:id])
         authorize_hr_change!(task)
         if HrComplianceTasks.family_for(task)
           update_compliance!(task)
@@ -111,7 +120,8 @@ module EmployeeHrTaskActions
   end
 
   def hr_employee_tasks
-    EmployeeHrTask.where(company_id: current_company_id, employee_id: @hr_employee.id)
+    tasks = EmployeeHrTask.where(company_id: current_company_id, employee_id: @hr_employee.id)
+    HrComplianceTasks.exclude_non_hire_tasks(tasks, current_company_id)
   end
 
   def task_json(task, active:)

@@ -16,8 +16,9 @@ class EmployeeI9Record < ApplicationRecord
 
   def retention_details
     root = form_choice == "supplement_b" ? prior_i9_record : self
+    rehire_ids = HrEmploymentSpan.rehire_events.where(company_id: company_id, employee_id: employee_id).select(:id)
     records = self.class.where(company_id: company_id, employee_id: employee_id, prior_i9_record_id: root.id,
-      form_choice: "supplement_b").includes(:employment_event)
+      form_choice: "supplement_b", employment_event_id: rehire_ids).includes(:employment_event)
     separations = [ root, *records ].map do |record|
       HrEmploymentSpan.new(employee, record.employment_event).separation
     end

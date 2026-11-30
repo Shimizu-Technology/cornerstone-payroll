@@ -117,6 +117,34 @@ RSpec.describe HrTaskSources do
     end
   end
 
+  it "repairs hire and rehire compliance work without repairing termination or inactive events" do
+    activate
+    i9 = ModuleSwitch.turn_on!(company, "hr.i9_dates", actor: actor, expected_id: nil)
+    csed = ModuleSwitch.turn_on!(company, "hr.new_hire_report", actor: actor, expected_id: nil, checks: { "submitter" => "Client" })
+    today = PayrollBusinessClock.today
+    worker = create(:employee, company: company, hire_date: today - 10.days)
+    attributes = { company: company, employee: worker, source: "operator" }
+    EmployeeStatusEvent.create!(**attributes, event_type: "deactivated", previous_status: "active",
+      resulting_status: "inactive", effective_date: today - 4.days)
+    EmployeeStatusEvent.create!(**attributes, event_type: "reactivated", previous_status: "inactive",
+      resulting_status: "active", effective_date: today - 3.days)
+    EmployeeStatusEvent.create!(**attributes, event_type: "terminated", previous_status: "active",
+      resulting_status: "terminated", effective_date: today - 2.days)
+    rehire = EmployeeStatusEvent.create!(**attributes, event_type: "reactivated", previous_status: "terminated",
+      resulting_status: "active", effective_date: today - 1.day)
+
+    [ i9, csed ].each do |activation|
+      expect(HrComplianceTasks.missing_sources(company.id, activation.key).fetch("status_event")).to contain_exactly(rehire)
+    end
+
+    RepairHrTasksJob.perform_now
+    expect(EmployeeI9Record.where(employee: worker).pluck(:employment_event_id)).to contain_exactly(nil, rehire.id)
+    expect(EmployeeHrTask.where(employee: worker, source_type: "status_event", task_key: HrComplianceTasks::TASK_KEYS)
+      .pluck(:source_id, :task_key)).to contain_exactly(
+        [ rehire.id, "i9_section_1" ], [ rehire.id, "i9_section_2" ], [ rehire.id, "csed_new_hire_report" ]
+      )
+  end
+
   it "skips enqueueing and scanning practice copies that carry a copied switch" do
     practice = create(:company, organization: company.organization, payroll_environment: "migration_rehearsal",
       test_workspace_purpose: "sandbox", migration_source_company: company, migration_rehearsal_status: "ready")

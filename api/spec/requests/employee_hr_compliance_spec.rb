@@ -53,6 +53,11 @@ RSpec.describe "Employee HR compliance tracking", type: :request do
       previous_status: from, resulting_status: to, effective_date: on)
   end
 
+  def deliver_lifecycle_job(event)
+    family_ids = { i9_switch.key => i9_switch.id, csed_switch.key => csed_switch.id }
+    SeedHrTasksJob.perform_now(company.id, parent.id, "status_event", event.id, family_ids)
+  end
+
   def hire_dates
     { first_work_day: "2026-01-02", first_compensated_on: "2025-12-31" }
   end
@@ -151,6 +156,61 @@ RSpec.describe "Employee HR compliance tracking", type: :request do
     expect(response).to have_http_status(:ok)
     lifecycle_event("terminated", from: "active", to: "terminated", on: Date.new(2026, 3, 1))
     expect(EmployeeI9Record.sole.retain_until).to eq(Date.new(2029, 1, 3))
+  end
+
+  it "keeps the original I-9 and calculates its retention when an employee is terminated" do
+    seed
+    original = EmployeeI9Record.find_by!(employee: worker, employment_event_id: nil)
+    expect(original.retention_details).to eq(keep_while_employed: true, retain_until: nil)
+
+    termination = EmployeeStatusTransitionService.terminate!(employee: worker, actor: staff,
+      attributes: { effective_date: "2026-10-01" })
+    expect do
+      # An already queued job can still carry both family switches.
+      deliver_lifecycle_job(termination)
+      HrComplianceTasks.seed(worker, "status_event", termination, { i9_switch.key => i9_switch.id, csed_switch.key => csed_switch.id })
+    end.not_to change(EmployeeI9Record, :count)
+
+    expect(EmployeeHrTask.where(employee: worker, source_type: "status_event", source_id: termination.id,
+      task_key: HrComplianceTasks::TASK_KEYS)).to be_empty
+    expect(original.reload.retention_details).to eq(keep_while_employed: false, retain_until: hire_day.advance(years: 3))
+  end
+
+  it "creates exactly one compliance path for a real rehire and ignores a legacy termination card" do
+    seed
+    save(task("i9_section_2"), first_work_day: hire_day.iso8601, completed_on: hire_day.iso8601,
+      completed_by_name: "Sample Paper Reviewer")
+    expect(response).to have_http_status(:ok)
+    original = EmployeeI9Record.find_by!(employee: worker, employment_event_id: nil)
+    termination = EmployeeStatusTransitionService.terminate!(employee: worker, actor: staff,
+      attributes: { effective_date: "2026-03-01" })
+    deliver_lifecycle_job(termination)
+    legacy_record = EmployeeI9Record.create!(company: company, employee: worker, employment_event: termination,
+      employment_span_start: termination.effective_date, first_work_day: termination.effective_date,
+      form_choice: "supplement_b", prior_i9_record: original, supplement_b_completed_on: termination.effective_date)
+    legacy_task = HrTaskWriter.seed!(employee: worker, task_key: "i9_section_2", module_switch_id: i9_switch.id,
+      source_type: "status_event", source_id: termination.id)
+
+    get path("admin"), headers: headers(staff)
+    expect(response).to have_http_status(:ok)
+    expect(response.parsed_body.fetch("tasks").pluck("id")).not_to include(legacy_task.id)
+    expect(original.reload.retention_details).to eq(keep_while_employed: false, retain_until: hire_day.advance(years: 3))
+    save(legacy_task, first_work_day: "2026-03-02", form_choice: "supplement_b", completed_on: "2026-03-02")
+    expect(response).to have_http_status(:not_found)
+    expect(legacy_record.reload.supplement_b_completed_on).to eq(termination.effective_date)
+
+    rehire = EmployeeStatusTransitionService.reactivate!(employee: worker, actor: staff,
+      attributes: { effective_date: "2026-09-01" })
+    2.times { deliver_lifecycle_job(rehire) }
+    expect(EmployeeI9Record.where(employee: worker).where.not(id: legacy_record.id).pluck(:employment_event_id))
+      .to contain_exactly(nil, rehire.id)
+    expect(EmployeeHrTask.where(employee: worker, source_type: "status_event", source_id: rehire.id,
+      task_key: HrComplianceTasks::TASK_KEYS).pluck(:task_key)).to contain_exactly("i9_section_1", "i9_section_2", "csed_new_hire_report")
+
+    save(task("i9_section_2", event: rehire), first_work_day: "2026-09-01", form_choice: "supplement_b", completed_on: "2026-09-01")
+    expect(response).to have_http_status(:ok)
+    expect(EmployeeI9Record.find_by!(employment_event_id: rehire.id)).to have_attributes(prior_i9_record: original,
+      supplement_b_completed_on: Date.new(2026, 9, 1))
   end
 
   it "requires prior Section 2 completion and limits Supplement B to three years from it" do
@@ -408,5 +468,17 @@ RSpec.describe "Employee HR compliance tracking", type: :request do
     expect(response).to have_http_status(:not_found)
     expect { save(task("i9_section_2"), first_work_day: "2026-01-02") }.not_to change { EmployeeI9Record.sole.first_work_day }
     expect(response).to have_http_status(:not_found)
+  end
+
+  it "explains a stale reporting editor's refusal and leaves its dates unchanged" do
+    seed
+    report = task("csed_new_hire_report")
+    ModuleSwitch.turn_off!(company, csed_switch.key, actor: staff, expected_id: csed_switch.id, reason: "Pause tracking")
+
+    expect { save(report, action: "dates", **hire_dates) }.not_to change(NewHireReportSubmissionItem, :count)
+    expect(response).to have_http_status(:not_found)
+    expect(response.parsed_body).to eq("code" => "hr_checklist_off",
+      "error" => "This checklist was turned off for this client while you were editing. Your change wasn't saved. Reload to see the current state.")
+    expect(report.reload).to have_attributes(status: "open", due_on: nil, lock_version: 0)
   end
 end

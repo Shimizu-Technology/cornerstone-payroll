@@ -105,6 +105,7 @@ module NewHireReportTracking
     attempts = NewHireReportSubmissionItem.where(company_id: task.company_id).where.not(result: nil)
     tasks = EmployeeHrTask.where(company_id: task.company_id,
       task_key: TASK_KEY, status: "open").where.not(id: task.id)
+    tasks = HrComplianceTasks.exclude_non_hire_tasks(tasks, task.company_id)
     tasks = tasks.where(module_switch_id: activation.id).or(tasks.where(id: attempts.select(:employee_hr_task_id)))
     tasks = tasks.where(owner_party: "client") unless staff
     NewHireReportSubmissionItem.where(company_id: task.company_id, new_hire_report_submission_id: nil,

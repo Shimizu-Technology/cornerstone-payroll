@@ -5,12 +5,7 @@ module HrComplianceTasks
   CSED_KEY = "hr.new_hire_report"
   KEYS = [ I9_KEY, CSED_KEY ].freeze
   ANCHORS = { I9_KEY => "i9_section_2", CSED_KEY => "csed_new_hire_report" }.freeze
-  SSN_PATTERN = /(?<!\d)\d{3}[\s-]*\d{2}[\s-]*\d{4}(?!\d)/
-  DOCUMENT_NUMBER_PATTERN = /
-    \b(?:passport|document|alien\s+registration|uscis|i-94|driver'?s?\s+licen[cs]e)\s*
-    (?:number|no\.?|\#|:)\s*[:\#]?\s*[a-z0-9-]*\d[a-z0-9-]*
-    |\bA[\s-]?\d{7,9}\b
-  /ix
+  TASK_KEYS = HrTaskCatalog::ENTRIES.filter_map { |key, definition| key if KEYS.include?(definition.switch_key) }.freeze
 
   module_function
 
@@ -21,6 +16,7 @@ module HrComplianceTasks
 
   def seed(employee, source_type, source, activation_ids)
     return if employee.contractor?
+    return unless hire_source?(source_type, source)
 
     span = HrEmploymentSpan.new(employee, source_type == "status_event" ? source : nil)
     activation_ids.each do |key, id|
@@ -36,6 +32,10 @@ module HrComplianceTasks
     end
   end
 
+  def hire_source?(source_type, source)
+    source_type == "employee_created" || (source_type == "status_event" && HrEmploymentSpan.rehire_event?(source))
+  end
+
   def repair(company_id, parent, activation)
     missing_sources(company_id, activation.key, HrTaskSources.cutoff(activation)..Time.current).each do |type, scope|
       scope.find_each do |source|
@@ -48,8 +48,8 @@ module HrComplianceTasks
 
   def missing_sources(company_id, key, range = nil)
     employees = Employee.where(company_id: company_id).where.not(employment_type: "contractor")
-    HrTaskSources.source_scopes(company_id).to_h do |type, scope|
-      scope = type == "employee_created" ? employees : scope.where(employee_id: employees.select(:id))
+    rehires = HrEmploymentSpan.rehire_events.where(company_id: company_id, employee_id: employees.select(:id))
+    { "employee_created" => employees, "status_event" => rehires }.to_h do |type, scope|
       if key == CSED_KEY && type == "status_event"
         scope = scope.where(<<~SQL.squish)
           'terminated' = (
@@ -66,6 +66,12 @@ module HrComplianceTasks
       scope = scope.where(created_at: range) if range
       [ type, scope.where.not(id: seeded.select(:source_id)) ]
     end
+  end
+
+  def exclude_non_hire_tasks(tasks, company_id)
+    rehire_ids = HrEmploymentSpan.rehire_events.where(company_id: company_id).select(:id)
+    mismatched = tasks.where(task_key: TASK_KEYS, source_type: "status_event").where.not(source_id: rehire_ids)
+    tasks.where.not(id: mismatched.select(:id))
   end
 
   def handling(task)
@@ -95,10 +101,7 @@ module HrComplianceTasks
 
   def evidence_text!(input, field, **options)
     value = text!(input, field, **options)
-    if value&.match?(SSN_PATTERN) || value&.match?(DOCUMENT_NUMBER_PATTERN)
-      raise HrTaskWriter::Invalid, "Remove document numbers and Social Security numbers from the record"
-    end
-
+    HrTaskEvidence.reject_identifiers!(value)
     value
   end
 end

@@ -11,10 +11,12 @@ module HrTaskSources
       switch = CompanyModuleSwitch.open.find_by(company_id: source.company_id, key: KEY)
       next unless switch && in_window?(source, switch)
 
-      family_ids = CompanyModuleSwitch.open.where(company_id: source.company_id, key: HrComplianceTasks::KEYS)
-        .order(:id).pluck(:key, :id).to_h
       args = [ source.company_id, switch.id, source_type, source.id ]
-      args << family_ids if family_ids.any?
+      if HrComplianceTasks.hire_source?(source_type, source)
+        family_ids = CompanyModuleSwitch.open.where(company_id: source.company_id, key: HrComplianceTasks::KEYS)
+          .order(:id).pluck(:key, :id).to_h
+        args << family_ids if family_ids.any?
+      end
       SeedHrTasksJob.perform_later(*args)
     end
   rescue StandardError => error

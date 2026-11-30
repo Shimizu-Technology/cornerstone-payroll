@@ -3,6 +3,8 @@
 # C5 identifies the initial span by employee creation and later spans by a
 # terminated-to-active transition. Inactive-to-active changes are not hires.
 class HrEmploymentSpan
+  REHIRE_EVENT = { event_type: "reactivated", previous_status: "terminated", resulting_status: "active" }.freeze
+
   attr_reader :employee, :event
 
   def initialize(employee, event = nil)
@@ -12,10 +14,17 @@ class HrEmploymentSpan
 
   def self.for_task(task)
     event = if task.source_type == "status_event"
-      task.employee.employee_status_events.where(company_id: task.company_id, event_type: "reactivated",
-        previous_status: "terminated").find(task.source_id)
+      rehire_events.where(company_id: task.company_id, employee_id: task.employee_id).find(task.source_id)
     end
     new(task.employee, event)
+  end
+
+  def self.rehire_events
+    EmployeeStatusEvent.where(REHIRE_EVENT)
+  end
+
+  def self.rehire_event?(event)
+    REHIRE_EVENT.all? { |attribute, value| event[attribute] == value }
   end
 
   def source_type
