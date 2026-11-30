@@ -102,7 +102,7 @@ export function PayRunProcessingActions(props: PayRunSectionProps<'processing'>)
     <div className={recalculationIsNext ? 'contents' : 'contents [&_button]:min-w-0 [&_button]:flex-1'}>{isVoided
       ? <Link className="inline-flex min-h-11 items-center justify-center rounded-full bg-primary-700 px-4 text-sm font-semibold text-white" to={route('activity', '#payroll-corrections')}>Review corrections</Link>
       : <>
-        {recalculationIsNext && <PayrollCalculateAction props={props} primary compact />}
+        {recalculationIsNext && <PayrollCalculateAction props={props} primary compact describedBy="payroll-header-recalculate-reason" />}
         <PayRunStepAction {...props} step={isDraft ? 'hours' : isCalculated || isCommitted ? 'results' : 'commit'} header secondary={recalculationIsNext} />
       </>}</div>
     {isCalculated && <BusyStatus className={recalculating ? 'order-last w-full' : 'sr-only'} busy={recalculating}>Recalculating payroll… This can take a few seconds.</BusyStatus>}

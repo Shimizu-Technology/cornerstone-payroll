@@ -49,6 +49,20 @@ it.each([
   expect(screen.getByText(reason, { exact: false })).toBeTruthy();
 });
 
+it('gives the promoted Recalculate its own visible hold reason', () => {
+  const props = calculatedHeader({ financialActionsHeld: true, hasPendingCalculationChanges: true });
+  render(<MemoryRouter><PayRunProcessingActions {...props} /></MemoryRouter>);
+  const actions = screen.getAllByRole('button', { name: 'Recalculate' });
+  const primary = actions.find(action => !action.closest('details'));
+  const menu = actions.find(action => action.closest('details'));
+
+  expect(primary).toHaveProperty('disabled', true);
+  const reason = document.getElementById(primary!.getAttribute('aria-describedby')!);
+  expect(reason?.textContent).toBe('Resolve the payroll hold before continuing');
+  expect(reason?.closest('details')).toBeNull();
+  expect(primary!.getAttribute('aria-describedby')).not.toBe(menu!.getAttribute('aria-describedby'));
+});
+
 it('uses the same hold for Recalculate in More payroll actions and the Hours step', async () => {
   const props = calculatedHeader({ financialActionsHeld: true });
   render(<MemoryRouter>

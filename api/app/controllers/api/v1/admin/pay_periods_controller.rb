@@ -584,7 +584,7 @@ module Api
                 end
                 payroll_item.calculate!(
                   annual_fica_context: annual_fica_contexts.fetch(employee.id),
-                  preserve_entered_pay_rates: @preserve_entered_pay_rates == true
+                  preserve_entered_pay_rates: @preserve_entered_pay_rates == true || preserve_correction_rate
                 )
                 case PayrollItemActivity.classify(payroll_item)
                 when :verified_empty

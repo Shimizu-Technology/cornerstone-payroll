@@ -711,7 +711,7 @@ export function usePayRunController({
         const savedItem = payrollItemByEmployeeId.get(employeeId);
         // A worksheet template can show empty job buckets for saved aggregate
         // hours. Leave those inputs in place unless the operator edits them.
-        if (savedItem && !savedItem.wage_rate_hours?.length && employeeId !== entryFieldEmployeeId
+        if (savedItem && entry.wage_rates?.length && !savedItem.wage_rate_hours?.length && employeeId !== entryFieldEmployeeId
           && hoursRecordsEqual({ [empId]: entry }, { [empId]: calculatedHoursMap[empId] })) return;
         const preservesSourceRates = savedItem
           && (savedItem.timekeeping_source === 'correction_reference' || savedItem.import_source?.startsWith('time_tracking:'));
