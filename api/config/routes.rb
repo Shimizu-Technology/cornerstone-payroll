@@ -66,6 +66,7 @@ Rails.application.routes.draw do
       post "auth/view_as", to: "view_as_grants#create", format: false if payroll_routes
       get "auth/view_as/targets", to: "view_as_grants#targets", format: false if payroll_routes
       post "cable_ticket", to: "cable_tickets#create" if payroll_routes
+      post "activity/heartbeat", to: "activity_heartbeats#create" if payroll_routes
       resource :notification_settings, only: [ :show, :update ] if payroll_routes
       get "companies", to: "companies#index" if payroll_routes
 
@@ -346,6 +347,8 @@ Rails.application.routes.draw do
             get :export
           end
         end
+        get "activity", to: "activity#show"
+        get "activity/deploy_readiness", to: "activity#deploy_readiness"
         resources :annual_retirement_limits, only: [ :index, :create, :update ]
         get "record_activities/:record_type/:record_id", to: "record_activities#index"
         resources :prior_provider_histories, only: %i[index create] do

@@ -146,6 +146,8 @@ Paths in this table are relative to `api/app/controllers/`. The base callbacks c
 
 | Controller file | RLS mode |
 | --- | --- |
+| `api/v1/activity_heartbeats_controller.rb` | `exempt_tables_only` for throttled user presence and daily area rollups. `company` when validating an optional pay period inside the user’s authorized company. |
+| `api/v1/admin/activity_controller.rb` | `system` for admin activity overview and deploy-readiness reads scoped to the admin’s organization (or platform-wide for super admins). |
 | `api/v1/admin/aire_history_approvals_controller.rb` | `company` via base scope. |
 | `api/v1/admin/aire_payroll_calendars_controller.rb` | `company` via base scope. |
 | `api/v1/admin/aire_payroll_cockpits_controller.rb` | `company` via base scope. |

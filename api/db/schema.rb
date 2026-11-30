@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_12_01_040000) do
+ActiveRecord::Schema[8.1].define(version: 2026_12_01_050000) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "btree_gist"
   enable_extension "pg_catalog.plpgsql"
@@ -5684,6 +5684,23 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_01_040000) do
     t.index [ "updated_by_id" ], name: "index_transmittals_on_updated_by_id"
   end
 
+  create_table "user_daily_activities", force: :cascade do |t|
+    t.bigint "user_id", null: false
+    t.bigint "organization_id", null: false
+    t.date "activity_date", null: false
+    t.string "role_group", limit: 20, null: false
+    t.string "area", limit: 120, null: false
+    t.integer "hit_count", default: 1, null: false
+    t.datetime "last_seen_at", null: false
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index [ "activity_date" ], name: "idx_user_daily_activities_date"
+    t.index [ "organization_id", "activity_date" ], name: "idx_user_daily_activities_org_date"
+    t.index [ "user_id", "activity_date", "area" ], name: "idx_user_daily_activities_unique", unique: true
+    t.check_constraint "hit_count > 0", name: "user_daily_activities_hit_count_positive"
+    t.check_constraint "role_group::text = ANY (ARRAY['staff'::character varying, 'client'::character varying, 'employee'::character varying]::text[])", name: "user_daily_activities_role_group_check"
+  end
+
   create_table "user_invitations", force: :cascade do |t|
     t.datetime "accepted_at"
     t.bigint "company_id", null: false
@@ -5759,9 +5776,15 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_01_040000) do
     t.boolean "view_as_allowed", default: false, null: false
     t.string "invite_email_status"
     t.datetime "invite_email_status_at"
+    t.bigint "last_active_company_id"
+    t.string "last_active_area", limit: 120
+    t.bigint "last_active_pay_period_id"
     t.index [ "clerk_id" ], name: "index_users_on_clerk_id", unique: true
     t.index [ "company_id" ], name: "index_users_on_company_id"
     t.index [ "email" ], name: "index_users_on_email", unique: true
+    t.index [ "last_active_at" ], name: "index_users_on_last_active_at"
+    t.index [ "last_active_company_id" ], name: "index_users_on_last_active_company_id"
+    t.index [ "last_active_pay_period_id" ], name: "index_users_on_last_active_pay_period_id"
     t.index [ "organization_id" ], name: "index_users_on_organization_id"
     t.index [ "platform_owner" ], name: "index_users_on_single_platform_owner", unique: true, where: "(platform_owner = true)"
     t.index [ "practice_company_id" ], name: "index_users_on_practice_company_id"
@@ -6774,6 +6797,8 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_01_040000) do
   add_foreign_key "transmittals", "pay_periods"
   add_foreign_key "transmittals", "users", column: "created_by_id"
   add_foreign_key "transmittals", "users", column: "updated_by_id"
+  add_foreign_key "user_daily_activities", "organizations", on_delete: :cascade
+  add_foreign_key "user_daily_activities", "users", on_delete: :cascade
   add_foreign_key "user_invitations", "companies"
   add_foreign_key "user_invitations", "users", column: "invited_by_id"
   add_foreign_key "user_printer_profile_selections", "organizations", on_delete: :cascade
@@ -6782,8 +6807,10 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_01_040000) do
   add_foreign_key "user_printer_profile_selections", "users", on_delete: :cascade
   add_foreign_key "user_sessions", "users"
   add_foreign_key "users", "companies"
+  add_foreign_key "users", "companies", column: "last_active_company_id", on_delete: :nullify
   add_foreign_key "users", "companies", column: "practice_company_id"
   add_foreign_key "users", "organizations"
+  add_foreign_key "users", "pay_periods", column: "last_active_pay_period_id", on_delete: :nullify
   add_foreign_key "users", "users", column: "invited_by_id", on_delete: :nullify
   add_foreign_key "view_as_grants", "companies", on_delete: :cascade
   add_foreign_key "w2_filing_readinesses", "companies"

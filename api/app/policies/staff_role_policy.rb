@@ -36,6 +36,11 @@ class StaffRolePolicy
     # Cost and margin per client from the practice's own staff pay: owners
     # and admins only, never managers or accountants.
     view_client_profitability: %w[super_admin org_admin admin],
+    # Live user presence, cross-client work in progress, and 30-day usage:
+    # organization/platform admins only (staff-sensitive & cross-client).
+    view_system_activity: %w[super_admin org_admin admin],
+    # Platform-wide deploy-readiness verdict and queue status: super_admin only.
+    view_deploy_readiness: %w[super_admin],
     # Viewing the original body of a hidden staff note is restricted to
     # platform and organization admins.
     reveal_hidden_employee_notes: %w[super_admin org_admin],
@@ -72,6 +77,8 @@ class StaffRolePolicy
     recover_clerk_invitation: "Organization or platform admin access required",
     manage_organization: "Admin access required",
     view_client_profitability: "Admin access required to see client profitability",
+    view_system_activity: "Admin access required to view live activity",
+    view_deploy_readiness: "Super admin access required to view deploy readiness",
     reveal_hidden_employee_notes: "Only super admins and organization admins can view hidden staff notes",
     start_view_as: "Support view permission required",
     manage_employee_app_switch: "Only organization admins can change the employee app switch",
@@ -129,6 +136,7 @@ class StaffRolePolicy
     "api/v1/admin/invoice_receivables" => :manage_organization,
     "api/v1/admin/invoice_recipients" => :manage_organization,
     "api/v1/admin/client_profitability" => :view_client_profitability,
+    "api/v1/admin/activity" => :view_system_activity,
     "api/v1/admin/client_operating_profiles" => :payroll_operations,
     "api/v1/admin/employee_contact_hygiene" => :manage_client_configuration
   }.freeze
@@ -313,7 +321,8 @@ class StaffRolePolicy
     # client_management / configuration access is never enough.
     "api/v1/admin/employee_contact_hygiene#mark_placeholder_email" => :manage_organization,
     "api/v1/admin/employee_contact_hygiene#unmark_placeholder_email" => :manage_organization,
-    "api/v1/admin/client_operating_profiles#activate_lifecycle_mode" => :manage_organization
+    "api/v1/admin/client_operating_profiles#activate_lifecycle_mode" => :manage_organization,
+    "api/v1/admin/activity#deploy_readiness" => :view_deploy_readiness
   }.freeze
 
   def self.capability_for(controller_path:, action_name:)

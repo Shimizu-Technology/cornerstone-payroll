@@ -35,7 +35,12 @@ module ViewAsEnforcement
     end
 
     return view_as_unavailable unless grant.open? && ViewAsGrant.allowed_staff?(Current.real_user) &&
-      ViewAsGrant.allowed_company?(Current.real_user, grant.company) && view_as_surface_allowed?(grant)
+      ViewAsGrant.allowed_company?(Current.real_user, grant.company)
+    unless view_as_surface_allowed?(grant)
+      return deny_view_as_activity if controller_path == "api/v1/admin/activity"
+
+      return view_as_unavailable
+    end
 
     target_user = TenantScope.with_company(grant.company_id) do
       if grant.employee_view?
@@ -116,5 +121,9 @@ module ViewAsEnforcement
 
   def deny_view_as_write
     render json: { error: "This support session is view only.", code: "view_as_read_only" }, status: :forbidden
+  end
+
+  def deny_view_as_activity
+    render json: { error: "Live activity is unavailable while viewing as another user.", code: "view_as_forbidden" }, status: :forbidden
   end
 end
