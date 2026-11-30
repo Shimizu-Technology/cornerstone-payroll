@@ -841,7 +841,13 @@ class PayrollItem < ApplicationRecord
         annual_fica_context: annual_fica_context,
         preserve_entered_pay_rates: preserve_entered_pay_rates
       )
+      recalculation_required = PayrollCompensationImpact.recalculation_required?(self)
       calculator.calculate
+      if recalculation_required && PayrollReadinessPolicy.stale_item_rates?(
+          item: self, employee: employee, pay_period: calculation_period, snapshot: calculation_context_snapshot.to_h
+        )
+        self.calculation_context_snapshot = calculation_context_snapshot.merge(PayrollCompensationImpact::RECALCULATION_KEY => true)
+      end
       save!
       TimeTracking::SourceEarningsConservation.validate!(self, calculated: true, employee: employee)
     end

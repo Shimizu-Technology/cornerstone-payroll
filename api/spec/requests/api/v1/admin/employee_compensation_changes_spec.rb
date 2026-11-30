@@ -290,9 +290,21 @@ RSpec.describe "Effective-dated pay changes through the admin employee API", typ
     [
       { description: "a switch to salary", legacy_hours: 2, salary: true, gross: 900 },
       { description: "an empty legacy job", legacy_hours: 0, salary: false, gross: 128 },
-      { description: "a legacy job with paid hours", legacy_hours: 2, salary: false, gross: 272 }
+      { description: "a legacy job with paid hours", legacy_hours: 2, salary: false, gross: 272 },
+      { description: "single-item recalculation with an empty legacy job", legacy_hours: 0, salary: false, gross: 128, single_item: true },
+      { description: "single-item recalculation with a paid legacy job", legacy_hours: 2, salary: false, gross: 272, single_item: true }
     ].each do |scenario|
       it "recalculates and commits after #{scenario.fetch(:description)}" do
+        if scenario[:single_item]
+          employee.update!(readiness_gate_enforced: true, date_of_birth: Date.new(1994, 5, 14), payment_delivery_method: "paper_check")
+          EmployeeW4Election.create!(
+            EmployeeW4Election::DEFAULT_PROFILE_ATTRIBUTES.except(:w4_effective_on).merge(
+              company: company, employee: employee, effective_on: employee.hire_date,
+              w4_signed_on: employee.hire_date, w4_form_version: 2020, source: "client_direct", reason: "Test W-4"
+            )
+          )
+        end
+
         item = period.payroll_items.sole
         legacy_hours = scenario.fetch(:legacy_hours)
         item.wage_rate_hours = [
@@ -311,8 +323,15 @@ RSpec.describe "Effective-dated pay changes through the admin employee API", typ
         expect(response).to have_http_status(:unprocessable_content)
         expect(response.parsed_body.fetch("error")).to include("Recalculate")
 
+        if scenario[:single_item]
+          post "/api/v1/admin/pay_periods/#{period.id}/payroll_items/#{item.id}/recalculate", as: :json
+          expect(response).to have_http_status(:ok), response.body
+          expect(PayrollCompensationImpact.recalculation_required?(item.reload)).to be(false)
+          expect(item.gross_pay).to eq(scenario.fetch(:gross))
+        end
+
         params = { employee_ids: [ employee.id ] }
-        if !scenario.fetch(:salary) && legacy_hours.positive?
+        if !scenario[:single_item] && !scenario.fetch(:salary) && legacy_hours.positive?
           params[:hours] = { employee.id.to_s => { wage_rates: item.wage_rate_hours } }
         end
         post "/api/v1/admin/pay_periods/#{period.id}/run_payroll", params: params, as: :json

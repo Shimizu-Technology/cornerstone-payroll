@@ -580,11 +580,7 @@ module Api
               # Calculate payroll
               PayrollItem.transaction(requires_new: true) do
                 unless @preserve_entered_pay_rates || payroll_item.timekeeping_source == "correction_reference"
-                  if !preserve_correction_rate && PayrollCompensationImpact.applies_to?(payroll_item) &&
-                      PayrollCompensationImpact.recalculation_required?(payroll_item) &&
-                      employee.payroll_compensation_on(@pay_period.end_date).hourly_pay_basis?
-                    PayrollWageRateInput.reprice_legacy_hours!(payroll_item)
-                  end
+                  PayrollWageRateInput.prepare_for_recalculation!(payroll_item, @pay_period)
                   PayrollTimeAllocationService.call!(payroll_item: payroll_item)
                 end
                 payroll_item.calculate!(

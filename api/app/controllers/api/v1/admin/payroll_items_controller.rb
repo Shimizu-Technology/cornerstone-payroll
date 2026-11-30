@@ -387,6 +387,7 @@ module Api
 
         def calculate_with_timekeeping!(payroll_item)
           PayrollItem.transaction(requires_new: true) do
+            PayrollWageRateInput.prepare_for_recalculation!(payroll_item, @pay_period)
             PayrollTimeAllocationService.call!(payroll_item: payroll_item) unless payroll_item.timekeeping_source == "correction_reference"
             payroll_item.calculate!
           end

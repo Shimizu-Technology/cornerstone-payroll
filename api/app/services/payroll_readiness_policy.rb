@@ -305,6 +305,8 @@ class PayrollReadinessPolicy
       end
     end
 
+    public :stale_item_rates?
+
     def stale_preserved_item_rates?(item:, compensation:, preserved:)
       preserved_pay_rate = preserved["pay_rate"]
       return true if preserved_pay_rate.blank? || item.pay_rate.to_d != BigDecimal(preserved_pay_rate.to_s)

@@ -43,7 +43,10 @@ class PayrollCompensationImpact
 
     employee = item.employee
     saved_basis = item.calculation_context_snapshot.to_h["employee"].to_h
-    compensation = employee&.payroll_compensation_on(period.end_date)
+    reviewable = employee && period.status.in?(%w[draft calculated approved])
+    if reviewable && !saved_basis.key?("salary_type") && !saved_basis.key?("contractor_pay_type")
+      compensation = employee.payroll_compensation_on(period.end_date)
+    end
     return if (saved_basis["salary_type"] || compensation&.salary_type) == "variable"
 
     employment_type = saved_basis["employment_type"] || item.employment_type
@@ -59,7 +62,6 @@ class PayrollCompensationImpact
 
     end_date = period.end_date
     stale = recalculation_required?(item) && applies_to?(item)
-    reviewable = employee && period.status.in?(%w[draft calculated approved])
     rate = employee.default_payroll_rate_on(end_date) if reviewable
     basis = if stale || !reviewable || item.timekeeping_source == "correction_reference"
       "saved"

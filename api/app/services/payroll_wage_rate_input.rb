@@ -12,6 +12,15 @@ class PayrollWageRateInput
     end
   end
 
+  def self.prepare_for_recalculation!(item, period)
+    return unless period.status.in?(PayrollCompensationImpact::OPEN_STATUSES)
+    return if period.correction_run? || !PayrollCompensationImpact.recalculation_required?(item)
+    return unless PayrollCompensationImpact.applies_to?(item)
+    return unless item.employee.payroll_compensation_on(period.end_date).hourly_pay_basis?
+
+    reprice_legacy_hours!(item)
+  end
+
   def self.reprice_legacy_hours!(item)
     legacy, linked = item.wage_rate_hours.partition { |entry| entry["employee_wage_rate_id"].blank? }
     return if legacy.empty?
