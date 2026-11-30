@@ -131,6 +131,11 @@ function WarningCard({ checklist, warning, onSaved, onRefresh }: {
           Go to Payroll history review
         </a>
       )}
+      {(warning.code === 'tip_classification_unreviewed' || warning.code === 'qualified_overtime_unreviewed') && (
+        <a href="#box12-classifications" className="mt-2 inline-flex min-h-11 items-center text-sm font-semibold text-primary-700 underline">
+          Review Box 12 TP &amp; TT classifications
+        </a>
+      )}
       {warning.kind === 'acknowledge' && warning.status !== 'reviewed' && (
         checklist.permissions.can_acknowledge
           ? <AcknowledgeForm checklist={checklist} warning={warning} onSaved={onSaved} onRefresh={onRefresh} />

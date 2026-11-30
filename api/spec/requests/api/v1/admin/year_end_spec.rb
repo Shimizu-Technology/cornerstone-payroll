@@ -689,39 +689,44 @@ RSpec.describe "Year-end checklist", type: :request do
     end
 
     before do
-      pay(company, Date.new(2026, 4, 3), worker: employee, overtime_hours: 4, qualified_overtime_compensation: nil)
+      pay(company, Date.new(2026, 4, 3), worker: employee, gross_pay: 2_000, fit_taxable_wages: 1_900, overtime_hours: 4, qualified_overtime_compensation: nil)
       record_decision(filing_types: %w[w2_gu form_1099], party: "cornerstone")
     end
 
-    def overtime_warning
-      checklist_step("review_warnings").dig("data", "warnings").find { |warning| warning["code"] == "qualified_overtime_unreviewed" }
+    def fit_warning
+      checklist_step("review_warnings").dig("data", "warnings").find { |warning| warning["code"] == "inconsistent_fit_taxable_wages" }
     end
 
-    it "records an audited review that clears the warning" do
-      warning = overtime_warning
+    it "records an audited review that clears an acknowledgeable warning" do
+      warning = fit_warning
       expect(warning).to include("kind" => "acknowledge", "status" => "needs_review")
 
       post "/api/v1/admin/year_end/acknowledgements", params: { acknowledgement: {
-        tax_year: 2026, warning_code: "qualified_overtime_unreviewed", warning_digest: warning["digest"],
-        note: "Overtime was for a salaried manager; not qualified."
+        tax_year: 2026, warning_code: "inconsistent_fit_taxable_wages", warning_digest: warning["digest"],
+        note: "Confirmed Box 1 matches paycheck components."
       } }
 
       expect(response).to have_http_status(:created), response.body
-      expect(overtime_warning["status"]).to eq("reviewed")
+      expect(fit_warning["status"]).to eq("reviewed")
       audit = AuditLog.find_by!(action: "year_end_acknowledgements#recorded", company_id: company.id)
       expect(audit.user).to eq(admin)
-      expect(audit.metadata).to include("tax_year" => 2026, "warning_code" => "qualified_overtime_unreviewed")
-      expect(audit.metadata.dig("after", "note")).to eq("Overtime was for a salaried manager; not qualified.")
+      expect(audit.metadata).to include("tax_year" => 2026, "warning_code" => "inconsistent_fit_taxable_wages")
+      expect(audit.metadata.dig("after", "note")).to eq("Confirmed Box 1 matches paycheck components.")
     end
 
-    it "refuses a review made on data that has since changed, a blank note, and a blocker" do
+    it "refuses a review made on data that has since changed, a blank note, and blockers including unreviewed overtime" do
       post "/api/v1/admin/year_end/acknowledgements", params: { acknowledgement: {
-        tax_year: 2026, warning_code: "qualified_overtime_unreviewed", warning_digest: "0" * 64, note: "Looked at it"
+        tax_year: 2026, warning_code: "inconsistent_fit_taxable_wages", warning_digest: "0" * 64, note: "Looked at it"
       } }
       expect(response).to have_http_status(:conflict)
 
       post "/api/v1/admin/year_end/acknowledgements", params: { acknowledgement: {
-        tax_year: 2026, warning_code: "qualified_overtime_unreviewed", warning_digest: overtime_warning["digest"], note: " "
+        tax_year: 2026, warning_code: "inconsistent_fit_taxable_wages", warning_digest: fit_warning["digest"], note: " "
+      } }
+      expect(response).to have_http_status(:unprocessable_entity)
+
+      post "/api/v1/admin/year_end/acknowledgements", params: { acknowledgement: {
+        tax_year: 2026, warning_code: "qualified_overtime_unreviewed", warning_digest: "0" * 64, note: "Trying to acknowledge blocker"
       } }
       expect(response).to have_http_status(:unprocessable_entity)
 

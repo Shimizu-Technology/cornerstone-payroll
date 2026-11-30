@@ -652,6 +652,71 @@ RSpec.describe "Company RLS", :rls do
       end
     end
 
+    it "isolates year-end Box 12 classifications and enforces tenant-safe foreign keys" do
+      pool.with_connection do |connection|
+        connection.transaction do
+          company, other_company = create(:company), create(:company)
+          own, foreign = TenantScope.as_system(reason: "Create Box 12 classification RLS fixtures") do
+            records = [ company, other_company ].map do |owner|
+              worker = create(:employee, company: owner)
+              period = create(:pay_period, :committed, company: owner, start_date: Date.new(2026, 9, 1), end_date: Date.new(2026, 9, 14), pay_date: Date.new(2026, 9, 18))
+              item = create(:payroll_item, company: owner, pay_period: period, employee: worker, gross_pay: 500, reported_tips: 50)
+              reviewer = create(:user, company: owner, organization: owner.organization, role: "accountant")
+              YearEndBox12Classification.create!(
+                company: owner, employee: worker, tax_year: 2026,
+                source_scope: "payroll_item", payroll_item: item,
+                cash_tips_reported: 50.0, classification_method: "pos_tender_reconciliation",
+                evidence_reference: "POS tender summary", reviewed_by: reviewer,
+                reviewed_by_name: reviewer.name, reviewed_by_email: reviewer.email,
+                reviewed_by_role: reviewer.role, reviewed_at: Time.current
+              )
+            end
+            # Cross-company employee reference must be rejected by DB integrity trigger / composite FK.
+            expect do
+              connection.transaction(requires_new: true) do
+                YearEndBox12Classification.insert_all!([ {
+                  company_id: company.id, employee_id: records.last.employee_id, tax_year: 2026,
+                  source_scope: "payroll_item", payroll_item_id: records.first.payroll_item_id,
+                  cash_tips_reported: 10.0, classification_method: "pos_tender_reconciliation",
+                  evidence_reference: "Cross-tenant attempt", source_evidence_digest: "a" * 64,
+                  reviewed_by_name: "Test", reviewed_by_email: "test@example.com", reviewed_by_role: "admin",
+                  reviewed_at: Time.current, created_at: Time.current, updated_at: Time.current
+                } ])
+              end
+            end.to raise_error(ActiveRecord::StatementInvalid)
+            fks = connection.foreign_keys(:year_end_box12_classifications).map(&:name)
+            expect(fks).to include(
+              "fk_year_end_box12_employee_tenant",
+              "fk_year_end_box12_payroll_item_tenant",
+              "fk_year_end_box12_historical_paycheck_tenant",
+              "fk_year_end_box12_historical_balance_tenant"
+            )
+            setup_step_three(connection, tables: %w[year_end_box12_classifications])
+            records
+          end
+
+          TenantScope.with_company(company.id) do
+            expect(YearEndBox12Classification.order(:id).pluck(:id)).to eq([ own.id ])
+            expect(YearEndBox12Classification.where(id: foreign.id).update_all(evidence_reference: "Tampered evidence")).to eq(0)
+            expect(YearEndBox12Classification.where(id: foreign.id).delete_all).to eq(0)
+            expect do
+              connection.transaction(requires_new: true) do
+                YearEndBox12Classification.insert_all!([ {
+                  company_id: other_company.id, employee_id: foreign.employee_id, tax_year: 2026,
+                  source_scope: "payroll_item", payroll_item_id: foreign.payroll_item_id,
+                  cash_tips_reported: 10.0, classification_method: "pos_tender_reconciliation",
+                  evidence_reference: "Planted cross-tenant row", source_evidence_digest: "b" * 64,
+                  reviewed_by_name: "Test", reviewed_by_email: "test@example.com", reviewed_by_role: "admin",
+                  reviewed_at: Time.current, created_at: Time.current, updated_at: Time.current
+                } ])
+              end
+            end.to raise_error(ActiveRecord::StatementInvalid) { |error| expect(error.cause).to be_a(PG::InsufficientPrivilege) }
+          end
+          raise ActiveRecord::Rollback
+        end
+      end
+    end
+
     it "isolates payroll contact confirmations and rejects a mismatched employee company" do
       pool.with_connection do |connection|
         connection.transaction do

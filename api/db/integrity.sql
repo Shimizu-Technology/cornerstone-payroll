@@ -1398,3 +1398,86 @@ CREATE TRIGGER pay_period_verification_acknowledgements_append_only BEFORE UPDAT
 DROP TRIGGER IF EXISTS pay_period_verification_acknowledgements_no_truncate ON pay_period_verification_acknowledgements;
 CREATE TRIGGER pay_period_verification_acknowledgements_no_truncate BEFORE TRUNCATE ON pay_period_verification_acknowledgements
   FOR EACH STATEMENT EXECUTE FUNCTION reject_pay_period_verification_acknowledgement_mutation();
+
+-- 20261130120000_create_year_end_box12_classifications.rb
+CREATE OR REPLACE FUNCTION validate_year_end_box12_classification_integrity()
+RETURNS trigger AS $$
+DECLARE
+  target_batch_id bigint;
+BEGIN
+  IF NEW.source_scope = 'payroll_item' THEN
+    IF NOT EXISTS (
+      SELECT 1 FROM payroll_items pi
+      JOIN pay_periods pp ON pp.id = pi.pay_period_id
+      WHERE pi.id = NEW.payroll_item_id
+        AND pi.company_id = NEW.company_id
+        AND pi.employee_id = NEW.employee_id
+        AND pp.company_id = NEW.company_id
+        AND EXTRACT(YEAR FROM pp.pay_date)::integer = NEW.tax_year
+    ) THEN
+      RAISE EXCEPTION 'Box 12 classification payroll_item must match company, employee, and tax year'
+        USING ERRCODE = 'check_violation';
+    END IF;
+  ELSIF NEW.source_scope = 'historical_paycheck' THEN
+    SELECT hp.historical_import_batch_id INTO target_batch_id
+    FROM historical_paychecks hp
+    WHERE hp.id = NEW.historical_paycheck_id
+      AND hp.company_id = NEW.company_id
+      AND hp.employee_id = NEW.employee_id
+      AND EXTRACT(YEAR FROM hp.pay_date)::integer = NEW.tax_year;
+
+    IF target_batch_id IS NULL THEN
+      RAISE EXCEPTION 'Box 12 classification historical_paycheck must match company, employee, and tax year'
+        USING ERRCODE = 'check_violation';
+    END IF;
+
+    IF EXISTS (
+      SELECT 1 FROM year_end_box12_classifications existing
+      JOIN historical_employee_ytd_balances hyb ON hyb.id = existing.historical_employee_ytd_balance_id
+      JOIN historical_ytd_bridges br ON br.id = hyb.historical_ytd_bridge_id
+      WHERE existing.company_id = NEW.company_id
+        AND existing.employee_id = NEW.employee_id
+        AND existing.tax_year = NEW.tax_year
+        AND existing.source_scope = 'historical_balance'
+        AND br.historical_import_batch_id = target_batch_id
+        AND existing.id IS DISTINCT FROM NEW.id
+    ) THEN
+      RAISE EXCEPTION 'Box 12 classification cannot overlap a reviewed historical balance in the same import batch'
+        USING ERRCODE = 'check_violation';
+    END IF;
+  ELSIF NEW.source_scope = 'historical_balance' THEN
+    SELECT br.historical_import_batch_id INTO target_batch_id
+    FROM historical_employee_ytd_balances hyb
+    JOIN historical_ytd_bridges br ON br.id = hyb.historical_ytd_bridge_id
+    WHERE hyb.id = NEW.historical_employee_ytd_balance_id
+      AND hyb.company_id = NEW.company_id
+      AND hyb.employee_id = NEW.employee_id
+      AND hyb.tax_year = NEW.tax_year;
+
+    IF target_batch_id IS NULL THEN
+      RAISE EXCEPTION 'Box 12 classification historical_balance must match company, employee, and tax year'
+        USING ERRCODE = 'check_violation';
+    END IF;
+
+    IF EXISTS (
+      SELECT 1 FROM year_end_box12_classifications existing
+      JOIN historical_paychecks hp ON hp.id = existing.historical_paycheck_id
+      WHERE existing.company_id = NEW.company_id
+        AND existing.employee_id = NEW.employee_id
+        AND existing.tax_year = NEW.tax_year
+        AND existing.source_scope = 'historical_paycheck'
+        AND hp.historical_import_batch_id = target_batch_id
+        AND existing.id IS DISTINCT FROM NEW.id
+    ) THEN
+      RAISE EXCEPTION 'Box 12 classification cannot overlap reviewed historical paychecks in the same import batch'
+        USING ERRCODE = 'check_violation';
+    END IF;
+  END IF;
+  RETURN NEW;
+END;
+$$ LANGUAGE plpgsql;
+
+DROP TRIGGER IF EXISTS year_end_box12_classifications_integrity ON year_end_box12_classifications;
+CREATE TRIGGER year_end_box12_classifications_integrity
+BEFORE INSERT OR UPDATE ON year_end_box12_classifications
+FOR EACH ROW EXECUTE FUNCTION validate_year_end_box12_classification_integrity();
