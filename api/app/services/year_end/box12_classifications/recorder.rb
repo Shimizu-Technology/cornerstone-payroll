@@ -34,11 +34,6 @@ module YearEnd
             raise StaleSource, "The underlying payroll source changed since you loaded this screen. Reload and re-review before saving."
           end
 
-          if source_scope == "historical_balance" &&
-             ActiveModel::Type::Boolean.new.cast(params[:replace_paycheck_classifications])
-            clear_batch_paycheck_classifications!(employee: employee, balance: source_record)
-          end
-
           record = company.year_end_box12_classifications.find_or_initialize_by(
             tax_year: tax_year,
             **lookup_key
@@ -131,9 +126,21 @@ module YearEnd
           [ check, { historical_paycheck_id: check.id } ]
         when "historical_balance"
           balance = HistoricalEmployeeYtdBalance.joins(:historical_ytd_bridge)
-            .where(company_id: company.id, employee_id: employee.id, tax_year: tax_year,
-                   historical_ytd_bridges: { status: "applied" })
+            .includes(:historical_ytd_bridge)
+            .where(company_id: company.id, employee_id: employee.id, tax_year: tax_year)
             .find(params[:historical_employee_ytd_balance_id])
+          latest_bridge_id = HistoricalYtdBridge
+            .where(
+              company_id: company.id,
+              historical_import_batch_id: balance.historical_ytd_bridge.historical_import_batch_id,
+              status: "applied"
+            )
+            .order(revision: :desc, id: :desc)
+            .pick(:id)
+          unless balance.historical_ytd_bridge.applied? && latest_bridge_id == balance.historical_ytd_bridge_id
+            raise StaleSource, "This history was updated — reload and review the current version"
+          end
+
           [ balance, { historical_employee_ytd_balance_id: balance.id } ]
         end
       end
@@ -169,40 +176,6 @@ module YearEnd
         return if coverage.can_prove_via_raw_checks
 
         raise ArgumentError, coverage.coverage_note || "Review the full current historical YTD balance instead of individual checks."
-      end
-
-      def clear_batch_paycheck_classifications!(employee:, balance:)
-        batch_id = balance.historical_ytd_bridge&.historical_import_batch_id
-        return unless batch_id
-
-        existing = company.year_end_box12_classifications
-          .where(tax_year: tax_year, employee_id: employee.id, source_scope: "historical_paycheck")
-          .joins(:historical_paycheck)
-          .where(historical_paychecks: { historical_import_batch_id: batch_id })
-          .order(:id)
-          .to_a
-        return if existing.empty?
-
-        removed_snapshots = existing.map { |entry| entry.payload(stale: entry.stale?) }
-        existing.each(&:destroy!)
-
-        AuditLog.record!(
-          user: actor,
-          organization_id: company.organization_id,
-          company_id: company.id,
-          action: "year_end_box12_classifications#cleared_for_balance_review",
-          record_type: "HistoricalEmployeeYtdBalance",
-          record_id: balance.id,
-          subject_name: "#{company.name} #{tax_year} Box 12 check reviews cleared for whole-balance review: #{employee.full_name}",
-          metadata: {
-            tax_year: tax_year,
-            employee_id: employee.id,
-            historical_employee_ytd_balance_id: balance.id,
-            historical_import_batch_id: batch_id,
-            removed_count: removed_snapshots.length,
-            removed_classifications: removed_snapshots
-          }
-        )
       end
 
       # Preserves NULL (blank/omitted) vs reviewed 0.00!

@@ -147,7 +147,7 @@ RSpec.describe "Api::V1::Admin::YearEndBox12Classifications", type: :request do
     expect(response).to have_http_status(:forbidden)
   end
 
-  it "clears prior check-level reviews automatically with an audit log when replace_paycheck_classifications is requested" do
+  it "rejects a historical balance review submitted against a superseded bridge revision with 409 Conflict" do
     fixture = create_historical_filing_source(
       company: company,
       employee: employee,
@@ -160,20 +160,55 @@ RSpec.describe "Api::V1::Admin::YearEndBox12Classifications", type: :request do
       employer_medicare_tax: 29.0,
       reported_tips: 200
     )
-    check_cls = YearEndBox12Classification.create!(
+    stale_digest = YearEnd::Box12SourceEvidence.for_historical_balance(fixture[:balance])
+
+    ledger = HistoricalPayroll::Ledger.new(batch: fixture[:batch])
+    bridge2 = HistoricalYtdBridge.create!(
+      company: company,
+      historical_import_batch: fixture[:batch],
+      historical_client_bootstrap: fixture[:bridge].historical_client_bootstrap,
+      supersedes_historical_ytd_bridge: fixture[:bridge],
+      revision: 2,
+      status: "applied",
+      plan_digest: Digest::SHA256.hexdigest("req-bridge2-#{fixture[:batch].id}"),
+      preview_summary: {
+        "through_period_end" => fixture[:period].end_date.iso8601,
+        "through_pay_date" => fixture[:paycheck].pay_date.iso8601,
+        "adjustment_digest" => ledger.adjustment_digest
+      },
+      reconciliation_summary: { "passed" => true },
+      applied_at: 1.minute.from_now,
+      applied_by: admin,
+      apply_acknowledgement: QuickbooksHistory::YtdBridgeApplyService::ACKNOWLEDGEMENT
+    )
+    HistoricalEmployeeYtdBalance.create!(
+      historical_ytd_bridge: bridge2,
       company: company,
       employee: employee,
       tax_year: 2026,
-      source_scope: "historical_paycheck",
-      historical_paycheck: fixture[:paycheck],
-      cash_tips_reported: 200.0,
-      classification_method: "pos_tender_reconciliation",
-      evidence_reference: "Prior raw check review",
-      reviewed_by: admin,
-      reviewed_by_name: admin.name,
-      reviewed_by_email: admin.email,
-      reviewed_by_role: admin.role,
-      reviewed_at: Time.current
+      through_period_end: fixture[:period].end_date,
+      through_pay_date: fixture[:paycheck].pay_date,
+      gross_pay: 2_000,
+      net_pay: fixture[:balance].net_pay,
+      federal_income_tax: 150,
+      social_security_tax: 124.0,
+      medicare_tax: 29.0,
+      employee_taxes: fixture[:balance].employee_taxes,
+      pretax_deductions: 0,
+      after_tax_deductions: 0,
+      non_taxable_pay: 0,
+      reported_tips: 200,
+      tips_paid_out: 200,
+      retirement: 0,
+      roth_retirement: 0,
+      fit_taxable_wages: 2_000,
+      social_security_taxable_wages: 1_800,
+      social_security_taxable_tips: 200,
+      medicare_taxable_wages: 2_000,
+      employer_social_security_tax: 124.0,
+      employer_medicare_tax: 29.0,
+      employer_taxes: fixture[:balance].employer_taxes,
+      source_breakdown: fixture[:balance].source_breakdown
     )
 
     post "/api/v1/admin/year_end/box12_classifications", params: {
@@ -184,15 +219,12 @@ RSpec.describe "Api::V1::Admin::YearEndBox12Classifications", type: :request do
         historical_employee_ytd_balance_id: fixture[:balance].id,
         cash_tips_reported: "200.00",
         classification_method: "pos_tender_reconciliation",
-        evidence_reference: "Whole-balance review replacing prior check-level review",
-        expected_source_digest: YearEnd::Box12SourceEvidence.for_historical_balance(fixture[:balance]),
-        replace_paycheck_classifications: true
+        evidence_reference: "Whole-balance review against superseded revision 1",
+        expected_source_digest: stale_digest
       }
     }, headers: headers
-    expect(response).to have_http_status(:ok), response.body
-
-    expect(YearEndBox12Classification.exists?(check_cls.id)).to be(false)
-    expect(YearEndBox12Classification.where(source_scope: "historical_balance", historical_employee_ytd_balance_id: fixture[:balance].id).count).to eq(1)
-    expect(AuditLog.where(action: "year_end_box12_classifications#cleared_for_balance_review", company_id: company.id).count).to eq(1)
+    expect(response).to have_http_status(:conflict), response.body
+    expect(response.parsed_body.fetch("error")).to eq("This history was updated — reload and review the current version")
+    expect(YearEndBox12Classification.where(source_scope: "historical_balance").count).to eq(0)
   end
 end

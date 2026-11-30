@@ -240,7 +240,7 @@ describe('Box12Classifications', () => {
     expect(within(region).queryByText(/Or classify individual imported checks/)).toBeNull();
   });
 
-  it('offers automatic clearing of stale check-level reviews when starting a whole-balance review', async () => {
+  it('requires explicit per-review removal of stale check-level reviews before reviewing the full balance', async () => {
     mocks.list.mockResolvedValue({
       data: {
         ...baseWorkspace,
@@ -314,37 +314,17 @@ describe('Box12Classifications', () => {
         ],
       },
     });
-    mocks.upsert.mockResolvedValue({ data: { id: 10 } });
+    mocks.remove.mockResolvedValue({ data: { id: 55 } });
 
     mount();
 
     const region = screen.getByRole('region', { name: 'Box 12 TP & TT classifications' });
     await within(region).findByText('Sample Worker');
+    expect(within(region).getByText(/Remove check-level reviews first to classify at the balance level/i)).toBeTruthy();
+    expect(within(region).getByText(/Invalidated check-level reviews \(1\) — remove to review full bridge balance/i)).toBeTruthy();
+    expect(within(region).queryByRole('button', { name: 'Enter review' })).toBeNull();
 
-    fireEvent.click(within(region).getByRole('button', { name: 'Enter review' }));
-    const dialog = screen.getByRole('dialog', { name: 'Record Box 12 classification' });
-    const clearCheckbox = within(dialog).getByRole('checkbox', { name: /Automatically clear 1 stale check-level review/i });
-    expect((clearCheckbox as HTMLInputElement).checked).toBe(true);
-
-    fireEvent.change(within(dialog).getByLabelText('Box 12 TP — Cash tips ($)'), { target: { value: '1200.00' } });
-    fireEvent.change(within(dialog).getByLabelText('Box 12 TT — Qualified OT ($)'), { target: { value: '0.00' } });
-    fireEvent.change(within(dialog).getByLabelText('Classification method'), { target: { value: 'pos_tender_reconciliation' } });
-    fireEvent.change(within(dialog).getByLabelText('Evidence reference'), { target: { value: 'Full bridge reconciliation after adjustment' } });
-    fireEvent.click(within(dialog).getByRole('button', { name: 'Save classification' }));
-
-    await waitFor(() => expect(mocks.upsert).toHaveBeenCalledWith(7, {
-      tax_year: 2026,
-      employee_id: 11,
-      source_scope: 'historical_balance',
-      payroll_item_id: null,
-      historical_paycheck_id: null,
-      historical_employee_ytd_balance_id: 99,
-      cash_tips_reported: '1200.00',
-      qualified_overtime_compensation: '0.00',
-      classification_method: 'pos_tender_reconciliation',
-      evidence_reference: 'Full bridge reconciliation after adjustment',
-      expected_source_digest: 'b'.repeat(64),
-      replace_paycheck_classifications: true,
-    }));
+    fireEvent.click(within(region).getByRole('button', { name: 'Remove' }));
+    await waitFor(() => expect(mocks.remove).toHaveBeenCalledWith(7, 55));
   });
 });

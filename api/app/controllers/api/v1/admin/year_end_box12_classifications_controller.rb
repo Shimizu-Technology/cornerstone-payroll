@@ -30,8 +30,7 @@ module Api
             :qualified_overtime_compensation,
             :classification_method,
             :evidence_reference,
-            :expected_source_digest,
-            :replace_paycheck_classifications
+            :expected_source_digest
           )
           year = parse_year!(input[:tax_year])
           record = YearEnd::Box12Classifications::Recorder.new(

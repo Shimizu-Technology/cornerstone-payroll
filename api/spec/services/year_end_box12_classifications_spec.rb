@@ -714,9 +714,9 @@ RSpec.describe "YearEndBox12Classification & W-2GU Box 12 TP/TT integration" do
         })
       end.to raise_error(ArgumentError, /ledger adjustment/i)
 
-      # Removing the invalidated raw-check review and reviewing the full current bridge balance ($1,200)
-      # via replace_paycheck_classifications clears the stale check review atomically with an audit log
-      # and files $1,200 + $400 = $1,600.
+      # Explicitly removing the invalidated raw-check review and reviewing the full current bridge balance ($1,200)
+      # resolves the gate and files $1,200 + $400 = $1,600.
+      recorder.destroy!(classification_id: check_cls.id)
       recorder.upsert!(
         params: {
           employee_id: employee.id,
@@ -724,18 +724,286 @@ RSpec.describe "YearEndBox12Classification & W-2GU Box 12 TP/TT integration" do
           historical_employee_ytd_balance_id: balance2.id,
           cash_tips_reported: "1200.00",
           classification_method: "pos_tender_reconciliation",
-          evidence_reference: "Reviewed full Jan-Aug bridge balance including $200 August adjustment",
-          replace_paycheck_classifications: true
+          evidence_reference: "Reviewed full Jan-Aug bridge balance including $200 August adjustment"
         },
         expected_source_digest: bal_source[:current_source_digest]
       )
 
       expect(YearEndBox12Classification.exists?(check_cls.id)).to be(false)
-      expect(AuditLog.where(action: "year_end_box12_classifications#cleared_for_balance_review", company_id: company.id).count).to eq(1)
 
       final_row = W2GuAggregator.new(company, 2026).generate[:employees].sole
       expect(final_row[:missing_tip_classification]).to be(false)
       expect(box12_amount(final_row, "TP")).to eq(1_600.0)
+    end
+
+    it "rejects a whole-bridge balance review submitted against a superseded bridge revision" do
+      fixture = create_historical_filing_source(
+        company: company,
+        employee: employee,
+        pay_date: Date.new(2026, 8, 14),
+        gross_pay: 5_000,
+        federal_income_tax: 400,
+        social_security_tax: 310.0,
+        medicare_tax: 72.5,
+        employer_social_security_tax: 310.0,
+        employer_medicare_tax: 72.5,
+        reported_tips: 1_000
+      )
+      fixture[:paycheck].update_columns(
+        earnings_breakdown: [
+          { "label" => "Regular", "amount" => "4000.00" },
+          { "label" => "PayTip", "amount" => "1000.00" }
+        ]
+      )
+      stale_balance_digest = YearEnd::Box12SourceEvidence.for_historical_balance(fixture[:balance])
+
+      ledger = HistoricalPayroll::Ledger.new(batch: fixture[:batch])
+      bridge2 = HistoricalYtdBridge.create!(
+        company: company,
+        historical_import_batch: fixture[:batch],
+        historical_client_bootstrap: fixture[:bridge].historical_client_bootstrap,
+        supersedes_historical_ytd_bridge: fixture[:bridge],
+        revision: 2,
+        status: "applied",
+        plan_digest: Digest::SHA256.hexdigest("filing-bridge2-rev-guard-#{fixture[:batch].id}"),
+        preview_summary: {
+          "through_period_end" => fixture[:period].end_date.iso8601,
+          "through_pay_date" => fixture[:paycheck].pay_date.iso8601,
+          "adjustment_digest" => ledger.adjustment_digest
+        },
+        reconciliation_summary: { "passed" => true },
+        applied_at: 1.minute.from_now,
+        applied_by: reviewer,
+        apply_acknowledgement: QuickbooksHistory::YtdBridgeApplyService::ACKNOWLEDGEMENT
+      )
+      balance2 = HistoricalEmployeeYtdBalance.create!(
+        historical_ytd_bridge: bridge2,
+        company: company,
+        employee: employee,
+        tax_year: 2026,
+        through_period_end: fixture[:period].end_date,
+        through_pay_date: fixture[:paycheck].pay_date,
+        gross_pay: 5_000,
+        net_pay: fixture[:balance].net_pay,
+        federal_income_tax: 400,
+        social_security_tax: 310.0,
+        medicare_tax: 72.5,
+        employee_taxes: fixture[:balance].employee_taxes,
+        pretax_deductions: 0,
+        after_tax_deductions: 0,
+        non_taxable_pay: 0,
+        reported_tips: 1_000,
+        tips_paid_out: 1_000,
+        retirement: 0,
+        roth_retirement: 0,
+        fit_taxable_wages: 5_000,
+        social_security_taxable_wages: 4_000,
+        social_security_taxable_tips: 1_000,
+        medicare_taxable_wages: 5_000,
+        employer_social_security_tax: 310.0,
+        employer_medicare_tax: 72.5,
+        employer_taxes: fixture[:balance].employer_taxes,
+        source_breakdown: { "earnings_breakdown" => { "Regular" => "4000.00", "PayTip" => "1000.00" } }
+      )
+
+      # Existing check-level review for the current revision stays intact when a stale balance submission is rejected.
+      check_cls = record_classification(
+        source_scope: "historical_paycheck",
+        historical_paycheck: fixture[:paycheck],
+        cash_tips_reported: 1_000.0,
+        classification_method: "pos_tender_reconciliation",
+        evidence_reference: "Current revision check review"
+      )
+
+      recorder = YearEnd::Box12Classifications::Recorder.new(company: company, actor: reviewer, tax_year: 2026)
+      expect do
+        recorder.upsert!(
+          params: {
+            employee_id: employee.id,
+            source_scope: "historical_balance",
+            historical_employee_ytd_balance_id: fixture[:balance].id,
+            cash_tips_reported: "1000.00",
+            classification_method: "pos_tender_reconciliation",
+            evidence_reference: "Submitted from stale tab showing superseded revision 1"
+          },
+          expected_source_digest: stale_balance_digest
+        )
+      end.to raise_error(
+        YearEnd::Box12Classifications::Recorder::StaleSource,
+        "This history was updated — reload and review the current version"
+      )
+
+      expect(YearEndBox12Classification.where(source_scope: "historical_balance").count).to eq(0)
+      expect(YearEndBox12Classification.exists?(check_cls.id)).to be(true)
+      expect(balance2.historical_ytd_bridge_id).to eq(bridge2.id)
+    end
+
+    it "leaves TT and service-charge filing gates blocked when a whole-bridge review is attempted while stale check reviews exist until resolved explicitly" do
+      create(:employee_tipped_occupation, employee: employee, occupation_code: "101", effective_from: Date.new(2026, 1, 1))
+      fixture = create_historical_filing_source(
+        company: company,
+        employee: employee,
+        pay_date: Date.new(2026, 8, 14),
+        gross_pay: 5_000,
+        federal_income_tax: 400,
+        social_security_tax: 310.0,
+        medicare_tax: 72.5,
+        employer_social_security_tax: 310.0,
+        employer_medicare_tax: 72.5,
+        reported_tips: 1_000
+      )
+      fixture[:paycheck].update_columns(
+        earnings_breakdown: [
+          { "label" => "Regular", "amount" => "4000.00" },
+          { "label" => "PayTip", "amount" => "1000.00" }
+        ]
+      )
+      fixture[:balance].update_columns(
+        source_breakdown: { "earnings_breakdown" => { "Regular" => "4000.00", "PayTip" => "1000.00" } }
+      )
+
+      # Check review records both a mandatory service-charge finding and FLSA TT (even though no OT label exists on the check).
+      check_cls = record_classification(
+        source_scope: "historical_paycheck",
+        historical_paycheck: fixture[:paycheck],
+        cash_tips_reported: 0.0,
+        qualified_overtime_compensation: 75.0,
+        classification_method: "service_charge_wage_reclassification",
+        evidence_reference: "Audit found $1,000 booked in Box 7 was mandatory service charges and $75 FLSA OT premium"
+      )
+
+      # Apply a ledger adjustment and bridge revision 2, making the check review stale.
+      adjustment = HistoricalPaycheckAdjustment.create!(
+        company: company,
+        historical_paycheck: fixture[:paycheck],
+        created_by: reviewer,
+        kind: "correction",
+        effective_pay_date: fixture[:paycheck].pay_date,
+        filing_year: 2026,
+        filing_quarter: 3,
+        reason: "Unrecorded August tip pool payout",
+        idempotency_key: "aug-tip-adj-gate-#{fixture[:paycheck].id}",
+        gross_pay: 200.0,
+        adjusted_gross: 200.0,
+        employee_taxes: 15.30,
+        federal_income_tax: 0.0,
+        social_security_tax: 12.40,
+        medicare_tax: 2.90,
+        net_pay: 184.70,
+        employer_taxes: 15.30,
+        total_payroll_cost: 215.30,
+        earnings_breakdown: [ { "label" => "PayTip", "amount" => "200.00" } ],
+        employee_tax_breakdown: [
+          { "label" => "SS", "amount" => "12.40" },
+          { "label" => "Med", "amount" => "2.90" }
+        ],
+        employer_tax_breakdown: [
+          { "label" => "Social Security Employer", "amount" => "12.40" },
+          { "label" => "Medicare Employer", "amount" => "2.90" }
+        ]
+      )
+      ledger = HistoricalPayroll::Ledger.new(batch: fixture[:batch])
+      bridge2 = HistoricalYtdBridge.create!(
+        company: company,
+        historical_import_batch: fixture[:batch],
+        historical_client_bootstrap: fixture[:bridge].historical_client_bootstrap,
+        supersedes_historical_ytd_bridge: fixture[:bridge],
+        revision: 2,
+        status: "applied",
+        plan_digest: Digest::SHA256.hexdigest("filing-bridge2-gate-#{fixture[:batch].id}"),
+        preview_summary: {
+          "through_period_end" => fixture[:period].end_date.iso8601,
+          "through_pay_date" => fixture[:paycheck].pay_date.iso8601,
+          "adjustment_digest" => ledger.adjustment_digest
+        },
+        reconciliation_summary: { "passed" => true },
+        applied_at: 1.minute.from_now,
+        applied_by: reviewer,
+        apply_acknowledgement: QuickbooksHistory::YtdBridgeApplyService::ACKNOWLEDGEMENT
+      )
+      balance2 = HistoricalEmployeeYtdBalance.create!(
+        historical_ytd_bridge: bridge2,
+        company: company,
+        employee: employee,
+        tax_year: 2026,
+        through_period_end: fixture[:period].end_date,
+        through_pay_date: fixture[:paycheck].pay_date,
+        gross_pay: 5_200,
+        net_pay: fixture[:balance].net_pay + adjustment.net_pay,
+        federal_income_tax: 400,
+        social_security_tax: 322.40,
+        medicare_tax: 75.40,
+        employee_taxes: fixture[:balance].employee_taxes + adjustment.employee_taxes,
+        pretax_deductions: 0,
+        after_tax_deductions: 0,
+        non_taxable_pay: 0,
+        reported_tips: 1_200,
+        tips_paid_out: 1_200,
+        retirement: 0,
+        roth_retirement: 0,
+        fit_taxable_wages: 5_200,
+        social_security_taxable_wages: 4_000,
+        social_security_taxable_tips: 1_200,
+        medicare_taxable_wages: 5_200,
+        employer_social_security_tax: 322.40,
+        employer_medicare_tax: 75.40,
+        employer_taxes: fixture[:balance].employer_taxes + adjustment.employer_taxes,
+        source_breakdown: { "earnings_breakdown" => { "Regular" => "4000.00", "PayTip" => "1200.00" } }
+      )
+
+      recorder = YearEnd::Box12Classifications::Recorder.new(company: company, actor: reviewer, tax_year: 2026)
+
+      # Attempting a partial (TP-only) whole-bridge review while stale check reviews still exist is rejected
+      # so stale TT and service-charge evidence is never silently cleared.
+      expect do
+        recorder.upsert!(
+          params: {
+            employee_id: employee.id,
+            source_scope: "historical_balance",
+            historical_employee_ytd_balance_id: balance2.id,
+            cash_tips_reported: "1200.00",
+            classification_method: "pos_tender_reconciliation",
+            evidence_reference: "Partial TP-only whole-bridge attempt while stale check review exists"
+          },
+          expected_source_digest: YearEnd::Box12SourceEvidence.for_historical_balance(balance2)
+        )
+      end.to raise_error(ActiveRecord::RecordInvalid, /Cannot mix historical balance and historical paycheck classifications/i)
+
+      expect(YearEndBox12Classification.exists?(check_cls.id)).to be(true)
+      expect(YearEndBox12Classification.where(source_scope: "historical_balance", historical_employee_ytd_balance_id: balance2.id).count).to eq(0)
+
+      report = W2GuAggregator.new(company, 2026).generate
+      row = report[:employees].sole
+      expect(row[:missing_tip_classification]).to be(true)
+      expect(row[:missing_qualified_overtime]).to be(true)
+      expect(row[:tip_wage_misclassification]).to be(true)
+
+      warnings = YearEnd::JudgmentWarnings.new(company: company, year: 2026, w2_report: report).call.index_by { |w| w[:code] }
+      expect(warnings.fetch("tip_classification_unreviewed")).to include(kind: "blocker", status: "blocked")
+      expect(warnings.fetch("qualified_overtime_unreviewed")).to include(kind: "blocker", status: "blocked")
+      expect(warnings.fetch("tip_wage_misclassification")).to include(kind: "blocker", status: "blocked")
+
+      # Only after explicitly removing the stale check review and recording the full balance determination
+      # do the TT and TP gates clear (while service-charge misclassification still blocks until Box 7 is corrected).
+      recorder.destroy!(classification_id: check_cls.id)
+      recorder.upsert!(
+        params: {
+          employee_id: employee.id,
+          source_scope: "historical_balance",
+          historical_employee_ytd_balance_id: balance2.id,
+          cash_tips_reported: "0.00",
+          qualified_overtime_compensation: "75.00",
+          classification_method: "service_charge_wage_reclassification",
+          evidence_reference: "Explicit whole-bridge review preserving service-charge blocker and $75 FLSA OT"
+        },
+        expected_source_digest: YearEnd::Box12SourceEvidence.for_historical_balance(balance2)
+      )
+
+      after_explicit = W2GuAggregator.new(company, 2026).generate[:employees].sole
+      expect(after_explicit[:missing_tip_classification]).to be(false)
+      expect(after_explicit[:missing_qualified_overtime]).to be(false)
+      expect(box12_amount(after_explicit, "TT")).to eq(75.0)
+      expect(after_explicit[:tip_wage_misclassification]).to be(true)
     end
 
     it "uses only actual tipped check work periods for Box 14b on whole-bridge reviews so untipped September codes are not emitted" do

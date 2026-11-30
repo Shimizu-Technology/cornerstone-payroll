@@ -74,13 +74,6 @@ function ClassificationDialog({
   );
   const [method, setMethod] = useState<string>(existing?.classification_method ?? '');
   const [evidence, setEvidence] = useState(existing?.evidence_reference ?? '');
-  const staleCheckReviewCount = source.source_scope === 'historical_balance' && source.has_paycheck_classifications
-    ? Math.max(source.paychecks?.filter((entry) => entry.classification).length ?? 0, 1)
-    : 0;
-  const needsPaycheckClear = staleCheckReviewCount > 0;
-  const [replacePaycheckReviews, setReplacePaycheckReviews] = useState(
-    Boolean(needsPaycheckClear && source.requires_balance_review),
-  );
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [staleConflict, setStaleConflict] = useState(false);
@@ -92,9 +85,7 @@ function ClassificationDialog({
   const hasAnyAmount = (!nativeTpLocked && trimmedTp !== '') || (!nativeTtLocked && trimmedTt !== '');
   const tpValid = nativeTpLocked || trimmedTp === '' || /^-?\d+(\.\d{1,2})?$/.test(trimmedTp);
   const ttValid = nativeTtLocked || trimmedTt === '' || /^-?\d+(\.\d{1,2})?$/.test(trimmedTt);
-  const canSubmit = hasAnyAmount && tpValid && ttValid && method !== '' &&
-    trimmedEvidence.length >= 5 && trimmedEvidence.length <= 2000 &&
-    (!needsPaycheckClear || replacePaycheckReviews);
+  const canSubmit = hasAnyAmount && tpValid && ttValid && method !== '' && trimmedEvidence.length >= 5 && trimmedEvidence.length <= 2000;
 
   async function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -114,7 +105,6 @@ function ClassificationDialog({
         classification_method: method as Box12ClassificationMethod,
         evidence_reference: trimmedEvidence,
         expected_source_digest: source.current_source_digest,
-        ...(needsPaycheckClear && replacePaycheckReviews ? { replace_paycheck_classifications: true } : {}),
       });
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Could not save the Box 12 classification.');
@@ -239,21 +229,6 @@ function ClassificationDialog({
               placeholder="Cite the POS tender export, weekly time/rate worksheet, or employer attestation (5–2,000 characters)."
             />
           </div>
-
-          {needsPaycheckClear && (
-            <label className="flex items-start gap-2.5 rounded-lg border border-warning-200 bg-warning-50 p-3 text-xs text-warning-900 cursor-pointer">
-              <input
-                type="checkbox"
-                className="mt-0.5 h-4 w-4 shrink-0 rounded border-neutral-300"
-                checked={replacePaycheckReviews}
-                onChange={(event) => setReplacePaycheckReviews(event.target.checked)}
-                disabled={saving || staleConflict}
-              />
-              <span>
-                Automatically clear {staleCheckReviewCount} stale check-level review{staleCheckReviewCount === 1 ? '' : 's'} for this import batch when saving this full-balance review (recorded in the audit log).
-              </span>
-            </label>
-          )}
 
           {error && <p role="alert" className="text-sm text-danger-700">{error}</p>}
 
@@ -705,9 +680,7 @@ export function Box12Classifications({
                                     source={source}
                                     canReview={workspace.can_review}
                                     disabledReason={
-                                      source.source_scope === 'historical_balance' &&
-                                      source.has_paycheck_classifications &&
-                                      !source.requires_balance_review
+                                      source.source_scope === 'historical_balance' && source.has_paycheck_classifications
                                         ? 'Individual imported checks have recorded classifications below. Remove check-level reviews first to classify at the balance level.'
                                         : undefined
                                     }
@@ -726,7 +699,7 @@ export function Box12Classifications({
                                     >
                                       <summary className="min-h-10 cursor-pointer py-1.5 text-xs font-semibold text-primary-700 underline">
                                         {source.requires_balance_review
-                                          ? `Invalidated check-level reviews (${source.paychecks!.filter((p) => p.classification).length}) — cleared automatically when you review the full balance above`
+                                          ? `Invalidated check-level reviews (${source.paychecks!.filter((p) => p.classification).length}) — remove to review full bridge balance`
                                           : `Or classify individual imported checks (${source.paychecks!.length})`}
                                       </summary>
                                       <div className="mt-2 space-y-2 pb-1">

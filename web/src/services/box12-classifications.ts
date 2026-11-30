@@ -140,7 +140,6 @@ export interface Box12ClassificationInput {
   classification_method: Box12ClassificationMethod;
   evidence_reference: string;
   expected_source_digest: string;
-  replace_paycheck_classifications?: boolean;
 }
 
 const basePath = '/admin/year_end/box12_classifications';
