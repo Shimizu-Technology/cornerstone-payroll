@@ -47,6 +47,7 @@ module YearEnd
         field_definitions: stamps(PayrollFieldDefinition.where(company_id: company_ids), "payroll_field_definitions.company_id", "payroll_field_definitions"),
         filing_decisions: stamps(PayrollFilingResponsibility.where(company_id: company_ids, tax_year: year), "payroll_filing_responsibilities.company_id", "payroll_filing_responsibilities"),
         acknowledgements: stamps(YearEndAcknowledgement.where(company_id: company_ids, tax_year: year), "year_end_acknowledgements.company_id", "year_end_acknowledgements"),
+        box12_classifications: stamps(YearEndBox12Classification.where(company_id: company_ids, tax_year: year), "year_end_box12_classifications.company_id", "year_end_box12_classifications"),
         import_batches: stamps(HistoricalImportBatch.where(company_id: company_ids), "historical_import_batches.company_id", "historical_import_batches"),
         import_source_files: stamps(HistoricalImportSourceFile.where(company_id: company_ids), "historical_import_source_files.company_id", "historical_import_source_files"),
         historical_paychecks: stamps(HistoricalPaycheck.where(company_id: company_ids, pay_date: range), "historical_paychecks.company_id", "historical_paychecks"),

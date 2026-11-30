@@ -26,17 +26,22 @@ module YearEnd
       "tipped_occupation_code_missing" => {
         kind: "blocker",
         title: "Tipped employees without an occupation code",
-        explanation: "Box 14b needs a Treasury tipped occupation code for each employee with tips. Add the code on each employee's profile."
+        explanation: "Box 14b needs a Treasury tipped occupation code covering every work period in which an employee earned tips (including 000 for nonqualifying occupations). Add or date-cover the code on each employee's profile."
+      },
+      "tip_wage_misclassification" => {
+        kind: "blocker",
+        title: "Wage vs tip correction needed",
+        explanation: "Reviewed Box 12 classifications show amounts booked as tips (Box 7 Social Security tips) are actually mandatory service charges or non-tip wages. A reporting-only $0.00 TP review cannot move wages out of Box 7. Issue a corrective paycheck (reclassifying tips to service charge wages) or post a historical ledger adjustment and reconcile affected 941s before filing."
       },
       "tip_classification_unreviewed" => {
-        kind: "acknowledge",
+        kind: "blocker",
         title: "Tips without 2026 cash-tip classification",
-        explanation: "These employees have tips that were not classified as cash tips (for example QuickBooks-era history), so Box 12 TP may be understated. Review the tips and record what you confirmed."
+        explanation: "These employees have tips without a reviewed 2026 Box 12 TP classification. Enter reviewed cash-tip amounts (or reviewed $0.00) with supporting evidence in Box 12 classifications before filing; acknowledging alone does not clear this gate."
       },
       "qualified_overtime_unreviewed" => {
-        kind: "acknowledge",
+        kind: "blocker",
         title: "Overtime without qualified-overtime amounts",
-        explanation: "These employees have overtime with no stored qualified-overtime amount, so Box 12 TT may be understated. Review the overtime and record what you confirmed."
+        explanation: "These employees have overtime without a reviewed 2026 Box 12 TT amount. Enter reviewed FLSA half-time premium amounts (or reviewed $0.00) with supporting evidence in Box 12 classifications before filing; acknowledging alone does not clear this gate."
       },
       "inconsistent_fit_taxable_wages" => {
         kind: "acknowledge",
@@ -73,15 +78,23 @@ module YearEnd
     # The saved paycheck amounts and classifications each warning depends on.
     # Changing any of them (not only the item count) needs a new review.
     ITEM_EVIDENCE_FIELDS = {
-      "tip_classification_unreviewed" => %w[id pay_period_id gross_pay tips reported_tips cash_tips_reported social_security_taxable_tips],
-      "qualified_overtime_unreviewed" => %w[id pay_period_id gross_pay pay_rate hours_worked overtime_hours qualified_overtime_compensation],
+      "tip_classification_unreviewed" => %w[id pay_period_id correction_for_payroll_item_id gross_pay tips reported_tips cash_tips_reported service_charge_wages social_security_taxable_tips],
+      "tip_wage_misclassification" => %w[id pay_period_id correction_for_payroll_item_id gross_pay tips reported_tips cash_tips_reported service_charge_wages social_security_taxable_tips],
+      "qualified_overtime_unreviewed" => %w[id pay_period_id correction_for_payroll_item_id gross_pay pay_rate hours_worked overtime_hours qualified_overtime_compensation],
       "inconsistent_fit_taxable_wages" => %w[id pay_period_id gross_pay fit_taxable_wages non_taxable_pay withholding_tax additional_withholding]
     }.freeze
     ROW_EVIDENCE_FIELDS = {
       "tip_classification_unreviewed" => %i[reported_tips_total box3_social_security_wages box7_social_security_tips box5_medicare_wages_tips],
+      "tip_wage_misclassification" => %i[reported_tips_total box3_social_security_wages box7_social_security_tips box5_medicare_wages_tips],
       "qualified_overtime_unreviewed" => %i[box1_wages_tips_other_comp box3_social_security_wages box5_medicare_wages_tips],
       "inconsistent_fit_taxable_wages" => %i[box1_wages_tips_other_comp box2_federal_income_tax_withheld]
     }.freeze
+
+    BOX12_CLASSIFICATION_EVIDENCE_FIELDS = %w[
+      id source_scope payroll_item_id historical_paycheck_id historical_employee_ytd_balance_id
+      cash_tips_reported qualified_overtime_compensation classification_method
+      evidence_reference source_evidence_digest reviewed_at
+    ].freeze
 
     FORM_941_REVIEW_EVIDENCE = %i[recorded_liability_residual employee_difference expected_employee_total recorded_employee_total
                                   recorded_employer_total recorded_total_liability line6_total_taxes].freeze
@@ -131,8 +144,14 @@ module YearEnd
           [ row[:employee_id] ]
         end
         if tip_rules_year?
-          add(found, "tipped_occupation_code_missing", rows.select { |row| row[:reported_tips_total].to_d.positive? && row[:box14b_tipped_occupation_codes].blank? }) do |row|
-            [ row[:employee_id] ]
+          add(found, "tipped_occupation_code_missing", rows.select do |row|
+            row[:missing_box14b_occupation_code] ||
+              ((row[:reported_tips_total].to_d.positive? || box12_amount(row, "TP").positive?) && row[:box14b_tipped_occupation_codes].blank?)
+          end) do |row|
+            [ row[:employee_id], Array(row[:box14b_tipped_occupation_codes]) ]
+          end
+          add(found, "tip_wage_misclassification", rows.select { |row| row[:tip_wage_misclassification] }) do |row|
+            [ row[:employee_id], money(box12_amount(row, "TP")), *source_evidence("tip_wage_misclassification", row) ]
           end
           add(found, "tip_classification_unreviewed", rows.select { |row| row[:missing_tip_classification] }) do |row|
             [ row[:employee_id], money(box12_amount(row, "TP")), *source_evidence("tip_classification_unreviewed", row) ]
@@ -200,10 +219,52 @@ module YearEnd
     end
 
     # Per employee: the W-2 amounts the reviewer saw plus a hash of every saved
-    # paycheck field the warning depends on.
+    # paycheck field (and any Box 12 classification / historical evidence) the warning depends on.
     def source_evidence(code, row)
       fields = ROW_EVIDENCE_FIELDS.fetch(code).map { |field| money(row[field]) }
-      fields + [ payroll_item_count(row), item_digests(code)[row[:employee_id]] ]
+      base = fields + [ payroll_item_count(row), item_digests(code)[row[:employee_id]] ]
+      if code.in?(%w[tip_classification_unreviewed tip_wage_misclassification qualified_overtime_unreviewed])
+        base + [ box12_classification_digests[row[:employee_id]], historical_evidence_digests[row[:employee_id]] ]
+      else
+        base
+      end
+    end
+
+    def box12_classification_digests
+      @box12_classification_digests ||= YearEndBox12Classification.for_company_year(company.id, year)
+        .where(employee_id: rows.map { |row| row[:employee_id] })
+        .order(:employee_id, :id)
+        .pluck(:employee_id, *BOX12_CLASSIFICATION_EVIDENCE_FIELDS.map { |column| "year_end_box12_classifications.#{column}" })
+        .group_by(&:first)
+        .transform_values { |values| Digest::SHA256.hexdigest(JSON.generate(values.map { |value| value.drop(1).map(&:to_s) })) }
+    end
+
+    def historical_evidence_digests
+      @historical_evidence_digests ||= begin
+        employee_ids = rows.map { |row| row[:employee_id] }
+        year_range = Date.new(year, 1, 1)..Date.new(year, 12, 31)
+        balances_by_emp = HistoricalEmployeeYtdBalance.joins(:historical_ytd_bridge)
+          .where(company_id: company.id, tax_year: year, employee_id: employee_ids,
+                 historical_ytd_bridges: { status: "applied" })
+          .order(:employee_id, :id)
+          .to_a
+          .group_by(&:employee_id)
+        adjustments_by_emp = HistoricalPaycheckAdjustment.joins(:historical_paycheck)
+          .where(company_id: company.id, effective_pay_date: year_range,
+                 historical_paychecks: { employee_id: employee_ids })
+          .select("historical_paycheck_adjustments.*", "historical_paychecks.employee_id AS ledger_employee_id")
+          .chronological
+          .to_a
+          .group_by(&:ledger_employee_id)
+
+        (balances_by_emp.keys | adjustments_by_emp.keys).index_with do |emp_id|
+          payload = {
+            balances: balances_by_emp.fetch(emp_id, []).map { |balance| Box12SourceEvidence.for_historical_balance(balance) },
+            adjustments: HistoricalPayroll::Ledger.digest_for(adjustments_by_emp.fetch(emp_id, []))
+          }
+          Digest::SHA256.hexdigest(JSON.generate(payload))
+        end
+      end
     end
 
     def item_digests(code)

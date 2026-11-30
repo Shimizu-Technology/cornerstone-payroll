@@ -143,4 +143,84 @@ RSpec.describe "Wage filing files", type: :request do
     get "/api/v1/admin/reports/w2_gu_efw2", params: { year: 2026, mode: "draft" }
     expect(response).to have_http_status(:forbidden)
   end
+
+  describe "refusing unresolved Box 12 / 14b / cutover states in BOTH draft and final EFW2 modes" do
+    def mark_current_ready!
+      W2FilingReadiness.where(company: company, year: 2026).delete_all
+      W2FilingReadiness.create!(
+        company: company,
+        year: 2026,
+        status: "filing_ready",
+        ready_fingerprint: W2FilingInputsFingerprint.new(company: company, year: 2026, report: report).call
+      )
+    end
+
+    it "refuses draft and final EFW2 when Box 12 TP or TT is unresolved" do
+      [
+        [ { missing_tip_classification: true, unresolved_tip_preview: true }, /Box 12 TP.*unresolved/i ],
+        [ { missing_qualified_overtime: true }, /Box 12 TT.*unresolved/i ]
+      ].each do |flags, expected_error|
+        row.merge!(flags)
+        mark_current_ready!
+        %w[draft final].each do |mode|
+          expect do
+            get "/api/v1/admin/reports/w2_gu_efw2", params: { year: 2026, mode: mode }
+          end.not_to change(AuditLog.where(action: "efw2#download"), :count)
+          expect(response).to have_http_status(:unprocessable_entity), "#{mode}: #{response.body}"
+          expect(response.parsed_body["error"]).to match(expected_error)
+        end
+        row.merge!(missing_tip_classification: false, unresolved_tip_preview: false, missing_qualified_overtime: false)
+      end
+    end
+
+    it "refuses draft and final EFW2 for negative annual TP/TT, wage vs tip misclassification, or missing Box 14b on positive TP" do
+      cases = [
+        [ { negative_box12_tp: true }, /Box 12 TP.*negative/i ],
+        [ { negative_box12_tt: true }, /Box 12 TT.*negative/i ],
+        [ { tip_wage_misclassification: true }, /wage vs tip correction/i ],
+        [ { box12: [ { code: "D", amount: 100 }, { code: "TP", amount: 50 } ], box14b_tipped_occupation_codes: [] }, /Box 14b/i ],
+        [ { box12: [ { code: "D", amount: 100 }, { code: "TP", amount: 50 } ], box14b_tipped_occupation_codes: [ "101" ], missing_box14b_occupation_code: true }, /Box 14b/i ]
+      ]
+
+      cases.each do |overrides, expected_error|
+        original_row = row.deep_dup
+        row.merge!(overrides)
+        report[:totals][:box12_code_tp_total] = Array(row[:box12]).find { |e| e[:code] == "TP" }&.fetch(:amount, 0) || 0
+        mark_current_ready!
+        %w[draft final].each do |mode|
+          get "/api/v1/admin/reports/w2_gu_efw2", params: { year: 2026, mode: mode }
+          expect(response).to have_http_status(:unprocessable_entity), "#{mode} (#{overrides}): #{response.body}"
+          expect(response.parsed_body["error"]).to match(expected_error)
+        end
+        row.replace(original_row)
+      end
+    end
+
+    it "refuses draft and final EFW2 when an unresolved cutover overlap exists" do
+      overlapping_period = create(:pay_period, :committed,
+        company: company,
+        start_date: Date.new(2026, 6, 1),
+        end_date: Date.new(2026, 6, 14),
+        pay_date: Date.new(2026, 6, 18))
+      create(:payroll_item, company: company, pay_period: overlapping_period, employee: employee, gross_pay: 500, net_pay: 400)
+      create_historical_filing_source(
+        company: company,
+        employee: employee,
+        pay_date: Date.new(2026, 6, 30),
+        gross_pay: 1_000,
+        federal_income_tax: 100,
+        social_security_tax: 62,
+        medicare_tax: 14.50,
+        employer_social_security_tax: 62,
+        employer_medicare_tax: 14.50
+      )
+
+      mark_current_ready!
+      %w[draft final].each do |mode|
+        get "/api/v1/admin/reports/w2_gu_efw2", params: { year: 2026, mode: mode }
+        expect(response).to have_http_status(:unprocessable_entity), "#{mode}: #{response.body}"
+        expect(response.parsed_body["error"]).to match(/cutover overlap/i)
+      end
+    end
+  end
 end

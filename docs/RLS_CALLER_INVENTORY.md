@@ -251,6 +251,7 @@ Paths in this table are relative to `api/app/controllers/`. The base callbacks c
 | `api/v1/admin/timecards_controller.rb` | `company` via base scope. |
 | `api/v1/admin/user_invitations_controller.rb` | `company` via base scope. |
 | `api/v1/admin/users_controller.rb` | `system` for user administration and audit. |
+| `api/v1/admin/year_end_box12_classifications_controller.rb` | `company` via base scope. |
 | `api/v1/admin/year_end_controller.rb` | `system` for clients overview. `company` for checklist and write actions. |
 | `api/v1/auth_controller.rb` | `system` for verified user’s links and accessible company capabilities. |
 | `api/v1/cable_tickets_controller.rb` | `exempt_tables_only` for authorized, one-time ticket issuance. |
@@ -360,7 +361,7 @@ Paths are relative to `api/app/jobs/`. The scope covers Active Job deserializati
 
 | Caller | RLS mode |
 | --- | --- |
-| `year_end/input_revision.rb` | `company` for a single company, `system` for authorized batches. An existing system reader keeps its scope. Includes payroll history review items. |
+| `year_end/input_revision.rb` | `company` for a single company, `system` for authorized batches. An existing system reader keeps its scope. Includes payroll history review items and Box 12 classifications. |
 | `YearEnd::ClientsOverview` | `system` for grouped year-end status across the user’s accessible companies. |
 | `audit_log_presenter.rb` | `system` for standalone authorized multi-company preloads. Reuses the caller’s `company` or `system` scope for presenting logs. |
 | `ClientInboxQuery` | `system` through the client inbox controller, with per-company authorization predicates. |

@@ -48,6 +48,7 @@ module RlsTables
     time_tracking_legacy_identity_bindings time_tracking_manual_allocations time_tracking_sources
     timecards training_replay_benchmarks transmittals view_as_grants w2_filing_readinesses
     wage_delivery_attestations year_end_acknowledgements
+    year_end_box12_classifications
   ].freeze
 
   # Child => [parent, foreign key]

@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_12_01_030000) do
+ActiveRecord::Schema[8.1].define(version: 2026_12_01_040000) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "btree_gist"
   enable_extension "pg_catalog.plpgsql"
@@ -2622,6 +2622,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_01_030000) do
     t.index [ "company_id", "employee_id", "tax_year" ], name: "idx_on_company_id_employee_id_tax_year_ee7e837958"
     t.index [ "employee_id", "tax_year" ], name: "idx_historical_ytd_balances_employee_year"
     t.index [ "historical_ytd_bridge_id", "employee_id", "tax_year" ], name: "idx_historical_ytd_balances_unique_employee_year", unique: true
+    t.index [ "id", "company_id" ], name: "idx_historical_ytd_balances_tenant_key", unique: true
     t.check_constraint "jsonb_typeof(source_breakdown) = 'object'::text", name: "historical_ytd_balances_source_object"
     t.check_constraint "tax_year >= 2000 AND tax_year <= 2200", name: "historical_ytd_balances_tax_year_check"
     t.check_constraint "through_pay_date >= through_period_end", name: "historical_ytd_balances_boundary_order"
@@ -5929,6 +5930,39 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_01_030000) do
     t.check_constraint "tax_year >= 2000 AND tax_year <= 2200", name: "year_end_acknowledgements_year_check"
   end
 
+  create_table "year_end_box12_classifications", force: :cascade do |t|
+    t.bigint "company_id", null: false
+    t.bigint "employee_id", null: false
+    t.integer "tax_year", null: false
+    t.string "source_scope", null: false
+    t.bigint "payroll_item_id"
+    t.bigint "historical_paycheck_id"
+    t.bigint "historical_employee_ytd_balance_id"
+    t.decimal "cash_tips_reported", precision: 15, scale: 2
+    t.decimal "qualified_overtime_compensation", precision: 15, scale: 2
+    t.string "classification_method", null: false
+    t.text "evidence_reference", null: false
+    t.string "source_evidence_digest", null: false
+    t.bigint "reviewed_by_id"
+    t.string "reviewed_by_name", null: false
+    t.string "reviewed_by_email", null: false
+    t.string "reviewed_by_role", null: false
+    t.datetime "reviewed_at", null: false
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index [ "company_id", "tax_year", "employee_id" ], name: "idx_year_end_box12_company_year_employee"
+    t.index [ "company_id", "tax_year", "historical_employee_ytd_balance_id" ], name: "idx_year_end_box12_unique_historical_balance", unique: true, where: "(historical_employee_ytd_balance_id IS NOT NULL)"
+    t.index [ "company_id", "tax_year", "historical_paycheck_id" ], name: "idx_year_end_box12_unique_historical_paycheck", unique: true, where: "(historical_paycheck_id IS NOT NULL)"
+    t.index [ "company_id", "tax_year", "payroll_item_id" ], name: "idx_year_end_box12_unique_payroll_item", unique: true, where: "(payroll_item_id IS NOT NULL)"
+    t.index [ "reviewed_by_id" ], name: "index_year_end_box12_classifications_on_reviewed_by_id"
+    t.check_constraint "\nCASE\n    WHEN source_scope::text = 'payroll_item'::text THEN payroll_item_id IS NOT NULL AND historical_paycheck_id IS NULL AND historical_employee_ytd_balance_id IS NULL\n    WHEN source_scope::text = 'historical_paycheck'::text THEN historical_paycheck_id IS NOT NULL AND payroll_item_id IS NULL AND historical_employee_ytd_balance_id IS NULL\n    WHEN source_scope::text = 'historical_balance'::text THEN historical_employee_ytd_balance_id IS NOT NULL AND payroll_item_id IS NULL AND historical_paycheck_id IS NULL\n    ELSE false\nEND", name: "year_end_box12_classifications_source_scope_shape"
+    t.check_constraint "cash_tips_reported IS NOT NULL OR qualified_overtime_compensation IS NOT NULL", name: "year_end_box12_classifications_amount_present"
+    t.check_constraint "char_length(btrim(evidence_reference)) >= 5 AND char_length(btrim(evidence_reference)) <= 2000", name: "year_end_box12_classifications_evidence_length"
+    t.check_constraint "classification_method::text = ANY (ARRAY['pos_tender_reconciliation'::character varying, 'flsa_workweek_recalculation'::character varying, 'source_payroll_review'::character varying, 'verified_nonqualifying_zero'::character varying, 'service_charge_wage_reclassification'::character varying, 'employer_attestation'::character varying]::text[])", name: "year_end_box12_classifications_method_check"
+    t.check_constraint "source_evidence_digest::text ~ '^[0-9a-f]{64}$'::text", name: "year_end_box12_classifications_digest_format"
+    t.check_constraint "tax_year >= 2026 AND tax_year <= 2200", name: "year_end_box12_classifications_tax_year_check"
+  end
+
   add_foreign_key "admin_overrides", "companies"
   add_foreign_key "admin_overrides", "users", column: "actor_id"
   add_foreign_key "admin_overrides", "users", column: "real_user_id"
@@ -6754,4 +6788,10 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_01_030000) do
   add_foreign_key "work_hour_staff_links", "users", column: "linked_by_id"
   add_foreign_key "year_end_acknowledgements", "companies"
   add_foreign_key "year_end_acknowledgements", "users", column: "acknowledged_by_id", on_delete: :nullify
+  add_foreign_key "year_end_box12_classifications", "companies", on_delete: :restrict
+  add_foreign_key "year_end_box12_classifications", "employees", column: [ "employee_id", "company_id" ], primary_key: [ "id", "company_id" ], name: "fk_year_end_box12_employee_tenant", on_delete: :restrict
+  add_foreign_key "year_end_box12_classifications", "historical_employee_ytd_balances", column: [ "historical_employee_ytd_balance_id", "company_id" ], primary_key: [ "id", "company_id" ], name: "fk_year_end_box12_historical_balance_tenant", on_delete: :restrict
+  add_foreign_key "year_end_box12_classifications", "historical_paychecks", column: [ "historical_paycheck_id", "company_id" ], primary_key: [ "id", "company_id" ], name: "fk_year_end_box12_historical_paycheck_tenant", on_delete: :restrict
+  add_foreign_key "year_end_box12_classifications", "payroll_items", column: [ "payroll_item_id", "company_id" ], primary_key: [ "id", "company_id" ], name: "fk_year_end_box12_payroll_item_tenant", on_delete: :restrict
+  add_foreign_key "year_end_box12_classifications", "users", column: "reviewed_by_id", on_delete: :nullify
 end
