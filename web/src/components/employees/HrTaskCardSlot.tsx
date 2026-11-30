@@ -1,9 +1,10 @@
-import { useCallback, useEffect, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useId, useState, type FormEvent } from 'react';
 import { EmployeeCredentialsCard } from '@/components/employees/EmployeeCredentialsCard';
 import { EmployeePoliciesCard } from '@/components/employees/EmployeePoliciesCard';
 import { Alert } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
+import { apiErrorCode } from '@/lib/api-error-code';
 import { formatDate } from '@/lib/display-date';
 import api, { ApiError } from '@/services/api';
 import { ComplianceFields, ComplianceSummary, type ComplianceDetails, type ComplianceAction, type ComplianceInput, type LoadReportRoster, type ReportRosterEntry } from './HrComplianceFields';
@@ -156,9 +157,10 @@ function TaskRow({ task, staff, save, reload, loadReportRoster }: {
   reload: () => void;
   loadReportRoster: LoadReportRoster;
 }) {
+  const noteHintId = useId();
   const [editing, setEditing] = useState(false);
   const [saving, setSaving] = useState(false);
-  const [error, setError] = useState('');
+  const [error, setError] = useState<{ message: string; checklistOff: boolean }>();
   const details = task.compliance;
   const taskKey = task.task_key ?? '';
   const csed = taskKey === 'csed_new_hire_report';
@@ -174,13 +176,16 @@ function TaskRow({ task, staff, save, reload, loadReportRoster }: {
     event.preventDefault();
     const form = new FormData(event.currentTarget);
     setSaving(true);
-    setError('');
+    setError(undefined);
     try {
       const compliance = details && !waiving ? complianceInput(form, action) : undefined;
       await save(task, waiving ? 'waived' : String(form.get('status') ?? 'done'), compliance ? '' : String(form.get('note') ?? '').trim(), compliance);
       setEditing(false);
     } catch (problem) {
-      setError(problem instanceof Error ? problem.message : 'The task could not be saved.');
+      setError({
+        message: problem instanceof Error ? problem.message : 'The task could not be saved.',
+        checklistOff: apiErrorCode(problem) === 'hr_checklist_off',
+      });
     } finally {
       setSaving(false);
     }
@@ -223,16 +228,17 @@ function TaskRow({ task, staff, save, reload, loadReportRoster }: {
           </label>}
           <label className="block text-sm font-medium">{waiving ? 'Reason for waiving this checklist task' : staff ? 'Note' : 'Note (optional)'}
             <textarea className="mt-1 block w-full rounded-md border border-neutral-300 bg-white p-2 text-base"
-              name="note" rows={2} required={staff} maxLength={1000} />
+              name="note" rows={2} required={staff} maxLength={1000} aria-describedby={noteHintId} />
           </label>
+          <p id={noteHintId} className="text-sm text-neutral-600">Don't record SSNs or document numbers</p>
         </>}
         {error && <div className="space-y-2">
-          <Alert role="alert" tone="error">{error}</Alert>
-          <Button type="button" variant="outline" onClick={reload}>Reload checklist</Button>
+          <Alert role="alert" tone="error">{error.message}</Alert>
+          <Button type="button" variant="outline" className="min-h-11" onClick={reload}>{error.checklistOff ? 'Reload' : 'Reload checklist'}</Button>
         </div>}
         <div className="flex flex-wrap gap-2">
-          <Button type="submit" className="min-h-11">{saving ? 'Saving…' : waiving ? 'Waive checklist task' : details ? 'Save details' : staff ? 'Save status' : 'Mark done'}</Button>
-          <Button type="button" variant="outline" className="min-h-11" onClick={() => { setEditing(false); setError(''); }}>Cancel</Button>
+          <Button type="submit" className="min-h-11" disabled={error?.checklistOff}>{saving ? 'Saving…' : waiving ? 'Waive checklist task' : details ? 'Save details' : staff ? 'Save status' : 'Mark done'}</Button>
+          <Button type="button" variant="outline" className="min-h-11" onClick={() => { setEditing(false); setError(undefined); }}>Cancel</Button>
         </div>
       </fieldset>
     </form>}

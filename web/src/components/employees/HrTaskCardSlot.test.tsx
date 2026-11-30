@@ -10,6 +10,10 @@ vi.mock('@/services/api', async importOriginal => ({
   default: { get: vi.fn(), patch: vi.fn() },
 }));
 
+// The policy and credential cards load their own data and have their own tests.
+vi.mock('@/components/employees/EmployeePoliciesCard', () => ({ EmployeePoliciesCard: () => null }));
+vi.mock('@/components/employees/EmployeeCredentialsCard', () => ({ EmployeeCredentialsCard: () => null }));
+
 const task = {
   id: 1, label: 'Review onboarding paperwork', lifecycle_kind: 'onboarding', owner_party: 'client',
   status: 'open', completed_on: null, writable: true, lock_version: 0, activation_ended_on: null,

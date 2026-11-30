@@ -218,7 +218,7 @@ describe('pay changes with an effective date', () => {
     changeHourlyRate('9.50');
     expect(screen.queryByText(/below Guam/)).toBeNull();
 
-    fireEvent.click(await screen.findByLabelText("Custom date"));
+    fireEvent.click(await screen.findByLabelText("Start with a later payroll / pick a date"));
     fireEvent.change(screen.getByLabelText('Pay change effective date'), { target: { value: '2026-12-01' } });
     expect(await screen.findByText(/Hourly rate is below Guam’s \$10.00\/hr minimum on Dec 1, 2026/)).toBeTruthy();
   });
