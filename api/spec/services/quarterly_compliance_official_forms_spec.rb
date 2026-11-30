@@ -14,12 +14,11 @@ RSpec.describe QuarterlyComplianceOfficialForms::ScheduleB do
           quarter: 2,
           quarter_end: "2026-06-30"
         },
-        federal_941: { report: { employer_info: {}, lines: {} } },
-        pay_periods: [
-          { pay_date: "2026-04-16", federal_941_liability: 100.25 },
-          { pay_date: "2026-04-16", federal_941_liability: 50.75 },
-          { pay_date: "2026-05-01", federal_941_liability: 25.00 }
-        ]
+        federal_941: { deposit_schedule: { line16_box: 3, daily_liabilities: [
+          { pay_date: "2026-04-16", amount: 100.25 },
+          { pay_date: "2026-04-16", amount: 50.75 },
+          { pay_date: "2026-05-01", amount: 25.00 }
+        ] } }
       }
 
       rows = described_class.new(report: report).send(:federal_daily_liability)
@@ -46,8 +45,7 @@ RSpec.describe QuarterlyComplianceOfficialForms::ScheduleB do
       }
       fields = {
         daily_liabilities: [
-          { pay_date: "2026-04-16", amount: 125.25 },
-          { pay_date: "2026-07-01", amount: 999.0 }
+          { pay_date: "2026-04-16", amount: 125.25 }
         ]
       }
 
@@ -56,6 +54,19 @@ RSpec.describe QuarterlyComplianceOfficialForms::ScheduleB do
       expect(rows).to eq([
         { pay_date: "2026-04-16", month: 4, amount: 125.25 }
       ])
+    end
+  end
+  it "rejects filing output when edited liabilities move to a date without wages or do not tie to line 12" do
+    report = {
+      meta: { year: 2026, quarter: 4 },
+      federal_941: { deposit_schedule: { line16_box: 3, daily_liabilities: [ { pay_date: "2026-12-10", amount: 5000 } ] } }
+    }
+    [
+      [ { pay_date: "2026-12-11", amount: 5000 }, /actual wage-paid dates/ ],
+      [ { pay_date: "2026-12-10", amount: 4999 }, /total Form 941 line 12/ ]
+    ].each do |row, message|
+      pdf = described_class.new(report: report, fields: { daily_liabilities: [ row ] })
+      expect { pdf.ensure_tied_out!(5000) }.to raise_error(ReportValidationError, message)
     end
   end
 end
@@ -116,8 +127,7 @@ RSpec.describe QuarterlyComplianceOfficialForms::W1 do
       }
       fields = {
         daily_liabilities: [
-          { pay_date: "2026-04-16", amount: 125.25 },
-          { pay_date: "2026-07-01", amount: 999.0 }
+          { pay_date: "2026-04-16", amount: 125.25 }
         ],
         total_guam_withholding: 125.25
       }

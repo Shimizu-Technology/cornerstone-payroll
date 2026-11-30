@@ -109,6 +109,7 @@ class Company < ApplicationRecord
   has_many :payroll_liability_check_allocations, dependent: :restrict_with_error
   has_many :payroll_liability_obligation_due_dates, dependent: :restrict_with_error
   has_many :quarterly_compliance_packets, dependent: :destroy
+  has_many :federal_deposit_schedule_determinations, dependent: :restrict_with_error
   has_many :payroll_filing_responsibilities, dependent: :restrict_with_error
   has_many :year_end_acknowledgements, dependent: :restrict_with_error
   has_many :payroll_filing_records, dependent: :restrict_with_error

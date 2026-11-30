@@ -145,12 +145,41 @@ RSpec.describe PayrollFilingEvidenceRecorder do
       .to raise_error(described_class::Error, "The first event must record the submission")
   end
 
+  [ [ 0, 1 ], [ 3000, 2 ] ].each do |amount, box|
+    it "records filing evidence for box #{box} without Schedule B" do
+      determination = create(:federal_deposit_schedule_determination, :reviewed, company: company)
+      editor = create(:user, company: company)
+      determination.update!(last_edited_by: editor, reviewed_at: nil, reviewed_by: nil)
+      determination.confirm!(reviewer: actor, version: determination.lock_version)
+      packet = ready_quarterly_workflow
+      if amount.positive?
+        employee = create(:employee, company: company, department: department)
+        period = create(:pay_period, :committed, company: company, pay_date: Date.new(2026, 4, 15),
+          start_date: Date.new(2026, 4, 1), end_date: Date.new(2026, 4, 14))
+        create(:payroll_item, company: company, employee: employee, pay_period: period, gross_pay: 20_000,
+          social_security_tax: 1240, employer_social_security_tax: 1240, medicare_tax: 290, employer_medicare_tax: 290)
+      end
+      task = packet.quarterly_compliance_tasks.find_by!(task_type: "federal_941")
+      preparation = QuarterlyCompliancePacketBuilder.new(company, 2026, 2).federal_filing_preparation
+      task.update!(data: { "reviewed_preparation" => task.federal_review_snapshot(preparation) })
+      packet.quarterly_compliance_tasks.find_by!(task_type: "schedule_b").update!(status: "not_required")
+      event = record_event(event_type: "submitted", filing_type: "federal_941")
+      expect(event.source_snapshot.dig("federal_941", "preparation", "line16_box")).to eq(box)
+      expect(event.source_snapshot.dig("federal_941", "determination", "prior_year_no_trigger")).to be(true)
+    end
+  end
+
   it "requires the Form 941 task and Schedule B attachment to be ready together" do
+    create(:federal_deposit_schedule_determination, :reviewed, company: company,
+      next_day_trigger_on: Date.new(2026, 4, 16), next_day_trigger_source: "Synthetic reviewed trigger")
     packet = ready_quarterly_workflow
+    task = packet.quarterly_compliance_tasks.find_by!(task_type: "federal_941")
+    preparation = QuarterlyCompliancePacketBuilder.new(company, 2026, 2).federal_filing_preparation
+    task.update!(data: { "reviewed_preparation" => task.federal_review_snapshot(preparation) })
     packet.quarterly_compliance_tasks.find_by!(task_type: "schedule_b").update_column(:status, "needs_review")
 
     expect { record_event(event_type: "submitted", filing_type: "federal_941") }
-      .to raise_error(described_class::Error, /Mark Schedule b ready/)
+      .to raise_error(described_class::Error, /Mark Schedule B ready/)
   end
 
   it "requires retained internal evidence from the same company" do
