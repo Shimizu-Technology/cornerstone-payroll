@@ -8,6 +8,7 @@ import { Alert } from '@/components/ui/alert';
 
 import type { PayPeriod } from '@/types';
 import { formatGuam } from '@/lib/payrollSubmissionFormat';
+import { nextPayrollRateText } from '@/lib/pay-change';
 import { ClientApprovalOverride } from './ClientApprovalOverride';
 import type { PayRunSectionProps } from './usePayRunController';
 
@@ -46,12 +47,21 @@ export function PayRunBlockers({
 }: PayRunSectionProps<'blockers'> & { part?: 'all' | 'hours' | 'approval' | 'lifecycle' }) {
   const ficaNote = payPeriod.annual_fica_review_note;
   const staleEmployees = payPeriod.stale_calculation_employees ?? [];
+  const laterPayChanges = payPeriod.pay_changes_after_period ?? [];
   const unverifiedChanges = payPeriod.unverified_employee_changes ?? [];
   const effectiveCompanyId = companyId ?? payPeriod.company_id;
   const showLifecycle = part === 'all' || part === 'lifecycle';
   const showHours = part === 'all' || part === 'hours';
   const showApproval = part === 'all' || part === 'approval';
   return (<>
+{showLifecycle && laterPayChanges.length > 0 && (
+  <Alert tone="warning">
+    <p className="font-semibold">{laterPayChanges.length === 1 ? '1 employee has a pay change' : `${laterPayChanges.length} employees have pay changes`} starting after this period</p>
+    <ul className="mt-1 list-disc space-y-1 pl-5">
+      {laterPayChanges.map((change) => <li key={change.employee_id}>{change.employee_name} · {nextPayrollRateText(change)}</li>)}
+    </ul>
+  </Alert>
+)}
 {showLifecycle && staleEmployees.length > 0 && (payPeriod.status === 'calculated' || payPeriod.status === 'approved') && (
   <Alert id="payroll-stale-calculation" tone="error" tabIndex={-1}>
     <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">

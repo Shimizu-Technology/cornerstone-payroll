@@ -829,13 +829,25 @@ class PayrollItem < ApplicationRecord
       end
 
       synchronize_mosa_reviewed_hours!
+      if PayrollCompensationImpact.recalculation_required?(self)
+        preserve_entered_pay_rates ||= timekeeping_source == "correction_reference" ||
+          (PayrollCompensationImpact.applies_to?(self) &&
+            employee.payroll_compensation_on(calculation_period.end_date).hourly_pay_basis? &&
+            PayrollWageRateInput.unpriced_legacy_hours?(self))
+      end
       calculator = PayrollCalculator.for(
         employee,
         self,
         annual_fica_context: annual_fica_context,
         preserve_entered_pay_rates: preserve_entered_pay_rates
       )
+      recalculation_required = PayrollCompensationImpact.recalculation_required?(self)
       calculator.calculate
+      if recalculation_required && PayrollReadinessPolicy.stale_item_rates?(
+          item: self, employee: employee, pay_period: calculation_period, snapshot: calculation_context_snapshot.to_h
+        )
+        self.calculation_context_snapshot = calculation_context_snapshot.merge(PayrollCompensationImpact::RECALCULATION_KEY => true)
+      end
       save!
       TimeTracking::SourceEarningsConservation.validate!(self, calculated: true, employee: employee)
     end

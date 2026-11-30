@@ -178,14 +178,34 @@ export interface EmployeeWageRateVersion {
   status: CompensationVersionStatus;
 }
 
+export interface PayChangePayroll {
+  id: number | null;
+  start_date: string;
+  end_date: string;
+  pay_date: string | null;
+  status: 'draft' | 'calculated' | 'scheduled' | 'open payroll';
+  acknowledgement_key?: string;
+  effective_on: string;
+  rate?: string | number;
+  recalculation_required?: boolean | null;
+  saved_rate?: string | number | null;
+}
+
+export interface PayChangeEffectiveDates {
+  next_uncommitted_period: string;
+  today: string;
+  locked_through: string | null;
+  earliest_allowed?: string | null;
+  current_rate?: string | number;
+  open_payrolls?: PayChangePayroll[];
+  open_payroll_warnings?: PayChangePayroll[];
+  next_payroll?: PayChangePayroll | null;
+}
+
 export interface EmployeeCompensationHistory {
   revision?: string;
   can_correct?: boolean;
-  effective_dates: {
-    next_uncommitted_period: string;
-    today: string;
-    locked_through: string | null;
-  };
+  effective_dates: PayChangeEffectiveDates;
   pay_rate_changes: EmployeePayRateChange[];
   wage_rate_versions: EmployeeWageRateVersion[];
 }
@@ -377,6 +397,7 @@ export interface Employee {
   upcoming_w4_election?: EmployeeW4Election | null;
   w4_elections?: EmployeeW4Election[];
   compensation_history?: EmployeeCompensationHistory;
+  compensation_effective_dates?: PayChangeEffectiveDates;
   current_retirement_election?: EmployeeRetirementElection | null;
   upcoming_retirement_election?: EmployeeRetirementElection | null;
   retirement_elections?: EmployeeRetirementElection[];
@@ -746,6 +767,7 @@ export interface EmployeeFormData {
   // Pay changes (M3-4): when they take effect, why, and whether they knowingly
   // correct history for payroll that is already approved or committed.
   compensation_effective_on?: string;
+  compensation_acknowledged_payroll_ids?: (number | string)[];
   compensation_change_reason?: string;
   compensation_historical_correction?: boolean;
   compensation_revision?: string;
@@ -1522,6 +1544,7 @@ export interface PayPeriod {
   new_hire_document_gaps?: NewHireDocumentGap[];
   readiness_excluded_employees?: ReadinessExcludedEmployee[];
   stale_calculation_employees?: StaleCalculationEmployee[];
+  pay_changes_after_period?: (PayrollRateChange & { employee_id: number; employee_name: string })[];
   unverified_employee_changes?: UnverifiedEmployeeChange[];
   client_files?: { period_id: number; revision: number; submission_id: number; submitted_at: string; status: string; blocks_calculation: boolean } | null;
   prior_provider_history_available?: boolean;
@@ -1810,6 +1833,23 @@ export interface PayPeriodComparisonResponse {
 // Payroll Item (one per employee per pay period)
 // ----------------
 
+export interface PayrollRateChange {
+  effective_on: string;
+  old_rate: string | number;
+  rate: string | number;
+  label?: string;
+}
+
+export interface PayrollRateExplanation {
+  period_end: string;
+  applied_rate: string | number;
+  updated_rate?: string | number | null;
+  rate_unit?: string;
+  basis: 'period_end' | 'saved' | 'multiple';
+  recalculation_required: boolean;
+  next_change?: PayrollRateChange | null;
+}
+
 export interface PayrollItem {
   pay_stub_available?: boolean;
   draft_earning_sources?: {
@@ -1829,6 +1869,7 @@ export interface PayrollItem {
   salary_type?: 'annual' | 'per_period' | 'variable' | null;
   contractor_pay_type?: ContractorPayType | null;
   pay_rate: number;
+  pay_rate_explanation?: PayrollRateExplanation | null;
   // Hours (for hourly employees)
   hours_worked?: number;
   scheduled_hours?: number;

@@ -428,6 +428,11 @@ class PayPeriod < ApplicationRecord
     correction_status.in?([ nil, "correction" ]) && (committed? || training_baseline?)
   end
 
+  def client_visible?
+    client_finished? || (client_payroll_approval_required? && approved? &&
+      payroll_review_packages.current.where.not(published_at: nil).exists?)
+  end
+
   def training_practice?
     test_workspace_role == "practice"
   end

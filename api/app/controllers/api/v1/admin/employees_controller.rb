@@ -217,6 +217,7 @@ module Api
               reason: compensation[:reason],
               effective_on: compensation[:effective_on],
               historical_correction: compensation[:historical_correction],
+              acknowledged_payroll_ids: compensation[:acknowledged_payroll_ids],
               pay_rate: requested_pay_rate,
               basis: basis,
               expected_revision: compensation[:revision],
@@ -433,6 +434,11 @@ module Api
         end
 
         def render_compensation_change_error(error)
+          if error.is_a?(EmployeeCompensationChangeService::PayrollTimingConfirmationRequired)
+            return render json: { error: error.message, code: "payroll_timing_confirmation_required",
+              effective_dates: error.effective_dates }, status: :conflict
+          end
+
           conflict = error.is_a?(EmployeeCompensationChangeService::ConflictError)
           locked = error.is_a?(EmployeeCompensationChangeService::LockedPeriodError)
           render json: {
@@ -556,11 +562,7 @@ module Api
           {
             revision: EmployeeCompensationChangeService.revision(employee),
             can_correct: StaffRolePolicy.allowed?(current_user, :manage_client_configuration, company: employee.company),
-            effective_dates: {
-              next_uncommitted_period: options[:next_uncommitted_period],
-              today: options[:today],
-              locked_through: options[:locked_through]
-            },
+            effective_dates: options,
             pay_rate_changes: employee.employee_compensation_changes.includes(:created_by).chronological.reverse.map do |change|
               shared.call(change).merge(change.snapshot.symbolize_keys)
             end,
@@ -578,12 +580,14 @@ module Api
           compensation = params.fetch(:employee, {}).permit(
             :compensation_effective_on, :compensation_change_reason, :compensation_historical_correction, :compensation_revision,
             wage_rates: [ :id, :label, :rate, :is_primary, :active ],
+            compensation_acknowledged_payroll_ids: [],
             compensation_wage_rate_edits: [ :id, :label, :rate, :is_primary, :active, :remove ]
           )
           {
             effective_on: compensation[:compensation_effective_on].presence,
             reason: compensation[:compensation_change_reason],
             revision: compensation[:compensation_revision],
+            acknowledged_payroll_ids: compensation[:compensation_acknowledged_payroll_ids],
             wage_rate_edits: Array(compensation[:compensation_wage_rate_edits]).map(&:to_h),
             historical_correction: compensation[:compensation_historical_correction],
             wage_rates: params[:employee].respond_to?(:key?) && params[:employee].key?(:compensation_effective_on) &&
