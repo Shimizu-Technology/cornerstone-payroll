@@ -1,3 +1,5 @@
+# frozen_string_literal: true
+
 require "rails_helper"
 
 RSpec.describe "C5 HR task contract" do
@@ -18,12 +20,12 @@ RSpec.describe "C5 HR task contract" do
 
   it "publishes the writer keyword interfaces" do
     expect(HrTaskWriter.method(:seed!).parameters).to eq([
-      [:keyreq, :employee], [:keyreq, :task_key], [:keyreq, :source_type],
-      [:keyreq, :source_id], [:keyreq, :module_switch_id], [:key, :source_version],
-      [:key, :owner_party], [:key, :due_on], [:key, :due_basis]
+      [ :keyreq, :employee ], [ :keyreq, :task_key ], [ :keyreq, :source_type ],
+      [ :keyreq, :source_id ], [ :keyreq, :module_switch_id ], [ :key, :source_version ],
+      [ :key, :owner_party ], [ :key, :due_on ], [ :key, :due_basis ]
     ])
     expect(HrTaskWriter.method(:complete!).parameters).to eq([
-      [:keyreq, :task], [:keyreq, :actor], [:key, :note], [:key, :status], [:key, :lock_version]
+      [ :keyreq, :task ], [ :keyreq, :actor ], [ :key, :note ], [ :key, :status ], [ :key, :lock_version ]
     ])
   end
 end

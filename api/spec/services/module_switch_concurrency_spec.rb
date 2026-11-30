@@ -34,6 +34,14 @@ RSpec.describe "Module switch concurrency", :postgres_concurrency, :portal_notif
     TenantScope.as_system(reason: "Remove switch concurrency fixtures") do
       pool.with_connection do |connection|
         connection.transaction do
+          if @hr_employee
+            task_ids = EmployeeHrTask.where(employee: @hr_employee).select(:id)
+            connection.execute("ALTER TABLE employee_hr_task_events DISABLE TRIGGER employee_hr_task_events_append_only")
+            EmployeeHrTaskEvent.where(employee_hr_task_id: task_ids).delete_all
+            connection.execute("ALTER TABLE employee_hr_task_events ENABLE TRIGGER employee_hr_task_events_append_only")
+            EmployeeHrTask.where(employee: @hr_employee).delete_all
+            @hr_employee.destroy!
+          end
           PortalNotificationEvent.where(company: @company).delete_all
           PortalNotificationRecipient.where(company: @company).delete_all
           connection.execute("ALTER TABLE company_module_switches DISABLE TRIGGER company_module_switches_close_once")
@@ -117,6 +125,32 @@ RSpec.describe "Module switch concurrency", :postgres_concurrency, :portal_notif
     end
   ensure
     release << true
+  end
+
+  it "commits a single onboarding task and audit event across concurrent job deliveries" do
+    @hr_employee = in_company do
+      create(:employee, company: @company, department: nil, skip_initial_compensation_history: true)
+    end
+    ready, release = Array.new(2) { Queue.new }
+    attempts = Array.new(2) do
+      thread = Thread.new do
+        ready << true
+        pop(release)
+        SeedHrTasksJob.perform_now(@company.id, @activation.id, "employee_created", @hr_employee.id)
+      end
+      @workers << thread
+      thread
+    end
+    attempts.size.times { pop(ready) }
+    attempts.size.times { release << true }
+    attempts.each { |thread| outcome(thread) }
+    in_company do
+      task = EmployeeHrTask.where(employee: @hr_employee).sole
+      expect(task.module_switch_id).to eq(@activation.id)
+      expect(task.events.pluck(:status)).to eq([ "open" ])
+    end
+  ensure
+    attempts&.size.to_i.times { release << true }
   end
 
   it "reports a conflict for the second of two concurrent staff toggles" do
