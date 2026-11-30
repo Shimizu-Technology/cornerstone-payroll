@@ -59,6 +59,31 @@ RSpec.describe "Api::V1::Admin::Timecards", type: :request do
   end
 
   describe "POST /api/v1/admin/timecards/:id/apply_to_payroll" do
+    it "keeps approval and commit blocked when applying hours to a stale payroll item" do
+      allow_any_instance_of(PayrollItem).to receive(:calculate!).and_call_original
+      ensure_verified_test_tax_years(2026)
+      pay_period.update!(start_date: "2026-11-01", end_date: "2026-11-14", pay_date: "2026-11-20")
+      timecard.update!(period_start: pay_period.start_date, period_end: pay_period.end_date)
+      timecard.punch_entries.update_all(date: pay_period.start_date)
+      single_rate_employee = create(:employee, :hourly, company: company, pay_rate: 35)
+      item = create(:payroll_item, pay_period: pay_period, employee: single_rate_employee, company: company,
+        employment_type: "hourly", pay_rate: 30, hours_worked: 8,
+        calculation_context_snapshot: { PayrollCompensationImpact::RECALCULATION_KEY => true })
+
+      post "/api/v1/admin/timecards/#{timecard.id}/apply_to_payroll",
+        params: { pay_period_id: pay_period.id, employee_id: single_rate_employee.id }
+
+      expect(response.status).to eq(200), response.body
+      expect(item.reload).to have_attributes(hours_worked: 5, pay_rate: 30)
+
+      expect(PayrollCompensationImpact.recalculation_required?(item.reload)).to be(true)
+      lifecycle = PayPeriodLifecycleService.new(pay_period: pay_period, actor: admin_user)
+      pay_period.update_columns(status: "calculated", calculated_at: Time.current)
+      expect { lifecycle.approve! }.to raise_error(PayPeriodLifecycleService::InvalidTransitionError, /Recalculate payroll/)
+      pay_period.update_columns(status: "approved")
+      expect { lifecycle.commit! }.to raise_error(PayPeriodLifecycleService::InvalidTransitionError, /Recalculate payroll/)
+    end
+
     it "requires a wage-rate choice for multi-rate employees" do
       post "/api/v1/admin/timecards/#{timecard.id}/apply_to_payroll",
         params: { pay_period_id: pay_period.id, employee_id: employee.id }

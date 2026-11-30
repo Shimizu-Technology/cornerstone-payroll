@@ -71,6 +71,10 @@ class PayrollCalculationContext
         "retirement_election" => resolved_retirement_election&.snapshot_attributes&.deep_stringify_keys
       }
 
+      if preserve_entered_pay_rates && payroll_item && PayrollCompensationImpact.recalculation_required?(payroll_item)
+        snapshot[PayrollCompensationImpact::RECALCULATION_KEY] = true
+      end
+
       if pay_period.present? && paycheck_fingerprint_scoped?(employee: employee, pay_period: pay_period)
         item_method = payroll_item ? payroll_item.effective_payment_delivery_method : (employee.payment_delivery_method.presence || "paper_check")
         employee_default = employee.payment_delivery_method.presence || "paper_check"

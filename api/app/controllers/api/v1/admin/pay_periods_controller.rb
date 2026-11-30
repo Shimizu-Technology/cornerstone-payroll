@@ -604,11 +604,12 @@ module Api
               # Calculate payroll
               PayrollItem.transaction(requires_new: true) do
                 unless @preserve_entered_pay_rates || payroll_item.timekeeping_source == "correction_reference"
+                  PayrollWageRateInput.prepare_for_recalculation!(payroll_item, @pay_period)
                   PayrollTimeAllocationService.call!(payroll_item: payroll_item)
                 end
                 payroll_item.calculate!(
                   annual_fica_context: annual_fica_contexts.fetch(employee.id),
-                  preserve_entered_pay_rates: @preserve_entered_pay_rates == true
+                  preserve_entered_pay_rates: @preserve_entered_pay_rates == true || preserve_correction_rate
                 )
                 case PayrollItemActivity.classify(payroll_item)
                 when :verified_empty
@@ -1648,11 +1649,21 @@ module Api
               :payroll_item_earnings, :payroll_item_deductions, :direct_deposit_payment_confirmation,
               :financial_correction_origin_item, :correction_for_payroll_item, :time_tracking_entry_allocations
             ]).call
+            if pay_period.status.in?(%w[draft calculated approved])
+              ActiveRecord::Associations::Preloader.new(
+                records: items.filter_map(&:employee),
+                associations: %i[employee_compensation_changes employee_wage_rates employee_wage_rate_versions]
+              ).call
+            end
             json[:wage_warnings] = wage_warnings_for(pay_period)
             payment_lookup = PayrollPaymentEligibilityLookup.new(items)
             statement_ytd.prime(items)
             json[:payroll_items] = items.map do |item|
-              payroll_item_json(item, print_activity: print_activity, payment_lookup: payment_lookup)
+              payroll_item_json(item, pay_period: pay_period, print_activity: print_activity, payment_lookup: payment_lookup)
+            end
+            json[:pay_changes_after_period] = json[:payroll_items].filter_map do |item|
+              change = item.dig(:pay_rate_explanation, :next_change)
+              change&.merge(employee_id: item[:employee_id], employee_name: item[:employee_name])
             end
             json[:default_employee_ids] = PayPeriodDefaultRoster.new(pay_period).employee_ids(excluded_employee_ids: json[:excluded_employee_ids])
             # Shown before Approve so a new hire's missing documents aren't a surprise.
@@ -1688,7 +1699,7 @@ module Api
           user
         end
 
-        def payroll_item_json(item, print_activity: nil, payment_lookup: nil)
+        def payroll_item_json(item, pay_period:, print_activity: nil, payment_lookup: nil)
           {
             id: item.id,
             payroll_included: item.payroll_included?,
@@ -1699,6 +1710,7 @@ module Api
             employment_type: item.employment_type,
             contractor_pay_type: item.employee&.contractor_pay_type,
             pay_rate: item.pay_rate,
+            pay_rate_explanation: PayrollCompensationImpact.explanation(item, period: pay_period),
             salary_override: item.salary_override,
             period_pay_evidence: item.custom_columns_data.to_h["period_pay_evidence"],
             non_taxable_pay: item.non_taxable_pay,
@@ -1909,10 +1921,15 @@ module Api
 
         # Open payroll pays the rate in effect on the pay period end date (M3-4).
         def sync_pay_rate_from_employee(payroll_item, employee)
-          return if payroll_item.timekeeping_source == "correction_reference"
-          if employee.payroll_compensation_on(@pay_period.end_date).hourly_pay_basis? && payroll_item.wage_rate_hours.present?
-            PayrollWageRateInput.reprice_saved!(payroll_item)
-            return
+          return unless PayrollCompensationImpact.applies_to?(payroll_item)
+
+          if employee.payroll_compensation_on(@pay_period.end_date).hourly_pay_basis?
+            if payroll_item.wage_rate_hours.present?
+              PayrollWageRateInput.reprice_saved!(payroll_item)
+              return
+            end
+          else
+            payroll_item.clear_wage_rate_hours!
           end
 
           payroll_item.pay_rate = employee.default_payroll_rate_on(@pay_period.end_date)

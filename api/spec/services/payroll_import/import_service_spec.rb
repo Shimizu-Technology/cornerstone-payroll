@@ -7,6 +7,33 @@ RSpec.describe PayrollImport::ImportService do
   let(:pay_period) { create(:pay_period, company: company) }
   let(:service) { described_class.new(pay_period) }
 
+  it "keeps approval and commit blocked after restoring hours on a stale payroll item" do
+    ensure_verified_test_tax_years(2026)
+    pay_period.update!(start_date: "2026-11-01", end_date: "2026-11-14", pay_date: "2026-11-20")
+    admin_user = create(:user, company: company, role: "admin")
+    employee = create(:employee, :hourly, company: company, pay_rate: 30)
+    item = create(:payroll_item, pay_period: pay_period, employee: employee, company: company,
+      employment_type: "hourly", pay_rate: 20, hours_worked: 10, overtime_hours: 0, holiday_hours: 0, pto_hours: 0,
+      calculation_context_snapshot: { PayrollCompensationImpact::RECALCULATION_KEY => true },
+      custom_columns_data: { "client_change_evidence" => {
+        "kind" => "extra_hours", "baseline_regular_hours" => 8, "applied_regular_hours" => 10,
+        "baseline_allocations" => [], "applied_allocations" => [],
+        "applied_hours" => { "hours_worked" => "10.0", "overtime_hours" => "0.0", "holiday_hours" => "0.0", "pto_hours" => "0.0" }
+      } })
+
+    result = service.apply!(matched: [ { employee_id: employee.id, restore_client_hours_only: true } ])
+
+    expect(result[:errors]).to be_empty
+    expect(item.reload).to have_attributes(hours_worked: 8, pay_rate: 20)
+
+    expect(PayrollCompensationImpact.recalculation_required?(item.reload)).to be(true)
+    lifecycle = PayPeriodLifecycleService.new(pay_period: pay_period, actor: admin_user)
+    pay_period.update_columns(status: "calculated", calculated_at: Time.current)
+    expect { lifecycle.approve! }.to raise_error(PayPeriodLifecycleService::InvalidTransitionError, /Recalculate payroll/)
+    pay_period.update_columns(status: "approved")
+    expect { lifecycle.commit! }.to raise_error(PayPeriodLifecycleService::InvalidTransitionError, /Recalculate payroll/)
+  end
+
   it "bulk loads compensation for a 100-person Revel preview" do
     records = 100.times.map do |index|
       employee = create(:employee, company: company, first_name: "Revel", last_name: "Worker#{index}", pay_rate: 18)

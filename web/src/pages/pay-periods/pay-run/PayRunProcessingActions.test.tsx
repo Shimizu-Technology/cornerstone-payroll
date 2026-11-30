@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, render, screen, waitFor } from '@testing-library/react';
+import { cleanup, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter } from 'react-router';
 import { afterEach, expect, it, vi } from 'vitest';
@@ -7,6 +7,80 @@ import type { ComponentProps } from 'react';
 import { PayRunProcessingActions, PayRunStepAction } from './PayRunProcessingActions';
 
 afterEach(cleanup);
+
+function calculatedHeader(overrides: Partial<ComponentProps<typeof PayRunProcessingActions>> = {}) {
+  return {
+    companyId: 1, payRunId: 2, payPeriod: { id: 2, status: 'calculated', run_purpose: 'regular' },
+    isCalculated: true, canEditPayPeriod: true, hasManualHours: true,
+    calculationFailures: [], payrollItems: [{ id: 1 }], standaloneLoanConflicts: [],
+    handleRunPayroll: vi.fn(),
+    ...overrides,
+  } as ComponentProps<typeof PayRunProcessingActions>;
+}
+
+it('offers Recalculate in More payroll actions for a calculated run', async () => {
+  const props = calculatedHeader();
+  render(<MemoryRouter><PayRunProcessingActions {...props} /></MemoryRouter>);
+  const menu = screen.getByLabelText('More payroll actions');
+  expect(menu.closest('details')).toHaveProperty('open', false);
+  expect(screen.getAllByRole('button', { name: 'Recalculate' }).every(action => menu.closest('details')?.contains(action))).toBe(true);
+  await userEvent.click(menu);
+  const action = within(menu.closest('details')!).getByRole('button', { name: 'Recalculate' });
+  await userEvent.click(action);
+  expect(props.handleRunPayroll).toHaveBeenCalledOnce();
+  expect(screen.getByRole('button', { name: 'Approve' }).classList.contains('bg-primary-700')).toBe(true);
+});
+
+it.each([
+  ['stale', 'Recalculate payroll with the updated employee details'],
+  ['staged', 'Recalculate the staged payroll changes before approval'],
+] as const)('promotes Recalculate and explains why Approve is disabled for a %s run', (state, reason) => {
+  const props = calculatedHeader({ hasPendingCalculationChanges: state === 'staged' });
+  if (state === 'stale') props.payPeriod.stale_calculation_employees = [
+    { employee_id: 1, payroll_item_id: 1, name: 'Example Worker', reason: 'Pay changed' },
+  ];
+  render(<MemoryRouter><PayRunProcessingActions {...props} /></MemoryRouter>);
+  const primary = screen.getAllByRole('button', { name: 'Recalculate' }).find(action => !action.closest('details'));
+  expect(primary?.classList.contains('bg-primary-700')).toBe(true);
+  const approve = screen.getByRole('button', { name: 'Approve' });
+  expect(approve).toHaveProperty('disabled', true);
+  expect(approve.classList.contains('bg-primary-700')).toBe(false);
+  expect(approve.getAttribute('title')).toBe(reason);
+  expect(screen.getByText(reason, { exact: false })).toBeTruthy();
+});
+
+it('gives the promoted Recalculate its own visible hold reason', () => {
+  const props = calculatedHeader({ financialActionsHeld: true, hasPendingCalculationChanges: true });
+  render(<MemoryRouter><PayRunProcessingActions {...props} /></MemoryRouter>);
+  const actions = screen.getAllByRole('button', { name: 'Recalculate' });
+  const primary = actions.find(action => !action.closest('details'));
+  const menu = actions.find(action => action.closest('details'));
+
+  expect(primary).toHaveProperty('disabled', true);
+  const reason = document.getElementById(primary!.getAttribute('aria-describedby')!);
+  expect(reason?.textContent).toBe('Resolve the payroll hold before continuing');
+  expect(reason?.closest('details')).toBeNull();
+  expect(primary!.getAttribute('aria-describedby')).not.toBe(menu!.getAttribute('aria-describedby'));
+});
+
+it('uses the same hold for Recalculate in More payroll actions and the Hours step', async () => {
+  const props = calculatedHeader({ financialActionsHeld: true });
+  render(<MemoryRouter>
+    <PayRunProcessingActions {...props} />
+    <PayRunStepAction {...props} step="hours" />
+  </MemoryRouter>);
+  await userEvent.click(screen.getByLabelText('More payroll actions'));
+  const actions = screen.getAllByRole('button', { name: 'Recalculate' });
+  expect(actions).toHaveLength(2);
+  const reason = document.getElementById(actions[0].getAttribute('aria-describedby') ?? '');
+  expect(reason?.textContent).toBe('Resolve the payroll hold before continuing');
+  expect(reason?.closest('details')?.open).toBe(true);
+  for (const action of actions) {
+    expect(action).toHaveProperty('disabled', true);
+    expect(action.getAttribute('title')).toBe('Resolve the payroll hold before continuing');
+  }
+});
+
 it.each([
   ['draft', 'hours', 'Calculate Payroll'],
   ['calculated', 'results', 'Approve'],

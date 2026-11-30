@@ -18,6 +18,7 @@ import { canWriteClientEmployeeProfile } from '@/lib/company-write-access';
 import { employeePaymentDelivery, paymentMethodMissing } from '@/lib/employee-payment-delivery';
 import { withDocumentReadiness } from '@/lib/employee-profile';
 import { employeeStatusConfig, employmentTypeLabels, formatCurrency, payFrequencyLabels } from '@/lib/utils';
+import { differingOpenPayroll, openPayrollRateText, payrollDateRange, payRateUnit } from '@/lib/pay-change';
 import { currentAppPath, employeeDocumentsPath, employeeEditPath, employeePath, employeesPath, safeInternalReturnPath } from '@/lib/routes';
 import { parsePositiveRouteId } from '@/lib/route-params';
 import { clientEmployeesApi, type EmployeeDocumentReadinessResponse } from '@/services/api';
@@ -89,9 +90,11 @@ export function ClientEmployeeOverview() {
   const delivery = missingPayment
     ? { label: 'Payment method not chosen', detail: 'Choose a payment method to complete payroll setup.' }
     : employeePaymentDelivery(employee);
+  const dates = employee.compensation_effective_dates;
+  const openPayroll = differingOpenPayroll(dates);
   const payRate = employee.employment_type === 'salary' && employee.salary_type === 'variable'
     ? 'Set each pay period'
-    : `${formatCurrency(Number(employee.pay_rate) || 0)}${employee.employment_type === 'hourly' || (employee.employment_type === 'contractor' && employee.contractor_pay_type === 'hourly') ? ' / hour' : employee.salary_type === 'per_period' || employee.employment_type === 'contractor' ? ' / period' : ' / year'}`;
+    : `${formatCurrency(Number(dates?.current_rate ?? employee.pay_rate) || 0)}${employee.employment_type === 'hourly' || (employee.employment_type === 'contractor' && employee.contractor_pay_type === 'hourly') ? ' / hour' : employee.salary_type === 'per_period' || employee.employment_type === 'contractor' ? ' / period' : ' / year'}`;
 
   return (
     <div>
@@ -180,7 +183,8 @@ export function ClientEmployeeOverview() {
                 <Detail label="Job title" value={employee.job_title || 'Not recorded'} />
                 <Detail label="Department" value={employee.department?.name || 'Not assigned'} />
                 <Detail label="Pay frequency" value={payFrequencyLabels[employee.pay_frequency] || employee.pay_frequency} />
-                <Detail label="Pay rate" value={payRate} />
+                <Detail label="Current rate" value={payRate} />
+                {openPayroll && <Detail label="Open payroll rate" value={`${openPayrollRateText(openPayroll, payRateUnit(employee))} · ${payrollDateRange(openPayroll)} payroll`} />}
               </CardContent>
             </Card>
             {activeCompany?.w4_summary_enabled === true && employee.employment_type !== 'contractor' && (
