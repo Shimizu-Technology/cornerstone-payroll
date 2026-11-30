@@ -100,7 +100,12 @@ module PayrollIntake
       end
 
       per_source = @company.payroll_intake_settings.to_h[@source_type].to_h
+      # How a client pays tips is a fact about the business, not the file
+      # format: when the saved profile describes another format, its tip
+      # setting still beats the format's default (a client that pays tips out
+      # daily does so whether hours arrive by email or in the workbook).
       tips = per_source["tips_default"].presence ||
+        saved_profile_tips_default(features) ||
         descriptor&.tips_default ||
         OperatingProfileCatalog.default_for("tips.default")
       overtime = per_source["overtime_mode"].presence ||
@@ -109,6 +114,7 @@ module PayrollIntake
       alignment = per_source["workweek_alignment"].presence ||
         (overtime.to_s == "source_reports" ? "warn_if_offset" : OperatingProfileCatalog.default_for("workweek.alignment"))
       has_company_override = per_source.slice("tips_default", "overtime_mode", "workweek_alignment").values.any?(&:present?)
+      profile_tips = per_source["tips_default"].blank? && saved_profile_tips_default(features).present?
 
       Result.new(
         source_type: @source_type,
@@ -116,7 +122,7 @@ module PayrollIntake
         overtime_mode: overtime.to_s,
         workweek_alignment: alignment.to_s,
         required_sources: @company.payroll_intake_required_sources(@source_type),
-        source: has_company_override ? "company_intake_settings" : "adapter_descriptor"
+        source: has_company_override ? "company_intake_settings" : profile_tips ? "operating_profile_tips" : "adapter_descriptor"
       )
     end
 
@@ -127,6 +133,19 @@ module PayrollIntake
       return nil if @preloaded_profile.nil?
 
       CompanyFeatures.new(company: @company, profile: @preloaded_profile, as_of: @as_of)
+    end
+
+    # The tip treatment saved on a profile for another upload format. A manual
+    # or connected-hours profile (no format) only overrides the format's
+    # default when it says tips are already paid out; its backfilled
+    # "paid in check" default is not a choice anyone made.
+    def saved_profile_tips_default(features)
+      return nil unless features&.persisted?
+
+      saved = features.profile.options.to_h.dig("tips", "default").presence
+      return saved if features.intake_adapter.present?
+
+      saved if saved == "already_paid_out"
     end
 
     def use_operating_profile?(features)

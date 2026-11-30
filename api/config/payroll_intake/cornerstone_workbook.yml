@@ -23,8 +23,8 @@ files:
     max: 1
     required_by_default: true
     portal_role: payroll_workbook
-    portal_label: Cornerstone payroll workbook (.xlsx or .csv)
-    portal_hint: "Download this period's pre-filled Excel or CSV template, enter hours, PTO, holiday, tips, bonuses, one-time items, and loans, then upload it here."
+    portal_label: Hours workbook (Excel or CSV)
+    portal_hint: "Download this pay period's Excel template (your employees are already listed), type each person's hours and any tips, then upload it here. Cornerstone checks it right away."
     supports_link: false
     template_formats: [xlsx, csv]
     provides:

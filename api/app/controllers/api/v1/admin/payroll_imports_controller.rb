@@ -533,6 +533,10 @@ module Api
           preview_data = preview_from_source_package(source_package)
           tip_confirmation = tip_confirmation_for(source_package, tips_paid_out_from_tips, offered: tip_choice_offered)
           tips_paid_out_from_tips = tip_confirmation.fetch("tips_paid_out_from_tips")
+          # The universal workbook applies each row's own tip treatment from the
+          # client's setting (or the row's YES/NO), so the review shows that
+          # same default instead of a staff toggle apply would ignore.
+          tips_paid_out_from_tips = effective_settings.tips_already_paid_default? if source_package.source_type == "cornerstone_workbook"
           preview_data[:tips_paid_out_from_tips] = tips_paid_out_from_tips
 
           # Persist preview for later apply

@@ -55,6 +55,7 @@ module PayrollSubmissions
       return Result.new(submission: current, outcome: :duplicate) if current && current.content_fingerprint == content
 
       validate_roles!(kept, files.prepared, answers: answers)
+      check_workbook!(descriptor, files.prepared)
       files.upload!
       submission = nil
       outcome = :created
@@ -207,6 +208,21 @@ module PayrollSubmissions
       raise FileSet::Invalid, { "keep_document_ids" => [ "Only files from the current revision can be carried forward" ] } if missing.any?
 
       keep_ids.map { |id| available.fetch(id) }
+    end
+
+    # A new hours workbook is checked before it is saved, so the client fixes
+    # wrong-period files and row mistakes themselves.
+    def check_workbook!(descriptor, prepared)
+      return unless descriptor.key == "cornerstone_workbook"
+
+      role = descriptor.portal_role_for("cornerstone_workbook")
+      item = prepared.find { |candidate| candidate.role == role }
+      return unless item
+
+      problems = WorkbookCheck.new(company: @company, entry: @entry, catalog: @catalog).problems(item.file)
+      return if problems.empty?
+
+      raise FileSet::Invalid, { role => [ "Fix these in your workbook, then upload it again:" ] + problems }
     end
 
     def validate_roles!(kept, prepared, answers:)

@@ -68,7 +68,13 @@ async function fileIdentity(file: File | null): Promise<unknown> {
 
 function FieldError({ messages }: { messages?: string[] }): ReactElement | null {
   if (!messages?.length) return null;
-  return <p role="alert" className="mt-1 text-sm text-danger-700">{messages.join(' ')}</p>;
+  if (messages.length === 1) return <p role="alert" className="mt-1 text-sm text-danger-700">{messages[0]}</p>;
+  // A heading line plus one line per problem (the workbook check lists rows).
+  const [first, ...rest] = messages;
+  return <div role="alert" className="mt-1 space-y-1 text-sm text-danger-700">
+    <p className="font-medium">{first}</p>
+    <ul className="list-disc space-y-1 pl-5 [overflow-wrap:anywhere]">{rest.map((message, index) => <li key={index}>{message}</li>)}</ul>
+  </div>;
 }
 
 export function SubmissionForm({ period, current, onSent, onCancel }: {
@@ -276,7 +282,8 @@ export function SubmissionForm({ period, current, onSent, onCancel }: {
     } catch (err) {
       const data = (err as { data?: { details?: Record<string, string[]> } }).data;
       setDetails(data?.details || {});
-      setError(err instanceof Error ? err.message : 'Your files were not sent. Try again.');
+      const fileProblems = portalSlots.some(slot => slot.portal_role && (data?.details?.[slot.portal_role]?.length ?? 0) > 1);
+      setError(fileProblems ? 'Your files were not sent. Fix the items listed above, then send again.' : err instanceof Error ? err.message : 'Your files were not sent. Try again.');
     } finally { setBusy(false); }
   };
 

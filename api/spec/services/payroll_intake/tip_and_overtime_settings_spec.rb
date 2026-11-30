@@ -100,6 +100,28 @@ RSpec.describe "Track C B7: per-company tip and overtime intake settings" do
       )
     end
 
+    it "keeps the client's saved tip treatment when the profile describes another file format, but not its overtime rules" do
+      company.update!(payroll_intake_source_types: %w[spike_email cornerstone_workbook])
+      create_profile!(tips_default: "already_paid_out", overtime_mode: "total_as_regular_warn_over_80", intake_adapter: "spike_email")
+
+      workbook = PayrollIntake::EffectiveSettings.for(company: company, pay_period: pay_period, source_type: "cornerstone_workbook")
+      expect(workbook).to have_attributes(tips_default: "already_paid_out", overtime_mode: "weekly_split", source: "operating_profile_tips")
+
+      company.update!(payroll_intake_settings: { "cornerstone_workbook" => { "tips_default" => "paid_in_check" } })
+      overridden = PayrollIntake::EffectiveSettings.for(company: company, pay_period: pay_period, source_type: "cornerstone_workbook")
+      expect(overridden).to have_attributes(tips_default: "paid_in_check", source: "company_intake_settings")
+    end
+
+    it "honors already paid out saved on a manual-hours profile, but not its backfilled paid-in-check default" do
+      company.update!(payroll_intake_source_types: %w[spike_email cornerstone_workbook])
+      profile = create_profile!(tips_default: "already_paid_out")
+      profile.update_columns(hours_source: "manual", intake_adapter: nil)
+      expect(PayrollIntake::EffectiveSettings.for(company: company, pay_period: pay_period, source_type: "cornerstone_workbook").tips_default).to eq("already_paid_out")
+
+      profile.update_columns(options: profile.options.deep_merge("tips" => { "default" => "paid_in_check" }))
+      expect(PayrollIntake::EffectiveSettings.for(company: company, pay_period: pay_period, source_type: "spike_email").tips_default).to eq("already_paid_out")
+    end
+
     it "validates tips_default, overtime_mode, workweek_alignment, and rejects unknown keys on Company" do
       company.payroll_intake_settings = { "spike_email" => { "tips_default" => "invalid_mode" } }
       expect(company).not_to be_valid
