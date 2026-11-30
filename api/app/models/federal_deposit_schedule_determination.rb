@@ -7,6 +7,8 @@ class FederalDepositScheduleDetermination < ApplicationRecord
   belongs_to :reviewed_by, class_name: "User", optional: true
   belongs_to :last_edited_by, class_name: "User", optional: true
 
+  has_many :second_reviews, class_name: "FederalDepositScheduleSecondReview", foreign_key: :determination_id, inverse_of: :determination
+
   EVIDENCE_FIELDS = %w[
     basis lookback_quarters form_944_line9 basis_source employer_started_on next_day_trigger_on next_day_trigger_source
     prior_year_trigger_on prior_year_no_trigger prior_year_trigger_source prior_quarter_overrides
@@ -42,18 +44,53 @@ class FederalDepositScheduleDetermination < ApplicationRecord
     next_day_trigger_on if confirmed?
   end
 
-  def confirm!(reviewer:, version:)
+  def confirm!(reviewer:, version:, override_reason: nil)
     raise ReportValidationError, "Reload the saved evidence before confirming" unless version.to_s == lock_version.to_s
-    if last_edited_by_id.blank? || last_edited_by_id == reviewer.id
+    self_confirmation = last_edited_by_id == reviewer.id
+    if last_edited_by_id.blank? || (self_confirmation && !reviewer.super_admin?)
       raise ReportValidationError, "A different staff member must confirm the saved evidence"
     end
     raise ReportValidationError, "This determination is already confirmed" if confirmed?
 
+    reason = override_reason.strip if override_reason.is_a?(String)
+    if self_confirmation && !reason.to_s.length.between?(10, 1000)
+      raise ReportValidationError, "Enter a reason of 10 to 1,000 characters to confirm your own evidence"
+    end
+
     assign_attributes(reviewed_by: reviewer, reviewed_at: Time.current)
-    self.confirmation_history += [
-      attributes.slice(*EVIDENCE_FIELDS, "schedule", "tax_year", "reviewed_at", "reviewed_by_id", "last_edited_by_id").as_json
-    ]
+    snapshot = attributes.slice(*EVIDENCE_FIELDS, "schedule", "tax_year", "reviewed_at", "reviewed_by_id", "last_edited_by_id").as_json
+    if self_confirmation
+      snapshot.merge!("single_person_override" => true, "override_reason" => reason, "reviewed_by_name" => reviewer.name)
+    end
+    self.confirmation_history += [ snapshot ]
     save!
+  end
+
+  def second_review!(reviewer:, version:)
+    with_lock do
+      raise ReportValidationError, "Reload the saved evidence before reviewing" unless version.to_s == lock_version.to_s
+      unless needs_second_review? && reviewer.id != reviewed_by_id
+        raise ReportValidationError, "A different eligible staff member must review the current single-person confirmation"
+      end
+
+      second_reviews.create!(company_id: company_id, confirmation_index: confirmation_index, reviewer: reviewer,
+        reviewer_name: reviewer.name, reviewed_at: Time.current)
+    end
+  end
+
+  def confirmation_snapshot
+    index = confirmation_index
+    confirmation_history[index] if index
+  end
+
+  def needs_second_review?
+    confirmed? && confirmation_snapshot&.fetch("single_person_override", false) == true &&
+      !second_reviews.exists?(confirmation_index: confirmation_index) &&
+      confirmation_history.none? { |event| event["event"] == "second_review" && event["confirmation_index"] == confirmation_index }
+  end
+
+  def confirmation_index
+    confirmation_history.rindex { |event| event["event"] != "second_review" }
   end
 
   def filed_line12(key)
@@ -63,11 +100,16 @@ class FederalDepositScheduleDetermination < ApplicationRecord
     evidence_amount(entry)
   end
 
-  def staff_payload
+  def staff_payload(actor:)
+    needs_review = needs_second_review?
     attributes.slice(*EVIDENCE_FIELDS, "reviewed_at", "schedule", "lock_version").merge(
       "form_944_line9" => form_944_line9&.to_s("F"),
       "reviewed_by" => reviewed_by&.name,
-      "confirmed" => confirmed?
+      "confirmed" => confirmed?,
+      "last_edited_by_current_user" => last_edited_by_id == actor.id,
+      "needs_second_review" => needs_review,
+      "can_record_second_review" => needs_review && reviewed_by_id != actor.id &&
+        StaffRolePolicy.allowed?(actor, :manage_client_administration, company: company)
     )
   end
 

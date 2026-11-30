@@ -51,7 +51,7 @@ class QuarterlyCompliancePacketBuilder
       report[:w1].except!(:filing_steps, :tie_out)
       report[:swica].except!(:filing_steps, :tie_out)
       report[:federal_941][:deposit_schedule].delete(:firm_payment_policy)
-      report[:federal_941][:deposit_schedule].except!(:note, :determination_version, :stored_line16_box, :stored_line12, :worksheet_fingerprint)
+      report[:federal_941][:deposit_schedule].except!(:note, :determination_version, :stored_line16_box, :stored_line12, :worksheet_fingerprint, :needs_second_review)
     end
     report
   end
@@ -65,7 +65,7 @@ class QuarterlyCompliancePacketBuilder
   end
 
   def federal_confirmation_snapshot
-    federal_determination&.confirmation_history&.last
+    federal_determination&.confirmation_snapshot
   end
 
   private
@@ -444,6 +444,7 @@ class QuarterlyCompliancePacketBuilder
           final_line12: line12.to_s("F"),
           stored_line16_box: federal_941_task_data["final_line16_box"],
           stored_line12: federal_941_task_data["final_line12"].presence,
+          needs_second_review: current&.needs_second_review? || false,
           determination_version: current&.lock_version,
           worksheet_fingerprint: worksheet_fingerprint,
           liability_ties_out: liabilities.ties_out?,

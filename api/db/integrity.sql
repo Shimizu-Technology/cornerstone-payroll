@@ -1797,3 +1797,18 @@ DROP TRIGGER IF EXISTS year_end_box12_classifications_integrity ON year_end_box1
 CREATE TRIGGER year_end_box12_classifications_integrity
 BEFORE INSERT OR UPDATE ON year_end_box12_classifications
 FOR EACH ROW EXECUTE FUNCTION validate_year_end_box12_classification_integrity();
+
+CREATE OR REPLACE FUNCTION reject_federal_deposit_second_review_mutation() RETURNS trigger
+LANGUAGE plpgsql AS $$
+BEGIN
+  RAISE EXCEPTION 'federal_deposit_schedule_second_reviews is append-only';
+END;
+$$;
+
+DROP TRIGGER IF EXISTS federal_deposit_second_reviews_append_only ON federal_deposit_schedule_second_reviews;
+CREATE TRIGGER federal_deposit_second_reviews_append_only BEFORE UPDATE OR DELETE ON federal_deposit_schedule_second_reviews
+  FOR EACH ROW EXECUTE FUNCTION reject_federal_deposit_second_review_mutation();
+
+DROP TRIGGER IF EXISTS federal_deposit_second_reviews_no_truncate ON federal_deposit_schedule_second_reviews;
+CREATE TRIGGER federal_deposit_second_reviews_no_truncate BEFORE TRUNCATE ON federal_deposit_schedule_second_reviews
+  FOR EACH STATEMENT EXECUTE FUNCTION reject_federal_deposit_second_review_mutation();

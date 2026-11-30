@@ -43,6 +43,11 @@ export const STAFF_ROUTE_OBJECTS: RouteObject[] = [
   {
     path: '/companies/:companyId',
     children: [
+      { path: 'reports' },
+      { path: 'pay-schedule-settings' },
+      { path: 'audit-logs' },
+      { path: 'historical-payroll' },
+      { path: 'aire-history-approval' },
       { path: 'operating-profile' },
       { path: 'policies' },
       { path: 'credentials' },
@@ -84,6 +89,7 @@ export const STAFF_ROUTE_OBJECTS: RouteObject[] = [
   { path: '/pay-periods/:id/form-500' },
   { path: '/payroll/run' },
   { path: '/reports' },
+  { path: '/reports/overrides' },
   { path: '/reports/client-profitability' },
   { path: '/year-end' },
   { path: '/documents' },
