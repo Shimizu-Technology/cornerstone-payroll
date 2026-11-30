@@ -134,7 +134,12 @@ Rails.application.routes.draw do
           resource :w4_summary, only: :show, controller: :employee_w4_summaries
           resources :document_requirements, only: :index, controller: :employee_document_requirements
           resources :hr_tasks, only: [ :index, :update ], controller: :employee_hr_tasks
+          resources :policies, only: [ :index ], controller: :employee_policies
+          post :policy_acknowledgments, to: "employee_policies#create_acknowledgment"
+          resources :credentials, only: [ :index, :create, :update ], controller: :employee_credentials
         end
+        resources :policies, only: [ :index, :show ], controller: :company_policies
+        resources :credential_types, only: [ :index ], controller: :company_credential_types
         resources :verification_items, only: [ :index ], controller: :verification_items do
           post :respond, on: :member
         end
@@ -506,6 +511,9 @@ Rails.application.routes.draw do
           resources :retirement_year_inputs, only: [ :index, :create ], controller: :employee_retirement_year_inputs
           resources :document_requirements, only: [ :index, :update ], controller: :employee_document_requirements
           resources :hr_tasks, only: [ :index, :update ], controller: :employee_hr_tasks
+          resources :policies, only: [ :index ], controller: :employee_policies
+          post :policy_acknowledgments, to: "employee_policies#create_acknowledgment"
+          resources :credentials, only: [ :index, :create, :update ], controller: :employee_credentials
           resources :notes, only: [ :index, :create ], controller: :employee_notes do
             member do
               patch :hide
@@ -527,6 +535,10 @@ Rails.application.routes.draw do
         end
 
         # Employee Bulk Import
+        resources :policies, only: [ :index, :show, :create, :update ], controller: :company_policies do
+          post :versions, action: :publish_version, on: :member
+        end
+        resources :credential_types, only: [ :index, :create, :update ], controller: :company_credential_types
         get    "employee_bulk_imports/template", to: "employee_bulk_imports#template"
         post   "employee_bulk_imports/preview",  to: "employee_bulk_imports#preview"
         delete "employee_bulk_imports/preview/:preview_id", to: "employee_bulk_imports#cancel_preview"

@@ -1,4 +1,6 @@
 import { useCallback, useEffect, useId, useState, type FormEvent } from 'react';
+import { EmployeeCredentialsCard } from '@/components/employees/EmployeeCredentialsCard';
+import { EmployeePoliciesCard } from '@/components/employees/EmployeePoliciesCard';
 import { Alert } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
@@ -62,7 +64,24 @@ function complianceInput(form: FormData, action: ComplianceAction): ComplianceIn
 }
 
 export default function HrTaskCardSlot(props: HrTaskCardSlotProps) {
-  return <ChecklistCards key={`${props.audience}:${props.companyId}:${props.employeeId}`} {...props} />;
+  const [refreshVersion, setRefreshVersion] = useState(0);
+  const bump = () => setRefreshVersion(value => value + 1);
+
+  return (
+    <>
+      <ChecklistCards key={`${props.audience}:${props.companyId}:${props.employeeId}:${refreshVersion}`} {...props} />
+      <EmployeePoliciesCard
+        key={`policies:${props.audience}:${props.companyId}:${props.employeeId}`}
+        {...props}
+        onChanged={bump}
+      />
+      <EmployeeCredentialsCard
+        key={`credentials:${props.audience}:${props.companyId}:${props.employeeId}`}
+        {...props}
+        onChanged={bump}
+      />
+    </>
+  );
 }
 
 function ChecklistCards({ companyId, employeeId, audience }: HrTaskCardSlotProps) {

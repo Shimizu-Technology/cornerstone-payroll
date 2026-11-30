@@ -102,6 +102,14 @@ module PortalNotifications
     "payroll_updates" => {
       audience: "client", default_mode: "immediate", label: "Pay period updates",
       description: "Cornerstone confirms your payroll files arrived or posts a draft for your review."
+    },
+    "credential_reminders_staff" => {
+      audience: "staff", default_mode: "digest", label: "Credential expiration reminders",
+      description: "Employee credentials or health certificates are expiring soon or expired."
+    },
+    "credential_reminders_client" => {
+      audience: "client", default_mode: "digest", label: "Credential expiration reminders",
+      description: "Employee credentials or health certificates are expiring soon or expired."
     }
   }.freeze
 
@@ -143,7 +151,9 @@ module PortalNotifications
     # File requests ride the conversation alerts, one alert per unread burst.
     "file_requested" => { category: "portal_replies", message: true },
     "file_request_reviewed" => { category: "portal_replies", message: true },
-    "file_request_responded" => { category: "client_messages", message: true }
+    "file_request_responded" => { category: "client_messages", message: true },
+    "credential_expiry_reminder_staff" => { category: "credential_reminders_staff" },
+    "credential_expiry_reminder_client" => { category: "credential_reminders_client", client_managers_only: true }
   }.freeze
 
   class << self

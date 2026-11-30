@@ -100,9 +100,9 @@ module PortalNotifications
           Email.destination_group(row.event, delivery_mode: row.delivery_mode),
           row.company_id,
           row.event.company&.demo? == true,
-          row.event.module_switch_id
+          row.event.required_module_switch_ids
         ]
-      end.map do |(mode, destination, company_id, demo, _activation_id), group|
+      end.map do |(mode, destination, company_id, demo, _activation_ids), group|
         ids = group.map(&:id).sort
         key = v2_batch_key(recipient_key: recipient_key, mode: mode, destination: destination, company_id: company_id,
           demo: demo, ids: ids, salt: salt)
@@ -470,25 +470,76 @@ module PortalNotifications
     end
 
     def skip_closed_modules!(rows)
-      rows.group_by { |row| row.event.module_switch_id }.each do |activation_id, deliveries|
-        next unless activation_id
+      by_company = rows.group_by(&:company_id)
+      by_company.keys.sort.each do |company_id|
+        company_rows = by_company.fetch(company_id)
+        specs_by_row = {}
+        invalid_rows = []
+        required_ids = []
+        parent_keys = []
 
-        activation = CompanyModuleSwitch.open.where(id: activation_id, company_id: deliveries.first.company_id)
-          .lock("FOR SHARE").first
-        next if activation && deliveries.none? { |row| row.event.company.practice_copy? }
+        company_rows.each do |row|
+          specs = row.event.pinned_module_switches_spec
+          next if specs.empty?
 
-        mark_skipped_owned!(deliveries.map(&:id), "module_switched_off")
-        deliveries.each { |row| row.status = "skipped" }
+          if specs.any? { |spec| spec[:id].blank? || spec[:id].to_i <= 0 }
+            invalid_rows << row
+            next
+          end
+
+          specs_by_row[row] = specs
+          specs.each do |spec|
+            required_ids << spec[:id].to_i
+            parent_key = ModuleSwitch::PARENTS[spec[:key]] if spec[:key].present?
+            parent_keys << parent_key if parent_key
+          end
+        end
+
+        if invalid_rows.any?
+          mark_skipped_owned!(invalid_rows.map(&:id), "module_switched_off")
+          invalid_rows.each { |row| row.status = "skipped" }
+        end
+
+        next if specs_by_row.empty?
+
+        required_ids = required_ids.uniq.sort
+        parent_keys = parent_keys.uniq.sort
+        # Lock parent open activation(s) first, then pinned activations in
+        # ascending id order, matching ModuleSwitch.turn_off! lock order.
+        open_parents = if parent_keys.any?
+          CompanyModuleSwitch.open.where(company_id: company_id, key: parent_keys)
+            .order(:id).lock("FOR SHARE").index_by(&:key)
+        else
+          {}
+        end
+        open_switches = CompanyModuleSwitch.open.where(company_id: company_id, id: required_ids)
+          .order(:id).lock("FOR SHARE").index_by(&:id)
+
+        closed_rows = specs_by_row.select do |row, specs|
+          row.event.company.practice_copy? || specs.any? do |spec|
+            activation = open_switches[spec[:id].to_i]
+            next true unless activation
+            next true if spec[:key].present? && activation.key != spec[:key]
+
+            parent_key = ModuleSwitch::PARENTS[activation.key]
+            parent_key.present? && parent_keys.include?(parent_key) && !open_parents.key?(parent_key)
+          end
+        end.keys
+
+        if closed_rows.any?
+          mark_skipped_owned!(closed_rows.map(&:id), "module_switched_off")
+          closed_rows.each { |row| row.status = "skipped" }
+        end
       end
     end
 
     # Fresh batches are grouped by activation. The unique reservation survives
     # the pre-send commit without keeping a transaction open during transport.
     def reserve_module_send(row)
-      activation_id = row.event.module_switch_id
-      return unless activation_id
+      activation_ids = row.event.required_module_switch_ids
+      return if activation_ids.empty?
 
-      key = Digest::SHA256.hexdigest("#{activation_id}:#{row.recipient_key}")
+      key = Digest::SHA256.hexdigest("#{activation_ids.join(',')}:#{row.recipient_key}")
       PortalNotificationDelivery.transaction(requires_new: true) do
         row.update!(module_send_authorization_key: key)
       end

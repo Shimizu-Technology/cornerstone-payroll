@@ -39,9 +39,14 @@ class RepairHrTasksJob < ApplicationJob
       end
     end
 
+    policies_switch = CompanyModuleSwitch.open.find_by(company_id: company_id, key: CompanyPolicies::TaskSeeder::KEY)
+
     HrTaskSources.missing_sources(company_id, HrTaskSources.cutoff(switch)..Time.current).each do |type, sources|
       sources.find_each do |source|
-        HrTaskSources.seed(company_id, switch_id, type, source.id)
+        policies_switch_id = if policies_switch && HrTaskSources.in_window?(source, policies_switch)
+          policies_switch.id
+        end
+        HrTaskSources.seed(company_id, switch_id, type, source.id, policies_switch_id: policies_switch_id)
       rescue StandardError => error
         Rails.logger.error("[HR task repair] #{type}=#{source.id} error=#{error.class}")
       end

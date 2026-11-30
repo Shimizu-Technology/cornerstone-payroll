@@ -13,6 +13,18 @@ export function getCompanySwitchRedirect(pathname: string, nextCompanyId?: numbe
       to: `/companies/${nextCompanyId}/operating-profile`,
     };
   }
+  if (nextCompanyId && matchPath('/companies/:companyId/policies', pathname)) {
+    return {
+      notice: 'Switched clients. Showing policies for the selected client.',
+      to: `/companies/${nextCompanyId}/policies`,
+    };
+  }
+  if (nextCompanyId && matchPath('/companies/:companyId/credentials', pathname)) {
+    return {
+      notice: 'Switched clients. Showing credentials for the selected client.',
+      to: `/companies/${nextCompanyId}/credentials`,
+    };
+  }
 
   if (pathname === '/payroll-fields' || matchPath('/companies/:companyId/payroll-fields', pathname)) {
     return {

@@ -36,10 +36,11 @@ module ModuleSwitch
     "Remittance recording", "Tax deposit dates", "Client remittance view", "Remittance queue"
   ]).to_h.freeze
 
+  CREDENTIALS_BLOCKER = "Add at least one active credential type before turning on Credentials."
+
   CHECKS = {
     "hr.checklists.client_view" => { "staff_script" => "Staff checklist walkthrough passed for this client" },
     "hr.new_hire_report" => { "submitter" => "Who submits new-hire reports for this employer?" },
-    "hr.credentials" => { "credential_type" => "Credential type already defined" },
     "hr.final_pay_proof" => {
       "discharge_ui" => "Confirmation that the discharge workflow is available",
       "discharge_rule" => "Recorded counsel-approved discharge rule, or “none yet”"
@@ -70,6 +71,54 @@ module ModuleSwitch
 
     def with_open_or_skip(company, key)
       with_activation(company, key, required: false) { |activation| yield activation }
+    end
+
+    # Locks a parent activation first, then any open children in ascending id
+    # order, matching #turn_off! so multi-switch readers/writers never deadlock
+    # with a concurrent parent switch-off.
+    def with_open_family(company, parent_key:, required_keys:, optional_keys: [], raise_if_off: false)
+      all_keys = (Array(required_keys) + Array(optional_keys)).uniq
+      all_keys.each do |key|
+        raise Invalid, "Unknown module key" unless KEYS.include?(key)
+        unless key == parent_key || PARENTS[key] == parent_key
+          raise Invalid, "#{key} does not belong to #{parent_key}"
+        end
+      end
+
+      CompanyModuleSwitch.transaction do
+        if company.practice_copy?
+          raise Off, "This module is off" if raise_if_off
+          next nil
+        end
+
+        parent = switches_for(company, parent_key).open.lock("FOR SHARE").first
+        unless parent
+          raise Off, "This module is off" if raise_if_off
+          next nil
+        end
+
+        child_keys = all_keys - [ parent_key ]
+        activations = { parent_key => parent }
+        if child_keys.any?
+          CompanyModuleSwitch.where(company_id: company.id, key: child_keys)
+            .open.order(:id).lock("FOR SHARE").each do |child|
+              activations[child.key] = child
+            end
+        end
+
+        missing = Array(required_keys).any? { |key| activations[key].nil? }
+        if missing
+          raise Off, "This module is off" if raise_if_off
+          next nil
+        end
+
+        yield activations
+      end
+    end
+
+    def with_open_family!(company, parent_key:, required_keys:, optional_keys: [], &block)
+      with_open_family(company, parent_key: parent_key, required_keys: required_keys,
+        optional_keys: optional_keys, raise_if_off: true, &block)
     end
 
     def allowed?(actor, company)
@@ -163,6 +212,7 @@ module ModuleSwitch
 
     def recorded_checks(company, key, values)
       return RemittanceEstimateReadiness.new(company: company).record!(values) if key == RemittanceEstimateReadiness::KEY
+      return credential_readiness_checks!(company, values) if key == "hr.credentials"
 
       requirements = CHECKS.fetch(key, {})
       raise Invalid, "Supply a result for each readiness check" unless values.is_a?(Hash) && values.keys.to_set == requirements.keys.to_set
@@ -175,6 +225,25 @@ module ModuleSwitch
 
         { "key" => check, "label" => label, "result" => value.strip }
       end
+    end
+
+    def credential_readiness_checks!(company, values)
+      active_types = CompanyCredentialType.where(company_id: company.id, status: "active")
+        .order(:name, :id)
+        .pluck(:id, :name)
+      raise Invalid, CREDENTIALS_BLOCKER if active_types.empty?
+      raise Invalid, "Supply a result for each readiness check" unless values.is_a?(Hash) && values.empty?
+
+      preview = active_types.first(3).map(&:second).join(", ")
+      preview = "#{preview} (+#{active_types.size - 3} more)" if active_types.size > 3
+      [
+        {
+          "key" => "credential_type",
+          "label" => "At least one active credential type defined",
+          "result" => "#{active_types.size} active #{active_types.size == 1 ? 'type' : 'types'}: #{preview}",
+          "credential_type_ids" => active_types.map(&:first)
+        }
+      ]
     end
 
     def catch_up_date(raw_date, now)
