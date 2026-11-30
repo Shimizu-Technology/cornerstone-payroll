@@ -44,6 +44,7 @@ export function TaxYearVerification({ config, previous, onSaved, onReload }: {
   const worksheet = config.tax_year >= 2027;
   const source = config.withholding_source;
   const needsVerification = config.verification_status !== 'verified';
+  const canEditTables = !worksheet || (needsVerification && !source);
   return <section aria-label="Tax year verification" className="mb-6 space-y-4 rounded-lg border border-neutral-200 p-4">
     <h3 className="text-lg font-semibold">{config.tax_year} · {holdMessage ? 'Withholding unavailable' : needsVerification ? 'Draft — payroll blocked' : 'Verified'}</h3>
     {holdMessage ? <p role="status" className="text-warning-800">{holdMessage}</p> :
@@ -61,7 +62,8 @@ export function TaxYearVerification({ config, previous, onSaved, onReload }: {
       <dt className="font-medium">Review digest</dt><dd className="font-mono">{config.review_digest}</dd>
     </dl>}
     {worksheet && !config.final_worksheet_1a && <p className="text-sm">Import a reviewed final IRS manifest before verifying these schedules.</p>}
-    {!holdMessage && config.verified_at && <p className="text-sm">Verified by {config.verified_by} on {formatGuamDateTime(config.verified_at)}. Editing values requires verification again.</p>}
+    {worksheet && source && <p className="text-sm">To change imported rules, re-import a reviewed manifest.</p>}
+    {!holdMessage && config.verified_at && <p className="text-sm">Verified by {config.verified_by} on {formatGuamDateTime(config.verified_at)}.{!worksheet && ' Editing values requires verification again.'}</p>}
     <div className="overflow-x-auto">
       <table className="w-full text-left text-sm">
         <caption className="mb-2 text-left font-medium">Compare with the prior year</caption>
@@ -103,8 +105,8 @@ export function TaxYearVerification({ config, previous, onSaved, onReload }: {
       </details>;
     })}
     <p className="text-sm text-neutral-700">Retirement limits are reviewed separately.</p>
-    {(!worksheet || needsVerification) && <Button variant="outline" disabled={saving} onClick={() => setEditingTables(true)}>Enter withholding tables</Button>}
-    {editingTables && (!worksheet || needsVerification) && <TaxWithholdingEditor config={config} saving={saving}
+    {canEditTables && <Button variant="outline" disabled={saving} onClick={() => setEditingTables(true)}>Enter withholding tables</Button>}
+    {editingTables && canEditTables && <TaxWithholdingEditor config={config} saving={saving}
       onSave={tables => void act(() => taxConfigsApi.replaceWithholding(config.id, tables))}
       onCancel={() => setEditingTables(false)} />}
     {!holdMessage && needsVerification && <form className="space-y-2" onSubmit={event => { event.preventDefault(); void act(() => taxConfigsApi.verify(config.id, sourceNote, config.review_digest ?? '')); }}>

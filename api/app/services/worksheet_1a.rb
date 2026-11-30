@@ -39,17 +39,21 @@ module Worksheet1a
       minimum, maximum, base, rate, excess = TaxBracket::WORKSHEET_FIELDS.map { |key| decimal(row[key]) }
       row["order"].eql?(index + 1) && minimum && minimum >= 0 &&
         (index == rows.size - 1 || (maximum && maximum > minimum && maximum == decimal(rows[index + 1]["min_income"]))) &&
-        base && base >= 0 && rate && rate >= 0 && rate < 1 && excess && excess >= 0 && excess <= minimum
+        base && base >= 0 && rate && rate >= 0 && rate < 1 && excess && excess >= 0
     end
   end
 
   def self.final_source?(source, year)
     source.is_a?(Hash) && source["status"] == "final" && source["tax_year"].eql?(year) &&
-      source["schema_version"].eql?(1) && source["revision"].is_a?(String) && source["revision"].present? &&
+      source["schema_version"].eql?(1) && source["revision"].is_a?(String) && source["revision"].match?(/\b#{year}\b/) &&
       source["pages"].is_a?(Array) && source["pages"].present? &&
       source["pages"].all? { |page| page.is_a?(Integer) && page.positive? } &&
       source["url"].to_s.match?(%r{\Ahttps://www\.irs\.gov/(?:pub/irs-pdf/p15t\.pdf|pub/irs-prior/p15t--#{year}\.pdf)\z}) &&
       sha256?(source["sha256"])
+  end
+
+  def self.archived_url(year)
+    "https://www.irs.gov/pub/irs-prior/p15t--#{year}.pdf"
   end
 
   def self.sha256?(value)

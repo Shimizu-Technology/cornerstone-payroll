@@ -106,6 +106,26 @@ describe('tax year operator guidance', () => {
     expect(screen.queryByText(unrelatedWarning)).toBeNull();
   });
 
+  it('closes the table editor when a source appears and keeps the imported draft available for verification', () => {
+    const draft = { ...config, tax_year: 2027 };
+    const onSaved = vi.fn();
+    const { rerender } = render(<TaxYearVerification config={draft} previous={null} onSaved={onSaved} />);
+    fireEvent.change(screen.getByLabelText('Verification source note (required)'), { target: { value: 'Reviewed all schedules' } });
+    const verify = screen.getByRole('button', { name: 'Verify 2027 tax tables' }) as HTMLButtonElement;
+    expect(verify.disabled).toBe(true);
+    fireEvent.click(screen.getByRole('button', { name: 'Enter withholding tables' }));
+    expect(screen.getByRole('button', { name: 'Save draft tables' })).toBeTruthy();
+
+    rerender(<TaxYearVerification config={{ ...draft, final_worksheet_1a: true, withholding_source: {
+      url: 'https://www.irs.gov/pub/irs-prior/p15t--2027.pdf', revision: '2027 Publication 15-T', pages: [10],
+      sha256: 'pdf-hash', manifest_sha256: 'manifest-hash', dataset_sha256: 'dataset-hash',
+    } }} previous={null} onSaved={onSaved} />);
+    expect(screen.getByText('To change imported rules, re-import a reviewed manifest.')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Enter withholding tables' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Save draft tables' })).toBeNull();
+    expect(verify.disabled).toBe(false);
+  });
+
   it('warns for a selected January pay date even before the calendar lookahead begins', async () => {
     mocks.readiness.mockResolvedValue({ verified_years: [2026], warnings: [] });
     render(<TaxYearWarning companyId={1} payDate="2027-01-15" />);

@@ -171,6 +171,30 @@ RSpec.describe "Tax Configs Admin API", type: :request do
       post "/api/v1/admin/tax_configs/#{config.id}/replace_withholding", params: { filing_statuses: tables }, as: :json
       expect(response).to have_http_status(:forbidden)
     end
+
+    it "keeps imported draft rules and their review digest locked across all editor endpoints" do
+      path = "/api/v1/admin/tax_configs/#{config.id}"
+      post "#{path}/replace_withholding", params: { filing_statuses: tables }, as: :json
+      expect(response).to have_http_status(:ok)
+      config.update!(withholding_source: { "manifest_sha256" => "a" * 64, "dataset_sha256" => "b" * 64 })
+      original_digest = config.review_digest
+      original_audits = config.audit_logs.count
+
+      [
+        [ :patch, path, { ss_wage_base: 200_000 } ],
+        [ :patch, "#{path}/filing_status/single", { standard_deduction: 123 } ],
+        [ :patch, "#{path}/brackets/single", { brackets: [ { bracket_order: 1, min_income: 0, rate: 0.20 } ] } ],
+        [ :post, "#{path}/replace_withholding", { filing_statuses: tables } ],
+        [ :delete, path, {} ]
+      ].each do |method, url, payload|
+        public_send(method, url, params: payload, as: :json)
+        expect(response).to have_http_status(:unprocessable_entity)
+        expect(response.parsed_body.fetch("error")).to include("reviewed manifest import")
+      end
+
+      expect(config.reload.review_digest).to eq(original_digest)
+      expect(config.audit_logs.count).to eq(original_audits)
+    end
   end
 
   describe "GET /api/v1/admin/tax_configs" do

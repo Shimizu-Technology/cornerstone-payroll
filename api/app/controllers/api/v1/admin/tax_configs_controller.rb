@@ -133,7 +133,6 @@ module Api
           @config.with_lock do
             require_editable_rules!
             raise ArgumentError, "Cannot delete the active tax configuration" if @config.is_active
-            raise ArgumentError, "Use the reviewed manifest import to revise imported Worksheet 1A rules" if @config.withholding_source.present?
 
             @config.destroy!
           end
@@ -237,8 +236,13 @@ module Api
         private
 
         def require_editable_rules!
-          if @config.worksheet_1a_year? && @config.verified?
+          return unless @config.worksheet_1a_year?
+
+          if @config.verified?
             raise ArgumentError, "Use the reviewed manifest import to replace verified Worksheet 1A rules"
+          end
+          if @config.withholding_source.present?
+            raise ArgumentError, "Use the reviewed manifest import to revise imported Worksheet 1A rules"
           end
         end
 
@@ -260,7 +264,7 @@ module Api
         end
 
         def set_tax_config
-          @config = AnnualTaxConfig.includes(filing_status_configs: :tax_brackets).find(params[:id])
+          @config = AnnualTaxConfig.includes(filing_status_configs: [ :tax_brackets, :step2_tax_brackets ]).find(params[:id])
         end
 
         def config_params

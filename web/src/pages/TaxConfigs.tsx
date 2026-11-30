@@ -69,7 +69,11 @@ export default function TaxConfigs() {
   useEffect(() => { void fetchConfigs(); }, [fetchConfigs]);
 
   const fetchConfigDetails = async (id: number, preserveSelection = false) => {
-    if (!preserveSelection) setSelectedConfig(null);
+    if (!preserveSelection) {
+      setSelectedConfig(null);
+      setIsEditingGlobal(false);
+      setEditableConfig(null);
+    }
     setLoadingDetailId(id);
     try {
       const data = await taxConfigsApi.get(id);
@@ -259,6 +263,9 @@ export default function TaxConfigs() {
       word.charAt(0).toUpperCase() + word.slice(1)
     ).join(' ');
   };
+
+  const canEditGlobal = selectedConfig && (selectedConfig.tax_year <= 2026 ||
+    (selectedConfig.verification_status === 'draft' && !selectedConfig.withholding_source));
 
   if (loading) {
     return (
@@ -462,7 +469,7 @@ export default function TaxConfigs() {
           <div className="mb-8 p-4 bg-neutral-50 rounded-lg">
             <div className="flex justify-between items-center mb-4">
               <h3 className="text-sm font-medium text-neutral-700">Tax Rates & Thresholds</h3>
-              {(selectedConfig.tax_year <= 2026 || selectedConfig.verification_status === 'draft') && (!isEditingGlobal ? (
+              {canEditGlobal && (!isEditingGlobal ? (
                 <button
                   onClick={startEditingGlobal}
                   className="inline-flex items-center text-sm text-indigo-600 hover:text-indigo-800"
@@ -497,7 +504,7 @@ export default function TaxConfigs() {
                 <label htmlFor="tax-ss_wage_base" className="block text-xs font-medium text-neutral-600">
                   SS wage base
                 </label>
-                {isEditingGlobal && editableConfig ? (
+                {canEditGlobal && isEditingGlobal && editableConfig ? (
                   <NumericInput
                     id="tax-ss_wage_base"
                     value={editableConfig.ss_wage_base}
@@ -515,7 +522,7 @@ export default function TaxConfigs() {
                 <label htmlFor="tax-ss_rate" className="block text-xs font-medium text-neutral-600">
                   SS rate
                 </label>
-                {isEditingGlobal && editableConfig ? (
+                {canEditGlobal && isEditingGlobal && editableConfig ? (
                   <NumericInput
                     id="tax-ss_rate"
                     value={editableConfig.ss_rate}
@@ -533,7 +540,7 @@ export default function TaxConfigs() {
                 <label htmlFor="tax-medicare_rate" className="block text-xs font-medium text-neutral-600">
                   Medicare rate
                 </label>
-                {isEditingGlobal && editableConfig ? (
+                {canEditGlobal && isEditingGlobal && editableConfig ? (
                   <NumericInput
                     id="tax-medicare_rate"
                     value={editableConfig.medicare_rate}
@@ -551,7 +558,7 @@ export default function TaxConfigs() {
                 <label htmlFor="tax-additional_medicare_rate" className="block text-xs font-medium text-neutral-600">
                   Add'l Medicare rate
                 </label>
-                {isEditingGlobal && editableConfig ? (
+                {canEditGlobal && isEditingGlobal && editableConfig ? (
                   <NumericInput
                     id="tax-additional_medicare_rate"
                     value={editableConfig.additional_medicare_rate}
@@ -569,7 +576,7 @@ export default function TaxConfigs() {
                 <label htmlFor="tax-additional_medicare_threshold" className="block text-xs font-medium text-neutral-600">
                   Add'l Medicare threshold
                 </label>
-                {isEditingGlobal && editableConfig ? (
+                {canEditGlobal && isEditingGlobal && editableConfig ? (
                   <NumericInput
                     id="tax-additional_medicare_threshold"
                     value={editableConfig.additional_medicare_threshold}

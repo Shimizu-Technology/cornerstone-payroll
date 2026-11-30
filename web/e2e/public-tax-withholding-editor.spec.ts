@@ -52,5 +52,25 @@ for (const width of [390, 1440]) {
     await page.getByText('single withholding comparison', { exact: true }).click();
     await expect(page.getByText('$0.00–No limit · $21.09 plus 12.00% over $0.00')).toBeVisible();
     await expect(page.getByRole('button', { name: 'Verify 2027 tax tables' })).toHaveCount(0);
+
+    const close = page.getByRole('button', { name: 'Close tax configuration' });
+    const editRates = page.getByRole('button', { name: 'Edit', exact: true });
+    await editRates.click();
+    await expect(page.getByRole('button', { name: 'Save', exact: true })).toBeVisible();
+    await close.click();
+    await details.click();
+    await expect(editRates).toBeVisible();
+
+    config.withholding_source = {
+      url: 'https://www.irs.gov/pub/irs-prior/p15t--2027.pdf', revision: '2027 Publication 15-T', pages: [10],
+      sha256: 'pdf-hash', manifest_sha256: 'manifest-hash', dataset_sha256: 'dataset-hash',
+    };
+    await close.click();
+    await details.click();
+    await expect(page.getByText('To change imported rules, re-import a reviewed manifest.')).toBeVisible();
+    await expect(editRates).toHaveCount(0);
+    await expect(page.getByRole('button', { name: 'Enter withholding tables' })).toHaveCount(0);
+    await page.getByText('single withholding comparison', { exact: true }).click();
+    await expect(page.getByText('$0.00–No limit · $21.09 plus 12.00% over $0.00')).toBeVisible();
   });
 }

@@ -124,6 +124,32 @@ class PayrollCalculator
     ytd_before_totals[:medicare_taxable_wages]
   end
 
+  def taxable_wages_for_withholding
+    pre_tax_ded = pre_tax_employee_deductions_total
+    if worksheet_1a_withholding?
+      pre_tax_fields = payroll_item.pre_tax_payroll_field_entries_total.to_d.round(2)
+      return worksheet_1a_taxable_wages(pre_tax_ded.to_d.round(2) + pre_tax_fields)
+    end
+
+    [
+      payroll_item.gross_pay.to_f - payroll_item.retirement_payment.to_f - pre_tax_ded - pre_tax_payroll_adjustments_total - payroll_item.pre_tax_payroll_field_entries_total,
+      0.0
+    ].max
+  end
+
+  def worksheet_1a_withholding?
+    pay_period.pay_date.year > AnnualTaxConfig::LAST_LEGACY_WITHHOLDING_YEAR &&
+      tax_calculator.is_a?(GuamTaxCalculatorV2) && tax_calculator.worksheet_1a?
+  end
+
+  def worksheet_1a_taxable_wages(pre_tax_deductions)
+    # Normalize Float-backed totals before subtracting, so binary rounding
+    # cannot move exact half-cent withholding below the rounding boundary.
+    taxable = payroll_item.gross_pay.to_d - payroll_item.retirement_payment.to_d - pre_tax_deductions -
+      pre_tax_payroll_adjustments_total.to_d.round(2)
+    [ taxable, 0.to_d ].max
+  end
+
   def calculate_taxes(withholding_gross: payroll_item.gross_pay)
     tax_args = {
       gross_pay: payroll_item.gross_pay,
@@ -525,8 +551,13 @@ class PayrollCalculator
       cap_deductions_to_available_pay!
       if @retirement_engine
         itemized_pre_tax = payroll_item.payroll_item_deductions.select(&:pre_tax?).sum { |row| row.amount.to_d }
-        withholding_gross = [ payroll_item.gross_pay.to_d - payroll_item.retirement_payment.to_d -
-          itemized_pre_tax - pre_tax_payroll_adjustments_total.to_d, 0.to_d ].max
+        withholding_gross = if worksheet_1a_withholding?
+          # The saved deduction rows already include mirrored payroll fields.
+          worksheet_1a_taxable_wages(itemized_pre_tax)
+        else
+          [ payroll_item.gross_pay.to_d - payroll_item.retirement_payment.to_d -
+            itemized_pre_tax - pre_tax_payroll_adjustments_total.to_d, 0.to_d ].max
+        end
         calculate_taxes(withholding_gross: withholding_gross)
       end
       calculate_totals

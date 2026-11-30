@@ -4,7 +4,7 @@ The IRS final publication still showed 2026 on November 30, 2026. The 2027 early
 
 ## Prepare the manifest
 
-1. Save the final IRS PDF and compute its SHA-256. Record the tax year, revision, and the printed worksheet and schedule page numbers. Confirm Guam applicability with Dafne.
+1. Save the final IRS PDF and compute its SHA-256. Prefer the year-specific archive URL (`https://www.irs.gov/pub/irs-prior/p15t--2027.pdf`) when available. Include the tax year in the revision text and record the printed worksheet and schedule page numbers. Confirm Guam applicability with Dafne.
 2. Transcribe Worksheet 1A line 1g and every column of both automated schedules for all three filing statuses. Benjo checks each published row against the PDF, verifies the arithmetic in an independent spreadsheet, and reconciles a complete rehearsal.
 3. Include the reviewed Social Security wage base and rates, Medicare rate, and Additional Medicare rate and threshold. Review the annual 401(k) limits separately using the existing super-admin workflow. [SSA contribution and benefit base](https://www.ssa.gov/oact/cola/cbb.html) · [IRS Notice 2026-66](https://www.irs.gov/pub/irs-drop/n-26-66.pdf)
 
@@ -22,20 +22,22 @@ Enter amounts as quoted decimals with up to two fractional digits, and rates as 
 
 ## Inspect and stage the draft
 
-From `api/`, run the dry run in the intended environment. It reports the row counts, PDF and manifest hashes, the normalized rules hash, and the changes against the current configuration.
+From `api/`, run the dry run in the intended environment. It reports row counts, hashes, differences against the current configuration, and warnings for rows whose excess threshold differs from the lower bound or whose base tax differs from the cumulative calculation by more than $1. Check warnings against the published columns before applying.
 
 ```sh
 MANIFEST=path/to/final-manifest.json SOURCE_PDF=path/to/final-publication.pdf bin/rails tax:import_worksheet_1a
 ```
 
-Apply the exact reviewed files using the manifest hash reported by that dry run.
+The importer blocks standard bands that match the official 2026 tables or the latest previously verified year. If the final publication confirms the bands are intentionally unchanged, set `ALLOW_UNCHANGED_STANDARD_SCHEDULES=1` for the dry run and apply.
+
+Apply the exact reviewed files using the manifest hash reported by that dry run and an active staff user's ID or email in `IMPORTED_BY`.
 
 ```sh
 MANIFEST=path/to/final-manifest.json SOURCE_PDF=path/to/final-publication.pdf \
-  MANIFEST_SHA256=reviewed_manifest_sha256 APPLY=1 bin/rails tax:import_worksheet_1a
+  MANIFEST_SHA256=reviewed_manifest_sha256 IMPORTED_BY=staff_user_id APPLY=1 bin/rails tax:import_worksheet_1a
 ```
 
-An identical rerun preserves the row and its verification. A conflicting replacement also requires `REPLACE_REVIEW_DIGEST` from the dry run and `REPLACEMENT_APPROVAL` with a reference to the revised approval. A replacement resets verification and requires a fresh review.
+An identical rerun preserves the row and its verification. To change imported rules, re-import the reviewed manifest with `REPLACE_REVIEW_DIGEST` from the dry run, `REPLACEMENT_APPROVAL` with a reference to the revised approval, and `REPLACEMENT_APPROVED_BY` with a different active staff user's ID or email. A replacement resets verification and requires a fresh review.
 
 ## Authorize payroll
 
