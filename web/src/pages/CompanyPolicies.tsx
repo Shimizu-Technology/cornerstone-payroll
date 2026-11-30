@@ -1,6 +1,7 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import { Link, useParams } from 'react-router';
 import { Header } from '@/components/layout/Header';
+import { UnsavedPayrollChangesGuard } from '@/components/routing/UnsavedPayrollChangesGuard';
 import { Alert } from '@/components/ui/alert';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -19,6 +20,7 @@ import {
 } from '@/services/hr-policies-credentials';
 
 const inGuam = new Intl.DateTimeFormat('en-US', { timeZone: 'Pacific/Guam', dateStyle: 'medium' });
+export const UNSAVED_POLICY_MESSAGE = 'You have unsaved policy changes. Leave without saving?';
 
 function audienceLabel(rule: AudienceRule): string {
   switch (rule.scope) {
@@ -141,6 +143,19 @@ export function CompanyPolicies() {
 
         {data && (
           <>
+            {!data.active && !data.turned_off_at && (
+              <Alert tone="info">
+                <strong>Policies are not active yet.</strong> You can set up policies before turning this module on. No employee acknowledgment tasks or notifications are created until Policies is turned on.
+                {!isClient && (
+                  <>
+                    {' '}
+                    <Link to={`/companies/${companyId}/operating-profile`} className="font-medium underline">
+                      Open client modules
+                    </Link>
+                  </>
+                )}
+              </Alert>
+            )}
             {data.turned_off_at && (
               <Alert tone="info">
                 Policies turned off on {inGuam.format(new Date(data.turned_off_at))}. Historical records remain read-only.
@@ -148,9 +163,12 @@ export function CompanyPolicies() {
             )}
 
             <div className="flex flex-wrap items-center justify-between gap-3">
-              <p className="text-sm text-neutral-600">
-                {data.policies.length} {data.policies.length === 1 ? 'policy' : 'policies'} recorded · Archive only, never deleted.
-              </p>
+              <div className="flex flex-wrap items-center gap-2">
+                <p className="text-sm text-neutral-600">
+                  {data.policies.length} {data.policies.length === 1 ? 'policy' : 'policies'} recorded · Archive only, never deleted.
+                </p>
+                {!data.active && !data.turned_off_at && <Badge variant="outline">Not active yet</Badge>}
+              </div>
               {data.can_manage && !creating && (
                 <Button type="button" className="min-h-11" onClick={() => setCreating(true)}>
                   Add policy
@@ -161,8 +179,9 @@ export function CompanyPolicies() {
             {data.can_manage && creating && (
               <CreatePolicyForm
                 companyId={companyId}
+                active={data.active}
                 guamToday={data.guam_today}
-                onSaved={title => reload(`Published ${title}.`)}
+                onSaved={title => reload(data.active ? `Published ${title}.` : `Saved ${title} (not active yet).`)}
                 onCancel={() => setCreating(false)}
               />
             )}
@@ -170,7 +189,9 @@ export function CompanyPolicies() {
             {data.policies.length === 0 ? (
               <Card>
                 <CardContent className="py-6 text-sm text-neutral-600">
-                  No policies published yet for this client.
+                  {!data.active && !data.turned_off_at
+                    ? 'No policies set up yet for this client.'
+                    : 'No policies published yet for this client.'}
                 </CardContent>
               </Card>
             ) : (
@@ -184,9 +205,9 @@ export function CompanyPolicies() {
                     <Card key={policy.id}>
                       <CardHeader>
                         <div className="flex flex-wrap items-start justify-between gap-3">
-                          <div className="min-w-0 space-y-1 break-words">
+                          <div className="min-w-0 max-w-full space-y-1 [overflow-wrap:anywhere]">
                             <div className="flex flex-wrap items-center gap-2">
-                              <CardTitle>{policy.title}</CardTitle>
+                              <CardTitle className="[overflow-wrap:anywhere]">{policy.title}</CardTitle>
                               {latest && <Badge variant="outline">{latest.version_label}</Badge>}
                               <Badge variant={policy.status === 'active' ? 'success' : 'outline'}>
                                 {policy.status === 'active' ? 'Active' : 'Archived'}
@@ -207,14 +228,16 @@ export function CompanyPolicies() {
                             </Button>
                             {data.can_manage && policy.status === 'active' && (
                               <>
-                                <Button
-                                  type="button"
-                                  variant="outline"
-                                  className="min-h-11"
-                                  onClick={() => setPublishingFor(publishingFor === policy.id ? undefined : policy.id)}
-                                >
-                                  Publish new version
-                                </Button>
+                                {data.active && (
+                                  <Button
+                                    type="button"
+                                    variant="outline"
+                                    className="min-h-11"
+                                    onClick={() => setPublishingFor(publishingFor === policy.id ? undefined : policy.id)}
+                                  >
+                                    Publish new version
+                                  </Button>
+                                )}
                                 <Button
                                   type="button"
                                   variant="outline"
@@ -361,13 +384,42 @@ export function CompanyPolicies() {
   );
 }
 
-function CreatePolicyForm({ companyId, guamToday, onSaved, onCancel }: {
+function isNewPolicyFormDirty(form: HTMLFormElement, guamToday: string): boolean {
+  const data = new FormData(form);
+  return String(data.get('title') ?? '').trim() !== ''
+    || String(data.get('owner_party') ?? 'client') !== 'client'
+    || String(data.get('audience_scope') ?? 'all_active') !== 'all_active'
+    || String(data.get('ack_due_days') ?? '14') !== '14'
+    || String(data.get('version_label') ?? 'v1').trim() !== 'v1'
+    || String(data.get('effective_on') ?? guamToday) !== guamToday
+    || String(data.get('master_copy_location') ?? '').trim() !== ''
+    || String(data.get('summary') ?? '').trim() !== '';
+}
+
+function isPublishVersionFormDirty(
+  form: HTMLFormElement,
+  policy: CompanyPolicyRecord,
+  guamToday: string,
+  defaultLabel: string,
+): boolean {
+  const data = new FormData(form);
+  const defaultLocation = policy.latest_version?.master_copy_location ?? '';
+  return String(data.get('version_label') ?? defaultLabel).trim() !== defaultLabel
+    || String(data.get('effective_on') ?? guamToday) !== guamToday
+    || String(data.get('master_copy_location') ?? defaultLocation) !== defaultLocation
+    || String(data.get('summary') ?? '').trim() !== ''
+    || data.get('requires_reacknowledgment') !== 'on';
+}
+
+function CreatePolicyForm({ companyId, active, guamToday, onSaved, onCancel }: {
   companyId: number;
+  active: boolean;
   guamToday: string;
   onSaved: (title: string) => void;
   onCancel: () => void;
 }) {
   const [saving, setSaving] = useState(false);
+  const [dirty, setDirty] = useState(false);
   const [error, setError] = useState('');
 
   async function submit(event: FormEvent<HTMLFormElement>) {
@@ -395,6 +447,7 @@ function CreatePolicyForm({ companyId, guamToday, onSaved, onCancel }: {
         summary: String(form.get('summary') ?? '').trim(),
         master_copy_location: String(form.get('master_copy_location') ?? '').trim(),
       });
+      setDirty(false);
       onSaved(title);
     } catch (problem) {
       setError(problem instanceof Error ? problem.message : 'Policy could not be created.');
@@ -405,9 +458,17 @@ function CreatePolicyForm({ companyId, guamToday, onSaved, onCancel }: {
 
   return (
     <Card>
-      <CardHeader><CardTitle>New policy (publishes immutable v1)</CardTitle></CardHeader>
+      <CardHeader>
+        <CardTitle>{active ? 'New policy (publishes immutable v1)' : 'New policy (setup — not active yet)'}</CardTitle>
+      </CardHeader>
       <CardContent>
-        <form onSubmit={event => void submit(event)} className="space-y-3" aria-label="New policy">
+        <form
+          onChange={event => setDirty(isNewPolicyFormDirty(event.currentTarget, guamToday))}
+          onSubmit={event => void submit(event)}
+          className="space-y-3"
+          aria-label="New policy"
+        >
+          <UnsavedPayrollChangesGuard dirty={dirty} message={UNSAVED_POLICY_MESSAGE} />
           <fieldset disabled={saving} className="space-y-3">
             <Input name="title" label="Policy title" placeholder="e.g., Employee Handbook" required maxLength={200} />
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
@@ -451,7 +512,9 @@ function CreatePolicyForm({ companyId, guamToday, onSaved, onCancel }: {
             </label>
             {error && <Alert role="alert" tone="error">{error}</Alert>}
             <div className="flex flex-wrap gap-2">
-              <Button type="submit" className="min-h-11">{saving ? 'Publishing…' : 'Publish policy'}</Button>
+              <Button type="submit" className="min-h-11">
+                {saving ? (active ? 'Publishing…' : 'Saving…') : (active ? 'Publish policy' : 'Save policy')}
+              </Button>
               <Button type="button" variant="outline" className="min-h-11" onClick={onCancel}>Cancel</Button>
             </div>
           </fieldset>
@@ -469,8 +532,10 @@ function PublishVersionForm({ companyId, policy, guamToday, onSaved, onCancel }:
   onCancel: () => void;
 }) {
   const [saving, setSaving] = useState(false);
+  const [dirty, setDirty] = useState(false);
   const [error, setError] = useState('');
   const nextNumber = (policy.latest_version?.version_number ?? 0) + 1;
+  const defaultLabel = `v${nextNumber}`;
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -486,6 +551,7 @@ function PublishVersionForm({ companyId, policy, guamToday, onSaved, onCancel }:
         master_copy_location: String(form.get('master_copy_location') ?? '').trim(),
         requires_reacknowledgment: form.get('requires_reacknowledgment') === 'on',
       });
+      setDirty(false);
       onSaved(label);
     } catch (problem) {
       setError(problem instanceof Error ? problem.message : 'Version could not be published.');
@@ -496,14 +562,16 @@ function PublishVersionForm({ companyId, policy, guamToday, onSaved, onCancel }:
 
   return (
     <form
+      onChange={event => setDirty(isPublishVersionFormDirty(event.currentTarget, policy, guamToday, defaultLabel))}
       onSubmit={event => void submit(event)}
       className="space-y-3 rounded-lg border border-neutral-200 p-3"
       aria-label={`Publish new version for ${policy.title}`}
     >
+      <UnsavedPayrollChangesGuard dirty={dirty} message={UNSAVED_POLICY_MESSAGE} />
       <h4 className="font-medium text-neutral-950">Publish new immutable version</h4>
       <fieldset disabled={saving} className="space-y-3">
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-          <Input name="version_label" label="Version label" defaultValue={`v${nextNumber}`} required maxLength={80} />
+          <Input name="version_label" label="Version label" defaultValue={defaultLabel} required maxLength={80} />
           <Input type="date" name="effective_on" label="Effective date" defaultValue={guamToday} required />
         </div>
         <Input

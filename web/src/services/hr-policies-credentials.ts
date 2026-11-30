@@ -40,6 +40,7 @@ export interface CompanyPolicyRecord {
 export interface CompanyPoliciesResponse {
   turned_off_at: string | null;
   active: boolean;
+  never_activated?: boolean;
   can_manage: boolean;
   guam_today: string;
   policies: CompanyPolicyRecord[];
@@ -61,6 +62,7 @@ export interface PolicyComplianceRow {
 export interface CompanyPolicyDetailResponse {
   turned_off_at: string | null;
   active: boolean;
+  never_activated?: boolean;
   can_manage: boolean;
   policy: CompanyPolicyRecord;
   selected_version_id: number | null;
@@ -133,6 +135,7 @@ export interface CompanyCredentialOverviewRow {
 export interface CompanyCredentialsResponse {
   turned_off_at: string | null;
   active: boolean;
+  never_activated?: boolean;
   can_manage: boolean;
   guam_today: string;
   summary: { current: number; expiring_soon: number; expired: number; total_active: number };

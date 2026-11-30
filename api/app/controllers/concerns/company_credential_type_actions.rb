@@ -55,6 +55,7 @@ module CompanyCredentialTypeActions
     render json: {
       turned_off_at: state[:turned_off_at],
       active: state[:active],
+      never_activated: state[:never_activated],
       can_manage: can_manage_credential_types?(state[:active]),
       guam_today: today.iso8601,
       summary: summary,
@@ -78,10 +79,11 @@ module CompanyCredentialTypeActions
       .order(:key, id: :desc)
       .index_by(&:key)
     cred_switch = latest["hr.credentials"]
-    return nil unless cred_switch
-    return nil if client_audience? && !(cred_switch.open? && latest["hr.checklists.client_view"]&.open?)
+    if client_audience?
+      return nil unless cred_switch&.open? && latest["hr.checklists.client_view"]&.open?
+    end
 
-    { active: cred_switch.open?, turned_off_at: cred_switch.turned_off_at }
+    { active: cred_switch&.open? == true, turned_off_at: cred_switch&.turned_off_at, never_activated: cred_switch.nil? }
   end
 
   def serialize_credential_type(type, counts: nil)

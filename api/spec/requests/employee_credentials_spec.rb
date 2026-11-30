@@ -26,11 +26,15 @@ RSpec.describe "Employee credentials and health certificates", type: :request do
     bearer(user.clerk_id, fva: [ 1, 1 ], two_factor_enabled: true).merge("X-Company-Id" => company_id.to_s)
   end
 
-  def enable_credentials!(target_company = company, client_view: false)
+  def enable_credentials!(target_company = company, client_view: false, default_type_name: "Initial Health Certificate")
     ModuleSwitch.turn_on!(target_company, "hr.checklists", actor: staff, expected_id: nil) unless ModuleSwitch.on?(target_company, "hr.checklists")
+    unless CompanyCredentialType.where(company_id: target_company.id, status: "active").exists?
+      EmployeeCredentials::Manager.create_type!(
+        company: target_company, actor: staff, attrs: { name: default_type_name }
+      )
+    end
     unless ModuleSwitch.on?(target_company, "hr.credentials")
-      ModuleSwitch.turn_on!(target_company, "hr.credentials", actor: staff, expected_id: nil,
-        checks: { "credential_type" => "DPHSS Health Certificate defined" })
+      ModuleSwitch.turn_on!(target_company, "hr.credentials", actor: staff, expected_id: nil)
     end
     if client_view && !ModuleSwitch.on?(target_company, "hr.checklists.client_view")
       ModuleSwitch.turn_on!(target_company, "hr.checklists.client_view", actor: staff, expected_id: nil,
@@ -38,15 +42,32 @@ RSpec.describe "Employee credentials and health certificates", type: :request do
     end
   end
 
-  it "returns no_content/not_found when hr.credentials is off and retains read-only staff history after turn-off" do
+  it "allows pre-activation credential type setup with zero tasks/reminders, blocks turn-on without an active type, and retains read-only employee history after turn-off" do
+    # Before activation: admin setup screen is available (labeled not active yet), client sees 204, employee credentials stay off.
     get "/api/v1/admin/credential_types", headers: headers(staff)
+    expect(response).to have_http_status(:ok)
+    expect(response.parsed_body).to include("active" => false, "turned_off_at" => nil, "never_activated" => true, "can_manage" => true)
+    get "/api/v1/admin/credential_types", headers: headers(accountant)
+    expect(response).to have_http_status(:ok)
+    expect(response.parsed_body).to include("active" => false, "never_activated" => true, "can_manage" => false)
+    get "/api/v1/client/credential_types", headers: headers(manager)
     expect(response).to have_http_status(:no_content)
     get "/api/v1/admin/employees/#{worker.id}/credentials", headers: headers(staff)
     expect(response).to have_http_status(:no_content)
-    post "/api/v1/admin/credential_types", headers: headers(staff), as: :json, params: { name: "DPHSS Health Certificate" }
-    expect(response).to have_http_status(:not_found)
 
-    enable_credentials!(company, client_view: true)
+    # Accountant cannot create credential types even in setup mode.
+    post "/api/v1/admin/credential_types", headers: headers(accountant), as: :json, params: { name: "Blocked Type" }
+    expect(response).to have_http_status(:forbidden)
+
+    # Turning on hr.credentials before any active credential type exists is refused by the server.
+    ModuleSwitch.turn_on!(company, "hr.checklists", actor: staff, expected_id: nil)
+    patch "/api/v1/admin/companies/#{company.id}/module_switches", headers: headers(staff), as: :json, params: {
+      key: "hr.credentials", on: true, expected_id: nil, checks: { credential_type: "Typed bypass" }
+    }
+    expect(response).to have_http_status(:unprocessable_entity)
+    expect(response.parsed_body.fetch("error")).to eq(ModuleSwitch::CREDENTIALS_BLOCKER)
+
+    # Admin configures a credential type before activation -> zero tasks, zero reminders, zero employee credentials.
     post "/api/v1/admin/credential_types", headers: headers(staff), as: :json, params: {
       name: "DPHSS Ordinary Health Certificate",
       category: "health_certificate",
@@ -55,6 +76,28 @@ RSpec.describe "Employee credentials and health certificates", type: :request do
     }
     expect(response).to have_http_status(:created)
     type_id = response.parsed_body.fetch("id")
+    expect(EmployeeHrTask.where(company: company)).to be_empty
+    expect(PortalNotificationEvent.where(company: company)).to be_empty
+    expect(EmployeeCredential.where(company: company)).to be_empty
+
+    # Employee credential recording stays blocked until hr.credentials is turned on.
+    post "/api/v1/admin/employees/#{worker.id}/credentials", headers: headers(staff), as: :json, params: {
+      company_credential_type_id: type_id, issued_on: "2026-06-01", expires_on: "2027-06-01"
+    }
+    expect(response).to have_http_status(:not_found)
+
+    # Practice copy stays completely off for credential type setup.
+    practice = create(:company, organization: company.organization, payroll_environment: "migration_rehearsal",
+      test_workspace_purpose: "sandbox", migration_source_company: company, migration_rehearsal_status: "ready")
+    get "/api/v1/admin/credential_types", headers: headers(staff, company_id: practice.id)
+    expect(response).to have_http_status(:no_content)
+    post "/api/v1/admin/credential_types", headers: headers(staff, company_id: practice.id), as: :json, params: {
+      name: "Practice Type"
+    }
+    expect(response).to have_http_status(:not_found)
+
+    # Now turning on hr.credentials succeeds with server-verified active type.
+    enable_credentials!(company, client_view: true)
 
     post "/api/v1/admin/employees/#{worker.id}/credentials", headers: headers(staff), as: :json, params: {
       company_credential_type_id: type_id,
@@ -75,6 +118,8 @@ RSpec.describe "Employee credentials and health certificates", type: :request do
     expect(response.parsed_body.fetch("credentials").sole).to include("writable" => false)
 
     get "/api/v1/client/employees/#{worker.id}/credentials", headers: headers(manager)
+    expect(response).to have_http_status(:no_content)
+    get "/api/v1/client/credential_types", headers: headers(manager)
     expect(response).to have_http_status(:no_content)
 
     post "/api/v1/admin/employees/#{worker.id}/credentials", headers: headers(staff), as: :json, params: {
@@ -543,8 +588,7 @@ RSpec.describe "Employee credentials and health certificates", type: :request do
       employee: rehire_worker.reload, actor: staff,
       attributes: { effective_date: today - 1 }
     )
-    ModuleSwitch.turn_on!(company, "hr.credentials", actor: staff, expected_id: cred_switch.id,
-      checks: { "credential_type" => "Health cert" })
+    ModuleSwitch.turn_on!(company, "hr.credentials", actor: staff, expected_id: cred_switch.id)
 
     # Even before background reconciliation runs, read endpoints never treat old_cred as current!
     get "/api/v1/admin/employees/#{rehire_worker.id}/credentials", headers: headers(staff)

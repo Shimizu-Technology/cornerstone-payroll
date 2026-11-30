@@ -330,8 +330,10 @@ RSpec.describe "Company RLS", :rls do
               actor = create(:user, company: company)
               ModuleSwitch.turn_on!(company, "hr.checklists", actor: actor, expected_id: nil)
               ModuleSwitch.turn_on!(company, "hr.policies", actor: actor, expected_id: nil)
-              ModuleSwitch.turn_on!(company, "hr.credentials", actor: actor, expected_id: nil,
-                checks: { "credential_type" => "Health certificate defined" })
+              cred_type = EmployeeCredentials::Manager.create_type!(
+                company: company, actor: actor, attrs: { name: "Health Certificate" }
+              )
+              ModuleSwitch.turn_on!(company, "hr.credentials", actor: actor, expected_id: nil)
               policy, version = CompanyPolicies::Manager.create_with_initial_version!(
                 company: company, actor: actor,
                 policy_attrs: { title: "Employee Handbook" },
@@ -340,9 +342,6 @@ RSpec.describe "Company RLS", :rls do
               ack = CompanyPolicies::Manager.record_acknowledgment!(
                 employee: employee, actor: actor, version_id: version.id,
                 acknowledged_on: PayrollBusinessClock.today, paper_location: "Folder A"
-              )
-              cred_type = EmployeeCredentials::Manager.create_type!(
-                company: company, actor: actor, attrs: { name: "Health Certificate" }
               )
               cred = EmployeeCredentials::Manager.record!(
                 employee: employee, actor: actor,

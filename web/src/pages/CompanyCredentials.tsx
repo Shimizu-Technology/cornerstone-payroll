@@ -1,6 +1,7 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import { Link, useParams } from 'react-router';
 import { Header } from '@/components/layout/Header';
+import { UnsavedPayrollChangesGuard } from '@/components/routing/UnsavedPayrollChangesGuard';
 import { Alert } from '@/components/ui/alert';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -19,6 +20,10 @@ import {
 } from '@/services/hr-policies-credentials';
 
 const inGuam = new Intl.DateTimeFormat('en-US', { timeZone: 'Pacific/Guam', dateStyle: 'medium' });
+export const UNSAVED_CREDENTIAL_TYPE_MESSAGE = 'You have unsaved credential type changes. Leave without saving?';
+const DEFAULT_TYPE_NAME = 'DPHSS Ordinary Health Certificate';
+const DEFAULT_REMINDER_DAYS = '30, 7, 0';
+const DEFAULT_RENEWAL_NOTE = 'Guam DPHSS ordinary health certificates are valid for 1 year from application; enter the printed dates shown on the certificate.';
 
 const categoryLabels: Record<CredentialCategory, string> = {
   health_certificate: 'Health certificate',
@@ -129,9 +134,31 @@ export function CompanyCredentials() {
 
         {data && (
           <>
+            {!data.active && !data.turned_off_at && (
+              <Alert tone="info">
+                <strong>Credentials are not active yet.</strong> You can set up credential types before turning this module on. No employee credentials, renewal tasks, or expiry reminders are created until Credentials is turned on.
+                {!isClient && (
+                  <>
+                    {' '}
+                    <Link to={`/companies/${companyId}/operating-profile`} className="font-medium underline">
+                      Open client modules
+                    </Link>
+                  </>
+                )}
+              </Alert>
+            )}
             {data.turned_off_at && (
               <Alert tone="info">
-                Credentials turned off on {inGuam.format(new Date(data.turned_off_at))}. Historical records remain read-only.
+                Credentials turned off on {inGuam.format(new Date(data.turned_off_at))}. Historical employee credentials remain read-only and no reminders are sent while off.
+                {data.can_manage && ' Administrators can still configure credential types before turning Credentials back on.'}
+                {!isClient && (
+                  <>
+                    {' '}
+                    <Link to={`/companies/${companyId}/operating-profile`} className="font-medium underline">
+                      Open client modules
+                    </Link>
+                  </>
+                )}
               </Alert>
             )}
 
@@ -146,7 +173,10 @@ export function CompanyCredentials() {
               <CardHeader>
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div>
-                    <CardTitle>Credential types</CardTitle>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <CardTitle>Credential types</CardTitle>
+                      {!data.active && !data.turned_off_at && <Badge variant="outline">Not active yet</Badge>}
+                    </div>
                     <p className="text-sm text-neutral-600">
                       Guam DPHSS ordinary health certificates run one year from application; confirm printed dates per certificate.
                     </p>
@@ -177,7 +207,7 @@ export function CompanyCredentials() {
                         : isClient ? 'You' : 'Client';
                       return (
                         <li key={type.id} className="flex flex-wrap items-start justify-between gap-3 py-3">
-                          <div className="min-w-0 space-y-1 break-words">
+                          <div className="min-w-0 max-w-full space-y-1 [overflow-wrap:anywhere]">
                             <div className="flex flex-wrap items-center gap-2">
                               <h3 className="font-medium text-neutral-950">{type.name}</h3>
                               <Badge variant="outline">{categoryLabels[type.category]}</Badge>
@@ -216,7 +246,11 @@ export function CompanyCredentials() {
               </CardHeader>
               <CardContent>
                 {data.credentials.length === 0 ? (
-                  <p className="text-sm text-neutral-600">No active credentials recorded yet.</p>
+                  <p className="text-sm text-neutral-600">
+                    {!data.active && !data.turned_off_at
+                      ? 'Employee credentials can be recorded once Credentials is turned on.'
+                      : 'No active credentials recorded yet.'}
+                  </p>
                 ) : (
                   <ul className="divide-y divide-neutral-200">
                     {data.credentials.map(row => (
@@ -261,19 +295,29 @@ function SummaryTile({ label, value }: { label: string; value: number }) {
   );
 }
 
+function isCredentialTypeFormDirty(form: HTMLFormElement): boolean {
+  const data = new FormData(form);
+  return String(data.get('name') ?? DEFAULT_TYPE_NAME) !== DEFAULT_TYPE_NAME
+    || String(data.get('category') ?? 'health_certificate') !== 'health_certificate'
+    || String(data.get('owner_party') ?? 'client') !== 'client'
+    || String(data.get('reminder_days') ?? DEFAULT_REMINDER_DAYS) !== DEFAULT_REMINDER_DAYS
+    || String(data.get('renewal_note') ?? DEFAULT_RENEWAL_NOTE) !== DEFAULT_RENEWAL_NOTE;
+}
+
 function CreateCredentialTypeForm({ companyId, onSaved, onCancel }: {
   companyId: number;
   onSaved: (name: string) => void;
   onCancel: () => void;
 }) {
   const [saving, setSaving] = useState(false);
+  const [dirty, setDirty] = useState(false);
   const [error, setError] = useState('');
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const form = new FormData(event.currentTarget);
     const name = String(form.get('name') ?? '').trim();
-    const rawDays = String(form.get('reminder_days') ?? '30, 7, 0')
+    const rawDays = String(form.get('reminder_days') ?? DEFAULT_REMINDER_DAYS)
       .split(',')
       .map(part => Number(part.trim()))
       .filter(value => Number.isInteger(value) && value >= 0);
@@ -289,6 +333,7 @@ function CreateCredentialTypeForm({ companyId, onSaved, onCancel }: {
         reminder_days: rawDays.length ? rawDays : [30, 7, 0],
         renewal_note: String(form.get('renewal_note') ?? '').trim() || undefined,
       });
+      setDirty(false);
       onSaved(name);
     } catch (problem) {
       setError(problem instanceof Error ? problem.message : 'Credential type could not be created.');
@@ -299,16 +344,18 @@ function CreateCredentialTypeForm({ companyId, onSaved, onCancel }: {
 
   return (
     <form
+      onChange={event => setDirty(isCredentialTypeFormDirty(event.currentTarget))}
       onSubmit={event => void submit(event)}
       className="space-y-3 rounded-lg border border-neutral-200 p-3"
       aria-label="New credential type"
     >
+      <UnsavedPayrollChangesGuard dirty={dirty} message={UNSAVED_CREDENTIAL_TYPE_MESSAGE} />
       <h4 className="font-medium text-neutral-950">Add credential type</h4>
       <fieldset disabled={saving} className="space-y-3">
         <Input
           name="name"
           label="Credential type name"
-          defaultValue="DPHSS Ordinary Health Certificate"
+          defaultValue={DEFAULT_TYPE_NAME}
           required
           maxLength={160}
         />
@@ -330,7 +377,7 @@ function CreateCredentialTypeForm({ companyId, onSaved, onCancel }: {
               <option value="cornerstone">Cornerstone</option>
             </select>
           </label>
-          <Input name="reminder_days" label="Reminder days before expiry" defaultValue="30, 7, 0" required />
+          <Input name="reminder_days" label="Reminder days before expiry" defaultValue={DEFAULT_REMINDER_DAYS} required />
         </div>
         <label className="block text-sm font-medium">
           Renewal guidance (optional)
@@ -338,7 +385,7 @@ function CreateCredentialTypeForm({ companyId, onSaved, onCancel }: {
             name="renewal_note"
             rows={2}
             maxLength={1000}
-            defaultValue="Guam DPHSS ordinary health certificates are valid for 1 year from application; enter the printed dates shown on the certificate."
+            defaultValue={DEFAULT_RENEWAL_NOTE}
             className="mt-1 block w-full rounded-md border border-neutral-300 bg-white p-2 text-base"
           />
         </label>

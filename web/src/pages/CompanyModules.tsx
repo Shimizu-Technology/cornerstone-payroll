@@ -121,17 +121,17 @@ export function CompanyModules({ companyId, canManage }: { companyId: number; ca
                       Missed while on · {item.missed_task_sources} unseeded checklist sources
                     </p>}
                     {!status.practice_copy && !item.on && blocker && <p className="text-sm text-neutral-600">{blocker}</p>}
-                    {!status.practice_copy && (item.on || item.history.length > 0) && item.key === 'hr.policies' && (
+                    {!status.practice_copy && item.key === 'hr.policies' && (
                       <p className="text-sm">
                         <a href={`/companies/${companyId}/policies`} className="font-medium text-primary-700 underline">
-                          Open policies &amp; compliance report
+                          {item.on || item.history.length > 0 ? 'Open policies & compliance report' : 'Set up policies (not active yet)'}
                         </a>
                       </p>
                     )}
-                    {!status.practice_copy && (item.on || item.history.length > 0) && item.key === 'hr.credentials' && (
+                    {!status.practice_copy && item.key === 'hr.credentials' && (
                       <p className="text-sm">
                         <a href={`/companies/${companyId}/credentials`} className="font-medium text-primary-700 underline">
-                          Open credential types &amp; overview
+                          {item.on || item.history.length > 0 ? 'Open credential types & overview' : 'Set up credential types (not active yet)'}
                         </a>
                       </p>
                     )}
@@ -156,6 +156,11 @@ export function CompanyModules({ companyId, canManage }: { companyId: number; ca
                     </> : <>
                       {Object.entries(item.required_checks).map(([key, label]) =>
                         <Input key={key} name={key} label={label} required maxLength={500} />)}
+                      {item.key === 'hr.credentials' && (
+                        <p className="text-sm text-neutral-700">
+                          Turning Credentials on activates employee credential tracking and expiry reminders using the configured active credential types.
+                        </p>
+                      )}
                       {item.key === 'hr.checklists' && <Input type="date" name="catch_up_from" label="Catch-up from (optional)"
                         min={formatISO(subDays(parseISO(status.guam_today), 60), { representation: 'date' })}
                         max={status.guam_today} value={catchUpFrom} onChange={event => { setCatchUp(undefined); setCatchUpFrom(event.target.value); }} helperText="Choose a date within the last 60 Guam days." />}

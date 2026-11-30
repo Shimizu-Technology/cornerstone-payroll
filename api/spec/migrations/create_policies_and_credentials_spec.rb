@@ -48,8 +48,10 @@ RSpec.describe CreatePoliciesAndCredentials do
     employee = create(:employee, company: company)
     ModuleSwitch.turn_on!(company, "hr.checklists", actor: actor, expected_id: nil)
     ModuleSwitch.turn_on!(company, "hr.policies", actor: actor, expected_id: nil)
-    ModuleSwitch.turn_on!(company, "hr.credentials", actor: actor, expected_id: nil,
-      checks: { "credential_type" => "Health certificate defined" })
+    cred_type = EmployeeCredentials::Manager.create_type!(
+      company: company, actor: actor, attrs: { name: "DPHSS Health Certificate" }
+    )
+    ModuleSwitch.turn_on!(company, "hr.credentials", actor: actor, expected_id: nil)
 
     policy, version = CompanyPolicies::Manager.create_with_initial_version!(
       company: company, actor: actor,
@@ -69,9 +71,6 @@ RSpec.describe CreatePoliciesAndCredentials do
       company: company, employee: employee, uploaded_by: actor, title: "Other Scan",
       category: "misc", file_name: "scan2.pdf", file_key: "uploads/test/mig-scan2.pdf",
       content_type: "application/pdf", file_size: 1024, scan_status: "clean", visible_to_client: true
-    )
-    cred_type = EmployeeCredentials::Manager.create_type!(
-      company: company, actor: actor, attrs: { name: "DPHSS Health Certificate" }
     )
     cred = EmployeeCredentials::Manager.record!(
       employee: employee, actor: actor,

@@ -431,16 +431,15 @@ RSpec.describe "Module switch concurrency", :postgres_concurrency, :portal_notif
     today = Date.new(2026, 12, 10)
     in_company do
       # Inverted child-id order: client_view is created BEFORE credentials (client_view.id < credentials.id).
-      @cv_switch = ModuleSwitch.turn_on!(@company, "hr.checklists.client_view", actor: @actor, expected_id: nil,
-        checks: { "staff_script" => "Passed" })
-      @cred_switch = ModuleSwitch.turn_on!(@company, "hr.credentials", actor: @actor, expected_id: nil,
-        checks: { "credential_type" => "DPHSS Health Certificate" })
-      expect(@cv_switch.id).to be < @cred_switch.id
-
-      @hr_employee = create(:employee, company: @company, department: nil, skip_initial_compensation_history: true)
       cred_type = EmployeeCredentials::Manager.create_type!(
         company: @company, actor: @actor, attrs: { name: "DPHSS Health Certificate", reminder_days: [ 7 ] }
       )
+      @cv_switch = ModuleSwitch.turn_on!(@company, "hr.checklists.client_view", actor: @actor, expected_id: nil,
+        checks: { "staff_script" => "Passed" })
+      @cred_switch = ModuleSwitch.turn_on!(@company, "hr.credentials", actor: @actor, expected_id: nil)
+      expect(@cv_switch.id).to be < @cred_switch.id
+
+      @hr_employee = create(:employee, company: @company, department: nil, skip_initial_compensation_history: true)
       EmployeeCredentials::Manager.record!(
         employee: @hr_employee, actor: @actor,
         attrs: { company_credential_type_id: cred_type.id, issued_on: today - 358, expires_on: today + 7 }
@@ -477,8 +476,7 @@ RSpec.describe "Module switch concurrency", :postgres_concurrency, :portal_notif
       @activation = ModuleSwitch.turn_on!(@company, key, actor: @actor, expected_id: @activation.id)
       @cv_switch = ModuleSwitch.turn_on!(@company, "hr.checklists.client_view", actor: @actor, expected_id: @cv_switch.id,
         checks: { "staff_script" => "Passed again" })
-      @cred_switch = ModuleSwitch.turn_on!(@company, "hr.credentials", actor: @actor, expected_id: @cred_switch.id,
-        checks: { "credential_type" => "DPHSS Health Certificate" })
+      @cred_switch = ModuleSwitch.turn_on!(@company, "hr.credentials", actor: @actor, expected_id: @cred_switch.id)
       expect(@cv_switch.id).to be < @cred_switch.id
     end
 
@@ -539,11 +537,10 @@ RSpec.describe "Module switch concurrency", :postgres_concurrency, :portal_notif
       TimeTrackingEmployeeMapping.create!(company: @company, time_tracking_source: source,
         employee: emp_b, source_user_id: "102", source_user_uuid: uuid_b)
 
-      cred_v1 = ModuleSwitch.turn_on!(@company, "hr.credentials", actor: @actor, expected_id: nil,
-        checks: { "credential_type" => "DPHSS Health Certificate" })
       cred_type = EmployeeCredentials::Manager.create_type!(
         company: @company, actor: @actor, attrs: { name: "DPHSS Health Certificate", reminder_days: [ 30, 7, 0 ] }
       )
+      cred_v1 = ModuleSwitch.turn_on!(@company, "hr.credentials", actor: @actor, expected_id: nil)
       stale_a = EmployeeCredentials::Manager.record!(
         employee: emp_a, actor: @actor,
         attrs: { company_credential_type_id: cred_type.id, issued_on: today - 200, expires_on: today + 7 }
@@ -565,8 +562,7 @@ RSpec.describe "Module switch concurrency", :postgres_concurrency, :portal_notif
           attributes: { effective_date: today - 2 }
         )
       end
-      cred_v2 = ModuleSwitch.turn_on!(@company, "hr.credentials", actor: @actor, expected_id: cred_v1.id,
-        checks: { "credential_type" => "DPHSS Health Certificate" })
+      cred_v2 = ModuleSwitch.turn_on!(@company, "hr.credentials", actor: @actor, expected_id: cred_v1.id)
 
       {
         source: source, period: period, emp_a: emp_a, emp_b: emp_b,

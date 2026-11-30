@@ -16,22 +16,28 @@ module EmployeeCredentials
         CompanyCredentialType.transaction do
           Company.lock.find(company.id)
           revalidate&.call
-          ModuleSwitch.with_open!(company, KEY) do |switch|
-            type = CompanyCredentialType.create!(
-              company: company,
-              name: attrs[:name],
-              category: attrs[:category].presence || "health_certificate",
-              owner_party: attrs[:owner_party].presence || "client",
-              applies_to: attrs[:applies_to].presence || { "scope" => "assigned_only" },
-              reminder_days: attrs[:reminder_days].presence || CompanyCredentialType::DEFAULT_REMINDER_DAYS,
-              renewal_note: attrs[:renewal_note],
-              status: "active",
-              created_by: actor
-            )
-            audit!(company: company, actor: actor, action: "company_credential_type#create", record: type,
-              metadata: { credential_type_id: type.id, category: type.category, module_switch_id: switch.id })
-            type
-          end
+          raise ModuleSwitch::Off, "Modules stay off in practice copies" if company.practice_copy?
+
+          open_switch = CompanyModuleSwitch.where(company_id: company.id, key: KEY).open.first
+          type = CompanyCredentialType.create!(
+            company: company,
+            name: attrs[:name],
+            category: attrs[:category].presence || "health_certificate",
+            owner_party: attrs[:owner_party].presence || "client",
+            applies_to: attrs[:applies_to].presence || { "scope" => "assigned_only" },
+            reminder_days: attrs[:reminder_days].presence || CompanyCredentialType::DEFAULT_REMINDER_DAYS,
+            renewal_note: attrs[:renewal_note],
+            status: "active",
+            created_by: actor
+          )
+          audit!(company: company, actor: actor, action: "company_credential_type#create", record: type,
+            metadata: {
+              credential_type_id: type.id,
+              category: type.category,
+              module_switch_id: open_switch&.id,
+              pre_activation: open_switch.nil?
+            }.compact)
+          type
         end
       rescue ActiveRecord::RecordInvalid => error
         raise Invalid, error.record.errors.full_messages.to_sentence
@@ -44,29 +50,35 @@ module EmployeeCredentials
         CompanyCredentialType.transaction do
           company = Company.lock.find(credential_type.company_id)
           revalidate&.call
-          ModuleSwitch.with_open!(company, KEY) do |switch|
-            credential_type.lock!
-            updates = {}
-            updates[:name] = attrs[:name] if attrs.key?(:name)
-            updates[:category] = attrs[:category] if attrs.key?(:category)
-            updates[:owner_party] = attrs[:owner_party] if attrs.key?(:owner_party)
-            updates[:applies_to] = attrs[:applies_to] if attrs.key?(:applies_to)
-            updates[:reminder_days] = attrs[:reminder_days] if attrs.key?(:reminder_days)
-            updates[:renewal_note] = attrs[:renewal_note] if attrs.key?(:renewal_note)
+          raise ModuleSwitch::Off, "Modules stay off in practice copies" if company.practice_copy?
 
-            if attrs[:status] == "archived" && credential_type.active?
-              updates[:status] = "archived"
-              updates[:archived_at] = Time.current
-              updates[:archived_by] = actor
-            elsif attrs[:status].present? && attrs[:status] != credential_type.status
-              raise Invalid, "Archived credential types cannot be reactivated; create a new type instead"
-            end
+          open_switch = CompanyModuleSwitch.where(company_id: company.id, key: KEY).open.first
+          credential_type.lock!
+          updates = {}
+          updates[:name] = attrs[:name] if attrs.key?(:name)
+          updates[:category] = attrs[:category] if attrs.key?(:category)
+          updates[:owner_party] = attrs[:owner_party] if attrs.key?(:owner_party)
+          updates[:applies_to] = attrs[:applies_to] if attrs.key?(:applies_to)
+          updates[:reminder_days] = attrs[:reminder_days] if attrs.key?(:reminder_days)
+          updates[:renewal_note] = attrs[:renewal_note] if attrs.key?(:renewal_note)
 
-            credential_type.update!(updates) if updates.any?
-            audit!(company: company, actor: actor, action: "company_credential_type#update", record: credential_type,
-              metadata: { credential_type_id: credential_type.id, status: credential_type.status, module_switch_id: switch.id })
-            credential_type
+          if attrs[:status] == "archived" && credential_type.active?
+            updates[:status] = "archived"
+            updates[:archived_at] = Time.current
+            updates[:archived_by] = actor
+          elsif attrs[:status].present? && attrs[:status] != credential_type.status
+            raise Invalid, "Archived credential types cannot be reactivated; create a new type instead"
           end
+
+          credential_type.update!(updates) if updates.any?
+          audit!(company: company, actor: actor, action: "company_credential_type#update", record: credential_type,
+            metadata: {
+              credential_type_id: credential_type.id,
+              status: credential_type.status,
+              module_switch_id: open_switch&.id,
+              pre_activation: open_switch.nil?
+            }.compact)
+          credential_type
         end
       rescue ActiveRecord::RecordInvalid => error
         raise Invalid, error.record.errors.full_messages.to_sentence

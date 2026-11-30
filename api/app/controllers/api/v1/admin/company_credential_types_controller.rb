@@ -33,8 +33,8 @@ module Api
           false
         end
 
-        def can_manage_credential_types?(active)
-          active && !Current.view_as_grant &&
+        def can_manage_credential_types?(_active)
+          !current_company.practice_copy? && !Current.view_as_grant &&
             StaffRolePolicy.allowed?(current_user, :manage_client_configuration, company: current_company)
         end
 

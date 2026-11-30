@@ -90,6 +90,46 @@ RSpec.describe "Staff module switches", type: :request do
     expect(activation.checks).to contain_exactly(include("key" => "payer", "result" => "Example employer"))
   end
 
+  it "blocks turning on hr.credentials until an active credential type exists and verifies on the server" do
+    sign_in(actor)
+    ModuleSwitch.turn_on!(company, "hr.checklists", actor: actor, expected_id: nil)
+
+    get path, headers: headers
+    expect(response).to have_http_status(:ok)
+    cred_module = response.parsed_body.fetch("modules").find { |item| item.fetch("key") == "hr.credentials" }
+    expect(cred_module).to include(
+      "on" => false,
+      "required_checks" => {},
+      "activation_blocker" => ModuleSwitch::CREDENTIALS_BLOCKER
+    )
+
+    # Attempting to bypass with a typed attestation is refused on the server.
+    expect do
+      toggle_module(key: "hr.credentials", on: true, expected_id: nil, checks: { credential_type: "Typed attestation" })
+    end.not_to change(CompanyModuleSwitch, :count)
+    expect(response).to have_http_status(:unprocessable_entity)
+    expect(response.parsed_body.fetch("error")).to eq(ModuleSwitch::CREDENTIALS_BLOCKER)
+
+    # Creating an active credential type while off clears the blocker and allows server-verified turn-on.
+    cred_type = EmployeeCredentials::Manager.create_type!(
+      company: company, actor: actor, attrs: { name: "DPHSS Ordinary Health Certificate" }
+    )
+    get path, headers: headers
+    expect(response).to have_http_status(:ok)
+    cred_module = response.parsed_body.fetch("modules").find { |item| item.fetch("key") == "hr.credentials" }
+    expect(cred_module).to include("on" => false, "activation_blocker" => nil, "required_checks" => {})
+
+    expect do
+      toggle_module(key: "hr.credentials", on: true, expected_id: nil, checks: {})
+    end.to change(CompanyModuleSwitch.where(company: company, key: "hr.credentials"), :count).by(1)
+    expect(response).to have_http_status(:ok), response.body
+    activation = CompanyModuleSwitch.open.find_by!(company: company, key: "hr.credentials")
+    expect(activation.checks).to contain_exactly(include(
+      "key" => "credential_type",
+      "credential_type_ids" => [ cred_type.id ]
+    ))
+  end
+
   it "counts notifications skipped because their activation closed" do
     activation = ModuleSwitch.turn_on!(company, key, actor: actor, expected_id: nil)
     event = PortalNotificationEvent.create!(organization: company.organization, company: company, module_switch: activation,

@@ -36,10 +36,11 @@ module ModuleSwitch
     "Remittance recording", "Tax deposit dates", "Client remittance view", "Remittance queue"
   ]).to_h.freeze
 
+  CREDENTIALS_BLOCKER = "Add at least one active credential type before turning on Credentials."
+
   CHECKS = {
     "hr.checklists.client_view" => { "staff_script" => "Staff checklist walkthrough passed for this client" },
     "hr.new_hire_report" => { "submitter" => "Who submits new-hire reports for this employer?" },
-    "hr.credentials" => { "credential_type" => "Credential type already defined" },
     "hr.final_pay_proof" => {
       "discharge_ui" => "Confirmation that the discharge workflow is available",
       "discharge_rule" => "Recorded counsel-approved discharge rule, or “none yet”"
@@ -135,7 +136,7 @@ module ModuleSwitch
 
         now = Time.current
         activation = CompanyModuleSwitch.create!(company: company, key: key, turned_on_at: now, turned_on_by: actor,
-          checks: recorded_checks(key, checks), catch_up_from: catch_up_date(catch_up_from, now))
+          checks: recorded_checks(company, key, checks), catch_up_from: catch_up_date(catch_up_from, now))
         audit!(activation, actor, "turned_on", { checks: activation.checks, catch_up_from: activation.catch_up_from })
         activation
       end
@@ -209,7 +210,9 @@ module ModuleSwitch
       end
     end
 
-    def recorded_checks(key, values)
+    def recorded_checks(company, key, values)
+      return credential_readiness_checks!(company, values) if key == "hr.credentials"
+
       requirements = CHECKS.fetch(key, {})
       raise Invalid, "Supply a result for each readiness check" unless values.is_a?(Hash) && values.keys.to_set == requirements.keys.to_set
 
@@ -221,6 +224,25 @@ module ModuleSwitch
 
         { "key" => check, "label" => label, "result" => value.strip }
       end
+    end
+
+    def credential_readiness_checks!(company, values)
+      active_types = CompanyCredentialType.where(company_id: company.id, status: "active")
+        .order(:name, :id)
+        .pluck(:id, :name)
+      raise Invalid, CREDENTIALS_BLOCKER if active_types.empty?
+      raise Invalid, "Supply a result for each readiness check" unless values.is_a?(Hash) && values.empty?
+
+      preview = active_types.first(3).map(&:second).join(", ")
+      preview = "#{preview} (+#{active_types.size - 3} more)" if active_types.size > 3
+      [
+        {
+          "key" => "credential_type",
+          "label" => "At least one active credential type defined",
+          "result" => "#{active_types.size} active #{active_types.size == 1 ? 'type' : 'types'}: #{preview}",
+          "credential_type_ids" => active_types.map(&:first)
+        }
+      ]
     end
 
     def catch_up_date(raw_date, now)

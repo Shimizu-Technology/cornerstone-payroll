@@ -20,8 +20,8 @@ RSpec.describe EmployeeCredentials::ReminderRunner, :portal_notifications do
     client_manager
     client_viewer
     ModuleSwitch.turn_on!(company, "hr.checklists", actor: staff, expected_id: nil)
-    ModuleSwitch.turn_on!(company, "hr.credentials", actor: staff, expected_id: nil,
-      checks: { "credential_type" => "DPHSS Health Certificate defined" })
+    create_type(name: "Baseline Setup Certificate", reminder_days: [ 30, 7, 0 ])
+    ModuleSwitch.turn_on!(company, "hr.credentials", actor: staff, expected_id: nil)
   end
 
   def create_type(name:, reminder_days: [ 30, 7, 0 ])

@@ -35,7 +35,8 @@ module CompanyPolicyActions
     render json: {
       turned_off_at: state[:turned_off_at],
       active: state[:active],
-      can_manage: can_manage_policies?(state[:active]),
+      never_activated: state[:never_activated],
+      can_manage: can_manage_policies?(state),
       guam_today: PayrollBusinessClock.today.iso8601,
       policies: policies.map { |policy| serialize_policy(policy, names: names, acks_by_version: acks_by_version) }
     }
@@ -88,7 +89,8 @@ module CompanyPolicyActions
     render json: {
       turned_off_at: state[:turned_off_at],
       active: state[:active],
-      can_manage: can_manage_policies?(state[:active]),
+      never_activated: state[:never_activated],
+      can_manage: can_manage_policies?(state),
       policy: serialize_policy(policy, names: names, acks_by_version: acks_by_version),
       selected_version_id: selected_version&.id,
       status_only: status_only,
@@ -111,10 +113,11 @@ module CompanyPolicyActions
       .order(:key, id: :desc)
       .index_by(&:key)
     policies_switch = latest["hr.policies"]
-    return nil unless policies_switch
-    return nil if client_audience? && !(policies_switch.open? && latest["hr.checklists.client_view"]&.open?)
+    if client_audience?
+      return nil unless policies_switch&.open? && latest["hr.checklists.client_view"]&.open?
+    end
 
-    { active: policies_switch.open?, turned_off_at: policies_switch.turned_off_at }
+    { active: policies_switch&.open? == true, turned_off_at: policies_switch&.turned_off_at, never_activated: policies_switch.nil? }
   end
 
   def load_acked_employee_ids_by_version(version_ids)

@@ -69,8 +69,50 @@ RSpec.describe ModuleSwitch do
   it "rejects missing checks and opening a child without its parent" do
     expect { turn_on(key: "hr.credentials") }.to raise_error(described_class::Invalid, /Turn on Staff checklists first/)
     turn_on
-    expect { turn_on(key: "hr.credentials") }.to raise_error(described_class::Invalid, /each readiness check/)
+    expect { turn_on(key: "hr.checklists.client_view") }.to raise_error(described_class::Invalid, /each readiness check/)
     expect { turn_on(key: "hr.pto_handoff") }.to raise_error(described_class::Invalid, /payroll PTO/)
+  end
+
+  it "verifies a real active credential type on the server before turning on hr.credentials" do
+    turn_on
+
+    # Zero credential types: refused even if caller supplies a typed attestation.
+    expect { turn_on(key: "hr.credentials") }.to raise_error(described_class::Invalid, /active credential type/)
+    expect { turn_on(key: "hr.credentials", checks: { "credential_type" => "Typed bypass" }) }
+      .to raise_error(described_class::Invalid, /active credential type/)
+
+    # Another company's active credential type does not satisfy this company's readiness check.
+    other_company = create(:company)
+    other_actor = create(:user, company: other_company, role: "org_admin")
+    EmployeeCredentials::Manager.create_type!(
+      company: other_company, actor: other_actor, attrs: { name: "Foreign Health Cert" }
+    )
+    expect { turn_on(key: "hr.credentials") }.to raise_error(described_class::Invalid, /active credential type/)
+
+    # Archived-only credential types do not satisfy the check.
+    archived = EmployeeCredentials::Manager.create_type!(
+      company: company, actor: actor, attrs: { name: "Old Permit" }
+    )
+    EmployeeCredentials::Manager.update_type!(
+      credential_type: archived, actor: actor, attrs: { status: "archived" }
+    )
+    expect { turn_on(key: "hr.credentials") }.to raise_error(described_class::Invalid, /active credential type/)
+
+    # Creating an active credential type while off creates no tasks or notifications and unlocks turn-on.
+    active = EmployeeCredentials::Manager.create_type!(
+      company: company, actor: actor, attrs: { name: "DPHSS Health Certificate" }
+    )
+    expect(EmployeeHrTask.where(company: company)).to be_empty
+    expect(PortalNotificationEvent.where(company: company)).to be_empty
+
+    activation = turn_on(key: "hr.credentials")
+    expect(activation).to be_open
+    expect(activation.checks).to contain_exactly(include(
+      "key" => "credential_type",
+      "label" => "At least one active credential type defined",
+      "result" => "1 active type: DPHSS Health Certificate",
+      "credential_type_ids" => [ active.id ]
+    ))
   end
 
   it "refuses edits and deletion of activation history at the database boundary" do

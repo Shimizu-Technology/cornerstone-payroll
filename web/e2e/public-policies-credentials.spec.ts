@@ -313,4 +313,162 @@ for (const width of [390, 1280]) {
     await expect(page.getByText('Replaced', { exact: true })).toBeVisible();
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
   });
+
+  test(`pre-activation credential setup unlocks turn-on and unsaved new-policy form warns on navigation and reload at ${width}px`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 850 });
+
+    const credTypes: Array<{
+      id: number;
+      name: string;
+      category: string;
+      owner_party: string;
+      applies_to: { scope: string };
+      reminder_days: number[];
+      renewal_note: string | null;
+      status: string;
+      archived_at: string | null;
+      counts: { current: number; expiring_soon: number; expired: number; total_active: number };
+    }> = [];
+    let credentialsOn = false;
+
+    const moduleStatus = () => ({
+      practice_copy: false,
+      guam_today: guamToday,
+      modules: [
+        {
+          key: 'hr.checklists', label: 'Staff checklists', on: true, latest_id: 1,
+          parent_label: null, parent_on: true, required_checks: {}, activation_blocker: null,
+          missed_notifications: 0, history: [{ id: 1, on: true, at: '2026-11-30T00:00:00Z', by: 'Example Admin' }],
+        },
+        {
+          key: 'hr.policies', label: 'Policies', on: false, latest_id: null,
+          parent_label: 'Staff checklists', parent_on: true, required_checks: {}, activation_blocker: null,
+          missed_notifications: 0, history: [],
+        },
+        {
+          key: 'hr.credentials', label: 'Credentials', on: credentialsOn, latest_id: credentialsOn ? 2 : null,
+          parent_label: 'Staff checklists', parent_on: true, required_checks: {},
+          activation_blocker: credTypes.length === 0 ? 'Add at least one active credential type before turning on Credentials.' : null,
+          missed_notifications: 0,
+          history: credentialsOn
+            ? [{ id: 2, on: true, at: '2026-11-30T01:00:00Z', by: 'Example Admin', checks: [{ key: 'credential_type', label: 'At least one active credential type defined', result: `1 active type: ${credTypes[0].name}` }] }]
+            : [],
+        },
+      ],
+    });
+
+    await page.route('**/api/v1/**', async route => {
+      const request = route.request();
+      const path = new URL(request.url()).pathname;
+      if (path.endsWith('/auth/me')) {
+        return route.fulfill({
+          json: {
+            user: {
+              id: 2, email: 'staff@example.test', name: 'Example Admin', role: 'org_admin',
+              organization_id: 1, company_id: companyId,
+              capabilities: ['payroll_operations', 'manage_organization', 'manage_client_configuration'],
+              company_capabilities: { [companyId]: ['manage_client_configuration'] },
+            },
+          },
+        });
+      }
+      if (path.endsWith('/companies')) {
+        return route.fulfill({
+          json: {
+            companies: [{ id: companyId, name: 'Example Client', pay_frequency: 'biweekly', active: true, payroll_environment: 'live' }],
+            current_company_id: companyId, can_switch_company: false,
+          },
+        });
+      }
+      if (path.endsWith('/operating_profile')) {
+        return route.fulfill({
+          json: {
+            as_of: guamToday, client_name: 'Example Client', lock_version: 0,
+            available_effective_dates: [], effective: { effective_on: guamToday, options: {}, persisted: false },
+            history: [], catalog: [], editable_keys: [], locked_keys: [], offering_presets: {}, connected_source_active: false,
+          },
+        });
+      }
+      if (path.endsWith('/module_switches')) {
+        if (request.method() === 'PATCH') {
+          const input = request.postDataJSON();
+          if (input.key === 'hr.credentials' && input.on) {
+            if (credTypes.length === 0) {
+              return route.fulfill({ status: 422, json: { error: 'Add at least one active credential type before turning on Credentials.' } });
+            }
+            credentialsOn = true;
+          }
+        }
+        return route.fulfill({ json: moduleStatus() });
+      }
+      if (path.endsWith('/admin/credential_types')) {
+        if (request.method() === 'POST') {
+          const input = request.postDataJSON();
+          const created = {
+            id: 21, name: input.name, category: input.category, owner_party: input.owner_party,
+            applies_to: input.applies_to, reminder_days: input.reminder_days, renewal_note: input.renewal_note ?? null,
+            status: 'active', archived_at: null, counts: { current: 0, expiring_soon: 0, expired: 0, total_active: 0 },
+          };
+          credTypes.push(created);
+          return route.fulfill({ status: 201, json: created });
+        }
+        return route.fulfill({
+          json: {
+            turned_off_at: null, active: credentialsOn, never_activated: !credentialsOn, can_manage: true, guam_today: guamToday,
+            summary: { current: 0, expiring_soon: 0, expired: 0, total_active: 0 },
+            credential_types: credTypes, credentials: [],
+          },
+        });
+      }
+      if (path.endsWith('/admin/policies')) {
+        return route.fulfill({
+          json: {
+            turned_off_at: null, active: false, never_activated: true, can_manage: true, guam_today: guamToday, policies: [],
+          },
+        });
+      }
+      return route.fulfill({ json: { data: [], meta: { current_page: 1, total_pages: 1, total_count: 0 } } });
+    });
+
+    // 1. Modules shows Credentials blocked with zero types and exposes pre-activation setup links.
+    await page.goto(`/companies/${companyId}/operating-profile`);
+    await expect(page.getByText('Add at least one active credential type before turning on Credentials.')).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Turn on Credentials' })).toHaveCount(0);
+    await page.getByRole('link', { name: 'Set up credential types (not active yet)' }).click();
+
+    // 2. Credential setup page clearly states "not active yet" and lets admin add a type before activation.
+    await expect(page.getByText('Credentials are not active yet.')).toBeVisible();
+    await page.getByRole('button', { name: 'Add credential type' }).click();
+    await page.getByLabel('Credential type name').fill('DPHSS Ordinary Health Certificate');
+    await page.getByRole('button', { name: 'Save credential type' }).click();
+    await expect(page.getByText('Added DPHSS Ordinary Health Certificate.')).toBeVisible();
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
+
+    // 3. Returning to Modules unlocks Credentials turn-on without any typed attestation box.
+    await page.getByRole('link', { name: 'Open client modules' }).click();
+    await page.getByRole('button', { name: 'Turn on Credentials' }).click();
+    await page.getByRole('button', { name: 'Confirm turn on' }).click();
+    await expect(page.getByText('Credentials turned on.')).toBeVisible();
+
+    // 4. Policies setup screen is available before activation and guards unsaved new-policy edits on navigation and reload.
+    await page.getByRole('link', { name: 'Set up policies (not active yet)' }).click();
+    await expect(page.getByText('Policies are not active yet.')).toBeVisible();
+    await page.getByRole('button', { name: 'Add policy' }).click();
+    await page.getByLabel('Policy title').fill('Unsaved Safety Handbook');
+    await page.getByLabel('Where the master policy copy is kept').fill('Front office binder');
+    await page.getByLabel('Summary').fill('Draft summary before reload');
+
+    let inAppConfirmMessage = '';
+    page.once('dialog', async dialog => {
+      inAppConfirmMessage = dialog.message();
+      await dialog.dismiss();
+    });
+    await page.getByRole('link', { name: 'Open client modules' }).click();
+    expect(inAppConfirmMessage).toContain('unsaved policy changes');
+    await expect(page.getByLabel('Policy title')).toHaveValue('Unsaved Safety Handbook');
+
+    const beforeUnloadBlocked = await page.evaluate(() => !window.dispatchEvent(new Event('beforeunload', { cancelable: true })));
+    expect(beforeUnloadBlocked).toBe(true);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
+  });
 }

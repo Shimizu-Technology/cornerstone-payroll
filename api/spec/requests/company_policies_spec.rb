@@ -38,14 +38,62 @@ RSpec.describe "Company policies and paper acknowledgments", type: :request do
     end
   end
 
-  it "returns no_content/not_found when hr.policies is off and retains read-only staff history after turn-off" do
+  it "allows pre-activation policy setup with zero tasks/notifications and retains read-only staff history after turn-off" do
+    # Before activation: admin setup screen is available (labeled not active yet), client sees 204, employee endpoints stay off.
     get "/api/v1/admin/policies", headers: headers(staff)
+    expect(response).to have_http_status(:ok)
+    expect(response.parsed_body).to include("active" => false, "turned_off_at" => nil, "never_activated" => true, "can_manage" => true)
+    get "/api/v1/admin/policies", headers: headers(accountant)
+    expect(response).to have_http_status(:ok)
+    expect(response.parsed_body).to include("active" => false, "never_activated" => true, "can_manage" => false)
+    get "/api/v1/client/policies", headers: headers(manager)
     expect(response).to have_http_status(:no_content)
     get "/api/v1/admin/employees/#{worker_a.id}/policies", headers: headers(staff)
     expect(response).to have_http_status(:no_content)
+
+    # Accountant cannot create policies while off.
+    post "/api/v1/admin/policies", headers: headers(accountant), as: :json, params: {
+      title: "Blocked Setup Policy", version_label: "v1", effective_on: "2026-11-01",
+      summary: "Blocked", master_copy_location: "Office binder"
+    }
+    expect(response).to have_http_status(:forbidden)
+
+    # Admin can configure an initial policy before activation -> zero tasks, zero notifications, module_switch_id nil.
     post "/api/v1/admin/policies", headers: headers(staff), as: :json, params: {
-      title: "Employee Handbook", version_label: "v1", effective_on: "2026-11-01",
-      summary: "General workplace policy", master_copy_location: "Office binder"
+      title: "Pre-Activation Handbook", version_label: "v1", effective_on: "2026-11-01",
+      summary: "Prepared before rollout", master_copy_location: "Office binder"
+    }
+    expect(response).to have_http_status(:created)
+    setup_policy_id = response.parsed_body.fetch("id")
+    setup_version_id = response.parsed_body.dig("latest_version", "id")
+    expect(CompanyPolicyVersion.find(setup_version_id).module_switch_id).to be_nil
+    expect(EmployeeHrTask.where(company: company)).to be_empty
+    expect(PortalNotificationEvent.where(company: company)).to be_empty
+
+    # Updating/archiving a pre-activation policy also creates zero tasks, while publishing v2 or recording acks stays blocked.
+    patch "/api/v1/admin/policies/#{setup_policy_id}", headers: headers(staff), as: :json, params: {
+      ack_due_days: 21
+    }
+    expect(response).to have_http_status(:ok)
+    expect(EmployeeHrTask.where(company: company)).to be_empty
+    post "/api/v1/admin/policies/#{setup_policy_id}/versions", headers: headers(staff), as: :json, params: {
+      version_label: "v2", effective_on: "2026-12-01", summary: "Blocked before active", master_copy_location: "Office binder"
+    }
+    expect(response).to have_http_status(:not_found)
+    post "/api/v1/admin/employees/#{worker_a.id}/policy_acknowledgments", headers: headers(staff), as: :json, params: {
+      company_policy_version_id: setup_version_id, acknowledged_on: PayrollBusinessClock.today.iso8601,
+      paper_location: "HR binder A"
+    }
+    expect(response).to have_http_status(:not_found)
+
+    # Practice copy stays completely off for policy setup.
+    practice = create(:company, organization: company.organization, payroll_environment: "migration_rehearsal",
+      test_workspace_purpose: "sandbox", migration_source_company: company, migration_rehearsal_status: "ready")
+    get "/api/v1/admin/policies", headers: headers(staff, company_id: practice.id)
+    expect(response).to have_http_status(:no_content)
+    post "/api/v1/admin/policies", headers: headers(staff, company_id: practice.id), as: :json, params: {
+      title: "Practice Policy", version_label: "v1", effective_on: "2026-11-01",
+      summary: "Practice", master_copy_location: "Practice binder"
     }
     expect(response).to have_http_status(:not_found)
 
@@ -63,13 +111,19 @@ RSpec.describe "Company policies and paper acknowledgments", type: :request do
 
     get "/api/v1/admin/policies", headers: headers(staff)
     expect(response).to have_http_status(:ok)
-    expect(response.parsed_body).to include("active" => false, "turned_off_at" => be_present, "can_manage" => false)
-    expect(response.parsed_body.fetch("policies").size).to eq(1)
+    expect(response.parsed_body).to include("active" => false, "turned_off_at" => be_present, "never_activated" => false, "can_manage" => false)
+    expect(response.parsed_body.fetch("policies").size).to eq(2)
 
     get "/api/v1/client/policies", headers: headers(manager)
     expect(response).to have_http_status(:no_content)
     get "/api/v1/client/employees/#{worker_a.id}/policies", headers: headers(manager)
     expect(response).to have_http_status(:no_content)
+
+    post "/api/v1/admin/policies", headers: headers(staff), as: :json, params: {
+      title: "Blocked While Paused", version_label: "v1", effective_on: "2026-12-01",
+      summary: "Paused", master_copy_location: "Office binder"
+    }
+    expect(response).to have_http_status(:not_found)
 
     post "/api/v1/admin/employees/#{worker_a.id}/policy_acknowledgments", headers: headers(staff), as: :json, params: {
       company_policy_version_id: version_id, acknowledged_on: PayrollBusinessClock.today.iso8601,
@@ -280,7 +334,7 @@ RSpec.describe "Company policies and paper acknowledgments", type: :request do
     get "/api/v1/client/employees/#{other_emp.id}/policies", headers: headers(manager)
     expect(response).to have_http_status(:not_found)
     get "/api/v1/admin/policies/#{policy_id}", headers: headers(staff, company_id: other_company.id)
-    expect(response).to have_http_status(:no_content)
+    expect(response).to have_http_status(:not_found)
   end
 
   it "uses status-only client serializers for Cornerstone-owned policies across manager, viewer, and view-as" do

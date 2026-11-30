@@ -61,6 +61,9 @@ RSpec.describe "Payroll with the module switches off", :portal_notifications do
               raise ActiveRecord::Rollback
             end
 
+            cred_type = EmployeeCredentials::Manager.create_type!(
+              company: company, actor: actor, attrs: { name: "Example Health Certificate" }
+            )
             activations = ModuleSwitch::KEYS.excluding("hr.pto_handoff").map do |key|
               checks = ModuleSwitch::CHECKS.fetch(key, {}).transform_values { "Verified fixture" }
               ModuleSwitch.turn_on!(company, key, actor: actor, expected_id: nil, checks: checks)
@@ -77,9 +80,6 @@ RSpec.describe "Payroll with the module switches off", :portal_notifications do
               version_attrs: { version_label: "v1", effective_on: Date.new(2024, 1, 1), summary: "Baseline policy", master_copy_location: "Office binder" }
             )
             policy_ack_task = EmployeeHrTask.find_by!(company: company, employee: employee, task_key: "policy_ack", source_id: version.id)
-            cred_type = EmployeeCredentials::Manager.create_type!(
-              company: company, actor: actor, attrs: { name: "Example Health Certificate" }
-            )
             expired_cred = EmployeeCredentials::Manager.record!(
               employee: employee, actor: actor,
               attrs: { company_credential_type_id: cred_type.id, issued_on: Date.new(2023, 1, 1), expires_on: Date.new(2024, 1, 1) }

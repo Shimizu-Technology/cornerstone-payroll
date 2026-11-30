@@ -913,7 +913,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_11_30_140000) do
   create_table "company_policy_versions", force: :cascade do |t|
     t.bigint "company_id", null: false
     t.bigint "company_policy_id", null: false
-    t.bigint "module_switch_id", null: false
+    t.bigint "module_switch_id"
     t.integer "version_number", null: false
     t.string "version_label", null: false
     t.date "effective_on", null: false

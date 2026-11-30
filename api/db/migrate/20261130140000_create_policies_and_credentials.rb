@@ -38,7 +38,7 @@ class CreatePoliciesAndCredentials < ActiveRecord::Migration[8.1]
     create_table :company_policy_versions do |t|
       t.references :company, null: false, foreign_key: { on_delete: :restrict }, index: false
       t.bigint :company_policy_id, null: false
-      t.bigint :module_switch_id, null: false
+      t.bigint :module_switch_id
       t.integer :version_number, null: false
       t.string :version_label, null: false
       t.date :effective_on, null: false

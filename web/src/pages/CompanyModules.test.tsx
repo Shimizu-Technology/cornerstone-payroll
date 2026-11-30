@@ -103,4 +103,59 @@ describe('CompanyModules', () => {
     expect(catchUp.getAttribute('min')).toBe('2026-10-03');
     expect(catchUp.getAttribute('max')).toBe('2026-12-02');
   });
+
+  it('shows pre-activation setup links for policies and credentials and blocks credentials turn-on until an active type exists', async () => {
+    const policiesOff: CompanyModule = {
+      ...off, key: 'hr.policies', label: 'Policies', parent_label: 'Staff checklists', parent_on: true,
+    };
+    const credsBlocked: CompanyModule = {
+      ...off,
+      key: 'hr.credentials',
+      label: 'Credentials',
+      parent_label: 'Staff checklists',
+      parent_on: true,
+      activation_blocker: 'Add at least one active credential type before turning on Credentials.',
+    };
+    vi.mocked(moduleSwitchesApi.get).mockResolvedValue({ ...defaultStatus, modules: [on, policiesOff, credsBlocked] });
+    render(<CompanyModules companyId={7} canManage />);
+
+    const policiesLink = await screen.findByRole('link', { name: 'Set up policies (not active yet)' });
+    expect(policiesLink.getAttribute('href')).toBe('/companies/7/policies');
+    const credsLink = screen.getByRole('link', { name: 'Set up credential types (not active yet)' });
+    expect(credsLink.getAttribute('href')).toBe('/companies/7/credentials');
+    expect(screen.getByText('Add at least one active credential type before turning on Credentials.')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Turn on Credentials' })).toBeNull();
+  });
+
+  it('turns on credentials without a typed attestation once an active credential type exists', async () => {
+    const credsReady: CompanyModule = {
+      ...off, key: 'hr.credentials', label: 'Credentials', parent_label: 'Staff checklists', parent_on: true,
+    };
+    const credsOn: CompanyModule = {
+      ...credsReady,
+      on: true,
+      latest_id: 22,
+      history: [{
+        id: 22,
+        on: true,
+        at: '2026-12-01T18:00:00Z',
+        by: 'Example Administrator',
+        checks: [{ key: 'credential_type', label: 'At least one active credential type defined', result: '1 active type: DPHSS Health Certificate' }],
+      }],
+    };
+    vi.mocked(moduleSwitchesApi.get).mockResolvedValue({ ...defaultStatus, modules: [on, credsReady] });
+    vi.mocked(moduleSwitchesApi.update).mockResolvedValue({ ...defaultStatus, modules: [on, credsOn] });
+    const user = userEvent.setup();
+    render(<CompanyModules companyId={7} canManage />);
+
+    await user.click(await screen.findByRole('button', { name: 'Turn on Credentials' }));
+    const form = within(screen.getByRole('form', { name: 'Turn on Credentials' }));
+    expect(form.queryByRole('textbox')).toBeNull();
+    await user.click(form.getByRole('button', { name: 'Confirm turn on' }));
+
+    expect(moduleSwitchesApi.update).toHaveBeenCalledWith(7, {
+      key: 'hr.credentials', on: true, expected_id: null, checks: {}, catch_up_from: null,
+    });
+    expect(await screen.findByText('Credentials turned on.')).toBeTruthy();
+  });
 });

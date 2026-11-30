@@ -12,12 +12,11 @@ RSpec.describe EmployeeCredential do
   let(:other_employee) { create(:employee, company: company) }
   let(:other_company_employee) { create(:employee, company: other_company) }
   let!(:checklists_switch) { ModuleSwitch.turn_on!(company, "hr.checklists", actor: actor, expected_id: nil) }
-  let!(:cred_switch) do
-    ModuleSwitch.turn_on!(company, "hr.credentials", actor: actor, expected_id: nil,
-      checks: { "credential_type" => "Health cert" })
-  end
   let!(:cred_type) do
     EmployeeCredentials::Manager.create_type!(company: company, actor: actor, attrs: { name: "DPHSS Health Certificate" })
+  end
+  let!(:cred_switch) do
+    ModuleSwitch.turn_on!(company, "hr.credentials", actor: actor, expected_id: nil)
   end
 
   let!(:other_employee_termination) do

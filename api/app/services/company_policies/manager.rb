@@ -14,7 +14,7 @@ module CompanyPolicies
         CompanyPolicy.transaction do
           Company.lock.find(company.id)
           revalidate&.call
-          ModuleSwitch.with_open!(company, KEY) do |switch|
+          with_open_or_pre_activation!(company) do |switch|
             policy = CompanyPolicy.create!(
               company: company,
               title: policy_attrs[:title],
@@ -36,9 +36,15 @@ module CompanyPolicies
               published_by: actor,
               requires_reacknowledgment: true
             )
-            TaskSeeder.seed_for_version!(version, switch: switch)
+            TaskSeeder.seed_for_version!(version, switch: switch) if switch
             audit!(company: company, actor: actor, action: "company_policy#create", record: policy,
-              metadata: { policy_id: policy.id, version_id: version.id, version_label: version.version_label, module_switch_id: switch.id })
+              metadata: {
+                policy_id: policy.id,
+                version_id: version.id,
+                version_label: version.version_label,
+                module_switch_id: switch&.id,
+                pre_activation: switch.nil?
+              }.compact)
             [ policy, version ]
           end
         end
@@ -53,7 +59,7 @@ module CompanyPolicies
         CompanyPolicy.transaction do
           company = Company.lock.find(policy.company_id)
           revalidate&.call
-          ModuleSwitch.with_open!(company, KEY) do |switch|
+          with_open_or_pre_activation!(company) do |switch|
             policy.lock!
             previous_audience = policy.audience_rule
             updates = {}
@@ -71,11 +77,16 @@ module CompanyPolicies
             end
 
             policy.update!(updates) if updates.any?
-            if policy.active? && policy.audience_rule != previous_audience && (latest = policy.latest_version)
+            if switch && policy.active? && policy.audience_rule != previous_audience && (latest = policy.latest_version)
               TaskSeeder.seed_for_version!(latest, switch: switch)
             end
             audit!(company: company, actor: actor, action: "company_policy#update", record: policy,
-              metadata: { policy_id: policy.id, status: policy.status, module_switch_id: switch.id })
+              metadata: {
+                policy_id: policy.id,
+                status: policy.status,
+                module_switch_id: switch&.id,
+                pre_activation: switch.nil?
+              }.compact)
             policy
           end
         end
@@ -171,6 +182,19 @@ module CompanyPolicies
       end
 
       private
+
+      def with_open_or_pre_activation!(company)
+        raise ModuleSwitch::Off, "Modules stay off in practice copies" if company.practice_copy?
+
+        latest = CompanyModuleSwitch.where(company_id: company.id, key: KEY).order(id: :desc).first
+        if latest&.open?
+          ModuleSwitch.with_open!(company, KEY) { |switch| yield switch }
+        elsif latest.nil?
+          yield nil
+        else
+          raise ModuleSwitch::Off, "This module is off"
+        end
+      end
 
       def parse_date!(raw, label)
         return raw if raw.is_a?(Date)

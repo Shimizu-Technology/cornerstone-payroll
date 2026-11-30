@@ -116,13 +116,22 @@ module Api
                 key: key, label: ModuleSwitch::LABELS.fetch(key), on: rows.first&.open? == true, latest_id: rows.first&.id,
                 parent_label: ModuleSwitch::LABELS[parent], parent_on: parent.nil? || histories.fetch(parent).first&.open? == true,
                 required_checks: ModuleSwitch::CHECKS.fetch(key, {}),
-                activation_blocker: ("PTO handoff requires an effective payroll PTO setting." if key == "hr.pto_handoff"),
+                activation_blocker: activation_blocker_for(key, practice: practice),
                 missed_notifications: missed.fetch(key, 0),
                 missed_task_sources: (missed_tasks if key == HrTaskSources::KEY),
                 history: rows.flat_map { |row| changes_for(row, names) }.first(5)
               }
             end
           }
+        end
+
+        def activation_blocker_for(key, practice:)
+          return "PTO handoff requires an effective payroll PTO setting." if key == "hr.pto_handoff"
+          return if practice
+
+          if key == "hr.credentials" && !CompanyCredentialType.where(company_id: @module_company.id, status: "active").exists?
+            ModuleSwitch::CREDENTIALS_BLOCKER
+          end
         end
 
         def missed_notifications

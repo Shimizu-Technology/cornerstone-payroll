@@ -12,7 +12,7 @@ module Api
           true
         end
 
-        def can_manage_policies?(_active)
+        def can_manage_policies?(_state)
           false
         end
       end

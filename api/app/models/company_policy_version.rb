@@ -3,7 +3,7 @@
 class CompanyPolicyVersion < ApplicationRecord
   belongs_to :company
   belongs_to :company_policy
-  belongs_to :module_switch, class_name: "CompanyModuleSwitch"
+  belongs_to :module_switch, class_name: "CompanyModuleSwitch", optional: true
   belongs_to :published_by, class_name: "User"
   has_many :acknowledgments, class_name: "PolicyAcknowledgment", dependent: :restrict_with_error
 
