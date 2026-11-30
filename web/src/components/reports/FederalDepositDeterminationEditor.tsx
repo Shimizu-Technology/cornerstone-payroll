@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { UnsavedPayrollChangesGuard } from '@/components/routing/UnsavedPayrollChangesGuard';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { controlClassName } from '@/components/ui/field-styles';
@@ -141,6 +142,8 @@ export function FederalDepositDeterminationEditor({ year, companyId, canConfirm,
 
   return (
     <Card>
+      <UnsavedPayrollChangesGuard dirty={open && draft !== (record ?? blank)} blockSearchChanges
+        message="You have unsaved deposit evidence. Leave without saving?" />
       <CardHeader>
         <CardTitle className="text-base">Federal deposit determination · {year}</CardTitle>
         <CardDescription>Enter the originally filed amounts and source references for this client.</CardDescription>

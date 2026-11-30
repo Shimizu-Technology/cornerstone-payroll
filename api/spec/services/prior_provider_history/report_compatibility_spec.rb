@@ -16,7 +16,7 @@ RSpec.describe "Prior-provider report compatibility" do
       source = double(metadata: {}, source_systems: systems, opening_summary_count: 0)
       quarterly = Form941GuAggregator.allocate
       allow(quarterly).to receive_messages(include_historical: true, historical_source: source,
-        year: 2026, quarter_start_date: range.begin, quarter_end_date: range.end, committed_pay_periods: [])
+        year: 2026, quarter_start_date: range.begin, quarter_end_date: range.end, native_pay_period_count: 0)
       annual = W2GuAggregator.allocate
       allow(annual).to receive_messages(include_historical: true, historical_source: source,
         year_range: range, aggregated_items: {}, historical_balances: [])
@@ -26,7 +26,7 @@ RSpec.describe "Prior-provider report compatibility" do
         expect(summary[:mode]).to eq(systems.include?("prior_provider") ? "locked_historical_plus_committed_cornerstone" : "locked_quickbooks_plus_committed_cornerstone")
       end
       expect(annual.send(:historical_caveats).first).to start_with(systems.include?("prior_provider") ? "Historical values" : "QuickBooks values")
-      packet = QuarterlyCompliancePacketBuilder.new(nil, 2026, 3)
+      packet = QuarterlyCompliancePacketBuilder.new(nil, 2026, 3, pay_period_scope: nil)
       allow(packet).to receive(:historical_payroll_source).and_return(source)
       expected_label = systems.include?("prior_provider") ? "Locked historical wages" : "Locked QuickBooks wages"
       expect(packet.send(:source_rules)[:imported_payroll]).to start_with(expected_label)
@@ -70,7 +70,7 @@ RSpec.describe "Prior-provider report compatibility" do
       allow(source).to receive(:source_systems) { |range:| range.begin < range.begin.change(month: 7) ? earlier_systems : [] }
       aggregator = Form941GuAggregator.allocate
       allow(aggregator).to receive_messages(include_historical: true, historical_source: source,
-        year: 2026, quarter_start_date: range.begin, quarter_end_date: range.end, committed_pay_periods: [])
+        year: 2026, quarter_start_date: range.begin, quarter_end_date: range.end, native_pay_period_count: 0)
       aggregator.send(:source_summary, [])
     end
     provider = quarterly.call([ "prior_provider" ])
@@ -89,7 +89,7 @@ RSpec.describe "Prior-provider report compatibility" do
       double(source_system: source, gross_pay: gross.to_d, reported_tips: tips.to_d, non_taxable_pay: non_taxable.to_d)
     end
     rows_for = lambda do |records|
-      packet = QuarterlyCompliancePacketBuilder.new(nil, 2026, 3)
+      packet = QuarterlyCompliancePacketBuilder.new(nil, 2026, 3, pay_period_scope: nil)
       allow(packet).to receive(:historical_records).and_return(records)
       packet.send(:historical_component_taxability).map { |row| row.slice(:category, :label, :amount, :source, :social_security_wages, :non_taxable) }
     end

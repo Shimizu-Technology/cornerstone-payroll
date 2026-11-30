@@ -83,6 +83,21 @@ for (const width of [390, 1280]) {
     await page.getByRole('textbox', { name: 'Q1 2024 source reference' }).fill('Hidden after line 9 is entered');
     await page.getByLabel('2024 Form 944 line 9').fill('49999.99');
     await page.getByLabel('Basis source reference').fill('Synthetic filed Form 944');
+    const canUnload = () => page.evaluate(() => window.dispatchEvent(new Event('beforeunload', { cancelable: true })));
+    const reloadPrompt = page.waitForEvent('dialog').then(async (dialog) => {
+      await dialog.dismiss();
+      return dialog.type();
+    });
+    await page.evaluate(() => { window.location.reload(); });
+    expect(await reloadPrompt).toBe('beforeunload');
+    await expect(page.getByLabel('Basis source reference')).toHaveValue('Synthetic filed Form 944');
+    const leavePrompt = page.waitForEvent('dialog').then(async (dialog) => {
+      await dialog.dismiss();
+      return dialog.message();
+    });
+    await page.getByRole('link', { name: 'Back to reports' }).click();
+    expect(await leavePrompt).toContain('unsaved deposit evidence');
+    await expect(page.getByLabel('Basis source reference')).toHaveValue('Synthetic filed Form 944');
     await page.getByRole('checkbox', { name: 'No next-day deposit obligation in 2025' }).check();
     await page.getByRole('textbox', { name: 'Prior-year source reference' }).fill('Synthetic 2025 deposit register');
     await page.getByText('Next-day trigger and prior-quarter overrides').click();
@@ -90,6 +105,9 @@ for (const width of [390, 1280]) {
     await page.getByRole('textbox', { name: 'Q3 2026 source reference' }).fill('Synthetic reviewed override');
     await page.getByRole('button', { name: 'Save for review' }).click();
     await expect(page.getByText('Evidence saved for review.')).toBeVisible();
+    expect(await canUnload()).toBe(true);
+    await page.getByRole('link', { name: 'Back to reports' }).click();
+    await expect(page.getByRole('heading', { name: 'Report list' })).toBeVisible();
 
     reviewer = true;
     await mount();
