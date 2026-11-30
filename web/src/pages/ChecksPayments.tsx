@@ -921,12 +921,12 @@ export function ChecksPayments() {
                       </Button>}
                       {!check.voided && !check.supersession && <Button size="sm" variant="outline" onClick={() => setEditingCheck(check)}>Edit</Button>}
                       {!check.voided && !check.supersession && voidingId !== check.id && (
-                        <Button size="sm" variant="outline" className="border-red-300 text-red-600" onClick={() => { setVoidingId(check.id); setVoidReason(''); setReleasedReason(''); setConfirmedUnsent(false); }}>{check.remittance_settlement_id ? 'Void payment record' : 'Void'}</Button>
+                        <Button size="sm" variant="outline" className="border-red-300 text-red-600" onClick={() => { setVoidingId(check.id); setVoidReason(''); setReleasedReason(''); setConfirmedUnsent(false); setError(''); }}>{check.remittance_settlement_id ? 'Void payment record' : 'Void'}</Button>
                       )}
                       {voidingId === check.id && (
                         <>
                           <Input className="col-span-2 h-10 w-full sm:w-44" placeholder="Void reason" value={voidReason} onChange={e => setVoidReason(e.target.value)} />
-                          {check.remittance_settlement_id && <div className="col-span-2"><PaymentReleaseReasonSelect value={releasedReason} onChange={setReleasedReason} /></div>}
+                          {check.remittance_settlement_id && <div className="col-span-2"><PaymentReleaseReasonSelect paper={check.payment_method === "check"} value={releasedReason} onChange={setReleasedReason} /></div>}
                           {check.confirm_destroyed_or_unsent && (
                             <label className="col-span-2 flex items-center gap-2 text-sm">
                               <input type="checkbox" checked={confirmedUnsent} onChange={(event) => setConfirmedUnsent(event.target.checked)} />
@@ -934,6 +934,8 @@ export function ChecksPayments() {
                             </label>
                           )}
                           <Button size="sm" variant="destructive" onClick={() => handleVoid(check)} disabled={busyId === check.id || (!!check.remittance_settlement_id && !releasedReason) || (!!check.confirm_destroyed_or_unsent && !confirmedUnsent)}>Confirm</Button>
+                          <Button size="sm" variant="outline" disabled={busyId === check.id}
+                            onClick={() => { setVoidingId(null); setVoidReason(''); setReleasedReason(''); setConfirmedUnsent(false); setError(''); }}>Cancel</Button>
                         </>
                       )}
                       {!check.liability_payment && !check.printed_at && !check.prepared_at && !check.paid_at && !check.voided && (

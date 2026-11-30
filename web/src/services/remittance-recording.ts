@@ -20,6 +20,7 @@ export interface RecordedProof {
   verification_source: string | null;
   note: string | null;
   instrument_check_id: number | null;
+  can_withdraw: boolean;
   payment_ids: number[];
   intended_allocation: ProofLine[];
   unapplied_amount: string;
@@ -35,10 +36,11 @@ interface Reservation {
   printed_at: string | null;
   auto_generated_type: string | null;
   pay_period_id: number | null;
-  entry_ids: number[];
+  lines: ProofLine[];
 }
 
 export interface RecordingContext {
+  next_page: number | null;
   reservations: Reservation[];
   periods: { id: number; start_date: string; end_date: string; delivered_on: string | null }[];
   settlements: RecordedProof[];
@@ -55,14 +57,17 @@ type ProofInput = Pick<RecordedProof, 'authority' | 'payer' | 'payer_name' | 'am
 const endpoint = '/admin/remittance_recording';
 
 export const remittanceRecording = {
-  async get(companyId: number, signal?: AbortSignal) {
-    return apiClient.get<RecordingContext>(endpoint, undefined, { companyId, signal });
+  async get(companyId: number, signal?: AbortSignal, page = 1) {
+    return apiClient.get<RecordingContext>(endpoint, { page }, { companyId, signal });
   },
   async center(companyId: number, signal: AbortSignal) {
     return apiClient.get<{ payroll_liability_center: PayrollLiabilityCenter }>('/admin/payroll_liability_center', undefined, { companyId, signal });
   },
   record(companyId: number, settlement: ProofInput) {
     return apiClient.post<{ settlement: RecordedProof; review_message: string | null }>(endpoint, { settlement }, { companyId });
+  },
+  withdraw(companyId: number, settlementId: number, reason: string) {
+    return apiClient.post(`${endpoint}/withdraw`, { withdrawal: { settlement_id: settlementId, reason } }, { companyId });
   },
   attest(companyId: number, attestation: { pay_period_id: number; delivered_on: string; basis: string; note: string }) {
     return apiClient.post(`${endpoint}/attest`, { attestation }, { companyId });

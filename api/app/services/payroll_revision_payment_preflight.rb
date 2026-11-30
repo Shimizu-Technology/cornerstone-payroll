@@ -20,6 +20,9 @@ class PayrollRevisionPaymentPreflight
 
   def call(reopen: false)
     blockers = []
+    if RemittanceSettlement.unresolved_for_period(pay_period).exists?
+      blockers << PayrollLiabilityPaymentGuard::UNRESOLVED_PROOF_MESSAGE
+    end
     blockers << "Only a committed, active payroll can be reversed" unless pay_period.committed? && !pay_period.voided? && pay_period.superseded_by_id.nil?
     blockers << "Copied or promoted history must use the historical correction workflow" if pay_period.training_baseline? || pay_period.promotion_source_pay_period_id.present?
     employee_items.each do |item|

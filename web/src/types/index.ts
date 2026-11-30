@@ -2909,7 +2909,7 @@ export interface PayrollLiabilityCenterObligation {
   unreserved_amount: number;
   status: PayrollLiabilityObligationStatus;
   entry_ids: number[];
-  categories: Array<{ category: string; amount: number }>;
+  categories: Array<{ category: string; amount: number; outstanding_amount?: number; unreserved_amount?: number }>;
 }
 
 export interface PayrollLiabilityCenterPayment {
@@ -2929,6 +2929,7 @@ export interface PayrollLiabilityCenterPayment {
   voided: boolean;
   void_reason?: string | null;
   allocated_amount: number;
+  has_remittance_proof?: boolean;
 }
 
 export interface PayrollLiabilityCenter {

@@ -33,19 +33,20 @@ module RlsTables
     payroll_item_field_entries payroll_item_legacy_dispositions payroll_items
     payroll_liability_check_allocations payroll_liability_entries payroll_liability_obligation_due_dates
     payroll_liability_postings payroll_parallel_run_reviews payroll_reminder_configs
-    remittance_settlement_applications remittance_settlements wage_delivery_attestations
     payroll_reminder_logs payroll_review_packages payroll_standing_changes payroll_submission_documents
     payroll_submission_drafts payroll_submission_imports payroll_submission_periods
     payroll_submission_status_events payroll_submissions payroll_time_allocations portal_file_requests
     portal_message_attachments portal_notification_deliveries portal_notification_events
     portal_notification_recipients portal_upload_cleanups prior_provider_history_drafts
     prior_provider_history_onboardings punch_entries quarterly_compliance_packets
+    remittance_settlement_applications remittance_settlements
     time_tracking_category_mappings time_tracking_classification_reconciliations
     time_tracking_correction_dispositions time_tracking_delegations time_tracking_earning_choices
     time_tracking_employee_mappings time_tracking_entry_allocations
     time_tracking_financial_correction_links time_tracking_imports time_tracking_late_hours_runs
     time_tracking_legacy_identity_bindings time_tracking_manual_allocations time_tracking_sources
-    timecards training_replay_benchmarks transmittals view_as_grants w2_filing_readinesses year_end_acknowledgements
+    timecards training_replay_benchmarks transmittals view_as_grants w2_filing_readinesses
+    wage_delivery_attestations year_end_acknowledgements
   ].freeze
 
   # Child => [parent, foreign key]

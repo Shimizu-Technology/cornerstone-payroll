@@ -121,25 +121,31 @@ class NonEmployeeCheck < ApplicationRecord
     end
   end
 
-  def mark_paid!(actor:, payment_date:, confirmation_number: nil)
-    with_lock do
-      raise ArgumentError, "Cannot mark a voided payment as paid" if voided?
-      raise ArgumentError, "This software check is superseded by a payroll check" if non_employee_check_supersession
-      return false if paid_at.present?
-      if payment_method == "check" && !printed? && (!prepared? || !CheckPackagePreparation.current_for?(self))
-        raise ArgumentError, "Generate a current check package before marking it paid"
-      end
-      if payment_method.in?(%w[ach eftps wire card]) && confirmation_number.to_s.strip.blank?
-        raise ArgumentError, "Confirmation number is required for electronic payments"
-      end
+  def mark_paid!(actor:, payment_date:, confirmation_number: nil, recording_remittance: false)
+    Company.transaction do
+      Company.lock.find(company_id)
+      with_lock do
+        raise ArgumentError, "Cannot mark a voided payment as paid" if voided?
+        raise ArgumentError, "This software check is superseded by a payroll check" if non_employee_check_supersession
+        next false if paid_at.present?
+        if !recording_remittance && RemittanceSettlement.current.unapplied.where(company_id:).naming_payments(id).exists?
+          raise ArgumentError, "Resolve the recorded remittance proof for this payment in the Liability Center before marking it paid"
+        end
+        if payment_method == "check" && !printed? && (!prepared? || !CheckPackagePreparation.current_for?(self))
+          raise ArgumentError, "Generate a current check package before marking it paid"
+        end
+        if payment_method.in?(%w[ach eftps wire card]) && confirmation_number.to_s.strip.blank?
+          raise ArgumentError, "Confirmation number is required for electronic payments"
+        end
 
-      update!(
-        payment_date: Date.iso8601(payment_date.to_s),
-        confirmation_number: confirmation_number.to_s.strip.presence || self.confirmation_number,
-        paid_at: Time.current,
-        paid_by: actor
-      )
-      true
+        update!(
+          payment_date: Date.iso8601(payment_date.to_s),
+          confirmation_number: confirmation_number.to_s.strip.presence || self.confirmation_number,
+          paid_at: Time.current,
+          paid_by: actor
+        )
+        true
+      end
     end
   rescue Date::Error
     raise ArgumentError, "Payment date is invalid"
@@ -184,7 +190,13 @@ class NonEmployeeCheck < ApplicationRecord
 
 
   def issued_reservation_with_unresolved_proof?
-    paid_at.nil? && payment_method == "check" && RemittanceSettlement.current.unapplied.exists?(company_id:, issued_reservation_id: id)
+    paid_at.nil? && payment_method == "check" && RemittanceSettlement.current.unapplied.where(company_id:).naming_payments(id).exists?
+  end
+
+  def duplicate_remittance_reservation_voidable?
+    !voided? && issued_reservation_with_unresolved_proof? &&
+      !RemittanceSettlement.current.unapplied.exists?(company_id:, instrument_check_id: id) &&
+      !recorded_delivery_evidence? && !check_reconciliation_events.exists?
   end
 
   # Delivery events belong to employee checks. A matching number in the same

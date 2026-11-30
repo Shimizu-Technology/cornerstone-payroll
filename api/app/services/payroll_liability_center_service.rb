@@ -24,7 +24,7 @@ class PayrollLiabilityCenterService
     end.sort_by { |row| [ row[:due_date]&.iso8601 || "9999-12-31", row[:liability_date].iso8601, row[:authority] ] }
 
     payments = if include_payments
-      liability_payments.includes(:paid_by, :created_by, :payroll_liability_check_allocations)
+      liability_payments.includes(:paid_by, :created_by, :payroll_liability_check_allocations, :remittance_settlement_applications)
         .order(Arel.sql("COALESCE(payment_date, DATE(non_employee_checks.created_at)) DESC"), created_at: :desc)
         .map { |payment| payment_json(payment) }
     else
@@ -70,6 +70,7 @@ class PayrollLiabilityCenterService
     unreserved = money(calculated - prepared)
     due_date = due_date_record&.due_date
 
+    allocations_by_entry = allocations.group_by(&:payroll_liability_entry_id)
     {
       key: "#{pay_period_id}:#{authority}",
       pay_period_id:,
@@ -87,7 +88,13 @@ class PayrollLiabilityCenterService
       status: status_for(outstanding:, unreserved:, paid:, prepared:, due_date:),
       entry_ids: entries.map(&:id),
       categories: entries.group_by(&:category).map do |category, category_entries|
-        { category:, amount: money(category_entries.sum { |entry| entry.amount.to_d }).to_f }
+        category_allocations = category_entries.flat_map { |entry| allocations_by_entry.fetch(entry.id, []) }
+        amount = money(category_entries.sum { |entry| entry.amount.to_d })
+        {
+          category:, amount: amount.to_f,
+          outstanding_amount: money(amount - category_allocations.select { |allocation| allocation.non_employee_check.paid_at.present? }.sum(&:amount)).to_f,
+          unreserved_amount: money(amount - category_allocations.sum(&:amount)).to_f
+        }
       end.reject { |row| row[:amount].zero? }.sort_by { |row| row[:category] }
     }
   end
@@ -134,6 +141,7 @@ class PayrollLiabilityCenterService
       created_by_name: payment.created_by&.name,
       voided: payment.voided?,
       void_reason: payment.void_reason,
+      has_remittance_proof: payment.remittance_settlement_applications.any? { |application| application.state == "active" },
       allocated_amount: payment.payroll_liability_check_allocations.sum { |allocation| allocation.amount.to_d }.round(2).to_f
     }
   end

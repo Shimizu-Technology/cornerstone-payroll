@@ -1263,7 +1263,7 @@ module Api
           total_fit = w2_items.sum(&:total_income_tax_withheld)
           return if total_fit <= 0
 
-          NonEmployeeCheck.transaction do
+          NonEmployeeCheck.transaction(requires_new: true) do
             check = NonEmployeeCheck.create!(
               pay_period: @pay_period,
               company_id: @pay_period.company_id,

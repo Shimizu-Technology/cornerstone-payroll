@@ -8,7 +8,7 @@ class RemittanceSettlement < ApplicationRecord
   EVIDENCE_KINDS = %w[electronic_confirmation reference_only independently_verified].freeze
 
   belongs_to :company
-  belongs_to :module_switch, class_name: "CompanyModuleSwitch"
+  belongs_to :module_switch, class_name: "CompanyModuleSwitch", optional: true
   belongs_to :instrument_check, class_name: "NonEmployeeCheck", optional: true
   belongs_to :recorded_by, class_name: "User"
   belongs_to :verified_by, class_name: "User", optional: true
@@ -17,7 +17,7 @@ class RemittanceSettlement < ApplicationRecord
   has_many :applications, class_name: "RemittanceSettlementApplication", foreign_key: :settlement_id,
     inverse_of: :settlement, dependent: :restrict_with_exception
 
-  scope :current, -> { where(superseded_by_id: nil, returned_at: nil) }
+  scope :current, -> { where(superseded_by_id: nil, returned_at: nil, withdrawn_at: nil) }
   scope :unapplied, -> {
     where(<<~SQL.squish)
       remittance_settlements.amount > (
@@ -30,6 +30,7 @@ class RemittanceSettlement < ApplicationRecord
   }
 
   validates :authority, :payer_name, :settled_on, :reference, :intended_allocation, :idempotency_key, presence: true
+  validates :module_switch, presence: true, unless: :returned_at?
   validates :payer, inclusion: { in: PAYERS }
   validates :method, inclusion: { in: METHODS }
   validates :evidence_kind, inclusion: { in: EVIDENCE_KINDS }
@@ -46,8 +47,27 @@ class RemittanceSettlement < ApplicationRecord
     authority ? scope.where(authority:) : scope
   end
 
+  def self.naming_payments(payment_ids)
+    where(instrument_check_id: payment_ids).or(where(issued_reservation_id: payment_ids))
+  end
+
+  def self.unresolved_for_period(pay_period, category: nil, authority: nil)
+    payments = PayrollLiabilityCheckAllocation.joins(payroll_liability_entry: :payroll_liability_posting)
+      .where(company_id: pay_period.company_id, payroll_liability_postings: { pay_period_id: pay_period.id })
+    payments = payments.where(payroll_liability_entries: { category: }) if category
+    payments = payments.where(payroll_liability_entries: { authority: }) if authority
+
+    direct = NonEmployeeCheck.where(company_id: pay_period.company_id, pay_period_id: pay_period.id)
+    direct = direct.where(auto_generated_type: "fit_deposit") if category
+    named_ids = direct.or(NonEmployeeCheck.where(company_id: pay_period.company_id,
+      id: payments.select(:non_employee_check_id))).select(:id)
+    unresolved_for(pay_period, category:, authority:).or(
+      current.unapplied.where(company_id: pay_period.company_id).naming_payments(named_ids)
+    )
+  end
+
   def unapplied_amount
-    return 0.to_d if returned_at || superseded_by_id
+    return 0.to_d if returned_at || withdrawn_at || superseded_by_id
 
     amount - applications.active.sum(:amount)
   end

@@ -31,8 +31,11 @@ RSpec.describe "Remittance recording locks", :postgres_concurrency do
     pool.with_connection do |connection|
       connection.transaction do
         PayrollLiabilityCheckAllocation.where(company: @company).delete_all
-        RemittanceSettlementApplication.where(company: @company).delete_all
-        with_cleanup_trigger_disabled(connection, "remittance_settlements", "remittance_evidence_supersede_only") do
+        CheckReconciliationEvent.where(company: @company).delete_all
+        with_cleanup_trigger_disabled(connection, "remittance_settlement_applications", "remittance_applications_release_only") do
+          RemittanceSettlementApplication.where(company: @company).delete_all
+        end
+        with_cleanup_trigger_disabled(connection, "remittance_settlements", "remittance_settlements_supersede_only") do
           RemittanceSettlement.where(company: @company).delete_all
         end
         PayrollLiabilityEntry.where(company: @company).delete_all
@@ -75,22 +78,29 @@ RSpec.describe "Remittance recording locks", :postgres_concurrency do
     }).call.settlement
   end
 
-  def worker(&block)
+  def worker(request: false, &block)
     queue = Queue.new
     thread = Thread.new do
-      TenantScope.with_company(@company.id) do
-        queue << pool.with_connection { |connection| connection.select_value("SELECT pg_backend_pid()") }
-        block.call
+      if request
+        pool.with_connection do |connection|
+          queue << connection.select_value("SELECT pg_backend_pid()")
+          block.call
+        end
+      else
+        TenantScope.with_company(@company.id) do
+          queue << pool.with_connection { |connection| connection.select_value("SELECT pg_backend_pid()") }
+          block.call
+        end
       end
     end
     @workers << thread
     [ thread, Timeout.timeout(10) { queue.pop } ]
   end
 
-  def wait_until_blocked(waiter, holder)
+  def wait_until_blocked(waiter, *holders)
     Timeout.timeout(10) do
       pool.with_connection do |connection|
-        until connection.select_value("SELECT #{Integer(holder)} = ANY(pg_blocking_pids(#{Integer(waiter)}))")
+        until connection.select_value("SELECT ARRAY[#{holders.map { |id| Integer(id) }.join(", ")}] && pg_blocking_pids(#{Integer(waiter)})")
           sleep 0.01
         end
       end
@@ -124,10 +134,22 @@ RSpec.describe "Remittance recording locks", :postgres_concurrency do
     expect { record }.to raise_error(ModuleSwitch::Off)
   end
 
-  it "lets an allocation wait for the atomic void and then reserve the released balance" do
+  def generate_fit
+    session = ActionDispatch::Integration::Session.new(Rails.application)
+    session.post("/api/v1/admin/pay_periods/#{@period.id}/generate_fit_check")
+    [ session.response.status, JSON.parse(session.response.body) ]
+  end
+
+  def allow_fit_request
+    allow_any_instance_of(Api::V1::Admin::PayPeriodsController).to receive(:current_company_id).and_return(@company.id)
+    allow_any_instance_of(Api::V1::Admin::PayPeriodsController).to receive(:current_user).and_return(@actor)
+  end
+
+  it "makes Prepare payment and Generate FIT wait for reallocation, then refuses both" do
+    allow_fit_request
     recorded = record.applications.active.sole.non_employee_check
-    draft = create(:non_employee_check, company: @company, payable_to: "Treasurer of Guam",
-      amount: 100)
+    draft = create(:non_employee_check, company: @company, payable_to: "Treasurer of Guam", amount: 100)
+    original = [ NonEmployeeCheck.count, @company.reload.next_check_number ]
     audited = pause_before_audit("non_employee_checks#void_payment_record")
     voider, holder = worker do
       RemittanceSettlements::VoidPaymentRecord.call(payment: recorded, actor: @actor,
@@ -136,35 +158,67 @@ RSpec.describe "Remittance recording locks", :postgres_concurrency do
     Timeout.timeout(10) { audited.pop }
     allocator, waiter = worker do
       PayrollLiabilityCheckAllocationService.allocate!(non_employee_check: draft, entry_ids: [ @entry.id ])
+    rescue PayrollLiabilityCheckAllocationService::Error => error
+      error.message
     end
     wait_until_blocked(waiter, holder)
+    generator, generator_pid = worker(request: true) { generate_fit }
+    wait_until_blocked(generator_pid, holder, waiter)
 
     @release << true
     expect(Timeout.timeout(10) { voider.value }).to be(true)
-    expect(Timeout.timeout(10) { allocator.value }.payroll_liability_check_allocations.sole.amount).to eq(100)
+    expect(Timeout.timeout(10) { allocator.value }).to include("proof is unresolved")
+    expect(Timeout.timeout(10) { generator.value }).to match([ 422, { "error" => a_string_matching(/proof is unresolved/) } ])
     expect(recorded.reload).to be_voided
+    expect([ NonEmployeeCheck.count, @company.reload.next_check_number ]).to eq(original)
   end
 
-  it "serializes record, legacy allocation and void on the same company's liability" do
-    earlier_payment = record(amount: "20").applications.active.sole.non_employee_check
-    draft = create(:non_employee_check, company: @company, payable_to: "Treasurer of Guam", amount: 30)
+  it "makes Generate FIT wait for Record payment and then acknowledges settlement coverage" do
+    allow_fit_request
+    number = @company.reload.next_check_number
     audited = pause_before_audit("remittance_settlements#recorded")
-    writer, holder = worker { record(amount: "50", request_key: "second-settlement") }
+    writer, holder = worker { record }
     Timeout.timeout(10) { audited.pop }
 
-    allocator, allocation_waiter = worker do
-      PayrollLiabilityCheckAllocationService.allocate!(non_employee_check: draft, entry_ids: [ @entry.id ])
-    end
-    wait_until_blocked(allocation_waiter, holder)
-    voider, = worker do
-      RemittanceSettlements::VoidPaymentRecord.call(payment: earlier_payment, actor: @actor,
-        reason: "Correct allocation", released_reason: "bookkeeping_reallocation")
-    end
+    generator, waiter = worker(request: true) { generate_fit }
+    wait_until_blocked(waiter, holder)
     @release << true
 
-    expect(Timeout.timeout(10) { writer.value }.applications.active.sole.amount).to eq(50)
-    expect(Timeout.timeout(10) { allocator.value }.payroll_liability_check_allocations.sole.amount).to eq(30)
-    expect(Timeout.timeout(10) { voider.value }).to be(true)
-    expect(earlier_payment.reload).to be_voided
+    expect(Timeout.timeout(10) { writer.value }.applications.active.sole.amount).to eq(100)
+    expect(Timeout.timeout(10) { generator.value }).to match([ 200, hash_including("message" => a_string_matching(/No check needed/)) ])
+    expect(@company.reload.next_check_number).to eq(number)
+    expect(NonEmployeeCheck.where(company: @company).count).to eq(1)
+  end
+
+  it "locks the company before the reconciliation source so a concurrent void can finish" do
+    draft = create(:non_employee_check, :with_check_number, company: @company, pay_period: @period)
+    draft.mark_printed!
+    draft.mark_paid!(actor: @actor, payment_date: "2026-08-20")
+    has_company = Queue.new
+    voider, holder = worker do
+      Company.transaction do
+        Company.lock.find(@company.id)
+        has_company << true
+        Timeout.timeout(10) { @release.pop }
+        RemittanceSettlements::VoidPaymentRecord.call(payment: draft, actor: @actor, reason: "Never mailed",
+          released_reason: nil)
+      end
+    end
+    Timeout.timeout(10) { has_company.pop }
+    reconciler, waiter = worker do
+      CheckReconciliationEventService.new(company: @company, actor: @actor, attributes: {
+        source_type: "non_employee_check", source_id: draft.id, event_type: "cleared", effective_on: "2026-08-21",
+        evidence_type: "bank_statement", evidence_reference: "Synthetic statement", idempotency_key: "clear-test"
+      }).call
+    rescue CheckReconciliationEventService::Error => error
+      error.message
+    end
+    wait_until_blocked(waiter, holder)
+    @release << true
+
+    expect(Timeout.timeout(10) { voider.value }).to be(false)
+    expect(Timeout.timeout(10) { reconciler.value }).to include("Only an issued check")
+    expect(draft.reload).to be_voided
+    expect(draft.check_reconciliation_events).to be_empty
   end
 end

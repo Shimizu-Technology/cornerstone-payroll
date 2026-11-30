@@ -1748,7 +1748,7 @@ export const payPeriodsApi = {
       };
     }>(`/admin/pay_periods/${id}/correct_pay_date`, data),
   generateFitCheck: (id: number) =>
-    api.post<{ message: string; check_id: number }>(`/admin/pay_periods/${id}/generate_fit_check`),
+    api.post<{ message: string; check_id?: number }>(`/admin/pay_periods/${id}/generate_fit_check`),
   // Either file can be sent alone; the current package keeps the other one.
   previewImport: async (
     id: number,

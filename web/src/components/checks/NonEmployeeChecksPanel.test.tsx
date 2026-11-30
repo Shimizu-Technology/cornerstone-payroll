@@ -131,6 +131,35 @@ describe('NonEmployeeChecksPanel saved mutation invalidation', () => {
     expect(screen.getByText('Synthetic vendor')).toBeTruthy();
   });
 
+  it('shows the no-check-needed response and removes the FIT action', async () => {
+    api.generateFitCheck.mockResolvedValue({ message: 'No check needed.' });
+    await renderChecks();
+    fireEvent.click(screen.getByRole('button', { name: 'Generate FIT Check' }));
+    expect(await screen.findByText('No check needed.')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Generate FIT Check' })).toBeNull();
+  });
+
+  it('requires a payment release reason and clears the error and fields on Cancel', async () => {
+    api.list.mockResolvedValue({ non_employee_checks: [
+      { ...check, payment_method: 'ach', remittance_settlement_id: 13, check_number: null },
+    ] });
+    api.voidCheck.mockRejectedValue(new Error('Synthetic void error'));
+    render(<NonEmployeeChecksPanel payPeriodId={8} companyId={1} payPeriodStatus="committed" />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Void payment record' }));
+    const confirm = screen.getByRole('button', { name: 'Confirm' }) as HTMLButtonElement;
+    expect(confirm.disabled).toBe(true);
+    fireEvent.change(screen.getByPlaceholderText('Reason...'), { target: { value: 'Incorrect allocation' } });
+    fireEvent.change(screen.getByLabelText('What happened to the money?'), { target: { value: 'bookkeeping_reallocation' } });
+    fireEvent.click(confirm);
+    expect((await screen.findByRole('alert')).textContent).toContain('Synthetic void error');
+    expect(api.voidCheck).toHaveBeenCalledWith(check.id, 'Incorrect allocation', { released_reason: 'bookkeeping_reallocation' });
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Void payment record' }));
+    expect(screen.queryByRole('alert')).toBeNull();
+    expect((screen.getByPlaceholderText('Reason...') as HTMLInputElement).value).toBe('');
+    expect((screen.getByLabelText('What happened to the money?') as HTMLSelectElement).value).toBe('');
+  });
+
   it('preserves the loaded-check observer after a successful saved mutation and reload', async () => {
     const { onChecksLoaded, onChecksChanged } = await renderChecks();
     const remaining = { ...check, id: 43, payable_to: 'Remaining vendor' };

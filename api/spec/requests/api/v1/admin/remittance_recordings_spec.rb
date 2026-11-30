@@ -53,6 +53,10 @@ RSpec.describe "Remittance recording", type: :request do
     RemittanceSettlement.find(response.parsed_body.fetch("settlement").fetch("id"))
   end
 
+  def withdraw(proof, reason:)
+    post "#{endpoint}/withdraw", params: { withdrawal: { settlement_id: proof.id, reason: } }, as: :json
+  end
+
   def fit(period)
     post "/api/v1/admin/pay_periods/#{period.id}/generate_fit_check"
   end
@@ -100,12 +104,15 @@ RSpec.describe "Remittance recording", type: :request do
         register: CheckRegisterService.new(company:, from: "2026-08-01", to: "2026-10-01").call,
         reconciliation: [ check, contractor ].map { |payment| CheckReconciliationStatus.for(payment) },
         one_off: YearEnd::OneOffPayees.issued_checks([ company.id ], 2026).map(&:id),
-        form_1099: Form1099NecAggregator.new(company, 2026).generate,
+        form_1099: Form1099NecAggregator.new(company, 2026).generate.tap { |report| report[:meta].delete(:generated_at) },
         preflight: PayrollRevisionPaymentPreflight.new(pay_period: p1).call
       }
     end
+    guard = -> { PayrollLiabilityPaymentGuard.ensure_clear!(pay_period: p1, error_class: ArgumentError, action: "reversing payroll") }
+    expect(&guard).to raise_error(ArgumentError, /Void the linked liability payment/)
     baseline = outputs.call
     activate
+    expect(&guard).to raise_error(ArgumentError, /Void the linked liability payment/)
     expect(outputs.call).to eq(baseline)
     expect(RemittanceSettlement.count).to eq(0)
 
@@ -172,12 +179,14 @@ RSpec.describe "Remittance recording", type: :request do
     expect(allocations(recorded_payment(proof))).to eq([ p1.id, category ] => 80, [ p2.id, category ] => 60, [ p3.id, category ] => 50)
   end
 
-  it "replaces an otherwise matching reservation that names a different payroll" do
+  it "refuses to replace an unrelated reservation to the same recipient" do
     activate
     check = automatic_check
-    proof = record([ line(p2, 100) ], payer: "cornerstone", reservation_ids: [ check.id ], replace: true)
-    expect(check.reload).to be_voided
-    expect(allocations(recorded_payment(proof))).to eq([ p2.id, category ] => 100)
+    submit([ line(p2, 100) ], payer: "cornerstone", reservation_ids: [ check.id ], replace: true)
+    expect(response).to have_http_status(:unprocessable_entity)
+    expect(response.parsed_body["error"]).to include("Only reservations for the receipt")
+    expect(check.reload).not_to be_voided
+    expect(RemittanceSettlement.count).to eq(0)
   end
 
   it "replaces an electronic reservation with the same total split differently by category" do
@@ -207,11 +216,11 @@ RSpec.describe "Remittance recording", type: :request do
     check.mark_printed!
 
     mismatch = record([ line(p2, 100) ], method: "check", payer: "cornerstone", reference: check.check_number,
-      evidence_kind: "reference_only", reservation_ids: [ check.id ], replace: true)
+      evidence_kind: "reference_only")
     expect(mismatch).to have_attributes(instrument_check_id: check.id, unapplied_amount: 100)
     expect(response.parsed_body["review_message"]).to include("credited differently")
-    expect { correct(p1) }.to raise_error(PayPeriodCorrectionService::InvalidStateError, /isn't applied/)
-    expect { correct(p2) }.to raise_error(PayPeriodCorrectionService::InvalidStateError, /isn't applied/)
+    expect { correct(p1) }.to raise_error(PayPeriodCorrectionService::InvalidStateError, /remittance.*unapplied/)
+    expect { correct(p2) }.to raise_error(PayPeriodCorrectionService::InvalidStateError, /remittance.*unapplied/)
 
     duplicate = record([ line(p1, 100) ], reservation_ids: [ check.id ], replace: true)
     expect(duplicate.unapplied_amount).to eq(100)
@@ -259,7 +268,17 @@ RSpec.describe "Remittance recording", type: :request do
     expect { fit(p1) }.not_to change { [ NonEmployeeCheck.count, company.reload.next_check_number ] }
     expect(response).to have_http_status(:unprocessable_entity)
     expect(response.parsed_body["error"]).to include("proof is unresolved")
-    expect { correct(p1) }.to raise_error(PayPeriodCorrectionService::InvalidStateError, /isn't applied/)
+    category_entries = p1.payroll_liability_postings.first.entries.where(category:).ids
+    expect do
+      post "/api/v1/admin/non_employee_checks", params: { non_employee_check: {
+        payable_to: "Treasurer of Guam", amount: 100, check_type: "tax_deposit", payment_method: "check",
+        liability_entry_ids: category_entries
+      } }, as: :json
+    end.not_to change { [ NonEmployeeCheck.count, company.reload.next_check_number ] }
+    expect(response).to have_http_status(:unprocessable_entity), response.body
+    expect(response.parsed_body["error"]).to include("proof is unresolved")
+    expect(PayrollRevisionPaymentPreflight.new(pay_period: p1).call[:blockers]).to include(a_string_matching(/remittance.*unapplied/))
+    expect { correct(p1) }.to raise_error(PayPeriodCorrectionService::InvalidStateError, /remittance.*unapplied/)
 
     replacement = record([ line(p2, 100) ], supersedes_id: original.id)
     expect(original.reload.superseded_by_id).to eq(replacement.id)
@@ -368,25 +387,17 @@ RSpec.describe "Remittance recording", type: :request do
     expect { correct(p1) }.to raise_error(PayPeriodCorrectionService::InvalidStateError, /payment or clearing evidence/)
   end
 
-  it "keeps bookkeeping releases with clearing or delivery history ineligible" do
+  it "retains issued paper when staff request bookkeeping reallocation" do
     activate
     check = automatic_check
     check.mark_printed!
     proof = record([ line(p1, 100) ], payer: "cornerstone", method: "check", reference: check.check_number,
       evidence_kind: "reference_only")
     void_record(recorded_payment(proof))
-    expect(response).to have_http_status(:ok), response.body
-    record([ line(p2, 100) ], supersedes_id: proof.id)
-    expect(PayrollRevisionPaymentPreflight.new(pay_period: p1).call[:eligible]).to be(true)
-
-    allow_any_instance_of(NonEmployeeCheck).to receive(:recorded_delivery_evidence?).and_return(true)
-    expect(PayrollRevisionPaymentPreflight.new(pay_period: p1).call[:blockers]).to include(a_string_matching(/payment or clearing evidence/))
-
-    allow_any_instance_of(NonEmployeeCheck).to receive(:recorded_delivery_evidence?).and_call_original
-    check.check_reconciliation_events.create!(company:, pay_period: p1, recorded_by: actor, amount: check.amount,
-      event_type: "clearing_reversed", check_number: check.check_number, effective_on: Date.new(2026, 9, 25),
-      reason: "Bank corrected the cleared status", idempotency_key: "synthetic-clearing-reversal")
-    expect(PayrollRevisionPaymentPreflight.new(pay_period: p1).call[:blockers]).to include(a_string_matching(/payment or clearing evidence/))
+    expect(response).to have_http_status(:unprocessable_entity)
+    expect(response.parsed_body["error"]).to include("ask them to correct it")
+    expect(check.reload).not_to be_voided
+    expect(proof.applications.active.sole.non_employee_check).to eq(check)
   end
 
   it "preserves filing and contractor outputs while changing the final record like mark-paid" do
@@ -397,7 +408,7 @@ RSpec.describe "Remittance recording", type: :request do
     create(:non_employee_check, company:, check_type: "contractor", payable_to: "Example Vendor",
       payment_date: "2026-07-20", amount: 900, printed_at: Time.current)
     source = -> { PayrollFilingSourceSnapshot.new(company:, tax_year: 2026, quarter: 3).call.fingerprint }
-    contractor_report = -> { Form1099NecAggregator.new(company, 2026).generate }
+    contractor_report = -> { Form1099NecAggregator.new(company, 2026).generate.tap { |report| report[:meta].delete(:generated_at) } }
     final_record = -> { PayrollFinalRecordService.new(pay_period: p1).call }
     baseline = final_record.call
 
@@ -422,7 +433,7 @@ RSpec.describe "Remittance recording", type: :request do
     revised = record([ line(p1, 100) ], evidence_kind: "independently_verified", verification_source: "Recipient statement",
       supersedes_id: proof.id)
     expect(reader.remittance_dates([ allocation_id ])[allocation_id]).to eq(
-      state: "verified", date: Date.new(2026, 9, 23), settlement_id: revised.id
+      state: "attested", date: Date.new(2026, 9, 23), settlement_id: revised.id
     )
     expect(proof.reload.superseded_by_id).to eq(revised.id)
 
@@ -447,5 +458,197 @@ RSpec.describe "Remittance recording", type: :request do
     expect(register.pluck(:source_id)).to eq([ legacy.id ])
     expect(payment).to have_attributes(payment_method: "other", check_number: nil, check_type: "tax_deposit")
     expect(YearEnd::OneOffPayees.issued_checks([ company.id ], 2026)).to be_empty
+  end
+  it "reports the named #7002 even when #7001 is issued on the credited period, and lets staff correct a wrong instrument" do
+    activate
+    company.update!(next_check_number: 7001)
+    first = automatic_check(p1)
+    second = automatic_check(p2)
+    [ first, second ].each(&:mark_printed!)
+    options = { payer: "cornerstone", method: "check", evidence_kind: "reference_only" }
+    proof = record([ line(p1, 100) ], **options, reference: second.check_number, instrument_check_id: second.id)
+    expect(proof).to have_attributes(instrument_check_id: second.id, issued_reservation_id: second.id)
+    expect(proof.review_message).to include("7002 was credited differently")
+    expect { fit(p2) }.not_to change { [ NonEmployeeCheck.count, company.reload.next_check_number ] }
+    expect(response).to have_http_status(:unprocessable_entity)
+    expect { correct(p2) }.to raise_error(PayPeriodCorrectionService::InvalidStateError, /remittance.*unapplied/)
+
+    get "/api/v1/admin/non_employee_checks"
+    payload = response.parsed_body.fetch("non_employee_checks").find { |row| row["id"] == second.id }
+    expect(payload).not_to have_key("confirm_destroyed_or_unsent")
+    corrected = record([ line(p1, 100) ], **options, reference: first.check_number, instrument_check_id: first.id,
+      supersedes_id: proof.id)
+    expect(recorded_payment(corrected)).to eq(first)
+    expect(second.reload.paid_at).to be_nil
+    expect(second).not_to be_voided
+  end
+
+  it "keeps an explicitly named unprinted paper check and refuses an exact match off by one cent" do
+    activate
+    check = automatic_check
+    options = { payer: "cornerstone", method: "check", reference: check.check_number,
+      instrument_check_id: check.id, evidence_kind: "reference_only" }
+    initial = record([ line(p1, 100) ], **options)
+    expect(initial).to have_attributes(instrument_check_id: check.id, unapplied_amount: 100)
+    expect(initial.review_message).to include("credited differently")
+    check.mark_printed!
+    proof = record([ line(p1, "99.99") ], **options, supersedes_id: initial.id)
+    expect(proof).to have_attributes(instrument_check_id: check.id, unapplied_amount: BigDecimal("99.99"))
+    expect(proof.review_message).to include("credited differently")
+    expect(check.reload).not_to be_voided
+    expect(check.paid_at).to be_nil
+  end
+
+  it "connects a printed legacy automatic check before exact matching" do
+    activate
+    check = create(:non_employee_check, company:, pay_period: p1, check_number: "7001", amount: 100, payable_to: "Treasurer of Guam",
+      check_type: "tax_deposit", auto_generated_type: "fit_deposit", printed_at: Time.current)
+    proof = record([ line(p1, 100) ], payer: "cornerstone", method: "check", reference: check.check_number,
+      evidence_kind: "reference_only")
+    expect(recorded_payment(proof)).to eq(check)
+    expect(allocations(check)).to eq([ p1.id, category ] => 100)
+  end
+
+  it "warns about a duplicate receipt and withdraws only the unapplied copy with an audit trail" do
+    activate
+    original = record([ line(p1, 100) ])
+    duplicate = record([ line(p1, 100) ])
+    expect(response.parsed_body["review_message"]).to include("Possible duplicate: settlement ##{original.id}")
+    expect(duplicate.unapplied_amount).to eq(100)
+    withdraw(duplicate, reason: "duplicate")
+    expect(response).to have_http_status(:no_content)
+    withdrawn = duplicate.reload.superseded_by
+    expect(withdrawn).to have_attributes(withdrawal_reason: "duplicate", withdrawn_at: be_present)
+    expect(AuditLog.find_by!(action: "remittance_settlements#withdrawn", record_id: withdrawn.id).metadata)
+      .to include("settlement_id" => duplicate.id, "reason" => "duplicate")
+    expect(RemittanceSettlement.current).to contain_exactly(original)
+
+    withdraw(original, reason: "entered_in_error")
+    expect(response).to have_http_status(:not_found)
+  end
+
+  it "unblocks legacy mark-paid only after staff resolve the proof naming its instrument" do
+    activate
+    check = automatic_check
+    check.mark_printed!
+    proof = record([ line(p2, 100) ], payer: "cornerstone", method: "check", reference: check.check_number, evidence_kind: "reference_only")
+    mark_paid = -> do
+      post "/api/v1/admin/non_employee_checks/#{check.id}/mark_paid", params: { payment_date: "2026-09-23" }, as: :json
+    end
+    mark_paid.call
+    expect(response).to have_http_status(:unprocessable_entity)
+    expect(response.parsed_body["error"]).to include("Liability Center")
+    expect(check.reload.paid_at).to be_nil
+    withdraw(proof, reason: "not_for_this_period")
+    expect(response).to have_http_status(:no_content)
+    mark_paid.call
+    expect(response).to have_http_status(:ok)
+    expect(check.reload.paid_at).to be_present
+  end
+
+  it "normalizes retry keys, refuses changed evidence and rejects blank keys" do
+    activate
+    proof = record([ line(p1, 100) ], idempotency_key: "  example-44 ")
+    expect(record([ line(p1, "100.00") ], idempotency_key: "example-44")).to eq(proof)
+    submit([ line(p1, 99) ], idempotency_key: "example-44")
+    expect(response).to have_http_status(:unprocessable_entity)
+    expect(response.parsed_body["error"]).to include("different remittance evidence")
+    submit([ line(p1, 100) ], idempotency_key: " ")
+    expect(response).to have_http_status(:unprocessable_entity)
+    expect(response.parsed_body["error"]).to include("Request key is required")
+    expect(RemittanceSettlement.count).to eq(1)
+  end
+
+  it "keeps applied evidence's payment date and electronic confirmation aligned with the ledger" do
+    activate
+    proof = record([ line(p1, 100) ])
+    [ { settled_on: "2026-09-24" }, { reference: "DIFFERENT" } ].each do |change|
+      submit([ line(p1, 100) ], supersedes_id: proof.id, **change)
+      expect(response).to have_http_status(:unprocessable_entity)
+      expect(response.parsed_body["error"]).to include("Void the payment record")
+    end
+    expect(RemittanceSettlement.current.sole).to eq(proof.reload)
+    expect(recorded_payment(proof)).to have_attributes(payment_date: proof.settled_on, confirmation_number: proof.reference)
+  end
+
+  it "keeps voided client-paid records out of the print queue" do
+    activate
+    payment = recorded_payment(record([ line(p1, 100) ]))
+    void_record(payment)
+    expect(response).to have_http_status(:ok)
+    expect(CheckPrintQueueService.new(pay_period: p1).call[:items].pluck(:source_id)).not_to include(payment.id)
+  end
+
+  it "reports an electronic confirmation as attested and a different staff verifier as verified" do
+    activate
+    proof = record([ line(p1, 100) ])
+    payment = recorded_payment(proof)
+    allocation_id = payment.payroll_liability_check_allocations.sole.id
+    reader = RecordedRemittanceEvidenceReader.new(company:)
+    expect(reader.remittance_dates([ allocation_id ])[allocation_id]).to include(state: "attested")
+    unconfirmed = proof.dup
+    unconfirmed.update!(idempotency_key: SecureRandom.uuid, date_attested_by_id: nil)
+    application = proof.applications.active.sole
+    application.release!(reason: "bookkeeping_reallocation", actor:)
+    unconfirmed.applications.create!(company:, non_employee_check: payment, amount: application.amount)
+    proof.update!(superseded_by: unconfirmed)
+    expect(reader.remittance_dates([ allocation_id ])[allocation_id]).to include(state: "unverified", date: nil)
+
+    verifier = create(:user, company:)
+    allow_any_instance_of(Api::V1::Admin::RemittanceRecordingsController).to receive(:current_user).and_return(verifier)
+    verified = record([ line(p1, 100) ], evidence_kind: "independently_verified",
+      verification_source: "Recipient statement", supersedes_id: unconfirmed.id)
+    expect(verified).to have_attributes(recorded_by_id: actor.id, verified_by_id: verifier.id)
+    expect(reader.remittance_dates([ allocation_id ])[allocation_id]).to include(state: "verified", date: verified.settled_on)
+  end
+
+  it "blocks a second payment for non-FIT categories while proof is unresolved" do
+    activate
+    ss = "social_security_employee"
+    recipient = PayrollLiabilityPostingService::US_TREASURY
+    proof = record([ line(p1, 100, ss) ], authority: recipient)
+    void_record(recorded_payment(proof))
+    expect(response).to have_http_status(:ok)
+    entries = p1.payroll_liability_postings.first.entries.where(category: ss).ids
+    expect do
+      post "/api/v1/admin/non_employee_checks", params: { non_employee_check: {
+        payable_to: recipient, amount: 100, check_type: "tax_deposit", payment_method: "check", liability_entry_ids: entries
+      } }, as: :json
+    end.not_to change { [ NonEmployeeCheck.count, company.reload.next_check_number ] }
+    expect(response).to have_http_status(:unprocessable_entity)
+    expect(response.parsed_body["error"]).to include("proof is unresolved")
+  end
+
+  it "reports when legacy reservations hold the rest of a partially settled FIT balance" do
+    activate
+    draft = create(:non_employee_check, company:, payable_to: "Treasurer of Guam", amount: 50, payment_method: "ach")
+    entries = p1.payroll_liability_postings.first.entries.where(category:).ids
+    record([ line(p1, 50) ])
+    PayrollLiabilityCheckAllocationService.allocate!(non_employee_check: draft, entry_ids: entries)
+    expect { fit(p1) }.not_to change { [ NonEmployeeCheck.count, company.reload.next_check_number ] }
+    expect(response).to have_http_status(:unprocessable_entity)
+    expect(response.parsed_body["error"]).to include("and other payments")
+  end
+
+  it "rejects deletions, edits and reactivation of application history at the database boundary" do
+    activate
+    proof = record([ line(p1, 100) ])
+    application = proof.applications.active.sole
+    [
+      -> { application.update_columns(amount: 99) },
+      -> { application.delete }
+    ].each do |mutation|
+      expect do
+        ApplicationRecord.transaction(requires_new: true) { mutation.call }
+      end.to raise_error(ActiveRecord::StatementInvalid, /An application can only be released once|applications must be retained/)
+    end
+
+    void_record(recorded_payment(proof))
+    expect(response).to have_http_status(:ok)
+    expect do
+      ApplicationRecord.transaction(requires_new: true) do
+        application.reload.update_columns(state: "active", released_reason: nil, released_by_id: nil, released_at: nil)
+      end
+    end.to raise_error(ActiveRecord::StatementInvalid, /An application can only be released once/)
   end
 end

@@ -136,6 +136,7 @@ export function NonEmployeeChecksPanel({ payPeriodId, companyId, payPeriodStatus
   const [creating, setCreating] = useState(false);
   const [deletingId, setDeletingId] = useState<number | null>(null);
   const [voidConfirming, setVoidConfirming] = useState(false);
+  const [fitNotice, setFitNotice] = useState<{ scope: typeof listScope; message: string } | null>(null);
   const [generatingFit, setGeneratingFit] = useState(false);
   const [fitError, setFitError, fitErrorFeedbackAttempt] = useFeedbackState<string | null>(null);
   const [editingCheck, setEditingCheck] = useState<NonEmployeeCheck | null>(null);
@@ -260,6 +261,7 @@ export function NonEmployeeChecksPanel({ payPeriodId, companyId, payPeriodStatus
       }
       onChecksChanged?.();
       setVoidingId(null);
+      setFitNotice(null);
       setVoidReason('');
       loadChecks();
     } catch (error) {
@@ -393,18 +395,23 @@ export function NonEmployeeChecksPanel({ payPeriodId, companyId, payPeriodStatus
     c =>
       !c.voided &&
       (c.auto_generated_type === 'fit_deposit' ||
-        (c.check_type === 'tax_deposit' &&
+        (c.check_type === 'tax_deposit' && !c.remittance_settlement_id &&
           (c.payable_to === 'Treasurer of Guam' || c.payable_to === 'EFTPS - Federal Income Tax')))
   );
   const fitCheckNeedsNumber = Boolean(fitCheck && !fitCheck.check_number);
-  const showGenerateFit = payPeriodStatus === 'committed' && (!fitCheck || fitCheckNeedsNumber);
+  const noFitCheckNeeded = fitNotice?.scope === listScope;
+  const showGenerateFit = !noFitCheckNeeded && payPeriodStatus === 'committed' && (!fitCheck || fitCheckNeedsNumber);
 
   const handleGenerateFitCheck = async () => {
     if (payPeriodVoided) return;
     setGeneratingFit(true);
     setFitError(null);
     try {
-      await payPeriodsApi.generateFitCheck(payPeriodId);
+      const result = await payPeriodsApi.generateFitCheck(payPeriodId);
+      if (result?.message && result.check_id == null) {
+        setFitNotice({ scope: listScope, message: result.message });
+        return;
+      }
       onChecksChanged?.();
       await loadChecks();
     } catch (err) {
@@ -463,6 +470,7 @@ export function NonEmployeeChecksPanel({ payPeriodId, companyId, payPeriodStatus
         </div>
       </div>
 
+      {noFitCheckNeeded && <p className="p-4 text-sm" role="status">{fitNotice.message}</p>}
       {payPeriodVoided && (
         <p role="status" className="mx-4 mt-4 rounded-lg border border-neutral-200 bg-neutral-50 px-3 py-2 text-sm text-neutral-700">
           This payroll is voided. New payments and FIT checks cannot be created. Saved payment records remain available for review.
@@ -758,7 +766,7 @@ export function NonEmployeeChecksPanel({ payPeriodId, companyId, payPeriodStatus
                       {voidingId === check.id && (
                         <div className="col-span-2 grid grid-cols-1 gap-2 sm:flex sm:gap-1">
                           <input className="w-full rounded border px-2 py-2 text-xs sm:w-32 sm:py-1" placeholder="Reason..." value={voidReason} onChange={e => setVoidReason(e.target.value)} />
-                          {check.remittance_settlement_id && <PaymentReleaseReasonSelect value={releasedReason} onChange={setReleasedReason} />}
+                          {check.remittance_settlement_id && <PaymentReleaseReasonSelect paper={check.payment_method === "check"} value={releasedReason} onChange={setReleasedReason} />}
                           {voidError && <p className="text-sm text-danger-700" role="alert">{voidError}</p>}
                           {check.confirm_destroyed_or_unsent && (
                             <label className="col-span-2 flex items-center gap-2 text-sm">
@@ -769,7 +777,7 @@ export function NonEmployeeChecksPanel({ payPeriodId, companyId, payPeriodStatus
                           <Button size="sm" variant="destructive" onClick={() => handleVoid(check)} disabled={voidConfirming || (!!check.remittance_settlement_id && !releasedReason) || (!!check.confirm_destroyed_or_unsent && !confirmedUnsent)}>
                             {voidConfirming ? 'Voiding...' : 'Confirm'}
                           </Button>
-                          <Button size="sm" variant="outline" onClick={() => { setVoidingId(null); setVoidReason(''); }} disabled={voidConfirming}>Cancel</Button>
+                          <Button size="sm" variant="outline" onClick={() => { setVoidingId(null); setVoidReason(''); setReleasedReason(''); setConfirmedUnsent(false); setVoidError(''); }} disabled={voidConfirming}>Cancel</Button>
                         </div>
                       )}
                       {!check.printed_at && !check.prepared_at && !check.voided && (

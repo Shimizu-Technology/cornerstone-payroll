@@ -4,7 +4,7 @@ module RemittanceSettlements
   class VoidPaymentRecord
     def self.call(payment:, actor:, reason:, released_reason:, confirmed_destroyed_or_unsent: false)
       Current.prevent_view_as_side_effects!
-      NonEmployeeCheck.transaction do
+      NonEmployeeCheck.transaction(requires_new: true) do
         Company.lock.find(payment.company_id)
         payment.lock!
         applications = payment.remittance_settlement_applications.active.order(:id).lock.to_a
@@ -24,6 +24,10 @@ module RemittanceSettlements
           raise ArgumentError, "Choose whether the money stayed with the recipient or was returned or never sent"
         end
 
+        if released_reason == "bookkeeping_reallocation" && payment.payment_method == "check"
+          raise ArgumentError, "If the recipient credited this Payroll check differently, ask them to correct it. Keep the issued payment record."
+        end
+
         settlements = RemittanceSettlement.where(company_id: payment.company_id, id: applications.map(&:settlement_id))
           .order(:id).lock.to_a
         applications.each { |application| application.release!(reason: released_reason, actor:) }
@@ -34,7 +38,8 @@ module RemittanceSettlements
               raise ArgumentError, "Resolve the settlement's other applied payments before marking it returned"
             end
             returned = settlement.dup
-            returned.assign_attributes(returned_at: Time.current, idempotency_key: SecureRandom.uuid, recorded_by: actor)
+            returned.assign_attributes(returned_at: Time.current, idempotency_key: SecureRandom.uuid, recorded_by: actor,
+              module_switch_id: nil, review_message: nil, issued_reservation_id: nil, request_fingerprint: nil)
             returned.save!
             settlement.update!(superseded_by: returned)
           end

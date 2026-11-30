@@ -8,6 +8,7 @@ import { useCompany } from '@/contexts/CompanyContext';
 import { formatDate, formatDateRange } from '@/lib/display-date';
 import { guamBusinessDate } from '@/lib/payrollBusinessDate';
 import { formatCurrency } from '@/lib/utils';
+import { ApiError } from '@/services/api';
 import { remittanceRecording, type RecordedProof, type RecordingContext } from '@/services/remittance-recording';
 import type { PayrollLiabilityCenter, PayrollLiabilityCenterObligation } from '@/types';
 
@@ -32,6 +33,13 @@ const EVIDENCE = [
   { value: 'reference_only', label: 'Reference only' },
   { value: 'electronic_confirmation', label: 'Electronic confirmation' },
   { value: 'independently_verified', label: 'Independently verified' },
+];
+
+const WITHDRAWAL_REASONS = [
+  { value: 'entered_in_error', label: 'Entered in error' },
+  { value: 'duplicate', label: 'Duplicate' },
+  { value: 'returned', label: 'Payment returned' },
+  { value: 'not_for_this_period', label: 'Not for this payroll period' },
 ];
 
 const WAGE_BASES = [
@@ -59,7 +67,10 @@ export function RemittanceRecordingPanel(props: RecordingProps) {
 function CompanyRemittanceRecordingPanel({ center, onUpdated }: RecordingProps) {
   const companyId = center.company_id;
   const [recording, setRecording] = useState<RecordingContext | null>(null);
-  const [editor, setEditor] = useState<{ kind: 'payment'; proof?: RecordedProof } | { kind: 'wages' } | null>(null);
+  const [loadingMore, setLoadingMore] = useState(false);
+  const switchOff = useRef(false);
+  const pagination = useRef<AbortController | null>(null);
+  const [editor, setEditor] = useState<{ kind: 'payment'; proof?: RecordedProof } | { kind: 'wages' } | { kind: 'withdraw'; proof: RecordedProof } | null>(null);
   const [notice, setNotice] = useState('');
   const [refresh, setRefresh] = useState(0);
   const refreshController = useRef<AbortController | null>(null);
@@ -70,20 +81,55 @@ function CompanyRemittanceRecordingPanel({ center, onUpdated }: RecordingProps) 
     return () => {
       mounted.current = false;
       refreshController.current?.abort();
+      pagination.current?.abort();
     };
   }, []);
 
   useEffect(() => {
+    if (switchOff.current) return;
+
+    pagination.current?.abort();
     const controller = new AbortController();
     void remittanceRecording.get(companyId, controller.signal).then((data) => {
-      if (!controller.signal.aborted) setRecording(data);
-    }).catch(() => {
-      if (!controller.signal.aborted) setRecording(null);
+      if (controller.signal.aborted) return;
+      setLoadingMore(false);
+      setRecording(data);
+    }).catch((caught: unknown) => {
+      if (controller.signal.aborted) return;
+      setLoadingMore(false);
+      if (caught instanceof ApiError && caught.status === 404) {
+        switchOff.current = true;
+        setRecording(null);
+      } else {
+        setNotice(message(caught));
+      }
     });
     return () => controller.abort();
   }, [companyId, center, refresh]);
 
-  if (!recording) return null;
+  if (!recording) return notice ? <p role="alert" className="p-4 text-sm">{notice}</p> : null;
+
+  const loadMore = async () => {
+    if (!recording.next_page || loadingMore) return;
+    const controller = new AbortController();
+    pagination.current = controller;
+    setLoadingMore(true);
+    try {
+      const next = await remittanceRecording.get(companyId, controller.signal, recording.next_page);
+      if (!controller.signal.aborted) {
+        setRecording({
+          next_page: next.next_page,
+          periods: [...recording.periods, ...next.periods],
+          reservations: [...recording.reservations, ...next.reservations],
+          settlements: [...recording.settlements, ...next.settlements],
+        });
+      }
+    } catch (caught) {
+      if (!controller.signal.aborted) setNotice(message(caught));
+    } finally {
+      if (!controller.signal.aborted) setLoadingMore(false);
+    }
+  };
 
   const saved = (status: string) => {
     if (!mounted.current) return;
@@ -101,13 +147,12 @@ function CompanyRemittanceRecordingPanel({ center, onUpdated }: RecordingProps) 
     });
   };
 
-  const applied = new Set(recording.settlements.flatMap((proof) => proof.payment_ids));
-  const hasHistorical = center.payments.some((payment) => payment.paid_at && !payment.voided && !applied.has(payment.id));
+  const hasHistorical = center.payments.some((payment) => payment.paid_at && !payment.voided && !payment.has_remittance_proof);
 
   return (
     <section className="space-y-4 border-t border-neutral-200 p-4 sm:p-6" aria-label="Payment and wage evidence">
       <div className="flex flex-wrap items-center gap-2">
-        <Button type="button" onClick={() => setEditor({ kind: 'payment' })} disabled={!center.obligations.length}>Record payment</Button>
+        <Button type="button" onClick={() => setEditor({ kind: 'payment' })} disabled={!center.obligations.some(({ pay_period_id }) => recording.periods.some(({ id }) => id === pay_period_id))}>Record payment</Button>
         <Button type="button" variant="outline" onClick={() => setEditor({ kind: 'wages' })} disabled={!recording.periods.length}>Attest wage delivery</Button>
       </div>
       {notice && <p className="text-sm text-neutral-800" role="status">{notice}</p>}
@@ -122,12 +167,18 @@ function CompanyRemittanceRecordingPanel({ center, onUpdated }: RecordingProps) 
                 {proof.payer === 'cornerstone' && proof.method === 'check' && !proof.instrument_check_id && !proof.review_message &&
                   <p className="text-sm text-neutral-600">Cornerstone check written outside Payroll. It is excluded from the check register and bank reconciliation.</p>}
                 {Number(proof.unapplied_amount) > 0 && <p className="text-sm font-medium text-warning-900">{formatCurrency(Number(proof.unapplied_amount))} unapplied. {proof.review_message ?? 'Possible overpayment or credit. Review with the recipient.'}</p>}
+                {Number(proof.unapplied_amount) === 0 && proof.review_message && <p className="text-sm text-warning-900">{proof.review_message}</p>}
               </div>
-              <Button type="button" size="sm" variant="outline" onClick={() => setEditor({ kind: 'payment', proof })}>Correct evidence</Button>
+              <div className="flex flex-wrap gap-2">
+                <Button type="button" size="sm" variant="outline" onClick={() => setEditor({ kind: 'payment', proof })}>Correct evidence</Button>
+                {proof.can_withdraw && <Button type="button" size="sm" variant="outline" onClick={() => setEditor({ kind: 'withdraw', proof })}>Withdraw proof</Button>}
+              </div>
             </li>
           ))}
         </ul>
       )}
+      {recording.next_page && <Button type="button" variant="outline" onClick={() => void loadMore()} disabled={loadingMore}>{loadingMore ? 'Loading…' : 'Load more evidence and payrolls'}</Button>}
+      {editor?.kind === 'withdraw' && <WithdrawDialog companyId={companyId} proof={editor.proof} onClose={() => setEditor(null)} onSaved={saved} />}
       {editor?.kind === 'payment' && (
         <RecordPaymentDialog center={center} recording={recording} previous={editor.proof} onClose={() => setEditor(null)} onSaved={saved} />
       )}
@@ -142,14 +193,24 @@ function lineKey(periodId: number, category: string) {
   return `${periodId}:${category}`;
 }
 
-function RecordPaymentDialog({ center, recording, previous, onClose, onSaved }: {
+function normalizePayee(text: string) {
+  return text.trim().replace(/\s+/g, ' ').toLowerCase();
+}
+
+function cents(text: string | number) {
+  return Math.round((Number(text) || 0) * 100);
+}
+
+export function RecordPaymentDialog({ center, recording, previous, onClose, onSaved }: {
   center: PayrollLiabilityCenter;
   recording: RecordingContext;
   previous?: RecordedProof;
   onClose: () => void;
   onSaved: (status: string) => void;
 }) {
-  const first = center.obligations[0];
+  const visiblePeriods = new Set(recording.periods.map(({ id }) => id).concat(previous?.intended_allocation.map(({ pay_period_id }) => pay_period_id) ?? []));
+  const visibleObligations = center.obligations.filter(({ pay_period_id }) => visiblePeriods.has(pay_period_id));
+  const first = visibleObligations[0];
   const [authority, setAuthority] = useState(previous?.authority ?? first?.authority ?? '');
   const [payer, setPayer] = useState(previous?.payer ?? 'cornerstone');
   const [method, setMethod] = useState(previous?.method ?? 'ach');
@@ -167,32 +228,55 @@ function RecordPaymentDialog({ center, recording, previous, onClose, onSaved }: 
   const pending = useRef(false);
   const requestKey = useRef(crypto.randomUUID());
 
-  const obligations = center.obligations.filter((obligation) => obligation.authority === authority);
+  const obligations = visibleObligations.filter((obligation) => obligation.authority === authority);
   const lines = obligations.flatMap((obligation) =>
-    obligation.categories.map(({ category }) => ({ obligation, category, key: lineKey(obligation.pay_period_id, category) })));
-  const reservations = recording.reservations.filter((payment) =>
-    payment.payable_to.trim().toLowerCase() === (authority === 'Guam Department of Revenue and Taxation' ? 'Treasurer of Guam' : authority).trim().toLowerCase());
+    obligation.categories.map(({ category, amount, outstanding_amount, unreserved_amount }) => ({
+      obligation, category, open: outstanding_amount ?? amount, unreserved: unreserved_amount ?? amount,
+      key: lineKey(obligation.pay_period_id, category),
+    })));
   const payee = authority === 'Guam Department of Revenue and Taxation' ? 'Treasurer of Guam' : authority;
-  const applied = new Set(recording.settlements.flatMap((proof) => proof.payment_ids));
+  const recipientPayments = recording.reservations.filter((payment) => normalizePayee(payment.payable_to) === normalizePayee(payee));
   const legacyPayments = center.payments.filter((payment) => payment.paid_at && !payment.voided &&
-    !applied.has(payment.id) && payment.payable_to.trim().toLowerCase() === payee.trim().toLowerCase());
-  const matchingInstruments = [...reservations, ...legacyPayments].filter((payment) => payment.payment_method === method);
+    !payment.has_remittance_proof && normalizePayee(payment.payable_to) === normalizePayee(payee));
+  const matchingInstruments = [...recipientPayments, ...legacyPayments].filter((payment) => payment.payment_method === method);
   const electronic = ['ach', 'eftps', 'wire', 'card'].includes(method);
   const canIdentifyInstrument = payer === 'cornerstone' && (electronic || method === 'check');
   const amountFor = (key: string) => lineAmounts[key] ?? (lines.length === 1 ? amount : '');
+  const enteredLines = lines.filter(({ key }) => cents(amountFor(key)) > 0);
+  const receiptTotal = enteredLines.reduce((total, { key }) => total + cents(amountFor(key)), 0);
+  const enteredKeys = new Set(enteredLines.map(({ key }) => key));
+  const reservations = recipientPayments.filter((payment) =>
+    payment.lines.some((line) => enteredKeys.has(lineKey(line.pay_period_id, line.category))) ||
+    (payment.auto_generated_type === 'fit_deposit' && payment.pay_period_id != null &&
+      enteredKeys.has(lineKey(payment.pay_period_id, 'guam_income_tax_withheld'))));
+  const selected = reservations.filter((payment) => selectedIds.includes(payment.id) &&
+    (payment.payment_method !== 'check' || (!payment.printed_at && payment.id !== instrument)));
+  const available = enteredLines.reduce((total, { key, unreserved }) => {
+    const released = reservations.filter((payment) => payment.id === instrument || (replace && selected.includes(payment)))
+      .flatMap((payment) => payment.lines)
+      .filter((line) => lineKey(line.pay_period_id, line.category) === key)
+      .reduce((sum, line) => sum + cents(line.amount), 0);
+    return total + Math.min(cents(amountFor(key)), Math.max(0, cents(unreserved) + released));
+  }, 0);
+  const appliedRevision = !!previous?.payment_ids.length;
+  const estimatedUnapplied = appliedRevision ? cents(previous.unapplied_amount) : Math.max(0, cents(amount) - available);
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (pending.current) return;
     const fields = new FormData(event.currentTarget);
     const text = (key: string) => String(fields.get(key) ?? '').trim();
-    const intended_allocation = lines.filter(({ key }) => Number(amountFor(key)) > 0)
+    const intended_allocation = enteredLines
       .map(({ obligation, category, key }) => ({ pay_period_id: obligation.pay_period_id, category, amount: amountFor(key) }));
     if (!intended_allocation.length) {
       setError('Enter at least one amount from the receipt breakdown.');
       return;
     }
 
+    if (receiptTotal > cents(amount)) {
+      setError('The receipt breakdown exceeds the total payment.');
+      return;
+    }
     pending.current = true;
     setBusy(true);
     setError('');
@@ -200,13 +284,14 @@ function RecordPaymentDialog({ center, recording, previous, onClose, onSaved }: 
       const result = await remittanceRecording.record(center.company_id, {
         authority, payer, payer_name: text('payer_name'), method, amount, settled_on: text('settled_on'),
         reference: text('reference'), evidence_kind: evidenceKind, verification_source: text('verification_source'),
-        note: text('note'), intended_allocation, instrument_check_id: canIdentifyInstrument && matchingInstruments.some(({ id }) => id === instrument) ? instrument : null,
-        idempotency_key: requestKey.current, supersedes_id: previous?.id, reservation_ids: selectedIds, replace,
+        note: text('note'), intended_allocation, instrument_check_id: appliedRevision ? previous.instrument_check_id :
+          canIdentifyInstrument && matchingInstruments.some(({ id }) => id === instrument) ? instrument : null,
+        idempotency_key: requestKey.current, supersedes_id: previous?.id, reservation_ids: selected.map(({ id }) => id), replace,
       });
       const unapplied = Number(result.settlement.unapplied_amount);
       onSaved(unapplied > 0
         ? `Payment recorded. ${formatCurrency(unapplied)} unapplied. ${result.review_message ?? 'Review with the recipient.'}`
-        : 'Payment recorded.');
+        : result.review_message ?? 'Payment recorded.');
     } catch (caught) {
       setError(message(caught));
     } finally {
@@ -231,7 +316,7 @@ function RecordPaymentDialog({ center, recording, previous, onClose, onSaved }: 
                 setSelectedIds([]);
                 setReplace(false);
                 setInstrument(null);
-              }} options={[...new Set(center.obligations.map((item) => item.authority).concat(previous?.authority ?? []))].map((value) => ({ value, label: value }))} />
+              }} options={[...new Set(visibleObligations.map((item) => item.authority).concat(previous?.authority ?? []))].map((value) => ({ value, label: value }))} />
             </div>
             <Select label="Payer" value={payer} options={PAYERS} onChange={(event) => {
               const value = event.target.value;
@@ -240,18 +325,18 @@ function RecordPaymentDialog({ center, recording, previous, onClose, onSaved }: 
               if (method === 'client_paper_check' && value === 'cornerstone') setMethod('check');
             }} />
             <Input key={payer} name="payer_name" label="Payer name" defaultValue={previous?.payer === payer ? previous.payer_name : payer === 'cornerstone' ? 'Cornerstone' : ''} required />
-            <Input name="settled_on" label="Payment date" type="date" defaultValue={previous?.settled_on ?? guamBusinessDate()} max={guamBusinessDate()} required />
+            <Input name="settled_on" label="Payment date" type="date" defaultValue={previous?.settled_on ?? guamBusinessDate()} min="1900-01-01" max={guamBusinessDate()} readOnly={appliedRevision} required />
             <Input label="Total payment" type="number" min="0.01" step="0.01" inputMode="decimal" value={amount} onChange={(event) => setAmount(event.target.value)} required />
             <Select label="Method" value={method} options={METHODS.filter(({ value }) => value !== (payer === 'cornerstone' ? 'client_paper_check' : 'check'))}
               onChange={(event) => {
                 setMethod(event.target.value);
                 if (evidenceKind === 'electronic_confirmation') setEvidenceKind('reference_only');
               }} />
-            <Input name="reference" label={electronic ? 'Confirmation number' : 'Payment reference'} defaultValue={previous?.reference} required />
-            <Select label="Date evidence" value={evidenceKind} onChange={(event) => setEvidenceKind(event.target.value)}
+            <Input name="reference" label={electronic ? 'Confirmation number' : 'Payment reference'} defaultValue={previous?.reference} readOnly={appliedRevision && (electronic || !!previous?.instrument_check_id)} required />
+            <Select label="How was the payment date confirmed?" value={evidenceKind} onChange={(event) => setEvidenceKind(event.target.value)}
               options={EVIDENCE.filter(({ value }) => electronic || value !== 'electronic_confirmation')} />
             {evidenceKind === 'independently_verified' && <Input name="verification_source" label="Verification source" helperText="For example, agency statement or bank record" defaultValue={previous?.verification_source ?? ''} required />}
-            {canIdentifyInstrument && matchingInstruments.length > 0 && (
+            {!appliedRevision && canIdentifyInstrument && matchingInstruments.length > 0 && (
               <div className="sm:col-span-2">
                 <Select label="Payroll instrument on the receipt" value={instrument ?? ''} onChange={(event) => setInstrument(Number(event.target.value) || null)}
                   options={[{ value: '', label: 'None selected' }, ...matchingInstruments.map((payment) => ({
@@ -263,24 +348,28 @@ function RecordPaymentDialog({ center, recording, previous, onClose, onSaved }: 
           </fieldset>
           <fieldset disabled={busy} className="space-y-2">
             <legend className="mb-2 text-sm font-semibold">Receipt breakdown by payroll and category</legend>
-            {lines.map(({ key, category, obligation }) => (
-              <ProofAmount key={key} category={category} obligation={obligation} value={amountFor(key)}
+            {lines.map(({ key, category, obligation, open }) => (
+              <ProofAmount key={key} category={category} obligation={obligation} open={open} value={amountFor(key)}
                 onChange={(value) => setLineAmounts((current) => ({ ...current, [key]: value }))} />
             ))}
           </fieldset>
-          {reservations.length > 0 && (
+          <div className="flex flex-wrap gap-x-5 gap-y-1 text-sm" aria-live="polite">
+            <p>Receipt breakdown total <strong>{formatCurrency(receiptTotal / 100)}</strong></p>
+            <p>Estimated unapplied <strong>{formatCurrency(estimatedUnapplied / 100)}</strong></p>
+          </div>
+          {!appliedRevision && reservations.length > 0 && (
             <fieldset disabled={busy} className="space-y-2 rounded-lg border border-neutral-200 p-3">
               <legend className="px-1 text-sm font-semibold">Prepared payments</legend>
               <p className="text-sm text-neutral-700">Matching proof can settle a prepared payment. If the receipt differs, select the unpaid reservations to replace.</p>
               {reservations.map((payment) => (
                 <label className="flex items-center gap-2 py-1 text-sm" key={payment.id}>
-                  <input type="checkbox" checked={selectedIds.includes(payment.id)} disabled={!!payment.printed_at}
+                  <input type="checkbox" checked={selected.includes(payment)} disabled={payment.payment_method === "check" && (!!payment.printed_at || payment.id === instrument)}
                     onChange={(event) => setSelectedIds((current) => event.target.checked ? [...current, payment.id] : current.filter((id) => id !== payment.id))} />
                   {payment.check_number ? `Check #${payment.check_number}` : `Payment #${payment.id}`} · {formatCurrency(Number(payment.amount))}
                   {payment.printed_at ? ' · printed' : ''}
                 </label>
               ))}
-              {selectedIds.length > 0 && (
+              {selected.length > 0 && (
                 <label className="flex items-center gap-2 py-1 text-sm font-medium">
                   <input type="checkbox" checked={replace} onChange={(event) => setReplace(event.target.checked)} />
                   Void the selected reservations if the proof differs
@@ -300,8 +389,9 @@ function RecordPaymentDialog({ center, recording, previous, onClose, onSaved }: 
   );
 }
 
-function ProofAmount({ category, obligation, value, onChange }: {
+function ProofAmount({ category, obligation, open, value, onChange }: {
   category: string;
+  open: number;
   obligation: PayrollLiabilityCenterObligation;
   value: string;
   onChange: (value: string) => void;
@@ -309,10 +399,57 @@ function ProofAmount({ category, obligation, value, onChange }: {
   const label = category.replaceAll('_', ' ');
   return (
     <div className="grid items-center gap-2 rounded-lg border border-neutral-200 p-3 sm:grid-cols-[1fr_8rem]">
-      <div className="text-sm"><p className="font-medium">{formatDateRange(obligation.period_start, obligation.period_end)}</p><p className="text-neutral-600">{label}</p></div>
+      <div className="text-sm"><p className="font-medium">{formatDateRange(obligation.period_start, obligation.period_end)}</p><p className="text-neutral-600">{label} · {formatCurrency(Math.max(0, open))} open</p></div>
       <Input aria-label={`Amount for ${label}, payroll ending ${obligation.period_end}`} type="number" min="0" step="0.01"
         inputMode="decimal" placeholder="0.00" value={value} onChange={(event) => onChange(event.target.value)} />
     </div>
+  );
+}
+
+function WithdrawDialog({ companyId, proof, onClose, onSaved }: {
+  companyId: number;
+  proof: RecordedProof;
+  onClose: () => void;
+  onSaved: (status: string) => void;
+}) {
+  const pending = useRef(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  async function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (pending.current) return;
+    const reason = String(new FormData(event.currentTarget).get('reason') ?? '');
+    pending.current = true;
+    setBusy(true);
+    setError('');
+    try {
+      await remittanceRecording.withdraw(companyId, proof.id, reason);
+      onSaved('Payment proof withdrawn.');
+    } catch (caught) {
+      setError(message(caught));
+    } finally {
+      pending.current = false;
+      setBusy(false);
+    }
+  }
+
+  return (
+    <Dialog open onOpenChange={(open) => { if (!open && !busy) onClose(); }} dismissOnEscape={!busy}>
+      <DialogContent className="w-full max-w-lg">
+        <DialogHeader>
+          <DialogTitle>Withdraw payment proof</DialogTitle>
+          <DialogDescription>{proof.authority} · {formatCurrency(Number(proof.amount))} · {proof.reference}. The audit history keeps this evidence and the withdrawal reason.</DialogDescription>
+        </DialogHeader>
+        <form onSubmit={(event) => void submit(event)} className="space-y-4">
+          <Select name="reason" label="Why are you withdrawing this proof?" options={WITHDRAWAL_REASONS} placeholder="Choose a reason" defaultValue="" disabled={busy} required />
+          {error && <p role="alert" className="text-sm text-danger-700">{error}</p>}
+          <DialogFooter>
+            <Button type="button" variant="outline" onClick={onClose} disabled={busy}>Cancel</Button>
+            <Button type="submit" disabled={busy}>{busy ? 'Withdrawing…' : 'Withdraw proof'}</Button>
+          </DialogFooter>
+        </form>
+      </DialogContent>
+    </Dialog>
   );
 }
 

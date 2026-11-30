@@ -25,13 +25,14 @@ class CreateRemittanceEvidence < ActiveRecord::Migration[8.1]
     execute "SET LOCAL lock_timeout = '5s'"
     TABLES.reverse_each { |table| drop_table table }
     execute "DROP FUNCTION IF EXISTS protect_remittance_evidence_history()"
+    execute "DROP FUNCTION IF EXISTS protect_remittance_application_history()"
   end
 
   private
 
   def protect_evidence_history
     execute <<~SQL
-      CREATE FUNCTION protect_remittance_evidence_history() RETURNS trigger
+      CREATE OR REPLACE FUNCTION protect_remittance_evidence_history() RETURNS trigger
       LANGUAGE plpgsql AS $$
       BEGIN
         IF TG_OP <> 'UPDATE' THEN
@@ -48,14 +49,36 @@ class CreateRemittanceEvidence < ActiveRecord::Migration[8.1]
       $$;
     SQL
 
-    %w[remittance_settlements wage_delivery_attestations].each do |table|
-      execute <<~SQL
-        CREATE TRIGGER remittance_evidence_supersede_only BEFORE UPDATE OR DELETE ON #{table}
-        FOR EACH ROW EXECUTE FUNCTION protect_remittance_evidence_history();
-        CREATE TRIGGER remittance_evidence_no_truncate BEFORE TRUNCATE ON #{table}
-        FOR EACH STATEMENT EXECUTE FUNCTION protect_remittance_evidence_history();
-      SQL
-    end
+    execute <<~SQL
+      CREATE OR REPLACE FUNCTION protect_remittance_application_history() RETURNS trigger
+      LANGUAGE plpgsql AS $$
+      BEGIN
+        IF TG_OP <> 'UPDATE' THEN
+          RAISE EXCEPTION 'Remittance applications must be retained' USING ERRCODE = 'check_violation';
+        END IF;
+        IF OLD.state <> 'active' OR NEW.state <> 'released'
+          OR (to_jsonb(NEW) - ARRAY['state', 'released_reason', 'released_at', 'released_by_id', 'updated_at'])
+            IS DISTINCT FROM (to_jsonb(OLD) - ARRAY['state', 'released_reason', 'released_at', 'released_by_id', 'updated_at'])
+        THEN
+          RAISE EXCEPTION 'An application can only be released once' USING ERRCODE = 'check_violation';
+        END IF;
+        RETURN NEW;
+      END;
+      $$;
+
+      CREATE TRIGGER remittance_settlements_supersede_only BEFORE UPDATE OR DELETE ON remittance_settlements
+      FOR EACH ROW EXECUTE FUNCTION protect_remittance_evidence_history();
+      CREATE TRIGGER remittance_settlements_no_truncate BEFORE TRUNCATE ON remittance_settlements
+      FOR EACH STATEMENT EXECUTE FUNCTION protect_remittance_evidence_history();
+      CREATE TRIGGER wage_delivery_attestations_supersede_only BEFORE UPDATE OR DELETE ON wage_delivery_attestations
+      FOR EACH ROW EXECUTE FUNCTION protect_remittance_evidence_history();
+      CREATE TRIGGER wage_delivery_attestations_no_truncate BEFORE TRUNCATE ON wage_delivery_attestations
+      FOR EACH STATEMENT EXECUTE FUNCTION protect_remittance_evidence_history();
+      CREATE TRIGGER remittance_applications_release_only BEFORE UPDATE OR DELETE ON remittance_settlement_applications
+      FOR EACH ROW EXECUTE FUNCTION protect_remittance_application_history();
+      CREATE TRIGGER remittance_applications_no_truncate BEFORE TRUNCATE ON remittance_settlement_applications
+      FOR EACH STATEMENT EXECUTE FUNCTION protect_remittance_application_history();
+    SQL
   end
 
   def create_settlements
@@ -78,9 +101,12 @@ class CreateRemittanceEvidence < ActiveRecord::Migration[8.1]
       t.jsonb :intended_allocation, null: false
       t.string :idempotency_key, null: false
       t.references :recorded_by, null: false, foreign_key: { to_table: :users, on_delete: :restrict }
-      t.bigint :module_switch_id, null: false
+      t.bigint :module_switch_id
       t.bigint :superseded_by_id
       t.string :review_message
+      t.datetime :withdrawn_at
+      t.string :withdrawal_reason
+      t.string :request_fingerprint
       t.datetime :returned_at
       t.text :note
       t.timestamps
@@ -88,8 +114,10 @@ class CreateRemittanceEvidence < ActiveRecord::Migration[8.1]
       t.index %i[id company_id], unique: true
       t.index %i[company_id idempotency_key], unique: true
       t.index %i[company_id superseded_by_id], unique: true, where: "superseded_by_id IS NOT NULL"
+      t.index :instrument_check_id
       t.index :intended_allocation, using: :gin
       t.index %i[company_id issued_reservation_id], where: "superseded_by_id IS NULL"
+      t.check_constraint "module_switch_id IS NOT NULL OR returned_at IS NOT NULL", name: "remittance_activation_required"
       t.check_constraint "amount > 0 AND jsonb_typeof(intended_allocation) = 'array'", name: "remittance_proof_shape"
       t.check_constraint "payer IN ('cornerstone', 'client', 'other')", name: "remittance_payer"
       t.check_constraint "method IN ('check', 'client_paper_check', 'ach', 'eftps', 'wire', 'card', 'cash', 'other')", name: "remittance_method"

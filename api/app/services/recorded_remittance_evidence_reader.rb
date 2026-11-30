@@ -41,11 +41,14 @@ class RecordedRemittanceEvidenceReader
       next UNVERIFIED_REMITTANCE unless matches.one?
 
       settlement = matches.first.settlement
-      if settlement.evidence_kind == "reference_only"
-        UNVERIFIED_REMITTANCE.merge(settlement_id: settlement.id)
-      else
-        { state: "verified", date: settlement.settled_on, settlement_id: settlement.id }
+      state = case settlement.evidence_kind
+      when "independently_verified"
+        settlement.verified_by_id == settlement.recorded_by_id ? "attested" : "verified"
+      when "electronic_confirmation"
+        "attested" if settlement.date_attested_by_id
       end
+      state ? { state:, date: settlement.settled_on, settlement_id: settlement.id } :
+        UNVERIFIED_REMITTANCE.merge(settlement_id: settlement.id)
     end
   end
 end

@@ -7,7 +7,7 @@ module RemittanceSettlements
     # Called while the company lock is held, before connecting or numbering a check.
     def self.for(period, automatic_check_exists:)
       authority = PayrollLiabilityPostingService::GUAM_DRT
-      if RemittanceSettlement.unresolved_for(period, category: FIT_CATEGORY, authority:).exists?
+      if RemittanceSettlement.unresolved_for_period(period, category: FIT_CATEGORY, authority:).exists?
         return { error: "Recorded FIT proof is unresolved. Apply or correct it before generating a FIT check." }
       end
 
@@ -27,6 +27,8 @@ module RemittanceSettlements
       covered = allocations.where(non_employee_check_id: applications.select(:non_employee_check_id)).sum(:amount)
       if covered >= entries.sum(:amount)
         { message: "FIT for this period is recorded by settlement ##{settlement_id}. No check needed.", created: false, number_assigned: false }
+      elsif allocations.sum(:amount) >= entries.sum(:amount)
+        { error: "FIT is covered by settlement ##{settlement_id} and other payments. Review the existing payments before generating a check." }
       else
         { error: "Part of this FIT is recorded by settlement ##{settlement_id}. Use Record payment for the rest." }
       end

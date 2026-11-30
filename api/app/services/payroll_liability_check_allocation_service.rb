@@ -6,13 +6,14 @@
 class PayrollLiabilityCheckAllocationService
   class Error < StandardError; end
 
-  def self.allocate!(...)
-    new(...).allocate!
+  def self.allocate!(**options, &block)
+    new(**options).allocate!(&block)
   end
 
-  def initialize(non_employee_check:, entry_ids:, line_amounts: nil)
+  def initialize(non_employee_check:, entry_ids:, line_amounts: nil, recording_remittance: false)
     @non_employee_check = non_employee_check
     @line_amounts = line_amounts
+    @recording_remittance = recording_remittance
     @entry_ids = Array(entry_ids).map { |id| Integer(id) }.uniq
   rescue ArgumentError, TypeError
     raise Error, "Liability selections are invalid"
@@ -31,6 +32,8 @@ class PayrollLiabilityCheckAllocationService
       entries = active_entries.includes(:payroll_liability_posting).lock
         .where(id: entry_ids, company_id: payment.company_id).order(:id).to_a
       raise Error, "One or more selected liabilities are unavailable" unless entries.length == entry_ids.length
+
+      refuse_unresolved_proof!(payment.company_id, entries) unless @recording_remittance
 
       authorities = entries.map(&:authority).uniq
       raise Error, "One payment can cover only one recipient" unless authorities.one?
@@ -52,6 +55,7 @@ class PayrollLiabilityCheckAllocationService
       end
 
       create_allocations!(payment, entries, amount)
+      yield payment if block_given?
       payment.reload
     end
   end
@@ -59,6 +63,25 @@ class PayrollLiabilityCheckAllocationService
   private
 
   attr_reader :non_employee_check, :entry_ids
+
+  def refuse_unresolved_proof!(company_id, entries)
+    unsettled = RemittanceSettlement.current.unapplied.where(company_id:)
+    allocations = PayrollLiabilityCheckAllocation.where(company_id:, payroll_liability_entry_id: entries.map(&:id))
+    fit_period_ids = entries.filter_map do |entry|
+      entry.payroll_liability_posting.pay_period_id if entry.category == RemittanceSettlements::FitCheckStatus::FIT_CATEGORY
+    end
+    payment_ids = NonEmployeeCheck.where(company_id:, id: allocations.select(:non_employee_check_id))
+      .or(NonEmployeeCheck.where(company_id:, auto_generated_type: "fit_deposit", pay_period_id: fit_period_ids))
+      .select(:id)
+    unresolved = unsettled.naming_payments(payment_ids)
+    entries.group_by { |entry| [ entry.authority, entry.payroll_liability_posting.pay_period_id, entry.category ] }.each_key do |authority, period_id, category|
+      unresolved = unresolved.or(unsettled.where(authority:)
+        .where("intended_allocation @> ?::jsonb", [ { pay_period_id: period_id, category: } ].to_json))
+    end
+    if unresolved.exists?
+      raise Error, "Recorded remittance proof is unresolved. Apply, correct or withdraw it before preparing another payment."
+    end
+  end
 
   def active_entries
     reversed_source_ids = PayrollLiabilityPosting.reversals.select(:source_posting_id)
@@ -92,7 +115,6 @@ class PayrollLiabilityCheckAllocationService
   end
 
   def create_allocations!(payment, entries, requested)
-    remaining = requested
     existing_by_entry = PayrollLiabilityCheckAllocation
       .joins(:non_employee_check)
       .where(company_id: payment.company_id, payroll_liability_entry_id: entries.map(&:id))

@@ -4718,9 +4718,12 @@ ActiveRecord::Schema[8.1].define(version: 2026_11_30_170000) do
     t.jsonb "intended_allocation", null: false
     t.string "idempotency_key", null: false
     t.bigint "recorded_by_id", null: false
-    t.bigint "module_switch_id", null: false
+    t.bigint "module_switch_id"
     t.bigint "superseded_by_id"
     t.string "review_message"
+    t.datetime "withdrawn_at"
+    t.string "withdrawal_reason"
+    t.string "request_fingerprint"
     t.datetime "returned_at"
     t.text "note"
     t.datetime "created_at", null: false
@@ -4730,12 +4733,14 @@ ActiveRecord::Schema[8.1].define(version: 2026_11_30_170000) do
     t.index [ "company_id", "superseded_by_id" ], name: "idx_on_company_id_superseded_by_id_aae40cc035", unique: true, where: "(superseded_by_id IS NOT NULL)"
     t.index [ "date_attested_by_id" ], name: "index_remittance_settlements_on_date_attested_by_id"
     t.index [ "id", "company_id" ], name: "index_remittance_settlements_on_id_and_company_id", unique: true
+    t.index [ "instrument_check_id" ], name: "index_remittance_settlements_on_instrument_check_id"
     t.index [ "intended_allocation" ], name: "index_remittance_settlements_on_intended_allocation", using: :gin
     t.index [ "recorded_by_id" ], name: "index_remittance_settlements_on_recorded_by_id"
     t.index [ "verified_by_id" ], name: "index_remittance_settlements_on_verified_by_id"
     t.check_constraint "(evidence_kind::text = ANY (ARRAY['electronic_confirmation'::character varying, 'reference_only'::character varying, 'independently_verified'::character varying]::text[])) AND (evidence_kind::text <> 'independently_verified'::text OR verified_by_id IS NOT NULL AND verified_on IS NOT NULL AND verification_source IS NOT NULL)", name: "remittance_evidence_kind"
     t.check_constraint "amount > 0::numeric AND jsonb_typeof(intended_allocation) = 'array'::text", name: "remittance_proof_shape"
     t.check_constraint "method::text = ANY (ARRAY['check'::character varying, 'client_paper_check'::character varying, 'ach'::character varying, 'eftps'::character varying, 'wire'::character varying, 'card'::character varying, 'cash'::character varying, 'other'::character varying]::text[])", name: "remittance_method"
+    t.check_constraint "module_switch_id IS NOT NULL OR returned_at IS NOT NULL", name: "remittance_activation_required"
     t.check_constraint "payer::text = ANY (ARRAY['cornerstone'::character varying, 'client'::character varying, 'other'::character varying]::text[])", name: "remittance_payer"
   end
 

@@ -15,7 +15,9 @@ class CheckPrintQueueService
       .to_a
       .map { |item| queue_item_for_payroll_item(item) }
 
-    non_employee_items = pay_period.non_employee_checks.without_externally_paid_remittances
+    external_ids = RemittanceSettlementApplication.joins(:settlement).where(company_id: pay_period.company_id)
+      .where(remittance_settlements: { payer: %w[client other] }).select(:non_employee_check_id)
+    non_employee_items = pay_period.non_employee_checks.where.not(id: external_ids)
       .to_a
       .map { |check| queue_item_for_non_employee_check(check) }
 
