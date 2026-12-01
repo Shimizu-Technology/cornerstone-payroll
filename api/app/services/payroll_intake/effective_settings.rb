@@ -78,6 +78,7 @@ module PayrollIntake
     def initialize(company:, source_type:, pay_period: nil, on: nil, preloaded_profile: UNLOADED)
       @company = company
       @source_type = source_type.to_s
+      @pay_period = pay_period
       @as_of = (on || pay_period&.end_date || PayrollBusinessClock.today).to_date
       @preloaded_profile = preloaded_profile
     end
@@ -110,6 +111,7 @@ module PayrollIntake
         descriptor&.tips_default ||
         OperatingProfileCatalog.default_for("tips.default")
       overtime = per_source["overtime_mode"].presence ||
+        period_totals_overtime_default ||
         descriptor&.overtime_mode ||
         OperatingProfileCatalog.default_for("overtime.mode")
       alignment = per_source["workweek_alignment"].presence ||
@@ -147,6 +149,18 @@ module PayrollIntake
       return saved if features.intake_adapter.present?
 
       saved if saved == "already_paid_out"
+    end
+
+    # Semimonthly and monthly periods don't line up with 7-day workweeks, so
+    # Payroll can't work out overtime from them (29 CFR 778.104). The hours
+    # workbook asks those clients for Regular and Overtime Hours, so with no
+    # saved choice the workbook's overtime is what the client reports. A saved
+    # per-source overtime mode is still used, and still refused if it doesn't fit.
+    def period_totals_overtime_default
+      return nil unless @source_type == "cornerstone_workbook"
+
+      frequency = PayrollIntake::WorkweekEvidence.pay_frequency_for(pay_period: @pay_period, company: @company, start_date: @as_of)
+      "source_reports" if frequency.in?(%w[semimonthly monthly])
     end
 
     def use_operating_profile?(features)

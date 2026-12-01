@@ -448,8 +448,9 @@ RSpec.describe "Cornerstone universal workbook endpoints (staff + client portal)
       import_id = response.parsed_body.fetch("import_id")
       portal_source_id = response.parsed_body.dig("portal_source", "selection_id")
 
-      # Without the confirmation, or with it for someone else, nothing is saved.
-      [ {}, { force_overwrite: true, overwrite_employee_ids: [ employee_02.id ] } ].each do |confirmation|
+      # Without the confirmation, with it for someone else, or with it for no one, nothing is saved.
+      # An empty list names no one; only an omitted list covers every row.
+      [ {}, { force_overwrite: true, overwrite_employee_ids: [ employee_02.id ] }, { force_overwrite: true, overwrite_employee_ids: [] } ].each do |confirmation|
         post "/api/v1/admin/pay_periods/#{pay_period.id}/apply_import",
              params: { import_id: import_id, portal_source_id: portal_source_id, **confirmation }, as: :json
         expect(response).to have_http_status(:unprocessable_entity), response.body
@@ -465,6 +466,43 @@ RSpec.describe "Cornerstone universal workbook endpoints (staff + client portal)
       expect(pos_item.reload).to have_attributes(hours_worked: BigDecimal("75"), overtime_hours: BigDecimal("5"),
         reported_tips: BigDecimal("45.50"), tips_paid_out: BigDecimal("0"), import_source: "cornerstone_workbook")
       expect(pay_period.payroll_items.find_by!(employee: employee_02).hours_worked).to eq(BigDecimal("60"))
+    end
+
+    it "takes a semimonthly client's Regular and Overtime Hours from the workbook through the check, staff review and apply" do
+      company.update!(pay_frequency: "semimonthly")
+      semi_period = create(:pay_period, company: company, company_workweek: workweek, start_date: Date.new(2026, 7, 1),
+        end_date: Date.new(2026, 7, 15), pay_date: Date.new(2026, 7, 20), status: "draft")
+      allow(PayrollSubmissions::Catalog).to receive(:today).and_return(Date.new(2026, 7, 14))
+      ref = "#{semi_period.start_date.iso8601}_#{semi_period.end_date.iso8601}"
+
+      get "/api/v1/client/payroll_submission_periods/#{ref}/template", params: { file_format: "xlsx" }
+      expect(response).to have_http_status(:ok)
+      template = Roo::Excelx.new(StringIO.new(response.body))
+      start = template.sheet(PayrollIntake::UniversalWorkbook::Template::START_SHEET)
+      expect((1..start.last_row).map { |line| start.row(line).first(2) }).to include([ "Overtime mode", "source_reports" ])
+
+      filled_csv = CSV.generate do |csv|
+        csv << PayrollIntake::UniversalWorkbook::Template::COLUMNS
+        csv << [ employee_01.id, "Employee 01", "", "", "80.00", "4.50", "", "", "", "", "", "", "", "", "", "" ]
+      end
+      post "/api/v1/client/payroll_submission_periods/#{ref}/submissions",
+           params: { payroll_workbook: portal_hours_upload(filled_csv, period: semi_period, name: "semimonthly.xlsx"), no_changes: "true", changes: "[]" }
+      expect(response).to have_http_status(:created), response.body
+      expect(response.parsed_body["notices"]).to eq([])
+      submission_id = response.parsed_body.dig("data", "submissions", 0, "id")
+
+      stub_portal_user(Api::V1::Admin::PayrollImportsController, staff, company)
+      post "/api/v1/admin/pay_periods/#{semi_period.id}/preview_import", params: { submission_id: submission_id }, as: :json
+      expect(response).to have_http_status(:ok), response.body
+      expect(response.parsed_body.dig("preview", "matched").sole).to include("regular_hours" => 80.0, "overtime_hours" => 4.5)
+
+      post "/api/v1/admin/pay_periods/#{semi_period.id}/apply_import",
+           params: { import_id: response.parsed_body.fetch("import_id"), portal_source_id: response.parsed_body.dig("portal_source", "selection_id") },
+           as: :json
+      expect(response).to have_http_status(:ok), response.body
+      expect(semi_period.payroll_items.find_by!(employee: employee_01)).to have_attributes(
+        hours_worked: BigDecimal("80"), overtime_hours: BigDecimal("4.5"), import_source: "cornerstone_workbook"
+      )
     end
 
     it "applies staff-approved client extra_hours (6.50h in week 2 @ $20/hr) on top of a portal universal workbook (75 reg / 5 OT + $25 bonus -> 80 reg / 6.5 OT = $1,820 gross)" do
