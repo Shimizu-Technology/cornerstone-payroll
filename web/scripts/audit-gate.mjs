@@ -8,14 +8,14 @@ import { execFileSync } from 'node:child_process'
 
 const EXCEPTIONS = [
   {
-    id: 'GHSA-fc5q-39xc-vjpf',
-    name: 'picomatch',
+    id: 'GHSA-ghv9-86vm-4v8m',
+    name: 'cross-spawn',
     expires: '2027-01-31',
     reason:
-      'picomatch ReDoS (CVE-2026-112366). No patched release exists for any version and the ' +
-      'advisory is disputed, with a withdrawal request filed (micromatch/picomatch#234). Dev-only here ' +
-      '(Vite, Vitest, typescript-eslint), never ships to the browser, and only reads glob ' +
-      'patterns from our own config. Remove once a fixed picomatch ships or the advisory is withdrawn.',
+      'cross-spawn command injection when spawning batch files on Windows. The only fixed release is ' +
+      'the 8.0.0 major (published 2026-11-29), and eslint still requires ^7. Dev-only here (eslint), ' +
+      'never ships to the browser, and our development and CI machines are macOS and Linux. ' +
+      'Remove once eslint accepts a fixed cross-spawn.',
   },
 ]
 
