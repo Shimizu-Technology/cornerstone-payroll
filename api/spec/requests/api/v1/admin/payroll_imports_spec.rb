@@ -335,7 +335,8 @@ RSpec.describe "Api::V1::Admin::PayrollImports", type: :request do
       expect(service).to receive(:apply!).with(
         matched: matched_data,
         force_overwrite: false,
-        tips_paid_out_from_tips: false
+        tips_paid_out_from_tips: false,
+        overwrite_employee_ids: nil
       ).and_return(success: [], skipped: [], errors: [])
       [ included_employee, excluded_employee ].each do |employee|
         create(:payroll_item, pay_period: pay_period, company: company, employee: employee)
@@ -506,7 +507,8 @@ RSpec.describe "Api::V1::Admin::PayrollImports", type: :request do
           }
         ],
         force_overwrite: false,
-        tips_paid_out_from_tips: false
+        tips_paid_out_from_tips: false,
+        overwrite_employee_ids: nil
       ).and_return(success: [], skipped: [], errors: [])
       create(:payroll_item, pay_period: pay_period, company: company, employee: included_employee)
 
@@ -558,7 +560,8 @@ RSpec.describe "Api::V1::Admin::PayrollImports", type: :request do
       expect(service).to receive(:apply!).with(
         matched: import.matched_data.map(&:deep_symbolize_keys),
         force_overwrite: false,
-        tips_paid_out_from_tips: true
+        tips_paid_out_from_tips: true,
+        overwrite_employee_ids: nil
       ).and_return(success: [], skipped: [], errors: [])
       create(:payroll_item, pay_period: pay_period, company: company, employee: included_employee)
       create(:payroll_item, pay_period: pay_period, company: company, employee: excluded_employee)
