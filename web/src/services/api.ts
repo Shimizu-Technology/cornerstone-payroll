@@ -1850,6 +1850,8 @@ export const payPeriodsApi = {
       portal_source_id?: number;
       use_submission_id?: number;
       force_overwrite?: boolean;
+      // The people named beside the replace confirmation; the server replaces only their saved rows.
+      overwrite_employee_ids?: number[];
       confirm_hours_overwrite?: boolean;
       no_tips_or_loans?: boolean;
       wage_rate_choices?: Record<string, number>;

@@ -708,6 +708,20 @@ RSpec.describe PayrollImport::ImportService do
       expect(pay_period.payroll_items.find_by!(employee: employee).tips_paid_out).to eq(0.0)
     end
 
+    it "replaces a hand-entered row only for the people staff confirmed" do
+      allow_any_instance_of(PayrollItem).to receive(:calculate!) { |item| item.save! }
+      confirmed = create(:employee, company: company, employment_type: "hourly", pay_rate: 10.0)
+      other = create(:employee, company: company, employment_type: "hourly", pay_rate: 10.0)
+      [ confirmed, other ].each { |employee| create(:payroll_item, pay_period: pay_period, employee: employee, company: company, hours_worked: 12) }
+      rows = [ confirmed, other ].map { |employee| { employee_id: employee.id, regular_hours: 30, overtime_hours: 0 } }
+
+      result = service.apply!(matched: rows, force_overwrite: true, overwrite_employee_ids: [ confirmed.id ])
+
+      expect(result[:errors].map { |error| error[:employee_id] }).to eq([ other.id ])
+      expect(pay_period.payroll_items.find_by!(employee: confirmed).hours_worked).to eq(30)
+      expect(pay_period.payroll_items.find_by!(employee: other).hours_worked).to eq(12)
+    end
+
     it "clears stale paid-out tip offsets when a re-import no longer marks tips as paid out" do
       employee = create(
         :employee,

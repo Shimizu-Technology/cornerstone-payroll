@@ -809,3 +809,28 @@ it('disables the job and rate selector while a rematch is loading', async () => 
 
   await waitFor(() => expect((screen.getAllByLabelText('Job and rate for Avery Server')[0] as HTMLSelectElement).disabled).toBe(false));
 });
+
+it('asks before replacing a row another import saved and sends only the people it named', async () => {
+  const data = preview([]);
+  data.preview.matched[0].overwrite_required = true;
+  mocks.applyImport.mockResolvedValue({ results: { success: [], errors: [] }, pay_period: {} });
+  open(data);
+  expect(applyButton().disabled).toBe(true);
+  expect(screen.getByText('Apply is off: replacing saved entries is not confirmed.')).toBeTruthy();
+  fireEvent.click(screen.getByLabelText(/Replace existing hours, tips and direct loan deductions with the reviewed source values for Avery Server/));
+  expect(applyButton().disabled).toBe(false);
+  fireEvent.click(applyButton());
+  await waitFor(() => expect(mocks.applyImport).toHaveBeenCalledWith(9, expect.objectContaining({ force_overwrite: true, overwrite_employee_ids: [1] })));
+});
+
+it('shows each row’s tips and whether they go on the check or were already paid out', () => {
+  const paidOut = row({ source_row_id: 2, employee_id: 2, employee_name: 'Blake Runner', pdf_employee_name: 'Runner, Blake', total_tips: 30, tips_already_paid: true });
+  const data = preview([paidOut]);
+  data.preview.matched[0] = { ...data.preview.matched[0], total_tips: 45.5, tips_already_paid: false };
+  open(data);
+  // The phone cards and the desktop table both render in jsdom.
+  expect(screen.getAllByText('$45.50').length).toBeGreaterThan(0);
+  expect(screen.getAllByText('Paid in check').length).toBeGreaterThan(0);
+  expect(screen.getAllByText('$30.00').length).toBeGreaterThan(0);
+  expect(screen.getAllByText('Already paid out').length).toBeGreaterThan(0);
+});
