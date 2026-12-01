@@ -188,6 +188,8 @@ Paths in this table are relative to `api/app/controllers/`. The base callbacks c
 | `api/v1/admin/employee_wage_rates_controller.rb` | `company` via base scope. |
 | `api/v1/admin/employee_work_profiles_controller.rb` | `company` via base scope. |
 | `api/v1/admin/employees_controller.rb` | `company` via base scope. |
+| `api/v1/admin/employee_w4_paper_entries_controller.rb` | `company` via base scope. |
+| `api/v1/admin/w4_exempt_renewals_controller.rb` | `company` via base scope. |
 | `api/v1/admin/expense_payments_controller.rb` | `system` via admin finance scope. |
 | `api/v1/admin/expense_vendors_controller.rb` | `system` via admin finance scope. |
 | `api/v1/admin/expenses_controller.rb` | `system` via admin finance scope. |
@@ -321,6 +323,7 @@ Paths are relative to `api/app/jobs/`. The scope covers Active Job deserializati
 | `invoice_recurrence_dispatch_job.rb` | `exempt_tables_only`. |
 | `invoice_send_dispatch_job.rb` | `exempt_tables_only`. |
 | `invoice_send_job.rb` | `exempt_tables_only`. |
+| `lapse_expired_w4_exemptions_job.rb` | `system` for active `hr.w4_digital` switch discovery, then `company` per active company. |
 | `migration_rehearsal/clone_job.rb` | `system` for batch, clone or dispatch work. |
 | `ocr_process_job.rb` | `system` for the queued ID, existing `company` when called inline in a tenant scope. |
 | `portal_notification_dispatch_job.rb` | `system` for batch, clone or dispatch work. |
@@ -347,6 +350,7 @@ Paths are relative to `api/app/jobs/`. The scope covers Active Job deserializati
 | `expire_practice_portal_access` | `ExpirePracticePortalAccessJob` | `system` |
 | `retry_portal_upload_cleanups` | `PortalUploadCleanupJob` | `system` |
 | `sync_effective_compensation` | `SyncEffectiveCompensationJob` | `system` |
+| `lapse_expired_w4_exemptions` | `LapseExpiredW4ExemptionsJob` | `system` for switch discovery, then `company` per active company |
 | `send_payroll_reminders` | `SendPayrollRemindersJob` | `system` |
 | `send_credential_expiry_reminders` | `SendCredentialExpiryRemindersJob` | `system` for switch discovery, then `company` per active company |
 | `refresh_tax_work_hours` | `TaxWorkHoursNightlyRefreshJob` | `exempt_tables_only` |

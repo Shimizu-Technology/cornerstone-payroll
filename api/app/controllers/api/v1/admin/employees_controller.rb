@@ -78,10 +78,14 @@ module Api
 
         # POST /api/v1/admin/employees
         def create
-          attributes, w4_attributes, w4_reason, election_received = split_w4_attributes(employee_params)
+          attributes, w4_attributes, w4_reason, election_received, paper_entry = split_w4_attributes(employee_params)
           validate_legacy_recurring_components!(nil, attributes)
           attributes[:pay_frequency] = current_company.pay_frequency unless attributes.key?(:pay_frequency)
-          @employee = Employee.new(attributes.merge(w4_attributes).merge(company_id: current_company_id))
+          digital_w4_paper = attributes[:employment_type].to_s != "contractor" &&
+            ModuleSwitch.on?(current_company, W4PaperEntryService::KEY) &&
+            paper_entry_requested?(paper_entry)
+          initial_attrs = digital_w4_paper ? attributes : attributes.merge(w4_attributes)
+          @employee = Employee.new(initial_attrs.merge(company_id: current_company_id))
           require_ssn_confirmation!(@employee)
 
           Employee.transaction do
@@ -107,13 +111,24 @@ module Api
                 wage_rates: initial_wage_rates.fetch(:wage_rates).map(&:to_h)
               ).call!
             end
-            EmployeeW4ElectionChangeService.new(
-              employee: @employee,
-              attributes: EmployeeW4Election::PROFILE_ATTRIBUTES.index_with { |attribute| @employee.public_send(attribute) },
-              actor: current_user,
-              source: "employee_creation",
-              reason: w4_reason, election_received: election_received
-            ).call!
+            if digital_w4_paper && @employee.w2_employee?
+              ModuleSwitch.with_open!(current_company, W4PaperEntryService::KEY) do
+                W4PaperEntryService.new(
+                  employee: @employee,
+                  attributes: w4_attributes.merge(paper_entry),
+                  actor: current_user,
+                  reason: w4_reason
+                ).call!
+              end
+            else
+              EmployeeW4ElectionChangeService.new(
+                employee: @employee,
+                attributes: EmployeeW4Election::PROFILE_ATTRIBUTES.index_with { |attribute| @employee.public_send(attribute) },
+                actor: current_user,
+                source: "employee_creation",
+                reason: w4_reason, election_received: election_received
+              ).call!
+            end
             EmployeeDocumentReadiness.seed_new_hire!(employee: @employee, actor: current_user)
           end
 
@@ -143,6 +158,10 @@ module Api
           }, status: :unprocessable_entity
         rescue EmployeeCompensationChangeService::Error => e
           render_compensation_change_error(e)
+        rescue W4PaperEntryService::Error => e
+          render json: { error: "Validation failed", details: { e.field => [ e.message ] } }, status: :unprocessable_entity
+        rescue ModuleSwitch::Off => e
+          render json: { error: e.message, code: "module_switched_off" }, status: :not_found
         rescue EmployeeW4ElectionChangeService::Error => e
           render json: { error: "Validation failed", details: { w4_effective_on: [ e.message ] } }, status: :unprocessable_entity
         rescue LegacyRecurringComponentGuard::Error => e
@@ -167,7 +186,7 @@ module Api
 
         # PATCH /api/v1/admin/employees/:id
         def update
-          attributes, w4_attributes, w4_reason, election_received = split_w4_attributes(employee_params)
+          attributes, w4_attributes, w4_reason, election_received, paper_entry = split_w4_attributes(employee_params)
           compensation = compensation_change_params
           validate_legacy_recurring_components!(@employee, attributes)
           require_ssn_confirmation!(@employee) if params.dig(:employee, :ssn).present? && params.dig(:employee, :ssn).to_s.gsub(/\D/, "") != @employee.ssn_digits
@@ -192,12 +211,19 @@ module Api
             requested_pay_rate = attributes.key?(:pay_rate) ? attributes.delete(:pay_rate) : EmployeeCompensationChangeService::UNCHANGED
             basis = attributes.extract!(*EmployeeCompensationChangeService::BASIS_ATTRIBUTES.map(&:to_sym))
             apply_contact_changes!(attributes, creation: false)
-            @employee.assign_attributes(attributes.merge(w4_attributes))
-            deferring_intake_election = @employee.intake_exception.present? && @employee.w4_effective_on.blank?
-            if @employee.w2_employee? && w4_attributes.present? && w4_attributes[:w4_effective_on].blank? &&
-                !deferring_intake_election && @employee.employee_w4_elections.none?
-              @employee.errors.add(:w4_effective_on, "Enter an effective date for the first W-4 election.")
-              raise ActiveRecord::RecordInvalid, @employee
+            digital_w4_on = ModuleSwitch.on?(current_company, W4PaperEntryService::KEY)
+            use_digital_paper = digital_w4_on && @employee.w2_employee? &&
+              (paper_entry_requested?(paper_entry) || w4_profile_attributes_changed?(@employee, w4_attributes))
+            if digital_w4_on
+              @employee.assign_attributes(attributes)
+            else
+              @employee.assign_attributes(attributes.merge(w4_attributes))
+              deferring_intake_election = @employee.intake_exception.present? && @employee.w4_effective_on.blank?
+              if @employee.w2_employee? && w4_attributes.present? && w4_attributes[:w4_effective_on].blank? &&
+                  !deferring_intake_election && @employee.employee_w4_elections.none?
+                @employee.errors.add(:w4_effective_on, "Enter an effective date for the first W-4 election.")
+                raise ActiveRecord::RecordInvalid, @employee
+              end
             end
             @employee.save!
             EmployeeChangeRequest.supersede_pending_address!(employee: @employee, actor: current_user, changed_fields: @employee.saved_changes.keys)
@@ -225,13 +251,25 @@ module Api
               wage_rate_edits: compensation[:wage_rate_edits],
               replace_missing_wage_rates: !compensation[:wage_rates].nil?
             ).call!
-            EmployeeW4ElectionChangeService.new(
-              employee: @employee,
-              attributes: w4_attributes,
-              actor: current_user,
-              source: "staff",
-              reason: w4_reason, election_received: election_received
-            ).call!
+            if use_digital_paper
+              ModuleSwitch.with_open!(current_company, W4PaperEntryService::KEY) do
+                W4PaperEntryService.new(
+                  employee: @employee,
+                  attributes: w4_attributes.merge(paper_entry),
+                  actor: current_user,
+                  reason: w4_reason,
+                  corrects_election_id: paper_entry[:w4_corrects_election_id]
+                ).call!
+              end
+            elsif !digital_w4_on && (@employee.employee_w4_elections.none? || w4_profile_attributes_changed?(@employee, w4_attributes) || election_received)
+              EmployeeW4ElectionChangeService.new(
+                employee: @employee,
+                attributes: w4_attributes,
+                actor: current_user,
+                source: "staff",
+                reason: w4_reason, election_received: election_received
+              ).call!
+            end
           end
 
           contact_context = EmployeeContactValidator.contact_details_context(company: current_company)
@@ -273,6 +311,10 @@ module Api
             error: "Validation failed",
             details: e.record.errors.messages
           }, status: :unprocessable_entity
+        rescue W4PaperEntryService::Error => e
+          render json: { error: "Validation failed", details: { e.field => [ e.message ] } }, status: :unprocessable_entity
+        rescue ModuleSwitch::Off => e
+          render json: { error: e.message, code: "module_switched_off" }, status: :not_found
         rescue EmployeeW4ElectionChangeService::Error => e
           render json: { error: "Validation failed", details: { w4_change_reason: [ e.message ] } }, status: :unprocessable_entity
         rescue EmployeeCompensationChangeService::Error => e
@@ -510,6 +552,14 @@ module Api
             :w4_effective_on,
             :w4_change_reason,
             :w4_election_received,
+            :w4_paper_entry,
+            :received_on,
+            :withholding_exempt,
+            :exempt_tax_year,
+            :nonresident_alien,
+            :w4_original_holder,
+            :w4_original_location,
+            :w4_corrects_election_id,
             :retirement_rate,
             :roth_retirement_rate,
             :employer_retirement_match_rate,
@@ -606,8 +656,43 @@ module Api
           attributes = permitted.to_h.symbolize_keys
           reason = attributes.delete(:w4_change_reason)
           election_received = attributes.delete(:w4_election_received)
+          paper_entry = attributes.extract!(
+            :w4_paper_entry,
+            :received_on,
+            :withholding_exempt,
+            :exempt_tax_year,
+            :nonresident_alien,
+            :w4_original_holder,
+            :w4_original_location,
+            :w4_corrects_election_id
+          )
           w4_attributes = attributes.extract!(*EmployeeW4Election::PROFILE_ATTRIBUTES)
-          [ attributes, w4_attributes, reason, election_received ]
+          [ attributes, w4_attributes, reason, election_received, paper_entry ]
+        end
+
+        def paper_entry_requested?(paper_entry)
+          ActiveModel::Type::Boolean.new.cast(paper_entry[:w4_paper_entry]) == true ||
+            paper_entry.slice(:received_on, :w4_original_holder, :w4_original_location, :w4_corrects_election_id).values.any?(&:present?) ||
+            ActiveModel::Type::Boolean.new.cast(paper_entry[:withholding_exempt]) == true ||
+            ActiveModel::Type::Boolean.new.cast(paper_entry[:nonresident_alien]) == true
+        end
+
+        def w4_profile_attributes_changed?(employee, w4_attributes)
+          return false if w4_attributes.empty?
+
+          prior = employee.employee_w4_elections.recent_first.first
+          baseline = prior&.profile_attributes ||
+            EmployeeW4Election::PROFILE_ATTRIBUTES.index_with { |attribute| employee.public_send(attribute) }
+          merged = baseline.merge(w4_attributes)
+          candidate = EmployeeW4Election.new(
+            merged.slice(*EmployeeW4Election::SNAPSHOT_ATTRIBUTES).merge(effective_on: merged[:w4_effective_on])
+          )
+          existing = EmployeeW4Election.new(
+            baseline.slice(*EmployeeW4Election::SNAPSHOT_ATTRIBUTES).merge(effective_on: baseline[:w4_effective_on])
+          )
+          (EmployeeW4Election::SNAPSHOT_ATTRIBUTES + [ :effective_on ]).any? do |attribute|
+            candidate.public_send(attribute) != existing.public_send(attribute)
+          end
         end
 
         def classification_transition_params
@@ -858,6 +943,10 @@ module Api
             data["upcoming_w4_election"] = serialize_w4_election(
               elections.select { |election| election.effective_on > PayrollBusinessClock.today }.min_by { |election| [ election.effective_on, election.id ] }
             )
+            if ModuleSwitch.on?(employee.company, W4PaperEntryService::KEY)
+              data["w4_digital_enabled"] = true
+              data["w4_editions"] = W4PaperEntryService.editions_payload
+            end
           end
 
           if include_retirement_history

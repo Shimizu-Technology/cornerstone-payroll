@@ -121,6 +121,8 @@ function exemptStatusLabel(election: W4SummaryElection): string {
       return `Exempt (${election.exempt_claim.exempt_year}) · Renewal overdue (due ${formatDate(election.exempt_claim.renewal_due_on || '')})`;
     case 'renewal_required':
       return `Exempt (${election.exempt_claim.exempt_year}) · Paper renewal due ${formatDate(election.exempt_claim.renewal_due_on || '')}`;
+    case 'lapsed':
+      return `Exempt (${election.exempt_claim.exempt_year}) · Lapsed to Single after deadline`;
     case 'renewed':
       return `Exempt (${election.exempt_claim.exempt_year}) · Followed by newer W-4`;
     case 'superseded':
@@ -335,7 +337,7 @@ export function EmployeeW4SummaryPanel({
                     <p className="font-semibold">
                       {summary.exempt_renewal.status === 'possible_exempt'
                         ? 'Possible exempt status — confirm on paper Form W-4'
-                        : `${summary.exempt_renewal.renewal_year} exempt-status renewal ${summary.exempt_renewal.status === 'overdue' ? 'overdue' : 'required'} · Due ${summary.exempt_renewal.renewal_due_on ? formatDate(summary.exempt_renewal.renewal_due_on) : 'Feb 15, 2027'}`}
+                        : `${summary.exempt_renewal.renewal_year} exempt-status renewal ${summary.exempt_renewal.status === 'overdue' ? 'overdue' : 'required'} · Due ${summary.exempt_renewal.renewal_due_on ? formatDate(summary.exempt_renewal.renewal_due_on) : 'Feb 16, 2027'}`}
                     </p>
                     <p className="text-sm">{summary.exempt_renewal.notice}</p>
                   </div>
@@ -364,7 +366,10 @@ export function EmployeeW4SummaryPanel({
                           Form W-4 ({effective.w4_form_version}) · Effective {formatDate(effective.effective_on)}
                           {effective.w4_signed_on
                             ? ` · Signed ${formatDate(effective.w4_signed_on)}${effective.signed_by_label ? ` (${effective.signed_by_label})` : ''}`
-                            : ' · Signed date not recorded'}
+                            : effective.source === 'system_exempt_lapse'
+                              ? ' · Automatic lapse'
+                              : ' · Signed date not recorded'}
+                          {effective.received_on ? ` · Received ${formatDate(effective.received_on)}` : ''}
                         </p>
                       </>
                     ) : (
@@ -381,6 +386,12 @@ export function EmployeeW4SummaryPanel({
                       ) : effective.used_by_payroll ? (
                         <Badge variant="success">Used by payroll</Badge>
                       ) : null}
+                      {effective.withholding_exempt && (
+                        <Badge variant="warning">Exempt ({effective.exempt_tax_year ?? effective.w4_form_version})</Badge>
+                      )}
+                      {effective.nonresident_alien && (
+                        <Badge variant="warning">Nonresident alien</Badge>
+                      )}
                       <Badge variant={effective.source === 'default_withholding' ? 'warning' : 'success'}>
                         {effective.source_label}
                       </Badge>
@@ -732,7 +743,7 @@ function PrintableW4Dialog({
               <p className="font-bold">
                 {summary.exempt_renewal.status === 'possible_exempt'
                   ? 'Possible Exempt Status — Confirm on Paper Form W-4'
-                  : `${summary.exempt_renewal.renewal_year} Exempt-Status Renewal Flag · Due ${summary.exempt_renewal.renewal_due_on ? formatDate(summary.exempt_renewal.renewal_due_on) : 'Feb 15, 2027'}`}
+                  : `${summary.exempt_renewal.renewal_year} Exempt-Status Renewal Flag · Due ${summary.exempt_renewal.renewal_due_on ? formatDate(summary.exempt_renewal.renewal_due_on) : 'Feb 16, 2027'}`}
               </p>
               <p className="mt-1 text-xs leading-5">{summary.exempt_renewal.notice}</p>
             </section>

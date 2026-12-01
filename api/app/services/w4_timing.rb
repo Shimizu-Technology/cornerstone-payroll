@@ -265,9 +265,10 @@ class W4Timing
         entry = catalog.next_scheduled_entry(on_or_after: reference)
         unless entry&.pay_date
           gap_start = reference
-          manual = CompanyPaySchedule.for_date(company.id, gap_start).present?
+          schedule = CompanyPaySchedule.for_date(company.id, gap_start)
+          unpredictable = schedule.present? && (entry.present? || !predictable_schedule?(schedule))
           reference = company.company_pay_schedules.where("effective_on > ?", reference).minimum(:effective_on)
-          if manual && (reference || horizon) + CompanyPaySchedule::MAX_PAY_DATE_OFFSET_DAYS >= received_on
+          if unpredictable && (reference || horizon) + CompanyPaySchedule::MAX_PAY_DATE_OFFSET_DAYS >= received_on
             gap_from = [ gap_start, received_on ].max
             break
           end
@@ -303,6 +304,10 @@ class W4Timing
 
   def next_created_target(effective_on)
     Target.new(pay_date: nil, runs: [], effective_on: effective_on)
+  end
+
+  def predictable_schedule?(schedule)
+    catalog.derivable?(schedule) && !schedule.manual_dates?
   end
 
   def business_day?(date)

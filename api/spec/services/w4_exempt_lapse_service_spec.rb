@@ -1,0 +1,202 @@
+# frozen_string_literal: true
+
+require "rails_helper"
+
+RSpec.describe W4ExemptLapseService do
+  include ActiveSupport::Testing::TimeHelpers
+
+  let(:organization) { create(:organization) }
+  let(:company) { create(:company, organization: organization, name: "Harbor Synthetic Co") }
+  let(:admin) { create(:user, organization: organization, company: company, role: "org_admin") }
+  let(:employee) { create(:employee, company: company, first_name: "Jordan", last_name: "Synthetic", hire_date: Date.new(2026, 1, 5)) }
+
+  def enable_w4_digital!(target_company)
+    ModuleSwitch.turn_on!(target_company, "hr.w4_summary", actor: admin, expected_id: nil)
+    ModuleSwitch.turn_on!(
+      target_company,
+      "hr.w4_digital",
+      actor: admin,
+      expected_id: nil,
+      checks: { "staff_script" => "Walkthrough passed" },
+      session_claims: { "sub" => "user_admin", "iat" => Time.current.to_i, "fva" => [ 0, 1 ], "two_factor_enabled" => true }
+    )
+  end
+
+  def create_exempt_2026!(target_employee = employee)
+    target_employee.employee_w4_elections.create!(
+      company: target_employee.company,
+      effective_on: Date.new(2026, 1, 15),
+      filing_status: "single",
+      w4_form_version: 2026,
+      w4_signed_on: Date.new(2026, 1, 10),
+      received_on: Date.new(2026, 1, 10),
+      receipt_method: "paper",
+      withholding_exempt: true,
+      exempt_tax_year: 2026,
+      nonresident_alien: false,
+      w4_source_reference: "Cornerstone file: Binder A",
+      source: "paper",
+      reason: "2026 paper exempt W-4",
+      created_by: admin
+    )
+  end
+
+  it "does not lapse on the deadline date (Feb 16, 2027) and lapses the day after (Feb 17, 2027)" do
+    enable_w4_digital!(company)
+    create_exempt_2026!
+
+    on_deadline = described_class.run_for_company!(company.id, as_of: Date.new(2027, 2, 16))
+    expect(on_deadline.lapsed_employee_ids).to be_empty
+    expect(employee.employee_w4_elections.where(source: "system_exempt_lapse")).to be_empty
+
+    after_deadline = described_class.run_for_company!(company.id, as_of: Date.new(2027, 2, 17))
+    expect(after_deadline.lapsed_employee_ids).to eq([ employee.id ])
+
+    lapse = employee.employee_w4_elections.find_by!(source: "system_exempt_lapse")
+    expect(lapse).to have_attributes(
+      effective_on: Date.new(2027, 2, 17),
+      filing_status: "single",
+      allowances: 0,
+      additional_withholding: 0,
+      w4_dependent_credit: 0,
+      w4_step2_multiple_jobs: false,
+      w4_step4a_other_income: 0,
+      w4_step4b_deductions: 0,
+      withholding_exempt: false,
+      exempt_tax_year: nil,
+      nonresident_alien: false,
+      w4_signed_on: nil,
+      w4_source_reference: nil,
+      receipt_method: "system"
+    )
+    expect(AuditLog.where(company_id: company.id, action: "employee_w4#exempt_lapsed", record_id: lapse.id)).to exist
+  end
+
+  it "is idempotent across repeated runs and enforces one lapse per employee per year in the database" do
+    enable_w4_digital!(company)
+    create_exempt_2026!
+
+    first = described_class.run_for_company!(company.id, as_of: Date.new(2027, 2, 17))
+    second = described_class.run_for_company!(company.id, as_of: Date.new(2027, 2, 18))
+
+    expect(first.lapsed_employee_ids).to eq([ employee.id ])
+    expect(second.lapsed_employee_ids).to be_empty
+    expect(employee.employee_w4_elections.where(source: "system_exempt_lapse").count).to eq(1)
+
+    expect {
+      employee.employee_w4_elections.create!(
+        company: company,
+        effective_on: Date.new(2027, 2, 20),
+        filing_status: "single",
+        w4_form_version: 2026,
+        source: "system_exempt_lapse",
+        receipt_method: "system",
+        reason: "Duplicate lapse attempt"
+      )
+    }.to raise_error(ActiveRecord::RecordNotUnique)
+  end
+
+  it "still lapses when a non-exempt replacement takes effect after the deadline, preserving the later replacement" do
+    enable_w4_digital!(company)
+    create_exempt_2026!
+    later_replacement = employee.employee_w4_elections.create!(
+      company: company,
+      effective_on: Date.new(2027, 3, 1),
+      filing_status: "married",
+      w4_form_version: 2026,
+      w4_signed_on: Date.new(2027, 2, 10),
+      received_on: Date.new(2027, 2, 10),
+      receipt_method: "paper",
+      withholding_exempt: false,
+      w4_source_reference: "Client office: HR folder",
+      source: "paper",
+      reason: "Replacement effective March 1",
+      created_by: admin
+    )
+
+    result = described_class.run_for_company!(company.id, as_of: Date.new(2027, 2, 17))
+    expect(result.lapsed_employee_ids).to eq([ employee.id ])
+
+    lapse = employee.employee_w4_elections.find_by!(source: "system_exempt_lapse")
+    expect(employee.w4_election_on(Date.new(2027, 2, 16))).to have_attributes(withholding_exempt: true)
+    expect(employee.w4_election_on(Date.new(2027, 2, 17))).to eq(lapse)
+    expect(employee.w4_election_on(Date.new(2027, 2, 28))).to eq(lapse)
+    expect(employee.w4_election_on(Date.new(2027, 3, 1))).to eq(later_replacement)
+  end
+
+  it "does not lapse when a renewal takes effect on or before deadline + 1" do
+    enable_w4_digital!(company)
+    create_exempt_2026!
+    employee.employee_w4_elections.create!(
+      company: company,
+      effective_on: Date.new(2027, 2, 17),
+      filing_status: "single",
+      w4_form_version: 2027,
+      w4_signed_on: Date.new(2027, 2, 10),
+      received_on: Date.new(2027, 2, 10),
+      receipt_method: "paper",
+      withholding_exempt: true,
+      exempt_tax_year: 2027,
+      w4_source_reference: "Client office: HR folder",
+      source: "paper",
+      reason: "2027 exempt renewal",
+      created_by: admin
+    )
+
+    result = described_class.run_for_company!(company.id, as_of: Date.new(2027, 2, 17))
+    expect(result.lapsed_employee_ids).to be_empty
+    expect(employee.employee_w4_elections.where(source: "system_exempt_lapse")).to be_empty
+  end
+
+  it "skips an employee when the pending exempt renewal hook returns true (W4-3 hook)" do
+    enable_w4_digital!(company)
+    create_exempt_2026!
+
+    checker = ->(employee:, exempt_year:, deadline:) do
+      employee.id == self.employee.id && exempt_year == 2026 && deadline == Date.new(2027, 2, 16)
+    end
+
+    result = described_class.run_for_company!(
+      company.id,
+      as_of: Date.new(2027, 2, 17),
+      pending_renewal_checker: checker
+    )
+    expect(result.lapsed_employee_ids).to be_empty
+    expect(result.skipped_pending_employee_ids).to eq([ employee.id ])
+    expect(employee.employee_w4_elections.where(source: "system_exempt_lapse")).to be_empty
+  end
+
+  it "does nothing when hr.w4_digital is turned off" do
+    create_exempt_2026!
+
+    result = described_class.run_for_company!(company.id, as_of: Date.new(2027, 2, 17))
+    expect(result.lapsed_employee_ids).to be_empty
+    expect(employee.employee_w4_elections.where(source: "system_exempt_lapse")).to be_empty
+  end
+
+  describe LapseExpiredW4ExemptionsJob do
+    it "runs only for companies with hr.w4_digital enabled and uses RLS-safe per-company scoping" do
+      other_company = create(:company, organization: organization, name: "Switch Off Synthetic Co")
+      other_employee = create(:employee, company: other_company, first_name: "Morgan", last_name: "Synthetic", hire_date: Date.new(2026, 1, 5))
+
+      enable_w4_digital!(company)
+      create_exempt_2026!(employee)
+      create_exempt_2026!(other_employee)
+
+      described_class.perform_now("2027-02-17")
+
+      expect(employee.employee_w4_elections.where(source: "system_exempt_lapse").count).to eq(1)
+      expect(other_employee.employee_w4_elections.where(source: "system_exempt_lapse")).to be_empty
+    end
+
+    it "is scheduled daily at 00:15 Guam time in Solid Queue recurring.yml" do
+      recurring = YAML.safe_load_file(Rails.root.join("config/recurring.yml"))
+      entry = recurring.dig("production", "lapse_expired_w4_exemptions")
+
+      expect(entry).to include(
+        "class" => "LapseExpiredW4ExemptionsJob",
+        "schedule" => "15 0 * * * Pacific/Guam"
+      )
+    end
+  end
+end

@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_12_02_120000) do
+ActiveRecord::Schema[8.1].define(version: 2026_12_02_130000) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "btree_gist"
   enable_extension "pg_catalog.plpgsql"
@@ -2014,6 +2014,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_02_120000) do
     t.boolean "withholding_exempt", default: false, null: false
     t.integer "exempt_tax_year"
     t.boolean "nonresident_alien", default: false, null: false
+    t.index "employee_id, (EXTRACT(year FROM effective_on))::integer", name: "idx_employee_w4_elections_one_lapse_per_year", unique: true, where: "((source)::text = 'system_exempt_lapse'::text)"
     t.index [ "company_id", "effective_on" ], name: "idx_employee_w4_elections_company_effective"
     t.index [ "company_id" ], name: "index_employee_w4_elections_on_company_id"
     t.index [ "created_by_id" ], name: "index_employee_w4_elections_on_created_by_id"

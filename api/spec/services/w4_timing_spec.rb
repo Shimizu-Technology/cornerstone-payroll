@@ -260,6 +260,19 @@ RSpec.describe W4Timing do
       expect(timing.default_target).to have_attributes(pay_date: manual.pay_date)
     end
 
+    it "keeps scanning past a short predictable schedule version with no complete period (issue #736)" do
+      create(:company_pay_schedule, company: company, confirmed_by: actor,
+        effective_on: Date.new(2027, 1, 10), ends_on: Date.new(2027, 1, 15))
+      create(:company_pay_schedule, company: company, confirmed_by: actor,
+        effective_on: Date.new(2027, 2, 1))
+      timing = timing("2027-01-12")
+
+      expect(timing.due_on).to eq(Date.new(2027, 2, 11))
+      expect(timing).to be_predictable
+      expect(timing.apply_by).to have_attributes(pay_date: Date.new(2027, 2, 20))
+      expect(timing.default_target).to have_attributes(pay_date: Date.new(2027, 2, 20), effective_on: Date.new(2027, 1, 12))
+    end
+
     it "falls back to saved runs when the schedule can't be predicted" do
       run!("2026-11-01", "2026-11-30", "2026-12-05", status: "committed")
       timing = timing("2026-12-03", today: "2026-12-24")

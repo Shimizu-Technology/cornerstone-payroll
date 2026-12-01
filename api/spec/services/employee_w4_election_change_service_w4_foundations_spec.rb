@@ -41,11 +41,22 @@ RSpec.describe EmployeeW4ElectionChangeService, "election-only attributes and ev
     expect(Employee.column_names).not_to include("withholding_exempt", "exempt_tax_year", "nonresident_alien")
   end
 
-  it "carries the exempt claim forward from the prior election, and receipt evidence alone appends nothing" do
+  it "does not carry an exempt claim forward on a new employee-furnished W-4, and receipt evidence alone appends nothing" do
     exempt = change!(profile(w4_effective_on: "2026-02-01", withholding_exempt: true, exempt_tax_year: 2026))
-    expect(change!(profile, source: "staff")).to eq(exempt)
-    expect(change!(profile.merge(received_on: "2026-02-03", receipt_method: "paper"))).to eq(exempt)
+    expect(change!(profile(w4_effective_on: "2026-02-01", withholding_exempt: true, exempt_tax_year: 2026,
+      received_on: "2026-02-03", receipt_method: "paper"), source: "paper")).to eq(exempt)
     expect(employee.employee_w4_elections.count).to eq(2)
+
+    replacement = change!(profile(w4_effective_on: "2026-03-01", filing_status: "married"),
+      source: "client_direct", reason: "Client replaced exempt W-4 with Married")
+    expect(replacement).to have_attributes(
+      filing_status: "married",
+      withholding_exempt: false,
+      exempt_tax_year: nil,
+      nonresident_alien: false,
+      source: "client_direct"
+    )
+    expect(employee.employee_w4_elections.count).to eq(3)
   end
 
   it "refuses an exempt claim alongside other entries with a validation error" do

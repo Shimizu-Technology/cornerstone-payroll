@@ -15,6 +15,7 @@ export type W4RenewalStatus =
   | 'renewal_required'
   | 'overdue'
   | 'renewed'
+  | 'lapsed'
   | 'superseded'
   | 'possible_exempt';
 
@@ -26,6 +27,7 @@ export interface W4CompletenessHint {
 
 export interface W4ElectionExemptClaim {
   claimed: boolean;
+  recorded_exempt_flag?: boolean;
   exempt_year: number | null;
   renewal_year: number | null;
   renewal_due_on: string | null;
@@ -70,6 +72,11 @@ export interface W4SummaryElection {
   filing_status: FilingStatus;
   w4_form_version: number;
   w4_signed_on: string | null;
+  received_on?: string | null;
+  receipt_method?: string | null;
+  withholding_exempt?: boolean;
+  exempt_tax_year?: number | null;
+  nonresident_alien?: boolean;
   signed_by_label?: string | null;
   w4_step2_multiple_jobs: boolean;
   w4_dependent_credit: number;

@@ -94,6 +94,8 @@ class StaffRolePolicy
     "api/v1/admin/time_tracking_source_health" => :payroll_operations,
     "api/v1/admin/employee_hours_evidence" => :payroll_operations,
     "api/v1/admin/employee_w4_summaries" => :payroll_operations,
+    "api/v1/admin/employee_w4_paper_entries" => :payroll_operations,
+    "api/v1/admin/w4_exempt_renewals" => :payroll_operations,
     "api/v1/admin/employee_notes" => :payroll_operations,
     "api/v1/admin/employee_readiness_overrides" => :override_employee_readiness,
     "api/v1/admin/organizations" => :manage_platform,

@@ -27,6 +27,7 @@ module Api
         end
         descriptor_audience = current_user.staff_member? ? :staff : :client
         @w4_summary_company_ids = w4_summary_enabled_company_ids(companies)
+        @w4_digital_company_ids = w4_digital_enabled_company_ids(companies)
 
         render json: {
           companies: companies.map do |company|
@@ -106,6 +107,7 @@ module Api
         summary[:client_managed_employee_lifecycle] = true if @active_employee_lifecycle_company_ids&.include?(company.id)
         summary[:staff_employee_lifecycle_available] = true if @staff_employee_lifecycle_company_ids&.include?(company.id)
         summary[:w4_summary_enabled] = true if @w4_summary_company_ids&.include?(company.id)
+        summary[:w4_digital_enabled] = true if @w4_digital_company_ids&.include?(company.id)
         if @active_employee_lifecycle_company_ids
           if preloaded_profile&.client_portal_enabled? && preloaded_profile.lifecycle_mode_activation_failed_at.present? &&
               preloaded_profile.lifecycle_mode_activated_at.nil? && preloaded_profile.option_value("client_portal.employee_lifecycle_mode") == "client_managed"
@@ -163,6 +165,16 @@ module Api
         else
           Set.new
         end
+      end
+
+      def w4_digital_enabled_company_ids(companies)
+        return Set.new if current_user.client? || Current.view_as_grant
+        return Set.new unless StaffRolePolicy.allowed?(current_user, :payroll_operations)
+
+        eligible_ids = companies.reject(&:practice_copy?).map(&:id)
+        return Set.new if eligible_ids.empty?
+
+        CompanyModuleSwitch.open.where(company_id: eligible_ids, key: W4PaperEntryService::KEY).distinct.pluck(:company_id).to_set
       end
     end
   end

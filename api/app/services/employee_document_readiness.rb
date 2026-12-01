@@ -75,7 +75,10 @@ class EmployeeDocumentReadiness
     if stale_withholding.any?
       raise BlockedError, "Recalculate payroll after confirming or changing withholding setup for: #{stale_withholding.map(&:employee_full_name).join(', ')}."
     end
-    expired_exemptions = w2_items.select { |item| expired_exemption?(item.employee.w4_election_on(pay_period.pay_date), pay_period) }
+    expired_exemptions = w2_items.select do |item|
+      !replays_original_w4?(item, pay_period) &&
+        expired_exemption?(item.employee.w4_election_on(pay_period.pay_date), pay_period)
+    end
     if expired_exemptions.any?
       raise BlockedError, "Exempt withholding ended after the renewal deadline for: #{expired_exemptions.map(&:employee_full_name).join(', ')}. " \
         "Record their new W-4 or the lapse to Single, then recalculate payroll."

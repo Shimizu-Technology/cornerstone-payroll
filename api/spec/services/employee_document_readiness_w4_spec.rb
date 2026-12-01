@@ -162,6 +162,31 @@ RSpec.describe EmployeeDocumentReadiness, "W-4 approval guards" do
 
       expect { described_class.require_payroll_ready!(run) }.not_to raise_error
     end
+
+    it "allows a verified replay of a pre-deadline exempt paycheck after the deadline, while still blocking a live correction" do
+      exempt = elect!(withholding_exempt: true, exempt_tax_year: 2026)
+      pre_deadline_original = create(:payroll_item, company: company, employee: employee, pay_period: original_period,
+        calculation_context_snapshot: context.deep_merge("employee" => { "withholding_exempt" => true }),
+        tax_rule_snapshot: { "w4" => { "election_id" => exempt.id, "election_source" => exempt.source, "withholding_exempt" => true } })
+      after_deadline = create(:pay_period, :calculated, company: company, start_date: Date.new(2027, 2, 15), end_date: Date.new(2027, 2, 28),
+        pay_date: Date.new(2027, 3, 5))
+      create(:payroll_item, company: company, employee: employee, pay_period: after_deadline,
+        correction_for_payroll_item: pre_deadline_original,
+        calculation_context_snapshot: pre_deadline_original.calculation_context_snapshot,
+        tax_rule_snapshot: { "w4" => { "election_id" => nil, "election_source" => nil, "withholding_exempt" => true } })
+      allow(PayrollReadinessPolicy).to receive(:verified_correction_paycheck?).and_return(true)
+
+      expect { described_class.require_payroll_ready!(after_deadline) }.not_to raise_error
+
+      live_correction_run = create(:pay_period, :calculated, company: company, start_date: Date.new(2027, 2, 15), end_date: Date.new(2027, 2, 28),
+        pay_date: Date.new(2027, 3, 12))
+      create(:payroll_item, company: company, employee: employee, pay_period: live_correction_run,
+        financial_correction_origin_item: pre_deadline_original,
+        tax_rule_snapshot: { "w4" => { "election_id" => exempt.id, "election_source" => exempt.source, "withholding_exempt" => true } })
+
+      expect { described_class.require_payroll_ready!(live_correction_run) }
+        .to raise_error(described_class::BlockedError, /Exempt withholding ended after the renewal deadline for: Sage Synthetic/)
+    end
   end
 
   describe "nonresident alien" do
