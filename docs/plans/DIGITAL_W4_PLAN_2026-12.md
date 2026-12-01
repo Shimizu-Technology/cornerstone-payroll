@@ -243,7 +243,7 @@ The reviewer sees each option as a pay date with its payrolls (name, period, sta
 
 ## 5. Data model
 
-Every new column and table is additive and tenant-keyed. Each table gets RLS policies and a `RLS_CALLER_INVENTORY` entry in the same PR. New tables and columns land after the Dec 9–11 database lockdown.
+Every new column and table is additive and tenant-keyed. Each table gets RLS policies and a `RLS_CALLER_INVENTORY` entry in the same PR. RLS enforcement is already live (Dec 1), so they don't wait for the old Dec 9–11 window.
 
 ### 5.1 `employee_w4_elections` (extend)
 
