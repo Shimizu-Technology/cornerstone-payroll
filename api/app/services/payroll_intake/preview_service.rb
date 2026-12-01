@@ -73,6 +73,7 @@ module PayrollIntake
       end
       raise ArgumentError, "Paste text or upload at least one source file" if pasted_text.blank? && files.empty? && !@carry_forward
 
+      validate_adapter_settings!
       capture_workweek_evidence!
 
       snapshot_files!
@@ -565,6 +566,12 @@ module PayrollIntake
         pay_period: pay_period,
         source_type: source_type
       )
+    end
+
+    def validate_adapter_settings!
+      return unless adapter_class&.instance_methods(false)&.include?(:validate_overtime_setting!)
+
+      adapter_class.new(pay_period: pay_period, company: company).validate_overtime_setting!
     end
 
     def capture_workweek_evidence!

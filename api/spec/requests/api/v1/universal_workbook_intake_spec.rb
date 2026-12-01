@@ -471,9 +471,8 @@ RSpec.describe "Cornerstone universal workbook endpoints (staff + client portal)
       import_id = response.parsed_body.fetch("import_id")
       portal_source_id = response.parsed_body.dig("portal_source", "selection_id")
 
-      # Without the confirmation, with it for someone else, or with it for no one, nothing is saved.
-      # An empty list names no one; only an omitted list covers every row.
-      [ {}, { force_overwrite: true, overwrite_employee_ids: [ employee_02.id ] }, { force_overwrite: true, overwrite_employee_ids: [] } ].each do |confirmation|
+      # Without the confirmation, without the confirmed list, with it for someone else, or with it for no one, nothing is saved.
+      [ {}, { force_overwrite: true }, { force_overwrite: true, overwrite_employee_ids: [ employee_02.id ] }, { force_overwrite: true, overwrite_employee_ids: [] } ].each do |confirmation|
         post "/api/v1/admin/pay_periods/#{pay_period.id}/apply_import",
              params: { import_id: import_id, portal_source_id: portal_source_id, **confirmation }, as: :json
         expect(response).to have_http_status(:unprocessable_entity), response.body
@@ -526,6 +525,78 @@ RSpec.describe "Cornerstone universal workbook endpoints (staff + client portal)
       expect(semi_period.payroll_items.find_by!(employee: employee_01)).to have_attributes(
         hours_worked: BigDecimal("80"), overtime_hours: BigDecimal("4.5"), import_source: "cornerstone_workbook"
       )
+    end
+
+    it "catches a saved weekly_split setting on semimonthly and monthly clients before row validation for both portal uploads and staff preview" do
+      schedules = [
+        [ "semimonthly", Date.new(2026, 7, 1), Date.new(2026, 7, 15), Date.new(2026, 7, 20), Date.new(2026, 7, 14) ],
+        [ "monthly", Date.new(2026, 7, 1), Date.new(2026, 7, 31), Date.new(2026, 8, 5), Date.new(2026, 7, 30) ]
+      ]
+
+      schedules.each do |frequency, start_date, end_date, pay_date, today|
+        company.update!(
+          pay_frequency: frequency,
+          payroll_intake_settings: { "cornerstone_workbook" => { "overtime_mode" => "weekly_split" } }
+        )
+        period = create(:pay_period, company: company, company_workweek: workweek, start_date: start_date,
+          end_date: end_date, pay_date: pay_date, status: "draft")
+        allow(PayrollSubmissions::Catalog).to receive(:today).and_return(today)
+        ref = "#{period.start_date.iso8601}_#{period.end_date.iso8601}"
+
+        filled_csv = CSV.generate do |csv|
+          csv << PayrollIntake::UniversalWorkbook::Template::COLUMNS
+          csv << [ employee_01.id, "Employee 01", "", "", "80.00", "4.50", "", "", "", "", "", "", "", "", "", "" ]
+        end
+        upload = portal_hours_upload(filled_csv, period: period, name: "#{frequency}-weekly-split.xlsx")
+
+        # Client portal upload: one plain-language error telling the client to contact Cornerstone,
+        # never misleading row errors asking for the hidden Week 1/Week 2 columns.
+        expect do
+          post "/api/v1/client/payroll_submission_periods/#{ref}/submissions",
+               params: { payroll_workbook: upload, no_changes: "true", changes: "[]" }
+        end.not_to change(PayrollSubmission, :count)
+        expect(response).to have_http_status(:unprocessable_entity), "#{frequency}: #{response.body}"
+        problems = response.parsed_body.dig("details", "payroll_workbook")
+        expect(problems).to eq([ PayrollSubmissions::WorkbookCheck::OVERTIME_SETTING_UNSUPPORTED ]), frequency
+        expect(problems.join).not_to include("Week 1", "Fix these in your workbook")
+        expect(stored_objects).to be_empty
+
+        # Staff preview: refuses before row validation and tells staff what setting to change.
+        stub_portal_user(Api::V1::Admin::PayrollIntakeImportsController, staff, company)
+        expect do
+          post "/api/v1/admin/pay_periods/#{period.id}/payroll_intake_imports/preview",
+               params: { source_type: "cornerstone_workbook", files: [ portal_upload("#{frequency}.csv", filled_csv, csv_mime) ] }
+        end.not_to change(PayrollIntakeSession, :count)
+        expect(response).to have_http_status(:unprocessable_entity), "#{frequency}: #{response.body}"
+        expect(response.parsed_body["error"]).to include(frequency, "weekly_split", "source_reports")
+        expect(response.parsed_body["error"]).not_to include("Row 2")
+
+        # Direct adapter normalization also catches the incompatible setting before row validation.
+        adapter = PayrollIntake::Adapters::CornerstoneWorkbook.new(pay_period: period, company: company)
+        expect do
+          adapter.normalize(extracted_rows: [ { row_number: 2, employee_id: employee_01.id, regular_hours: "80", overtime_hours: "4.5" } ])
+        end.to raise_error(PayrollIntake::Adapters::CornerstoneWorkbook::IncompatibleOvertimeSettingError, /source_reports/)
+      end
+
+      # An operating profile setting weekly_split for cornerstone_workbook tells staff to update the operating profile.
+      company.update!(pay_frequency: "semimonthly", payroll_intake_settings: {})
+      ClientOperatingProfile.create!(
+        company: company, effective_on: Date.new(2026, 1, 1), version: 1, offering: "payroll_portals",
+        hours_source: "intake_adapter", intake_adapter: "cornerstone_workbook",
+        client_portal_enabled: true, employee_portal_enabled: false,
+        options: { "overtime" => { "mode" => "weekly_split" } }, changed_by: staff, reason: "Synthetic override"
+      )
+      profile_period = create(:pay_period, company: company, company_workweek: workweek,
+        start_date: Date.new(2026, 8, 1), end_date: Date.new(2026, 8, 15), pay_date: Date.new(2026, 8, 20), status: "draft")
+      csv = CSV.generate do |rows|
+        rows << PayrollIntake::UniversalWorkbook::Template::COLUMNS
+        rows << [ employee_01.id, "Employee 01", "", "", "80.00", "2.00", "", "", "", "", "", "", "", "", "", "" ]
+      end
+      stub_portal_user(Api::V1::Admin::PayrollIntakeImportsController, staff, company)
+      post "/api/v1/admin/pay_periods/#{profile_period.id}/payroll_intake_imports/preview",
+           params: { source_type: "cornerstone_workbook", files: [ portal_upload("profile.csv", csv, csv_mime) ] }
+      expect(response).to have_http_status(:unprocessable_entity), response.body
+      expect(response.parsed_body["error"]).to include("operating profile", "source_reports")
     end
 
     it "replaces a row an earlier upload of this workbook saved without asking, as apply does" do
@@ -585,7 +656,7 @@ RSpec.describe "Cornerstone universal workbook endpoints (staff + client portal)
       reviewed = { import_id: import_id, portal_source_id: portal_source_id, confirm_client_changes: true,
                    reviewed_changes: [ { change_index: 0, regular_hours: "2", overtime_hours: "0", preview_token: change.fetch("preview_token"), decision: "apply" } ] }
 
-      [ {}, { force_overwrite: true, overwrite_employee_ids: [ employee_01.id ] } ].each do |confirmation|
+      [ {}, { force_overwrite: true }, { force_overwrite: true, overwrite_employee_ids: [ employee_01.id ] } ].each do |confirmation|
         post "/api/v1/admin/pay_periods/#{pay_period.id}/apply_import", params: reviewed.merge(confirmation), as: :json
         expect(response).to have_http_status(:unprocessable_entity), response.body
         expect(response.parsed_body.dig("details", "row_errors").map { |error| error["employee_id"] }).to eq([ employee_02.id ])
@@ -1136,12 +1207,13 @@ RSpec.describe "Cornerstone universal workbook endpoints (staff + client portal)
       expect(session.reload.status).to eq("previewed")
       expect(import_record.reload.status).to eq("previewed")
 
-      # Retry the exact same review with force_overwrite: true and confirm it applies cleanly
+      # Retry the exact same review with force_overwrite: true and the confirmed employee id
       post "/api/v1/admin/pay_periods/#{pay_period.id}/apply_import",
            params: {
              import_id: import_id,
              portal_source_id: selection_id,
              force_overwrite: true,
+             overwrite_employee_ids: [ employee_02.id ],
              confirm_client_changes: true,
              reviewed_changes: [
                {

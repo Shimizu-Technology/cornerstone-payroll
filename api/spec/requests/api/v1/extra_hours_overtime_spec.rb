@@ -328,6 +328,7 @@ RSpec.describe "Extra hours overtime handling (issue #665)", type: :request do
              import_id: import_id,
              portal_source_id: selection_id,
              force_overwrite: true,
+             overwrite_employee_ids: [ other.id ],
              confirm_client_changes: true,
              reviewed_changes: [ { change_index: 0, regular_hours: "4", overtime_hours: "2.5", preview_token: token, decision: "apply" } ]
            },
@@ -1098,6 +1099,7 @@ RSpec.describe "Extra hours overtime handling (issue #665)", type: :request do
              import_id: import_id,
              portal_source_id: selection_id,
              force_overwrite: true,
+             overwrite_employee_ids: [ manual_worker.id ],
              confirm_client_changes: true,
              reviewed_changes: [
                { change_index: 0, regular_hours: "4", overtime_hours: "0", preview_token: tab_a_token, decision: "apply" }
@@ -1114,6 +1116,7 @@ RSpec.describe "Extra hours overtime handling (issue #665)", type: :request do
              import_id: import_id,
              portal_source_id: selection_id,
              force_overwrite: true,
+             overwrite_employee_ids: [ manual_worker.id ],
              confirm_client_changes: true,
              reviewed_changes: [
                { change_index: 0, regular_hours: "4", overtime_hours: "0", baseline_regular_hours: "30.0", baseline_overtime_hours: "0.0", preview_token: tab_a_token, decision: "apply" }
@@ -1138,6 +1141,7 @@ RSpec.describe "Extra hours overtime handling (issue #665)", type: :request do
              import_id: import_id,
              portal_source_id: selection_id,
              force_overwrite: true,
+             overwrite_employee_ids: [ manual_worker.id ],
              confirm_client_changes: true,
              reviewed_changes: [
                { change_index: 0, regular_hours: "4", overtime_hours: "0", preview_token: tab_a_token, decision: "apply" }
@@ -1154,6 +1158,7 @@ RSpec.describe "Extra hours overtime handling (issue #665)", type: :request do
              import_id: import_id,
              portal_source_id: selection_id,
              force_overwrite: true,
+             overwrite_employee_ids: [ manual_worker.id ],
              confirm_client_changes: true,
              reviewed_changes: [
                { change_index: 0, regular_hours: "4", overtime_hours: "0", baseline_regular_hours: "31.0", baseline_overtime_hours: "0.0", preview_token: tab_b_token, decision: "apply" }
@@ -1204,6 +1209,7 @@ RSpec.describe "Extra hours overtime handling (issue #665)", type: :request do
              import_id: import_id,
              portal_source_id: selection_id,
              force_overwrite: true,
+             overwrite_employee_ids: [ manual_worker.id ],
              confirm_client_changes: true,
              reviewed_changes: [
                { change_index: 0, regular_hours: "4", overtime_hours: "0", preview_token: issued_token, decision: "apply" }
@@ -1310,6 +1316,7 @@ RSpec.describe "Extra hours overtime handling (issue #665)", type: :request do
              import_id: response.parsed_body.fetch("import_id"),
              portal_source_id: response.parsed_body.dig("portal_source", "selection_id"),
              force_overwrite: true,
+             overwrite_employee_ids: [ alloc_worker.id, flat_worker.id ],
              confirm_client_changes: true,
              reviewed_changes: [
                { change_index: 0, regular_hours: "4", overtime_hours: "2", preview_token: preview_token_for(response.parsed_body, 0), decision: "apply" },
@@ -1366,6 +1373,7 @@ RSpec.describe "Extra hours overtime handling (issue #665)", type: :request do
              import_id: response.parsed_body.fetch("import_id"),
              portal_source_id: response.parsed_body.dig("portal_source", "selection_id"),
              force_overwrite: true,
+             overwrite_employee_ids: [ alloc_worker.id, flat_worker.id ],
              confirm_client_changes: true,
              reviewed_changes: []
            },
@@ -1426,6 +1434,7 @@ RSpec.describe "Extra hours overtime handling (issue #665)", type: :request do
              import_id: response.parsed_body.fetch("import_id"),
              portal_source_id: response.parsed_body.dig("portal_source", "selection_id"),
              force_overwrite: true,
+             overwrite_employee_ids: [ alloc_worker.id, flat_worker.id ],
              confirm_client_changes: true,
              reviewed_changes: [
                { change_index: 0, regular_hours: "4", overtime_hours: "2", preview_token: preview_token_for(response.parsed_body, 0), decision: "apply" },
@@ -1490,6 +1499,7 @@ RSpec.describe "Extra hours overtime handling (issue #665)", type: :request do
              import_id: response.parsed_body.fetch("import_id"),
              portal_source_id: response.parsed_body.dig("portal_source", "selection_id"),
              force_overwrite: true,
+             overwrite_employee_ids: [ alloc_worker.id, flat_worker.id ],
              confirm_client_changes: true,
              reviewed_changes: []
            },

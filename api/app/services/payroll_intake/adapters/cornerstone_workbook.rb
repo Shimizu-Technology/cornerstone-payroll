@@ -10,6 +10,8 @@ module PayrollIntake
     # hours (weekly or source-reported regular/OT), PTO, holiday, tips, bonuses,
     # one-time items, and loans. Matches strictly by Employee ID — never by name.
     class CornerstoneWorkbook
+      class IncompatibleOvertimeSettingError < ArgumentError; end
+
       DESCRIPTOR_PATH = Rails.root.join("config/payroll_intake/cornerstone_workbook.yml")
       DESCRIPTOR = PayrollIntake::Descriptor.from_yaml(DESCRIPTOR_PATH, adapter_class: self)
       PARSER_VERSION = DESCRIPTOR.parser_version
@@ -90,7 +92,26 @@ module PayrollIntake
         }
       end
 
+      # Semimonthly and monthly periods don't align with 7-day legal workweeks
+      # (29 CFR 778.104), and the template hides Week 1 and Week 2 for them.
+      # Catch an incompatible saved overtime mode before row validation so
+      # neither clients nor staff see misleading weekly-column row errors.
+      def validate_overtime_setting!
+        return unless pay_frequency.in?(%w[semimonthly monthly]) && !effective_settings.source_reports_overtime?
+
+        action = if effective_settings.source == "operating_profile"
+          "Update this client's operating profile overtime mode to source_reports"
+        else
+          "Change this client's hours workbook overtime mode to source_reports (or clear the saved override)"
+        end
+        raise IncompatibleOvertimeSettingError,
+              "This #{pay_frequency} client's hours workbook is set to #{effective_settings.overtime_mode} overtime, " \
+              "which cannot be used on #{pay_frequency} pay periods (29 CFR 778.104). " \
+              "#{action} before importing."
+      end
+
       def normalize(extracted_rows:, detected_period: nil, trusted_source: true)
+        validate_overtime_setting!
         active_by_id = company.employees.active.preload(:employee_compensation_changes).index_by(&:id)
         non_active_by_id = company.employees.where.not(status: "active").index_by(&:id)
 
