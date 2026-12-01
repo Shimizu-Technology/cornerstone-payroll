@@ -123,7 +123,42 @@ class EmployeeDocumentReadiness
     end
     return false if replays_original_w4?(item, pay_period)
 
-    w4["election_id"] != employee.w4_election_on(pay_period.pay_date)&.id
+    governing = employee.w4_election_on(pay_period.pay_date)
+    return false if w4["election_id"] == governing&.id
+
+    !promoted_copy_of_recorded_election?(w4, pay_period, governing)
+  end
+
+  # Recorded W-4 values in tax_rule_snapshot["w4"], by election attribute.
+  RECORDED_W4_VALUES = {
+    "form_version" => :w4_form_version, "effective_on" => :effective_on, "signed_on" => :w4_signed_on,
+    "source_reference" => :w4_source_reference, "filing_status_entered" => :filing_status,
+    "step2_multiple_jobs" => :w4_step2_multiple_jobs, "step3_dependent_credit" => :w4_dependent_credit,
+    "step4a_other_income" => :w4_step4a_other_income, "step4b_deductions" => :w4_step4b_deductions,
+    "step4c_configured_extra_withholding" => :additional_withholding, "legacy_allowances" => :allowances,
+    "election_source" => :source
+  }.freeze
+
+  # Promotion before W-4 slice W4-1 recorded the rehearsal's election id on
+  # promoted payroll; the clean client's copy of that election governs now.
+  # It's the same W-4 when the copy was made before the promoted run and every
+  # recorded W-4 value, including the exempt and nonresident-alien flags,
+  # matches it. Any later election, or any differing value, is still stale.
+  def self.promoted_copy_of_recorded_election?(w4, pay_period, governing)
+    return false unless governing && pay_period.promotion_source_pay_period_id.present?
+    return false unless governing.created_at <= pay_period.created_at
+    return false unless RECORDED_W4_VALUES.keys.all? { |key| w4.key?(key) }
+    return false unless EmployeeW4Election::ENGINE_FLAGS.all? { |flag| (w4[flag] == true) == (governing.public_send(flag) == true) }
+
+    RECORDED_W4_VALUES.all? { |key, attribute| same_recorded_value?(w4[key], governing.public_send(attribute)) }
+  end
+
+  def self.same_recorded_value?(recorded, current)
+    case current
+    when Date then recorded == current.iso8601
+    when BigDecimal, Float then recorded.is_a?(Numeric) && BigDecimal(recorded.to_s) == BigDecimal(current.to_s)
+    else recorded == current
+    end
   end
 
   # Second guard behind the exempt lapse: never pay an expired exemption,

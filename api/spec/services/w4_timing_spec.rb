@@ -101,16 +101,44 @@ RSpec.describe W4Timing do
       expect { timing.validate_effective_on!(Date.new(2026, 12, 19)) }.to raise_error(described_class::TimingError, /approved or committed/)
     end
 
-    it "skips system correction paychecks and voided runs" do
-      original = run!("2026-11-01", "2026-11-14", "2026-11-19", status: "committed")
-      run!("2026-11-01", "2026-11-14", "2026-12-19", status: "committed", cycle: "supplemental", run_purpose: "correction",
-        run_purpose_source: "system_correction", includes_base_salary: false, includes_recurring_items: false,
-        corrects_pay_period_id: original.id)
-      run!("2026-12-01", "2026-12-14", "2026-12-18", status: "committed", correction_status: "voided")
-      timing = timing("2026-12-10")
+    context "with correction runs" do
+      let(:context) { { "version" => 1, "employee" => { "filing_status" => "single" } } }
+      let(:original) { run!("2026-11-01", "2026-11-14", "2026-11-19", status: "committed") }
+      let(:original_item) do
+        create(:payroll_item, company: company, employee: employee, pay_period: original, calculation_context_snapshot: context,
+          tax_rule_snapshot: { "w4" => { "election_id" => employee.employee_w4_elections.first.id, "election_source" => "staff" } })
+      end
 
-      expect(timing.runs).to be_empty
-      expect(timing.latest_closed_pay_date).to be_nil
+      before { allow(PayrollReadinessPolicy).to receive(:verified_correction_paycheck?).and_return(true) }
+
+      it "leaves out corrective paychecks that replay the original's W-4, and voided runs" do
+        corrective = run!("2026-11-01", "2026-11-14", "2026-12-19", status: "committed", cycle: "supplemental", run_purpose: "correction",
+          run_purpose_source: "system_correction", includes_base_salary: false, includes_recurring_items: false,
+          corrects_pay_period_id: original.id)
+        create(:payroll_item, company: company, employee: employee, pay_period: corrective, correction_for_payroll_item: original_item,
+          calculation_context_snapshot: context, tax_rule_snapshot: { "w4" => { "election_id" => nil, "election_source" => nil } })
+        run!("2026-12-01", "2026-12-14", "2026-12-18", status: "committed", correction_status: "voided")
+        timing = timing("2026-12-10")
+
+        expect(timing.runs).to be_empty
+        expect(timing.latest_closed_pay_date).to be_nil
+      end
+
+      %w[approved committed].each do |status|
+        it "counts a #{status} void-and-redo, which withholds under the live election" do
+          voided = run!("2026-12-22", "2027-01-04", "2027-01-04", status: "committed", correction_status: "voided")
+          redo_run = run!("2026-12-22", "2027-01-04", "2027-01-04", status: status, run_purpose: "correction",
+            run_purpose_source: "system_correction", correction_status: "correction", source_pay_period_id: voided.id)
+          create(:payroll_item, company: company, employee: employee, pay_period: redo_run, financial_correction_origin_item: original_item,
+            tax_rule_snapshot: { "w4" => { "election_id" => employee.employee_w4_elections.first.id, "election_source" => "staff" } })
+          timing = timing("2026-12-03")
+
+          expect(timing.latest_closed_pay_date).to eq(Date.new(2027, 1, 4))
+          expect { timing.validate_effective_on!(Date.new(2027, 1, 2)) }.to raise_error(described_class::TimingError, /already approved or committed/)
+          expect(timing.targets).to be_empty
+          expect(timing.conflict.closed_runs.map(&:pay_date)).to eq([ Date.new(2027, 1, 4) ])
+        end
+      end
     end
 
     it "refuses an effective date after the 30-day hard stop" do
@@ -197,6 +225,22 @@ RSpec.describe W4Timing do
       expect(timing.apply_by).to have_attributes(pay_date: Date.new(2027, 2, 20))
     end
 
+    it "measures coverage from a saved run's moved pay date and offers the next payroll staff create" do
+      automatic = create(:company_pay_schedule, company: company, confirmed_by: actor, ends_on: Date.new(2027, 1, 15))
+      create(:company_pay_schedule, company: company, confirmed_by: actor, effective_on: Date.new(2027, 1, 16),
+        period_rule: "manual", pay_date_rule: "manual", pay_date_offset_days: nil)
+      expect(automatic.scheduled_pay_date_for(Date.new(2027, 1, 15))).to eq(Date.new(2027, 1, 20))
+      run!("2027-01-01", "2027-01-15", "2027-01-19", status: "approved")
+      timing = timing("2026-12-21")
+
+      expect(timing.due_on).to eq(Date.new(2027, 1, 20))
+      expect(timing.validate_effective_on!(Date.new(2027, 1, 20))).to eq(Date.new(2027, 1, 20))
+      expect(timing).not_to be_predictable
+      expect(timing.runs.map(&:pay_date)).not_to include(Date.new(2027, 1, 20))
+      expect(timing.conflict).to be_nil
+      expect(timing.targets).to contain_exactly(have_attributes(pay_date: nil, effective_on: Date.new(2027, 1, 20)))
+    end
+
     it "falls back to saved runs when the schedule can't be predicted" do
       run!("2026-11-01", "2026-11-30", "2026-12-05", status: "committed")
       timing = timing("2026-12-03", today: "2026-12-24")
@@ -249,6 +293,16 @@ RSpec.describe W4Timing do
       expect(timing.default_target.effective_on).to eq(Date.new(2027, 4, 1))
       expect(timing.validate_effective_on!(Date.new(2027, 4, 1))).to eq(Date.new(2027, 4, 1))
       expect { timing.validate_effective_on!(Date.new(2027, 4, 8)) }.to raise_error(described_class::TimingError, /takes effect on 2027-04-01/)
+    end
+
+    it "applies a new hire's next-year first W-4 from the hire date when that's after January 1" do
+      late_hire = create(:employee, company: company, hire_date: Date.new(2027, 1, 15))
+      timing = described_class.new(employee: late_hire, received_on: Date.new(2026, 12, 22), form_year: 2027, today: Date.new(2026, 12, 22))
+
+      expect(timing).to be_first_w4
+      expect(timing).to be_next_year_edition
+      expect(timing.default_target.effective_on).to eq(Date.new(2027, 1, 15))
+      expect { timing.validate_effective_on!(Date.new(2027, 1, 1)) }.to raise_error(described_class::TimingError, /takes effect on 2027-01-15/)
     end
 
     it "never takes effect before the hire date" do

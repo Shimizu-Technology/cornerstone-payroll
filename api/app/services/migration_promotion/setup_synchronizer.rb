@@ -10,8 +10,11 @@ module MigrationPromotion
       email phone address_line1 address_line2 city state zip contact_source
     ].freeze
 
-    def initialize(rehearsal:, target_company:, actor:, mapping:, replace_contact_employee_ids: [])
+    # w4_governs_from: the first promoted pay date. The rehearsal's W-4
+    # elections must govern from then on; earlier dates pay nothing here.
+    def initialize(rehearsal:, target_company:, actor:, mapping:, replace_contact_employee_ids: [], w4_governs_from: nil)
       @rehearsal = rehearsal
+      @w4_governs_from = w4_governs_from&.to_date
       @target_company = target_company
       @actor = actor
       @mapping = mapping
@@ -46,7 +49,7 @@ module MigrationPromotion
 
     private
 
-    attr_reader :rehearsal, :target_company, :actor, :mapping, :replace_contact_employee_ids
+    attr_reader :rehearsal, :target_company, :actor, :mapping, :replace_contact_employee_ids, :w4_governs_from
 
     def clear_replaceable_setup!
       # Company-scoped payroll fields, deductions, and loans must be replaced
@@ -204,8 +207,9 @@ module MigrationPromotion
     end
 
     # W-4 election history is append-only, so the rehearsal's elections are
-    # appended after the clean client's. The newer copies govern every date
-    # the rehearsal's own elections do; verify that before anything is paid.
+    # appended after the clean client's. From the first promoted pay date on,
+    # the newer copies must govern every date the rehearsal's own elections
+    # do; verify that before anything is paid.
     # Returns { rehearsal election id => clean-client copy }.
     def copy_employee_setup!(employee_map, deduction_type_map)
       rehearsal.employees.order(:id).each_with_object({}) do |source, w4_election_map|
@@ -240,7 +244,10 @@ module MigrationPromotion
     def verify_w4_elections_govern!(source, target, copies)
       source_elections = source.employee_w4_elections.to_a
       target_elections = target.employee_w4_elections.reload.to_a
-      dates = (source_elections + target_elections).flat_map { |election| [ election.effective_on, election.w4_signed_on ] }.compact.uniq.sort
+      dates = (source_elections + target_elections).flat_map { |election| [ election.effective_on, election.w4_signed_on ] }.compact
+      # The governing election changes only at these boundaries.
+      dates = (dates.select { |date| date >= w4_governs_from } + [ w4_governs_from ]) if w4_governs_from
+      dates = dates.uniq.sort
       dates.each do |date|
         expected = source.w4_election_on(date)&.then { |election| copies.fetch(election.id) }
         next if target.w4_election_on(date) == expected

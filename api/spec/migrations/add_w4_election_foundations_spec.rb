@@ -40,3 +40,33 @@ RSpec.describe AddW4ElectionFoundations do
     expect(DatabaseIntegrity.verify!).to be(true)
   end
 end
+
+RSpec.describe ValidateW4ElectionFoundations do
+  it "waits a bounded time for each lock and retries on contention" do
+    migration = described_class.new
+    lock_timeouts = []
+    attempts = Hash.new(0)
+    allow(migration).to receive(:sleep)
+    allow(migration).to receive(:validate_check_constraint).and_wrap_original do |original, *args, **options|
+      lock_timeouts << ActiveRecord::Base.connection.select_value("SHOW lock_timeout")
+      attempts[options[:name]] += 1
+      raise ActiveRecord::LockWaitTimeout, "canceling statement due to lock timeout" if attempts[options[:name]] == 1
+
+      original.call(*args, **options)
+    end
+
+    expect { migration.up }.not_to raise_error
+    expect(attempts.values).to all(eq(2))
+    expect(lock_timeouts.uniq).to eq([ described_class::LOCK_TIMEOUT ])
+    expect(migration).to have_received(:sleep).exactly(described_class::CONSTRAINTS.size).times
+  end
+
+  it "gives up after its last attempt" do
+    migration = described_class.new
+    allow(migration).to receive(:sleep)
+    allow(migration).to receive(:validate_check_constraint).and_raise(ActiveRecord::LockWaitTimeout)
+
+    expect { migration.up }.to raise_error(ActiveRecord::LockWaitTimeout)
+    expect(migration).to have_received(:validate_check_constraint).exactly(described_class::ATTEMPTS).times
+  end
+end

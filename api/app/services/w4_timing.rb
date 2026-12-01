@@ -7,9 +7,10 @@
 #
 # A first W-4 is due on receipt; a replacement no later than 30 days after
 # receipt (IRC 3402(f)(3)). A form never governs a payroll paid before the
-# employer received it. Runs of every purpose count, except system correction
-# paychecks, which recompute an earlier paycheck under the election that
-# governed it. Schedules Payroll can't predict fall back to saved runs only.
+# employer received it. Runs of every purpose count, including a void-and-redo
+# that withholds under the live election; only corrective paychecks that
+# replay the original's frozen W-4 are left out. Schedules Payroll can't
+# predict fall back to saved runs only.
 class W4Timing
   class TimingError < ArgumentError; end
 
@@ -116,13 +117,12 @@ class W4Timing
   end
 
   # The one effective date of a first W-4 or a next-year edition.
+  # Both floors apply to a new hire's first W-4 on next year's edition.
   def fixed_effective_on
-    closed_floor = latest_closed_pay_date&.next_day
-    if next_year_edition?
-      [ Date.new(form_year, 1, 1), received_on, closed_floor ].compact.max
-    else
-      [ employee.hire_date, signed_on, received_on, closed_floor ].compact.max
-    end
+    floors = [ signed_on, received_on, latest_closed_pay_date&.next_day ]
+    floors << employee.hire_date if first_w4?
+    floors << Date.new(form_year, 1, 1) if next_year_edition?
+    floors.compact.max
   end
 
   # Pay dates the reviewer may choose, each with its effective date. Every
@@ -130,7 +130,16 @@ class W4Timing
   # would refuse. A replacement may target any pay date from the first one
   # after every closed pay date to the apply-by payroll.
   def targets
-    @targets ||= candidate_targets.select { |target| effective_on_error(target.effective_on).nil? }
+    @targets ||= begin
+      valid = candidate_targets.select { |target| effective_on_error(target.effective_on).nil? }
+      # Only approved or committed runs on or after due_on make a conflict;
+      # otherwise the next payroll staff create is still a lawful choice.
+      if valid.empty? && !fixed_effective_on? && closed_runs_on_or_after_due.empty?
+        fallback = next_created_target(replacement_fallback_effective_on)
+        valid = [ fallback ] if effective_on_error(fallback.effective_on).nil?
+      end
+      valid
+    end
   end
 
   # The next payroll that isn't calculated yet (Leon's decision 1). For a
@@ -140,8 +149,9 @@ class W4Timing
     targets.find(&:all_open_drafts?) || targets.first
   end
 
+  # Always names the runs that cause it.
   def conflict
-    Conflict.new(due_on: due_on, closed_runs: closed_runs_on_or_after_due) if targets.empty?
+    Conflict.new(due_on: due_on, closed_runs: closed_runs_on_or_after_due) if targets.empty? && closed_runs_on_or_after_due.any?
   end
 
   def validate_effective_on!(date)
@@ -195,10 +205,20 @@ class W4Timing
   # A pay date before receipt can't be governed, so it doesn't matter here.
   def saved_runs
     @saved_runs ||= saved_scope.where("pay_date >= ?", received_on).order(:pay_date, :id).to_a
-      .reject { |period| PayrollReadinessPolicy.system_generated_correction_run?(period) }.map do |period|
+      .reject { |period| historical_replay_run?(period) }.map do |period|
         Run.new(pay_date: period.pay_date, start_date: period.start_date, end_date: period.end_date,
           status: period.status, run_purpose: period.run_purpose, pay_period: period)
       end
+  end
+
+  # A system correction run whose every paycheck replays the original's
+  # frozen W-4 (the approval check's definition). A void-and-redo withholds
+  # under the live election, so it counts like any other run.
+  def historical_replay_run?(period)
+    return false unless PayrollReadinessPolicy.system_generated_correction_run?(period)
+
+    items = period.payroll_items.financially_reportable.includes(:employee, :correction_for_payroll_item).to_a
+    items.any? && items.all? { |item| EmployeeDocumentReadiness.replays_original_w4?(item, period) }
   end
 
   def saved_scope
@@ -228,7 +248,8 @@ class W4Timing
     @predicted_runs ||= begin
       reference = received_on - PREDICTION_LOOKBACK
       # A saved regular run replaces its predicted period, even when its pay date moved.
-      saved_periods = saved_scope.where(run_purpose: "regular").where("end_date >= ?", reference).pluck(:start_date, :end_date)
+      saved_periods = saved_scope.where(run_purpose: "regular").where("end_date >= ?", reference).order(:pay_date)
+        .pluck(:start_date, :end_date, :pay_date).to_h { |start_date, end_date, pay_date| [ [ start_date, end_date ], pay_date ] }
       horizon = [ due_on, today ].max + PREDICTION_LOOKBACK
       predicted = []
       PREDICTION_LIMIT.times do
@@ -242,8 +263,12 @@ class W4Timing
           next
         end
 
-        @predicted_through = [ @predicted_through, entry.pay_date ].compact.max if entry.pay_date >= received_on
-        if entry.pay_date >= received_on && !saved_periods.include?([ entry.start_date, entry.end_date ])
+        # A saved run replaces its predicted period, so coverage uses the
+        # saved pay date, not the discarded prediction.
+        saved_pay_date = saved_periods[[ entry.start_date, entry.end_date ]]
+        covered = saved_pay_date || entry.pay_date
+        @predicted_through = [ @predicted_through, covered ].compact.max if covered >= received_on
+        if saved_pay_date.nil? && entry.pay_date >= received_on
           predicted << Run.new(pay_date: entry.pay_date, start_date: entry.start_date, end_date: entry.end_date,
             status: "predicted", run_purpose: "regular", pay_period: nil)
         end

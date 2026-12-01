@@ -51,7 +51,8 @@ module MigrationPromotion
           target_company: target_company,
           actor: actor,
           mapping: mapping,
-          replace_contact_employee_ids: replace_contact_employee_ids
+          replace_contact_employee_ids: replace_contact_employee_ids,
+          w4_governs_from: preview.source_periods.map(&:pay_date).min
         ).call
         promoted_periods = preview.source_periods.map do |source|
           copy_period!(source, maps, payment_disposition: payment_disposition_for(source))
