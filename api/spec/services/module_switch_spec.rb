@@ -136,4 +136,102 @@ RSpec.describe ModuleSwitch do
     expect(described_class.with_open_or_skip(practice, key) { raise "unexpected write" }).to be_nil
     expect { described_class.with_open!(practice, key) { raise "unexpected write" } }.to raise_error(described_class::Off)
   end
+
+  describe "Digital W-4 second-factor step-up" do
+    let(:checks) { { "staff_script" => "Walkthrough passed" } }
+    let(:now) { Time.zone.parse("2026-12-02 01:00:00 UTC") }
+
+    # The owner can administer the other and demo companies below.
+    let(:actor) { create(:user, company: company, role: "super_admin") }
+
+    def claims(fva:, enrolled: true, iat: now.to_i)
+      { "sub" => "user_admin", "iat" => iat, "fva" => fva, "two_factor_enabled" => enrolled }
+    end
+
+    def turn_on_digital(target: company, session_claims: nil, **options)
+      described_class.turn_on!(target, "hr.w4_digital", actor: actor, expected_id: nil,
+        checks: checks, session_claims: session_claims, **options)
+    end
+
+    around { |example| travel_to(now) { example.run } }
+
+    def with_require_mfa(value)
+      saved = ENV.fetch("REQUIRE_MFA", nil)
+      ENV["REQUIRE_MFA"] = value
+      yield
+    ensure
+      ENV["REQUIRE_MFA"] = saved
+    end
+
+    before { described_class.turn_on!(company, "hr.w4_summary", actor: actor, expected_id: nil) }
+
+    it "refuses missing, first-factor-only, stale, unenrolled and impersonated claims without writing anything" do
+      refused = {
+        "missing" => nil,
+        "not a hash" => "token",
+        "first factor only" => claims(fva: [ 0, -1 ]),
+        "stale second factor" => claims(fva: [ 0, 10 ]),
+        "second factor aged by the token" => claims(fva: [ 0, 5 ], iat: (now - 5.minutes).to_i),
+        "not enrolled" => claims(fva: [ 0, 0 ], enrolled: false),
+        "Clerk impersonation" => claims(fva: [ 0, 0 ]).merge("act" => { "sub" => "user_support" })
+      }
+
+      %w[false true].each do |require_mfa|
+        with_require_mfa(require_mfa) do
+          refused.each do |label, session_claims|
+            expect { turn_on_digital(session_claims: session_claims) }
+              .to raise_error(described_class::StepUpRequired, /second sign-in step/), "#{label} (REQUIRE_MFA=#{require_mfa})"
+          end
+        end
+      end
+      expect(CompanyModuleSwitch.where(company: company, key: "hr.w4_digital")).to be_empty
+      expect(AuditLog.where(action: "module_switch#turned_on", record_type: "CompanyModuleSwitch").count).to eq(1)
+    end
+
+    it "turns on with a second factor verified in the last 10 minutes, even while REQUIRE_MFA is off" do
+      activation = with_require_mfa("false") { turn_on_digital(session_claims: claims(fva: [ 30, 9 ])) }
+
+      expect(activation).to have_attributes(key: "hr.w4_digital", turned_on_by: actor)
+      expect(activation.checks).to eq([
+        { "key" => "staff_script", "label" => "Staff paper W-4 and exempt walkthrough passed for this client",
+          "result" => "Walkthrough passed" }
+      ])
+      expect(described_class.on?(company, "hr.w4_digital")).to be(true)
+    end
+
+    it "checks the parent and readiness results before asking for a second factor" do
+      other = create(:company, organization: company.organization)
+      expect { turn_on_digital(target: other) }.to raise_error(described_class::Invalid, "Turn on Paper W-4 summary first")
+      expect { turn_on_digital(checks: {}) }.to raise_error(described_class::Invalid, /readiness check/)
+    end
+
+    it "leaves every other key's turn-on unchanged without session claims" do
+      (described_class::KEYS - described_class::SECOND_FACTOR_KEYS - %w[hr.w4_summary hr.pto_handoff hr.credentials
+        payroll.remittance_estimates payroll.remittance_tax_dates payroll.remittance_queue]).each do |module_key|
+        checks = described_class::CHECKS.fetch(module_key, {}).transform_values { "Verified fixture" }
+        expect(described_class.turn_on!(company, module_key, actor: actor, expected_id: nil, checks: checks)).to be_persisted
+      end
+      expect(described_class::SECOND_FACTOR_KEYS).to eq(%w[hr.w4_digital])
+    end
+
+    it "closes with its paper W-4 summary parent" do
+      activation = turn_on_digital(session_claims: claims(fva: [ 0, 0 ]))
+      parent = CompanyModuleSwitch.open.find_by!(company: company, key: "hr.w4_summary")
+
+      turn_off(parent)
+
+      expect(activation.reload.off_reason).to eq("Parent hr.w4_summary turned off: Pause rollout")
+    end
+
+    it "holds the demo company to the same rule" do
+      %i[create_live_demo_company create_demo_company].each do |factory|
+        demo = public_send(factory, organization: company.organization)
+        described_class.turn_on!(demo, "hr.w4_summary", actor: actor, expected_id: nil)
+
+        expect { turn_on_digital(target: demo, session_claims: claims(fva: [ 0, -1 ])) }
+          .to raise_error(described_class::StepUpRequired)
+        expect(turn_on_digital(target: demo, session_claims: claims(fva: [ 0, 0 ]))).to be_persisted
+      end
+    end
+  end
 end

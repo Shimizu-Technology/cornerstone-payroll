@@ -251,4 +251,92 @@ RSpec.describe "Staff module switches", type: :request do
     expect(response.parsed_body.fetch("error")).to include("Unknown operating profile setting")
     expect(CompanyModuleSwitch.where(company: company)).to be_empty
   end
+
+  describe "turning on Digital W-4" do
+    let(:admin) { create(:user, company: company, role: "org_admin", clerk_id: "user_w4_admin") }
+    let(:key) { "hr.w4_digital" }
+    let(:checks) { { staff_script: "Walkthrough passed" } }
+
+    def token_headers(**claims)
+      headers.merge(bearer(admin.clerk_id, **claims))
+    end
+
+    def turn_on_digital(**claims)
+      toggle_module(request_headers: token_headers(**claims), on: true, expected_id: nil, checks: checks)
+    end
+
+    before { ModuleSwitch.turn_on!(company, "hr.w4_summary", actor: admin, expected_id: nil) }
+
+    it "lists the switch under the paper W-4 summary with its note, check and step-up flag" do
+      get path, headers: token_headers
+
+      expect(response).to have_http_status(:ok), response.body
+      expect(module_status).to include(
+        "label" => "Digital W-4", "on" => false, "parent_label" => "Paper W-4 summary", "parent_on" => true,
+        "required_checks" => { "staff_script" => "Staff paper W-4 and exempt walkthrough passed for this client" },
+        "activation_blocker" => nil, "second_factor_required" => true,
+        "note" => "Arrives with paper W-4 entry. Until then, turning this on changes nothing."
+      )
+      other = response.parsed_body.fetch("modules").find { |item| item.fetch("key") == "hr.w4_summary" }
+      expect(other).to include("note" => nil, "second_factor_required" => false)
+    end
+
+    it "sends an admin with no second factor to enrollment" do
+      expect { turn_on_digital(fva: [ 0, -1 ]) }.not_to change(CompanyModuleSwitch, :count)
+
+      expect(response).to have_http_status(:forbidden)
+      expect(response.parsed_body).to eq(
+        "error" => "Set up two-step sign-in on your own account before turning on Digital W-4.",
+        "code" => "mfa_enrollment_required"
+      )
+    end
+
+    it "asks an enrolled admin for a second factor, never a first factor, while REQUIRE_MFA is off" do
+      expect(MfaPolicy.enabled?).to be(false)
+      expected = {
+        "clerk_error" => {
+          "type" => "forbidden", "reason" => "reverification-error",
+          "metadata" => { "reverification" => { "level" => "second_factor", "afterMinutes" => 10 } }
+        }
+      }
+
+      [ [ 0, -1 ], [ 0, 10 ] ].each do |fva|
+        expect { turn_on_digital(fva: fva, two_factor_enabled: true) }.not_to change(CompanyModuleSwitch, :count)
+        expect(response).to have_http_status(:forbidden)
+        expect(response.parsed_body).to eq(expected)
+      end
+    end
+
+    it "refuses a Clerk impersonation session" do
+      turn_on_digital(fva: [ 0, 0 ], two_factor_enabled: true, act: { sub: "user_support" })
+
+      expect(response).to have_http_status(:forbidden)
+      expect(response.parsed_body).to eq("error" => "Exit Sign in as before turning on Digital W-4.")
+      expect(CompanyModuleSwitch.where(company: company, key: key)).to be_empty
+    end
+
+    it "turns on with a fresh second factor and records the staff check" do
+      turn_on_digital(fva: [ 30, 0 ], two_factor_enabled: true)
+
+      expect(response).to have_http_status(:ok), response.body
+      expect(module_status).to include("on" => true)
+      expect(CompanyModuleSwitch.open.find_by!(company: company, key: key).checks)
+        .to contain_exactly(include("key" => "staff_script", "result" => "Walkthrough passed"))
+    end
+
+    it "reports a stale or invalid request before asking for a second factor" do
+      toggle_module(request_headers: token_headers, on: true, expected_id: 123, checks: checks)
+      expect(response).to have_http_status(:conflict)
+
+      toggle_module(request_headers: token_headers, on: true, expected_id: nil, checks: {})
+      expect(response).to have_http_status(:unprocessable_entity)
+      expect(response.parsed_body.fetch("error")).to include("readiness check")
+    end
+
+    it "leaves other keys' turn-on free of the step-up" do
+      toggle_module(request_headers: token_headers, key: "hr.checklists", on: true, expected_id: nil)
+
+      expect(response).to have_http_status(:ok), response.body
+    end
+  end
 end

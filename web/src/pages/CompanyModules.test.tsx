@@ -1,14 +1,37 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
+import { ClerkInstanceContext } from '@clerk/shared/react';
+import { cleanup, fireEvent, render as renderBase, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import type { ContextType, PropsWithChildren, ReactElement } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { ApiError } from '@/services/api';
+import { ApiError, MFA_REQUIRED_EVENT } from '@/services/api';
 import { moduleSwitchesApi, type CompanyModule, type ModuleSwitchStatus } from '@/services/module-switches';
 import { CompanyModules } from './CompanyModules';
 
 vi.mock('@/services/module-switches', () => ({
-  moduleSwitchesApi: { get: vi.fn(), update: vi.fn(), previewCatchUp: vi.fn() },
+  moduleSwitchesApi: { get: vi.fn(), update: vi.fn(), previewCatchUp: vi.fn(), sendWithToken: vi.fn() },
 }));
+
+// The real Clerk step-up hook, whatever the build's Clerk key, against a
+// stubbed Clerk instance (as in useStepUpRequest.test.tsx).
+const { getToken } = vi.hoisted(() => ({ getToken: vi.fn() }));
+vi.mock('@clerk/react', async (importOriginal) => ({
+  ...await importOriginal<typeof import('@clerk/react')>(),
+  useAuth: () => ({ getToken }),
+}));
+vi.mock('@/lib/useOptionalStepUpRequest', async () => ({
+  useOptionalStepUpRequest: (await import('@/lib/useStepUpRequest')).useStepUpRequest,
+}));
+
+type Clerk = NonNullable<ContextType<typeof ClerkInstanceContext>>['value'];
+const openReverification = vi.fn<Clerk['__internal_openReverification']>();
+const clerk = {
+  __internal_openReverification: openReverification,
+  session: { reload: () => Promise.resolve() },
+} as unknown as Clerk;
+const wrapper = ({ children }: PropsWithChildren) =>
+  <ClerkInstanceContext.Provider value={{ value: clerk }}>{children}</ClerkInstanceContext.Provider>;
+const render = (ui: ReactElement) => renderBase(ui, { wrapper });
 
 const off: CompanyModule = {
   key: 'hr.checklists', label: 'Staff checklists', on: false, latest_id: null,
@@ -22,7 +45,10 @@ const on: CompanyModule = {
 const defaultStatus: ModuleSwitchStatus = { guam_today: '2026-12-02', practice_copy: false, modules: [off] };
 
 describe('CompanyModules', () => {
-  beforeEach(() => vi.resetAllMocks());
+  beforeEach(() => {
+    vi.resetAllMocks();
+    getToken.mockResolvedValue('session-token');
+  });
   afterEach(cleanup);
 
   it('turns on an off module for the selected client and renders the saved Guam history', async () => {
@@ -219,5 +245,104 @@ describe('CompanyModules', () => {
       key: 'hr.credentials', on: true, expected_id: null, checks: {}, catch_up_from: null,
     });
     expect(await screen.findByText('Credentials turned on.')).toBeTruthy();
+  });
+
+  describe('Digital W-4', () => {
+    const summary: CompanyModule = { ...on, key: 'hr.w4_summary', label: 'Paper W-4 summary' };
+    const digital: CompanyModule = {
+      ...off, key: 'hr.w4_digital', label: 'Digital W-4', parent_label: 'Paper W-4 summary', parent_on: true,
+      required_checks: { staff_script: 'Staff paper W-4 and exempt walkthrough passed for this client' },
+      note: 'Arrives with paper W-4 entry. Until then, turning this on changes nothing.',
+      second_factor_required: true,
+    };
+    const digitalOn: CompanyModule = { ...digital, on: true, latest_id: 31 };
+    const transition = {
+      key: 'hr.w4_digital', on: true, expected_id: null, checks: { staff_script: 'Walkthrough passed' }, catch_up_from: null,
+    };
+    const reverification = () => Response.json({
+      clerk_error: {
+        type: 'forbidden', reason: 'reverification-error',
+        metadata: { reverification: { level: 'second_factor', afterMinutes: 10 } },
+      },
+    }, { status: 403 });
+
+    async function confirmTurnOn() {
+      const user = userEvent.setup();
+      render(<CompanyModules companyId={7} canManage />);
+      expect(await screen.findByText(digital.note!)).toBeTruthy();
+      await user.click(screen.getByRole('button', { name: 'Turn on Digital W-4' }));
+      const form = within(screen.getByRole('form', { name: 'Turn on Digital W-4' }));
+      expect(form.getByText(/confirm it’s you with your second sign-in step/)).toBeTruthy();
+      await user.type(form.getByLabelText(digital.required_checks.staff_script), 'Walkthrough passed');
+      await user.click(form.getByRole('button', { name: 'Confirm turn on' }));
+      return form;
+    }
+
+    beforeEach(() => {
+      vi.mocked(moduleSwitchesApi.get).mockResolvedValue({ ...defaultStatus, modules: [summary, digital] });
+    });
+
+    it('asks Clerk for a second factor and retries the turn-on with the verified token', async () => {
+      getToken.mockResolvedValueOnce('session-token').mockResolvedValueOnce('verified-token');
+      openReverification.mockImplementation(props => props?.afterVerification?.({}));
+      vi.mocked(moduleSwitchesApi.sendWithToken)
+        .mockResolvedValueOnce(reverification())
+        .mockResolvedValueOnce(Response.json({ ...defaultStatus, modules: [summary, digitalOn] }));
+
+      await confirmTurnOn();
+
+      expect(await screen.findByText('Digital W-4 turned on.')).toBeTruthy();
+      expect(openReverification).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ level: 'second_factor' }));
+      expect(vi.mocked(moduleSwitchesApi.sendWithToken).mock.calls).toEqual([
+        ['session-token', 7, transition], ['verified-token', 7, transition],
+      ]);
+      expect(moduleSwitchesApi.update).not.toHaveBeenCalled();
+    });
+
+    it('explains enrollment in place without starting the app-wide sign-in MFA flow', async () => {
+      const onMfa = vi.fn();
+      window.addEventListener(MFA_REQUIRED_EVENT, onMfa);
+      vi.mocked(moduleSwitchesApi.sendWithToken).mockResolvedValueOnce(Response.json({
+        error: 'Set up two-step sign-in on your own account before turning on Digital W-4.', code: 'mfa_enrollment_required',
+      }, { status: 403 }));
+      try {
+        const form = await confirmTurnOn();
+
+        expect((await form.findByRole('alert')).textContent)
+          .toBe('Set up two-step sign-in on your own account before turning on Digital W-4.');
+        expect(onMfa).not.toHaveBeenCalled();
+        expect(openReverification).not.toHaveBeenCalled();
+        expect(form.getByRole('button', { name: 'Confirm turn on' })).toBeTruthy();
+      } finally {
+        window.removeEventListener(MFA_REQUIRED_EVENT, onMfa);
+      }
+    });
+
+    it('reports a cancelled sign-in check without changing the module', async () => {
+      openReverification.mockImplementation(props => props?.afterVerificationCancelled?.());
+      vi.mocked(moduleSwitchesApi.sendWithToken).mockResolvedValueOnce(reverification());
+
+      const form = await confirmTurnOn();
+
+      expect((await form.findByRole('alert')).textContent).toBe('Sign-in check cancelled. Nothing was changed.');
+      expect(moduleSwitchesApi.sendWithToken).toHaveBeenCalledTimes(1);
+      expect(screen.queryByText('Digital W-4 turned on.')).toBeNull();
+    });
+
+    it('turns Digital W-4 off without a step-up and keeps saved elections', async () => {
+      vi.mocked(moduleSwitchesApi.get).mockResolvedValue({ ...defaultStatus, modules: [summary, digitalOn] });
+      vi.mocked(moduleSwitchesApi.update).mockResolvedValue({ ...defaultStatus, modules: [summary, digital] });
+      const user = userEvent.setup();
+      render(<CompanyModules companyId={7} canManage />);
+
+      await user.click(await screen.findByRole('button', { name: 'Turn off Digital W-4' }));
+      const form = within(screen.getByRole('form', { name: 'Turn off Digital W-4' }));
+      expect(form.getByText('Saved W-4 elections stay unchanged. Nothing is deleted.')).toBeTruthy();
+      await user.type(form.getByLabelText('Reason for turning off'), 'Pause rollout');
+      await user.click(form.getByRole('button', { name: 'Confirm turn off' }));
+
+      expect(moduleSwitchesApi.update).toHaveBeenCalledWith(7, { key: 'hr.w4_digital', on: false, expected_id: 31, reason: 'Pause rollout' });
+      expect(moduleSwitchesApi.sendWithToken).not.toHaveBeenCalled();
+    });
   });
 });

@@ -4,6 +4,8 @@ module Api
   module V1
     module Admin
       class CompanyModuleSwitchesController < BaseController
+        include RecentVerification
+
         skip_before_action :enforce_high_impact_role_policy!
         before_action :load_module_company!
         before_action :enforce_high_impact_role_policy!
@@ -36,11 +38,14 @@ module Api
           if params[:on]
             checks = params[:checks]
             checks = checks.to_unsafe_h if checks.is_a?(ActionController::Parameters)
-            ModuleSwitch.turn_on!(@module_company, params[:key], **options, checks: checks || {}, catch_up_from: params[:catch_up_from])
+            ModuleSwitch.turn_on!(@module_company, params[:key], **options, checks: checks || {}, catch_up_from: params[:catch_up_from],
+              session_claims: @clerk_token_payload)
           else
             ModuleSwitch.turn_off!(@module_company, params[:key], **options, reason: params[:reason])
           end
           render_status
+        rescue ModuleSwitch::StepUpRequired
+          render_second_factor_required
         rescue ModuleSwitch::Conflict => error
           render json: { error: error.message }, status: :conflict
         rescue ModuleSwitch::Forbidden => error
@@ -122,6 +127,8 @@ module Api
                 parent_label: ModuleSwitch::LABELS[parent], parent_on: parent.nil? || histories.fetch(parent).first&.open? == true,
                 required_checks: ModuleSwitch::CHECKS.fetch(key, {}),
                 activation_blocker: readiness&.fetch(:activation_blocker) || activation_blocker_for(key, practice: practice),
+                note: ModuleSwitch::NOTES[key],
+                second_factor_required: ModuleSwitch::SECOND_FACTOR_KEYS.include?(key),
                 **(readiness ? { remittance_readiness: readiness } : {}),
                 missed_notifications: missed.fetch(key, 0),
                 missed_task_sources: missed_tasks,
@@ -129,6 +136,19 @@ module Api
               }
             end
           }
+        end
+
+        # Always a second factor, whatever REQUIRE_MFA says: never
+        # MfaPolicy.step_up_level, which asks for a first factor while it's off.
+        def render_second_factor_required
+          label = ModuleSwitch::LABELS.fetch(params[:key])
+          if impersonated_session?
+            render json: { error: "Exit Sign in as before turning on #{label}." }, status: :forbidden
+          elsif !MfaPolicy.second_factor_enrolled?(@clerk_token_payload)
+            render_enrollment_required(message: "Set up two-step sign-in on your own account before turning on #{label}.")
+          else
+            render_reverification_required(level: "second_factor")
+          end
         end
 
         def hr_catch_up_keys
