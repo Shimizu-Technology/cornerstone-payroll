@@ -4,7 +4,7 @@ export function sendPayrollApprovalRequest(
   token: string,
   companyId: number | null | undefined,
   path: string,
-  method: 'POST' | 'PUT',
+  method: 'POST' | 'PUT' | 'PATCH',
   body: object,
 ): Promise<Response> {
   return fetch(`${getApiBaseUrl()}${path}`, {

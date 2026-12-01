@@ -32,19 +32,22 @@ module RecentVerification
       return render_enrollment_required
     end
 
+    render_reverification_required(level: MfaPolicy.step_up_level)
+  end
+
+  # Clerk's reverification 403, which its client turns into a prompt for the
+  # given level and a retry.
+  def render_reverification_required(level:)
     render json: {
       clerk_error: {
         type: "forbidden",
         reason: "reverification-error",
-        metadata: { reverification: { level: MfaPolicy.step_up_level, afterMinutes: MfaPolicy::STEP_UP_MAX_AGE_MINUTES } }
+        metadata: { reverification: { level: level, afterMinutes: MfaPolicy::STEP_UP_MAX_AGE_MINUTES } }
       }
     }, status: :forbidden
   end
 
-  def render_enrollment_required
-    render json: {
-      error: "Set up two-step sign-in to make this change.",
-      code: MfaPolicy::ENROLLMENT_REQUIRED_CODE
-    }, status: :forbidden
+  def render_enrollment_required(message: "Set up two-step sign-in to make this change.")
+    render json: { error: message, code: MfaPolicy::ENROLLMENT_REQUIRED_CODE }, status: :forbidden
   end
 end

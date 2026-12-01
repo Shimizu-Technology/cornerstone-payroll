@@ -87,6 +87,22 @@ describe('useStepUpRequest', () => {
     }
   });
 
+  it('leaves the app MFA flow alone when the caller shows the enrollment message itself', async () => {
+    const body = { error: 'Set up two-step sign-in to make this change.', code: 'mfa_enrollment_required' };
+    const response = Response.json(body, { status: 403 });
+    const fetchRequest = vi.fn().mockResolvedValue(response);
+    const onMfa = vi.fn();
+    window.addEventListener(MFA_REQUIRED_EVENT, onMfa);
+    try {
+      const { result } = renderHook(() => useStepUpRequest(fetchRequest, { notifyMfaRequired: false }), { wrapper });
+      expect(await result.current()).toBe(response);
+      expect(openReverification).not.toHaveBeenCalled();
+      expect(onMfa).not.toHaveBeenCalled();
+    } finally {
+      window.removeEventListener(MFA_REQUIRED_EVENT, onMfa);
+    }
+  });
+
   it('reloads the Clerk session and retries with a fresh token if the first post-reverification token is stale', async () => {
     vi.useFakeTimers();
     try {

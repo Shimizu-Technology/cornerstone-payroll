@@ -1,6 +1,6 @@
 # M5 Per-Client Module Turn-On Plan
 
-All 14 per-client module switches deployed on December 1, 2026 start **Off** for every live client. Nothing appears to clients or changes payroll behavior until a Cornerstone administrator turns a switch on under Settings → **How this client runs** → **Modules**.
+All 14 per-client module switches deployed on December 1, 2026, and `hr.w4_digital` added after them, start **Off** for every live client. Nothing appears to clients or changes payroll behavior until a Cornerstone administrator turns a switch on under Settings → **How this client runs** → **Modules**.
 
 Use this plan to decide which modules to turn on for a client, finish the required setup first, and turn a module back off cleanly if needed.
 
@@ -38,11 +38,12 @@ Nine switches are ready to pilot per client. Five switches exist in the switch s
 | `payroll.remittance_estimates` | **Remittance estimates** | None | Cornerstone payroll staff only |
 | `payroll.remittance_recording` | **Remittance recording** | None | Cornerstone payroll staff only |
 
-### Reserved for Upcoming Releases — Leave Off (5 Switches)
+### Reserved for Upcoming Releases — Leave Off (6 Switches)
 
 | Switch key | Label in **Modules** | Parent | Why it stays Off |
 |---|---|---|---|
 | `hr.final_pay_proof` | **Final-pay proof** | `hr.checklists` | Final-pay proof workflow has not shipped yet. Also requires counsel confirmation on the Guam discharge-pay rule. |
+| `hr.w4_digital` | **Digital W-4** | `hr.w4_summary` | Nothing behind it until paper W-4 entry (W4-2b) ships. Turning it on needs the admin's own second factor verified within 10 minutes, never a first factor, so it can't be turned on in production until Clerk Pro, MFA runbook steps 1–3 and the admin's enrollment are in place (`docs/plans/DIGITAL_W4_PLAN_2026-12.md` §7). |
 | `hr.pto_handoff` | **PTO handoff** | None | Server-blocked until an effective payroll PTO setting ships. |
 | `payroll.remittance_tax_dates` | **Tax deposit dates** | `payroll.remittance_estimates` | Reserved for the upcoming tax deposit due-date slice (R4) after DRT holiday rules are confirmed. |
 | `payroll.remittance_client_view` | **Client remittance view** | `payroll.remittance_recording` | Reserved for the future client-facing remittance view (requires at least one full pay period on `payroll.remittance_recording` first). |
@@ -156,7 +157,7 @@ Nine switches are ready to pilot per client. Five switches exist in the switch s
 ## Safe Turn-Off Rules (All Modules)
 
 1. **Immediate and audited:** Turning any switch off takes effect immediately, requires a written **Reason for turning off** (up to 500 characters), and logs the Guam timestamp and staff user in **Change history** and the audit log.
-2. **Parent closes children:** Turning off `hr.checklists` automatically turns off all open HR child switches (`hr.checklists.client_view`, `hr.i9_dates`, `hr.new_hire_report`, `hr.policies`, `hr.credentials`, `hr.final_pay_proof`). Turning off `payroll.remittance_estimates` closes its children, and turning off `payroll.remittance_recording` closes `payroll.remittance_client_view`.
+2. **Parent closes children:** Turning off `hr.checklists` automatically turns off all open HR child switches (`hr.checklists.client_view`, `hr.i9_dates`, `hr.new_hire_report`, `hr.policies`, `hr.credentials`, `hr.final_pay_proof`). Turning off `hr.w4_summary` closes `hr.w4_digital`. Turning off `payroll.remittance_estimates` closes its children, and turning off `payroll.remittance_recording` closes `payroll.remittance_client_view`.
 3. **Zero data deletion:** Turning a switch off never deletes saved HR tasks, I-9 dates, new-hire logs, policy acknowledgments, credentials, W-4 elections, or remittance records. Staff retain read-only history with a turned-off banner; clients stop seeing the module.
 4. **In-flight notifications:** Turning a switch off stops new messages immediately. At most one message per recipient that was already handed to the email provider may still arrive; skipped notifications are counted under `Missed while on` in **Modules**.
 5. **Re-enabling later:** Turning a switch back on creates a new activation ID. Use **Catch-up from (optional)** on `hr.checklists`, `hr.i9_dates`, or `hr.new_hire_report` if hires or terminations occurred during the off gap (within the last 60 Guam days).
