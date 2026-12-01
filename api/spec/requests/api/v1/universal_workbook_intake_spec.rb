@@ -505,6 +505,76 @@ RSpec.describe "Cornerstone universal workbook endpoints (staff + client portal)
       )
     end
 
+    it "replaces a row an earlier upload of this workbook saved without asking, as apply does" do
+      ref = "#{pay_period.start_date.iso8601}_#{pay_period.end_date.iso8601}"
+      own_item = create(:payroll_item, pay_period: pay_period, employee: employee_01, pay_rate: 20.00,
+        hours_worked: 40, import_source: "cornerstone_workbook", import_origin: "intake")
+      expect(PayrollImport::ImportService.overwrite_required?(own_item)).to be(true)
+
+      filled_csv = CSV.generate do |csv|
+        csv << PayrollIntake::UniversalWorkbook::Template::COLUMNS
+        csv << [ employee_01.id, "Employee 01", "45.00", "35.00", "", "", "", "", "", "", "", "", "", "", "", "" ]
+      end
+      post "/api/v1/client/payroll_submission_periods/#{ref}/submissions",
+           params: { payroll_workbook: portal_hours_upload(filled_csv, period: pay_period, name: "again.xlsx"), no_changes: "true", changes: "[]" }
+      expect(response).to have_http_status(:created), response.body
+      submission_id = response.parsed_body.dig("data", "submissions", 0, "id")
+
+      stub_portal_user(Api::V1::Admin::PayrollImportsController, staff, company)
+      post "/api/v1/admin/pay_periods/#{pay_period.id}/preview_import", params: { submission_id: submission_id }, as: :json
+      expect(response).to have_http_status(:ok), response.body
+      expect(response.parsed_body.dig("preview", "matched").sole).to include("employee_id" => employee_01.id, "overwrite_required" => false)
+
+      post "/api/v1/admin/pay_periods/#{pay_period.id}/apply_import",
+           params: { import_id: response.parsed_body.fetch("import_id"), portal_source_id: response.parsed_body.dig("portal_source", "selection_id") }, as: :json
+      expect(response).to have_http_status(:ok), response.body
+      expect(own_item.reload).to have_attributes(hours_worked: BigDecimal("75"), overtime_hours: BigDecimal("5"))
+    end
+
+    it "asks before a client change replaces a POS-imported row for someone absent from the workbook" do
+      ref = "#{pay_period.start_date.iso8601}_#{pay_period.end_date.iso8601}"
+      employee_02 = create(:employee, company: company, first_name: "Employee", last_name: "02", pay_rate: 20.00)
+      rate_02 = employee_02.employee_wage_rates.find_by(is_primary: true) ||
+        employee_02.employee_wage_rates.create!(label: "Primary", rate: 20.00, is_primary: true, active: true)
+      # Saved by an earlier Revel import, which tracks reviewed hours. The
+      # client change reaches apply through the delegated client-change path.
+      pos_item = create(:payroll_item, pay_period: pay_period, employee: employee_02, pay_rate: 20.00,
+        hours_worked: 40, import_source: "mosa_revel", import_origin: "intake")
+      expect(pos_item.tracks_reviewed_hours?).to be(true)
+
+      filled_csv = CSV.generate do |csv|
+        csv << PayrollIntake::UniversalWorkbook::Template::COLUMNS
+        csv << [ employee_01.id, "Employee 01", "40.00", "35.00", "", "", "", "", "", "", "", "", "", "", "", "" ]
+      end
+      post "/api/v1/client/payroll_submission_periods/#{ref}/submissions",
+           params: { payroll_workbook: portal_hours_upload(filled_csv, period: pay_period, name: "absent.xlsx"), no_changes: "false",
+                     changes: [ { kind: "extra_hours", employee_id: employee_02.id, employee_wage_rate_id: rate_02.id, hours: "2.00", workweek: 1 } ].to_json }
+      expect(response).to have_http_status(:created), response.body
+      submission_id = response.parsed_body.dig("data", "submissions", 0, "id")
+
+      stub_portal_user(Api::V1::Admin::PayrollImportsController, staff, company)
+      post "/api/v1/admin/pay_periods/#{pay_period.id}/preview_import", params: { submission_id: submission_id }, as: :json
+      expect(response).to have_http_status(:ok), response.body
+      change = response.parsed_body.dig("client_change_prefill", "rows").sole
+      expect(change).to include("employee_id" => employee_02.id, "overwrite_required" => true)
+      import_id = response.parsed_body.fetch("import_id")
+      portal_source_id = response.parsed_body.dig("portal_source", "selection_id")
+      reviewed = { import_id: import_id, portal_source_id: portal_source_id, confirm_client_changes: true,
+                   reviewed_changes: [ { change_index: 0, regular_hours: "2", overtime_hours: "0", preview_token: change.fetch("preview_token"), decision: "apply" } ] }
+
+      [ {}, { force_overwrite: true, overwrite_employee_ids: [ employee_01.id ] } ].each do |confirmation|
+        post "/api/v1/admin/pay_periods/#{pay_period.id}/apply_import", params: reviewed.merge(confirmation), as: :json
+        expect(response).to have_http_status(:unprocessable_entity), response.body
+        expect(response.parsed_body.dig("details", "row_errors").map { |error| error["employee_id"] }).to eq([ employee_02.id ])
+        expect(pos_item.reload).to have_attributes(hours_worked: BigDecimal("40"), import_source: "mosa_revel")
+      end
+
+      post "/api/v1/admin/pay_periods/#{pay_period.id}/apply_import",
+           params: reviewed.merge(force_overwrite: true, overwrite_employee_ids: [ employee_02.id ]), as: :json
+      expect(response).to have_http_status(:ok), response.body
+      expect(pos_item.reload.hours_worked).to eq(BigDecimal("42"))
+    end
+
     it "applies staff-approved client extra_hours (6.50h in week 2 @ $20/hr) on top of a portal universal workbook (75 reg / 5 OT + $25 bonus -> 80 reg / 6.5 OT = $1,820 gross)" do
       ref = "#{pay_period.start_date.iso8601}_#{pay_period.end_date.iso8601}"
       primary_rate = employee_01.employee_wage_rates.find_by(is_primary: true) ||

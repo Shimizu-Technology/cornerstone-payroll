@@ -913,6 +913,19 @@ module PayrollIntake
       client_only_rows = matched_rows.reject { |entry| handled_employee_ids.include?(entry[:employee_id].to_i) }
       return if client_only_rows.empty?
 
+      # ImportService exempts reviewed-hours rows from its replace check, so a
+      # client change must not replace one another source saved unless staff
+      # confirmed that person, the same rule source rows follow above.
+      client_only_rows.each do |entry|
+        next if entry[:restore_client_hours_only]
+
+        item = pay_period.payroll_items.find_by(employee_id: entry[:employee_id])
+        next unless item&.tracks_reviewed_hours? && (overwrite_error = overwrite_error_for(item))
+
+        results[:errors] << { employee_id: item.employee_id, name: item.employee.full_name, error: overwrite_error }
+      end
+      return if results[:errors].any?
+
       extra_results = PayrollImport::ImportService.new(pay_period, actor: actor).apply!(
         matched: client_only_rows,
         force_overwrite: force_overwrite,

@@ -42,7 +42,7 @@ module PayrollSubmissions
           standing_change_id: row["standing_change_id"], revision: @submission.revision,
           previous_value: previous["reviewed_value"], amount: row["amount"], hours: row["hours"], employee_wage_rate_id: row["employee_wage_rate_id"],
           wage_rate_label: rate&.label, wage_rate: rate&.rate&.to_s("F"), error: availability_error(row, employee),
-          overwrite_required: existing.present? && !existing.tracks_reviewed_hours?,
+          overwrite_required: overwrite_required?(existing),
           saved_regular_hours: previous["kind"] == "extra_hours" ? previous["baseline_regular_hours"] : existing&.hours_worked&.to_s("F"),
           saved_overtime_hours: (previous["kind"] == "extra_hours" && previous.key?("baseline_overtime_hours")) ? previous["baseline_overtime_hours"] : existing&.overtime_hours&.to_s("F"),
           **extra_context,
@@ -283,9 +283,18 @@ module PayrollSubmissions
 
         { change_index: -item.employee_id, kind: "owner_pay", employee_id: item.employee_id,
           employee_name: item.employee.full_name, requires_pay_decision: true,
-          overwrite_required: !item.tracks_reviewed_hours?,
+          overwrite_required: overwrite_required?(item),
           error: availability_error({ "kind" => "owner_pay" }, item.employee) }.compact
       end
+    end
+
+    # A reviewed-hours row is replaced without asking only by its own source;
+    # a row another source or a person saved asks first, as source rows do.
+    def overwrite_required?(item)
+      return false if item.blank?
+      return true unless item.tracks_reviewed_hours?
+
+      @session.present? && PayrollIntake::ApplyService.replaces_other_source?(item, @session.source_type)
     end
 
     # An unrelated worksheet exclusion must never be undone by a client revision.

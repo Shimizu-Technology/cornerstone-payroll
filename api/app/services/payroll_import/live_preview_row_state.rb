@@ -10,8 +10,8 @@ module PayrollImport
   # after an earlier import, so the review can show old -> new and ask first.
   #
   # Sources applied through PayrollIntake::ApplyService (the universal
-  # workbook) also refuse a row another source or a person saved, so
-  # `source_type` makes the review ask before replacing it too.
+  # workbook) refuse only a row another source or a person saved, so with
+  # `source_type` the review asks by that rule instead.
   class LivePreviewRowState
     def initialize(pay_period, source_type: nil)
       @pay_period = pay_period
@@ -30,10 +30,12 @@ module PayrollImport
 
     private
 
+    # A source package's rows are applied by ApplyService, which asks only
+    # before replacing a row another source or a person saved.
     def overwrite_required?(item, row)
-      return true if ImportService.overwrite_required?(item, source_period_pay: row["period_pay"])
+      return PayrollIntake::ApplyService.replaces_other_source?(item, @source_type) if @source_type.present?
 
-      @source_type.present? && PayrollIntake::ApplyService.replaces_other_source?(item, @source_type)
+      ImportService.overwrite_required?(item, source_period_pay: row["period_pay"])
     end
 
     def refresh_row(row, item, applied_hours)
