@@ -325,6 +325,20 @@ RSpec.describe MigrationPromotion::Apply do
       created_by: actor, external_roth_deferrals: 2_000.to_d)
   end
 
+  it "replaces the clean client's W-4 elections with the rehearsal's under the append-only guard" do
+    election_attributes = { effective_on: Date.new(2026, 1, 1), filing_status: "single", w4_form_version: 2026,
+      w4_signed_on: Date.new(2026, 1, 1), source: "staff", reason: "Synthetic W-4" }
+    live = target_employee.employee_w4_elections.create!(election_attributes.merge(company: target_company, created_by: actor))
+    source_employee.employee_w4_elections.create!(election_attributes.merge(company: rehearsal, filing_status: "married"))
+    mapping = MigrationPromotion::EmployeeMapper.new(rehearsal: rehearsal).call
+
+    MigrationPromotion::SetupSynchronizer.new(rehearsal: rehearsal, target_company: target_company, actor: actor, mapping: mapping).call
+
+    expect(EmployeeW4Election.exists?(live.id)).to be(false)
+    expect(target_employee.employee_w4_elections.reload.map(&:filing_status)).to eq([ "married" ])
+    expect(EmployeeW4Election.connection.select_value("SELECT current_setting('app.w4_election_promotion_purge', true)")).to be_blank
+  end
+
   it "refuses to replace a mapped status event tied to paper I-9 evidence" do
     event = EmployeeStatusEvent.create!(company: target_company, employee: target_employee, event_type: "reactivated",
       previous_status: "terminated", resulting_status: "active", source: "operator", effective_date: Date.new(2026, 1, 1))

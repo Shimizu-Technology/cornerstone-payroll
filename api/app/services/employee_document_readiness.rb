@@ -58,7 +58,7 @@ class EmployeeDocumentReadiness
 
   def self.require_payroll_ready!(pay_period)
     employee_ids = pay_period.payroll_items.financially_reportable.select(:employee_id)
-    items = pay_period.payroll_items.financially_reportable.includes(:employee).to_a
+    items = pay_period.payroll_items.financially_reportable.includes(employee: :employee_w4_elections).to_a
     stale_setup = items.select do |item|
       employee = item.employee
       next false if employee.intake_exception.blank? || employee.intake_payroll_confirmed_at.blank?
@@ -68,14 +68,22 @@ class EmployeeDocumentReadiness
     if stale_setup.any?
       raise BlockedError, "Recalculate payroll after employee intake setup changed for: #{stale_setup.map(&:employee_full_name).join(', ')}."
     end
-    stale_withholding = items.select do |item|
-      employee = item.employee
-      next false if employee.intake_exception.blank? || employee.payroll_compensation_on(pay_period.end_date).employment_type == "contractor"
-      election = employee.w4_election_on(pay_period.pay_date)
-      election && (item.tax_rule_snapshot || {}).dig("w4", "election_id") != election.id
+    w2_items = items.reject do |item|
+      item.employee.payroll_compensation_on(pay_period.end_date).employment_type == "contractor"
     end
+    stale_withholding = w2_items.select { |item| stale_withholding?(item, pay_period) }
     if stale_withholding.any?
       raise BlockedError, "Recalculate payroll after confirming or changing withholding setup for: #{stale_withholding.map(&:employee_full_name).join(', ')}."
+    end
+    expired_exemptions = w2_items.select { |item| expired_exemption?(item.employee.w4_election_on(pay_period.pay_date), pay_period) }
+    if expired_exemptions.any?
+      raise BlockedError, "Exempt withholding ended after the renewal deadline for: #{expired_exemptions.map(&:employee_full_name).join(', ')}. " \
+        "Record their new W-4 or the lapse to Single, then recalculate payroll."
+    end
+    nonresident_aliens = w2_items.select { |item| nonresident_alien_without_withholding?(item, pay_period) }
+    if nonresident_aliens.any?
+      raise BlockedError, "Enter the income tax withholding figured by hand (nonresident alien, Pub 15-T) as the withholding override for: " \
+        "#{nonresident_aliens.map(&:employee_full_name).join(', ')}."
     end
     incomplete = Employee.where(company_id: pay_period.company_id, id: employee_ids).to_a.reject do |employee|
       EmployeeIntakePolicy.payroll_ready?(employee, pay_period.end_date, w4_on: pay_period.pay_date)
@@ -99,6 +107,44 @@ class EmployeeDocumentReadiness
       "Resolve required new-hire documents before approving or committing payroll: #{details.join('; ')}.",
       employees: group_gaps(gaps)
     )
+  end
+
+  # The election that governs the pay date must be the one the item was
+  # calculated with, for every W-2 employee. Items calculated before Sep 8,
+  # 2026 recorded no election id and only exist on committed runs. A
+  # verified correction paycheck recomputes an earlier paycheck under the
+  # election that governed it (digital W-4 plan, section 4.4.1).
+  def self.stale_withholding?(item, pay_period)
+    employee = item.employee
+    w4 = (item.tax_rule_snapshot || {})["w4"]
+    unless w4.is_a?(Hash) && w4.key?("election_id")
+      # Intake exceptions keep their existing check: any missing record is stale.
+      return employee.intake_exception.present? && employee.w4_election_on(pay_period.pay_date).present?
+    end
+    return false if PayrollReadinessPolicy.verified_correction_paycheck?(pay_period: pay_period, employee: employee, payroll_item: item)
+
+    w4["election_id"] != employee.w4_election_on(pay_period.pay_date)&.id
+  end
+
+  # Second guard behind the exempt lapse: never pay an expired exemption,
+  # whatever the lapse job's timing (digital W-4 plan, section 4.6).
+  def self.expired_exemption?(election, pay_period)
+    return false unless election&.withholding_exempt
+
+    edition = W4FormEdition.for(election.exempt_tax_year)
+    edition.nil? || edition.exemption_expired_on?(pay_period.pay_date)
+  end
+
+  # Payroll has no nonresident-alien wage adjustment. Cornerstone figures the
+  # withholding by hand and enters it on the item (digital W-4 plan, section 9).
+  # A verified correction paycheck replays the original's entered amount.
+  def self.nonresident_alien_without_withholding?(item, pay_period)
+    return false unless item.withholding_tax_override.nil?
+    return false if PayrollReadinessPolicy.verified_correction_paycheck?(pay_period: pay_period, employee: item.employee, payroll_item: item)
+
+    w4 = item.tax_rule_snapshot.to_h["w4"]
+    (w4.is_a?(Hash) && w4["nonresident_alien"] == true) ||
+      item.employee.w4_election_on(pay_period.pay_date)&.nonresident_alien == true
   end
 
   # One row per employee with the labels still needed, in roster order.

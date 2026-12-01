@@ -500,6 +500,18 @@ RSpec.describe "Api::V1::Admin::Users", type: :request do
       expect(invitation.reload.invited_by_id).to be_nil
       expect(change_request.reload.requested_by_id).to be_nil
     end
+
+    it "keeps a user who recorded a W-4 election, since election history can't be rewritten" do
+      employee = create(:employee, company: client_company)
+      election = employee.employee_w4_elections.create!(company: client_company, effective_on: Date.new(2026, 1, 5), filing_status: "single",
+        w4_form_version: 2026, w4_signed_on: Date.new(2026, 1, 5), source: "staff", reason: "Synthetic W-4", created_by: managed_user)
+
+      expect { delete "/api/v1/admin/users/#{managed_user.id}" }.not_to change(User, :count)
+
+      expect(response).to have_http_status(:unprocessable_entity)
+      expect(response.parsed_body).to include("code" => "user_has_retained_history")
+      expect(election.reload.created_by_id).to eq(managed_user.id)
+    end
   end
 
   describe "primary platform owner protection" do

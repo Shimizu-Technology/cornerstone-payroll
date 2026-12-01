@@ -5,7 +5,10 @@ class EmployeeW4ElectionChangeService
 
   def initialize(employee:, attributes:, actor:, source:, reason:, election_received: false)
     @employee = employee
-    @attributes = attributes.to_h.symbolize_keys.slice(*EmployeeW4Election::PROFILE_ATTRIBUTES)
+    given = attributes.to_h.symbolize_keys
+    @attributes = given.slice(*EmployeeW4Election::PROFILE_ATTRIBUTES, *EmployeeW4Election::ELECTION_ONLY_ATTRIBUTES)
+    # Receipt evidence goes straight onto a new row; it never decides whether one is needed.
+    @receipt_evidence = given.slice(*EmployeeW4Election::EVIDENCE_ATTRIBUTES)
     @attributes[:w4_source_reference] = @attributes[:w4_source_reference].to_s.strip.presence if @attributes.key?(:w4_source_reference)
     @election_received = ActiveModel::Type::Boolean.new.cast(election_received)
     @actor = actor
@@ -37,7 +40,7 @@ class EmployeeW4ElectionChangeService
     end
 
     election = employee.employee_w4_elections.create!(
-      values.merge(
+      values.merge(receipt_evidence).merge(
         company: employee.company,
         created_by: actor,
         source: source,
@@ -93,7 +96,7 @@ class EmployeeW4ElectionChangeService
 
   private
 
-  attr_reader :employee, :attributes, :actor, :source, :reason, :election_received
+  attr_reader :employee, :attributes, :receipt_evidence, :actor, :source, :reason, :election_received
 
   def default_election_to_replace(prior, values)
     return prior if prior&.source == "default_withholding"
@@ -113,15 +116,27 @@ class EmployeeW4ElectionChangeService
   def complete_values
     prior = employee.employee_w4_elections.recent_first.first
     applicable_default = default_election_to_replace(prior, { effective_on: attributes[:w4_effective_on] }) unless source == "default_withholding"
-    baseline = (applicable_default || prior)&.profile_attributes ||
+    baseline_election = applicable_default || prior
+    baseline = baseline_election&.profile_attributes ||
       EmployeeW4Election::PROFILE_ATTRIBUTES.index_with { |attribute| employee.public_send(attribute) }
-    profile = baseline.merge(attributes)
+    election_only = baseline_election&.election_only_attributes ||
+      { withholding_exempt: false, exempt_tax_year: nil, nonresident_alien: false }
+    profile = baseline.merge(election_only).merge(attributes)
     if profile[:w4_effective_on].blank? && employee.employee_w4_elections.none?
       profile[:w4_effective_on] = employee.hire_date || Date.current
     end
+    # Agency letters and the exempt lapse have no employee signature to carry forward.
+    if source.in?(EmployeeW4Election::UNSIGNED_SOURCES)
+      profile[:w4_signed_on] = nil
+      profile[:w4_source_reference] = nil
+    end
 
-    EmployeeW4Election::SNAPSHOT_ATTRIBUTES.index_with { |attribute| profile[attribute] }
+    compared_attributes.index_with { |attribute| profile[attribute] }
       .merge(effective_on: profile[:w4_effective_on])
+  end
+
+  def compared_attributes
+    EmployeeW4Election::SNAPSHOT_ATTRIBUTES + EmployeeW4Election::ELECTION_ONLY_ATTRIBUTES
   end
 
   def changed_from?(prior, values)
@@ -132,10 +147,10 @@ class EmployeeW4ElectionChangeService
     # booleans. Comparing the raw payload would append a duplicate election when
     # an unrelated employee field was edited.
     candidate_record = EmployeeW4Election.new(values)
-    candidate = EmployeeW4Election::SNAPSHOT_ATTRIBUTES.index_with do |attribute|
+    candidate = compared_attributes.index_with do |attribute|
       comparable(candidate_record.public_send(attribute))
     end.merge(effective_on: comparable(candidate_record.effective_on))
-    existing = EmployeeW4Election::SNAPSHOT_ATTRIBUTES.index_with { |attribute| comparable(prior.public_send(attribute)) }
+    existing = compared_attributes.index_with { |attribute| comparable(prior.public_send(attribute)) }
       .merge(effective_on: comparable(prior.effective_on))
     candidate != existing
   end

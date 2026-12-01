@@ -65,7 +65,12 @@ module MigrationPromotion
       EmployeePayrollField.where(employee_id: all_employee_ids).delete_all
       EmployeeDeduction.where(employee_id: all_employee_ids).delete_all
       EmployeeCompensationChangeService.purge_compensation_setup!(mapped_employee_ids)
+      # The clean client has no payroll items, so these elections never
+      # governed a paycheck; the database permits only that replacement.
+      connection = EmployeeW4Election.connection
+      connection.select_value("SELECT set_config('app.w4_election_promotion_purge', 'on', true)")
       EmployeeW4Election.where(employee_id: mapped_employee_ids).delete_all
+      connection.select_value("SELECT set_config('app.w4_election_promotion_purge', '', true)")
       EmployeeWorkProfile.where(employee_id: mapped_employee_ids).delete_all
       status_events.delete_all
       EmployeeTippedOccupation.where(employee_id: mapped_employee_ids).delete_all

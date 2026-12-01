@@ -75,9 +75,12 @@ class PayrollCalculator
           w4_step2_multiple_jobs: employee_value(:w4_step2_multiple_jobs),
           w4_step4a_other_income: employee_value(:w4_step4a_other_income),
           w4_step4b_deductions: employee_value(:w4_step4b_deductions),
-          w4_form_version: employee_value(:w4_form_version)
+          w4_form_version: employee_value(:w4_form_version),
+          withholding_exempt: w4_withholding_exempt?
         )
       else
+        raise ArgumentError, "Exempt withholding needs a verified #{pay_period.pay_date.year} tax configuration" if w4_withholding_exempt?
+
         GuamTaxCalculator.new(
           tax_year: pay_period.pay_date.year,
           filing_status: employee_value(:filing_status),
@@ -176,6 +179,7 @@ class PayrollCalculator
     end
 
     calculated_withholding = taxes[:withholding].to_f
+    validate_exempt_withholding_inputs!
     if payroll_item.withholding_tax_override.present?
       payroll_item.withholding_tax = payroll_item.withholding_tax_override.to_f
     else
@@ -614,8 +618,33 @@ class PayrollCalculator
         "step4c_configured_extra_withholding" => employee_value(:additional_withholding).to_f,
         "step4c_override" => payroll_item.additional_withholding_override&.to_f,
         "legacy_allowances" => employee_value(:allowances)
-      }
+      }.merge(w4_engine_flags)
     }
+  end
+
+  # Recorded only when true, so elections that claim neither status keep
+  # their existing snapshots and fingerprints.
+  def w4_engine_flags
+    if historical_calculation?
+      EmployeeW4Election::ENGINE_FLAGS.select { |flag| PayrollCalculationContext.employee_value(@calculation_context, flag) == true }.index_with(true)
+    else
+      w4_election_for_calculation&.engine_flags || {}
+    end
+  end
+
+  def w4_withholding_exempt?
+    w4_engine_flags["withholding_exempt"] == true
+  end
+
+  # An exempt employee has no income tax withheld. An item amount that would
+  # withhold some needs a new W-4 instead (digital W-4 plan, section 9).
+  def validate_exempt_withholding_inputs!
+    return unless w4_withholding_exempt?
+
+    amounts = [ payroll_item.withholding_tax_override, payroll_item.withholding_tax_adjustment, payroll_item.additional_withholding_override ]
+    return if amounts.all? { |amount| amount.blank? || amount.to_d.zero? }
+
+    raise ArgumentError, "#{employee.full_name} claimed exempt. To withhold income tax they need a new W-4."
   end
 
   def annual_fica_context
@@ -1046,9 +1075,12 @@ class PayrollCalculator
         w4_step2_multiple_jobs: employee_value(:w4_step2_multiple_jobs),
         w4_step4a_other_income: employee_value(:w4_step4a_other_income),
         w4_step4b_deductions: employee_value(:w4_step4b_deductions),
-        w4_form_version: employee_value(:w4_form_version)
+        w4_form_version: employee_value(:w4_form_version),
+        withholding_exempt: w4_withholding_exempt?
       )
     elsif snapshot["engine"] == "legacy_tax_table"
+      raise ArgumentError, "Original payroll item does not support exempt withholding" if w4_withholding_exempt?
+
       GuamTaxCalculator.new(**args)
     else
       raise ArgumentError, "Original payroll item does not contain a supported tax-rule snapshot"
