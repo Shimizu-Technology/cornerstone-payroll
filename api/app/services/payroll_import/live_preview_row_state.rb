@@ -8,9 +8,14 @@ module PayrollImport
   #
   # It also flags Revel hours that would replace hours staff changed by hand
   # after an earlier import, so the review can show old -> new and ask first.
+  #
+  # Sources applied through PayrollIntake::ApplyService (the universal
+  # workbook) refuse only a row another source or a person saved, so with
+  # `source_type` the review asks by that rule instead.
   class LivePreviewRowState
-    def initialize(pay_period)
+    def initialize(pay_period, source_type: nil)
       @pay_period = pay_period
+      @source_type = source_type
     end
 
     def refresh(rows)
@@ -25,9 +30,17 @@ module PayrollImport
 
     private
 
+    # A source package's rows are applied by ApplyService, which asks only
+    # before replacing a row another source or a person saved.
+    def overwrite_required?(item, row)
+      return PayrollIntake::ApplyService.replaces_other_source?(item, @source_type) if @source_type.present?
+
+      ImportService.overwrite_required?(item, source_period_pay: row["period_pay"])
+    end
+
     def refresh_row(row, item, applied_hours)
       row = row.merge(
-        "overwrite_required" => ImportService.overwrite_required?(item, source_period_pay: row["period_pay"]),
+        "overwrite_required" => overwrite_required?(item, row),
         "hand_edited_hours" => self.class.hand_edited_hours(row, item, applied_hours: applied_hours)
       )
       return row unless row["period_pay_required"]

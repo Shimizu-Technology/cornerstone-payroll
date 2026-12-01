@@ -1264,7 +1264,7 @@ export function Clients() {
                     <p className="mt-1 text-sm text-neutral-600">Clients see this format in Pay period files.</p>
                   </div>
                 ) : <p className="text-sm text-neutral-600">Clients have no payroll upload format.</p>}
-                <p className="text-sm text-neutral-700">For clients without a point-of-sale report, select Cornerstone payroll workbook and make it the primary portal format. Clients can download an Excel or CSV template in Pay period files.</p>
+                <p className="text-sm text-neutral-700">For clients without a point-of-sale report, select Cornerstone payroll workbook and make it the primary portal format. Clients download this period’s Excel template in Pay period files; the portal accepts only that template.</p>
               </fieldset>
             )}
 

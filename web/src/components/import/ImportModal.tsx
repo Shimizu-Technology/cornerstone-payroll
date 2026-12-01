@@ -55,6 +55,13 @@ type Step = 'upload' | 'preview' | 'applying' | 'done';
 type EditableSourceRow = MosaSourceRow;
 const SUPPORTED_REVIEWED_IMPORT_ROLES = new Set(['revel_hours', 'supplemental_workbook']);
 
+// Whether a row's tips go on the check or were already paid out (the row's
+// own YES/NO, or the client's default), so staff can confirm before applying.
+function tipTreatmentNote(row: ImportPreviewRow): string | null {
+  if (!(row.total_tips > 0) || typeof row.tips_already_paid !== 'boolean') return null;
+  return row.tips_already_paid ? 'Already paid out' : 'Paid in check';
+}
+
 export function ImportModal({ initialPreview, open, onOpenChange, payPeriodId, companyId, descriptor, onSourcePreviewed, onImportComplete, canReactivateWorkers = false, canRehireWorkers = false }: ImportModalProps) {
   const activeSourceType = descriptor?.key || 'mosa_revel';
   const sourcePickers = pickersForDescriptor(descriptor);
@@ -551,6 +558,9 @@ export function ImportModal({ initialPreview, open, onOpenChange, payPeriodId, c
         : await payPeriodsApi.saveImportTipTreatment(payPeriodId, previewData.import_id, paid);
       setPreviewData(data);
       setTipsPaidOutFromTips(data.preview.tips_paid_out_from_tips);
+      // The refresh recomputes which saved rows would be replaced, so staff
+      // confirm again instead of carrying an earlier confirmation over.
+      setReviewedOverwrite(false);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Could not save the tip choice');
     } finally {
@@ -575,6 +585,7 @@ export function ImportModal({ initialPreview, open, onOpenChange, payPeriodId, c
         })),
         acknowledge_low_confidence_matches: reviewedSuggestedMatches,
         force_overwrite: reviewedOverwrite,
+        ...(reviewedOverwrite ? { overwrite_employee_ids: overwriteEmployeeIds } : {}),
         confirm_hours_overwrite: confirmHoursOverwrite,
         no_tips_or_loans: staffWaived,
         wage_rate_choices: rateChoices,
@@ -826,8 +837,14 @@ export function ImportModal({ initialPreview, open, onOpenChange, payPeriodId, c
   // Equal-rate jobs with no single job in history default to the primary job. Pay is
   // the same, so this never blocks; staff can move the hours to a department job.
   const primaryJobDefaults = included.filter((row) => row.wage_rate_needs_review && rateChoices[row.employee_id] == null);
-  const overwriteRows = [...included.filter((row) => row.overwrite_required),
-    ...clientChanges.filter(change => change.overwrite_required && !clientDeclines[change.change_index] && !isNoPay(change) && !matched.some(row => row.employee_id === change.employee_id))];
+  // A client change can need the overwrite even when that person's source row does not:
+  // a variable-salary owner has no saved period pay at preview, but the owner-pay change
+  // writes it. Skip a change only when an included row already names the same person.
+  const includedOverwriteRows = included.filter((row) => row.overwrite_required);
+  const overwriteRows = [...includedOverwriteRows,
+    ...clientChanges.filter(change => change.overwrite_required && !clientDeclines[change.change_index] && !isNoPay(change) && !includedOverwriteRows.some(row => row.employee_id === change.employee_id))]
+    .filter((row, index, rows) => row.employee_id == null || rows.findIndex((other) => other.employee_id === row.employee_id) === index);
+  const overwriteEmployeeIds = overwriteRows.map((row) => row.employee_id).filter((id): id is number => typeof id === 'number');
   const incompleteSourceRows = sourceRows.filter((row) => (
     row.disposition === 'pending'
       || (['excluded', 'deferred', 'informational'].includes(row.disposition) && !row.disposition_reason?.trim())
@@ -1634,7 +1651,7 @@ export function ImportModal({ initialPreview, open, onOpenChange, payPeriodId, c
                     <dl className="grid grid-cols-2 gap-3 text-sm">
                       <div><dt className="text-xs text-neutral-600">Hours</dt><dd className="font-medium">{row.regular_hours}{row.overtime_hours > 0 ? ` + ${row.overtime_hours} OT` : ''}</dd></div>
                       {!row.wage_rate_options?.length && <div><dt className="text-xs text-neutral-600">{row.period_pay_required ? 'Pay this person' : 'Profile rate'}</dt><dd className="font-medium">{row.period_pay_required ? (row.period_pay_missing || row.current_period_pay == null ? 'Missing period pay' : formatCurrency(row.current_period_pay)) : formatCurrency(row.pay_rate)}</dd></div>}
-                      <div><dt className="text-xs text-neutral-600">Tips</dt><dd>{row.total_tips > 0 ? formatCurrency(row.total_tips) : '—'}{row.tip_pool ? ` · ${row.tip_pool.toUpperCase()}` : ''}</dd></div>
+                      <div><dt className="text-xs text-neutral-600">Tips</dt><dd>{row.total_tips > 0 ? formatCurrency(row.total_tips) : '—'}{row.tip_pool ? ` · ${row.tip_pool.toUpperCase()}` : ''}{tipTreatmentNote(row) && <span className="block text-xs text-neutral-600">{tipTreatmentNote(row)}</span>}</dd></div>
                       <div><dt className="text-xs text-neutral-600">Loan deduction</dt><dd>{sourceLoanAmount > 0 ? formatCurrency(sourceLoanAmount) : '—'}</dd></div>
                     </dl>
                     {sourceLoanAmount > 0 && (row.loan_reconciliation_matches || []).length > 0 && <p className="text-xs font-medium text-green-700">Matched loan: {(row.loan_reconciliation_matches || []).map((match) => match.name).join(', ')}</p>}
@@ -1708,6 +1725,7 @@ export function ImportModal({ initialPreview, open, onOpenChange, payPeriodId, c
                                   {row.tip_pool.toUpperCase()}
                                 </Badge>
                               )}
+                              {tipTreatmentNote(row) && <span className="block text-xs text-neutral-600">{tipTreatmentNote(row)}</span>}
                             </span>
                           ) : (
                             <span className="text-neutral-600">—</span>
@@ -1787,6 +1805,7 @@ export function ImportModal({ initialPreview, open, onOpenChange, payPeriodId, c
                   : reviewTipsPaid
                     ? 'Tips were already paid daily and will offset employee checks.'
                     : 'Tips were not already paid daily and will remain in employee checks.'}
+                {reviewTipsPaid !== null && previewData.source_package.source_type === 'cornerstone_workbook' && ' This is the effective default for this client: their saved setting, or the standard default when none is saved. A row where the client answered YES or NO for tips already paid uses that answer.'}
               </div>
               <p>
                 {previewData.preview.pdf_count} PDF records, {previewData.preview.excel_count} Excel records, {reviewedEmployeeCount} to import

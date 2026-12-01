@@ -2,7 +2,6 @@
 
 require "bigdecimal"
 require "csv"
-require "fileutils"
 require "nokogiri"
 require "roo"
 require "tempfile"
@@ -22,6 +21,9 @@ module PayrollIntake
     # - Malformed cells produce actionable row-level errors rather than crashing.
     class Parser
       class InvalidWorkbook < ArgumentError; end
+      # Raised only when the caller requires this period's downloaded template
+      # (client portal uploads): a CSV, or a workbook without START HERE.
+      class TemplateRequired < InvalidWorkbook; end
 
       FormulaCell = Data.define(:expression)
       CachedFormula = Data.define(:expression, :type, :value) do
@@ -34,14 +36,33 @@ module PayrollIntake
         end
       end
       NumericXmlValue = Data.define(:raw)
+      # Excel turns "7:30" typed into a cell into a clock time (and "11/15" into
+      # a date). Its stored number is not hours, so it is rejected, never read.
+      ClockCell = Data.define(:display)
       XLSX_FORMULA_CELLS = "//*[local-name()='sheetData']/*[local-name()='row']/*[local-name()='c'][*[local-name()='f']]"
 
       STRICT_NUMBER_PATTERN = /\A[+-]?(?:\d+(?:\.\d+)?|\.\d+)\z/
+      CLOCK_TEXT_PATTERN = /\A(\d{1,3}):([0-5]\d)(?::([0-5]\d))?\z/
+      EXCEL_EPOCH = Date.new(1899, 12, 30)
+      EXCEL_1904_EPOCH = Date.new(1904, 1, 1)
+      CLOCK_CELL_TYPES = %i[time datetime date].freeze
       GROUPED_MONEY_PATTERN = /\A[+-]?\d{1,3}(?:,\d{3})+(?:\.\d+)?\z/
       MAX_HOURS_VALUE = BigDecimal("999999.99")
       MAX_MONEY_VALUE = BigDecimal("99999999.99")
       MAX_SHEET_ROWS = 10_000
-      MAX_UNCOMPRESSED_SHEET_XML_BYTES = 50 * 1024 * 1024
+      # Excel's widest sheet. Checked on every cell reference before Roo reads
+      # the sheet and again before any loop over a sheet's columns.
+      MAX_SHEET_COLUMNS = 16_384
+      # Archive-wide limits, checked on the actual decompressed bytes before Roo
+      # opens the file, so a small upload cannot expand into a large one.
+      MAX_UNCOMPRESSED_SHEET_XML_BYTES = 20 * 1024 * 1024
+      MAX_UNCOMPRESSED_TOTAL_BYTES = 25 * 1024 * 1024
+      DAMAGED_WORKBOOK = "Workbook file is damaged. Download a fresh template and try again."
+      MACROS_REFUSED = "Workbook contains macros, which Cornerstone does not accept."
+      MAX_ARCHIVE_ENTRIES = 200
+      XML_PARSE_OPTIONS = Nokogiri::XML::ParseOptions::STRICT | Nokogiri::XML::ParseOptions::NONET
+      MAX_CELL_TEXT = 1_000
+      MAX_ECHOED_TEXT = 40
       COLUMN_LABELS = {
         employee_id: "Employee ID",
         employee_name: "Employee",
@@ -106,7 +127,7 @@ module PayrollIntake
       COMPONENT_TYPES = PayrollImport::LoanTipExcelParser::GENERATED_COMPONENT_TYPES
 
       class << self
-        def parse_file(file, company: nil, pay_period: nil)
+        def parse_file(file, company: nil, pay_period: nil, require_template: false)
           filename = file.respond_to?(:original_filename) ? file.original_filename.to_s : File.basename(file.path.to_s)
           ext = File.extname(filename).downcase
           unless ext.in?(%w[.xlsx .csv])
@@ -114,7 +135,7 @@ module PayrollIntake
           end
 
           if file.respond_to?(:path) && file.path.present? && File.exist?(file.path)
-            return new(file.path, extension: ext, company: company, pay_period: pay_period).parse
+            return new(file.path, extension: ext, company: company, pay_period: pay_period, require_template: require_template).parse
           end
 
           tempfile = Tempfile.new([ "cornerstone-workbook", ext ])
@@ -125,48 +146,51 @@ module PayrollIntake
             tempfile.write(io.read)
             io.rewind if io.respond_to?(:rewind)
             tempfile.close
-            new(tempfile.path, extension: ext, company: company, pay_period: pay_period).parse
+            new(tempfile.path, extension: ext, company: company, pay_period: pay_period, require_template: require_template).parse
           ensure
             tempfile.unlink if tempfile
           end
         end
       end
 
-      def initialize(file_path, extension: nil, company: nil, pay_period: nil)
+      # require_template: only this company's and this period's downloaded
+      # workbook is accepted (START HERE must match). Staff intake leaves it off
+      # and keeps accepting CSVs and workbooks without START HERE.
+      def initialize(file_path, extension: nil, company: nil, pay_period: nil, require_template: false)
         @file_path = file_path.to_s
         @extension = (extension || File.extname(@file_path)).downcase
         @company = company
         @pay_period = pay_period
+        @require_template = require_template
         raise InvalidWorkbook, "The Cornerstone workbook could not be found. Upload it again." unless File.exist?(@file_path)
         raise InvalidWorkbook, "Cornerstone workbook must be an .xlsx or .csv file." unless @extension.in?(%w[.xlsx .csv])
       end
 
       def parse
+        @metadata_warnings = []
+        raise TemplateRequired, "A CSV has no pay period or company on it." if require_template && @extension == ".csv"
+
         @extension == ".csv" ? parse_csv : parse_xlsx
       end
 
       private
 
-      attr_reader :file_path, :extension, :company, :pay_period
+      attr_reader :file_path, :extension, :company, :pay_period, :require_template
 
+      # Roo never opens the upload. It opens the clean copy SafeXlsx writes
+      # from the parts it checked, so both read exactly the same bytes.
       def parse_xlsx
-        sheets_to_clean = inspect_xlsx_archive
-        return parse_xlsx_sheets(Roo::Spreadsheet.open(file_path, extension: :xlsx)) if sheets_to_clean.empty?
-
-        # Roo tries to convert an empty or error-valued numeric cache before it
-        # exposes a cell. Remove only the unusable cache entries from its copy.
-        # Row errors still use the original XML, including formula-only rows.
-        Tempfile.create([ "cornerstone-readable", ".xlsx" ]) do |copy|
-          FileUtils.cp(file_path, copy.path)
-          Zip::File.open(copy.path) do |zip|
-            sheets_to_clean.each do |name|
-              doc = Nokogiri::XML(read_bounded_zip_entry(zip.find_entry(name)))
-              unusable_formula_caches(doc).each(&:remove)
-              zip.get_output_stream(name) { |out| out.write(doc.to_xml) }
-            end
-          end
-          parse_xlsx_sheets(Roo::Excelx.new(copy.path))
+        SafeXlsx::ValidatedCopy.open_roo(
+          file_path,
+          max_parts: MAX_ARCHIVE_ENTRIES, max_part_bytes: MAX_UNCOMPRESSED_SHEET_XML_BYTES,
+          max_total_bytes: MAX_UNCOMPRESSED_TOTAL_BYTES, max_rows: MAX_SHEET_ROWS, max_columns: MAX_SHEET_COLUMNS,
+          rewrite_worksheet: method(:without_unusable_formula_caches)
+        ) do |xlsx, copy|
+          @copy = copy
+          parse_xlsx_sheets(xlsx)
         end
+      rescue SafeXlsx::ValidatedCopy::Invalid => error
+        raise InvalidWorkbook, { damaged: DAMAGED_WORKBOOK, macros: MACROS_REFUSED }.fetch(error.reason, error.message)
       rescue InvalidWorkbook
         raise
       rescue StandardError => error
@@ -176,6 +200,7 @@ module PayrollIntake
 
       def parse_xlsx_sheets(xlsx)
         metadata = extract_xlsx_metadata(xlsx)
+        require_template_metadata!(metadata) if require_template
         validate_metadata!(metadata) if metadata.present?
 
         sheet_name = xlsx.sheets.find { |name| name.to_s.strip.casecmp?(Template::PAYROLL_SHEET) } ||
@@ -190,6 +215,7 @@ module PayrollIntake
         ensure_sheet_row_bounds!(sheet_name, last_row)
 
         last_column = [ sheet.last_column.to_i, formula_cells.keys.select { |row, _| row == 1 }.map(&:last).max.to_i ].max
+        ensure_sheet_column_bounds!(sheet_name, last_column)
         headers = (1..last_column).map do |col|
           value = read_xlsx_cell(sheet, 1, col, formula_cells, exact_numeric: false)
           raise InvalidWorkbook, "A column heading has a formula without a saved result. Recalculate and save in Excel, then upload the workbook again." if value.is_a?(FormulaCell)
@@ -199,19 +225,28 @@ module PayrollIntake
 
         rows = []
         (2..last_row).each do |row_num|
-          values = column_map.transform_values do |col_index|
-            read_xlsx_cell(sheet, row_num, col_index + 1, formula_cells)
+          values = column_map.to_h do |field, col_index|
+            [ field, read_xlsx_cell(sheet, row_num, col_index + 1, formula_cells, clock_check: numeric_input_field?(field)) ]
           end
           parsed = parse_row(values, row_num: row_num)
           rows << parsed if parsed
         end
 
-        { rows: rows, metadata: metadata.merge(format: "xlsx"), warnings: [] }
+        { rows: rows, metadata: metadata.merge(format: "xlsx"), warnings: metadata_warnings }
       end
 
-      def read_xlsx_cell(sheet, row_num, col_num, formula_cells, exact_numeric: true)
+      def numeric_input_field?(field)
+        HOUR_FIELDS.key?(field) || MONEY_FIELDS.key?(field) || field == :one_time_item_amount
+      end
+
+      def read_xlsx_cell(sheet, row_num, col_num, formula_cells, exact_numeric: true, clock_check: false)
         if (formula = formula_cells[[ row_num, col_num ]])
           return FormulaCell.new(expression: formula.expression) unless formula.usable?
+          # =OUT-IN shown as 7:30 caches 0.3125 days, not hours. A text or
+          # boolean result is read as it is, whatever the cell's format.
+          if clock_check && formula.type.in?([ nil, "n" ]) && (code = clock_format_code(sheet, row_num, col_num))
+            return ClockCell.new(display: clock_display(formula.value, code))
+          end
 
           resolved = sheet.cell(row_num, col_num)
           if exact_numeric && resolved.is_a?(Numeric) && formula.type.in?([ nil, "n" ])
@@ -221,6 +256,13 @@ module PayrollIntake
         end
 
         return FormulaCell.new(expression: sheet.formula(row_num, col_num).to_s) if sheet.formula?(row_num, col_num)
+
+        if clock_check && CLOCK_CELL_TYPES.include?(sheet.celltype(row_num, col_num)) && (code = clock_format_code(sheet, row_num, col_num))
+          raw = sheet.excelx_value(row_num, col_num)
+          return nil if raw.nil? || raw.to_s.strip.empty?
+
+          return ClockCell.new(display: clock_display(raw, code))
+        end
 
         if exact_numeric && sheet.celltype(row_num, col_num) == :float
           raw = sheet.excelx_value(row_num, col_num)
@@ -232,23 +274,17 @@ module PayrollIntake
         sheet.cell(row_num, col_num)
       end
 
+      # Formula cells of one sheet, read from the clean copy's part for it.
       def extract_xlsx_formula_cells(sheet_name)
-        formulas = {}
-        Zip::File.open(file_path) do |zip|
-          sheet_entry_name = resolve_xlsx_sheet_entry(zip, sheet_name)
-          sheet_entry = sheet_entry_name && zip.find_entry(sheet_entry_name)
-          return formulas unless sheet_entry
+        sheet = @copy.sheet(sheet_name)
+        return {} unless sheet&.formulas
 
-          doc = Nokogiri::XML(read_bounded_zip_entry(sheet_entry))
-          doc.xpath(XLSX_FORMULA_CELLS).each do |cell_node|
-            ref = cell_node["r"].to_s
-            coords = parse_cell_reference(ref)
-            next unless coords
-
-            formulas[coords] = cached_formula(cell_node)
-          end
+        xml = Zip::File.open(@copy.path) { |zip| zip.read(sheet.part) }
+        doc = Nokogiri::XML(xml, nil, nil, XML_PARSE_OPTIONS)
+        doc.xpath(XLSX_FORMULA_CELLS).each_with_object({}) do |cell_node, formulas|
+          coords = parse_cell_reference(cell_node["r"].to_s)
+          formulas[coords] = cached_formula(cell_node) if coords
         end
-        formulas
       end
 
       def cached_formula(cell)
@@ -258,22 +294,18 @@ module PayrollIntake
         )
       end
 
-      def inspect_xlsx_archive
-        sheets_to_clean = []
-        Zip::File.open(file_path) do |zip|
-          zip.each do |entry|
-            next unless entry.name.end_with?(".xml", ".rels")
+      # Roo converts a numeric formula cache before it exposes the cell, so an
+      # empty or error-valued cache would stop it. Those caches are left out of
+      # the copy. The formula stays, and a formula without a usable cache reads
+      # the same either way, so its row still reports it. SafeXlsx calls this
+      # only for worksheets its streaming pass found formulas in.
+      def without_unusable_formula_caches(xml)
+        doc = Nokogiri::XML(xml, nil, nil, XML_PARSE_OPTIONS)
+        caches = unusable_formula_caches(doc)
+        return xml if caches.empty?
 
-            # Stream-validate every XML/rels entry (including START HERE and Payroll)
-            # before Roo or Nokogiri parses it so spoofed headers cannot bypass the cap.
-            xml = read_bounded_zip_entry(entry)
-            next unless entry.name.start_with?("xl/worksheets/") && entry.name.end_with?(".xml") && xml.match?(/<(?:[\w.-]+:)?f[\s\/>]/)
-
-            doc = Nokogiri::XML(xml)
-            sheets_to_clean << entry.name if unusable_formula_caches(doc).any?
-          end
-        end
-        sheets_to_clean
+        caches.each(&:remove)
+        doc.to_xml
       end
 
       def unusable_formula_caches(doc)
@@ -285,47 +317,13 @@ module PayrollIntake
       def ensure_sheet_row_bounds!(sheet_name, last_row)
         return if last_row.to_i <= MAX_SHEET_ROWS
 
-        raise InvalidWorkbook, "Workbook #{sheet_name} sheet exceeds the maximum supported #{MAX_SHEET_ROWS} rows."
+        raise InvalidWorkbook, "Workbook #{echo(sheet_name)} sheet exceeds the maximum supported #{MAX_SHEET_ROWS} rows."
       end
 
-      def read_bounded_zip_entry(entry)
-        if entry.size.to_i > MAX_UNCOMPRESSED_SHEET_XML_BYTES
-          raise InvalidWorkbook, "Workbook XML entry #{entry.name} exceeds the maximum supported uncompressed size."
-        end
+      def ensure_sheet_column_bounds!(sheet_name, last_column)
+        return if last_column.to_i <= MAX_SHEET_COLUMNS
 
-        buffer = +""
-        entry.get_input_stream do |stream|
-          while (chunk = stream.read(65_536))
-            buffer << chunk
-            if buffer.bytesize > MAX_UNCOMPRESSED_SHEET_XML_BYTES
-              raise InvalidWorkbook, "Workbook XML entry #{entry.name} exceeds the maximum supported uncompressed size."
-            end
-          end
-        end
-        buffer
-      end
-
-      def resolve_xlsx_sheet_entry(zip, sheet_name)
-        workbook_entry = zip.find_entry("xl/workbook.xml")
-        rels_entry = zip.find_entry("xl/_rels/workbook.xml.rels")
-        return nil unless workbook_entry && rels_entry
-
-        workbook_doc = Nokogiri::XML(read_bounded_zip_entry(workbook_entry))
-        workbook_doc.remove_namespaces!
-        sheet_node = workbook_doc.xpath("//sheets/sheet").find do |node|
-          node["name"].to_s.strip.casecmp?(sheet_name.to_s.strip)
-        end
-        rel_id = sheet_node && (sheet_node["id"] || sheet_node.attributes.values.find { |attr| attr.name == "id" }&.value)
-        return nil unless rel_id
-
-        rels_doc = Nokogiri::XML(read_bounded_zip_entry(rels_entry))
-        rels_doc.remove_namespaces!
-        rel_node = rels_doc.xpath("//Relationship").find { |node| node["Id"] == rel_id }
-        target = rel_node&.[]("Target").to_s
-        return nil if target.empty?
-
-        target = target.delete_prefix("/")
-        target.start_with?("xl/") ? target : "xl/#{target}"
+        raise InvalidWorkbook, "Workbook #{echo(sheet_name)} sheet exceeds the maximum supported #{MAX_SHEET_COLUMNS} columns."
       end
 
       def parse_cell_reference(ref)
@@ -340,7 +338,11 @@ module PayrollIntake
       def parse_csv
         raw_bytes = File.binread(file_path)
         text = decode_csv_text!(raw_bytes)
-        csv_rows = CSV.parse(text)
+        csv_rows = []
+        CSV.new(text).each do |csv_row|
+          csv_rows << csv_row
+          ensure_sheet_row_bounds!("CSV", csv_rows.length)
+        end
         raise InvalidWorkbook, "CSV file is empty." if csv_rows.empty?
 
         column_map = resolve_headers!(csv_rows.first)
@@ -428,10 +430,17 @@ module PayrollIntake
         }
       end
 
+      def require_template_metadata!(metadata)
+        return if metadata[:schema_version].present? && metadata[:company_id].present? &&
+          metadata[:period_start].present? && metadata[:period_end].present?
+
+        raise TemplateRequired, "The workbook has no #{Template::START_SHEET} sheet with this pay period and company."
+      end
+
       def validate_metadata!(metadata)
         schema = metadata[:schema_version]
         if schema.present? && schema != Template::SCHEMA_VERSION
-          raise InvalidWorkbook, "Unsupported Cornerstone workbook schema version (#{schema}). Download a fresh template for this payroll."
+          raise InvalidWorkbook, "Unsupported Cornerstone workbook schema version (#{echo(schema)}). Download a fresh template for this payroll."
         end
         if company && metadata[:company_id].present? && metadata[:company_id] != company.id
           raise InvalidWorkbook, "This Cornerstone workbook belongs to another client (Company ID #{metadata[:company_id]}). Download a fresh template for #{company.name}."
@@ -439,12 +448,28 @@ module PayrollIntake
         if pay_period
           validate_metadata_date!(metadata[:period_start], pay_period.start_date, "start date")
           validate_metadata_date!(metadata[:period_end], pay_period.end_date, "end date")
-          validate_metadata_date!(metadata[:pay_date], pay_period.pay_date, "pay date") if metadata[:pay_date].present?
+          note_pay_date_change(metadata[:pay_date], pay_period.pay_date)
         end
       end
 
+      # The hours period already matched; a pay date Cornerstone moved later
+      # (a holiday, say) is not a reason to refuse the workbook.
+      def note_pay_date_change(actual, expected)
+        return if actual.blank? || expected.blank? || actual == expected
+
+        metadata_warnings << {
+          code: "pay_date_changed",
+          message: "The workbook was downloaded when the pay date was #{actual.iso8601}; this payroll now pays on #{expected.iso8601}. The hours period matches, so the workbook was accepted.",
+          severity: "warning"
+        }
+      end
+
+      def metadata_warnings
+        @metadata_warnings ||= []
+      end
+
       def validate_metadata_date!(actual, expected, label)
-        return if actual.blank?
+        return if actual.blank? || expected.blank?
         return if actual == expected
 
         raise InvalidWorkbook,
@@ -465,7 +490,7 @@ module PayrollIntake
           end
         end
 
-        raise InvalidWorkbook, "Workbook contains duplicate column header(s): #{duplicates.uniq.join(', ')}." if duplicates.any?
+        raise InvalidWorkbook, "Workbook contains duplicate column header(s): #{duplicates.uniq.map { |header| echo(header) }.join(', ')}." if duplicates.any?
         raise InvalidWorkbook, "Workbook is missing the required 'Employee ID' column." unless map.key?(:employee_id)
         if (map.keys & INPUT_FIELDS).empty?
           raise InvalidWorkbook, "Workbook must include payroll input columns (hours, PTO, holiday, tips, bonuses, one-time items, or loans)."
@@ -478,6 +503,12 @@ module PayrollIntake
         return nil if INPUT_FIELDS.all? { |field| cell_blank?(values[field]) }
 
         row_errors = []
+        values = values.to_h do |field, value|
+          next [ field, value ] unless overlong_text?(value)
+
+          row_errors << row_error("cell_too_long", "Row #{row_num}: #{COLUMN_LABELS.fetch(field)} is longer than #{ActiveSupport::NumberHelper.number_to_delimited(MAX_CELL_TEXT)} characters. Shorten it.")
+          [ field, nil ]
+        end
         raw_employee_id = values[:employee_id]
         if formula_value?(raw_employee_id)
           employee_id = nil
@@ -611,6 +642,9 @@ module PayrollIntake
         if raw == true || raw == false
           return [ nil, row_error("invalid_#{field}", "Row #{row_num}: #{label} must be a non-negative number, not a boolean (#{raw.inspect}).") ]
         end
+        if raw.is_a?(ClockCell)
+          return [ nil, row_error("clock_value_#{field}", clock_cell_message(row_num, label, raw.display, money: money)) ]
+        end
 
         parsed = case raw
         when Integer
@@ -626,7 +660,7 @@ module PayrollIntake
         end
 
         if parsed.nil? || !parsed.finite?
-          return [ nil, row_error("invalid_#{field}", "Row #{row_num}: #{label} must be a valid non-negative number (got #{display_raw(raw)}).") ]
+          return [ nil, row_error("invalid_#{field}", invalid_number_message(row_num, label, raw, money: money)) ]
         end
 
         if parsed.negative?
@@ -647,6 +681,85 @@ module PayrollIntake
         end
 
         [ rounded, nil ]
+      end
+
+      # The cell's number format when it shows a clock time or date (h:mm,
+      # [h]:mm, h:mm:ss, h:mm AM/PM, m/d/yyyy, ...); nil otherwise.
+      def clock_format_code(sheet, row_num, col_num)
+        code = sheet.excelx_format(row_num, col_num).to_s
+        code if CLOCK_CELL_TYPES.include?(Roo::Excelx::Format.to_type(code))
+      rescue StandardError
+        nil
+      end
+
+      # :time, :date or :datetime, as Roo reads the format, except that Roo
+      # calls h:mm AM/PM a date: one with no day, month name or year is a time.
+      def clock_type(code)
+        type = Roo::Excelx::Format.to_type(code)
+        bare = code.gsub(/"[^"]*"|\[[^\]]*\]|\\./, "")
+        return :time if type == :date && bare.match?(%r{am/pm|a/p}i) && !bare.match?(/[dy]|mmm/i)
+
+        type
+      end
+
+      # Shows the stored day fraction the way Excel shows it to the client:
+      # 0.3125 -> "7:30", 0.31285 -> "7:30:30", 1.5 as [h]:mm -> "36:00",
+      # 1.3125 as h:mm -> "7:30" (time of day), 0.8125 as h:mm AM/PM ->
+      # "7:30 PM", 46341 -> "11/15/2026".
+      def clock_display(raw, code)
+        value = BigDecimal(raw.to_s.strip, exception: false)
+        return echo(raw.to_s.strip) unless value&.finite?
+
+        type = clock_type(code)
+        if type == :time || (type == :datetime && value < 1)
+          seconds = (value * 86_400).round
+          # Only bracketed formats like [h]:mm count past a day. The day is
+          # taken off after rounding, so 23:59:59.6 shows as 0:00, not 24:00.
+          seconds %= 86_400 unless code.match?(/\[(?:h+|m+|s+)\]/i)
+          return twelve_hour(seconds) if code.match?(%r{am/pm|a/p}i)
+
+          shown = "#{seconds / 3600}:#{format('%02d', (seconds % 3600) / 60)}"
+          return seconds % 60 == 0 ? shown : "#{shown}:#{format('%02d', seconds % 60)}"
+        end
+
+        ((@copy&.date1904 ? EXCEL_1904_EPOCH : EXCEL_EPOCH) + value.floor).strftime("%-m/%-d/%Y")
+      end
+
+      # 70,200 seconds -> "7:30 PM", 0 -> "12:00 AM".
+      def twelve_hour(seconds)
+        hour, rest = seconds.divmod(3600)
+        shown = "#{(hour % 12).nonzero? || 12}:#{format('%02d', rest / 60)}"
+        shown += ":#{format('%02d', rest % 60)}" unless (rest % 60).zero?
+        "#{shown} #{hour < 12 ? 'AM' : 'PM'}"
+      end
+
+      def clock_cell_message(row_num, label, display, money:)
+        shown = display.presence ? " (#{display})" : ""
+        return "Row #{row_num}: #{label}#{shown} was saved by Excel as a date or time, not an amount. Type just the amount, like 45.50." if money
+
+        decimal = clock_text_to_decimal(display)
+        example = decimal ? "type #{decimal} for #{display}" : "type 7.5 for 7 hours 30 minutes"
+        "Row #{row_num}: #{label}#{shown} was saved by Excel as a clock time or date, not a number of hours. Enter hours as a decimal: #{example}."
+      end
+
+      def invalid_number_message(row_num, label, raw, money:)
+        text = raw.is_a?(String) ? raw.strip : nil
+        if !money && text && (decimal = clock_text_to_decimal(text))
+          return "Row #{row_num}: #{label} \"#{echo(text)}\" looks like hours and minutes. Enter hours as a decimal: type #{decimal} instead."
+        end
+
+        example = money ? "an amount like 45.50" : "a number of hours like 8 or 7.5"
+        "Row #{row_num}: #{label} must be #{example} (got #{display_raw(raw)})."
+      end
+
+      # "7:30" -> "7.5", "8:15" -> "8.25", "7:30:30" -> "7.51"; nil when the
+      # text is not hours:minutes(:seconds).
+      def clock_text_to_decimal(text)
+        match = CLOCK_TEXT_PATTERN.match(text.to_s.strip)
+        return nil unless match
+
+        hours = BigDecimal(match[1]) + (BigDecimal(match[2]) / 60) + (BigDecimal(match[3] || "0") / 3600)
+        hours.round(2).to_s("F").sub(/\.0\z/, "")
       end
 
       def parse_numeric_xml_decimal(raw)
@@ -755,12 +868,29 @@ module PayrollIntake
       def display_raw(raw)
         case raw
         when FormulaCell
-          "\"=#{raw.expression}\""
+          "\"=#{echo(raw.expression)}\""
         when NumericXmlValue
-          raw.raw.inspect
+          echo(raw.raw).inspect
+        when String
+          echo(raw).inspect
         else
-          raw.inspect
+          echo(raw.inspect)
         end
+      end
+
+      # Input repeated back in a message is kept short.
+      def echo(text)
+        text = text.to_s
+        text.length > MAX_ECHOED_TEXT ? "#{text[0, MAX_ECHOED_TEXT]}…" : text
+      end
+
+      def overlong_text?(value)
+        text = case value
+        when String then value
+        when NumericXmlValue then value.raw
+        when FormulaCell then value.expression
+        end
+        text.to_s.length > MAX_CELL_TEXT
       end
 
       def parse_date(value)
@@ -779,7 +909,7 @@ module PayrollIntake
 
       def cell_blank?(value)
         return true if value.nil?
-        return false if value.is_a?(FormulaCell)
+        return false if value.is_a?(FormulaCell) || value.is_a?(ClockCell)
         return value.raw.strip.empty? if value.is_a?(NumericXmlValue)
         return value.strip.empty? if value.is_a?(String)
 

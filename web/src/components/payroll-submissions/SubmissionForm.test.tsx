@@ -130,7 +130,7 @@ it('only carries supporting attachments from the previous Revel revision after a
   expect(screen.queryByText(/Keeping (revel.pdf|old.xlsx)/)).toBeNull();
   expect(screen.getByRole('checkbox', { name: 'Keep support.txt' })).toHaveProperty('checked', true);
 
-  await userEvent.upload(screen.getByLabelText('Cornerstone payroll workbook (.xlsx or .csv)'), workbook());
+  await userEvent.upload(screen.getByLabelText('Hours workbook (Excel)'), workbook());
   fireEvent.click(screen.getByRole('button', { name: 'Send update' }));
 
   await waitFor(() => expect(mocks.submit).toHaveBeenCalledOnce());
@@ -138,6 +138,43 @@ it('only carries supporting attachments from the previous Revel revision after a
   expect(form.getAll('keep_document_ids[]')).toEqual(['3']);
   expect(form.get('intake_source_type')).toBe('cornerstone_workbook');
   expect((form.get('payroll_workbook') as File).name).toBe('tips.XLSX');
+});
+
+it('offers only this period’s Excel hours template, explains tips per whole row, and passes on upload notices', async () => {
+  const notice = 'Cornerstone is still setting up your workweek, which it needs to work out overtime, so it will check these hours by hand. You don’t need to do anything.';
+  mocks.submit.mockResolvedValue({ data: period, outcome: 'created', notices: [notice] });
+  const onSent = vi.fn();
+  render(<SubmissionForm period={{ ...period, intake_descriptor: DEFAULT_CORNERSTONE_WORKBOOK_DESCRIPTOR }} onSent={onSent} />);
+
+  expect(screen.getByRole('button', { name: 'Download Excel template (.xlsx)' })).toBeTruthy();
+  expect(screen.queryByRole('button', { name: /Download CSV template/ })).toBeNull();
+  expect((screen.getByLabelText('Hours workbook (Excel)') as HTMLInputElement).accept).toBe('.xlsx');
+  expect(screen.getByText(/^Tips Already Paid is about the whole Tips amount on that row\. YES = the whole amount was already paid/).textContent)
+    .toContain('NO = pay the whole amount in this check.');
+
+  await userEvent.upload(screen.getByLabelText('Hours workbook (Excel)'), workbook());
+  fireEvent.click(screen.getByLabelText('No changes this period'));
+  fireEvent.click(screen.getByRole('button', { name: /Send/ }));
+  await waitFor(() => expect(onSent).toHaveBeenCalledWith(period, 'created', [notice]));
+});
+
+it('lists each workbook problem under the file, says the files were not sent, and clears both on a successful retry', async () => {
+  const problems = ['Fix these in your workbook, then upload it again:', 'Row 2 (Employee 01): Week 1 Hours (7:30) was saved by Excel as a clock time.', 'Row 3: Employee ID 99 isn’t on your Cornerstone employee list.'];
+  mocks.submit.mockRejectedValueOnce({ message: 'Invalid', data: { details: { payroll_workbook: problems } } });
+  const onSent = vi.fn();
+  render(<SubmissionForm period={{ ...period, intake_descriptor: DEFAULT_CORNERSTONE_WORKBOOK_DESCRIPTOR }} onSent={onSent} />);
+  await userEvent.upload(screen.getByLabelText('Hours workbook (Excel)'), workbook());
+  fireEvent.click(screen.getByLabelText('No changes this period'));
+  fireEvent.click(screen.getByRole('button', { name: /Send/ }));
+
+  expect(await screen.findByText('Your files were not sent. Fix the items listed above, then send again.')).toBeTruthy();
+  const list = screen.getByText(problems[0]).closest('[role="alert"]') as HTMLElement;
+  expect(Array.from(list.querySelectorAll('li'), item => item.textContent)).toEqual(problems.slice(1));
+
+  fireEvent.click(screen.getByRole('button', { name: /Send/ }));
+  await waitFor(() => expect(onSent).toHaveBeenCalledOnce());
+  expect(screen.queryByText(problems[1])).toBeNull();
+  expect(screen.queryByText(/Your files were not sent/)).toBeNull();
 });
 
 it('prompts for corrected Excel despite a kept workbook and replaces the kept source', async () => {
@@ -387,7 +424,8 @@ it('renders upload slots, labels, accept filters, and required checks from a cus
   const customPeriod: PeriodDetail = {
     ...period,
     intake_descriptor: {
-      key: 'cornerstone_workbook',
+      // Not the Cornerstone hours workbook, which the portal takes only as this period's Excel template.
+      key: 'custom_workbook',
       label: 'Cornerstone workbook',
       source_label: 'Cornerstone universal workbook',
       parser_version: 'cornerstone_workbook:v1',
@@ -529,7 +567,7 @@ it('formats extra-hours rates with two decimals, uses intake-driven hints, and h
         required_by_default: true,
         waivable: null,
         portal_role: 'payroll_workbook',
-        portal_label: 'Cornerstone payroll workbook (.xlsx or .csv)',
+        portal_label: 'Hours workbook (Excel)',
         portal_hint: 'Upload workbook.',
         supports_link: false,
         provides: ['regular_hours'],

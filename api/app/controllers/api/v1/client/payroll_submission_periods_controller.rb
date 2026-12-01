@@ -64,7 +64,7 @@ module Api
             request_context: payroll_request_context
           ).call
           @entry = payroll_catalog.resolve(result.submission.payroll_submission_period_id)
-          render json: { data: payroll_serializer.detail(@entry), outcome: result.outcome },
+          render json: { data: payroll_serializer.detail(@entry), outcome: result.outcome, notices: result.notices },
             status: result.outcome == :created ? :created : :ok
         end
 

@@ -48,7 +48,15 @@ export function apiErrorMessage(
   const errors = Array.isArray(payload.errors) ? messages(payload.errors) : [];
   const fields = { ...record(payload.errors), ...record(payload.details) };
   const details = Object.entries(fields).flatMap(([field, value]) => {
-    if (!Array.isArray(value) || !value.every((item) => typeof item === 'string')) return [];
+    if (!Array.isArray(value)) return [];
+    // Row errors arrive as objects ({ error: "Name: what to fix" }); keep their text.
+    // Apply row errors: { name, error }. Lead with the employee unless the text already does.
+    if (field === 'row_errors') return value.flatMap((item) => {
+      const entry = record(item);
+      const name = typeof entry.name === 'string' ? entry.name.trim() : '';
+      return messages(entry.error ?? entry.message).map((text) => (name && !text.startsWith(name) ? `${name}: ${text}` : text));
+    });
+    if (!value.every((item) => typeof item === 'string')) return [];
     return value.map((message) => field === 'base' ? message : `${errorFieldLabel(field)}: ${message}`);
   });
   const explanations = [...new Set([...primary, ...errors, ...details])];
@@ -1842,6 +1850,8 @@ export const payPeriodsApi = {
       portal_source_id?: number;
       use_submission_id?: number;
       force_overwrite?: boolean;
+      // The people named beside the replace confirmation; the server replaces only their saved rows.
+      overwrite_employee_ids?: number[];
       confirm_hours_overwrite?: boolean;
       no_tips_or_loans?: boolean;
       wage_rate_choices?: Record<string, number>;
@@ -2434,6 +2444,9 @@ export interface ImportPreviewRow {
   loan_reconciliation_errors?: string[];
   loan_reconciliation_warnings?: string[];
   tips_already_paid?: boolean | null;
+  // Where this row's tip treatment came from: the row's own YES/NO
+  // ('row_override') or the client's setting (an EffectiveSettings source).
+  tip_treatment_source?: string | null;
   payroll_components?: Array<{
     component_type: string;
     label: string;

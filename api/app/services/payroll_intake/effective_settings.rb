@@ -65,20 +65,23 @@ module PayrollIntake
         end
     end
 
-    def self.for(company:, source_type:, pay_period: nil, on: nil, preloaded_profile: UNLOADED)
+    def self.for(company:, source_type:, pay_period: nil, on: nil, period_start: nil, preloaded_profile: UNLOADED)
       new(
         company: company,
         source_type: source_type,
         pay_period: pay_period,
         on: on,
+        period_start: period_start,
         preloaded_profile: preloaded_profile
       ).resolve
     end
 
-    def initialize(company:, source_type:, pay_period: nil, on: nil, preloaded_profile: UNLOADED)
+    def initialize(company:, source_type:, pay_period: nil, on: nil, period_start: nil, preloaded_profile: UNLOADED)
       @company = company
       @source_type = source_type.to_s
+      @pay_period = pay_period
       @as_of = (on || pay_period&.end_date || PayrollBusinessClock.today).to_date
+      @period_start = (period_start || pay_period&.start_date)&.to_date
       @preloaded_profile = preloaded_profile
     end
 
@@ -100,15 +103,23 @@ module PayrollIntake
       end
 
       per_source = @company.payroll_intake_settings.to_h[@source_type].to_h
+      # How a client pays tips is a fact about the business, not the file
+      # format: when the saved profile describes another format, its tip
+      # setting still beats the hours workbook's default (a client that pays
+      # tips out daily does so whether hours arrive by email or in the
+      # workbook). Other formats keep their own defaults.
       tips = per_source["tips_default"].presence ||
+        saved_profile_tips_default(features) ||
         descriptor&.tips_default ||
         OperatingProfileCatalog.default_for("tips.default")
       overtime = per_source["overtime_mode"].presence ||
+        period_totals_overtime_default ||
         descriptor&.overtime_mode ||
         OperatingProfileCatalog.default_for("overtime.mode")
       alignment = per_source["workweek_alignment"].presence ||
         (overtime.to_s == "source_reports" ? "warn_if_offset" : OperatingProfileCatalog.default_for("workweek.alignment"))
       has_company_override = per_source.slice("tips_default", "overtime_mode", "workweek_alignment").values.any?(&:present?)
+      profile_tips = per_source["tips_default"].blank? && saved_profile_tips_default(features).present?
 
       Result.new(
         source_type: @source_type,
@@ -116,7 +127,7 @@ module PayrollIntake
         overtime_mode: overtime.to_s,
         workweek_alignment: alignment.to_s,
         required_sources: @company.payroll_intake_required_sources(@source_type),
-        source: has_company_override ? "company_intake_settings" : "adapter_descriptor"
+        source: has_company_override ? "company_intake_settings" : profile_tips ? "operating_profile_tips" : "adapter_descriptor"
       )
     end
 
@@ -127,6 +138,33 @@ module PayrollIntake
       return nil if @preloaded_profile.nil?
 
       CompanyFeatures.new(company: @company, profile: @preloaded_profile, as_of: @as_of)
+    end
+
+    # The tip treatment saved on a profile for another upload format. A manual
+    # or connected-hours profile (no format) only overrides the format's
+    # default when it says tips are already paid out; its backfilled
+    # "paid in check" default is not a choice anyone made.
+    def saved_profile_tips_default(features)
+      return nil unless @source_type == "cornerstone_workbook" && features&.persisted?
+
+      saved = features.profile.options.to_h.dig("tips", "default").presence
+      return saved if features.intake_adapter.present?
+
+      saved if saved == "already_paid_out"
+    end
+
+    # Semimonthly and monthly periods don't line up with 7-day workweeks, so
+    # Payroll can't work out overtime from them (29 CFR 778.104). The hours
+    # workbook asks those clients for Regular and Overtime Hours, so with no
+    # saved choice the workbook's overtime is what the client reports. A saved
+    # per-source overtime mode is still used, and still refused if it doesn't fit.
+    def period_totals_overtime_default
+      return nil unless @source_type == "cornerstone_workbook"
+
+      # Same rule as WorkweekEvidence: a period's schedule is the one in effect
+      # on its first day, so the template and staff review always agree.
+      frequency = PayrollIntake::WorkweekEvidence.pay_frequency_for(pay_period: @pay_period, company: @company, start_date: @period_start || @as_of)
+      "source_reports" if frequency.in?(%w[semimonthly monthly])
     end
 
     def use_operating_profile?(features)

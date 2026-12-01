@@ -100,6 +100,105 @@ RSpec.describe "Track C B7: per-company tip and overtime intake settings" do
       )
     end
 
+    it "keeps the client's saved tip treatment when the profile describes another file format, but not its overtime rules" do
+      company.update!(payroll_intake_source_types: %w[spike_email cornerstone_workbook])
+      create_profile!(tips_default: "already_paid_out", overtime_mode: "total_as_regular_warn_over_80", intake_adapter: "spike_email")
+
+      workbook = PayrollIntake::EffectiveSettings.for(company: company, pay_period: pay_period, source_type: "cornerstone_workbook")
+      expect(workbook).to have_attributes(tips_default: "already_paid_out", overtime_mode: "weekly_split", source: "operating_profile_tips")
+
+      company.update!(payroll_intake_settings: { "cornerstone_workbook" => { "tips_default" => "paid_in_check" } })
+      overridden = PayrollIntake::EffectiveSettings.for(company: company, pay_period: pay_period, source_type: "cornerstone_workbook")
+      expect(overridden).to have_attributes(tips_default: "paid_in_check", source: "company_intake_settings")
+    end
+
+    it "takes the client's reported overtime from the hours workbook on semimonthly and monthly schedules" do
+      company.update!(payroll_intake_source_types: %w[spike_email cornerstone_workbook])
+      create_profile!(tips_default: "paid_in_check", overtime_mode: "weekly_split", intake_adapter: "spike_email")
+      expectations = { "weekly" => "weekly_split", "biweekly" => "weekly_split", "semimonthly" => "source_reports", "monthly" => "source_reports" }
+
+      expectations.each do |frequency, overtime_mode|
+        company.update!(pay_frequency: frequency)
+        alignment = overtime_mode == "source_reports" ? "warn_if_offset" : "aligned"
+        workbook = PayrollIntake::EffectiveSettings.for(company: company, on: Date.new(2026, 7, 31), source_type: "cornerstone_workbook")
+        expect(workbook).to have_attributes(overtime_mode: overtime_mode, workweek_alignment: alignment), frequency
+        # Other formats keep their own default.
+        spike = PayrollIntake::EffectiveSettings.for(company: company, on: Date.new(2026, 7, 31), source_type: "spike_email")
+        expect(spike.overtime_mode).to eq("weekly_split")
+      end
+
+      # The pay period's own schedule wins over the company's frequency.
+      company.update!(pay_frequency: "biweekly")
+      schedule = create(:company_pay_schedule, company: company, effective_on: Date.new(2026, 7, 1), confirmed_by: staff)
+      semi_period = create(:pay_period, company: company, company_pay_schedule: schedule, start_date: Date.new(2026, 7, 16),
+        end_date: Date.new(2026, 7, 31), pay_date: Date.new(2026, 8, 5), status: "draft")
+      expect(PayrollIntake::EffectiveSettings.for(company: company, pay_period: semi_period, source_type: "cornerstone_workbook"))
+        .to have_attributes(overtime_mode: "source_reports", workweek_alignment: "warn_if_offset")
+    end
+
+    it "picks the workbook's overtime from the schedule in effect on the period's first day, like the workweek check" do
+      company.update!(pay_frequency: "biweekly", payroll_intake_source_types: %w[cornerstone_workbook])
+      create(:company_pay_schedule, company: company, frequency: "semimonthly", effective_on: Date.new(2026, 7, 20), confirmed_by: staff)
+
+      # A Jul 16–31 period starts before the semimonthly schedule takes effect.
+      template_view = PayrollIntake::EffectiveSettings.for(company: company, on: Date.new(2026, 7, 31),
+        period_start: Date.new(2026, 7, 16), source_type: "cornerstone_workbook")
+      expect(PayrollIntake::WorkweekEvidence.pay_frequency_for(company: company, start_date: Date.new(2026, 7, 16))).to eq("biweekly")
+      expect(template_view.overtime_mode).to eq("weekly_split")
+
+      # Without a start date it falls back to the end date, as before.
+      end_view = PayrollIntake::EffectiveSettings.for(company: company, on: Date.new(2026, 7, 31), source_type: "cornerstone_workbook")
+      expect(end_view.overtime_mode).to eq("source_reports")
+    end
+
+    it "keeps an explicit workbook overtime setting on a semimonthly schedule, and the workweek check still refuses one that doesn't fit" do
+      company.update!(pay_frequency: "semimonthly", payroll_intake_source_types: %w[cornerstone_workbook],
+        payroll_intake_settings: { "cornerstone_workbook" => { "overtime_mode" => "weekly_split" } })
+      semi_period = create(:pay_period, company: company, start_date: Date.new(2026, 7, 16), end_date: Date.new(2026, 7, 31),
+        pay_date: Date.new(2026, 8, 5), status: "draft")
+
+      settings = PayrollIntake::EffectiveSettings.for(company: company, pay_period: semi_period, source_type: "cornerstone_workbook")
+      expect(settings).to have_attributes(overtime_mode: "weekly_split", workweek_alignment: "aligned", source: "company_intake_settings")
+      expect do
+        PayrollIntake::WorkweekEvidence.new(pay_period: semi_period, allow_misaligned: settings.allow_misaligned_workweek?,
+          overtime_mode: settings.overtime_mode, workweek_alignment: settings.workweek_alignment).capture!
+      end.to raise_error(ArgumentError, /Use source-reported overtime for semimonthly pay periods/)
+    end
+
+    it "keeps other formats' own tip defaults: a MoSa profile's paid in check doesn't reach a Spike email import" do
+      company.update!(payroll_intake_source_types: %w[mosa_revel spike_email cornerstone_workbook], payroll_intake_primary_portal_source: "mosa_revel")
+      create_profile!(tips_default: "paid_in_check", intake_adapter: "mosa_revel")
+
+      spike = PayrollIntake::EffectiveSettings.for(company: company, pay_period: pay_period, source_type: "spike_email")
+      expect(spike).to have_attributes(tips_default: "already_paid_out", source: "adapter_descriptor")
+      workbook = PayrollIntake::EffectiveSettings.for(company: company, pay_period: pay_period, source_type: "cornerstone_workbook")
+      expect(workbook).to have_attributes(tips_default: "paid_in_check", source: "operating_profile_tips")
+    end
+
+    it "lets the workbook's own YES/NO win over the inherited tip default" do
+      company.update!(payroll_intake_source_types: %w[spike_email cornerstone_workbook])
+      create_profile!(tips_default: "already_paid_out", intake_adapter: "spike_email")
+      employee = create(:employee, company: company)
+      adapter = PayrollIntake::Adapters::CornerstoneWorkbook.new(pay_period: pay_period, company: company)
+      row = ->(paid) { { row_number: 2, employee_id: employee.id, raw_employee_id: employee.id.to_s, week1_hours: BigDecimal("10"), week2_hours: BigDecimal("10"), tips: BigDecimal("50"), tips_already_paid: paid } }
+
+      rows = adapter.normalize(extracted_rows: [ row.call(nil), row.call(false), row.call(true) ])[:rows]
+      expect(rows.map { |result| result[:tips_paid_out] }).to eq([ BigDecimal("50"), BigDecimal("0"), BigDecimal("50") ])
+      expect(rows.map { |result| result.dig(:source_payload, "tip_treatment_source") }).to eq(%w[operating_profile_tips row_override row_override])
+    end
+
+    it "honors already paid out saved on a manual-hours profile, but not its backfilled paid-in-check default" do
+      company.update!(payroll_intake_source_types: %w[spike_email cornerstone_workbook])
+      profile = create_profile!(tips_default: "already_paid_out")
+      profile.update_columns(hours_source: "manual", intake_adapter: nil)
+      expect(PayrollIntake::EffectiveSettings.for(company: company, pay_period: pay_period, source_type: "cornerstone_workbook").tips_default).to eq("already_paid_out")
+
+      profile.update_columns(options: profile.options.deep_merge("tips" => { "default" => "paid_in_check" }))
+      # The backfilled default is not a choice: the workbook uses its own default.
+      workbook = PayrollIntake::EffectiveSettings.for(company: company, pay_period: pay_period, source_type: "cornerstone_workbook")
+      expect(workbook).to have_attributes(tips_default: "paid_in_check", source: "adapter_descriptor")
+    end
+
     it "validates tips_default, overtime_mode, workweek_alignment, and rejects unknown keys on Company" do
       company.payroll_intake_settings = { "spike_email" => { "tips_default" => "invalid_mode" } }
       expect(company).not_to be_valid

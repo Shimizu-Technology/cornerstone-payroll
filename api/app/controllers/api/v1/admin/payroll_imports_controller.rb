@@ -410,11 +410,20 @@ module Api
             end
 
             force_overwrite = params[:force_overwrite].to_s == "true"
+            # The people named beside the confirmation in review. An empty
+            # list names no one. Older clients send only force_overwrite, and
+            # an omitted list keeps covering every row for this deploy so a
+            # review page loaded before it still applies.
+            # TODO(follow-up): remove the omitted-list wildcard once every open
+            # review sends overwrite_employee_ids, so force_overwrite always
+            # covers only the people staff confirmed.
+            overwrite_employee_ids = params.key?(:overwrite_employee_ids) ? Array(params.permit(overwrite_employee_ids: [])[:overwrite_employee_ids]).map(&:to_i) : nil
             tips_paid_out_from_tips = tip_treatment_for!(source_package, import_record)
             outcome = PayrollIntake::ApplyService.new(
               session: source_package,
               actor: current_user,
               force_overwrite: force_overwrite,
+              overwrite_employee_ids: overwrite_employee_ids,
               acknowledge_warnings: ActiveModel::Type::Boolean.new.cast(params[:acknowledge_warnings])
             ).apply_reviewed_import!(
               import_record: import_record,
@@ -533,6 +542,10 @@ module Api
           preview_data = preview_from_source_package(source_package)
           tip_confirmation = tip_confirmation_for(source_package, tips_paid_out_from_tips, offered: tip_choice_offered)
           tips_paid_out_from_tips = tip_confirmation.fetch("tips_paid_out_from_tips")
+          # The universal workbook applies each row's own tip treatment from the
+          # client's setting (or the row's YES/NO), so the review shows that
+          # same default instead of a staff toggle apply would ignore.
+          tips_paid_out_from_tips = effective_settings.tips_already_paid_default? if source_package.source_type == "cornerstone_workbook"
           preview_data[:tips_paid_out_from_tips] = tips_paid_out_from_tips
 
           # Persist preview for later apply
@@ -859,7 +872,7 @@ module Api
 
             universal_workbook_preview_row(row, serialize_numbers: serialize_numbers)
           end
-          matched = PayrollImport::LivePreviewRowState.new(@pay_period).refresh(matched)
+          matched = PayrollImport::LivePreviewRowState.new(@pay_period, source_type: source_package.source_type).refresh(matched)
           duplicate_employee_ids = rows.filter_map(&:employee_id).tally.select { |_id, count| count > 1 }.keys
 
           {
@@ -900,6 +913,10 @@ module Api
             "tips" => format_preview_decimal(row.reported_tips.to_d, serialize_numbers: serialize_numbers),
             "reported_tips" => format_preview_decimal(row.reported_tips.to_d, serialize_numbers: serialize_numbers),
             "tips_paid_out" => format_preview_decimal(row.tips_paid_out.to_d, serialize_numbers: serialize_numbers),
+            # The review's Tips column reads these, as on a change-workbook row.
+            "total_tips" => format_preview_decimal(row.reported_tips.to_d, serialize_numbers: serialize_numbers),
+            "tips_already_paid" => payload["resolved_tip_treatment"].present? ? payload["resolved_tip_treatment"] == "already_paid_out" : nil,
+            "tip_treatment_source" => payload["tip_treatment_source"],
             "bonus" => bonus ? format_preview_decimal(bonus, serialize_numbers: serialize_numbers) : nil,
             "payroll_components" => Array(payload["payroll_components"]),
             "loan_deduction" => format_preview_decimal(row.loan_deduction.to_d, serialize_numbers: serialize_numbers),

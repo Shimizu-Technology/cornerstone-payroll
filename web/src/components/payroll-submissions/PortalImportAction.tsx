@@ -64,7 +64,9 @@ export function PortalImportAction({ period, companyId, onApplied }: { period: P
       <p className="text-sm text-neutral-600">Saved as staff evidence with your name and the import. The client’s revision stays as sent.</p>
     </div>}
     {resolve && <label className="block text-sm">Why isn’t the latest revision being used?<textarea className="mt-1 block min-h-20 w-full rounded-md border border-neutral-300 p-2" maxLength={2000} value={dispositionReason} onChange={e => setDispositionReason(e.target.value)} /></label>}
-    <label className="flex min-h-11 items-center gap-2 text-sm"><input type="checkbox" checked={tipsPaid} onChange={e => setTipsPaid(e.target.checked)} />Imported tips were already paid out</label>
+    {period.intake_descriptor?.key === 'cornerstone_workbook'
+      ? <p className="text-sm text-neutral-700">Tips: {tipsPaid ? 'already paid out (reported, not added to checks)' : 'paid in this paycheck'}, from the client’s setting. Change it in How this client runs.</p>
+      : <label className="flex min-h-11 items-center gap-2 text-sm"><input type="checkbox" checked={tipsPaid} onChange={e => setTipsPaid(e.target.checked)} />Imported tips were already paid out</label>}
     {replacementId && <div className="space-y-2 rounded-lg border border-warning-200 p-3">
       <p className="text-sm">Files from this period are already in import review{replacementVersion ? ` (import version ${replacementVersion})` : ''}. Choose “Use corrected files” to replace them with this submission’s files.</p>
       <label className="flex min-h-11 items-center gap-2 text-sm"><input type="checkbox" checked={replace} onChange={e => setReplace(e.target.checked)} />Use corrected files</label>

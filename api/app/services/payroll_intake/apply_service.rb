@@ -10,13 +10,25 @@ module PayrollIntake
   # - Reviewed-hours packages such as MoSa Revel (`mosa_revel`) via
   #   `#apply_reviewed_import!`
   class ApplyService
-    def initialize(session:, row_overrides: [], actor: nil, force_overwrite: false, acknowledge_warnings: false)
+    # A saved paycheck row this source did not write (another import, such
+    # as a POS import, or a manual entry). Apply refuses to replace it until
+    # staff confirm, and import review uses the same rule to ask first.
+    def self.replaces_other_source?(payroll_item, source_type)
+      payroll_item.present? && payroll_item.persisted? && !payroll_item.imported_by?(source_type)
+    end
+
+    # `overwrite_employee_ids` names the people staff confirmed in review.
+    # When given, `force_overwrite` covers only them, so a row that started
+    # needing the confirmation after the review was shown is still refused.
+    def initialize(session:, row_overrides: [], actor: nil, force_overwrite: false, acknowledge_warnings: false,
+                   overwrite_employee_ids: nil)
       @session = session
       @pay_period = session.pay_period
       @company = session.company
       @row_overrides = Array(row_overrides)
       @actor = actor
       @force_overwrite = force_overwrite
+      @overwrite_employee_ids = overwrite_employee_ids&.map(&:to_i)&.to_set
       @acknowledge_warnings = ActiveModel::Type::Boolean.new.cast(acknowledge_warnings)
     end
 
@@ -267,7 +279,8 @@ module PayrollIntake
             results = service.apply!(
               matched: matched_data,
               force_overwrite: force_overwrite,
-              tips_paid_out_from_tips: tips_paid_out_from_tips
+              tips_paid_out_from_tips: tips_paid_out_from_tips,
+              overwrite_employee_ids: overwrite_employee_ids&.to_a
             )
           end
           raise ActiveRecord::Rollback if results[:errors].any?
@@ -337,7 +350,8 @@ module PayrollIntake
 
     private
 
-    attr_reader :session, :pay_period, :company, :row_overrides, :actor, :force_overwrite, :acknowledge_warnings
+    attr_reader :session, :pay_period, :company, :row_overrides, :actor, :force_overwrite, :acknowledge_warnings,
+                :overwrite_employee_ids
 
     def descriptor
       @descriptor ||= PayrollIntake::Registry.find(session.source_type)
@@ -613,11 +627,14 @@ module PayrollIntake
     end
 
     def overwrite_error_for(payroll_item)
-      return nil unless payroll_item.persisted?
-      return nil if force_overwrite
-      return nil if payroll_item.imported_by?(session.source_type)
+      return nil unless self.class.replaces_other_source?(payroll_item, session.source_type)
+      return nil if overwrite_confirmed?(payroll_item)
 
       "Payroll item already exists from another source or manual entry. Use force overwrite only after review."
+    end
+
+    def overwrite_confirmed?(payroll_item)
+      force_overwrite && (overwrite_employee_ids.nil? || overwrite_employee_ids.include?(payroll_item.employee_id))
     end
 
     def update_pay_period_after_apply!
@@ -896,10 +913,24 @@ module PayrollIntake
       client_only_rows = matched_rows.reject { |entry| handled_employee_ids.include?(entry[:employee_id].to_i) }
       return if client_only_rows.empty?
 
+      # ImportService exempts reviewed-hours rows from its replace check, so a
+      # client change must not replace one another source saved unless staff
+      # confirmed that person, the same rule source rows follow above.
+      client_only_rows.each do |entry|
+        next if entry[:restore_client_hours_only]
+
+        item = pay_period.payroll_items.find_by(employee_id: entry[:employee_id])
+        next unless item&.tracks_reviewed_hours? && (overwrite_error = overwrite_error_for(item))
+
+        results[:errors] << { employee_id: item.employee_id, name: item.employee.full_name, error: overwrite_error }
+      end
+      return if results[:errors].any?
+
       extra_results = PayrollImport::ImportService.new(pay_period, actor: actor).apply!(
         matched: client_only_rows,
         force_overwrite: force_overwrite,
-        tips_paid_out_from_tips: tips_paid_out_from_tips
+        tips_paid_out_from_tips: tips_paid_out_from_tips,
+        overwrite_employee_ids: overwrite_employee_ids&.to_a
       )
       results[:success].concat(Array(extra_results[:success]))
       results[:skipped].concat(Array(extra_results[:skipped]))
