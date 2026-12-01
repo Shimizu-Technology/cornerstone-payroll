@@ -1015,8 +1015,11 @@ RSpec.describe "Payroll approval notifications", :portal_notifications do
       second_client = create(:user, company: second_company, organization: organization, role: "client")
       create(:company_assignment, user: second_client, company: second_company)
 
+      # The next 7 AM boundary after the users exist; a message dated before a
+      # user was created counts as already read for them.
+      boundary = PortalNotifications.next_digest_at(1.day.from_now).utc
       with_portal_email do
-        travel_to(Time.utc(2026, 12, 1, 20, 30)) do
+        travel_to(boundary - 30.minutes) do
           thread_a = create(:client_portal_thread, company: company, created_by: client_manager)
           msg_a = create(:client_portal_message, company: company, client_portal_thread: thread_a, author: client_manager)
           PortalNotifications.message_created!(msg_a)
@@ -1026,7 +1029,7 @@ RSpec.describe "Payroll approval notifications", :portal_notifications do
           PortalNotifications.message_created!(msg_b)
         end
 
-        dispatch_at(Time.utc(2026, 12, 1, 21, 5))
+        dispatch_at(boundary + 5.minutes)
 
         expect(captured_portal_emails.size).to eq(2)
         expect(captured_portal_emails.map { |m| m[:idempotency_key] }.uniq.size).to eq(2)
