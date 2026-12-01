@@ -163,7 +163,8 @@ class EmployeeYearFicaContext
         ss_tips -= excess_tips
       end
     end
-    additional_base = excess(after, 200_000.to_d) - recorded_additional_base(rules)
+    threshold = additional_medicare_threshold(rules)
+    additional_base = excess(after, threshold) - recorded_additional_base(rules)
     ss_tax = money(ss_total * rules.fetch("social_security_rate").to_d)
     base_medicare = money(delta * rules.fetch("medicare_rate").to_d)
     additional = money(additional_base * rules.fetch("additional_medicare_rate").to_d)
@@ -251,7 +252,11 @@ class EmployeeYearFicaContext
         (row.additional_medicare_tax.nil? && row[:recorded_legacy_fica_proof].present?)
       hold_legacy!(row, "Additional Medicare") unless supported
       recovered.fetch(:additional_medicare_taxable_wages)
-    end + excess(opening_balance&.medicare_taxable_wages.to_d, 200_000.to_d)
+    end + excess(opening_balance&.medicare_taxable_wages.to_d, additional_medicare_threshold(rules))
+  end
+
+  def additional_medicare_threshold(rules)
+    rules["withholding_method"] == Worksheet1a::METHOD ? rules.fetch("additional_medicare_threshold").to_d : 200_000.to_d
   end
 
   def recovered_bases(row, rules)

@@ -5,6 +5,8 @@
 # Staff must void a paid or prepared payment first so
 # both the liability and payment histories remain explicit and explainable.
 class PayrollLiabilityPaymentGuard
+  UNRESOLVED_PROOF_MESSAGE = "A recorded remittance for this period is unapplied. Apply, correct or withdraw it in the Liability Center first."
+
   def self.ensure_clear!(pay_period:, error_class:, action:, retirement_preflight: nil)
     retiring_ids = []
     if retirement_preflight
@@ -20,6 +22,9 @@ class PayrollLiabilityPaymentGuard
       .distinct
       .order(:id)
       .to_a
+    if RemittanceSettlement.unresolved_for_period(pay_period).exists?
+      raise error_class, UNRESOLVED_PROOF_MESSAGE
+    end
     return if payments.empty?
 
     references = payments.map do |payment|

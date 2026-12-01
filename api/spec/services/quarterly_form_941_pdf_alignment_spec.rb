@@ -36,7 +36,7 @@ RSpec.describe QuarterlyComplianceOfficialForms::Form941 do
         line5c_medicare_combined_tax: 0.58, line5d_add_medicare_wages: 0, line5d_add_medicare_tax: 0,
         line5e_total_ss_medicare: 3.06, line6_total_taxes_before_adj: 3.06,
         line7_adj_fractions_cents: -0.01, line10_total_taxes_after_adj: 3.05, line12_total_after_credits: 3.05
-      } }, deposit_schedule: { suggested_schedule: "monthly", schedule_b_required: false } }
+      } }, deposit_schedule: { line16_box: 1 } }
     }
   end
 
@@ -113,8 +113,20 @@ RSpec.describe QuarterlyComplianceOfficialForms::Form941 do
     expect(page[:Annots]).to eq([ link ])
   end
 
+  it "marks exactly one line 16 box even when line 12 is small or legacy flags disagree" do
+    boxes = described_class::PAGE2.values_at(:under_2500, :monthly, :semiweekly)
+    [ nil, 1, 2, 3 ].each do |box|
+      report[:federal_941][:deposit_schedule] = { line16_box: box, schedule_b_required: true, monthly_liabilities: [] }
+      page = PDF::Reader.new(StringIO.new(described_class.new(report: report).generate)).pages.second
+      expect(boxes.map { |rect| text_in_field(page, rect) }).to eq(
+        (1..3).map { |index| index == box ? "X" : "" }
+      )
+    end
+  end
+
   it "preserves page2 monthly liability positions and all three official pages" do
-    report[:federal_941][:report][:monthly_liability] = [
+    report[:federal_941][:deposit_schedule][:line16_box] = 2
+    report[:federal_941][:deposit_schedule][:monthly_liabilities] = [
       { total_liability: 1000.01 }, { total_liability: 1000.02 }, { total_liability: 1000.03 }
     ]
     reader = PDF::Reader.new(StringIO.new(described_class.new(report: report,
@@ -148,10 +160,10 @@ RSpec.describe QuarterlyComplianceOfficialForms::ScheduleB do
     report = {
       meta: { company_name: "Synthetic Quarterly PDF QA", ein: "98-0000015", year: 2026, quarter: 2,
         quarter_end: "2026-06-30" },
-      pay_periods: [ { pay_date: "2026-04-01", federal_941_liability: 100.25 },
-        { pay_date: "2026-04-01", federal_941_liability: 50.75 },
-        { pay_date: "2026-05-15", federal_941_liability: 25.01 },
-        { pay_date: "2026-06-30", federal_941_liability: 30.02 } ]
+      federal_941: { deposit_schedule: { line16_box: 3, daily_liabilities: [ { pay_date: "2026-04-01", amount: 100.25 },
+        { pay_date: "2026-04-01", amount: 50.75 },
+        { pay_date: "2026-05-15", amount: 25.01 },
+        { pay_date: "2026-06-30", amount: 30.02 } ] } }
     }
     page = PDF::Reader.new(StringIO.new(described_class.new(report: report).generate)).pages.first
     fields = template_fields(1)

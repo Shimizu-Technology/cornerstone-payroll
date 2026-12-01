@@ -1177,7 +1177,7 @@ it('withdraws approval and refreshes saved setup without asking the user to recr
   fireEvent.click(within(dialog).getByLabelText('Include recurring employee setup'));
   fireEvent.click(within(dialog).getByRole('button', { name: 'Refresh and recalculate' }));
   await waitFor(() => expect(apiMocks.refreshSetup).toHaveBeenCalledWith(12, { includes_recurring_items: true, includes_base_salary: false }));
-  expect(await screen.findByRole('button', { name: 'Recalculate' })).toBeTruthy();
+  expect(await findPayRunButton('Recalculate')).toBeTruthy();
 });
 
 it.each(['payroll', 'employees'])('hides stale approved controls when setup changes but the canonical %s reload fails', async failedRead => {
@@ -1190,7 +1190,7 @@ it.each(['payroll', 'employees'])('hides stale approved controls when setup chan
   expect(screen.queryByRole('button', { name: 'Commit' })).toBeNull();
   expect(screen.queryByText(/Current setup applied to the saved employees/)).toBeNull();
   fireEvent.click(payRunButton('Try again'));
-  expect(await screen.findByRole('button', { name: 'Recalculate' })).toBeTruthy();
+  expect(await findPayRunButton('Recalculate')).toBeTruthy();
   expect(apiMocks.refreshSetup).toHaveBeenCalledTimes(1);
 });
 
@@ -1764,7 +1764,7 @@ it.each([false, true])('shows committed legacy imports with server correction ho
   expect(screen.queryByText(/Retained Source earning evidence is unavailable/)).toBeNull();
   expect(screen.getByText(historicalWarning, { exact: false })).toBeTruthy();
   expect(screen.queryByRole('button', { name: 'Calculate Payroll' })).toBeNull();
-  expect(screen.queryByRole('button', { name: 'Recalculate' })).toBeNull();
+  expect(screen.queryAllByRole('button', { name: 'Recalculate' })).toHaveLength(0);
   expect(apiMocks.runPayroll).not.toHaveBeenCalled();
 });
 
@@ -1796,7 +1796,7 @@ it.each(['draft', 'calculated', 'committed'])('shows retained correction holds a
     if (status === 'calculated') expect((payRunButton('Approve') as HTMLButtonElement).disabled).toBe(true);
   } else {
     expect(screen.getAllByRole('button', { name: 'View details' }).length).toBeGreaterThan(0);
-    expect(screen.queryByRole('button', { name: 'Recalculate' })).toBeNull();
+    expect(screen.queryAllByRole('button', { name: 'Recalculate' })).toHaveLength(0);
   }
 });
 

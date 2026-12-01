@@ -14,7 +14,7 @@ RSpec.describe "Api::V1::Admin::AirePayrollCalendars", type: :request do
   let(:admin) { create(:user, company: company, role: "admin") }
   let(:source) { create(:time_tracking_source, company: company, source_type: "aire_services") }
   let!(:schedule) do
-    CompanyPaySchedule.create!(
+    persist_legacy_configuration(CompanyPaySchedule,
       company: company,
       frequency: "semimonthly",
       period_rule: "semimonthly",

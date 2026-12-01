@@ -4,6 +4,7 @@ import { useEffect, useRef, useState } from 'react';
 import { NavLink, useLocation, useNavigate } from 'react-router';
 import {
   UserCog,
+  Activity as ActivityIcon,
   ClipboardList,
   Shield,
   Building2,
@@ -125,6 +126,7 @@ const clientSettingsNavigation: NavItem[] = [
 ];
 
 const adminNavigation: NavItem[] = [
+  { name: 'Live Activity', href: '/settings/activity', icon: <ActivityIcon className="h-[18px] w-[18px] shrink-0" /> },
   { name: 'Client Management', href: '/settings/clients', icon: <Building2 className="h-[18px] w-[18px] shrink-0" /> },
   { name: 'Tax Configuration', href: '/settings/tax-config', icon: <SlidersHorizontal className="h-[18px] w-[18px] shrink-0" /> },
   { name: 'User Management', href: '/settings/users', icon: <UserCog className="h-[18px] w-[18px] shrink-0" /> },

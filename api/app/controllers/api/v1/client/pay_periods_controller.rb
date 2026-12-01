@@ -270,11 +270,7 @@ module Api
         end
 
         def client_visible_period?(pay_period)
-          return false unless pay_period
-          return true if pay_period.client_finished?
-
-          pay_period.client_payroll_approval_required? && pay_period.approved? &&
-            pay_period.payroll_review_packages.current.where.not(published_at: nil).exists?
+          pay_period&.client_visible?
         end
       end
     end

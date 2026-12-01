@@ -39,7 +39,7 @@ class QuarterlyCompliancePacket < ApplicationRecord
   def create_default_task!(task_type)
     quarterly_compliance_tasks.create_with(
       status: "not_started",
-      due_date: official_due_date,
+      due_date: QuarterlyFilingDeadline.weekday(official_due_date),
       internal_target_date: internal_target_date,
       assigned_to: assigned_to
     ).find_or_create_by!(task_type: task_type)
@@ -64,7 +64,7 @@ class QuarterlyCompliancePacket < ApplicationRecord
   def set_due_dates
     months = MONTHS_BY_QUARTER.fetch(quarter)
     quarter_end = Date.new(year, months.last, -1)
-    self.official_due_date ||= (quarter_end >> 1).end_of_month
-    self.internal_target_date ||= quarter_end + 7.days
+    self.official_due_date ||= QuarterlyFilingDeadline.weekday(QuarterlyFilingDeadline.nominal(year, quarter))
+    self.internal_target_date ||= QuarterlyFilingDeadline.weekday(quarter_end + 7.days)
   end
 end

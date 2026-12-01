@@ -66,6 +66,7 @@ Rails.application.routes.draw do
       post "auth/view_as", to: "view_as_grants#create", format: false if payroll_routes
       get "auth/view_as/targets", to: "view_as_grants#targets", format: false if payroll_routes
       post "cable_ticket", to: "cable_tickets#create" if payroll_routes
+      post "activity/heartbeat", to: "activity_heartbeats#create" if payroll_routes
       resource :notification_settings, only: [ :show, :update ] if payroll_routes
       get "companies", to: "companies#index" if payroll_routes
 
@@ -131,8 +132,15 @@ Rails.application.routes.draw do
             post :terminate
             post :rehire
           end
+          resource :w4_summary, only: :show, controller: :employee_w4_summaries
           resources :document_requirements, only: :index, controller: :employee_document_requirements
+          resources :hr_tasks, only: [ :index, :update ], controller: :employee_hr_tasks
+          resources :policies, only: [ :index ], controller: :employee_policies
+          post :policy_acknowledgments, to: "employee_policies#create_acknowledgment"
+          resources :credentials, only: [ :index, :create, :update ], controller: :employee_credentials
         end
+        resources :policies, only: [ :index, :show ], controller: :company_policies
+        resources :credential_types, only: [ :index ], controller: :company_credential_types
         resources :verification_items, only: [ :index ], controller: :verification_items do
           post :respond, on: :member
         end
@@ -286,6 +294,8 @@ Rails.application.routes.draw do
         delete "printer_profile_selections/:check_stock_type", to: "printer_profile_selections#destroy"
 
         resources :companies, only: [ :index, :show, :create, :update ] do
+          resource :hr_offboarding_options, only: [ :show, :update ]
+          resource :module_switches, only: [ :show, :update ], controller: :company_module_switches
           resource :operating_profile, only: [ :show ], controller: :client_operating_profiles do
             patch :update, on: :member, path: ""
             post :activate_lifecycle_mode, on: :member
@@ -337,6 +347,8 @@ Rails.application.routes.draw do
             get :export
           end
         end
+        get "activity", to: "activity#show"
+        get "activity/deploy_readiness", to: "activity#deploy_readiness"
         resources :annual_retirement_limits, only: [ :index, :create, :update ]
         get "record_activities/:record_type/:record_id", to: "record_activities#index"
         resources :prior_provider_histories, only: %i[index create] do
@@ -477,6 +489,7 @@ Rails.application.routes.draw do
         end
         resources :user_invitations, only: [ :create ]
 
+
         resources :payroll_fields, except: [ :new, :edit ], controller: :payroll_fields
         resources :pay_component_tax_rules, only: [ :index, :create, :update ]
 
@@ -494,11 +507,16 @@ Rails.application.routes.draw do
             post :resolve_configuration_review_item
           end
           resource :hours_evidence, only: :show, controller: :employee_hours_evidence
+          resource :w4_summary, only: :show, controller: :employee_w4_summaries
           resources :work_profiles, only: [ :index, :create ], controller: :employee_work_profiles
           resources :tipped_occupations, only: %i[index create update destroy], controller: :employee_tipped_occupations
           resources :retirement_elections, only: [ :index, :create ], controller: :employee_retirement_elections
           resources :retirement_year_inputs, only: [ :index, :create ], controller: :employee_retirement_year_inputs
           resources :document_requirements, only: [ :index, :update ], controller: :employee_document_requirements
+          resources :hr_tasks, only: [ :index, :update ], controller: :employee_hr_tasks
+          resources :policies, only: [ :index ], controller: :employee_policies
+          post :policy_acknowledgments, to: "employee_policies#create_acknowledgment"
+          resources :credentials, only: [ :index, :create, :update ], controller: :employee_credentials
           resources :notes, only: [ :index, :create ], controller: :employee_notes do
             member do
               patch :hide
@@ -520,6 +538,10 @@ Rails.application.routes.draw do
         end
 
         # Employee Bulk Import
+        resources :policies, only: [ :index, :show, :create, :update ], controller: :company_policies do
+          post :versions, action: :publish_version, on: :member
+        end
+        resources :credential_types, only: [ :index, :create, :update ], controller: :company_credential_types
         get    "employee_bulk_imports/template", to: "employee_bulk_imports#template"
         post   "employee_bulk_imports/preview",  to: "employee_bulk_imports#preview"
         delete "employee_bulk_imports/preview/:preview_id", to: "employee_bulk_imports#cancel_preview"
@@ -559,6 +581,8 @@ Rails.application.routes.draw do
 
         post "payroll_job_retry", to: "pay_periods#retry_stuck_job"
         resources :pay_periods do
+          post :review_wage_warning, on: :member
+
           resource :aire_payroll_calendar, only: [ :show ], controller: :aire_payroll_calendars do
             post :publish
             post :retry_delivery
@@ -759,6 +783,12 @@ Rails.application.routes.draw do
         get "reports/annual_payroll_summary_csv", to: "reports#annual_payroll_summary_csv"
         get "reports/annual_payroll_summary_pdf", to: "reports#annual_payroll_summary_pdf"
         get "reports/annual_payroll_summary_xlsx", to: "reports#annual_payroll_summary_xlsx"
+        get "reports/federal_deposit_schedule_determination", to: "reports#federal_deposit_schedule_determination"
+        put "reports/federal_deposit_schedule_determination", to: "reports#update_federal_deposit_schedule_determination"
+        post "reports/federal_deposit_schedule_determination/confirm", to: "reports#confirm_federal_deposit_schedule_determination"
+        post "reports/federal_deposit_schedule_determination/second_review", to: "reports#second_review_federal_deposit_schedule_determination"
+        get "reports/overrides.csv", to: "overrides_report#export"
+        get "reports/overrides", to: "overrides_report#index"
         get "reports/quarterly_compliance_packet", to: "reports#quarterly_compliance_packet"
         post "reports/quarterly_compliance_packet_workflow", to: "reports#start_quarterly_compliance_packet_workflow"
         get "reports/quarterly_compliance_packet_pdf", to: "reports#quarterly_compliance_packet_pdf"
@@ -802,6 +832,10 @@ Rails.application.routes.draw do
         get "year_end/clients", to: "year_end#clients"
         get "year_end/checklist", to: "year_end#checklist"
         post "year_end/acknowledgements", to: "year_end#create_acknowledgement"
+        get "year_end/box12_classifications", to: "year_end_box12_classifications#index"
+        post "year_end/box12_classifications", to: "year_end_box12_classifications#upsert"
+        delete "year_end/box12_classifications/:id", to: "year_end_box12_classifications#destroy"
+        get "year_end/box12_classifications/csv_preview", to: "year_end_box12_classifications#csv_preview"
         post "year_end/one_off_payees/link", to: "year_end#link_one_off_payee"
         post "year_end/one_off_payees/contractor", to: "year_end#create_one_off_payee_contractor"
         post "year_end/one_off_payees/unlink", to: "year_end#unlink_one_off_payee"
@@ -847,6 +881,11 @@ Rails.application.routes.draw do
         end
 
         # Non-Employee Checks
+        resource :remittance_recording, only: %i[show create], controller: "remittance_recordings" do
+          post :attest
+          post :withdraw
+        end
+
         resources :non_employee_checks, except: [ :new, :edit ] do
           collection do
             post :batch_pdf
@@ -864,6 +903,7 @@ Rails.application.routes.draw do
           end
         end
         resource :payroll_liability_center, only: :show, controller: "payroll_liability_center" do
+          get :estimates
           post :due_date, action: :update_due_date
         end
 

@@ -22,6 +22,8 @@ class PayrollFieldDefinition < ApplicationRecord
   has_many :employees, through: :employee_payroll_fields
   has_many :payroll_item_field_entries, dependent: :nullify
 
+  validate :supported_pretax_configuration
+
   validates :name, presence: true, uniqueness: { scope: [ :company_id, :owner_employee_id ] }
   validates :kind, inclusion: { in: KINDS }
   validates :tax_treatment, inclusion: { in: TAX_TREATMENTS }
@@ -66,7 +68,23 @@ class PayrollFieldDefinition < ApplicationRecord
     owner_employee_id.present?
   end
 
+  def section_125?
+    Section125Configuration.covered?(name: name, category: category, pre_tax: tax_treatment == "pre_tax_deduction")
+  end
+
   private
+
+  def supported_pretax_configuration
+    return unless section_125?
+    return if new_record? && !active? && validation_context == Section125Configuration::INACTIVE_IMPORT_CONTEXT
+
+    previously_covered = Section125Configuration.covered?(
+      name: name_in_database, category: category_in_database, pre_tax: tax_treatment_in_database == "pre_tax_deduction"
+    )
+    return unless new_record? || !previously_covered || (active? && will_save_change_to_active?)
+
+    errors.add(:base, Section125Configuration::MESSAGE)
+  end
 
   def normalize_blank_amounts
     self.category = "other" if category.blank?

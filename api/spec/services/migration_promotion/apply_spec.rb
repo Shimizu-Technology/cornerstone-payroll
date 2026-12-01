@@ -325,6 +325,19 @@ RSpec.describe MigrationPromotion::Apply do
       created_by: actor, external_roth_deferrals: 2_000.to_d)
   end
 
+  it "refuses to replace a mapped status event tied to paper I-9 evidence" do
+    event = EmployeeStatusEvent.create!(company: target_company, employee: target_employee, event_type: "reactivated",
+      previous_status: "terminated", resulting_status: "active", source: "operator", effective_date: Date.new(2026, 1, 1))
+    record = EmployeeI9Record.create!(company: target_company, employee: target_employee, employment_event: event)
+    mapping = MigrationPromotion::EmployeeMapper.new(rehearsal: rehearsal).call
+
+    expect {
+      MigrationPromotion::SetupSynchronizer.new(rehearsal: rehearsal, target_company: target_company,
+        actor: actor, mapping: mapping).call
+    }.to raise_error(ArgumentError, /cannot replace employee status history linked to paper I-9 or Guam new-hire records/)
+    expect(record.reload.employment_event).to eq(event)
+  end
+
   it "retains matching live retirement evidence instead of duplicating its opening balances" do
     values = { tax_year: 2026, employer_additions_before_system: 1_000, opening_balances_verified: true,
       source_reference: "Provider reconciliation", reason: "Initial annual review" }

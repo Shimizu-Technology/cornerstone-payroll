@@ -29,6 +29,7 @@ vi.mock('@/contexts/CompanyContext', () => ({
 }));
 
 vi.mock('@/services/api', () => ({
+  default: { get: async () => undefined },
   apiClient: { get: apiMocks.appGet },
   employeesApi: {
     get: apiMocks.get,
@@ -48,6 +49,11 @@ vi.mock('@/components/employees/EmployeeRetirementElectionPanel', () => ({
 }));
 vi.mock('@/components/employees/EmployeeRetirementYearPanel', () => ({ EmployeeRetirementYearPanel: () => null }));
 vi.mock('@/components/employees/EmployeeNotesPanel', () => ({ EmployeeNotesPanel: () => null }));
+vi.mock('@/components/employees/EmployeeW4SummaryPanel', () => ({
+  EmployeeW4SummaryPanel: ({ audience, employeeId }: { audience: string; employeeId: number }) => (
+    <div data-testid="w4-summary-panel">{`${audience}:${employeeId}`}</div>
+  ),
+}));
 vi.mock('@/components/documents/DocumentPreviewModal', () => ({ DocumentPreviewModal: () => null }));
 
 vi.mock('@/components/documents/PdfPreview', () => ({
@@ -442,5 +448,25 @@ describe('EmployeeWorkspace Contact card', () => {
     expect(screen.queryByRole('button', { name: 'Edit contact details' })).toBeNull();
     expect(screen.queryByRole('link', { name: 'Edit contact details' })).toBeNull();
     expect(screen.queryByRole('button', { name: 'Edit contact for Mo Owner' })).toBeNull();
+  });
+
+  it('shows the W-4 summary panel on Pay setup only when w4_summary_enabled is true', async () => {
+    render(
+      <MemoryRouter initialEntries={['/companies/1/employees/2/pay-setup']}>
+        <Routes><Route path="/companies/:companyId/employees/:id/:tab" element={<EmployeeWorkspace />} /></Routes>
+      </MemoryRouter>,
+    );
+    expect(await screen.findByRole('heading', { name: 'W-4 election history' })).toBeTruthy();
+    expect(screen.queryByTestId('w4-summary-panel')).toBeNull();
+    cleanup();
+
+    companyState.activeCompany = { id: 1, w4_summary_enabled: true };
+    render(
+      <MemoryRouter initialEntries={['/companies/1/employees/2/pay-setup']}>
+        <Routes><Route path="/companies/:companyId/employees/:id/:tab" element={<EmployeeWorkspace />} /></Routes>
+      </MemoryRouter>,
+    );
+    expect((await screen.findByTestId('w4-summary-panel')).textContent).toBe('admin:2');
+    expect(screen.queryByRole('heading', { name: 'W-4 election history' })).toBeNull();
   });
 });

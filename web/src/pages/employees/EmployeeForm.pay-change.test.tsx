@@ -2,6 +2,7 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { ApiError } from '@/services/api';
 import type { Employee, EmployeeCompensationHistory } from '@/types';
 import { EmployeeForm } from './EmployeeForm';
 
@@ -34,10 +35,16 @@ vi.mock('@/services/api', async (importOriginal) => {
   };
 });
 
+const calculatedPayroll = {
+  id: 12, start_date: '2026-11-16', end_date: '2026-11-29', pay_date: '2026-12-03',
+  status: 'calculated', effective_on: '2026-11-16', rate: '15.0',
+} as const;
+
 const history: EmployeeCompensationHistory = {
   revision: 'pay-revision',
   can_correct: true,
-  effective_dates: { next_uncommitted_period: '2026-11-16', today: '2026-11-22', locked_through: '2026-11-15' },
+  effective_dates: { next_uncommitted_period: '2026-11-16', today: '2026-11-22', locked_through: '2026-11-15',
+    next_payroll: calculatedPayroll, open_payrolls: [calculatedPayroll] },
   pay_rate_changes: [
     { id: 1, effective_on: '2024-01-01', ends_on: '2026-11-30', pay_rate: '15.0', employment_type: 'hourly', reason: 'Baseline recorded from the existing employee setup', source: 'backfill', historical_correction: false, status: 'current' },
   ],
@@ -129,7 +136,7 @@ describe('pay changes with an effective date', () => {
   it('clears a historical correction when changing back to an open date', async () => {
     await loadEmployee(employee());
     changeHourlyRate('16');
-    fireEvent.click(screen.getByRole('radio', { name: 'Custom date' }));
+    fireEvent.click(screen.getByRole('radio', { name: 'Start with a later payroll / pick a date' }));
     fireEvent.change(screen.getByLabelText('Pay change effective date'), { target: { value: '2026-11-10' } });
     fireEvent.click(screen.getByRole('checkbox', { name: /Record as a historical correction/ }));
     fireEvent.click(screen.getByRole('radio', { name: /Today/ }));
@@ -145,9 +152,10 @@ describe('pay changes with an effective date', () => {
     const selector = await screen.findByTestId('pay-change-effective-date');
     const choices = within(selector).getAllByRole('radio').map((radio) => (radio as HTMLInputElement).checked);
     expect(choices).toEqual([false, false, false]);
-    expect(within(selector).getByLabelText('Start of next uncommitted pay period (Nov 16, 2026)')).toBeTruthy();
-    expect(within(selector).getByLabelText('Today (Nov 22, 2026)')).toBeTruthy();
-    expect(within(selector).getByLabelText('Custom date')).toBeTruthy();
+    expect(within(selector).getByLabelText('Start with the Nov 16–29 payroll (paid Dec 3)')).toBeTruthy();
+    expect(within(selector).getByLabelText('Today (Nov 22)')).toBeTruthy();
+    expect(within(selector).getByLabelText('Start with a later payroll / pick a date')).toBeTruthy();
+    expect(within(selector).getByText('Regular · $15.00 → $16.50')).toBeTruthy();
 
     submit();
     expect(await screen.findByText('Choose when this pay change takes effect.')).toBeTruthy();
@@ -155,10 +163,11 @@ describe('pay changes with an effective date', () => {
     expect(mocks.updateEmployee).not.toHaveBeenCalled();
   });
 
-  it('saves the new rate with the next uncommitted period start in one request', async () => {
+  it('saves the new rate with the named payroll in one request', async () => {
     await loadEmployee(employee());
     changeHourlyRate('16.50');
-    fireEvent.click(await screen.findByLabelText('Start of next uncommitted pay period (Nov 16, 2026)'));
+    fireEvent.click(await screen.findByLabelText('Start with the Nov 16–29 payroll (paid Dec 3)'));
+    expect(screen.queryByRole('button', { name: /^Keep/ })).toBeNull();
     fireEvent.change(screen.getByLabelText(/^Reason for this pay change/), { target: { value: 'Annual raise' } });
     submit();
     await screen.findByText('Saved employee profile');
@@ -177,7 +186,7 @@ describe('pay changes with an effective date', () => {
   it('sends today when Today is chosen', async () => {
     await loadEmployee(employee());
     changeHourlyRate('16.50');
-    fireEvent.click(await screen.findByLabelText('Today (Nov 22, 2026)'));
+    fireEvent.click(await screen.findByLabelText('Today (Nov 22)'));
     fireEvent.change(screen.getByLabelText(/^Reason for this pay change/), { target: { value: 'Promotion' } });
     submit();
     await screen.findByText('Saved employee profile');
@@ -187,7 +196,7 @@ describe('pay changes with an effective date', () => {
   it('requires a historical correction for a custom date inside approved or committed payroll', async () => {
     await loadEmployee(employee());
     changeHourlyRate('16.50');
-    fireEvent.click(await screen.findByLabelText('Custom date'));
+    fireEvent.click(await screen.findByLabelText('Start with a later payroll / pick a date'));
     fireEvent.change(screen.getByLabelText('Pay change effective date'), { target: { value: '2026-11-01' } });
     fireEvent.change(screen.getByLabelText(/^Reason for this pay change/), { target: { value: 'Raise agreed on Nov 1' } });
     submit();
@@ -203,6 +212,27 @@ describe('pay changes with an effective date', () => {
     });
   });
 
+
+  it('updates a wage-rate warning when the chosen date crosses a minimum wage change', async () => {
+    await loadEmployee(employee({ guam_minimum_wages: [['2021-09-01', '9.25'], ['2026-12-01', '10.00']] }));
+    changeHourlyRate('9.50');
+    expect(screen.queryByText(/below Guam/)).toBeNull();
+
+    fireEvent.click(await screen.findByLabelText("Start with a later payroll / pick a date"));
+    fireEvent.change(screen.getByLabelText('Pay change effective date'), { target: { value: '2026-12-01' } });
+    expect(await screen.findByText(/Hourly rate is below Guam’s \$10.00\/hr minimum on Dec 1, 2026/)).toBeTruthy();
+  });
+
+  it('warns about an entered nonexempt salary equivalent', async () => {
+    await loadEmployee(employee({
+      employment_type: 'salary', salary_type: 'annual', pay_rate: 41_600, wage_rates: [],
+      guam_minimum_wages: [['2021-09-01', '9.25']],
+      wage_check_work_profiles: [{ effective_on: '2024-01-01', overtime_status: 'nonexempt', salary_covers_weekly_hours: 40 }],
+    }));
+    fireEvent.change(screen.getByLabelText(/^Pay Rate/), { target: { value: '15000' } });
+    expect(await screen.findByText(/Salary equivalent is below Guam/)).toBeTruthy();
+  });
+
   it('shows the server warning when a change starts in the middle of an open payroll', async () => {
     await loadEmployee(employee());
     mocks.updateEmployee.mockResolvedValue({
@@ -210,12 +240,59 @@ describe('pay changes with an effective date', () => {
       compensation_warnings: ['The 2026-11-16 to 2026-11-30 payroll is open and this change starts mid-period on 2026-11-22.'],
     });
     changeHourlyRate('16.50');
-    fireEvent.click(await screen.findByLabelText('Today (Nov 22, 2026)'));
+    fireEvent.click(await screen.findByLabelText('Today (Nov 22)'));
     fireEvent.change(screen.getByLabelText(/^Reason for this pay change/), { target: { value: 'Promotion' } });
     submit();
     await screen.findByText('Saved employee profile');
     expect(mocks.notify).toHaveBeenCalledWith({ tone: 'info', message: expect.stringMatching(/starts mid-period on 2026-11-22/) });
   });
+
+  it('preserves the attempted date, wage edit and reason after a 409 introduces a newly open payroll', async () => {
+    const dates = { ...history.effective_dates, today: '2026-11-30' };
+    await loadEmployee(employee({ compensation_history: {
+      ...history, effective_dates: { ...dates, next_payroll: null, open_payrolls: [] },
+    } }));
+    mocks.updateEmployee.mockRejectedValueOnce(new ApiError('Review payroll timing', 409, undefined, {
+      code: 'payroll_timing_confirmation_required', effective_dates: dates,
+    }));
+    changeHourlyRate('16.50');
+    fireEvent.click(await screen.findByLabelText('Today (Nov 30)'));
+    fireEvent.change(screen.getByLabelText(/^Reason for this pay change/), { target: { value: 'Annual raise' } });
+    submit();
+    await screen.findByText('Review the open payroll before saving.');
+    expect(screen.getByLabelText('Pay change effective date')).toHaveProperty('value', '2026-11-30');
+    expect(screen.getByLabelText(/^Reason for this pay change/)).toHaveProperty('value', 'Annual raise');
+    fireEvent.click(screen.getByRole('button', { name: 'Use Nov 16' }));
+    submit();
+    await screen.findByText('Saved employee profile');
+    expect(mocks.updateEmployee.mock.calls[1][1]).toMatchObject({
+      compensation_effective_on: '2026-11-16', compensation_change_reason: 'Annual raise',
+      compensation_wage_rate_edits: [expect.objectContaining({ rate: 16.5 })],
+    });
+  });
+
+  it.each([['Use Nov 16', '2026-11-16', []], ['Keep Nov 30', '2026-11-30', [12]]])(
+    'requires the operator to choose %s after Today would skip payroll',
+    async (button, effectiveOn, acknowledged) => {
+      await loadEmployee(employee({ compensation_history: {
+        ...history, effective_dates: { ...history.effective_dates, today: '2026-11-30' },
+      } }));
+      changeHourlyRate('16.50');
+      fireEvent.click(await screen.findByLabelText('Today (Nov 30) — the Nov 16–29 payroll will still use $15.00'));
+      expect(screen.getByText('The Nov 16–29 payroll (calculated) will still use $15.00.')).toBeTruthy();
+      fireEvent.change(screen.getByLabelText(/^Reason for this pay change/), { target: { value: 'Annual raise' } });
+
+      submit();
+      expect(mocks.updateEmployee).not.toHaveBeenCalled();
+      fireEvent.click(screen.getByRole('button', { name: button }));
+      submit();
+
+      await screen.findByText('Saved employee profile');
+      expect(mocks.updateEmployee.mock.calls[0][1]).toMatchObject({
+        compensation_effective_on: effectiveOn, compensation_acknowledged_payroll_ids: acknowledged,
+      });
+    },
+  );
 });
 
 it('warns about client re-approval before saving a verification fix and hands off the displayed revision', async () => {

@@ -187,14 +187,32 @@ class PayrollFilingEvidenceRecorder
       "form_500_payment" => %w[form_500],
       "w1" => %w[w1],
       "swica" => %w[swica],
-      "federal_941" => %w[federal_941 schedule_b]
+      "federal_941" => %w[federal_941]
     }.fetch(filing_type)
     tasks = packet.quarterly_compliance_tasks.where(task_type: task_types).index_by(&:task_type)
     primary_task = tasks[task_types.first]
     raise Error, "Mark #{task_types.first.humanize} ready before recording the submission" unless primary_task&.status == "ready_to_file"
 
-    incomplete = task_types.drop(1).reject { |type| tasks[type]&.status.in?(%w[ready_to_file not_required]) }
-    raise Error, "Mark #{incomplete.map(&:humanize).join(' and ')} ready before recording the submission" if incomplete.any?
+    if filing_type == "federal_941"
+      builder = QuarterlyCompliancePacketBuilder.new(company, tax_year, quarter)
+      preparation = builder.federal_filing_preparation
+      error = primary_task.federal_preparation_error(preparation)
+      raise Error, error if error
+      unless primary_task.federal_preparation_current?(preparation)
+        raise Error, "The Form 941 preparation changed. Review it and mark it ready again."
+      end
+      if preparation[:line16_box] == 3
+        schedule_b = packet.quarterly_compliance_tasks.find_by(task_type: "schedule_b")
+        unless schedule_b&.status == "ready_to_file" && schedule_b.federal_preparation_current?(preparation)
+          raise Error, "Mark Schedule B ready on the current liabilities before recording the submission"
+        end
+      end
+      @federal_source = {
+        determination: builder.federal_confirmation_snapshot,
+        preparation: primary_task.federal_review_snapshot(preparation),
+        worksheet: primary_task.data.slice(*QuarterlyComplianceTask::FEDERAL_WORKSHEET_FIELDS)
+      }
+    end
 
     filing_gate = PayrollFilingResponsibilityGate.new(
       company: company,
@@ -246,7 +264,10 @@ class PayrollFilingEvidenceRecorder
   def source_for(record)
     return PayrollFilingSourceSnapshot::Result.new(snapshot: record.source_snapshot, fingerprint: record.source_fingerprint) if record && event_type != "resubmitted"
 
-    PayrollFilingSourceSnapshot.new(company: company, tax_year: tax_year, quarter: quarter).call
+    source = PayrollFilingSourceSnapshot.new(company: company, tax_year: tax_year, quarter: quarter).call
+    return source unless @federal_source
+
+    PayrollFilingSourceSnapshot::Result.new(snapshot: source.snapshot.merge(federal_941: @federal_source), fingerprint: source.fingerprint)
   end
 
   def build_record(source:, occurred_at:)

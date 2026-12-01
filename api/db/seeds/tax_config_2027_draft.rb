@@ -1,7 +1,7 @@
 # frozen_string_literal: true
 
-# Checked 2026-10-24. No IRS 2027 Pub 15-T or retirement limits published at
-# the sources below. Do not populate withholding/retirement from 2026.
+# FICA-only staging. Final withholding uses tax:import_worksheet_1a after the
+# approved publication review. Retirement limits have their own approval flow.
 AnnualTaxConfig.find_or_create_by!(tax_year: 2027) do |config|
   config.assign_attributes(
     ss_wage_base: 192_300,
@@ -12,7 +12,6 @@ AnnualTaxConfig.find_or_create_by!(tax_year: 2027) do |config|
     is_active: false,
     verification_status: "draft",
     source_references: "2027 FICA only: https://www.ssa.gov/oact/COLA/cbb.html and https://www.irs.gov/taxtopics/tc751 (checked 2026-10-24). " \
-      "HOLD: 2027 withholding https://www.irs.gov/publications/p15t and 401(k)/IRA limits " \
-      "https://www.irs.gov/retirement-plans/cola-increases-for-dollar-limitations-on-benefits-and-contributions are not yet published."
+      "HOLD: import reviewed final 2027 Worksheet 1A rules from https://www.irs.gov/publications/p15t."
   )
 end

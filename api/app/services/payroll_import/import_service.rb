@@ -146,14 +146,16 @@ module PayrollImport
     # @param matched [Array<Hash>] preview rows to apply
     # @param force_overwrite [Boolean] allow overwriting non-import existing payroll items
     # @param tips_paid_out_from_tips [Boolean] when true, imported tips were already paid daily and should offset the check
+    # @param overwrite_employee_ids [Array<Integer>, nil] when given, force_overwrite covers only these employees
     # @return [Hash] results with success/error counts
-    def apply!(matched:, force_overwrite: false, tips_paid_out_from_tips: false)
+    def apply!(matched:, force_overwrite: false, tips_paid_out_from_tips: false, overwrite_employee_ids: nil)
       Company.find(company_id).with_lock do
         pay_period.with_lock do
           apply_locked!(
             matched: matched,
             force_overwrite: force_overwrite,
-            tips_paid_out_from_tips: tips_paid_out_from_tips
+            tips_paid_out_from_tips: tips_paid_out_from_tips,
+            overwrite_employee_ids: overwrite_employee_ids
           )
         end
       end
@@ -243,8 +245,10 @@ module PayrollImport
       @applied_hours[payroll_item.employee_id] || { "regular_hours" => "0.0", "overtime_hours" => "0.0" }
     end
 
-    def apply_locked!(matched:, force_overwrite:, tips_paid_out_from_tips:)
+    def apply_locked!(matched:, force_overwrite:, tips_paid_out_from_tips:, overwrite_employee_ids: nil)
       raise ArgumentError, "Cannot apply to a non-editable pay period" unless pay_period.can_edit?
+
+      confirmed_ids = overwrite_employee_ids&.map(&:to_i)&.to_set
 
       results = { success: [], skipped: [], errors: [] }
 
@@ -296,7 +300,7 @@ module PayrollImport
             item = pay_period.payroll_items.find_by!(employee_id: employee_id)
             restore_client_hours_baseline!(item)
             item.custom_columns_data = item.custom_columns_data.to_h.merge("client_change_evidence" => nil)
-            item.calculate!
+            item.calculate!(preserve_entered_pay_rates: true)
             results[:success] << { employee_id: employee_id, name: employees_by_id[employee_id]&.full_name }
             next
           end
@@ -330,7 +334,8 @@ module PayrollImport
           payroll_item.company_id ||= pay_period.company_id
 
           # Prevent silent overwrite of manual/non-import entries unless explicitly forced.
-          if self.class.overwrite_required?(payroll_item, source_period_pay: row[:period_pay]) && !force_overwrite
+          overwrite_confirmed = force_overwrite && (confirmed_ids.nil? || confirmed_ids.include?(employee.id))
+          if self.class.overwrite_required?(payroll_item, source_period_pay: row[:period_pay]) && !overwrite_confirmed
             results[:errors] << {
               employee_id: employee.id,
               name: employee.full_name,
@@ -377,7 +382,7 @@ module PayrollImport
               apply_source_amounts!(payroll_item, employee, row, tips_paid_out_from_tips: tips_paid_out_from_tips)
 
               # Calculate payroll (taxes, deductions, net pay)
-              payroll_item.calculate!
+              payroll_item.calculate!(preserve_entered_pay_rates: preserve_split == true)
             end
 
             results[:success] << { employee_id: employee.id, name: employee.full_name }

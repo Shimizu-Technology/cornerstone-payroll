@@ -1,5 +1,6 @@
 import { formatDate, formatDateRange } from '@/lib/display-date';
 import { PriorProviderHistoryNotice, PriorProviderHistoryRecordedNotice } from '@/components/payroll/PriorProviderHistoryNotice';
+import { PaydayTimingWarning } from '@/components/payroll/PaydayTimingWarning';
 import { TaxYearWarning } from '@/components/settings/TaxYearWarning';
 import { PayrollCommitDialog } from '@/components/payroll/PayrollCommitDialog';
 import { PayrollCalculationIssues, type PayrollCalculationFailure } from '@/components/payroll/PayrollCalculationIssues';
@@ -269,7 +270,7 @@ export function PayPeriods() {
   const [checkSettingsError, setCheckSettingsError] = useState<string | null>(null);
   const [scheduleContext, setScheduleContext] = useState<string>('Loading this client’s pay-schedule rules…');
   const [actionInFlight, setActionInFlight] = useState<string | null>(null);
-  const [editingPayPeriod, setEditingPayPeriod] = useState<PayPeriod | null>(null);
+  const [editingPayPeriod, setEditingPayPeriod] = useState<PayrollHistoryRecord | null>(null);
   const [formData, setFormData] = useState({
     start_date: '',
     end_date: '',
@@ -461,7 +462,7 @@ export function PayPeriods() {
     }
   };
 
-  const openEditModal = (period: PayPeriod) => {
+  const openEditModal = (period: PayrollHistoryRecord) => {
     if (readOnlyWorkspace) return;
     setEditingPayPeriod(period);
     setEditError(null);
@@ -1019,7 +1020,7 @@ export function PayPeriods() {
                     actionInFlight={actionInFlight}
                     onView={() => navigate(recordDestination(period, 'overview'))}
                     onEnterHours={() => navigate(recordDestination(period, 'work'))}
-                    onEdit={() => openEditModal(period as PayPeriod)}
+                    onEdit={() => openEditModal(period)}
                     onDelete={() => openDeleteDialog(period.id)}
                     onRun={() => handleRunPayroll(period.id)}
                     onApprove={() => handleApprove(period.id)}
@@ -1143,7 +1144,7 @@ export function PayPeriods() {
                                 }}>Enter Hours</Button>}
                                 {period.capabilities.edit && <Button variant="outline" onClick={() => {
                                   setActionPeriodKey(null);
-                                  openEditModal(period as PayPeriod);
+                                  openEditModal(period);
                                 }}>Edit</Button>}
                                 {period.capabilities.run && period.status === 'calculated' && <>
                                   <Button variant="outline" disabled={actionInFlight !== null} onClick={() => {
@@ -1389,6 +1390,7 @@ export function PayPeriods() {
                   required
                 />
               </div>
+              <PaydayTimingWarning endDate={formData.end_date} payDate={formData.pay_date} regular={formData.run_purpose === 'regular'} />
               {!comparisonOnlyForSelectedPayDate && <div className="space-y-2">
                 <Label htmlFor="starting_check_number">Starting Check Number (optional)</Label>
                 <Input
@@ -1510,6 +1512,8 @@ export function PayPeriods() {
                   onChange={(e) => setEditFormData({ ...editFormData, pay_date: e.target.value })}
                   required
                 />
+                <PaydayTimingWarning endDate={editFormData.end_date} payDate={editFormData.pay_date}
+                  regular={editFormData.run_purpose === 'regular' && editingPayPeriod?.cycle !== 'supplemental' && editingPayPeriod?.correction_status !== 'correction'} />
                 {editingPayPeriod?.status !== 'draft' && (
                   editFormData.start_date !== editingPayPeriod?.start_date ||
                   editFormData.end_date !== editingPayPeriod?.end_date ||

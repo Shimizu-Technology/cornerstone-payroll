@@ -819,7 +819,7 @@ export const employeePayrollFieldsApi = {
     field: Partial<PayrollFieldDefinition>,
     assignment: Partial<EmployeePayrollField>,
     companyId?: number,
-  ) => api.post<{ payroll_field: PayrollFieldDefinition; employee_payroll_field: EmployeePayrollField }>(
+  ) => api.post<{ payroll_field: PayrollFieldDefinition; employee_payroll_field: EmployeePayrollField; warning?: string | null }>(
     `/admin/employees/${employeeId}/payroll_fields/convert_legacy`,
     { legacy, payroll_field: field, employee_payroll_field: assignment },
     { companyId },
@@ -1140,6 +1140,8 @@ export interface TaxConfigBracket {
   max_income: number | null;
   rate: number;
   rate_percent: number;
+  base_tax?: number | null;
+  excess_threshold?: number | null;
 }
 
 export interface TaxConfigFilingStatus {
@@ -1147,6 +1149,7 @@ export interface TaxConfigFilingStatus {
   filing_status: string;
   standard_deduction: number;
   brackets?: TaxConfigBracket[];
+  step2_brackets?: TaxConfigBracket[];
 }
 
 export interface TaxYearReadiness {
@@ -1172,6 +1175,15 @@ export interface TaxConfig {
   filing_statuses: TaxConfigFilingStatus[];
   verification_status: 'draft' | 'verified';
   verification_hold_message?: string | null;
+  final_worksheet_1a?: boolean | null;
+  withholding_source?: {
+    revision: string;
+    url: string;
+    pages: number[];
+    sha256: string;
+    manifest_sha256: string;
+    dataset_sha256: string;
+  } | null;
   verified_by: string | null;
   verified_at: string | null;
   source_references: string | null;
@@ -1565,6 +1577,10 @@ export const payPeriodsApi = {
     api.get<PayPeriodListResponse>('/admin/pay_periods', params, { companyId }),
   get: (id: number, companyId?: number): Promise<PayPeriodResponse> =>
     api.get<PayPeriodResponse>(`/admin/pay_periods/${id}`, undefined, { companyId }),
+  reviewWageWarning: (id: number, companyId: number, warningKey: string, reason: string) =>
+    api.post<{ wage_warnings: import('@/types').PayrollWageWarning[] }>(
+      `/admin/pay_periods/${id}/review_wage_warning`, { warning_key: warningKey, reason }, { companyId }
+    ),
   publishAireCalendar: (id: number) =>
     api.post<{ aire_payroll_calendar: import('@/types').AirePayrollCalendarState; created: boolean }>(
       `/admin/pay_periods/${id}/aire_payroll_calendar/publish`
@@ -1756,7 +1772,7 @@ export const payPeriodsApi = {
       };
     }>(`/admin/pay_periods/${id}/correct_pay_date`, data),
   generateFitCheck: (id: number) =>
-    api.post<{ message: string; check_id: number }>(`/admin/pay_periods/${id}/generate_fit_check`),
+    api.post<{ message: string; check_id?: number }>(`/admin/pay_periods/${id}/generate_fit_check`),
   // Either file can be sent alone; the current package keeps the other one.
   previewImport: async (
     id: number,
@@ -1834,6 +1850,8 @@ export const payPeriodsApi = {
       portal_source_id?: number;
       use_submission_id?: number;
       force_overwrite?: boolean;
+      // The people named beside the replace confirmation; the server replaces only their saved rows.
+      overwrite_employee_ids?: number[];
       confirm_hours_overwrite?: boolean;
       no_tips_or_loans?: boolean;
       wage_rate_choices?: Record<string, number>;
@@ -3335,6 +3353,38 @@ export interface Form941GuReport {
   }[];
 }
 
+export type FederalDepositBasis = 'filed_941' | 'form_944' | 'new_employer';
+
+export interface FederalDepositEvidence {
+  line12: string;
+  source: string;
+}
+
+export interface FederalDepositDeterminationInput {
+  basis: FederalDepositBasis;
+  basis_source: string | null;
+  employer_started_on: string | null;
+  form_944_line9: string | null;
+  lookback_quarters: Record<string, FederalDepositEvidence>;
+  next_day_trigger_on: string | null;
+  next_day_trigger_source: string | null;
+  prior_year_trigger_on: string | null;
+  prior_year_no_trigger: boolean;
+  prior_year_trigger_source: string | null;
+  prior_quarter_overrides: Record<string, FederalDepositEvidence>;
+}
+
+export interface FederalDepositDetermination extends FederalDepositDeterminationInput {
+  schedule: 'monthly' | 'semiweekly' | null;
+  confirmed: boolean;
+  reviewed_at: string | null;
+  reviewed_by: string | null;
+  lock_version: number;
+  last_edited_by_current_user: boolean;
+  needs_second_review: boolean;
+  can_record_second_review: boolean;
+}
+
 export interface QuarterlyCompliancePacketReport {
   employee_completeness?: import('@/types').FilingEmployeeCompleteness;
   official_form_template?: OfficialFormTemplateStatus;
@@ -3476,7 +3526,16 @@ export interface QuarterlyCompliancePacketReport {
   federal_941: {
     report: Form941GuReport;
     deposit_schedule: {
-      suggested_schedule: string;
+      suggested_schedule: string | null;
+      confirmed: boolean;
+      needs_second_review?: boolean;
+      line16_box: 1 | 2 | 3 | null;
+      next_day_trigger_on: string | null;
+      liability_ties_out: boolean;
+      employer_rounding_residual?: number;
+      employer_rounding_date?: string | null;
+      unallocated_reduction?: number;
+      monthly_liabilities: { month: string; total_liability: number }[];
       schedule_b_required: boolean;
       firm_payment_policy: string;
       note: string;
@@ -3707,6 +3766,41 @@ export const filingSubmitterApi = {
   update: (profile: Record<string, string | null>) => api.patch('/admin/filing_submitter', { profile }),
 };
 
+export interface OverrideReportRow {
+  id: string;
+  client: string;
+  company_id: number;
+  type: string;
+  description: string;
+  actor: string | null;
+  occurred_at: string;
+  reason: string | null;
+  expires_on: string | null;
+  status: string;
+  path: string | null;
+  second_reviewer?: string | null;
+  second_reviewed_at?: string | null;
+}
+
+export interface OverrideReportPage {
+  rows: OverrideReportRow[];
+  clients: { id: number; name: string }[];
+  types: Record<string, string>;
+  statuses: Record<string, string>;
+  page: number;
+  per_page: number;
+  total: number;
+  from: string;
+  through: string;
+}
+
+export const overridesReportApi = {
+  list: (params: Record<string, string | number>) =>
+    api.get<OverrideReportPage>('/admin/reports/overrides', params, { companyId: null }),
+  export: (params: Record<string, string | number>) =>
+    api.getBlobWithParams('/admin/reports/overrides.csv', params, { companyId: null }),
+};
+
 export const reportsApi = {
   dashboard: () =>
     api.get<DashboardResponse>('/admin/reports/dashboard'),
@@ -3750,6 +3844,14 @@ export const reportsApi = {
     api.getBlobWithParams('/admin/reports/employer_liability_pdf', params),
   employerLiabilityXlsx: (params: PayrollReportPeriodParams & { quarter?: number }) =>
     api.getBlobWithParams('/admin/reports/employer_liability_xlsx', params),
+  federalDepositDetermination: (year: number, companyId: number) =>
+    api.get<{ determination: FederalDepositDetermination | null }>('/admin/reports/federal_deposit_schedule_determination', { year }, { companyId }),
+  saveFederalDepositDetermination: (year: number, companyId: number, determination: FederalDepositDeterminationInput) =>
+    api.put<{ determination: FederalDepositDetermination }>('/admin/reports/federal_deposit_schedule_determination', { year, determination }, { companyId }),
+  confirmFederalDepositDetermination: (year: number, companyId: number, lockVersion: number, overrideReason?: string) =>
+    api.post<{ determination: FederalDepositDetermination }>('/admin/reports/federal_deposit_schedule_determination/confirm', { year, lock_version: lockVersion, override_reason: overrideReason }, { companyId }),
+  secondReviewFederalDepositDetermination: (year: number, companyId: number, lockVersion: number) =>
+    api.post<{ determination: FederalDepositDetermination }>('/admin/reports/federal_deposit_schedule_determination/second_review', { year, lock_version: lockVersion }, { companyId }),
   quarterlyCompliancePacket: (year: number, quarter: number) =>
     api.get<{ report: QuarterlyCompliancePacketReport }>('/admin/reports/quarterly_compliance_packet', { year, quarter }),
   startQuarterlyCompliancePacketWorkflow: (year: number, quarter: number) =>
@@ -4376,6 +4478,7 @@ export const printerProfilesApi = {
 export interface CompanyListItem {
   client_managed_employee_lifecycle?: boolean;
   staff_employee_lifecycle_available?: boolean;
+  w4_summary_enabled?: boolean;
   has_blocked_lifecycle_activation?: boolean;
   has_open_employee_verifications?: boolean;
   employee_lifecycle_mode?: import('@/services/clientEmployeeLifecycle').EmployeeLifecycleMode;
@@ -4787,6 +4890,8 @@ export interface CompanyPayScheduleSetting {
   period_anchor_date?: string | null;
   pay_date_rule: 'manual' | 'days_after_period_end' | 'semimonthly_15th_and_month_end';
   pay_date_offset_days?: number | null;
+  payday_exception_reason?: string | null;
+  payday_exception_ends_on?: string | null;
   payroll_cutoff_days_before: number;
   time_tracking_cutoff_rule: 'before_pay_date' | 'after_previous_regular_payday';
   time_tracking_cutoff_days: number;
@@ -4816,6 +4921,8 @@ export interface CompanyWorkweekSetting {
 export interface PayScheduleSettingsResponse {
   pay_schedule_settings: {
     pay_schedule: CompanyPayScheduleSetting;
+    upcoming_pay_schedule?: CompanyPayScheduleSetting | null;
+    aire_connected?: boolean;
     workweek: CompanyWorkweekSetting;
   };
 }
@@ -4824,7 +4931,7 @@ export const payScheduleSettingsApi = {
   get: () => api.get<PayScheduleSettingsResponse>('/admin/pay_schedule_settings'),
   update: (data: {
     effective_on: string;
-    pay_schedule: Pick<CompanyPayScheduleSetting, 'frequency' | 'period_rule' | 'period_start_weekday' | 'period_anchor_date' | 'pay_date_rule' | 'pay_date_offset_days' | 'payroll_cutoff_days_before' | 'payroll_cutoff_at_minutes' | 'time_tracking_cutoff_rule' | 'time_tracking_cutoff_days' | 'timezone' | 'notes'>;
+    pay_schedule: Pick<CompanyPayScheduleSetting, 'frequency' | 'period_rule' | 'period_start_weekday' | 'period_anchor_date' | 'pay_date_rule' | 'pay_date_offset_days' | 'payroll_cutoff_days_before' | 'payroll_cutoff_at_minutes' | 'time_tracking_cutoff_rule' | 'time_tracking_cutoff_days' | 'timezone' | 'notes' | 'payday_exception_reason' | 'payday_exception_ends_on'>;
     workweek: Pick<CompanyWorkweekSetting, 'starts_on_weekday' | 'starts_at_minutes' | 'timezone' | 'notes'>;
   }) => api.put<PayScheduleSettingsResponse>('/admin/pay_schedule_settings', { pay_schedule_settings: data }),
 };
@@ -6162,8 +6269,8 @@ export const nonEmployeeChecksApi = {
   payrollMatches: (id: number): Promise<{ payroll_matches: Array<{ payroll_item_id: number; employee_name: string; pay_period_id: number; pay_date: string; check_number: string; net_pay: number }> }> => api.get<{ payroll_matches: Array<{ payroll_item_id: number; employee_name: string; pay_period_id: number; pay_date: string; check_number: string; net_pay: number }> }>(`/admin/non_employee_checks/${id}/payroll_matches`),
   supersedeWithPayrollItem: (id: number, payrollItemId: number, reason: string, recipientVerified: boolean): Promise<{ non_employee_check: NonEmployeeCheck }> =>
     api.post<{ non_employee_check: NonEmployeeCheck }>(`/admin/non_employee_checks/${id}/supersede_with_payroll_item`, { payroll_item_id: payrollItemId, reason, recipient_verified: recipientVerified }),
-  voidCheck: (id: number, reason: string) =>
-    api.post<{ non_employee_check: NonEmployeeCheck }>(`/admin/non_employee_checks/${id}/void_check`, { reason }),
+  voidCheck: (id: number, reason: string, options?: { released_reason?: import('@/types').PaymentReleaseReason; confirmed_destroyed_or_unsent?: boolean }) =>
+    api.post<{ non_employee_check: NonEmployeeCheck }>(`/admin/non_employee_checks/${id}/void_check`, { reason, ...options }),
   checkPdf: (id: number, options?: { startingSlot?: number }) =>
     api.getBlob(`/admin/non_employee_checks/${id}/check_pdf`, {
       starting_slot: options?.startingSlot,
@@ -6713,6 +6820,7 @@ export interface PayrollHistoryRecord {
   status: 'draft' | 'calculated' | 'approved' | 'committed' | 'locked';
   client_review_status?: string;
   can_decide_payroll_review?: boolean;
+  cycle?: 'regular' | 'supplemental' | null;
   run_purpose: import('@/types').PayRunPurpose;
   includes_base_salary: boolean;
   includes_recurring_items: boolean;

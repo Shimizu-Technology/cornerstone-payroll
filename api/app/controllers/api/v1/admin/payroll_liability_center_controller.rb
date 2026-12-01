@@ -8,6 +8,22 @@ module Api
           render json: { payroll_liability_center: center_payload }
         end
 
+        def estimates
+          response.headers["Cache-Control"] = "private, no-store"
+          return head :not_found if Current.view_as_grant
+
+          page = Integer(params.fetch(:page, "1"), exception: false)
+          return head :bad_request unless page&.between?(1, 2**31 - 1)
+
+          payload = read_estimates(page)
+          return head :not_found unless payload
+
+          render json: { remittance_estimates: payload }
+        rescue ActiveRecord::QueryCanceled
+          render json: { error: "Due-date estimates took too long to load. Try again.",
+                         code: "remittance_estimates_timeout" }, status: :service_unavailable
+        end
+
         def update_due_date
           period = PayPeriod.where(company_id: current_company_id).find(due_date_params.fetch(:pay_period_id))
           authority = due_date_params.fetch(:authority).to_s.strip
@@ -39,6 +55,43 @@ module Api
         end
 
         private
+
+        def read_estimates(page)
+          payload = nil
+          ApplicationRecord.with_connection do |connection|
+            connection.transaction(requires_new: true) do
+              connection.execute("SET TRANSACTION READ ONLY")
+              connection.execute("SET LOCAL statement_timeout = '5s'")
+              payload = estimate_payload(page)
+              # Roll back the local settings even when the caller already owns a transaction.
+              raise ActiveRecord::Rollback
+            end
+          end
+          payload
+        end
+
+        def estimate_payload(page)
+          company = current_company
+          return unless company && !company.practice_copy?
+
+          activation = CompanyModuleSwitch.open.find_by(company: company, key: RemittanceEstimateReadiness::KEY)
+          return unless activation
+
+          center = PayrollLiabilityCenterService.new(company: company).estimate_page(page: page)
+          projection = RemittanceEstimateProjection.new(company: company, center: center,
+            recipient_reviews: RemittanceEstimateReadiness.recipient_reviews(activation))
+          projection.call.merge(center.slice(:pagination))
+        end
+
+        def require_explicit_company_access
+          return super unless action_name == "estimates"
+
+          requested = request.headers["X-Company-Id"]
+          return if Current.view_as_grant || requested.nil? || current_user.nil?
+
+          @current_company_id = authorized_explicit_company_id(requested)
+          head :not_found unless @current_company_id
+        end
 
         def due_date_params
           params.require(:payroll_liability_obligation).permit(:pay_period_id, :authority, :due_date)

@@ -69,7 +69,11 @@ export default function TaxConfigs() {
   useEffect(() => { void fetchConfigs(); }, [fetchConfigs]);
 
   const fetchConfigDetails = async (id: number, preserveSelection = false) => {
-    if (!preserveSelection) setSelectedConfig(null);
+    if (!preserveSelection) {
+      setSelectedConfig(null);
+      setIsEditingGlobal(false);
+      setEditableConfig(null);
+    }
     setLoadingDetailId(id);
     try {
       const data = await taxConfigsApi.get(id);
@@ -260,6 +264,9 @@ export default function TaxConfigs() {
     ).join(' ');
   };
 
+  const canEditGlobal = selectedConfig && (selectedConfig.tax_year <= 2026 ||
+    (selectedConfig.verification_status === 'draft' && !selectedConfig.withholding_source));
+
   if (loading) {
     return (
       <div className="flex items-center justify-center h-64">
@@ -320,7 +327,7 @@ export default function TaxConfigs() {
                 <History className="mr-1 h-4 w-4" />
                 History
               </Button>
-              {!config.is_active && (
+              {!config.is_active && !config.withholding_source && (config.tax_year <= 2026 || config.verification_status === 'draft') && (
                 <Button size="sm" variant="ghost" className="text-danger-700" onClick={() => deleteConfig(config.id, config.tax_year)} disabled={deletingId === config.id}>
                   Delete
                 </Button>
@@ -410,7 +417,7 @@ export default function TaxConfigs() {
                     >
                       <History className="h-5 w-5" />
                     </button>
-                    {!config.is_active && (
+                    {!config.is_active && !config.withholding_source && (config.tax_year <= 2026 || config.verification_status === 'draft') && (
                       <button
                         onClick={() => deleteConfig(config.id, config.tax_year)}
                         className="text-red-600 hover:text-red-900"
@@ -462,7 +469,7 @@ export default function TaxConfigs() {
           <div className="mb-8 p-4 bg-neutral-50 rounded-lg">
             <div className="flex justify-between items-center mb-4">
               <h3 className="text-sm font-medium text-neutral-700">Tax Rates & Thresholds</h3>
-              {!isEditingGlobal ? (
+              {canEditGlobal && (!isEditingGlobal ? (
                 <button
                   onClick={startEditingGlobal}
                   className="inline-flex items-center text-sm text-indigo-600 hover:text-indigo-800"
@@ -489,7 +496,7 @@ export default function TaxConfigs() {
                     {saving ? 'Saving...' : 'Save'}
                   </button>
                 </div>
-              )}
+              ))}
             </div>
             
             <div className="grid gap-4 sm:grid-cols-2 md:grid-cols-5">
@@ -497,7 +504,7 @@ export default function TaxConfigs() {
                 <label htmlFor="tax-ss_wage_base" className="block text-xs font-medium text-neutral-600">
                   SS wage base
                 </label>
-                {isEditingGlobal && editableConfig ? (
+                {canEditGlobal && isEditingGlobal && editableConfig ? (
                   <NumericInput
                     id="tax-ss_wage_base"
                     value={editableConfig.ss_wage_base}
@@ -515,7 +522,7 @@ export default function TaxConfigs() {
                 <label htmlFor="tax-ss_rate" className="block text-xs font-medium text-neutral-600">
                   SS rate
                 </label>
-                {isEditingGlobal && editableConfig ? (
+                {canEditGlobal && isEditingGlobal && editableConfig ? (
                   <NumericInput
                     id="tax-ss_rate"
                     value={editableConfig.ss_rate}
@@ -533,7 +540,7 @@ export default function TaxConfigs() {
                 <label htmlFor="tax-medicare_rate" className="block text-xs font-medium text-neutral-600">
                   Medicare rate
                 </label>
-                {isEditingGlobal && editableConfig ? (
+                {canEditGlobal && isEditingGlobal && editableConfig ? (
                   <NumericInput
                     id="tax-medicare_rate"
                     value={editableConfig.medicare_rate}
@@ -551,7 +558,7 @@ export default function TaxConfigs() {
                 <label htmlFor="tax-additional_medicare_rate" className="block text-xs font-medium text-neutral-600">
                   Add'l Medicare rate
                 </label>
-                {isEditingGlobal && editableConfig ? (
+                {canEditGlobal && isEditingGlobal && editableConfig ? (
                   <NumericInput
                     id="tax-additional_medicare_rate"
                     value={editableConfig.additional_medicare_rate}
@@ -569,7 +576,7 @@ export default function TaxConfigs() {
                 <label htmlFor="tax-additional_medicare_threshold" className="block text-xs font-medium text-neutral-600">
                   Add'l Medicare threshold
                 </label>
-                {isEditingGlobal && editableConfig ? (
+                {canEditGlobal && isEditingGlobal && editableConfig ? (
                   <NumericInput
                     id="tax-additional_medicare_threshold"
                     value={editableConfig.additional_medicare_threshold}
@@ -586,8 +593,8 @@ export default function TaxConfigs() {
             </div>
           </div>
 
-          {/* Filing Statuses */}
-          <div className="space-y-6">
+          {/* Legacy filing status editor */}
+          {selectedConfig.tax_year <= 2026 && <div className="space-y-6">
             {selectedConfig.filing_statuses.map((fs) => (
               <div key={fs.id} className="border rounded-lg p-4">
                 <div className="flex justify-between items-center mb-4">
@@ -762,7 +769,7 @@ export default function TaxConfigs() {
                 )}
               </div>
             ))}
-          </div>
+          </div>}
         </div>
       )}
 

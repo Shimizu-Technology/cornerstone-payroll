@@ -61,6 +61,13 @@ RSpec.describe DatabaseIntegrity do
     expect(mode).to eq("O")
     expect(described_class.verify!).to eq(true)
   end
+
+  it "rejects missing compliance guards and restores them from the snapshot" do
+    connection = ApplicationRecord.connection
+    connection.execute("DROP TRIGGER new_hire_report_items_guard_evidence ON new_hire_report_submission_items")
+    expect { described_class.verify!(connection) }.to raise_error(/new_hire_report_items_guard_evidence/)
+    expect(described_class.install!(connection)).to be(true)
+  end
 end
 
 RSpec.describe "Schema database targeting" do

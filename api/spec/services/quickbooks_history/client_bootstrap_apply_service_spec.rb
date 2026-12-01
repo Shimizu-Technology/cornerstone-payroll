@@ -78,6 +78,27 @@ RSpec.describe QuickbooksHistory::ClientBootstrapApplyService do
     )
   end
 
+
+  it "prepares a pre-tax health item inactive and flags the item by name in preview and assignment" do
+    rows = employee_details_rows.map do |row|
+      row.map { |cell| cell.is_a?(String) ? cell.sub("Deductions: Health Insurance:", "Deductions: Health Insurance Pre-Tax:") : cell }
+    end
+    target = create(:company, organization: company.organization)
+    actor = create(:user, company: target, role: "admin")
+    import = QuickbooksHistory::ImportService.new(company: target,
+      files: authoritative_quickbooks_files(details: payroll_details_rows, history: paycheck_history_rows, employee_details: rows),
+      actor: actor).call.batch
+    bootstrap = QuickbooksHistory::ClientBootstrapPreviewService.new(batch: import, actor: actor).call
+
+    expect(bootstrap).to be_ready_to_apply
+    expect(bootstrap.warnings.pluck("message").join).to include("Health Insurance Pre-Tax: imported inactive")
+    described_class.new(bootstrap: bootstrap, actor: actor, acknowledgement: described_class::ACKNOWLEDGEMENT).call
+
+    field = import.company.payroll_field_definitions.find_by!(name: "Health Insurance Pre-Tax")
+    expect(field).to have_attributes(active: false, tax_treatment: "pre_tax_deduction")
+    expect(field.employee_payroll_fields.sole).to have_attributes(active: false, notes: /Cornerstone must confirm/)
+  end
+
   it "is idempotent after a successful apply" do
     bootstrap = QuickbooksHistory::ClientBootstrapPreviewService.new(batch: batch, actor: actor).call
     service = described_class.new(bootstrap: bootstrap, actor: actor, acknowledgement: described_class::ACKNOWLEDGEMENT)

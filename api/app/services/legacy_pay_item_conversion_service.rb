@@ -35,14 +35,21 @@ class LegacyPayItemConversionService
         :name, :description, :category, :reporting_group, :payee_name, :reference_number
       )
       metadata[:reporting_group] = nil unless metadata[:category].to_s == "retirement"
-      field = PayrollFieldDefinition.create!(metadata.merge(
+      inactive = [ metadata[:name], legacy_item.fetch("label") ].any? do |name|
+        Section125Configuration.covered?(name: name, category: metadata[:category], pre_tax: treatment == "pre_tax_deduction")
+      end
+      review_message = Section125Configuration.review_message(legacy_item.fetch("label")) if inactive
+      field = PayrollFieldDefinition.new(metadata.merge(
         company: employee.company, owner_employee: employee,
         kind: kind, tax_treatment: treatment, amount_type: "fixed",
-        default_amount: amount, show_in_payroll_grid: true
+        default_amount: amount, active: !inactive, show_in_payroll_grid: true,
+        description: [ metadata[:description], review_message ].compact_blank.join("\n")
       ))
+      field.save!(context: Section125Configuration::INACTIVE_IMPORT_CONTEXT)
       assignment = employee.employee_payroll_fields.create!(
         assignment_attributes.slice(:start_date, :end_date, :notes).merge(
-          payroll_field_definition: field, amount: amount, active: true
+          payroll_field_definition: field, amount: amount, active: !inactive,
+          notes: [ assignment_attributes[:notes], review_message ].compact_blank.join("\n")
         )
       )
 
@@ -60,7 +67,7 @@ class LegacyPayItemConversionService
         metadata: { source_kind: source_kind, source_label: legacy_item.fetch("label"),
                     amount: amount, treatment: treatment, payroll_field_definition_id: field.id }
       )
-      [ field, assignment ]
+      [ field, assignment, review_message ]
     end
   end
 

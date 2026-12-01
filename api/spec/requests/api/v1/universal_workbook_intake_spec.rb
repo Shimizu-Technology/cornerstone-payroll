@@ -419,6 +419,54 @@ RSpec.describe "Cornerstone universal workbook endpoints (staff + client portal)
       expect(portal_period.status_events.where(event: "import", payroll_submission_id: submission_id)).to exist
     end
 
+    it "asks before replacing a row an earlier POS import saved, applies it only for the people staff confirmed, and shows each row's tips" do
+      ref = "#{pay_period.start_date.iso8601}_#{pay_period.end_date.iso8601}"
+      employee_02 = create(:employee, company: company, first_name: "Employee", last_name: "02", pay_rate: 20.00)
+      # Saved by an earlier Revel import on this run. That row tracks reviewed
+      # hours, so the change-workbook rule alone would not ask to replace it.
+      pos_item = create(:payroll_item, pay_period: pay_period, employee: employee_01, pay_rate: 20.00,
+        hours_worked: 40, import_source: "mosa_revel", import_origin: "intake")
+      expect(pos_item.tracks_reviewed_hours?).to be(true)
+
+      filled_csv = CSV.generate do |csv|
+        csv << PayrollIntake::UniversalWorkbook::Template::COLUMNS
+        csv << [ employee_01.id, "Employee 01", "45.00", "35.00", "", "", "", "", "45.50", "NO", "", "", "", "", "", "" ]
+        csv << [ employee_02.id, "Employee 02", "30.00", "30.00", "", "", "", "", "", "", "", "", "", "", "", "" ]
+      end
+      post "/api/v1/client/payroll_submission_periods/#{ref}/submissions",
+           params: { payroll_workbook: portal_hours_upload(filled_csv, period: pay_period, name: "pos-run.xlsx"), no_changes: "true", changes: "[]" }
+      expect(response).to have_http_status(:created), response.body
+      submission_id = response.parsed_body.dig("data", "submissions", 0, "id")
+
+      stub_portal_user(Api::V1::Admin::PayrollImportsController, staff, company)
+      post "/api/v1/admin/pay_periods/#{pay_period.id}/preview_import", params: { submission_id: submission_id }, as: :json
+      expect(response).to have_http_status(:ok), response.body
+      rows = response.parsed_body.dig("preview", "matched").index_by { |row| row["employee_id"] }
+      expect(rows.fetch(employee_01.id)).to include("overwrite_required" => true, "total_tips" => 45.5, "tips_already_paid" => false,
+        "tip_treatment_source" => "row_override")
+      expect(rows.fetch(employee_02.id)).to include("overwrite_required" => false, "total_tips" => 0.0)
+      import_id = response.parsed_body.fetch("import_id")
+      portal_source_id = response.parsed_body.dig("portal_source", "selection_id")
+
+      # Without the confirmation, or with it for someone else, nothing is saved.
+      [ {}, { force_overwrite: true, overwrite_employee_ids: [ employee_02.id ] } ].each do |confirmation|
+        post "/api/v1/admin/pay_periods/#{pay_period.id}/apply_import",
+             params: { import_id: import_id, portal_source_id: portal_source_id, **confirmation }, as: :json
+        expect(response).to have_http_status(:unprocessable_entity), response.body
+        expect(response.parsed_body.dig("details", "row_errors").map { |error| error["employee_id"] }).to eq([ employee_01.id ])
+        expect(pos_item.reload).to have_attributes(hours_worked: BigDecimal("40"), import_source: "mosa_revel")
+        expect(pay_period.payroll_items.where(employee: employee_02)).not_to exist
+      end
+
+      post "/api/v1/admin/pay_periods/#{pay_period.id}/apply_import",
+           params: { import_id: import_id, portal_source_id: portal_source_id, force_overwrite: true, overwrite_employee_ids: [ employee_01.id ] },
+           as: :json
+      expect(response).to have_http_status(:ok), response.body
+      expect(pos_item.reload).to have_attributes(hours_worked: BigDecimal("75"), overtime_hours: BigDecimal("5"),
+        reported_tips: BigDecimal("45.50"), tips_paid_out: BigDecimal("0"), import_source: "cornerstone_workbook")
+      expect(pay_period.payroll_items.find_by!(employee: employee_02).hours_worked).to eq(BigDecimal("60"))
+    end
+
     it "applies staff-approved client extra_hours (6.50h in week 2 @ $20/hr) on top of a portal universal workbook (75 reg / 5 OT + $25 bonus -> 80 reg / 6.5 OT = $1,820 gross)" do
       ref = "#{pay_period.start_date.iso8601}_#{pay_period.end_date.iso8601}"
       primary_rate = employee_01.employee_wage_rates.find_by(is_primary: true) ||
@@ -829,12 +877,12 @@ RSpec.describe "Cornerstone universal workbook endpoints (staff + client portal)
 
       # Force the second employee's calculation to fail after the first saves
       fail_second = true
-      allow_any_instance_of(PayrollItem).to receive(:calculate!).and_wrap_original do |original, *args|
+      allow_any_instance_of(PayrollItem).to receive(:calculate!).and_wrap_original do |original, *args, **options|
         if fail_second && original.receiver.employee_id == employee_02.id
           raise ArgumentError, "Simulated calculation failure for second employee"
         end
 
-        original.call(*args)
+        original.call(*args, **options)
       end
 
       post "/api/v1/admin/pay_periods/#{pay_period.id}/apply_import",

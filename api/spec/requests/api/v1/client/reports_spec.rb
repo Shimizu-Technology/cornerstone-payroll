@@ -323,6 +323,8 @@ RSpec.describe "Api::V1::Client::Reports", type: :request do
     end
 
     it "serves quarterly_compliance_packet_schedule_b_pdf for the current company and rejects a foreign company context" do
+      create(:federal_deposit_schedule_determination, :reviewed, company: company,
+        next_day_trigger_on: Date.new(2026, 4, 16), next_day_trigger_source: "Synthetic reviewed trigger")
       get "/api/v1/client/reports/quarterly_compliance_packet_schedule_b_pdf", params: report_params
       expect(response).to have_http_status(:ok)
       other = create(:company)
@@ -595,6 +597,8 @@ RSpec.describe "Api::V1::Client::Reports", type: :request do
       end
 
       it "serves copied baseline history for quarterly_compliance_packet_schedule_b_pdf" do
+        create(:federal_deposit_schedule_determination, :reviewed, company: company,
+          next_day_trigger_on: Date.new(2026, 4, 16), next_day_trigger_source: "Synthetic reviewed trigger")
         get "/api/v1/client/reports/quarterly_compliance_packet_schedule_b_pdf", params: report_params
         expect(response).to have_http_status(:ok)
       end

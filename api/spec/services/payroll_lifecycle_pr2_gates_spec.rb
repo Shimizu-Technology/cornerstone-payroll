@@ -130,15 +130,6 @@ RSpec.describe "Lifecycle PR 2 pay-run readiness, stale-input fingerprint & comm
       # Leave payment_delivery_method nil to verify approve! does not alter it for approval_first companies
       item.update_column(:payment_delivery_method, nil)
 
-      # Changing pay rate and payment default on an approval_first employee does not trigger paycheck_input_fingerprint staleness
-      EmployeeCompensationChangeService.new(
-        employee: legacy_employee,
-        pay_rate: 26.00,
-        effective_on: period.start_date,
-        actor: admin_user,
-        source: "operator",
-        reason: "Rate adjustment"
-      ).call!
       legacy_employee.update!(payment_delivery_method: "direct_deposit")
 
       expect(PayrollReadinessPolicy.stale_calculation_employees_for(period)).to eq([])
@@ -152,6 +143,23 @@ RSpec.describe "Lifecycle PR 2 pay-run readiness, stale-input fingerprint & comm
       item.calculate!
       expect(item.reload.payment_delivery_method).to eq("paper_check")
       expect(item.calculation_context_snapshot.to_h).not_to have_key("paycheck_input_fingerprint")
+    end
+    it "blocks approval after an effective compensation change" do
+      employee = create(:employee, :hourly, company: company, pay_rate: 22)
+      period, item = build_calculated_period(employee: employee)
+
+      EmployeeCompensationChangeService.new(
+        employee: employee,
+        pay_rate: 26,
+        effective_on: period.start_date,
+        actor: admin_user,
+        source: "operator",
+        reason: "Rate adjustment"
+      ).call!
+
+      expect(PayrollCompensationImpact.recalculation_required?(item.reload)).to be(true)
+      expect { PayPeriodLifecycleService.new(pay_period: period, actor: admin_user).approve! }
+        .to raise_error(PayPeriodLifecycleService::InvalidTransitionError, /Recalculate/i)
     end
   end
 

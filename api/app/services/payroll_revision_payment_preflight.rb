@@ -20,6 +20,9 @@ class PayrollRevisionPaymentPreflight
 
   def call(reopen: false)
     blockers = []
+    if RemittanceSettlement.unresolved_for_period(pay_period).exists?
+      blockers << PayrollLiabilityPaymentGuard::UNRESOLVED_PROOF_MESSAGE
+    end
     blockers << "Only a committed, active payroll can be reversed" unless pay_period.committed? && !pay_period.voided? && pay_period.superseded_by_id.nil?
     blockers << "Copied or promoted history must use the historical correction workflow" if pay_period.training_baseline? || pay_period.promotion_source_pay_period_id.present?
     employee_items.each do |item|
@@ -36,6 +39,8 @@ class PayrollRevisionPaymentPreflight
       end
     end
     other_payments.each do |payment|
+      next if released_bookkeeping_only?(payment)
+
       reconciled = payment.check_reconciliation_events.where(check_number: payment.check_number).order(:created_at, :id).last
       if payment.paid_at.present? || reconciled&.event_type.in?(%w[cleared replacement_required])
         blockers << "Payment #{payment.check_number || payment.id} to #{payment.payable_to} has payment or clearing evidence"
@@ -117,6 +122,15 @@ class PayrollRevisionPaymentPreflight
   end
 
   private
+
+  def released_bookkeeping_only?(payment)
+    return false unless payment.voided?
+
+    applications = payment.remittance_settlement_applications
+    applications.exists? &&
+      !applications.where.not(state: "released", released_reason: "bookkeeping_reallocation").exists? &&
+      !payment.check_reconciliation_events.exists? && !payment.recorded_delivery_evidence?
+  end
 
   def filing_evidence?
     date = pay_period.pay_date

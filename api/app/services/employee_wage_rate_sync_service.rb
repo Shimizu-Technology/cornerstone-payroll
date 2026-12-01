@@ -1,8 +1,8 @@
 # frozen_string_literal: true
 
 class EmployeeWageRateSyncService
-  def self.normalize_payload(wage_rates)
-    new(employee: Employee.new, wage_rates: wage_rates).send(:normalize_rates)
+  def self.normalize_payload(wage_rates, primary_id: nil)
+    new(employee: Employee.new, wage_rates: wage_rates).send(:normalize_rates, primary_id: primary_id)
   end
 
   def initialize(employee:, wage_rates:, replace_missing: false)
@@ -58,7 +58,7 @@ class EmployeeWageRateSyncService
     @replace_missing
   end
 
-  def normalize_rates
+  def normalize_rates(primary_id: nil)
     cleaned = wage_rates.filter_map do |rate|
       attrs = rate.respond_to?(:to_h) ? rate.to_h.symbolize_keys : {}
       label = attrs[:label].to_s.strip
@@ -73,11 +73,12 @@ class EmployeeWageRateSyncService
       }
     end
 
-    primary_id = cleaned.find { |rate| rate[:is_primary] }&.dig(:id)
-    primary_index = cleaned.find_index { |rate| rate[:is_primary] } || 0
+    primary_index = cleaned.find_index { |rate| rate[:active] && rate[:is_primary] }
+    primary_index ||= cleaned.find_index { |rate| rate[:active] && rate[:id] == primary_id } if primary_id
+    primary_index ||= cleaned.find_index { |rate| rate[:active] }
 
     cleaned.map.with_index do |rate, index|
-      rate.merge(is_primary: primary_id.present? ? rate[:id] == primary_id : index == primary_index)
+      rate.merge(is_primary: index == primary_index)
     end
   end
 

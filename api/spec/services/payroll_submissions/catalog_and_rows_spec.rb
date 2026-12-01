@@ -13,7 +13,7 @@ RSpec.describe "Pay-period catalog and change rows" do
 
   it "keeps the preceding schedule's periods offered after a schedule change" do
     schedule!(frequency: "weekly", period_rule: "manual", pay_date_rule: "manual", effective_on: Date.new(2026, 1, 1), ends_on: Date.new(2026, 11, 15))
-    schedule!(frequency: "semimonthly", period_rule: "semimonthly", pay_date_rule: "semimonthly_15th_and_month_end", effective_on: Date.new(2026, 11, 16))
+    schedule!(frequency: "semimonthly", period_rule: "semimonthly", pay_date_rule: "days_after_period_end", pay_date_offset_days: 7, effective_on: Date.new(2026, 11, 16))
     create(:pay_period, company: company, start_date: Date.new(2026, 11, 9), end_date: Date.new(2026, 11, 15), pay_date: Date.new(2026, 11, 20))
     catalog = PayrollSubmissions::Catalog.new(company: company, today: Date.new(2026, 11, 18))
     refs = catalog.entries.map(&:ref)
@@ -27,7 +27,7 @@ RSpec.describe "Pay-period catalog and change rows" do
   it "also keeps derived periods of a preceding anchored schedule, without duplicates" do
     schedule!(frequency: "biweekly", period_rule: "biweekly", period_start_weekday: 1, period_anchor_date: Date.new(2026, 10, 19),
       pay_date_rule: "manual", effective_on: Date.new(2026, 1, 1), ends_on: Date.new(2026, 11, 15))
-    schedule!(frequency: "semimonthly", period_rule: "semimonthly", pay_date_rule: "semimonthly_15th_and_month_end", effective_on: Date.new(2026, 11, 16))
+    schedule!(frequency: "semimonthly", period_rule: "semimonthly", pay_date_rule: "days_after_period_end", pay_date_offset_days: 7, effective_on: Date.new(2026, 11, 16))
     create(:pay_period, company: company, start_date: Date.new(2026, 11, 2), end_date: Date.new(2026, 11, 15), pay_date: Date.new(2026, 11, 20))
     refs = PayrollSubmissions::Catalog.new(company: company, today: Date.new(2026, 11, 18)).entries.map(&:ref)
     expect(refs.count("2026-11-02_2026-11-15")).to eq(1)
@@ -48,7 +48,7 @@ RSpec.describe "Pay-period catalog and change rows" do
   end
 
   it "derives semimonthly periods from the schedule without an anchor" do
-    CompanyPaySchedule.create!(company: company, frequency: "semimonthly", period_rule: "semimonthly",
+    persist_legacy_configuration(CompanyPaySchedule, company: company, frequency: "semimonthly", period_rule: "semimonthly",
       pay_date_rule: "semimonthly_15th_and_month_end", timezone: "Pacific/Guam", source: "operator_confirmed",
       confirmation_status: "needs_confirmation", effective_on: Date.new(2026, 1, 1))
     catalog = PayrollSubmissions::Catalog.new(company: company, today: Date.new(2026, 11, 17))

@@ -133,7 +133,7 @@ RSpec.describe AnnualPayrollSummary do
       employer_medicare_tax: 14.50,
       employer_retirement_match: 40
     )
-    pre_tax = DeductionType.create!(company: company, category: "pre_tax", name: "Health", active: true)
+    pre_tax = persist_legacy_configuration(DeductionType, company: company, category: "pre_tax", name: "Health", active: true)
     loan = DeductionType.create!(company: company, category: "post_tax", sub_category: "loan", name: "Loan", active: true)
     employer_match = DeductionType.create!(company: company, category: "employer_contribution", name: "401(k) Match", active: true)
     PayrollItemDeduction.create!(payroll_item: native_item, deduction_type: pre_tax, category: "pre_tax", label: "Health", amount: 20)

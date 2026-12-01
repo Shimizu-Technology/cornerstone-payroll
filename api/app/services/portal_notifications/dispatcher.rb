@@ -40,7 +40,7 @@ module PortalNotifications
     def due_scope
       deliveries = PortalNotificationDelivery.pending
       deliveries = deliveries.where(company_id: @company_id) if @company_id
-      deliveries.where(channel: "email")
+      deliveries.where(channel: "email", module_send_authorization_key: nil)
         .where("deliver_after <= ?", now)
         .where("next_attempt_at IS NULL OR next_attempt_at <= ?", now)
         .where("claimed_at IS NULL OR claimed_at < ?", now - CLAIM_TIMEOUT)
@@ -49,6 +49,7 @@ module PortalNotifications
     def due_row?(row)
       row.status == "pending" &&
         row.channel == "email" &&
+        row.module_send_authorization_key.nil? &&
         row.deliver_after <= now &&
         (row.next_attempt_at.nil? || row.next_attempt_at <= now) &&
         !actively_claimed?(row)
@@ -98,9 +99,10 @@ module PortalNotifications
           row.delivery_mode,
           Email.destination_group(row.event, delivery_mode: row.delivery_mode),
           row.company_id,
-          row.event.company&.demo? == true
+          row.event.company&.demo? == true,
+          row.event.required_module_switch_ids
         ]
-      end.map do |(mode, destination, company_id, demo), group|
+      end.map do |(mode, destination, company_id, demo, _activation_ids), group|
         ids = group.map(&:id).sort
         key = v2_batch_key(recipient_key: recipient_key, mode: mode, destination: destination, company_id: company_id,
           demo: demo, ids: ids, salt: salt)
@@ -354,6 +356,15 @@ module PortalNotifications
     rescue StandardError => error
       record_failure!(group, error)
       false
+    ensure
+      if (authorization = prepared&.fetch(:authorization))
+        cleared = owned_scope([ authorization.fetch(:id) ]).where(module_send_authorization_key: authorization.fetch(:key))
+          .update_all(module_send_authorization_key: nil)
+        if cleared.positive?
+          Rails.logger.warn({ event: "portal_notification.module_send_reservation_released_by_ensure",
+                              delivery_id: authorization.fetch(:id) }.to_json)
+        end
+      end
     end
 
     def prepare_delivery(group)
@@ -372,7 +383,8 @@ module PortalNotifications
           return nil
         end
 
-        owned_rows.each do |row|
+        skip_closed_modules!(owned_rows)
+        owned_rows.select { |row| row.status == "pending" }.each do |row|
           skip_if_ineligible!(row, expected_address: group[:expected_address], require_claim: true)
         end
         kept = owned_rows.select { |row| row.status == "pending" }
@@ -413,11 +425,22 @@ module PortalNotifications
         first = kept.first
         fresh_address = first.address
         persisted = kept.filter_map(&:attempted_payload).first || all_batch_rows.filter_map(&:attempted_payload).first
+        if persisted.present? && PortalNotificationRecipient.normalize_email(persisted["to"]) != PortalNotificationRecipient.normalize_email(fresh_address)
+          mark_skipped_owned!(kept_ids, "destination_changed")
+          return nil
+        end
+
+        authorization = reserve_module_send(first)
+        if authorization == false
+          # Another batch for this recipient is in flight. This claim consumed
+          # no provider attempt, and any earlier attempted payload stays intact.
+          owned_scope(kept_ids).update_all([ "attempts = attempts - 1, claimed_at = NULL, claimed_by = NULL, updated_at = ?", now ])
+          Rails.logger.warn({ event: "portal_notification.module_send_deferred", company_id: first.company_id,
+                              module_switch_id: first.event.module_switch_id, delivery_count: kept_ids.size }.to_json)
+          return nil
+        end
+
         payload = if persisted.present?
-          if PortalNotificationRecipient.normalize_email(persisted["to"]) != PortalNotificationRecipient.normalize_email(fresh_address)
-            mark_skipped_owned!(kept_ids, "destination_changed")
-            return nil
-          end
           persisted.symbolize_keys
         else
           legacy = group.fetch(:legacy_renderer, false)
@@ -440,9 +463,89 @@ module PortalNotifications
           key: final_key,
           audience: first.event.audience,
           payload: payload,
+          authorization: authorization,
           demo_company: kept.map { |row| row.event.company }.find { |company| company&.demo? }
         }
       end
+    end
+
+    def skip_closed_modules!(rows)
+      by_company = rows.group_by(&:company_id)
+      by_company.keys.sort.each do |company_id|
+        company_rows = by_company.fetch(company_id)
+        specs_by_row = {}
+        invalid_rows = []
+        required_ids = []
+        parent_keys = []
+
+        company_rows.each do |row|
+          specs = row.event.pinned_module_switches_spec
+          next if specs.empty?
+
+          if specs.any? { |spec| spec[:id].blank? || spec[:id].to_i <= 0 }
+            invalid_rows << row
+            next
+          end
+
+          specs_by_row[row] = specs
+          specs.each do |spec|
+            required_ids << spec[:id].to_i
+            parent_key = ModuleSwitch::PARENTS[spec[:key]] if spec[:key].present?
+            parent_keys << parent_key if parent_key
+          end
+        end
+
+        if invalid_rows.any?
+          mark_skipped_owned!(invalid_rows.map(&:id), "module_switched_off")
+          invalid_rows.each { |row| row.status = "skipped" }
+        end
+
+        next if specs_by_row.empty?
+
+        required_ids = required_ids.uniq.sort
+        parent_keys = parent_keys.uniq.sort
+        # Lock parent open activation(s) first, then pinned activations in
+        # ascending id order, matching ModuleSwitch.turn_off! lock order.
+        open_parents = if parent_keys.any?
+          CompanyModuleSwitch.open.where(company_id: company_id, key: parent_keys)
+            .order(:id).lock("FOR SHARE").index_by(&:key)
+        else
+          {}
+        end
+        open_switches = CompanyModuleSwitch.open.where(company_id: company_id, id: required_ids)
+          .order(:id).lock("FOR SHARE").index_by(&:id)
+
+        closed_rows = specs_by_row.select do |row, specs|
+          row.event.company.practice_copy? || specs.any? do |spec|
+            activation = open_switches[spec[:id].to_i]
+            next true unless activation
+            next true if spec[:key].present? && activation.key != spec[:key]
+
+            parent_key = ModuleSwitch::PARENTS[activation.key]
+            parent_key.present? && parent_keys.include?(parent_key) && !open_parents.key?(parent_key)
+          end
+        end.keys
+
+        if closed_rows.any?
+          mark_skipped_owned!(closed_rows.map(&:id), "module_switched_off")
+          closed_rows.each { |row| row.status = "skipped" }
+        end
+      end
+    end
+
+    # Fresh batches are grouped by activation. The unique reservation survives
+    # the pre-send commit without keeping a transaction open during transport.
+    def reserve_module_send(row)
+      activation_ids = row.event.required_module_switch_ids
+      return if activation_ids.empty?
+
+      key = Digest::SHA256.hexdigest("#{activation_ids.join(',')}:#{row.recipient_key}")
+      PortalNotificationDelivery.transaction(requires_new: true) do
+        row.update!(module_send_authorization_key: key)
+      end
+      { id: row.id, key: key }
+    rescue ActiveRecord::RecordNotUnique
+      false
     end
 
     def deliver(group)
@@ -486,7 +589,8 @@ module PortalNotifications
 
     def complete!(group, **attributes)
       owned_scope(group[:ids]).update_all(
-        attributes.merge(attempted_payload: nil, claimed_at: nil, claimed_by: nil, next_attempt_at: nil, last_error_class: nil, completed_at: now, updated_at: now))
+        attributes.merge(attempted_payload: nil, claimed_at: nil, claimed_by: nil, next_attempt_at: nil,
+          module_send_authorization_key: nil, last_error_class: nil, completed_at: now, updated_at: now))
     end
 
     # Only the error class is kept or logged: provider messages can echo
@@ -496,12 +600,12 @@ module PortalNotifications
         if row.attempts >= MAX_ATTEMPTS
           owned_scope([ row.id ]).update_all(
             status: "failed", attempted_payload: nil, claimed_at: nil, claimed_by: nil, next_attempt_at: nil,
-            last_error_class: error.class.name, completed_at: now, updated_at: now
+            module_send_authorization_key: nil, last_error_class: error.class.name, completed_at: now, updated_at: now
           )
         else
           owned_scope([ row.id ]).update_all(
             claimed_at: nil, claimed_by: nil, next_attempt_at: now + RETRY_BACKOFF.fetch(row.attempts - 1),
-            last_error_class: error.class.name, updated_at: now
+            module_send_authorization_key: nil, last_error_class: error.class.name, updated_at: now
           )
         end
       end
