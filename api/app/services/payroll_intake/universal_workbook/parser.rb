@@ -44,6 +44,7 @@ module PayrollIntake
       STRICT_NUMBER_PATTERN = /\A[+-]?(?:\d+(?:\.\d+)?|\.\d+)\z/
       CLOCK_TEXT_PATTERN = /\A(\d{1,3}):([0-5]\d)(?::([0-5]\d))?\z/
       EXCEL_EPOCH = Date.new(1899, 12, 30)
+      EXCEL_1904_EPOCH = Date.new(1904, 1, 1)
       CLOCK_CELL_TYPES = %i[time datetime date].freeze
       GROUPED_MONEY_PATTERN = /\A[+-]?\d{1,3}(?:,\d{3})+(?:\.\d+)?\z/
       MAX_HOURS_VALUE = BigDecimal("999999.99")
@@ -241,8 +242,8 @@ module PayrollIntake
         if (formula = formula_cells[[ row_num, col_num ]])
           return FormulaCell.new(expression: formula.expression) unless formula.usable?
           # =OUT-IN shown as 7:30 caches 0.3125 days, not hours.
-          if clock_check && (type = clock_format_type(sheet, row_num, col_num))
-            return ClockCell.new(display: clock_display(formula.value, type))
+          if clock_check && (code = clock_format_code(sheet, row_num, col_num))
+            return ClockCell.new(display: clock_display(formula.value, code))
           end
 
           resolved = sheet.cell(row_num, col_num)
@@ -254,11 +255,11 @@ module PayrollIntake
 
         return FormulaCell.new(expression: sheet.formula(row_num, col_num).to_s) if sheet.formula?(row_num, col_num)
 
-        if clock_check && (type = clock_format_type(sheet, row_num, col_num))
+        if clock_check && (code = clock_format_code(sheet, row_num, col_num))
           raw = sheet.excelx_value(row_num, col_num)
           return nil if raw.nil? || raw.to_s.strip.empty?
 
-          return ClockCell.new(display: clock_display(raw, type))
+          return ClockCell.new(display: clock_display(raw, code))
         end
 
         if exact_numeric && sheet.celltype(row_num, col_num) == :float
@@ -682,26 +683,31 @@ module PayrollIntake
 
       # :time, :date or :datetime when the cell's number format shows a clock
       # time or date (h:mm, [h]:mm, h:mm:ss, m/d/yyyy, ...); nil otherwise.
-      def clock_format_type(sheet, row_num, col_num)
-        type = Roo::Excelx::Format.to_type(sheet.excelx_format(row_num, col_num).to_s)
-        type if CLOCK_CELL_TYPES.include?(type)
+      # The cell's number format when it shows a clock time or date.
+      def clock_format_code(sheet, row_num, col_num)
+        code = sheet.excelx_format(row_num, col_num).to_s
+        code if CLOCK_CELL_TYPES.include?(Roo::Excelx::Format.to_type(code))
       rescue StandardError
         nil
       end
 
-      # Shows the stored day fraction the way the client typed it: 0.3125 -> "7:30",
-      # 0.31285 -> "7:30:30", 1.5 -> "36:00", 46341 -> "11/15/2026".
-      def clock_display(raw, type)
+      # Shows the stored day fraction the way Excel shows it to the client:
+      # 0.3125 -> "7:30", 0.31285 -> "7:30:30", 1.5 as [h]:mm -> "36:00",
+      # 1.3125 as h:mm -> "7:30" (time of day), 46341 -> "11/15/2026".
+      def clock_display(raw, code)
         value = BigDecimal(raw.to_s.strip, exception: false)
         return echo(raw.to_s.strip) unless value&.finite?
 
+        type = Roo::Excelx::Format.to_type(code)
         if type == :time || (type == :datetime && value < 1)
+          # Only bracketed formats like [h]:mm count past a day.
+          value -= value.floor unless code.match?(/\[(?:h+|m+|s+)\]/i)
           seconds = (value * 86_400).round
           shown = "#{seconds / 3600}:#{format('%02d', (seconds % 3600) / 60)}"
           return seconds % 60 == 0 ? shown : "#{shown}:#{format('%02d', seconds % 60)}"
         end
 
-        (EXCEL_EPOCH + value.floor).strftime("%-m/%-d/%Y")
+        ((@copy&.date1904 ? EXCEL_1904_EPOCH : EXCEL_EPOCH) + value.floor).strftime("%-m/%-d/%Y")
       end
 
       def clock_cell_message(row_num, label, display, money:)

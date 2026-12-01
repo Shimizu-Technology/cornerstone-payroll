@@ -44,7 +44,8 @@ module SafeXlsx
 
     Sheet = Data.define(:name, :part, :source, :rows, :columns, :formulas)
     # parts: every entry name in the upload, folders included, in archive order.
-    Copy = Data.define(:path, :sheets, :parts) do
+    # date1904: the workbook counts dates from 1904, as the copy keeps them.
+    Copy = Data.define(:path, :sheets, :parts, :date1904) do
       def sheet(name) = sheets.find { |sheet| sheet.name == name }
     end
 
@@ -193,7 +194,7 @@ module SafeXlsx
           sheets = copy_parts(parts, by_name, copy_path)
         end
       end
-      Copy.new(path: copy_path, sheets: sheets, parts: entries.map(&:name))
+      Copy.new(path: copy_path, sheets: sheets, parts: entries.map(&:name), date1904: @date1904 == true)
     rescue Zip::Error
       damaged!
     end

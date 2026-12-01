@@ -120,7 +120,9 @@ module PayrollIntake
           note: workbook.styles.add_style(fg_color: "52606D", italic: true, alignment: { wrap_text: true }),
           wrap: workbook.styles.add_style(alignment: { wrap_text: true, vertical: :top }),
           input: workbook.styles.add_style(bg_color: "FFF7D6"),
-          hours: workbook.styles.add_style(num_fmt: 2, bg_color: "FFF7D6"),
+          # General, not 0.00: Excel then gives a typed 7:30 a time format the
+          # upload check refuses, instead of showing it as 0.31 hours.
+          hours: workbook.styles.add_style(bg_color: "FFF7D6"),
           money: workbook.styles.add_style(num_fmt: 4, bg_color: "FFF7D6"),
           date: workbook.styles.add_style(num_fmt: 14)
         }
@@ -173,7 +175,7 @@ module PayrollIntake
           hours_instruction,
           tips_instruction,
           "Everything else (PTO, holiday hours, bonus, one-time items, loan deductions, notes) is optional. Leave a row blank if that person didn't work.",
-          "New hire? Add them under \"New hire\" on the page where you upload this file. Someone left? Leave their row blank and add a note for Cornerstone.",
+          "New hire? Add them under \"New hire\" on the page where you upload this file. Someone left? Leave their whole row blank, Notes too, and tell Cornerstone in \"Notes for Cornerstone\" on that page.",
           "Save the file and upload it on the Pay period files page. Cornerstone checks it right away and tells you the row if anything needs fixing."
         ]
       end

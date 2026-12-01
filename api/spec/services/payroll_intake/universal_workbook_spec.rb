@@ -1151,7 +1151,13 @@ RSpec.describe "Track C B8-B9: Cornerstone universal workbook, merged apply path
       start_text = Roo::Spreadsheet.open(tempfile.path, extension: :xlsx).sheet("START HERE").to_a.flatten.compact.join("\n")
       expect(start_text).to include("Week 1 Hours (Jun 14 – Jun 20, 2026) and Week 2 Hours (Jun 21 – Jun 27, 2026)")
       expect(start_text).to include("New hire?")
+      expect(start_text).to include("Someone left? Leave their whole row blank, Notes too, and tell Cornerstone in \"Notes for Cornerstone\" on that page.")
       expect(start_text).to include("Cornerstone use only")
+      # A typed 7:30 in a General cell gets a time format, which the check refuses.
+      formats = Nokogiri::XML(zip_xml.call("xl/styles.xml")).remove_namespaces!.xpath("//cellXfs/xf").map { |xf| xf["numFmtId"].to_i }
+      hour_cells = Nokogiri::XML(zip_xml.call("xl/worksheets/sheet2.xml")).remove_namespaces!.xpath("//c[@r='C2' or @r='D2' or @r='E2' or @r='F2' or @r='G2' or @r='H2']")
+      expect(hour_cells.size).to eq(6)
+      expect(hour_cells.map { |cell| formats.fetch(cell["s"].to_i) }).to all(eq(0))
 
       payroll_xml = zip_xml.call("xl/worksheets/sheet2.xml")
       hidden = Nokogiri::XML(payroll_xml).remove_namespaces!.xpath("//col[@hidden='1']").map { |col| col["min"].to_i }
@@ -1206,6 +1212,33 @@ RSpec.describe "Track C B8-B9: Cornerstone universal workbook, merged apply path
         a_string_including("Holiday Hours (11/15/2026)")
       )
       expect(messages.join).not_to match(/#<|Roo|BigDecimal/)
+    end
+
+    it "names the time and date the client sees: time of day for h:mm past a day, and 1904 dates" do
+      package = Axlsx::Package.new
+      package.workbook.date1904 = true
+      styles = package.workbook.styles
+      time_style = styles.add_style(format_code: "h:mm")
+      elapsed_style = styles.add_style(format_code: "[h]:mm")
+      date_style = styles.add_style(format_code: "m/d/yyyy")
+      package.workbook.add_worksheet(name: PayrollIntake::UniversalWorkbook::Template::PAYROLL_SHEET) do |sheet|
+        sheet.add_row(PayrollIntake::UniversalWorkbook::Template::COLUMNS)
+        row = sheet.add_row([ employee_01.id, "Employee 01", "=Q2-R2", "=Q2-R2", nil, nil, "=Q2", 1.3125 ],
+          style: [ nil, nil, time_style, elapsed_style, nil, nil, date_style, time_style ], escape_formulas: false)
+        row.cells[2].formula_value = 1.3125
+        row.cells[3].formula_value = 1.3125
+        row.cells[6].formula_value = 39267
+      end
+      upload = upload_for("display.xlsx", package.to_stream.read, xlsx_mime)
+
+      messages = PayrollIntake::UniversalWorkbook::Parser.parse_file(upload, company: company, pay_period: pay_period)[:rows].sole[:parse_errors].map { |error| error[:message] }
+      # Excel shows 1.3125 as 7:30 in h:mm and as 31:30 only in [h]:mm.
+      expect(messages).to include(
+        a_string_including("Week 1 Hours (7:30)", "type 7.5 for 7:30"),
+        a_string_including("Week 2 Hours (31:30)", "type 31.5 for 31:30"),
+        a_string_including("PTO Hours (7/5/2011)"),
+        a_string_including("Holiday Hours (7:30)", "type 7.5 for 7:30")
+      )
     end
 
     it "accepts 7:30:00 typed as text as hours and minutes advice" do
