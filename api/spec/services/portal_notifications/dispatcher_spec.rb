@@ -127,13 +127,16 @@ RSpec.describe PortalNotifications::Dispatcher, :portal_notifications do
 
   it "holds digest alerts until the 7 AM Chamorro Time boundary and sends the digest wording" do
     PortalNotificationPreference.create!(user: staff, category: "client_messages", delivery_mode: "digest")
+    # The next 7 AM boundary after the users exist; a message dated before a
+    # user was created counts as already read for them.
+    boundary = PortalNotifications.next_digest_at(1.day.from_now).utc
     with_portal_email do
-      travel_to(Time.utc(2026, 12, 1, 20, 30)) { client_message! }
-      expect(deliveries_for(staff).sole.deliver_after).to eq(Time.utc(2026, 12, 1, 21, 0))
+      travel_to(boundary - 30.minutes) { client_message! }
+      expect(deliveries_for(staff).sole.deliver_after).to eq(boundary)
 
-      dispatch_at(Time.utc(2026, 12, 1, 20, 59))
+      dispatch_at(boundary - 1.minute)
       expect(captured_portal_emails).to be_empty
-      dispatch_at(Time.utc(2026, 12, 1, 21, 0))
+      dispatch_at(boundary)
       expect(captured_portal_emails.sole[:subject]).to include("Daily portal digest", company.name)
     end
   end

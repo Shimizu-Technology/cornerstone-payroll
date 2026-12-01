@@ -214,6 +214,9 @@ RSpec.describe "Wage filing files", type: :request do
         employer_social_security_tax: 62,
         employer_medicare_tax: 14.50
       )
+      # Review after the import locks; otherwise a second boundary between the
+      # two stamps makes the review look stale instead of hitting the overlap.
+      company.payroll_filing_responsibilities.update_all(reviewed_at: Time.current)
 
       mark_current_ready!
       %w[draft final].each do |mode|
