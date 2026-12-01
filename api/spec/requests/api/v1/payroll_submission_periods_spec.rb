@@ -411,6 +411,19 @@ RSpec.describe "Pay-period submissions", type: :request do
       expect(uploaded).not_to be_empty
       expect(uploaded.map { |key| R2StorageService.new.download(key) }).to all(be_nil)
     end
+    it "keeps the stored files of a saved revision when the workbook check fails after commit" do
+      uploaded = []
+      allow_any_instance_of(R2StorageService).to receive(:upload).and_wrap_original { |m, key, *args, **opts| uploaded << key; m.call(key, *args, **opts) }
+      allow_any_instance_of(PayrollSubmissions::CreateRevision).to receive(:sent_workbook_notices).and_raise(ActiveRecord::StatementInvalid, "workweek lookup failed")
+      expect do
+        send_package(no_changes: true)
+      rescue ActiveRecord::StatementInvalid
+        nil
+      end.to change(PayrollSubmission, :count).by(1)
+      expect(uploaded).not_to be_empty
+      expect(ClientDocument.where(file_key: uploaded).count).to eq(uploaded.size)
+      expect(uploaded.map { |key| R2StorageService.new.download(key) }).to all(be_present)
+    end
   end
 
   describe "staff review" do

@@ -130,7 +130,10 @@ module PayrollSubmissions
           metadata: Audit.submission_metadata(submission))
         PortalNotifications.payroll_submission_sent!(submission)
       end
-      files.discard! unless outcome == :created
+      # Once a revision commits, its documents own the stored files; a later
+      # failure must not delete them.
+      committed = outcome == :created
+      files.discard! unless committed
       if outcome == :created
         submission.submission_documents.each do |link|
           GenerateClientDocumentPreviewJob.perform_later(link.client_document_id) if link.client_document.preview_generation_required?
@@ -142,7 +145,7 @@ module PayrollSubmissions
 
       Result.new(submission: submission, outcome: outcome, notices: outcome == :created ? notices || sent_workbook_notices(submission) : [])
     rescue StandardError
-      files&.discard!
+      files&.discard! unless committed
       raise
     end
 
