@@ -194,7 +194,9 @@ RSpec.describe "Track C B7: per-company tip and overtime intake settings" do
       expect(PayrollIntake::EffectiveSettings.for(company: company, pay_period: pay_period, source_type: "cornerstone_workbook").tips_default).to eq("already_paid_out")
 
       profile.update_columns(options: profile.options.deep_merge("tips" => { "default" => "paid_in_check" }))
-      expect(PayrollIntake::EffectiveSettings.for(company: company, pay_period: pay_period, source_type: "spike_email").tips_default).to eq("already_paid_out")
+      # The backfilled default is not a choice: the workbook uses its own default.
+      workbook = PayrollIntake::EffectiveSettings.for(company: company, pay_period: pay_period, source_type: "cornerstone_workbook")
+      expect(workbook).to have_attributes(tips_default: "paid_in_check", source: "adapter_descriptor")
     end
 
     it "validates tips_default, overtime_mode, workweek_alignment, and rejects unknown keys on Company" do

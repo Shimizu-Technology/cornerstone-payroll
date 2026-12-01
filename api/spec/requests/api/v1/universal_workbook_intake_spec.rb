@@ -149,6 +149,7 @@ RSpec.describe "Cornerstone universal workbook endpoints (staff + client portal)
       get "/api/v1/client/payroll_submission_periods/#{ref}/template", params: { file_format: "xlsx" }
       expect(response).to have_http_status(:ok)
       expect(response.media_type).to eq(xlsx_mime)
+      downloaded = response.body.b
 
       get "/api/v1/client/payroll_submission_periods/#{ref}/template", params: { file_format: "csv" }
       expect(response).to have_http_status(:ok)
@@ -168,9 +169,23 @@ RSpec.describe "Cornerstone universal workbook endpoints (staff + client portal)
       expect(response).to have_http_status(:unprocessable_entity)
       expect(response.parsed_body.dig("details", "payroll_workbook")).to include(PayrollSubmissions::WorkbookCheck::TEMPLATE_REQUIRED)
 
+      # The client fills Week 1 and Week 2 in the workbook they downloaded.
+      filled_xlsx = Zip::OutputStream.write_buffer do |out|
+        Zip::InputStream.open(StringIO.new(downloaded)) do |input|
+          while (entry = input.get_next_entry)
+            content = input.read
+            if entry.name == "xl/worksheets/sheet2.xml"
+              content = content.sub(%r{<c r="C2"([^>]*?)/>}, '<c r="C2"\\1><v>40</v></c>').sub(%r{<c r="D2"([^>]*?)/>}, '<c r="D2"\\1><v>40</v></c>')
+              expect(content).to include("<v>40</v></c><c r=\"D2\"")
+            end
+            out.put_next_entry(entry.name)
+            out.write(content)
+          end
+        end
+      end.string
       post "/api/v1/client/payroll_submission_periods/#{ref}/submissions",
            params: {
-             payroll_workbook: portal_hours_upload(filled_csv, period: pay_period, name: "client-filled.xlsx"),
+             payroll_workbook: portal_upload("client-filled.xlsx", filled_xlsx, xlsx_mime),
              no_changes: "true",
              changes: "[]"
            }
