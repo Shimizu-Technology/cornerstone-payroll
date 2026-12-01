@@ -43,13 +43,19 @@ RSpec.describe SpreadsheetPreview do
   end
 
   it "places a far-right cell without padding to it, and shows elapsed hours as hours" do
-    rows = %(<row r="1">#{preview_text_cell('A1', 'Hours')}<c r="B1" s="5"><v>1.5</v></c><c r="C1" s="5"><v>0.25</v></c>#{preview_text_cell('ZZZZ1', 'far')}</row>)
+    # XFD is Excel's last column.
+    rows = %(<row r="1">#{preview_text_cell('A1', 'Hours')}<c r="B1" s="5"><v>1.5</v></c><c r="C1" s="5"><v>0.25</v></c>#{preview_text_cell('XFD1', 'far')}</row>)
 
     expect(Roo::Excelx::Cell::Empty).not_to receive(:new)
     sheet = preview(preview_workbook({ "A" => rows }))[:sheets].sole
 
     expect(sheet[:rows].sole[:cells]).to eq([ "Hours", "36:00", "6:00" ])
     expect(sheet).to include(columns: 3, truncated_columns: true)
+
+    # A cell past Excel's grid can't come from Excel and isn't read.
+    beyond = %(<row r="1">#{preview_text_cell('A1', 'Hours')}#{preview_text_cell('ZZZZ1', 'far')}</row>)
+    expect(Roo::Excelx).not_to receive(:new)
+    expect { preview(preview_workbook({ "A" => beyond })) }.to raise_error(described_class::Error, /could not be read/)
   end
 
   it "reads CSV as one sheet" do
@@ -79,5 +85,133 @@ RSpec.describe SpreadsheetPreview do
     bytes = preview_workbook({ "A" => "" }, extra_entries: { "xl/media/padding.bin" => "x" * 4.kilobytes })
 
     expect { preview(bytes) }.to raise_error(described_class::Error, /too large to preview/)
+  end
+
+  describe "reading a clean copy instead of the stored file" do
+    # What the preview showed before: Roo opened on the stored file itself.
+    def direct_preview(bytes)
+      preview = described_class.new(bytes: bytes, filename: "book.xlsx")
+      with_workbook_file(bytes) do |path|
+        workbook = Roo::Excelx.new(path)
+        names = workbook.sheets
+        preview.send(:result, names.first(described_class::MAX_SHEETS).map { |name| preview.send(:workbook_sheet, workbook, name) }, sheet_count: names.length)
+      ensure
+        workbook&.close
+      end
+    end
+
+    def timed
+      started_at = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+      yield
+      Process.clock_gettime(Process::CLOCK_MONOTONIC) - started_at
+    end
+
+    it "shows the same sheets as before for workbooks from Axlsx, LibreOffice, Python and MoSa's change workbooks" do
+      workbooks = parity_workbooks
+      expect(workbooks.keys).to include("Axlsx", "MoSa normal.xlsx")
+      workbooks.each do |label, bytes|
+        expected = direct_preview(bytes)
+        expect(expected[:sheets].flat_map { |sheet| sheet[:rows] }).not_to be_empty, label
+        expect(preview(bytes, "book.xlsx")).to eq(expected), label
+      end
+    end
+
+    it "opens Roo with hyperlinks off and removes every temp directory, shown or refused" do
+      made = []
+      allow(Dir).to receive(:mktmpdir).and_wrap_original do |original, *args, &block|
+        next original.call(*args).tap { |dir| made << dir } unless block
+
+        original.call(*args) do |dir|
+          made << dir
+          block.call(dir)
+        end
+      end
+      expect(Roo::Excelx).to receive(:new).once.and_wrap_original do |original, path, options|
+        expect(options).to include(no_hyperlinks: true)
+        original.call(path, options)
+      end
+
+      preview(sample_workbook_bytes)
+      expect { preview(preview_workbook({ "A" => "" }, extra_entries: { "xl/vbaProject.bin" => "x" })) }.to raise_error(described_class::Error, /contains macros/)
+      expect(made.size).to be >= 3
+      expect(made.select { |dir| File.exist?(dir) }).to be_empty
+    end
+
+    it "reads workbooks whose numbered parts, hyperlinks or relationship targets once reached Roo, quickly" do
+      bytes = sample_workbook_bytes
+      numbered = with_crafted_parts(bytes, [
+        { name: "xl/comments1000000000.xml", content: %(<comments xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"/>) },
+        { name: "xl/worksheets/_rels/sheet1000000000.xml.rels", content: %(<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"/>) },
+        { name: "xl/drawings/_rels/drawing1000000000.xml.rels", content: %(<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"/>) }
+      ])
+      expect(timed { expect(preview(numbered)).to eq(preview(bytes)) }).to be < 3.0
+
+      everywhere = with_crafted_part(bytes, "xl/worksheets/sheet1.xml") { |sheet| sheet.sub(/ref="A2"/, 'ref="A1:XFD1048576"') }
+      expect(parts_of(everywhere).to_h.fetch("xl/worksheets/sheet1.xml")).to include('ref="A1:XFD1048576"')
+      expect(timed { expect(preview(everywhere)).to eq(preview(bytes)) }).to be < 3.0
+
+      backtracking = with_crafted_part(bytes, "xl/_rels/workbook.xml.rels") { |rels| rels.sub('Target="worksheets/sheet1.xml"', 'Target="worksheets/(a+)+\\1.xml"') }
+      expect(Roo::Excelx).not_to receive(:new)
+      expect { preview(backtracking) }.to raise_error(described_class::Error, /could not be read/)
+    end
+
+    it "refuses macros declared in content types however they are encoded, and archives that disagree with themselves" do
+      bytes = sample_workbook_bytes
+      declare = ->(content_type) { with_crafted_part(bytes, "[Content_Types].xml") { |types| types.sub("</Types>", %(<Default Extension="xml" ContentType="#{content_type}"/></Types>)) } }
+      expect { preview(declare.call("application/vnd.ms-office.vbaProj&#x65;ct")) }.to raise_error(described_class::Error, /contains macros/)
+      utf16 = with_crafted_part(bytes, "[Content_Types].xml") do |types|
+        ("\uFEFF" + types.force_encoding(Encoding::UTF_8).sub('encoding="UTF-8"', 'encoding="UTF-16"').sub("</Types>", '<Default Extension="rels" ContentType="application/vnd.ms-office.vbaProject"/></Types>'))
+          .encode(Encoding::UTF_16LE).b
+      end
+      expect { preview(utf16) }.to raise_error(described_class::Error, /contains macros/)
+
+      # Two names whose central records point at the same bytes.
+      parts = parts_of(bytes).map { |name, content| { name: name, content: content } }
+      shared = craft_zip(parts + [ { name: "xl/media/copy.bin", content: parts.first[:content], offset_of: parts.first[:name] } ])
+      expect { preview(shared) }.to raise_error(described_class::Error, /could not be read/)
+    end
+
+    # Round 4 review of #723.
+    it "refuses unsafe, macro and twin folder entries, and macro relationships, before Roo reads anything" do
+      bytes = sample_workbook_bytes
+      expect(Roo::Excelx).not_to receive(:new)
+      folders = ->(*names) { with_crafted_parts(bytes, names.map { |name| { name: name, content: "", method: 0 } }) }
+      [ [ "../evil/" ], [ "/etc/" ], [ "foo/", "FOO/" ] ].each do |names|
+        expect { preview(folders.call(*names)) }.to raise_error(described_class::Error, /could not be read/), names.inspect
+      end
+      [ "xl/vba/", "xl/macrosheets/" ].each do |name|
+        expect { preview(folders.call(name)) }.to raise_error(described_class::Error, /contains macros/), name
+      end
+      macro = %(<Relationship Id="rIdVba" Type="http://schemas.microsoft.com/office/2006/relationships/vbaProject" Target="vbaProject.bin"/></Relationships>)
+      expect { preview(with_crafted_part(bytes, "xl/_rels/workbook.xml.rels") { |rels| rels.sub("</Relationships>", macro) }) }
+        .to raise_error(described_class::Error, /contains macros/)
+    end
+
+    # Round 5 review of #720 and #723.
+    it "refuses attributes Roo would read differently, folders that hold bytes and ActiveX targets, before Roo reads anything" do
+      bytes = sample_workbook_bytes
+      expect(Roo::Excelx).not_to receive(:new)
+      prefixed = lambda do |part, tag, closing, element|
+        with_crafted_part(bytes, part) { |xml| xml.sub("<#{tag} ", %(<#{tag} xmlns:x="urn:x" )).sub(closing, "#{element}#{closing}") }
+      end
+
+      far_cell = prefixed.call("xl/worksheets/sheet1.xml", "worksheet", "</sheetData>", '<row r="4"><c x:r="A9999999"><v>1</v></c></row>')
+      expect { preview(far_cell) }.to raise_error(described_class::Error, /could not be read/)
+      shadowed = prefixed.call("[Content_Types].xml", "Types", "</Types>",
+        '<Default Extension="xml" ContentType="application/vnd.ms-excel.sheet.macroEnabled.main+xml" x:ContentType="application/xml"/>')
+      expect { preview(shadowed) }.to raise_error(described_class::Error, /could not be read/)
+      control = prefixed.call("xl/worksheets/_rels/sheet1.xml.rels", "Relationships", "</Relationships>",
+        '<Relationship Id="rIdX" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/control" Target="../activeX/activeX1.xml"/>')
+      expect { preview(control) }.to raise_error(described_class::Error, /contains macros/)
+      hidden = with_crafted_parts(bytes, [ { name: "hidden/", content: "\0" * (30 << 20) } ])
+      expect { preview(hidden) }.to raise_error(described_class::Error, /could not be read/)
+      dot_file = with_crafted_parts(sheetjs_export_bytes, [ { name: "xl/.bin", content: "x" } ])
+      expect { preview(dot_file) }.to raise_error(described_class::Error, /contains macros/)
+    end
+
+    it "shows a SheetJS export, whose content types declare a macro type for an extension no part has" do
+      sheet = preview(sheetjs_export_bytes, "book.xlsx")[:sheets].first
+      expect(sheet[:rows].map { |row| row[:cells].compact }).to include([ "1", "Avery Sample", "Sample", "Avery", "Cook", "125.5" ])
+    end
   end
 end

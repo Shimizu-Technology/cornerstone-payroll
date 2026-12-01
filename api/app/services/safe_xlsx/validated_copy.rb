@@ -43,7 +43,8 @@ module SafeXlsx
     end
 
     Sheet = Data.define(:name, :part, :source, :rows, :columns, :formulas)
-    Copy = Data.define(:path, :sheets) do
+    # parts: every entry name in the upload, folders included, in archive order.
+    Copy = Data.define(:path, :sheets, :parts) do
       def sheet(name) = sheets.find { |sheet| sheet.name == name }
     end
 
@@ -127,9 +128,14 @@ module SafeXlsx
     MAX_ECHOED_TEXT = 40
 
     # Yields a Copy whose path is the clean workbook, then deletes it.
-    # rewrite_worksheet, when given, receives each worksheet that has formulas
-    # as XML and returns the XML to copy instead (the upload parser drops
-    # formula caches Roo can't convert).
+    # Options beyond the limits:
+    # - rewrite_worksheet receives each worksheet that has formulas as XML
+    #   and returns the XML to copy instead (the upload parser drops formula
+    #   caches Roo can't convert);
+    # - macro_part_pattern widens which part names count as macros;
+    # - on_chunk(part_name, bytes) sees every part's inflated bytes, copied or
+    #   not, as they are charged to the limits. A part's bytes are only known
+    #   to match its size and CRC once open returns or yields.
     def self.open(path, **options, &block)
       Dir.mktmpdir("safe-xlsx") { |dir| block.call(new(path, dir, **options).write) }
     end
@@ -150,7 +156,8 @@ module SafeXlsx
     end
 
     def initialize(path, dir, max_parts: MAX_PARTS, max_part_bytes: MAX_PART_BYTES, max_total_bytes: MAX_TOTAL_BYTES,
-                   max_rows: MAX_ROWS, max_columns: MAX_COLUMNS, rewrite_worksheet: nil)
+                   max_rows: MAX_ROWS, max_columns: MAX_COLUMNS, rewrite_worksheet: nil,
+                   macro_part_pattern: MACRO_PART_PATTERN, on_chunk: nil)
       @path = path.to_s
       @dir = dir
       @max_parts = max_parts
@@ -159,6 +166,8 @@ module SafeXlsx
       @max_rows = max_rows
       @max_columns = max_columns
       @rewrite_worksheet = rewrite_worksheet
+      @macro_part_pattern = macro_part_pattern
+      @on_chunk = on_chunk
       @used = 0
     end
 
@@ -167,7 +176,7 @@ module SafeXlsx
       invalid!(:too_many_parts, "Workbook has #{count} parts, which exceeds the maximum supported #{@max_parts}.") if count > @max_parts
 
       copy_path = File.join(@dir, "validated.xlsx")
-      sheets = nil
+      sheets = entries = nil
       Zip::File.open(@path) do |zip|
         # Parts that share a name collapse into one entry when RubyZip reads them.
         damaged! unless zip.size == count
@@ -184,7 +193,7 @@ module SafeXlsx
           sheets = copy_parts(parts, by_name, copy_path)
         end
       end
-      Copy.new(path: copy_path, sheets: sheets)
+      Copy.new(path: copy_path, sheets: sheets, parts: entries.map(&:name))
     rescue Zip::Error
       damaged!
     end
@@ -197,7 +206,7 @@ module SafeXlsx
     def check_entries!(entries)
       damaged! unless entries.map { |entry| entry.name.downcase }.uniq.size == entries.size
       damaged! if entries.any? { |entry| entry.name.match?(UNSAFE_NAME_PATTERN) }
-      macros! if entries.any? { |entry| entry.name.match?(MACRO_PART_PATTERN) }
+      macros! if entries.any? { |entry| entry.name.match?(MACRO_PART_PATTERN) || entry.name.match?(@macro_part_pattern) }
       encrypted! if entries.any?(&:encrypted?)
       damaged! if entries.any? { |entry| entry.directory? && (entry.size.to_i.nonzero? || entry.compressed_size.to_i.nonzero?) }
     end
@@ -211,8 +220,9 @@ module SafeXlsx
       check_content_types!(read_structure(types), by_name.keys) if types
 
       workbook = by_name[WORKBOOK_PART] or damaged!
-      rels = by_name[WORKBOOK_RELS_PART] or damaged!
-      listed = listed_sheets(read_structure(workbook), relationships(read_structure(rels)))
+      # A workbook without relationships can only list sheets that fail to resolve.
+      rels = by_name[WORKBOOK_RELS_PART]
+      listed = listed_sheets(read_structure(workbook), relationships(rels ? read_structure(rels) : nil))
       kept = keep_list(listed, rels, by_name)
 
       sheets = []
@@ -336,6 +346,8 @@ module SafeXlsx
     end
 
     def relationships(xml)
+      return @relationships = {} unless xml
+
       check_relationships!(WORKBOOK_RELS_PART, xml)
       doc = dom(WORKBOOK_RELS_PART, xml)
       @relationships = doc.xpath("/Relationships/Relationship").each_with_object({}) do |node, rels|
@@ -536,6 +548,7 @@ module SafeXlsx
         too_large! if @used > @max_total_bytes
 
         crc = Zlib.crc32(chunk, crc)
+        @on_chunk&.call(part.name, chunk)
         block.call(chunk)
       end
 

@@ -2,7 +2,6 @@
 
 require "csv"
 require "tmpdir"
-require "zip"
 
 # Read-only sheet tables for previewing a stored workbook or CSV in the browser.
 # Only cached cell values are returned (never formulas), macros are never run,
@@ -19,6 +18,13 @@ class SpreadsheetPreview
   SPREADSHEET_EXTENSIONS = %w[xlsx xlsm xls csv].freeze
   UNREADABLE_MESSAGE = "This spreadsheet could not be read. It may be damaged or saved in a format the preview " \
                        "does not support. Download the file to open it in Excel."
+  # Any part whose name mentions these is treated as a macro.
+  MACRO_PART_NAMES = /vba|macro|activex/i
+  REFUSALS = {
+    too_many_parts: "This workbook contains too many parts to preview. Download the file to open it in Excel.",
+    too_large: "This workbook is too large to preview. Download the file to open it in Excel.",
+    macros: "This workbook contains macros, so it is not previewed. Download the file to open it in Excel."
+  }.freeze
 
   class Error < StandardError; end
 
@@ -51,42 +57,30 @@ class SpreadsheetPreview
 
   private
 
+  # Roo reads a clean copy SafeXlsx writes after checking the archive (part
+  # count, expanded size, macros, each part's real bytes), never the stored
+  # file itself.
   def workbook_preview
     raise Error, UNREADABLE_MESSAGE unless @bytes.start_with?("PK\x03\x04".b)
 
-    check_zip_container!
     Dir.mktmpdir("spreadsheet-preview") do |dir|
       path = File.join(dir, "workbook.xlsx")
       File.binwrite(path, @bytes)
-      workbook = Roo::Excelx.new(path, tmpdir_root: dir, file_warning: :ignore)
-      begin
+      SafeXlsx::ValidatedCopy.open_roo(path, max_parts: MAX_ZIP_ENTRIES, max_part_bytes: MAX_EXPANDED_BYTES,
+        max_total_bytes: MAX_EXPANDED_BYTES, macro_part_pattern: MACRO_PART_NAMES) do |workbook, _copy|
         names = workbook.sheets
         sheets = names.first(MAX_SHEETS).map { |name| workbook_sheet(workbook, name) }
         result(sheets, sheet_count: names.length)
-      ensure
-        workbook.close
       end
     end
+  rescue SafeXlsx::ValidatedCopy::Invalid => e
+    Rails.logger.info("Spreadsheet preview refused #{@filename.inspect}: #{e.reason}")
+    raise Error, REFUSALS.fetch(e.reason, UNREADABLE_MESSAGE)
   rescue Error
     raise
   rescue StandardError => e
     Rails.logger.info("Spreadsheet preview failed for #{@filename.inspect}: #{e.class}: #{e.message}")
     raise Error, UNREADABLE_MESSAGE
-  end
-
-  # Roo unpacks the archive to disk, so refuse archive bombs and macro parts
-  # before it runs. rubyzip also checks real entry sizes while extracting.
-  def check_zip_container!
-    Zip::File.open_buffer(StringIO.new(@bytes)) do |zip|
-      entries = zip.entries
-      raise Error, "This workbook contains too many parts to preview. Download the file to open it in Excel." if entries.size > MAX_ZIP_ENTRIES
-      if entries.sum(&:size) > MAX_EXPANDED_BYTES
-        raise Error, "This workbook is too large to preview. Download the file to open it in Excel."
-      end
-      if entries.any? { |entry| entry.name.match?(/vba|macro|activex/i) }
-        raise Error, "This workbook contains macros, so it is not previewed. Download the file to open it in Excel."
-      end
-    end
   end
 
   # Cells are placed by their own coordinates into a fixed-width row, so a

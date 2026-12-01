@@ -38,6 +38,10 @@ module PayrollImport
     INSTALLMENT_SHEET = "INSTALLMENT LOANS"
     BONUS_SHEET = "BONUSES"
     SKIP_SHEETS = [ "SUMMARY" ].freeze
+    # A change workbook lists one payroll's employees; far more rows than this
+    # is not one, and every sheet loop runs to the last row.
+    MAX_SHEET_ROWS = 10_000
+    UNREADABLE = "We couldn’t read the change workbook. Open it in Excel, save it as .xlsx, and upload it again."
     # Month/day/year, optionally followed by a time ("11/01/2026 12:00 AM").
     US_DATE = %r{\A(\d{1,2})/(\d{1,2})/(\d{2}|\d{4})(?:\s|\z)}
     GENERATED_COMPONENT_TYPES = {
@@ -91,8 +95,24 @@ module PayrollImport
       parse_with_metadata.fetch(:rows)
     end
 
+    # Roo reads a clean copy SafeXlsx writes from the upload's checked parts,
+    # never the upload itself.
     def parse_with_metadata
-      xlsx = Roo::Excelx.new(file_path)
+      SafeXlsx::ValidatedCopy.open_roo(file_path, max_rows: MAX_SHEET_ROWS) { |xlsx, _copy| parse_workbook(xlsx) }
+    rescue SafeXlsx::ValidatedCopy::Invalid => error
+      raise InvalidWorkbook, refusal_message(error)
+    rescue InvalidWorkbook
+      raise
+    rescue StandardError => error
+      Rails.logger.warn("Change workbook could not be read (#{error.class.name})")
+      raise InvalidWorkbook, UNREADABLE
+    end
+
+    private
+
+    attr_reader :file_path
+
+    def parse_workbook(xlsx)
       employees = {}
       metadata = workbook_metadata(xlsx)
       if xlsx.sheets.include?("START HERE") &&
@@ -119,16 +139,17 @@ module PayrollImport
       end
 
       { rows: employees.values, metadata: metadata }
-    rescue InvalidWorkbook
-      raise
-    rescue StandardError => error
-      Rails.logger.warn("Change workbook could not be read (#{error.class.name})")
-      raise InvalidWorkbook, "We couldn’t read the change workbook. Open it in Excel, save it as .xlsx, and upload it again."
     end
 
-    private
-
-    attr_reader :file_path
+    def refusal_message(error)
+      case error.reason
+      when :macros
+        "The change workbook contains macros, which Cornerstone does not accept. Save it as an Excel Workbook (.xlsx) and upload it again."
+      when :too_many_parts, :too_large, :too_many_rows, :too_many_columns, :duplicate_sheet_names
+        "The change workbook can’t be read: #{error.message}"
+      else UNREADABLE
+      end
+    end
 
     def validate_file!
       raise InvalidWorkbook, "The change workbook could not be found. Upload it again." unless File.exist?(file_path)
@@ -176,7 +197,7 @@ module PayrollImport
     def workbook_metadata(xlsx)
       if xlsx.sheets.include?("START HERE")
         sheet = xlsx.sheet("START HERE")
-        values = (1..sheet.last_row).each_with_object({}) do |row, result|
+        values = (1..sheet.last_row.to_i).each_with_object({}) do |row, result|
           label = sheet.cell(row, 1).to_s.strip.downcase
           result[label] = sheet.cell(row, 2) if label.present?
         end

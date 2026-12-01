@@ -3,26 +3,7 @@
 require "rails_helper"
 
 RSpec.describe SafeXlsx::ValidatedCopy do
-  # Shared strings, styled numbers and dates, a formula, a hidden sheet and an
-  # image: the kinds of parts a real workbook carries.
-  def workbook_bytes(date1904: false, formulas: true)
-    package = Axlsx::Package.new
-    package.use_shared_strings = true
-    workbook = package.workbook
-    workbook.date1904 = date1904
-    money = workbook.styles.add_style(num_fmt: 8)
-    day = workbook.styles.add_style(format_code: "m/d/yyyy")
-    clock = workbook.styles.add_style(format_code: "h:mm")
-    workbook.add_worksheet(name: "Tips") do |sheet|
-      sheet.add_row([ "Employee", "Tips", "Worked", "Clock in", "Total" ])
-      sheet.add_row([ "Avery Sample", 1234.5, Date.new(2026, 11, 15), 0.375, formulas ? "=B2*2" : 2469 ], style: [ nil, money, day, clock, money ], escape_formulas: false)
-      sheet.add_row([ "Blake Example", 12, Date.new(2026, 11, 16), 0.5, formulas ? "=B3*2" : 24 ], style: [ nil, money, day, clock, money ], escape_formulas: false)
-      sheet.add_hyperlink(location: "https://example.com", ref: "A2")
-      sheet.add_comment(ref: "B2", text: "Check this", author: "QA")
-    end
-    workbook.add_worksheet(name: "Notes", state: :hidden) { |sheet| sheet.add_row([ "Hidden note", 7 ]) }
-    package.to_stream.read
-  end
+  def workbook_bytes(**options) = sample_workbook_bytes(**options)
 
   def open_copy(bytes, **options, &block)
     with_workbook_file(bytes) { |path| described_class.open(path, **options, &block) }

@@ -4,6 +4,7 @@ require "csv"
 require "zip"
 require "ole/storage"
 require "timeout"
+require "tmpdir"
 
 # Identifies content without a filename or browser MIME hint. OOXML is inspected
 # before any converter sees it, including every entry's actual expanded bytes.
@@ -27,6 +28,15 @@ class ClientDocumentFileValidator
     "docx" => "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
     "xlsx" => "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
   }.freeze
+  MACRO_PART_NAMES = /vba|macro|activex|encryptedpackage/i
+  MACROS_OR_PROGRAMS = "contains macros or embedded programs. Please export a macro-free file or PDF."
+  CAPTURED_PARTS = [ "[Content_Types].xml", "word/document.xml", "xl/workbook.xml", "ppt/presentation.xml" ].freeze
+  WORKBOOK_REFUSALS = {
+    too_many_parts: "contains too many items. Please export a smaller Office file.",
+    too_large: "expands to more than 100 MB. Please export a smaller Office file.",
+    macros: MACROS_OR_PROGRAMS
+  }.freeze
+  UNREADABLE = "could not be read as a supported file. Please export it again as PDF, XLSX, CSV or TXT."
   class InvalidFile < StandardError; end
 
   attr_reader :content_type
@@ -62,7 +72,7 @@ class ClientDocumentFileValidator
   rescue InvalidFile
     raise
   rescue StandardError
-    raise InvalidFile, "could not be read as a supported file. Please export it again as PDF, XLSX, CSV or TXT."
+    raise InvalidFile, UNREADABLE
   ensure
     @file.tempfile.rewind
   end
@@ -115,64 +125,116 @@ class ClientDocumentFileValidator
     raise InvalidFile, "contains too many nested Office files. Please export as PDF." if depth > MAX_EMBEDDING_DEPTH
     mismatch! unless bytes.start_with?("PK\x03\x04".b)
     bytes = validate_zip_directory!(bytes)
+    parts = {}
+    inspect = ->(name, chunk) { inspect_chunk!(parts, name, chunk, budget) }
+    names = extension == "xlsx" ? read_workbook_parts!(bytes, budget, &inspect) : read_office_parts!(bytes, budget, &inspect)
+    metadata = {}
+    names.each do |name|
+      data = parts.dig(name, :data) || "".b
+      validate_relationships!(data) if name.downcase.end_with?(".rels")
+      validate_office_zip!(data, extension: File.extname(name).delete(".").downcase, depth: depth + 1, budget: budget) if embedded_part?(name)
+      metadata[name] = data if captured_part?(name)
+    end
+    main, root_name, main_type = {
+      "docx" => [ "word/document.xml", "document", "wordprocessingml.document" ],
+      "xlsx" => [ "xl/workbook.xml", "workbook", "spreadsheetml.sheet" ],
+      "pptx" => [ "ppt/presentation.xml", "presentation", "presentationml.presentation" ]
+    }.fetch(extension)
+    mismatch! unless names.map(&:downcase).include?("_rels/.rels") && metadata.key?(main)
+    types = safe_xml(metadata.fetch("[Content_Types].xml", ""))
+    overrides = types.xpath("//*[local-name()='Override']")
+    # A Default types only the parts with its extension: SheetJS declares a
+    # macro type for "bin" in every export without writing a .bin part.
+    extensions = names.filter_map { |name| name.split("/").last.to_s[/\.([^.]*)\z/, 1]&.downcase }
+    defaults = types.xpath("//*[local-name()='Default']").select { |node| extensions.include?(node["Extension"].to_s.delete_prefix(".").downcase) }
+    mismatch! if (overrides.to_a + defaults).any? { |node| node["ContentType"].to_s.match?(/macro|vba|activeX/i) }
+    expected = "application/vnd.openxmlformats-officedocument.#{main_type}.main+xml"
+    mismatch! unless overrides.any? { |node| node["PartName"] == "/#{main}" && node["ContentType"] == expected }
+    root = safe_xml(metadata.fetch(main)).root
+    mismatch! unless root&.name == root_name
+  end
+
+  # A workbook's parts are read by SafeXlsx, which inflates each one from
+  # exactly its central-directory bytes against the shared budget and checks
+  # its size and CRC, the entry count, duplicates and overlaps, then confirms
+  # the workbook itself is one Roo can read safely. Every entry name, folders
+  # included, is checked here too; only files are returned.
+  def read_workbook_parts!(bytes, budget, &inspect)
+    names = Dir.mktmpdir("client-document-xlsx") do |dir|
+      path = File.join(dir, "upload.xlsx")
+      File.binwrite(path, bytes)
+      expanded = budget[:expanded]
+      SafeXlsx::ValidatedCopy.open(path, max_parts: MAX_ZIP_ENTRIES - budget[:entries], max_part_bytes: MAX_EXPANDED_BYTES,
+        max_total_bytes: MAX_EXPANDED_BYTES - expanded, macro_part_pattern: MACRO_PART_NAMES, on_chunk: inspect) do |copy|
+        budget[:entries] += copy.parts.size
+        copy.parts
+      end
+    end
+    names.each { |name| check_part_name!(name) }
+    names.reject { |name| name.end_with?("/") }
+  rescue SafeXlsx::ValidatedCopy::Invalid => error
+    mismatch! if error.reason == :encrypted
+    raise InvalidFile, WORKBOOK_REFUSALS.fetch(error.reason, UNREADABLE)
+  end
+
+  # Other Office packages are read with RubyZip, entry by entry.
+  def read_office_parts!(bytes, budget, &inspect)
+    names = []
     Zip::File.open_buffer(StringIO.new(bytes)) do |zip|
       budget[:entries] += zip.entries.size
       raise InvalidFile, "contains too many items. Please export a smaller Office file." if budget[:entries] > MAX_ZIP_ENTRIES
-      names = []
-      metadata = {}
       zip.each do |entry|
         name = entry.name
-        mismatch! if entry.encrypted? || name.start_with?("/", "\\") || name.split(/[\\\/]/).include?("..") || names.include?(name.downcase)
-        names << name.downcase
-        if name.match?(/vba|macro|activex|encryptedpackage/i)
-          raise InvalidFile, "contains macros or embedded programs. Please export a macro-free file or PDF."
-        end
+        mismatch! if entry.encrypted? || names.any? { |seen| seen.casecmp?(name) }
+        check_part_name!(name)
+        names << name
         if entry.size > MAX_EXPANDED_BYTES || budget[:expanded] + entry.size > MAX_EXPANDED_BYTES
           raise InvalidFile, "expands to more than 100 MB. Please export a smaller Office file."
         end
         next if entry.directory?
 
-        embedded = name.split(/[\\\/]/).any? { |part| part.casecmp?("embeddings") }
-        embedded_extension = File.extname(name).delete(".").downcase
-        if PROGRAM_EXTENSIONS.include?(embedded_extension) || (embedded && !%w[xlsx docx pptx].include?(embedded_extension))
-          raise InvalidFile, "contains macros or embedded programs. Please export a macro-free file or PDF."
-        end
-        relationships = name.downcase.end_with?(".rels")
-        capture = relationships || [ "[Content_Types].xml", "word/document.xml", "xl/workbook.xml", "ppt/presentation.xml" ].include?(name)
-        data = +"".b
-        prefix = +"".b
         entry.get_input_stream do |stream|
           while (chunk = stream.read(64.kilobytes)) && !chunk.empty?
-            budget[:expanded] += chunk.bytesize
-            raise InvalidFile, "expands to more than 100 MB. Please export a smaller Office file." if budget[:expanded] > MAX_EXPANDED_BYTES
-            prefix << chunk.byteslice(0, 4 - prefix.bytesize) if prefix.bytesize < 4
-            if PROGRAM_SIGNATURES.any? { |signature| prefix.start_with?(signature) }
-              raise InvalidFile, "contains embedded programs. Please export a macro-free file or PDF."
-            end
-            if capture || embedded
-              raise InvalidFile, "contains an Office section that is too large to preview. Please export a smaller file." if capture && data.bytesize + chunk.bytesize > 5.megabytes
-              data << chunk
-            end
+            inspect.call(name, chunk)
           end
         end
-        validate_relationships!(data) if relationships
-        validate_office_zip!(data, extension: embedded_extension, depth: depth + 1, budget: budget) if embedded
-        metadata[name] = data if capture
       end
-      main, root_name, main_type = {
-        "docx" => [ "word/document.xml", "document", "wordprocessingml.document" ],
-        "xlsx" => [ "xl/workbook.xml", "workbook", "spreadsheetml.sheet" ],
-        "pptx" => [ "ppt/presentation.xml", "presentation", "presentationml.presentation" ]
-      }.fetch(extension)
-      mismatch! unless names.include?("_rels/.rels") && metadata.key?(main)
-      types = safe_xml(metadata.fetch("[Content_Types].xml", ""))
-      overrides = types.xpath("//*[local-name()='Override']")
-      mismatch! if types.xpath("//*[local-name()='Override' or local-name()='Default']").any? { |node| node["ContentType"].to_s.match?(/macro|vba|activeX/i) }
-      expected = "application/vnd.openxmlformats-officedocument.#{main_type}.main+xml"
-      mismatch! unless overrides.any? { |node| node["PartName"] == "/#{main}" && node["ContentType"] == expected }
-      root = safe_xml(metadata.fetch(main)).root
-      mismatch! unless root&.name == root_name
     end
+    names.reject { |name| name.end_with?("/") }
+  end
+
+  def check_part_name!(name)
+    mismatch! if name.start_with?("/", "\\") || name.split(/[\\\/]/).include?("..")
+    raise InvalidFile, MACROS_OR_PROGRAMS if name.match?(MACRO_PART_NAMES)
+    return if name.end_with?("/")
+
+    embedded_extension = File.extname(name).delete(".").downcase
+    raise InvalidFile, MACROS_OR_PROGRAMS if PROGRAM_EXTENSIONS.include?(embedded_extension) || (embedded_part?(name) && !%w[xlsx docx pptx].include?(embedded_extension))
+  end
+
+  # Charges each inflated chunk to the shared budget, refuses a part that
+  # starts like a program, and keeps the parts checked after reading.
+  def inspect_chunk!(parts, name, chunk, budget)
+    budget[:expanded] += chunk.bytesize
+    raise InvalidFile, "expands to more than 100 MB. Please export a smaller Office file." if budget[:expanded] > MAX_EXPANDED_BYTES
+    part = parts[name] ||= { prefix: +"".b, data: +"".b }
+    part[:prefix] << chunk.byteslice(0, 4 - part[:prefix].bytesize) if part[:prefix].bytesize < 4
+    if PROGRAM_SIGNATURES.any? { |signature| part[:prefix].start_with?(signature) }
+      raise InvalidFile, "contains embedded programs. Please export a macro-free file or PDF."
+    end
+    captured = captured_part?(name)
+    return unless captured || embedded_part?(name)
+    raise InvalidFile, "contains an Office section that is too large to preview. Please export a smaller file." if captured && part[:data].bytesize + chunk.bytesize > 5.megabytes
+
+    part[:data] << chunk
+  end
+
+  def captured_part?(name)
+    name.downcase.end_with?(".rels") || CAPTURED_PARTS.include?(name)
+  end
+
+  def embedded_part?(name)
+    name.split(/[\\\/]/).any? { |part| part.casecmp?("embeddings") }
   end
 
   def validate_relationships!(bytes)
