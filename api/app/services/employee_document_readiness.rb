@@ -138,19 +138,30 @@ class EmployeeDocumentReadiness
     "step4c_configured_extra_withholding" => :additional_withholding, "legacy_allowances" => :allowances,
     "election_source" => :source
   }.freeze
+  # Snapshots written from Sep 9 to Sep 11, 2026 didn't record these yet.
+  LATER_RECORDED_W4_VALUES = %w[signed_on source_reference].freeze
 
   # Promotion before W-4 slice W4-1 recorded the rehearsal's election id on
   # promoted payroll; the clean client's copy of that election governs now.
   # It's the same W-4 when the copy was made before the promoted run and every
   # recorded W-4 value, including the exempt and nonresident-alien flags,
   # matches it. Any later election, or any differing value, is still stale.
+  # A snapshot from before the signed date and source reference were recorded
+  # matches only an election that has neither.
   def self.promoted_copy_of_recorded_election?(w4, pay_period, governing)
     return false unless governing && pay_period.promotion_source_pay_period_id.present?
     return false unless governing.created_at <= pay_period.created_at
-    return false unless RECORDED_W4_VALUES.keys.all? { |key| w4.key?(key) }
+
+    keys = RECORDED_W4_VALUES.keys
+    if LATER_RECORDED_W4_VALUES.none? { |key| w4.key?(key) }
+      return false unless governing.w4_signed_on.nil? && governing.w4_source_reference.nil?
+
+      keys -= LATER_RECORDED_W4_VALUES
+    end
+    return false unless keys.all? { |key| w4.key?(key) }
     return false unless EmployeeW4Election::ENGINE_FLAGS.all? { |flag| (w4[flag] == true) == (governing.public_send(flag) == true) }
 
-    RECORDED_W4_VALUES.all? { |key, attribute| same_recorded_value?(w4[key], governing.public_send(attribute)) }
+    keys.all? { |key| same_recorded_value?(w4[key], governing.public_send(RECORDED_W4_VALUES.fetch(key))) }
   end
 
   def self.same_recorded_value?(recorded, current)

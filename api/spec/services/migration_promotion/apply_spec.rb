@@ -391,14 +391,17 @@ RSpec.describe MigrationPromotion::Apply do
     end
 
     context "with payroll promoted before W-4 slice W4-1, which recorded the rehearsal's election id" do
-      def promote_with_old_snapshot!
+      # sep_9_shape: snapshots written Sep 9–11, 2026 (f5522e8c9 until
+      # 99a9f4d58) had no signed_on or source_reference keys.
+      def promote_with_old_snapshot!(sep_9_shape: false, **election_overrides)
         allow($stdout).to receive(:puts)
         load Rails.root.join("db/seeds/tax_configs.rb")
         rehearsal_election = source_employee.employee_w4_elections.create!(election_attributes.merge(company: rehearsal,
-          w4_dependent_credit: 2_200, additional_withholding: 15, w4_source_reference: "Synthetic signed form"))
+          w4_dependent_credit: 2_200, additional_withholding: 15, w4_source_reference: "Synthetic signed form").merge(election_overrides))
         source_item = first_source_period.payroll_items.find_by!(employee: source_employee)
         # The calculator's own W-4 snapshot writer, as used when the rehearsal payroll was calculated.
         recorded = PayrollCalculator.for(source_employee, source_item).send(:employee_w4_snapshot)
+        recorded["w4"] = recorded["w4"].except("signed_on", "source_reference") if sep_9_shape
         source_item.update_columns(tax_rule_snapshot: source_item.tax_rule_snapshot.merge(recorded))
         expect(source_item.tax_rule_snapshot.dig("w4", "election_id")).to eq(rehearsal_election.id)
         refresh_backup!
@@ -416,6 +419,37 @@ RSpec.describe MigrationPromotion::Apply do
         expect(promoted.tax_rule_snapshot.dig("w4", "election_id")).not_to eq(target_employee.w4_election_on(unpaid.pay_date).id)
 
         expect { EmployeeDocumentReadiness.require_payroll_ready!(unpaid) }.not_to raise_error
+      end
+
+      context "in the Sep 9–11 shape, without signed_on or source_reference" do
+        it "approves when the governing copy has neither and every other value matches" do
+          unpaid, promoted = promote_with_old_snapshot!(sep_9_shape: true, w4_signed_on: nil, w4_source_reference: nil)
+          expect(promoted.tax_rule_snapshot["w4"].keys).not_to include("signed_on", "source_reference")
+
+          expect { EmployeeDocumentReadiness.require_payroll_ready!(unpaid) }.not_to raise_error
+        end
+
+        it "still blocks when the governing copy has a signed date or source reference" do
+          unpaid, = promote_with_old_snapshot!(sep_9_shape: true)
+
+          expect { EmployeeDocumentReadiness.require_payroll_ready!(unpaid) }.to raise_error(EmployeeDocumentReadiness::BlockedError, /withholding setup/)
+        end
+
+        it "still blocks when another recorded value differs" do
+          unpaid, promoted = promote_with_old_snapshot!(sep_9_shape: true, w4_signed_on: nil, w4_source_reference: nil)
+          snapshot = promoted.tax_rule_snapshot
+          promoted.update_columns(tax_rule_snapshot: snapshot.merge("w4" => snapshot["w4"].merge("filing_status_entered" => "married")))
+
+          expect { EmployeeDocumentReadiness.require_payroll_ready!(unpaid) }.to raise_error(EmployeeDocumentReadiness::BlockedError, /withholding setup/)
+        end
+
+        it "still blocks a snapshot missing only one of the two keys" do
+          unpaid, promoted = promote_with_old_snapshot!(w4_signed_on: nil, w4_source_reference: nil)
+          snapshot = promoted.tax_rule_snapshot
+          promoted.update_columns(tax_rule_snapshot: snapshot.merge("w4" => snapshot["w4"].except("signed_on")))
+
+          expect { EmployeeDocumentReadiness.require_payroll_ready!(unpaid) }.to raise_error(EmployeeDocumentReadiness::BlockedError, /withholding setup/)
+        end
       end
 
       it "still blocks a W-4 change made after promotion" do

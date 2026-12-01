@@ -242,8 +242,13 @@ class W4Timing
     choices + [ next_created_target(replacement_fallback_effective_on) ]
   end
 
-  # Follows every schedule version from before receipt through the horizon,
-  # skipping spans no version can predict (manual or unanchored schedules).
+  # Follows every schedule version from before receipt through the horizon.
+  # A span under a version Payroll can't predict (a manual or unanchored
+  # schedule) may hold a payroll of its own, so coverage stops where such a
+  # gap starts: a prediction paid on or after it might not be the next
+  # payroll. A span with no schedule at all expects no payroll. A gap that
+  # ended more than the longest regular pay-date offset before receipt can't
+  # pay anything this form governs.
   def predicted_runs
     @predicted_runs ||= begin
       reference = received_on - PREDICTION_LOOKBACK
@@ -252,12 +257,20 @@ class W4Timing
         .pluck(:start_date, :end_date, :pay_date).to_h { |start_date, end_date, pay_date| [ [ start_date, end_date ], pay_date ] }
       horizon = [ due_on, today ].max + PREDICTION_LOOKBACK
       predicted = []
+      covered_dates = []
+      gap_from = nil
       PREDICTION_LIMIT.times do
         break if reference > horizon
 
         entry = catalog.next_scheduled_entry(on_or_after: reference)
         unless entry&.pay_date
+          gap_start = reference
+          manual = CompanyPaySchedule.for_date(company.id, gap_start).present?
           reference = company.company_pay_schedules.where("effective_on > ?", reference).minimum(:effective_on)
+          if manual && (reference || horizon) + CompanyPaySchedule::MAX_PAY_DATE_OFFSET_DAYS >= received_on
+            gap_from = [ gap_start, received_on ].max
+            break
+          end
           break unless reference
 
           next
@@ -266,8 +279,7 @@ class W4Timing
         # A saved run replaces its predicted period, so coverage uses the
         # saved pay date, not the discarded prediction.
         saved_pay_date = saved_periods[[ entry.start_date, entry.end_date ]]
-        covered = saved_pay_date || entry.pay_date
-        @predicted_through = [ @predicted_through, covered ].compact.max if covered >= received_on
+        covered_dates << (saved_pay_date || entry.pay_date)
         if saved_pay_date.nil? && entry.pay_date >= received_on
           predicted << Run.new(pay_date: entry.pay_date, start_date: entry.start_date, end_date: entry.end_date,
             status: "predicted", run_purpose: "regular", pay_period: nil)
@@ -276,7 +288,9 @@ class W4Timing
 
         reference = entry.end_date.next_day
       end
-      predicted
+      before_gap = ->(date) { gap_from.nil? || date < gap_from }
+      @predicted_through = covered_dates.select { |date| date >= received_on && before_gap.call(date) }.max
+      predicted.select { |run| before_gap.call(run.pay_date) }
     end
   end
 

@@ -241,6 +241,25 @@ RSpec.describe W4Timing do
       expect(timing.targets).to contain_exactly(have_attributes(pay_date: nil, effective_on: Date.new(2027, 1, 20)))
     end
 
+    it "doesn't let a prediction after a manual schedule gap stand in for the next payroll" do
+      create(:company_pay_schedule, company: company, confirmed_by: actor, ends_on: Date.new(2027, 2, 15),
+        period_rule: "manual", pay_date_rule: "manual", pay_date_offset_days: nil)
+      create(:company_pay_schedule, company: company, confirmed_by: actor, effective_on: Date.new(2027, 2, 16))
+      timing = timing("2027-01-05")
+
+      expect(timing.due_on).to eq(Date.new(2027, 2, 4))
+      expect(timing.runs.map(&:pay_date)).not_to include(Date.new(2027, 3, 5))
+      expect(timing).not_to be_predictable
+      expect(timing.apply_by).to be_nil
+      expect(timing.default_target).to have_attributes(pay_date: nil, effective_on: Date.new(2027, 1, 5))
+      expect(timing.conflict).to be_nil
+
+      manual = run!("2027-01-16", "2027-01-31", "2027-02-10")
+      timing = timing("2027-01-05")
+      expect(timing.apply_by).to have_attributes(pay_date: manual.pay_date)
+      expect(timing.default_target).to have_attributes(pay_date: manual.pay_date)
+    end
+
     it "falls back to saved runs when the schedule can't be predicted" do
       run!("2026-11-01", "2026-11-30", "2026-12-05", status: "committed")
       timing = timing("2026-12-03", today: "2026-12-24")
