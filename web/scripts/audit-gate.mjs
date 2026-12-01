@@ -6,18 +6,7 @@
 
 import { execFileSync } from 'node:child_process'
 
-const EXCEPTIONS = [
-  {
-    id: 'GHSA-ghv9-86vm-4v8m',
-    name: 'cross-spawn',
-    expires: '2027-01-31',
-    reason:
-      'cross-spawn command injection when spawning batch files on Windows. The only fixed release is ' +
-      'the 8.0.0 major (published 2026-11-29), and eslint still requires ^7. Dev-only here (eslint), ' +
-      'never ships to the browser, and our development and CI machines are macOS and Linux. ' +
-      'Remove once eslint accepts a fixed cross-spawn.',
-  },
-]
+const EXCEPTIONS = []
 
 const LEVELS = ['info', 'low', 'moderate', 'high', 'critical']
 const FAIL_AT = LEVELS.indexOf('moderate')
