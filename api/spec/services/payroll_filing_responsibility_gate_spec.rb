@@ -188,6 +188,13 @@ RSpec.describe PayrollFilingResponsibilityGate do
 
     expect(annual.dig(:filings, "w2_gu", :status)).to eq("review_stale")
     expect(annual.dig(:capabilities, :all_filing_ready_exports_allowed)).to be(false)
+
+    # The timestamp bytes stay stable, but a newly stale decision changes the
+    # W-2 digest, so an earlier ready_fingerprint no longer matches.
+    stale_digest = W2FilingInputsFingerprint.new(company: company, year: tax_year).call
+    HistoricalImportBatch.where(company: company).update_all(locked_at: Time.utc(2026, 5, 10, 12, 0, 0))
+    fresh_digest = W2FilingInputsFingerprint.new(company: company, year: tax_year).call
+    expect(stale_digest).not_to eq(fresh_digest)
   end
 
   it "does not treat a lock before the review in the same second as stale" do
@@ -212,7 +219,7 @@ RSpec.describe PayrollFilingResponsibilityGate do
     expect(result.dig(:capabilities, :can_export_filing_ready)).to be(true)
   end
 
-  it "keeps serialized source_coverage and W2FilingInputsFingerprint unchanged for existing data" do
+  it "keeps the serialized lock timestamp and W2FilingInputsFingerprint unchanged when staleness is unchanged" do
     department = create(:department, company: company)
     employee = create(:employee, company: company, department: department, ssn_encrypted: "123-45-6789")
     period = create(:pay_period, :committed, company: company, start_date: Date.new(2026, 4, 1), end_date: Date.new(2026, 4, 14), pay_date: Date.new(2026, 4, 18))

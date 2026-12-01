@@ -112,8 +112,10 @@ class PayrollFilingResponsibilityGate
   attr_reader :company, :tax_year, :quarter, :filing_type, :source_coverage, :latest_historical_lock_at
 
   # Keep source_coverage[:latest_historical_lock_at] at whole-second iso8601 so
-  # stored W2FilingInputsFingerprint / ready_fingerprint digests stay stable,
-  # while returning the raw timestamp for sub-second staleness comparisons.
+  # the serialized timestamp (hashed by W2FilingInputsFingerprint) stays
+  # byte-identical, while returning the raw timestamp for sub-second staleness
+  # comparisons. A decision this newly marks stale changes the W-2 digest
+  # through its status and blockers, which is intended: it needs a fresh review.
   def self.source_coverage_with_lock_at(company:, tax_year:, quarter:)
     range = filing_range(tax_year: tax_year, quarter: quarter)
     native_scope = PayPeriod.reportable_committed.where(company_id: company.id, pay_date: range)
