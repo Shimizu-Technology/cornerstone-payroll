@@ -1,3 +1,4 @@
+import { isReverificationCancelledError } from '@clerk/react/errors';
 import HrOffboardingOptions from '@/components/employees/HrOffboardingOptions';
 import { useEffect, useState, type FormEvent } from 'react';
 import { formatISO, parseISO, subDays } from 'date-fns';
@@ -7,8 +8,10 @@ import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
 import { formatDate } from '@/lib/display-date';
+import { useOptionalStepUpRequest } from '@/lib/useOptionalStepUpRequest';
+import { stepUpErrorMessage } from '@/lib/useStepUpRequest';
 import { ApiError } from '@/services/api';
-import { moduleSwitchesApi, type CompanyModule, type ModuleSwitchStatus } from '@/services/module-switches';
+import { moduleSwitchesApi, type CompanyModule, type ModuleSwitchStatus, type Transition } from '@/services/module-switches';
 
 const guamTime = new Intl.DateTimeFormat('en-US', {
   timeZone: 'Pacific/Guam', dateStyle: 'medium', timeStyle: 'short',
@@ -24,6 +27,7 @@ const missedTaskLabels: Record<string, string> = {
   'hr.new_hire_report': 'hires or rehires missing Guam new-hire reporting tasks',
 };
 const displayTime = (at: string) => guamTime.format(new Date(at));
+const UPDATE_FAILED = 'The module could not be updated.';
 
 export function CompanyModules({ companyId, canManage }: { companyId: number; canManage: boolean }) {
   const [status, setStatus] = useState<ModuleSwitchStatus>();
@@ -35,6 +39,17 @@ export function CompanyModules({ companyId, canManage }: { companyId: number; ca
   const [saved, setSaved] = useState('');
   const [catchUpFrom, setCatchUpFrom] = useState('');
   const [catchUp, setCatchUp] = useState<{ date: string; employees?: number; sources?: number }>();
+  // The server shows its enrollment message in the form, so the app-wide
+  // sign-in MFA flow stays out of it (two-step sign-in may not be available).
+  const sendWithStepUp = useOptionalStepUpRequest((token: string, transition: Transition) =>
+    moduleSwitchesApi.sendWithToken(token, companyId, transition), { notifyMfaRequired: false });
+
+  async function turnOnWithStepUp(transition: Transition): Promise<ModuleSwitchStatus> {
+    const response = await sendWithStepUp(transition);
+    const body: unknown = await response.json().catch(() => null);
+    if (!response.ok) throw new ApiError(stepUpErrorMessage(body, UPDATE_FAILED), response.status, undefined, body);
+    return body as ModuleSwitchStatus;
+  }
 
   useEffect(() => {
     if (!catchUpFrom || !editing || !catchUpKeys.includes(editing)) return;
@@ -82,19 +97,26 @@ export function CompanyModules({ companyId, canManage }: { companyId: number; ca
     setError(undefined);
     setSaved('');
     try {
-      const updated = await moduleSwitchesApi.update(companyId, item.on
+      const transition: Transition = item.on
         ? { ...options, on: false, reason: String(form.get('reason') ?? '').trim() }
         : {
           ...options, on: true,
           checks,
           catch_up_from: String(form.get('catch_up_from') ?? '') || null,
-        });
+        };
+      const updated = transition.on && item.second_factor_required
+        ? await turnOnWithStepUp(transition)
+        : await moduleSwitchesApi.update(companyId, transition);
       setStatus(updated);
       setEditing(undefined);
       setSaved(`${item.label} turned ${item.on ? 'off' : 'on'}.`);
     } catch (problem) {
+      if (isReverificationCancelledError(problem)) {
+        setError({ message: 'Sign-in check cancelled. Nothing was changed.', conflict: false });
+        return;
+      }
       setError({
-        message: problem instanceof Error ? problem.message : 'The module could not be updated.',
+        message: problem instanceof Error ? problem.message : UPDATE_FAILED,
         conflict: problem instanceof ApiError && problem.status === 409,
       });
     } finally {
@@ -135,6 +157,7 @@ export function CompanyModules({ companyId, canManage }: { companyId: number; ca
                       Turned {latest.on ? 'on' : 'off'} {displayTime(latest.at)}{latest.by && ` by ${latest.by}`}
                     </p>}
                     {item.parent_label && <p className="text-sm text-neutral-600">Requires {item.parent_label}</p>}
+                    {item.note && <p className="text-sm text-neutral-600">{item.note}</p>}
                     {item.missed_notifications > 0 && <p className="text-sm text-neutral-600">
                       Missed while on · {item.missed_notifications} skipped {item.missed_notifications === 1 ? 'notification' : 'notifications'}
                     </p>}
@@ -170,7 +193,9 @@ export function CompanyModules({ companyId, canManage }: { companyId: number; ca
                       <p className="text-sm text-neutral-700">
                         {item.key === 'hr.w4_summary'
                           ? 'Turning this off hides the W-4 summary. Saved W-4 elections stay unchanged. Nothing is deleted.'
-                          : 'Turning this off stops new messages at once. A message that was already being sent (at most one per person) may still arrive.'}
+                          : item.key === 'hr.w4_digital'
+                            ? 'Saved W-4 elections stay unchanged. Nothing is deleted.'
+                            : 'Turning this off stops new messages at once. A message that was already being sent (at most one per person) may still arrive.'}
                       </p>
                       {children.length > 0 && <p className="text-sm text-neutral-700">
                         Also turns off {children.map(child => child.label).join(', ')}.
@@ -211,6 +236,11 @@ export function CompanyModules({ companyId, canManage }: { companyId: number; ca
                               <option value="Cornerstone">Cornerstone</option>
                             </select>
                           </label> : <Input key={key} name={key} label={label} required maxLength={500} />)}
+                      {item.second_factor_required && (
+                        <p className="text-sm text-neutral-700">
+                          You’ll confirm it’s you with your second sign-in step, such as an authenticator app, before this turns on.
+                        </p>
+                      )}
                       {item.key === 'hr.credentials' && (
                         <p className="text-sm text-neutral-700">
                           Turning Credentials on activates employee credential tracking and expiry reminders using the configured active credential types.

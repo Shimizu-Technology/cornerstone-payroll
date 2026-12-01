@@ -39,6 +39,15 @@ interface StepUpAttemptState {
   releaseOverlay: (() => void) | null;
 }
 
+export interface StepUpRequestOptions {
+  /**
+   * Whether an MFA code in a 403 (mfa_required, mfa_enrollment_required)
+   * also starts the app-wide sign-in MFA flow. Pass false when the caller
+   * shows the server's message in place instead (default true).
+   */
+  notifyMfaRequired?: boolean;
+}
+
 /**
  * Pass a request factory so Clerk can retry it with a fresh session token.
  * If the person closes the prompt, the call throws; check it with
@@ -46,6 +55,7 @@ interface StepUpAttemptState {
  */
 export function useStepUpRequest<Args extends unknown[]>(
   request: (token: string, ...args: Args) => Promise<Response>,
+  { notifyMfaRequired = true }: StepUpRequestOptions = {},
 ): (...args: Args) => Promise<Response> {
   const { getToken } = useAuth();
   const clerk = useClerk();
@@ -81,7 +91,9 @@ export function useStepUpRequest<Args extends unknown[]>(
         const hint = await response.clone().json().catch(() => null);
         if (hint && typeof hint === 'object' && isMfaRequiredCode(hint.code)) {
           const message = typeof hint.error === 'string' ? hint.error : undefined;
-          globalThis.window?.dispatchEvent(new CustomEvent(MFA_REQUIRED_EVENT, { detail: { code: hint.code, message } }));
+          if (notifyMfaRequired) {
+            globalThis.window?.dispatchEvent(new CustomEvent(MFA_REQUIRED_EVENT, { detail: { code: hint.code, message } }));
+          }
           return { response };
         }
         if (isReverificationErrorBody(hint) && retry < POST_STEP_UP_RETRY_DELAYS_MS.length) {
@@ -98,7 +110,7 @@ export function useStepUpRequest<Args extends unknown[]>(
     if (response.status !== 403) return { response };
 
     const hint = await response.clone().json().catch(() => null);
-    if (hint && typeof hint === 'object' && isMfaRequiredCode(hint.code)) {
+    if (notifyMfaRequired && hint && typeof hint === 'object' && isMfaRequiredCode(hint.code)) {
       const message = typeof hint.error === 'string' ? hint.error : undefined;
       globalThis.window?.dispatchEvent(new CustomEvent(MFA_REQUIRED_EVENT, { detail: { code: hint.code, message } }));
     }

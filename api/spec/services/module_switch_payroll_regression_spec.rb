@@ -70,7 +70,8 @@ RSpec.describe "Payroll with the module switches off", :portal_notifications do
               if key == "payroll.remittance_estimates"
                 checks.merge!("pay_schedule" => schedule.id, "earlier_terms" => {})
               end
-              ModuleSwitch.turn_on!(company, key, actor: actor, expected_id: nil, checks: checks)
+              ModuleSwitch.turn_on!(company, key, actor: actor, expected_id: nil, checks: checks,
+                session_claims: { "iat" => Time.current.to_i, "fva" => [ 0, 0 ], "two_factor_enabled" => true })
             end
             # PTO support is later. Insert a historical row to include its storage
             # in the off-state comparison without enabling any payroll PTO behavior.
