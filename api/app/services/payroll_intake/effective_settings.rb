@@ -65,21 +65,23 @@ module PayrollIntake
         end
     end
 
-    def self.for(company:, source_type:, pay_period: nil, on: nil, preloaded_profile: UNLOADED)
+    def self.for(company:, source_type:, pay_period: nil, on: nil, period_start: nil, preloaded_profile: UNLOADED)
       new(
         company: company,
         source_type: source_type,
         pay_period: pay_period,
         on: on,
+        period_start: period_start,
         preloaded_profile: preloaded_profile
       ).resolve
     end
 
-    def initialize(company:, source_type:, pay_period: nil, on: nil, preloaded_profile: UNLOADED)
+    def initialize(company:, source_type:, pay_period: nil, on: nil, period_start: nil, preloaded_profile: UNLOADED)
       @company = company
       @source_type = source_type.to_s
       @pay_period = pay_period
       @as_of = (on || pay_period&.end_date || PayrollBusinessClock.today).to_date
+      @period_start = (period_start || pay_period&.start_date)&.to_date
       @preloaded_profile = preloaded_profile
     end
 
@@ -159,7 +161,9 @@ module PayrollIntake
     def period_totals_overtime_default
       return nil unless @source_type == "cornerstone_workbook"
 
-      frequency = PayrollIntake::WorkweekEvidence.pay_frequency_for(pay_period: @pay_period, company: @company, start_date: @as_of)
+      # Same rule as WorkweekEvidence: a period's schedule is the one in effect
+      # on its first day, so the template and staff review always agree.
+      frequency = PayrollIntake::WorkweekEvidence.pay_frequency_for(pay_period: @pay_period, company: @company, start_date: @period_start || @as_of)
       "source_reports" if frequency.in?(%w[semimonthly monthly])
     end
 

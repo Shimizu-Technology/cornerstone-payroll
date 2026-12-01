@@ -136,6 +136,21 @@ RSpec.describe "Track C B7: per-company tip and overtime intake settings" do
         .to have_attributes(overtime_mode: "source_reports", workweek_alignment: "warn_if_offset")
     end
 
+    it "picks the workbook's overtime from the schedule in effect on the period's first day, like the workweek check" do
+      company.update!(pay_frequency: "biweekly", payroll_intake_source_types: %w[cornerstone_workbook])
+      create(:company_pay_schedule, company: company, frequency: "semimonthly", effective_on: Date.new(2026, 7, 20), confirmed_by: staff)
+
+      # A Jul 16–31 period starts before the semimonthly schedule takes effect.
+      template_view = PayrollIntake::EffectiveSettings.for(company: company, on: Date.new(2026, 7, 31),
+        period_start: Date.new(2026, 7, 16), source_type: "cornerstone_workbook")
+      expect(PayrollIntake::WorkweekEvidence.pay_frequency_for(company: company, start_date: Date.new(2026, 7, 16))).to eq("biweekly")
+      expect(template_view.overtime_mode).to eq("weekly_split")
+
+      # Without a start date it falls back to the end date, as before.
+      end_view = PayrollIntake::EffectiveSettings.for(company: company, on: Date.new(2026, 7, 31), source_type: "cornerstone_workbook")
+      expect(end_view.overtime_mode).to eq("source_reports")
+    end
+
     it "keeps an explicit workbook overtime setting on a semimonthly schedule, and the workweek check still refuses one that doesn't fit" do
       company.update!(pay_frequency: "semimonthly", payroll_intake_source_types: %w[cornerstone_workbook],
         payroll_intake_settings: { "cornerstone_workbook" => { "overtime_mode" => "weekly_split" } })

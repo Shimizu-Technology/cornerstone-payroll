@@ -224,6 +224,27 @@ it('requires a saved tip choice when the review holds an older MoSa workbook', a
   expect((screen.getByLabelText(/Yes, already paid daily/) as HTMLInputElement).checked).toBe(true);
 });
 
+it('asks staff to confirm replacing saved rows again after the tip choice refreshes the review', async () => {
+  const rows = [row({ source_row_id: 1, overwrite_required: true }), row({ source_row_id: 2, employee_id: 2, employee_name: 'Blake Cook', pdf_employee_name: 'Cook, Blake' })];
+  const legacy = preview([pdfSource, workbookPresent], { rows });
+  legacy.preview.source_warnings = [{ code: 'legacy_mosa_workbook', message: 'This is the legacy MoSa workbook.', severity: 'warning' }];
+  const refreshedRows = rows.map(entry => ({ ...entry, overwrite_required: true }));
+  const chosen = preview([pdfSource, workbookPresent], { rows: refreshedRows });
+  chosen.preview = { ...chosen.preview, source_warnings: legacy.preview.source_warnings, tips_paid_out_from_tips: true, tip_treatment_confirmed: true };
+  mocks.saveImportTipTreatment.mockResolvedValue(chosen);
+  openReview(legacy);
+
+  const confirm = () => screen.getByText(/Replace existing hours, tips and direct loan deductions/).parentElement?.querySelector('input') as HTMLInputElement;
+  fireEvent.click(confirm());
+  expect(confirm().checked).toBe(true);
+
+  fireEvent.click(screen.getByLabelText(/Yes, already paid daily/));
+  await waitFor(() => expect(mocks.saveImportTipTreatment).toHaveBeenCalled());
+  await waitFor(() => expect(screen.getByText(/Replace existing hours, tips and direct loan deductions/).textContent).toContain('Blake Cook'));
+  expect(confirm().checked).toBe(false);
+  expect(applyButton().disabled).toBe(true);
+});
+
 it('removes a file added by mistake with a reason and keeps the outcomes already chosen', async () => {
   mocks.removeImportSource.mockResolvedValue(preview([pdfSource, workbookMissing], { revision: 2, firstRowId: 11 }));
   openReview(preview([pdfSource, workbookPresent]));

@@ -558,6 +558,9 @@ export function ImportModal({ initialPreview, open, onOpenChange, payPeriodId, c
         : await payPeriodsApi.saveImportTipTreatment(payPeriodId, previewData.import_id, paid);
       setPreviewData(data);
       setTipsPaidOutFromTips(data.preview.tips_paid_out_from_tips);
+      // The refresh recomputes which saved rows would be replaced, so staff
+      // confirm again instead of carrying an earlier confirmation over.
+      setReviewedOverwrite(false);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Could not save the tip choice');
     } finally {

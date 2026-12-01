@@ -99,6 +99,7 @@ module PayrollIntake
           company: company,
           pay_period: pay_period,
           on: end_date,
+          period_start: start_date,
           source_type: "cornerstone_workbook"
         )
       end
