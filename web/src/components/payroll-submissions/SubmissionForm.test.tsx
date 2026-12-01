@@ -158,6 +158,25 @@ it('offers only this period’s Excel hours template, explains tips per whole ro
   await waitFor(() => expect(onSent).toHaveBeenCalledWith(period, 'created', [notice]));
 });
 
+it('lists each workbook problem under the file, says the files were not sent, and clears both on a successful retry', async () => {
+  const problems = ['Fix these in your workbook, then upload it again:', 'Row 2 (Employee 01): Week 1 Hours (7:30) was saved by Excel as a clock time.', 'Row 3: Employee ID 99 isn’t on your Cornerstone employee list.'];
+  mocks.submit.mockRejectedValueOnce({ message: 'Invalid', data: { details: { payroll_workbook: problems } } });
+  const onSent = vi.fn();
+  render(<SubmissionForm period={{ ...period, intake_descriptor: DEFAULT_CORNERSTONE_WORKBOOK_DESCRIPTOR }} onSent={onSent} />);
+  await userEvent.upload(screen.getByLabelText('Hours workbook (Excel)'), workbook());
+  fireEvent.click(screen.getByLabelText('No changes this period'));
+  fireEvent.click(screen.getByRole('button', { name: /Send/ }));
+
+  expect(await screen.findByText('Your files were not sent. Fix the items listed above, then send again.')).toBeTruthy();
+  const list = screen.getByText(problems[0]).closest('[role="alert"]') as HTMLElement;
+  expect(Array.from(list.querySelectorAll('li'), item => item.textContent)).toEqual(problems.slice(1));
+
+  fireEvent.click(screen.getByRole('button', { name: /Send/ }));
+  await waitFor(() => expect(onSent).toHaveBeenCalledOnce());
+  expect(screen.queryByText(problems[1])).toBeNull();
+  expect(screen.queryByText(/Your files were not sent/)).toBeNull();
+});
+
 it('prompts for corrected Excel despite a kept workbook and replaces the kept source', async () => {
   render(<SubmissionForm period={period} current={keptRevision} onSent={vi.fn()} />);
   await userEvent.upload(screen.getByLabelText('Other files'), workbook());

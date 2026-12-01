@@ -224,6 +224,15 @@ it('requires a saved tip choice when the review holds an older MoSa workbook', a
   expect((screen.getByLabelText(/Yes, already paid daily/) as HTMLInputElement).checked).toBe(true);
 });
 
+it('calls a Cornerstone workbook’s tip treatment the effective default, not the client’s choice', () => {
+  const workbookReview = preview([pdfSource]);
+  workbookReview.source_package = { ...workbookReview.source_package, source_type: 'cornerstone_workbook' };
+  openReview(workbookReview);
+  const summary = screen.getByText(/Tip treatment reviewed with these files/).parentElement?.textContent;
+  expect(summary).toContain('This is the effective default for this client: their saved setting, or the standard default when none is saved.');
+  expect(summary).not.toContain('the client’s setting');
+});
+
 it('asks staff to confirm replacing saved rows again after the tip choice refreshes the review', async () => {
   const rows = [row({ source_row_id: 1, overwrite_required: true }), row({ source_row_id: 2, employee_id: 2, employee_name: 'Blake Cook', pdf_employee_name: 'Cook, Blake' })];
   const legacy = preview([pdfSource, workbookPresent], { rows });
