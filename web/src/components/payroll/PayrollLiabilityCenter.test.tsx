@@ -1,12 +1,18 @@
 // @vitest-environment jsdom
 
+import { readFileSync } from 'node:fs';
+import path from 'node:path';
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { PayrollLiabilityCenter as PayrollLiabilityCenterData } from '@/types';
-import fixture from '../../../../docs/contracts/fixtures/remittance_estimate.v1.json';
 import { getRemittanceEstimates, type RemittanceEstimates } from '@/services/remittance-estimates';
 import { PayrollLiabilityCenter } from './PayrollLiabilityCenter';
+
+// Read at run time: the staging image builds web/ on its own, where docs/ isn't present to import.
+const fixture = JSON.parse(
+  readFileSync(path.resolve(__dirname, '../../../../docs/contracts/fixtures/remittance_estimate.v1.json'), 'utf8'),
+) as { remittance_estimates: RemittanceEstimates };
 
 vi.mock('@/services/remittance-estimates', () => ({ getRemittanceEstimates: vi.fn() }));
 
