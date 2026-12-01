@@ -22,7 +22,7 @@ None of the M5 HR or remittance switches change the employee mobile app. Employe
 
 ## Switch Status Summary
 
-Nine switches are ready to pilot per client. Five switches exist in the switch store for upcoming releases and must stay **Off**.
+Nine switches are ready to pilot per client. Six switches exist in the switch store for upcoming releases and must stay **Off**.
 
 ### Ready to Pilot Now (9 Switches)
 
