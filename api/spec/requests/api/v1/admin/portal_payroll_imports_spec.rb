@@ -949,7 +949,13 @@ RSpec.describe "Portal-origin MoSa import review", type: :request do
       reviewed = { import_id: data["import_id"], portal_source_id: data.dig("portal_source", "selection_id"), confirm_client_changes: true,
         reviewed_changes: [ { change_index: 0, amount: "4500.00", pay_choice: "client", saved_period_pay: "3000.0" } ] }
 
-      [ {}, { force_overwrite: true }, { force_overwrite: true, overwrite_employee_ids: [ employee.id ] }, { force_overwrite: true, overwrite_employee_ids: [] } ].each do |confirmation|
+      post "#{url}/apply_import", params: reviewed.merge(force_overwrite: true), as: :json
+      expect(response).to have_http_status(:unprocessable_entity), response.body
+      expect(response.parsed_body["error"]).to eq("This review page is out of date. Reload it and review the import again.")
+      expect(item.reload.salary_override).to eq(3000)
+      expect(run.payroll_items.find_by(employee: employee)).to be_nil
+
+      [ {}, { force_overwrite: true, overwrite_employee_ids: [ employee.id ] }, { force_overwrite: true, overwrite_employee_ids: [] } ].each do |confirmation|
         post "#{url}/apply_import", params: reviewed.merge(confirmation), as: :json
         expect(response).to have_http_status(:unprocessable_entity), response.body
         expect(item.reload.salary_override).to eq(3000)

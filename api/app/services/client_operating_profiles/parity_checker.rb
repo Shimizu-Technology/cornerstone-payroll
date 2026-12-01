@@ -46,7 +46,7 @@ module ClientOperatingProfiles
           next
         end
 
-        legacy = LegacyProfileBuilder.build(company, active_aire_company_ids: active_aire_company_ids)
+        legacy = LegacyProfileBuilder.build(company, active_aire_company_ids: active_aire_company_ids, schedule_on: as_of)
         differences.concat(compare_company(company, persisted, legacy))
       end
 

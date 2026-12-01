@@ -100,9 +100,9 @@ module PayrollIntake
         return unless pay_frequency.in?(%w[semimonthly monthly]) && !effective_settings.source_reports_overtime?
 
         action = if effective_settings.source == "operating_profile"
-          "Update this client's operating profile overtime mode to source_reports"
+          "Open How this client runs and set Overtime calculation mode to Source reports"
         else
-          "Change this client's hours workbook overtime mode to source_reports (or clear the saved override)"
+          "Open How this client runs, select Cornerstone payroll workbook, and set Overtime calculation mode to Source reports"
         end
         raise IncompatibleOvertimeSettingError,
               "This #{pay_frequency} client's hours workbook is set to #{effective_settings.overtime_mode} overtime, " \

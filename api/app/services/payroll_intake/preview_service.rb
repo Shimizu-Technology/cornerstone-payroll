@@ -569,7 +569,7 @@ module PayrollIntake
     end
 
     def validate_adapter_settings!
-      return unless adapter_class&.instance_methods(false)&.include?(:validate_overtime_setting!)
+      return unless adapter_class&.method_defined?(:validate_overtime_setting!)
 
       adapter_class.new(pay_period: pay_period, company: company).validate_overtime_setting!
     end

@@ -410,9 +410,14 @@ module Api
             end
 
             force_overwrite = params[:force_overwrite].to_s == "true"
-            # The people named beside the confirmation in review. An empty or
-            # omitted list names no one, so force_overwrite only covers the
-            # people staff confirmed.
+            if force_overwrite && !params.key?(:overwrite_employee_ids)
+              return render json: {
+                error: "This review page is out of date. Reload it and review the import again."
+              }, status: :unprocessable_entity
+            end
+            # The people named beside the confirmation in review. An empty
+            # list names no one, so force_overwrite only covers the people
+            # staff confirmed.
             overwrite_employee_ids = Array(params.permit(overwrite_employee_ids: [])[:overwrite_employee_ids]).map(&:to_i)
             tips_paid_out_from_tips = tip_treatment_for!(source_package, import_record)
             outcome = PayrollIntake::ApplyService.new(

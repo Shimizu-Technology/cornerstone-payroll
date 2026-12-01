@@ -74,7 +74,6 @@ module PayrollSubmissions
     # Plain-language problems, empty when the workbook is ready to send.
     def problems(file)
       adapter = PayrollIntake::Adapters::CornerstoneWorkbook.new(pay_period: pay_period, company: @company)
-      adapter.validate_overtime_setting!
       extracted = adapter.extract(files: [ file ], require_template: true)
       if extracted[:rows].empty?
         return [ "No hours or pay entries were found. Make sure you typed them on the PAYROLL sheet and saved the file before uploading." ]

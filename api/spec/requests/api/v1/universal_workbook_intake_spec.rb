@@ -471,8 +471,16 @@ RSpec.describe "Cornerstone universal workbook endpoints (staff + client portal)
       import_id = response.parsed_body.fetch("import_id")
       portal_source_id = response.parsed_body.dig("portal_source", "selection_id")
 
-      # Without the confirmation, without the confirmed list, with it for someone else, or with it for no one, nothing is saved.
-      [ {}, { force_overwrite: true }, { force_overwrite: true, overwrite_employee_ids: [ employee_02.id ] }, { force_overwrite: true, overwrite_employee_ids: [] } ].each do |confirmation|
+      # A stale review page that sends force_overwrite without overwrite_employee_ids tells staff to reload.
+      post "/api/v1/admin/pay_periods/#{pay_period.id}/apply_import",
+           params: { import_id: import_id, portal_source_id: portal_source_id, force_overwrite: true }, as: :json
+      expect(response).to have_http_status(:unprocessable_entity), response.body
+      expect(response.parsed_body["error"]).to eq("This review page is out of date. Reload it and review the import again.")
+      expect(pos_item.reload).to have_attributes(hours_worked: BigDecimal("40"), import_source: "mosa_revel")
+      expect(pay_period.payroll_items.where(employee: employee_02)).not_to exist
+
+      # Without the confirmation, with it for someone else, or with an explicit empty list, nothing is saved.
+      [ {}, { force_overwrite: true, overwrite_employee_ids: [ employee_02.id ] }, { force_overwrite: true, overwrite_employee_ids: [] } ].each do |confirmation|
         post "/api/v1/admin/pay_periods/#{pay_period.id}/apply_import",
              params: { import_id: import_id, portal_source_id: portal_source_id, **confirmation }, as: :json
         expect(response).to have_http_status(:unprocessable_entity), response.body
@@ -568,17 +576,19 @@ RSpec.describe "Cornerstone universal workbook endpoints (staff + client portal)
                params: { source_type: "cornerstone_workbook", files: [ portal_upload("#{frequency}.csv", filled_csv, csv_mime) ] }
         end.not_to change(PayrollIntakeSession, :count)
         expect(response).to have_http_status(:unprocessable_entity), "#{frequency}: #{response.body}"
-        expect(response.parsed_body["error"]).to include(frequency, "weekly_split", "source_reports")
-        expect(response.parsed_body["error"]).not_to include("Row 2")
+        expect(response.parsed_body["error"]).to include(
+          frequency, "weekly_split", "How this client runs", "Cornerstone payroll workbook", "Overtime calculation mode", "Source reports"
+        )
+        expect(response.parsed_body["error"]).not_to include("Row 2", "clear the saved override")
 
         # Direct adapter normalization also catches the incompatible setting before row validation.
         adapter = PayrollIntake::Adapters::CornerstoneWorkbook.new(pay_period: period, company: company)
         expect do
           adapter.normalize(extracted_rows: [ { row_number: 2, employee_id: employee_01.id, regular_hours: "80", overtime_hours: "4.5" } ])
-        end.to raise_error(PayrollIntake::Adapters::CornerstoneWorkbook::IncompatibleOvertimeSettingError, /source_reports/)
+        end.to raise_error(PayrollIntake::Adapters::CornerstoneWorkbook::IncompatibleOvertimeSettingError, /How this client runs/)
       end
 
-      # An operating profile setting weekly_split for cornerstone_workbook tells staff to update the operating profile.
+      # An operating profile setting weekly_split for cornerstone_workbook points staff to How this client runs.
       company.update!(pay_frequency: "semimonthly", payroll_intake_settings: {})
       ClientOperatingProfile.create!(
         company: company, effective_on: Date.new(2026, 1, 1), version: 1, offering: "payroll_portals",
@@ -596,7 +606,42 @@ RSpec.describe "Cornerstone universal workbook endpoints (staff + client portal)
       post "/api/v1/admin/pay_periods/#{profile_period.id}/payroll_intake_imports/preview",
            params: { source_type: "cornerstone_workbook", files: [ portal_upload("profile.csv", csv, csv_mime) ] }
       expect(response).to have_http_status(:unprocessable_entity), response.body
-      expect(response.parsed_body["error"]).to include("operating profile", "source_reports")
+      expect(response.parsed_body["error"]).to include("How this client runs", "Overtime calculation mode", "Source reports")
+      expect(response.parsed_body["error"]).not_to include("operating profile overtime mode")
+    end
+
+    it "lets a semimonthly hours-workbook client keep uploading after a baseline operating profile is created" do
+      company.update!(pay_frequency: "semimonthly")
+      semi_period = create(:pay_period, company: company, company_workweek: workweek, start_date: Date.new(2026, 7, 1),
+        end_date: Date.new(2026, 7, 15), pay_date: Date.new(2026, 7, 20), status: "draft")
+      allow(PayrollSubmissions::Catalog).to receive(:today).and_return(Date.new(2026, 7, 14))
+      ref = "#{semi_period.start_date.iso8601}_#{semi_period.end_date.iso8601}"
+
+      # Creating a baseline profile via EmployeeAppSwitch::ProfileWriter seeds source_reports + warn_if_offset.
+      company.with_lock do
+        EmployeeAppSwitch::ProfileWriter.apply!(
+          company: company, actor: staff, values: { "employee_portal_enabled" => false },
+          reason: "Synthetic baseline check", today: Date.new(2026, 7, 14)
+        )
+      end
+      baseline = company.client_operating_profiles.order(:version).first!
+      expect(baseline.option_value("overtime.mode")).to eq("source_reports")
+      expect(baseline.option_value("workweek.alignment")).to eq("warn_if_offset")
+
+      filled_csv = CSV.generate do |csv|
+        csv << PayrollIntake::UniversalWorkbook::Template::COLUMNS
+        csv << [ employee_01.id, "Employee 01", "", "", "80.00", "3.50", "", "", "", "", "", "", "", "", "", "" ]
+      end
+      post "/api/v1/client/payroll_submission_periods/#{ref}/submissions",
+           params: { payroll_workbook: portal_hours_upload(filled_csv, period: semi_period, name: "semimonthly-baseline.xlsx"), no_changes: "true", changes: "[]" }
+      expect(response).to have_http_status(:created), response.body
+      expect(response.parsed_body["notices"]).to eq([])
+      submission_id = response.parsed_body.dig("data", "submissions", 0, "id")
+
+      stub_portal_user(Api::V1::Admin::PayrollImportsController, staff, company)
+      post "/api/v1/admin/pay_periods/#{semi_period.id}/preview_import", params: { submission_id: submission_id }, as: :json
+      expect(response).to have_http_status(:ok), response.body
+      expect(response.parsed_body.dig("preview", "matched").sole).to include("regular_hours" => 80.0, "overtime_hours" => 3.5)
     end
 
     it "replaces a row an earlier upload of this workbook saved without asking, as apply does" do
@@ -656,7 +701,12 @@ RSpec.describe "Cornerstone universal workbook endpoints (staff + client portal)
       reviewed = { import_id: import_id, portal_source_id: portal_source_id, confirm_client_changes: true,
                    reviewed_changes: [ { change_index: 0, regular_hours: "2", overtime_hours: "0", preview_token: change.fetch("preview_token"), decision: "apply" } ] }
 
-      [ {}, { force_overwrite: true }, { force_overwrite: true, overwrite_employee_ids: [ employee_01.id ] } ].each do |confirmation|
+      post "/api/v1/admin/pay_periods/#{pay_period.id}/apply_import", params: reviewed.merge(force_overwrite: true), as: :json
+      expect(response).to have_http_status(:unprocessable_entity), response.body
+      expect(response.parsed_body["error"]).to eq("This review page is out of date. Reload it and review the import again.")
+      expect(pos_item.reload).to have_attributes(hours_worked: BigDecimal("40"), import_source: "mosa_revel")
+
+      [ {}, { force_overwrite: true, overwrite_employee_ids: [ employee_01.id ] } ].each do |confirmation|
         post "/api/v1/admin/pay_periods/#{pay_period.id}/apply_import", params: reviewed.merge(confirmation), as: :json
         expect(response).to have_http_status(:unprocessable_entity), response.body
         expect(response.parsed_body.dig("details", "row_errors").map { |error| error["employee_id"] }).to eq([ employee_02.id ])
