@@ -1,6 +1,6 @@
 # Digital W-4 plan (December 2026)
 
-**Status:** plan, round 2. Leon decided the five open questions on Dec 1, 2026 (§13). Round 2 applies the cross-family review (§15). No code in this PR.
+**Status:** plan, round 3. Leon decided the five open questions on Dec 1, 2026 (§13). Round 2 applied the first cross-family review (§15); round 3 applies the re-check (§16). No code in this PR.
 **Base:** `main` at `41d16a399` (release train #724, which carried #708 HR tasks, #709 W-4 summary, #713 Worksheet 1A engine and #721 pay-change timing).
 **Scope:** M5-10b in the M5 build plan §3.8 (`tmp/plan-audit-20261130/m5/M5_BUILD_PLAN.md`, a local planning file that is not committed). Employees fill in and e-sign Form W-4 in the employee app. A client manager or Cornerstone staff member can still enter a paper W-4. Cornerstone reviews the form, and the result becomes the effective-dated withholding election payroll uses.
 **Public repo:** every name in this document is made up. Cornerstone means the payroll firm, not a person.
@@ -14,7 +14,8 @@
 - Every signed form is kept as an append-only evidence record: the canonical payload and its SHA-256, a filled copy of the official IRS PDF with the SSN masked, the signing session details, and the receipt date. Nothing new stores a full SSN.
 - A W-4 governs payroll by **pay date**. The plan keys every effective date to pay dates, including off-cycle runs, and sets the hard stop at the first wage payment on or after the 30th day after receipt.
 - Payroll needs two engine changes: **exempt** (no income tax withheld; FICA continues; Box 1 wages unchanged) and an approval check that catches a stale W-4 for **every** W-2 employee. Both are protected payroll changes and ship in the first slice.
-- Everything sits behind a new per-client switch, `hr.w4_digital`, which is off by default. The existing locked employee toggle `employee_portal.features.w4_requests` unlocks last. Turning either on needs MFA actually enforced (not waived), a fresh second factor from the admin, counsel-approved signing text and DRT's answer on file.
+- Staff features sit behind a new per-client switch, `hr.w4_digital`, which is off by default. Turning it on needs a fresh second factor from the admin. It doesn't wait on counsel, so Cornerstone can record paper 2027 exempt renewals as soon as W4-2 ships.
+- Employee e-signing sits behind the existing locked toggle `employee_portal.features.w4_requests`, which unlocks last. E-signing needs MFA actually enforced (not waived), counsel-approved signing text and DRT's answer on file (§7).
 - Per Leon's decision 5, slices ship as soon as each is tested and reviewed, inside the open deploy windows, rather than waiting until after W-2 filing (§11).
 
 ## 1. What exists today
@@ -28,7 +29,7 @@
 | Change requests | `api/app/models/employee_change_request.rb`, `employee_change_requests` | Kinds `create` and `update`. Statuses `pending approved rejected cancelled superseded`. A sensitive payload is encrypted. Review needs `:manage_client_configuration` (`authorized_review_actor!`). | A unique index allows only **one pending request per employee** (`idx_employee_change_requests_one_pending`). Several methods assume any employee-originated request is an address change (§5.3). |
 | Review groups | `OperatingProfileCatalog::ALWAYS_REVIEWED_GROUPS = %w[bank w4 identity]` (`api/app/services/operating_profile_catalog.rb:66`) | Cornerstone always reviews W-4 changes, even for client-managed companies. | Keep this rule. |
 | Verification queue | `EmployeeVerificationItem` (`w4_change` kind) | Client-direct W-4 entries create a Cornerstone verification item. | Keep this for paper entries made by client managers in client-managed companies. |
-| Stale W-4 check at approval | `api/app/services/employee_document_readiness.rb:71-79` and `api/app/services/payroll_readiness_policy.rb` (`fingerprint_scoped?`, `staleness_reason`) | `EmployeeDocumentReadiness` compares the election id only for intake-exception employees and skips when no election exists. `PayrollReadinessPolicy` already compares the full paycheck input fingerprint, which includes the W-4 profile, for `readiness_gate_enforced` employees and every employee of a client-managed company, and skips verified correction paychecks. | W-2 employees of approval-first companies who aren't readiness-gated aren't covered. A first W-4 replacing "no election" isn't caught (§4.4). |
+| Stale W-4 check at approval | `api/app/services/employee_document_readiness.rb:71-79` and `api/app/services/payroll_readiness_policy.rb` (`fingerprint_scoped?`, `staleness_reason`) | `EmployeeDocumentReadiness` compares the election id only for intake-exception employees, skips when no election exists, and doesn't skip verified correction paychecks. `PayrollReadinessPolicy` compares the full paycheck input fingerprint, which includes the W-4 profile, for `readiness_gate_enforced` employees and every employee of a client-managed company, and skips verified correction paychecks. `PayrollCalculationContext.capture` writes the fingerprint only for those scoped employees (`payroll_calculation_context.rb:78`). | W-2 employees of approval-first companies who aren't readiness-gated aren't covered. A first W-4 replacing "no election" isn't caught. The fix goes in `EmployeeDocumentReadiness`, not `fingerprint_scoped?` (§4.4). |
 | Schedule prediction | `PayrollSubmissions::Catalog#next_scheduled_entry`, `#derivable?` (`api/app/services/payroll_submissions/catalog.rb`) | Predicts the next period for semimonthly schedules and for weekly or biweekly schedules with an anchor date. | Returns nothing for monthly, unanchored weekly or biweekly, and manual schedules. The plan needs a fallback (§4.5). |
 | Engine | `api/app/services/guam_tax_calculator_v2.rb`, `worksheet_1a.rb` (#713) | Handles the Worksheet 1A Step 2 checkbox and Steps 3–4. Rejects form versions before 2020 (`Employee::MIN_SUPPORTED_W4_FORM_VERSION = 2020`). Item-level `withholding_tax_override`, `withholding_tax_adjustment` and `additional_withholding_override` are applied after the calculation (`payroll_calculator.rb:178-183`, `:960-971`). | No exempt path and no nonresident-alien adjustment. No rule for how the item overrides interact with exempt. |
 | W-4 summary (#709) | `api/app/services/employee_w4_summary_builder.rb`, `hr.w4_summary` | Read-only printable summary. It flags exempt claims by **matching text** in notes and titles, and hardcodes the renewal date as Feb 15 (`:810`). | Replace the text match with the real exempt flag, take deadlines from `W4FormEdition` (the 2026 form's date is Feb 16, 2027), and add labels for the new sources. |
@@ -36,7 +37,7 @@
 | Pay-change timing (#721) | `EmployeeCompensationChangeService.effective_date_options`, `EmployeeForm.tsx` | Names the open payroll and its pay date, and requires an explicit choice when the change would skip an open run (409 `payroll_timing_confirmation_required`). | Reuse the layout, keyed on pay date. |
 | Module switches | `ModuleSwitch::KEYS` (`api/app/services/module_switch.rb`) | `hr.w4_summary` exists. `ModuleSwitch.on?` is always false in practice copies, and `transition` refuses them (`:64-66`, `:193`). | Add `hr.w4_digital`. Acceptance can't run in a practice copy; it uses the demo company (§7). |
 | Employee app switches | `EmployeeAppSwitch` (`FEATURES`, `SWITCHES`, `eligible_company?` requires `operating?`), `OperatingProfileCatalog::LOCKED_TOGGLE_MILESTONES` (`operating_profile_catalog.rb:76`) | `employee_portal.features.w4_requests` is locked until milestone 5. A catalog entry's `requires` can only name other catalog settings (`operating_profile_catalog.rb:674-680`), not a `ModuleSwitch` key. | Add `w4_requests` to `FEATURES` and `SWITCHES`, check `hr.w4_digital` inside `EmployeeAppSwitch::Readiness`, and add a W-4 MFA check that can't be waived (§7). |
-| Evidence patterns | `employee_terms_versions` (versioned, digested wording with draft and approved status); `delivery_disclosures` (immutable via trigger, `20261126000400_prevent_delivery_disclosure_mutation.rb`); `remittance_*` tables (`BEFORE UPDATE OR DELETE` and `BEFORE TRUNCATE` triggers, `20261130170000_create_remittance_evidence.rb:69-79`); `OfficialPdfOverlay` (Prawn plus CombinePDF over a vendored IRS PDF) | Reuse the patterns. Don't add a kind to `DeliveryDisclosure::KINDS` (§2.1). | |
+| Evidence patterns | `employee_terms_versions`; `delivery_disclosures` (`20261126000400_prevent_delivery_disclosure_mutation.rb`); `remittance_*` tables (`20261130170000_create_remittance_evidence.rb:69-79`); `OfficialPdfOverlay` | Versioned, digested wording with draft and approved status; disclosures made immutable by a trigger; `BEFORE UPDATE OR DELETE` and `BEFORE TRUNCATE` triggers on remittance evidence; Prawn plus CombinePDF over a vendored IRS PDF. | Reuse the patterns. Don't add a kind to `DeliveryDisclosure::KINDS` (§2.1). |
 | View-as (M4) | [M4 plan](../MILESTONE_4_EMPLOYEE_APP_BUILD_PLAN_2026-11-24.md) "Never allowed, even when acting" | A W-4 signature is already on the list of things only the employee can do. | Enforce it on the new endpoint. |
 | Keyed SSN digest | `TaxIdDigest` | HMAC-SHA256 keyed from `secret_key_base` with a fixed salt, used for filing-input fingerprints. | Rotating `secret_key_base` would change every digest. Long-lived W-4 evidence needs its own versioned key (§5.5). |
 
@@ -108,19 +109,19 @@ Each journey names the screen, who acts, and what is saved. "Payroll" means the 
 
 1. The employee checks **Exempt**. Steps 1(c)–4 clear and lock, and the certification text is shown. The election saves with `withholding_exempt = true` and `exempt_tax_year` set to the edition year.
 2. In early January (dates in §8), every employee with an exempt election for the past year gets: "Your exemption ends <deadline>. To stay exempt, sign a new W-4 by then. If you don't, withholding starts as Single with no adjustments." The client manager and Cornerstone see a list.
-3. A renewal signed in January uses the new year's edition and gets `exempt_tax_year` = the new year.
+3. A renewal signed in January uses the new year's edition and gets `exempt_tax_year` = the new year. It follows normal replacement timing (§4.3); the prior year's exempt election keeps governing until the lapse date, so a timely renewal leaves no gap.
 4. On the day after the deadline, the **lapse job** appends a `system_exempt_lapse` election: Single, no adjustments (§4.6). The approval stale check (§4.4) then forces a recalculation of any run already calculated with the old election.
-5. **2027 renewals (due Feb 16, 2027).** Digital renewal is possible if slices W4-1 to W4-6 land in the open windows and the client's switches are on before the deadline (§11). Staff can record paper renewals with the real exempt flag as soon as W4-2 lands. If the employee app isn't on for a client in time, that client's renewals stay on paper.
+5. **2027 renewals (due Feb 16, 2027).** Staff can record paper renewals with the real exempt flag as soon as W4-1 and W4-2 ship and `hr.w4_digital` is on for the client. That needs no counsel approval and no DRT answer. Digital renewal is possible if slices W4-1 to W4-6 land in the open windows and the client's employee switch is on before the deadline (§11). If the employee app isn't on for a client in time, that client's renewals stay on paper.
 
 ### 3.4 Staff or client manager enters a paper W-4
 
-1. The existing employee form keeps its W-4 fields. With `hr.w4_digital` on, entering a paper W-4 also requires:
+1. The existing employee form keeps its W-4 fields. With `hr.w4_digital` on, a paper W-4 entered by Cornerstone staff also requires the fields below. In W4-2 these fields are **staff-only**: client managers keep today's W-4 entry unchanged until W4-3 routes their paper W-4s through the `w4` review queue (approval-first) or the verification item (client-managed).
    - **Date received**: the day the employer got the paper. It can't be after today or before the signed date.
    - **Form year**: picked from the editions in the registry.
    - **Exempt** (checkbox), with the exempt year.
    - **Nonresident alien** (checkbox).
    - **Where the signed original is kept**: "Client office" or "Cornerstone file", plus a short free-text location. Free text is checked by the SSN pattern guard from #708.
-2. The election saves with `receipt_method = paper`. A client manager's entry in an approval-first company becomes a `w4` change request reviewed by Cornerstone. In a client-managed company it saves as `client_direct` and creates the existing `w4_change` verification item.
+2. The election saves with `receipt_method = paper`. From W4-3, a client manager's entry in an approval-first company becomes a `w4` change request reviewed by Cornerstone; when the same edit also changes other fields, the W-4 fields go in their own `w4` request. In a client-managed company it saves as `client_direct` and creates the existing `w4_change` verification item.
 3. No upload in this plan. Scanned W-4s wait for the scanner decision (M5 review: "Require clean original bytes for every new sensitive upload").
 4. Staff can fix a **data-entry mistake** on a paper entry with a correction row that references the original and gives a reason. They can never correct an e-signed form.
 5. A paper W-4 from a locked-in employee follows the lock-in rules in §3.6.
@@ -140,7 +141,7 @@ Each journey names the screen, who acts, and what is saved. "Payroll" means the 
 
 ### 3.6 Lock-in letter
 
-1. Staff (`:manage_client_configuration`) open the employee's **Withholding** card, then **Record withholding letter**. They enter:
+1. Staff (`:manage_client_configuration`) open the employee's **Withholding** card, then **Record withholding letter**. Each letter is its own append-only row in `employee_withholding_letters` (§5.7), whether or not it changes the election. They enter:
    - the agency (IRS or DRT; for Guam income tax the plan expects DRT, which DRT confirms, §12.3);
    - the letter type: initial lock-in, modification (Letter 2808C in the IRS Q&A, or the agency's equivalent), or release;
    - the letter date and the date the letter says to begin;
@@ -149,7 +150,7 @@ Each journey names the screen, who acts, and what is saved. "Payroll" means the 
 2. **Initial lock-in.** The system compares the letter's withholding with the employee's current W-4 (comparison rule in step 6).
    - If the current W-4 is non-exempt and already withholds more than the letter, Payroll keeps the current W-4. The letter is recorded with "Current W-4 withholds more; kept." No election is appended.
    - Otherwise the system appends an `agency_lock_in` election effective on the begin date the letter gives. Staff can't pick another date; the letter sets it. A begin date less than 45 days after the letter date gets a warning to check the letter, since the regulation doesn't allow it.
-   - Either way the employee row is flagged **Locked by tax agency**.
+   - Either way the employee shows **Locked by tax agency**. The flag is derived from the letters (an initial lock-in or modification with no later release), not stored on the employee row.
 3. **Modification.** Appends an `agency_lock_in` election effective on the date the modification letter gives. If it gives none, the next payroll paid after receipt, since the IRS treats Letter 2808C as effective on receipt.
 4. An HR task, **Give the employee a copy of the letter**, is due in 10 business days. Its owner is whoever received the letter (an open question for Cornerstone, §12.2).
 5. **While a lock-in is active, the employee app blocks a decrease before signing.** At the Review step the server runs the comparison. If the new W-4 claims exempt, would withhold less, or the comparison is ambiguous, the app stops before the Sign screen: "A tax agency letter sets your withholding. You can only sign a W-4 that withholds more. Contact Cornerstone if you think this is wrong." An increase can be signed and goes to review as usual. A paper W-4 that decreases is received, kept, and marked invalid with `lock_in_decrease`.
@@ -179,31 +180,45 @@ Example of the trap this avoids: P1 covers Dec 1–14 and is paid Dec 19; P2 cov
 ### 4.2 Terms
 
 - `received_on`: the Guam date the employer received the form. E-signed forms use the signing date. Paper forms use the date entered.
-- `due_on = received_on + 30 days`.
+- `due_on = received_on + 30 days` for a replacement. For a new hire's first W-4, `due_on = received_on`, because the law makes a first form effective from the first payment on or after it's furnished (L14). For an exempt renewal received on or before the old exemption's deadline, `due_on` is the earlier of `received_on + 30 days` and the day after the deadline (§4.6).
 - A replacement W-4 is **due** for every run, of any `run_purpose`, whose pay date is on or after `due_on`, except system-generated correction paychecks, which recompute an earlier paycheck under the election that governed it. This is slightly stricter than the law, which looks at period end dates for regular runs; it is never later, and it covers off-cycle bonus, commission, tips, final and adjustment runs without a special case.
 - **Hard stop:** a replacement's `effective_on` can't be later than `due_on`. Every run paid on or after `due_on` then uses it.
 - **Apply-by payroll:** the first run, saved or predicted, whose pay date is on or after `due_on`. Shown to the employee and the reviewer; used for sorting and reminders.
 
 ### 4.3 Defaults
 
+Because the election is picked by pay date, every run paid on the same date (a regular run and an off-cycle run, say) always uses the same election. So the reviewer picks a **target pay date**, not a single run, and all runs paid that day move together. The terms below use:
+
+- **Runs on the schedule:** saved runs of every `run_purpose` (except system correction paychecks, §4.2) plus the predicted scheduled runs from `PayrollSubmissions::Catalog` (§4.5). A predicted run counts like a draft.
+- **Closed pay date:** a pay date with at least one approved or committed run.
+- **L:** the latest pay date of a run on the schedule before the target. Every run paid on or before L stays on the old election.
+
 | Case | `effective_on` | Allowed |
 |---|---|---|
-| First W-4 for a new hire | `max(hire_date, w4_signed_on)`, so it governs every wage payment on or after signing | That value only. Earlier is before the form existed; later would leave a payment on default withholding after the form arrived. |
-| Replacement (Leon's decision 1) | Target payroll P = the earliest run on the employee's schedule that isn't calculated yet and whose pay date is on or after `w4_signed_on`. `effective_on = max(w4_signed_on, day after the latest pay date of any run that stays on the old election)`, which is never after P's pay date | Any target from P to the apply-by payroll. A choice whose `effective_on` would be after `due_on` is refused. |
-| Run already calculated | Offered with "Recalculation needed" (as #721) | Allowed. Approval stays blocked until recalculation (§4.4). |
-| Run approved or committed | Not offered | An approved run needs the existing authorized unapprove first. Committed runs are never changed. If `due_on` falls before a run that's already approved, the queue shows "Unapprove and recalculate <payroll>, or this W-4 will be late." |
-| Exempt renewal | Jan 1 of the new year, or the next payroll if signed later | A late exempt claim applies only to future wages. Taxes already withheld aren't refunded (Pub 15 §9). |
-| Next-year edition signed in December | Jan 1 | Not before Jan 1 (reg (a)(3)). |
+| First W-4 for a new hire | `max(hire_date, w4_signed_on, day after the latest closed pay date)`. With no closed pay date on or after signing, it governs every wage payment on or after signing | That value only. Earlier is before the form existed or rewrites a closed run; later would leave a payment on default withholding after the form arrived. If a run paid after signing is already approved, the reviewer can unapprove it first; a committed one keeps default withholding. |
+| Replacement (Leon's decision 1) | Target pay date T = the earliest pay date on or after `w4_signed_on`, after every closed pay date, on which every run is draft or predicted. `effective_on = max(w4_signed_on, L + 1 day)`, which is never after T | Any target pay date from the earliest one after every closed pay date (calculated runs allowed) to the apply-by payroll. A target whose `effective_on` would be after `due_on` is refused. |
+| Run already calculated | Its pay date is offered with "Recalculation needed" (as #721). Calculated runs sharing that pay date are listed together | Allowed. Approval of each stays blocked until recalculation (§4.4). |
+| Run approved or committed | Its pay date is closed and isn't offered, and no later pay date can be targeted while it stays approved | An approved run needs the existing authorized unapprove first. Committed runs are never changed. If `due_on` falls before a run that's already approved, the queue shows "Unapprove and recalculate <payroll>, or this W-4 will be late." |
+| Exempt renewal signed in December on the next year's edition | Jan 1 | Not before Jan 1 (reg (a)(3)). |
+| Exempt renewal signed in January or later | Normal replacement timing, as above | The prior year's exempt election governs until the lapse date (§4.6), so there's no gap. `effective_on` is never before `w4_signed_on`, so a January renewal can't be dated Jan 1. A late exempt claim applies only to future wages; taxes already withheld aren't refunded (Pub 15 §9). |
+| Next-year edition (not exempt) signed in December | Jan 1 | Not before Jan 1 (reg (a)(3)). |
+| Agency letter or lapse (no signature) | The letter's begin date (§3.6) or the day after the deadline (§4.6) | Set by the system or the letter; no reviewer choice. These rows have no signed date (§5.1). |
 
-The reviewer sees each option as a payroll (name, period, pay date, status), never as a raw date. The request stores the chosen pay period id for display; the engine uses only `effective_on`. If a run's pay date is edited after a W-4 is applied, the paycheck fingerprint changes and the stale check (§4.4) forces recalculation.
+The reviewer sees each option as a pay date with its payrolls (name, period, status), never as a raw date. The request stores the chosen pay period ids for display; the engine uses only `effective_on`. If a run's pay date is edited after a W-4 is applied, the paycheck fingerprint changes and the stale check (§4.4) forces recalculation.
 
 ### 4.4 Enforcement at calculate, approve and commit (protected payroll change)
 
-1. **Stale election, every W-2 employee.** Extend `PayrollReadinessPolicy#fingerprint_scoped?` so the paycheck input fingerprint check covers every W-2 employee on every run, not only readiness-gated employees and client-managed companies. It already skips verified correction paychecks (`verified_correction_paycheck?`), and the widened check keeps that skip. In `EmployeeDocumentReadiness`, read the W-4 snapshot the way `EmployeeW4SummaryBuilder#payroll_item_w4_snapshot` does:
-   - `w4` missing, or a Hash without the `election_id` key: a snapshot from before Sep 8, which only exists on committed runs. Skip.
-   - `"election_id" => nil`: calculated with default withholding and no election. If `w4_election_on(pay_date)` now returns an election, block: the first W-4 arrived after calculation.
-   - `"election_id" => <id>` that differs from `w4_election_on(pay_date)`: block.
-   The message: "Recalculate payroll: <name>'s W-4 changed."
+1. **Stale election, every W-2 employee.** Change only `EmployeeDocumentReadiness.require_payroll_ready!`'s `stale_withholding` check (`employee_document_readiness.rb:71-76`), which `PayPeriodLifecycleService#validate_employee_document_readiness!` runs at approve and commit. `PayrollReadinessPolicy#fingerprint_scoped?` **doesn't change**. Widening it would make every item calculated before deploy fail `staleness_reason`'s missing-fingerprint check (`payroll_readiness_policy.rb:232-234`) and would also change its other callers: payment-delivery sync (`payroll_item.rb:116`), materialization (`pay_period_lifecycle_service.rb:375`), correction-rate preservation (`pay_periods_controller.rb:469`) and the fingerprint capture itself (`payroll_calculation_context.rb:78`). The narrow change:
+   - drop the `intake_exception.blank?` guard, so every employee is checked;
+   - keep the contractor skip;
+   - skip items where `PayrollReadinessPolicy.verified_correction_paycheck?` is true, since they recompute an earlier paycheck under the election that governed it;
+   - read `tax_rule_snapshot["w4"]` the way `EmployeeW4SummaryBuilder#payroll_item_w4_snapshot` does:
+     - `w4` missing, not a Hash, or a Hash without the `election_id` key: a snapshot from before Sep 8, which only exists on committed runs. Skip.
+     - `"election_id" => nil`: calculated with default withholding and no election. If `w4_election_on(pay_date)` now returns an election, block: the first W-4 arrived after calculation.
+     - `"election_id" => <id>` that differs from `w4_election_on(pay_date)&.id`: block.
+   - keep the existing message ("Recalculate payroll after confirming or changing withholding setup for: <names>.") so current specs and screens keep matching.
+
+   Every item calculated since Sep 8 already records `election_id` (`payroll_calculator.rb:601`). So a run that was calculated before W4-1 deploys is blocked only if that employee's governing election actually changed after calculation, which is exactly the case the check exists for. Nothing else in flight is newly blocked.
 2. **Overdue review.** A pending W-4 is due for a run (§4.2) when the run's pay date is on or after its `due_on`. Approval of that run is **blocked**: "Review <name>'s W-4 received Dec 3. By law it applies to this payroll." For an earlier run, a non-blocking notice: "<name> has a W-4 waiting for review. It can wait until the Jan 3 payroll." The check uses saved runs only, so it works on every schedule, including monthly and manual ones.
 3. An NRA election without an income tax amount entered for the item blocks approval of that item only (§9).
 4. Regression cases for a W-4 received while the run is draft, calculated and approved (M5 B6). They're listed in §10.
@@ -221,6 +236,7 @@ The reviewer sees each option as a payroll (name, period, pay date, status), nev
 
 - Deadlines live in `W4FormEdition`: 2026 edition → Feb 16, 2027; 2027 edition → Feb 15, 2028 (from the July 2026 draft; checked again against the final form). DRT confirms the Guam dates.
 - A job runs daily at 00:15 Guam time. For each employee whose current election is exempt with `exempt_tax_year = Y`, where the Y deadline has passed and no later election exists, it appends `system_exempt_lapse` effective the day after the deadline: Single, no adjustments, `withholding_exempt = false`. Pub 15 requires this default rather than a return to an earlier non-exempt W-4; counsel confirms in §12.1.
+- The job skips an employee who has a W-4 claiming exempt for the new year that was received on or before the deadline but isn't decided yet (a pending `w4` request). That pending renewal is **due** for every run paid after the deadline, so the overdue-review block (§4.4.2) stops approval of those runs until Cornerstone decides it. If it's marked invalid, the next daily run appends the lapse row, effective the later of the day after the deadline and the day after the latest closed pay date (§4.3).
 - The job is idempotent: one lapse row per employee per year, enforced by a partial unique index.
 - `EmployeeW4SummaryBuilder` reads the deadline from `W4FormEdition` instead of the hardcoded Feb 15.
 
@@ -230,31 +246,39 @@ Every new column and table is additive and tenant-keyed. Each table gets RLS pol
 
 ### 5.1 `employee_w4_elections` (extend)
 
-| Column | Type | Rule |
-|---|---|---|
-| `received_on` | date, null | Required for sources `employee_esigned` and `paper`. Must be on or after `w4_signed_on`. |
-| `receipt_method` | string, null | `employee_esign`, `paper`, `agency_letter`, `system`. Older rows stay null. |
-| `withholding_exempt` | boolean, not null, default false | If true: `filing_status = single` (placeholder, L6); Step 2 false; Steps 3, 4(a), 4(b), 4(c) zero; `exempt_tax_year` not null; NRA false. Check constraint. |
-| `exempt_tax_year` | integer, null | |
-| `nonresident_alien` | boolean, not null, default false | If true: exempt false and `filing_status` in (`single`, `married_separate`). |
-| `employee_w4_signature_id` | bigint, null | Composite FK with `company_id`. |
-| `employee_change_request_id` | bigint, null | Composite FK with `company_id`. |
-| `agency_letter` | jsonb, null | Agency, letter type, letter date, begin date, reference (pattern-checked, no SSN). Only on `agency_lock_in` and `agency_release` rows. |
+Each column lands in the slice that also creates whatever it references, so every slice ships on its own with the module off.
 
-New `source` values: `employee_esigned`, `paper` (new paper entries by staff or client; existing `staff` and `client_direct` rows stay as they are), `agency_lock_in`, `agency_release`, `system_exempt_lapse`. Update the check constraint, `SOURCES`, and `effective_before_signature?` so the new sources are checked too.
+| Column | Type | Slice | Rule |
+|---|---|---|---|
+| `received_on` | date, null | W4-1 | Required for sources `employee_esigned` and `paper`. Must be on or after `w4_signed_on`. |
+| `receipt_method` | string, null | W4-1 | `employee_esign`, `paper`, `agency_letter`, `system`. Older rows stay null. |
+| `withholding_exempt` | boolean, not null, default false | W4-1 | If true: `filing_status = single` (placeholder, L6); Step 2 false; Steps 3, 4(a), 4(b), 4(c) zero; `exempt_tax_year` not null; NRA false. Check constraint. |
+| `exempt_tax_year` | integer, null | W4-1 | |
+| `nonresident_alien` | boolean, not null, default false | W4-1 | If true: exempt false and `filing_status` in (`single`, `married_separate`). |
+| `employee_w4_signature_id` | bigint, null | W4-3 | Composite FK `(employee_w4_signature_id, company_id)` to `employee_w4_signatures (id, company_id)`, added with that table. Check: required when `source = employee_esigned`. |
+| `employee_change_request_id` | bigint, null | W4-3 | Composite FK `(employee_change_request_id, company_id)` to `employee_change_requests (id, company_id)`. That target needs a unique index on `employee_change_requests (id, company_id)`, which doesn't exist today (`schema.rb:1339-1346`); W4-3 adds it first. |
+| `employee_withholding_letter_id` | bigint, null | W4-5 | Composite FK to `employee_withholding_letters (id, company_id)` (§5.7). Check: required when `source` is `agency_lock_in` or `agency_release`. No such rows exist before W4-5, so the check validates on an empty set. |
+
+New `source` values: `employee_esigned`, `paper` (new paper entries by staff or client; existing `staff` and `client_direct` rows stay as they are), `agency_lock_in`, `agency_release`, `system_exempt_lapse`. W4-1 adds them all to the check constraint and `SOURCES`; nothing writes the agency sources before W4-5 or `employee_esigned` before W4-3.
+
+**Signed date by source.**
+
+- `effective_before_signature?` checks `staff client_approved client_direct employee_creation employee_esigned paper`. Only sources that come from a signed form are in the list.
+- `agency_lock_in`, `agency_release` and `system_exempt_lapse` have no employee signature. `complete_values` sets `w4_signed_on` and `w4_source_reference` to nil for them instead of carrying the prior election's values forward (`employee_w4_election_change_service.rb:113-125`). The letter row (§5.7) is the evidence for agency rows. A nil `w4_signed_on` passes `Employee#w4_election_on`, which accepts `w4_signed_on IS NULL`.
 
 **Keep the employee cache and fingerprints intact.**
 
 - `PROFILE_ATTRIBUTES`, `SNAPSHOT_ATTRIBUTES` and `DEFAULT_PROFILE_ATTRIBUTES` don't change. They mirror `employees` columns, and the change service, the calculator and the fingerprint all depend on that.
-- Add `EmployeeW4Election::ELECTION_ONLY_ATTRIBUTES = %i[withholding_exempt exempt_tax_year nonresident_alien]`. They live on the election only, with no `employees` cache columns. `sync_employee_cache!` and `complete_values` ignore them; `complete_values` takes their baseline from the prior election, or false and nil.
+- Add `EmployeeW4Election::ELECTION_ONLY_ATTRIBUTES = %i[withholding_exempt exempt_tax_year nonresident_alien]`. They live on the election only, with no `employees` cache columns. `sync_employee_cache!` ignores them; `complete_values` takes their baseline from the prior election, or false and nil.
+- `EmployeeW4ElectionChangeService#initialize` today slices its input to `PROFILE_ATTRIBUTES` (`employee_w4_election_change_service.rb:8`), which would drop the new values. It slices to `PROFILE_ATTRIBUTES + ELECTION_ONLY_ATTRIBUTES` plus an evidence list (`received_on`, `receipt_method`, and each link column once its slice adds it). Evidence values go straight onto the new row and never into `complete_values`, `changed_from?` or the cache.
 - `received_on`, `receipt_method` and the link columns are evidence. They're in neither list and never reach the engine or a fingerprint.
 - `changed_from?` compares `SNAPSHOT_ATTRIBUTES + ELECTION_ONLY_ATTRIBUTES`, so a change to exempt alone still appends a row.
 - The engine reads the election-only values from the governing election (`w4_election_for_calculation`), and from the calculation context snapshot for historical replays. `PayrollCalculationContext` records `withholding_exempt` and `nonresident_alien` in the snapshot and passes them to `GuamTaxCalculatorV2` from both `tax_calculator` (`payroll_calculator.rb:70`) and `snapshotted_tax_calculator` (`:1044`).
-- `paycheck_input_fingerprint`, `tax_rule_snapshot["w4"]` and `IssueCorrectivePaycheckService#review_digest` include the two booleans **only when true**. Every existing fingerprint and digest stays byte-identical, which a spec proves against stored 2026 snapshots. (`AnnualTaxConfig#rules_digest` and `#review_digest` hash the tax configuration, not the W-4, so they aren't affected.)
+- `paycheck_input_fingerprint`, `tax_rule_snapshot["w4"]` and the `calculation_context_snapshot` that `PayrollCalculationContext.capture` writes (`payroll_calculation_context.rb:65-72`, `employee_snapshot` at `:343-352`) include the two booleans **only when true**. `IssueCorrectivePaycheckService#review_digest` (`issue_corrective_paycheck_service.rb:595-597`) hashes the stored `calculation_context_snapshot` and `tax_rule_snapshot`, so omitting false values from both keeps its digest unchanged too. Every existing fingerprint and digest stays byte-identical, which a spec proves against stored 2026 snapshots. (`AnnualTaxConfig#rules_digest` and `#review_digest` hash the tax configuration, not the W-4, so they aren't affected.)
 
 The rows stay append-only. W4-1 adds a database trigger (`BEFORE UPDATE OR DELETE` and `BEFORE TRUNCATE`, as in `20261130170000_create_remittance_evidence.rb`) on top of the existing callbacks.
 
-### 5.2 `employee_w4_signatures` (new, append-only evidence)
+### 5.2 `employee_w4_signatures` (new in W4-3, append-only evidence)
 
 | Column | Notes |
 |---|---|
@@ -272,19 +296,29 @@ The rows stay append-only. W4-1 adds a database trigger (`BEFORE UPDATE OR DELET
 
 Triggers refuse `UPDATE`, `DELETE` and `TRUNCATE`, as on the remittance evidence tables. There is no `withdrawn` column because a signed W-4 can't be withdrawn. RLS policies scope by `company_id`; the employee endpoints also check that the row belongs to the signed-in employee's own link. W-4 JSON and PDF responses send `Cache-Control: no-store`. PDFs are served only through authorized download endpoints, never public storage URLs.
 
-### 5.3 `employee_change_requests` (extend)
+### 5.3 `employee_change_requests` (extend, all in W4-3)
 
 - Add `request_kind = 'w4'` to the check constraint.
-- Add `employee_w4_signature_id` (null; required when the kind is `w4` and the request came from the employee app).
-- **Replace the one-pending index** with two partial unique indexes: `(employee_id) WHERE status = 0 AND request_kind <> 'w4'` and `(employee_id) WHERE status = 0 AND request_kind = 'w4'`. This keeps today's rule for every other request (Leon's decision 3).
+- Add `employee_w4_signature_id` (null; required when the kind is `w4` and the request came from the employee app), with a composite FK to `employee_w4_signatures (id, company_id)`.
+- Add a unique index on `(id, company_id)`, so `employee_w4_elections` can point at a request with a composite FK (§5.1).
+- **Replace the one-pending index** with two partial unique indexes. `(employee_id) WHERE status = 0 AND request_kind <> 'w4'` **keeps the existing name** `idx_employee_change_requests_one_pending`, so the two `RecordNotUnique` rescues that match on that name (`address_requests_controller.rb:7-11`, `client_employee_update_service.rb:1214-1217`) keep working unchanged. `(employee_id) WHERE status = 0 AND request_kind = 'w4'` gets a new name, `idx_employee_change_requests_one_pending_w4`. This keeps today's rule for every other request (Leon's decision 3).
 - `proposed_changes` holds the W-4 values. `original_values` holds the id of the election being replaced. `review_notes` holds the invalid reason code and note.
-- **Code paths that assume an employee request is an address change.** Each must branch on `request_kind == "w4"`:
-  - `profile_address_origin?` is true whenever `requested_by_link_id` is present, and then `validate_profile_address_origin` rejects any non-address field. Exclude `w4` requests.
-  - `notify_decision!` sends the address-decision notification for any link-originated request. W-4 requests use their own notifications (§8).
+- **Callers that read "the" pending request.** With two pending requests possible, each must exclude `w4` where it means the non-W-4 one:
+  - `EmployeeProfiles::Profile#requests` (`profile.rb:29-31`) feeds `pending` (`:11`), `other_request_pending` (`:21`) and `AddressRequestsController#create`'s 409 check (`address_requests_controller.rb:14`). It adds `where.not(request_kind: "w4")`, so a pending W-4 never makes the address screen say another request is pending.
+  - `ClientEmployeeUpdateService#ensure_no_pending_request!` (`client_employee_update_service.rb:1161`) adds the same filter.
+  - `EmployeeChangeRequest.supersede_pending_address!` (`employee_change_request.rb:99`) adds it too. Otherwise `find_by` can return the W-4 row, `profile_address?` is false, and the real address request is never superseded.
+- **Code paths that assume an employee request is an address change.**
+  - `profile_address_origin?` **stays as it is**, so it's still true for a link-originated W-4. Only the address validation is skipped: `validate :validate_profile_address_origin, on: :create, if: -> { profile_address_origin? && request_kind != "w4" }` (`:78`). The self-review block keeps working.
+  - The self-review and company-lock checks also name `w4` explicitly, so a client manager's paper W-4 request (no link) is covered too: `authorized_review_actor!` blocks the same person when `profile_address_origin? || request_kind == "w4"` (`:216`); the admin controller's `can_review` uses the same condition (`employee_change_requests_controller.rb:112`); `reject!` takes the Company lock under the same condition (`:187`).
+  - `client_address_reviewer?` needs `profile_address?`, which is false for `w4`, so a client manager can never review a W-4.
+  - `notify_decision!` sends the address-decision notification for any link-originated request. It checks `request_kind == "w4"` first and sends the W-4 notifications instead (§8).
   - `verify_original_values!` compares each proposed key with `employee.public_send(key)`. For `w4`, compare the referenced prior election id with `w4_election_on` for the target pay date instead. If another election was appended in between, show the reviewer what changed and require a confirmation before applying; never crash on an election-only attribute.
   - `apply_proposed_changes!` calls `EmployeeW4ElectionChangeService` with source `employee_esigned` (or `paper`) and the chosen `effective_on`, not the hardcoded `client_approved`.
   - `authorized_review_actor!` keeps `:manage_client_configuration` and `same_person_reviewer?`, which match §6.
-- **Lock order for a new W-4 when one is pending.** In one transaction: lock the employee row (`FOR UPDATE`); lock the pending `w4` request, if any; mark it `superseded`; insert the signature row; insert the new request. Review takes the same locks in the same order, then re-checks that the request is still `pending`. Two signatures at once queue on the employee row lock, and a sign-versus-apply race resolves to whichever commits first, with the other getting a clear "This W-4 was replaced" or "already decided" error.
+- **Lock order: Company, then Employee, then the request.** Contact writers and `supersede_pending_address!` already lock Company → Employee → request (`employee_change_request.rb:90-95`, `address_requests_controller.rb:51-55`). Every W-4 path uses the same order:
+  - **Signing** (one transaction): `Company.lock.find(company_id)`; lock the employee row; lock the pending `w4` request, if any, and mark it `superseded`; insert the signature row; insert the new request.
+  - **`apply!` and `reject!` on a `w4` request**: Company; employee; the request; then re-check that it's still `pending`. Today `apply!` locks the request before the employee (`:159-163`) and `reject!` locks Company only for address-origin requests (`:187`). The `w4` branch uses the order above. Other kinds keep their current order, which can't deadlock because every path holds the Company lock first.
+  - Two signatures at once queue on the Company lock. A sign-versus-apply race resolves to whichever commits first, and the other gets a clear "This W-4 was replaced" or "already decided" error.
 
 ### 5.4 Code registry, not a table: `W4FormEdition`
 
@@ -307,6 +341,45 @@ Adding a year is a reviewed PR each December, part of the annual tax update. Pub
 - Because `ssn_encrypted` holds only the current SSN, the original full SSN on an old W-4 can't be reproduced after the record changes. That's the accepted cost of not storing it.
 - The agency copy completes the "Employers Only" block: employer name and address, first date of employment, and EIN.
 
+### 5.6 `employee_w4_drafts` (new, W4-4)
+
+The saved draft from §9.1, so a reload or app switch during the second-factor step doesn't lose the employee's entries.
+
+| Column | Notes |
+|---|---|
+| `company_id`, `employee_id`, `employee_account_link_id`, `user_id` | Tenant key `(id, company_id)`. Unique on `employee_account_link_id`: one draft per link |
+| `form_year` | From `W4FormEdition` |
+| `entries` (jsonb) | The form entries so far. Never a raw SSN |
+| `ssn_last4`, `ssn_fingerprint`, `ssn_fingerprint_key_version`, `ssn_checked_at` | Set when the typed SSN matches the record (§3.1). The SSN itself is discarded after the check |
+| `visited_steps` (jsonb) | Server-recorded step views with times, copied into the signature row on signing |
+| `expires_at` | 24 hours after the last save. Not null |
+
+- It's a working copy, so rows update in place; there's no append-only trigger. A draft is never evidence and never counts as received.
+- Deleted on signing (in the signing transaction), when the employee switches employer mid-flow, when the link ends, and by a daily cleanup of expired rows. An expired draft is never loaded.
+- RLS policies and a `RLS_CALLER_INVENTORY` entry in W4-4. The employee endpoints also check the draft belongs to the signed-in employee's own active link. Responses send `Cache-Control: no-store`.
+- Signing doesn't trust the draft: the server rebuilds the canonical payload from the submitted values and checks the echoed hash (L1).
+
+### 5.7 `employee_withholding_letters` (new, W4-5)
+
+Lock-in, modification and release letters, stored on their own because a letter doesn't always produce an election (§3.6 step 2: "Current W-4 withholds more; kept").
+
+| Column | Notes |
+|---|---|
+| `company_id`, `employee_id`, `recorded_by_id` | Tenant key `(id, company_id)` |
+| `agency` | `irs` or `drt` |
+| `letter_type` | `lock_in`, `modification` or `release` |
+| `letter_date`, `received_on`, `begin_on` | `begin_on` is null only for a modification that gives no date (§3.6 step 3) |
+| `filing_status`, `adjustments` (jsonb) | What the letter sets; null for a release |
+| `outcome` | `election_appended` or `current_w4_kept` |
+| `reference` | Pattern-checked, no SSN |
+| `comparison_grid` (jsonb) | The grid from §3.6 step 6 when a current W-4 was compared |
+| `corrects_letter_id` | Optional self-reference with `company_id`, for a data-entry correction (a new row; the original stays) |
+
+- Append-only: `BEFORE UPDATE OR DELETE` and `BEFORE TRUNCATE` triggers, as on the remittance evidence tables.
+- RLS policies and a `RLS_CALLER_INVENTORY` entry in W4-5.
+- An `agency_lock_in` or `agency_release` election points at its letter through `employee_withholding_letter_id` (§5.1). The letter doesn't point at the election, so there's no circular key.
+- "Locked by tax agency" is derived: the employee's latest `lock_in` or `modification` letter, after corrections, with no later `release`. The rehire screen (§3.6 step 8) and the pre-sign decrease block (§3.6 step 5) read the same query.
+
 ## 6. Permissions
 
 | Action | Employee (own link) | Client manager | Client viewer | Cornerstone staff | View-as session |
@@ -315,7 +388,7 @@ Adding a year is a reviewed PR each December, part of the annual tax update. Pub
 | See own W-4 history and PDF copies | Yes, while active and during the former-access window | n/a | n/a | n/a | Read only |
 | See that a W-4 was submitted, its status and apply-by payroll | n/a | Yes | Yes | Yes (`:payroll_operations`) | Read only |
 | See W-4 values and the masked PDF | Own only | Yes, under existing `hr.w4_summary` rules (open question §12.2) | Read only, same rules | Yes (`:payroll_operations`) | Read only |
-| Enter a paper W-4 | No | Yes (reviewed or verified as today) | No | Yes (`:payroll_operations`) | No |
+| Enter a paper W-4 | No | Yes, reviewed or verified as today; the new receipt, exempt and NRA fields from W4-3 | No | Yes (`:payroll_operations`); the new fields from W4-2 | No |
 | Apply or mark invalid a W-4 request | No | No (W-4 is always reviewed by Cornerstone) | No | Yes (`:manage_client_configuration`, matching `authorized_review_actor!`) | No |
 | Record or release an agency letter | No | No | No | Yes (`:manage_client_configuration`) | No |
 | Generate the full-SSN agency copy | No | No | No | Yes (`:manage_client_configuration`), audit-logged | No |
@@ -325,26 +398,28 @@ Staff can't sign or "fix" an e-signed form. Nobody reviews their own W-4 (existi
 
 ## 7. Switches and gates
 
-- **`hr.w4_digital`** (new `ModuleSwitch` key, label "Digital W-4", parent `hr.w4_summary`, default off, per client). It turns on receipt dates on paper entry, the review queue, the agency-letter screen and the exempt lapse job for that client.
-  - `CHECKS` (recorded at switch-on, as for other keys):
-    - `counsel_text`: "Counsel-approved W-4 signing text version (tracker item 12)";
-    - `drt_answer`: "DRT's answer on the federal W-4, the exempt date and agency letters is recorded";
-    - `staff_script`: "Staff W-4 review walkthrough passed for this client".
-  - Hard blockers, like `CREDENTIALS_BLOCKER`: the switch can't turn on unless `MfaPolicy.enabled?` is true, the admin has a second factor verified within 10 minutes (no first-factor fallback), and the current `w4_ceremony_versions` row is `approved`. The demo company may use the draft text; the MFA blockers apply to it too.
+The staff side and the employee side have separate gates. The counsel-approved signing text, DRT's answer and enforced MFA gate **e-signing** only. They don't gate staff paper entry, the exempt flag or the lapse job, so Cornerstone can record paper 2027 exempt renewals from W4-2 onward without waiting on counsel or DRT.
+
+- **`hr.w4_digital`** (new `ModuleSwitch` key in W4-2, label "Digital W-4", parent `hr.w4_summary`, default off, per client). It turns on receipt dates, the exempt and NRA fields on paper entry, and the exempt lapse job for that client; from W4-3 the review queue; from W4-5 the agency-letter screen.
+  - `CHECKS` (recorded at switch-on, as for other keys): `staff_script`: "Staff paper W-4 and exempt walkthrough passed for this client".
+  - Hard blocker, like `CREDENTIALS_BLOCKER`: the admin turning it on has a second factor verified within 10 minutes, with no first-factor fallback (Leon's decision 5). `ModuleSwitch.turn_on!` (`module_switch.rb:129`) has no session today, so W4-2 adds a `session_claims:` keyword. `CompanyModuleSwitchesController#update` (`company_module_switches_controller.rb:39`) passes `@clerk_token_payload`, as `EmployeeAppSwitch::Update` does with `@session_claims`. For `hr.w4_digital`, `turn_on!` raises unless `MfaPolicy.recently_verified_second_factor?(session_claims)`; other keys ignore it. The demo company follows the same rule.
   - `ModuleSwitch` refuses practice copies, so acceptance runs in the demo company.
-- **`employee_portal.features.w4_requests`** (existing, locked until milestone 5). It stays locked until PR W4-6. Unlocking it:
-  - removes it from `LOCKED_TOGGLE_MILESTONES`;
-  - adds it to `EMPLOYEE_APP_SWITCH_IDS`, `EmployeeAppSwitch::FEATURES` and `EmployeeAppSwitch::SWITCHES`;
-  - adds checks to `EmployeeAppSwitch::Readiness` for this feature: `ModuleSwitch.on?(company, "hr.w4_digital")` (a catalog `requires` entry can't name a module switch); the ceremony text approved (draft allowed for the demo company); and a **W-4 MFA check that fails, rather than shows "waived", when `REQUIRE_MFA` is off**.
-- **Server checks on every sign request**, whatever the switches say: MFA on, a second factor verified within 10 minutes, the employee's own active link, not view-as, an approved ceremony text (draft only in the demo company), a current edition, and an SSN that matches the record.
-- **Go-live gates** (added to the M4 go-live runbook as a W-4 section):
+- **E-signing gates.** Two places check them, so nothing depends on the switch order alone:
+  - **The signing endpoint** (W4-4), on every request, whatever the switches say: `MfaPolicy.enabled?`; a second factor verified within 10 minutes; the employee's own active link; not view-as; an `approved` `w4_ceremony_versions` row (draft only in the demo company); a current edition; and an SSN that matches the record.
+  - **`employee_portal.features.w4_requests`** (existing, locked until milestone 5). It stays locked until W4-6. Unlocking it:
+    - removes it from `LOCKED_TOGGLE_MILESTONES`;
+    - adds it to `EMPLOYEE_APP_SWITCH_IDS`, `EmployeeAppSwitch::FEATURES` and `EmployeeAppSwitch::SWITCHES`;
+    - adds checks to `EmployeeAppSwitch::Readiness` for this feature: `ModuleSwitch.on?(company, "hr.w4_digital")` (a catalog `requires` entry can't name a module switch); the ceremony text `approved` (draft allowed for the demo company); DRT's answer recorded; and a **W-4 MFA check that fails, rather than shows "waived", when `REQUIRE_MFA` is off**.
+    - records two checks at switch-on: `counsel_text` ("Counsel-approved W-4 signing text version (tracker item 12)") and `drt_answer` ("DRT's answer on the federal W-4, the exempt date and agency letters is recorded").
+- **Staff-side go-live** (`hr.w4_digital` for a real client): the W4-1 engine release verified in production, the W4-2 staff walkthrough passed in the demo company, and the admin's fresh second factor. No counsel or DRT gate.
+- **Employee e-signing go-live gates** (added to the M4 go-live runbook as a W-4 section):
   - G3 MFA on;
   - G1 counsel items for the employee app, plus the new tracker item 12 approved;
   - the M4 employee wave accepted for that client;
   - DRT answer recorded;
   - the W4-1 engine release verified in production;
   - Cornerstone's review owner named.
-- **Order per client:** staff side first (paper receipt dates, exempt flag and the queue), then the employee app for the pilot client, then the rest. Each switch goes on once its gates pass, without waiting for W-2 filing (Leon's decision 5).
+- **Order per client:** staff side first (paper receipt dates, exempt flag, lapse job, then the queue), then the employee app for the pilot client, then the rest. Each switch goes on once its gates pass, without waiting for W-2 filing (Leon's decision 5).
 
 ## 8. Notifications
 
@@ -395,7 +470,7 @@ All go through `PortalNotifications`. Email bodies never contain W-4 values, the
 ### 9.1 Phones, names and multiple employers
 
 - **Layout.** The flow must work at 390 px with a screen reader: one step per page, the official text in normal reading order, never inside tooltips. The 15-line Deductions Worksheet stacks one line per row with the amount field under its label, so nothing scrolls sideways.
-- **Second factor on a phone.** The reviewed draft is saved on the server, keyed to the employee link, before the second-factor step. If iOS reloads the tab or the employee switches apps to get a code, they come back to the Confirm screen with their entries intact. Drafts expire after 24 hours and are never treated as received.
+- **Second factor on a phone.** The reviewed draft is saved on the server, keyed to the employee link, before the second-factor step. If iOS reloads the tab or the employee switches apps to get a code, they come back to the Confirm screen with their entries intact. Drafts expire 24 hours after the last save and are never treated as received (§5.6).
 - **Typed name matching.** Compare after Unicode NFC normalization, ignoring case, repeated spaces and periods. A middle name may be typed in full, as an initial or left out. Suffixes (Jr., Sr., II, III) may be left out. Hyphens and spaces in a surname are interchangeable. Accented letters and the glottal-stop apostrophe may be typed as on record or without the mark (Ñ or N, Å or A, the apostrophe or nothing). The screen shows "Name on record: …" above the field. Anything else is refused with "Type your name as it appears on record, or ask your manager to correct the record."
 - **Multiple employers.** The employer name appears in the header of every step and on the Sign screen. The signature binds to the active `employee_account_link_id`; switching employer mid-flow discards the draft.
 - **Pending address correction.** Doesn't block signing. The W-4 carries the address the employee typed.
@@ -404,21 +479,31 @@ All go through `PortalNotifications`. Email bodies never contain W-4 values, the
 
 **Model and database**
 - Check constraints: exempt with other entries, exempt with a filing status other than the placeholder, NRA with exempt or a status other than single or married separate, receipt date before signed date, missing receipt date on new sources, one lapse row per employee per year.
-- Append-only and truncate triggers on signatures and elections.
-- RLS isolation for the new tables across tenants under `raise`.
+- Append-only and truncate triggers on signatures, elections and withholding letters.
+- RLS isolation for each new table (`employee_w4_signatures`, `w4_ceremony_versions`, `employee_w4_drafts`, `employee_withholding_letters`) across tenants under `raise`, and each one listed in `RLS_CALLER_INVENTORY`.
+- Each slice's migrations run on a database that has only the earlier slices: W4-1 has no FK to a later table, and the composite FKs land with their targets (§5.1, §5.3).
 - `ELECTION_ONLY_ATTRIBUTES` never reach `sync_employee_cache!`, and changing exempt alone appends a row.
+- `EmployeeW4ElectionChangeService` keeps `withholding_exempt`, `exempt_tax_year`, `nonresident_alien`, `received_on` and `receipt_method` from its input instead of dropping them.
+- `agency_lock_in`, `agency_release` and `system_exempt_lapse` rows save with nil `w4_signed_on` and `w4_source_reference` even when the prior election had both, and `effective_before_signature?` ignores them; `paper` and `employee_esigned` rows dated before signing are refused.
+- Drafts: no raw SSN in `entries`; an expired draft isn't loaded; signing deletes the draft; switching employer discards it.
 
 **Engine (golden, protected)**
 - Exempt gives zero Guam income tax withholding, while Social Security, Medicare and Additional Medicare are unchanged, and `fit_taxable_wages` (Box 1) is unchanged.
 - Each item override on an exempt employee blocks that item.
 - NRA items without an override block approval of that item only; the rest of the run calculates and approves.
 - The 30 Worksheet 1A golden vectors (`spec/fixtures/worksheet_1a/projected_2027_golden.json`) and the existing 2026 withholding specs pass unchanged.
-- Existing paycheck input fingerprints, `tax_rule_snapshot["w4"]` and corrective-paycheck review digests stay byte-identical when both new booleans are false.
+- Existing paycheck input fingerprints, `calculation_context_snapshot`, `tax_rule_snapshot["w4"]` and corrective-paycheck review digests stay byte-identical when both new booleans are false.
 - Snapshot replay of an exempt run.
 
 **Timing**
 - Arrears isolation: P1 (Dec 1–14, paid Dec 19) keeps the old W-4 when P2 (Dec 15–28, paid Jan 2) is the target.
 - New hire who signs after the hire date: the row saves with `effective_on = w4_signed_on`, and the first payroll paid on or after that date uses it.
+- New hire whose first W-4 is reviewed after a payroll paid after signing was committed: `effective_on` is the day after that pay date, the committed run keeps default withholding, and the save doesn't fail. With that run approved instead, the reviewer is offered the unapprove path.
+- New hire's first W-4 is due at once: approval of the next run is blocked until it's reviewed.
+- Same pay date: a regular run and an off-cycle run both paid Dec 19 move together. With both draft, both use the new W-4. With one calculated, it shows "Recalculation needed" and the other uses the new W-4. With one approved or committed, Dec 19 isn't offered and the target is the next pay date.
+- Predicted runs: with no saved run between signing and the target, a predicted scheduled pay date before the target still sets L, so the election doesn't reach back to it.
+- Exempt renewal signed Jan 10, 2027 on the 2027 edition: `effective_on` follows normal timing (never Jan 1), the 2026 exempt election governs until then, and no run is withheld as Single in between. Signed in December on the 2027 final edition: `effective_on = Jan 1`.
+- Exempt renewal received before the deadline but still pending: the lapse job skips it, approval of a run paid after the deadline is blocked until review, and marking it invalid lets the next lapse run append the row.
 - An off-cycle bonus run paid on or after `due_on` is blocked while the W-4 is pending.
 - The hard stop refuses an `effective_on` after `due_on`.
 - Apply-by payroll for weekly, biweekly, semimonthly and monthly schedules, with month ends and Feb 28/29; the fallback for monthly, unanchored and manual schedules.
@@ -431,7 +516,7 @@ All go through `PortalNotifications`. Email bodies never contain W-4 values, the
 - approved: not offered; after an authorized unapprove, recalculation and reapproval, it uses the new W-4;
 - committed: never changed.
 
-Also: the overdue-review block on the apply-by run; the stale check for a non-gated employee in an approval-first company; `election_id` nil versus missing; verified correction paychecks skipped.
+Also: the overdue-review block on the apply-by run; the stale check for a non-gated, non-intake-exception employee in an approval-first company; contractors skipped; `election_id` key present and nil blocks once an election exists, while a missing key skips; verified correction paychecks skipped. **Deploy regression:** a run calculated before W4-1 (items without a paycheck input fingerprint) approves unchanged after deploy unless an employee's governing election changed; `PayrollReadinessPolicy.stale_calculation_employees_for` returns the same rows before and after W4-1.
 
 **Change requests**
 - A pending address request and a W-4 coexist.
@@ -439,6 +524,11 @@ Also: the overdue-review block on the apply-by run; the stale check for a non-ga
 - Two concurrent signatures: one supersedes the other, no unique-index error reaches the user.
 - Sign versus apply race: the loser gets a clear error, and nothing is applied twice.
 - A W-4 request skips address validation and address notifications.
+- A pending W-4 doesn't make the address screen show `other_request_pending`, doesn't make `AddressRequestsController#create` return 409, and doesn't block `ClientEmployeeUpdateService`.
+- A direct address edit supersedes the pending address request even when a pending W-4 exists (`supersede_pending_address!`).
+- A collision on the non-W-4 pending index still hits both rescues by the name `idx_employee_change_requests_one_pending`.
+- The employee who signed, and a client manager who entered a paper W-4 request, can't review it; `can_review` is false for them.
+- `reject!` on a `w4` request takes the Company lock. Signing, `apply!` and `reject!` lock Company → Employee → request, and a concurrent contact edit plus W-4 apply finish without a deadlock.
 - An election appended between signing and review asks the reviewer to confirm rather than crashing.
 - An accountant can see the queue but can't apply.
 
@@ -453,11 +543,17 @@ Also: the overdue-review block on the apply-by run; the stale check for a non-ga
 - A draft ceremony text on a real company is refused.
 - A name mismatch is refused; the §9.1 name variants are accepted.
 - An SSN that doesn't match the record is refused.
+- With `hr.w4_digital` on but the ceremony text still a draft, a real company's signing endpoint refuses, while staff paper entry, the exempt flag and the lapse job all work.
 - An employee with links at two companies signs only for the active link, and neither company sees the other's W-4.
+
+**Switches**
+- Turning on `hr.w4_digital` without a second factor verified in the last 10 minutes, or with only a first factor, is refused; other module keys turn on as before without `session_claims`.
+- `hr.w4_digital` turns on with no approved ceremony text and no DRT answer; `employee_portal.features.w4_requests` readiness fails until both are recorded and MFA is enforced.
 
 **Lock-in**
 - Pre-sign block of a decrease and of an ambiguous comparison; an increase signs.
-- An existing W-4 that withholds more is kept when the letter is recorded.
+- An existing W-4 that withholds more is kept when the letter is recorded: a letter row saves with `outcome = current_w4_kept` and no election is appended.
+- "Locked by tax agency" follows the latest letter, including a correction row and a release.
 - Initial lock-in begins on the letter's date; a modification on its date; a release falls to Single with no adjustments when no new W-4 exists.
 - Carry-over on rehire within 12 months.
 
@@ -477,7 +573,7 @@ Also: the overdue-review block on the apply-by run; the stale check for a non-ga
 - The draft survives a reload during the second-factor step.
 - The Deductions Worksheet at 390 px without sideways scrolling.
 - Staff queue: apply and mark invalid.
-- Client manager paper entry with receipt date.
+- Staff paper entry with receipt date, exempt and NRA (W4-2); client manager paper entry routed to the queue (W4-3). In W4-2 the new paper fields don't appear for a client manager.
 - Client viewer read-only.
 - View-as refusal.
 - Keyboard-only and screen-reader passes on the signing steps.
@@ -490,18 +586,18 @@ Each PR is behind switches that are off by default. Each needs its own CI and re
 
 **Change control (Dec 1, 2026):** freezes Dec 24–Jan 1 and Jan 12–16; only filing-blocking fixes after Jan 23. Open windows: now–Dec 23, Jan 5–9, Jan 18–23. New tables and columns wait for the end of the Dec 9–11 database lockdown.
 
-The slices run in a straight line with no cycle: W4-1 has no switch and no UI; everything switch-gated starts in W4-2.
+The slices run in a straight line with no cycle, and each one ships on its own with the module off. W4-1 has no switch and no UI. Everything switch-gated starts in W4-2. No migration references a table from a later slice: each composite FK lands in the slice that creates its target (§5.1, §5.3). Counsel's signing text, DRT's answer and enforced MFA gate only the e-signing pieces (W4-4's endpoint and W4-6's unlock), never W4-2 (§7).
 
 | PR | Contents | Target window | Acceptance |
 |---|---|---|---|
-| **W4-1 Election and engine foundations** (protected) | Election columns, constraints and trigger (§5.1). `ELECTION_ONLY_ATTRIBUTES` split. Exempt support in `GuamTaxCalculatorV2` and the Worksheet 1A paths, with the override rules. Snapshot and fingerprint fields (only when true). Widened stale check (§4.4.1). NRA item hold (§4.4.3). `W4Timing` service (due date, apply-by payroll, options, schedule fallback). `W4FormEdition` registry with the 2026 edition. No switch, no UI. | Dec 14–23 | §10 engine and timing tests pass. Existing fingerprints and digests are byte-identical. Existing W-4 edits behave the same. |
-| **W4-2 Staff paper entry, exempt and lapse** | `hr.w4_digital` switch with checks and blockers. Paper entry gains receipt date, form year, exempt and NRA when it's on. `EmployeeW4SummaryBuilder`: real exempt flag, `SOURCE_LABELS`, `APPROVAL_STATUS_LABELS`, `client_owner_label` for the new sources, deadlines from `W4FormEdition`. Exempt lapse job and the renewal lists. | Dec 14–23 | A staff paper exempt entry produces a zero-income-tax paycheck in the demo company. Lapse job tests pass. With the switch off, nothing changes. |
-| **W4-3 Review pipeline and evidence** | `employee_w4_signatures` and `w4_ceremony_versions` tables with RLS and triggers. Change-request `w4` kind, split pending index, the coupling fixes and lock order (§5.3). Official PDF renderer (masked copy and agency copy). Staff review queue and screen. Overdue-review approval block (§4.4.2). Client-manager paper W-4s in approval-first companies go through the queue. | Jan 5–9 | Staff apply and invalid journeys pass at 390 px and 1280 px. Approval blocks on overdue review. API returns 404 `module_switched_off` with the switch off. |
-| **W4-4 Employee app form and signing** | Withholding screen under Tax forms, the step flow with verbatim IRS text and worksheets, Step 1 entry with the SSN fingerprint check, review, second-factor confirmation, saved draft, signing ceremony, confirmation, history and PDF copy. Signing endpoint with every server check (§7). | Jan 5–9 | All signing API refusals pass. Browser flow for new hire, update and exempt at 390 px. Screen-reader pass. Still unreachable for real companies (toggle locked). |
-| **W4-5 Lock-in, notifications and tasks** | Agency letter record, modification and release, the comparison grid and the pre-sign decrease block. All §8 notifications. HR tasks: Complete your W-4 (new hire and rehire), Give the employee a copy of the letter. | Jan 18–23 | Lock-in tests pass. Notification copy reviewed (no values in email). Task owners are correct for client and Cornerstone. |
-| **W4-6 Unlock and go-live** | Unlock `employee_portal.features.w4_requests` with the `EmployeeAppSwitch` wiring and the W-4 MFA check that can't be waived. Runbook section (gates, order, rollback: turn off; signed forms and elections stay). Counsel tracker item 12. Acceptance script. | Jan 18–23 | Gates recorded. Demo-company acceptance passed. Leon gives the go. |
+| **W4-1 Election and engine foundations** (protected) | Election columns `received_on`, `receipt_method`, `withholding_exempt`, `exempt_tax_year`, `nonresident_alien`; the new `source` values; constraints and trigger (§5.1). No link columns. `ELECTION_ONLY_ATTRIBUTES` split; the change service accepts the election-only and evidence values; `complete_values` clears the signed date for non-signature sources. Exempt support in `GuamTaxCalculatorV2` and the Worksheet 1A paths, with the override rules. Snapshot and fingerprint fields only when true, in `capture` too. The narrow `EmployeeDocumentReadiness` stale check (§4.4.1); `fingerprint_scoped?` unchanged. NRA item hold (§4.4.3). `W4Timing` service (due date, apply-by payroll, target pay dates, schedule fallback). `W4FormEdition` registry with the 2026 edition. No switch, no UI. | Dec 14–23 | §10 engine and timing tests pass. Existing fingerprints and digests are byte-identical. Existing W-4 edits behave the same. A run calculated before deploy approves unless its W-4 changed. |
+| **W4-2 Staff paper entry, exempt and lapse** | `hr.w4_digital` switch with its staff check and the admin second-factor blocker (`session_claims:` plumbing in `turn_on!`). Staff-only paper fields when it's on: receipt date, form year, exempt, NRA, where the original is kept; source `paper`. Client managers' W-4 entry is unchanged. `EmployeeW4SummaryBuilder`: real exempt flag, `SOURCE_LABELS`, `APPROVAL_STATUS_LABELS`, `client_owner_label` for the new sources, deadlines from `W4FormEdition`. Exempt lapse job and the renewal lists. No counsel or DRT dependency. | Dec 14–23 | A staff paper exempt entry produces a zero-income-tax paycheck in the demo company. Lapse job tests pass. With the switch off, nothing changes. |
+| **W4-3 Review pipeline and evidence** | `employee_w4_signatures` and `w4_ceremony_versions` tables with RLS, `RLS_CALLER_INVENTORY` entries and triggers. `(id, company_id)` unique index on `employee_change_requests`, then the election link columns and their composite FKs. Change-request `w4` kind, split pending index (existing name kept for the non-W-4 index), the four caller filters, the coupling fixes and the lock order (§5.3). Official PDF renderer (masked copy and agency copy). Staff review queue and screen. Overdue-review approval block (§4.4.2). Client-manager paper W-4s go through the queue (approval-first) or the verification item (client-managed). | Jan 5–9 | Staff apply and invalid journeys pass at 390 px and 1280 px. Approval blocks on overdue review. Address requests behave as before with a W-4 pending. API returns 404 `module_switched_off` with the switch off. |
+| **W4-4 Employee app form and signing** | `employee_w4_drafts` table with RLS and `RLS_CALLER_INVENTORY` (§5.6). Withholding screen under Tax forms, the step flow with verbatim IRS text and worksheets, Step 1 entry with the SSN fingerprint check, review, second-factor confirmation, saved draft, signing ceremony, confirmation, history and PDF copy. Signing endpoint with every server check, including enforced MFA and approved ceremony text (§7). | Jan 5–9 | All signing API refusals pass. Browser flow for new hire, update and exempt at 390 px. Screen-reader pass. Still unreachable for real companies (toggle locked). |
+| **W4-5 Lock-in, notifications and tasks** | `employee_withholding_letters` table with RLS, `RLS_CALLER_INVENTORY` and triggers (§5.7), then the election's `employee_withholding_letter_id` FK. Letter record, modification and release, the comparison grid and the pre-sign decrease block. All §8 notifications. HR tasks: Complete your W-4 (new hire and rehire), Give the employee a copy of the letter. | Jan 18–23 | Lock-in tests pass. Notification copy reviewed (no values in email). Task owners are correct for client and Cornerstone. |
+| **W4-6 Unlock and go-live** | Unlock `employee_portal.features.w4_requests` with the `EmployeeAppSwitch` wiring: `hr.w4_digital` on, approved ceremony text, DRT answer, and the W-4 MFA check that can't be waived. Runbook section (gates, order, rollback: turn off; signed forms and elections stay). Counsel tracker item 12. Acceptance script. | Jan 18–23 | Gates recorded. Demo-company acceptance passed. Leon gives the go. |
 
-**What this means for the Feb 16, 2027 exempt renewals.** If W4-1 and W4-2 land by Dec 23, staff record 2027 renewals on paper with the real exempt flag and the lapse job runs on Feb 17. If all six land by Jan 23, and counsel approval, DRT's answer and MFA are in place, the employee app can be switched on for a client before the deadline and its employees can renew digitally. Otherwise that client's renewals stay on paper; nothing else waits on them. Switches are configuration, not deploys, but switch-ons for real clients still follow the open windows.
+**What this means for the Feb 16, 2027 exempt renewals.** If W4-1 and W4-2 land by Dec 23, staff record 2027 renewals on paper with the real exempt flag and the lapse job runs on Feb 17. That path waits on nobody outside Shimizu and Cornerstone: not counsel, not DRT. If all six land by Jan 23, and counsel approval, DRT's answer and MFA are in place, the employee app can be switched on for a client before the deadline and its employees can renew digitally. Otherwise that client's renewals stay on paper; nothing else waits on them. Switches are configuration, not deploys, but switch-ons for real clients still follow the open windows.
 
 If a slice misses its window, it moves to the next open window; nothing merges into a freeze without a `freeze-exception`.
 
@@ -603,3 +699,24 @@ A Gemini 4 Neon review of round 1 returned READY AFTER FIXES with 4 critical, 5 
 **Disputed:** no finding was rejected outright. The partial corrections above are where the review cited the wrong source or detail; the fix it asked for still applied.
 
 **Primary-source check (Dec 1, 2026):** Pub 15-T and Pub 15 (2026), Form W-4 (2026 final and July 2026 draft of 2027), Notice 1392, the IRS withholding compliance Q&A, 26 CFR §§31.3402(f)(2)-1, (f)(3)-1, (f)(4)-1, (f)(5)-1 and 31.6001-1, IRC §3402, 48 U.S.C. §1421i, and P.L. 33-15. The Guam Compiler of Laws site timed out, so the codified 18 GCA Ch. 91 text wasn't checked.
+
+## 16. Review response (round 3)
+
+A Gemini 4 Neon re-check of round 2 returned READY AFTER FIXES: 4 high, 1 medium and 1 low finding. It confirmed the six round-2 corrections and closed C2, C3, C4, H9, M10–M13 and L15. Each code claim below was checked on `origin/main` at `1709e37bb`.
+
+| # | Finding | Result | Where |
+|---|---|---|---|
+| H1 | Forward schema dependencies: W4-1's election FKs point at tables from W4-3, and `employee_change_requests` has no `(id, company_id)` unique index for a composite FK. W4-2's switch blocker needs `w4_ceremony_versions` from W4-3, and gating staff paper entry on counsel's e-sign text would hold up the Feb 16 paper renewals | Confirmed (`schema.rb:1339-1346`; round 2 §7 and §11). Applied: link columns and the unique index moved to W4-3 and W4-5 with their targets; the ceremony, DRT and enforced-MFA gates moved to the signing endpoint (W4-4) and the employee toggle (W4-6). `hr.w4_digital` keeps the admin's fresh second factor (Leon's decision 5) | §0, §3.3, §5.1, §5.3, §7, §11 |
+| H2 | Widening `fingerprint_scoped?` blocks every in-flight run and changes four other callers; `EmployeeDocumentReadiness` skips non-intake employees and doesn't skip correction paychecks | Confirmed (`payroll_readiness_policy.rb:178-183, 207-209, 232-234`; `payroll_calculation_context.rb:78`; `payroll_item.rb:116`; `pay_period_lifecycle_service.rb:375`; `pay_periods_controller.rb:469`; `employee_document_readiness.rb:71-76`). Applied the narrow `stale_withholding` change and left `fingerprint_scoped?` alone. Runs calculated before deploy are blocked only if their W-4 actually changed | §1, §4.4, §10 |
+| H3 | Change-request coupling: excluding `w4` from `profile_address_origin?` drops the self-review block; lock order differs from the address writers; four callers read "the" pending request; two rescues match the index name | Confirmed (`employee_change_request.rb:78, 96-99, 159-163, 187, 216`; `employee_change_requests_controller.rb:112`; `profile.rb:11, 21, 29-31`; `address_requests_controller.rb:7-14, 51-55`; `client_employee_update_service.rb:1161, 1214-1217`). Applied: address validation skipped by condition, `w4` named in the self-review and lock checks, Company → Employee → request for every W-4 path, caller filters, existing index name kept | §5.3, §10 |
+| H4 | Effective-date edges: same-pay-date runs, January renewals, new hire after a committed payroll, non-signature sources, predicted runs | Confirmed (`employee.rb:733-742`; `employee_w4_election.rb:59-62`; `employee_w4_election_change_service.rb:113-125`; `employee_w4_summary_builder.rb:270-275`). Applied (a)–(e) | §4.2, §4.3, §4.6, §5.1, §10 |
+| M5 | No tables for lock-in letters or signing drafts | Applied: `employee_withholding_letters` (W4-5) and `employee_w4_drafts` (W4-4) | §5.6, §5.7, §11 |
+| L6 | `turn_on!` has no session for the MFA blocker; W4-2 paper fields for client managers before review exists; change service drops new attributes; `capture` and the review digest; §1 table row | Confirmed (`module_switch.rb:129`; `company_module_switches_controller.rb:39`; `employee_w4_election_change_service.rb:8`; `payroll_calculation_context.rb:65-72, 343-352`; `issue_corrective_paycheck_service.rb:595-597`). Applied. The §1 row had its text in the wrong columns rather than an extra cell; fixed | §1, §3.4, §5.1, §6, §7, §11 |
+
+**Disputed:** none.
+
+**Added while applying these (not in the review):**
+
+- A new hire's first W-4 is now due on receipt (`due_on = received_on`), so the overdue block stops the next payroll until Cornerstone reviews it. The 30-day clock applied to it before, which would let payroll run on default withholding after a first form arrived; L14 says a first form takes effect from the first payment on or after it's furnished.
+- An exempt renewal received by the deadline but still pending holds off the lapse job, and becomes due for every run paid after the deadline. Without this, a timely renewal that Cornerstone hadn't reviewed yet would be lapsed to Single.
+- DRT's answer moved off `hr.w4_digital` along with counsel's text. Paper entry and the lapse job use the IRS deadlines, which is what Cornerstone uses on paper today.
