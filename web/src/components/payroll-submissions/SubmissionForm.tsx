@@ -68,11 +68,17 @@ async function fileIdentity(file: File | null): Promise<unknown> {
 
 function FieldError({ messages }: { messages?: string[] }): ReactElement | null {
   if (!messages?.length) return null;
-  return <p role="alert" className="mt-1 text-sm text-danger-700">{messages.join(' ')}</p>;
+  if (messages.length === 1) return <p role="alert" className="mt-1 text-sm text-danger-700">{messages[0]}</p>;
+  // A heading line plus one line per problem (the workbook check lists rows).
+  const [first, ...rest] = messages;
+  return <div role="alert" className="mt-1 space-y-1 text-sm text-danger-700">
+    <p className="font-medium">{first}</p>
+    <ul className="list-disc space-y-1 pl-5 [overflow-wrap:anywhere]">{rest.map((message, index) => <li key={index}>{message}</li>)}</ul>
+  </div>;
 }
 
 export function SubmissionForm({ period, current, onSent, onCancel }: {
-  period: PeriodDetail; current?: SubmissionRevision; onSent: (detail: PeriodDetail, outcome: string) => void; onCancel?: () => void;
+  period: PeriodDetail; current?: SubmissionRevision; onSent: (detail: PeriodDetail, outcome: string, notices?: string[]) => void; onCancel?: () => void;
 }): ReactElement {
   const explicitDescriptor = period.intake_descriptor ?? null;
   const descriptor = explicitDescriptor ?? DEFAULT_MOSA_DESCRIPTOR;
@@ -80,6 +86,8 @@ export function SubmissionForm({ period, current, onSent, onCancel }: {
   const singleWorkweek = extraHoursConfig.mode === 'workweek' && extraHoursConfig.workweeks.length === 1;
   const portalSlots = descriptor.files.filter((slot): slot is PayrollIntakeFileSlot & { portal_role: string } => Boolean(slot.portal_role));
   const linkableSlot = portalSlots.find(slot => slot.supports_link) || null;
+  // The portal takes only this period's downloaded hours workbook (Excel).
+  const templateOnly = descriptor.key === 'cornerstone_workbook';
   const linkableRole = linkableSlot?.portal_role || 'changes_workbook';
   const [employees, setEmployees] = useState<PickerEmployee[]>([]);
   const [employeeState, setEmployeeState] = useState<'loading' | 'ready' | 'error'>('loading');
@@ -272,11 +280,13 @@ export function SubmissionForm({ period, current, onSent, onCancel }: {
       form.append('idempotency_key', retry.current.key);
       const response = await clientPayrollSubmissionsApi.submit(period.ref, form);
       retry.current = null;
-      onSent(response.data, response.outcome);
+      onSent(response.data, response.outcome, response.notices);
     } catch (err) {
       const data = (err as { data?: { details?: Record<string, string[]> } }).data;
       setDetails(data?.details || {});
-      setError(err instanceof Error ? err.message : 'Your files were not sent. Try again.');
+      // The file's own problems already show under it; don't repeat them here.
+      const fileProblems = portalSlots.some(slot => slot.portal_role && (data?.details?.[slot.portal_role]?.length ?? 0) > 0);
+      setError(fileProblems ? 'Your files were not sent. Fix the items listed above, then send again.' : err instanceof Error ? err.message : 'Your files were not sent. Try again.');
     } finally { setBusy(false); }
   };
 
@@ -291,7 +301,7 @@ export function SubmissionForm({ period, current, onSent, onCancel }: {
         const hint = slot.portal_hint || slot.hint;
         const kept = keptDocumentFor(slot.portal_role);
         const chosen = slotFiles[slot.portal_role] || null;
-        const slotTemplateFormats = templateFormatsForSlot(slot);
+        const slotTemplateFormats = templateFormatsForSlot(slot).filter(format => !templateOnly || format === 'xlsx');
         const templateButtons = slotTemplateFormats.length > 0 && (
           <div className="flex flex-wrap gap-2 py-1">
             {slotTemplateFormats.map((format) => (
@@ -345,11 +355,11 @@ export function SubmissionForm({ period, current, onSent, onCancel }: {
               {required && <span className="font-normal text-neutral-600">(required)</span>}
               {!required && <span className="font-normal text-neutral-600">(optional)</span>}
             </legend>
-            {hint && <p className="text-sm text-neutral-600">{hint}</p>}
+            {hint?.split('\n\n').map((paragraph, at) => <p key={at} className="text-sm text-neutral-600">{paragraph}</p>)}
             {templateButtons}
             {kept && !chosen && <p className="text-sm text-neutral-700">Keeping {kept.file_name} from revision {current?.revision}. Choose a file to replace it.</p>}
             {chosen && <p className="break-all text-sm text-neutral-700">Selected: {chosen.name}</p>}
-            <input aria-label={label} type="file" accept={acceptStringForSlot(slot, true)} onChange={e => setSlotFile(slot.portal_role, e.target.files?.[0] || null)} className="block w-full text-sm file:mr-3 file:min-h-11 file:rounded-md file:border file:border-neutral-300 file:bg-white file:px-3 file:font-medium" />
+            <input aria-label={label} type="file" accept={templateOnly ? '.xlsx' : acceptStringForSlot(slot, true)} onChange={e => setSlotFile(slot.portal_role, e.target.files?.[0] || null)} className="block w-full text-sm file:mr-3 file:min-h-11 file:rounded-md file:border file:border-neutral-300 file:bg-white file:px-3 file:font-medium" />
             <FieldError messages={details[slot.portal_role]} />
           </fieldset>
         );

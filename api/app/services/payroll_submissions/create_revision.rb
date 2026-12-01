@@ -9,7 +9,12 @@ module PayrollSubmissions
   # (same file checksums and answers) returns the current revision instead
   # of adding a duplicate.
   class CreateRevision
-    Result = Struct.new(:submission, :outcome, keyword_init: true) # outcome: :created, :replayed, :duplicate
+    # outcome: :created, :replayed, :duplicate. notices: what Cornerstone will
+    # still check by hand on an accepted (or kept) hours workbook.
+    NOTICES_UNAVAILABLE = "Your files were saved. Cornerstone couldn't finish checking the hours workbook just now and will check it by hand. You don't need to do anything."
+    Result = Struct.new(:submission, :outcome, :notices, keyword_init: true) do
+      def notices = self[:notices] || []
+    end
 
     class Conflict < StandardError; end
     class Closed < StandardError; end
@@ -52,9 +57,10 @@ module PayrollSubmissions
       current = @entry.record&.current_submission
       kept = kept_documents(current, keep_ids)
       content = content_fingerprint(answers, kept.map { |doc| [ doc.role, doc.sha256 ] } + files.prepared.map { |item| [ item.role, item.sha256 ] })
-      return Result.new(submission: current, outcome: :duplicate) if current && current.content_fingerprint == content
+      return Result.new(submission: current, outcome: :duplicate, notices: saved_workbook_notices(current)) if current && current.content_fingerprint == content
 
       validate_roles!(kept, files.prepared, answers: answers)
+      notices = check_workbook!(descriptor, files.prepared)
       files.upload!
       submission = nil
       outcome = :created
@@ -125,7 +131,10 @@ module PayrollSubmissions
           metadata: Audit.submission_metadata(submission))
         PortalNotifications.payroll_submission_sent!(submission)
       end
-      files.discard! unless outcome == :created
+      # Once a revision commits, its documents own the stored files; a later
+      # failure must not delete them.
+      committed = outcome == :created
+      files.discard! unless committed
       if outcome == :created
         submission.submission_documents.each do |link|
           GenerateClientDocumentPreviewJob.perform_later(link.client_document_id) if link.client_document.preview_generation_required?
@@ -135,9 +144,9 @@ module PayrollSubmissions
       end
       return replay(submission, request_fingerprint) if outcome == :replayed
 
-      Result.new(submission: submission, outcome: outcome)
+      Result.new(submission: submission, outcome: outcome, notices: notices && outcome == :created ? notices : saved_workbook_notices(submission))
     rescue StandardError
-      files&.discard!
+      files&.discard! unless committed
       raise
     end
 
@@ -146,7 +155,28 @@ module PayrollSubmissions
     def replay(existing, request_fingerprint)
       raise Conflict, "This retry key was used for a different submission" unless existing.request_fingerprint == request_fingerprint
 
-      Result.new(submission: existing, outcome: :replayed)
+      Result.new(submission: existing, outcome: :replayed, notices: saved_workbook_notices(existing))
+    end
+
+    # The revision is already saved, so a failed recheck is reported as a
+    # notice rather than an error the client would retry into again.
+    def saved_workbook_notices(submission)
+      sent_workbook_notices(submission)
+    rescue StandardError => error
+      Rails.logger.warn("Saved workbook notices unavailable: #{error.class.name}")
+      [ NOTICES_UNAVAILABLE ]
+    end
+
+    # A replayed send, or a revision that keeps the hours workbook, rechecks
+    # what Cornerstone will check by hand instead of reporting a clean pass.
+    def sent_workbook_notices(submission)
+      descriptor = portal_descriptor
+      return [] unless descriptor&.key == "cornerstone_workbook"
+
+      role = descriptor.portal_role_for("cornerstone_workbook")
+      return [] unless submission.submission_documents.any? { |link| link.role == role }
+
+      WorkbookCheck.new(company: @company, entry: @entry, catalog: @catalog).notices
     end
 
     def normalized_answers
@@ -207,6 +237,24 @@ module PayrollSubmissions
       raise FileSet::Invalid, { "keep_document_ids" => [ "Only files from the current revision can be carried forward" ] } if missing.any?
 
       keep_ids.map { |id| available.fetch(id) }
+    end
+
+    # A new hours workbook is checked before it is saved, so the client fixes
+    # wrong-period files and row mistakes themselves. Returns the notices for
+    # an accepted workbook, or nil when no new workbook was uploaded.
+    def check_workbook!(descriptor, prepared)
+      return nil unless descriptor.key == "cornerstone_workbook"
+
+      role = descriptor.portal_role_for("cornerstone_workbook")
+      item = prepared.find { |candidate| candidate.role == role }
+      return nil unless item
+
+      check = WorkbookCheck.new(company: @company, entry: @entry, catalog: @catalog).call(item.file)
+      return check.notices if check.problems.empty?
+
+      # Row problems get a heading; a file-level refusal (wrong file) stands alone.
+      rows = check.problems.any? { |problem| problem.start_with?("Row ") }
+      raise FileSet::Invalid, { role => (rows ? [ "Fix these in your workbook, then upload it again:" ] : []) + check.problems }
     end
 
     def validate_roles!(kept, prepared, answers:)

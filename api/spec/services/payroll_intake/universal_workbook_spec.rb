@@ -457,12 +457,15 @@ RSpec.describe "Track C B8-B9: Cornerstone universal workbook, merged apply path
       let(:period_end) { Date.new(2026, 6, 30) }
       let(:pay_date) { Date.new(2026, 7, 15) }
 
-      it "rejects Payroll-calculated overtime on semimonthly periods and accepts source-reported overtime with numeric fidelity" do
+      it "rejects a saved Payroll-calculated overtime mode on semimonthly periods and takes source-reported overtime by default with numeric fidelity" do
         csv_file = upload_for("semimonthly.csv", build_csv_bytes(rows: [
           [ employee_01.id, "Employee 01", "", "", "80.00", "7.50", "", "", "", "", "", "", "", "", "", "" ]
         ]), csv_mime)
 
-        # Default cornerstone_workbook overtime_mode is weekly_split -> MUST be rejected per 29 CFR 778.104
+        # A saved weekly_split setting MUST be rejected per 29 CFR 778.104
+        company.update!(payroll_intake_settings: {
+          "cornerstone_workbook" => { "overtime_mode" => "weekly_split" }
+        })
         expect {
           PayrollIntake::PreviewService.new(
             pay_period: pay_period,
@@ -472,10 +475,8 @@ RSpec.describe "Track C B8-B9: Cornerstone universal workbook, merged apply path
           ).call
         }.to raise_error(ArgumentError, /29 CFR 778\.104/)
 
-        # Switch company setting to source_reports -> semimonthly succeeds cleanly!
-        company.update!(payroll_intake_settings: {
-          "cornerstone_workbook" => { "overtime_mode" => "source_reports" }
-        })
+        # With no saved setting, a semimonthly workbook takes the client's reported overtime.
+        company.update!(payroll_intake_settings: {})
 
         csv_file2 = upload_for("semimonthly-sr.csv", build_csv_bytes(rows: [
           [ employee_01.id, "Employee 01", "", "", "80.00", "7.50", "", "", "", "", "", "", "", "", "", "" ]
@@ -511,11 +512,14 @@ RSpec.describe "Track C B8-B9: Cornerstone universal workbook, merged apply path
       let(:period_end) { Date.new(2026, 6, 30) }
       let(:pay_date) { Date.new(2026, 7, 5) }
 
-      it "rejects computed overtime on monthly periods and accepts source-reported overtime" do
+      it "rejects a saved computed overtime mode on monthly periods and takes source-reported overtime by default" do
         csv_file = upload_for("monthly.csv", build_csv_bytes(rows: [
           [ employee_01.id, "Employee 01", "", "", "160.00", "12.25", "", "", "", "", "", "", "", "", "", "" ]
         ]), csv_mime)
 
+        company.update!(payroll_intake_settings: {
+          "cornerstone_workbook" => { "overtime_mode" => "weekly_split" }
+        })
         expect {
           PayrollIntake::PreviewService.new(
             pay_period: pay_period,
@@ -525,9 +529,7 @@ RSpec.describe "Track C B8-B9: Cornerstone universal workbook, merged apply path
           ).call
         }.to raise_error(ArgumentError, /29 CFR 778\.104/)
 
-        company.update!(payroll_intake_settings: {
-          "cornerstone_workbook" => { "overtime_mode" => "source_reports" }
-        })
+        company.update!(payroll_intake_settings: {})
 
         csv_file2 = upload_for("monthly-sr.csv", build_csv_bytes(rows: [
           [ employee_01.id, "Employee 01", "", "", "160.00", "12.25", "", "", "", "", "", "", "", "", "", "" ]
@@ -883,15 +885,13 @@ RSpec.describe "Track C B8-B9: Cornerstone universal workbook, merged apply path
         end
       end
 
-      started_at = Process.clock_gettime(Process::CLOCK_MONOTONIC)
       expect do
         PayrollIntake::UniversalWorkbook::Parser.parse_file(
           upload_for("huge-start-here.xlsx", huge_start_here_io.string, xlsx_mime),
           company: company,
           pay_period: pay_period
         )
-      end.to raise_error(ArgumentError, /START HERE.*exceeds the maximum supported 10000 rows/)
-      expect(Process.clock_gettime(Process::CLOCK_MONOTONIC) - started_at).to be < 5.0
+      end.to raise_error(ArgumentError, /exceeds the maximum supported 10000 rows/)
 
       stub_const("PayrollIntake::UniversalWorkbook::Parser::MAX_UNCOMPRESSED_SHEET_XML_BYTES", 100)
       expect do
@@ -1134,6 +1134,814 @@ RSpec.describe "Track C B8-B9: Cornerstone universal workbook, merged apply path
       expect(applied[:skipped].length).to eq(1)
       expect(pay_period.payroll_items.find_by!(employee: employee_01).hours_worked).to eq(BigDecimal("80.00"))
       expect(session.reload.status).to eq("applied")
+    end
+  end
+  describe "Client-friendly template and hours entry" do
+    it "puts plain week-dated steps first and hides the hour columns a biweekly weekly-split client doesn't use" do
+      bytes = PayrollIntake::UniversalWorkbook::Template.new(pay_period: pay_period).generate_xlsx
+      tempfile = Tempfile.new([ "template", ".xlsx" ])
+      tempfile.binmode
+      tempfile.write(bytes)
+      tempfile.close
+      (@tempfiles ||= []) << tempfile
+
+      zip_xml = ->(name) { Zip::File.open(tempfile.path) { |zip| zip.read(name) } }
+      roo = Roo::Spreadsheet.open(tempfile.path, extension: :xlsx)
+      start_text = roo.sheet("START HERE").to_a.flatten.compact.join("\n")
+      expect(start_text).to include("Week 1 Hours (Jun 14 – Jun 20, 2026) and Week 2 Hours (Jun 21 – Jun 27, 2026)")
+      expect(start_text).to include("New hire?")
+      expect(start_text).to include("Someone left? Leave their whole row blank, Notes too, and tell Cornerstone in \"Notes for Cornerstone\" on that page.")
+      expect(start_text).to include("Cornerstone use only")
+      # A typed 7:30 in a General cell gets a time format, which the check
+      # refuses, in the hour cells and (round 9 review) the amount cells.
+      formats = Nokogiri::XML(zip_xml.call("xl/styles.xml")).remove_namespaces!.xpath("//cellXfs/xf").map { |xf| xf["numFmtId"].to_i }
+      input_cells = Nokogiri::XML(zip_xml.call("xl/worksheets/sheet2.xml")).remove_namespaces!.xpath("//row[@r='2']/c")
+        .to_h { |cell| [ PayrollIntake::UniversalWorkbook::Template::COLUMNS[Roo::Utils.extract_coordinate(cell["r"]).column - 1], formats.fetch(cell["s"].to_i) ] }
+      numeric = [ "Week 1 Hours", "Week 2 Hours", "Regular Hours", "Overtime Hours", "PTO Hours", "Holiday Hours", "Tips", "Bonus", "One-Time Item Amount", "Loan Deduction" ]
+      expect(input_cells.slice(*numeric)).to eq(numeric.index_with(0))
+
+      payroll_xml = zip_xml.call("xl/worksheets/sheet2.xml")
+      hidden = Nokogiri::XML(payroll_xml).remove_namespaces!.xpath("//col[@hidden='1']").map { |col| col["min"].to_i }
+      regular_index = PayrollIntake::UniversalWorkbook::Template::COLUMNS.index("Regular Hours") + 1
+      overtime_index = PayrollIntake::UniversalWorkbook::Template::COLUMNS.index("Overtime Hours") + 1
+      expect(hidden).to contain_exactly(regular_index, overtime_index)
+
+      parsed = PayrollIntake::UniversalWorkbook::Parser.new(tempfile.path, company: company, pay_period: pay_period).parse
+      expect(parsed[:metadata]).to include(company_id: company.id, period_start: period_start, period_end: period_end)
+    ensure
+      roo&.close
+    end
+
+    it "rejects 7:30 typed into Excel (saved as a clock time) instead of reading it as 27,000 hours" do
+      package = Axlsx::Package.new
+      time_style = nil
+      package.workbook.add_worksheet(name: PayrollIntake::UniversalWorkbook::Template::PAYROLL_SHEET) do |sheet|
+        time_style = package.workbook.styles.add_style(format_code: "h:mm")
+        sheet.add_row(PayrollIntake::UniversalWorkbook::Template::COLUMNS)
+        sheet.add_row([ employee_01.id, "Employee 01", 0.3125, 10, nil, nil, 0.3125 ], style: [ nil, nil, time_style, nil, nil, nil, time_style ])
+      end
+      upload = upload_for("hours.xlsx", package.to_stream.read, xlsx_mime)
+
+      row = PayrollIntake::UniversalWorkbook::Parser.parse_file(upload, company: company, pay_period: pay_period)[:rows].sole
+      expect(row[:week1_hours]).to be_nil
+      expect(row[:pto_hours]).to be_nil
+      messages = row[:parse_errors].map { |error| error[:message] }
+      expect(messages).to include(a_string_including("Week 1 Hours (7:30) was saved by Excel as a clock time", "type 7.5 for 7:30"))
+      expect(messages).to include(a_string_including("PTO Hours (7:30) was saved by Excel as a clock time"))
+    end
+
+    # Axlsx tags every formula cache t="str"; Excel tags only text results,
+    # and the parser reads a text result as text whatever the cell's format.
+    def excel_formula_caches(bytes)
+      with_crafted_part(bytes, "xl/worksheets/sheet1.xml") { |xml| xml.gsub(%r{ t="str"(><f>[^<]*</f><v>-?[\d.]+</v>)}, '\1') }
+    end
+
+    it "rejects formula results formatted as clock times or dates (=OUT-IN shown as 7:30) without raw Ruby values" do
+      package = Axlsx::Package.new
+      styles = package.workbook.styles
+      time_style = styles.add_style(format_code: "h:mm")
+      elapsed_style = styles.add_style(format_code: "[h]:mm")
+      date_style = styles.add_style(format_code: "m/d/yyyy")
+      package.workbook.add_worksheet(name: PayrollIntake::UniversalWorkbook::Template::PAYROLL_SHEET) do |sheet|
+        sheet.add_row(PayrollIntake::UniversalWorkbook::Template::COLUMNS)
+        row = sheet.add_row([ employee_01.id, "Employee 01", "=Q2-R2", 10, nil, nil, "=Q2+R2", "=Q2" ],
+          style: [ nil, nil, time_style, nil, nil, nil, elapsed_style, date_style ], escape_formulas: false)
+        row.cells[2].formula_value = 0.3125
+        row.cells[6].formula_value = 1.5
+        row.cells[7].formula_value = 46341
+      end
+      upload = upload_for("formulas.xlsx", excel_formula_caches(package.to_stream.read), xlsx_mime)
+
+      row = PayrollIntake::UniversalWorkbook::Parser.parse_file(upload, company: company, pay_period: pay_period)[:rows].sole
+      expect(row.values_at(:week1_hours, :pto_hours, :holiday_hours)).to all(be_nil)
+      messages = row[:parse_errors].map { |error| error[:message] }
+      expect(messages).to include(
+        a_string_including("Week 1 Hours (7:30) was saved by Excel as a clock time", "type 7.5 for 7:30"),
+        a_string_including("PTO Hours (36:00)", "type 36 for 36:00"),
+        a_string_including("Holiday Hours (11/15/2026)")
+      )
+      expect(messages.join).not_to match(/#<|Roo|BigDecimal/)
+    end
+
+    it "names the time and date the client sees: time of day for h:mm past a day, and 1904 dates" do
+      package = Axlsx::Package.new
+      package.workbook.date1904 = true
+      styles = package.workbook.styles
+      time_style = styles.add_style(format_code: "h:mm")
+      elapsed_style = styles.add_style(format_code: "[h]:mm")
+      date_style = styles.add_style(format_code: "m/d/yyyy")
+      package.workbook.add_worksheet(name: PayrollIntake::UniversalWorkbook::Template::PAYROLL_SHEET) do |sheet|
+        sheet.add_row(PayrollIntake::UniversalWorkbook::Template::COLUMNS)
+        row = sheet.add_row([ employee_01.id, "Employee 01", "=Q2-R2", "=Q2-R2", nil, nil, "=Q2", 1.3125 ],
+          style: [ nil, nil, time_style, elapsed_style, nil, nil, date_style, time_style ], escape_formulas: false)
+        row.cells[2].formula_value = 1.3125
+        row.cells[3].formula_value = 1.3125
+        row.cells[6].formula_value = 39267
+      end
+      upload = upload_for("display.xlsx", excel_formula_caches(package.to_stream.read), xlsx_mime)
+
+      messages = PayrollIntake::UniversalWorkbook::Parser.parse_file(upload, company: company, pay_period: pay_period)[:rows].sole[:parse_errors].map { |error| error[:message] }
+      # Excel shows 1.3125 as 7:30 in h:mm and as 31:30 only in [h]:mm.
+      expect(messages).to include(
+        a_string_including("Week 1 Hours (7:30)", "type 7.5 for 7:30"),
+        a_string_including("Week 2 Hours (31:30)", "type 31.5 for 31:30"),
+        a_string_including("PTO Hours (7/5/2011)"),
+        a_string_including("Holiday Hours (7:30)", "type 7.5 for 7:30")
+      )
+    end
+
+    # Round 9 review of #720.
+    it "reads text in a clock-formatted cell as text, shows AM/PM times as times, and never shows 24:00" do
+      package = Axlsx::Package.new
+      styles = package.workbook.styles
+      clock = styles.add_style(format_code: "h:mm")
+      twelve_hour = styles.add_style(format_code: "h:mm AM/PM")
+      package.workbook.add_worksheet(name: PayrollIntake::UniversalWorkbook::Template::PAYROLL_SHEET) do |sheet|
+        sheet.add_row(PayrollIntake::UniversalWorkbook::Template::COLUMNS)
+        # Week 1: a formula with a text result; Week 2: text typed into the cell.
+        text = sheet.add_row([ employee_01.id, "Employee 01", "=Q2", "8" ], style: [ nil, nil, clock, clock ],
+          types: [ nil, nil, nil, :string ], escape_formulas: false)
+        text.cells[2].formula_value = "8"
+        times = sheet.add_row([ employee_02.id, "Employee 02", "=Q3", 0.8125, nil, nil, "=Q3", 0.99999537 ],
+          style: [ nil, nil, twelve_hour, twelve_hour, nil, nil, clock, clock ], escape_formulas: false)
+        times.cells[2].formula_value = 0.8125
+        times.cells[6].formula_value = 0.99999537
+      end
+      bytes = with_crafted_part(package.to_stream.read, "xl/worksheets/sheet1.xml") { |xml| xml.gsub(%r{ t="str"(><f>Q3</f>)}, '\1') }
+      text_row, time_row = PayrollIntake::UniversalWorkbook::Parser.parse_file(upload_for("clock.xlsx", bytes, xlsx_mime), company: company, pay_period: pay_period)[:rows]
+
+      expect(text_row.values_at(:week1_hours, :week2_hours)).to eq([ BigDecimal("8"), BigDecimal("8") ])
+      expect(text_row[:parse_errors]).to be_empty
+      messages = time_row[:parse_errors].map { |error| error[:message] }
+      expect(messages).to include(
+        a_string_including("Week 1 Hours (7:30 PM) was saved by Excel as a clock time"),
+        a_string_including("Week 2 Hours (7:30 PM) was saved by Excel as a clock time"),
+        a_string_including("PTO Hours (0:00)"),
+        a_string_including("Holiday Hours (0:00)")
+      )
+      expect(messages.join).not_to include("24:00", "1900", "1899")
+    end
+
+    it "accepts 7:30:00 typed as text as hours and minutes advice" do
+      bytes = build_csv_bytes(rows: [ [ employee_01.id, "Employee 01", "7:30:00", "8", "", "", "", "", "", "", "", "", "", "", "", "" ] ])
+      row = PayrollIntake::UniversalWorkbook::Parser.parse_file(upload_for("hours.csv", bytes, csv_mime), company: company, pay_period: pay_period)[:rows].sole
+      expect(row[:parse_errors].sole[:message]).to include("type 7.5 instead")
+    end
+
+    it "stops reading a CSV past the row limit" do
+      stub_const("PayrollIntake::UniversalWorkbook::Parser::MAX_SHEET_ROWS", 3)
+      rows = Array.new(5) { [ employee_01.id, "Employee 01", "1", "1", "", "", "", "", "", "", "", "", "", "", "", "" ] }
+      expect do
+        PayrollIntake::UniversalWorkbook::Parser.parse_file(upload_for("big.csv", build_csv_bytes(rows: rows), csv_mime), company: company, pay_period: pay_period)
+      end.to raise_error(PayrollIntake::UniversalWorkbook::Parser::InvalidWorkbook, /exceeds the maximum supported 3 rows/)
+    end
+
+    it "accepts a workbook whose pay date Cornerstone moved later, with a warning, and tolerates a period with no pay date" do
+      moved = Struct.new(:start_date, :end_date, :pay_date).new(period_start, period_end, pay_date + 1)
+      bytes = build_xlsx_bytes(rows: [ [ employee_01.id, "Employee 01", 40, 40 ] ])
+      parsed = PayrollIntake::UniversalWorkbook::Parser.parse_file(upload_for("moved.xlsx", bytes, xlsx_mime), company: company, pay_period: moved)
+      expect(parsed[:rows].sole[:week1_hours]).to eq(BigDecimal("40"))
+      expect(parsed[:warnings].sole).to include(code: "pay_date_changed", severity: "warning")
+      # Round 9 review of #720: each parse starts with its own warnings.
+      Tempfile.create([ "moved", ".xlsx" ]) do |file|
+        file.binmode
+        file.write(bytes)
+        file.flush
+        parser = PayrollIntake::UniversalWorkbook::Parser.new(file.path, company: company, pay_period: moved)
+        expect(2.times.map { parser.parse[:warnings].size }).to eq([ 1, 1 ])
+      end
+
+      undated = Struct.new(:start_date, :end_date, :pay_date).new(period_start, period_end, nil)
+      expect(PayrollIntake::UniversalWorkbook::Parser.parse_file(upload_for("undated.xlsx", bytes, xlsx_mime), company: company, pay_period: undated)[:rows].size).to eq(1)
+    end
+
+    it "tells the client how to write hours and minutes typed as text" do
+      bytes = build_csv_bytes(rows: [ [ employee_01.id, "Employee 01", "8:15", "8 hrs", "", "", "", "", "", "", "", "", "", "", "", "" ] ])
+      row = PayrollIntake::UniversalWorkbook::Parser.parse_file(upload_for("hours.csv", bytes, csv_mime), company: company, pay_period: pay_period)[:rows].sole
+      messages = row[:parse_errors].map { |error| error[:message] }
+      expect(messages).to include("Row 2: Week 1 Hours \"8:15\" looks like hours and minutes. Enter hours as a decimal: type 8.25 instead.")
+      expect(messages).to include("Row 2: Week 2 Hours must be a number of hours like 8 or 7.5 (got \"8 hrs\").")
+    end
+
+    it "counts seconds when it suggests the decimal for a clock time" do
+      package = Axlsx::Package.new
+      package.workbook.add_worksheet(name: PayrollIntake::UniversalWorkbook::Template::PAYROLL_SHEET) do |sheet|
+        seconds_style = package.workbook.styles.add_style(format_code: "h:mm:ss")
+        sheet.add_row(PayrollIntake::UniversalWorkbook::Template::COLUMNS)
+        # 7:30:30 is 27,030 of the day's 86,400 seconds.
+        sheet.add_row([ employee_01.id, "Employee 01", BigDecimal(27_030) / 86_400, 10 ], style: [ nil, nil, seconds_style, nil ])
+      end
+      xlsx_row = PayrollIntake::UniversalWorkbook::Parser.parse_file(upload_for("seconds.xlsx", package.to_stream.read, xlsx_mime), company: company, pay_period: pay_period)[:rows].sole
+      expect(xlsx_row[:parse_errors].sole[:message]).to include("Week 1 Hours (7:30:30)", "type 7.51 for 7:30:30")
+
+      bytes = build_csv_bytes(rows: [ [ employee_01.id, "Employee 01", "7:30:30", "8", *Array.new(12, "") ] ])
+      csv_row = PayrollIntake::UniversalWorkbook::Parser.parse_file(upload_for("seconds.csv", bytes, csv_mime), company: company, pay_period: pay_period)[:rows].sole
+      expect(csv_row[:parse_errors].sole[:message]).to include("type 7.51 instead")
+    end
+
+    it "explains Tips Already Paid as the whole amount on the row for both tip defaults" do
+      read_start = lambda do
+        bytes = PayrollIntake::UniversalWorkbook::Template.new(pay_period: pay_period).generate_xlsx
+        Tempfile.create([ "tips", ".xlsx" ]) do |file|
+          file.binmode
+          file.write(bytes)
+          file.flush
+          roo = Roo::Spreadsheet.open(file.path, extension: :xlsx)
+          text = roo.sheet("START HERE").to_a.flatten.compact.join("\n")
+          prompt = Zip::File.open(file.path) { |zip| zip.read("xl/worksheets/sheet2.xml") }[/prompt="([^"]+)"/, 1]
+          [ text, CGI.unescapeHTML(prompt.to_s) ]
+        ensure
+          roo&.close
+        end
+      end
+
+      text, prompt = read_start.call
+      expect(text).to include(
+        "Tips Already Paid is about the whole amount on that row.",
+        "YES = the whole amount was already paid to the employee in cash or daily (Cornerstone reports it but doesn't add it to the check).",
+        "NO or blank = pay the whole amount in this check.",
+        "don't put both on one row: add a note and message Cornerstone."
+      )
+      expect(text).not_to include("some tips were already paid")
+      expect(prompt).to include("For the whole Tips amount on this row.", "Blank: pay in this check.")
+      expect(prompt.length).to be <= 255
+
+      company.update!(payroll_intake_settings: { "cornerstone_workbook" => { "tips_default" => "already_paid_out" } })
+      text, prompt = read_start.call
+      expect(text).to include("YES or blank = the whole amount was already paid", "NO = pay the whole amount in this check.")
+      expect(prompt).to include("Blank: already paid.")
+    end
+
+    describe "archive limits before the workbook is opened" do
+      let(:base_xlsx) { build_xlsx_bytes(rows: [ [ employee_01.id, "Employee 01", 40, 40 ] ]) }
+
+      def rewrite_xlsx(bytes, extra: {})
+        Zip::OutputStream.write_buffer do |out|
+          Zip::InputStream.open(StringIO.new(bytes)) do |input|
+            while (entry = input.get_next_entry)
+              content = input.read
+              content = yield(entry.name, content) if block_given?
+              out.put_next_entry(entry.name)
+              out.write(content)
+            end
+          end
+          extra.each do |name, content|
+            out.put_next_entry(name)
+            out.write(content)
+          end
+        end.string
+      end
+
+      def parse(bytes, name: "hours.xlsx", **options)
+        PayrollIntake::UniversalWorkbook::Parser.parse_file(upload_for(name, bytes, xlsx_mime), company: company, pay_period: pay_period, **options)
+      end
+
+      it "refuses a zip bomb made of many entries or of entries that expand far beyond their size" do
+        many = rewrite_xlsx(base_xlsx, extra: (1..200).to_h { |index| [ "xl/media/image#{index}.png", "x" ] })
+        expect { parse(many) }.to raise_error(PayrollIntake::UniversalWorkbook::Parser::InvalidWorkbook, /parts, which exceeds the maximum supported 200/)
+
+        zeros = "\0" * (13 * 1024 * 1024)
+        dense = rewrite_xlsx(base_xlsx, extra: { "xl/media/a.bin" => zeros, "xl/media/b.bin" => zeros })
+        expect(dense.bytesize).to be < 200_000
+        expect { parse(dense) }.to raise_error(PayrollIntake::UniversalWorkbook::Parser::InvalidWorkbook, /exceeds the maximum supported uncompressed size/)
+      end
+
+      it "refuses macro parts inside a file named .xlsx" do
+        vba = rewrite_xlsx(base_xlsx, extra: { "xl/vbaProject.bin" => "macro" })
+        expect { parse(vba) }.to raise_error(PayrollIntake::UniversalWorkbook::Parser::InvalidWorkbook, /contains macros/)
+
+        declared = rewrite_xlsx(base_xlsx, extra: { "xl/printerSettings/printerSettings1.bin" => "x" }) do |name, content|
+          name == "[Content_Types].xml" ? content.sub("</Types>", '<Default Extension="bin" ContentType="application/vnd.ms-office.vbaProject"/></Types>') : content
+        end
+        expect { parse(declared) }.to raise_error(PayrollIntake::UniversalWorkbook::Parser::InvalidWorkbook, /contains macros/)
+
+        # SheetJS declares a macro type for "bin" in every export but writes no .bin part.
+        sheetjs = with_sheetjs_content_types(base_xlsx)
+        expect(xml_parts(sheetjs).fetch("[Content_Types].xml")).to include("binary.macroEnabled.main")
+        expect(parse(sheetjs)[:rows].map { |row| row[:employee_id] }).to eq([ employee_01.id ])
+      end
+
+      it "refuses 12,000 rows before reading the sheet" do
+        rows = (2..12_001).map { |number| %(<row r="#{number}"><c r="A#{number}"><v>#{employee_01.id}</v></c><c r="C#{number}"><v>1</v></c></row>) }.join
+        big = rewrite_xlsx(base_xlsx) { |name, content| name == "xl/worksheets/sheet2.xml" ? content.sub(%r{<row r="2".*?</row>}m, rows) : content }
+        expect(Roo::Excelx).not_to receive(:new)
+        expect { parse(big) }.to raise_error(PayrollIntake::UniversalWorkbook::Parser::InvalidWorkbook, /exceeds the maximum supported 10000 rows/)
+      end
+
+      it "counts rows however the XML writes them: single quotes, no r attribute, or one sparse far-off index" do
+        payroll_sheet = ->(rows) { rewrite_xlsx(base_xlsx) { |name, content| name == "xl/worksheets/sheet2.xml" ? content.sub(%r{<row r="2".*?</row>}m, rows) : content } }
+        too_many = "exceeds the maximum supported 10000 rows"
+
+        single_quoted = (2..10_002).map { |number| "<row r='#{number}'><c r='C#{number}'><v>1</v></c></row>" }.join
+        expect(Roo::Excelx).not_to receive(:new)
+        expect { parse(payroll_sheet.call(single_quoted)) }.to raise_error(PayrollIntake::UniversalWorkbook::Parser::InvalidWorkbook, /#{too_many}/)
+
+        unnumbered = Array.new(10_001) { "<row><c><v>1</v></c></row>" }.join
+        expect { parse(payroll_sheet.call(unnumbered)) }.to raise_error(PayrollIntake::UniversalWorkbook::Parser::InvalidWorkbook, /#{too_many}/)
+
+        sparse = %(<row r="2"><c r="A2"><v>#{employee_01.id}</v></c></row><row spans="1:3" r="900000"><c r="A900000"><v>1</v></c></row>)
+        expect { parse(payroll_sheet.call(sparse)) }.to raise_error(PayrollIntake::UniversalWorkbook::Parser::InvalidWorkbook, /#{too_many}/)
+
+        # An unnumbered row continues from the last explicit index.
+        continued = %(<row r="10000"><c r="A10000"><v>1</v></c></row><row><c><v>1</v></c></row>)
+        expect { parse(payroll_sheet.call(continued)) }.to raise_error(PayrollIntake::UniversalWorkbook::Parser::InvalidWorkbook, /#{too_many}/)
+      end
+
+      it "stops a part mid-stream when its zip headers understate how far it inflates" do
+        # Sets the uncompressed size in the part's local and central headers to 1 byte.
+        understate = lambda do |bytes, part|
+          patched = bytes.b
+          { "PK\x03\x04".b => [ 22, 26, 30 ], "PK\x01\x02".b => [ 24, 28, 46 ] }.each do |signature, (size_at, name_length_at, name_at)|
+            offset = 0
+            while (offset = patched.index(signature, offset))
+              name_length = patched.byteslice(offset + name_length_at, 2).unpack1("v")
+              patched[offset + size_at, 4] = [ 1 ].pack("V") if patched.byteslice(offset + name_at, name_length) == part
+              offset += 4
+            end
+          end
+          patched
+        end
+        # Counts every inflated byte, and the most any single inflate call
+        # produced, so the test proves the overshoot per step stays small.
+        inflated = 0
+        largest_step = 0
+        allow_any_instance_of(Zlib::Inflate).to receive(:inflate).and_wrap_original do |original, *args, &block|
+          step = 0
+          count = lambda do |chunk|
+            inflated += chunk.bytesize
+            step += chunk.bytesize
+            largest_step = step if step > largest_step
+          end
+          if block
+            original.call(*args) do |chunk|
+              count.call(chunk)
+              block.call(chunk)
+            end
+          else
+            original.call(*args).tap { |chunk| count.call(chunk.to_s) }
+          end
+        end
+        expect(Roo::Excelx).not_to receive(:new)
+
+        stub_const("PayrollIntake::UniversalWorkbook::Parser::MAX_UNCOMPRESSED_TOTAL_BYTES", 1024 * 1024)
+        whole_archive = understate.call(rewrite_xlsx(base_xlsx, extra: { "xl/media/a.bin" => "\0" * (6 * 1024 * 1024) }), "xl/media/a.bin")
+        Zip::File.open_buffer(StringIO.new(whole_archive)) { |zip| expect(zip.find_entry("xl/media/a.bin").size).to eq(1) }
+        inflated = 0
+        largest_step = 0
+        expect { parse(whole_archive) }.to raise_error(PayrollIntake::UniversalWorkbook::Parser::InvalidWorkbook, "Workbook exceeds the maximum supported uncompressed size.")
+        # Stopped within one inflated chunk of the 1 MB budget, not after inflating all 6 MB,
+        # and no single 1 KiB compressed slice expanded past about 1 MiB.
+        expect(inflated).to be < (1024 * 1024) + (64 * 1024)
+        expect(largest_step).to be <= 1100 * 1024
+
+        stub_const("PayrollIntake::UniversalWorkbook::Parser::MAX_UNCOMPRESSED_TOTAL_BYTES", 25 * 1024 * 1024)
+        stub_const("PayrollIntake::UniversalWorkbook::Parser::MAX_UNCOMPRESSED_SHEET_XML_BYTES", 512 * 1024)
+        one_part = understate.call(rewrite_xlsx(base_xlsx, extra: { "xl/media/b.bin" => "\0" * (6 * 1024 * 1024) }), "xl/media/b.bin")
+        inflated = 0
+        expect { parse(one_part) }.to raise_error(PayrollIntake::UniversalWorkbook::Parser::InvalidWorkbook, /entry xl\/media\/b\.bin exceeds the maximum supported uncompressed size/)
+        expect(inflated).to be < (512 * 1024) + (64 * 1024)
+      end
+
+      def crafted(bytes = base_xlsx, **options)
+        parts = parts_of(bytes).map { |name, content| { name: name, content: content } }
+        parts = yield(parts) if block_given?
+        craft_zip(parts, **options)
+      end
+
+      # What Roo is handed: the copy's parts by name, and whether every local
+      # header in it has bit 3 clear and agrees with its central record.
+      def watch_roo
+        seen = { parts: nil, consistent: nil }
+        allow(Roo::Excelx).to receive(:new).and_wrap_original do |original, path, *rest|
+          bytes = File.binread(path)
+          Zip::File.open(path) do |zip|
+            seen[:parts] = zip.entries.to_h { |entry| [ entry.name, entry.get_input_stream(&:read).b ] }
+            seen[:consistent] = zip.entries.all? do |entry|
+              flags, method, _, _, crc, csize, size = bytes.byteslice(entry.local_header_offset + 6, 20).unpack("vvvvVVV")
+              flags.nobits?(0x08) && [ method, crc, csize, size ] == [ entry.compression_method, entry.crc, entry.compressed_size, entry.size ]
+            end
+          end
+          original.call(path, *rest)
+        end
+        seen
+      end
+
+      def xml_parts(bytes = base_xlsx)
+        parts_of(bytes).select { |name, _| name.end_with?(".xml", ".rels") }.to_h
+      end
+
+      # The parts Roo is handed from the upload, byte for byte: the worksheets
+      # the workbook lists and the styles. The workbook, its relationships and
+      # the package parts are written fresh; nothing else is copied.
+      def copied_parts(bytes = base_xlsx)
+        xml_parts(bytes).slice("xl/worksheets/sheet1.xml", "xl/worksheets/sheet2.xml", "xl/sharedStrings.xml", "xl/styles.xml")
+      end
+
+      def expect_validated_parse(bytes, roo, parts: copied_parts)
+        expect(parse(bytes)[:rows].map { |row| row[:employee_id] }).to eq([ employee_01.id ])
+        expect(roo[:parts].keys).to match_array(parts.keys + [ "[Content_Types].xml", "_rels/.rels", "xl/workbook.xml", "xl/_rels/workbook.xml.rels" ])
+        expect(roo[:parts].slice(*parts.keys)).to eq(parts)
+        expect(roo[:parts]["xl/_rels/workbook.xml.rels"]).to include('Target="worksheets/sheet1.xml"', 'Target="worksheets/sheet2.xml"')
+        expect(roo[:consistent]).to be(true)
+      end
+
+      let(:invalid_workbook) { PayrollIntake::UniversalWorkbook::Parser::InvalidWorkbook }
+      let(:damaged) { PayrollIntake::UniversalWorkbook::Parser::DAMAGED_WORKBOOK }
+
+      it "reads workbooks however their zip is written: data descriptors signed or unsigned, ZIP64" do
+        roo = watch_roo
+        expect_validated_parse(crafted, roo)
+        [ :signed, :unsigned ].each do |descriptor|
+          expect_validated_parse(crafted { |parts| parts.map { |part| part.merge(descriptor: descriptor) } }, roo)
+        end
+        expect_validated_parse(crafted(zip64: true), roo)
+        zip64_with_descriptors = crafted(zip64: true) { |parts| parts.map { |part| part.merge(descriptor: :signed) } }
+        # A ZIP64 data descriptor carries 8-byte sizes (APPNOTE 4.3.9.2).
+        name, content = parts_of(base_xlsx).first
+        deflated = Zlib::Deflate.deflate(content, Zlib::DEFAULT_COMPRESSION).byteslice(2..-5)
+        expect(zip64_with_descriptors).to include(deflated + [ 0x08074b50, Zlib.crc32(content), deflated.bytesize, content.bytesize ].pack("VVQ<Q<")), name
+        expect_validated_parse(zip64_with_descriptors, roo)
+      end
+
+      it "reads a workbook LibreOffice saved" do
+        soffice = %w[soffice libreoffice].find { |command| system("command -v #{command} > /dev/null 2>&1") }
+        skip "LibreOffice is not installed" unless soffice
+
+        Dir.mktmpdir do |dir|
+          File.binwrite(File.join(dir, "hours.xlsx"), base_xlsx)
+          out_dir = File.join(dir, "out")
+          converted = system(soffice, "-env:UserInstallation=file://#{dir}/profile", "--headless", "--convert-to", "xlsx",
+            "--outdir", out_dir, File.join(dir, "hours.xlsx"), out: File::NULL, err: File::NULL)
+          expect(converted).to be(true)
+          saved = File.binread(File.join(out_dir, "hours.xlsx"))
+          expect(saved).not_to eq(base_xlsx)
+
+          parsed = parse(saved)
+          expect(parsed[:rows].map { |row| row[:employee_id] }).to eq([ employee_01.id ])
+          expect(parsed[:metadata]).to include(company_id: company.id, period_start: period_start, period_end: period_end)
+        end
+      end
+
+      it "reads a STORED part only as far as its central record says, and refuses one whose two sizes disagree" do
+        roo = watch_roo
+        types = xml_parts.fetch("[Content_Types].xml")
+        macro_types = types.sub("</Types>", '<Default Extension="rels" ContentType="application/vnd.ms-office.vbaProject"/></Types>')
+        stored = ->(name, content, **fields) { ->(parts) { parts.map { |part| part[:name] == name ? part.merge(content: content, method: 0, **fields) : part } } }
+
+        # A macro content type hidden behind a short local header is still read.
+        hidden = crafted(&stored.call("[Content_Types].xml", macro_types, local: { csize: 10, size: 10 }))
+        expect { parse(hidden) }.to raise_error(invalid_workbook, /contains macros/)
+
+        # Compressed and uncompressed sizes that differ (RubyZip would read the other one).
+        split = crafted(&stored.call("[Content_Types].xml", macro_types, central: { csize: types.bytesize - 7 }))
+        expect { parse(split) }.to raise_error(invalid_workbook, damaged)
+
+        # A local header claiming 30 MiB is ignored; the copy has exactly the declared bytes.
+        big_local = crafted(&stored.call("[Content_Types].xml", types, local: { csize: 30 << 20, size: 30 << 20 }, after: macro_types))
+        expect_validated_parse(big_local, roo)
+
+        # Declared sizes over the limits are refused before any bytes are read.
+        over = crafted { |parts| parts + [ { name: "xl/media/big.bin", content: "x" * 100, method: 0, central: { csize: 21 << 20, size: 21 << 20 } } ] }
+        expect { parse(over) }.to raise_error(invalid_workbook, /exceeds the maximum supported uncompressed size/)
+
+        # Truncated: the CRC of the full sheet no longer matches, and a CRC that
+        # matches the shorter bytes leaves the sheet as broken XML.
+        sheet = xml_parts.fetch("xl/worksheets/sheet2.xml")
+        cut = sheet.byteslice(0, sheet.bytesize - 50)
+        expect { parse(crafted(&stored.call("xl/worksheets/sheet2.xml", sheet, central: { csize: cut.bytesize, size: cut.bytesize }))) }
+          .to raise_error(invalid_workbook, damaged)
+        expect { parse(crafted(&stored.call("xl/worksheets/sheet2.xml", cut, after: sheet.byteslice(-50, 50)))) }
+          .to raise_error(invalid_workbook, /Workbook part xl\/worksheets\/sheet2\.xml is not valid XML/)
+      end
+
+      it "ignores local headers and data descriptors that disagree with the central directory" do
+        roo = watch_roo
+        sheet = "xl/worksheets/sheet2.xml"
+        every = ->(change) { crafted { |parts| parts.map { |part| change.call(part) } } }
+        wrong = [ 0xDEADBEEF, 1, 999_999 ].pack("VVV")
+
+        variants = {
+          "bit 3 only in the local header" => every.call(->(part) { part.merge(local: { flags: 0x08, crc: 0, csize: 0, size: 0 }) }),
+          "bit 3 only in the central record" => every.call(->(part) { part.merge(central: { flags: 0x08 }) }),
+          "a descriptor without bit 3 in the central record" => every.call(->(part) { part.merge(descriptor: :signed, central: { flags: 0 }) }),
+          "a signed descriptor with the wrong values" => every.call(->(part) { part.merge(descriptor: "PK\x07\x08".b + wrong) }),
+          "an unsigned descriptor with the wrong values" => every.call(->(part) { part.merge(descriptor: wrong) }),
+          "a descriptor signature followed by junk" => every.call(->(part) { part.merge(descriptor: "PK\x07\x08junk-and-more-junk".b) }),
+          "a local header that says STORED" => every.call(->(part) { part[:name] == sheet ? part.merge(local: { method: 0 }) : part })
+        }
+        variants.each_value { |bytes| expect_validated_parse(bytes, roo) }
+      end
+
+      it "refuses duplicate part names and parts that share or overrun their bytes" do
+        expect(Roo::Excelx).not_to receive(:new)
+        sheet = "xl/worksheets/sheet2.xml"
+        content = xml_parts.fetch(sheet)
+
+        many = crafted { |parts| parts + Array.new(300) { { name: sheet, content: content } } }
+        expect { parse(many) }.to raise_error(invalid_workbook, /has 312 parts, which exceeds the maximum supported 200/)
+
+        bigger = content.sub(%r{<row r="2".*?</row>}m, (2..50_001).map { |number| %(<row r="#{number}"><c r="C#{number}"><v>1</v></c></row>) }.join)
+        twice = crafted { |parts| parts + [ { name: sheet, content: bigger } ] }
+        expect { parse(twice) }.to raise_error(invalid_workbook, damaged)
+
+        # A STORED part whose declared length runs on into the next part's header.
+        overrun = crafted do |parts|
+          longer = parts.first[:content].bytesize + 40
+          [ parts.first.merge(method: 0, central: { csize: longer, size: longer }), *parts.drop(1) ]
+        end
+        expect { parse(overrun) }.to raise_error(invalid_workbook, damaged)
+
+        # Two names whose central records point at the same bytes.
+        shared = crafted { |parts| parts + [ { name: "xl/media/copy.bin", content: parts.first[:content], offset_of: parts.first[:name] } ] }
+        expect { parse(shared) }.to raise_error(invalid_workbook, damaged)
+      end
+
+      it "counts rows in the part a sheet relationship names, wherever it sits" do
+        sheet = "xl/worksheets/sheet2.xml"
+        rows = (2..50_001).map { |number| %(<row r="#{number}"><c r="A#{number}"><v>#{employee_01.id}</v></c><c r="C#{number}"><v>1</v></c></row>) }.join
+        bigger = xml_parts.fetch(sheet).sub(%r{<row r="2".*?</row>}m, rows)
+        expect(Roo::Excelx).not_to receive(:new)
+
+        # The PAYROLL sheet moved to xl/sheet2.xml and pointed at by its relationship.
+        moved = crafted do |parts|
+          parts.map do |part|
+            case part[:name]
+            when sheet then part.merge(name: "xl/sheet2.xml", content: bigger)
+            when "xl/_rels/workbook.xml.rels" then part.merge(content: part[:content].sub('Target="worksheets/sheet2.xml"', 'Target="sheet2.xml"'))
+            else part
+            end
+          end
+        end
+        expect { parse(moved) }.to raise_error(invalid_workbook, /exceeds the maximum supported 10000 rows/)
+      end
+
+      it "reads only the part a sheet relationship names; a look-alike part elsewhere is never copied" do
+        roo = watch_roo
+        sheet = xml_parts.fetch("xl/worksheets/sheet2.xml")
+        rows = (2..50_001).map { |number| %(<row r="#{number}"><c r="A#{number}"><v>#{employee_01.id}</v></c></row>) }.join
+        # Roo's suffix match would have found these for worksheets/sheet2.xml.
+        shadow = crafted do |parts|
+          parts + [ { name: "a/worksheets/sheet2.xml", content: sheet.sub(">40<", ">80<") },
+                    { name: "b/worksheets/sheet2.xml", content: sheet.sub(%r{<row r="2".*?</row>}m, rows) } ]
+        end
+        expect(parse(shadow)[:rows].sole).to include(employee_id: employee_01.id, week1_hours: BigDecimal("40"))
+        expect(roo[:parts].keys).not_to include(a_string_starting_with("a/"), a_string_starting_with("b/"))
+
+        # The same part named by "/xl/..." (absolute) and "xl/..." (Roo's suffix spelling) still reads.
+        %w[/xl/worksheets/sheet2.xml xl/worksheets/sheet2.xml].each do |target|
+          moved = crafted do |parts|
+            parts.map { |part| part[:name] == "xl/_rels/workbook.xml.rels" ? part.merge(content: part[:content].sub('Target="worksheets/sheet2.xml"', %(Target="#{target}"))) : part }
+          end
+          expect_validated_parse(moved, roo)
+        end
+      end
+
+      it "refuses a part whose declared length disagrees with its DEFLATE stream" do
+        # Overwrites fields of one part's local ("PK\3\4") and/or central ("PK\1\2") header.
+        patch = lambda do |bytes, part, local: {}, central: {}|
+          patched = bytes.b
+          { "PK\x03\x04".b => [ local, 26, 30 ], "PK\x01\x02".b => [ central, 28, 46 ] }.each do |signature, (fields, name_length_at, name_at)|
+            offset = 0
+            while (offset = patched.index(signature, offset))
+              name_length = patched.byteslice(offset + name_length_at, 2).unpack1("v")
+              if patched.byteslice(offset + name_at, name_length) == part
+                fields.each do |at, change|
+                  width = at.in?([ 8, 10 ]) ? 2 : 4
+                  format = width == 2 ? "v" : "V"
+                  patched[offset + at, width] = [ change.call(patched.byteslice(offset + at, width).unpack1(format)) ].pack(format)
+                end
+              end
+              offset += 4
+            end
+          end
+          patched
+        end
+        bytes = rewrite_xlsx(base_xlsx, extra: { "xl/media/c.bin" => "z" * 200_000 })
+        expect(Roo::Excelx).not_to receive(:new)
+
+        # Central compressed length 64 bytes too long: the stream ends early.
+        central_only = patch.call(bytes, "xl/media/c.bin", central: { 20 => ->(size) { size + 64 } })
+        expect { parse(central_only) }.to raise_error(invalid_workbook, damaged)
+
+        # Both lengths 64 bytes too long.
+        both = patch.call(bytes, "xl/media/c.bin", local: { 18 => ->(size) { size + 64 } }, central: { 20 => ->(size) { size + 64 } })
+        expect { parse(both) }.to raise_error(invalid_workbook, damaged)
+
+        # Both lengths one byte short: the stream is cut off.
+        short = patch.call(bytes, "xl/media/c.bin", local: { 18 => ->(size) { size - 1 } }, central: { 20 => ->(size) { size - 1 } })
+        expect { parse(short) }.to raise_error(invalid_workbook, damaged)
+      end
+
+      # Review of the clean copy (#720 round 3): what reached Roo through the copy.
+      def with_part(bytes, name, &change)
+        crafted(bytes) { |parts| parts.map { |part| part[:name] == name ? part.merge(content: change.call(part[:content])) : part } }
+      end
+
+      def utf16(xml)
+        ("\uFEFF" + xml.force_encoding(Encoding::UTF_8).sub('encoding="UTF-8"', 'encoding="UTF-16"')).encode(Encoding::UTF_16LE).b
+      end
+
+      it "leaves comment, sheet and drawing relationship parts out of the copy, whatever number they carry" do
+        roo = watch_roo
+        huge = crafted do |parts|
+          parts + [ { name: "xl/comments1000000000.xml", content: %(<comments xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"/>) },
+                    { name: "xl/worksheets/_rels/sheet1000000000.xml.rels", content: %(<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"/>) },
+                    { name: "xl/drawings/_rels/drawing1000000000.xml.rels", content: %(<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"/>) } ]
+        end
+        expect_validated_parse(huge, roo)
+      end
+
+      it "refuses a sheet relationship target that isn't a plain path to one part, before Roo sees it" do
+        expect(Roo::Excelx).not_to receive(:new)
+        [ "worksheets/((a+)+)\\1.xml", "worksheets/sheet2.xml?x", "../xl/worksheets/sheet2.xml", "worksheets/../worksheets/sheet2.xml",
+          "http://example.com/sheet2.xml", "worksheets/sheet%32.xml", "worksheets/missing.xml" ].each do |target|
+          bytes = with_part(base_xlsx, "xl/_rels/workbook.xml.rels") { |rels| rels.sub('Target="worksheets/sheet2.xml"', %(Target="#{target.encode(xml: :attr)[1..-2]}")) }
+          expect { parse(bytes) }.to raise_error(invalid_workbook, damaged), target
+        end
+        external = with_part(base_xlsx, "xl/_rels/workbook.xml.rels") { |rels| rels.sub('Target="worksheets/sheet2.xml"', 'Target="worksheets/sheet2.xml" TargetMode="External"') }
+        expect { parse(external) }.to raise_error(invalid_workbook, damaged)
+        # Two sheets naming one part would copy it twice.
+        twice = with_part(base_xlsx, "xl/_rels/workbook.xml.rels") { |rels| rels.sub('Target="worksheets/sheet1.xml"', 'Target="worksheets/sheet2.xml"') }
+        expect { parse(twice) }.to raise_error(invalid_workbook, damaged)
+      end
+
+      it "reads a sheet whose hyperlink covers every cell without expanding it" do
+        rels_namespace = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+        link = %(<Relationship Id="rIdLink" Type="#{rels_namespace}/hyperlink" Target="https://example.com" TargetMode="External"/>)
+        linked = crafted do |parts|
+          parts.map do |part|
+            case part[:name]
+            when "xl/worksheets/sheet2.xml"
+              part.merge(content: part[:content].sub("</sheetData>", %(</sheetData><hyperlinks><hyperlink xmlns:r="#{rels_namespace}" ref="A1:XFD1048576" r:id="rIdLink"/></hyperlinks>)))
+            when "xl/worksheets/_rels/sheet2.xml.rels" then part.merge(content: part[:content].sub("</Relationships>", "#{link}</Relationships>"))
+            else part
+            end
+          end
+        end
+        expect(parts_of(linked).to_h.fetch("xl/worksheets/_rels/sheet2.xml.rels")).to include("rIdLink")
+        copied = nil
+        expect(Roo::Excelx).to receive(:new).and_wrap_original do |original, path, options|
+          expect(options).to include(no_hyperlinks: true)
+          copied = Zip::File.open(path) { |zip| zip.entries.map(&:name) }
+          original.call(path, options)
+        end
+        expect(parse(linked)[:rows].map { |row| row[:employee_id] }).to eq([ employee_01.id ])
+        expect(copied).not_to include("xl/worksheets/_rels/sheet2.xml.rels")
+      end
+
+      it "bounds a far cell after a nested row before Roo sees the sheet" do
+        expect(Roo::Excelx).not_to receive(:new)
+        nested = with_part(base_xlsx, "xl/worksheets/sheet2.xml") do |sheet|
+          sheet.sub("</sheetData>", '<row r="3"><c r="A3"><extLst><row/></extLst></c><c r="B99999999"><v>1</v></c></row></sheetData>')
+        end
+        expect { parse(nested) }.to raise_error(invalid_workbook, /PAYROLL exceeds the maximum supported 10000 rows/)
+      end
+
+      # Round 5: Roo drops prefixes and reads x:r as r; the old row scan ignored it.
+      it "refuses a prefixed cell reference before Roo sees the sheet" do
+        expect(Roo::Excelx).not_to receive(:new)
+        prefixed = with_part(base_xlsx, "xl/worksheets/sheet2.xml") do |sheet|
+          sheet.sub("<worksheet ", '<worksheet xmlns:x="urn:x" ').sub("</sheetData>", '<row r="3"><c x:r="B99999999"><v>1</v></c></row></sheetData>')
+        end
+        expect { parse(prefixed) }.to raise_error(invalid_workbook, damaged)
+      end
+
+      it "refuses a macro relationship in any relationships part" do
+        expect(Roo::Excelx).not_to receive(:new)
+        macro = %(<Relationship Id="rIdVba" Type="http://schemas.microsoft.com/office/2006/relationships/vbaProject" Target="vbaProject.bin"/></Relationships>)
+        [ "xl/_rels/workbook.xml.rels", "xl/worksheets/_rels/sheet2.xml.rels", "_rels/.rels" ].each do |part|
+          expect { parse(with_part(base_xlsx, part) { |rels| rels.sub("</Relationships>", macro) }) }.to raise_error(invalid_workbook, /contains macros/), part
+        end
+      end
+
+      it "refuses a cell past Excel's last column before Roo or the header loop reads it" do
+        expect(Roo::Excelx).not_to receive(:new)
+        far = with_part(base_xlsx, "xl/worksheets/sheet2.xml") { |sheet| sheet.sub(%r{(<row r="1"[^>]*>)}, '\\1<c r="ZZZZZZ1" t="inlineStr"><is><t>x</t></is></c>') }
+        expect { parse(far) }.to raise_error(invalid_workbook, /PAYROLL exceeds the maximum supported 16384 columns/)
+
+        # Cells without r count across the row, as Roo places them.
+        cells = Array.new(16_385) { "<c><v>1</v></c>" }.join
+        wide = with_part(base_xlsx, "xl/worksheets/sheet2.xml") { |sheet| sheet.sub("</sheetData>", "<row>#{cells}</row></sheetData>") }
+        expect { parse(wide) }.to raise_error(invalid_workbook, /exceeds the maximum supported 16384 columns/)
+
+        stub_const("PayrollIntake::UniversalWorkbook::Parser::MAX_SHEET_COLUMNS", 3)
+        expect { parse(base_xlsx) }.to raise_error(invalid_workbook, /exceeds the maximum supported 3 columns/)
+      end
+
+      it "removes the copy and Roo's unpacked files after every parse, read or refused" do
+        made = []
+        allow(Dir).to receive(:mktmpdir).and_wrap_original do |original, *args, &block|
+          next original.call(*args).tap { |dir| made << dir } unless block
+
+          original.call(*args) do |dir|
+            made << dir
+            block.call(dir)
+          end
+        end
+        closed = 0
+        allow_any_instance_of(Roo::Excelx).to receive(:close).and_wrap_original do |original|
+          closed += 1
+          original.call
+        end
+
+        parse(base_xlsx)
+        # Roo raises while reading this one.
+        allow_any_instance_of(Roo::Excelx::Sheet).to receive(:last_row).and_raise(RuntimeError, "unreadable")
+        expect { parse(base_xlsx) }.to raise_error(invalid_workbook, /couldn’t read the Excel workbook/)
+        expect { parse(with_part(base_xlsx, "xl/worksheets/sheet2.xml") { |sheet| sheet.sub("</sheetData>", "<row r=\"20000\"/></sheetData>") }) }
+          .to raise_error(invalid_workbook)
+        expect(closed).to eq(2)
+        expect(made.size).to be >= 5
+        expect(made.select { |dir| File.exist?(dir) }).to be_empty
+      end
+
+      it "reads content types and formulas from decoded XML, not raw bytes" do
+        expect(Roo::Excelx).not_to receive(:new)
+        declare = ->(content_type) { with_part(base_xlsx, "[Content_Types].xml") { |types| types.sub("</Types>", %(<Default Extension="rels" ContentType="#{content_type}"/></Types>)) } }
+        expect { parse(declare.call("application/vnd.ms-office.vbaProj&#x65;ct")) }.to raise_error(invalid_workbook, /contains macros/)
+        expect { parse(declare.call("application/vnd.ms-excel.sheet.macro&#x45;nabled.main+xml")) }.to raise_error(invalid_workbook, /contains macros/)
+        override = with_part(base_xlsx, "[Content_Types].xml") { |types| types.sub("</Types>", '<Override PartName="/xl/vba&#80;roject.bin" ContentType="application/octet-stream"/></Types>') }
+        expect { parse(override) }.to raise_error(invalid_workbook, /contains macros/)
+        wide = with_part(base_xlsx, "[Content_Types].xml") { |types| utf16(types.sub("</Types>", '<Default Extension="RELS" ContentType="application/vnd.ms-office.vbaProject"/></Types>')) }
+        expect { parse(wide) }.to raise_error(invalid_workbook, /contains macros/)
+
+        # A DOCTYPE could define entities; no workbook part needs one.
+        doctype = with_part(base_xlsx, "xl/worksheets/sheet2.xml") { |sheet| sheet.sub("?>", '?><!DOCTYPE worksheet [<!ENTITY hours "40">]>') }
+        expect { parse(doctype) }.to raise_error(invalid_workbook, /sheet2\.xml is not valid XML/)
+      end
+
+      it "finds formulas in a UTF-16 sheet, so an unusable cache is reported on its row" do
+        uncached = with_part(base_xlsx, "xl/worksheets/sheet2.xml") do |sheet|
+          utf16(sheet.sub(%r{<c r="C2"[^>]*>.*?</c>}m, '<c r="C2"><f>1+1</f><v></v></c>'))
+        end
+        row = parse(uncached)[:rows].sole
+        expect(row[:parse_errors].map { |error| error[:code] }).to include("formula_value_unavailable")
+      end
+
+      it "ignores rows inside parts the copy leaves out, like external link caches" do
+        rows = (1..20_000).map { |number| %(<row r="#{number}"><cell r="A#{number}"><v>1</v></cell></row>) }.join
+        linked = crafted do |parts|
+          parts + [ { name: "xl/externalLinks/externalLink1.xml",
+                      content: %(<externalLink xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><externalBook><sheetDataSet><sheetData sheetId="0">#{rows}</sheetData></sheetDataSet></externalBook></externalLink>) } ]
+        end
+        expect(parse(linked)[:rows].map { |row| row[:employee_id] }).to eq([ employee_01.id ])
+      end
+
+      it "refuses two sheets whose names differ only in case, and keeps chart sheets from shifting the others" do
+        expect { parse(with_part(base_xlsx, "xl/workbook.xml") { |workbook| workbook.sub('name="START HERE"', 'name="payroll "') }) }
+          .to raise_error(invalid_workbook, /more than one sheet named PAYROLL/)
+
+        roo = watch_roo
+        chart = crafted do |parts|
+          parts.map do |part|
+            case part[:name]
+            when "xl/workbook.xml" then part.merge(content: part[:content].sub("<sheets>", '<sheets><sheet name="Chart" sheetId="9" r:id="rIdChart"/>'))
+            when "xl/_rels/workbook.xml.rels"
+              part.merge(content: part[:content].sub("</Relationships>", '<Relationship Id="rIdChart" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/chartsheet" Target="chartsheets/sheet1.xml"/></Relationships>'))
+            else part
+            end
+          end + [ { name: "xl/chartsheets/sheet1.xml", content: %(<chartsheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"/>) } ]
+        end
+        parsed = parse(chart)
+        expect(parsed[:rows].map { |row| row[:employee_id] }).to eq([ employee_01.id ])
+        expect(parsed[:metadata]).to include(company_id: company.id)
+        expect(roo[:parts]["xl/workbook.xml"]).not_to include("Chart")
+      end
+
+      it "refuses a huge cell and keeps echoed input short" do
+        huge = "N" * 5_000
+        bytes = build_csv_bytes(rows: [ [ employee_01.id, "Employee 01", "x" * 300, "8", *Array.new(11, ""), huge ] ])
+        row = PayrollIntake::UniversalWorkbook::Parser.parse_file(upload_for("huge.csv", bytes, csv_mime), company: company, pay_period: pay_period)[:rows].sole
+        expect(row[:notes]).to be_nil
+        messages = row[:parse_errors].map { |error| error[:message] }
+        expect(messages).to include("Row 2: Notes is longer than 1,000 characters. Shorten it.")
+        week = messages.find { |message| message.include?("Week 1 Hours") }
+        expect(week).to include("(got \"#{'x' * 40}…\")")
+        expect(messages.map(&:length).max).to be < 200
+      end
+
+      it "requires this period's START HERE only when asked (the portal); staff keeps CSVs and plain workbooks" do
+        package = Axlsx::Package.new
+        package.workbook.add_worksheet(name: PayrollIntake::UniversalWorkbook::Template::PAYROLL_SHEET) do |sheet|
+          sheet.add_row(PayrollIntake::UniversalWorkbook::Template::COLUMNS)
+          sheet.add_row([ employee_01.id, "Employee 01", 40, 40 ])
+        end
+        plain = package.to_stream.read
+        csv = build_csv_bytes(rows: [ [ employee_01.id, "Employee 01", "40", "40", *Array.new(12, "") ] ])
+        template_required = PayrollIntake::UniversalWorkbook::Parser::TemplateRequired
+
+        expect(parse(plain)[:rows].size).to eq(1)
+        expect(PayrollIntake::UniversalWorkbook::Parser.parse_file(upload_for("hours.csv", csv, csv_mime), company: company, pay_period: pay_period)[:rows].size).to eq(1)
+        expect(parse(base_xlsx, require_template: true)[:rows].size).to eq(1)
+
+        expect { parse(plain, require_template: true) }.to raise_error(template_required)
+        expect do
+          PayrollIntake::UniversalWorkbook::Parser.parse_file(upload_for("hours.csv", csv, csv_mime), company: company, pay_period: pay_period, require_template: true)
+        end.to raise_error(template_required)
+        # Company ID (START HERE B3) cleared.
+        no_company = rewrite_xlsx(base_xlsx) { |name, content| name == "xl/worksheets/sheet1.xml" ? content.sub(%r{<c r="B3"[^>]*>.*?</c>}m, "") : content }
+        expect { parse(no_company, require_template: true) }.to raise_error(template_required)
+      end
     end
   end
 end

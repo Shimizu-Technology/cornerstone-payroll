@@ -143,12 +143,13 @@ RSpec.describe "Cornerstone universal workbook endpoints (staff + client portal)
       allow(PayrollSubmissions::Catalog).to receive(:today).and_return(Date.new(2026, 6, 28))
     end
 
-    it "downloads pre-filled XLSX and CSV templates from the client submission screen and submits a filled CSV revision" do
+    it "downloads pre-filled templates, refuses a CSV at the portal, and submits this period's filled workbook" do
       ref = "#{pay_period.start_date.iso8601}_#{pay_period.end_date.iso8601}"
 
       get "/api/v1/client/payroll_submission_periods/#{ref}/template", params: { file_format: "xlsx" }
       expect(response).to have_http_status(:ok)
       expect(response.media_type).to eq(xlsx_mime)
+      downloaded = response.body.b
 
       get "/api/v1/client/payroll_submission_periods/#{ref}/template", params: { file_format: "csv" }
       expect(response).to have_http_status(:ok)
@@ -161,17 +162,211 @@ RSpec.describe "Cornerstone universal workbook endpoints (staff + client portal)
         csv << csv_rows.first
         csv << [ employee_01.id, "Employee 01", "40.00", "40.00", "", "", "", "", "", "", "", "", "", "", "", "" ]
       end
-      upload = portal_upload("client-filled.csv", filled_csv, csv_mime)
+      expect do
+        post "/api/v1/client/payroll_submission_periods/#{ref}/submissions",
+             params: { payroll_workbook: portal_upload("client-filled.csv", filled_csv, csv_mime), no_changes: "true", changes: "[]" }
+      end.not_to change(PayrollSubmission, :count)
+      expect(response).to have_http_status(:unprocessable_entity)
+      expect(response.parsed_body.dig("details", "payroll_workbook")).to include(PayrollSubmissions::WorkbookCheck::TEMPLATE_REQUIRED)
 
+      # The client fills Week 1 and Week 2 in the workbook they downloaded.
+      filled_xlsx = Zip::OutputStream.write_buffer do |out|
+        Zip::InputStream.open(StringIO.new(downloaded)) do |input|
+          while (entry = input.get_next_entry)
+            content = input.read
+            if entry.name == "xl/worksheets/sheet2.xml"
+              content = content.sub(%r{<c r="C2"([^>]*?)/>}, '<c r="C2"\\1><v>40</v></c>').sub(%r{<c r="D2"([^>]*?)/>}, '<c r="D2"\\1><v>40</v></c>')
+              expect(content).to include("<v>40</v></c><c r=\"D2\"")
+            end
+            out.put_next_entry(entry.name)
+            out.write(content)
+          end
+        end
+      end.string
       post "/api/v1/client/payroll_submission_periods/#{ref}/submissions",
            params: {
-             payroll_workbook: upload,
+             payroll_workbook: portal_upload("client-filled.xlsx", filled_xlsx, xlsx_mime),
              no_changes: "true",
              changes: "[]"
            }
       expect(response).to have_http_status(:created), response.body
+      expect(response.parsed_body["notices"]).to eq([])
       submission_docs = response.parsed_body.dig("data", "submissions", 0, "documents")
-      expect(submission_docs.sole).to include("role" => "payroll_workbook", "file_name" => "client-filled.csv")
+      expect(submission_docs.sole).to include("role" => "payroll_workbook", "file_name" => "client-filled.xlsx")
+    end
+
+    it "checks the workbook while the client sends it and lists each problem by row in plain words" do
+      ref = "#{pay_period.start_date.iso8601}_#{pay_period.end_date.iso8601}"
+      blank = Array.new(12, "")
+      workbook_csv = CSV.generate do |csv|
+        csv << PayrollIntake::UniversalWorkbook::Template::COLUMNS
+        csv << [ employee_01.id, "Employee 01", "7:30", "8", *blank ]
+        csv << [ 999_999, "Someone New", "10", "10", *blank ]
+        csv << [ "", "Jamie Newhire", "12", "12", *blank ]
+        csv << [ "", "TOTAL", "=SUM(C2:C4)", "30", *blank ]
+      end
+
+      expect do
+        post "/api/v1/client/payroll_submission_periods/#{ref}/submissions",
+             params: { payroll_workbook: portal_hours_upload(workbook_csv, period: pay_period, name: "hours.xlsx"), no_changes: "true", changes: "[]" }
+      end.not_to change(PayrollSubmission, :count)
+
+      expect(response).to have_http_status(:unprocessable_entity)
+      problems = response.parsed_body.dig("details", "payroll_workbook")
+      expect(problems.first).to eq("Fix these in your workbook, then upload it again:")
+      expect(problems).to include(
+        "Row 2 (Employee 01): Week 1 Hours \"7:30\" looks like hours and minutes. Enter hours as a decimal: type 7.5 instead.",
+        a_string_starting_with("Row 3 (Someone New): Employee ID 999999 isn't on your Cornerstone employee list."),
+        a_string_starting_with("Row 4 (Jamie Newhire): has hours but no Employee ID. For a new hire"),
+        "Row 5 (TOTAL): looks like a totals row. Delete it; Cornerstone adds up the hours."
+      )
+      expect(problems.grep(/Row 5/).size).to eq(1)
+      expect(problems.join).not_to include("enter both Week 1 and Week 2")
+    end
+
+    it "refuses last period's workbook at upload and tells the client to use this period's template" do
+      ref = "#{pay_period.start_date.iso8601}_#{pay_period.end_date.iso8601}"
+      old_template = PayrollIntake::UniversalWorkbook::Template.new(
+        company: company, start_date: pay_period.start_date - 14, end_date: pay_period.end_date - 14, pay_date: pay_period.pay_date - 14
+      ).generate_xlsx
+
+      post "/api/v1/client/payroll_submission_periods/#{ref}/submissions",
+           params: { payroll_workbook: portal_upload("old.xlsx", old_template, xlsx_mime), no_changes: "true", changes: "[]" }
+
+      expect(response).to have_http_status(:unprocessable_entity)
+      expect(response.parsed_body.dig("details", "payroll_workbook")).to include(
+        a_string_starting_with("This workbook is for a different pay period. Download the template on this page")
+      )
+    end
+
+    it "takes only this company's template for this period at the portal; staff intake keeps taking CSVs and plain workbooks" do
+      ref = "#{pay_period.start_date.iso8601}_#{pay_period.end_date.iso8601}"
+      hours = CSV.generate do |csv|
+        csv << PayrollIntake::UniversalWorkbook::Template::COLUMNS
+        csv << [ employee_01.id, "Employee 01", "40", "40", *Array.new(12, "") ]
+      end
+      other_company = create(:company, organization: organization, name: "Other Fixture Co", payroll_intake_source_types: [ "cornerstone_workbook" ])
+      dates = { start_date: pay_period.start_date, end_date: pay_period.end_date, pay_date: pay_period.pay_date }
+      refused = {
+        "last-period.xlsx" => [ portal_hours_workbook(hours, company: company, start_date: pay_period.start_date - 14, end_date: pay_period.end_date - 14), "This workbook is for a different pay period." ],
+        "other-company.xlsx" => [ portal_hours_workbook(hours, company: other_company, **dates), "This workbook is for a different business." ],
+        "hours.csv" => [ hours, PayrollSubmissions::WorkbookCheck::TEMPLATE_REQUIRED ],
+        "no-start-here.xlsx" => [ portal_hours_workbook(hours, company: company, start_sheet: false, **dates), PayrollSubmissions::WorkbookCheck::TEMPLATE_REQUIRED ]
+      }
+      refused.each do |name, (bytes, message)|
+        upload = portal_upload(name, bytes, name.end_with?(".csv") ? csv_mime : xlsx_mime)
+        expect do
+          post "/api/v1/client/payroll_submission_periods/#{ref}/submissions", params: { payroll_workbook: upload, no_changes: "true", changes: "[]" }
+        end.not_to change(PayrollSubmission, :count)
+        expect(response).to have_http_status(:unprocessable_entity), name
+        expect(response.parsed_body.dig("details", "payroll_workbook")).to contain_exactly(a_string_starting_with(message)), name
+      end
+      expect(stored_objects).to be_empty
+
+      stub_portal_user(Api::V1::Admin::PayrollIntakeImportsController, staff, company)
+      previous = nil
+      { "hours.csv" => [ hours, csv_mime ], "no-start-here.xlsx" => [ refused.dig("no-start-here.xlsx", 0), xlsx_mime ] }.each do |name, (bytes, mime)|
+        post "/api/v1/admin/pay_periods/#{pay_period.id}/payroll_intake_imports/preview",
+             params: { source_type: "cornerstone_workbook", files: [ portal_upload(name, bytes, mime) ],
+                       supersedes_package_id: previous, supersession_reason: previous && "Staff re-checked the same hours" }.compact
+        expect(response).to have_http_status(:ok), "#{name}: #{response.body}"
+        expect(response.parsed_body.dig("import", "rows").sole).to include("employee_id" => employee_01.id, "regular_hours" => 80.0)
+        previous = response.parsed_body.dig("import", "package_id")
+      end
+    end
+
+    it "accepts the hours and hands the workweek check to Cornerstone when the workweek isn't set up or doesn't line up" do
+      ref = "#{pay_period.start_date.iso8601}_#{pay_period.end_date.iso8601}"
+      hours = ->(week1) do
+        CSV.generate do |csv|
+          csv << PayrollIntake::UniversalWorkbook::Template::COLUMNS
+          csv << [ employee_01.id, "Employee 01", week1, "40", *Array.new(12, "") ]
+        end
+      end
+
+      workweek.update_columns(confirmation_status: (CompanyWorkweek::CONFIRMATION_STATUSES - [ "confirmed" ]).first)
+      post "/api/v1/client/payroll_submission_periods/#{ref}/submissions",
+           params: { payroll_workbook: portal_hours_upload(hours.call("40"), period: pay_period), no_changes: "true", changes: "[]" }
+      expect(response).to have_http_status(:created), response.body
+      expect(response.parsed_body["notices"]).to eq([ PayrollSubmissions::WorkbookCheck::WORKWEEK_NOT_SET_UP ])
+
+      workweek.update_columns(confirmation_status: "confirmed", starts_on_weekday: 1)
+      post "/api/v1/client/payroll_submission_periods/#{ref}/submissions",
+           params: { payroll_workbook: portal_hours_upload(hours.call("39"), period: pay_period), no_changes: "true", changes: "[]", based_on_revision: "1" }
+      expect(response).to have_http_status(:created), response.body
+      expect(response.parsed_body["notices"]).to eq([ PayrollSubmissions::WorkbookCheck::WORKWEEK_MISMATCH ])
+    end
+
+    it "keeps the workweek notice when a lost response is replayed or a later revision keeps the workbook" do
+      ref = "#{pay_period.start_date.iso8601}_#{pay_period.end_date.iso8601}"
+      hours = CSV.generate do |csv|
+        csv << PayrollIntake::UniversalWorkbook::Template::COLUMNS
+        csv << [ employee_01.id, "Employee 01", "40", "40", *Array.new(12, "") ]
+      end
+      bytes = portal_hours_workbook(hours, company: company, start_date: pay_period.start_date, end_date: pay_period.end_date, pay_date: pay_period.pay_date)
+      send_hours = -> { portal_upload("hours.xlsx", bytes, xlsx_mime) }
+      not_set_up = [ PayrollSubmissions::WorkbookCheck::WORKWEEK_NOT_SET_UP ]
+      workweek.update_columns(confirmation_status: (CompanyWorkweek::CONFIRMATION_STATUSES - [ "confirmed" ]).first)
+
+      first = { payroll_workbook: send_hours.call, no_changes: "true", changes: "[]", idempotency_key: "send-hours-1" }
+      post "/api/v1/client/payroll_submission_periods/#{ref}/submissions", params: first
+      expect(response).to have_http_status(:created), response.body
+      expect(response.parsed_body["notices"]).to eq(not_set_up)
+      workbook_id = response.parsed_body.dig("data", "submissions", 0, "documents").find { |doc| doc["role"] == "payroll_workbook" }.dig("document", "id")
+
+      # The browser lost the first response and retries the same send.
+      expect do
+        post "/api/v1/client/payroll_submission_periods/#{ref}/submissions", params: first.merge(payroll_workbook: send_hours.call)
+      end.not_to change(PayrollSubmission, :count)
+      expect(response).to have_http_status(:ok), response.body
+      expect(response.parsed_body["outcome"]).to eq("replayed")
+      expect(response.parsed_body["notices"]).to eq(not_set_up)
+
+      # A correction that only adds a note keeps the workbook it already sent.
+      expect do
+        post "/api/v1/client/payroll_submission_periods/#{ref}/submissions",
+             params: { keep_document_ids: [ workbook_id ], no_changes: "true", changes: "[]", notes: "Adding a note", based_on_revision: "1" }
+      end.to change(PayrollSubmission, :count).by(1)
+      expect(response).to have_http_status(:created), response.body
+      expect(response.parsed_body["notices"]).to eq(not_set_up)
+
+      # Round 9 review of #720: the same correction under a new key is a duplicate, and keeps the notice.
+      expect do
+        post "/api/v1/client/payroll_submission_periods/#{ref}/submissions",
+             params: { keep_document_ids: [ workbook_id ], no_changes: "true", changes: "[]", notes: "Adding a note", based_on_revision: "2", idempotency_key: "send-note-again" }
+      end.not_to change(PayrollSubmission, :count)
+      expect(response.parsed_body["outcome"]).to eq("duplicate")
+      expect(response.parsed_body["notices"]).to eq(not_set_up)
+
+      # Once Cornerstone confirms a workweek that lines up, the kept workbook has nothing left to check by hand.
+      workweek.update_columns(confirmation_status: "confirmed")
+      post "/api/v1/client/payroll_submission_periods/#{ref}/submissions",
+           params: { keep_document_ids: [ workbook_id ], no_changes: "true", changes: "[]", notes: "Another note", based_on_revision: "2" }
+      expect(response).to have_http_status(:created), response.body
+      expect(response.parsed_body["notices"]).to eq([])
+    end
+
+    it "refuses an empty workbook and hours beyond the pay period, and keeps final-paycheck hours for leavers" do
+      ref = "#{pay_period.start_date.iso8601}_#{pay_period.end_date.iso8601}"
+      empty = CSV.generate { |csv| csv << PayrollIntake::UniversalWorkbook::Template::COLUMNS; csv << [ employee_01.id, "Employee 01", *Array.new(14, "") ] }
+      post "/api/v1/client/payroll_submission_periods/#{ref}/submissions",
+           params: { payroll_workbook: portal_hours_upload(empty, period: pay_period, name: "empty.xlsx"), no_changes: "true", changes: "[]" }
+      expect(response).to have_http_status(:unprocessable_entity)
+      expect(response.parsed_body.dig("details", "payroll_workbook")).to include(a_string_starting_with("No hours or pay entries were found."))
+
+      leaver = create(:employee, company: company, first_name: "Former", last_name: "Worker", pay_rate: 15.00, status: "terminated", termination_date: pay_period.start_date + 2)
+      rows = CSV.generate do |csv|
+        csv << PayrollIntake::UniversalWorkbook::Template::COLUMNS
+        csv << [ employee_01.id, "Employee 01", "40", "40", "", "", "400", *Array.new(9, "") ]
+        csv << [ leaver.id, "Former Worker", "8", "0", *Array.new(12, "") ]
+      end
+      post "/api/v1/client/payroll_submission_periods/#{ref}/submissions",
+           params: { payroll_workbook: portal_hours_upload(rows, period: pay_period, name: "caps.xlsx"), no_changes: "true", changes: "[]" }
+      problems = response.parsed_body.dig("details", "payroll_workbook")
+      expect(problems).to include(a_string_including("Row 2 (Employee 01): PTO Hours (400.0) is more than the 336 hours in this pay period."))
+      leaver_line = problems.find { |line| line.start_with?("Row 3 (Former Worker)") }
+      expect(leaver_line).to include("need a final paycheck, message Cornerstone before uploading")
+      expect(leaver_line).not_to include("Clear the row")
     end
 
     it "forbids template download when payroll files are not enabled for the client" do
@@ -188,7 +383,7 @@ RSpec.describe "Cornerstone universal workbook endpoints (staff + client portal)
         csv << PayrollIntake::UniversalWorkbook::Template::COLUMNS
         csv << [ employee_01.id, "Employee 01", "45.00", "35.00", "", "", "", "", "", "", "25.00", "", "", "", "", "" ]
       end
-      upload = portal_upload("portal-biweekly.csv", filled_csv, csv_mime)
+      upload = portal_hours_upload(filled_csv, period: pay_period, name: "portal-biweekly.xlsx")
 
       post "/api/v1/client/payroll_submission_periods/#{ref}/submissions",
            params: {
@@ -203,11 +398,13 @@ RSpec.describe "Cornerstone universal workbook endpoints (staff + client portal)
       # Staff previews the client-submitted universal workbook via the portal import bridge
       stub_portal_user(Api::V1::Admin::PayrollImportsController, staff, company)
       post "/api/v1/admin/pay_periods/#{pay_period.id}/preview_import",
-           params: { submission_id: submission_id },
+           params: { submission_id: submission_id, tips_paid_out_from_tips: true },
            as: :json
       expect(response).to have_http_status(:ok), response.body
 
       preview = response.parsed_body.fetch("preview")
+      # A staff toggle can't contradict the client's tip setting that apply uses.
+      expect(preview.fetch("tips_paid_out_from_tips")).to be(false)
       expect(preview.fetch("matched_count")).to eq(1)
       expect(preview.fetch("can_apply")).to be(true)
       expect(preview.fetch("matched").sole).to include(
@@ -245,6 +442,162 @@ RSpec.describe "Cornerstone universal workbook endpoints (staff + client portal)
       expect(portal_period.status_events.where(event: "import", payroll_submission_id: submission_id)).to exist
     end
 
+    it "asks before replacing a row an earlier POS import saved, applies it only for the people staff confirmed, and shows each row's tips" do
+      ref = "#{pay_period.start_date.iso8601}_#{pay_period.end_date.iso8601}"
+      employee_02 = create(:employee, company: company, first_name: "Employee", last_name: "02", pay_rate: 20.00)
+      # Saved by an earlier Revel import on this run. That row tracks reviewed
+      # hours, so the change-workbook rule alone would not ask to replace it.
+      pos_item = create(:payroll_item, pay_period: pay_period, employee: employee_01, pay_rate: 20.00,
+        hours_worked: 40, import_source: "mosa_revel", import_origin: "intake")
+      expect(pos_item.tracks_reviewed_hours?).to be(true)
+
+      filled_csv = CSV.generate do |csv|
+        csv << PayrollIntake::UniversalWorkbook::Template::COLUMNS
+        csv << [ employee_01.id, "Employee 01", "45.00", "35.00", "", "", "", "", "45.50", "NO", "", "", "", "", "", "" ]
+        csv << [ employee_02.id, "Employee 02", "30.00", "30.00", "", "", "", "", "", "", "", "", "", "", "", "" ]
+      end
+      post "/api/v1/client/payroll_submission_periods/#{ref}/submissions",
+           params: { payroll_workbook: portal_hours_upload(filled_csv, period: pay_period, name: "pos-run.xlsx"), no_changes: "true", changes: "[]" }
+      expect(response).to have_http_status(:created), response.body
+      submission_id = response.parsed_body.dig("data", "submissions", 0, "id")
+
+      stub_portal_user(Api::V1::Admin::PayrollImportsController, staff, company)
+      post "/api/v1/admin/pay_periods/#{pay_period.id}/preview_import", params: { submission_id: submission_id }, as: :json
+      expect(response).to have_http_status(:ok), response.body
+      rows = response.parsed_body.dig("preview", "matched").index_by { |row| row["employee_id"] }
+      expect(rows.fetch(employee_01.id)).to include("overwrite_required" => true, "total_tips" => 45.5, "tips_already_paid" => false,
+        "tip_treatment_source" => "row_override")
+      expect(rows.fetch(employee_02.id)).to include("overwrite_required" => false, "total_tips" => 0.0)
+      import_id = response.parsed_body.fetch("import_id")
+      portal_source_id = response.parsed_body.dig("portal_source", "selection_id")
+
+      # Without the confirmation, with it for someone else, or with it for no one, nothing is saved.
+      # An empty list names no one; only an omitted list covers every row.
+      [ {}, { force_overwrite: true, overwrite_employee_ids: [ employee_02.id ] }, { force_overwrite: true, overwrite_employee_ids: [] } ].each do |confirmation|
+        post "/api/v1/admin/pay_periods/#{pay_period.id}/apply_import",
+             params: { import_id: import_id, portal_source_id: portal_source_id, **confirmation }, as: :json
+        expect(response).to have_http_status(:unprocessable_entity), response.body
+        expect(response.parsed_body.dig("details", "row_errors").map { |error| error["employee_id"] }).to eq([ employee_01.id ])
+        expect(pos_item.reload).to have_attributes(hours_worked: BigDecimal("40"), import_source: "mosa_revel")
+        expect(pay_period.payroll_items.where(employee: employee_02)).not_to exist
+      end
+
+      post "/api/v1/admin/pay_periods/#{pay_period.id}/apply_import",
+           params: { import_id: import_id, portal_source_id: portal_source_id, force_overwrite: true, overwrite_employee_ids: [ employee_01.id ] },
+           as: :json
+      expect(response).to have_http_status(:ok), response.body
+      expect(pos_item.reload).to have_attributes(hours_worked: BigDecimal("75"), overtime_hours: BigDecimal("5"),
+        reported_tips: BigDecimal("45.50"), tips_paid_out: BigDecimal("0"), import_source: "cornerstone_workbook")
+      expect(pay_period.payroll_items.find_by!(employee: employee_02).hours_worked).to eq(BigDecimal("60"))
+    end
+
+    it "takes a semimonthly client's Regular and Overtime Hours from the workbook through the check, staff review and apply" do
+      company.update!(pay_frequency: "semimonthly")
+      semi_period = create(:pay_period, company: company, company_workweek: workweek, start_date: Date.new(2026, 7, 1),
+        end_date: Date.new(2026, 7, 15), pay_date: Date.new(2026, 7, 20), status: "draft")
+      allow(PayrollSubmissions::Catalog).to receive(:today).and_return(Date.new(2026, 7, 14))
+      ref = "#{semi_period.start_date.iso8601}_#{semi_period.end_date.iso8601}"
+
+      get "/api/v1/client/payroll_submission_periods/#{ref}/template", params: { file_format: "xlsx" }
+      expect(response).to have_http_status(:ok)
+      template = Roo::Excelx.new(StringIO.new(response.body))
+      start = template.sheet(PayrollIntake::UniversalWorkbook::Template::START_SHEET)
+      expect((1..start.last_row).map { |line| start.row(line).first(2) }).to include([ "Overtime mode", "source_reports" ])
+
+      filled_csv = CSV.generate do |csv|
+        csv << PayrollIntake::UniversalWorkbook::Template::COLUMNS
+        csv << [ employee_01.id, "Employee 01", "", "", "80.00", "4.50", "", "", "", "", "", "", "", "", "", "" ]
+      end
+      post "/api/v1/client/payroll_submission_periods/#{ref}/submissions",
+           params: { payroll_workbook: portal_hours_upload(filled_csv, period: semi_period, name: "semimonthly.xlsx"), no_changes: "true", changes: "[]" }
+      expect(response).to have_http_status(:created), response.body
+      expect(response.parsed_body["notices"]).to eq([])
+      submission_id = response.parsed_body.dig("data", "submissions", 0, "id")
+
+      stub_portal_user(Api::V1::Admin::PayrollImportsController, staff, company)
+      post "/api/v1/admin/pay_periods/#{semi_period.id}/preview_import", params: { submission_id: submission_id }, as: :json
+      expect(response).to have_http_status(:ok), response.body
+      expect(response.parsed_body.dig("preview", "matched").sole).to include("regular_hours" => 80.0, "overtime_hours" => 4.5)
+
+      post "/api/v1/admin/pay_periods/#{semi_period.id}/apply_import",
+           params: { import_id: response.parsed_body.fetch("import_id"), portal_source_id: response.parsed_body.dig("portal_source", "selection_id") },
+           as: :json
+      expect(response).to have_http_status(:ok), response.body
+      expect(semi_period.payroll_items.find_by!(employee: employee_01)).to have_attributes(
+        hours_worked: BigDecimal("80"), overtime_hours: BigDecimal("4.5"), import_source: "cornerstone_workbook"
+      )
+    end
+
+    it "replaces a row an earlier upload of this workbook saved without asking, as apply does" do
+      ref = "#{pay_period.start_date.iso8601}_#{pay_period.end_date.iso8601}"
+      own_item = create(:payroll_item, pay_period: pay_period, employee: employee_01, pay_rate: 20.00,
+        hours_worked: 40, import_source: "cornerstone_workbook", import_origin: "intake")
+      expect(PayrollImport::ImportService.overwrite_required?(own_item)).to be(true)
+
+      filled_csv = CSV.generate do |csv|
+        csv << PayrollIntake::UniversalWorkbook::Template::COLUMNS
+        csv << [ employee_01.id, "Employee 01", "45.00", "35.00", "", "", "", "", "", "", "", "", "", "", "", "" ]
+      end
+      post "/api/v1/client/payroll_submission_periods/#{ref}/submissions",
+           params: { payroll_workbook: portal_hours_upload(filled_csv, period: pay_period, name: "again.xlsx"), no_changes: "true", changes: "[]" }
+      expect(response).to have_http_status(:created), response.body
+      submission_id = response.parsed_body.dig("data", "submissions", 0, "id")
+
+      stub_portal_user(Api::V1::Admin::PayrollImportsController, staff, company)
+      post "/api/v1/admin/pay_periods/#{pay_period.id}/preview_import", params: { submission_id: submission_id }, as: :json
+      expect(response).to have_http_status(:ok), response.body
+      expect(response.parsed_body.dig("preview", "matched").sole).to include("employee_id" => employee_01.id, "overwrite_required" => false)
+
+      post "/api/v1/admin/pay_periods/#{pay_period.id}/apply_import",
+           params: { import_id: response.parsed_body.fetch("import_id"), portal_source_id: response.parsed_body.dig("portal_source", "selection_id") }, as: :json
+      expect(response).to have_http_status(:ok), response.body
+      expect(own_item.reload).to have_attributes(hours_worked: BigDecimal("75"), overtime_hours: BigDecimal("5"))
+    end
+
+    it "asks before a client change replaces a POS-imported row for someone absent from the workbook" do
+      ref = "#{pay_period.start_date.iso8601}_#{pay_period.end_date.iso8601}"
+      employee_02 = create(:employee, company: company, first_name: "Employee", last_name: "02", pay_rate: 20.00)
+      rate_02 = employee_02.employee_wage_rates.find_by(is_primary: true) ||
+        employee_02.employee_wage_rates.create!(label: "Primary", rate: 20.00, is_primary: true, active: true)
+      # Saved by an earlier Revel import, which tracks reviewed hours. The
+      # client change reaches apply through the delegated client-change path.
+      pos_item = create(:payroll_item, pay_period: pay_period, employee: employee_02, pay_rate: 20.00,
+        hours_worked: 40, import_source: "mosa_revel", import_origin: "intake")
+      expect(pos_item.tracks_reviewed_hours?).to be(true)
+
+      filled_csv = CSV.generate do |csv|
+        csv << PayrollIntake::UniversalWorkbook::Template::COLUMNS
+        csv << [ employee_01.id, "Employee 01", "40.00", "35.00", "", "", "", "", "", "", "", "", "", "", "", "" ]
+      end
+      post "/api/v1/client/payroll_submission_periods/#{ref}/submissions",
+           params: { payroll_workbook: portal_hours_upload(filled_csv, period: pay_period, name: "absent.xlsx"), no_changes: "false",
+                     changes: [ { kind: "extra_hours", employee_id: employee_02.id, employee_wage_rate_id: rate_02.id, hours: "2.00", workweek: 1 } ].to_json }
+      expect(response).to have_http_status(:created), response.body
+      submission_id = response.parsed_body.dig("data", "submissions", 0, "id")
+
+      stub_portal_user(Api::V1::Admin::PayrollImportsController, staff, company)
+      post "/api/v1/admin/pay_periods/#{pay_period.id}/preview_import", params: { submission_id: submission_id }, as: :json
+      expect(response).to have_http_status(:ok), response.body
+      change = response.parsed_body.dig("client_change_prefill", "rows").sole
+      expect(change).to include("employee_id" => employee_02.id, "overwrite_required" => true)
+      import_id = response.parsed_body.fetch("import_id")
+      portal_source_id = response.parsed_body.dig("portal_source", "selection_id")
+      reviewed = { import_id: import_id, portal_source_id: portal_source_id, confirm_client_changes: true,
+                   reviewed_changes: [ { change_index: 0, regular_hours: "2", overtime_hours: "0", preview_token: change.fetch("preview_token"), decision: "apply" } ] }
+
+      [ {}, { force_overwrite: true, overwrite_employee_ids: [ employee_01.id ] } ].each do |confirmation|
+        post "/api/v1/admin/pay_periods/#{pay_period.id}/apply_import", params: reviewed.merge(confirmation), as: :json
+        expect(response).to have_http_status(:unprocessable_entity), response.body
+        expect(response.parsed_body.dig("details", "row_errors").map { |error| error["employee_id"] }).to eq([ employee_02.id ])
+        expect(pos_item.reload).to have_attributes(hours_worked: BigDecimal("40"), import_source: "mosa_revel")
+      end
+
+      post "/api/v1/admin/pay_periods/#{pay_period.id}/apply_import",
+           params: reviewed.merge(force_overwrite: true, overwrite_employee_ids: [ employee_02.id ]), as: :json
+      expect(response).to have_http_status(:ok), response.body
+      expect(pos_item.reload.hours_worked).to eq(BigDecimal("42"))
+    end
+
     it "applies staff-approved client extra_hours (6.50h in week 2 @ $20/hr) on top of a portal universal workbook (75 reg / 5 OT + $25 bonus -> 80 reg / 6.5 OT = $1,820 gross)" do
       ref = "#{pay_period.start_date.iso8601}_#{pay_period.end_date.iso8601}"
       primary_rate = employee_01.employee_wage_rates.find_by(is_primary: true) ||
@@ -254,7 +607,7 @@ RSpec.describe "Cornerstone universal workbook endpoints (staff + client portal)
         csv << PayrollIntake::UniversalWorkbook::Template::COLUMNS
         csv << [ employee_01.id, "Employee 01", "45.00", "35.00", "", "", "", "", "", "", "25.00", "", "", "", "", "" ]
       end
-      upload = portal_upload("portal-with-extra-hours.csv", filled_csv, csv_mime)
+      upload = portal_hours_upload(filled_csv, period: pay_period, name: "portal-with-extra-hours.xlsx")
 
       post "/api/v1/client/payroll_submission_periods/#{ref}/submissions",
            params: {
@@ -330,7 +683,7 @@ RSpec.describe "Cornerstone universal workbook endpoints (staff + client portal)
       end
       post "/api/v1/client/payroll_submission_periods/#{ref}/submissions",
            params: {
-             payroll_workbook: portal_upload("rev1.csv", rev1_csv, csv_mime),
+             payroll_workbook: portal_hours_upload(rev1_csv, period: pay_period, name: "rev1.xlsx"),
              no_changes: "false",
              changes: [
                { kind: "extra_hours", employee_id: employee_01.id, employee_wage_rate_id: primary_rate.id, hours: "3.25", workweek: 2 }
@@ -366,7 +719,7 @@ RSpec.describe "Cornerstone universal workbook endpoints (staff + client portal)
       end
       post "/api/v1/client/payroll_submission_periods/#{ref}/submissions",
            params: {
-             payroll_workbook: portal_upload("rev2.csv", rev2_csv, csv_mime),
+             payroll_workbook: portal_hours_upload(rev2_csv, period: pay_period, name: "rev2.xlsx"),
              based_on_revision: 1,
              no_changes: "true",
              changes: "[]"
@@ -404,7 +757,7 @@ RSpec.describe "Cornerstone universal workbook endpoints (staff + client portal)
       end
       post "/api/v1/client/payroll_submission_periods/#{ref}/submissions",
            params: {
-             payroll_workbook: portal_upload("rev3.csv", rev3_csv, csv_mime),
+             payroll_workbook: portal_hours_upload(rev3_csv, period: pay_period, name: "rev3.xlsx"),
              based_on_revision: 2,
              no_changes: "true",
              changes: "[]"
@@ -730,7 +1083,7 @@ RSpec.describe "Cornerstone universal workbook endpoints (staff + client portal)
       stub_portal_user(Api::V1::Client::PayrollSubmissionPeriodsController, client_user, company)
       post "/api/v1/client/payroll_submission_periods/#{ref}/submissions",
            params: {
-             payroll_workbook: portal_upload("portal-rollback.csv", workbook_csv, csv_mime),
+             payroll_workbook: portal_hours_upload(workbook_csv, period: pay_period, name: "portal-rollback.xlsx"),
              no_changes: "true",
              changes: "[]"
            }
@@ -862,7 +1215,7 @@ RSpec.describe "Cornerstone universal workbook endpoints (staff + client portal)
       stub_portal_user(Api::V1::Client::PayrollSubmissionPeriodsController, client_user, company)
       post "/api/v1/client/payroll_submission_periods/#{ref}/submissions",
            params: {
-             payroll_workbook: portal_upload("newer-portal.csv", workbook_csv, csv_mime),
+             payroll_workbook: portal_hours_upload(workbook_csv, period: pay_period, name: "newer-portal.xlsx"),
              no_changes: "true",
              changes: "[]"
            }
