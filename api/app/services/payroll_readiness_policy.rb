@@ -177,11 +177,13 @@ class PayrollReadinessPolicy
       scope = pay_period.payroll_items.financially_reportable
       unless client_managed
         scope = scope.joins(:employee).where(
-          "employees.readiness_gate_enforced = TRUE OR payroll_items.calculation_context_snapshot ? 'paycheck_input_fingerprint'"
+          "employees.readiness_gate_enforced = TRUE OR payroll_items.calculation_context_snapshot ? 'paycheck_input_fingerprint' " \
+          "OR payroll_items.calculation_context_snapshot ? 'compensation_recalculation_required'"
         )
       end
 
       items = scope.includes(
+        :time_tracking_entry_allocations,
         :correction_for_payroll_item,
         :financial_correction_origin_item,
         employee: [
@@ -203,10 +205,15 @@ class PayrollReadinessPolicy
         snapshot = item.calculation_context_snapshot.to_h
         recorded_fingerprint = snapshot["paycheck_input_fingerprint"]
         scoped = fingerprint_scoped?(employee: employee, pay_period: pay_period, client_managed: client_managed)
-        next unless scoped || recorded_fingerprint.present?
+        compensation_changed = PayrollCompensationImpact.recalculation_required?(item) && PayrollCompensationImpact.applies_to?(item)
+        next unless scoped || recorded_fingerprint.present? || compensation_changed
         next if verified_correction_paycheck?(pay_period: pay_period, employee: employee, payroll_item: item)
 
-        reason = staleness_reason(item: item, employee: employee, pay_period: pay_period, snapshot: snapshot, stage: resolved_stage)
+        reason = if compensation_changed
+          PayrollCompensationImpact::RECALCULATION_REASON
+        else
+          staleness_reason(item: item, employee: employee, pay_period: pay_period, snapshot: snapshot, stage: resolved_stage)
+        end
         next unless reason
 
         {
@@ -252,8 +259,7 @@ class PayrollReadinessPolicy
     end
 
     def stale_item_rates?(item:, employee:, pay_period:, snapshot: {})
-      return false if item.timekeeping_source == "correction_reference"
-      return false if PayrollWageRateInput.source_locked?(item)
+      return false unless PayrollCompensationImpact.applies_to?(item)
 
       compensation = employee.payroll_compensation_on(pay_period.end_date)
       return true if item.employment_type.present? && item.employment_type != compensation.employment_type
@@ -298,6 +304,8 @@ class PayrollReadinessPolicy
         item.pay_rate.to_d != expected_rate.to_d
       end
     end
+
+    public :stale_item_rates?
 
     def stale_preserved_item_rates?(item:, compensation:, preserved:)
       preserved_pay_rate = preserved["pay_rate"]

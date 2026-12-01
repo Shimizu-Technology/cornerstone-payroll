@@ -21,6 +21,8 @@ import { EmployeeAppAccessNotice } from '@/components/auth/EmployeeAppAccessNoti
 import { isMfaRequiredCode } from '@/services/api';
 
 const ClientOperatingProfile = lazy(() => import('@/pages/ClientOperatingProfile').then(module => ({ default: module.ClientOperatingProfile })));
+const CompanyPolicies = lazy(() => import('@/pages/CompanyPolicies').then(module => ({ default: module.CompanyPolicies })));
+const CompanyCredentials = lazy(() => import('@/pages/CompanyCredentials').then(module => ({ default: module.CompanyCredentials })));
 const EmployeeAppRollout = lazy(() => import('@/pages/EmployeeAppRollout').then(module => ({ default: module.EmployeeAppRollout })));
 const EmployeeAppStatus = lazy(() => import('@/pages/EmployeeAppStatus').then(module => ({ default: module.EmployeeAppStatus })));
 const EmployeeAppSettings = lazy(() => import('@/pages/EmployeeAppSettings').then(module => ({ default: module.EmployeeAppSettings })));
@@ -42,6 +44,7 @@ const PayRunWorkspace = lazy(() => import('@/pages/pay-periods/PayRunWorkspace')
 const ImportedPayRunDetail = lazy(() => import('@/pages/pay-periods/ImportedPayRunDetail').then((module) => ({ default: module.ImportedPayRunDetail })));
 const PayrollItemDetail = lazy(() => import('@/pages/payroll-items/PayrollItemDetail').then((module) => ({ default: module.PayrollItemDetail })));
 const Reports = lazy(() => import('@/pages/Reports').then((module) => ({ default: module.Reports })));
+const OverridesReport = lazy(() => import('@/pages/OverridesReport'));
 const ClientProfitability = lazy(() => import('@/pages/ClientProfitability').then((module) => ({ default: module.ClientProfitability })));
 const ChecksPayments = lazy(() => import('@/pages/ChecksPayments').then((module) => ({ default: module.ChecksPayments })));
 import { ClientGrant, ClientSupportView } from '@/support/ClientSupportView';
@@ -65,6 +68,7 @@ const TaxConfigs = lazy(() => import('@/pages/TaxConfigs'));
 const Users = lazy(() => import('@/pages/Users').then((module) => ({ default: module.Users })));
 const Organizations = lazy(() => import('@/pages/Organizations').then((module) => ({ default: module.Organizations })));
 const AuditLogs = lazy(() => import('@/pages/AuditLogs').then((module) => ({ default: module.AuditLogs })));
+const Activity = lazy(() => import('@/pages/Activity').then((module) => ({ default: module.Activity })));
 const CheckSettingsPage = lazy(() => import('@/pages/CheckSettings').then((module) => ({ default: module.CheckSettingsPage })));
 const EmployeeLoans = lazy(() => import('@/pages/EmployeeLoans'));
 const PayrollFields = lazy(() => import('@/pages/PayrollFields'));
@@ -409,7 +413,14 @@ function AppRoutes() {
         <Route path="pay-periods" element={<LegacyCompanyRedirect destination="pay-runs" />} />
         <Route path="pay-periods/:id" element={<LegacyCompanyRedirect destination="pay-run" clientMode={isClient} />} />
         <Route path="companies/:companyId" element={<CompanyScopedRoute />}>
+          <Route path="reports" element={<StaffOnlyRoute><Reports /></StaffOnlyRoute>} />
+          <Route path="pay-schedule-settings" element={<StaffOnlyRoute><PayScheduleSettings /></StaffOnlyRoute>} />
+          <Route path="audit-logs" element={<AuditHistoryRoute><AuditLogs /></AuditHistoryRoute>} />
+          <Route path="historical-payroll" element={<HistoricalPayrollRoute><HistoricalPayroll /></HistoricalPayrollRoute>} />
+          <Route path="aire-history-approval" element={<CapabilityRoute capability="payroll_operations"><AireHistoryApproval /></CapabilityRoute>} />
           <Route path="operating-profile" element={<StaffOnlyRoute><ClientOperatingProfile /></StaffOnlyRoute>} />
+          <Route path="policies" element={<CompanyPolicies />} />
+          <Route path="credentials" element={<CompanyCredentials />} />
           <Route path="employee-app" element={<EmployeeAppSettings />} />
           <Route path="employee-app/rollout" element={<EmployeeAppRollout audience={isClient ? 'client' : 'admin'} />} />
           <Route path="employee-app/status" element={<EmployeeAppStatus audience={isClient ? 'client' : 'admin'} />} />
@@ -444,6 +455,7 @@ function AppRoutes() {
         <Route path="pay-periods/:id/form-500" element={<StaffOnlyRoute><Form500Page /></StaffOnlyRoute>} />
         <Route path="payroll/run" element={<Navigate to="/pay-periods" replace />} />
         <Route path="reports" element={isClient ? <ClientReports /> : <Reports />} />
+        <Route path="reports/overrides" element={<StaffOnlyRoute><CapabilityRoute capability="manage_client_administration"><OverridesReport /></CapabilityRoute></StaffOnlyRoute>} />
         <Route path="reports/client-profitability" element={<CapabilityRoute capability="view_client_profitability"><ClientProfitability /></CapabilityRoute>} />
         <Route path="year-end" element={<StaffOnlyRoute><YearEnd /></StaffOnlyRoute>} />
         <Route path="documents" element={<ClientOnlyRoute><ClientDocuments /></ClientOnlyRoute>} />
@@ -462,6 +474,7 @@ function AppRoutes() {
         <Route path="settings/organizations" element={<SuperAdminOnlyRoute><Organizations /></SuperAdminOnlyRoute>} />
         <Route path="settings/tax-config" element={<AdminOnlyRoute><TaxConfigs /></AdminOnlyRoute>} />
         <Route path="settings/audit-logs" element={<AuditHistoryRoute><AuditLogs /></AuditHistoryRoute>} />
+        <Route path="settings/activity" element={<AdminOnlyRoute><Activity /></AdminOnlyRoute>} />
         <Route path="settings/client-documents" element={<StaffOnlyRoute><AdminClientDocumentsPage /></StaffOnlyRoute>} />
         <Route path="settings/client-messages" element={<StaffOnlyRoute><AdminClientMessagesPage /></StaffOnlyRoute>} />
         <Route path="settings/payroll-submissions" element={<StaffOnlyRoute><PayrollPeriodsList audience="staff" /></StaffOnlyRoute>} />

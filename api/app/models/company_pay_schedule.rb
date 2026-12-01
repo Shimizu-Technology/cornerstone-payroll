@@ -6,6 +6,10 @@ class CompanyPaySchedule < ApplicationRecord
   PAY_DATE_RULES = %w[manual days_after_period_end semimonthly_15th_and_month_end].freeze
   SOURCES = %w[operator_confirmed production_inferred legacy_system_default].freeze
   CONFIRMATION_STATUSES = %w[confirmed needs_confirmation].freeze
+  MAX_PAY_DATE_OFFSET_DAYS = 7
+  MIN_AIRE_PAY_DATE_OFFSET_DAYS = 2
+  AIRE_PAY_DATE_OFFSET_ERROR = "AIRE needs payday at least two days after period end to allow an overnight time-tracking lock before payday."
+  MAX_EXCEPTION_OFFSET_DAYS = 31
   PAYROLL_CUTOFF_DAYS_BEFORE = 7
   TIME_TRACKING_CUTOFF_RULES = %w[before_pay_date after_previous_regular_payday].freeze
 
@@ -23,7 +27,7 @@ class CompanyPaySchedule < ApplicationRecord
   validates :notes, presence: true, length: { minimum: 5 }, if: :confirmed?
   validates :period_start_weekday, inclusion: { in: 0..6 }, allow_nil: true
   validates :pay_date_offset_days,
-            numericality: { only_integer: true, greater_than_or_equal_to: 0, less_than_or_equal_to: 31 },
+            numericality: { only_integer: true, greater_than_or_equal_to: 0, less_than_or_equal_to: MAX_EXCEPTION_OFFSET_DAYS },
             allow_nil: true
   validates :payroll_cutoff_days_before,
             inclusion: { in: [ PAYROLL_CUTOFF_DAYS_BEFORE ] }
@@ -36,6 +40,8 @@ class CompanyPaySchedule < ApplicationRecord
   validate :automatic_period_rule_has_weekday
   validate :biweekly_rule_has_aligned_anchor
   validate :automatic_pay_date_rule_has_offset
+  validate :aire_pay_date_offset_is_supported
+  validate :new_pay_date_configuration_is_supported
   validate :fixed_semimonthly_paydays_require_semimonthly_periods
 
   scope :effective_on, ->(date) {
@@ -65,7 +71,44 @@ class CompanyPaySchedule < ApplicationRecord
     period_end.day == 15 ? period_end.end_of_month : period_end.next_month.change(day: 15)
   end
 
+  def payday_exception?
+    pay_date_rule == "days_after_period_end" && pay_date_offset_days.to_i > MAX_PAY_DATE_OFFSET_DAYS
+  end
+
+  def payday_exception_expired_for?(period_end)
+    payday_exception? && payday_exception_reason.present? && payday_exception_ends_on.present? &&
+      period_end > payday_exception_ends_on
+  end
+
   private
+
+  def aire_pay_date_offset_is_supported
+    return unless pay_date_rule == "days_after_period_end" && pay_date_offset_days &&
+      pay_date_offset_days < MIN_AIRE_PAY_DATE_OFFSET_DAYS
+    return unless new_record? || will_save_change_to_pay_date_rule? || will_save_change_to_pay_date_offset_days? || will_save_change_to_company_id?
+    return unless company && company.time_tracking_sources.active.exists?(source_type: "aire_services")
+
+    errors.add(:pay_date_offset_days, AIRE_PAY_DATE_OFFSET_ERROR)
+  end
+
+  def new_pay_date_configuration_is_supported
+    if pay_date_rule == "semimonthly_15th_and_month_end" && (new_record? || will_save_change_to_pay_date_rule?)
+      errors.add(:pay_date_rule, "cannot use the legacy 15th/month-end preset. Choose a different pay-date rule.")
+    end
+    return unless pay_date_offset_days.to_i > MAX_PAY_DATE_OFFSET_DAYS
+    return unless new_record? || will_save_change_to_pay_date_rule? || will_save_change_to_pay_date_offset_days?
+
+    unless payday_exception? && confirmed? && confirmed_by&.super_admin?
+      errors.add(:pay_date_offset_days, "must be at most #{MAX_PAY_DATE_OFFSET_DAYS} days after period end unless approved by a super admin")
+      return
+    end
+
+    errors.add(:payday_exception_reason, "is required for paydays more than 7 days after period end") if payday_exception_reason.blank?
+    errors.add(:payday_exception_reason, "must be 1,000 characters or fewer") if payday_exception_reason.to_s.length > 1_000
+    if payday_exception_ends_on && effective_on && payday_exception_ends_on < effective_on
+      errors.add(:payday_exception_ends_on, "must be on or after the effective date")
+    end
+  end
 
   def fixed_semimonthly_paydays_require_semimonthly_periods
     return unless pay_date_rule == "semimonthly_15th_and_month_end"

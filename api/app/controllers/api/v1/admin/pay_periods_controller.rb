@@ -20,13 +20,13 @@ module Api
                       :create_correction_run, :refresh_setup, :generate_fit_check,
                       :corrective_paychecks, :adopt_confirmed_workweek, :connect_corrected_hours
         before_action :set_pay_period, only: [
-          :show, :update, :destroy, :run_payroll, :adopt_confirmed_workweek, :approve, :unapprove, :commit,
+          :show, :review_wage_warning, :update, :destroy, :run_payroll, :adopt_confirmed_workweek, :approve, :unapprove, :commit,
           :promoted_payment_preview, :prepare_promoted_payment,
           :correct_pay_date, :void, :create_correction_run, :reopen_unpaid, :refresh_setup, :correction_preflight, :correction_history, :generate_fit_check, :complete_rollback_review,
           :corrective_paycheck_preview, :corrective_paychecks, :supplemental_pay_periods,
           :comparison, :payroll_field_inputs, :client_review, :record_client_approval, :override_client_approval, :corrected_hours, :connect_corrected_hours
         ]
-        around_action :with_financial_pay_period_lock, only: [ :update, :destroy, :run_payroll, :refresh_setup, :generate_fit_check ]
+        around_action :with_financial_pay_period_lock, only: [ :review_wage_warning, :update, :destroy, :run_payroll, :refresh_setup, :generate_fit_check ]
 
         # GET /api/v1/admin/pay_periods
         def index
@@ -60,6 +60,30 @@ module Api
           render json: {
             pay_period: pay_period_json(@pay_period, include_items: true)
           }
+        end
+
+        def review_wage_warning
+          reason = params[:reason].is_a?(String) ? params[:reason].strip : ""
+          unless reason.present? && reason.length <= 1_000
+            return render json: { error: "Enter a review reason of 1 to 1,000 characters." }, status: :unprocessable_entity
+          end
+
+          warnings = wage_warnings_for(@pay_period)
+          warning = warnings.find { |entry| entry.fetch(:key) == params[:warning_key] }
+          unless warning
+            return render json: { error: "This warning has changed. Reload payroll and review the current warning." }, status: :conflict
+          end
+
+          unless warning[:review]
+            log = AuditLog.record!(
+              user: current_user, company_id: @pay_period.company_id,
+              action: PayrollWageWarnings::REVIEW_ACTION, record_type: "pay_periods", record_id: @pay_period.id,
+              metadata: { warning_key: warning.fetch(:key), warning_code: warning.fetch(:code), reason: reason }
+            )
+            warnings = PayrollWageWarnings.new(@pay_period).warnings(audit_logs: [ *pay_period_audit_logs(@pay_period), log ])
+          end
+
+          render json: { wage_warnings: warnings }
         end
 
         def corrected_hours
@@ -580,11 +604,12 @@ module Api
               # Calculate payroll
               PayrollItem.transaction(requires_new: true) do
                 unless @preserve_entered_pay_rates || payroll_item.timekeeping_source == "correction_reference"
+                  PayrollWageRateInput.prepare_for_recalculation!(payroll_item, @pay_period)
                   PayrollTimeAllocationService.call!(payroll_item: payroll_item)
                 end
                 payroll_item.calculate!(
                   annual_fica_context: annual_fica_contexts.fetch(employee.id),
-                  preserve_entered_pay_rates: @preserve_entered_pay_rates == true
+                  preserve_entered_pay_rates: @preserve_entered_pay_rates == true || preserve_correction_rate
                 )
                 case PayrollItemActivity.classify(payroll_item)
                 when :verified_empty
@@ -1036,6 +1061,19 @@ module Api
 
         # POST /api/v1/admin/pay_periods/:id/generate_fit_check
         def generate_fit_check
+          Company.transaction do
+            Company.lock.find(@pay_period.company_id)
+            @pay_period.lock!
+            generate_locked_fit_check
+          end
+        rescue PayrollLiabilityCheckAllocationService::Error, PayrollLiabilityPostingService::Error => e
+          render json: { error: "FIT payment could not be connected to payroll liabilities: #{e.message}" },
+                 status: :unprocessable_entity
+        end
+
+        private
+
+        def generate_locked_fit_check
           if @pay_period.voided?
             return render json: { error: "Cannot generate a FIT check for a voided payroll" }, status: :unprocessable_entity
           end
@@ -1052,6 +1090,10 @@ module Api
           }
 
           existing = NonEmployeeCheck.find_by(fit_query)
+          if (proof = RemittanceSettlements::FitCheckStatus.for(@pay_period, automatic_check_exists: existing.present?))
+            return render json: proof, status: proof.key?(:error) ? :unprocessable_entity : :ok
+          end
+
           if existing
             PayrollLiabilityFitPaymentConnector.connect!(
               non_employee_check: existing,
@@ -1083,12 +1125,7 @@ module Api
           else
             render json: { error: "No FIT withholding to create a check for (total is $0)" }, status: :unprocessable_entity
           end
-        rescue PayrollLiabilityCheckAllocationService::Error, PayrollLiabilityPostingService::Error => e
-          render json: { error: "FIT payment could not be connected to payroll liabilities: #{e.message}" },
-                 status: :unprocessable_entity
         end
-
-        private
 
         # Both full-run calculation paths use this decision under the financial
         # lock. Refresh must check before invalidating approval or changing scope.
@@ -1251,7 +1288,7 @@ module Api
           total_fit = w2_items.sum(&:total_income_tax_withheld)
           return if total_fit <= 0
 
-          NonEmployeeCheck.transaction do
+          NonEmployeeCheck.transaction(requires_new: true) do
             check = NonEmployeeCheck.create!(
               pay_period: @pay_period,
               company_id: @pay_period.company_id,
@@ -1439,6 +1476,10 @@ module Api
             subject_id: rollback_ids, action: %w[void_pay_period reopen_unpaid])
         end
 
+        def wage_warnings_for(pay_period)
+          PayrollWageWarnings.new(pay_period).warnings(audit_logs: pay_period_audit_logs(pay_period))
+        end
+
         def pay_period_json(pay_period, include_items: false, list: false)
           agg = pay_period_aggregates(pay_period)
           lifecycle = pay_period_lifecycle_summary(pay_period)
@@ -1591,18 +1632,38 @@ module Api
             end
           end
 
+          json[:wage_warnings] = nil
           if include_items
             print_activity = PayrollPaymentMethodEligibility.print_activity_for_period(pay_period)
-            items = pay_period.payroll_items.reportable.includes(
+            # The detail read already has the item and disposition rows. Reuse
+            # them for both the reportable rows and the advisory warning checks.
+            all_items = pay_period.payroll_items.to_a
+            items = if action_name == "show"
+              all_items.reject(&:legacy_disposition)
+            else
+              pay_period.payroll_items.reportable.to_a
+            end
+            ActiveRecord::Associations::Preloader.new(records: all_items + items, associations: { employee: :department }).call
+            ActiveRecord::Associations::Preloader.new(records: items, associations: [
               :check_events, :check_reconciliation_events, :payroll_item_field_entries,
               :payroll_item_earnings, :payroll_item_deductions, :direct_deposit_payment_confirmation,
-              :financial_correction_origin_item, :correction_for_payroll_item,
-              :time_tracking_entry_allocations, employee: :department
-            ).to_a
+              :financial_correction_origin_item, :correction_for_payroll_item, :time_tracking_entry_allocations
+            ]).call
+            if pay_period.status.in?(%w[draft calculated approved])
+              ActiveRecord::Associations::Preloader.new(
+                records: items.filter_map(&:employee),
+                associations: %i[employee_compensation_changes employee_wage_rates employee_wage_rate_versions]
+              ).call
+            end
+            json[:wage_warnings] = wage_warnings_for(pay_period)
             payment_lookup = PayrollPaymentEligibilityLookup.new(items)
             statement_ytd.prime(items)
             json[:payroll_items] = items.map do |item|
-              payroll_item_json(item, print_activity: print_activity, payment_lookup: payment_lookup)
+              payroll_item_json(item, pay_period: pay_period, print_activity: print_activity, payment_lookup: payment_lookup)
+            end
+            json[:pay_changes_after_period] = json[:payroll_items].filter_map do |item|
+              change = item.dig(:pay_rate_explanation, :next_change)
+              change&.merge(employee_id: item[:employee_id], employee_name: item[:employee_name])
             end
             json[:default_employee_ids] = PayPeriodDefaultRoster.new(pay_period).employee_ids(excluded_employee_ids: json[:excluded_employee_ids])
             # Shown before Approve so a new hire's missing documents aren't a surprise.
@@ -1612,6 +1673,8 @@ module Api
             else
               []
             end
+          elsif !list
+            json[:wage_warnings] = wage_warnings_for(pay_period)
           end
 
           json
@@ -1636,7 +1699,7 @@ module Api
           user
         end
 
-        def payroll_item_json(item, print_activity: nil, payment_lookup: nil)
+        def payroll_item_json(item, pay_period:, print_activity: nil, payment_lookup: nil)
           {
             id: item.id,
             payroll_included: item.payroll_included?,
@@ -1647,6 +1710,7 @@ module Api
             employment_type: item.employment_type,
             contractor_pay_type: item.employee&.contractor_pay_type,
             pay_rate: item.pay_rate,
+            pay_rate_explanation: PayrollCompensationImpact.explanation(item, period: pay_period),
             salary_override: item.salary_override,
             period_pay_evidence: item.custom_columns_data.to_h["period_pay_evidence"],
             non_taxable_pay: item.non_taxable_pay,
@@ -1857,10 +1921,15 @@ module Api
 
         # Open payroll pays the rate in effect on the pay period end date (M3-4).
         def sync_pay_rate_from_employee(payroll_item, employee)
-          return if payroll_item.timekeeping_source == "correction_reference"
-          if employee.payroll_compensation_on(@pay_period.end_date).hourly_pay_basis? && payroll_item.wage_rate_hours.present?
-            PayrollWageRateInput.reprice_saved!(payroll_item)
-            return
+          return unless PayrollCompensationImpact.applies_to?(payroll_item)
+
+          if employee.payroll_compensation_on(@pay_period.end_date).hourly_pay_basis?
+            if payroll_item.wage_rate_hours.present?
+              PayrollWageRateInput.reprice_saved!(payroll_item)
+              return
+            end
+          else
+            payroll_item.clear_wage_rate_hours!
           end
 
           payroll_item.pay_rate = employee.default_payroll_rate_on(@pay_period.end_date)

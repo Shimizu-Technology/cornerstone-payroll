@@ -137,14 +137,149 @@ class W2GuAggregator
     ))
   end
 
+  def loaded_live_items
+    @loaded_live_items ||= live_items.includes(:employee, :pay_period,
+      { payroll_item_field_entries: :payroll_field_definition }, payroll_item_deductions: :deduction_type).to_a
+  end
+
+  def live_items_by_employee
+    @live_items_by_employee ||= loaded_live_items.group_by(&:employee_id)
+  end
+
   def year_end_wages
-    @year_end_wages ||= live_items.includes(:employee, :pay_period,
-      { payroll_item_field_entries: :payroll_field_definition }, payroll_item_deductions: :deduction_type)
-      .each_with_object({}) do |item, totals|
-        values = W2GuTaxableWages.for_item(item)
-        employee_totals = totals[item.employee_id] ||= Hash.new(0.to_d)
-        values.each { |key, value| employee_totals[key] += value }
-      end
+    @year_end_wages ||= loaded_live_items.each_with_object({}) do |item, totals|
+      values = W2GuTaxableWages.for_item(item)
+      employee_totals = totals[item.employee_id] ||= Hash.new(0.to_d)
+      values.each { |key, value| employee_totals[key] += value }
+    end
+  end
+
+  def box12_classifications
+    @box12_classifications ||= year >= 2026 ? YearEndBox12Classification.for_company_year(company.id, year).to_a : []
+  end
+
+  def native_classifications_by_item_id
+    @native_classifications_by_item_id ||= box12_classifications
+      .select { |entry| entry.source_scope == "payroll_item" }
+      .index_by(&:payroll_item_id)
+  end
+
+  def balance_classifications_by_balance_id
+    @balance_classifications_by_balance_id ||= box12_classifications
+      .select { |entry| entry.source_scope == "historical_balance" }
+      .index_by(&:historical_employee_ytd_balance_id)
+  end
+
+  def paycheck_classifications_by_check_id
+    @paycheck_classifications_by_check_id ||= box12_classifications
+      .select { |entry| entry.source_scope == "historical_paycheck" }
+      .index_by(&:historical_paycheck_id)
+  end
+
+  def bridge_batch_ids
+    @bridge_batch_ids ||= if historical_balances.empty?
+      {}
+    else
+      HistoricalYtdBridge.where(id: historical_balances.map(&:historical_ytd_bridge_id).uniq)
+        .pluck(:id, :historical_import_batch_id).to_h
+    end
+  end
+
+  def historical_paychecks_by_employee_batch
+    @historical_paychecks_by_employee_batch ||= if year < 2026 || !include_historical || bridge_batch_ids.empty?
+      {}
+    else
+      HistoricalPaycheck.includes(:historical_pay_period).where(
+        company_id: company.id,
+        historical_import_batch_id: bridge_batch_ids.values.uniq,
+        employee_id: historical_balances_by_employee.keys,
+        pay_date: year_range
+      ).order(:pay_date, :id).to_a.group_by { |check| [ check.employee_id, check.historical_import_batch_id ] }
+    end
+  end
+
+  def historical_adjustments_by_employee_batch
+    @historical_adjustments_by_employee_batch ||= if year < 2026 || !include_historical || bridge_batch_ids.empty?
+      {}
+    else
+      HistoricalPaycheckAdjustment
+        .joins(:historical_paycheck)
+        .where(
+          company_id: company.id,
+          effective_pay_date: year_range,
+          historical_paychecks: {
+            historical_import_batch_id: bridge_batch_ids.values.uniq,
+            employee_id: historical_balances_by_employee.keys
+          }
+        )
+        .select(
+          "historical_paycheck_adjustments.*",
+          "historical_paychecks.employee_id AS ledger_employee_id",
+          "historical_paychecks.historical_import_batch_id AS ledger_batch_id"
+        )
+        .chronological
+        .to_a
+        .group_by { |adj| [ adj.ledger_employee_id, adj.ledger_batch_id ] }
+    end
+  end
+
+  # Precedence for 2026+ Box 12 TP (cash tips) and TT (qualified overtime):
+  # 1. Native original + corrective supplemental items are reconciled as one
+  #    correction lineage (never double-counted when baselines differ).
+  # 2. Fresh reviewed classifications fill missing native fields (preserving NULL vs reviewed 0.00).
+  # 3. Missing native cash_tips_reported falls back to reported_tips ONLY as an unresolved preview value.
+  # 4. Historical applied bridges use one shared coverage evaluator requiring complete
+  #    coverage of the effective ledger (raw checks + signed adjustments + opening amounts).
+  def resolve_box12_for(employee, historical)
+    cash_tips_total = 0.to_d
+    qualified_overtime_total = 0.to_d
+    missing_tip_classification = false
+    missing_qualified_overtime = false
+    unresolved_tip_preview = false
+    tip_wage_misclassification = false
+    tipped_work_ranges = []
+
+    lineages = YearEnd::Box12Classifications::NativeLineage.group_and_evaluate(
+      items: live_items_by_employee.fetch(employee.id, []),
+      classifications_by_item_id: native_classifications_by_item_id
+    )
+    lineages.each do |lineage|
+      cash_tips_total += lineage.effective_tp
+      qualified_overtime_total += lineage.effective_tt
+      missing_tip_classification ||= lineage.missing_tip_classification
+      missing_qualified_overtime ||= lineage.missing_qualified_overtime
+      unresolved_tip_preview ||= lineage.uses_unresolved_tip_fallback
+      tip_wage_misclassification ||= lineage.tip_wage_misclassification
+      tipped_work_ranges.concat(lineage.tipped_work_ranges)
+    end
+
+    historical.each do |balance|
+      batch_id = bridge_batch_ids[balance.historical_ytd_bridge_id]
+      coverage = YearEnd::Box12Classifications::HistoricalCoverage.evaluate(
+        balance: balance,
+        batch_id: batch_id,
+        checks: historical_paychecks_by_employee_batch.fetch([ employee.id, batch_id ], []),
+        adjustments: historical_adjustments_by_employee_batch.fetch([ employee.id, batch_id ], []),
+        balance_classification: balance_classifications_by_balance_id[balance.id],
+        paycheck_classifications_by_check_id: paycheck_classifications_by_check_id
+      )
+      cash_tips_total += coverage.effective_tp
+      qualified_overtime_total += coverage.effective_tt
+      missing_tip_classification ||= coverage.missing_tip_classification
+      missing_qualified_overtime ||= coverage.missing_qualified_overtime
+      tip_wage_misclassification ||= coverage.tip_wage_misclassification
+      tipped_work_ranges.concat(coverage.tipped_work_ranges)
+    end
+
+    {
+      cash_tips_total: cash_tips_total.round(2),
+      qualified_overtime_total: qualified_overtime_total.round(2),
+      missing_tip_classification: missing_tip_classification,
+      missing_qualified_overtime: missing_qualified_overtime,
+      unresolved_tip_preview: unresolved_tip_preview,
+      tip_wage_misclassification: tip_wage_misclassification,
+      tipped_work_ranges: tipped_work_ranges
+    }
   end
 
   def aggregated_retirement
@@ -182,8 +317,9 @@ class W2GuAggregator
     ss_wages_base = wage_values[rebuild_ss ? :uncapped_ss_wages : :ss_wages].to_d + historical_sum(historical, :social_security_taxable_wages)
     ss_tips_base = wage_values[rebuild_ss ? :uncapped_ss_tips : :ss_tips].to_d + historical_sum(historical, :social_security_taxable_tips)
     medicare_wages_base = year_end_wages.dig(employee.id, :medicare).to_d + historical_sum(historical, :medicare_taxable_wages)
-    cash_tips_total = sums&.cash_tips_total.to_d
-    qualified_overtime_total = sums&.qualified_overtime_total.to_d
+    box12_resolution = resolve_box12_for(employee, historical)
+    cash_tips_total = box12_resolution[:cash_tips_total]
+    qualified_overtime_total = box12_resolution[:qualified_overtime_total]
 
     if reported_tips > gross_pay
       Rails.logger.warn(
@@ -208,7 +344,12 @@ class W2GuAggregator
 
     # Box 12: Coded entries for retirement contributions
     box12 = build_box12(retirement_total, roth_retirement_total, cash_tips_total, qualified_overtime_total)
-    tipped_occupation_codes = tipped_occupation_codes_for(employee)
+    box14b_resolution = resolve_box14b_for(
+      employee,
+      tipped_work_ranges: box12_resolution[:tipped_work_ranges],
+      has_tips: cash_tips_total.positive? || box12_resolution[:missing_tip_classification]
+    )
+    tipped_occupation_codes = box14b_resolution[:codes]
 
     # Box 13: Checkboxes
     has_retirement_plan = retirement_total.positive? || roth_retirement_total.positive? ||
@@ -234,6 +375,7 @@ class W2GuAggregator
       box12: box12,
       box14b_tipped_occupation_codes: self.class.box14b_codes(tipped_occupation_codes),
       excess_box14b_tipped_occupation_codes: tipped_occupation_codes.length > 2,
+      missing_box14b_occupation_code: box14b_resolution[:missing],
 
       # Box 13: Checkboxes
       box13_retirement_plan: has_retirement_plan,
@@ -252,8 +394,10 @@ class W2GuAggregator
       missing_committed_tax_bases: sums&.missing_tax_base_count.to_i.positive?,
       inconsistent_fit_taxable_wages: year_end_wages.dig(employee.id, :inconsistent_fit_count).to_i.positive?,
       fica_withheld_on_section_125: year_end_wages.dig(employee.id, :fica_on_benefits_count).to_i.positive?,
-      missing_tip_classification: sums&.missing_tip_classification_count.to_i.positive? || historical.any? { |balance| balance.reported_tips.nonzero? },
-      missing_qualified_overtime: sums&.missing_qualified_overtime_count.to_i.positive? || historical_overtime?(historical),
+      missing_tip_classification: box12_resolution[:missing_tip_classification],
+      missing_qualified_overtime: box12_resolution[:missing_qualified_overtime],
+      unresolved_tip_preview: box12_resolution[:unresolved_tip_preview],
+      tip_wage_misclassification: box12_resolution[:tip_wage_misclassification],
       negative_box12_tp: cash_tips_total.negative?,
       negative_box12_tt: qualified_overtime_total.negative?,
 
@@ -274,6 +418,46 @@ class W2GuAggregator
       entries << { code: "TT", description: "Qualified overtime compensation", amount: qualified_overtime_total.round(2) } if qualified_overtime_total.positive?
     end
     entries
+  end
+
+  def resolve_box14b_for(employee, tipped_work_ranges:, has_tips:)
+    return { codes: [], missing: false } if year < 2026
+    return { codes: self.class.tipped_occupation_codes(employee, year), missing: false } if tipped_work_ranges.empty? && !has_tips
+
+    ranges = tipped_work_ranges.presence || [ year_range ]
+    occupations = employee.employee_tipped_occupations.to_a
+    codes = []
+    uncovered = false
+
+    ranges.each do |range|
+      matching = occupations.select do |occupation|
+        occupation.effective_from <= range.end && (occupation.effective_to.nil? || occupation.effective_to >= range.begin)
+      end
+      codes.concat(matching.map(&:occupation_code))
+      uncovered = true unless self.class.range_covered_by_occupations?(matching, range)
+    end
+
+    unique_codes = codes.uniq.sort
+    {
+      codes: unique_codes,
+      missing: uncovered || unique_codes.empty?
+    }
+  end
+
+  def self.range_covered_by_occupations?(occupations, range)
+    intervals = Array(occupations)
+      .select { |occupation| occupation.effective_from <= range.end && (occupation.effective_to.nil? || occupation.effective_to >= range.begin) }
+      .map { |occupation| [ [ occupation.effective_from, range.begin ].max, [ occupation.effective_to || range.end, range.end ].min ] }
+      .sort_by(&:first)
+    return false if intervals.empty? || intervals.first[0] > range.begin
+
+    covered_through = intervals.first[1]
+    intervals.drop(1).each do |start_date, end_date|
+      return false if start_date > covered_through + 1.day
+
+      covered_through = [ covered_through, end_date ].max
+    end
+    covered_through >= range.end
   end
 
   def tipped_occupation_codes_for(employee)
@@ -335,6 +519,11 @@ class W2GuAggregator
       missing_qualified_overtime = rows.count { |r| r[:missing_qualified_overtime] }
       issues << "#{missing_qualified_overtime} employee(s) have overtime without stored qualified-overtime compensation" if missing_qualified_overtime.positive?
 
+      tip_wage_misclassified = rows.count { |r| r[:tip_wage_misclassification] }
+      if tip_wage_misclassified.positive?
+        issues << "#{tip_wage_misclassified} employee(s) have amounts booked as tips (Box 7) that were reviewed as mandatory service charges or non-tip wages; wage vs tip correction needed before filing"
+      end
+
       negative_tp = rows.count { |row| row[:negative_box12_tp] }
       issues << "#{negative_tp} employee(s) have negative annual cash tips; Box 12 TP is blocked pending correction review" if negative_tp.positive?
 
@@ -342,7 +531,8 @@ class W2GuAggregator
       issues << "#{negative_tt} employee(s) have negative annual qualified overtime; Box 12 TT is blocked pending correction review" if negative_tt.positive?
 
       missing_occupation_codes = rows.count do |row|
-        row[:reported_tips_total].to_d.positive? && row[:box14b_tipped_occupation_codes].blank?
+        has_tp = Array(row[:box12]).any? { |entry| entry[:code] == "TP" && entry[:amount].to_d.positive? }
+        row[:missing_box14b_occupation_code] || ((row[:reported_tips_total].to_d.positive? || has_tp) && row[:box14b_tipped_occupation_codes].blank?)
       end
       issues << "#{missing_occupation_codes} tipped employee(s) missing Treasury tipped occupation code" if missing_occupation_codes.positive?
 
@@ -408,11 +598,7 @@ class W2GuAggregator
   end
 
   def historical_overtime?(balances)
-    balances.any? do |balance|
-      balance.source_breakdown.to_h.fetch("earnings_breakdown", {}).any? do |label, amount|
-        label.to_s.match?(/overtime/i) && (BigDecimal(amount.to_s, exception: false) || 0.to_d).nonzero?
-      end
-    end
+    balances.any? { |balance| YearEnd::Box12SourceEvidence.historical_balance_overtime?(balance) }
   end
 
   def source_summary

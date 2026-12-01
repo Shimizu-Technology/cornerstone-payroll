@@ -102,6 +102,7 @@ RSpec.describe "Lifecycle PR 3: Client-managed employee lifecycle API & no-self-
       get "/api/v1/client/employees/#{employee.id}"
       expect(response).to have_http_status(:ok)
       expect(response.parsed_body.fetch("data")).not_to have_key("lifecycle_edit_context")
+      expect(response.parsed_body.fetch("data")).not_to have_key("compensation_effective_dates")
       expect(response.parsed_body.fetch("data")).not_to have_key("current_w4_election")
     end
 
@@ -135,6 +136,16 @@ RSpec.describe "Lifecycle PR 3: Client-managed employee lifecycle API & no-self-
       expect(response).to have_http_status(:ok)
       expect(response.parsed_body.fetch("data")).to have_key("readiness")
       expect(response.parsed_body.fetch("data")).not_to have_key("lifecycle_edit_context")
+      expect(response.parsed_body.fetch("data")).not_to have_key("compensation_effective_dates")
+    end
+
+    it "omits compensation timing for a manager viewing their own record" do
+      unlock_and_enable_client_managed!
+      employee = create(:employee, :hourly, company: company, email: client_manager.email)
+      get "/api/v1/client/employees/#{employee.id}"
+      expect(response).to have_http_status(:ok)
+      expect(response.parsed_body.dig("data", "lifecycle_edit_context", "own_record")).to be(true)
+      expect(response.parsed_body.fetch("data")).not_to have_key("compensation_effective_dates")
     end
 
     it "serializes the currently effective W-4 profile without internal evidence or a future election" do
@@ -1422,6 +1433,66 @@ RSpec.describe "Lifecycle PR 3: Client-managed employee lifecycle API & no-self-
         "compensation_effective_on" => [ "Payroll is already approved or finalized through 2026-11-14. Choose 2026-11-15 or later." ]
       )
       expect(worker.reload.pay_rate).to eq(20)
+    end
+
+    it "warns about an earlier calculation and preserves the primary wage rate on the chosen earlier date" do
+      travel_to(Time.iso8601("2026-11-30T18:22:00+10:00")) do
+        worker = create(:employee, :hourly, company: company, pay_rate: 9.25)
+        hourly = worker.employee_wage_rates.create!(label: "Hourly", rate: 9.25, is_primary: true)
+        other = worker.employee_wage_rates.create!(label: "Other duties", rate: 10.25)
+        EmployeeCompensationChangeService.new(employee: worker, actor: staff_manager, source: "staff",
+          effective_on: "2026-11-30", wage_rate_edits: [ { id: hourly.id, is_primary: false }, { id: other.id, is_primary: true } ]).call!
+        period = create(:pay_period, :calculated, company: company, start_date: Date.new(2026, 11, 16),
+          end_date: Date.new(2026, 11, 29), pay_date: Date.new(2026, 12, 3))
+        item = create(:payroll_item, company: company, pay_period: period, employee: worker, pay_rate: 9.25)
+        url = "/api/v1/client/employees/#{worker.id}"
+
+        get url
+        dates = response.parsed_body.dig("data", "compensation_effective_dates")
+        expect(dates.fetch("open_payrolls")).to be_empty
+        warning = dates.fetch("open_payroll_warnings").sole
+        expect(warning).to match(
+          "id" => nil, "status" => "open payroll", "start_date" => "2026-11-16", "end_date" => "2026-11-29",
+          "effective_on" => "2026-11-16", "pay_date" => "2026-12-03", "acknowledgement_key" => match(/\A[0-9a-f]{64}\z/)
+        )
+        expect(dates.fetch("next_payroll")).to eq(warning)
+        rates = [ { id: other.id, label: other.label, rate: 10.25 }, { id: hourly.id, label: hourly.label, rate: 10.25 } ]
+        patch url, params: { employee: { wage_rates: rates, compensation_effective_on: "2026-11-30",
+          compensation_acknowledged_payroll_ids: [] } }, as: :json
+
+        expect(response).to have_http_status(:conflict), response.body
+        expect(response.parsed_body).to include("code" => "payroll_timing_confirmation_required")
+        expect(response.parsed_body.fetch("effective_dates")).to eq(dates)
+        expect(hourly.reload.rate).to eq(9.25)
+        expect(PayrollCompensationImpact.recalculation_required?(item.reload)).to be(false)
+
+        patch url, params: { employee: { wage_rates: rates, compensation_effective_on: "2026-11-16",
+          compensation_acknowledged_payroll_ids: [] } }, as: :json
+        expect(response).to have_http_status(:ok), response.body
+        expect(worker.reload.primary_wage_rate_on(period.end_date)).to have_attributes(id: hourly.id, rate: 10.25)
+        expect(worker.primary_wage_rate_on(PayrollBusinessClock.today).id).to eq(other.id)
+        expect(PayrollCompensationImpact.recalculation_required?(item.reload)).to be(true)
+      end
+    end
+
+    it "lets a client acknowledge a generic warning using its opaque key" do
+      travel_to(Time.iso8601("2026-11-30T18:22:00+10:00")) do
+        worker = create(:employee, :hourly, company: company, pay_rate: 9.25)
+        period = create(:pay_period, :calculated, company: company, start_date: Date.new(2026, 11, 16),
+          end_date: Date.new(2026, 11, 29), pay_date: Date.new(2026, 12, 3))
+        item = create(:payroll_item, company: company, pay_period: period, employee: worker, pay_rate: 9.25)
+        url = "/api/v1/client/employees/#{worker.id}"
+        attrs = { pay_rate: 10.25, compensation_effective_on: "2026-11-30" }
+
+        patch url, params: { employee: attrs.merge(compensation_acknowledged_payroll_ids: [ period.id ]) }, as: :json
+        expect(response).to have_http_status(:conflict), response.body
+        warning = response.parsed_body.dig("effective_dates", "open_payroll_warnings").sole
+        patch url, params: { employee: attrs.merge(compensation_acknowledged_payroll_ids: [ warning.fetch("acknowledgement_key") ]) }, as: :json
+        expect(response).to have_http_status(:ok), response.body
+        expect(worker.reload.pay_rate).to eq(10.25)
+        expect(item.reload.pay_rate).to eq(9.25)
+        expect(PayrollCompensationImpact.recalculation_required?(item)).to be(false)
+      end
     end
 
     it "refuses client payment-method edit when a legacy approved run has payment_delivery_method=NULL instead of silently unapproving it" do

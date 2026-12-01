@@ -13,7 +13,7 @@ RSpec.shared_context "aire cutoff change fixture" do
     create(:time_tracking_source, company: company, source_type: "aire_services", cutoff_enforcement_starts_on: Date.new(2026, 10, 1))
   end
   let!(:schedule) do
-    CompanyPaySchedule.create!(
+    persist_legacy_configuration(CompanyPaySchedule,
       company: company, frequency: "semimonthly", period_rule: "semimonthly",
       pay_date_rule: "semimonthly_15th_and_month_end", time_tracking_cutoff_rule: "after_previous_regular_payday",
       time_tracking_cutoff_days: 7, payroll_cutoff_at_minutes: 1020, timezone: "Pacific/Guam",

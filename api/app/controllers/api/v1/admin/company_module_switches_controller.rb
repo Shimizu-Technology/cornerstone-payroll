@@ -1,0 +1,163 @@
+# frozen_string_literal: true
+
+module Api
+  module V1
+    module Admin
+      class CompanyModuleSwitchesController < BaseController
+        skip_before_action :enforce_high_impact_role_policy!
+        before_action :load_module_company!
+        before_action :enforce_high_impact_role_policy!
+
+        def show
+          if params.key?(:catch_up_from)
+            return head :no_content if @module_company.practice_copy?
+
+            date = HrTaskSources.preview_date(params[:catch_up_from])
+            key = params[:key] || HrTaskSources::KEY
+            unless hr_catch_up_keys.include?(key)
+              raise ModuleSwitch::Invalid, "This module does not support HR catch-up"
+            end
+
+            return render json: HrTaskSources.preview(@module_company.id, date, key: key)
+          end
+
+          render_status
+        rescue ModuleSwitch::Invalid => error
+          render json: { error: error.message }, status: :unprocessable_entity
+        end
+
+        def update
+          unless [ true, false ].include?(params[:on]) && params.key?(:expected_id) &&
+              (params[:expected_id].nil? || params[:expected_id].is_a?(Integer))
+            raise ModuleSwitch::Invalid, "Supply the requested state and the last activation ID"
+          end
+
+          options = { actor: current_user, expected_id: params[:expected_id] }
+          if params[:on]
+            checks = params[:checks]
+            checks = checks.to_unsafe_h if checks.is_a?(ActionController::Parameters)
+            ModuleSwitch.turn_on!(@module_company, params[:key], **options, checks: checks || {}, catch_up_from: params[:catch_up_from])
+          else
+            ModuleSwitch.turn_off!(@module_company, params[:key], **options, reason: params[:reason])
+          end
+          render_status
+        rescue ModuleSwitch::Conflict => error
+          render json: { error: error.message }, status: :conflict
+        rescue ModuleSwitch::Forbidden => error
+          render json: { error: error.message }, status: :forbidden
+        rescue ModuleSwitch::Invalid, ActiveRecord::RecordInvalid => error
+          render json: { error: error.message }, status: :unprocessable_entity
+        end
+
+        private
+
+        # Treat a route or header outside the user's tenant as a missing resource.
+        def require_explicit_company_access
+          return if Current.view_as_grant || current_user.nil?
+
+          requested = request.headers["X-Company-Id"]
+          return if requested.nil?
+
+          @current_company_id = authorized_explicit_company_id(requested)
+          render json: { error: "Company not found" }, status: :not_found unless @current_company_id
+        end
+
+        def rls_company_id
+          requested = params[:company_id].to_s
+          return unless requested.match?(/\A[1-9]\d{0,18}\z/) && requested.to_i <= 2**63 - 1
+          return unless current_user&.can_access_company?(requested.to_i)
+          return if request.headers["X-Company-Id"].present? && current_company_id != requested.to_i
+
+          requested
+        end
+
+        def load_module_company!
+          skip_default_audit_log!
+          response.headers["Cache-Control"] = "private, no-store"
+          @module_company = Company.find_by(id: rls_company_id)
+          unless @module_company
+            return render json: { error: "Company not found" }, status: :not_found
+          end
+
+          return unless @module_company.test_workspace?
+
+          unless TestWorkspaceAccessPolicy.allowed?(
+            user: current_user,
+            company: @module_company,
+            request_method: request.request_method,
+            capability: StaffRolePolicy.capability_for(controller_path: controller_path, action_name: action_name),
+            controller_path: controller_path,
+            action_name: action_name
+          )
+            return render json: { error: @module_company.demo? ? Company::DEMO_ACCESS_DENIED_MESSAGE : "Your test workspace access does not allow this action" }, status: :forbidden
+          end
+
+          return if @module_company.migration_rehearsal_status == "ready"
+
+          render json: {
+            error: "This test workspace is still being prepared. Try again after its verified copy is ready."
+          }, status: :conflict
+        end
+
+        def render_status
+          practice = @module_company.practice_copy?
+          histories = ModuleSwitch::KEYS.index_with do |key|
+            next [] if practice
+
+            CompanyModuleSwitch.where(company: @module_company, key: key).order(id: :desc).limit(5).to_a
+          end
+          people = histories.values.flatten.flat_map { |row| [ row.turned_on_by_id, row.turned_off_by_id ] }.compact.uniq
+          names = User.where(id: people).pluck(:id, :name).to_h
+          missed = practice ? {} : missed_notifications
+
+          render json: {
+            practice_copy: practice,
+            guam_today: PayrollBusinessClock.today.iso8601,
+            modules: histories.map do |key, rows|
+              parent = ModuleSwitch::PARENTS[key]
+              readiness = RemittanceEstimateReadiness.new(company: @module_company).status if !practice && key == RemittanceEstimateReadiness::KEY
+              missed_tasks = HrTaskSources.missed_while_on(@module_company.id, key: key) if !practice && rows.any? && hr_catch_up_keys.include?(key)
+              {
+                key: key, label: ModuleSwitch::LABELS.fetch(key), on: rows.first&.open? == true, latest_id: rows.first&.id,
+                parent_label: ModuleSwitch::LABELS[parent], parent_on: parent.nil? || histories.fetch(parent).first&.open? == true,
+                required_checks: ModuleSwitch::CHECKS.fetch(key, {}),
+                activation_blocker: readiness&.fetch(:activation_blocker) || activation_blocker_for(key, practice: practice),
+                **(readiness ? { remittance_readiness: readiness } : {}),
+                missed_notifications: missed.fetch(key, 0),
+                missed_task_sources: missed_tasks,
+                history: rows.flat_map { |row| changes_for(row, names) }.first(5)
+              }
+            end
+          }
+        end
+
+        def hr_catch_up_keys
+          [ HrTaskSources::KEY, *HrComplianceTasks::KEYS ]
+        end
+
+        def activation_blocker_for(key, practice:)
+          return "PTO handoff requires an effective payroll PTO setting." if key == "hr.pto_handoff"
+          return if practice
+
+          if key == "hr.credentials" && !CompanyCredentialType.where(company_id: @module_company.id, status: "active").exists?
+            ModuleSwitch::CREDENTIALS_BLOCKER
+          end
+        end
+
+        def missed_notifications
+          PortalNotificationDelivery.joins(portal_notification_event: :module_switch)
+            .where(portal_notification_deliveries: { company_id: @module_company.id, skip_reason: "module_switched_off" })
+            .group("company_module_switches.key").count
+        end
+
+        def changes_for(row, names)
+          started = { id: row.id, on: true, at: row.turned_on_at, by: names[row.turned_on_by_id],
+                      checks: row.checks, catch_up_from: row.catch_up_from }
+          return [ started ] if row.open?
+
+          [ { id: row.id, on: false, at: row.turned_off_at, by: names[row.turned_off_by_id], reason: row.off_reason }, started ]
+        end
+      end
+    end
+  end
+end

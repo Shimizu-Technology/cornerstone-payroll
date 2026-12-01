@@ -244,6 +244,138 @@ RSpec.describe "Company RLS", :rls do
   # Step 3 SQL rehearsal. This explicit transaction rolls back the role,
   # fixtures, grants and per-table enforcement before returning the connection.
   context "with Step 3 enforcement applied inside a test transaction only" do
+    it "isolates module activations and prevents a notification from pinning another company's switch", :raises_without_context do
+      pool.with_connection do |connection|
+        connection.transaction do
+          own, foreign, organization_id = TenantScope.as_system(reason: "Create module switch isolation fixtures") do
+            switches = Array.new(2) do
+              company = create(:company)
+              actor = create(:user, company: company)
+              ModuleSwitch.turn_on!(company, "hr.checklists", actor: actor, expected_id: nil)
+            end
+            organization_id = switches.first.company.organization_id
+            setup_step_three(connection, tables: %w[company_module_switches portal_notification_events])
+            [ *switches, organization_id ]
+          end
+
+          expect { CompanyModuleSwitch.count }.to raise_error(TenantScope::MissingContextError)
+          TenantScope.with_company(own.company_id) do
+            expect(CompanyModuleSwitch.pluck(:id)).to eq([ own.id ])
+            expect(CompanyModuleSwitch.find_by(id: foreign.id)).to be_nil
+            expect do
+              CompanyModuleSwitch.transaction(requires_new: true) do
+                CompanyModuleSwitch.insert_all!([ { company_id: foreign.company_id, key: "hr.w4_summary",
+                  turned_on_at: Time.current, turned_on_by_id: own.turned_on_by_id } ])
+              end
+            end.to raise_error(ActiveRecord::StatementInvalid) { |error| expect(error.cause).to be_a(PG::InsufficientPrivilege) }
+            expect do
+              PortalNotificationEvent.transaction(requires_new: true) do
+                PortalNotificationEvent.insert_all!([ { company_id: own.company_id, organization_id: organization_id,
+                  module_switch_id: foreign.id, event_type: "admin_override", category: "admin_override_staff",
+                  dedupe_key: "module-switch-isolation", occurred_at: Time.current, recipient_status: "recipients",
+                  subject_type: "Company", subject_id: own.company_id } ])
+              end
+            end.to raise_error(ActiveRecord::InvalidForeignKey)
+          end
+          raise ActiveRecord::Rollback
+        end
+      end
+    end
+
+    it "isolates HR tasks, history and company options under forced RLS", :raises_without_context do
+      pool.with_connection do |connection|
+        connection.transaction do
+          fixtures = TenantScope.as_system(reason: "Create HR task isolation fixtures") do
+            Array.new(2) do
+              company = create(:company)
+              employee = create(:employee, company: company)
+              actor = create(:user, company: company)
+              switch = ModuleSwitch.turn_on!(company, "hr.checklists", actor: actor, expected_id: nil)
+              task = HrTaskWriter.seed!(employee: employee, task_key: "onboarding_paperwork",
+                module_switch_id: switch.id, source_type: "employee_created", source_id: employee.id)
+              option = CompanyHrTaskOption.create!(company: company, task_key: "property_return", items: [ "Example badge" ])
+              [ task, task.events.sole, option ]
+            end
+          end
+          own, foreign = fixtures
+          TenantScope.as_system(reason: "Enforce HR task isolation fixture policies") do
+            setup_step_three(connection, tables: %w[employee_hr_tasks employee_hr_task_events company_hr_task_options])
+          end
+          fixtures.flatten.map(&:class).uniq.each do |model|
+            expect { model.count }.to raise_error(TenantScope::MissingContextError)
+          end
+          TenantScope.with_company(own.first.company_id) do
+            own.zip(foreign).each do |visible, hidden|
+              expect(visible.class.pluck(:id)).to eq([ visible.id ])
+              expect(visible.class.where(id: hidden.id).update_all(company_id: visible.company_id)).to eq(0)
+              expect do
+                connection.transaction(requires_new: true) do
+                  visible.class.insert_all!([ hidden.attributes.except("id").merge("company_id" => hidden.company_id) ])
+                end
+              end.to raise_error(ActiveRecord::StatementInvalid) { |error| expect(error.cause).to be_a(PG::InsufficientPrivilege) }
+            end
+          end
+          raise ActiveRecord::Rollback
+        end
+      end
+    end
+
+    it "isolates policies, versions, acknowledgments, credential types and credentials under forced RLS", :raises_without_context do
+      pool.with_connection do |connection|
+        connection.transaction do
+          fixtures = TenantScope.as_system(reason: "Create policy and credential isolation fixtures") do
+            Array.new(2) do
+              company = create(:company)
+              employee = create(:employee, company: company)
+              actor = create(:user, company: company)
+              ModuleSwitch.turn_on!(company, "hr.checklists", actor: actor, expected_id: nil)
+              ModuleSwitch.turn_on!(company, "hr.policies", actor: actor, expected_id: nil)
+              cred_type = EmployeeCredentials::Manager.create_type!(
+                company: company, actor: actor, attrs: { name: "Health Certificate" }
+              )
+              ModuleSwitch.turn_on!(company, "hr.credentials", actor: actor, expected_id: nil)
+              policy, version = CompanyPolicies::Manager.create_with_initial_version!(
+                company: company, actor: actor,
+                policy_attrs: { title: "Employee Handbook" },
+                version_attrs: { version_label: "v1", effective_on: Date.new(2026, 11, 1), summary: "Initial", master_copy_location: "Office binder" }
+              )
+              ack = CompanyPolicies::Manager.record_acknowledgment!(
+                employee: employee, actor: actor, version_id: version.id,
+                acknowledged_on: PayrollBusinessClock.today, paper_location: "Folder A"
+              )
+              cred = EmployeeCredentials::Manager.record!(
+                employee: employee, actor: actor,
+                attrs: { company_credential_type_id: cred_type.id, issued_on: Date.new(2026, 1, 1), expires_on: Date.new(2027, 1, 1) }
+              )
+              [ policy, version, ack, cred_type, cred ]
+            end
+          end
+          own, foreign = fixtures
+          TenantScope.as_system(reason: "Enforce policy and credential isolation fixture policies") do
+            setup_step_three(connection, tables: %w[
+              company_policies company_policy_versions policy_acknowledgments
+              company_credential_types employee_credentials
+            ])
+          end
+          fixtures.flatten.map(&:class).uniq.each do |model|
+            expect { model.count }.to raise_error(TenantScope::MissingContextError)
+          end
+          TenantScope.with_company(own.first.company_id) do
+            own.zip(foreign).each do |visible, hidden|
+              expect(visible.class.pluck(:id)).to eq([ visible.id ])
+              expect(visible.class.where(id: hidden.id).update_all(company_id: visible.company_id)).to eq(0)
+              expect do
+                connection.transaction(requires_new: true) do
+                  visible.class.insert_all!([ hidden.attributes.except("id").merge("company_id" => hidden.company_id) ])
+                end
+              end.to raise_error(ActiveRecord::StatementInvalid) { |error| expect(error.cause).to be_a(PG::InsufficientPrivilege) }
+            end
+          end
+          raise ActiveRecord::Rollback
+        end
+      end
+    end
+
     it "filters wrong-company rows and rejects mismatched writes under payroll_app" do
       pool.with_connection do |connection|
         connection.transaction do
@@ -652,6 +784,71 @@ RSpec.describe "Company RLS", :rls do
       end
     end
 
+    it "isolates year-end Box 12 classifications and enforces tenant-safe foreign keys" do
+      pool.with_connection do |connection|
+        connection.transaction do
+          company, other_company = create(:company), create(:company)
+          own, foreign = TenantScope.as_system(reason: "Create Box 12 classification RLS fixtures") do
+            records = [ company, other_company ].map do |owner|
+              worker = create(:employee, company: owner)
+              period = create(:pay_period, :committed, company: owner, start_date: Date.new(2026, 9, 1), end_date: Date.new(2026, 9, 14), pay_date: Date.new(2026, 9, 18))
+              item = create(:payroll_item, company: owner, pay_period: period, employee: worker, gross_pay: 500, reported_tips: 50)
+              reviewer = create(:user, company: owner, organization: owner.organization, role: "accountant")
+              YearEndBox12Classification.create!(
+                company: owner, employee: worker, tax_year: 2026,
+                source_scope: "payroll_item", payroll_item: item,
+                cash_tips_reported: 50.0, classification_method: "pos_tender_reconciliation",
+                evidence_reference: "POS tender summary", reviewed_by: reviewer,
+                reviewed_by_name: reviewer.name, reviewed_by_email: reviewer.email,
+                reviewed_by_role: reviewer.role, reviewed_at: Time.current
+              )
+            end
+            # Cross-company employee reference must be rejected by DB integrity trigger / composite FK.
+            expect do
+              connection.transaction(requires_new: true) do
+                YearEndBox12Classification.insert_all!([ {
+                  company_id: company.id, employee_id: records.last.employee_id, tax_year: 2026,
+                  source_scope: "payroll_item", payroll_item_id: records.first.payroll_item_id,
+                  cash_tips_reported: 10.0, classification_method: "pos_tender_reconciliation",
+                  evidence_reference: "Cross-tenant attempt", source_evidence_digest: "a" * 64,
+                  reviewed_by_name: "Test", reviewed_by_email: "test@example.com", reviewed_by_role: "admin",
+                  reviewed_at: Time.current, created_at: Time.current, updated_at: Time.current
+                } ])
+              end
+            end.to raise_error(ActiveRecord::StatementInvalid)
+            fks = connection.foreign_keys(:year_end_box12_classifications).map(&:name)
+            expect(fks).to include(
+              "fk_year_end_box12_employee_tenant",
+              "fk_year_end_box12_payroll_item_tenant",
+              "fk_year_end_box12_historical_paycheck_tenant",
+              "fk_year_end_box12_historical_balance_tenant"
+            )
+            setup_step_three(connection, tables: %w[year_end_box12_classifications])
+            records
+          end
+
+          TenantScope.with_company(company.id) do
+            expect(YearEndBox12Classification.order(:id).pluck(:id)).to eq([ own.id ])
+            expect(YearEndBox12Classification.where(id: foreign.id).update_all(evidence_reference: "Tampered evidence")).to eq(0)
+            expect(YearEndBox12Classification.where(id: foreign.id).delete_all).to eq(0)
+            expect do
+              connection.transaction(requires_new: true) do
+                YearEndBox12Classification.insert_all!([ {
+                  company_id: other_company.id, employee_id: foreign.employee_id, tax_year: 2026,
+                  source_scope: "payroll_item", payroll_item_id: foreign.payroll_item_id,
+                  cash_tips_reported: 10.0, classification_method: "pos_tender_reconciliation",
+                  evidence_reference: "Planted cross-tenant row", source_evidence_digest: "b" * 64,
+                  reviewed_by_name: "Test", reviewed_by_email: "test@example.com", reviewed_by_role: "admin",
+                  reviewed_at: Time.current, created_at: Time.current, updated_at: Time.current
+                } ])
+              end
+            end.to raise_error(ActiveRecord::StatementInvalid) { |error| expect(error.cause).to be_a(PG::InsufficientPrivilege) }
+          end
+          raise ActiveRecord::Rollback
+        end
+      end
+    end
+
     it "isolates payroll contact confirmations and rejects a mismatched employee company" do
       pool.with_connection do |connection|
         connection.transaction do
@@ -743,6 +940,32 @@ RSpec.describe "Company RLS", :rls do
                     "method" => "employee_portal_pdf_verified"
                   )
                 ])
+              end
+            end.to raise_error(ActiveRecord::StatementInvalid) { |error| expect(error.cause).to be_a(PG::InsufficientPrivilege) }
+          end
+          raise ActiveRecord::Rollback
+        end
+      end
+    end
+
+    it "isolates federal deposit evidence reads and writes by company" do
+      pool.with_connection do |connection|
+        connection.transaction do
+          company = create(:company)
+          other_company = create(:company, organization: company.organization)
+          own, foreign = TenantScope.as_system(reason: "Create federal deposit evidence isolation fixtures") do
+            rows = [ company, other_company ].map { |owner| create(:federal_deposit_schedule_determination, company: owner) }
+            setup_step_three(connection, tables: %w[federal_deposit_schedule_determinations])
+            rows
+          end
+
+          TenantScope.with_company(company.id) do
+            expect(FederalDepositScheduleDetermination.pluck(:id)).to eq([ own.id ])
+            expect(FederalDepositScheduleDetermination.for_company_year(company: other_company, year: 2026)).to be_nil
+            expect(FederalDepositScheduleDetermination.where(id: foreign.id).update_all(basis_source: "blocked")).to eq(0)
+            expect do
+              connection.transaction(requires_new: true) do
+                FederalDepositScheduleDetermination.insert_all!([ { company_id: other_company.id, tax_year: 2027, basis: "filed_941" } ])
               end
             end.to raise_error(ActiveRecord::StatementInvalid) { |error| expect(error.cause).to be_a(PG::InsufficientPrivilege) }
           end

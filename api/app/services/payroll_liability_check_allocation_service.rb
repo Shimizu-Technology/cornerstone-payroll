@@ -6,12 +6,14 @@
 class PayrollLiabilityCheckAllocationService
   class Error < StandardError; end
 
-  def self.allocate!(...)
-    new(...).allocate!
+  def self.allocate!(**options, &block)
+    new(**options).allocate!(&block)
   end
 
-  def initialize(non_employee_check:, entry_ids:)
+  def initialize(non_employee_check:, entry_ids:, line_amounts: nil, recording_remittance: false)
     @non_employee_check = non_employee_check
+    @line_amounts = line_amounts
+    @recording_remittance = recording_remittance
     @entry_ids = Array(entry_ids).map { |id| Integer(id) }.uniq
   rescue ArgumentError, TypeError
     raise Error, "Liability selections are invalid"
@@ -31,18 +33,29 @@ class PayrollLiabilityCheckAllocationService
         .where(id: entry_ids, company_id: payment.company_id).order(:id).to_a
       raise Error, "One or more selected liabilities are unavailable" unless entries.length == entry_ids.length
 
+      refuse_unresolved_proof!(payment.company_id, entries) unless @recording_remittance
+
       authorities = entries.map(&:authority).uniq
       raise Error, "One payment can cover only one recipient" unless authorities.one?
       validate_payment_recipient!(payment, authorities.first)
 
-      available = available_amount(entries, payment.company_id)
       amount = payment.amount.to_d.round(2)
+      if @line_amounts
+        plan = self.class.plan_lines(entries, @line_amounts, company_id: payment.company_id)
+        raise Error, "Unable to allocate the full payment" unless plan.values.sum == amount
+
+        insert_allocations!(payment, plan, "recorded_proof_lines")
+        next payment.reload
+      end
+
+      available = available_amount(entries, payment.company_id)
       raise Error, "Selected liabilities have no unreserved balance" unless available.positive?
       if amount > available
         raise Error, "Payment exceeds the selected unreserved liability of #{format('%.2f', available)}"
       end
 
       create_allocations!(payment, entries, amount)
+      yield payment if block_given?
       payment.reload
     end
   end
@@ -50,6 +63,25 @@ class PayrollLiabilityCheckAllocationService
   private
 
   attr_reader :non_employee_check, :entry_ids
+
+  def refuse_unresolved_proof!(company_id, entries)
+    unsettled = RemittanceSettlement.current.unapplied.where(company_id:)
+    allocations = PayrollLiabilityCheckAllocation.where(company_id:, payroll_liability_entry_id: entries.map(&:id))
+    fit_period_ids = entries.filter_map do |entry|
+      entry.payroll_liability_posting.pay_period_id if entry.category == RemittanceSettlements::FitCheckStatus::FIT_CATEGORY
+    end
+    payment_ids = NonEmployeeCheck.where(company_id:, id: allocations.select(:non_employee_check_id))
+      .or(NonEmployeeCheck.where(company_id:, auto_generated_type: "fit_deposit", pay_period_id: fit_period_ids))
+      .select(:id)
+    unresolved = unsettled.naming_payments(payment_ids)
+    entries.group_by { |entry| [ entry.authority, entry.payroll_liability_posting.pay_period_id, entry.category ] }.each_key do |authority, period_id, category|
+      unresolved = unresolved.or(unsettled.where(authority:)
+        .where("intended_allocation @> ?::jsonb", [ { pay_period_id: period_id, category: } ].to_json))
+    end
+    if unresolved.exists?
+      raise Error, "Recorded remittance proof is unresolved. Apply, correct or withdraw it in the Liability Center before preparing another payment."
+    end
+  end
 
   def active_entries
     reversed_source_ids = PayrollLiabilityPosting.reversals.select(:source_posting_id)
@@ -83,7 +115,6 @@ class PayrollLiabilityCheckAllocationService
   end
 
   def create_allocations!(payment, entries, requested)
-    remaining = requested
     existing_by_entry = PayrollLiabilityCheckAllocation
       .joins(:non_employee_check)
       .where(company_id: payment.company_id, payroll_liability_entry_id: entries.map(&:id))
@@ -91,26 +122,59 @@ class PayrollLiabilityCheckAllocationService
       .group(:payroll_liability_entry_id)
       .sum(:amount)
 
-    rows = entries.sort_by { |entry| [ entry.payroll_liability_posting.liability_date, entry.id ] }.filter_map do |entry|
-      next if remaining.zero? || !entry.amount.to_d.positive?
+    plan = self.class.distribute(entries, requested, existing_by_entry)
+    raise Error, "Unable to allocate the full payment" unless plan.values.sum == requested
 
-      open_amount = (entry.amount.to_d - existing_by_entry.fetch(entry.id, 0).to_d).round(2)
-      next unless open_amount.positive?
+    insert_allocations!(payment, plan, "oldest_selected_entry_first")
+  end
 
-      allocated = [ open_amount, remaining ].min.round(2)
-      remaining -= allocated
+  def insert_allocations!(payment, plan, strategy)
+    now = Time.current
+    rows = plan.map do |entry_id, amount|
       {
         company_id: payment.company_id,
         non_employee_check_id: payment.id,
-        payroll_liability_entry_id: entry.id,
-        amount: allocated,
-        metadata: { "allocation_strategy" => "oldest_selected_entry_first" },
-        created_at: Time.current,
-        updated_at: Time.current
+        payroll_liability_entry_id: entry_id,
+        amount:,
+        metadata: { "allocation_strategy" => strategy },
+        created_at: now,
+        updated_at: now
       }
     end
-    raise Error, "Unable to allocate the full payment" unless remaining.zero?
-
     PayrollLiabilityCheckAllocation.insert_all!(rows)
+  end
+
+  # Build under the caller's company lock. A credit on one line can't use up
+  # available funds on a different period or category.
+  def self.plan_lines(entries, line_amounts, company_id:, excluding_payment_id: nil)
+    reserved = PayrollLiabilityCheckAllocation.joins(:non_employee_check)
+      .where(company_id:, payroll_liability_entry_id: entries.map(&:id), non_employee_checks: { voided: false })
+    reserved = reserved.where.not(non_employee_check_id: excluding_payment_id) if excluding_payment_id
+    reserved = reserved.group(:payroll_liability_entry_id).sum(:amount)
+
+    entries.group_by { |entry| [ entry.payroll_liability_posting.pay_period_id, entry.category ] }
+      .each_with_object({}) do |(line, line_entries), result|
+        next unless line_amounts.key?(line)
+
+        available = line_entries.sum { |entry| entry.amount - reserved.fetch(entry.id, 0) }
+        requested = [ line_amounts.fetch(line), available ].min
+        result.merge!(distribute(line_entries, requested, reserved)) if requested.positive?
+      end
+  end
+
+  def self.distribute(entries, requested, reserved)
+    remaining = requested
+    entries.sort_by { |entry| [ entry.payroll_liability_posting.liability_date, entry.id ] }.each_with_object({}) do |entry, plan|
+      break plan if remaining.zero?
+
+      next unless entry.amount.positive?
+
+      open_amount = entry.amount.to_d - reserved.fetch(entry.id, 0).to_d
+      next unless open_amount.positive?
+
+      allocated = [ open_amount, remaining ].min
+      plan[entry.id] = allocated
+      remaining -= allocated
+    end
   end
 end

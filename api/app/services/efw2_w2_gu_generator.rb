@@ -19,6 +19,16 @@ class Efw2W2GuGenerator
   RU_MONEY = ((10..115).step(15).to_a + [ 145 ] + (160..325).step(15).to_a + (355..475).step(15).to_a).freeze
   BOXES = %i[box1_wages_tips_other_comp box2_federal_income_tax_withheld box3_social_security_wages box4_social_security_tax_withheld box5_medicare_wages_tips box6_medicare_tax_withheld box7_social_security_tips].freeze
   BOX12 = { "D" => [ "RW", 287, "RT", 145 ], "AA" => [ "RW", 441, "RT", 370 ], "TA" => [ "RO", 221, "RU", 295 ], "TP" => [ "RO", 232, "RU", 310 ], "TT" => [ "RO", 243, "RU", 325 ] }.freeze
+  FILING_BLOCKER_CODES = %i[
+    box12_tp_unresolved
+    box12_tt_unresolved
+    box12_tp_negative
+    box12_tt_negative
+    tip_wage_misclassification
+    occupation_code_missing
+    cutover_overlap_unresolved
+    prior_provider_overlap_unresolved
+  ].freeze
 
   attr_reader :report
 
@@ -220,14 +230,76 @@ class Efw2W2GuGenerator
       Array(row[:box12]).each { |entry| add_problem(employee_problems, :box12_code_unsupported, "#{label}: unsupported Box 12 code #{entry[:code]}") unless BOX12.key?(entry[:code]) }
       entries = Array(row[:box12])
       add_problem(employee_problems, :box12_duplicate, "#{label}: duplicate Box 12 codes") if entries.pluck(:code).uniq.length != entries.length
+      if row[:missing_tip_classification] || row[:unresolved_tip_preview]
+        add_problem(employee_problems, :box12_tp_unresolved, "#{label}: Box 12 TP (cash tips) is unresolved; complete Box 12 review before exporting an EFW2 wage file")
+      end
+      if row[:missing_qualified_overtime]
+        add_problem(employee_problems, :box12_tt_unresolved, "#{label}: Box 12 TT (qualified overtime) is unresolved; complete Box 12 review before exporting an EFW2 wage file")
+      end
+      if row[:negative_box12_tp]
+        add_problem(employee_problems, :box12_tp_negative, "#{label}: Box 12 TP (cash tips) is negative; resolve the annual correction before exporting an EFW2 wage file")
+      end
+      if row[:negative_box12_tt]
+        add_problem(employee_problems, :box12_tt_negative, "#{label}: Box 12 TT (qualified overtime) is negative; resolve the annual correction before exporting an EFW2 wage file")
+      end
+      if row[:tip_wage_misclassification]
+        add_problem(employee_problems, :tip_wage_misclassification, "#{label}: amounts booked as tips (Box 7) were reviewed as mandatory service charges (wages); complete the wage vs tip correction before exporting an EFW2 wage file")
+      end
       codes = Array(row[:box14b_tipped_occupation_codes])
       add_problem(employee_problems, :occupation_code_invalid, "#{label}: invalid tipped occupation codes") if codes.any? { |code| !code.to_s.match?(/\A\d{3}\z/) }
+      has_positive_tp = entries.any? { |entry| entry[:code] == "TP" && cents(entry[:amount]).positive? }
+      if (has_positive_tp && codes.blank?) || row[:missing_box14b_occupation_code]
+        add_problem(employee_problems, :occupation_code_missing, "#{label}: Box 14b Treasury tipped occupation code is required for all periods with positive Box 12 TP")
+      end
       problems.concat(employee_problems)
     end
+    problems.concat(cutover_overlap_problems)
     problems.uniq
   end
 
   private
+
+  def cutover_overlap_problems
+    return [] unless @company&.id && @year == 2026
+
+    found = []
+    PayrollBridgeOverlap.new(company_id: @company.id, year: @year).w2_blocking.each do |overlap|
+      item = overlap.payroll_item
+      label = [ item.employee.full_name, item.employee.name_suffix ].compact_blank.join(" ")
+      found << {
+        scope: :employee,
+        employee_id: item.employee_id,
+        code: :cutover_overlap_unresolved,
+        message: "#{label}: paycheck ##{item.id} overlaps an imported historical balance cutover; resolve the cutover overlap before exporting an EFW2 wage file"
+      }
+    end
+
+    decision = @company.payroll_filing_responsibilities.find_by(tax_year: @year, quarter: nil, filing_type: "w2_gu")
+    through = decision&.prior_provider_through
+    if through
+      year_range = Date.new(@year, 1, 1)..Date.new(@year, 12, 31)
+      imported = HistoricalPaycheck
+        .joins(:historical_import_batch, :historical_pay_period)
+        .where(company_id: @company.id, pay_date: year_range, historical_import_batches: { status: "locked" })
+        .where.not(employee_id: nil)
+      imported_overlap = imported.where.not(historical_pay_periods: { period_type: "regular" })
+        .where(historical_paychecks: { period_start: ..through }).exists? ||
+        imported.where(historical_pay_periods: { period_type: "regular" })
+          .where(historical_paychecks: { pay_date: ..through }).exists?
+      native_overlap = YearEnd::W2PayrollItems.scope(@company.id, @year)
+        .where(pay_periods: { pay_date: Date.new(@year, 1, 1)..through }).exists?
+      if imported_overlap || native_overlap
+        found << {
+          scope: :employer,
+          employee_id: nil,
+          code: :prior_provider_overlap_unresolved,
+          message: "Wages paid on or before #{through.iso8601} overlap the prior provider's filing period; resolve the cutover overlap before exporting an EFW2 wage file"
+        }
+      end
+    end
+
+    found
+  end
 
   def validate_inputs!
     found = problems

@@ -65,6 +65,10 @@ module Api
             EmployeeReadinessEvaluator.evaluate(@employee, rates_on: @rates_on)
           end
           data = serialize_employee(@employee, include_department: true, include_document_readiness: true, contact_context: contact_context, readiness: readiness)
+          data.merge!(minimum_wage_context(@employee))
+          if can_edit_compensation_timing?
+            data["compensation_effective_dates"] = ClientCompensationEffectiveDatesSerializer.new(@employee).as_json
+          end
           if client_managed
             data["current_w4_election"] = client_w4_election(@employee)
             if current_user.client? && !current_user.client_viewer?
@@ -179,6 +183,10 @@ module Api
         rescue ClientEmployeeUpdateService::PendingAddressRequest => e
           render json: { error: e.message, code: "address_request_pending", pending_request_id: e.request_id },
             status: :conflict
+        rescue EmployeeCompensationChangeService::PayrollTimingConfirmationRequired => e
+          payload = { error: e.message, code: "payroll_timing_confirmation_required" }
+          payload[:effective_dates] = e.effective_dates if can_edit_compensation_timing?
+          render json: payload, status: :conflict
         rescue EmployeeProfileIdentity::LinkCheckUnavailable => e
           render json: { error: e.message }, status: :service_unavailable
         rescue EmployeeContactRevisionGuard::ConflictError => e
@@ -506,6 +514,14 @@ module Api
             [ :id, :employee_id, :company_id, :effective_on, :source, :created_at ])
         end
 
+        def can_edit_compensation_timing?
+          current_user.client? && !current_user.client_viewer? && !current_company.test_workspace_read_only? &&
+            CompanyFeatures.for(current_company).client_managed_employee_lifecycle? &&
+            !EmployeeProfileIdentity.own_record_for_client_managed?(@employee, current_user)
+        rescue EmployeeProfileIdentity::LinkCheckUnavailable
+          false
+        end
+
         def lifecycle_edit_context(employee, features, readiness)
           own_record = EmployeeProfileIdentity.own_record_for_client_managed?(employee, current_user)
           termination_runs = EmployeeStatusTransitionService.open_runs(employee)
@@ -602,6 +618,7 @@ module Api
             :payment_delivery_method,
             :compensation_effective_on,
             :effective_on,
+            compensation_acknowledged_payroll_ids: [],
             default_custom_earnings: [ :label, :amount ],
             default_payroll_adjustments: [ :label, :amount, :treatment, :notes, :active ],
             wage_rates: [ :id, :label, :rate, :is_primary, :active ]

@@ -43,6 +43,16 @@ RSpec.describe "Api::V1::Admin::PayrollFields", type: :request do
       expect(PayrollFieldDefinition.where(name: "Unauthorized Field")).to exist
     end
 
+    it "refuses pre-tax cafeteria configuration with an actionable explanation" do
+      post "/api/v1/admin/payroll_fields", params: {
+        payroll_field: { name: "Cafeteria Plan", kind: "deduction", tax_treatment: "pre_tax_deduction", category: "benefit" }
+      }
+
+      expect(response).to have_http_status(:unprocessable_content)
+      expect(response.parsed_body.fetch("errors")).to include(Section125Configuration::MESSAGE)
+      expect(company.payroll_field_definitions.where(name: "Cafeteria Plan")).not_to exist
+    end
+
     it "creates a company-scoped payroll field" do
       post "/api/v1/admin/payroll_fields", params: {
         payroll_field: {
@@ -209,6 +219,23 @@ RSpec.describe "Api::V1::Admin::PayrollFields", type: :request do
         legacy_loan,
         { label: "Other loan", amount: 300.00, treatment: "post_tax_deduction", active: true }
       ])
+    end
+
+
+    it "moves an unsupported pre-tax item to inactive setup with a named review flag" do
+      health = { label: "Health Insurance", amount: 65, treatment: "pre_tax_deduction", active: true }
+      employee.update!(default_payroll_adjustments: [ health ])
+      post "/api/v1/admin/employees/#{employee.id}/payroll_fields/convert_legacy", params: {
+        legacy: health.merge(kind: "adjustment"), payroll_field: { name: "Health Insurance", category: "insurance" },
+        employee_payroll_field: { notes: "Imported setup" }
+      }, as: :json
+
+      expect(response).to have_http_status(:created), response.body
+      expect(response.parsed_body.fetch("warning")).to include("Health Insurance: imported inactive")
+      assignment = employee.employee_payroll_fields.sole
+      expect(assignment).to have_attributes(active: false, notes: /Cornerstone must confirm/)
+      expect(assignment.payroll_field_definition).to have_attributes(active: false, tax_treatment: "pre_tax_deduction")
+      expect(employee.reload.default_payroll_adjustments).to be_empty
     end
 
     it "atomically replaces one legacy loan and leaves a separate loan untouched" do

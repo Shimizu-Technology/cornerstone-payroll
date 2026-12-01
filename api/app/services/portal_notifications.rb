@@ -102,6 +102,14 @@ module PortalNotifications
     "payroll_updates" => {
       audience: "client", default_mode: "immediate", label: "Pay period updates",
       description: "Cornerstone confirms your payroll files arrived or posts a draft for your review."
+    },
+    "credential_reminders_staff" => {
+      audience: "staff", default_mode: "digest", label: "Credential expiration reminders",
+      description: "Employee credentials or health certificates are expiring soon or expired."
+    },
+    "credential_reminders_client" => {
+      audience: "client", default_mode: "digest", label: "Credential expiration reminders",
+      description: "Employee credentials or health certificates are expiring soon or expired."
     }
   }.freeze
 
@@ -143,7 +151,9 @@ module PortalNotifications
     # File requests ride the conversation alerts, one alert per unread burst.
     "file_requested" => { category: "portal_replies", message: true },
     "file_request_reviewed" => { category: "portal_replies", message: true },
-    "file_request_responded" => { category: "client_messages", message: true }
+    "file_request_responded" => { category: "client_messages", message: true },
+    "credential_expiry_reminder_staff" => { category: "credential_reminders_staff" },
+    "credential_expiry_reminder_client" => { category: "credential_reminders_client", client_managers_only: true }
   }.freeze
 
   class << self
@@ -290,7 +300,7 @@ module PortalNotifications
 
     # Repeating an event (a retried request, a replayed job) returns the saved
     # event instead of creating more alerts.
-    def record!(event_type:, company:, actor:, subject:, dedupe_key:, metadata: {}, occurred_at: Time.current, w2_posting_availability: {})
+    def record!(event_type:, company:, actor:, subject:, dedupe_key:, metadata: {}, occurred_at: Time.current, w2_posting_availability: {}, module_switch_id: nil)
       # Practice copies never notify. A demo company notifies like a client,
       # but only allow-listed recipients (DemoOutbound) are ever sent to.
       return if company.nil? || company.practice_copy?
@@ -312,7 +322,8 @@ module PortalNotifications
       event = PortalNotificationEvent.new(
         organization_id: company.organization_id, company: company, actor: actor,
         event_type: event_type, category: category,
-        subject: subject, dedupe_key: dedupe_key, metadata: metadata, occurred_at: occurred_at || Time.current
+        subject: subject, dedupe_key: dedupe_key, metadata: metadata, occurred_at: occurred_at || Time.current,
+        module_switch_id: module_switch_id
       )
       targets, event.recipient_status = Recipients.resolve(event, now: event.occurred_at, w2_posting_availability: w2_posting_availability)
       begin

@@ -2,7 +2,7 @@
 
 [Build plan, §2.1 and PR M3-7](MILESTONE_3_FOUNDATIONS_BUILD_PLAN_2026-11-22.md#21-postgres-rls-safely-with-rails--neon)
 
-Cornerstone Payroll staff and client users operate on behalf of companies. Employee and AIRE callers use verified links or source credentials. Organization finance, identity and queue infrastructure retain their existing authorization paths. The primary schema has 200 classified tables: 134 directly protected, 10 protected through parent FKs, 37 exempt and 19 global. This includes the 26 tables promoted in #541, the four Milestone 3 tables, employee notes and payroll history review items. The classification test checks the live schema against [the registry](../api/lib/rls_tables.rb).
+Cornerstone Payroll staff and client users operate on behalf of companies. Employee and AIRE callers use verified links or source credentials. Organization finance, identity and queue infrastructure retain their existing authorization paths. The primary schema has 241 classified tables: 169 directly protected, 10 protected through parent FKs, 40 exempt and 22 global. This includes the 26 tables promoted in #541, the four Milestone 3 tables, employee notes and payroll history review items. The classification test checks the live schema against [the registry](../api/lib/rls_tables.rb).
 
 `company` uses a company selected through the existing authorization or trusted job payload. `system` is explicit cross-company access for a listed purpose. Review the application’s existing authorization and query predicates when adding a system caller. `exempt_tables_only` covers identity, organization, finance or infrastructure reads without tenant policies.
 
@@ -10,7 +10,7 @@ Cornerstone Payroll staff and client users operate on behalf of companies. Emplo
 
 1. Confirm direct connection capacity for both web and worker and allow headroom for advisory-lock connections, maintenance and other apps. Set the primary pool budget per process using existing `DB_POOL_MAX` or `RAILS_MAX_THREADS`. The primary pool uses the new direct URL. Queue, cache and cable keep their current URLs.
 2. Use the direct `MIGRATION_DATABASE_URL` as the migration owner. On a fresh environment, run the Rails migrations first: they create `payroll_employee_login_link_decision`, which the script grants. In a lead-controlled `psql` session, run [`db/rls_runtime_role.sql`](../api/db/rls_runtime_role.sql) with `ON_ERROR_STOP` enabled. Set the password at the prompt. Create the role through SQL so it receives only the declared privileges. Keep the owner connection separate and ensure `payroll_app` neither owns the schema/tables nor inherits the owner role.
-3. From `api/`, run `RLS_CONTEXT_GUARD_MODE=off bundle exec rails rls:install` with the direct migration-owner URL available as `MIGRATION_DATABASE_URL`; never run it over the runtime or pooled connection. Run this during low traffic. The installer takes table locks with a three-second lock timeout. The installer commits each table’s policies separately so previously staged tables release their locks promptly. It also creates `rls_admin.rls_kill_switch` with SELECT-only runtime privileges. Existing deployments require this explicit command. Fresh Rails schema loads stage policies automatically. Check `bundle exec rails rls:status` for 144 tables with staged policies and both enforcement flags false.
+3. From `api/`, run `RLS_CONTEXT_GUARD_MODE=off bundle exec rails rls:install` with the direct migration-owner URL available as `MIGRATION_DATABASE_URL`; never run it over the runtime or pooled connection. Run this during low traffic. The installer takes table locks with a three-second lock timeout. The installer commits each table’s policies separately so previously staged tables release their locks promptly. It also creates `rls_admin.rls_kill_switch` with SELECT-only runtime privileges. Existing deployments require this explicit command. Fresh Rails schema loads stage policies automatically. Check `bundle exec rails rls:status` for 179 tables with staged policies and both enforcement flags false.
 4. On **both web and worker**, add `RLS_DATABASE_URL` containing a direct PostgreSQL URL for `payroll_app` on the same primary database. Keep the existing pooled `DATABASE_URL` and owner-only migration credentials. Set `RLS_CONTEXT_GUARD_MODE=log` in production and `raise` in the configured staging rehearsal. Leave `RLS_EXPECT_ENFORCED` unset in step 2. Restart the processes and check the runtime role, guard and policies with `rls:status` and production readiness. Boot verifies the runtime role and kill-switch grants when the guard is enabled.
 5. Process one full pay cycle and collect warnings from both processes. Filter for `rls_missing_context` and `rls_unclassified_sql`. Export the application JSON-lines messages and feed them to `bundle exec rails rls:shadow_report < exported.log` from `api/`. It groups by event, call site and sorted table names. The event contains application stack frames, process role and request ID when available. SQL text and bind values stay out of the event. Step 3 needs a full warning-free cycle and its own enforcement window.
 
@@ -122,12 +122,32 @@ The schema audit reconciled every nullable `company_id` against the expand migra
 
 The 26 [promoted children](../api/db/migrate/support/m3_7_child_companies.rb) no longer allow NULL. The contract migration requires `company_id` after the backfill. The global reference and framework tables in the registry carry no `company_id`. The parent-protected tables derive ownership from their declared relationships.
 
+## Module switch callers
+
+The staff Modules endpoints use the route company's tenant scope. Work created under a module stores its activation ID. A composite foreign key prevents notification events from referencing another company's activation. Staff audit actors are user identities that can administer several companies.
+
+The system-scoped portal dispatcher rechecks the activation under a share lock before committing a send authorization. The pending delivery ledger keeps one reservation per recipient key and activation until the provider attempt finishes. `Dispatcher::CLAIM_TIMEOUT` (10 minutes) lets another worker reclaim an ordinary stale claim. A pending reservation survives that timeout and continues to defer other batches for the same recipient and activation.
+
+To recover, hold dispatch and verify the authorizing worker has stopped. Run the detection query through a connection inside `TenantScope.as_system(reason: "Inspect stale module send reservations")` for a cross-company sweep. For one company, use `TenantScope.with_company(company_id)` and filter by that company. Use the same scope for the repair.
+
+```sql
+SELECT id, company_id, status, claimed_at
+FROM portal_notification_deliveries
+WHERE module_send_authorization_key IS NOT NULL
+  AND (status <> 'pending'
+       OR (status = 'pending' AND claimed_at < CURRENT_TIMESTAMP - INTERVAL '10 minutes'));
+```
+
+Clear only the confirmed delivery's `module_send_authorization_key`. Preserve its attempted payload and batch key so a retry uses the same provider idempotency key. A closed activation still skips on retry.
+
 ## HTTP controllers
 
 Paths in this table are relative to `api/app/controllers/`. The base callbacks cover record lookups, the action, serializers, audit callbacks and action-level exception handlers. The portal failure audit uses a narrow system block because it can run before authentication or after a company scope has closed. Streamed CSV exports open a system scope for each authorized batch. Clerk authentication and MFA run before business scoping. An accepted invitation checks MFA against the locked Payroll user before the system-scoped binding write. MFA denial is an organization security audit written in system mode without opening company scope.
 
 | Controller file | RLS mode |
 | --- | --- |
+| `api/v1/activity_heartbeats_controller.rb` | `exempt_tables_only` for throttled user presence and daily area rollups. `company` when validating an optional pay period inside the user’s authorized company. |
+| `api/v1/admin/activity_controller.rb` | `system` for admin activity overview and deploy-readiness reads scoped to the admin’s organization (or platform-wide for super admins). |
 | `api/v1/admin/aire_history_approvals_controller.rb` | `company` via base scope. |
 | `api/v1/admin/aire_payroll_calendars_controller.rb` | `company` via base scope. |
 | `api/v1/admin/aire_payroll_cockpits_controller.rb` | `company` via base scope. |
@@ -145,6 +165,14 @@ Paths in this table are relative to `api/app/controllers/`. The base callbacks c
 | `api/v1/admin/client_profitability_controller.rb` | `system` for org profitability across clients. |
 | `api/v1/admin/companies_controller.rb` | `system` for authorized company administration, cloning and promotion. |
 | `api/v1/admin/company_assignments_controller.rb` | `system` for managing assignments and org audit. |
+| `api/v1/{admin,client}/employee_hr_tasks_controller.rb` | Selected company from the authorized company header. Includes paper I-9 records and CSED manual evidence and roster. |
+| `api/v1/admin/hr_offboarding_options_controller.rb` | `company` from the authorized route company. |
+| `api/v1/{admin,client}/company_policies_controller.rb` | Selected company from the authorized company header. |
+| `api/v1/{admin,client}/employee_policies_controller.rb` | Selected company from the authorized company header. |
+| `api/v1/{admin,client}/company_credential_types_controller.rb` | Selected company from the authorized company header. |
+| `api/v1/{admin,client}/employee_credentials_controller.rb` | Selected company from the authorized company header. |
+| `SeedHrTasksJob`, `RepairHrTasksJob`, `SendCredentialExpiryRemindersJob`, `DeactivateEmployeeCredentialsForTerminationJob` | Company ID from the queued source. Nightly repair and credential reminders discover active switches in system scope, then visit each in company scope. |
+| `api/v1/admin/company_module_switches_controller.rb` | `company` from the authorized route company. |
 | `api/v1/admin/departments_controller.rb` | `company` via base scope. |
 | `api/v1/admin/employee_bulk_imports_controller.rb` | `company` via base scope. |
 | `api/v1/admin/employee_change_requests_controller.rb` | `company` via base scope. |
@@ -188,6 +216,7 @@ Paths in this table are relative to `api/app/controllers/`. The base callbacks c
 | `api/v1/admin/pay_periods_controller.rb` | `company` via base scope. |
 | `api/v1/admin/pay_schedule_settings_controller.rb` | `company` via base scope. |
 | `api/v1/admin/pay_stubs_controller.rb` | `company` via base scope. |
+| `api/v1/admin/overrides_report_controller.rb` | `system` scope for the list and CSV. Source relations, including `federal_deposit_schedule_second_reviews`, filter by authorized company and workspace. CSV export writes an organization-level audit event with the effective filters and row count. |
 | `api/v1/admin/payroll_entry_resolutions_controller.rb` | `company` via base scope. |
 | `api/v1/admin/payroll_fields_controller.rb` | `company` via base scope. |
 | `api/v1/admin/payroll_filing_records_controller.rb` | `company` via base scope. |
@@ -200,7 +229,9 @@ Paths in this table are relative to `api/app/controllers/`. The base callbacks c
 | `api/v1/admin/payroll_intake_imports_controller.rb` | `company` via base scope. |
 | `api/v1/admin/payroll_items_controller.rb` | `company` via base scope. |
 | `api/v1/admin/payroll_liabilities_controller.rb` | `company` via base scope. |
-| `api/v1/admin/payroll_liability_center_controller.rb` | `company` via base scope. |
+| `api/v1/admin/payroll_liability_center_controller.rb` | `company` via base scope. The configured evidence reader uses this scope and the supplied company ID. |
+| `api/v1/admin/remittance_recordings_controller.rb` | `company` via base scope for settlements, applications and wage-delivery attestations. Recording and attestation share-lock the active module switch inside their company transaction. |
+| `RemittanceSettlements::VoidPaymentRecord`, `RemittanceSettlements::FitCheckStatus`, `PayrollLiabilityPaymentGuard` and `PayrollRevisionPaymentPreflight` | Reuse the caller's company scope for settlement lookups. Void and correction use the same company lock as settlement recording. |
 | `api/v1/admin/payroll_reminder_configs_controller.rb` | `company` via base scope. |
 | `api/v1/admin/payroll_standing_changes_controller.rb` | `company` via base scope. |
 | `api/v1/admin/payroll_submission_periods_controller.rb` | `company` via base scope. |
@@ -213,7 +244,7 @@ Paths in this table are relative to `api/app/controllers/`. The base callbacks c
 | `api/v1/admin/prior_provider_histories_controller.rb` | `company` via base scope. |
 | `api/v1/admin/punch_entries_controller.rb` | `company` via base scope. |
 | `api/v1/admin/record_activities_controller.rb` | `company` via base scope. |
-| `api/v1/admin/reports_controller.rb` | `company` via base scope. |
+| `api/v1/admin/reports_controller.rb` | `company` via base scope, including inserts and reads on `federal_deposit_schedule_second_reviews` for the evidence editor and Form 941 packet. |
 | `api/v1/admin/tax_configs_controller.rb` | `company` via base scope. |
 | `api/v1/admin/tax_year_readiness_controller.rb` | `company` via base scope. |
 | `api/v1/admin/time_tracking_imports_controller.rb` | `company` via base scope. |
@@ -223,6 +254,7 @@ Paths in this table are relative to `api/app/controllers/`. The base callbacks c
 | `api/v1/admin/timecards_controller.rb` | `company` via base scope. |
 | `api/v1/admin/user_invitations_controller.rb` | `company` via base scope. |
 | `api/v1/admin/users_controller.rb` | `system` for user administration and audit. |
+| `api/v1/admin/year_end_box12_classifications_controller.rb` | `company` via base scope. |
 | `api/v1/admin/year_end_controller.rb` | `system` for clients overview. `company` for checklist and write actions. |
 | `api/v1/auth_controller.rb` | `system` for verified user’s links and accessible company capabilities. |
 | `api/v1/cable_tickets_controller.rb` | `exempt_tables_only` for authorized, one-time ticket issuance. |
@@ -316,6 +348,7 @@ Paths are relative to `api/app/jobs/`. The scope covers Active Job deserializati
 | `retry_portal_upload_cleanups` | `PortalUploadCleanupJob` | `system` |
 | `sync_effective_compensation` | `SyncEffectiveCompensationJob` | `system` |
 | `send_payroll_reminders` | `SendPayrollRemindersJob` | `system` |
+| `send_credential_expiry_reminders` | `SendCredentialExpiryRemindersJob` | `system` for switch discovery, then `company` per active company |
 | `refresh_tax_work_hours` | `TaxWorkHoursNightlyRefreshJob` | `exempt_tables_only` |
 | `create_recurring_invoice_drafts` | `InvoiceRecurrenceDispatchJob` | `exempt_tables_only` |
 | `dispatch_scheduled_invoice_emails` | `InvoiceSendDispatchJob` | `exempt_tables_only` |
@@ -331,7 +364,7 @@ Paths are relative to `api/app/jobs/`. The scope covers Active Job deserializati
 
 | Caller | RLS mode |
 | --- | --- |
-| `year_end/input_revision.rb` | `company` for a single company, `system` for authorized batches. An existing system reader keeps its scope. Includes payroll history review items. |
+| `year_end/input_revision.rb` | `company` for a single company, `system` for authorized batches. An existing system reader keeps its scope. Includes payroll history review items and Box 12 classifications. |
 | `YearEnd::ClientsOverview` | `system` for grouped year-end status across the user’s accessible companies. |
 | `audit_log_presenter.rb` | `system` for standalone authorized multi-company preloads. Reuses the caller’s `company` or `system` scope for presenting logs. |
 | `ClientInboxQuery` | `system` through the client inbox controller, with per-company authorization predicates. |
@@ -414,3 +447,14 @@ The Rake re-audit traced task calls into their services. `mosa:rebuild` scopes t
 ## Verification boundary
 
 The backend suite defaults to guard mode `raise`. Request and Active Job entry points and `:rls` examples have no implicit tenant scope. Legacy fixture setup and direct unit calls use the test owner exemption. The isolation spec uses direct sessions and temporarily enables the staged policy in a rollback-only test transaction. CI's transaction-lock lane uses a real PgBouncer service in transaction mode, separate from session-based tenant scoping. The production shadow run is still needed to observe live callers and direct-connection usage.
+
+### Federal deposit schedule determinations
+
+| Caller | Scope | Operation |
+| --- | --- | --- |
+| Staff quarterly report and evidence editor | company | Read the selected company's current and preceding effective years. Save evidence for the selected company and year only. |
+| Client quarterly preparation report | company | Read the determination to compute line 16. The client payload excludes the filed evidence, source references and reviewer. |
+| Quarterly filing readiness and submission | company | Recheck the same company's current evidence before federal sign-off or recording a submission. |
+| C6 date projection accessor | company | Read by explicit company and year. The caller owns scope establishment. |
+
+The migration stages the company policy and mirrors the existing enforcement phase.

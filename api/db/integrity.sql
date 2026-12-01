@@ -1398,3 +1398,417 @@ CREATE TRIGGER pay_period_verification_acknowledgements_append_only BEFORE UPDAT
 DROP TRIGGER IF EXISTS pay_period_verification_acknowledgements_no_truncate ON pay_period_verification_acknowledgements;
 CREATE TRIGGER pay_period_verification_acknowledgements_no_truncate BEFORE TRUNCATE ON pay_period_verification_acknowledgements
   FOR EACH STATEMENT EXECUTE FUNCTION reject_pay_period_verification_acknowledgement_mutation();
+
+-- 20261130130000_create_company_module_switches.rb
+CREATE OR REPLACE FUNCTION protect_company_module_switch() RETURNS trigger AS $$
+BEGIN
+  IF TG_OP IN ('DELETE', 'TRUNCATE') THEN
+    RAISE EXCEPTION 'Company module switch history must be retained' USING ERRCODE = 'check_violation';
+  END IF;
+  IF OLD.turned_off_at IS NOT NULL OR NEW.turned_off_at IS NULL
+    OR (to_jsonb(NEW) - ARRAY['turned_off_at', 'turned_off_by_id', 'off_reason'])
+       IS DISTINCT FROM (to_jsonb(OLD) - ARRAY['turned_off_at', 'turned_off_by_id', 'off_reason'])
+  THEN
+    RAISE EXCEPTION 'A module activation can only be closed once' USING ERRCODE = 'check_violation';
+  END IF;
+  RETURN NEW;
+END;
+$$ LANGUAGE plpgsql;
+
+DROP TRIGGER IF EXISTS company_module_switches_close_once ON company_module_switches;
+CREATE TRIGGER company_module_switches_close_once BEFORE UPDATE OR DELETE ON company_module_switches
+FOR EACH ROW EXECUTE FUNCTION protect_company_module_switch();
+
+DROP TRIGGER IF EXISTS company_module_switches_no_truncate ON company_module_switches;
+CREATE TRIGGER company_module_switches_no_truncate BEFORE TRUNCATE ON company_module_switches
+FOR EACH STATEMENT EXECUTE FUNCTION protect_company_module_switch();
+
+-- 20261130170000_create_remittance_evidence.rb
+CREATE OR REPLACE FUNCTION protect_remittance_evidence_history() RETURNS trigger
+LANGUAGE plpgsql AS $$
+BEGIN
+  IF TG_OP <> 'UPDATE' THEN
+    RAISE EXCEPTION 'Remittance and wage delivery evidence must be retained' USING ERRCODE = 'check_violation';
+  END IF;
+  IF OLD.superseded_by_id IS NOT NULL OR NEW.superseded_by_id IS NULL OR NEW.superseded_by_id = OLD.id
+    OR (to_jsonb(NEW) - ARRAY['superseded_by_id', 'updated_at'])
+      IS DISTINCT FROM (to_jsonb(OLD) - ARRAY['superseded_by_id', 'updated_at'])
+  THEN
+    RAISE EXCEPTION 'Evidence can only be superseded once' USING ERRCODE = 'check_violation';
+  END IF;
+  RETURN NEW;
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION protect_remittance_application_history() RETURNS trigger
+LANGUAGE plpgsql AS $$
+BEGIN
+  IF TG_OP <> 'UPDATE' THEN
+    RAISE EXCEPTION 'Remittance applications must be retained' USING ERRCODE = 'check_violation';
+  END IF;
+  IF OLD.state <> 'active' OR NEW.state <> 'released'
+    OR (to_jsonb(NEW) - ARRAY['state', 'released_reason', 'released_at', 'released_by_id', 'updated_at'])
+      IS DISTINCT FROM (to_jsonb(OLD) - ARRAY['state', 'released_reason', 'released_at', 'released_by_id', 'updated_at'])
+  THEN
+    RAISE EXCEPTION 'An application can only be released once' USING ERRCODE = 'check_violation';
+  END IF;
+  RETURN NEW;
+END;
+$$;
+
+DROP TRIGGER IF EXISTS remittance_settlements_supersede_only ON remittance_settlements;
+CREATE TRIGGER remittance_settlements_supersede_only BEFORE UPDATE OR DELETE ON remittance_settlements
+FOR EACH ROW EXECUTE FUNCTION protect_remittance_evidence_history();
+DROP TRIGGER IF EXISTS remittance_settlements_no_truncate ON remittance_settlements;
+CREATE TRIGGER remittance_settlements_no_truncate BEFORE TRUNCATE ON remittance_settlements
+FOR EACH STATEMENT EXECUTE FUNCTION protect_remittance_evidence_history();
+DROP TRIGGER IF EXISTS wage_delivery_attestations_supersede_only ON wage_delivery_attestations;
+CREATE TRIGGER wage_delivery_attestations_supersede_only BEFORE UPDATE OR DELETE ON wage_delivery_attestations
+FOR EACH ROW EXECUTE FUNCTION protect_remittance_evidence_history();
+DROP TRIGGER IF EXISTS wage_delivery_attestations_no_truncate ON wage_delivery_attestations;
+CREATE TRIGGER wage_delivery_attestations_no_truncate BEFORE TRUNCATE ON wage_delivery_attestations
+FOR EACH STATEMENT EXECUTE FUNCTION protect_remittance_evidence_history();
+DROP TRIGGER IF EXISTS remittance_applications_release_only ON remittance_settlement_applications;
+CREATE TRIGGER remittance_applications_release_only BEFORE UPDATE OR DELETE ON remittance_settlement_applications
+FOR EACH ROW EXECUTE FUNCTION protect_remittance_application_history();
+DROP TRIGGER IF EXISTS remittance_applications_no_truncate ON remittance_settlement_applications;
+CREATE TRIGGER remittance_applications_no_truncate BEFORE TRUNCATE ON remittance_settlement_applications
+FOR EACH STATEMENT EXECUTE FUNCTION protect_remittance_application_history();
+
+CREATE OR REPLACE FUNCTION protect_employee_hr_task_identity() RETURNS trigger AS $$
+BEGIN
+  IF (NEW.company_id, NEW.employee_id, NEW.module_switch_id, NEW.task_key, NEW.lifecycle_kind,
+      NEW.source_type, NEW.source_id, NEW.source_version)
+    IS DISTINCT FROM
+     (OLD.company_id, OLD.employee_id, OLD.module_switch_id, OLD.task_key, OLD.lifecycle_kind,
+      OLD.source_type, OLD.source_id, OLD.source_version)
+  THEN
+    RAISE EXCEPTION 'HR task identity is immutable' USING ERRCODE = 'check_violation';
+  END IF;
+  RETURN NEW;
+END;
+$$ LANGUAGE plpgsql;
+
+DROP TRIGGER IF EXISTS employee_hr_tasks_immutable_identity ON employee_hr_tasks;
+CREATE TRIGGER employee_hr_tasks_immutable_identity BEFORE UPDATE ON employee_hr_tasks
+FOR EACH ROW EXECUTE FUNCTION protect_employee_hr_task_identity();
+
+CREATE OR REPLACE FUNCTION protect_employee_hr_task_event() RETURNS trigger AS $$
+BEGIN
+  RAISE EXCEPTION 'HR task history is append-only' USING ERRCODE = 'check_violation';
+END;
+$$ LANGUAGE plpgsql;
+
+DROP TRIGGER IF EXISTS employee_hr_task_events_append_only ON employee_hr_task_events;
+CREATE TRIGGER employee_hr_task_events_append_only BEFORE UPDATE OR DELETE ON employee_hr_task_events
+FOR EACH ROW EXECUTE FUNCTION protect_employee_hr_task_event();
+
+DROP TRIGGER IF EXISTS employee_hr_task_events_no_truncate ON employee_hr_task_events;
+CREATE TRIGGER employee_hr_task_events_no_truncate BEFORE TRUNCATE ON employee_hr_task_events
+FOR EACH STATEMENT EXECUTE FUNCTION protect_employee_hr_task_event();
+
+CREATE OR REPLACE FUNCTION prevent_new_hire_report_submission_mutation()
+RETURNS trigger AS $$
+BEGIN
+  RAISE EXCEPTION 'Guam new-hire report submissions are immutable';
+END;
+$$ LANGUAGE plpgsql;
+
+DROP TRIGGER IF EXISTS new_hire_report_submissions_immutable ON new_hire_report_submissions;
+CREATE TRIGGER new_hire_report_submissions_immutable
+BEFORE UPDATE OR DELETE ON new_hire_report_submissions
+FOR EACH ROW EXECUTE FUNCTION prevent_new_hire_report_submission_mutation();
+
+DROP TRIGGER IF EXISTS new_hire_report_submissions_no_truncate ON new_hire_report_submissions;
+CREATE TRIGGER new_hire_report_submissions_no_truncate
+BEFORE TRUNCATE ON new_hire_report_submissions
+FOR EACH STATEMENT EXECUTE FUNCTION prevent_new_hire_report_submission_mutation();
+
+CREATE OR REPLACE FUNCTION guard_new_hire_report_item_evidence()
+RETURNS trigger AS $$
+BEGIN
+  IF TG_OP IN ('DELETE', 'TRUNCATE') THEN
+    RAISE EXCEPTION 'Guam new-hire report items cannot be deleted';
+  END IF;
+
+  IF TG_OP = 'INSERT' THEN
+    IF NEW.result IS NOT NULL AND NEW.result <> 'submitted' THEN
+      RAISE EXCEPTION 'A Guam new-hire report item must be submitted before recording an outcome';
+    END IF;
+    RETURN NEW;
+  END IF;
+
+  IF OLD.result IS NULL THEN
+    IF NEW.result IS NOT NULL AND NEW.result <> 'submitted' THEN
+      RAISE EXCEPTION 'A Guam new-hire report item must be submitted before recording an outcome';
+    END IF;
+    RETURN NEW;
+  END IF;
+
+  IF (NEW.id, NEW.company_id, NEW.employee_hr_task_id, NEW.employment_event_id,
+      NEW.new_hire_report_submission_id, NEW.first_work_day, NEW.first_compensated_on, NEW.created_at)
+     IS DISTINCT FROM
+     (OLD.id, OLD.company_id, OLD.employee_hr_task_id, OLD.employment_event_id,
+      OLD.new_hire_report_submission_id, OLD.first_work_day, OLD.first_compensated_on, OLD.created_at) THEN
+    RAISE EXCEPTION 'Submitted Guam new-hire report evidence is immutable';
+  END IF;
+  IF NEW.result IS DISTINCT FROM OLD.result AND
+     (OLD.result <> 'submitted' OR NEW.result IS NULL OR NEW.result NOT IN ('accepted', 'rejected', 'resubmit')) THEN
+    RAISE EXCEPTION 'A Guam new-hire report outcome can only be recorded once';
+  END IF;
+  RETURN NEW;
+END;
+$$ LANGUAGE plpgsql;
+
+DROP TRIGGER IF EXISTS new_hire_report_items_guard_evidence ON new_hire_report_submission_items;
+CREATE TRIGGER new_hire_report_items_guard_evidence
+BEFORE INSERT OR UPDATE OR DELETE ON new_hire_report_submission_items
+FOR EACH ROW EXECUTE FUNCTION guard_new_hire_report_item_evidence();
+
+DROP TRIGGER IF EXISTS new_hire_report_items_no_truncate ON new_hire_report_submission_items;
+CREATE TRIGGER new_hire_report_items_no_truncate
+BEFORE TRUNCATE ON new_hire_report_submission_items
+FOR EACH STATEMENT EXECUTE FUNCTION guard_new_hire_report_item_evidence();
+
+CREATE OR REPLACE FUNCTION guard_completed_paper_i9_identity()
+RETURNS trigger AS $$
+BEGIN
+  IF COALESCE(OLD.section1_completed_on, OLD.section2_completed_on, OLD.supplement_b_completed_on, OLD.reverified_on) IS NOT NULL
+     AND (NEW.id, NEW.company_id, NEW.employee_id, NEW.employment_event_id, NEW.prior_i9_record_id, NEW.form_choice)
+       IS DISTINCT FROM
+         (OLD.id, OLD.company_id, OLD.employee_id, OLD.employment_event_id, OLD.prior_i9_record_id, OLD.form_choice) THEN
+    RAISE EXCEPTION 'Completed paper I-9 identity cannot change';
+  END IF;
+  IF (OLD.section1_completed_on IS NOT NULL AND NEW.section1_completed_on IS NULL)
+     OR (OLD.section2_completed_on IS NOT NULL AND NEW.section2_completed_on IS NULL)
+     OR (OLD.supplement_b_completed_on IS NOT NULL AND NEW.supplement_b_completed_on IS NULL)
+     OR (OLD.reverified_on IS NOT NULL AND NEW.reverified_on IS NULL) THEN
+    RAISE EXCEPTION 'Recorded paper I-9 completion cannot be cleared';
+  END IF;
+  RETURN NEW;
+END;
+$$ LANGUAGE plpgsql;
+
+DROP TRIGGER IF EXISTS employee_i9_records_guard_completed_identity ON employee_i9_records;
+CREATE TRIGGER employee_i9_records_guard_completed_identity
+BEFORE UPDATE ON employee_i9_records
+FOR EACH ROW EXECUTE FUNCTION guard_completed_paper_i9_identity();
+
+-- 20261130140000_create_policies_and_credentials.rb
+CREATE OR REPLACE FUNCTION protect_company_policy_retention() RETURNS trigger AS $$
+BEGIN
+  IF TG_OP IN ('DELETE', 'TRUNCATE') THEN
+    RAISE EXCEPTION 'Policies are retained and must be archived instead of deleted' USING ERRCODE = 'check_violation';
+  END IF;
+  IF NEW.company_id IS DISTINCT FROM OLD.company_id THEN
+    RAISE EXCEPTION 'Policy company is immutable' USING ERRCODE = 'check_violation';
+  END IF;
+  RETURN NEW;
+END;
+$$ LANGUAGE plpgsql;
+
+DROP TRIGGER IF EXISTS company_policies_retention ON company_policies;
+CREATE TRIGGER company_policies_retention BEFORE UPDATE OR DELETE ON company_policies
+FOR EACH ROW EXECUTE FUNCTION protect_company_policy_retention();
+
+DROP TRIGGER IF EXISTS company_policies_no_truncate ON company_policies;
+CREATE TRIGGER company_policies_no_truncate BEFORE TRUNCATE ON company_policies
+FOR EACH STATEMENT EXECUTE FUNCTION protect_company_policy_retention();
+
+CREATE OR REPLACE FUNCTION protect_company_policy_version_immutability() RETURNS trigger AS $$
+BEGIN
+  RAISE EXCEPTION 'Published policy versions are immutable and cannot be changed or deleted' USING ERRCODE = 'check_violation';
+END;
+$$ LANGUAGE plpgsql;
+
+DROP TRIGGER IF EXISTS company_policy_versions_immutable ON company_policy_versions;
+CREATE TRIGGER company_policy_versions_immutable BEFORE UPDATE OR DELETE ON company_policy_versions
+FOR EACH ROW EXECUTE FUNCTION protect_company_policy_version_immutability();
+
+DROP TRIGGER IF EXISTS company_policy_versions_no_truncate ON company_policy_versions;
+CREATE TRIGGER company_policy_versions_no_truncate BEFORE TRUNCATE ON company_policy_versions
+FOR EACH STATEMENT EXECUTE FUNCTION protect_company_policy_version_immutability();
+
+CREATE OR REPLACE FUNCTION protect_policy_acknowledgment_append_only() RETURNS trigger AS $$
+BEGIN
+  RAISE EXCEPTION 'Policy acknowledgments are append-only and cannot be changed or deleted' USING ERRCODE = 'check_violation';
+END;
+$$ LANGUAGE plpgsql;
+
+DROP TRIGGER IF EXISTS policy_acknowledgments_append_only ON policy_acknowledgments;
+CREATE TRIGGER policy_acknowledgments_append_only BEFORE UPDATE OR DELETE ON policy_acknowledgments
+FOR EACH ROW EXECUTE FUNCTION protect_policy_acknowledgment_append_only();
+
+DROP TRIGGER IF EXISTS policy_acknowledgments_no_truncate ON policy_acknowledgments;
+CREATE TRIGGER policy_acknowledgments_no_truncate BEFORE TRUNCATE ON policy_acknowledgments
+FOR EACH STATEMENT EXECUTE FUNCTION protect_policy_acknowledgment_append_only();
+
+CREATE OR REPLACE FUNCTION protect_company_credential_type_retention() RETURNS trigger AS $$
+BEGIN
+  IF TG_OP IN ('DELETE', 'TRUNCATE') THEN
+    RAISE EXCEPTION 'Credential types are retained and must be archived instead of deleted' USING ERRCODE = 'check_violation';
+  END IF;
+  IF NEW.company_id IS DISTINCT FROM OLD.company_id THEN
+    RAISE EXCEPTION 'Credential type company is immutable' USING ERRCODE = 'check_violation';
+  END IF;
+  RETURN NEW;
+END;
+$$ LANGUAGE plpgsql;
+
+DROP TRIGGER IF EXISTS company_credential_types_retention ON company_credential_types;
+CREATE TRIGGER company_credential_types_retention BEFORE UPDATE OR DELETE ON company_credential_types
+FOR EACH ROW EXECUTE FUNCTION protect_company_credential_type_retention();
+
+DROP TRIGGER IF EXISTS company_credential_types_no_truncate ON company_credential_types;
+CREATE TRIGGER company_credential_types_no_truncate BEFORE TRUNCATE ON company_credential_types
+FOR EACH STATEMENT EXECUTE FUNCTION protect_company_credential_type_retention();
+
+CREATE OR REPLACE FUNCTION protect_employee_credential_history() RETURNS trigger AS $$
+BEGIN
+  IF TG_OP IN ('DELETE', 'TRUNCATE') THEN
+    RAISE EXCEPTION 'Credential history is retained and cannot be deleted' USING ERRCODE = 'check_violation';
+  END IF;
+  IF (NEW.company_id, NEW.employee_id, NEW.company_credential_type_id, NEW.module_switch_id,
+      NEW.issued_on, NEW.expires_on, NEW.identifier_last4, NEW.replaces_credential_id, NEW.recorded_by_id,
+      NEW.prior_termination_event_id)
+    IS DISTINCT FROM
+     (OLD.company_id, OLD.employee_id, OLD.company_credential_type_id, OLD.module_switch_id,
+      OLD.issued_on, OLD.expires_on, OLD.identifier_last4, OLD.replaces_credential_id, OLD.recorded_by_id,
+      OLD.prior_termination_event_id)
+  THEN
+    RAISE EXCEPTION 'Credential printed facts and lineage are immutable' USING ERRCODE = 'check_violation';
+  END IF;
+  IF OLD.client_document_id IS NOT NULL AND NEW.client_document_id IS DISTINCT FROM OLD.client_document_id THEN
+    RAISE EXCEPTION 'Linked credential evidence document is immutable once attached' USING ERRCODE = 'check_violation';
+  END IF;
+  IF OLD.state IN ('replaced', 'inactive') AND NEW.state IS DISTINCT FROM OLD.state THEN
+    RAISE EXCEPTION 'Replaced or inactive credentials cannot change state' USING ERRCODE = 'check_violation';
+  END IF;
+  RETURN NEW;
+END;
+$$ LANGUAGE plpgsql;
+
+DROP TRIGGER IF EXISTS employee_credentials_history_integrity ON employee_credentials;
+CREATE TRIGGER employee_credentials_history_integrity BEFORE UPDATE OR DELETE ON employee_credentials
+FOR EACH ROW EXECUTE FUNCTION protect_employee_credential_history();
+
+DROP TRIGGER IF EXISTS employee_credentials_no_truncate ON employee_credentials;
+CREATE TRIGGER employee_credentials_no_truncate BEFORE TRUNCATE ON employee_credentials
+FOR EACH STATEMENT EXECUTE FUNCTION protect_employee_credential_history();
+
+CREATE OR REPLACE FUNCTION validate_employee_credential_prior_termination_event() RETURNS trigger AS $$
+BEGIN
+  IF NEW.prior_termination_event_id IS NOT NULL AND EXISTS (
+    SELECT 1 FROM employee_status_events
+    WHERE id = NEW.prior_termination_event_id
+      AND employee_id = NEW.employee_id
+      AND company_id = NEW.company_id
+      AND event_type IS DISTINCT FROM 'terminated'
+  ) THEN
+    RAISE EXCEPTION 'Credential prior termination event must be a termination event' USING ERRCODE = 'check_violation';
+  END IF;
+  RETURN NEW;
+END;
+$$ LANGUAGE plpgsql;
+
+DROP TRIGGER IF EXISTS employee_credentials_prior_termination_event_type ON employee_credentials;
+CREATE TRIGGER employee_credentials_prior_termination_event_type BEFORE INSERT OR UPDATE ON employee_credentials
+FOR EACH ROW EXECUTE FUNCTION validate_employee_credential_prior_termination_event();
+
+-- 20261201040000_create_year_end_box12_classifications.rb
+CREATE OR REPLACE FUNCTION validate_year_end_box12_classification_integrity()
+RETURNS trigger AS $$
+DECLARE
+  target_batch_id bigint;
+BEGIN
+  IF NEW.source_scope = 'payroll_item' THEN
+    IF NOT EXISTS (
+      SELECT 1 FROM payroll_items pi
+      JOIN pay_periods pp ON pp.id = pi.pay_period_id
+      WHERE pi.id = NEW.payroll_item_id
+        AND pi.company_id = NEW.company_id
+        AND pi.employee_id = NEW.employee_id
+        AND pp.company_id = NEW.company_id
+        AND EXTRACT(YEAR FROM pp.pay_date)::integer = NEW.tax_year
+    ) THEN
+      RAISE EXCEPTION 'Box 12 classification payroll_item must match company, employee, and tax year'
+        USING ERRCODE = 'check_violation';
+    END IF;
+  ELSIF NEW.source_scope = 'historical_paycheck' THEN
+    SELECT hp.historical_import_batch_id INTO target_batch_id
+    FROM historical_paychecks hp
+    WHERE hp.id = NEW.historical_paycheck_id
+      AND hp.company_id = NEW.company_id
+      AND hp.employee_id = NEW.employee_id
+      AND EXTRACT(YEAR FROM hp.pay_date)::integer = NEW.tax_year;
+
+    IF target_batch_id IS NULL THEN
+      RAISE EXCEPTION 'Box 12 classification historical_paycheck must match company, employee, and tax year'
+        USING ERRCODE = 'check_violation';
+    END IF;
+
+    IF EXISTS (
+      SELECT 1 FROM year_end_box12_classifications existing
+      JOIN historical_employee_ytd_balances hyb ON hyb.id = existing.historical_employee_ytd_balance_id
+      JOIN historical_ytd_bridges br ON br.id = hyb.historical_ytd_bridge_id
+      WHERE existing.company_id = NEW.company_id
+        AND existing.employee_id = NEW.employee_id
+        AND existing.tax_year = NEW.tax_year
+        AND existing.source_scope = 'historical_balance'
+        AND br.historical_import_batch_id = target_batch_id
+        AND existing.id IS DISTINCT FROM NEW.id
+    ) THEN
+      RAISE EXCEPTION 'Box 12 classification cannot overlap a reviewed historical balance in the same import batch'
+        USING ERRCODE = 'check_violation';
+    END IF;
+  ELSIF NEW.source_scope = 'historical_balance' THEN
+    SELECT br.historical_import_batch_id INTO target_batch_id
+    FROM historical_employee_ytd_balances hyb
+    JOIN historical_ytd_bridges br ON br.id = hyb.historical_ytd_bridge_id
+    WHERE hyb.id = NEW.historical_employee_ytd_balance_id
+      AND hyb.company_id = NEW.company_id
+      AND hyb.employee_id = NEW.employee_id
+      AND hyb.tax_year = NEW.tax_year;
+
+    IF target_batch_id IS NULL THEN
+      RAISE EXCEPTION 'Box 12 classification historical_balance must match company, employee, and tax year'
+        USING ERRCODE = 'check_violation';
+    END IF;
+
+    IF EXISTS (
+      SELECT 1 FROM year_end_box12_classifications existing
+      JOIN historical_paychecks hp ON hp.id = existing.historical_paycheck_id
+      WHERE existing.company_id = NEW.company_id
+        AND existing.employee_id = NEW.employee_id
+        AND existing.tax_year = NEW.tax_year
+        AND existing.source_scope = 'historical_paycheck'
+        AND hp.historical_import_batch_id = target_batch_id
+        AND existing.id IS DISTINCT FROM NEW.id
+    ) THEN
+      RAISE EXCEPTION 'Box 12 classification cannot overlap reviewed historical paychecks in the same import batch'
+        USING ERRCODE = 'check_violation';
+    END IF;
+  END IF;
+  RETURN NEW;
+END;
+$$ LANGUAGE plpgsql;
+
+DROP TRIGGER IF EXISTS year_end_box12_classifications_integrity ON year_end_box12_classifications;
+CREATE TRIGGER year_end_box12_classifications_integrity
+BEFORE INSERT OR UPDATE ON year_end_box12_classifications
+FOR EACH ROW EXECUTE FUNCTION validate_year_end_box12_classification_integrity();
+
+CREATE OR REPLACE FUNCTION reject_federal_deposit_second_review_mutation() RETURNS trigger
+LANGUAGE plpgsql AS $$
+BEGIN
+  RAISE EXCEPTION 'federal_deposit_schedule_second_reviews is append-only';
+END;
+$$;
+
+DROP TRIGGER IF EXISTS federal_deposit_second_reviews_append_only ON federal_deposit_schedule_second_reviews;
+CREATE TRIGGER federal_deposit_second_reviews_append_only BEFORE UPDATE OR DELETE ON federal_deposit_schedule_second_reviews
+  FOR EACH ROW EXECUTE FUNCTION reject_federal_deposit_second_review_mutation();
+
+DROP TRIGGER IF EXISTS federal_deposit_second_reviews_no_truncate ON federal_deposit_schedule_second_reviews;
+CREATE TRIGGER federal_deposit_second_reviews_no_truncate BEFORE TRUNCATE ON federal_deposit_schedule_second_reviews
+  FOR EACH STATEMENT EXECUTE FUNCTION reject_federal_deposit_second_review_mutation();

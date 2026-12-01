@@ -256,4 +256,67 @@ RSpec.describe "Api::V1::Admin::PayScheduleSettings", type: :request do
     expect(settings.dig("pay_schedule", "period_rule")).to eq("manual")
     expect(settings.dig("workweek", "starts_on_weekday")).to eq(0)
   end
+  context "with a payday exception" do
+    let(:reason) { "Temporary employer funding schedule" }
+    let(:effective_on) { PayrollBusinessClock.today + 1 }
+    let(:end_date) { effective_on + 13 }
+
+    def submit_exception(offset: 9, explanation: reason)
+      put "/api/v1/admin/pay_schedule_settings", params: {
+        pay_schedule_settings: {
+          effective_on: effective_on.iso8601,
+          pay_schedule: { frequency: "biweekly", period_rule: "manual", pay_date_rule: "days_after_period_end",
+            pay_date_offset_days: offset, timezone: "Pacific/Guam", notes: "Confirmed by employer",
+            payday_exception_reason: explanation, payday_exception_ends_on: end_date.iso8601,
+            confirmed_by_id: 0, confirmed_at: "2000-01-01" },
+          workweek: { starts_on_weekday: 0, starts_at_minutes: 0, timezone: "Pacific/Guam", notes: "Confirmed by employer" }
+        }
+      }, as: :json
+    end
+
+    it "refuses an exception from an ordinary administrator" do
+      submit_exception
+      expect(response).to have_http_status(:unprocessable_content)
+      expect(response.parsed_body.fetch("errors").join).to include("super admin")
+      expect(company.company_pay_schedules).to be_empty
+    end
+
+    context "as a super admin" do
+      let(:admin_user) { create(:user, company: company, role: "super_admin") }
+
+      it "requires a written reason" do
+        submit_exception(explanation: "   ")
+        expect(response).to have_http_status(:unprocessable_content)
+        expect(response.parsed_body.fetch("errors").join).to include("exception reason is required")
+      end
+
+      it "records the approver, approval time and reason, then still warns on affected payroll" do
+        submit_exception
+        expect(response).to have_http_status(:ok), response.body
+        schedule = company.company_pay_schedules.sole
+        expect(schedule).to have_attributes(confirmed_by: admin_user, payday_exception_reason: reason, payday_exception_ends_on: end_date)
+        expect(schedule.confirmed_at).to be_within(5.seconds).of(Time.current)
+        audit = AuditLog.find_by!(company_id: company.id, action: "approve_payday_exception", record_id: schedule.id)
+        expect(audit.metadata).to include("reason" => reason, "offset_days" => 9)
+        get "/api/v1/admin/pay_schedule_settings"
+        expect(response.parsed_body.dig("pay_schedule_settings", "upcoming_pay_schedule", "payday_exception_reason")).to eq(reason)
+        period = create(:pay_period, company: company, start_date: effective_on, end_date: end_date, pay_date: end_date + 9)
+        expect(PayrollWageWarnings.new(period).warnings).to contain_exactly(include(code: "late_payday", message: /#{reason}/))
+      end
+
+      it "blocks new periods ending past the exception date even if they start before it" do
+        submit_exception
+        period = build(:pay_period, company: company, start_date: effective_on, end_date: end_date + 1, pay_date: end_date + 10)
+        expect(period).not_to be_valid
+        expect(period.errors[:base].join).to include("payday exception has expired")
+      end
+    end
+
+    it "gives a clear error for a same-day AIRE payday" do
+      create(:time_tracking_source, company: company, source_type: "aire_services")
+      submit_exception(offset: 0)
+      expect(response).to have_http_status(:unprocessable_content)
+      expect(response.parsed_body.fetch("error")).to include("at least two days")
+    end
+  end
 end

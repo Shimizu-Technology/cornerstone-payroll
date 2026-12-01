@@ -152,12 +152,23 @@ describe('Official Form 941 tax-year availability', () => {
     fireEvent.click(screen.getByRole('button', { name: 'View Packet' }));
     expect(await screen.findByText(message)).toBeTruthy();
     expect(screen.getByRole('button', { name: 'Review 941' })).toHaveProperty('disabled', true);
-    for (const name of ['Review Schedule B', 'Review W-1', 'Review SW-2', 'Reconciliation workbook (.xlsx)']) {
+    expect(screen.queryByRole('button', { name: 'Review Schedule B' })).toBeNull();
+    for (const name of ['Review W-1', 'Review SW-2', 'Reconciliation workbook (.xlsx)']) {
       expect(screen.getByRole('button', { name })).toHaveProperty('disabled', false);
     }
     expect(screen.queryByRole('button', { name: 'Preview draft PDF packet' })).toBeNull();
     expect(mocks.packetPdf).not.toHaveBeenCalled();
   });
+});
+
+it('offers Schedule B when the quarterly packet selects box 3', async () => {
+  const report = packet(2026, true);
+  report.federal_941.deposit_schedule = { line16_box: 3, confirmed: true };
+  mocks.packet.mockResolvedValue({ report });
+  mount(<QuarterlyCompliancePacketPanel />);
+  fireEvent.click(screen.getByRole('button', { name: 'View Packet' }));
+  expect(await screen.findByRole('button', { name: 'Review Schedule B' })).toBeTruthy();
+  expect(screen.getByText('Box 3 · Schedule B')).toBeTruthy();
 });
 
 it('shows missing employee details in the packet and preserves draft preview actions', async () => {

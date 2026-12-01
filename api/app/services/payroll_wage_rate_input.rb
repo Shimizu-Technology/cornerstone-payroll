@@ -4,6 +4,51 @@
 # An inactive or deleted profile rate is usable only when the source used it.
 class PayrollWageRateInput
   RATE_ATTRIBUTES = %w[rate label is_primary active].freeze
+  HOUR_ATTRIBUTES = %w[regular_hours overtime_hours holiday_hours pto_hours].freeze
+
+  def self.unpriced_legacy_hours?(item)
+    item.wage_rate_hours.any? do |entry|
+      entry["employee_wage_rate_id"].blank? && entry.values_at(*HOUR_ATTRIBUTES).any?(&:nonzero?)
+    end
+  end
+
+  def self.prepare_for_recalculation!(item, period)
+    return unless period.status.in?(PayrollCompensationImpact::OPEN_STATUSES)
+    return if period.correction_run? || !PayrollCompensationImpact.recalculation_required?(item)
+    return unless PayrollCompensationImpact.applies_to?(item)
+    return unless item.employee.payroll_compensation_on(period.end_date).hourly_pay_basis?
+
+    reprice_legacy_hours!(item)
+  end
+
+  def self.reprice_legacy_hours!(item)
+    legacy, linked = item.wage_rate_hours.partition { |entry| entry["employee_wage_rate_id"].blank? }
+    return if legacy.empty?
+
+    # The worksheet cannot edit hidden legacy jobs. Use the same default
+    # rate as a worksheet row with no job selected.
+    date = item.pay_period.end_date
+    primary = item.employee.primary_wage_rate_on(date)
+    totals = HOUR_ATTRIBUTES.index_with { |key| legacy.sum { |entry| entry.fetch(key) } }
+    if primary && totals.values.any?(&:nonzero?)
+      bucket = linked.find { |entry| entry["employee_wage_rate_id"].to_s == primary.id.to_s }
+      unless bucket
+        bucket = primary.attributes.slice(*RATE_ATTRIBUTES).merge("employee_wage_rate_id" => primary.id)
+        linked << bucket
+      end
+      totals.each { |key, hours| bucket[key] = bucket[key].to_f + hours }
+    elsif !primary && linked.empty?
+      item.hours_worked, item.overtime_hours, item.holiday_hours, item.pto_hours = totals.values
+    end
+
+    if linked.empty?
+      item.clear_wage_rate_hours!
+      item.pay_rate = item.employee.default_payroll_rate_on(date)
+    else
+      item.wage_rate_hours = linked
+      reprice_saved!(item)
+    end
+  end
 
   def self.reprice_saved!(payroll_item)
     return if payroll_item.timekeeping_source == "correction_reference"
@@ -16,7 +61,7 @@ class PayrollWageRateInput
   end
 
   def self.source_locked?(item)
-    item.import_source.to_s.start_with?("time_tracking:") && item.time_tracking_entry_allocations.exists?
+    item.import_source.to_s.start_with?("time_tracking:") && item.time_tracking_entry_allocations.any?
   end
 
   def self.normalize(payroll_item:, entries:)

@@ -34,7 +34,7 @@ module Api
           # only an `id → count` map in a single grouped query, then pass
           # those counts into `check_payload` via `edit_count:`.
           checks = NonEmployeeCheck.where(company_id: current_company_id)
-            .includes(:pay_period, :created_by, :paid_by, :line_items, :payroll_liability_check_allocations, :non_employee_check_supersession)
+            .includes(:pay_period, :created_by, :paid_by, :line_items, :payroll_liability_check_allocations, :non_employee_check_supersession, :remittance_settlement_applications)
 
           checks = checks.where(pay_period_id: params[:pay_period_id]) if params[:pay_period_id].present?
           checks = checks.standalone if params[:standalone] == "true"
@@ -54,9 +54,20 @@ module Api
             .group(:non_employee_check_id)
             .count
 
+          proof_candidates = checks.select { |check| check.payment_method == "check" && !check.voided? && check.paid_at.nil? }.map(&:id)
+          proofs = RemittanceSettlement.current.unapplied.where(company_id: current_company_id).naming_payments(proof_candidates)
+            .pluck(:instrument_check_id, :issued_reservation_id)
+          instruments = proofs.map(&:first).to_set
+          issued = proofs.map(&:last).compact.to_set - instruments
+          destroyable = NonEmployeeCheck.where(company_id: current_company_id, id: issued.to_a)
+            .where.not(id: CheckReconciliationEvent.where(company_id: current_company_id).where.not(non_employee_check_id: nil).select(:non_employee_check_id))
+            .where("check_number IS NULL OR check_number NOT IN (?)",
+              CheckEvent.deliveries.where(company_id: current_company_id).where.not(check_number: nil).select(:check_number))
+            .pluck(:id).to_set
+
           render json: {
             non_employee_checks: checks.map { |c|
-              check_payload(c, edit_count: edit_counts[c.id] || 0)
+              check_payload(c, edit_count: edit_counts[c.id] || 0, confirm_destroyed_or_unsent: destroyable.include?(c.id))
             }
           }
         rescue ArgumentError => e
@@ -85,14 +96,15 @@ module Api
           end
 
           created = false
-          ActiveRecord::Base.transaction do
+          ActiveRecord::Base.transaction(requires_new: true) do
             check.company.lock!
             if check.pay_period_id && PayPeriod.lock.find(check.pay_period_id).voided?
               raise ArgumentError, "Cannot create a payment for a voided payroll"
             end
-            if check.payment_method == "check"
-              check.check_number = check.company.next_check_number! if check.check_number.blank?
-            else
+            needs_number = check.payment_method == "check" && check.check_number.blank?
+            if needs_number && liability_entry_ids.empty?
+              check.check_number = check.company.next_check_number!
+            elsif check.payment_method != "check"
               check.check_number = nil
             end
             validate_check_number_assignment!(check.check_number, excluding_non_employee_check_id: nil)
@@ -101,7 +113,14 @@ module Api
               PayrollLiabilityCheckAllocationService.allocate!(
                 non_employee_check: check,
                 entry_ids: liability_entry_ids
-              )
+              ) do |payment|
+                if needs_number
+                  number = check.company.next_check_number!
+                  validate_check_number_assignment!(number, excluding_non_employee_check_id: check.id)
+                  payment.update!(check_number: number)
+                end
+              end
+              check.reload
             end
             advance_next_check_number!(check.company, check.check_number) if created
             raise ActiveRecord::Rollback unless created
@@ -274,19 +293,28 @@ module Api
 
         # DELETE /api/v1/admin/non_employee_checks/:id
         def destroy
-          if @check.paid_at.present?
-            return render json: { error: "Void a paid payment instead of deleting it" }, status: :unprocessable_entity
-          end
-          if @check.payroll_liability_check_allocations.exists?
-            return render json: {
-              error: "Void a prepared liability payment instead of deleting it so its history is preserved"
-            }, status: :unprocessable_entity
-          end
-          if @check.prepared_at.present? || @check.printed?
-            return render json: { error: "Cannot delete a prepared check; void it instead" }, status: :unprocessable_entity
-          end
+          NonEmployeeCheck.transaction do
+            Company.lock.find(@check.company_id)
+            @check.lock!
+            if RemittanceSettlement.where(company_id: @check.company_id).naming_payments(@check.id).exists?
+              return render json: { error: "This check is linked to recorded remittance proof and must remain in payment history" },
+                status: :unprocessable_entity
+            end
 
-          @check.destroy!
+            if @check.paid_at.present?
+              return render json: { error: "Void a paid payment instead of deleting it" }, status: :unprocessable_entity
+            end
+            if @check.payroll_liability_check_allocations.exists?
+              return render json: {
+                error: "Void a prepared liability payment instead of deleting it so its history is preserved"
+              }, status: :unprocessable_entity
+            end
+            if @check.prepared_at.present? || @check.printed?
+              return render json: { error: "Cannot delete a prepared check; void it instead" }, status: :unprocessable_entity
+            end
+
+            @check.destroy!
+          end
           render json: { message: "Non-employee check deleted" }
         end
 
@@ -334,7 +362,10 @@ module Api
         # POST /api/v1/admin/non_employee_checks/:id/void_check
         def void_check
           reason = params[:reason]
-          @check.void!(reason: reason)
+          recorded = RemittanceSettlements::VoidPaymentRecord.call(payment: @check, actor: current_user,
+            reason:, released_reason: params[:released_reason],
+            confirmed_destroyed_or_unsent: params[:confirmed_destroyed_or_unsent] == true)
+          skip_default_audit_log! if recorded
           render json: { non_employee_check: check_payload(@check.reload) }
         rescue ArgumentError => e
           render json: { error: e.message }, status: :unprocessable_entity
@@ -584,7 +615,8 @@ module Api
           nil
         end
 
-        def check_payload(check, edit_count: nil)
+        def check_payload(check, edit_count: nil, confirm_destroyed_or_unsent: nil)
+          recorded = check.remittance_settlement_applications.find { |application| application.state == "active" }
           {
             id: check.id,
             pay_period_id: check.pay_period_id,
@@ -630,7 +662,13 @@ module Api
             created_by_name: check.created_by&.name,
             created_at: check.created_at,
             updated_at: check.updated_at
-          }
+          }.tap do |payload|
+            if recorded
+              payload[:remittance_settlement_id] = recorded.settlement_id
+            elsif confirm_destroyed_or_unsent.nil? ? check.duplicate_remittance_reservation_voidable? : confirm_destroyed_or_unsent
+              payload[:confirm_destroyed_or_unsent] = true
+            end
+          end
         end
 
         def check_number_value(attrs)

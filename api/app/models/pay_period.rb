@@ -188,7 +188,12 @@ class PayPeriod < ApplicationRecord
       when "contractor_no_withholding" then :contractor
       end
       signature = signatures[status] ||= config.rules_digest(status == :contractor ? nil : status) if status
-      verification.nil? || snapshot["tax_year_verification_at"] != verification ||
+      invalid_worksheet = config.worksheet_1a_year? && (
+        snapshot["tax_year"] != pay_date.year ||
+        (status == :contractor) != (item.employment_type == "contractor") ||
+        (status != :contractor && !GuamTaxCalculatorV2.valid_worksheet_snapshot?(snapshot))
+      )
+      invalid_worksheet || verification.nil? || snapshot["tax_year_verification_at"] != verification ||
         signature.nil? || snapshot["tax_year_rules_digest"] != signature
     end
     if stale
@@ -421,6 +426,11 @@ class PayPeriod < ApplicationRecord
 
   def client_finished?
     correction_status.in?([ nil, "correction" ]) && (committed? || training_baseline?)
+  end
+
+  def client_visible?
+    client_finished? || (client_payroll_approval_required? && approved? &&
+      payroll_review_packages.current.where.not(published_at: nil).exists?)
   end
 
   def training_practice?
@@ -908,6 +918,9 @@ class PayPeriod < ApplicationRecord
     return unless regular_cycle? && regular_run? && start_date && end_date && pay_date
 
     schedule = company_pay_schedule
+    if schedule&.payday_exception_expired_for?(end_date)
+      errors.add(:base, "The payday exception has expired for this period. Confirm a new exception or choose a schedule of 7 days or fewer.")
+    end
     return unless schedule&.pay_date_rule == "semimonthly_15th_and_month_end"
 
     first_half = start_date.day == 1 && end_date == start_date.change(day: 15)

@@ -11,6 +11,11 @@ class W2FilingInputsFingerprint
                   non_taxable_pay social_security_taxable_wages social_security_taxable_tips
                   medicare_taxable_wages cash_tips_reported qualified_overtime_compensation
                   tax_rule_snapshot].freeze
+  BOX12_CLASSIFICATION_FIELDS = %w[id employee_id tax_year source_scope payroll_item_id
+                                   historical_paycheck_id historical_employee_ytd_balance_id
+                                   cash_tips_reported qualified_overtime_compensation
+                                   classification_method evidence_reference source_evidence_digest
+                                   reviewed_by_id reviewed_by_name reviewed_by_email reviewed_by_role].freeze
 
   # A caller that already generated this year's W-2GU report may pass it in so
   # the aggregation runs once; it must be the unmodified aggregator output.
@@ -56,6 +61,13 @@ class W2FilingInputsFingerprint
         .financially_reportable.reportable.where.not(employment_type: "contractor")
         .where(pay_periods: { id: PayPeriod.reportable_committed.where(company_id: company.id, pay_date: year_range).select(:id) })
         .order(:id).map { |item| item.attributes.slice(*ITEM_FIELDS).merge("pay_date" => item.pay_period.pay_date.iso8601) },
+      box12_classifications: YearEndBox12Classification.for_company_year(company.id, year).order(:id).map do |entry|
+        entry.attributes.slice(*BOX12_CLASSIFICATION_FIELDS).merge("reviewed_at" => entry.reviewed_at&.iso8601)
+      end,
+      tipped_occupations: year >= 2026 ? EmployeeTippedOccupation.where(employee_id: ids).effective_during(year_range)
+        .order(:employee_id, :effective_from, :occupation_code, :id)
+        .pluck(:employee_id, :occupation_code, :effective_from, :effective_to)
+        .map { |emp_id, code, from_date, to_date| [ emp_id, code, from_date&.iso8601, to_date&.iso8601 ] } : [],
       responsibility: PayrollFilingResponsibilityGate.annual(company: company, tax_year: year).dig(:filings, "w2_gu")
     }
     # Native paychecks inside an opening balance block filing, so a year

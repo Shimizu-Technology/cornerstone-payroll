@@ -829,12 +829,12 @@ RSpec.describe "Cornerstone universal workbook endpoints (staff + client portal)
 
       # Force the second employee's calculation to fail after the first saves
       fail_second = true
-      allow_any_instance_of(PayrollItem).to receive(:calculate!).and_wrap_original do |original, *args|
+      allow_any_instance_of(PayrollItem).to receive(:calculate!).and_wrap_original do |original, *args, **options|
         if fail_second && original.receiver.employee_id == employee_02.id
           raise ArgumentError, "Simulated calculation failure for second employee"
         end
 
-        original.call(*args)
+        original.call(*args, **options)
       end
 
       post "/api/v1/admin/pay_periods/#{pay_period.id}/apply_import",

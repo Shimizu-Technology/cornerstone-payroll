@@ -36,6 +36,11 @@ class StaffRolePolicy
     # Cost and margin per client from the practice's own staff pay: owners
     # and admins only, never managers or accountants.
     view_client_profitability: %w[super_admin org_admin admin],
+    # Live user presence, cross-client work in progress, and 30-day usage:
+    # organization/platform admins only (staff-sensitive & cross-client).
+    view_system_activity: %w[super_admin org_admin admin],
+    # Platform-wide deploy-readiness verdict and queue status: super_admin only.
+    view_deploy_readiness: %w[super_admin],
     # Viewing the original body of a hidden staff note is restricted to
     # platform and organization admins.
     reveal_hidden_employee_notes: %w[super_admin org_admin],
@@ -72,6 +77,8 @@ class StaffRolePolicy
     recover_clerk_invitation: "Organization or platform admin access required",
     manage_organization: "Admin access required",
     view_client_profitability: "Admin access required to see client profitability",
+    view_system_activity: "Admin access required to view live activity",
+    view_deploy_readiness: "Super admin access required to view deploy readiness",
     reveal_hidden_employee_notes: "Only super admins and organization admins can view hidden staff notes",
     start_view_as: "Support view permission required",
     manage_employee_app_switch: "Only organization admins can change the employee app switch",
@@ -79,12 +86,14 @@ class StaffRolePolicy
   }.freeze
 
   CONTROLLER_CAPABILITIES = {
+    "api/v1/admin/overrides_report" => :manage_client_administration,
     "api/v1/admin/payroll_entry_resolutions" => :payroll_operations,
     "api/v1/admin/payroll_standing_changes" => :manage_client_configuration,
     "api/v1/admin/time_tracking_imports" => :payroll_operations,
     "api/v1/admin/aire_history_approvals" => :payroll_operations,
     "api/v1/admin/time_tracking_source_health" => :payroll_operations,
     "api/v1/admin/employee_hours_evidence" => :payroll_operations,
+    "api/v1/admin/employee_w4_summaries" => :payroll_operations,
     "api/v1/admin/employee_notes" => :payroll_operations,
     "api/v1/admin/employee_readiness_overrides" => :override_employee_readiness,
     "api/v1/admin/organizations" => :manage_platform,
@@ -109,7 +118,9 @@ class StaffRolePolicy
     "api/v1/admin/payroll_filing_responsibilities" => :payroll_operations,
     "api/v1/admin/payroll_filing_records" => :payroll_operations,
     "api/v1/admin/year_end" => :payroll_operations,
+    "api/v1/admin/year_end_box12_classifications" => :payroll_operations,
     "api/v1/admin/payroll_liability_center" => :payroll_operations,
+    "api/v1/admin/remittance_recordings" => :payroll_operations,
     "api/v1/admin/check_register" => :payroll_operations,
     "api/v1/admin/payroll_final_records" => :payroll_operations,
     "api/v1/admin/tax_configs" => :manage_organization,
@@ -125,13 +136,34 @@ class StaffRolePolicy
     "api/v1/admin/invoice_receivables" => :manage_organization,
     "api/v1/admin/invoice_recipients" => :manage_organization,
     "api/v1/admin/client_profitability" => :view_client_profitability,
+    "api/v1/admin/activity" => :view_system_activity,
     "api/v1/admin/client_operating_profiles" => :payroll_operations,
     "api/v1/admin/employee_contact_hygiene" => :manage_client_configuration
   }.freeze
 
   ACTION_CAPABILITIES = {
+    "api/v1/admin/hr_offboarding_options#show" => :manage_client_configuration,
+    "api/v1/admin/hr_offboarding_options#update" => :manage_client_configuration,
+    "api/v1/admin/employee_hr_tasks#index" => :payroll_operations,
+    "api/v1/admin/employee_hr_tasks#update" => :payroll_operations,
+    "api/v1/admin/company_policies#index" => :payroll_operations,
+    "api/v1/admin/company_policies#show" => :payroll_operations,
+    "api/v1/admin/company_policies#create" => :manage_client_configuration,
+    "api/v1/admin/company_policies#update" => :manage_client_configuration,
+    "api/v1/admin/company_policies#publish_version" => :manage_client_configuration,
+    "api/v1/admin/employee_policies#index" => :payroll_operations,
+    "api/v1/admin/employee_policies#create_acknowledgment" => :payroll_operations,
+    "api/v1/admin/company_credential_types#index" => :payroll_operations,
+    "api/v1/admin/company_credential_types#create" => :manage_client_configuration,
+    "api/v1/admin/company_credential_types#update" => :manage_client_configuration,
+    "api/v1/admin/employee_credentials#index" => :payroll_operations,
+    "api/v1/admin/employee_credentials#create" => :payroll_operations,
+    "api/v1/admin/employee_credentials#update" => :payroll_operations,
+    "api/v1/admin/company_module_switches#show" => :payroll_operations,
+    "api/v1/admin/company_module_switches#update" => :manage_organization,
     "api/v1/admin/pay_periods#retry_stuck_job" => :break_glass,
     "api/v1/admin/pay_periods#complete_rollback_review" => :payroll_operations,
+    "api/v1/admin/pay_periods#review_wage_warning" => :payroll_operations,
     "api/v1/admin/pay_periods#void" => :break_glass,
     "api/v1/admin/pay_periods#reopen_unpaid" => :break_glass,
     "api/v1/admin/pay_periods#correction_preflight" => :break_glass,
@@ -199,6 +231,8 @@ class StaffRolePolicy
     "api/v1/admin/payroll_history_review_items#resolve" => :review_payroll_history,
     "api/v1/admin/payroll_history_review_items#reopen" => :review_payroll_history,
     "api/v1/admin/year_end#create_acknowledgement" => :manage_filing_review,
+    "api/v1/admin/year_end_box12_classifications#upsert" => :manage_filing_review,
+    "api/v1/admin/year_end_box12_classifications#destroy" => :manage_filing_review,
     "api/v1/admin/year_end#link_one_off_payee" => :manage_filing_review,
     "api/v1/admin/year_end#create_one_off_payee_contractor" => :manage_filing_review,
     "api/v1/admin/year_end#unlink_one_off_payee" => :manage_filing_review,
@@ -238,6 +272,9 @@ class StaffRolePolicy
     "api/v1/admin/employee_app_rollouts#change" => :manage_client_configuration,
     "api/v1/admin/employee_app_rollouts#bulk_invite" => :manage_client_configuration,
     "api/v1/admin/employee_intake_settings#update" => :manage_client_administration,
+    "api/v1/admin/reports#update_federal_deposit_schedule_determination" => :manage_filing_review,
+    "api/v1/admin/reports#confirm_federal_deposit_schedule_determination" => :manage_client_administration,
+    "api/v1/admin/reports#second_review_federal_deposit_schedule_determination" => :manage_client_administration,
     "api/v1/admin/reports#w2_gu_mark_ready" => :manage_client_administration,
     # Full SSNs: the same access as the W-2 sign-off.
     "api/v1/admin/reports#w2_gu_copy_1_drt" => :manage_client_administration,
@@ -284,7 +321,8 @@ class StaffRolePolicy
     # client_management / configuration access is never enough.
     "api/v1/admin/employee_contact_hygiene#mark_placeholder_email" => :manage_organization,
     "api/v1/admin/employee_contact_hygiene#unmark_placeholder_email" => :manage_organization,
-    "api/v1/admin/client_operating_profiles#activate_lifecycle_mode" => :manage_organization
+    "api/v1/admin/client_operating_profiles#activate_lifecycle_mode" => :manage_organization,
+    "api/v1/admin/activity#deploy_readiness" => :view_deploy_readiness
   }.freeze
 
   def self.capability_for(controller_path:, action_name:)

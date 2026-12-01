@@ -296,7 +296,7 @@ module PayrollImport
             item = pay_period.payroll_items.find_by!(employee_id: employee_id)
             restore_client_hours_baseline!(item)
             item.custom_columns_data = item.custom_columns_data.to_h.merge("client_change_evidence" => nil)
-            item.calculate!
+            item.calculate!(preserve_entered_pay_rates: true)
             results[:success] << { employee_id: employee_id, name: employees_by_id[employee_id]&.full_name }
             next
           end
@@ -377,7 +377,7 @@ module PayrollImport
               apply_source_amounts!(payroll_item, employee, row, tips_paid_out_from_tips: tips_paid_out_from_tips)
 
               # Calculate payroll (taxes, deductions, net pay)
-              payroll_item.calculate!
+              payroll_item.calculate!(preserve_entered_pay_rates: preserve_split == true)
             end
 
             results[:success] << { employee_id: employee.id, name: employee.full_name }

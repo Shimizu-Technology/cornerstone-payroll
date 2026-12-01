@@ -190,7 +190,15 @@ module TimeTracking
             payroll_item: item,
             source_employee: source_employee_for(row)
           ).call if finalized_batch?
-          TimeTracking::SourceEarningsConservation.validate!(item) if finalized_batch?
+          if finalized_batch?
+            item.time_tracking_entry_allocations.reset
+            TimeTracking::SourceEarningsConservation.validate!(item)
+            # Use the same source-pricing exemption as the compensation impact and readiness checks.
+            if !PayrollCompensationImpact.applies_to?(item) && PayrollCompensationImpact.recalculation_required?(item)
+              snapshot = item.calculation_context_snapshot.except(PayrollCompensationImpact::RECALCULATION_KEY)
+              item.update!(calculation_context_snapshot: snapshot)
+            end
+          end
 
           results[:applied] << {
             employee_id: employee.id,

@@ -1,3 +1,4 @@
+import { guamBusinessDate } from '@/lib/payrollBusinessDate';
 import { useFeedbackState, ActionFeedback, useFeedback } from '@/components/ui/action-feedback';
 import { useState, useEffect, useLayoutEffect, useCallback, useRef } from 'react';
 import { Link, useLocation, useNavigate, useParams, useSearchParams } from 'react-router';
@@ -247,7 +248,6 @@ export function EmployeeForm() {
   const [loadedEmployee, setLoadedEmployee] = useState<Employee | null>(null);
   const lifecycleContext = loadedEmployee?.lifecycle_edit_context;
   const currentW4 = loadedEmployee?.current_w4_election;
-  const [clientPayEffectiveOn, setClientPayEffectiveOn] = useState('');
   const canManageClientConfiguration = useSelectedCompanyCapability('manage_client_configuration', loadedEmployee?.company_id ?? activeCompanyId) && canWriteCompany(activeCompany, 'manage_client_configuration');
   useEffect(() => {
     if (!verifyItemId || activeCompanyId !== companyId) return;
@@ -525,7 +525,6 @@ export function EmployeeForm() {
     });
     setEmployeeStatus('active');
     setTerminationDate(null);
-    setClientPayEffectiveOn('');
     setErrors({});
     setGeneralError(null);
     setIsLoading(false);
@@ -590,7 +589,7 @@ export function EmployeeForm() {
     if (field === 'pay_frequency') payFrequencyTouchedRef.current = true;
     setForm((prev) => ({ ...prev, [field]: value }));
     if (['pay_rate', 'employment_type', 'salary_type', 'pay_frequency', 'contractor_pay_type'].includes(field)) {
-      setPayChangeTiming((previous) => previous.historicalCorrection ? { ...previous, historicalCorrection: false } : previous);
+      setPayChangeTiming((previous) => ({ ...previous, historicalCorrection: false, acknowledgedPayrollIds: [] }));
     }
     const linkedSsnField = field === 'ssn' ? 'ssn_confirmation' : field === 'ssn_confirmation' ? 'ssn' : null;
     if (errors[field] || (linkedSsnField && errors[linkedSsnField])) {
@@ -625,7 +624,7 @@ export function EmployeeForm() {
     // Hourly submission derives its scalar from these rows. Keep the separate
     // salary/flat-fee draft intact when operators edit rates and switch back.
     setWageRates(normalized);
-    setPayChangeTiming((previous) => previous.historicalCorrection ? { ...previous, historicalCorrection: false } : previous);
+    setPayChangeTiming((previous) => ({ ...previous, historicalCorrection: false, acknowledgedPayrollIds: [] }));
   };
 
   const updateWageRate = (tempId: string, patch: Partial<WageRateFormRow>) => {
@@ -720,7 +719,7 @@ export function EmployeeForm() {
         end_date: quickPayrollField.end_date || null,
         notes: quickPayrollField.notes.trim(),
       };
-      await (legacyPayItemSource
+      const result = await (legacyPayItemSource
         ? employeePayrollFieldsApi.convertLegacy(Number(id), {
           kind: legacyPayItemSource.kind,
           label: legacyPayItemSource.row.label,
@@ -732,6 +731,7 @@ export function EmployeeForm() {
         }, payload, assignment, requestedCompanyId)
         : employeePayrollFieldsApi.createPersonal(Number(id), payload, assignment, requestedCompanyId));
       if (!isCurrentRequest()) return;
+      if ('warning' in result && typeof result.warning === 'string') notify({ tone: 'warning', message: result.warning });
       setPayItemRefreshVersion((version) => version + 1);
       if (legacyPayItemSource?.kind === 'adjustment') {
         setDefaultPayrollAdjustments((prev) => prev.filter((row) => row.temp_id !== legacyPayItemSource.row.temp_id));
@@ -835,10 +835,46 @@ export function EmployeeForm() {
     && !w4HasChanged && !w4ElectionReceived;
   const payHasChanged = Boolean(compensationHistory && (payBasisChanged || scalarPayChanged || wageRateEdits.length));
   const clientPayChanged = clientManaged && isEditing && (payBasisChanged || scalarPayChanged || wageRateEdits.length > 0);
-  const clientPayDate = clientPayEffectiveOn || lifecycleContext?.compensation_default_on || '';
+  const payChangeDates = payHasChanged ? compensationHistory?.effective_dates
+    : clientPayChanged && !lifecycleContext?.own_record ? loadedEmployee?.compensation_effective_dates : undefined;
+  const chosenPayDate = payChangeDates ? resolvePayChangeEffectiveOn(payChangeTiming, payChangeDates) : null;
+  const changedRates = formWageRates.flatMap((rate) => {
+    const prior = savedRates.find((saved) => saved.id === rate.id);
+    const from = prior ? toNumberOrZero(prior.rate) : scalarOnly ? savedPayRate : 0;
+    return from !== Number(rate.rate) ? [{ label: scalarOnly ? undefined : rate.label, from, to: Number(rate.rate) }] : [];
+  });
+  if (scalarPayChanged && !changedRates.some((rate) => rate.label === formPrimaryRate?.label || scalarOnly)) {
+    changedRates.unshift({ label: undefined, from: toNumberOrZero(payChangeDates?.current_rate ?? savedPayRate), to: formPayRate });
+  }
   const clientW4Date = w4ElectionReceived ? form.w4_effective_on || '' : '';
-  const earliestClientPayDate = lifecycleContext?.earliest_compensation_effective_on;
-  const canCorrectPay = compensationHistory?.can_correct ?? canManageClientConfiguration;
+  const canCorrectPay = !isClient && (compensationHistory?.can_correct ?? canManageClientConfiguration);
+  const wageCheckDate = chosenPayDate || form.hire_date || guamBusinessDate();
+  const wageFloor = [...(loadedEmployee?.guam_minimum_wages ?? [])].reverse()
+    .find(([effectiveOn]) => effectiveOn <= wageCheckDate)?.[1];
+  const workProfile = loadedEmployee?.wage_check_work_profiles?.find(profile =>
+    profile.effective_on <= wageCheckDate && (!profile.ends_on || profile.ends_on >= wageCheckDate));
+  const weeklyHours = Number(workProfile?.salary_covers_weekly_hours);
+  const periodsPerYear: Record<string, number> = { weekly: 52, biweekly: 26, semimonthly: 24, monthly: 12 };
+  const annualSalary = form.salary_type === 'per_period' ? formPayRate * periodsPerYear[form.pay_frequency] : formPayRate;
+  const salaryEquivalent = workProfile?.overtime_status === 'nonexempt' && weeklyHours > 0 && form.salary_type !== 'variable'
+    ? annualSalary / (52 * weeklyHours) : undefined;
+  const wageEntryWarning = (rate: number | undefined, equivalent = false) => {
+    const floor = Number(wageFloor);
+    if (rate === undefined || rate <= 0 || !(rate < floor)) return null;
+    return <p className="mt-1 text-xs text-warning-900" role="status">
+      {equivalent ? 'Salary equivalent' : 'Hourly rate'} is below Guam’s ${floor.toFixed(2)}/hr minimum on {formatDate(wageCheckDate)}.
+    </p>;
+  };
+
+  const updatePayChangeTiming = (timing: PayChangeEffectiveDateValue) => {
+    setPayChangeTiming(timing);
+    setErrors((current) => {
+      const next = { ...current };
+      const field = timing.reason === payChangeTiming.reason ? 'compensation_effective_on' : 'compensation_change_reason';
+      delete next[field];
+      return next;
+    });
+  };
 
   const cancelScheduledPay = async (date: string, reason: string) => {
     if (!id || !compensationHistory?.revision) return;
@@ -1000,11 +1036,10 @@ export function EmployeeForm() {
     if (w4DateOrderEnforced && (!clientManaged || w4ElectionReceived) && w4EffectiveDate && form.w4_signed_on && w4EffectiveDate < form.w4_signed_on) {
       newErrors.w4_effective_on = ['Set the effective date on or after the date the W-4 was signed.'];
     }
-    if (clientPayChanged && !lifecycleContext?.own_record && clientPayEffectiveOn && earliestClientPayDate && clientPayEffectiveOn < earliestClientPayDate) {
-      newErrors.compensation_effective_on = [`Choose ${formatDate(earliestClientPayDate)} or later. Earlier payroll is already approved or finalized.`];
-    }
-    if (payHasChanged && compensationHistory) {
-      Object.assign(newErrors, payChangeEffectiveDateErrors(payChangeTiming, compensationHistory.effective_dates, { basisChanged: payBasisChanged, canCorrect: canCorrectPay }));
+    if (payChangeDates) {
+      Object.assign(newErrors, payChangeEffectiveDateErrors(payChangeTiming, payChangeDates, {
+        basisChanged: payBasisChanged, canCorrect: canCorrectPay, requireReason: !isClient,
+      }));
     }
     if (isEditing && !isClient && form.employment_type !== 'contractor' && (w4HasChanged || w4ElectionReceived) && !w4ChangeReason.trim()) {
       newErrors.w4_change_reason = ['Explain why this W-4 election is changing'];
@@ -1170,7 +1205,8 @@ export function EmployeeForm() {
             pay_rate: scalarPayChanged ? formPayRate : undefined,
             compensation_wage_rate_edits: wageRateEdits.length ? wageRateEdits : undefined,
             compensation_revision: compensationHistory.revision,
-            compensation_effective_on: resolvePayChangeEffectiveOn(payChangeTiming, compensationHistory.effective_dates) || undefined,
+            compensation_effective_on: chosenPayDate || undefined,
+            compensation_acknowledged_payroll_ids: payChangeTiming.acknowledgedPayrollIds,
             compensation_change_reason: payChangeTiming.reason.trim(),
             compensation_historical_correction: canCorrectPay && payChangeTiming.historicalCorrection
               && payChangeTouchesLockedPayroll(payChangeTiming, compensationHistory.effective_dates) || undefined,
@@ -1189,7 +1225,8 @@ export function EmployeeForm() {
             ] : undefined,
             payment_delivery_method: form.payment_delivery_method !== loadedEmployee?.payment_delivery_method
               ? employeePayload.payment_delivery_method : undefined,
-            compensation_effective_on: clientPayChanged && !lifecycleContext?.own_record ? clientPayEffectiveOn || undefined : undefined,
+            compensation_effective_on: chosenPayDate || undefined,
+            compensation_acknowledged_payroll_ids: payChangeDates ? payChangeTiming.acknowledgedPayrollIds : undefined,
           } : {}),
         };
         if (!updateData.ssn) {
@@ -1354,7 +1391,23 @@ export function EmployeeForm() {
         return;
       }
       if (err instanceof ApiError) {
-        const data = err.data as { locked_through?: string | null; code?: string; pending_request_id?: number } | undefined;
+        const data = err.data as {
+          locked_through?: string | null; code?: string; pending_request_id?: number;
+          effective_dates?: typeof payChangeDates;
+        } | undefined;
+        if (data?.code === 'payroll_timing_confirmation_required' && data.effective_dates) {
+          const effectiveDates = data.effective_dates;
+          setLoadedEmployee((current) => current && {
+            ...current,
+            compensation_effective_dates: isClient ? effectiveDates : current.compensation_effective_dates,
+            compensation_history: current.compensation_history && { ...current.compensation_history, effective_dates: effectiveDates },
+          });
+          // Keep the attempted calendar date when a new run changes the suggested date.
+          setPayChangeTiming((current) => ({ ...current, timing: 'custom', customDate: chosenPayDate || '', acknowledgedPayrollIds: [] }));
+          setErrors({ compensation_effective_on: ['Review the open payroll before saving.'] });
+          focusFirstInvalidField('compensation_effective_on');
+          return;
+        }
         if (data?.code === 'address_request_pending' && data.pending_request_id) {
           setPendingAddressRequestId(data.pending_request_id);
         }
@@ -1807,6 +1860,10 @@ export function EmployeeForm() {
                     className={getFieldError('pay_rate') ? 'border-danger-300 focus-visible:border-danger-500 focus-visible:ring-danger-200' : undefined}
                   />
                   {getFieldError('pay_rate') && <p className="mt-1 text-sm text-red-600">{getFieldError('pay_rate')}</p>}
+                  {(scalarPayChanged || payBasisChanged) && wageEntryWarning(
+                    form.employment_type === 'salary' ? salaryEquivalent : form.employment_type === 'hourly' ? formPayRate : undefined,
+                    form.employment_type === 'salary',
+                  )}
                   <p className="mt-1 text-xs text-gray-500">
                     {form.employment_type === 'salary'
                       ? form.salary_type === 'per_period' ? 'Amount paid each pay period' : 'Annual salary'
@@ -1965,6 +2022,7 @@ export function EmployeeForm() {
                           min={0}
                           fixedDecimalsOnBlur={2}
                         />
+                        {form.employment_type === 'hourly' && (scalarPayChanged || wageRateEdits.length > 0) && wageEntryWarning(Number(rate.rate))}
                       </div>
                       <label className="flex items-center gap-2 text-sm text-gray-700 h-10">
                         <input
@@ -1991,27 +2049,15 @@ export function EmployeeForm() {
               </div>
             )}
             {clientPayChanged && lifecycleContext?.own_record && <p className="mt-4 text-sm text-neutral-600">Cornerstone will review when the new pay rate should take effect.</p>}
-            {clientPayChanged && !lifecycleContext?.own_record && <div className="mt-4 max-w-md space-y-2">
-              <Input
-                label="Pay change effective date"
-                name="compensation_effective_on"
-                type="date"
-                min={earliestClientPayDate ?? undefined}
-                value={clientPayEffectiveOn}
-                onChange={(event) => setClientPayEffectiveOn(event.target.value)}
-                helperText={clientPayDate ? `This pay change starts on ${formatDate(clientPayDate)}.` : 'Leave blank to start with the next pay period that can be changed.'}
-                error={getFieldError('compensation_effective_on')}
-              />
-              {lifecycleContext?.calculated_through && clientPayDate && clientPayDate <= lifecycleContext.calculated_through &&
-                <Alert>Cornerstone will need to recalculate any open payroll that uses this new rate.</Alert>}
-            </div>}
-
-            {payHasChanged && compensationHistory && (
+            {payChangeDates && (
               <PayChangeEffectiveDate
-                dates={compensationHistory.effective_dates}
+                dates={payChangeDates}
+                primaryRateChanged={payBasisChanged || scalarPayChanged || changedRates.some(({ label }) => label === formPrimaryRate?.label)}
                 canCorrect={canCorrectPay}
+                requireReason={!isClient}
+                changedRates={changedRates}
                 value={payChangeTiming}
-                onChange={setPayChangeTiming}
+                onChange={updatePayChangeTiming}
                 errors={errors}
               />
             )}
@@ -2024,7 +2070,11 @@ export function EmployeeForm() {
           <EmployeeWorkProfilePanel
             employee={loadedEmployee}
             canManage={canManageClientConfiguration}
-            onUpdated={(profile) => setLoadedEmployee((current) => current ? { ...current, current_work_profile: profile } : current)}
+            onUpdated={(profile) => setLoadedEmployee((current) => {
+              if (!current || !profile) return current;
+              const prior = (current.wage_check_work_profiles ?? []).filter(version => version.effective_on < profile.effective_on);
+              return { ...current, current_work_profile: profile, wage_check_work_profiles: [profile, ...prior] };
+            })}
           />
         )}
 

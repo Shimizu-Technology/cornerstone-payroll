@@ -181,7 +181,7 @@ module StagingAcceptance
           identity_verified_at: Time.current)
         raise GuardError, "New company unexpectedly has historical payroll" if source.historical_reconciliation_required?
         schedule = CompanyPaySchedule.create!(company: company, frequency: "semimonthly", period_rule: "semimonthly",
-          pay_date_rule: "semimonthly_15th_and_month_end", timezone: "Pacific/Guam", source: "operator_confirmed",
+          pay_date_rule: "days_after_period_end", pay_date_offset_days: 3, timezone: "Pacific/Guam", source: "operator_confirmed",
           confirmation_status: "confirmed", confirmed_by: maintainer, confirmed_at: Time.current, notes: PURPOSE,
           effective_on: period_start, payroll_cutoff_days_before: 7, payroll_cutoff_at_minutes: 1_020,
           time_tracking_cutoff_rule: "after_previous_regular_payday", time_tracking_cutoff_days: 7)
@@ -203,7 +203,7 @@ module StagingAcceptance
         TimeTrackingEmployeeMapping.create!(company: company, time_tracking_source: source, employee: employee,
           source_user_id: EMPLOYEE_ID.to_s, source_user_uuid: EMPLOYEE_UUID)
         PayPeriod.create!(id: OPERATOR_ID, company: company, company_pay_schedule: schedule, company_workweek: workweek,
-          start_date: period_start, end_date: period_end, pay_date: period_end.end_of_month, status: "draft",
+          start_date: period_start, end_date: period_end, pay_date: schedule.scheduled_pay_date_for(period_end), status: "draft",
           cycle: "regular", run_purpose: "adjustment", run_purpose_source: "operator_selected", notes: PURPOSE)
       end
 

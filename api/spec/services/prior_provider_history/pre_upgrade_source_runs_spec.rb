@@ -84,9 +84,15 @@ RSpec.describe "Prior-provider history from pre-upgrade calculated runs", type: 
     expect(@runs.map { |run| run.payroll_items.sum(:gross_pay) }).to eq([ 4_300, 4_300 ] + [ 4_150 ] * 18)
     expect(@employees.map(&:pay_frequency).uniq).to eq([ "semimonthly" ])
     # The upgraded approval path would demand a fresh calculation for these rows.
+    # Employee 3's pay change has no locked payroll before it, so it reaches back
+    # to the first run, which still holds the old rate: that run is refused as stale.
     expect { PayPeriodLifecycleService.new(pay_period: @runs.first, actor: @actor).approve! }
-      .to raise_error(PayPeriodLifecycleService::InvalidTransitionError, EmployeeYearFicaContext::MISSING_MESSAGE)
+      .to raise_error(PayPeriodLifecycleService::InvalidTransitionError, /\A#{Regexp.escape(PayrollReadinessPolicy::STALE_ERROR_PREFIX)}: Salaried Employee 3\./)
     expect(@runs.first.reload.status).to eq("calculated")
+    # A run calculated at the current rates is refused for its missing annual FICA context.
+    expect { PayPeriodLifecycleService.new(pay_period: @runs.last, actor: @actor).approve! }
+      .to raise_error(PayPeriodLifecycleService::InvalidTransitionError, EmployeeYearFicaContext::MISSING_MESSAGE)
+    expect(@runs.last.reload.status).to eq("calculated")
 
     items_before = PayrollItem.where(pay_period_id: @runs.map(&:id)).order(:id).map(&:attributes)
     get "/api/v1/admin/prior_provider_histories"
