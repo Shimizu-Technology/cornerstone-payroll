@@ -1,30 +1,46 @@
 # frozen_string_literal: true
 
 class PayrollLiabilityCenterService
+  ESTIMATE_PAGE_SIZE = 50
+
   def initialize(company:, pay_period_id: nil, include_payments: true)
     @company = company
     @pay_period_id = pay_period_id
     @include_payments = include_payments
   end
 
+  def estimate_page(page:)
+    as_of = PayrollBusinessClock.today
+    committed_periods = company.pay_periods.reportable_committed
+    groups = active_entries.joins(payroll_liability_posting: :pay_period)
+      .where(payroll_liability_postings: { pay_period_id: committed_periods.select(:id) })
+      .group("pay_periods.id", "payroll_liability_entries.authority")
+      .having(<<~SQL.squish, as_of << 6)
+        pay_periods.pay_date >= ? OR SUM(payroll_liability_entries.amount - COALESCE((
+          SELECT SUM(allocations.amount)
+          FROM payroll_liability_check_allocations allocations
+          JOIN non_employee_checks checks ON checks.id = allocations.non_employee_check_id
+          WHERE allocations.payroll_liability_entry_id = payroll_liability_entries.id
+            AND checks.paid_at IS NOT NULL AND NOT checks.voided
+        ), 0)) > 0
+      SQL
+      .order("pay_periods.pay_date DESC, pay_periods.id DESC, payroll_liability_entries.authority ASC")
+      .limit(ESTIMATE_PAGE_SIZE + 1).offset((page - 1) * ESTIMATE_PAGE_SIZE)
+      .pluck("pay_periods.id", "payroll_liability_entries.authority")
+    more = groups.size > ESTIMATE_PAGE_SIZE
+    pairs = groups.first(ESTIMATE_PAGE_SIZE)
+    { obligations: obligations_for_pairs(pairs), as_of:,
+      pagination: { page:, next_page: (page + 1 if more) } }
+  end
+
   def call
-    entries = active_entries.includes(
-      payroll_liability_check_allocations: :non_employee_check,
-      payroll_liability_posting: :pay_period
-    ).to_a
     due_date_scope = company.payroll_liability_obligation_due_dates
     due_date_scope = due_date_scope.where(pay_period_id:) if pay_period_id
-    due_dates = due_date_scope.index_by do |record|
-      [ record.pay_period_id, record.authority ]
-    end
-    obligations = entries.group_by do |entry|
-      [ entry.payroll_liability_posting.pay_period_id, entry.authority ]
-    end.filter_map do |(pay_period_id, authority), group|
-      obligation_json(pay_period_id, authority, group, due_dates[[ pay_period_id, authority ]])
-    end.sort_by { |row| [ row[:due_date]&.iso8601 || "9999-12-31", row[:liability_date].iso8601, row[:authority] ] }
+    obligations = obligations_for(active_entries, due_date_scope)
+      .sort_by { |row| [ row[:due_date]&.iso8601 || "9999-12-31", row[:liability_date].iso8601, row[:authority] ] }
 
     payments = if include_payments
-      liability_payments.includes(:paid_by, :created_by, :payroll_liability_check_allocations)
+      liability_payments.includes(:paid_by, :created_by, :payroll_liability_check_allocations, :remittance_settlement_applications)
         .order(Arel.sql("COALESCE(payment_date, DATE(non_employee_checks.created_at)) DESC"), created_at: :desc)
         .map { |payment| payment_json(payment) }
     else
@@ -43,6 +59,30 @@ class PayrollLiabilityCenterService
   private
 
   attr_reader :company, :pay_period_id, :include_payments
+
+  def obligations_for_pairs(pairs)
+    return [] if pairs.empty?
+
+    entries = active_entries.where([ "payroll_liability_postings.pay_period_id", :authority ] => pairs)
+    rows = obligations_for(entries, company.payroll_liability_obligation_due_dates.where([ :pay_period_id, :authority ] => pairs))
+    by_pair = rows.index_by { |row| row.values_at(:pay_period_id, :authority) }
+    pairs.filter_map { |pair| by_pair[pair] }
+  end
+
+  def obligations_for(scope, due_date_scope)
+    entries = scope.includes(
+      payroll_liability_check_allocations: :non_employee_check,
+      payroll_liability_posting: :pay_period
+    ).to_a
+    due_dates = due_date_scope.index_by do |record|
+      [ record.pay_period_id, record.authority ]
+    end
+    entries.group_by do |entry|
+      [ entry.payroll_liability_posting.pay_period_id, entry.authority ]
+    end.filter_map do |(pay_period_id, authority), group|
+      obligation_json(pay_period_id, authority, group, due_dates[[ pay_period_id, authority ]])
+    end
+  end
 
   def active_entries
     reversed_source_ids = PayrollLiabilityPosting.reversals.select(:source_posting_id)
@@ -70,6 +110,7 @@ class PayrollLiabilityCenterService
     unreserved = money(calculated - prepared)
     due_date = due_date_record&.due_date
 
+    allocations_by_entry = allocations.group_by(&:payroll_liability_entry_id)
     {
       key: "#{pay_period_id}:#{authority}",
       pay_period_id:,
@@ -87,7 +128,13 @@ class PayrollLiabilityCenterService
       status: status_for(outstanding:, unreserved:, paid:, prepared:, due_date:),
       entry_ids: entries.map(&:id),
       categories: entries.group_by(&:category).map do |category, category_entries|
-        { category:, amount: money(category_entries.sum { |entry| entry.amount.to_d }).to_f }
+        category_allocations = category_entries.flat_map { |entry| allocations_by_entry.fetch(entry.id, []) }
+        amount = money(category_entries.sum { |entry| entry.amount.to_d })
+        {
+          category:, amount: amount.to_f,
+          outstanding_amount: money(amount - category_allocations.select { |allocation| allocation.non_employee_check.paid_at.present? }.sum(&:amount)).to_f,
+          unreserved_amount: money(amount - category_allocations.sum(&:amount)).to_f
+        }
       end.reject { |row| row[:amount].zero? }.sort_by { |row| row[:category] }
     }
   end
@@ -134,6 +181,7 @@ class PayrollLiabilityCenterService
       created_by_name: payment.created_by&.name,
       voided: payment.voided?,
       void_reason: payment.void_reason,
+      has_remittance_proof: payment.remittance_settlement_applications.any? { |application| application.state == "active" },
       allocated_amount: payment.payroll_liability_check_allocations.sum { |allocation| allocation.amount.to_d }.round(2).to_f
     }
   end

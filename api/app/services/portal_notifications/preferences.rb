@@ -15,10 +15,17 @@ module PortalNotifications
         if CompanyFeatures::LOCKED_OFF.include?("client_portal.employee_lifecycle_mode")
           categories = categories.except(*EMPLOYEE_LIFECYCLE_CATEGORIES)
         end
-        return categories unless audience == "client"
+        non_practice_ids = Company.where(id: user.accessible_company_ids)
+          .where.not(id: Company.test_workspace.not_demo.select(:id)).select(:id)
+        if audience == "staff"
+          unless CompanyModuleSwitch.open.where(company_id: non_practice_ids, key: "hr.credentials").exists?
+            categories = categories.except("credential_reminders_staff")
+          end
+          return categories
+        end
 
         categories = if user.client_viewer?
-          categories.except("address_approvals", "contact_changes", "payroll_corrections", "employee_verification_followups")
+          categories.except("address_approvals", "contact_changes", "payroll_corrections", "employee_verification_followups", "credential_reminders_client")
         else
           categories.except("payroll_viewer_updates")
         end
@@ -27,6 +34,10 @@ module PortalNotifications
         categories = categories.except("address_approvals", "contact_changes") unless features.any? { |feature| feature.employee_portal_feature?(:profile_requests) }
         # Only a client-managed company has changes Cornerstone can send back.
         categories = categories.except("employee_verification_followups") unless features.any? { |feature| feature.employee_lifecycle_mode == "client_managed" }
+        credentials_with_client_view = CompanyModuleSwitch.open.where(company_id: non_practice_ids, key: "hr.credentials").select(:company_id)
+        unless CompanyModuleSwitch.open.where(company_id: credentials_with_client_view, key: "hr.checklists.client_view").exists?
+          categories = categories.except("credential_reminders_client")
+        end
         categories
       end
 

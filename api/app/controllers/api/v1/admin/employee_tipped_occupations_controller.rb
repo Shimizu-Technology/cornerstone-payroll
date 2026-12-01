@@ -104,7 +104,8 @@ module Api
           write do
             report = W2GuAggregator.new(current_company, year).generate
             eligible_ids = report[:employees].filter_map do |row|
-              row[:employee_id] if row[:reported_tips_total].to_d.positive? && row[:box14b_tipped_occupation_codes].blank?
+              has_tp = Array(row[:box12]).any? { |entry| entry[:code] == "TP" && entry[:amount].to_d.positive? }
+              row[:employee_id] if row[:missing_box14b_occupation_code] || ((row[:reported_tips_total].to_d.positive? || has_tp) && row[:box14b_tipped_occupation_codes].blank?)
             end
             unless (ids - eligible_ids).empty?
               raise InvalidInput, "The warning list has changed. Refresh the checklist and select the employees again."

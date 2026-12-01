@@ -62,6 +62,7 @@ SENSITIVE_EXACT_PARAM_NAMES = %w[
   relationship emergency_contact emergency_contacts emergency_contact_name
   emergency_contact_phone emergency_contact_relationship
   routing_number account_number bank_account bank_name bank_address iban
+  compliance
 ].freeze
 
 SENSITIVE_NAME_PARENTS = %w[
@@ -120,6 +121,8 @@ Rails.application.config.filter_parameters += [
   SCOPED_SENSITIVE_RATE_QUERY_PATTERN,
   SCOPED_SENSITIVE_AMOUNT_PATH_PATTERN,
   SCOPED_SENSITIVE_AMOUNT_QUERY_PATTERN,
+  # HR checklist requests send note text directly. Let the field filters handle note hashes.
+  ->(key, value) { value.replace("[FILTERED]") if key.to_s.casecmp?("note") && value.is_a?(String) },
   /\A(?:reason|confirmation)\z|(?:\A|\.)(?:employee_)?note(?:\.\d+)*\.(?:body|reason|hidden_reason)\z/i,
   /(?:(?:\A(?:employee_)?note|#{PARAM_BRACKET_OPEN}(?:employee_)?note#{PARAM_BRACKET_CLOSE})#{PARAM_ARRAY_SEGMENTS}#{PARAM_BRACKET_OPEN}(?:body|reason|hidden_reason)#{PARAM_BRACKET_CLOSE})/i,
   /\A(?:cc|bcc|recipients|reply_to)\z/i,

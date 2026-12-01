@@ -8,6 +8,7 @@ class PortalNotificationEvent < ApplicationRecord
 
   belongs_to :organization
   belongs_to :company
+  belongs_to :module_switch, class_name: "CompanyModuleSwitch", optional: true
   belongs_to :actor, class_name: "User", optional: true
   belongs_to :subject, polymorphic: true, optional: true
   has_many :deliveries, class_name: "PortalNotificationDelivery", dependent: :delete_all
@@ -61,5 +62,22 @@ class PortalNotificationEvent < ApplicationRecord
   def client_managers_only?
     PortalNotifications::EVENT_TYPES.fetch(event_type)[:client_managers_only] == true ||
       metadata["recipient_scope"] == "client_managers"
+  end
+
+  def pinned_module_switches_spec
+    if event_type == "credential_expiry_reminder_client"
+      [
+        { id: module_switch_id, key: "hr.credentials" },
+        { id: metadata["client_view_module_switch_id"]&.to_i, key: "hr.checklists.client_view" }
+      ]
+    elsif module_switch_id.present?
+      [ { id: module_switch_id, key: nil } ]
+    else
+      []
+    end
+  end
+
+  def required_module_switch_ids
+    pinned_module_switches_spec.filter_map { |spec| spec[:id]&.to_i }.select(&:positive?).uniq.sort
   end
 end

@@ -7,6 +7,7 @@ import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Select } from '@/components/ui/select';
 import { FilingEvidencePanel } from '@/components/reports/FilingEvidencePanel';
+import { Box12Classifications } from '@/components/year-end/Box12Classifications';
 import { EmployeeW2Copies } from '@/components/year-end/EmployeeW2Copies';
 import { EmployerStep } from '@/components/year-end/EmployerStep';
 import { FilingDecisionStep } from '@/components/year-end/FilingDecisionStep';
@@ -269,6 +270,9 @@ export function YearEndChecklist(): ReactElement {
             )}
 
             <p className="pt-2 text-sm font-semibold text-neutral-700">Also for this year</p>
+            {checklist.files_w2 && checklist.tax_year >= 2026 && (
+              <Box12Classifications key={`box12:${scope}`} companyId={companyId} year={year} onSaved={onSaved} onRefresh={onRefresh} />
+            )}
             {canManageCopies && (
               <EmployeeW2Copies key={`w2-copies:${scope}`} companyId={companyId} companyName={checklist.company.name} year={year}
                 canWrite={canWriteCompany(activeCompany, 'manage_client_administration')} checklistLoading={loading} />

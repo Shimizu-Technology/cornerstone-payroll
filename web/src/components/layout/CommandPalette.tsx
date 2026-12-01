@@ -2,6 +2,7 @@ import { createPortal } from 'react-dom';
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useLocation, useNavigate } from 'react-router';
 import {
+  Activity,
   ArchiveRestore,
   Bell,
   Building2,
@@ -409,6 +410,17 @@ export function CommandPalette({ open, onOpenChange, mode = 'all', onModeChange 
         icon: <UserCog className="h-4 w-4" />,
         kind: 'navigation',
         href: '/settings/users',
+      });
+
+      add({
+        id: 'live-activity',
+        label: 'Live Activity',
+        description: 'See who is online, work in progress, and whether it is safe to deploy.',
+        group: 'Administration',
+        keywords: ['online', 'presence', 'deploy', 'safe', 'activity', 'jobs', 'analytics'],
+        icon: <Activity className="h-4 w-4" />,
+        kind: 'navigation',
+        href: '/settings/activity',
       });
     }
 

@@ -20,6 +20,7 @@ class PayrollItemFieldEntry < ApplicationRecord
   validates :reporting_group, inclusion: { in: REPORTING_GROUPS }, allow_nil: true
   validates :payroll_field_definition_id, uniqueness: { scope: :payroll_item_id }, allow_nil: true
   validate :kind_matches_tax_treatment
+  validate :supported_pretax_configuration
 
   scope :active, -> { where(active: true) }
   scope :employee_paid, -> { where(employee_paid: true) }
@@ -46,9 +47,32 @@ class PayrollItemFieldEntry < ApplicationRecord
     tax_treatment == "employer_contribution"
   end
 
+  def restricted_pre_tax_deduction?
+    Section125Configuration.covered?(name: label, category: category, pre_tax: pre_tax_deduction?)
+  end
+
+  def legacy_pre_tax_definition?
+    return false if payroll_field_definition_id.blank?
+
+    definition = PayrollFieldDefinition.find_by(
+      id: payroll_field_definition_id, company_id: payroll_item&.company_id,
+      active: true, kind: "deduction", category: category, tax_treatment: "pre_tax_deduction"
+    )
+    definition&.section_125?
+  end
+
   before_validation :normalize_reporting_group
 
   private
+
+  def supported_pretax_configuration
+    return unless restricted_pre_tax_deduction?
+    return unless new_record? || (active? && will_save_change_to_active?) ||
+      %w[payroll_item_id payroll_field_definition_id label kind category tax_treatment].any? { |field| will_save_change_to_attribute?(field) }
+    return if legacy_pre_tax_definition?
+
+    errors.add(:base, Section125Configuration::MESSAGE)
+  end
 
   def normalize_reporting_group
     self.reporting_group = PayrollReportingGroups.normalize(reporting_group)

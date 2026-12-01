@@ -950,7 +950,7 @@ RSpec.describe PayStubGenerator do
       employment_type: "hourly",
       pay_rate: 20,
       hours_worked: 8)
-    prior_item.payroll_item_field_entries.create!(
+    persist_legacy_configuration(PayrollItemFieldEntry, payroll_item: prior_item,
       label: "Rent Deduction",
       kind: "deduction",
       tax_treatment: "pre_tax_deduction",
@@ -966,7 +966,7 @@ RSpec.describe PayStubGenerator do
       amount: 20,
       source: "manual"
     )
-    payroll_item.payroll_item_field_entries.create!(
+    persist_legacy_configuration(PayrollItemFieldEntry, payroll_item: payroll_item,
       label: "Uniform",
       kind: "deduction",
       tax_treatment: "pre_tax_deduction",

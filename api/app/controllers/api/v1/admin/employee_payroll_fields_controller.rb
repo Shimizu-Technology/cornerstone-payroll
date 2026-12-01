@@ -102,14 +102,15 @@ module Api
           assignment_attrs = params.require(:employee_payroll_field).permit(
             :start_date, :end_date, :notes
           )
-          field, assignment = LegacyPayItemConversionService.new(
+          field, assignment, review_message = LegacyPayItemConversionService.new(
             employee: @employee, actor: current_user, source: source,
             field_attributes: field_attrs, assignment_attributes: assignment_attrs
           ).call
 
           render json: {
             payroll_field: personal_field_json(field),
-            employee_payroll_field: assignment_json(assignment)
+            employee_payroll_field: assignment_json(assignment),
+            warning: review_message
           }, status: :created
         rescue LegacyPayItemConversionService::SourceChanged,
                LegacyPayItemConversionService::InvalidSource,

@@ -2,6 +2,7 @@ import { useState, useRef, useEffect, type ReactNode } from 'react';
 import { Link } from 'react-router';
 import { MoreHorizontal } from 'lucide-react';
 import { Button } from '@/components/ui/button';
+import { PayrollRateDetails } from '@/components/payroll/PayrollRateDetails';
 import { Card } from '@/components/ui/card';
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow, TableFooter } from '@/components/ui/table';
@@ -79,7 +80,7 @@ export function PayRunResultsView(props: Props) {
         <Table aria-label="Employee payroll results" containerClassName="h-[min(28rem,50vh)]" stickyHeader className="table-fixed tabular-nums text-neutral-950 [&_th]:px-2 [&_td]:px-2 [&_td]:py-3">
           <TableHeader><TableRow><TableHead className="w-[22%]">Employee</TableHead><TableHead className="w-[12%] text-right">Hours</TableHead><TableHead className="w-[11%] text-right">Gross</TableHead><TableHead className="w-[11%] text-right">Deductions</TableHead><TableHead className="w-[11%] text-right">Net</TableHead><TableHead className="w-[18%]">Flags</TableHead><TableHead className="w-[15%]">Details</TableHead></TableRow></TableHeader>
           <TableBody>{sortPayrollItems.map(item => <TableRow key={item.id} tabIndex={0} className="cursor-pointer focus-visible:outline-2 focus-visible:outline-primary-700" onClick={event => { if (!(event.target as HTMLElement).closest('button,a,details')) setReviewingItem(item); }} onKeyDown={event => { if (event.target === event.currentTarget && ['Enter', ' '].includes(event.key)) { event.preventDefault(); setReviewingItem(item); } }}>
-            <TableCell className="whitespace-normal break-words"><p className="whitespace-normal break-words font-semibold">{item.employee_name}</p><p className="whitespace-normal break-words text-xs text-neutral-600">{item.department_name || item.employment_type}</p></TableCell>
+            <TableCell className="whitespace-normal break-words"><p className="whitespace-normal break-words font-semibold">{item.employee_name}</p><p className="whitespace-normal break-words text-xs text-neutral-600">{item.department_name || item.employment_type}</p><PayrollRateDetails rate={item.pay_rate_explanation} /></TableCell>
             <TableCell className="text-right">{hours(item)}</TableCell>
             <TableCell className="text-right">{money(item.gross_pay)}</TableCell><TableCell className="text-right">{money(item.total_deductions)}</TableCell><TableCell className="text-right font-semibold">{money(item.net_pay)}</TableCell><TableCell className="text-xs text-neutral-700"><p className="min-w-0 max-w-full whitespace-normal [overflow-wrap:anywhere]">{flags(item)}</p></TableCell>
             <TableCell><div className="flex min-w-0 items-center justify-end gap-1"><button type="button" aria-label="Details: open payroll item" className="min-h-11 shrink-0 text-sm font-semibold text-primary-700 underline" onClick={() => setReviewingItem(item)}>Details</button>{rowMenu(item)}</div></TableCell>
@@ -90,6 +91,7 @@ export function PayRunResultsView(props: Props) {
       <div className="divide-y divide-neutral-200 sm:hidden" aria-label="Employee payroll results">
         {sortPayrollItems.map(item => <section key={item.id} aria-label={`Payroll result for ${item.employee_name}`} className="space-y-3 p-3">
           <div className="flex items-start justify-between gap-3"><button className="min-h-11 min-w-0 break-words text-left font-semibold text-primary-800" onClick={() => setReviewingItem(item)}>{item.employee_name}<span className="block text-xs font-normal text-neutral-600">{item.department_name || item.employment_type}</span></button><div className="max-w-[50%] shrink-0 break-words text-right"><p className="text-xs text-neutral-600">Net pay</p><p className="text-lg font-semibold tabular-nums text-neutral-950">{money(item.net_pay)}</p></div></div>
+          <PayrollRateDetails rate={item.pay_rate_explanation} />
           <dl className="grid grid-cols-3 gap-2 text-sm tabular-nums"><div><dt className="text-xs text-neutral-600">Hours</dt><dd>{hours(item)}</dd></div><div><dt className="text-xs text-neutral-600">Gross</dt><dd>{money(item.gross_pay)}</dd></div><div><dt className="text-xs text-neutral-600">Deductions</dt><dd>{money(item.total_deductions)}</dd></div></dl>
           <div className="flex items-center justify-between gap-2"><p className="min-w-0 flex-1 whitespace-normal text-xs text-neutral-700 [overflow-wrap:anywhere]">{flags(item)}</p><div className="flex shrink-0 items-center gap-2"><Button variant="outline" size="sm" onClick={() => setReviewingItem(item)}>View details</Button>{rowMenu(item)}</div></div>
         </section>)}

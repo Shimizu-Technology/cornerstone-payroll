@@ -9,6 +9,8 @@ class EmployeeDeduction < ApplicationRecord
   validates :amount, presence: true, numericality: { greater_than_or_equal_to: 0 }
   validates :deduction_type_id, uniqueness: { scope: :employee_id }
 
+  validate :supported_pretax_assignment
+
   scope :active, -> { where(active: true) }
 
   delegate :name, :category, :pre_tax?, :post_tax?, to: :deduction_type
@@ -20,5 +22,14 @@ class EmployeeDeduction < ApplicationRecord
     else
       amount
     end
+  end
+
+  private
+
+  def supported_pretax_assignment
+    return unless active? && deduction_type&.section_125?
+    return unless new_record? || will_save_change_to_active? || will_save_change_to_deduction_type_id?
+
+    errors.add(:base, Section125Configuration::MESSAGE)
   end
 end

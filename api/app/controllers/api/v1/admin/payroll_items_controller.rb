@@ -387,6 +387,7 @@ module Api
 
         def calculate_with_timekeeping!(payroll_item)
           PayrollItem.transaction(requires_new: true) do
+            PayrollWageRateInput.prepare_for_recalculation!(payroll_item, @pay_period)
             PayrollTimeAllocationService.call!(payroll_item: payroll_item) unless payroll_item.timekeeping_source == "correction_reference"
             payroll_item.calculate!
           end
@@ -695,6 +696,7 @@ module Api
           }
 
           if detailed
+            json[:pay_rate_explanation] = PayrollCompensationImpact.explanation(item, period: @pay_period)
             json[:check_status] = item.check_status
             confirmation = item.direct_deposit_payment_confirmation
             json[:payment_confirmation] = confirmation && {
@@ -740,10 +742,15 @@ module Api
 
         # Open payroll pays the rate in effect on the pay period end date (M3-4).
         def sync_pay_rate_from_employee(payroll_item, employee)
-          return if payroll_item.timekeeping_source == "correction_reference"
-          if employee.payroll_compensation_on(@pay_period.end_date).hourly_pay_basis? && payroll_item.wage_rate_hours.present?
-            PayrollWageRateInput.reprice_saved!(payroll_item)
-            return
+          return unless PayrollCompensationImpact.applies_to?(payroll_item)
+
+          if employee.payroll_compensation_on(@pay_period.end_date).hourly_pay_basis?
+            if payroll_item.wage_rate_hours.present?
+              PayrollWageRateInput.reprice_saved!(payroll_item)
+              return
+            end
+          else
+            payroll_item.clear_wage_rate_hours!
           end
 
           payroll_item.pay_rate = employee.default_payroll_rate_on(payroll_item.pay_period.end_date)

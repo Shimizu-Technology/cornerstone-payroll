@@ -130,6 +130,7 @@ class ClientEmployeeUpdateService
     comp_effective_on = raw_attrs.delete(:compensation_effective_on).presence
     legacy_effective_on = raw_attrs.delete(:effective_on).presence
     @compensation_effective_on = comp_effective_on || legacy_effective_on
+    @acknowledged_payroll_ids = raw_attrs.delete(:compensation_acknowledged_payroll_ids)
     @attrs = without_inapplicable_contractor_fields(normalize_attrs(raw_attrs))
     guard_legacy_recurring_components!
     @requested_by = requested_by
@@ -394,7 +395,8 @@ class ClientEmployeeUpdateService
 
   def normalized_wage_rates_payload(raw_rates)
     raw = Array(raw_rates)
-    normalized = EmployeeWageRateSyncService.normalize_payload(raw_rates)
+    primary_id = employee.primary_wage_rate_on(PayrollBusinessClock.today)&.id if employee.persisted?
+    normalized = EmployeeWageRateSyncService.normalize_payload(raw_rates, primary_id: primary_id)
     labels = normalized.map { |rate| rate[:label].to_s.downcase }
     supplied_ids = normalized.filter_map { |rate| rate[:id] }
     owned_ids = employee.persisted? ? employee.employee_wage_rates.where(id: supplied_ids).pluck(:id) : []
@@ -428,6 +430,22 @@ class ClientEmployeeUpdateService
 
   def wage_rates_changed?(normalized_wage_rates)
     normalize_compare_value(current_wage_rates_payload) != normalize_compare_value(normalized_wage_rates)
+  end
+
+  # The form submits today's wage-rate list. Apply only the edits it made so
+  # dating a raise earlier doesn't replay later primary/label changes.
+  def dated_wage_rate_edits(requested)
+    current = current_wage_rates_payload.index_by { |rate| rate.fetch(:id) }
+    edits = requested.filter_map do |rate|
+      prior = current.delete(rate[:id])
+      next rate unless prior
+
+      changes = rate.except(:id).reject do |field, value|
+        EmployeeCompensationChangeService.comparable(value) == EmployeeCompensationChangeService.comparable(prior[field])
+      end
+      changes.merge(id: rate[:id]) if changes.any?
+    end
+    edits + current.keys.map { |id| { id: id, remove: true } }
   end
 
   def build_validated_candidate!(candidate_attrs, creation: false)
@@ -784,8 +802,9 @@ class ClientEmployeeUpdateService
       comp_result = apply_client_managed_compensation!(
         pay_rate: requested_pay_rate,
         basis: basis,
-        wage_rates: comp_attrs[WAGE_RATES_KEY],
-        replace_missing_wage_rates: comp_attrs.key?(WAGE_RATES_KEY),
+        wage_rates: nil,
+        wage_rate_edits: comp_attrs.key?(WAGE_RATES_KEY) ? dated_wage_rate_edits(comp_attrs.fetch(WAGE_RATES_KEY)) : [],
+        acknowledged_payroll_ids: @acknowledged_payroll_ids,
         effective_on: @compensation_effective_on,
         reason: "Client portal compensation update"
       )
@@ -1002,7 +1021,8 @@ class ClientEmployeeUpdateService
       submitted_attrs[:w4_source_reference].present?
   end
 
-  def apply_client_managed_compensation!(pay_rate:, basis:, wage_rates:, effective_on:, reason:, replace_missing_wage_rates: false)
+  def apply_client_managed_compensation!(pay_rate:, basis:, wage_rates:, effective_on:, reason:, replace_missing_wage_rates: false,
+                                         wage_rate_edits: [], acknowledged_payroll_ids: nil)
     EmployeeCompensationChangeService.new(
       employee: employee,
       actor: requested_by,
@@ -1012,8 +1032,12 @@ class ClientEmployeeUpdateService
       pay_rate: pay_rate,
       basis: basis,
       wage_rates: wage_rates,
+      wage_rate_edits: wage_rate_edits,
+      acknowledged_payroll_ids: acknowledged_payroll_ids,
       replace_missing_wage_rates: replace_missing_wage_rates
     ).call!
+  rescue EmployeeCompensationChangeService::PayrollTimingConfirmationRequired
+    raise
   rescue EmployeeCompensationChangeService::LockedPeriodError
     earliest = EmployeeCompensationChangeService.next_uncommitted_period_start(employee)
     employee.errors.add(:compensation_effective_on, "Payroll is already approved or finalized through #{(earliest - 1).iso8601}. Choose #{earliest.iso8601} or later.")

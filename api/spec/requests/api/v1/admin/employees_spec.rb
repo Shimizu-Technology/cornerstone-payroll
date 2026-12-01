@@ -1276,4 +1276,15 @@ RSpec.describe "Api::V1::Admin::Employees", type: :request do
       expect(employee.reload.default_payroll_adjustments).to be_empty
     end
   end
+  it "rejects a newly submitted pre-tax health default and permits the existing row to be retained" do
+    employee = create(:employee, company: company)
+    adjustment = { label: "health_insurance", amount: 25, treatment: "pre_tax_deduction", active: true }
+    payload = { employee: { default_payroll_adjustments: [ adjustment ] } }
+    patch "/api/v1/admin/employees/#{employee.id}", params: payload, as: :json
+    expect(response).to have_http_status(:unprocessable_content)
+    expect(response.parsed_body.dig("details", "payroll_components")).to include(Section125Configuration::MESSAGE)
+    employee.update!(default_payroll_adjustments: [ adjustment ])
+    patch "/api/v1/admin/employees/#{employee.id}", params: payload, as: :json
+    expect(response).to have_http_status(:ok)
+  end
 end

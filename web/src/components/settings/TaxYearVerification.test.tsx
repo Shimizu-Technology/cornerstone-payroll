@@ -5,9 +5,9 @@ import { TaxYearVerification } from './TaxYearVerification';
 import { TaxYearWarning } from './TaxYearWarning';
 import type { TaxConfig } from '@/services/api';
 
-const mocks = vi.hoisted(() => ({ verify: vi.fn(), readiness: vi.fn() }));
+const mocks = vi.hoisted(() => ({ verify: vi.fn(), replaceWithholding: vi.fn(), readiness: vi.fn() }));
 vi.mock('@/services/api', () => ({
-  taxConfigsApi: { verify: mocks.verify },
+  taxConfigsApi: { verify: mocks.verify, replaceWithholding: mocks.replaceWithholding },
   taxYearReadinessApi: { get: mocks.readiness },
 }));
 afterEach(() => { cleanup(); vi.clearAllMocks(); });
@@ -66,6 +66,34 @@ describe('tax year operator guidance', () => {
     expect(screen.queryByRole('button', { name: 'Verify 2027 tax tables' })).toBeNull();
   });
 
+  it('reviews and edits separate 2027 schedules and submits their published amounts in a draft', async () => {
+    const row = { id: 1, bracket_order: 1, min_income: 0, max_income: null, rate: 0.1, rate_percent: 10, base_tax: 0, excess_threshold: 0 };
+    mocks.replaceWithholding.mockResolvedValueOnce({});
+    const onSaved = vi.fn().mockResolvedValue(undefined);
+    render(<TaxYearVerification config={{
+      ...config, tax_year: 2027, verification_hold_message: holdMessage,
+      filing_statuses: [{ id: 1, filing_status: 'single', standard_deduction: 8600, brackets: [row], step2_brackets: [{ ...row, rate: 0.12 }] }],
+    }} previous={null} onSaved={onSaved} />);
+
+    expect(screen.getByText('$0.00–No limit · $0.00 plus 12.00% over $0.00')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Enter withholding tables' }));
+    expect(screen.getByRole('region', { name: 'single Standard schedule' })).toBeTruthy();
+    expect(screen.getByRole('region', { name: 'single Step 2(c) checkbox schedule' })).toBeTruthy();
+    const baseTax = screen.getByLabelText('single Step 2(c) checkbox schedule bracket 1 Base tax (C)');
+    fireEvent.change(baseTax, { target: { value: '21.09' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save draft tables' }));
+    await waitFor(() => expect(onSaved).toHaveBeenCalledOnce());
+    expect(mocks.replaceWithholding).toHaveBeenCalledWith(7, expect.arrayContaining([
+      expect.objectContaining({
+        filing_status: 'single',
+        brackets: [{ min_income: 0, max_income: null, rate: 0.1, base_tax: 0, excess_threshold: 0 }],
+        step2_brackets: [{ min_income: 0, max_income: null, rate: 0.12, base_tax: 21.09, excess_threshold: 0 }],
+      }),
+    ]));
+    expect(screen.queryByRole('region', { name: 'single Step 2(c) checkbox schedule' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Verify 2027 tax tables' })).toBeNull();
+  });
+
   it('uses the readiness warning for the selected pay year', async () => {
     const unrelatedWarning = '2026 tax tables require review.';
     mocks.readiness.mockResolvedValue({
@@ -76,6 +104,26 @@ describe('tax year operator guidance', () => {
 
     expect(await screen.findByText(holdMessage)).toBeTruthy();
     expect(screen.queryByText(unrelatedWarning)).toBeNull();
+  });
+
+  it('closes the table editor when a source appears and keeps the imported draft available for verification', () => {
+    const draft = { ...config, tax_year: 2027 };
+    const onSaved = vi.fn();
+    const { rerender } = render(<TaxYearVerification config={draft} previous={null} onSaved={onSaved} />);
+    fireEvent.change(screen.getByLabelText('Verification source note (required)'), { target: { value: 'Reviewed all schedules' } });
+    const verify = screen.getByRole('button', { name: 'Verify 2027 tax tables' }) as HTMLButtonElement;
+    expect(verify.disabled).toBe(true);
+    fireEvent.click(screen.getByRole('button', { name: 'Enter withholding tables' }));
+    expect(screen.getByRole('button', { name: 'Save draft tables' })).toBeTruthy();
+
+    rerender(<TaxYearVerification config={{ ...draft, final_worksheet_1a: true, withholding_source: {
+      url: 'https://www.irs.gov/pub/irs-prior/p15t--2027.pdf', revision: '2027 Publication 15-T', pages: [10],
+      sha256: 'pdf-hash', manifest_sha256: 'manifest-hash', dataset_sha256: 'dataset-hash',
+    } }} previous={null} onSaved={onSaved} />);
+    expect(screen.getByText('To change imported rules, re-import a reviewed manifest.')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Enter withholding tables' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Save draft tables' })).toBeNull();
+    expect(verify.disabled).toBe(false);
   });
 
   it('warns for a selected January pay date even before the calendar lookahead begins', async () => {

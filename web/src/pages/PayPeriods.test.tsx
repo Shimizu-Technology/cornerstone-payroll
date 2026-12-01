@@ -253,6 +253,32 @@ describe('PayPeriods test workspaces', () => {
   });
 });
 
+it('warns at eight days in the pay-period forms and skips off-cycle runs', async () => {
+  apiMocks.activeCompany = { id: 11 };
+  apiMocks.payrollHistoryList.mockResolvedValue(historyResponse([editablePeriod]));
+  apiMocks.companyGet.mockResolvedValue({ company: { next_check_number: 1001 } });
+  apiMocks.payScheduleGet.mockResolvedValue({ pay_schedule_settings: { pay_schedule: { period_rule: 'manual' } } });
+  render(<MemoryRouter><PayPeriods /></MemoryRouter>);
+
+  fireEvent.click(await screen.findByRole('button', { name: 'New Pay Period' }));
+  let form = screen.getByRole('dialog');
+  fireEvent.change(within(form).getByLabelText('End Date'), { target: { value: '2026-09-06' } });
+  fireEvent.change(within(form).getByLabelText('Pay Date'), { target: { value: '2026-09-13' } });
+  expect(within(form).queryByText(/22 GCA § 3201/)).toBeNull();
+  fireEvent.change(within(form).getByLabelText('Pay Date'), { target: { value: '2026-09-14' } });
+  expect(within(form).getByText(/8 days after the period ends/)).toBeTruthy();
+  fireEvent.change(within(form).getByLabelText('Run purpose'), { target: { value: 'off_cycle_tips' } });
+  expect(within(form).queryByText(/22 GCA § 3201/)).toBeNull();
+  fireEvent.click(within(form).getByRole('button', { name: 'Cancel' }));
+
+  const row = await screen.findByRole('row', { name: /Aug 24 – Sep 6/ });
+  fireEvent.click(within(row).getByRole('button', { name: /More actions for/ }));
+  fireEvent.click(within(await screen.findByRole('dialog', { name: 'Pay period actions' })).getByRole('button', { name: 'Edit' }));
+  form = await screen.findByRole('dialog', { name: 'Edit Pay Period' });
+  fireEvent.change(within(form).getByLabelText('Pay Date'), { target: { value: '2026-09-14' } });
+  expect(within(form).getByText(/8 days after the period ends/)).toBeTruthy();
+});
+
 describe('fixed semimonthly paydays', () => {
   afterEach(() => vi.useRealTimers());
 

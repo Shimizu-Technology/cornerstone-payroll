@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { MemoryRouter, Route, Routes } from 'react-router';
 import { afterEach, expect, it, vi } from 'vitest';
 import type { PayrollIntakeDescriptor } from '@/services/api';
@@ -9,6 +9,7 @@ import { PayPeriodDetail } from '@/pages/PayPeriodDetail';
 
 const apiMocks = vi.hoisted(() => ({
   get: vi.fn(),
+  runPayroll: vi.fn(),
   employeesList: vi.fn(),
   liabilities: vi.fn(),
   payrollFieldInputs: vi.fn(),
@@ -22,6 +23,7 @@ vi.mock('@/services/api', async (importOriginal) => {
     payPeriodsApi: {
       ...actual.payPeriodsApi,
       get: apiMocks.get,
+      runPayroll: apiMocks.runPayroll,
       liabilities: apiMocks.liabilities,
       payrollFieldInputs: apiMocks.payrollFieldInputs,
     },
@@ -126,4 +128,48 @@ it('passes the selected second reviewed-hours descriptor to ImportModal when mul
   fireEvent.click(screen.getByRole('button', { name: 'Import Revel hours' }));
   const firstDialog = await screen.findByRole('dialog', { name: 'Reviewed-hours import modal' });
   expect(firstDialog.getAttribute('data-descriptor-key')).toBe('mosa_revel');
+});
+
+it('runs one recalculation from concurrent header and alert clicks and retains untouched aggregate hours', async () => {
+  const employee = {
+    id: 7, first_name: 'Example', last_name: 'Worker', employment_type: 'hourly', pay_rate: 10.25,
+    wage_rates: [
+      { id: 9, label: 'Hourly rate', rate: 10.25, is_primary: true, active: true },
+      { id: 10, label: 'Other duties', rate: 10.25, is_primary: false, active: true },
+    ],
+  };
+  const period = {
+    id: 12, company_id: 7, start_date: '2026-11-16', end_date: '2026-11-29', pay_date: '2026-12-03',
+    status: 'calculated', cycle: 'regular', run_purpose: 'regular',
+    payroll_items: [{ id: 15, employee_id: 7, employee_name: 'Example Worker', employment_type: 'hourly', pay_rate: 9.25,
+      hours_worked: 8, gross_pay: 74, wage_rate_hours: [] }],
+    stale_calculation_employees: [{ payroll_item_id: 15, employee_id: 7, name: 'Example Worker', reason: 'Pay changed' }],
+    time_tracking: { active_source_types: [], linked_aire_records: [] },
+  } as unknown as PayPeriod;
+
+  apiMocks.employeesList.mockResolvedValue({ data: [employee], meta: { total_pages: 1 } });
+  apiMocks.liabilities.mockResolvedValue({ payroll_liability_reconciliation: null });
+  apiMocks.payrollFieldInputs.mockResolvedValue({ payroll_field_inputs: { fields: [], assignments: [] } });
+  apiMocks.runPayroll.mockResolvedValue({
+    pay_period: { ...period, stale_calculation_employees: [] },
+    results: { success: [{ employee_id: 7 }], errors: [], skipped: [] },
+  });
+
+  render(<MemoryRouter initialEntries={['/companies/7/pay-runs/12/work']}><Routes>
+    <Route path="/companies/:companyId/pay-runs/:id/:tab" element={<PayPeriodDetail initialPayPeriod={period} activeTab="work" />} />
+  </Routes></MemoryRouter>);
+
+  const header = await screen.findByRole('region', { name: 'Payroll processing actions' });
+  const alert = await screen.findByText('Recalculate payroll — employee details changed after calculation');
+  const headerAction = within(header).getAllByRole('button', { name: 'Recalculate' })
+    .find(action => !action.closest('details'))!;
+  const alertAction = within(alert.closest('[role="alert"]') as HTMLElement).getByRole('button', { name: 'Recalculate' });
+  act(() => {
+    headerAction.click();
+    alertAction.click();
+  });
+
+  await waitFor(() => expect(screen.queryByText('Recalculate payroll — employee details changed after calculation')).toBeNull());
+  expect(apiMocks.runPayroll).toHaveBeenCalledOnce();
+  expect(apiMocks.runPayroll).toHaveBeenCalledWith(12, expect.objectContaining({ employee_ids: [7], hours: {} }));
 });

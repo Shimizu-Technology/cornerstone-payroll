@@ -10,7 +10,7 @@ RSpec.describe PayrollRetirementTotals do
   let(:item) { create(:payroll_item, employee: employee, pay_period: period, retirement_payment: 20, roth_retirement_payment: 10) }
 
   def deduction(label:, amount:, category: "pre_tax", group: "401k_pre_tax", sub_category: "retirement")
-    type = DeductionType.create!(company: company, name: label, category: category, sub_category: sub_category, reporting_group: group)
+    type = persist_legacy_configuration(DeductionType, company: company, name: label, category: category, sub_category: sub_category, reporting_group: group)
     item.payroll_item_deductions.create!(deduction_type: type, label: label, amount: amount, category: category, reporting_group: group)
   end
 

@@ -18,6 +18,14 @@ RSpec.describe PayrollWageRateInput do
     described_class.normalize(payroll_item: item, entries: [ entry ]).sole
   end
 
+  it "uses the preloaded allocations to determine whether imported rates are locked" do
+    item.import_source = "time_tracking:test"
+    allocation = TimeTrackingEntryAllocation.new
+    item.association(:time_tracking_entry_allocations).target = [ allocation ]
+    expect(item.time_tracking_entry_allocations).not_to receive(:exists?)
+    expect(described_class.source_locked?(item)).to be(true)
+  end
+
   it "rejects an invented legacy bucket in a correction" do
     expect { normalize(submitted.merge("label" => "Invented", "rate" => 999)) }.to raise_error(ArgumentError, /original/)
   end

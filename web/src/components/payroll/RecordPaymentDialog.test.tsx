@@ -1,0 +1,176 @@
+// @vitest-environment jsdom
+
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { useState } from 'react';
+import { createMemoryRouter, RouterProvider } from 'react-router';
+import { afterEach, expect, it, vi } from 'vitest';
+import type { PayrollLiabilityCenter } from '@/types';
+import type { RecordingContext } from '@/services/remittance-recording';
+import { ApiError } from '@/services/api';
+import { RecordPaymentDialog, RemittanceRecordingPanel } from './RecordPaymentDialog';
+
+const { record, get } = vi.hoisted(() => ({ record: vi.fn(), get: vi.fn() }));
+vi.mock('@/services/remittance-recording', () => ({ remittanceRecording: { record, get } }));
+vi.mock('@/contexts/CompanyContext', () => ({ useCompany: () => ({ activeCompanyId: 9, scopeChangePending: false }) }));
+
+const authority = 'Guam Department of Revenue and Taxation';
+const category = 'guam_income_tax_withheld';
+const center: PayrollLiabilityCenter = {
+  company_id: 9, as_of: '2026-10-25', payments: [],
+  totals: { calculated_amount: 150, prepared_amount: 0, paid_amount: 0, outstanding_amount: 150, unreserved_amount: 150, overdue_count: 0 },
+  obligations: [{
+    key: '12:fit', pay_period_id: 12, authority, liability_date: '2026-10-15',
+    period_start: '2026-10-01', period_end: '2026-10-14', pay_date: '2026-10-15',
+    calculated_amount: 150, prepared_amount: 0, paid_amount: 0, outstanding_amount: 150,
+    unreserved_amount: 150, status: 'unpaid', entry_ids: [51, 52],
+    categories: [{ category, amount: 100, outstanding_amount: 100, unreserved_amount: 100 },
+      { category: 'other', amount: 50, outstanding_amount: 50, unreserved_amount: 50 }],
+  }],
+};
+const recording: RecordingContext = {
+  withdraw_only: false,
+  periods: [{ id: 12, start_date: '2026-10-01', end_date: '2026-10-14', delivered_on: null }],
+  next_page: null,
+  settlements: [],
+  reservations: [
+    { id: 61, payable_to: ' Treasurer    of Guam ', amount: '100', payment_method: 'ach',
+      check_number: null, prepared_at: null, printed_at: null, auto_generated_type: null, pay_period_id: 12,
+      lines: [{ pay_period_id: 12, category, amount: '100' }] },
+    { id: 62, payable_to: 'Treasurer of Guam', amount: '40', payment_method: 'ach',
+      check_number: null, prepared_at: null, printed_at: null, auto_generated_type: null, pay_period_id: 99,
+      lines: [{ pay_period_id: 99, category, amount: '40' }] },
+  ],
+};
+
+afterEach(() => {
+  cleanup();
+  record.mockReset();
+  get.mockReset();
+  vi.restoreAllMocks();
+});
+
+it('previews receipt totals and open amounts, and only offers reservations on included lines', async () => {
+  const onSaved = vi.fn();
+  record.mockResolvedValue({ settlement: { unapplied_amount: '40' }, review_message: null });
+  render(<RecordPaymentDialog center={center} recording={recording} onClose={vi.fn()} onSaved={onSaved} />);
+
+  expect(screen.getByText(/100\.00 open/)).toBeTruthy();
+  fireEvent.change(screen.getByLabelText('Total payment'), { target: { value: '140' } });
+  fireEvent.change(screen.getByRole('spinbutton', { name: /Amount for guam income tax withheld/ }), { target: { value: '100' } });
+  expect(screen.getByText('Receipt breakdown total').textContent).toContain('$100.00');
+  expect(screen.getByText('Estimated unapplied').textContent).toContain('$40.00');
+  expect(screen.getByRole('checkbox', { name: /Payment #61/ })).toBeTruthy();
+  expect(screen.queryByRole('checkbox', { name: /Payment #62/ })).toBeNull();
+
+  fireEvent.change(screen.getByLabelText('Confirmation number'), { target: { value: 'TEST-ACH' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Save payment evidence' }));
+  await waitFor(() => expect(onSaved).toHaveBeenCalledWith(expect.stringContaining('$40.00 unapplied')));
+  expect(record).toHaveBeenCalledWith(9, expect.objectContaining({
+    amount: '140', intended_allocation: [{ pay_period_id: 12, category, amount: '100' }],
+  }));
+});
+
+it('asks for a separate confirmation and invalidates it when the receipt changes', async () => {
+  const conflict = new ApiError('Matching receipt', 409, undefined, {
+    code: 'duplicate_remittance_receipt', settlement_id: 72, recorded_on: '2026-10-25',
+  });
+  record.mockRejectedValueOnce(conflict).mockRejectedValueOnce(conflict)
+    .mockResolvedValueOnce({ settlement: { unapplied_amount: '100' }, review_message: 'Review duplicate evidence.' });
+  const onSaved = vi.fn();
+  render(<RecordPaymentDialog center={center} recording={recording} onClose={vi.fn()} onSaved={onSaved} />);
+  const reference = screen.getByLabelText('Confirmation number');
+  fireEvent.change(reference, { target: { value: 'EXAMPLE-1' } });
+  fireEvent.change(screen.getByLabelText('Total payment'), { target: { value: '100' } });
+  fireEvent.change(screen.getByRole('spinbutton', { name: /Amount for guam income tax withheld/ }), { target: { value: '100' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Save payment evidence' }));
+  expect((await screen.findByRole('alert')).textContent).toContain('already recorded on Oct 25, 2026');
+  expect(screen.getByText('Estimated unapplied').textContent).toContain('$100.00');
+  fireEvent.submit(reference.closest('form')!);
+  expect(record).toHaveBeenCalledTimes(1);
+  expect(onSaved).not.toHaveBeenCalled();
+
+  fireEvent.change(reference, { target: { value: 'EXAMPLE-2' } });
+  expect(screen.queryByRole('button', { name: 'Record as separate payment' })).toBeNull();
+  fireEvent.click(screen.getByRole('button', { name: 'Save payment evidence' }));
+  const confirm = await screen.findByRole('button', { name: 'Record as separate payment' });
+  expect(record.mock.calls[1][1]).not.toHaveProperty('confirm_duplicate_id');
+  fireEvent.click(confirm);
+  await waitFor(() => expect(onSaved).toHaveBeenCalledWith(expect.stringContaining('$100.00 unapplied')));
+  expect(record.mock.calls[2][1]).toMatchObject({ reference: 'EXAMPLE-2', confirm_duplicate_id: 72,
+    apply_reviewed_duplicate: false, idempotency_key: record.mock.calls[1][1].idempotency_key });
+});
+
+it('guards dirty receipt details on Back, Forward, and refresh until explicit cancel', async () => {
+  function TestDialog() {
+    const [open, setOpen] = useState(true);
+    return open ? <RecordPaymentDialog center={center} recording={recording} onClose={() => setOpen(false)} onSaved={vi.fn()} />
+      : <button onClick={() => setOpen(true)}>Open payment form</button>;
+  }
+  const router = createMemoryRouter([
+    { path: '/other', element: <p>Other page</p> },
+    { path: '/payments', element: <TestDialog /> },
+  ], { initialEntries: ['/other', '/payments', '/other'], initialIndex: 1 });
+  render(<RouterProvider router={router} />);
+  const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false);
+  const canUnload = () => window.dispatchEvent(new Event('beforeunload', { cancelable: true }));
+  expect(canUnload()).toBe(true);
+  fireEvent.change(screen.getByLabelText('Confirmation number'), { target: { value: 'EXAMPLE-1' } });
+  expect(canUnload()).toBe(false);
+
+  await act(() => router.navigate(-1));
+  await act(() => router.navigate(1));
+  expect(confirm).toHaveBeenCalledTimes(2);
+  expect((screen.getByLabelText('Confirmation number') as HTMLInputElement).value).toBe('EXAMPLE-1');
+
+  fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+  expect(canUnload()).toBe(true);
+  await act(() => router.navigate(-1));
+  await screen.findByText('Other page');
+  expect(confirm).toHaveBeenCalledTimes(2);
+  await act(() => router.navigate(1));
+  expect((screen.getByLabelText('Confirmation number') as HTMLInputElement).value).toBe('');
+});
+
+const proof = {
+  id: 71, authority, payer: 'client', payer_name: 'Example Client', method: 'ach', amount: '100',
+  settled_on: '2026-10-15', reference: 'TEST-ACH', evidence_kind: 'electronic_confirmation',
+  verification_source: null, note: null, instrument_check_id: null, can_withdraw: true,
+  payment_ids: [], intended_allocation: [], unapplied_amount: '100', review_message: null,
+};
+
+it('exposes withdrawal when unresolved proof appears with recording switched off', async () => {
+  get.mockRejectedValue(new ApiError('Recording is off', 404));
+  const onUpdated = vi.fn();
+  const { rerender } = render(<RemittanceRecordingPanel center={center} onUpdated={onUpdated} />);
+  await waitFor(() => expect(get).toHaveBeenCalledTimes(1));
+
+  get.mockResolvedValue({ ...recording, withdraw_only: true, periods: [], reservations: [], settlements: [proof] });
+  rerender(<RemittanceRecordingPanel center={{ ...center }} onUpdated={onUpdated} />);
+  expect(await screen.findByRole('button', { name: 'Withdraw proof' })).toBeTruthy();
+  expect(screen.queryByRole('button', { name: 'Correct evidence' })).toBeNull();
+  expect(screen.queryByRole('button', { name: 'Record payment' })).toBeNull();
+  expect(screen.queryByRole('button', { name: 'Attest wage delivery' })).toBeNull();
+});
+
+it('merges overlapping pages using the latest row for each proof, payroll, and reservation', async () => {
+  const payment = recording.reservations[0];
+  get.mockResolvedValueOnce({ ...recording, next_page: 2, settlements: [proof] })
+    .mockResolvedValueOnce({
+      ...recording,
+      settlements: [{ ...proof, reference: 'UPDATED-ACH' }],
+      reservations: [{ ...payment, payment_method: 'check', check_number: '7000', prepared_at: '2026-10-15' }],
+    });
+
+  render(<RemittanceRecordingPanel center={center} onUpdated={vi.fn()} />);
+  fireEvent.click(await screen.findByRole('button', { name: 'Load more evidence and payrolls' }));
+  await screen.findByText(/UPDATED-ACH/);
+  expect(screen.queryByText(/TEST-ACH/)).toBeNull();
+
+  fireEvent.click(screen.getByRole('button', { name: 'Record payment' }));
+  fireEvent.change(screen.getByLabelText('Total payment'), { target: { value: '100' } });
+  fireEvent.change(screen.getByRole('spinbutton', { name: /Amount for guam income tax withheld/ }), { target: { value: '100' } });
+  const prepared = screen.getByRole<HTMLInputElement>('checkbox', { name: /Check #7000.*package prepared/ });
+  expect(prepared.disabled).toBe(true);
+  expect(screen.queryByRole('checkbox', { name: /Payment #61/ })).toBeNull();
+  expect(screen.getAllByRole('spinbutton', { name: /Amount for guam income tax withheld/ })).toHaveLength(1);
+});

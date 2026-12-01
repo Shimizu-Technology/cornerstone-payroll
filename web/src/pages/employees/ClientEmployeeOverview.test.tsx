@@ -15,6 +15,7 @@ const companyState = vi.hoisted(() => ({
   activeCompany: { id: 1, test_workspace: true, practice_portal: true, workspace_can_write: false } as Record<string, unknown>,
 }));
 vi.mock('@/services/api', () => ({
+  default: { get: async () => undefined },
   apiClient: { get: apiMocks.appGet, post: apiMocks.appPost },
   clientEmployeesApi: { get: apiMocks.get, update: apiMocks.update },
   clientPayStubsApi: { history: async () => ({ pay_stubs: [] }) },
@@ -24,6 +25,11 @@ vi.mock('@/services/api', () => ({
 vi.mock('@/contexts/CompanyContext', () => ({ useCompany: () => ({ activeCompanyId: 1, activeCompany: companyState.activeCompany, refreshCompanies: apiMocks.refresh }) }));
 vi.mock('@/contexts/AuthContext', () => ({ useAuth: () => authState, useOptionalAuth: () => authState }));
 vi.mock('@/components/documents/DocumentPreviewModal', () => ({ DocumentPreviewModal: () => null }));
+vi.mock('@/components/employees/EmployeeW4SummaryPanel', () => ({
+  EmployeeW4SummaryPanel: ({ audience, employeeId }: { audience: string; employeeId: number }) => (
+    <div data-testid="client-w4-summary-panel">{`${audience}:${employeeId}`}</div>
+  ),
+}));
 
 const dina = {
   id: 2, company_id: 1, first_name: 'Dina', last_name: 'Deposit', status: 'active',
@@ -356,5 +362,19 @@ describe('ClientEmployeeOverview', () => {
 
     expect(await screen.findByText(/A check number is assigned when a payable run is committed/)).toBeTruthy();
     expect(screen.getAllByText('Paper check').length).toBeGreaterThan(0);
+  });
+
+  it('shows the W-4 summary panel only when w4_summary_enabled is true for W-2 employees', async () => {
+    companyState.activeCompany = { id: 1, employee_lifecycle_mode: 'approval_first' };
+    apiMocks.get.mockResolvedValue({ data: dina });
+    renderOverview();
+    expect(await screen.findByRole('heading', { name: 'Employee details' })).toBeTruthy();
+    expect(screen.queryByTestId('client-w4-summary-panel')).toBeNull();
+    cleanup();
+
+    companyState.activeCompany = { id: 1, employee_lifecycle_mode: 'approval_first', w4_summary_enabled: true };
+    apiMocks.get.mockResolvedValue({ data: dina });
+    renderOverview();
+    expect((await screen.findByTestId('client-w4-summary-panel')).textContent).toBe('client:2');
   });
 });

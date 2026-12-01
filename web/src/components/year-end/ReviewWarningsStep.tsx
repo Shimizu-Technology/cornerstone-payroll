@@ -131,6 +131,24 @@ function WarningCard({ checklist, warning, onSaved, onRefresh }: {
           Go to Payroll history review
         </a>
       )}
+      {(warning.code === 'tip_classification_unreviewed' || warning.code === 'qualified_overtime_unreviewed') && (
+        <a href="#box12-classifications" className="mt-2 inline-flex min-h-11 items-center text-sm font-semibold text-primary-700 underline">
+          Review Box 12 TP &amp; TT classifications
+        </a>
+      )}
+      {warning.code === 'tip_wage_misclassification' && (
+        <div className="mt-2 flex flex-wrap gap-x-4 gap-y-1">
+          <Link to={`/companies/${checklist.company.id}/payroll`} className="inline-flex min-h-11 items-center text-sm font-semibold text-primary-700 underline">
+            Open payroll corrections
+          </Link>
+          <a href="#step-reconciliation" className="inline-flex min-h-11 items-center text-sm font-semibold text-primary-700 underline">
+            Review reconciliation
+          </a>
+          <a href="#box12-classifications" className="inline-flex min-h-11 items-center text-sm font-semibold text-primary-700 underline">
+            View Box 12 classifications
+          </a>
+        </div>
+      )}
       {warning.kind === 'acknowledge' && warning.status !== 'reviewed' && (
         checklist.permissions.can_acknowledge
           ? <AcknowledgeForm checklist={checklist} warning={warning} onSaved={onSaved} onRefresh={onRefresh} />

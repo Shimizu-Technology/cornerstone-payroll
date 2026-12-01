@@ -201,7 +201,7 @@ module Api
                 item.custom_earnings = employee.default_custom_earnings if item.custom_earnings.blank?
               end
               item.sync_default_payroll_adjustments!(employee)
-              item.calculate!
+              item.calculate!(preserve_entered_pay_rates: item.persisted?)
 
               timecard.update!(
                 pay_period: pay_period,

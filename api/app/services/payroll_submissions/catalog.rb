@@ -45,6 +45,23 @@ module PayrollSubmissions
       derivable?(schedule)
     end
 
+    def next_scheduled_entry(on_or_after:)
+      target = CompanyPaySchedule.for_date(company.id, on_or_after)
+      return unless derivable?(target)
+
+      reference = on_or_after
+      loop do
+        start_date, end_date = derived_ranges(target, reference).first
+        return if target.ends_on && end_date > target.ends_on
+        if start_date >= target.effective_on
+          return Entry.new(start_date: start_date, end_date: end_date,
+            pay_date: target.scheduled_pay_date_for(end_date), schedule: target, source: "schedule")
+        end
+
+        reference = end_date.next_day
+      end
+    end
+
     # Newest first: saved periods and offered ones, without duplicates.
     def entries
       records = PayrollSubmissionPeriod.includes(:pay_period, :company_pay_schedule).where(company_id: @company.id).order(end_date: :desc, id: :desc).limit(LIST_LIMIT).to_a
@@ -180,6 +197,8 @@ module PayrollSubmissions
         next if start_date < target.effective_on || (target.ends_on && end_date > target.ends_on)
 
         pay_period = matching_pay_period(start_date, end_date)
+        next if pay_period.nil? && target.payday_exception_expired_for?(end_date)
+
         Entry.new(start_date: start_date, end_date: end_date, schedule: target, source: "schedule", pay_period: pay_period,
           pay_date: pay_period&.pay_date || target.scheduled_pay_date_for(end_date))
       end

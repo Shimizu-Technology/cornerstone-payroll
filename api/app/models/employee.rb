@@ -123,6 +123,7 @@ class Employee < ApplicationRecord
   has_many :employee_wage_rate_versions, dependent: :restrict_with_error
   has_many :employee_wage_rates, dependent: :destroy
   has_many :employee_tipped_occupations, dependent: :destroy
+  has_many :year_end_box12_classifications, dependent: :restrict_with_error
   has_many :employee_work_profiles, dependent: :restrict_with_error
   has_many :employee_status_events, dependent: :restrict_with_error
   has_many :daily_time_records, dependent: :restrict_with_error
@@ -152,6 +153,7 @@ class Employee < ApplicationRecord
   # Closes an open employee app invite, audits and notifies the old address
   # (EmployeeLinks::EmailChange). Inside the UPDATE, so the row is locked.
   after_update :apply_employee_app_email_change, if: :saved_change_to_email?
+  after_create_commit -> { HrTaskSources.enqueue(self, "employee_created") }
   after_create :record_initial_compensation_history, unless: :skip_initial_compensation_history
   before_validation :normalize_w4_source_reference
   before_validation :normalize_intake_blank_details

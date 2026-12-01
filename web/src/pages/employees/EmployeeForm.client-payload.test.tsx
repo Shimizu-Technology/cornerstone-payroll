@@ -90,13 +90,15 @@ describe('Client employee form payload', () => {
       ...hourly,
       readiness: { status: 'missing_items', rates_on: '2026-12-06', w4_on: '2026-12-11', items: [] },
       lifecycle_edit_context: { own_record: false, compensation_default_on: '2026-11-30' },
+      compensation_effective_dates: { next_uncommitted_period: '2026-11-30', today: '2026-11-30',
+        locked_through: null, open_payrolls: [], next_payroll: null },
     } });
     view(7);
     expect(await screen.findByText(/This employee can still be paid/)).toBeTruthy();
     fireEvent.change(screen.getByLabelText('How this employee is paid'), { target: { value: 'direct_deposit' } });
     expect(screen.getByText(/Cornerstone will confirm bank setup/)).toBeTruthy();
     fireEvent.change(screen.getByLabelText(/Hourly Rate/), { target: { value: '15.75' } });
-    expect(screen.getByText('This pay change starts on Nov 30, 2026.')).toBeTruthy();
+    fireEvent.click(screen.getByLabelText('Start with a later payroll / pick a date'));
     fireEvent.change(screen.getByLabelText('Pay change effective date'), { target: { value: '2026-12-07' } });
     fireEvent.click(screen.getByLabelText('Record a received W-4'));
     expect((screen.getByLabelText(/^Effective date/) as HTMLInputElement).value).toBe('2026-12-11');
@@ -304,20 +306,22 @@ describe('Client employee form payload', () => {
 
   it('blocks a locked effective date before saving and explains negative scalar pay', async () => {
     mocks.company = { id: 1, employee_lifecycle_mode: 'client_managed' };
-    mocks.get.mockResolvedValue({ data: { ...business, lifecycle_edit_context: {
-      own_record: false, compensation_default_on: '2026-11-30', earliest_compensation_effective_on: '2026-11-30',
-    } } });
+    mocks.get.mockResolvedValue({ data: { ...business, lifecycle_edit_context: { own_record: false },
+      compensation_effective_dates: { next_uncommitted_period: '2026-11-30', today: '2026-11-30',
+        locked_through: '2026-11-29', earliest_allowed: '2026-11-30', next_payroll: null },
+    } });
     view(8);
     const rate = await screen.findByLabelText(/Flat Fee/);
     fireEvent.change(rate, { target: { value: '-5' } });
     submit();
     expect(await screen.findByText('Pay rate cannot be negative')).toBeTruthy();
     fireEvent.change(rate, { target: { value: '550' } });
+    fireEvent.click(await screen.findByLabelText('Start with a later payroll / pick a date'));
     const date = await screen.findByLabelText('Pay change effective date') as HTMLInputElement;
     expect(date.min).toBe('2026-11-30');
     fireEvent.change(date, { target: { value: '2026-11-29' } });
     submit();
-    expect(await screen.findByText('Choose Nov 30, 2026 or later. Earlier payroll is already approved or finalized.')).toBeTruthy();
+    expect(await screen.findByText('Payroll through Nov 29, 2026 is approved or committed. Choose a later date.')).toBeTruthy();
     expect(mocks.update).not.toHaveBeenCalled();
   });
 

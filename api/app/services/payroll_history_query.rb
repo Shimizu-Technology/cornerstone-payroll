@@ -279,6 +279,7 @@ class PayrollHistoryQuery
       end_date: row.fetch("end_date"),
       pay_date: row.fetch("pay_date"),
       status: status,
+      cycle: native_period&.cycle,
       run_purpose: row.fetch("run_purpose"),
       includes_base_salary: row.fetch("includes_base_salary"),
       includes_recurring_items: row.fetch("includes_recurring_items"),

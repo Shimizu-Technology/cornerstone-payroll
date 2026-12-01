@@ -26,17 +26,24 @@ RSpec.describe YearEnd::JudgmentWarnings do
   end
 
   it "makes judgment calls need a review, which stays current only while the data is unchanged" do
-    rows = [ row(2, missing_qualified_overtime: true) ]
-    warning = warnings(rows).fetch("qualified_overtime_unreviewed")
+    rows = [ row(2, inconsistent_fit_taxable_wages: true) ]
+    warning = warnings(rows).fetch("inconsistent_fit_taxable_wages")
     expect(warning).to include(kind: "acknowledge", status: "needs_review", acknowledgement_stale: false)
 
-    YearEndAcknowledgement.create!(company: company, tax_year: 2026, warning_code: "qualified_overtime_unreviewed", warning_digest: warning[:digest],
+    YearEndAcknowledgement.create!(company: company, tax_year: 2026, warning_code: "inconsistent_fit_taxable_wages", warning_digest: warning[:digest],
       note: "Reconciliation ties out", acknowledged_by: reviewer, acknowledged_by_name: reviewer.name,
       acknowledged_by_email: reviewer.email, acknowledged_by_role: reviewer.role, acknowledged_at: Time.current)
-    expect(warnings(rows).fetch("qualified_overtime_unreviewed")).to include(status: "reviewed")
+    expect(warnings(rows).fetch("inconsistent_fit_taxable_wages")).to include(status: "reviewed")
 
     rows.first[:source_summary][:cornerstone_payroll_item_count] = 4
-    expect(warnings(rows).fetch("qualified_overtime_unreviewed")).to include(status: "needs_review", acknowledgement_stale: true)
+    expect(warnings(rows).fetch("inconsistent_fit_taxable_wages")).to include(status: "needs_review", acknowledgement_stale: true)
+  end
+
+  it "treats unreviewed tips and overtime as blockers that cannot be cleared by acknowledgement" do
+    rows = [ row(2, missing_tip_classification: true, missing_qualified_overtime: true) ]
+    result = warnings(rows)
+    expect(result.fetch("tip_classification_unreviewed")).to include(kind: "blocker", status: "blocked")
+    expect(result.fetch("qualified_overtime_unreviewed")).to include(kind: "blocker", status: "blocked")
   end
 
   it "applies the 2026 tip and overtime rules only from 2026" do
@@ -85,21 +92,20 @@ RSpec.describe YearEnd::JudgmentWarnings do
         acknowledged_by_email: reviewer.email, acknowledged_by_role: reviewer.role, acknowledged_at: Time.current)
     end
 
-    it "needs a new overtime review when the reviewed hours and gross change" do
-      acknowledge("qualified_overtime_unreviewed", live_warnings.fetch("qualified_overtime_unreviewed")[:digest])
-      expect(live_warnings.fetch("qualified_overtime_unreviewed")).to include(status: "reviewed")
+    it "changes the overtime evidence digest when the reviewed hours and gross change" do
+      before_digest = live_warnings.fetch("qualified_overtime_unreviewed")[:digest]
 
       item.update_columns(overtime_hours: 40, gross_pay: 3_000, social_security_taxable_wages: 3_000, medicare_taxable_wages: 3_000, fit_taxable_wages: 3_000)
 
-      expect(live_warnings.fetch("qualified_overtime_unreviewed")).to include(status: "needs_review", acknowledgement_stale: true)
+      expect(live_warnings.fetch("qualified_overtime_unreviewed")[:digest]).not_to eq(before_digest)
     end
 
-    it "needs a new overtime review when only the hours change" do
-      acknowledge("qualified_overtime_unreviewed", live_warnings.fetch("qualified_overtime_unreviewed")[:digest])
+    it "changes the overtime evidence digest when only the hours change" do
+      before_digest = live_warnings.fetch("qualified_overtime_unreviewed")[:digest]
 
       item.update_columns(overtime_hours: 40)
 
-      expect(live_warnings.fetch("qualified_overtime_unreviewed")).to include(status: "needs_review", acknowledgement_stale: true)
+      expect(live_warnings.fetch("qualified_overtime_unreviewed")[:digest]).not_to eq(before_digest)
     end
 
     def review_gap(item)

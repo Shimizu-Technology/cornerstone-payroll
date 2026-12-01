@@ -308,7 +308,7 @@ RSpec.describe "PayPeriods run_payroll", type: :request do
       allow(item).to receive(:employee_full_name).and_return("Deleted Employee")
       controller = Api::V1::Admin::PayPeriodsController.new
 
-      payload = controller.send(:payroll_item_json, item)
+      payload = controller.send(:payroll_item_json, item, pay_period: pay_period)
 
       expect(payload[:department_id]).to be_nil
       expect(payload[:department_name]).to be_nil
