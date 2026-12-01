@@ -1817,12 +1817,6 @@ CREATE TRIGGER federal_deposit_second_reviews_no_truncate BEFORE TRUNCATE ON fed
 CREATE OR REPLACE FUNCTION prevent_employee_w4_election_mutation() RETURNS trigger
 LANGUAGE plpgsql AS $$
 BEGIN
-  -- Promoting a migration rehearsal into a clean client replaces elections
-  -- that never governed a paycheck (MigrationPromotion::SetupSynchronizer).
-  IF TG_OP = 'DELETE' AND COALESCE(current_setting('app.w4_election_promotion_purge', true), '') = 'on'
-    AND NOT EXISTS (SELECT 1 FROM payroll_items WHERE payroll_items.employee_id = OLD.employee_id) THEN
-    RETURN OLD;
-  END IF;
   RAISE EXCEPTION 'W-4 election history is append-only' USING ERRCODE = 'check_violation';
 END;
 $$;

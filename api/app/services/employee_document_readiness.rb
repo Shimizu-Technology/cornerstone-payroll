@@ -111,8 +111,8 @@ class EmployeeDocumentReadiness
 
   # The election that governs the pay date must be the one the item was
   # calculated with, for every W-2 employee. Items calculated before Sep 8,
-  # 2026 recorded no election id and only exist on committed runs. A
-  # verified correction paycheck recomputes an earlier paycheck under the
+  # 2026 recorded no election id and only exist on committed runs. A verified
+  # correction paycheck that replays the original's frozen W-4 keeps the
   # election that governed it (digital W-4 plan, section 4.4.1).
   def self.stale_withholding?(item, pay_period)
     employee = item.employee
@@ -121,7 +121,7 @@ class EmployeeDocumentReadiness
       # Intake exceptions keep their existing check: any missing record is stale.
       return employee.intake_exception.present? && employee.w4_election_on(pay_period.pay_date).present?
     end
-    return false if PayrollReadinessPolicy.verified_correction_paycheck?(pay_period: pay_period, employee: employee, payroll_item: item)
+    return false if replays_original_w4?(item, pay_period)
 
     w4["election_id"] != employee.w4_election_on(pay_period.pay_date)&.id
   end
@@ -137,14 +137,28 @@ class EmployeeDocumentReadiness
 
   # Payroll has no nonresident-alien wage adjustment. Cornerstone figures the
   # withholding by hand and enters it on the item (digital W-4 plan, section 9).
-  # A verified correction paycheck replays the original's entered amount.
+  # A correction that replays the original's frozen W-4 also replays its
+  # entered amount.
   def self.nonresident_alien_without_withholding?(item, pay_period)
     return false unless item.withholding_tax_override.nil?
-    return false if PayrollReadinessPolicy.verified_correction_paycheck?(pay_period: pay_period, employee: item.employee, payroll_item: item)
+    return false if replays_original_w4?(item, pay_period)
 
     w4 = item.tax_rule_snapshot.to_h["w4"]
     (w4.is_a?(Hash) && w4["nonresident_alien"] == true) ||
       item.employee.w4_election_on(pay_period.pay_date)&.nonresident_alien == true
+  end
+
+  # A corrective paycheck recomputed from the original's calculation context
+  # records no live election and carries the original's W-4 and tax inputs
+  # unchanged. A void-and-redo, or a correction recalculated later, uses the
+  # live election, so it is checked like any other paycheck.
+  def self.replays_original_w4?(item, pay_period)
+    original = item.correction_for_payroll_item
+    w4 = item.tax_rule_snapshot.to_h["w4"]
+    return false unless original && w4.is_a?(Hash) && w4.key?("election_id") && w4["election_id"].nil?
+    return false unless item.calculation_context_snapshot.to_h["employee"] == original.calculation_context_snapshot.to_h["employee"]
+
+    PayrollReadinessPolicy.verified_correction_paycheck?(pay_period: pay_period, employee: item.employee, payroll_item: item)
   end
 
   # One row per employee with the labels still needed, in roster order.

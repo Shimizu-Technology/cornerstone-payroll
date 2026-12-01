@@ -79,13 +79,12 @@ class PayrollCalculator
           withholding_exempt: w4_withholding_exempt?
         )
       else
-        raise ArgumentError, "Exempt withholding needs a verified #{pay_period.pay_date.year} tax configuration" if w4_withholding_exempt?
-
         GuamTaxCalculator.new(
           tax_year: pay_period.pay_date.year,
           filing_status: employee_value(:filing_status),
           pay_frequency: employee_value(:pay_frequency),
-          allowances: employee_value(:allowances)
+          allowances: employee_value(:allowances),
+          withholding_exempt: w4_withholding_exempt?
         )
       end
     end
@@ -1079,9 +1078,7 @@ class PayrollCalculator
         withholding_exempt: w4_withholding_exempt?
       )
     elsif snapshot["engine"] == "legacy_tax_table"
-      raise ArgumentError, "Original payroll item does not support exempt withholding" if w4_withholding_exempt?
-
-      GuamTaxCalculator.new(**args)
+      GuamTaxCalculator.new(**args, withholding_exempt: w4_withholding_exempt?)
     else
       raise ArgumentError, "Original payroll item does not contain a supported tax-rule snapshot"
     end

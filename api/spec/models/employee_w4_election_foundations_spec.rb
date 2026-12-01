@@ -23,7 +23,7 @@ RSpec.describe EmployeeW4Election, "digital W-4 foundations" do
 
   it "accepts the new sources and receipt methods" do
     expect(described_class::SOURCES).to include("employee_esigned", "paper", "agency_lock_in", "agency_release", "system_exempt_lapse")
-    expect(described_class.create!(attributes(source: "paper", received_on: Date.new(2026, 3, 4), receipt_method: "paper"))).to be_persisted
+    expect(described_class.create!(attributes(source: "paper", received_on: Date.new(2026, 3, 4), effective_on: Date.new(2026, 3, 4), receipt_method: "paper"))).to be_persisted
     expect(described_class.create!(attributes(source: "system_exempt_lapse", w4_signed_on: nil, receipt_method: "system",
       effective_on: Date.new(2026, 4, 1)))).to be_persisted
   end
@@ -54,6 +54,13 @@ RSpec.describe EmployeeW4Election, "digital W-4 foundations" do
       database_refuses("employee_w4_elections_received_on_check", source: "paper")
       database_refuses("employee_w4_elections_received_on_check", source: "employee_esigned", received_on: nil)
       database_refuses("employee_w4_elections_received_on_check", received_on: Date.new(2026, 2, 28))
+      # Signed Jan 5, received Feb 1: it can't govern the Jan 20 paycheck.
+      database_refuses("employee_w4_elections_received_on_check", source: "paper", w4_signed_on: Date.new(2026, 1, 5),
+        received_on: Date.new(2026, 2, 1), effective_on: Date.new(2026, 1, 6))
+      database_refuses("employee_w4_elections_received_on_check", source: "employee_esigned", w4_signed_on: Date.new(2026, 1, 5),
+        received_on: Date.new(2026, 1, 7), effective_on: Date.new(2026, 1, 6))
+      expect(described_class.create!(attributes(source: "paper", w4_signed_on: Date.new(2026, 1, 5), received_on: Date.new(2026, 2, 1),
+        effective_on: Date.new(2026, 2, 1)))).to be_persisted
       database_refuses("employee_w4_elections_receipt_method_check", receipt_method: "fax")
     end
 
@@ -82,21 +89,15 @@ RSpec.describe EmployeeW4Election, "digital W-4 foundations" do
         .to raise_error(ActiveRecord::InvalidForeignKey)
     end
 
-    it "lets a rehearsal promotion replace elections only for employees without payroll items" do
-      paid = create(:employee, company: company)
-      paid_election = described_class.create!(attributes(employee: paid))
-      create(:payroll_item, company: company, employee: paid, pay_period: create(:pay_period, company: company))
+    it "has no session setting that lets the runtime role delete an election, even for an employee never paid" do
       connection = described_class.connection
-
       described_class.transaction(requires_new: true) do
         connection.select_value("SELECT set_config('app.w4_election_promotion_purge', 'on', true)")
-        expect(described_class.where(id: election.id).delete_all).to eq(1)
-        expect { described_class.transaction(requires_new: true) { described_class.where(id: paid_election.id).delete_all } }
-          .to raise_error(ActiveRecord::StatementInvalid, /append-only/)
-        expect { described_class.transaction(requires_new: true) { described_class.where(id: paid_election.id).update_all(reason: "x") } }
+        expect { described_class.transaction(requires_new: true) { described_class.where(id: election.id).delete_all } }
           .to raise_error(ActiveRecord::StatementInvalid, /append-only/)
       end
-      expect(described_class.exists?(paid_election.id)).to be(true)
+      expect(described_class.exists?(election.id)).to be(true)
+      expect(connection.select_value("SELECT prosrc FROM pg_proc WHERE proname = 'prevent_employee_w4_election_mutation'")).not_to include("current_setting")
     end
   end
 

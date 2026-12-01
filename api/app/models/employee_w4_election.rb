@@ -100,10 +100,12 @@ class EmployeeW4Election < ApplicationRecord
     errors.add(:w4_effective_on, EFFECTIVE_BEFORE_SIGNATURE_MESSAGE) if effective_before_signature?
   end
 
+  # A form never governs wages paid before the employer received it.
   def received_on_or_after_signed_date
-    return unless received_on && w4_signed_on && received_on < w4_signed_on
+    errors.add(:received_on, "can't be before the date the W-4 was signed") if received_on && w4_signed_on && received_on < w4_signed_on
+    return unless source.in?(RECEIPT_REQUIRED_SOURCES) && received_on && effective_on && effective_on < received_on
 
-    errors.add(:received_on, "can't be before the date the W-4 was signed")
+    errors.add(:w4_effective_on, "Set the effective date on or after the date the W-4 was received.")
   end
 
   # Form W-4 (2026): an exempt claimant completes only Steps 1(a), 1(b) and 5.

@@ -59,6 +59,37 @@ RSpec.describe "Exempt and nonresident-alien W-4 elections in payroll" do
     expect(exempt.calculation_context_snapshot.fetch("employee")).to include("withholding_exempt" => true)
   end
 
+  it "withholds nothing on the legacy tax-table path, live and when a corrective paycheck replays the snapshot" do
+    create(:tax_table)
+    worker = create(:employee, company: company, first_name: "Quinn", last_name: "Synthetic", employment_type: "hourly",
+      pay_rate: 30, pay_frequency: "biweekly", hire_date: Date.new(2024, 1, 1))
+    legacy = create(:pay_period, company: company, start_date: Date.new(2024, 1, 1), end_date: Date.new(2024, 1, 14),
+      pay_date: Date.new(2024, 1, 19))
+    base = { company: company, filing_status: "single", w4_form_version: 2024, source: "staff", reason: "Synthetic W-4", created_by: actor }
+    worker.employee_w4_elections.create!(base.merge(effective_on: Date.new(2024, 1, 1), w4_signed_on: Date.new(2024, 1, 1)))
+    run = lambda do
+      item = legacy.payroll_items.build(employee: worker, employment_type: "hourly", pay_rate: 30, hours_worked: 80)
+      PayrollCalculator.for(worker, item).calculate
+      item
+    end
+    regular = run.call
+    expect(regular.tax_rule_snapshot.fetch("engine")).to eq("legacy_tax_table")
+    expect(regular.withholding_tax).to be_positive
+
+    worker.employee_w4_elections.create!(base.merge(effective_on: Date.new(2024, 1, 2), w4_signed_on: Date.new(2024, 1, 2),
+      withholding_exempt: true, exempt_tax_year: 2024))
+    worker.employee_w4_elections.reset
+    exempt = run.call
+    expect(exempt.withholding_tax).to eq(0)
+    expect(money(exempt)).to eq(money(regular))
+
+    exempt.save!
+    legacy.update_columns(status: "calculated", calculated_at: Time.current)
+    preview = IssueCorrectivePaycheckService.new(original_pay_period: legacy, employee: worker, corrected_inputs: { hours_worked: 90 }).preview
+    expect(preview.dig(:corrected, :withholding_tax)).to eq(0)
+    expect(preview.dig(:corrected, :social_security_tax)).to be > preview.dig(:original, :social_security_tax)
+  end
+
   it "returns zero from every withholding method" do
     %w[weekly biweekly semimonthly monthly].each do |frequency|
       [ false, true ].each do |step2|

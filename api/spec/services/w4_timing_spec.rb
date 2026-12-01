@@ -128,6 +128,39 @@ RSpec.describe W4Timing do
       expect(timing.apply_by.pay_date).to eq(Date.new(2027, 1, 2))
       expect(timing.closed_runs_on_or_after_due.map(&:pay_date)).to eq([ Date.new(2027, 1, 2) ])
       expect(timing.targets).to be_empty
+      expect(timing.default_target).to be_nil
+      expect(timing.conflict).to have_attributes(due_on: Date.new(2027, 1, 2), closed_runs: [ have_attributes(pay_date: Date.new(2027, 1, 2)) ])
+    end
+
+    it "applies a next-year form signed in December and received in January from receipt, offering the calculated run" do
+      run!("2026-12-29", "2027-01-03", "2027-01-08", status: "calculated")
+      run!("2027-01-04", "2027-01-10", "2027-01-15")
+      timing = timing("2027-01-02", signed_on: "2026-12-28", form_year: 2027)
+
+      expect(timing).to be_next_year_edition
+      expect(timing.targets).to contain_exactly(have_attributes(pay_date: Date.new(2027, 1, 8), effective_on: Date.new(2027, 1, 2),
+        recalculation_needed?: true))
+      expect(timing.default_target.effective_on).to eq(Date.new(2027, 1, 2))
+      expect { timing.validate_effective_on!(Date.new(2027, 1, 9)) }.to raise_error(described_class::TimingError, /takes effect on 2027-01-02/)
+    end
+
+    it "reports a conflict instead of offering a December next-year date the hard stop refuses" do
+      run!("2026-12-29", "2027-01-03", "2027-01-08", status: "approved")
+      timing = timing("2026-12-01", form_year: 2027)
+
+      expect(timing.due_on).to eq(Date.new(2027, 1, 1))
+      expect(timing.targets).to be_empty
+      expect(timing.default_target).to be_nil
+      expect(timing.conflict.closed_runs.map(&:pay_date)).to eq([ Date.new(2027, 1, 8) ])
+      expect { timing.validate_effective_on!(Date.new(2027, 1, 9)) }.to raise_error(described_class::TimingError, /no later than/)
+    end
+
+    it "offers only dates its own validation accepts" do
+      run!("2026-12-01", "2026-12-14", "2026-12-19", status: "calculated")
+      run!("2026-12-15", "2026-12-28", "2027-01-02")
+      [ timing("2026-12-10"), timing("2026-12-10", form_year: 2027) ].each do |timing|
+        timing.targets.each { |target| expect(timing.validate_effective_on!(target.effective_on)).to eq(target.effective_on) }
+      end
     end
 
     it "lets a predicted scheduled pay date set the last pay date left on the old W-4" do
@@ -154,6 +187,14 @@ RSpec.describe W4Timing do
       expect(timing.apply_by.runs).to contain_exactly(have_attributes(start_date: Date.new(2027, 2, 16), end_date: Date.new(2027, 2, 28)))
       expect(timing.apply_by.runs).to all(be_predicted)
       expect(timing("2027-01-20").apply_by.pay_date).to eq(Date.new(2027, 2, 20))
+    end
+
+    it "predicts from a schedule version that starts after receipt" do
+      create(:company_pay_schedule, company: company, confirmed_by: actor, effective_on: Date.new(2027, 2, 1))
+      timing = timing("2027-01-20")
+
+      expect(timing).to be_predictable
+      expect(timing.apply_by).to have_attributes(pay_date: Date.new(2027, 2, 20))
     end
 
     it "falls back to saved runs when the schedule can't be predicted" do
@@ -201,6 +242,13 @@ RSpec.describe W4Timing do
 
       expect(timing.default_target).to have_attributes(pay_date: Date.new(2026, 12, 26), effective_on: Date.new(2026, 12, 13))
       expect(timing.validate_effective_on!(Date.new(2026, 12, 13))).to eq(Date.new(2026, 12, 13))
+    end
+
+    it "accepts only its one effective date" do
+      timing = timing("2027-04-01")
+      expect(timing.default_target.effective_on).to eq(Date.new(2027, 4, 1))
+      expect(timing.validate_effective_on!(Date.new(2027, 4, 1))).to eq(Date.new(2027, 4, 1))
+      expect { timing.validate_effective_on!(Date.new(2027, 4, 8)) }.to raise_error(described_class::TimingError, /takes effect on 2027-04-01/)
     end
 
     it "never takes effect before the hire date" do

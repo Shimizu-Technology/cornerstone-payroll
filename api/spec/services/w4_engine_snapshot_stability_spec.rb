@@ -5,8 +5,9 @@ require "json"
 
 # The fixture was written by this spec on main at 49608e07f, before the exempt
 # and nonresident-alien election columns existed. Ids and clocks are pinned, so
-# a W-4 election without either flag must still produce byte-identical stored
-# snapshots, paycheck input fingerprints and corrective review digests.
+# a W-4 election without either flag must still produce byte-identical
+# snapshots (as calculated in memory and as stored in jsonb), paycheck input
+# fingerprints, corrective review digests and staleness results.
 RSpec.describe "W-4 engine snapshot stability for existing elections" do
   include ActiveSupport::Testing::TimeHelpers
 
@@ -26,12 +27,8 @@ RSpec.describe "W-4 engine snapshot stability for existing elections" do
     end
   end
 
-  def canonical(value)
-    case value
-    when Hash then value.keys.map(&:to_s).sort.to_h { |key| [ key, canonical(value[key] || value[key.to_sym]) ] }
-    when Array then value.map { |entry| canonical(entry) }
-    else value
-    end
+  def stored_text(item, column)
+    connection.select_value("SELECT #{column}::text FROM payroll_items WHERE id = #{Integer(item.id)}")
   end
 
   def observe
@@ -71,26 +68,41 @@ RSpec.describe "W-4 engine snapshot stability for existing elections" do
     period = create(:pay_period, company: company, start_date: Date.new(2026, 6, 1), end_date: Date.new(2026, 6, 14),
       pay_date: Date.new(2026, 6, 19))
     hours = { "gated_hourly" => 80, "salary_step2" => 0, "default_withholding" => 72 }
+    calculated = {}
     items = employees.to_h do |key, employee|
       item = period.payroll_items.build(employee: employee, employment_type: employee.employment_type,
         pay_rate: employee.pay_rate, hours_worked: hours.fetch(key))
       PayrollCalculator.for(employee, item).calculate
+      # As calculated, before jsonb storage: key order and literal values.
+      calculated[key] = %w[tax_rule_snapshot calculation_context_snapshot].index_with { |column| JSON.generate(item.public_send(column)) }
       item.save!
       [ key, item ]
     end
     period.update!(status: "calculated", calculated_at: Time.current)
 
-    items.to_h do |key, item|
+    observed = items.to_h do |key, item|
       item.reload
       employee = Employee.find(item.employee_id)
       [ key, {
-        "tax_rule_snapshot" => JSON.generate(canonical(item.tax_rule_snapshot)),
-        "calculation_context_snapshot" => JSON.generate(canonical(item.calculation_context_snapshot)),
+        "calculated_tax_rule_snapshot" => calculated.dig(key, "tax_rule_snapshot"),
+        "calculated_calculation_context_snapshot" => calculated.dig(key, "calculation_context_snapshot"),
+        "stored_tax_rule_snapshot" => stored_text(item, "tax_rule_snapshot"),
+        "stored_calculation_context_snapshot" => stored_text(item, "calculation_context_snapshot"),
         "live_paycheck_input_fingerprint" => PayrollCalculationContext.paycheck_input_fingerprint(employee: employee, pay_period: period),
         "review_digest" => IssueCorrectivePaycheckService.new(original_pay_period: period, employee: employee,
           corrected_inputs: { bonus: 25 }).preview.dig(:meta, :review_digest)
       } ]
-    end.merge("stale_calculation_employees" => PayrollReadinessPolicy.stale_calculation_employees_for(period).as_json)
+    end
+    observed["stale_calculation_employees"] = PayrollReadinessPolicy.stale_calculation_employees_for(period).as_json
+
+    # A W-4 change after calculation must still be reported the same way.
+    gated = employees.fetch("gated_hourly")
+    gated.employee_w4_elections.create!(company: company, effective_on: Date.new(2026, 6, 15), filing_status: "single",
+      w4_form_version: 2026, w4_signed_on: Date.new(2026, 6, 15), source: "staff", reason: "Synthetic W-4 change", created_by: actor)
+    observed["stale_after_w4_change"] = PayrollReadinessPolicy.stale_calculation_employees_for(period.reload).as_json
+    observed["live_paycheck_input_fingerprint_after_w4_change"] =
+      PayrollCalculationContext.paycheck_input_fingerprint(employee: Employee.find(gated.id), pay_period: period)
+    observed
   end
 
   it "keeps snapshots, fingerprints and review digests byte-identical for elections that claim neither status" do
@@ -103,6 +115,8 @@ RSpec.describe "W-4 engine snapshot stability for existing elections" do
 
     expect(observed.keys).to eq(expected.keys)
     observed.each { |key, value| expect(value).to eq(expected.fetch(key)), key }
-    expect(JSON.parse(observed.dig("gated_hourly", "calculation_context_snapshot"))).to have_key("paycheck_input_fingerprint")
+    expect(JSON.parse(observed.dig("gated_hourly", "stored_calculation_context_snapshot"))).to have_key("paycheck_input_fingerprint")
+    expect(observed.dig("gated_hourly", "calculated_tax_rule_snapshot")).to include("false")
+    expect(observed["stale_after_w4_change"]).to contain_exactly(include("name" => "Avery Synthetic"))
   end
 end

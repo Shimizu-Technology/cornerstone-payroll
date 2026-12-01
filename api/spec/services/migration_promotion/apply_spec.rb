@@ -325,18 +325,54 @@ RSpec.describe MigrationPromotion::Apply do
       created_by: actor, external_roth_deferrals: 2_000.to_d)
   end
 
-  it "replaces the clean client's W-4 elections with the rehearsal's under the append-only guard" do
-    election_attributes = { effective_on: Date.new(2026, 1, 1), filing_status: "single", w4_form_version: 2026,
-      w4_signed_on: Date.new(2026, 1, 1), source: "staff", reason: "Synthetic W-4" }
-    live = target_employee.employee_w4_elections.create!(election_attributes.merge(company: target_company, created_by: actor))
-    source_employee.employee_w4_elections.create!(election_attributes.merge(company: rehearsal, filing_status: "married"))
-    mapping = MigrationPromotion::EmployeeMapper.new(rehearsal: rehearsal).call
+  describe "W-4 elections" do
+    let(:election_attributes) do
+      { effective_on: Date.new(2026, 1, 1), filing_status: "single", w4_form_version: 2026,
+        w4_signed_on: Date.new(2026, 1, 1), source: "staff", reason: "Synthetic W-4" }
+    end
 
-    MigrationPromotion::SetupSynchronizer.new(rehearsal: rehearsal, target_company: target_company, actor: actor, mapping: mapping).call
+    def refresh_backup!
+      backup.update_columns(test_workspace_manifest: backup.test_workspace_manifest.merge(
+        "source_fingerprint" => MigrationPromotion::TargetFingerprint.call(target_company)))
+    end
 
-    expect(EmployeeW4Election.exists?(live.id)).to be(false)
-    expect(target_employee.employee_w4_elections.reload.map(&:filing_status)).to eq([ "married" ])
-    expect(EmployeeW4Election.connection.select_value("SELECT current_setting('app.w4_election_promotion_purge', true)")).to be_blank
+    def pay_with!(period, election)
+      item = period.payroll_items.find_by!(employee: source_employee)
+      item.update_columns(tax_rule_snapshot: { "w4" => { "election_id" => election.id, "election_source" => election.source } })
+    end
+
+    it "appends the rehearsal's elections, keeps the clean client's, and records their copies on promoted payroll" do
+      live = target_employee.employee_w4_elections.create!(election_attributes.merge(company: target_company, created_by: actor))
+      source_employee.employee_w4_elections.create!(election_attributes.merge(company: rehearsal))
+      married = source_employee.employee_w4_elections.create!(election_attributes.merge(company: rehearsal, filing_status: "married",
+        effective_on: Date.new(2026, 9, 1), w4_signed_on: Date.new(2026, 8, 28)))
+      [ first_source_period, second_source_period ].each { |period| pay_with!(period, married) }
+      refresh_backup!
+
+      historical, unpaid = described_class.new(rehearsal: rehearsal, actor: actor, acknowledgement: described_class::ACKNOWLEDGEMENT,
+        payment_dispositions: { first_source_period.id => "record_only", second_source_period.id => "process_in_cornerstone" }).call
+
+      target_employee.employee_w4_elections.reset
+      expect(EmployeeW4Election.exists?(live.id)).to be(true)
+      expect(target_employee.employee_w4_elections.count).to eq(3)
+      copy = target_employee.w4_election_on(Date.new(2026, 9, 24))
+      expect(copy).to have_attributes(filing_status: "married", company_id: target_company.id)
+      expect(target_employee.w4_election_on(Date.new(2026, 3, 1))).not_to eq(live)
+      [ historical, unpaid ].each do |period|
+        expect(period.payroll_items.find_by!(employee: target_employee).tax_rule_snapshot.dig("w4", "election_id")).to eq(copy.id)
+      end
+      expect { EmployeeDocumentReadiness.require_payroll_ready!(unpaid) }.not_to raise_error
+    end
+
+    it "refuses to promote while a clean-client election the rehearsal doesn't carry would govern payroll" do
+      target_employee.employee_w4_elections.create!(election_attributes.merge(company: target_company, created_by: actor,
+        effective_on: Date.new(2026, 6, 1), w4_signed_on: Date.new(2026, 6, 1), filing_status: "head_of_household"))
+      source_employee.employee_w4_elections.create!(election_attributes.merge(company: rehearsal))
+      refresh_backup!
+
+      expect { apply }.to raise_error(ArgumentError, /clean-client W-4 election would still govern payroll paid on 2026-06-01/)
+      expect(target_employee.employee_w4_elections.count).to eq(1)
+    end
   end
 
   it "refuses to replace a mapped status event tied to paper I-9 evidence" do

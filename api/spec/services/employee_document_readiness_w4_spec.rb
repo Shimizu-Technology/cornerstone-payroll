@@ -29,6 +29,29 @@ RSpec.describe EmployeeDocumentReadiness, "W-4 approval guards" do
     described_class.require_payroll_ready!(period)
   end
 
+  let(:original_period) do
+    create(:pay_period, :committed, company: company, start_date: Date.new(2026, 5, 18), end_date: Date.new(2026, 5, 31),
+      pay_date: Date.new(2026, 6, 5))
+  end
+  let(:context) { { "version" => 1, "employee" => { "filing_status" => "single", "w4_form_version" => 2026 } } }
+
+  def original_item!(election)
+    create(:payroll_item, company: company, employee: employee, pay_period: original_period, calculation_context_snapshot: context,
+      tax_rule_snapshot: { "w4" => { "election_id" => election.id, "election_source" => election.source }.merge(election.engine_flags) })
+  end
+
+  # A corrective paycheck recomputed from the original's frozen context.
+  def replayed_correction!(original, w4: { "election_id" => nil, "election_source" => nil })
+    item!(w4: w4.merge(original.tax_rule_snapshot["w4"].slice("nonresident_alien")), correction_for_payroll_item: original,
+      calculation_context_snapshot: original.calculation_context_snapshot)
+  end
+
+  # A void-and-redo recalculated under the live election.
+  def redo!(original, election)
+    item!(w4: { "election_id" => election.id, "election_source" => election.source }.merge(election.engine_flags),
+      financial_correction_origin_item: original)
+  end
+
   describe "stale election" do
     it "blocks an employee who is neither readiness-gated nor an intake exception when the governing election changed" do
       first = elect!
@@ -74,13 +97,33 @@ RSpec.describe EmployeeDocumentReadiness, "W-4 approval guards" do
       expect { check! }.not_to raise_error
     end
 
-    it "skips verified correction paychecks, which keep the election of the paycheck they correct" do
-      first = elect!
-      item!(w4: { "election_id" => first.id })
+    it "skips a verified correction paycheck that replays the original's W-4" do
+      original = original_item!(elect!)
+      replayed_correction!(original)
       elect!(effective_on: Date.new(2026, 6, 15))
       allow(PayrollReadinessPolicy).to receive(:verified_correction_paycheck?).and_return(true)
 
       expect { check! }.not_to raise_error
+    end
+
+    it "checks a verified void-and-redo, which recalculates under the live election" do
+      first = elect!
+      redo!(original_item!(first), first)
+      allow(PayrollReadinessPolicy).to receive(:verified_correction_paycheck?).and_return(true)
+      expect { check! }.not_to raise_error
+
+      elect!(effective_on: Date.new(2026, 6, 15))
+      expect { check! }.to raise_error(described_class::BlockedError, stale_message)
+    end
+
+    it "checks a correction whose tax inputs differ from the original's" do
+      original = original_item!(elect!)
+      item!(w4: { "election_id" => nil, "election_source" => nil }, correction_for_payroll_item: original,
+        calculation_context_snapshot: context.deep_merge("employee" => { "filing_status" => "married" }))
+      elect!(effective_on: Date.new(2026, 6, 15))
+      allow(PayrollReadinessPolicy).to receive(:verified_correction_paycheck?).and_return(true)
+
+      expect { check! }.to raise_error(described_class::BlockedError, stale_message)
     end
 
     it "leaves runs calculated before the W-4 slice approvable when nothing changed" do
@@ -136,11 +179,21 @@ RSpec.describe EmployeeDocumentReadiness, "W-4 approval guards" do
     end
 
     it "lets a verified correction paycheck replay the original's hand-figured withholding" do
-      nonresident = elect!(nonresident_alien: true)
-      item!(w4: { "election_id" => nonresident.id, "nonresident_alien" => true })
+      original = original_item!(elect!(nonresident_alien: true))
+      original.update!(withholding_tax_override: 61.25)
+      replayed_correction!(original)
       allow(PayrollReadinessPolicy).to receive(:verified_correction_paycheck?).and_return(true)
 
       expect { check! }.not_to raise_error
+    end
+
+    it "holds a verified void-and-redo calculated under a nonresident-alien election" do
+      plain = elect!
+      nonresident = elect!(effective_on: Date.new(2026, 6, 10), nonresident_alien: true)
+      redo!(original_item!(plain), nonresident)
+      allow(PayrollReadinessPolicy).to receive(:verified_correction_paycheck?).and_return(true)
+
+      expect { check! }.to raise_error(described_class::BlockedError, /nonresident alien, Pub 15-T\) as the withholding override for: Sage Synthetic/)
     end
   end
 end

@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_12_02_010000) do
+ActiveRecord::Schema[8.1].define(version: 2026_12_02_010100) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "btree_gist"
   enable_extension "pg_catalog.plpgsql"
@@ -2021,7 +2021,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_02_010000) do
     t.index [ "employee_id" ], name: "index_employee_w4_elections_on_employee_id"
     t.index [ "id", "company_id" ], name: "idx_employee_w4_elections_tenant_key", unique: true
     t.check_constraint "filing_status::text = ANY (ARRAY['single'::character varying::text, 'married'::character varying::text, 'married_separate'::character varying::text, 'head_of_household'::character varying::text])", name: "employee_w4_elections_filing_status_check"
-    t.check_constraint "((source::text <> ALL (ARRAY['employee_esigned'::character varying, 'paper'::character varying]::text[])) OR received_on IS NOT NULL) AND (received_on IS NULL OR w4_signed_on IS NULL OR received_on >= w4_signed_on)", name: "employee_w4_elections_received_on_check"
+    t.check_constraint "((source::text <> ALL (ARRAY['employee_esigned'::character varying, 'paper'::character varying]::text[])) OR received_on IS NOT NULL AND effective_on >= received_on) AND (received_on IS NULL OR w4_signed_on IS NULL OR received_on >= w4_signed_on)", name: "employee_w4_elections_received_on_check"
     t.check_constraint "(source::text <> ALL (ARRAY['agency_lock_in'::character varying, 'agency_release'::character varying, 'system_exempt_lapse'::character varying]::text[])) OR w4_signed_on IS NULL", name: "employee_w4_elections_unsigned_sources_check"
     t.check_constraint "NOT nonresident_alien OR NOT withholding_exempt AND (filing_status::text = ANY (ARRAY['single'::character varying, 'married_separate'::character varying]::text[]))", name: "employee_w4_elections_nonresident_alien_check"
     t.check_constraint "NOT withholding_exempt OR filing_status::text = 'single'::text AND NOT w4_step2_multiple_jobs AND w4_dependent_credit = 0::numeric AND w4_step4a_other_income = 0::numeric AND w4_step4b_deductions = 0::numeric AND additional_withholding = 0::numeric AND exempt_tax_year IS NOT NULL AND NOT nonresident_alien", name: "employee_w4_elections_exempt_check"

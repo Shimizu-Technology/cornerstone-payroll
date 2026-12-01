@@ -33,6 +33,11 @@ class W4Timing
     def all_open_drafts? = runs.all?(&:open_draft?)
   end
 
+  # No effective date is lawful and open: approved or committed runs sit on
+  # or after due_on. "Unapprove and recalculate <payroll>, or this W-4 will be
+  # late" (section 4.3).
+  Conflict = Data.define(:due_on, :closed_runs)
+
   # due_on for the IRS 30-day rule. An exempt renewal received by the old
   # exemption's deadline is due the day after the deadline at the latest; a
   # next-year edition can't take effect before January 1 (reg 31.3402(f)(3)-1).
@@ -61,19 +66,25 @@ class W4Timing
 
   def first_w4? = @first_w4
 
-  # Signed in December on next year's final edition.
-  def next_year_edition? = form_year.present? && form_year > received_on.year
+  # Signed (in December) on next year's final edition. It takes effect on
+  # January 1 at the earliest, whenever it was received.
+  def next_year_edition? = form_year.present? && form_year > signed_on.year
+
+  # A first W-4 and a next-year edition have one lawful effective date.
+  def fixed_effective_on?
+    first_w4? || next_year_edition?
+  end
 
   # Saved runs plus pay dates predicted from the schedule, oldest first.
   def runs
     @runs ||= (saved_runs + predicted_runs).sort_by { |run| [ run.pay_date, run.predicted? ? 1 : 0, run.pay_period&.id.to_i ] }
   end
 
+  # Whether the pay schedule, in any version in effect through due_on, can be
+  # predicted at least that far (section 4.5).
   def predictable?
-    return @predictable if defined?(@predictable)
-
-    entry = catalog.next_scheduled_entry(on_or_after: received_on)
-    @predictable = entry.present? && entry.pay_date.present?
+    predicted_runs
+    @predicted_through.present? && @predicted_through >= due_on
   end
 
   def latest_closed_pay_date
@@ -98,58 +109,62 @@ class W4Timing
 
   # The election's effective_on when the reviewer targets pay_date.
   def effective_on_for(pay_date)
+    return fixed_effective_on if fixed_effective_on?
+
+    previous = pay_date && runs.map(&:pay_date).select { |date| date < pay_date }.max
+    [ signed_on, received_on, previous&.next_day ].compact.max
+  end
+
+  # The one effective date of a first W-4 or a next-year edition.
+  def fixed_effective_on
     closed_floor = latest_closed_pay_date&.next_day
     if next_year_edition?
       [ Date.new(form_year, 1, 1), received_on, closed_floor ].compact.max
-    elsif first_w4?
-      [ employee.hire_date, signed_on, received_on, closed_floor ].compact.max
     else
-      previous = pay_date && runs.map(&:pay_date).select { |date| date < pay_date }.max
-      [ signed_on, received_on, previous&.next_day ].compact.max
+      [ employee.hire_date, signed_on, received_on, closed_floor ].compact.max
     end
   end
 
-  # Pay dates the reviewer may choose. A first W-4 and a next-year edition
-  # have one fixed effective date; a replacement may target any pay date from
-  # the first one after every closed pay date to the apply-by payroll, unless
-  # its effective_on would pass the hard stop.
+  # Pay dates the reviewer may choose, each with its effective date. Every
+  # choice passes effective_on_error, so the service never offers a date it
+  # would refuse. A replacement may target any pay date from the first one
+  # after every closed pay date to the apply-by payroll.
   def targets
-    @targets ||= if first_w4? || next_year_edition?
-      fixed = effective_on_for(nil)
-      first = pay_dates.find { |target| target.pay_date >= fixed }
-      [ first ? first.with(effective_on: fixed) : next_created_target(fixed) ]
-    else
-      closed = latest_closed_pay_date
-      limit = apply_by&.pay_date
-      pay_dates.select do |target|
-        target.pay_date >= received_on && (closed.nil? || target.pay_date > closed) &&
-          (limit.nil? || target.pay_date <= limit) && target.effective_on <= due_on
-      end.then do |choices|
-        next choices if predictable? || choices.any?(&:all_open_drafts?)
-
-        fallback = next_created_target(replacement_fallback_effective_on)
-        fallback.effective_on <= due_on ? choices + [ fallback ] : choices
-      end
-    end
+    @targets ||= candidate_targets.select { |target| effective_on_error(target.effective_on).nil? }
   end
 
   # The next payroll that isn't calculated yet (Leon's decision 1). For a
   # schedule Payroll can't predict with no such run saved, the next payroll
-  # staff create; otherwise the earliest allowed pay date.
+  # staff create; otherwise the earliest allowed pay date. nil with a conflict.
   def default_target
     targets.find(&:all_open_drafts?) || targets.first
   end
 
+  def conflict
+    Conflict.new(due_on: due_on, closed_runs: closed_runs_on_or_after_due) if targets.empty?
+  end
+
   def validate_effective_on!(date)
     date = date.to_date
-    raise TimingError, "A W-4 can't take effect before the employer received it" if date < [ signed_on, received_on ].max
-    if (closed = latest_closed_pay_date) && date <= closed
-      raise TimingError, "That date would change a payroll that's already approved or committed"
-    end
-    raise TimingError, "A W-4 can't take effect before January 1 of its form year" if next_year_edition? && date < Date.new(form_year, 1, 1)
-    raise TimingError, "By law this W-4 applies no later than payrolls paid on #{due_on.iso8601}" if !first_w4? && date > due_on
+    error = effective_on_error(date)
+    raise TimingError, error if error
 
     date
+  end
+
+  # Why date can't be this W-4's effective_on, or nil when it can.
+  def effective_on_error(date)
+    if date < [ signed_on, received_on ].max
+      "A W-4 can't take effect before the employer received it"
+    elsif next_year_edition? && date < Date.new(form_year, 1, 1)
+      "A W-4 can't take effect before January 1 of its form year"
+    elsif (closed = latest_closed_pay_date) && date <= closed
+      "That date would change a payroll that's already approved or committed"
+    elsif fixed_effective_on? && date != fixed_effective_on
+      "This W-4 takes effect on #{fixed_effective_on.iso8601}"
+    elsif !first_w4? && date > due_on
+      "By law this W-4 applies no later than payrolls paid on #{due_on.iso8601}"
+    end
   end
 
   # Queue attention starts 5 business days before due_on while no saved run
@@ -191,28 +206,53 @@ class W4Timing
     company.practice_copy? ? scope : scope.where(parallel_run: false)
   end
 
-  def predicted_runs
-    return [] unless predictable?
-
-    reference = received_on - PREDICTION_LOOKBACK
-    # A saved regular run replaces its predicted period, even when its pay date moved.
-    saved_periods = saved_scope.where(run_purpose: "regular").where("end_date >= ?", reference).pluck(:start_date, :end_date)
-    horizon = [ due_on, today ].max + PREDICTION_LOOKBACK
-    reference = received_on unless catalog.next_scheduled_entry(on_or_after: reference)
-    predicted = []
-    PREDICTION_LIMIT.times do
-      entry = catalog.next_scheduled_entry(on_or_after: reference)
-      break unless entry&.pay_date
-
-      if entry.pay_date >= received_on && !saved_periods.include?([ entry.start_date, entry.end_date ])
-        predicted << Run.new(pay_date: entry.pay_date, start_date: entry.start_date, end_date: entry.end_date,
-          status: "predicted", run_purpose: "regular", pay_period: nil)
-      end
-      break if entry.pay_date > horizon
-
-      reference = entry.end_date.next_day
+  def candidate_targets
+    if fixed_effective_on?
+      first = pay_dates.find { |target| target.pay_date >= fixed_effective_on }
+      return [ first ? first.with(effective_on: fixed_effective_on) : next_created_target(fixed_effective_on) ]
     end
-    predicted
+
+    closed = latest_closed_pay_date
+    limit = apply_by&.pay_date
+    choices = pay_dates.select do |target|
+      (closed.nil? || target.pay_date > closed) && (limit.nil? || target.pay_date <= limit)
+    end
+    return choices if predictable? || choices.any?(&:all_open_drafts?)
+
+    choices + [ next_created_target(replacement_fallback_effective_on) ]
+  end
+
+  # Follows every schedule version from before receipt through the horizon,
+  # skipping spans no version can predict (manual or unanchored schedules).
+  def predicted_runs
+    @predicted_runs ||= begin
+      reference = received_on - PREDICTION_LOOKBACK
+      # A saved regular run replaces its predicted period, even when its pay date moved.
+      saved_periods = saved_scope.where(run_purpose: "regular").where("end_date >= ?", reference).pluck(:start_date, :end_date)
+      horizon = [ due_on, today ].max + PREDICTION_LOOKBACK
+      predicted = []
+      PREDICTION_LIMIT.times do
+        break if reference > horizon
+
+        entry = catalog.next_scheduled_entry(on_or_after: reference)
+        unless entry&.pay_date
+          reference = company.company_pay_schedules.where("effective_on > ?", reference).minimum(:effective_on)
+          break unless reference
+
+          next
+        end
+
+        @predicted_through = [ @predicted_through, entry.pay_date ].compact.max if entry.pay_date >= received_on
+        if entry.pay_date >= received_on && !saved_periods.include?([ entry.start_date, entry.end_date ])
+          predicted << Run.new(pay_date: entry.pay_date, start_date: entry.start_date, end_date: entry.end_date,
+            status: "predicted", run_purpose: "regular", pay_period: nil)
+        end
+        break if entry.pay_date > horizon
+
+        reference = entry.end_date.next_day
+      end
+      predicted
+    end
   end
 
   # Section 4.5: with no saved run left to target, "the next payroll you
