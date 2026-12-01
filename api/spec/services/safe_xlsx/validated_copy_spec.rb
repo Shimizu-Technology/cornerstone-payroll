@@ -53,12 +53,22 @@ RSpec.describe SafeXlsx::ValidatedCopy do
     ])
   end
 
-  it "reads the same cells from the copy as Roo reads from the workbook, however it was written" do
-    variants = { "Axlsx" => workbook_bytes, "Axlsx, 1904 dates" => workbook_bytes(date1904: true) }
+  it "reads the same cells from the copy as Roo reads from an Axlsx workbook, with 1900 and 1904 dates" do
+    { "Axlsx" => workbook_bytes, "Axlsx, 1904 dates" => workbook_bytes(date1904: true) }.each do |label, bytes|
+      original = original_snapshot(bytes)
+      expect(original.values.flatten(1)).not_to be_empty, label
+      expect(copy_snapshot(bytes)).to eq(original), label
+    end
+    expect(open_copy(workbook_bytes(date1904: true), &:date1904)).to be(true)
+    expect(open_copy(workbook_bytes, &:date1904)).to be(false)
+  end
+
+  it "reads the same cells from the copy as Roo reads from the workbook, however another tool wrote it" do
+    variants = {}
     variants["LibreOffice, real formula results"] = libreoffice_resave(workbook_bytes)
     variants["Python data descriptors"] = python_rewrite(workbook_bytes, "descriptor")
     variants["Python ZIP64"] = python_rewrite(workbook_bytes, "zip64")
-    skip "LibreOffice and python3 are not installed" if variants.values.compact.size < 3
+    skip "LibreOffice and python3 are not installed" if variants.values.compact.empty?
 
     variants.compact.each do |label, bytes|
       original = original_snapshot(bytes)
@@ -101,6 +111,17 @@ RSpec.describe SafeXlsx::ValidatedCopy do
     expect(refusal(bytes, max_total_bytes: 1_000)).to have_attributes(reason: :too_large)
     expect(refusal(bytes, max_part_bytes: 500)).to have_attributes(reason: :too_large, message: /\AWorkbook entry .+ exceeds the maximum supported uncompressed size\.\z/)
     expect(refusal(bytes)).to be_nil
+  end
+
+  it "applies the limits and counts to a worksheet after rewrite_worksheet changes it" do
+    bytes = workbook_bytes
+    add_rows = ->(xml) { xml.sub("</sheetData>", %(<row r="4"><c r="A4"><v>1</v></c></row><row r="5"><c r="F5"><v>2</v></c></row></sheetData>)) }
+    expect(refusal(bytes, rewrite_worksheet: add_rows, max_rows: 4)).to have_attributes(reason: :too_many_rows)
+    expect(refusal(bytes, rewrite_worksheet: add_rows, max_columns: 5)).to have_attributes(reason: :too_many_columns)
+    expect(refusal(bytes, rewrite_worksheet: ->(xml) { xml.sub("<sheetData>", "<!DOCTYPE x><sheetData>") })).to be_present
+
+    tips = open_copy(bytes, rewrite_worksheet: add_rows) { |copy| copy.sheet("Tips") }
+    expect(tips.to_h).to include(rows: 5, columns: 6, formulas: true)
   end
 
   it "follows the workbook's own relationships to shared strings, styles and worksheets, in Strict files too" do
@@ -291,6 +312,12 @@ RSpec.describe SafeXlsx::ValidatedCopy do
       # Form controls, pictures and links still read.
       expect(refusal(relate.call(%(Type="#{official}/ctrlProp" Target="../ctrlProps/ctrlProp1.xml")))).to be_nil
       expect(refusal(relate.call(%(Type="#{official}/hyperlink" Target="https://example.com/macros?x=1" TargetMode="External")))).to be_nil
+      # An external link is a URL, not a package part, whatever its path says;
+      # a macro relationship type is still refused there.
+      expect(refusal(relate.call(%(Type="#{official}/hyperlink" Target="https://example.com/vba/guide" TargetMode="External")))).to be_nil
+      expect(refusal(relate.call(%(Type="#{official}/hyperlink" Target="https://example.com/activeX/help" TargetMode="External")))).to be_nil
+      expect(refusal(relate.call(%(Type="#{microsoft}/vbaProject" Target="https://example.com/a" TargetMode="External")))).to have_attributes(reason: :macros)
+      expect(refusal(relate.call(%(Type="#{official}/image" Target="../activeX/activeX1.xml" TargetMode="Internal")))).to have_attributes(reason: :macros)
     end
   end
 

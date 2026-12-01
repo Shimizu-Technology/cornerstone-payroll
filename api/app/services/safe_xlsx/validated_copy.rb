@@ -268,6 +268,8 @@ module SafeXlsx
       stats = scan!(part.name, file, worksheet: kind == :worksheet, sheet_name: sheet_name)
       if kind == :worksheet && stats[:formulas] && @rewrite_worksheet
         File.binwrite(file, @rewrite_worksheet.call(File.binread(file)))
+        # The limits, checks and counts apply to the XML the copy holds.
+        stats = scan!(part.name, file, worksheet: true, sheet_name: sheet_name)
       end
       out.put_next_entry(Zip::Entry.new("", copy_name, size: File.size(file)))
       File.open(file, "rb") { |io| IO.copy_stream(io, out) }
@@ -328,7 +330,9 @@ module SafeXlsx
       each_element(name, source) do |element, _attributes, values|
         next unless element == "Relationship"
 
-        macros! if values["Type"].to_s.match?(MACRO_RELATIONSHIP_PATTERN) || macro_target?(values["Target"].to_s, folder)
+        # An external target is a URL, not a package part, so only its type counts.
+        external = values["TargetMode"].to_s.casecmp?("External")
+        macros! if values["Type"].to_s.match?(MACRO_RELATIONSHIP_PATTERN) || (!external && macro_target?(values["Target"].to_s, folder))
       end
     end
 

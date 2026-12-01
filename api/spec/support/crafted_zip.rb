@@ -45,9 +45,11 @@ module CraftedZip
       local_sizes = zip64 ? [ 0xFFFFFFFF, 0xFFFFFFFF ] : local.values_at(:csize, :size)
       out << [ 0x04034b50, version, local[:flags], local[:method], time, date, local[:crc], *local_sizes, name.bytesize, local_extra.bytesize ].pack("VvvvvvVVVvv")
       out << name << local_extra << data
+      # A ZIP64 descriptor's two sizes are 8 bytes each; the CRC stays 4.
+      sizes = zip64 ? "Q<Q<" : "VV"
       out << case descriptor
-      when :signed then [ 0x08074b50, real[:crc], real[:csize], real[:size] ].pack("VVVV")
-      when :unsigned then [ real[:crc], real[:csize], real[:size] ].pack("VVV")
+      when :signed then [ 0x08074b50, real[:crc], real[:csize], real[:size] ].pack("VV#{sizes}")
+      when :unsigned then [ real[:crc], real[:csize], real[:size] ].pack("V#{sizes}")
       else descriptor.to_s.b
       end
       out << part.fetch(:after, "".b).b
