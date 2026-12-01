@@ -67,6 +67,9 @@ class AddW4ElectionFoundations < ActiveRecord::Migration[8.1]
 
   def down
     execute "SET LOCAL lock_timeout = '5s'"
+    # Hold the table from the check through the drops, so no row with the new
+    # data can commit in between.
+    execute "LOCK TABLE #{TABLE} IN ACCESS EXCLUSIVE MODE"
     # Dropping the columns would silently erase W-4 data an original-source row
     # can also carry (a staff election marked exempt, say). Refuse instead.
     if select_value(<<~SQL)

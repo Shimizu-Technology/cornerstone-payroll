@@ -49,8 +49,14 @@ RSpec.describe AddW4ElectionFoundations do
       w4_signed_on: Date.new(2026, 3, 1), received_on: Date.new(2026, 3, 4), receipt_method: "paper", source: "staff",
       withholding_exempt: true, exempt_tax_year: 2026, reason: "Synthetic exempt W-4")
 
-    expect { ApplicationRecord.transaction(requires_new: true) { described_class.new.down } }
+    migration = described_class.new
+    executed = []
+    allow(migration).to receive(:execute).and_wrap_original { |original, sql, *rest| executed << sql; original.call(sql, *rest) }
+
+    expect { ApplicationRecord.transaction(requires_new: true) { migration.down } }
       .to raise_error(ActiveRecord::IrreversibleMigration, /roll forward/)
+    # The table is locked before the check, so a concurrent write can't slip in.
+    expect(executed.index { |sql| sql.include?("LOCK TABLE employee_w4_elections IN ACCESS EXCLUSIVE MODE") }).to eq(1)
     expect(EmployeeW4Election.connection.column_exists?(:employee_w4_elections, :withholding_exempt)).to be(true)
     expect(DatabaseIntegrity.verify!).to be(true)
   end
