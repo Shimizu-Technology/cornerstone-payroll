@@ -41,6 +41,14 @@ module PayrollImport
     # A change workbook lists one payroll's employees; far more rows than this
     # is not one, and every sheet loop runs to the last row.
     MAX_SHEET_ROWS = 10_000
+    # The sheets parse_workbook reads, the only ones held to MAX_SHEET_ROWS.
+    # Others, like SUMMARY, are still checked against Excel's own grid.
+    READ_SHEETS = [
+      "START HERE", TIPS_BOH_SHEET, TIPS_FOH_SHEET, LOANS_SHEET, INSTALLMENT_SHEET, BONUS_SHEET,
+      PayrollImport::MosaSupplementalTemplate::EMPLOYEE_CHANGES_SHEET, PayrollImport::MosaSupplementalTemplate::OWNER_PERIOD_PAY_SHEET,
+      PayrollImport::MosaSupplementalTemplate::ONE_TIME_COMPONENTS_SHEET, PayrollImport::MosaSupplementalTemplate::DEDUCTIONS_LOANS_SHEET,
+      PayrollImport::MosaSupplementalTemplate::HOUR_CORRECTIONS_SHEET
+    ].freeze
     UNREADABLE = "We couldn’t read the change workbook. Open it in Excel, save it as .xlsx, and upload it again."
     # Month/day/year, optionally followed by a time ("11/01/2026 12:00 AM").
     US_DATE = %r{\A(\d{1,2})/(\d{1,2})/(\d{2}|\d{4})(?:\s|\z)}
@@ -98,7 +106,7 @@ module PayrollImport
     # Roo reads a clean copy SafeXlsx writes from the upload's checked parts,
     # never the upload itself.
     def parse_with_metadata
-      SafeXlsx::ValidatedCopy.open_roo(file_path, max_rows: MAX_SHEET_ROWS) { |xlsx, _copy| parse_workbook(xlsx) }
+      SafeXlsx::ValidatedCopy.open_roo(file_path, max_rows: MAX_SHEET_ROWS, row_limit_sheets: READ_SHEETS) { |xlsx, _copy| parse_workbook(xlsx) }
     rescue SafeXlsx::ValidatedCopy::Invalid => error
       raise InvalidWorkbook, refusal_message(error)
     rescue InvalidWorkbook
@@ -145,7 +153,7 @@ module PayrollImport
       case error.reason
       when :macros
         "The change workbook contains macros, which Cornerstone does not accept. Save it as an Excel Workbook (.xlsx) and upload it again."
-      when :too_many_parts, :too_large, :too_many_rows, :too_many_columns, :duplicate_sheet_names
+      when :too_many_parts, :too_large, :structure_too_large, :too_many_rows, :too_many_columns, :duplicate_sheet_names
         "The change workbook can’t be read: #{error.message}"
       else UNREADABLE
       end

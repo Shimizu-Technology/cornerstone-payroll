@@ -330,6 +330,14 @@ RSpec.describe "Cornerstone universal workbook endpoints (staff + client portal)
       expect(response).to have_http_status(:created), response.body
       expect(response.parsed_body["notices"]).to eq(not_set_up)
 
+      # Round 9 review of #720: the same correction under a new key is a duplicate, and keeps the notice.
+      expect do
+        post "/api/v1/client/payroll_submission_periods/#{ref}/submissions",
+             params: { keep_document_ids: [ workbook_id ], no_changes: "true", changes: "[]", notes: "Adding a note", based_on_revision: "2", idempotency_key: "send-note-again" }
+      end.not_to change(PayrollSubmission, :count)
+      expect(response.parsed_body["outcome"]).to eq("duplicate")
+      expect(response.parsed_body["notices"]).to eq(not_set_up)
+
       # Once Cornerstone confirms a workweek that lines up, the kept workbook has nothing left to check by hand.
       workweek.update_columns(confirmation_status: "confirmed")
       post "/api/v1/client/payroll_submission_periods/#{ref}/submissions",

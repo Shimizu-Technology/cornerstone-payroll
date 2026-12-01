@@ -167,6 +167,7 @@ module PayrollIntake
       end
 
       def parse
+        @metadata_warnings = []
         raise TemplateRequired, "A CSV has no pay period or company on it." if require_template && @extension == ".csv"
 
         @extension == ".csv" ? parse_csv : parse_xlsx
@@ -241,8 +242,9 @@ module PayrollIntake
       def read_xlsx_cell(sheet, row_num, col_num, formula_cells, exact_numeric: true, clock_check: false)
         if (formula = formula_cells[[ row_num, col_num ]])
           return FormulaCell.new(expression: formula.expression) unless formula.usable?
-          # =OUT-IN shown as 7:30 caches 0.3125 days, not hours.
-          if clock_check && (code = clock_format_code(sheet, row_num, col_num))
+          # =OUT-IN shown as 7:30 caches 0.3125 days, not hours. A text or
+          # boolean result is read as it is, whatever the cell's format.
+          if clock_check && formula.type.in?([ nil, "n" ]) && (code = clock_format_code(sheet, row_num, col_num))
             return ClockCell.new(display: clock_display(formula.value, code))
           end
 
@@ -255,7 +257,7 @@ module PayrollIntake
 
         return FormulaCell.new(expression: sheet.formula(row_num, col_num).to_s) if sheet.formula?(row_num, col_num)
 
-        if clock_check && (code = clock_format_code(sheet, row_num, col_num))
+        if clock_check && CLOCK_CELL_TYPES.include?(sheet.celltype(row_num, col_num)) && (code = clock_format_code(sheet, row_num, col_num))
           raw = sheet.excelx_value(row_num, col_num)
           return nil if raw.nil? || raw.to_s.strip.empty?
 
@@ -681,9 +683,8 @@ module PayrollIntake
         [ rounded, nil ]
       end
 
-      # :time, :date or :datetime when the cell's number format shows a clock
-      # time or date (h:mm, [h]:mm, h:mm:ss, m/d/yyyy, ...); nil otherwise.
-      # The cell's number format when it shows a clock time or date.
+      # The cell's number format when it shows a clock time or date (h:mm,
+      # [h]:mm, h:mm:ss, h:mm AM/PM, m/d/yyyy, ...); nil otherwise.
       def clock_format_code(sheet, row_num, col_num)
         code = sheet.excelx_format(row_num, col_num).to_s
         code if CLOCK_CELL_TYPES.include?(Roo::Excelx::Format.to_type(code))
@@ -691,23 +692,45 @@ module PayrollIntake
         nil
       end
 
+      # :time, :date or :datetime, as Roo reads the format, except that Roo
+      # calls h:mm AM/PM a date: one with no day, month name or year is a time.
+      def clock_type(code)
+        type = Roo::Excelx::Format.to_type(code)
+        bare = code.gsub(/"[^"]*"|\[[^\]]*\]|\\./, "")
+        return :time if type == :date && bare.match?(%r{am/pm|a/p}i) && !bare.match?(/[dy]|mmm/i)
+
+        type
+      end
+
       # Shows the stored day fraction the way Excel shows it to the client:
       # 0.3125 -> "7:30", 0.31285 -> "7:30:30", 1.5 as [h]:mm -> "36:00",
-      # 1.3125 as h:mm -> "7:30" (time of day), 46341 -> "11/15/2026".
+      # 1.3125 as h:mm -> "7:30" (time of day), 0.8125 as h:mm AM/PM ->
+      # "7:30 PM", 46341 -> "11/15/2026".
       def clock_display(raw, code)
         value = BigDecimal(raw.to_s.strip, exception: false)
         return echo(raw.to_s.strip) unless value&.finite?
 
-        type = Roo::Excelx::Format.to_type(code)
+        type = clock_type(code)
         if type == :time || (type == :datetime && value < 1)
-          # Only bracketed formats like [h]:mm count past a day.
-          value -= value.floor unless code.match?(/\[(?:h+|m+|s+)\]/i)
           seconds = (value * 86_400).round
+          # Only bracketed formats like [h]:mm count past a day. The day is
+          # taken off after rounding, so 23:59:59.6 shows as 0:00, not 24:00.
+          seconds %= 86_400 unless code.match?(/\[(?:h+|m+|s+)\]/i)
+          return twelve_hour(seconds) if code.match?(%r{am/pm|a/p}i)
+
           shown = "#{seconds / 3600}:#{format('%02d', (seconds % 3600) / 60)}"
           return seconds % 60 == 0 ? shown : "#{shown}:#{format('%02d', seconds % 60)}"
         end
 
         ((@copy&.date1904 ? EXCEL_1904_EPOCH : EXCEL_EPOCH) + value.floor).strftime("%-m/%-d/%Y")
+      end
+
+      # 70,200 seconds -> "7:30 PM", 0 -> "12:00 AM".
+      def twelve_hour(seconds)
+        hour, rest = seconds.divmod(3600)
+        shown = "#{(hour % 12).nonzero? || 12}:#{format('%02d', rest / 60)}"
+        shown += ":#{format('%02d', rest % 60)}" unless (rest % 60).zero?
+        "#{shown} #{hour < 12 ? 'AM' : 'PM'}"
       end
 
       def clock_cell_message(row_num, label, display, money:)

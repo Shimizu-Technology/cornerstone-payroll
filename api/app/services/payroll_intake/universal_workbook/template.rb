@@ -121,9 +121,9 @@ module PayrollIntake
           wrap: workbook.styles.add_style(alignment: { wrap_text: true, vertical: :top }),
           input: workbook.styles.add_style(bg_color: "FFF7D6"),
           # General, not 0.00: Excel then gives a typed 7:30 a time format the
-          # upload check refuses, instead of showing it as 0.31 hours.
+          # upload check refuses, instead of showing it as 0.31 hours or $0.31.
           hours: workbook.styles.add_style(bg_color: "FFF7D6"),
-          money: workbook.styles.add_style(num_fmt: 4, bg_color: "FFF7D6"),
+          money: workbook.styles.add_style(bg_color: "FFF7D6"),
           date: workbook.styles.add_style(num_fmt: 14)
         }
       end

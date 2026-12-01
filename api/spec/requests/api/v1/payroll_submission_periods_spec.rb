@@ -411,15 +411,15 @@ RSpec.describe "Pay-period submissions", type: :request do
       expect(uploaded).not_to be_empty
       expect(uploaded.map { |key| R2StorageService.new.download(key) }).to all(be_nil)
     end
-    it "keeps the stored files of a saved revision when the workbook check fails after commit" do
+    # Round 9 review of #720: the revision is saved, so the client sees it with
+    # a notice instead of an error a retry would only repeat.
+    it "returns the saved revision, and keeps its stored files, when the workbook recheck fails after commit" do
       uploaded = []
       allow_any_instance_of(R2StorageService).to receive(:upload).and_wrap_original { |m, key, *args, **opts| uploaded << key; m.call(key, *args, **opts) }
-      allow_any_instance_of(PayrollSubmissions::CreateRevision).to receive(:sent_workbook_notices).and_raise(ActiveRecord::StatementInvalid, "workweek lookup failed")
-      expect do
-        send_package(no_changes: true)
-      rescue ActiveRecord::StatementInvalid
-        nil
-      end.to change(PayrollSubmission, :count).by(1)
+      expect_any_instance_of(PayrollSubmissions::CreateRevision).to receive(:sent_workbook_notices).and_raise(ActiveRecord::StatementInvalid, "workweek lookup failed")
+      expect { send_package(no_changes: true) }.to change(PayrollSubmission, :count).by(1)
+      expect(response).to have_http_status(:created), response.body
+      expect(response.parsed_body["notices"]).to eq([ PayrollSubmissions::CreateRevision::NOTICES_UNAVAILABLE ])
       expect(uploaded).not_to be_empty
       expect(ClientDocument.where(file_key: uploaded).count).to eq(uploaded.size)
       expect(uploaded.map { |key| R2StorageService.new.download(key) }).to all(be_present)

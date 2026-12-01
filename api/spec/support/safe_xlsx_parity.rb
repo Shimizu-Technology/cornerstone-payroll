@@ -74,6 +74,12 @@ module SafeXlsxParity
     package.to_stream.read
   end
 
+  def zip64_archive(bytes)
+    craft_zip(parts_of(bytes).map { |name, content| { name: name, content: content } }, zip64: true).tap do |archive|
+      raise "no ZIP64 end records" unless archive.include?([ 0x06064b50 ].pack("V")) && archive.include?([ 0x07064b50 ].pack("V"))
+    end
+  end
+
   def golden_change_workbooks
     Rails.root.glob("spec/fixtures/files/payroll_intake_golden/*.xlsx").sort.to_h { |path| [ path.basename.to_s, path.binread ] }
   end
@@ -86,7 +92,10 @@ module SafeXlsxParity
     variants = { "Axlsx" => base, "Axlsx, 1904 dates" => sample_workbook_bytes(date1904: true) }
     variants["LibreOffice"] = libreoffice_resave(base)
     variants["Python data descriptors"] = python_rewrite(base, "descriptor")
-    variants["Python ZIP64"] = python_rewrite(base, "zip64")
+    # force_zip64 writes ZIP64 sizes into each entry's local header only;
+    # craft_zip also writes ZIP64 central-directory fields and end records.
+    variants["Python ZIP64 local headers"] = python_rewrite(base, "zip64")
+    variants["ZIP64 archive records"] = zip64_archive(base)
     variants["SheetJS"] = sheetjs_export_bytes
     golden_change_workbooks.each do |name, bytes|
       variants["MoSa #{name}"] = bytes

@@ -31,9 +31,11 @@ class ClientDocumentFileValidator
   MACRO_PART_NAMES = /vba|macro|activex|encryptedpackage/i
   MACROS_OR_PROGRAMS = "contains macros or embedded programs. Please export a macro-free file or PDF."
   CAPTURED_PARTS = [ "[Content_Types].xml", "word/document.xml", "xl/workbook.xml", "ppt/presentation.xml" ].freeze
+  SECTION_TOO_LARGE = "contains an Office section that is too large to preview. Please export a smaller file."
   WORKBOOK_REFUSALS = {
     too_many_parts: "contains too many items. Please export a smaller Office file.",
     too_large: "expands to more than 100 MB. Please export a smaller Office file.",
+    structure_too_large: SECTION_TOO_LARGE,
     macros: MACROS_OR_PROGRAMS
   }.freeze
   UNREADABLE = "could not be read as a supported file. Please export it again as PDF, XLSX, CSV or TXT."
@@ -126,14 +128,24 @@ class ClientDocumentFileValidator
     mismatch! unless bytes.start_with?("PK\x03\x04".b)
     bytes = validate_zip_directory!(bytes)
     parts = {}
-    inspect = ->(name, chunk) { inspect_chunk!(parts, name, chunk, budget) }
-    names = extension == "xlsx" ? read_workbook_parts!(bytes, budget, &inspect) : read_office_parts!(bytes, budget, &inspect)
     metadata = {}
-    names.each do |name|
+    inspect = ->(name, chunk) { inspect_chunk!(parts, name, chunk, budget) }
+    # Each read part is checked, and an embedded package dropped, as soon as
+    # its bytes are known to be the part's own.
+    finish = lambda do |name|
       data = parts.dig(name, :data) || "".b
       validate_relationships!(data) if name.downcase.end_with?(".rels")
-      validate_office_zip!(data, extension: File.extname(name).delete(".").downcase, depth: depth + 1, budget: budget) if embedded_part?(name)
+      if embedded_part?(name)
+        validate_office_zip!(data, extension: File.extname(name).delete(".").downcase, depth: depth + 1, budget: budget)
+        parts.delete(name)
+      end
       metadata[name] = data if captured_part?(name)
+    end
+    if extension == "xlsx"
+      names = read_workbook_parts!(bytes, budget, &inspect)
+      names.each(&finish)
+    else
+      names = read_office_parts!(bytes, budget, finish, &inspect)
     end
     main, root_name, main_type = {
       "docx" => [ "word/document.xml", "document", "wordprocessingml.document" ],
@@ -177,8 +189,9 @@ class ClientDocumentFileValidator
     raise InvalidFile, WORKBOOK_REFUSALS.fetch(error.reason, UNREADABLE)
   end
 
-  # Other Office packages are read with RubyZip, entry by entry.
-  def read_office_parts!(bytes, budget, &inspect)
+  # Other Office packages are read with RubyZip, entry by entry; finish
+  # checks each file before the next one is read.
+  def read_office_parts!(bytes, budget, finish, &inspect)
     names = []
     Zip::File.open_buffer(StringIO.new(bytes)) do |zip|
       budget[:entries] += zip.entries.size
@@ -198,6 +211,7 @@ class ClientDocumentFileValidator
             inspect.call(name, chunk)
           end
         end
+        finish.call(name)
       end
     end
     names.reject { |name| name.end_with?("/") }
@@ -224,7 +238,7 @@ class ClientDocumentFileValidator
     end
     captured = captured_part?(name)
     return unless captured || embedded_part?(name)
-    raise InvalidFile, "contains an Office section that is too large to preview. Please export a smaller file." if captured && part[:data].bytesize + chunk.bytesize > 5.megabytes
+    raise InvalidFile, SECTION_TOO_LARGE if captured && part[:data].bytesize + chunk.bytesize > 5.megabytes
 
     part[:data] << chunk
   end

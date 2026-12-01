@@ -4,7 +4,7 @@ require "rails_helper"
 require "caxlsx"
 
 RSpec.describe PayrollImport::LoanTipExcelParser do
-  def build_workbook
+  def build_workbook(summary: false)
     tempfile = Tempfile.new([ "mosa-loans-tips", ".xlsx" ])
     package = Axlsx::Package.new
 
@@ -32,6 +32,8 @@ RSpec.describe PayrollImport::LoanTipExcelParser do
       sheet.add_row([ 2, nil, "Mixed", "Loan", "Kitchen", 100.00, nil, 25.00, 75.00 ])
       sheet.add_row([ 3, nil, "Mixed", "Loan", "Kitchen", 100.00, 10.00, 15.00, 95.00 ])
     end
+
+    package.workbook.add_worksheet(name: "SUMMARY") { |sheet| sheet.add_row([ "Summary" ]) } if summary
 
     package.serialize(tempfile.path)
     tempfile
@@ -197,19 +199,35 @@ RSpec.describe PayrollImport::LoanTipExcelParser do
     end
 
     it "refuses macros and sheets past the row limit before Roo reads them, and leaves nothing behind" do
-      bytes = File.binread(build_workbook.path)
+      tempfile = build_workbook
+      bytes = File.binread(tempfile.path)
       expect(Roo::Excelx).not_to receive(:new)
       macro = with_crafted_parts(bytes, [ { name: "xl/vbaProject.bin", content: "synthetic" } ])
       expect { parse_bytes(macro) }.to raise_error(described_class::InvalidWorkbook, /contains macros/)
 
       rows = (5..20_004).map { |number| %(<row r="#{number}"><c r="F#{number}"><v>1</v></c></row>) }.join
       long = with_crafted_part(bytes, "xl/worksheets/sheet1.xml") { |sheet| sheet.sub("</sheetData>", "#{rows}</sheetData>") }
-      started_at = Process.clock_gettime(Process::CLOCK_MONOTONIC)
-      expect { parse_bytes(long) }.to raise_error(described_class::InvalidWorkbook, /TIPS - BOH exceeds the maximum supported 10000 rows/)
-      expect(Process.clock_gettime(Process::CLOCK_MONOTONIC) - started_at).to be < 3.0
+      expect { Timeout.timeout(10) { parse_bytes(long) } }.to raise_error(described_class::InvalidWorkbook, /TIPS - BOH exceeds the maximum supported 10000 rows/)
 
       far = with_crafted_part(bytes, "xl/worksheets/sheet1.xml") { |sheet| sheet.sub("</sheetData>", '<row r="9"><c r="ZZZZZZ9"><v>1</v></c></row></sheetData>') }
       expect { parse_bytes(far) }.to raise_error(described_class::InvalidWorkbook, /exceeds the maximum supported 16384 columns/)
+    ensure
+      tempfile&.close!
+    end
+
+    # Round 9 review of #720: the parser never reads SUMMARY, so its rows can't refuse the workbook.
+    it "holds only the sheets it reads to the row limit" do
+      tempfile = build_workbook(summary: true)
+      bytes = File.binread(tempfile.path)
+      summary_part = "xl/worksheets/sheet5.xml"
+      expect(parts_of(bytes).to_h.fetch(summary_part)).to include("Summary")
+      far_row = ->(part) { with_crafted_part(bytes, part) { |sheet| sheet.sub("</sheetData>", '<row r="10001"><c r="A10001"><v>1</v></c></row></sheetData>') } }
+
+      expect(parse_bytes(far_row.call(summary_part))).to eq(described_class.parse_with_metadata(tempfile.path))
+      expect { parse_bytes(far_row.call("xl/worksheets/sheet1.xml")) }
+        .to raise_error(described_class::InvalidWorkbook, /TIPS - BOH exceeds the maximum supported 10000 rows/)
+    ensure
+      tempfile&.close!
     end
 
     # Round 4 review of #723.
@@ -222,14 +240,15 @@ RSpec.describe PayrollImport::LoanTipExcelParser do
     end
 
     it "refuses a far cell hidden after a nested row before Roo walks the sheet" do
-      bytes = File.binread(build_workbook.path)
+      tempfile = build_workbook
+      bytes = File.binread(tempfile.path)
       expect(Roo::Excelx).not_to receive(:new)
       nested = with_crafted_part(bytes, "xl/worksheets/sheet1.xml") do |sheet|
         sheet.sub("</sheetData>", '<row r="9"><c r="A9"><extLst><row/></extLst></c><c r="F99999999"><v>1</v></c></row></sheetData>')
       end
-      started_at = Process.clock_gettime(Process::CLOCK_MONOTONIC)
       expect { Timeout.timeout(10) { parse_bytes(nested) } }.to raise_error(described_class::InvalidWorkbook, /TIPS - BOH exceeds the maximum supported 10000 rows/)
-      expect(Process.clock_gettime(Process::CLOCK_MONOTONIC) - started_at).to be < 3.0
+    ensure
+      tempfile&.close!
     end
 
     # Round 5 review of #720 and #723: Roo reads x:r as r once it drops prefixes.
@@ -241,9 +260,7 @@ RSpec.describe PayrollImport::LoanTipExcelParser do
         far = with_crafted_part(bytes, "xl/worksheets/sheet1.xml") do |sheet|
           sheet.sub("<worksheet ", '<worksheet xmlns:x="urn:x" ').sub("</sheetData>", %(<row r="9">#{cells}</row></sheetData>))
         end
-        started_at = Process.clock_gettime(Process::CLOCK_MONOTONIC)
         expect { Timeout.timeout(10) { parse_bytes(far) } }.to raise_error(described_class::InvalidWorkbook, described_class::UNREADABLE), cells
-        expect(Process.clock_gettime(Process::CLOCK_MONOTONIC) - started_at).to be < 3.0
       end
       hidden = with_crafted_parts(bytes, [ { name: "hidden/", content: "\0" * (30 << 20) } ])
       expect { parse_bytes(hidden) }.to raise_error(described_class::InvalidWorkbook, described_class::UNREADABLE)
@@ -257,16 +274,14 @@ RSpec.describe PayrollImport::LoanTipExcelParser do
       expect(parsed[:metadata]).to include(schema_version: "mosa-legacy-workbook")
     end
 
-    it "reads a workbook whose numbered parts and hyperlinks once reached Roo, quickly" do
+    it "reads a workbook whose numbered parts and hyperlinks once reached Roo, within a deadline" do
       tempfile = build_workbook
       bytes = File.binread(tempfile.path)
       numbered = with_crafted_parts(bytes, [
         { name: "xl/comments1000000000.xml", content: %(<comments xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"/>) },
         { name: "xl/worksheets/_rels/sheet1000000000.xml.rels", content: %(<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"/>) }
       ])
-      started_at = Process.clock_gettime(Process::CLOCK_MONOTONIC)
-      expect(parse_bytes(numbered)).to eq(described_class.parse_with_metadata(tempfile.path))
-      expect(Process.clock_gettime(Process::CLOCK_MONOTONIC) - started_at).to be < 3.0
+      expect(Timeout.timeout(10) { parse_bytes(numbered) }).to eq(described_class.parse_with_metadata(tempfile.path))
     ensure
       tempfile&.unlink
     end

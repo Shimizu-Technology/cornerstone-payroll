@@ -23,6 +23,7 @@ class SpreadsheetPreview
   REFUSALS = {
     too_many_parts: "This workbook contains too many parts to preview. Download the file to open it in Excel.",
     too_large: "This workbook is too large to preview. Download the file to open it in Excel.",
+    structure_too_large: "This workbook is too large to preview. Download the file to open it in Excel.",
     macros: "This workbook contains macros, so it is not previewed. Download the file to open it in Excel."
   }.freeze
 

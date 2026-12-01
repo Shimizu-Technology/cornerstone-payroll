@@ -60,16 +60,48 @@ RSpec.describe ClientDocumentFileValidator do
 
   describe "reading workbook parts through SafeXlsx" do
     it "accepts the workbooks it accepted before: Axlsx, LibreOffice, Python-written and MoSa's change workbooks" do
-      parity_workbooks.each { |label, bytes| expect(errors(bytes)).to be_empty, label }
+      workbooks = parity_workbooks
+      # origin/main refused ZIP64 archive records before reading any part (validate_zip_directory!), and still does.
+      expect(errors(workbooks.delete("ZIP64 archive records"))).to include("too many items")
+      workbooks.each { |label, bytes| expect(errors(bytes)).to be_empty, label }
     end
 
-    it "never reads a workbook's parts through RubyZip's stream, which trusts local headers; DOCX still does" do
+    it "never reads a workbook's parts through RubyZip's stream, which trusts local headers" do
       expect_any_instance_of(Zip::Entry).not_to receive(:get_input_stream)
       expect(errors(sample_workbook_bytes)).to be_empty
-      RSpec::Mocks.space.reset_all
+    end
 
-      allow_any_instance_of(Zip::Entry).to receive(:get_input_stream).and_call_original
-      expect(errors(office_zip(extension: "docx"), extension: "docx")).to be_empty
+    def docx_stream_reads
+      read = []
+      allow_any_instance_of(Zip::Entry).to receive(:get_input_stream).and_wrap_original do |original, *args, &block|
+        read << original.receiver.name
+        original.call(*args, &block)
+      end
+      [ read, yield ]
+    end
+
+    it "reads each DOCX part through RubyZip's stream" do
+      read, result = docx_stream_reads { errors(office_zip(extension: "docx"), extension: "docx") }
+      expect(result).to be_empty
+      expect(read).to eq([ "[Content_Types].xml", "_rels/.rels", "word/document.xml" ])
+    end
+
+    # Round 9 review of #720: origin/main checked one embedding before reading the next.
+    it "checks each DOCX embedding before it reads the next entry" do
+      embedded = { "word/embeddings/a.xlsx" => "not a workbook", "word/embeddings/b.xlsx" => office_zip }
+      read, result = docx_stream_reads { errors(office_zip(extension: "docx", extra: embedded), extension: "docx") }
+      expect(result).to include("does not match its file extension")
+      expect(read).to include("word/embeddings/a.xlsx")
+      expect(read).not_to include("word/embeddings/b.xlsx")
+    end
+
+    # Round 9 review of #720: a workbook list past its own 5 MiB cap is not a workbook past 100 MB.
+    it "says which limit an oversized workbook list met" do
+      padded = with_crafted_part(sample_workbook_bytes, "[Content_Types].xml") { |types| types.sub("</Types>", "#{' ' * (6 << 20)}</Types>") }
+      expect(errors(padded)).to include(described_class::SECTION_TOO_LARGE)
+      stub_const("ClientDocumentFileValidator::MAX_EXPANDED_BYTES", 1.megabyte)
+      expect(errors(sample_workbook_bytes)).to be_empty
+      expect(errors(with_crafted_parts(sample_workbook_bytes, [ { name: "xl/media/big.bin", content: "\0" * 2.megabytes } ]))).to include("expands to more than 100 MB")
     end
 
     it "checks each part's real bytes: shared or overrunning parts, headers that disagree, and understated sizes" do

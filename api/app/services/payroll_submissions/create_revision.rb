@@ -11,6 +11,7 @@ module PayrollSubmissions
   class CreateRevision
     # outcome: :created, :replayed, :duplicate. notices: what Cornerstone will
     # still check by hand on an accepted (or kept) hours workbook.
+    NOTICES_UNAVAILABLE = "Your files were saved. Cornerstone couldn't finish checking the hours workbook just now and will check it by hand. You don't need to do anything."
     Result = Struct.new(:submission, :outcome, :notices, keyword_init: true) do
       def notices = self[:notices] || []
     end
@@ -56,7 +57,7 @@ module PayrollSubmissions
       current = @entry.record&.current_submission
       kept = kept_documents(current, keep_ids)
       content = content_fingerprint(answers, kept.map { |doc| [ doc.role, doc.sha256 ] } + files.prepared.map { |item| [ item.role, item.sha256 ] })
-      return Result.new(submission: current, outcome: :duplicate) if current && current.content_fingerprint == content
+      return Result.new(submission: current, outcome: :duplicate, notices: saved_workbook_notices(current)) if current && current.content_fingerprint == content
 
       validate_roles!(kept, files.prepared, answers: answers)
       notices = check_workbook!(descriptor, files.prepared)
@@ -143,7 +144,7 @@ module PayrollSubmissions
       end
       return replay(submission, request_fingerprint) if outcome == :replayed
 
-      Result.new(submission: submission, outcome: outcome, notices: outcome == :created ? notices || sent_workbook_notices(submission) : [])
+      Result.new(submission: submission, outcome: outcome, notices: notices && outcome == :created ? notices : saved_workbook_notices(submission))
     rescue StandardError
       files&.discard! unless committed
       raise
@@ -154,7 +155,16 @@ module PayrollSubmissions
     def replay(existing, request_fingerprint)
       raise Conflict, "This retry key was used for a different submission" unless existing.request_fingerprint == request_fingerprint
 
-      Result.new(submission: existing, outcome: :replayed, notices: sent_workbook_notices(existing))
+      Result.new(submission: existing, outcome: :replayed, notices: saved_workbook_notices(existing))
+    end
+
+    # The revision is already saved, so a failed recheck is reported as a
+    # notice rather than an error the client would retry into again.
+    def saved_workbook_notices(submission)
+      sent_workbook_notices(submission)
+    rescue StandardError => error
+      Rails.logger.warn("Saved workbook notices unavailable: #{error.class.name}")
+      [ NOTICES_UNAVAILABLE ]
     end
 
     # A replayed send, or a revision that keeps the hours workbook, rechecks

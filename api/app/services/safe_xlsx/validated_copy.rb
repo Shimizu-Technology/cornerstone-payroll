@@ -82,6 +82,9 @@ module SafeXlsx
     MAX_ROWS = 1_048_576
     MAX_COLUMNS = 16_384
     COMPRESSED_INPUT_SLICE_BYTES = 1024
+    # A folder holds no bytes, but some writers still deflate its empty
+    # content (2 bytes; an empty stored block is 5).
+    MAX_EMPTY_FOLDER_STREAM_BYTES = 16
     LOCAL_HEADER_SIGNATURE = "PK\x03\x04".b.freeze
     LOCAL_HEADER_BYTES = 30
     XML_PARSE_OPTIONS = Nokogiri::XML::ParseOptions::STRICT | Nokogiri::XML::ParseOptions::NONET
@@ -100,7 +103,8 @@ module SafeXlsx
     # ActiveX folder or naming a VBA project.
     MACRO_TARGET_PATTERN = %r{(?:\A|/)(?:macrosheets|activeX|vba)(?:/|Project)}i
     # An entry name that is absolute, climbs out with "..", or uses a
-    # backslash or drive letter, folders included.
+    # backslash or drive letter, folders included. RubyZip already reads a
+    # backslash as "/", so such names arrive as the forms above.
     UNSAFE_NAME_PATTERN = %r{\A/|\\|\A[A-Za-z]:|(?:\A|/)\.\.(?:/|\z)}
     # Attributes a check reads, which must each appear once and unprefixed:
     # Roo drops prefixes, so a second spelling could say something else.
@@ -130,6 +134,9 @@ module SafeXlsx
 
     # Yields a Copy whose path is the clean workbook, then deletes it.
     # Options beyond the limits:
+    # - row_limit_sheets names the sheets max_rows applies to (all when nil);
+    #   every other sheet is held to Excel's own grid, so a sheet the caller
+    #   never reads can't refuse the workbook;
     # - rewrite_worksheet receives each worksheet that has formulas as XML
     #   and returns the XML to copy instead (the upload parser drops formula
     #   caches Roo can't convert);
@@ -157,7 +164,7 @@ module SafeXlsx
     end
 
     def initialize(path, dir, max_parts: MAX_PARTS, max_part_bytes: MAX_PART_BYTES, max_total_bytes: MAX_TOTAL_BYTES,
-                   max_rows: MAX_ROWS, max_columns: MAX_COLUMNS, rewrite_worksheet: nil,
+                   max_rows: MAX_ROWS, max_columns: MAX_COLUMNS, row_limit_sheets: nil, rewrite_worksheet: nil,
                    macro_part_pattern: MACRO_PART_PATTERN, on_chunk: nil)
       @path = path.to_s
       @dir = dir
@@ -166,10 +173,14 @@ module SafeXlsx
       @max_total_bytes = max_total_bytes
       @max_rows = max_rows
       @max_columns = max_columns
+      @row_limit_sheets = row_limit_sheets
       @rewrite_worksheet = rewrite_worksheet
       @macro_part_pattern = macro_part_pattern
       @on_chunk = on_chunk
       @used = 0
+      # Bytes the copy holds for the parts it keeps, rewritten or not. The
+      # input budget above never credits a rewrite that shrank a part.
+      @written = 0
     end
 
     def write
@@ -191,6 +202,7 @@ module SafeXlsx
         File.open(@path, "rb") do |io|
           @io = io
           @data_starts = locate_part_data!(entries)
+          check_folder_streams!(entries)
           sheets = copy_parts(parts, by_name, copy_path)
         end
       end
@@ -203,13 +215,29 @@ module SafeXlsx
 
     # Every entry, folders too. Package part names are case-insensitive, and a
     # folder holds no bytes: one that declares any could carry a payload no
-    # limit or check here ever reads.
+    # limit or check here ever reads. A short DEFLATE stream is allowed and
+    # must inflate to nothing (check_folder_streams!).
     def check_entries!(entries)
       damaged! unless entries.map { |entry| entry.name.downcase }.uniq.size == entries.size
       damaged! if entries.any? { |entry| entry.name.match?(UNSAFE_NAME_PATTERN) }
       macros! if entries.any? { |entry| entry.name.match?(MACRO_PART_PATTERN) || entry.name.match?(@macro_part_pattern) }
       encrypted! if entries.any?(&:encrypted?)
-      damaged! if entries.any? { |entry| entry.directory? && (entry.size.to_i.nonzero? || entry.compressed_size.to_i.nonzero?) }
+      damaged! if entries.any? { |entry| entry.directory? && (entry.size.to_i.nonzero? || entry.compressed_size.to_i > MAX_EMPTY_FOLDER_STREAM_BYTES) }
+    end
+
+    # A folder's bytes must be a DEFLATE stream that ends exactly at its
+    # declared length and inflates to nothing. RubyZip reports every folder
+    # as STORED, so the stream is inflated whatever method the folder names.
+    def check_folder_streams!(entries)
+      entries.each do |entry|
+        next unless entry.directory? && entry.compressed_size.to_i.nonzero?
+
+        begin
+          read_part!(entry, max_bytes: 0, method: Zip::Entry::DEFLATED) { |_chunk| }
+        rescue Invalid
+          damaged!
+        end
+      end
     end
 
     # The [Content_Types].xml check and the workbook's lists come first, so a
@@ -267,10 +295,14 @@ module SafeXlsx
       File.open(file, "wb") { |io| read_part!(part) { |chunk| io.write(chunk) } }
       stats = scan!(part.name, file, worksheet: kind == :worksheet, sheet_name: sheet_name)
       if kind == :worksheet && stats[:formulas] && @rewrite_worksheet
-        File.binwrite(file, @rewrite_worksheet.call(File.binread(file)))
+        rewritten = @rewrite_worksheet.call(File.binread(file))
         # The limits, checks and counts apply to the XML the copy holds.
+        too_large!(part) if rewritten.bytesize > @max_part_bytes
+        File.binwrite(file, rewritten)
         stats = scan!(part.name, file, worksheet: true, sheet_name: sheet_name)
       end
+      @written += File.size(file)
+      too_large! if @written > @max_total_bytes
       out.put_next_entry(Zip::Entry.new("", copy_name, size: File.size(file)))
       File.open(file, "rb") { |io| IO.copy_stream(io, out) }
       return unless kind == :worksheet
@@ -297,9 +329,12 @@ module SafeXlsx
 
     # The cap is charged as the part inflates, so a part that understates its
     # size stops at the cap instead of being buffered whole.
+    # A list past its own cap is :structure_too_large, not the archive's
+    # :too_large, so callers can say which limit it met.
     def read_structure(part)
       xml = +"".b
-      read_part!(part, max_bytes: [ MAX_STRUCTURE_PART_BYTES, @max_part_bytes ].min) { |chunk| xml << chunk }
+      cap = [ MAX_STRUCTURE_PART_BYTES, @max_part_bytes ].min
+      read_part!(part, max_bytes: cap, oversize: cap < @max_part_bytes ? :structure_too_large : :too_large) { |chunk| xml << chunk }
       scan!(part.name, xml)
       xml
     end
@@ -410,7 +445,8 @@ module SafeXlsx
     # since Roo's streaming reader takes a row at any depth; a cell without
     # one is placed only as a direct child of a row.
     def scan!(name, source, worksheet: false, sheet_name: nil)
-      stats = { rows: 0, columns: 0, formulas: false }
+      max_rows = (@row_limit_sheets.nil? || @row_limit_sheets.include?(sheet_name)) ? @max_rows : MAX_ROWS
+      stats = { rows: 0, columns: 0, formulas: false, max_rows: max_rows }
       count = index = 0
       # One entry per open element: a row's { row:, cells: }, or nil.
       open = []
@@ -494,8 +530,8 @@ module SafeXlsx
     def reach!(stats, sheet_name, row, column)
       stats[:rows] = row if row > stats[:rows]
       stats[:columns] = column if column > stats[:columns]
-      if stats[:rows] > @max_rows
-        invalid!(:too_many_rows, "Workbook sheet #{echo(sheet_name)} exceeds the maximum supported #{@max_rows} rows.")
+      if stats[:rows] > stats[:max_rows]
+        invalid!(:too_many_rows, "Workbook sheet #{echo(sheet_name)} exceeds the maximum supported #{stats[:max_rows]} rows.")
       end
       return unless stats[:columns] > @max_columns
 
@@ -531,11 +567,11 @@ module SafeXlsx
     # A DEFLATE stream must end exactly at the declared length, a STORED
     # part's two sizes must agree, and the bytes must match the central
     # directory's size and CRC.
-    def read_part!(part, max_bytes: @max_part_bytes, &block)
-      too_large!(part) if part.size.to_i > max_bytes
+    def read_part!(part, max_bytes: @max_part_bytes, oversize: :too_large, method: part.compression_method, &block)
+      too_large!(part, oversize) if part.size.to_i > max_bytes
       encrypted! if part.encrypted?
 
-      inflater = case part.compression_method
+      inflater = case method
       when Zip::Entry::DEFLATED then Zlib::Inflate.new(-Zlib::MAX_WBITS)
       when Zip::Entry::STORED
         damaged! unless part.compressed_size.to_i == part.size.to_i
@@ -548,7 +584,7 @@ module SafeXlsx
       crc = Zlib.crc32
       charge = lambda do |chunk|
         size += chunk.bytesize
-        too_large!(part) if size > max_bytes
+        too_large!(part, oversize) if size > max_bytes
         @used += chunk.bytesize
         too_large! if @used > @max_total_bytes
 
@@ -658,10 +694,10 @@ module SafeXlsx
       invalid!(:invalid_xml, "Workbook part #{echo(name)} is not valid XML.")
     end
 
-    def too_large!(part = nil)
+    def too_large!(part = nil, reason = :too_large)
       return invalid!(:too_large, "Workbook exceeds the maximum supported uncompressed size.") unless part
 
-      invalid!(:too_large, "Workbook entry #{echo(part.name)} exceeds the maximum supported uncompressed size.")
+      invalid!(reason, "Workbook entry #{echo(part.name)} exceeds the maximum supported uncompressed size.")
     end
   end
 end

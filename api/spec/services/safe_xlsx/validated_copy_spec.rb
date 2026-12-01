@@ -67,8 +67,8 @@ RSpec.describe SafeXlsx::ValidatedCopy do
     variants = {}
     variants["LibreOffice, real formula results"] = libreoffice_resave(workbook_bytes)
     variants["Python data descriptors"] = python_rewrite(workbook_bytes, "descriptor")
-    variants["Python ZIP64"] = python_rewrite(workbook_bytes, "zip64")
-    skip "LibreOffice and python3 are not installed" if variants.values.compact.empty?
+    variants["Python ZIP64 local headers"] = python_rewrite(workbook_bytes, "zip64")
+    variants["ZIP64 archive records"] = zip64_archive(workbook_bytes)
 
     variants.compact.each do |label, bytes|
       original = original_snapshot(bytes)
@@ -113,6 +113,15 @@ RSpec.describe SafeXlsx::ValidatedCopy do
     expect(refusal(bytes)).to be_nil
   end
 
+  # Round 9 review of #720: a sheet the caller never reads can't refuse the workbook.
+  it "applies max_rows only to the sheets row_limit_sheets names, and Excel's grid to the rest" do
+    bytes = workbook_bytes
+    expect(refusal(bytes, max_rows: 2, row_limit_sheets: [ "Notes" ])).to be_nil
+    expect(refusal(bytes, max_rows: 2, row_limit_sheets: [ "Tips" ])).to have_attributes(reason: :too_many_rows, message: "Workbook sheet Tips exceeds the maximum supported 2 rows.")
+    far = rewrite(bytes) { |name, xml| name == "xl/worksheets/sheet1.xml" ? xml.sub("</sheetData>", '<row r="1048577"><c r="A1048577"><v>1</v></c></row></sheetData>') : xml }
+    expect(refusal(far, max_rows: 2, row_limit_sheets: [ "Notes" ])).to have_attributes(reason: :too_many_rows, message: "Workbook sheet Tips exceeds the maximum supported 1048576 rows.")
+  end
+
   it "applies the limits and counts to a worksheet after rewrite_worksheet changes it" do
     bytes = workbook_bytes
     add_rows = ->(xml) { xml.sub("</sheetData>", %(<row r="4"><c r="A4"><v>1</v></c></row><row r="5"><c r="F5"><v>2</v></c></row></sheetData>)) }
@@ -122,6 +131,20 @@ RSpec.describe SafeXlsx::ValidatedCopy do
 
     tips = open_copy(bytes, rewrite_worksheet: add_rows) { |copy| copy.sheet("Tips") }
     expect(tips.to_h).to include(rows: 5, columns: 6, formulas: true)
+  end
+
+  # Round 9 review of #720: the size limits apply to the XML the copy holds,
+  # without crediting the input budget for it.
+  it "applies the part and archive size limits to a rewritten worksheet" do
+    bytes = workbook_bytes
+    pad = ->(xml) { xml.sub("</worksheet>", "<extLst>#{'<ext uri="x"/>' * 20_000}</extLst></worksheet>") }
+    expect(refusal(bytes, rewrite_worksheet: pad)).to be_nil
+    expect(refusal(bytes, rewrite_worksheet: pad, max_part_bytes: 100_000))
+      .to have_attributes(reason: :too_large, message: "Workbook entry xl/worksheets/sheet1.xml exceeds the maximum supported uncompressed size.")
+    total = parts_of(bytes).sum { |_name, content| content.bytesize }
+    expect(refusal(bytes, max_total_bytes: total)).to be_nil
+    expect(refusal(bytes, rewrite_worksheet: pad, max_total_bytes: total))
+      .to have_attributes(reason: :too_large, message: "Workbook exceeds the maximum supported uncompressed size.")
   end
 
   it "follows the workbook's own relationships to shared strings, styles and worksheets, in Strict files too" do
@@ -200,7 +223,7 @@ RSpec.describe SafeXlsx::ValidatedCopy do
       end
     end
 
-    expect(refusal(understated)).to have_attributes(reason: :too_large, message: "Workbook entry xl/workbook.xml exceeds the maximum supported uncompressed size.")
+    expect(refusal(understated)).to have_attributes(reason: :structure_too_large, message: "Workbook entry xl/workbook.xml exceeds the maximum supported uncompressed size.")
     expect(inflated).to be < described_class::MAX_STRUCTURE_PART_BYTES + (1100 * 1024)
   end
 
@@ -333,9 +356,19 @@ RSpec.describe SafeXlsx::ValidatedCopy do
       expect(refusal(with_entries(payload))).to have_attributes(reason: :damaged)
       expect(refusal(with_entries(payload.merge(central: { size: 0 })))).to have_attributes(reason: :damaged)
       expect(refusal(with_entries({ name: "hidden/", content: "", method: 0, central: { size: 1 << 20 } }))).to have_attributes(reason: :damaged)
-      # Even an empty DEFLATE stream: two bytes no reader needs, and no real workbook in the parity set has a folder at all.
-      expect(refusal(with_entries({ name: "xl/", content: "" }))).to have_attributes(reason: :damaged)
       expect(refusal(with_entries("xl/", "xl/worksheets/", "docProps/"))).to be_nil
+    end
+
+    # Round 9 review of #720: origin/main accepted these, and Java's ZipOutputStream writes them.
+    it "accepts a folder whose short DEFLATE stream inflates to nothing, and refuses one that inflates to bytes" do
+      expect(refusal(with_entries({ name: "xl/", content: "" }))).to be_nil
+      expect(refusal(with_entries({ name: "xl/", content: "", data: "\x01\x00\x00\xFF\xFF".b }))).to be_nil
+      hidden = { name: "hidden/", content: "", data: Zlib::Deflate.deflate("MZ").byteslice(2..-5) }
+      expect(hidden[:data].bytesize).to be <= described_class::MAX_EMPTY_FOLDER_STREAM_BYTES
+      expect(refusal(with_entries(hidden))).to have_attributes(reason: :damaged)
+      expect(refusal(with_entries({ name: "long/", content: "", data: ("\x00\x00\x00\xFF\xFF".b * 4) + "\x03\x00".b }))).to have_attributes(reason: :damaged)
+      expect(refusal(with_entries({ name: "stored/", content: "", method: 0, data: "x" }))).to have_attributes(reason: :damaged)
+      expect(refusal(with_entries({ name: "large/", content: "", method: 0, central: { size: 0 }, data: "\x03\x00".b * 9 }))).to have_attributes(reason: :damaged)
     end
 
     it "places folders' headers too, so none can share or overlap a part's bytes" do

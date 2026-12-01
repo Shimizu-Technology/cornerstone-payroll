@@ -1146,16 +1146,19 @@ RSpec.describe "Track C B8-B9: Cornerstone universal workbook, merged apply path
       (@tempfiles ||= []) << tempfile
 
       zip_xml = ->(name) { Zip::File.open(tempfile.path) { |zip| zip.read(name) } }
-      start_text = Roo::Spreadsheet.open(tempfile.path, extension: :xlsx).sheet("START HERE").to_a.flatten.compact.join("\n")
+      roo = Roo::Spreadsheet.open(tempfile.path, extension: :xlsx)
+      start_text = roo.sheet("START HERE").to_a.flatten.compact.join("\n")
       expect(start_text).to include("Week 1 Hours (Jun 14 – Jun 20, 2026) and Week 2 Hours (Jun 21 – Jun 27, 2026)")
       expect(start_text).to include("New hire?")
       expect(start_text).to include("Someone left? Leave their whole row blank, Notes too, and tell Cornerstone in \"Notes for Cornerstone\" on that page.")
       expect(start_text).to include("Cornerstone use only")
-      # A typed 7:30 in a General cell gets a time format, which the check refuses.
+      # A typed 7:30 in a General cell gets a time format, which the check
+      # refuses, in the hour cells and (round 9 review) the amount cells.
       formats = Nokogiri::XML(zip_xml.call("xl/styles.xml")).remove_namespaces!.xpath("//cellXfs/xf").map { |xf| xf["numFmtId"].to_i }
-      hour_cells = Nokogiri::XML(zip_xml.call("xl/worksheets/sheet2.xml")).remove_namespaces!.xpath("//c[@r='C2' or @r='D2' or @r='E2' or @r='F2' or @r='G2' or @r='H2']")
-      expect(hour_cells.size).to eq(6)
-      expect(hour_cells.map { |cell| formats.fetch(cell["s"].to_i) }).to all(eq(0))
+      input_cells = Nokogiri::XML(zip_xml.call("xl/worksheets/sheet2.xml")).remove_namespaces!.xpath("//row[@r='2']/c")
+        .to_h { |cell| [ PayrollIntake::UniversalWorkbook::Template::COLUMNS[Roo::Utils.extract_coordinate(cell["r"]).column - 1], formats.fetch(cell["s"].to_i) ] }
+      numeric = [ "Week 1 Hours", "Week 2 Hours", "Regular Hours", "Overtime Hours", "PTO Hours", "Holiday Hours", "Tips", "Bonus", "One-Time Item Amount", "Loan Deduction" ]
+      expect(input_cells.slice(*numeric)).to eq(numeric.index_with(0))
 
       payroll_xml = zip_xml.call("xl/worksheets/sheet2.xml")
       hidden = Nokogiri::XML(payroll_xml).remove_namespaces!.xpath("//col[@hidden='1']").map { |col| col["min"].to_i }
@@ -1165,6 +1168,8 @@ RSpec.describe "Track C B8-B9: Cornerstone universal workbook, merged apply path
 
       parsed = PayrollIntake::UniversalWorkbook::Parser.new(tempfile.path, company: company, pay_period: pay_period).parse
       expect(parsed[:metadata]).to include(company_id: company.id, period_start: period_start, period_end: period_end)
+    ensure
+      roo&.close
     end
 
     it "rejects 7:30 typed into Excel (saved as a clock time) instead of reading it as 27,000 hours" do
@@ -1185,6 +1190,12 @@ RSpec.describe "Track C B8-B9: Cornerstone universal workbook, merged apply path
       expect(messages).to include(a_string_including("PTO Hours (7:30) was saved by Excel as a clock time"))
     end
 
+    # Axlsx tags every formula cache t="str"; Excel tags only text results,
+    # and the parser reads a text result as text whatever the cell's format.
+    def excel_formula_caches(bytes)
+      with_crafted_part(bytes, "xl/worksheets/sheet1.xml") { |xml| xml.gsub(%r{ t="str"(><f>[^<]*</f><v>-?[\d.]+</v>)}, '\1') }
+    end
+
     it "rejects formula results formatted as clock times or dates (=OUT-IN shown as 7:30) without raw Ruby values" do
       package = Axlsx::Package.new
       styles = package.workbook.styles
@@ -1199,7 +1210,7 @@ RSpec.describe "Track C B8-B9: Cornerstone universal workbook, merged apply path
         row.cells[6].formula_value = 1.5
         row.cells[7].formula_value = 46341
       end
-      upload = upload_for("formulas.xlsx", package.to_stream.read, xlsx_mime)
+      upload = upload_for("formulas.xlsx", excel_formula_caches(package.to_stream.read), xlsx_mime)
 
       row = PayrollIntake::UniversalWorkbook::Parser.parse_file(upload, company: company, pay_period: pay_period)[:rows].sole
       expect(row.values_at(:week1_hours, :pto_hours, :holiday_hours)).to all(be_nil)
@@ -1227,7 +1238,7 @@ RSpec.describe "Track C B8-B9: Cornerstone universal workbook, merged apply path
         row.cells[3].formula_value = 1.3125
         row.cells[6].formula_value = 39267
       end
-      upload = upload_for("display.xlsx", package.to_stream.read, xlsx_mime)
+      upload = upload_for("display.xlsx", excel_formula_caches(package.to_stream.read), xlsx_mime)
 
       messages = PayrollIntake::UniversalWorkbook::Parser.parse_file(upload, company: company, pay_period: pay_period)[:rows].sole[:parse_errors].map { |error| error[:message] }
       # Excel shows 1.3125 as 7:30 in h:mm and as 31:30 only in [h]:mm.
@@ -1237,6 +1248,38 @@ RSpec.describe "Track C B8-B9: Cornerstone universal workbook, merged apply path
         a_string_including("PTO Hours (7/5/2011)"),
         a_string_including("Holiday Hours (7:30)", "type 7.5 for 7:30")
       )
+    end
+
+    # Round 9 review of #720.
+    it "reads text in a clock-formatted cell as text, shows AM/PM times as times, and never shows 24:00" do
+      package = Axlsx::Package.new
+      styles = package.workbook.styles
+      clock = styles.add_style(format_code: "h:mm")
+      twelve_hour = styles.add_style(format_code: "h:mm AM/PM")
+      package.workbook.add_worksheet(name: PayrollIntake::UniversalWorkbook::Template::PAYROLL_SHEET) do |sheet|
+        sheet.add_row(PayrollIntake::UniversalWorkbook::Template::COLUMNS)
+        # Week 1: a formula with a text result; Week 2: text typed into the cell.
+        text = sheet.add_row([ employee_01.id, "Employee 01", "=Q2", "8" ], style: [ nil, nil, clock, clock ],
+          types: [ nil, nil, nil, :string ], escape_formulas: false)
+        text.cells[2].formula_value = "8"
+        times = sheet.add_row([ employee_02.id, "Employee 02", "=Q3", 0.8125, nil, nil, "=Q3", 0.99999537 ],
+          style: [ nil, nil, twelve_hour, twelve_hour, nil, nil, clock, clock ], escape_formulas: false)
+        times.cells[2].formula_value = 0.8125
+        times.cells[6].formula_value = 0.99999537
+      end
+      bytes = with_crafted_part(package.to_stream.read, "xl/worksheets/sheet1.xml") { |xml| xml.gsub(%r{ t="str"(><f>Q3</f>)}, '\1') }
+      text_row, time_row = PayrollIntake::UniversalWorkbook::Parser.parse_file(upload_for("clock.xlsx", bytes, xlsx_mime), company: company, pay_period: pay_period)[:rows]
+
+      expect(text_row.values_at(:week1_hours, :week2_hours)).to eq([ BigDecimal("8"), BigDecimal("8") ])
+      expect(text_row[:parse_errors]).to be_empty
+      messages = time_row[:parse_errors].map { |error| error[:message] }
+      expect(messages).to include(
+        a_string_including("Week 1 Hours (7:30 PM) was saved by Excel as a clock time"),
+        a_string_including("Week 2 Hours (7:30 PM) was saved by Excel as a clock time"),
+        a_string_including("PTO Hours (0:00)"),
+        a_string_including("Holiday Hours (0:00)")
+      )
+      expect(messages.join).not_to include("24:00", "1900", "1899")
     end
 
     it "accepts 7:30:00 typed as text as hours and minutes advice" do
@@ -1259,6 +1302,14 @@ RSpec.describe "Track C B8-B9: Cornerstone universal workbook, merged apply path
       parsed = PayrollIntake::UniversalWorkbook::Parser.parse_file(upload_for("moved.xlsx", bytes, xlsx_mime), company: company, pay_period: moved)
       expect(parsed[:rows].sole[:week1_hours]).to eq(BigDecimal("40"))
       expect(parsed[:warnings].sole).to include(code: "pay_date_changed", severity: "warning")
+      # Round 9 review of #720: each parse starts with its own warnings.
+      Tempfile.create([ "moved", ".xlsx" ]) do |file|
+        file.binmode
+        file.write(bytes)
+        file.flush
+        parser = PayrollIntake::UniversalWorkbook::Parser.new(file.path, company: company, pay_period: moved)
+        expect(2.times.map { parser.parse[:warnings].size }).to eq([ 1, 1 ])
+      end
 
       undated = Struct.new(:start_date, :end_date, :pay_date).new(period_start, period_end, nil)
       expect(PayrollIntake::UniversalWorkbook::Parser.parse_file(upload_for("undated.xlsx", bytes, xlsx_mime), company: company, pay_period: undated)[:rows].size).to eq(1)
@@ -1295,9 +1346,12 @@ RSpec.describe "Track C B8-B9: Cornerstone universal workbook, merged apply path
           file.binmode
           file.write(bytes)
           file.flush
-          text = Roo::Spreadsheet.open(file.path, extension: :xlsx).sheet("START HERE").to_a.flatten.compact.join("\n")
+          roo = Roo::Spreadsheet.open(file.path, extension: :xlsx)
+          text = roo.sheet("START HERE").to_a.flatten.compact.join("\n")
           prompt = Zip::File.open(file.path) { |zip| zip.read("xl/worksheets/sheet2.xml") }[/prompt="([^"]+)"/, 1]
           [ text, CGI.unescapeHTML(prompt.to_s) ]
+        ensure
+          roo&.close
         end
       end
 
