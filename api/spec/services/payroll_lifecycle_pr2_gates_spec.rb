@@ -2045,7 +2045,7 @@ RSpec.describe "Concurrent commit verification acknowledgements (L8)" do
         PayrollItem.where(id: item_ids).delete_all if item_ids.any?
         EmployeeYtdTotal.where(employee_id: employee.id).delete_all if defined?(employee) && employee&.persisted?
         CompanyYtdTotal.where(company_id: company.id).delete_all
-        EmployeeW4Election.where(company_id: company.id).delete_all
+        without_w4_election_guard { EmployeeW4Election.where(company_id: company.id).delete_all }
         EmployeeCompensationChange.where(company_id: company.id).delete_all
         PayPeriod.where(company_id: company.id).delete_all
         Employee.where(company_id: company.id).delete_all

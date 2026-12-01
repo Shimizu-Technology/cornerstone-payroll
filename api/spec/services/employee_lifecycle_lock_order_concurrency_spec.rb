@@ -90,7 +90,7 @@ RSpec.describe "Lifecycle PR 3 lock-order and deadlock regression", :postgres_co
         EmployeeYtdTotal.where(employee_id: employee_ids).delete_all if employee_ids.any?
         CompanyYtdTotal.where(company_id: company.id).delete_all
         EmployeeStatusEvent.where(company_id: company.id).delete_all
-        EmployeeW4Election.where(company_id: company.id).delete_all
+        without_w4_election_guard(conn) { EmployeeW4Election.where(company_id: company.id).delete_all }
         EmployeeCompensationChange.where(company_id: company.id).delete_all
         PayPeriod.where(company_id: company.id).delete_all
         Employee.where(company_id: company.id).delete_all
