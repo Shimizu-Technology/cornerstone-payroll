@@ -834,8 +834,13 @@ export function ImportModal({ initialPreview, open, onOpenChange, payPeriodId, c
   // Equal-rate jobs with no single job in history default to the primary job. Pay is
   // the same, so this never blocks; staff can move the hours to a department job.
   const primaryJobDefaults = included.filter((row) => row.wage_rate_needs_review && rateChoices[row.employee_id] == null);
-  const overwriteRows = [...included.filter((row) => row.overwrite_required),
-    ...clientChanges.filter(change => change.overwrite_required && !clientDeclines[change.change_index] && !isNoPay(change) && !matched.some(row => row.employee_id === change.employee_id))];
+  // A client change can need the overwrite even when that person's source row does not:
+  // a variable-salary owner has no saved period pay at preview, but the owner-pay change
+  // writes it. Skip a change only when an included row already names the same person.
+  const includedOverwriteRows = included.filter((row) => row.overwrite_required);
+  const overwriteRows = [...includedOverwriteRows,
+    ...clientChanges.filter(change => change.overwrite_required && !clientDeclines[change.change_index] && !isNoPay(change) && !includedOverwriteRows.some(row => row.employee_id === change.employee_id))]
+    .filter((row, index, rows) => row.employee_id == null || rows.findIndex((other) => other.employee_id === row.employee_id) === index);
   const overwriteEmployeeIds = overwriteRows.map((row) => row.employee_id).filter((id): id is number => typeof id === 'number');
   const incompleteSourceRows = sourceRows.filter((row) => (
     row.disposition === 'pending'

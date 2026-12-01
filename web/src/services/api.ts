@@ -2444,6 +2444,9 @@ export interface ImportPreviewRow {
   loan_reconciliation_errors?: string[];
   loan_reconciliation_warnings?: string[];
   tips_already_paid?: boolean | null;
+  // Where this row's tip treatment came from: the row's own YES/NO
+  // ('row_override') or the client's setting (an EffectiveSettings source).
+  tip_treatment_source?: string | null;
   payroll_components?: Array<{
     component_type: string;
     label: string;

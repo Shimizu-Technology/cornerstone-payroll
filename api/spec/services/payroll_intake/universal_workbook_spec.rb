@@ -457,12 +457,15 @@ RSpec.describe "Track C B8-B9: Cornerstone universal workbook, merged apply path
       let(:period_end) { Date.new(2026, 6, 30) }
       let(:pay_date) { Date.new(2026, 7, 15) }
 
-      it "rejects Payroll-calculated overtime on semimonthly periods and accepts source-reported overtime with numeric fidelity" do
+      it "rejects a saved Payroll-calculated overtime mode on semimonthly periods and takes source-reported overtime by default with numeric fidelity" do
         csv_file = upload_for("semimonthly.csv", build_csv_bytes(rows: [
           [ employee_01.id, "Employee 01", "", "", "80.00", "7.50", "", "", "", "", "", "", "", "", "", "" ]
         ]), csv_mime)
 
-        # Default cornerstone_workbook overtime_mode is weekly_split -> MUST be rejected per 29 CFR 778.104
+        # A saved weekly_split setting MUST be rejected per 29 CFR 778.104
+        company.update!(payroll_intake_settings: {
+          "cornerstone_workbook" => { "overtime_mode" => "weekly_split" }
+        })
         expect {
           PayrollIntake::PreviewService.new(
             pay_period: pay_period,
@@ -472,10 +475,8 @@ RSpec.describe "Track C B8-B9: Cornerstone universal workbook, merged apply path
           ).call
         }.to raise_error(ArgumentError, /29 CFR 778\.104/)
 
-        # Switch company setting to source_reports -> semimonthly succeeds cleanly!
-        company.update!(payroll_intake_settings: {
-          "cornerstone_workbook" => { "overtime_mode" => "source_reports" }
-        })
+        # With no saved setting, a semimonthly workbook takes the client's reported overtime.
+        company.update!(payroll_intake_settings: {})
 
         csv_file2 = upload_for("semimonthly-sr.csv", build_csv_bytes(rows: [
           [ employee_01.id, "Employee 01", "", "", "80.00", "7.50", "", "", "", "", "", "", "", "", "", "" ]
@@ -511,11 +512,14 @@ RSpec.describe "Track C B8-B9: Cornerstone universal workbook, merged apply path
       let(:period_end) { Date.new(2026, 6, 30) }
       let(:pay_date) { Date.new(2026, 7, 5) }
 
-      it "rejects computed overtime on monthly periods and accepts source-reported overtime" do
+      it "rejects a saved computed overtime mode on monthly periods and takes source-reported overtime by default" do
         csv_file = upload_for("monthly.csv", build_csv_bytes(rows: [
           [ employee_01.id, "Employee 01", "", "", "160.00", "12.25", "", "", "", "", "", "", "", "", "", "" ]
         ]), csv_mime)
 
+        company.update!(payroll_intake_settings: {
+          "cornerstone_workbook" => { "overtime_mode" => "weekly_split" }
+        })
         expect {
           PayrollIntake::PreviewService.new(
             pay_period: pay_period,
@@ -525,9 +529,7 @@ RSpec.describe "Track C B8-B9: Cornerstone universal workbook, merged apply path
           ).call
         }.to raise_error(ArgumentError, /29 CFR 778\.104/)
 
-        company.update!(payroll_intake_settings: {
-          "cornerstone_workbook" => { "overtime_mode" => "source_reports" }
-        })
+        company.update!(payroll_intake_settings: {})
 
         csv_file2 = upload_for("monthly-sr.csv", build_csv_bytes(rows: [
           [ employee_01.id, "Employee 01", "", "", "160.00", "12.25", "", "", "", "", "", "", "", "", "", "" ]

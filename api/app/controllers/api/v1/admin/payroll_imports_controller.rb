@@ -410,8 +410,13 @@ module Api
             end
 
             force_overwrite = params[:force_overwrite].to_s == "true"
-            # The people named beside the confirmation in review. Older
-            # clients send only force_overwrite, which keeps covering every row.
+            # The people named beside the confirmation in review. An empty
+            # list names no one. Older clients send only force_overwrite, and
+            # an omitted list keeps covering every row for this deploy so a
+            # review page loaded before it still applies.
+            # TODO(follow-up): remove the omitted-list wildcard once every open
+            # review sends overwrite_employee_ids, so force_overwrite always
+            # covers only the people staff confirmed.
             overwrite_employee_ids = params.key?(:overwrite_employee_ids) ? Array(params.permit(overwrite_employee_ids: [])[:overwrite_employee_ids]).map(&:to_i) : nil
             tips_paid_out_from_tips = tip_treatment_for!(source_package, import_record)
             outcome = PayrollIntake::ApplyService.new(

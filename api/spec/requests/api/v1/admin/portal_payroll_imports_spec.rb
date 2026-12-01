@@ -935,6 +935,34 @@ RSpec.describe "Portal-origin MoSa import review", type: :request do
       expect(owner_row(response.parsed_body)).to include("period_pay_missing" => false, "period_pay_source" => "payroll_worksheet")
     end
 
+    it "replaces saved owner pay with the client's amount only when staff confirmed that owner" do
+      source = revision(bytes: bytes)
+      source.update_columns(change_rows: [ { "kind" => "owner_pay", "employee_id" => owner.id, "amount" => "4500.00" } ])
+      # Staff saved only this owner's pay: no hours, tips or loans for the files to replace.
+      item = create(:payroll_item, pay_period: run, employee: owner, employment_type: "salary", hours_worked: 0, salary_override: 3000)
+      data = preview(source)
+      expect(response).to have_http_status(:ok), response.body
+      # The owner's file row has no pay to replace, but the client's owner pay replaces the saved amount.
+      expect(owner_row(data)).to include("overwrite_required" => false)
+      expect(data.dig("client_change_prefill", "rows").sole).to include("employee_id" => owner.id, "overwrite_required" => true,
+        "saved_period_pay" => "3000.0", "pay_conflict" => true)
+      reviewed = { import_id: data["import_id"], portal_source_id: data.dig("portal_source", "selection_id"), confirm_client_changes: true,
+        reviewed_changes: [ { change_index: 0, amount: "4500.00", pay_choice: "client", saved_period_pay: "3000.0" } ] }
+
+      [ {}, { force_overwrite: true, overwrite_employee_ids: [ employee.id ] }, { force_overwrite: true, overwrite_employee_ids: [] } ].each do |confirmation|
+        post "#{url}/apply_import", params: reviewed.merge(confirmation), as: :json
+        expect(response).to have_http_status(:unprocessable_entity), response.body
+        expect(item.reload.salary_override).to eq(3000)
+        expect(run.payroll_items.find_by(employee: employee)).to be_nil
+      end
+
+      post "#{url}/apply_import", params: reviewed.merge(force_overwrite: true, overwrite_employee_ids: [ owner.id ]), as: :json
+      expect(response).to have_http_status(:ok), response.body
+      expect(item.reload.salary_override).to eq(4500)
+      expect(item.custom_columns_data.dig("period_pay_evidence", "source_type")).to eq("client_submission")
+      expect(run.payroll_items.find_by!(employee: employee).hours_worked).to eq(40)
+    end
+
     it "keeps refusing to apply while an owner has no pay of their own" do
       data = preview(revision(bytes: bytes))
       apply(data)
