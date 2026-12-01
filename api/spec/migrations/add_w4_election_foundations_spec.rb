@@ -35,8 +35,23 @@ RSpec.describe AddW4ElectionFoundations do
       w4_signed_on: Date.new(2026, 3, 1), received_on: Date.new(2026, 3, 4), receipt_method: "paper", source: "paper", reason: "Synthetic W-4")
 
     expect { ApplicationRecord.transaction(requires_new: true) { described_class.new.down } }
-      .to raise_error(ActiveRecord::StatementInvalid, /employee_w4_elections_source_check/)
+      .to raise_error(ActiveRecord::IrreversibleMigration, /roll forward/)
     expect(EmployeeW4Election.connection.column_exists?(:employee_w4_elections, :received_on)).to be(true)
+    expect(DatabaseIntegrity.verify!).to be(true)
+  end
+end
+
+RSpec.describe AddW4ElectionFoundations do
+  it "can't be rolled back once an original-source election carries the new W-4 data" do
+    company = create(:company)
+    employee = create(:employee, company: company)
+    employee.employee_w4_elections.create!(company: company, effective_on: Date.new(2026, 3, 4), filing_status: "single", w4_form_version: 2026,
+      w4_signed_on: Date.new(2026, 3, 1), received_on: Date.new(2026, 3, 4), receipt_method: "paper", source: "staff",
+      withholding_exempt: true, exempt_tax_year: 2026, reason: "Synthetic exempt W-4")
+
+    expect { ApplicationRecord.transaction(requires_new: true) { described_class.new.down } }
+      .to raise_error(ActiveRecord::IrreversibleMigration, /roll forward/)
+    expect(EmployeeW4Election.connection.column_exists?(:employee_w4_elections, :withholding_exempt)).to be(true)
     expect(DatabaseIntegrity.verify!).to be(true)
   end
 end
