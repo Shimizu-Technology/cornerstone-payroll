@@ -6,18 +6,7 @@
 
 import { execFileSync } from 'node:child_process'
 
-const EXCEPTIONS = [
-  {
-    id: 'GHSA-fc5q-39xc-vjpf',
-    name: 'picomatch',
-    expires: '2027-01-31',
-    reason:
-      'picomatch ReDoS (CVE-2026-112366). No patched release exists for any version and the ' +
-      'advisory is disputed, with a withdrawal request filed (micromatch/picomatch#234). Dev-only here ' +
-      '(Vite, Vitest, typescript-eslint), never ships to the browser, and only reads glob ' +
-      'patterns from our own config. Remove once a fixed picomatch ships or the advisory is withdrawn.',
-  },
-]
+const EXCEPTIONS = []
 
 const LEVELS = ['info', 'low', 'moderate', 'high', 'critical']
 const FAIL_AT = LEVELS.indexOf('moderate')
