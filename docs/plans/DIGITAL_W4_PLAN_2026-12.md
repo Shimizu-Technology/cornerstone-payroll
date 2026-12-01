@@ -379,7 +379,7 @@ Lock-in, modification and release letters, stored on their own because a letter 
 - Append-only: `BEFORE UPDATE OR DELETE` and `BEFORE TRUNCATE` triggers, as on the remittance evidence tables.
 - RLS policies and a `RLS_CALLER_INVENTORY` entry in W4-5.
 - An `agency_lock_in` or `agency_release` election points at its letter through `employee_withholding_letter_id` (§5.1). The letter doesn't point at the election, so there's no circular key.
-- "Locked by tax agency" is derived: the employee's latest `lock_in` or `modification` letter, after corrections, with no later `release`. The rehire screen (§3.6 step 8) and the pre-sign decrease block (§3.6 step 5) read the same query.
+- "Locked by tax agency" is derived for a date D: after corrections, the latest letter whose begin date (a release's effective date) is on or before D is a `lock_in` or `modification`. A release recorded today with a later effective date doesn't end the lock-in until that date (§3.6 step 2). The rehire screen (§3.6 step 8) evaluates it on the rehire date and the pre-sign decrease block (§3.6 step 5) on the signing date, through the same query.
 
 ## 6. Permissions
 
@@ -511,7 +511,9 @@ All go through `PortalNotifications`. Email bodies never contain W-4 values, the
 - The hard stop refuses an `effective_on` after `due_on`.
 - Apply-by payroll for weekly, biweekly, semimonthly and monthly schedules, with month ends and Feb 28/29; the fallback for monthly, unanchored and manual schedules.
 - Receipt on a pay date and on a period end date.
-- Next-year edition in December.
+- Next-year edition in December, exempt and not: `effective_on` is Jan 1, or the day after the latest closed pay date when a January run is already approved.
+- A paper form signed Jan 1 and received Feb 1: no payroll paid before Feb 1 is offered or uses it.
+- Exempt lapse when a non-exempt replacement takes effect after the deadline: the lapse row is appended, governs the runs between the deadline and the replacement, and the replacement governs from its own date.
 
 **Approval regressions** (M5 B6): a W-4 received while the run is
 - draft: the default picks the run, and the calculation uses the new W-4;
@@ -524,6 +526,7 @@ Also: the overdue-review block on the apply-by run; the stale check for a non-ga
 **Change requests**
 - A pending address request and a W-4 coexist.
 - A second W-4 supersedes the first.
+- Marking the second invalid reinstates the first to pending with its own `received_on` and `due_on`; if that `due_on` has passed, approval of a run paid on or after it is blocked. A form already marked invalid isn't reinstated.
 - Two concurrent signatures: one supersedes the other, no unique-index error reaches the user.
 - Sign versus apply race: the loser gets a clear error, and nothing is applied twice.
 - A W-4 request skips address validation and address notifications.
@@ -558,6 +561,7 @@ Also: the overdue-review block on the apply-by run; the stale check for a non-ga
 - An existing W-4 that withholds more is kept when the letter is recorded: a letter row saves with `outcome = current_w4_kept` and no election is appended.
 - "Locked by tax agency" follows the latest letter, including a correction row and a release.
 - Initial lock-in begins on the letter's date; a modification on its date; a release falls to Single with no adjustments when no new W-4 exists.
+- A future-dated release: the day before its effective date the employee is still locked and a decreasing W-4 is blocked before signing; on the effective date the lock-in ends and the block lifts.
 - Carry-over on rehire within 12 months.
 
 **Exempt**
