@@ -36,6 +36,7 @@ import {
   type W4SummaryAudience,
   type W4SummaryElection,
 } from '@/services/w4-summary';
+import { SignedW4UploadsSection } from '@/components/employees/SignedW4UploadsSection';
 import './w4-summary-print.css';
 
 interface EmployeeW4SummaryPanelProps {
@@ -459,6 +460,16 @@ export function EmployeeW4SummaryPanel({
                     ))}
                   </ul>
                 </div>
+              )}
+
+              {summary.signed_form_uploads_enabled === true && (
+                <SignedW4UploadsSection
+                  companyId={companyId}
+                  employeeId={employeeId}
+                  audience={audience}
+                  guamToday={summary.guam_today}
+                  elections={summary.elections}
+                />
               )}
 
               <div className="rounded-2xl border border-neutral-200 bg-white p-4">

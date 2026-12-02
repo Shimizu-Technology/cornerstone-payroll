@@ -397,6 +397,8 @@ export interface Employee {
   upcoming_w4_election?: EmployeeW4Election | null;
   w4_elections?: EmployeeW4Election[];
   w4_digital_enabled?: boolean;
+  signed_form_uploads_enabled?: boolean;
+  w4_signed_form_uploads_enabled?: boolean;
   w4_editions?: Array<{
     year: number;
     available_on: string;

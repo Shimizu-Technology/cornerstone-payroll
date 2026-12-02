@@ -2,7 +2,7 @@
 
 [Build plan, §2.1 and PR M3-7](MILESTONE_3_FOUNDATIONS_BUILD_PLAN_2026-11-22.md#21-postgres-rls-safely-with-rails--neon)
 
-Cornerstone Payroll staff and client users operate on behalf of companies. Employee and AIRE callers use verified links or source credentials. Organization finance, identity and queue infrastructure retain their existing authorization paths. The primary schema has 241 classified tables: 169 directly protected, 10 protected through parent FKs, 40 exempt and 22 global. This includes the 26 tables promoted in #541, the four Milestone 3 tables, employee notes and payroll history review items. The classification test checks the live schema against [the registry](../api/lib/rls_tables.rb).
+Cornerstone Payroll staff and client users operate on behalf of companies. Employee and AIRE callers use verified links or source credentials. Organization finance, identity and queue infrastructure retain their existing authorization paths. The primary schema has 242 classified tables: 170 directly protected, 10 protected through parent FKs, 40 exempt and 22 global. This includes the 26 tables promoted in #541, the four Milestone 3 tables, employee notes, payroll history review items and signed paper form uploads (`employee_signed_form_uploads`). The classification test checks the live schema against [the registry](../api/lib/rls_tables.rb).
 
 `company` uses a company selected through the existing authorization or trusted job payload. `system` is explicit cross-company access for a listed purpose. Review the application’s existing authorization and query predicates when adding a system caller. `exempt_tables_only` covers identity, organization, finance or infrastructure reads without tenant policies.
 
@@ -10,7 +10,7 @@ Cornerstone Payroll staff and client users operate on behalf of companies. Emplo
 
 1. Confirm direct connection capacity for both web and worker and allow headroom for advisory-lock connections, maintenance and other apps. Set the primary pool budget per process using existing `DB_POOL_MAX` or `RAILS_MAX_THREADS`. The primary pool uses the new direct URL. Queue, cache and cable keep their current URLs.
 2. Use the direct `MIGRATION_DATABASE_URL` as the migration owner. On a fresh environment, run the Rails migrations first: they create `payroll_employee_login_link_decision`, which the script grants. In a lead-controlled `psql` session, run [`db/rls_runtime_role.sql`](../api/db/rls_runtime_role.sql) with `ON_ERROR_STOP` enabled. Set the password at the prompt. Create the role through SQL so it receives only the declared privileges. Keep the owner connection separate and ensure `payroll_app` neither owns the schema/tables nor inherits the owner role.
-3. From `api/`, run `RLS_CONTEXT_GUARD_MODE=off bundle exec rails rls:install` with the direct migration-owner URL available as `MIGRATION_DATABASE_URL`; never run it over the runtime or pooled connection. Run this during low traffic. The installer takes table locks with a three-second lock timeout. The installer commits each table’s policies separately so previously staged tables release their locks promptly. It also creates `rls_admin.rls_kill_switch` with SELECT-only runtime privileges. Existing deployments require this explicit command. Fresh Rails schema loads stage policies automatically. Check `bundle exec rails rls:status` for 179 tables with staged policies and both enforcement flags false.
+3. From `api/`, run `RLS_CONTEXT_GUARD_MODE=off bundle exec rails rls:install` with the direct migration-owner URL available as `MIGRATION_DATABASE_URL`; never run it over the runtime or pooled connection. Run this during low traffic. The installer takes table locks with a three-second lock timeout. The installer commits each table’s policies separately so previously staged tables release their locks promptly. It also creates `rls_admin.rls_kill_switch` with SELECT-only runtime privileges. Existing deployments require this explicit command. Fresh Rails schema loads stage policies automatically. Check `bundle exec rails rls:status` for 180 tables with staged policies and both enforcement flags false.
 4. On **both web and worker**, add `RLS_DATABASE_URL` containing a direct PostgreSQL URL for `payroll_app` on the same primary database. Keep the existing pooled `DATABASE_URL` and owner-only migration credentials. Set `RLS_CONTEXT_GUARD_MODE=log` in production and `raise` in the configured staging rehearsal. Leave `RLS_EXPECT_ENFORCED` unset in step 2. Restart the processes and check the runtime role, guard and policies with `rls:status` and production readiness. Boot verifies the runtime role and kill-switch grants when the guard is enabled.
 5. Process one full pay cycle and collect warnings from both processes. Filter for `rls_missing_context` and `rls_unclassified_sql`. Export the application JSON-lines messages and feed them to `bundle exec rails rls:shadow_report < exported.log` from `api/`. It groups by event, call site and sorted table names. The event contains application stack frames, process role and request ID when available. SQL text and bind values stay out of the event. Step 3 needs a full warning-free cycle and its own enforcement window.
 
@@ -189,6 +189,7 @@ Paths in this table are relative to `api/app/controllers/`. The base callbacks c
 | `api/v1/admin/employee_work_profiles_controller.rb` | `company` via base scope. |
 | `api/v1/admin/employees_controller.rb` | `company` via base scope. |
 | `api/v1/admin/employee_w4_paper_entries_controller.rb` | `company` via base scope. |
+| `api/v1/admin/employee_signed_form_uploads_controller.rb` | `company` via base scope. Enforces `hr.signed_form_uploads` + matching form switch and 8 CFR §274a.2(b)(4) I-9 verification role restriction. |
 | `api/v1/admin/w4_exempt_renewals_controller.rb` | `company` via base scope. |
 | `api/v1/admin/expense_payments_controller.rb` | `system` via admin finance scope. |
 | `api/v1/admin/expense_vendors_controller.rb` | `system` via admin finance scope. |
@@ -267,6 +268,7 @@ Paths in this table are relative to `api/app/controllers/`. The base callbacks c
 | `api/v1/client/employee_document_requirements_controller.rb` | `company` via base scope. |
 | `api/v1/client/employee_intake_settings_controller.rb` | `company` via base scope. |
 | `api/v1/client/employees_controller.rb` | `company` via base scope. |
+| `api/v1/client/employee_signed_form_uploads_controller.rb` | `company` via base scope. Enforces `hr.signed_form_uploads`, `hr.w4_digital`, `hr.w4_summary`, and `hr.checklists.client_view` for W-4 scans; client viewers see W-4 metadata only and are refused raw download; all client users (managers and viewers) are refused Form I-9 scan access (`403`) until per-user client I-9 manager designation exists. |
 | `api/v1/client/imported_pay_periods_controller.rb` | `company` via base scope. |
 | `api/v1/client/pay_periods_controller.rb` | `company` via base scope. |
 | `api/v1/client/pay_stubs_controller.rb` | `company` via base scope. |
@@ -279,6 +281,7 @@ Paths in this table are relative to `api/app/controllers/`. The base callbacks c
 | `api/v1/companies_controller.rb` | `system` for counts across accessible companies. |
 | `api/v1/employee_portal/base_controller.rb` | `system` for the verified user’s link lookup after MFA. `company` from the authorized link. |
 | `api/v1/employee_portal/context_controller.rb` | `company`. |
+| `api/v1/employee_portal/w4_uploads_controller.rb` | `company` from the authorized employee link; lists and downloads only the employee's own `w4` supplemental scans when `tax_forms`, `hr.w4_digital`, and `hr.signed_form_uploads` are on. |
 | `api/v1/finance/access_controller.rb` | `system` after finance book-token checks, including org audit. |
 | `api/v1/form_500s_controller.rb` | `company` for the selected and authorized payroll period. |
 | `api/v1/integrations/aire/cutoff_changes_controller.rb` | `system` for authenticated period discovery, then `company` for the cutoff change. |
@@ -328,7 +331,7 @@ Paths are relative to `api/app/jobs/`. The scope covers Active Job deserializati
 | `migration_rehearsal/clone_job.rb` | `system` for batch, clone or dispatch work. |
 | `ocr_process_job.rb` | `system` for the queued ID, existing `company` when called inline in a tenant scope. |
 | `portal_notification_dispatch_job.rb` | `system` for batch, clone or dispatch work. |
-| `portal_upload_cleanup_job.rb` | `system` for batch, clone or dispatch work. |
+| `portal_upload_cleanup_job.rb` | `system` for batch, clone or dispatch work; verifies no committed `employee_signed_form_uploads` row references a key before deleting. |
 | `queue_durability_probe_job.rb` | `exempt_tables_only`. |
 | `quickbooks_history/client_bootstrap_job.rb` | `system` for the queued ID, existing `company` when called inline in a tenant scope. |
 | `quickbooks_history/cutover_verification_job.rb` | `system` for the queued ID, existing `company` when called inline in a tenant scope. |

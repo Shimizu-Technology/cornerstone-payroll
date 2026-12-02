@@ -53,6 +53,7 @@ SENSITIVE_EXACT_PARAM_NAMES = %w[
   starting_balance opening_balance loan_amount wages ytd_gross ytd_net
   tax_amount allowances w4_dependent_credit w4_step4a_other_income w4_step4b_deductions
   w4_original_location w4_change_reason w4_source_reference
+  original_filename storage_key
   retirement_rate roth_retirement_rate employer_retirement_match_rate employer_roth_match_rate
   traditional_rate traditional_amount roth_rate roth_amount eligible_compensation
   employer_match_rate employer_match_deferral_cap_rate employer_match_period_cap
@@ -122,8 +123,8 @@ Rails.application.config.filter_parameters += [
   SCOPED_SENSITIVE_RATE_QUERY_PATTERN,
   SCOPED_SENSITIVE_AMOUNT_PATH_PATTERN,
   SCOPED_SENSITIVE_AMOUNT_QUERY_PATTERN,
-  # HR checklist requests send note text directly. Let the field filters handle note hashes.
-  ->(key, value) { value.replace("[FILTERED]") if key.to_s.casecmp?("note") && value.is_a?(String) },
+  # HR checklist and signed form upload requests send note/notes text directly. Let the field filters handle note hashes.
+  ->(key, value) { value.replace("[FILTERED]") if (key.to_s.casecmp?("note") || key.to_s.casecmp?("notes")) && value.is_a?(String) },
   /\A(?:reason|confirmation)\z|(?:\A|\.)(?:employee_)?note(?:\.\d+)*\.(?:body|reason|hidden_reason)\z/i,
   /(?:(?:\A(?:employee_)?note|#{PARAM_BRACKET_OPEN}(?:employee_)?note#{PARAM_BRACKET_CLOSE})#{PARAM_ARRAY_SEGMENTS}#{PARAM_BRACKET_OPEN}(?:body|reason|hidden_reason)#{PARAM_BRACKET_CLOSE})/i,
   /\A(?:cc|bcc|recipients|reply_to)\z/i,

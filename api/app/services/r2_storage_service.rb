@@ -29,6 +29,7 @@ require "fileutils"
 class R2StorageService
   class ConfigurationError < StandardError; end
   class UploadError < StandardError; end
+  class ObjectAlreadyExistsError < UploadError; end
   class DownloadError < StandardError; end
   class InvalidKeyError < StandardError; end
   LOCAL_STORAGE_ROOT = if Rails.env.test? && ENV["TEST_STORAGE_ROOT"].present?
@@ -64,6 +65,33 @@ class R2StorageService
     object_url(key)
   rescue Aws::S3::Errors::ServiceError => e
     Rails.logger.error("R2 upload failed: #{e.message}")
+    raise UploadError, "File upload failed. Please try again."
+  end
+
+  # Upload an immutable object to a private bucket only.
+  # Refuses if R2_PUBLIC_URL is set, refuses overwriting an existing key, and
+  # returns only the storage key (never a URL).
+  def upload_immutable_private(key, data, content_type:)
+    validate_staging_storage!
+    StagingStoragePolicy.write!(key)
+    if public_url.present?
+      raise ConfigurationError, "Signed form uploads require a private R2 bucket (R2_PUBLIC_URL must not be set)"
+    end
+    return upload_locally_immutable(key, data) unless configured?
+
+    client.put_object(
+      bucket: bucket_name,
+      key: key,
+      body: rewindable_upload_body(data),
+      content_type: content_type,
+      if_none_match: "*"
+    )
+
+    key
+  rescue Aws::S3::Errors::PreconditionFailed
+    raise ObjectAlreadyExistsError, "Storage object already exists"
+  rescue Aws::S3::Errors::ServiceError => e
+    Rails.logger.error("R2 immutable private upload failed: #{e.message}")
     raise UploadError, "File upload failed. Please try again."
   end
 
@@ -307,6 +335,29 @@ class R2StorageService
     raise UploadError, e.message
   rescue StandardError => e
     Rails.logger.error("Local R2 upload failed: #{e.message}")
+    raise UploadError, "File upload failed. Please try again."
+  end
+
+  def upload_locally_immutable(key, data)
+    path = local_path_for(key)
+    FileUtils.mkdir_p(path.dirname)
+    flags = File::WRONLY | File::CREAT | File::EXCL
+    File.open(path, flags) do |file|
+      file.binmode
+      if data.respond_to?(:read)
+        rewindable_upload_body(data)
+        IO.copy_stream(data, file)
+      else
+        file.write(data)
+      end
+    end
+    key
+  rescue Errno::EEXIST
+    raise ObjectAlreadyExistsError, "Storage object already exists"
+  rescue InvalidKeyError => e
+    raise UploadError, e.message
+  rescue StandardError => e
+    Rails.logger.error("Local R2 immutable upload failed: #{e.message}")
     raise UploadError, "File upload failed. Please try again."
   end
 
