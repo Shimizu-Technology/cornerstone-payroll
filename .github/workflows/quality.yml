@@ -39,6 +39,7 @@ jobs:
       frontend: ${{ steps.detect.outputs.frontend }}
       browser: ${{ steps.detect.outputs.browser }}
       reason: ${{ steps.detect.outputs.reason }}
+      rspec_timings_key: ${{ steps.rspec_timings.outputs.cache-matched-key }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -50,6 +51,15 @@ jobs:
           MERGE_QUEUE_ENABLED: ${{ vars.MERGE_QUEUE_ENABLED }}
           PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: python3 .github/scripts/quality_changes.py
+      - name: Pin RSpec timings cache key
+        id: rspec_timings
+        if: steps.detect.outputs.backend == 'true'
+        uses: actions/cache/restore@v4
+        with:
+          path: tmp/quality-rspec/timings.json
+          key: quality-rspec-timings-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: quality-rspec-timings-
+          lookup-only: true
 
   connected-payroll:
     name: Connected payroll exact-pair certification
@@ -117,7 +127,7 @@ jobs:
           merge-multiple: true
       - name: Prove full RSpec coverage and collect timings
         if: needs.changes.outputs.backend != 'false'
-        run: python3 .github/scripts/quality_rspec.py verify --count 3 --directory tmp/quality-rspec
+        run: python3 .github/scripts/quality_rspec.py verify --count 6 --groups 2 --directory tmp/quality-rspec
       - uses: actions/cache/save@v4
         if: needs.changes.outputs.backend != 'false'
         with:
@@ -129,12 +139,17 @@ jobs:
           name: backend-coverage-proof
           path: tmp/quality-rspec
 
-  # One timing snapshot and three isolated processes share one runner slot.
-  # Workers usually finish in 11-13 minutes; 30 leaves room for a slow runner.
+  # Two runner groups x three isolated workers = six balanced shards.
+  # Each runner loads the schema and collects --dry-run inventory once, clones
+  # disposable tmpfs worker DBs via createdb -T, and runs Ruby 3.3 with YJIT.
   backend-specs:
-    name: Backend RSpec workers
+    name: Backend RSpec workers (${{ matrix.group }}/2)
     needs: [changes]
     if: ${{ !cancelled() && needs.changes.result == 'success' && needs.changes.outputs.backend != 'false' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        group: [1, 2]
     runs-on: ${{ vars.PAYROLL_CI_RUNNER == 'asus' && fromJSON('["self-hosted","linux","x64","payroll"]') || 'ubuntu-24.04' }}
     timeout-minutes: 30
     services:
@@ -144,10 +159,12 @@ jobs:
           POSTGRES_USER: postgres
           POSTGRES_PASSWORD: postgres
           POSTGRES_DB: postgres
+          POSTGRES_INITDB_ARGS: "--nosync"
         ports: ["127.0.0.1:5432:5432"]
         options: >-
           --health-cmd "pg_isready -U postgres"
           --health-interval 10s --health-timeout 5s --health-retries 5
+          --mount type=tmpfs,destination=/var/lib/postgresql/data
     defaults:
       run:
         working-directory: api
@@ -155,6 +172,10 @@ jobs:
       RAILS_ENV: test
       AUTH_ENABLED: "false"
       PGPASSWORD: postgres
+      RUBY_YJIT_ENABLE: "1"
+      RSPEC_GROUP: ${{ matrix.group }}
+      RSPEC_GROUPS: "2"
+      RSPEC_WORKERS: "3"
     steps:
       - uses: actions/checkout@v4
       - uses: ruby/setup-ruby@be3c7df29b3349ec6bcfc6b4792f1cf9f5237d18 # v1.343.0
@@ -162,22 +183,29 @@ jobs:
           ruby-version: .ruby-version
           bundler-cache: true
           working-directory: api
+      - name: Verify Ruby YJIT is enabled
+        # Block scalar: in a plain YAML scalar, " #" would start a comment and cut the command.
+        run: |
+          ruby -e 'abort("YJIT is not enabled on Ruby #{RUBY_VERSION}") unless defined?(RubyVM::YJIT) && RubyVM::YJIT.enabled?; puts "Ruby #{RUBY_VERSION} YJIT enabled"'
       - name: Install libvips for logo variant generation
         if: runner.environment == 'github-hosted'
         run: |
           "$GITHUB_WORKSPACE/.github/scripts/apt-refresh.sh"
           sudo apt-get install -y --no-install-recommends libvips-tools
-      - uses: actions/cache/restore@v4
+      - name: Restore pinned RSpec timings
+        if: needs.changes.outputs.rspec_timings_key != ''
+        uses: actions/cache/restore@v4
         with:
           path: tmp/quality-rspec/timings.json
-          key: quality-rspec-timings-${{ github.run_id }}-${{ github.run_attempt }}
-          restore-keys: quality-rspec-timings-
+          key: ${{ needs.changes.outputs.rspec_timings_key }}
+          # Both groups must partition from the same snapshot; a mid-run eviction fails loudly.
+          fail-on-cache-miss: true
       - name: Run three isolated RSpec workers
         run: bash ../.github/scripts/quality-rspec-workers.sh
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: backend-specs-workers
+          name: backend-specs-group-${{ matrix.group }}
           path: tmp/quality-rspec/results
           if-no-files-found: error
 
