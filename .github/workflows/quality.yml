@@ -187,7 +187,7 @@ jobs:
 
   frontend:
     runs-on: ${{ vars.PAYROLL_CI_RUNNER == 'asus' && fromJSON('["self-hosted","linux","x64","payroll"]') || 'ubuntu-24.04' }}
-    timeout-minutes: 22
+    timeout-minutes: 30
     defaults:
       run:
         working-directory: web
@@ -232,7 +232,8 @@ jobs:
           VITE_CLERK_PUBLISHABLE_KEY: ""
       # The employee app on an iPhone profile (WebKit). It can't run on the Mac mini, so it runs here.
       - name: Install Playwright WebKit
-        timeout-minutes: 6
+        # Worst case: two bounded attempts (2 x 270s) plus bounded recovery (60s + 240s) and the pause.
+        timeout-minutes: 15
         env:
           RUNNER_ENVIRONMENT: ${{ runner.environment }}
         run: |
@@ -260,8 +261,8 @@ jobs:
 
             echo "::warning::Playwright WebKit install attempt 1 failed or timed out; retrying once."
             if [[ "$RUNNER_ENVIRONMENT" == github-hosted && "$deps_installed" == false ]]; then
-              sudo dpkg --configure -a || true
-              "$GITHUB_WORKSPACE/.github/scripts/apt-refresh.sh"
+              sudo timeout --kill-after=15s 60s dpkg --configure -a || true
+              timeout --kill-after=15s 240s "$GITHUB_WORKSPACE/.github/scripts/apt-refresh.sh" || true
             fi
             sleep 5
           done
