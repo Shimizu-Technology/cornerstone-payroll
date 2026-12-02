@@ -1,0 +1,395 @@
+import { useEffect, useState, type FormEvent, type ReactElement } from 'react';
+import { Navigate } from 'react-router';
+import { EmployeeApiError, StepUpCancelledError, StepUpRequiredError } from './api';
+import { useEmployeeAuth, useReadySession } from './contexts';
+import { focusHeadingOnNextScreen } from './focus';
+import { longDate } from './format';
+import { Card, EmpButton, EmpButtonLink, Field, FormMessage, Page, SkeletonRows } from './ui';
+import { isSessionError } from './useEmployeeData';
+import { WITHHOLDING_PATH, W4Download, W4Selections } from './withholding';
+import {
+  W4ApiProblem, W4_STEPS, w4AmountInCents, type W4Confirmation, type W4Copy, type W4Draft,
+  type W4DraftState, type W4Entries, type W4Receipt, type W4Step,
+} from './w4-contracts';
+import { IrsText, W4References } from './w4-worksheets';
+
+type Screen = W4Step | 'confirm' | 'sign' | 'receipt';
+
+const headings: Record<Screen, string> = {
+  identity: 'Step 1(a)–(b) · Personal information',
+  filing: 'Step 1(c) · Filing status',
+  jobs: 'Step 2 · Multiple jobs or spouse works',
+  credits: 'Step 3 · Claim dependent and other credits',
+  adjustments: 'Step 4 · Other adjustments',
+  exempt: 'Exempt from withholding',
+  review: 'Review your W-4',
+  confirm: 'Confirm it’s you',
+  sign: 'Sign your W-4',
+  receipt: 'W-4 received',
+};
+
+const identityFields = [
+  ['first_name', 'First name', true],
+  ['middle_initial', 'Middle initial', false],
+  ['last_name', 'Last name', true],
+  ['address_line1', 'Mailing address', true],
+  ['address_line2', 'Apartment or unit', false],
+  ['city', 'City or town', true],
+  ['state', 'State or territory', true],
+  ['zip', 'ZIP code', true],
+] as const;
+
+const amountFields = {
+  credits: [
+    ['step3_children_credit', 'Step 3(a) · Qualifying children amount'],
+    ['step3_other_dependents_credit', 'Step 3(b) · Other dependents amount'],
+    ['w4_dependent_credit', 'Step 3 · Total credits'],
+  ],
+  adjustments: [
+    ['w4_step4a_other_income', 'Step 4(a) · Other income'],
+    ['w4_step4b_deductions', 'Step 4(b) · Deductions'],
+    ['additional_withholding', 'Step 4(c) · Extra withholding per pay period'],
+  ],
+} as const;
+
+function textValue(values: W4Entries, field: string): string {
+  const value = values[field];
+  return typeof value === 'string' ? value : '';
+}
+
+function dependentCredits(entries: W4Entries): number {
+  return (w4AmountInCents(textValue(entries, 'step3_children_credit')) ?? 0) +
+    (w4AmountInCents(textValue(entries, 'step3_other_dependents_credit')) ?? 0);
+}
+
+function pick(values: W4Entries, keys: readonly string[]): W4Entries {
+  return Object.fromEntries(keys.filter((key) => values[key] !== undefined).map((key) => [key, values[key]]));
+}
+
+function nextPage(draft: W4Draft | null): Screen {
+  if (draft?.review) return 'confirm';
+  return W4_STEPS.find((step) => !draft?.steps.includes(step)) ?? 'review';
+}
+
+function w4Message(error: unknown): string {
+  if (error instanceof W4ApiProblem) return error.message;
+  if (error instanceof StepUpCancelledError) return 'Confirmation was canceled. Your draft is saved.';
+  if (error instanceof EmployeeApiError && (error.kind === 'offline' || error.kind === 'network')) {
+    return 'We couldn’t reach the server. Check your connection and try again.';
+  }
+  if (error instanceof EmployeeApiError && error.kind === 'rate_limited') return 'Too many attempts. Wait a moment and try again.';
+  if (error instanceof EmployeeApiError && error.kind === 'resource_not_found') return 'Online W-4 signing is unavailable. You can give your employer a paper Form W-4.';
+  return 'We couldn’t finish that step. Try again or check Withholding for a signed copy.';
+}
+
+function YesNo({ field, label, value, onChange }: {
+  field: string; label: string; value: boolean | null | undefined; onChange: (value: boolean) => void;
+}): ReactElement {
+  return <fieldset className="space-y-2">
+    <legend className="font-semibold">{label}</legend>
+    {[true, false].map((answer) => <label key={String(answer)} className="flex min-h-11 items-center gap-3">
+      <input type="radio" name={field} required checked={value === answer} onChange={() => onChange(answer)} />
+      {answer ? 'Yes' : 'No'}
+    </label>)}
+  </fieldset>;
+}
+
+function W4AnswerFields({ screen, copy, entries, setEntry }: {
+  screen: 'filing' | 'jobs' | 'credits' | 'adjustments' | 'exempt'; copy: W4Copy;
+  entries: W4Entries; setEntry: (key: string, value: string | boolean) => void;
+}): ReactElement {
+  const nra = entries.nonresident_alien === true;
+  const exempt = entries.exempt_intent === true;
+  const official = (text: string): ReactElement => <IrsText text={text} nra={nra} />;
+
+  if (screen === 'exempt') return <>
+    <p>{official(copy.exempt)}</p>
+    {nra ? <p>Notice 1392 says, “Do not claim that you are exempt.”</p> :
+      <YesNo field="withholding_exempt" label="Do you claim exemption from withholding?" value={entries.withholding_exempt === true ? true : entries.withholding_exempt === false ? false : null}
+        onChange={(checked) => setEntry('withholding_exempt', checked)} />}
+    <p>Claiming exemption clears Steps 1(c) through 4.</p>
+  </>;
+
+  return <>
+    {exempt && <p>These entries are blank when you claim exemption.</p>}
+    {screen === 'filing' && <>
+      <fieldset className="space-y-3" disabled={exempt || nra}>
+        <legend className="font-semibold">Filing status</legend>
+        {Object.entries(copy.filing.options).map(([value, label]) => <label key={value} className="flex min-h-11 items-start gap-3">
+          <input type="radio" name="filing_status" required className="mt-1.5" value={value}
+            checked={entries.filing_status === value} onChange={() => setEntry('filing_status', value)} />
+          {label}
+        </label>)}
+      </fieldset>
+      <p>{official(copy.filing.caution)}</p>
+      <p>{official(copy.filing.tip)}</p>
+      <p>{official(copy.filing.skip)}</p>
+      {nra && <p>Notice 1392 requires Single or Married filing separately, regardless of your actual filing status.</p>}
+    </>}
+    {screen === 'jobs' && <>
+      <p>{official(copy.jobs.intro)}</p><p>{official(copy.jobs.a)}</p><p>{official(copy.jobs.b)}</p><p>{official(copy.jobs.c)}</p>
+      <label className="flex min-h-11 items-center gap-3 font-semibold">
+        <input type="checkbox" checked={entries.w4_step2_multiple_jobs === true} disabled={exempt}
+          onChange={(event) => setEntry('w4_step2_multiple_jobs', event.target.checked)} />
+        Check the box in Step 2(c)
+      </label>
+      <p>{official(copy.jobs.end)}</p>
+      {nra && <>
+        <p>Follow {official('Notice 1392')} for your own jobs only. If you use Step 2(b), include “Nonresident Alien” on only one form. If you use Step 2(c), include it only on the form for your highest paying job. Otherwise, include it on your Form W-4.</p>
+        <YesNo field="nra_notation" label="Should “Nonresident Alien” appear on this Form W-4?"
+          value={typeof entries.nra_notation === 'boolean' ? entries.nra_notation : null}
+          onChange={(checked) => setEntry('nra_notation', checked)} />
+      </>}
+    </>}
+    {screen === 'credits' && <>
+      <p>{official(copy.credits.intro)}</p>
+      {nra && <p>{official('Notice 1392')} generally limits these credits to eligible nonresident aliens from Canada, Mexico, South Korea or India. Cornerstone reviews entries you make here.</p>}
+    </>}
+    {screen === 'adjustments' && nra && <p>{official('Notice 1392')} explains limits on itemized deductions that may apply to you.</p>}
+    {(screen === 'credits' || screen === 'adjustments') && amountFields[screen].map(([key, label]) => (
+      <Field key={key} id={`w4-${key}`} label={label} hint={official(copy[screen][key])} inputMode="decimal"
+        autoComplete="off" maxLength={11} pattern={'[0-9]{1,8}(\\.[0-9]{1,2})?'} disabled={exempt}
+        value={textValue(entries, key)} onChange={(event) => setEntry(key, event.target.value)} />
+    ))}
+  </>;
+}
+
+function W4Filling({ initial, reopen }: { initial: W4DraftState; reopen: () => void }): ReactElement {
+  const { api, state, memory, reportError } = useReadySession();
+  const { stepUp } = useEmployeeAuth();
+  const linkId = state.link.id;
+  const [draft, setDraft] = useState(initial.draft);
+  const [screen, setScreen] = useState<Screen>(() => nextPage(initial.draft));
+  const [year, setYear] = useState(initial.draft?.year ?? initial.editions[0]?.year);
+  const [entries, setEntries] = useState(initial.draft?.entries ?? initial.suggested_entries);
+  const [typedName, setTypedName] = useState('');
+  const [confirmation, setConfirmation] = useState<W4Confirmation | null>(null);
+  const [receipt, setReceipt] = useState<W4Receipt | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<unknown>(null);
+  const edition = initial.editions.find((item) => item.year === year);
+  const preview = draft?.review ?? draft?.preview;
+  const nra = entries.nonresident_alien === true;
+  const draftChanged = error instanceof W4ApiProblem && ['w4_draft_changed', 'w4_payload_changed'].includes(error.code);
+  const errorCode = error instanceof W4ApiProblem ? error.code : null;
+
+  function go(next: Screen, problem: unknown = null): void {
+    focusHeadingOnNextScreen();
+    setError(problem);
+    setTypedName('');
+    setScreen(next);
+  }
+
+  function setEntry(key: string, value: string | boolean): void {
+    setEntries((old) => {
+      const updated = { ...old, [key]: value };
+      if (key === 'w4_dependent_credit') return { ...updated, step3_total_manual: true };
+      if (key !== 'step3_children_credit' && key !== 'step3_other_dependents_credit') return updated;
+
+      const savedTotal = w4AmountInCents(textValue(old, 'w4_dependent_credit'));
+      const manual = typeof old.step3_total_manual === 'boolean' ? old.step3_total_manual :
+        savedTotal !== null && savedTotal !== dependentCredits(old);
+      const total = dependentCredits(updated);
+      const hasComponent = textValue(updated, 'step3_children_credit') || textValue(updated, 'step3_other_dependents_credit');
+      return { ...updated, step3_total_manual: manual,
+        w4_dependent_credit: manual ? old.w4_dependent_credit : hasComponent ? (total / 100).toFixed(2) : '' };
+    });
+  }
+
+  function stepValues(step: W4Step): W4Entries {
+    switch (step) {
+      case 'identity': return pick(entries, [...identityFields.map(([name]) => name), 'nonresident_alien', 'exempt_intent']);
+      case 'filing': return pick(entries, ['filing_status']);
+      case 'jobs': return entries.exempt_intent ? {} : pick(entries,
+        ['w4_step2_multiple_jobs', 'nra_notation', 'additional_withholding'].filter((field) => entries[field] !== null));
+      case 'credits': return pick(entries, [...amountFields.credits.map(([name]) => name),
+        ...(typeof entries.step3_total_manual === 'boolean' ? ['step3_total_manual'] : [])]);
+      case 'adjustments': return pick(entries, amountFields.adjustments.map(([name]) => name));
+      case 'exempt': return { withholding_exempt: !nra && entries.withholding_exempt === true };
+      case 'review': return {};
+    }
+  }
+
+  async function perform(action: () => Promise<void>): Promise<void> {
+    if (busy) return;
+    setBusy(true);
+    setError(null);
+    try {
+      await action();
+    } catch (problem) {
+      if (isSessionError(problem)) reportError(problem);
+      else if (problem instanceof StepUpRequiredError) go('confirm', new Error('Confirm your identity again to sign.'));
+      else if (problem instanceof W4ApiProblem && problem.code === 'w4_ssn_mismatch' && screen !== 'identity') go('identity', problem);
+      else if (problem instanceof W4ApiProblem && (problem.code === 'w4_ceremony_changed' || problem.code === 'w4_confirmation_required')) go('confirm', problem);
+      else setError(problem);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  function advance(step: W4Step, form: HTMLFormElement): void {
+    void perform(async () => {
+      if (!edition) return;
+      const ssnInput = step === 'identity' ? form.querySelector<HTMLInputElement>('#w4-ssn') : null;
+      const ssn = ssnInput?.value;
+      if (ssnInput) ssnInput.value = '';
+      const saved = await api.saveW4Step(linkId, {
+        year: edition.year, step, draft_id: draft?.id, w4_entries: stepValues(step),
+        ...(ssn ? { ssn } : {}),
+        ...(step === 'review' && preview ? { payload_sha256: preview.payload_sha256 } : {}),
+      });
+      memory.delete(`${linkId}:w4-history`);
+      setDraft(saved);
+      setEntries(saved.entries);
+      go(nextPage(saved));
+    });
+  }
+
+  function submit(event: FormEvent<HTMLFormElement>): void {
+    event.preventDefault();
+    if (screen === 'confirm' && draft?.review) {
+      const payload = { draft_id: draft.id, payload_sha256: draft.review.payload_sha256 };
+      void perform(async () => {
+        setConfirmation(await stepUp(() => api.confirmW4(linkId, payload)));
+        go('sign');
+      });
+    } else if (screen === 'sign' && draft && confirmation) {
+      void perform(async () => {
+        const result = await api.signW4(linkId, {
+          draft_id: draft.id, w4_entries: confirmation.review.entries, payload_sha256: confirmation.review.payload_sha256,
+          ceremony_version_id: confirmation.ceremony.id, ceremony_digest: confirmation.ceremony.digest, typed_name: typedName,
+        });
+        memory.delete(`${linkId}:w4-history`);
+        setConfirmation(null);
+        setDraft(null);
+        setEntries({});
+        setReceipt(result);
+        go('receipt');
+      });
+    } else if (screen !== 'receipt' && screen !== 'confirm' && screen !== 'sign') {
+      advance(screen, event.currentTarget);
+    }
+  }
+
+  const index = W4_STEPS.indexOf(screen as W4Step);
+  const referenceStep = screen === 'filing' || screen === 'jobs' || screen === 'credits' || screen === 'adjustments' || screen === 'exempt' ? screen : null;
+  const before = <EmpButtonLink to={WITHHOLDING_PATH} variant="quiet" onClick={focusHeadingOnNextScreen}>Back to Withholding</EmpButtonLink>;
+
+  if (!edition) return <Page title="Online W-4 unavailable" before={before}>
+    <p>You can give your employer a paper Form W-4.</p>
+  </Page>;
+
+  if (!initial.ssn_on_file || errorCode === 'w4_ssn_missing') return <Page title={headings.identity} before={before}>
+    <Card><FormMessage tone="bad">Your SSN isn't on file. Give your manager a paper W-4.</FormMessage></Card>
+  </Page>;
+
+  return (
+    <Page title={headings[screen]} key={screen} before={before}>
+      <div className="space-y-1">
+        <p className="emp-lead">{state.link.companyName} · {edition.year} Form W-4</p>
+        {index >= 0 && <p className="text-sm text-neutral-700">Page {index + 1} of {W4_STEPS.length}</p>}
+      </div>
+      {receipt && <Card><div className="space-y-4">
+        <p>Received {longDate(receipt.received_on)}. Cornerstone is reviewing your W-4.</p>
+        {receipt.expected_pay_date && <p>Cornerstone usually applies it to the payroll paid {longDate(receipt.expected_pay_date)}.</p>}
+        <p>{receipt.apply_by_pay_date ? `It should apply no later than the payroll paid ${longDate(receipt.apply_by_pay_date)}.` :
+          `It should apply no later than the first payroll paid on or after ${longDate(receipt.due_on)}.`}</p>
+        <W4Download id={receipt.id} year={receipt.year} receivedOn={receipt.received_on} />
+      </div></Card>}
+      {screen !== 'receipt' && <Card>
+        <form aria-label={headings[screen]} className="space-y-5" autoComplete="off" data-ph-no-autocapture onSubmit={submit} aria-busy={busy}>
+          {error !== null && <FormMessage tone="bad">{error instanceof Error && error.message === 'Confirm your identity again to sign.' ? error.message : w4Message(error)}</FormMessage>}
+          {draftChanged && <EmpButton variant="secondary" onClick={reopen}>Reload draft</EmpButton>}
+          <fieldset disabled={busy} className="min-w-0 space-y-5">
+            {screen === 'identity' && <>
+              <p>You can give your employer a paper Form W-4. <a href={edition.source_url} className="emp-link-inline" target="_blank" rel="noreferrer">View the official IRS form</a>.</p>
+              <p>Guam employers use the federal Form W-4 for Guam income tax withholding.</p>
+              <p>Name on record: <strong>{initial.legal_name}</strong></p>
+              {!draft && initial.editions.length > 1 && <label className="block font-semibold" htmlFor="w4-year">
+                Form year <select id="w4-year" className="emp-input" value={year} onChange={(event) => setYear(Number(event.target.value))}>
+                  {initial.editions.map((item) => <option key={item.year} value={item.year}>{item.year}</option>)}
+                </select>
+              </label>}
+              {identityFields.map(([key, label, required]) => <Field key={key} id={`w4-${key}`} label={label} required={required}
+                value={textValue(entries, key)} autoComplete="off" maxLength={key === 'middle_initial' ? 1 : key === 'state' ? 2 : key === 'zip' ? 10 : 80}
+                pattern={key === 'state' ? '[A-Za-z]{2}' : key === 'zip' ? '[0-9]{5}(\\x2D[0-9]{4})?' : undefined}
+                inputMode={key === 'zip' ? 'numeric' : undefined}
+                onChange={(event) => setEntry(key, event.target.value)} />)}
+              <Field label="Social Security number" id="w4-ssn" type="password" inputMode="numeric" required={!draft?.ssn_verified || errorCode === 'w4_ssn_mismatch'}
+                autoComplete="off" maxLength={16} aria-invalid={errorCode === 'w4_ssn_mismatch' || undefined}
+                hint={draft?.ssn_verified ? 'Your Social Security number was verified. Enter it again if you need to recheck it.' : 'Enter all nine digits so we can match your employer’s record.'} />
+              <YesNo field="nonresident_alien" label="Are you a nonresident alien for tax purposes?"
+                value={typeof entries.nonresident_alien === 'boolean' ? entries.nonresident_alien : null} onChange={(answer) => setEntry('nonresident_alien', answer)} />
+              <p>See <IrsText text="Notice 1392" nra={nra} /> if you’re unsure. A treaty exemption uses paper Form 8233.</p>
+              {!nra && <label className="flex min-h-11 items-start gap-3">
+                <input className="mt-1.5" type="checkbox" checked={entries.exempt_intent === true}
+                  onChange={(event) => setEntry('exempt_intent', event.target.checked)} />
+                I plan to claim exemption. I had no federal income tax liability last year and expect none this year.
+              </label>}
+            </>}
+            {referenceStep && <W4AnswerFields screen={referenceStep} copy={edition.text} entries={entries} setEntry={setEntry} />}
+            {screen === 'review' && <>
+              <W4Selections entries={preview?.entries ?? entries} ssnLast4={preview?.ssn_last4} />
+              <p>Next, we’ll save your selections and ask you to confirm your identity.</p>
+            </>}
+            {screen === 'confirm' && <p>Your draft is saved. Confirm with your second sign-in factor to open the signing page.</p>}
+            {screen === 'sign' && confirmation && <>
+              <p>Name on record: <strong>{confirmation.legal_name}</strong></p>
+              <W4Selections entries={confirmation.review.entries} ssnLast4={confirmation.review.ssn_last4} />
+              {confirmation.ceremony.text.split(/\n\s*\n/).map((paragraph) => <p key={paragraph}>{paragraph}</p>)}
+              <Field id="w4-typed-name" label="Type your full legal name" autoComplete="off" maxLength={180} value={typedName} required
+                aria-invalid={errorCode === 'w4_name_mismatch' || undefined} onChange={(event) => setTypedName(event.target.value)} />
+            </>}
+            <div className="flex flex-wrap gap-2">
+              <EmpButton type="submit" disabled={busy || draftChanged || errorCode === 'w4_ssn_attempt_limit'}>
+                {busy ? 'Working…' : screen === 'review' ? 'Save and continue' : screen === 'confirm' ? 'Confirm it’s you' : screen === 'sign' ? 'Sign W-4' : 'Continue'}
+              </EmpButton>
+              {(index > 0 || screen === 'confirm') && <EmpButton variant="quiet" disabled={busy} onClick={() => go(screen === 'confirm' ? 'review' : W4_STEPS[index - 1])}>
+                Back
+              </EmpButton>}
+            </div>
+          </fieldset>
+        </form>
+      </Card>}
+      {referenceStep && <W4References active={referenceStep} copy={edition.text} nra={nra} disabled={entries.exempt_intent === true || busy}
+        onUseJobs={(value) => setEntries((old) => ({ ...old, additional_withholding: value, w4_step2_multiple_jobs: false }))}
+        onUseDeductions={(value) => setEntry('w4_step4b_deductions', value)} />}
+    </Page>
+  );
+}
+
+function LoadW4Draft(): ReactElement {
+  const { api, state, reportError } = useReadySession();
+  const linkId = state.link.id;
+  const [attempt, setAttempt] = useState(0);
+  const [result, setResult] = useState<{ attempt: number; data?: W4DraftState; error?: string } | null>(null);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    api.w4Draft(linkId, controller.signal).then((data) => {
+      if (controller.signal.aborted) return;
+      focusHeadingOnNextScreen();
+      setResult({ attempt, data });
+    }, (error: unknown) => {
+      if (controller.signal.aborted) return;
+      if (isSessionError(error)) reportError(error);
+      else setResult({ attempt, error: w4Message(error) });
+    });
+    return () => controller.abort();
+  }, [api, attempt, linkId, reportError]);
+
+  const reopen = (): void => setAttempt((old) => old + 1);
+  if (result?.attempt === attempt && result.data) return <W4Filling key={attempt} initial={result.data} reopen={reopen} />;
+  return <Page title="Form W-4" before={<EmpButtonLink to={WITHHOLDING_PATH} variant="quiet" onClick={focusHeadingOnNextScreen}>Back to Withholding</EmpButtonLink>}>
+    {result?.attempt === attempt && result.error ? <div className="space-y-3">
+      <FormMessage tone="bad">{result.error}</FormMessage>
+      <EmpButton variant="secondary" onClick={reopen}>Try again</EmpButton>
+    </div> : <SkeletonRows rows={3} label="Loading your W-4" />}
+  </Page>;
+}
+
+export function W4FormScreen(): ReactElement {
+  const { state, readOnly } = useReadySession();
+  if (!state.info.features.w4Drafts || readOnly) return <Navigate to={WITHHOLDING_PATH} replace />;
+  return <LoadW4Draft key={state.link.id} />;
+}

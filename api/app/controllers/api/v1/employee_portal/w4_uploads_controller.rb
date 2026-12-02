@@ -6,8 +6,8 @@ module Api
       # Employee self-view and download for their own uploaded signed paper W-4
       # supplemental copies (W4-2c). Strictly scoped to form_kind='w4' and the
       # signed-in employee's own active or former-access link. Never exposes I-9
-      # or W-9 uploads, internal notes, or storage keys. Every refusal returns an
-      # empty 404 to prevent enumeration.
+      # or W-9 uploads, internal notes, or storage keys. Out-of-scope records
+      # return an empty 404 to prevent enumeration.
       class W4UploadsController < BaseController
         include EmployeePortalFrozenDocuments
 
@@ -58,10 +58,10 @@ module Api
 
         def require_w4_uploads_access!
           company = employee_access_context.company
-          allowed = CompanyFeatures.for(company).employee_portal_feature?(:tax_forms) &&
-            ModuleSwitch.on?(company, EmployeeSignedFormUpload::SWITCH_KEY) &&
-            ModuleSwitch.on?(company, W4PaperEntryService::KEY)
-          head :not_found unless allowed
+          unless ModuleSwitch.on?(company, W4PaperEntryService::KEY) && ModuleSwitch.on?(company, EmployeeSignedFormUpload::SWITCH_KEY)
+            return render json: { code: "module_switched_off" }, status: :not_found
+          end
+          head :not_found unless CompanyFeatures.for(company).employee_portal_feature?(:tax_forms)
         end
 
         def visible_uploads

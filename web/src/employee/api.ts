@@ -6,6 +6,8 @@
 // 404 to close the session. The client still never distinguishes inaccessible
 // from missing records. Recognized 403s handle two-step sign-in and step-up.
 // Response shapes live in contracts.ts.
+import { W4ApiProblem, type W4Confirmation, type W4Draft, type W4DraftState, type W4Entries, type W4History,
+  type W4PaperCopy, type W4Receipt, type W4Step } from './w4-contracts';
 import { SUPPORT_HEADER } from '@/support/grant';
 import {
   accessDay, addressBody, identityBody, isoDate, parseActivation, parseContext, parseDeliveryConsents, parseHelpContacts, parseJob,
@@ -266,6 +268,7 @@ export function createEmployeeApi({ baseUrl, getToken, grantToken, fetchImpl = (
 
     let response: Response;
     try {
+      signal?.throwIfAborted();
       response = await fetchImpl(url.toString(), {
         method,
         headers,
@@ -284,20 +287,26 @@ export function createEmployeeApi({ baseUrl, getToken, grantToken, fetchImpl = (
 
     if (!response.ok) {
       let code: unknown = null;
-      if (response.status === 403 || ((stepUp || method !== 'GET') && [409, 422, 429].includes(response.status))) {
+      let w4Problem: W4ApiProblem | undefined;
+      const isW4 = url.pathname.startsWith(`${base.path}/employee/w4`);
+      if ((isW4 && [403, 404, 409, 422, 503].includes(response.status)) || response.status === 403 || ((stepUp || method !== 'GET') && [409, 422, 429].includes(response.status))) {
         const body: unknown = await response.json().catch(() => null);
         const hint = stepUp && response.status === 403 ? reverificationHint(body) : null;
         if (hint) throw new StepUpRequiredError(hint);
         code = record(body)?.code ?? null;
+        const message = record(body)?.error;
+        if (isW4 && typeof code === 'string' && code.startsWith('w4_') && typeof message === 'string') {
+          w4Problem = new W4ApiProblem(code, message);
+        }
       }
       const error = errorForStatus(response.status, response.headers.get('Retry-After'), code);
       if (error.kind === 'not_found' && linkId && url.pathname !== contextUrl.pathname && !signal?.aborted) {
         // A missing record and a closed link have the same response. Only the
         // separate context check can confirm that the link itself stopped working.
         await send(contextUrl, { linkId, signal }, 'application/json');
-        throw new EmployeeApiError('resource_not_found', response.status);
+        throw w4Problem ?? new EmployeeApiError('resource_not_found', response.status);
       }
-      throw error;
+      throw w4Problem ?? error;
     }
     return response;
   }
@@ -310,6 +319,12 @@ export function createEmployeeApi({ baseUrl, getToken, grantToken, fetchImpl = (
 
   async function request<T>(path: string, options: RequestOptions = {}): Promise<T | null> {
     return readJson<T>(await send(employeeUrl(base, path), options, 'application/json'));
+  }
+
+  async function w4Data<T>(path: string, options: RequestOptions): Promise<T> {
+    const data = await request<T>(path, options);
+    if (!data || typeof data !== 'object') throw new EmployeeApiError('server');
+    return data;
   }
 
   /** A PDF, held only in memory as a Blob. */
@@ -342,6 +357,37 @@ export function createEmployeeApi({ baseUrl, getToken, grantToken, fetchImpl = (
     },
     taxFormPdf(linkId: string, formId: string): Promise<Blob> {
       return pdf(`/employee/tax_forms/${pathId(formId)}/pdf`, linkId);
+    },
+    w4History(linkId: string, signal: AbortSignal): Promise<W4History> {
+      return w4Data('/employee/w4', { linkId, signal });
+    },
+    w4Pdf(linkId: string, id: string): Promise<Blob> {
+      return pdf(`/employee/w4/${pathId(id)}/pdf`, linkId);
+    },
+    async w4PaperCopies(linkId: string, signal: AbortSignal): Promise<W4PaperCopy[]> {
+      const data = await w4Data<{ w4_uploads: W4PaperCopy[] }>('/employee/w4_uploads', { linkId, signal });
+      return data.w4_uploads;
+    },
+    async w4PaperDownload(linkId: string, id: string): Promise<Blob> {
+      const response = await send(employeeUrl(base, `/employee/w4_uploads/${pathId(id)}/download`), { linkId }, '*/*');
+      return response.blob();
+    },
+    w4Draft(linkId: string, signal: AbortSignal): Promise<W4DraftState> {
+      return w4Data('/employee/w4/draft', { linkId, signal });
+    },
+    saveW4Step(linkId: string, body: { year: number; step: W4Step; draft_id?: string; w4_entries: W4Entries; ssn?: string; payload_sha256?: string }): Promise<W4Draft> {
+      return w4Data('/employee/w4/draft', { linkId, method: 'PATCH', body });
+    },
+    async discardW4Draft(linkId: string, signal?: AbortSignal): Promise<void> {
+      await request('/employee/w4/draft', { linkId, method: 'DELETE', signal });
+    },
+    confirmW4(linkId: string, body: { draft_id: string; payload_sha256: string }): Promise<W4Confirmation> {
+      return w4Data('/employee/w4/confirm', { linkId, method: 'POST', body, stepUp: true });
+    },
+    signW4(linkId: string, body: { draft_id: string; payload_sha256: string; ceremony_version_id: string; ceremony_digest: string;
+      w4_entries: W4Entries; typed_name: string }): Promise<W4Receipt> {
+      // Request a fresh token. Stale MFA returns to the confirmation step.
+      return w4Data('/employee/w4/sign', { linkId, method: 'POST', body, stepUp: true });
     },
     async helpContacts(linkId: string, signal?: AbortSignal): Promise<HelpContact[]> {
       return parseHelpContacts(await request<unknown>('/employee/help', { linkId, signal }));

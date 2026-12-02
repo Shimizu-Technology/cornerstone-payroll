@@ -28,6 +28,8 @@ import { ActivateScreen, FinishSignUpScreen, LinkCheckScreen, SignedInInvite, Si
 import { arrivedAt, signInReturn } from './employee/signupState';
 import { SECURITY_PATH, SecurityScreen } from './employee/security';
 import { TaxesTab } from './employee/taxes';
+import { WithholdingScreen } from './employee/withholding';
+import { W4FormScreen } from './employee/w4-form';
 import type { ViewOnlyGrant } from './employee/ViewOnlyBanner';
 import { parseLinks } from './employee/api';
 import { PostHogPageView } from './providers/PostHogProvider';
@@ -111,6 +113,8 @@ function SignedInScreens({ viewAs }: { viewAs?: ViewOnlyGrant | null }): ReactEl
           <Route path="pay/all" element={<PayTab />} />
           <Route path="pay/:statementId" element={<PayTab />} />
           <Route path="taxes" element={<TaxesTab />} />
+          <Route path="taxes/withholding" element={<WithholdingScreen />} />
+          <Route path="taxes/withholding/form" element={<W4FormScreen />} />
           <Route path="my-info" element={<MyInfoTab />} />
           <Route path="help" element={<HelpTab />} />
           <Route path={PAPERLESS_PATH.slice(1)} element={<PaperlessStep />} />

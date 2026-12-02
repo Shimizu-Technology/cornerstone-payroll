@@ -8,7 +8,11 @@ import { isSessionError } from './useEmployeeData';
  * is released once the browser has it.
  */
 export function savePdf(blob: Blob, filename: string): void {
-  const url = URL.createObjectURL(blob.type === 'application/pdf' ? blob : new Blob([blob], { type: 'application/pdf' }));
+  saveAttachment(blob.type === 'application/pdf' ? blob : new Blob([blob], { type: 'application/pdf' }), filename);
+}
+
+function saveAttachment(blob: Blob, filename: string): void {
+  const url = URL.createObjectURL(blob);
   const link = document.createElement('a');
   link.href = url;
   link.download = filename;
@@ -25,13 +29,14 @@ export type DownloadState = 'idle' | 'working' | 'failed' | 'offline' | 'network
  * One download button's state: "Downloading…", then done, or a short message
  * with Try again. A session failure goes to the app shell.
  */
-export function useDownload(fetchPdf: () => Promise<Blob>, filename: string): { state: DownloadState; start: () => void } {
+export function useDownload(fetchPdf: () => Promise<Blob>, filename: string, attachment = false): { state: DownloadState; start: () => void } {
   const { reportError } = useReadySession();
   const [state, setState] = useState<DownloadState>('idle');
   const start = useCallback(() => {
     setState('working');
     fetchPdf().then((blob) => {
-      savePdf(blob, filename);
+      if (attachment) saveAttachment(blob, filename);
+      else savePdf(blob, filename);
       setState('idle');
     }, (error: unknown) => {
       // Signed out or access ended: the session's own screen, as for any other load.
@@ -43,6 +48,6 @@ export function useDownload(fetchPdf: () => Promise<Blob>, filename: string): { 
         setState(kind === 'offline' ? 'offline' : kind === 'network' ? 'network' : 'failed');
       }
     });
-  }, [fetchPdf, filename, reportError]);
+  }, [fetchPdf, filename, reportError, attachment]);
   return { state, start };
 }

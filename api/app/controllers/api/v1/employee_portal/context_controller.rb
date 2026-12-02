@@ -12,6 +12,11 @@ module Api
         def show
           response.headers["Cache-Control"] = "no-store"
           features = CompanyFeatures.for(employee_access_context.company)
+          open_features = FEATURES.index_with { |feature| feature_open?(features, feature) }
+          if W4EmployeeSigning.history_open?(employee_access_context)
+            open_features[:withholding] = true
+            open_features[:w4_drafts] = true if W4EmployeeSigning.signing_open?(@employee_link)
+          end
           render json: {
             first_name: employee_access_context.employee.first_name.to_s.squish.presence,
             status: employee_access_context.status,
@@ -20,7 +25,7 @@ module Api
             # How paper W-2s reach employees: "mailed", "handed_out", or nil when not set (M4-5).
             w2_delivery: employee_access_context.company.w2_delivery,
             demo: employee_access_context.company.demo?,
-            features: FEATURES.index_with { |feature| feature_open?(features, feature) }
+            features: open_features
           }
         end
 

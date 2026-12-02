@@ -138,6 +138,8 @@ export const EMPLOYEE_ROUTE_OBJECTS: RouteObject[] = [
   { path: '/pay/all' },
   { path: '/pay/:statementId' },
   { path: '/taxes' },
+  { path: '/taxes/withholding' },
+  { path: '/taxes/withholding/form' },
   { path: '/my-info' },
   { path: '/help' },
   { path: '/go-paperless' },

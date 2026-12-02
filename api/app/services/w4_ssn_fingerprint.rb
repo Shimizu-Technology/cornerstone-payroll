@@ -1,6 +1,8 @@
 # frozen_string_literal: true
 
 module W4SsnFingerprint
+  class KeyUnavailable < KeyError; end
+
   CURRENT_VERSION = 1
   SSN_PATTERN = /\A[0-9]{9}\z/
 
@@ -14,7 +16,7 @@ module W4SsnFingerprint
     return unless normalized
 
     key = Rails.application.credentials[:"W4_SSN_FINGERPRINT_KEY_V#{Integer(version)}"]
-    raise KeyError, "W-4 SSN fingerprint key version #{Integer(version)} is unavailable" if key.blank?
+    raise KeyUnavailable, "W-4 SSN fingerprint key version #{Integer(version)} is unavailable" if key.blank?
 
     OpenSSL::HMAC.hexdigest("SHA256", key, normalized)
   end

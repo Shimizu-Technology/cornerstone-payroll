@@ -3,18 +3,19 @@
 class EmployeeW4Signature < ApplicationRecord
   self.filter_attributes += [ :payload, :typed_name, :visited_steps, :ip_address, :user_agent ]
 
+  ZIP_CODE = /\A\d{5}(?:-\d{4})?\z/
   HEX_DIGEST = /\A[0-9a-f]{64}\z/
   SIGNER_FIELDS = %w[first_name middle_initial last_name address_line1 address_line2 city state zip].freeze
   PAYLOAD_FIELDS = (
     SIGNER_FIELDS + %w[ssn_last4 ssn_fingerprint ssn_fingerprint_key_version step3_children_credit step3_other_dependents_credit
       filing_status w4_step2_multiple_jobs w4_dependent_credit w4_step4a_other_income w4_step4b_deductions
-      additional_withholding withholding_exempt exempt_tax_year nonresident_alien]
+      additional_withholding withholding_exempt exempt_tax_year nonresident_alien nra_notation]
   ).freeze
 
   MONEY_FIELDS = %w[
     step3_children_credit step3_other_dependents_credit w4_dependent_credit w4_step4a_other_income w4_step4b_deductions additional_withholding
   ].freeze
-  BOOLEAN_FIELDS = %w[withholding_exempt nonresident_alien w4_step2_multiple_jobs].freeze
+  BOOLEAN_FIELDS = %w[withholding_exempt nonresident_alien w4_step2_multiple_jobs nra_notation].freeze
 
   belongs_to :company
   belongs_to :employee
@@ -51,17 +52,25 @@ class EmployeeW4Signature < ApplicationRecord
     )
   end
 
+  def self.canonical_payload(payload)
+    values = payload.as_json
+    MONEY_FIELDS.each do |field|
+      amount = payload[field]
+      values[field] = amount.to_s("F") if amount.is_a?(BigDecimal)
+    end
+    values.sort.to_h
+  end
+
+  def self.digest_for(canonical_payload)
+    Digest::SHA256.hexdigest(JSON.generate(canonical_payload))
+  end
+
   private
 
   def set_digests
     if payload.is_a?(Hash)
-      values = payload.as_json
-      MONEY_FIELDS.each do |field|
-        amount = payload[field]
-        values[field] = amount.to_s("F") if amount.is_a?(BigDecimal)
-      end
-      self.payload = values.sort.to_h
-      self.payload_sha256 = Digest::SHA256.hexdigest(JSON.generate(payload))
+      self.payload = self.class.canonical_payload(payload)
+      self.payload_sha256 = self.class.digest_for(payload)
     end
     self.ceremony_digest = ceremony_version&.digest
   end
@@ -75,7 +84,12 @@ class EmployeeW4Signature < ApplicationRecord
       return
     end
 
-    (payload.slice(*SIGNER_FIELDS).values + [ typed_name ]).each { |value| HrTaskEvidence.reject_identifiers!(value.to_s) }
+    signed_identity = payload.slice(*SIGNER_FIELDS)
+    if ZIP_CODE.match?(signed_identity["zip"].to_s) &&
+        W4SsnFingerprint.digits(signed_identity["zip"]) != W4SsnFingerprint.digits(employee&.ssn_encrypted)
+      signed_identity.delete("zip")
+    end
+    (signed_identity.values + [ typed_name ]).each { |value| HrTaskEvidence.reject_identifiers!(value.to_s) }
   rescue HrTaskWriter::Invalid
     errors.add(:payload, "must not contain a full SSN")
   end
@@ -88,7 +102,9 @@ class EmployeeW4Signature < ApplicationRecord
         values.values_at("first_name", "last_name").any?(&:blank?)
       errors.add(:payload, "must include the signer's name and textual address fields")
     end
-    if BOOLEAN_FIELDS.any? { |field| payload.key?(field) && ![ true, false ].include?(payload[field]) } ||
+    booleans = BOOLEAN_FIELDS
+    booleans -= %w[w4_step2_multiple_jobs nra_notation] if payload["withholding_exempt"] == true
+    if booleans.any? { |field| payload.key?(field) && ![ true, false ].include?(payload[field]) } ||
         MONEY_FIELDS.any? { |field| payload[field].present? && !payload[field].to_s.match?(/\A[0-9]+(?:\.[0-9]{1,2})?\z/) }
       errors.add(:payload, "contains an invalid checkbox or dollar amount")
     end
