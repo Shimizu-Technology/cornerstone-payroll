@@ -1828,3 +1828,19 @@ CREATE TRIGGER employee_w4_elections_append_only BEFORE UPDATE OR DELETE ON empl
 DROP TRIGGER IF EXISTS employee_w4_elections_no_truncate ON employee_w4_elections;
 CREATE TRIGGER employee_w4_elections_no_truncate BEFORE TRUNCATE ON employee_w4_elections
   FOR EACH STATEMENT EXECUTE FUNCTION prevent_employee_w4_election_mutation();
+
+-- 20261202140100_create_employee_signed_form_uploads.rb
+CREATE OR REPLACE FUNCTION prevent_employee_signed_form_upload_mutation() RETURNS trigger
+LANGUAGE plpgsql AS $$
+BEGIN
+  RAISE EXCEPTION 'Signed form uploads are append-only and must be retained' USING ERRCODE = 'check_violation';
+END;
+$$;
+
+DROP TRIGGER IF EXISTS employee_signed_form_uploads_append_only ON employee_signed_form_uploads;
+CREATE TRIGGER employee_signed_form_uploads_append_only BEFORE UPDATE OR DELETE ON employee_signed_form_uploads
+  FOR EACH ROW EXECUTE FUNCTION prevent_employee_signed_form_upload_mutation();
+
+DROP TRIGGER IF EXISTS employee_signed_form_uploads_no_truncate ON employee_signed_form_uploads;
+CREATE TRIGGER employee_signed_form_uploads_no_truncate BEFORE TRUNCATE ON employee_signed_form_uploads
+  FOR EACH STATEMENT EXECUTE FUNCTION prevent_employee_signed_form_upload_mutation();

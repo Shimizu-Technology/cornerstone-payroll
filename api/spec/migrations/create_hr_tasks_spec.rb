@@ -3,6 +3,7 @@
 require "rails_helper"
 require Rails.root.join("db/migrate/20261130131000_create_hr_tasks")
 require Rails.root.join("db/migrate/20261130142000_create_hr_compliance_records")
+require Rails.root.join("db/migrate/20261202140100_create_employee_signed_form_uploads")
 
 RSpec.describe CreateHrTasks do
   [ false, true ].each do |enforced|
@@ -15,6 +16,8 @@ RSpec.describe CreateHrTasks do
           connection.execute("ALTER TABLE company_module_switches DISABLE ROW LEVEL SECURITY")
         end
 
+        signed_uploads = CreateEmployeeSignedFormUploads.new
+        signed_uploads.suppress_messages { signed_uploads.down }
         compliance = CreateHrComplianceRecords.new
         compliance.suppress_messages { compliance.down }
         migration = described_class.new
@@ -24,6 +27,7 @@ RSpec.describe CreateHrTasks do
         expect(connection.select_value("SELECT to_regprocedure('protect_employee_hr_task_event()')::text")).to be_nil
         migration.suppress_messages { migration.up }
         compliance.suppress_messages { compliance.up }
+        signed_uploads.suppress_messages { signed_uploads.up }
 
         expect(DatabaseIntegrity.verify!(connection)).to be(true)
         statuses = RlsDatabase.table_status(connection).index_by { |row| row.fetch("table") }

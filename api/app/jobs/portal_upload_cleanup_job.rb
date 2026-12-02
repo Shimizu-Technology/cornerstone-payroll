@@ -15,7 +15,12 @@ class PortalUploadCleanupJob < ApplicationJob
 
         cleanup.attempts += 1
         begin
-          R2StorageService.new.delete(cleanup.file_key)
+          # Never delete an object referenced by a committed append-only upload.
+          if EmployeeSignedFormUpload.exists?(storage_key: cleanup.file_key)
+            Rails.logger.warn("Skipped portal upload cleanup for committed signed form upload key")
+          else
+            R2StorageService.new.delete(cleanup.file_key)
+          end
           cleanup.completed_at = Time.current
           cleanup.last_error_class = nil
         rescue StandardError => error
