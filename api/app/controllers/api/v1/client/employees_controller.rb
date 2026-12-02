@@ -141,6 +141,8 @@ module Api
           }, status: :unprocessable_entity
         rescue LegacyRecurringComponentGuard::Error => e
           render json: { error: "Validation failed", details: { payroll_components: [ e.message ] } }, status: :unprocessable_entity
+        rescue EmployeeProfileIdentity::LinkCheckUnavailable => e
+          render json: { error: e.message }, status: :service_unavailable
         rescue AuditWriteFailed
           render json: { error: AUDIT_FAILURE_MESSAGE }, status: :service_unavailable
         end
@@ -865,11 +867,16 @@ module Api
         end
 
         def update_client_managed_message(result)
+          w4_note = "Your paper W-4 was sent to Cornerstone for review." if result.w4_request
           if result.change_request
-            return "Your address request was sent for review. Your current address stays on file until it’s approved." if result.change_request.profile_address?
-
-            return "Changes to your own employee record were submitted to Cornerstone for review as request ##{result.change_request.id}."
+            message = if result.change_request.profile_address?
+              "Your address request was sent for review. Your current address stays on file until it’s approved."
+            else
+              "Changes to your own employee record were submitted to Cornerstone for review as request ##{result.change_request.id}."
+            end
+            return [ w4_note, message ].compact.join(" ")
           end
+          return w4_note if w4_note
 
           "Saved. Cornerstone has been notified to verify this change."
         end

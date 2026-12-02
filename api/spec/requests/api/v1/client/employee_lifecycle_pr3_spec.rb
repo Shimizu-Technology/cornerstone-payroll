@@ -383,6 +383,24 @@ RSpec.describe "Lifecycle PR 3: Client-managed employee lifecycle API & no-self-
       end
     end
 
+    it "answers 503 when the own-record check is briefly unavailable while hiring with a paper W-4" do
+      travel_to(Time.utc(2026, 11, 20, 12)) do
+        admin = create(:user, company: company, organization: organization, role: "org_admin", clerk_id: "synthetic_w43_hire_503")
+        enable_w4_review!(company, admin)
+        allow(EmployeeProfileIdentity).to receive(:own_record_for_client_managed?)
+          .and_raise(EmployeeProfileIdentity::LinkCheckUnavailable, "Try again in a moment.")
+        post "/api/v1/client/employees", params: {
+          employee: {
+            first_name: "Jordan", last_name: "Synthetic", employment_type: "hourly", hire_date: "2026-11-01",
+            w4_paper_receipt: paper_w4(received_on: "2026-11-01")
+          }
+        }, as: :json
+
+        expect(response).to have_http_status(:service_unavailable), response.body
+        expect(company.employees.where(first_name: "Jordan", last_name: "Synthetic")).not_to exist
+      end
+    end
+
     it "creates an Incomplete hire directly with readiness_gate_enforced=true, transitions to Ready on update, and records verification items" do
       travel_to(Time.utc(2026, 11, 20, 12)) do
         expect do
@@ -1637,6 +1655,23 @@ RSpec.describe "Lifecycle PR 3: Client-managed employee lifecycle API & no-self-
       post "/api/v1/client/verification_items/#{item.id}/respond", params: { note: "Viewer cannot respond" }, as: :json
       expect(response).to have_http_status(:forbidden)
       expect(response.parsed_body["code"]).to eq("client_view_only")
+    end
+
+    it "tells a manager their own paper W-4 went to Cornerstone for review" do
+      travel_to(Time.utc(2026, 11, 20, 12)) do
+        own = create(:employee, :hourly, company: company, first_name: "Different", last_name: "Name",
+          email: "SLOANE.OWNER@example.test")
+        admin = create(:user, company: company, organization: organization, role: "org_admin", clerk_id: "synthetic_w43_own_admin")
+        enable_w4_review!(company, admin)
+
+        patch "/api/v1/client/employees/#{own.id}", params: {
+          employee: { w4_paper_receipt: paper_w4(received_on: "2026-11-01") }
+        }, as: :json
+
+        expect(response).to have_http_status(:ok), response.body
+        expect(response.parsed_body["message"]).to eq("Your paper W-4 was sent to Cornerstone for review.")
+        expect(own.employee_w4_elections.where(source: "client_direct")).to be_empty
+      end
     end
 
     it "routes own-record non-address edits (detected by link, email, or full name even with profile_requests OFF) to Cornerstone staff with sensitive_payload intact" do
