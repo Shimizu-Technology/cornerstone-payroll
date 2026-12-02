@@ -187,7 +187,8 @@ jobs:
 
   frontend:
     runs-on: ${{ vars.PAYROLL_CI_RUNNER == 'asus' && fromJSON('["self-hosted","linux","x64","payroll"]') || 'ubuntu-24.04' }}
-    timeout-minutes: 30
+    # Normal run ~16m; 50m leaves room for ~19m before WebKit + 26m cold-cache WebKit worst case + ~2m WebKit tests.
+    timeout-minutes: 50
     defaults:
       run:
         working-directory: web
@@ -206,16 +207,37 @@ jobs:
           DEPLOYMENT_ENV: production
           VITE_DEPLOYMENT_ENV: production
           VITEST_MAX_WORKERS: "3"
-      - name: Resolve Playwright version
-        id: playwright-version
+      - name: Resolve Playwright cache metadata
+        id: playwright-meta
         run: |
           version="$(node -e "const v = require('./package-lock.json').packages?.['node_modules/@playwright/test']?.version; if (!v) { console.error('Could not resolve @playwright/test version'); process.exit(1); } console.log(v);")"
           echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "image_os=${ImageOS:-unknown}" >> "$GITHUB_OUTPUT"
+          echo "image_version=${ImageVersion:-unknown}" >> "$GITHUB_OUTPUT"
       - name: Cache Playwright browsers
         uses: actions/cache@v4
         with:
           path: ~/.cache/ms-playwright
-          key: playwright-chromium-webkit-${{ runner.os }}-${{ runner.arch }}-${{ steps.playwright-version.outputs.version }}
+          key: playwright-chromium-webkit-${{ runner.os }}-${{ runner.arch }}-${{ steps.playwright-meta.outputs.version }}
+      - name: Cache Playwright apt archives
+        if: runner.environment == 'github-hosted'
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/apt-archives
+          key: playwright-apt-${{ runner.os }}-${{ runner.arch }}-${{ steps.playwright-meta.outputs.image_os }}-${{ steps.playwright-meta.outputs.version }}-${{ steps.playwright-meta.outputs.image_version }}
+          restore-keys: |
+            playwright-apt-${{ runner.os }}-${{ runner.arch }}-${{ steps.playwright-meta.outputs.image_os }}-${{ steps.playwright-meta.outputs.version }}-
+      - name: Configure Playwright apt archive cache
+        if: runner.environment == 'github-hosted'
+        run: |
+          mkdir -p "$HOME/.cache/apt-archives/partial"
+          sudo tee /etc/apt/apt.conf.d/99playwright-cache >/dev/null <<EOF
+          Dir::Cache::archives "$HOME/.cache/apt-archives";
+          APT::Keep-Downloaded-Packages "true";
+          Binary::apt::APT::Keep-Downloaded-Packages "true";
+          Binary::apt-get::APT::Keep-Downloaded-Packages "true";
+          APT::Sandbox::User "root";
+          EOF
       - name: Install Playwright Chromium
         env:
           RUNNER_ENVIRONMENT: ${{ runner.environment }}
@@ -232,8 +254,8 @@ jobs:
           VITE_CLERK_PUBLISHABLE_KEY: ""
       # The employee app on an iPhone profile (WebKit). It can't run on the Mac mini, so it runs here.
       - name: Install Playwright WebKit
-        # Worst case: two bounded attempts (2 x 270s) plus bounded recovery (60s + 240s) and the pause.
-        timeout-minutes: 15
+        # Worst case: cold install-deps timeout (495s) + recovery (75s + 255s + 5s) + retry install-deps (495s) + install webkit (165s) = 1490s (~25m).
+        timeout-minutes: 26
         env:
           RUNNER_ENVIRONMENT: ${{ runner.environment }}
         run: |
@@ -241,15 +263,17 @@ jobs:
           for attempt in 1 2; do
             ok=true
             if [[ "$RUNNER_ENVIRONMENT" == github-hosted && "$deps_installed" == false ]]; then
-              if sudo env "PATH=$PATH" timeout --kill-after=15s 120s npx playwright install-deps webkit; then
+              if sudo env "PATH=$PATH" timeout --kill-after=15s 480s npx playwright install-deps webkit; then
                 deps_installed=true
+                sudo rm -rf "$HOME/.cache/apt-archives/lock" "$HOME/.cache/apt-archives/partial"/*
+                sudo chown -R "$(id -u):$(id -g)" "$HOME/.cache/apt-archives"
               else
                 ok=false
               fi
             fi
 
             if [[ "$ok" == true ]]; then
-              if timeout --kill-after=15s 120s npx playwright install webkit; then
+              if timeout --kill-after=15s 150s npx playwright install webkit; then
                 exit 0
               fi
             fi
