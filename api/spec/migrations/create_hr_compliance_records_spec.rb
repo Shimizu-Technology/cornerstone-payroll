@@ -3,6 +3,7 @@
 require "rails_helper"
 require Rails.root.join("db/migrate/20261130142000_create_hr_compliance_records")
 require Rails.root.join("db/migrate/20261202140100_create_employee_signed_form_uploads")
+require Rails.root.join("db/migrate/20261202160000_add_corrects_election_to_employee_w4_elections")
 
 RSpec.describe CreateHrComplianceRecords do
   [ false, true ].each do |enforced|
@@ -14,6 +15,9 @@ RSpec.describe CreateHrComplianceRecords do
         end
 
         signed_uploads = CreateEmployeeSignedFormUploads.new
+        # The corrects_election_id foreign key relies on the same-worker index the uploads migration owns.
+        corrects = AddCorrectsElectionToEmployeeW4Elections.new
+        corrects.suppress_messages { corrects.down }
         signed_uploads.suppress_messages { signed_uploads.down }
         migration = described_class.new
         migration.suppress_messages { migration.down }
@@ -25,6 +29,7 @@ RSpec.describe CreateHrComplianceRecords do
         SQL
         migration.suppress_messages { migration.up }
         signed_uploads.suppress_messages { signed_uploads.up }
+        corrects.suppress_messages { corrects.up }
 
         expect(DatabaseIntegrity.verify!(connection)).to be(true)
         statuses = RlsDatabase.table_status(connection).index_by { |row| row.fetch("table") }
