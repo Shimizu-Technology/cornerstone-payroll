@@ -10,6 +10,10 @@ class ValidateCorrectsElectionOnEmployeeW4Elections < ActiveRecord::Migration[8.
 
   TABLE = :employee_w4_elections
   INDEX = "idx_employee_w4_elections_corrects_election"
+  # Named here, not read from the earlier migration's class: a fresh retry process
+  # skips that migration and never loads its constants.
+  FOREIGN_KEY = "fk_employee_w4_elections_corrects_same_worker"
+  CHECK = "employee_w4_elections_corrects_distinct_check"
   LOCK_TIMEOUT = "5s"
   ATTEMPTS = 5
 
@@ -28,8 +32,8 @@ class ValidateCorrectsElectionOnEmployeeW4Elections < ActiveRecord::Migration[8.
       WHERE corrects_election_id IS NOT NULL
     SQL
 
-    with_lock_retry { validate_check_constraint TABLE, name: AddCorrectsElectionToEmployeeW4Elections::CHECK }
-    with_lock_retry { validate_foreign_key TABLE, name: AddCorrectsElectionToEmployeeW4Elections::FOREIGN_KEY }
+    with_lock_retry { validate_check_constraint TABLE, name: CHECK }
+    with_lock_retry { validate_foreign_key TABLE, name: FOREIGN_KEY }
   end
 
   def down

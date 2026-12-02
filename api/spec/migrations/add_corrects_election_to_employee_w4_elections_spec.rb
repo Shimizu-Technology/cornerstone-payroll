@@ -39,6 +39,9 @@ RSpec.describe AddCorrectsElectionToEmployeeW4Elections do
       expect(DatabaseIntegrity.verify!(connection)).to be(true)
 
       validation = ValidateCorrectsElectionOnEmployeeW4Elections.new
+      # The follow-up names its constraints itself so a fresh retry process can run it alone.
+      expect([ validation.class::FOREIGN_KEY, validation.class::CHECK ])
+        .to eq([ described_class::FOREIGN_KEY, described_class::CHECK ])
       # CONCURRENTLY can't run inside the example's transaction; build the same index plainly.
       allow(validation).to receive(:execute).and_wrap_original do |original, sql, *rest|
         original.call(sql.sub("INDEX CONCURRENTLY", "INDEX"), *rest)
