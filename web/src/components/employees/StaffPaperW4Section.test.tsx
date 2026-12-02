@@ -225,4 +225,34 @@ describe('StaffPaperW4Section', () => {
     const buttons = screen.getAllByRole('button', { name: /Correct paper entry/i });
     expect(buttons).toHaveLength(1);
   });
+
+  it('preserves user form edits made while a slow timing response is still pending', async () => {
+    let resolveTiming!: (value: { data: W4TimingResponse }) => void;
+    const pendingTiming = new Promise<{ data: W4TimingResponse }>((resolve) => {
+      resolveTiming = resolve;
+    });
+    vi.mocked(w4PaperEntryApi.timing).mockReturnValueOnce(pendingTiming);
+
+    const user = userEvent.setup();
+    render(<Harness initial={{ active: true }} />);
+
+    // While timing is still pending, staff fills custodian, filing location, and reason
+    await user.selectOptions(screen.getByLabelText(/Custodian/i), 'client_office');
+    await user.type(screen.getByLabelText(/Filing location/i), 'Cabinet C binder 4');
+    await user.type(screen.getByLabelText(/Reason for this W-4 entry/i), 'Updated paper W-4');
+
+    // Now the slow timing response resolves
+    resolveTiming({ data: timingFixture });
+
+    await waitFor(() => {
+      expect(screen.getByText(/Pay date Jul 3, 2026/i)).toBeTruthy();
+    });
+
+    // Timing defaulted effective_on AND all concurrent form edits were preserved
+    const radios = screen.getAllByRole('radio') as HTMLInputElement[];
+    expect(radios[1].checked).toBe(true);
+    expect((screen.getByLabelText(/Custodian/i) as HTMLSelectElement).value).toBe('client_office');
+    expect((screen.getByLabelText(/Filing location/i) as HTMLInputElement).value).toBe('Cabinet C binder 4');
+    expect((screen.getByLabelText(/Reason for this W-4 entry/i) as HTMLInputElement).value).toBe('Updated paper W-4');
+  });
 });

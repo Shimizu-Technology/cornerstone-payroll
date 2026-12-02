@@ -117,6 +117,12 @@ class EmployeeW4Election < ApplicationRecord
     end
 
     errors.add(:exempt_tax_year, "is required for an exempt claim") if exempt_tax_year.blank?
+    if effective_on.present? && exempt_tax_year.present?
+      edition = W4FormEdition.for(exempt_tax_year)
+      if edition && effective_on > edition.exempt_renewal_deadline
+        errors.add(:w4_effective_on, "can't be after the #{edition.year} exempt renewal deadline (#{edition.exempt_renewal_deadline.iso8601})")
+      end
+    end
     entries = filing_status != "single" || w4_step2_multiple_jobs ||
       [ w4_dependent_credit, w4_step4a_other_income, w4_step4b_deductions, additional_withholding ].any? { |amount| amount.to_d.nonzero? }
     errors.add(:withholding_exempt, "can't be claimed with filing status or Step 2 to Step 4 entries") if entries

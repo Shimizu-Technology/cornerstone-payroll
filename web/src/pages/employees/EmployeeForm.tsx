@@ -1039,6 +1039,9 @@ export function EmployeeForm() {
     }
     const w4EffectiveDate = clientManaged ? clientW4Date : form.w4_effective_on;
     if (w4DigitalEnabled && form.employment_type !== 'contractor') {
+      if (!isEditing && !staffPaperW4.active && !allowsUnverifiedBlank('withholding_election')) {
+        newErrors.w4_effective_on = ['Record the new hire’s signed paper Form W-4 before saving, or enable incomplete employee entry to defer it.'];
+      }
       if (staffPaperW4.active) {
         const guamToday = guamBusinessDate();
         if (!staffPaperW4.w4_signed_on) {

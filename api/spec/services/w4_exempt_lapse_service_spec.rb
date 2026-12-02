@@ -199,4 +199,31 @@ RSpec.describe W4ExemptLapseService do
       )
     end
   end
+
+  describe "AddW4ExemptLapseUniqueIndex migration" do
+    before { require Rails.root.join("db/migrate/20261202130000_add_w4_exempt_lapse_unique_index") }
+
+    it "maintains a valid partial unique index and rebuilds it if a prior run left an INVALID index" do
+      valid = ActiveRecord::Base.connection.select_value(<<~SQL)
+        SELECT i.indisvalid
+        FROM pg_index i
+        JOIN pg_class c ON c.oid = i.indexrelid
+        JOIN pg_namespace n ON n.oid = c.relnamespace
+        WHERE n.nspname = current_schema()
+          AND c.relname = 'idx_employee_w4_elections_one_lapse_per_year'
+      SQL
+      expect(valid).to eq(true)
+
+      migration = AddW4ExemptLapseUniqueIndex.new
+      executed_sql = []
+      allow(migration).to receive(:select_value).and_return(1)
+      allow(migration).to receive(:execute) { |sql| executed_sql << sql }
+
+      migration.up
+
+      expect(executed_sql.first).to include("DROP INDEX CONCURRENTLY IF EXISTS idx_employee_w4_elections_one_lapse_per_year")
+      expect(executed_sql.second).to include("CREATE UNIQUE INDEX CONCURRENTLY IF NOT EXISTS idx_employee_w4_elections_one_lapse_per_year")
+      expect(executed_sql.second).to include("date_part('year'::text, effective_on)")
+    end
+  end
 end

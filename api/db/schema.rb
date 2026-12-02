@@ -841,7 +841,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_02_130000) do
     t.index [ "turned_off_by_id" ], name: "index_company_module_switches_on_turned_off_by_id"
     t.index [ "turned_on_by_id" ], name: "index_company_module_switches_on_turned_on_by_id"
     t.check_constraint "jsonb_typeof(checks) = 'array'::text", name: "company_module_switches_checks_array"
-    t.check_constraint "key::text = ANY (ARRAY['hr.checklists'::character varying, 'hr.checklists.client_view'::character varying, 'hr.i9_dates'::character varying, 'hr.new_hire_report'::character varying, 'hr.policies'::character varying, 'hr.credentials'::character varying, 'hr.final_pay_proof'::character varying, 'hr.w4_summary'::character varying, 'hr.pto_handoff'::character varying, 'payroll.remittance_estimates'::character varying, 'payroll.remittance_recording'::character varying, 'payroll.remittance_tax_dates'::character varying, 'payroll.remittance_client_view'::character varying, 'payroll.remittance_queue'::character varying, 'hr.w4_digital'::character varying]::text[])", name: "company_module_switches_key_check"
+    t.check_constraint "key::text = ANY (ARRAY['hr.checklists'::character varying::text, 'hr.checklists.client_view'::character varying::text, 'hr.i9_dates'::character varying::text, 'hr.new_hire_report'::character varying::text, 'hr.policies'::character varying::text, 'hr.credentials'::character varying::text, 'hr.final_pay_proof'::character varying::text, 'hr.w4_summary'::character varying::text, 'hr.pto_handoff'::character varying::text, 'payroll.remittance_estimates'::character varying::text, 'payroll.remittance_recording'::character varying::text, 'payroll.remittance_tax_dates'::character varying::text, 'payroll.remittance_client_view'::character varying::text, 'payroll.remittance_queue'::character varying::text, 'hr.w4_digital'::character varying::text])", name: "company_module_switches_key_check"
     t.check_constraint "turned_off_at IS NULL AND turned_off_by_id IS NULL AND off_reason IS NULL OR turned_off_at IS NOT NULL AND turned_off_at >= turned_on_at AND turned_off_by_id IS NOT NULL AND off_reason IS NOT NULL AND btrim(off_reason) <> ''::text", name: "company_module_switches_close_fields"
   end
 
@@ -2014,7 +2014,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_02_130000) do
     t.boolean "withholding_exempt", default: false, null: false
     t.integer "exempt_tax_year"
     t.boolean "nonresident_alien", default: false, null: false
-    t.index "employee_id, (EXTRACT(year FROM effective_on))::integer", name: "idx_employee_w4_elections_one_lapse_per_year", unique: true, where: "((source)::text = 'system_exempt_lapse'::text)"
+    t.index "employee_id, date_part('year'::text, effective_on)", name: "idx_employee_w4_elections_one_lapse_per_year", unique: true, where: "((source)::text = 'system_exempt_lapse'::text)"
     t.index [ "company_id", "effective_on" ], name: "idx_employee_w4_elections_company_effective"
     t.index [ "company_id" ], name: "index_employee_w4_elections_on_company_id"
     t.index [ "created_by_id" ], name: "index_employee_w4_elections_on_created_by_id"

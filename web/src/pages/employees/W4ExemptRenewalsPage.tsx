@@ -248,11 +248,6 @@ export function W4ExemptRenewalsPage(): ReactElement {
                                 <dd className="font-medium">{formatDate(row.lapse_effective_on)}</dd>
                               </div>
                             </dl>
-                            {row.w4_source_reference && (
-                              <p className="text-xs text-neutral-600 [overflow-wrap:anywhere]">
-                                Original: {row.w4_source_reference}
-                              </p>
-                            )}
                             <div className="flex flex-col gap-2 pt-1">
                               <Link
                                 to={`${employeeEditPath(companyId, row.employee_id, { returnTo })}#employee-tax`}
@@ -282,7 +277,6 @@ export function W4ExemptRenewalsPage(): ReactElement {
                             <TableHead>Exempt year</TableHead>
                             <TableHead>Renewal deadline</TableHead>
                             <TableHead>Status</TableHead>
-                            <TableHead>Original location</TableHead>
                             <TableHead className="text-right">Actions</TableHead>
                           </TableRow>
                         </TableHeader>
@@ -316,9 +310,6 @@ export function W4ExemptRenewalsPage(): ReactElement {
                                       Later W-4 eff. {formatDate(row.upcoming_replacement_effective_on)}
                                     </p>
                                   )}
-                                </TableCell>
-                                <TableCell className="max-w-xs text-xs text-neutral-700 [overflow-wrap:anywhere]">
-                                  {row.w4_source_reference || 'Not recorded'}
                                 </TableCell>
                                 <TableCell className="text-right">
                                   <div className="inline-flex flex-wrap justify-end gap-2">

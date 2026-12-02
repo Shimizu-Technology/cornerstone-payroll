@@ -59,6 +59,24 @@ RSpec.describe EmployeeW4ElectionChangeService, "election-only attributes and ev
     expect(employee.employee_w4_elections.count).to eq(3)
   end
 
+  it "does not carry a nonresident-alien flag forward on a new employee-furnished W-4" do
+    nra = change!(profile(w4_effective_on: "2026-02-01", filing_status: "single", nonresident_alien: true))
+    expect(nra).to have_attributes(nonresident_alien: true, filing_status: "single")
+
+    replacement = change!(
+      profile(w4_effective_on: "2026-03-01", filing_status: "married"),
+      source: "client_direct",
+      reason: "Client replaced NRA W-4 with resident Married form"
+    )
+    expect(replacement).to have_attributes(
+      filing_status: "married",
+      nonresident_alien: false,
+      withholding_exempt: false,
+      exempt_tax_year: nil,
+      source: "client_direct"
+    )
+  end
+
   it "refuses an exempt claim alongside other entries with a validation error" do
     expect { change!(profile(w4_effective_on: "2026-02-01", filing_status: "married", withholding_exempt: true, exempt_tax_year: 2026)) }
       .to raise_error(ActiveRecord::RecordInvalid, /can't be claimed with filing status/)

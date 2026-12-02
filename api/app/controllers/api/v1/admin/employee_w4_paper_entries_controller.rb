@@ -27,7 +27,8 @@ module Api
             form_year: params[:form_year].presence,
             hire_date: params[:hire_date].presence,
             withholding_exempt: params[:withholding_exempt],
-            exempt_tax_year: params[:exempt_tax_year].presence
+            exempt_tax_year: params[:exempt_tax_year].presence,
+            corrects_election_id: params[:corrects_election_id].presence
           )
           render json: { data: data }
         rescue W4PaperEntryService::Error => error

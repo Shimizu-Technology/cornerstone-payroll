@@ -81,11 +81,7 @@ module Api
           attributes, w4_attributes, w4_reason, election_received, paper_entry = split_w4_attributes(employee_params)
           validate_legacy_recurring_components!(nil, attributes)
           attributes[:pay_frequency] = current_company.pay_frequency unless attributes.key?(:pay_frequency)
-          digital_w4_paper = attributes[:employment_type].to_s != "contractor" &&
-            ModuleSwitch.on?(current_company, W4PaperEntryService::KEY) &&
-            paper_entry_requested?(paper_entry)
-          initial_attrs = digital_w4_paper ? attributes : attributes.merge(w4_attributes)
-          @employee = Employee.new(initial_attrs.merge(company_id: current_company_id))
+          @employee = Employee.new(attributes.merge(company_id: current_company_id))
           require_ssn_confirmation!(@employee)
 
           Employee.transaction do
@@ -93,6 +89,33 @@ module Api
             revalidate_current_company_write_access!
             apply_contact_changes!(attributes, creation: true)
             @employee.assign_attributes(attributes.slice(:email, :phone, :contact_source))
+
+            digital_w4_on = ModuleSwitch.on?(current_company, W4PaperEntryService::KEY)
+            paper_service = nil
+            prepared_paper = nil
+
+            if digital_w4_on && @employee.w2_employee?
+              w4_submitted = paper_entry_requested?(paper_entry) ||
+                w4_attributes[:w4_effective_on].present? ||
+                w4_attributes[:w4_signed_on].present? ||
+                w4_attributes[:w4_source_reference].present? ||
+                ActiveModel::Type::Boolean.new.cast(election_received) == true
+              deferring_w4 = EmployeeIntakePolicy.enabled?(current_company) && !w4_submitted
+
+              unless deferring_w4
+                paper_service = W4PaperEntryService.new(
+                  employee: @employee,
+                  attributes: w4_attributes.merge(paper_entry),
+                  actor: current_user,
+                  reason: w4_reason
+                )
+                prepared_paper = paper_service.prepare!(first_w4: true)
+                @employee.assign_attributes(prepared_paper.election_attrs.slice(*EmployeeW4Election::PROFILE_ATTRIBUTES))
+              end
+            else
+              @employee.assign_attributes(w4_attributes)
+            end
+
             EmployeeIntakePolicy.prepare!(@employee, actor: current_user)
             @employee.save!
             EmployeeContactValidator.record_same_person_confirmation_audit!(
@@ -111,14 +134,9 @@ module Api
                 wage_rates: initial_wage_rates.fetch(:wage_rates).map(&:to_h)
               ).call!
             end
-            if digital_w4_paper && @employee.w2_employee?
+            if prepared_paper
               ModuleSwitch.with_open!(current_company, W4PaperEntryService::KEY) do
-                W4PaperEntryService.new(
-                  employee: @employee,
-                  attributes: w4_attributes.merge(paper_entry),
-                  actor: current_user,
-                  reason: w4_reason
-                ).call!
+                paper_service.persist!(prepared_paper)
               end
             else
               EmployeeW4ElectionChangeService.new(

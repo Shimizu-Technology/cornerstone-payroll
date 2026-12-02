@@ -139,6 +139,7 @@ Rails.application.routes.draw do
           post :policy_acknowledgments, to: "employee_policies#create_acknowledgment"
           resources :credentials, only: [ :index, :create, :update ], controller: :employee_credentials
         end
+        resources :w4_exempt_renewals, only: :index
         resources :policies, only: [ :index, :show ], controller: :company_policies
         resources :credential_types, only: [ :index ], controller: :company_credential_types
         resources :verification_items, only: [ :index ], controller: :verification_items do

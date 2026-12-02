@@ -275,6 +275,7 @@ Paths in this table are relative to `api/app/controllers/`. The base callbacks c
 | `api/v1/client/portal_messages_controller.rb` | `company` via base scope. |
 | `api/v1/client/portal_threads_controller.rb` | `company` via base scope. |
 | `api/v1/client/reports_controller.rb` | `company` via base scope. |
+| `api/v1/client/w4_exempt_renewals_controller.rb` | `company` via base scope. |
 | `api/v1/companies_controller.rb` | `system` for counts across accessible companies. |
 | `api/v1/employee_portal/base_controller.rb` | `system` for the verified user’s link lookup after MFA. `company` from the authorized link. |
 | `api/v1/employee_portal/context_controller.rb` | `company`. |

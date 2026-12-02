@@ -95,6 +95,7 @@ export interface W4TimingResponse {
   first_w4: boolean;
   fixed_effective_on: boolean;
   predictable: boolean;
+  prospective_correction?: boolean;
   received_on: string;
   signed_on: string;
   due_on: string;
@@ -139,7 +140,6 @@ export interface W4ExemptRenewalRow {
   effective_on: string;
   w4_signed_on: string | null;
   received_on: string | null;
-  w4_source_reference: string | null;
   renewal_due_on: string;
   lapse_effective_on: string;
   days_until_deadline: number;
@@ -181,6 +181,7 @@ export const w4PaperEntryApi = {
     hireDate,
     withholdingExempt,
     exemptTaxYear,
+    correctsElectionId,
     signal,
   }: {
     companyId: number;
@@ -191,6 +192,7 @@ export const w4PaperEntryApi = {
     hireDate?: string | null;
     withholdingExempt?: boolean;
     exemptTaxYear?: number | null;
+    correctsElectionId?: number | null;
     signal?: AbortSignal;
   }) => {
     const path = employeeId
@@ -205,6 +207,7 @@ export const w4PaperEntryApi = {
         hire_date: hireDate || undefined,
         withholding_exempt: withholdingExempt ? 'true' : undefined,
         exempt_tax_year: exemptTaxYear || undefined,
+        corrects_election_id: correctsElectionId || undefined,
       },
       { companyId, signal },
     );

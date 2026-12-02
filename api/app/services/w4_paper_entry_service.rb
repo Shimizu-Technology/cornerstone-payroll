@@ -18,6 +18,9 @@ class W4PaperEntryService
   CORRECTABLE_SOURCES = %w[paper staff client_direct client_approved employee_creation].freeze
   MAX_LOCATION_LENGTH = 180
 
+  PreparedEntry = Data.define(:election_attrs, :original, :final_reason)
+  TimingPlan = Data.define(:timing, :targets, :default_target, :conflict, :prospective_correction)
+
   class Error < StandardError
     attr_reader :field
 
@@ -50,6 +53,7 @@ class W4PaperEntryService
     hire_date: nil,
     withholding_exempt: false,
     exempt_tax_year: nil,
+    corrects_election_id: nil,
     today: PayrollBusinessClock.today
   )
     today_date = today.to_date
@@ -61,42 +65,180 @@ class W4PaperEntryService
     raise Error.new("Date received can't be before the date the W-4 was signed", field: :received_on) if received < signed
 
     parsed_form_year = parse_form_year(form_year)
+    edition = validate_edition!(form_year: parsed_form_year, signed_on: signed, today: today_date) if parsed_form_year
+
     parsed_hire_date = hire_date.present? ? parse_iso_date!(hire_date, field: :hire_date, label: "Hire date") : nil
     target_employee = employee || Employee.new(company: company, hire_date: parsed_hire_date)
     exempt = ActiveModel::Type::Boolean.new.cast(withholding_exempt) == true
-    exempt_deadline = exempt_renewal_deadline_for(
-      employee: employee,
-      received_on: received,
-      withholding_exempt: exempt,
-      exempt_tax_year: exempt_tax_year || parsed_form_year
-    )
+    resolved_exempt_year = if exempt
+      year = exempt_tax_year.present? ? parse_form_year(exempt_tax_year) : parsed_form_year
+      validate_exempt_edition!(exempt_tax_year: year, form_year: parsed_form_year, received_on: received)
+    end
+    original = resolve_corrected_election_for!(employee: employee, corrects_election_id: corrects_election_id)
 
-    timing = W4Timing.new(
+    plan = build_timing_plan!(
       employee: target_employee,
       received_on: received,
       signed_on: signed,
-      form_year: parsed_form_year,
+      form_year: edition&.year,
       first_w4: employee.nil? ? true : nil,
-      exempt_deadline: exempt_deadline,
+      withholding_exempt: exempt,
+      exempt_tax_year: resolved_exempt_year,
+      original: original,
       today: today_date
     )
 
     {
-      first_w4: timing.first_w4?,
-      fixed_effective_on: timing.fixed_effective_on?,
-      predictable: timing.predictable?,
-      received_on: timing.received_on.iso8601,
-      signed_on: timing.signed_on.iso8601,
-      due_on: timing.due_on.iso8601,
-      apply_by: serialize_target(timing.apply_by),
-      default_effective_on: timing.default_target&.effective_on&.iso8601,
-      targets: timing.targets.map { |target| serialize_target(target) },
-      conflict: serialize_conflict(timing.conflict),
+      first_w4: plan.timing.first_w4?,
+      fixed_effective_on: plan.timing.fixed_effective_on?,
+      predictable: plan.timing.predictable?,
+      prospective_correction: plan.prospective_correction,
+      received_on: received.iso8601,
+      signed_on: signed.iso8601,
+      due_on: plan.timing.due_on.iso8601,
+      apply_by: serialize_target(plan.timing.apply_by),
+      default_effective_on: plan.default_target&.effective_on&.iso8601,
+      targets: plan.targets.map { |target| serialize_target(target) },
+      conflict: serialize_conflict(plan.conflict),
       editions: editions_payload(as_of: today_date),
       original_holders: ORIGINAL_HOLDERS.map { |value, label| { value: value, label: label } }
     }
   rescue W4Timing::TimingError => error
     raise Error.new(error.message, field: :w4_effective_on)
+  end
+
+  def self.build_timing_plan!(
+    employee:,
+    received_on:,
+    signed_on:,
+    form_year:,
+    first_w4:,
+    withholding_exempt:,
+    exempt_tax_year:,
+    original:,
+    today:
+  )
+    exempt_deadline = exempt_renewal_deadline_for(
+      employee: employee.persisted? ? employee : nil,
+      received_on: received_on,
+      withholding_exempt: withholding_exempt,
+      exempt_tax_year: exempt_tax_year
+    )
+
+    timing = W4Timing.new(
+      employee: employee,
+      received_on: received_on,
+      signed_on: signed_on,
+      form_year: form_year,
+      first_w4: first_w4,
+      exempt_deadline: exempt_deadline,
+      today: today
+    )
+
+    prospective_correction = false
+    if original.present? && timing.conflict.present?
+      # Paper transcription correction after closed payroll (plan §3.4.4 / §3.5):
+      # leave closed runs untouched (handled by corrective-paycheck workflow) and
+      # compute prospective open targets starting after the latest closed pay date,
+      # while preserving the original form's received_on and w4_signed_on on the row.
+      latest_closed = timing.latest_closed_pay_date
+      prospective_received = [ received_on, latest_closed&.next_day ].compact.max
+      timing = W4Timing.new(
+        employee: employee,
+        received_on: prospective_received,
+        signed_on: signed_on,
+        form_year: form_year,
+        first_w4: false,
+        exempt_deadline: exempt_deadline,
+        today: today
+      )
+      prospective_correction = true
+    end
+
+    targets = timing.targets
+    conflict = timing.conflict
+
+    if withholding_exempt && exempt_tax_year.present?
+      exempt_edition = W4FormEdition.for(exempt_tax_year)
+      if exempt_edition
+        deadline = exempt_edition.exempt_renewal_deadline
+        targets = targets.select { |target| target.effective_on <= deadline }
+        if targets.empty? && conflict.nil?
+          raise Error.new(
+            "#{exempt_edition.year} Form W-4 exempt claims expire after #{deadline.iso8601} and cannot take effect on a later payroll.",
+            field: :w4_effective_on
+          )
+        end
+      end
+    end
+
+    default_target = targets.find(&:all_open_drafts?) || targets.first
+    TimingPlan.new(
+      timing: timing,
+      targets: targets,
+      default_target: default_target,
+      conflict: conflict,
+      prospective_correction: prospective_correction
+    )
+  end
+
+  def self.validate_edition!(form_year:, signed_on:, today:)
+    edition = form_year && W4FormEdition.for(form_year)
+    unless edition
+      raise Error.new("Select a valid Form W-4 edition year from the registry", field: :w4_form_version)
+    end
+    if edition.available_on > today
+      raise Error.new("Form W-4 (#{edition.year}) is not available yet", field: :w4_form_version)
+    end
+    if signed_on < edition.available_on
+      raise Error.new(
+        "Form W-4 (#{edition.year}) was not available on #{signed_on.iso8601} (available #{edition.available_on.iso8601})",
+        field: :w4_form_version
+      )
+    end
+
+    edition
+  end
+
+  def self.validate_exempt_edition!(exempt_tax_year:, form_year:, received_on:)
+    year = exempt_tax_year || form_year
+    unless year && W4FormEdition.for(year)
+      raise Error.new("Select a valid Form W-4 edition year for the exempt claim", field: :exempt_tax_year)
+    end
+    if form_year && year != form_year
+      raise Error.new("Exempt tax year must match the selected Form W-4 edition year (#{form_year})", field: :exempt_tax_year)
+    end
+
+    edition = W4FormEdition.for(year)
+    if received_on > edition.exempt_renewal_deadline
+      raise Error.new(
+        "#{edition.year} Form W-4 exempt claims expired after #{edition.exempt_renewal_deadline.iso8601} and cannot be recorded for later payrolls.",
+        field: :withholding_exempt
+      )
+    end
+
+    year
+  end
+
+  def self.resolve_corrected_election_for!(employee:, corrects_election_id:)
+    return nil if corrects_election_id.blank?
+    raise Error.new("Original W-4 election not found", field: :w4_corrects_election_id) unless employee&.persisted?
+
+    original = employee.employee_w4_elections.find_by(id: corrects_election_id)
+    raise Error.new("Original W-4 election not found", field: :w4_corrects_election_id) unless original
+
+    if original.source == "employee_esigned"
+      raise Error.new(
+        "An employee e-signed Form W-4 cannot be corrected by staff. Ask the employee to sign a new W-4.",
+        field: :w4_corrects_election_id
+      )
+    end
+
+    unless original.source.in?(CORRECTABLE_SOURCES)
+      raise Error.new("Only paper or staff-entered W-4 elections can be corrected", field: :w4_corrects_election_id)
+    end
+
+    original
   end
 
   def self.serialize_target(target)
@@ -182,7 +324,7 @@ class W4PaperEntryService
     @today = today.to_date
   end
 
-  def call!
+  def prepare!(first_w4: nil)
     Current.prevent_view_as_side_effects!
     raise Error.new("Form W-4 applies to W-2 employees only", field: :base) if employee.contractor?
 
@@ -194,9 +336,7 @@ class W4PaperEntryService
     raise Error.new("Date received can't be before the date the W-4 was signed", field: :received_on) if received_on < signed_on
 
     form_year = self.class.parse_form_year(raw[:w4_form_version])
-    unless form_year && W4FormEdition.for(form_year)
-      raise Error.new("Select a valid Form W-4 edition year from the registry", field: :w4_form_version)
-    end
+    edition = self.class.validate_edition!(form_year: form_year, signed_on: signed_on, today: today)
 
     withholding_exempt = ActiveModel::Type::Boolean.new.cast(raw[:withholding_exempt]) == true
     nonresident_alien = ActiveModel::Type::Boolean.new.cast(raw[:nonresident_alien]) == true
@@ -205,30 +345,31 @@ class W4PaperEntryService
       raise Error.new("A nonresident alien cannot claim exempt from withholding", field: :withholding_exempt)
     end
 
-    exempt_tax_year = validate_exempt_year!(withholding_exempt: withholding_exempt, form_year: form_year)
+    exempt_tax_year = validate_exempt_year!(
+      withholding_exempt: withholding_exempt,
+      form_year: edition.year,
+      received_on: received_on
+    )
     source_reference = build_source_reference!
-    original = resolve_corrected_election!
+    original = self.class.resolve_corrected_election_for!(employee: employee, corrects_election_id: corrects_election_id)
     final_reason = build_reason!(original: original)
 
-    exempt_deadline = self.class.exempt_renewal_deadline_for(
-      employee: employee,
-      received_on: received_on,
-      withholding_exempt: withholding_exempt,
-      exempt_tax_year: exempt_tax_year
-    )
-    timing = W4Timing.new(
+    plan = self.class.build_timing_plan!(
       employee: employee,
       received_on: received_on,
       signed_on: signed_on,
-      form_year: form_year,
-      exempt_deadline: exempt_deadline,
+      form_year: edition.year,
+      first_w4: first_w4.nil? ? (employee.persisted? ? nil : true) : first_w4,
+      withholding_exempt: withholding_exempt,
+      exempt_tax_year: exempt_tax_year,
+      original: original,
       today: today
     )
-    raise Error.new(self.class.conflict_message(timing.conflict), field: :w4_effective_on) if timing.conflict
+    raise Error.new(self.class.conflict_message(plan.conflict), field: :w4_effective_on) if plan.conflict
 
-    effective_on = resolve_effective_on!(timing)
+    effective_on = resolve_effective_on!(plan, withholding_exempt: withholding_exempt, exempt_tax_year: exempt_tax_year)
     election_attrs = build_election_attributes(
-      form_year: form_year,
+      form_year: edition.year,
       signed_on: signed_on,
       received_on: received_on,
       effective_on: effective_on,
@@ -238,21 +379,27 @@ class W4PaperEntryService
       nonresident_alien: nonresident_alien
     )
 
+    PreparedEntry.new(election_attrs: election_attrs, original: original, final_reason: final_reason)
+  rescue W4Timing::TimingError => error
+    raise Error.new(error.message, field: :w4_effective_on)
+  end
+
+  def persist!(prepared)
     election = EmployeeW4ElectionChangeService.new(
       employee: employee,
-      attributes: election_attrs,
+      attributes: prepared.election_attrs,
       actor: actor,
       source: "paper",
-      reason: final_reason,
+      reason: prepared.final_reason,
       election_received: true,
-      force_append: original.present?
+      force_append: prepared.original.present?
     ).call!
 
     AuditLog.record!(
       user: actor,
       company_id: employee.company_id,
       organization_id: employee.company.organization_id,
-      action: original ? "employee_w4#paper_corrected" : "employee_w4#paper_recorded",
+      action: prepared.original ? "employee_w4#paper_corrected" : "employee_w4#paper_recorded",
       record_type: "EmployeeW4Election",
       record_id: election.id,
       subject_name: employee.full_name,
@@ -265,29 +412,27 @@ class W4PaperEntryService
         withholding_exempt: election.withholding_exempt,
         exempt_tax_year: election.exempt_tax_year,
         nonresident_alien: election.nonresident_alien,
-        corrects_election_id: original&.id
+        corrects_election_id: prepared.original&.id
       }.compact
     )
 
     election
-  rescue W4Timing::TimingError => error
-    raise Error.new(error.message, field: :w4_effective_on)
   rescue EmployeeW4ElectionChangeService::Error => error
     raise Error.new(error.message, field: :w4_effective_on)
+  end
+
+  def call!
+    persist!(prepare!)
   end
 
   private
 
   attr_reader :employee, :raw, :actor, :reason, :corrects_election_id, :today
 
-  def validate_exempt_year!(withholding_exempt:, form_year:)
+  def validate_exempt_year!(withholding_exempt:, form_year:, received_on:)
     if withholding_exempt
       year = raw[:exempt_tax_year].present? ? Integer(raw[:exempt_tax_year].to_s, 10) : form_year
-      unless year == form_year
-        raise Error.new("Exempt tax year must match the selected Form W-4 edition year (#{form_year})", field: :exempt_tax_year)
-      end
-
-      year
+      self.class.validate_exempt_edition!(exempt_tax_year: year, form_year: form_year, received_on: received_on)
     else
       if raw[:exempt_tax_year].present?
         raise Error.new("Exempt tax year applies only when claiming exempt", field: :exempt_tax_year)
@@ -315,26 +460,6 @@ class W4PaperEntryService
     "#{ORIGINAL_HOLDERS.fetch(holder)}: #{location}"
   end
 
-  def resolve_corrected_election!
-    return nil unless corrects_election_id
-
-    original = employee.employee_w4_elections.find_by(id: corrects_election_id)
-    raise Error.new("Original W-4 election not found", field: :w4_corrects_election_id) unless original
-
-    if original.source == "employee_esigned"
-      raise Error.new(
-        "An employee e-signed Form W-4 cannot be corrected by staff. Ask the employee to sign a new W-4.",
-        field: :w4_corrects_election_id
-      )
-    end
-
-    unless original.source.in?(CORRECTABLE_SOURCES)
-      raise Error.new("Only paper or staff-entered W-4 elections can be corrected", field: :w4_corrects_election_id)
-    end
-
-    original
-  end
-
   def build_reason!(original:)
     check_no_identifiers!(reason, field: :w4_change_reason) if reason.present?
 
@@ -343,7 +468,7 @@ class W4PaperEntryService
 
       prefix = "Correction to election ##{original.id}: "
       reason.start_with?(prefix) ? reason : "#{prefix}#{reason}"
-    elsif employee.employee_w4_elections.exists?
+    elsif employee.persisted? && employee.employee_w4_elections.exists?
       raise Error.new("Explain why this W-4 election is changing", field: :w4_change_reason) if reason.blank?
 
       reason
@@ -352,11 +477,21 @@ class W4PaperEntryService
     end
   end
 
-  def resolve_effective_on!(timing)
+  def resolve_effective_on!(plan, withholding_exempt:, exempt_tax_year:)
     effective_on = self.class.parse_iso_date!(raw[:w4_effective_on], field: :w4_effective_on, label: "Effective payroll")
-    timing.validate_effective_on!(effective_on)
+    plan.timing.validate_effective_on!(effective_on)
 
-    allowed_dates = timing.targets.map(&:effective_on)
+    if withholding_exempt && exempt_tax_year.present?
+      edition = W4FormEdition.for(exempt_tax_year)
+      if edition && effective_on > edition.exempt_renewal_deadline
+        raise Error.new(
+          "#{edition.year} Form W-4 exempt claims expire after #{edition.exempt_renewal_deadline.iso8601} and cannot take effect on a later payroll.",
+          field: :w4_effective_on
+        )
+      end
+    end
+
+    allowed_dates = plan.targets.map(&:effective_on)
     unless allowed_dates.include?(effective_on)
       raise Error.new("Choose one of the eligible payroll effective dates", field: :w4_effective_on)
     end

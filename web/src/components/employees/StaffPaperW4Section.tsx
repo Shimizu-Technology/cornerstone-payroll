@@ -1,4 +1,4 @@
-import { useEffect, useState, type ReactElement } from 'react';
+import { useEffect, useState, type Dispatch, type ReactElement, type SetStateAction } from 'react';
 import { CalendarDays, FileCheck2, Info, RefreshCw } from 'lucide-react';
 import { Alert } from '@/components/ui/alert';
 import { Badge } from '@/components/ui/badge';
@@ -73,7 +73,7 @@ interface StaffPaperW4SectionProps {
   elections?: EmployeeW4Election[];
   editions?: W4EditionOption[];
   value: StaffPaperW4Value;
-  onChange: (next: StaffPaperW4Value) => void;
+  onChange: Dispatch<SetStateAction<StaffPaperW4Value>>;
   onTimingChange?: (timing: W4TimingResponse | null) => void;
   errors: Record<string, string[]>;
 }
@@ -108,7 +108,7 @@ export function StaffPaperW4Section({
   const getFieldError = (field: string): string | undefined => errors[field]?.[0];
 
   const update = (patch: Partial<StaffPaperW4Value>) => {
-    onChange({ ...value, ...patch });
+    onChange((current) => ({ ...current, ...patch }));
   };
 
   useEffect(() => {
@@ -144,6 +144,7 @@ export function StaffPaperW4Section({
         hireDate: !isEditing ? hireDate || undefined : undefined,
         withholdingExempt: value.withholding_exempt,
         exemptTaxYear: value.withholding_exempt ? (value.exempt_tax_year ?? value.w4_form_version) : undefined,
+        correctsElectionId: value.w4_corrects_election_id,
         signal: controller.signal,
       })
       .then(({ data }) => {
@@ -153,16 +154,18 @@ export function StaffPaperW4Section({
         onTimingChange?.(data);
 
         const validDates = data.targets.map((target) => target.effective_on);
-        if (data.conflict || validDates.length === 0) {
-          if (value.w4_effective_on) {
-            onChange({ ...value, w4_effective_on: '' });
+        onChange((current) => {
+          if (data.conflict || validDates.length === 0) {
+            return current.w4_effective_on ? { ...current, w4_effective_on: '' } : current;
           }
-        } else if (!validDates.includes(value.w4_effective_on)) {
+          if (validDates.includes(current.w4_effective_on)) {
+            return current;
+          }
           const nextEffective = data.default_effective_on && validDates.includes(data.default_effective_on)
             ? data.default_effective_on
             : validDates[0];
-          onChange({ ...value, w4_effective_on: nextEffective });
-        }
+          return { ...current, w4_effective_on: nextEffective };
+        });
       })
       .catch((caught: unknown) => {
         if (controller.signal.aborted) return;
@@ -185,6 +188,7 @@ export function StaffPaperW4Section({
     value.w4_form_version,
     value.withholding_exempt,
     value.exempt_tax_year,
+    value.w4_corrects_election_id,
     timingAttempt,
   ]);
 
@@ -688,9 +692,11 @@ export function StaffPaperW4Section({
             {!timingLoading && !timingError && timing && (
               <div className="mt-3 space-y-3">
                 <p className="text-xs font-medium text-amber-950">
-                  {timing.apply_by?.pay_date
-                    ? `By law this W-4 applies no later than the ${formatDate(timing.apply_by.pay_date)} payroll.`
-                    : `By law this W-4 applies no later than the first payroll paid on or after ${formatDate(timing.due_on)}.`}
+                  {timing.prospective_correction
+                    ? 'Applies prospectively after already-closed payrolls. Existing committed paychecks are unchanged; use corrective payroll if past withholding needs adjustment.'
+                    : timing.apply_by?.pay_date
+                      ? `By law this W-4 applies no later than the ${formatDate(timing.apply_by.pay_date)} payroll.`
+                      : `By law this W-4 applies no later than the first payroll paid on or after ${formatDate(timing.due_on)}.`}
                 </p>
 
                 {timing.conflict ? (

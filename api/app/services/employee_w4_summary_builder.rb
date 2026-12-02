@@ -881,7 +881,10 @@ class EmployeeW4SummaryBuilder
     return true if candidate.effective_on > record.effective_on
     return false if candidate.effective_on < record.effective_on
 
-    [ candidate.created_at, candidate.id ] > [ record.created_at, record.id ]
+    created_cmp = candidate.created_at <=> record.created_at
+    return created_cmp == 1 unless created_cmp.nil? || created_cmp.zero?
+
+    candidate.id > record.id
   end
 
   def build_election_exempt_claim(record, all_elections:, exempt_election_ids:)
