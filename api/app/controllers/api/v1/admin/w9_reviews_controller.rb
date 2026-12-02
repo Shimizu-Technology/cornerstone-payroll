@@ -1,0 +1,114 @@
+# frozen_string_literal: true
+
+module Api
+  module V1
+    module Admin
+      class W9ReviewsController < BaseController
+        before_action :private_response!
+        before_action :require_digital_w9!
+        before_action -> { require_capability!(:payroll_operations) }
+        before_action :set_review, except: :index
+
+        rescue_from ModuleSwitch::Off do |error|
+          render json: { error: error.message, code: "module_switched_off" }, status: :not_found
+        end
+
+        rescue_from W9ReviewDecision::AccessDenied, W9EvidenceCopy::AccessDenied do |error|
+          render json: { error: error.message }, status: :forbidden
+        end
+
+        rescue_from W9ReviewDecision::Conflict do |error|
+          render json: { error: error.message, data: review_detail }, status: :conflict
+        end
+
+        rescue_from W9ReviewDecision::Invalid do |error|
+          render json: { error: error.message }, status: :unprocessable_entity
+        end
+
+        rescue_from ActiveRecord::RecordInvalid do |error|
+          render json: { error: error.record.errors.full_messages.to_sentence }, status: :unprocessable_entity
+        end
+
+        rescue_from W9EvidenceCopy::Unavailable, OfficialPdfOverlay::TemplateUnavailableError, KeyError,
+          R2StorageService::ConfigurationError do
+          render json: { error: "This Form W-9 copy is unavailable." }, status: :service_unavailable
+        end
+
+        def index
+          scope = reviews
+          status_filter = params[:status].to_s.strip
+          scope = case status_filter
+          when "applied_for_pending_tin" then scope.applied_for_follow_up
+          when "all" then scope
+          else scope.pending
+          end
+
+          rows = scope.recent_first.map { |review| W9ReviewDetails.new(review, actor: current_user).summary }
+          skip_default_audit_log!
+          render json: { data: rows }
+        end
+
+        def show
+          skip_default_audit_log!
+          render json: { data: review_detail }
+        end
+
+        def apply
+          W9ReviewDecision.new(review_request: @review, actor: current_user).apply!
+          skip_default_audit_log!
+          render json: { data: review_detail }
+        end
+
+        def invalid
+          W9ReviewDecision.new(review_request: @review, actor: current_user)
+            .reject!(reason: params[:reason], notes: params[:note])
+          skip_default_audit_log!
+          render json: { data: review_detail }
+        end
+
+        def masked_copy
+          bytes = W9EvidenceCopy.new(review_request: @review, actor: current_user).masked!
+          skip_default_audit_log!
+          send_w9(bytes, "masked")
+        end
+
+        def agency_copy
+          bytes = W9EvidenceCopy.new(review_request: @review, actor: current_user).agency!
+          skip_default_audit_log!
+          send_w9(bytes, "tax-agency")
+        end
+
+        private
+
+        def private_response!
+          response.headers["Cache-Control"] = "private, no-store"
+          response.headers["X-Content-Type-Options"] = "nosniff"
+        end
+
+        def require_digital_w9!
+          raise ModuleSwitch::Off, "Digital W-9 is not enabled for this company" unless ModuleSwitch.on?(current_company, W9Digital::KEY)
+        end
+
+        def reviews
+          EmployeeW9ReviewRequest.where(company_id: current_company_id)
+            .includes(:company, :employee, :reviewed_by, submission: :employee_account_link)
+        end
+
+        def set_review
+          @review = reviews.find_by(id: params[:id])
+          render json: { error: "W-9 review not found" }, status: :not_found unless @review
+        end
+
+        def review_detail
+          reloaded = reviews.find(@review.id)
+          W9ReviewDetails.new(reloaded, actor: current_user).detail
+        end
+
+        def send_w9(bytes, label)
+          send_data bytes, filename: "form-w9-#{label}.pdf", type: "application/pdf", disposition: "attachment"
+          private_response!
+        end
+      end
+    end
+  end
+end

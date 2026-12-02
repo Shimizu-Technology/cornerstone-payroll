@@ -36,6 +36,7 @@ const EmployeeList = lazy(() => import('@/pages/employees/EmployeeList').then((m
 const EmployeeContactDetails = lazy(() => import('@/pages/employees/EmployeeContactDetails').then((module) => ({ default: module.EmployeeContactDetails })));
 const StaffEmployeeContactDetails = lazy(() => import('@/pages/employees/StaffEmployeeContactDetails').then((module) => ({ default: module.StaffEmployeeContactDetails })));
 const W4ReviewsPage = lazy(() => import('@/pages/employees/W4ReviewsPage').then((module) => ({ default: module.W4ReviewsPage })));
+const W9ReviewsPage = lazy(() => import('@/pages/employees/W9ReviewsPage').then((module) => ({ default: module.W9ReviewsPage })));
 const W4ExemptRenewalsPage = lazy(() => import('@/pages/employees/W4ExemptRenewalsPage').then((module) => ({ default: module.W4ExemptRenewalsPage })));
 const EmployeeForm = lazy(() => import('@/pages/employees/EmployeeForm').then((module) => ({ default: module.EmployeeForm })));
 const EmployeeWorkspace = lazy(() => import('@/pages/employees/EmployeeWorkspace').then((module) => ({ default: module.EmployeeWorkspace })));
@@ -98,6 +99,7 @@ const HistoricalPayroll = lazy(() => import('@/pages/HistoricalPayroll').then((m
 const PayrollGoLive = lazy(() => import('@/pages/PayrollGoLive').then((module) => ({ default: module.PayrollGoLive })));
 const Login = lazy(() => import('@/pages/Login').then((module) => ({ default: module.Login })));
 const Invite = lazy(() => import('@/pages/Invite').then((module) => ({ default: module.Invite })));
+const PublicW9SignPage = lazy(() => import('@/pages/PublicW9SignPage').then((module) => ({ default: module.PublicW9SignPage })));
 const PublicHome = lazy(() => import('@/pages/PublicHome').then((module) => ({ default: module.PublicHome })));
 const PrivacyPolicy = lazy(() => import('@/pages/legal/PrivacyPolicy').then((module) => ({ default: module.PrivacyPolicy })));
 const TermsOfService = lazy(() => import('@/pages/legal/TermsOfService').then((module) => ({ default: module.TermsOfService })));
@@ -382,6 +384,7 @@ function AppRoutes() {
       <Route path="/" element={<PublicHome />} />
       <Route path="/login" element={<Login />} />
       <Route path="/invite" element={<Invite />} />
+      <Route path="/w9/:token" element={<PublicW9SignPage />} />
       <Route path="/privacy" element={<PrivacyPolicy />} />
       <Route path="/terms" element={<TermsOfService />} />
       <Route path="/callback" element={<CallbackRedirect />} />
@@ -441,6 +444,7 @@ function AppRoutes() {
           <Route path="employees" element={<EmployeeList />} />
           <Route path="employees/contact-details" element={isClient ? <EmployeeContactDetails /> : <StaffEmployeeContactDetails />} />
           <Route path="employees/w4-reviews/:reviewId?" element={<StaffOnlyRoute><CapabilityRoute capability="payroll_operations"><W4ReviewsPage /></CapabilityRoute></StaffOnlyRoute>} />
+          <Route path="employees/w9-reviews/:reviewId?" element={<StaffOnlyRoute><CapabilityRoute capability="payroll_operations"><W9ReviewsPage /></CapabilityRoute></StaffOnlyRoute>} />
           <Route path="employees/w4-exempt-renewals" element={<StaffOnlyRoute><CapabilityRoute capability="payroll_operations"><W4ExemptRenewalsPage /></CapabilityRoute></StaffOnlyRoute>} />
           <Route path="employees/new" element={<EmployeeForm />} />
           <Route path="employees/:id/edit" element={<EmployeeForm />} />

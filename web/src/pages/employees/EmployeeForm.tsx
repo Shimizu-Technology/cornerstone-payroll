@@ -19,6 +19,7 @@ import { EmployeeStatusTransitionDialog } from '@/components/employees/EmployeeS
 import { EmployeeWorkProfilePanel } from '@/components/employees/EmployeeWorkProfilePanel';
 import { EmployeeNotesPanel } from '@/components/employees/EmployeeNotesPanel';
 import { W4ScanFields } from '@/components/employees/W4ScanFields';
+import { ContractorW9Section } from '@/components/employees/ContractorW9Section';
 import { signedFormUploadsApi, validateSignedFormFileClientSide } from '@/services/signed-form-uploads';
 import { StaffPaperW4Section } from '@/components/employees/StaffPaperW4Section';
 import {
@@ -2471,6 +2472,15 @@ export function EmployeeForm() {
                   1099-NEC filing eligibility uses the configured threshold for the payment year and is reviewed at year-end.
                 </p>
               </div>
+              {isEditing && loadedEmployee && companyId && activeCompany?.w9_digital_enabled === true && (
+                <ContractorW9Section
+                  companyId={companyId}
+                  employeeId={loadedEmployee.id}
+                  audience={isClient ? 'client' : 'staff'}
+                  readOnly={isClient ? !canWriteClientEmployeeProfile(activeCompany) : !canWriteCompany(activeCompany)}
+                  defaultEmail={form.email || loadedEmployee.email}
+                />
+              )}
             </CardContent>
           </Card>
         )}

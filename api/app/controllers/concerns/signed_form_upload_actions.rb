@@ -149,7 +149,7 @@ module SignedFormUploadActions
         employee_id: @upload_employee.id,
         sha256: upload.sha256,
         audience: client_audience? ? "client" : "staff",
-        purpose: upload.form_kind == "i9" ? "i9_verification" : "w4_review"
+        purpose: upload.form_kind == "i9" ? "i9_verification" : "#{upload.form_kind}_review"
       }
     )
     skip_default_audit_log!
@@ -211,6 +211,7 @@ module SignedFormUploadActions
   def visible_form_kinds
     kinds = []
     kinds << "w4" if form_switch_open?("w4")
+    kinds << "w9" if form_switch_open?("w9")
     kinds << "i9" if !client_audience? && form_switch_open?("i9") && i9_access_allowed?
     kinds
   end

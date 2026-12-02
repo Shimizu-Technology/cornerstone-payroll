@@ -1,0 +1,133 @@
+# frozen_string_literal: true
+
+class W9ReviewDetails
+  CLASSIFICATION_LABELS = {
+    "individual_sole_proprietor" => "Individual / sole proprietor",
+    "c_corporation" => "C corporation",
+    "s_corporation" => "S corporation",
+    "partnership" => "Partnership",
+    "trust_estate" => "Trust / estate",
+    "llc" => "Limited liability company (LLC)",
+    "other" => "Other"
+  }.freeze
+
+  def initialize(review_request, actor:)
+    @review = review_request
+    @actor = actor
+    @submission = review_request.submission
+    @employee = review_request.employee
+  end
+
+  def summary
+    {
+      id: @review.id,
+      employee_id: @review.employee_id,
+      employee_name: @employee.display_name,
+      company_name: @review.company.name,
+      status: @review.status,
+      source: @submission.source,
+      form_revision: @submission.form_revision,
+      received_on: @submission.received_on.iso8601,
+      tin_type: @submission.tin_type,
+      masked_tin: @submission.masked_tin,
+      backup_withholding_item2_struck: @submission.backup_withholding_item2_struck?,
+      applied_for: @submission.applied_for?,
+      tin_follow_up_due_on: @review.tin_follow_up_due_on&.iso8601,
+      follow_up_overdue: @review.follow_up_overdue?,
+      flags: flags,
+      created_at: @review.created_at.iso8601
+    }
+  end
+
+  def detail
+    summary.merge(
+      can_review: @review.reviewable_by?(@actor),
+      can_download_agency_copy: can_download_agency_copy?,
+      signed_form_upload_id: @submission.signed_form_upload_id,
+      typed_name: @submission.typed_name,
+      signer_title: @submission.signer_title,
+      signed_at: @submission.signed_at&.utc&.iso8601,
+      auth_method: @submission.auth_method,
+      verified_at: @submission.verified_at&.utc&.iso8601,
+      payload_sha256: @submission.payload_sha256,
+      ceremony_digest: @submission.ceremony_digest,
+      access_events_count: Array(@submission.access_events).size,
+      reviewed_by_name: @review.reviewed_by&.name,
+      reviewed_at: @review.reviewed_at&.utc&.iso8601,
+      applied_at: @review.applied_at&.utc&.iso8601,
+      review_reason_code: @review.review_reason_code,
+      review_reason_label: W9Digital::INVALID_REASONS[@review.review_reason_code],
+      review_notes: @review.review_notes,
+      form: form_fields,
+      comparison: comparison_rows
+    )
+  end
+
+  private
+
+  def can_download_agency_copy?
+    return false if @submission.paper_upload?
+    return false unless Current.view_as_grant.nil?
+
+    @actor&.payroll_access_allowed? && @actor.can_access_company?(@review.company_id) &&
+      StaffRolePolicy.allowed?(@actor, :manage_client_configuration, company: @review.company)
+  end
+
+  def flags
+    items = []
+    items << "Backup withholding (Part II item 2 struck)" if @submission.backup_withholding_item2_struck?
+    if @submission.applied_for?
+      items << (@review.follow_up_overdue? ? "Applied For — 60-day TIN follow-up overdue" : "Applied For — TIN pending (60-day watch)")
+    end
+    items << "Paper W-9 scan" if @submission.paper_upload?
+    items << "Foreign partners / owners / beneficiaries (Line 3b)" if @submission.payload["line3b_foreign_partners"] == true
+    items << "W-9 already on file (will clear on Applied For)" if @submission.applied_for? && @employee.w9_on_file? && @review.pending?
+    items
+  end
+
+  def form_fields
+    return nil if @submission.paper_upload?
+
+    p = @submission.payload
+    {
+      line1_name: p["line1_name"],
+      line2_business_name: p["line2_business_name"],
+      line3a_tax_classification: p["line3a_tax_classification"],
+      line3a_tax_classification_label: CLASSIFICATION_LABELS[p["line3a_tax_classification"]] || p["line3a_tax_classification"],
+      line3a_llc_tax_code: p["line3a_llc_tax_code"],
+      line3a_other_description: p["line3a_other_description"],
+      line3b_foreign_partners: p["line3b_foreign_partners"] == true,
+      line4_exempt_payee_code: p["line4_exempt_payee_code"],
+      line4_fatca_exemption_code: p["line4_fatca_exemption_code"],
+      line5_address: p["line5_address"],
+      line6_city: p["line6_city"],
+      line6_state: p["line6_state"],
+      line6_zip: p["line6_zip"],
+      line7_account_numbers: p["line7_account_numbers"],
+      tin_type: p["tin_type"],
+      masked_tin: @submission.masked_tin,
+      backup_withholding_item2_struck: p["backup_withholding_item2_struck"] == true
+    }
+  end
+
+  def comparison_rows
+    return [
+      { label: "W-9 on file", before: @employee.w9_on_file? ? "Yes" : "No", after: "Yes (paper scan)" }
+    ] if @submission.paper_upload?
+
+    p = @submission.payload
+    current_tin = @employee.form_1099_tin
+    before_tin = current_tin ? W9TinFingerprint.mask_tin(current_tin[:type].downcase, current_tin[:digits].last(4)) : "None"
+    before_address = [ @employee.address_line1, @employee.city, @employee.state, @employee.zip ].compact_blank.join(", ").presence || "None"
+    after_address = [ p["line5_address"], p["line6_city"], p["line6_state"], p["line6_zip"] ].compact_blank.join(", ")
+    after_w9 = @submission.applied_for? ? "No (Applied For — pending TIN)" : "Yes"
+
+    [
+      { label: "Line 1 legal name", before: @employee.business_contractor? ? (@employee.business_name.presence || @employee.full_name) : @employee.full_name, after: p["line1_name"] },
+      { label: "Business / DBA name", before: @employee.business_name.presence || "None", after: p["line2_business_name"].presence || "None" },
+      { label: "Taxpayer ID (masked)", before: before_tin, after: @submission.masked_tin || "Applied For" },
+      { label: "Mailing address", before: before_address, after: after_address },
+      { label: "W-9 on file", before: @employee.w9_on_file? ? "Yes" : "No", after: after_w9 }
+    ]
+  end
+end

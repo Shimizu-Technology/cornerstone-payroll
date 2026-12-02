@@ -5,6 +5,7 @@ class EmployeeSignedFormUpload < ApplicationRecord
   FORM_KINDS = %w[w4 w9 i9].freeze
   FORM_SWITCH_KEYS = {
     "w4" => W4PaperEntryService::KEY,
+    "w9" => W9Digital::KEY,
     "i9" => HrComplianceTasks::I9_KEY
   }.freeze
   ALLOWED_CONTENT_TYPES = %w[

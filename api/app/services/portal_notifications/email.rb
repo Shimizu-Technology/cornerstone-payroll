@@ -29,6 +29,10 @@ module PortalNotifications
       "w4_status_changed" => [ "W-4 status updated", "Cornerstone reviewed a Form W-4. Open the portal for its status." ],
       "w4_applied" => [ "W-4 applied", "Your Form W-4 was applied. Open the portal for its effective date." ],
       "w4_invalid" => [ "W-4 could not be used", "Please sign a new W-4 or give your manager a signed paper W-4." ],
+      "w9_submitted" => [ "W-9 waiting for review", "A contractor Form W-9 is waiting for Cornerstone review." ],
+      "w9_status_changed" => [ "W-9 status updated", "A contractor Form W-9 status changed. Open the portal for details." ],
+      "w9_applied" => [ "Form W-9 on file", "Your Form W-9 was reviewed and placed on file." ],
+      "w9_invalid" => [ "Form W-9 could not be used", "Please submit a new Form W-9 or give the requester a signed paper Form W-9." ],
       "payroll_committed" => [ "Payroll committed", "Payroll is final. Pay statements post on pay date." ],
       "admin_override" => [ "Administrative change recorded", "Sign in to review your client workspace." ],
       "payroll_reopened" => [ "Payroll rolled back or reopened", "View the current payroll status in the portal." ],
@@ -190,6 +194,8 @@ module PortalNotifications
 
       return [ :w4_reviews, event.company_id ] if event.event_type.in?(%w[w4_submitted w4_review_due])
       return [ :w4_status, event.company_id ] if event.event_type == "w4_status_changed"
+      return [ :w9_reviews, event.company_id ] if event.event_type == "w9_submitted"
+      return [ :w9_status, event.company_id ] if event.event_type == "w9_status_changed"
       return :file_requests if FILE_REQUEST_EVENTS.include?(event.event_type)
       return [ :contact_confirmation, event.company_id ] if event.event_type == "employee_contact_confirmation_requested"
       if event.event_type.in?(%w[credential_expiry_reminder_staff credential_expiry_reminder_client])
@@ -307,6 +313,8 @@ module PortalNotifications
       when :changes then audience == "staff" ? "client-change-requests" : "change-requests"
       when :w4_reviews then "employees/w4-reviews"
       when :w4_status then "change-requests?request_id=#{event.subject_id}"
+      when :w9_reviews then "employees/w9-reviews"
+      when :w9_status then "employees"
       when :contact_changes then "change-requests?view=contact"
       when :credentials then "credentials"
       else audience == "staff" ? "client-documents" : "documents"

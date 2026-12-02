@@ -28,6 +28,14 @@ Rails.application.routes.draw do
         get "tenant_branding/manifest", to: "tenant_branding#manifest", format: false
         get "tenant_branding/manifest/:file", to: "tenant_branding#manifest", format: false,
             constraints: { file: /[a-z0-9-]+\.webmanifest/ }
+        scope "w9_invites/:token", controller: :w9_invites, format: false do
+          get "/", action: :show
+          post :send_otp
+          post :verify_otp
+          post :step, action: :record_step
+          post :preview
+          post :sign
+        end
       end
 
       namespace :finance do
@@ -103,6 +111,10 @@ Rails.application.routes.draw do
         resources :w4_uploads, only: [ :index ], format: false do
           get :download, on: :member
         end
+        resource :w9, only: [ :show ], controller: :w9, format: false do
+          post :preview
+          post :sign
+        end
         post :activation, to: "activations#create", format: false
         get :links, to: "account#links", format: false
         post "links/claim", to: "account#claim", format: false
@@ -141,6 +153,10 @@ Rails.application.routes.draw do
           end
           resources :signed_form_uploads, only: %i[index create], controller: :employee_signed_form_uploads do
             get :download, on: :member
+          end
+          resource :w9, only: :show, controller: :employee_w9 do
+            post :invites, action: :create_invite
+            post :paper_upload
           end
           resources :document_requirements, only: :index, controller: :employee_document_requirements
           resources :hr_tasks, only: [ :index, :update ], controller: :employee_hr_tasks
@@ -512,6 +528,14 @@ Rails.application.routes.draw do
             post :agency_copy
           end
         end
+        resources :w9_reviews, only: %i[index show] do
+          member do
+            post :apply
+            post :invalid
+            get :masked_copy
+            post :agency_copy
+          end
+        end
         resources :w4_exempt_renewals, only: :index, controller: :w4_exempt_renewals
 
         resources :employees, only: [ :index, :show, :create, :update, :destroy ] do
@@ -534,6 +558,10 @@ Rails.application.routes.draw do
           end
           resources :signed_form_uploads, only: %i[index create], controller: :employee_signed_form_uploads do
             get :download, on: :member
+          end
+          resource :w9, only: :show, controller: :employee_w9 do
+            post :invites, action: :create_invite
+            post :paper_upload
           end
           resources :work_profiles, only: [ :index, :create ], controller: :employee_work_profiles
           resources :tipped_occupations, only: %i[index create update destroy], controller: :employee_tipped_occupations

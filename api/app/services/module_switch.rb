@@ -11,6 +11,7 @@ module ModuleSwitch
     hr.final_pay_proof
     hr.w4_summary
     hr.w4_digital
+    hr.w9_digital
     hr.signed_form_uploads
     hr.pto_handoff
     payroll.remittance_estimates
@@ -35,7 +36,7 @@ module ModuleSwitch
 
   LABELS = KEYS.zip([
     "Staff checklists", "Client checklists", "Paper I-9 dates", "New-hire reporting", "Policies",
-    "Credentials", "Final-pay proof", "Paper W-4 summary", "Digital W-4", "Signed paper form uploads", "PTO handoff", "Remittance estimates",
+    "Credentials", "Final-pay proof", "Paper W-4 summary", "Digital W-4", "Digital W-9", "Signed paper form uploads", "PTO handoff", "Remittance estimates",
     "Remittance recording", "Tax deposit dates", "Client remittance view", "Remittance queue"
   ]).to_h.freeze
 
@@ -45,7 +46,7 @@ module ModuleSwitch
   # MfaPolicy::STEP_UP_MAX_AGE_MINUTES, with no first-factor fallback while
   # REQUIRE_MFA is off. Not an activation blocker: the admin can verify and
   # retry (CompanyModuleSwitchesController answers with Clerk's prompt).
-  SECOND_FACTOR_KEYS = %w[hr.w4_digital hr.signed_form_uploads].freeze
+  SECOND_FACTOR_KEYS = %w[hr.w4_digital hr.w9_digital hr.signed_form_uploads].freeze
 
   # Keys whose behaviour ships in a later update. They can be turned on, and
   # the status shows this note until the behaviour arrives.
@@ -55,6 +56,7 @@ module ModuleSwitch
     "hr.checklists.client_view" => { "staff_script" => "Staff checklist walkthrough passed for this client" },
     "hr.new_hire_report" => { "submitter" => "Who submits new-hire reports for this employer?" },
     "hr.w4_digital" => { "staff_script" => "Staff paper W-4 and exempt walkthrough passed for this client" },
+    "hr.w9_digital" => { "w9_walkthrough" => "Digital W-9 invite, paper upload, and review walkthrough passed for this client" },
     "hr.signed_form_uploads" => {
       "upload_walkthrough" => "Signed paper form upload, download, private-bucket and role-restriction walkthrough passed for this client",
       "r2_private_bucket" => "Production bucket has no r2.dev or custom-domain public access",

@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_12_02_160200) do
+ActiveRecord::Schema[8.1].define(version: 2026_12_02_180300) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "btree_gist"
   enable_extension "pg_catalog.plpgsql"
@@ -841,7 +841,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_02_160200) do
     t.index [ "turned_off_by_id" ], name: "index_company_module_switches_on_turned_off_by_id"
     t.index [ "turned_on_by_id" ], name: "index_company_module_switches_on_turned_on_by_id"
     t.check_constraint "jsonb_typeof(checks) = 'array'::text", name: "company_module_switches_checks_array"
-    t.check_constraint "key::text = ANY (ARRAY['hr.checklists'::character varying, 'hr.checklists.client_view'::character varying, 'hr.i9_dates'::character varying, 'hr.new_hire_report'::character varying, 'hr.policies'::character varying, 'hr.credentials'::character varying, 'hr.final_pay_proof'::character varying, 'hr.w4_summary'::character varying, 'hr.w4_digital'::character varying, 'hr.pto_handoff'::character varying, 'payroll.remittance_estimates'::character varying, 'payroll.remittance_recording'::character varying, 'payroll.remittance_tax_dates'::character varying, 'payroll.remittance_client_view'::character varying, 'payroll.remittance_queue'::character varying, 'hr.signed_form_uploads'::character varying]::text[])", name: "company_module_switches_key_check"
+    t.check_constraint "key::text = ANY (ARRAY['hr.checklists'::character varying, 'hr.checklists.client_view'::character varying, 'hr.i9_dates'::character varying, 'hr.new_hire_report'::character varying, 'hr.policies'::character varying, 'hr.credentials'::character varying, 'hr.final_pay_proof'::character varying, 'hr.w4_summary'::character varying, 'hr.w4_digital'::character varying, 'hr.pto_handoff'::character varying, 'payroll.remittance_estimates'::character varying, 'payroll.remittance_recording'::character varying, 'payroll.remittance_tax_dates'::character varying, 'payroll.remittance_client_view'::character varying, 'payroll.remittance_queue'::character varying, 'hr.signed_form_uploads'::character varying, 'hr.w9_digital'::character varying]::text[])", name: "company_module_switches_key_check"
     t.check_constraint "turned_off_at IS NULL AND turned_off_by_id IS NULL AND off_reason IS NULL OR turned_off_at IS NOT NULL AND turned_off_at >= turned_on_at AND turned_off_by_id IS NOT NULL AND off_reason IS NOT NULL AND btrim(off_reason) <> ''::text", name: "company_module_switches_close_fields"
   end
 
@@ -1927,6 +1927,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_02_160200) do
     t.index [ "company_id", "employee_i9_record_id", "sha256" ], name: "idx_signed_form_uploads_i9_unique_sha256", unique: true, where: "(employee_i9_record_id IS NOT NULL)"
     t.index [ "company_id", "employee_i9_record_id" ], name: "idx_signed_form_uploads_i9_record", where: "(employee_i9_record_id IS NOT NULL)"
     t.index [ "company_id", "employee_id", "form_kind", "created_at" ], name: "idx_signed_form_uploads_employee_form_created"
+    t.index [ "company_id", "employee_id", "sha256" ], name: "idx_signed_form_uploads_w9_unique_sha256", unique: true, where: "((form_kind)::text = 'w9'::text)"
     t.index [ "company_id", "employee_w4_election_id", "sha256" ], name: "idx_signed_form_uploads_w4_unique_sha256", unique: true, where: "(employee_w4_election_id IS NOT NULL)"
     t.index [ "company_id", "employee_w4_election_id" ], name: "idx_signed_form_uploads_w4_election", where: "(employee_w4_election_id IS NOT NULL)"
     t.index [ "employee_change_request_id", "sha256" ], name: "idx_signed_form_uploads_request_unique_sha256", unique: true, where: "(employee_change_request_id IS NOT NULL)"
@@ -1937,17 +1938,16 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_02_160200) do
     t.index [ "storage_key" ], name: "index_employee_signed_form_uploads_on_storage_key", unique: true
     t.index [ "uploaded_by_id" ], name: "index_employee_signed_form_uploads_on_uploaded_by_id"
     t.check_constraint "byte_size > 0 AND byte_size <= 10485760", name: "signed_form_uploads_byte_size_check"
-    t.check_constraint "content_type::text = ANY (ARRAY['application/pdf'::character varying, 'image/png'::character varying, 'image/jpeg'::character varying, 'image/webp'::character varying]::text[])", name: "signed_form_uploads_content_type_check"
+    t.check_constraint "content_type::text = ANY (ARRAY['application/pdf'::character varying::text, 'image/png'::character varying::text, 'image/jpeg'::character varying::text, 'image/webp'::character varying::text])", name: "signed_form_uploads_content_type_check"
     t.check_constraint "form_kind::text = 'w4'::text AND num_nonnulls(employee_w4_election_id, employee_change_request_id) = 1 AND employee_i9_record_id IS NULL OR form_kind::text = 'i9'::text AND employee_i9_record_id IS NOT NULL AND num_nonnulls(employee_w4_election_id, employee_change_request_id) = 0 OR form_kind::text = 'w9'::text AND num_nonnulls(employee_w4_election_id, employee_change_request_id, employee_i9_record_id) = 0", name: "signed_form_uploads_target_check"
-    t.check_constraint "form_kind::text = ANY (ARRAY['w4'::character varying, 'w9'::character varying, 'i9'::character varying]::text[])", name: "signed_form_uploads_form_kind_check"
+    t.check_constraint "form_kind::text = ANY (ARRAY['w4'::character varying::text, 'w9'::character varying::text, 'i9'::character varying::text])", name: "signed_form_uploads_form_kind_check"
     t.check_constraint "form_year IS NULL OR form_kind::text = 'w4'::text AND form_year >= 1987", name: "signed_form_uploads_form_year_check"
     t.check_constraint "notes IS NULL OR char_length(notes) <= 500", name: "signed_form_uploads_notes_length_check"
     t.check_constraint "replaces_upload_id IS NULL OR replaces_upload_id <> id", name: "signed_form_uploads_replaces_distinct_check"
-    t.check_constraint "scan_status::text = ANY (ARRAY['not_scanned'::character varying, 'pending'::character varying, 'clean'::character varying, 'infected'::character varying, 'error'::character varying]::text[])", name: "signed_form_uploads_scan_status_check"
+    t.check_constraint "scan_status::text = ANY (ARRAY['not_scanned'::character varying::text, 'pending'::character varying::text, 'clean'::character varying::text, 'infected'::character varying::text, 'error'::character varying::text])", name: "signed_form_uploads_scan_status_check"
     t.check_constraint "sha256::text ~ '^[0-9a-f]{64}$'::text", name: "signed_form_uploads_sha256_check"
     t.check_constraint "storage_key::text !~ '://'::text", name: "signed_form_uploads_storage_key_not_url_check"
   end
-
 
   create_table "employee_status_events", force: :cascade do |t|
     t.bigint "actor_id"
@@ -2142,6 +2142,111 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_02_160200) do
     t.check_constraint "jsonb_typeof(payload) = 'object'::text AND payload ?& ARRAY['ssn_last4'::text, 'ssn_fingerprint'::text, 'ssn_fingerprint_key_version'::text] AND COALESCE(payload ->> 'ssn_last4'::text, ''::text) ~ '^[0-9]{4}$'::text AND COALESCE(payload ->> 'ssn_fingerprint'::text, ''::text) ~ '^[0-9a-f]{64}$'::text AND COALESCE(payload ->> 'ssn_fingerprint_key_version'::text, ''::text) ~ '^[1-9][0-9]*$'::text AND NOT payload ?| ARRAY['ssn'::text, 'ssn_encrypted'::text, 'tin'::text, 'tin_encrypted'::text]", name: "w4_signature_masked_payload_check"
     t.check_constraint "pdf_storage_key::text !~ '://'::text", name: "w4_signature_pdf_key_check"
     t.check_constraint "ssn_matched_record", name: "w4_signature_ssn_matched_check"
+  end
+
+  create_table "employee_w9_invites", force: :cascade do |t|
+    t.bigint "company_id", null: false
+    t.bigint "employee_id", null: false
+    t.bigint "invited_by_id", null: false
+    t.string "recipient_email", null: false
+    t.datetime "email_binding_confirmed_at", null: false
+    t.bigint "email_binding_confirmed_by_id", null: false
+    t.string "token_digest", null: false
+    t.string "otp_digest"
+    t.datetime "otp_sent_at"
+    t.datetime "otp_expires_at"
+    t.integer "otp_attempts", default: 0, null: false
+    t.datetime "otp_verified_at"
+    t.string "otp_session_digest"
+    t.jsonb "access_events", default: [], null: false
+    t.string "status", default: "pending", null: false
+    t.datetime "expires_at", null: false
+    t.datetime "completed_at"
+    t.datetime "revoked_at"
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index [ "company_id", "employee_id", "created_at" ], name: "idx_w9_invites_employee_created"
+    t.index [ "email_binding_confirmed_by_id" ], name: "index_employee_w9_invites_on_email_binding_confirmed_by_id"
+    t.index [ "id", "company_id", "employee_id" ], name: "idx_w9_invites_same_worker_key", unique: true
+    t.index [ "id", "company_id" ], name: "idx_w9_invites_tenant_key", unique: true
+    t.index [ "invited_by_id" ], name: "index_employee_w9_invites_on_invited_by_id"
+    t.index [ "otp_session_digest" ], name: "index_employee_w9_invites_on_otp_session_digest", unique: true, where: "(otp_session_digest IS NOT NULL)"
+    t.index [ "token_digest" ], name: "index_employee_w9_invites_on_token_digest", unique: true
+    t.check_constraint "jsonb_typeof(access_events) = 'array'::text", name: "w9_invites_access_events_check"
+    t.check_constraint "otp_attempts >= 0 AND otp_attempts <= 5", name: "w9_invites_otp_attempts_check"
+    t.check_constraint "otp_digest IS NULL OR otp_digest::text ~ '^[0-9a-f]{64}$'::text", name: "w9_invites_otp_digest_check"
+    t.check_constraint "otp_session_digest IS NULL OR otp_session_digest::text ~ '^[0-9a-f]{64}$'::text", name: "w9_invites_session_digest_check"
+    t.check_constraint "status::text = ANY (ARRAY['pending'::character varying, 'completed'::character varying, 'revoked'::character varying, 'expired'::character varying]::text[])", name: "w9_invites_status_check"
+    t.check_constraint "token_digest::text ~ '^[0-9a-f]{64}$'::text", name: "w9_invites_token_digest_check"
+  end
+
+  create_table "employee_w9_review_requests", force: :cascade do |t|
+    t.bigint "company_id", null: false
+    t.bigint "employee_id", null: false
+    t.bigint "employee_w9_submission_id", null: false
+    t.string "status", default: "pending", null: false
+    t.bigint "reviewed_by_id"
+    t.datetime "reviewed_at"
+    t.string "review_reason_code"
+    t.text "review_notes"
+    t.datetime "applied_at"
+    t.date "tin_follow_up_due_on"
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index [ "company_id", "status", "created_at" ], name: "idx_w9_review_requests_company_status"
+    t.index [ "employee_id" ], name: "idx_w9_review_requests_one_pending", unique: true, where: "((status)::text = 'pending'::text)"
+    t.index [ "employee_w9_submission_id" ], name: "idx_w9_review_requests_once_per_submission", unique: true
+    t.index [ "id", "company_id" ], name: "idx_w9_review_requests_tenant_key", unique: true
+    t.index [ "reviewed_by_id" ], name: "index_employee_w9_review_requests_on_reviewed_by_id"
+    t.check_constraint "review_notes IS NULL OR char_length(review_notes) <= 500", name: "w9_review_requests_notes_length_check"
+    t.check_constraint "review_reason_code IS NULL OR (review_reason_code::text = ANY (ARRAY['tin_mismatch'::character varying, 'incomplete_or_illegible'::character varying, 'foreign_payee_w8_required'::character varying, 'identity_doubt'::character varying, 'payee_says_false'::character varying, 'other'::character varying]::text[]))", name: "w9_review_requests_reason_check"
+    t.check_constraint "status::text = ANY (ARRAY['pending'::character varying, 'applied'::character varying, 'applied_for_pending_tin'::character varying, 'rejected'::character varying, 'superseded'::character varying]::text[])", name: "w9_review_requests_status_check"
+  end
+
+  create_table "employee_w9_submissions", force: :cascade do |t|
+    t.bigint "company_id", null: false
+    t.bigint "employee_id", null: false
+    t.string "source", null: false
+    t.string "form_revision", default: "2024-03", null: false
+    t.bigint "signed_form_upload_id"
+    t.string "upload_form_kind"
+    t.bigint "ceremony_version_id"
+    t.string "ceremony_digest"
+    t.bigint "invite_id"
+    t.bigint "employee_account_link_id"
+    t.jsonb "payload", null: false
+    t.string "payload_sha256", null: false
+    t.text "tin_encrypted"
+    t.string "typed_name"
+    t.string "signer_title"
+    t.datetime "signed_at"
+    t.date "received_on", null: false
+    t.inet "ip_address"
+    t.text "user_agent"
+    t.string "session_ref_sha256"
+    t.string "auth_method"
+    t.datetime "verified_at"
+    t.jsonb "access_events", default: [], null: false
+    t.string "pdf_storage_key"
+    t.string "pdf_sha256"
+    t.string "renderer_version"
+    t.datetime "created_at", null: false
+    t.index [ "company_id", "employee_id", "created_at" ], name: "idx_w9_submissions_employee_created"
+    t.index [ "id", "company_id", "employee_id" ], name: "idx_w9_submissions_same_worker_key", unique: true
+    t.index [ "id", "company_id" ], name: "idx_w9_submissions_tenant_key", unique: true
+    t.index [ "invite_id" ], name: "idx_w9_submissions_once_per_invite", unique: true, where: "(invite_id IS NOT NULL)"
+    t.index [ "pdf_storage_key" ], name: "index_employee_w9_submissions_on_pdf_storage_key", unique: true, where: "(pdf_storage_key IS NOT NULL)"
+    t.index [ "signed_form_upload_id" ], name: "idx_w9_submissions_once_per_upload", unique: true, where: "(signed_form_upload_id IS NOT NULL)"
+    t.check_constraint "auth_method IS NULL OR (auth_method::text = ANY (ARRAY['invite_email_otp'::character varying, 'portal_step_up'::character varying]::text[]))", name: "w9_submissions_auth_method_check"
+    t.check_constraint "jsonb_typeof(access_events) = 'array'::text", name: "w9_submissions_access_events_check"
+    t.check_constraint "jsonb_typeof(payload) = 'object'::text AND NOT payload ?| ARRAY['ssn'::text, 'ssn_encrypted'::text, 'ein'::text, 'itin'::text, 'tin'::text, 'tin_encrypted'::text, 'raw_tin'::text]", name: "w9_submissions_masked_payload_check"
+    t.check_constraint "payload_sha256::text ~ '^[0-9a-f]{64}$'::text", name: "w9_submissions_payload_sha256_check"
+    t.check_constraint "pdf_sha256 IS NULL OR pdf_sha256::text ~ '^[0-9a-f]{64}$'::text", name: "w9_submissions_pdf_sha256_check"
+    t.check_constraint "pdf_storage_key IS NULL OR pdf_storage_key::text !~ '://'::text", name: "w9_submissions_pdf_key_check"
+    t.check_constraint "session_ref_sha256 IS NULL OR session_ref_sha256::text ~ '^[0-9a-f]{64}$'::text", name: "w9_submissions_session_ref_check"
+    t.check_constraint "signed_form_upload_id IS NULL AND upload_form_kind IS NULL OR signed_form_upload_id IS NOT NULL AND upload_form_kind::text = 'w9'::text", name: "w9_submissions_upload_kind_check"
+    t.check_constraint "source::text = 'paper_upload'::text AND signed_form_upload_id IS NOT NULL AND upload_form_kind::text = 'w9'::text AND ceremony_version_id IS NULL AND ceremony_digest IS NULL AND invite_id IS NULL AND employee_account_link_id IS NULL AND tin_encrypted IS NULL AND pdf_storage_key IS NULL AND pdf_sha256 IS NULL OR source::text = 'contractor_esigned'::text AND signed_form_upload_id IS NULL AND upload_form_kind IS NULL AND ceremony_version_id IS NOT NULL AND ceremony_digest IS NOT NULL AND num_nonnulls(invite_id, employee_account_link_id) = 1 AND typed_name IS NOT NULL AND signed_at IS NOT NULL AND ip_address IS NOT NULL AND user_agent IS NOT NULL AND session_ref_sha256 IS NOT NULL AND auth_method IS NOT NULL AND verified_at IS NOT NULL AND verified_at <= signed_at AND pdf_storage_key IS NOT NULL AND pdf_sha256 IS NOT NULL AND renderer_version IS NOT NULL AND ((payload ->> 'tin_type'::text) = ANY (ARRAY['ssn'::text, 'ein'::text, 'itin'::text, 'applied_for'::text])) AND ((payload ->> 'tin_type'::text) = 'applied_for'::text AND tin_encrypted IS NULL AND (payload ->> 'tin_last4'::text) IS NULL AND (payload ->> 'tin_fingerprint'::text) IS NULL OR ((payload ->> 'tin_type'::text) = ANY (ARRAY['ssn'::text, 'ein'::text, 'itin'::text])) AND tin_encrypted IS NOT NULL AND length(btrim(tin_encrypted)) > 0 AND COALESCE(payload ->> 'tin_last4'::text, ''::text) ~ '^[0-9]{4}$'::text AND COALESCE(payload ->> 'tin_fingerprint'::text, ''::text) ~ '^[0-9a-f]{64}$'::text AND COALESCE(payload ->> 'tin_fingerprint_key_version'::text, ''::text) ~ '^[1-9][0-9]*$'::text)", name: "w9_submissions_source_fields_check"
+    t.check_constraint "source::text = ANY (ARRAY['contractor_esigned'::character varying, 'paper_upload'::character varying]::text[])", name: "w9_submissions_source_check"
   end
 
   create_table "employee_wage_rate_versions", force: :cascade do |t|
@@ -5976,6 +6081,25 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_02_160200) do
     t.check_constraint "status::text = 'draft'::text AND approved_at IS NULL AND approval_reference IS NULL OR status::text = 'approved'::text AND approved_at IS NOT NULL AND length(btrim(approval_reference::text)) > 0 AND approval_reference IS NOT NULL", name: "w4_ceremony_approval_check"
   end
 
+  create_table "w9_ceremony_versions", force: :cascade do |t|
+    t.string "version", null: false
+    t.string "form_revision", default: "2024-03", null: false
+    t.text "certification_text", null: false
+    t.text "program_notice", null: false
+    t.string "digest", null: false
+    t.string "status", default: "draft", null: false
+    t.datetime "approved_at"
+    t.string "approval_reference"
+    t.datetime "drt_confirmed_at"
+    t.string "drt_confirmation_reference"
+    t.datetime "created_at", null: false
+    t.index [ "id", "digest" ], name: "index_w9_ceremony_versions_on_id_and_digest", unique: true
+    t.index [ "version" ], name: "index_w9_ceremony_versions_on_version", unique: true
+    t.check_constraint "digest::text ~ '^[0-9a-f]{64}$'::text", name: "w9_ceremony_digest_check"
+    t.check_constraint "drt_confirmed_at IS NULL AND drt_confirmation_reference IS NULL OR drt_confirmed_at IS NOT NULL AND drt_confirmation_reference IS NOT NULL AND length(btrim(drt_confirmation_reference::text)) > 0", name: "w9_ceremony_drt_check"
+    t.check_constraint "status::text = 'draft'::text AND approved_at IS NULL AND approval_reference IS NULL OR status::text = 'approved'::text AND approved_at IS NOT NULL AND approval_reference IS NOT NULL AND length(btrim(approval_reference::text)) > 0", name: "w9_ceremony_approval_check"
+  end
+
   create_table "wage_delivery_attestations", force: :cascade do |t|
     t.bigint "company_id", null: false
     t.bigint "pay_period_id", null: false
@@ -6420,6 +6544,20 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_02_160200) do
   add_foreign_key "employee_w4_signatures", "employees", column: [ "employee_id", "company_id" ], primary_key: [ "id", "company_id" ], on_delete: :restrict
   add_foreign_key "employee_w4_signatures", "users", on_delete: :restrict
   add_foreign_key "employee_w4_signatures", "w4_ceremony_versions", column: [ "ceremony_version_id", "company_id", "ceremony_digest" ], primary_key: [ "id", "company_id", "digest" ], on_delete: :restrict
+  add_foreign_key "employee_w9_invites", "companies", on_delete: :restrict
+  add_foreign_key "employee_w9_invites", "employees", column: [ "employee_id", "company_id" ], primary_key: [ "id", "company_id" ], name: "fk_w9_invites_employee", on_delete: :restrict
+  add_foreign_key "employee_w9_invites", "users", column: "email_binding_confirmed_by_id", on_delete: :restrict
+  add_foreign_key "employee_w9_invites", "users", column: "invited_by_id", on_delete: :restrict
+  add_foreign_key "employee_w9_review_requests", "companies", on_delete: :restrict
+  add_foreign_key "employee_w9_review_requests", "employee_w9_submissions", column: [ "employee_w9_submission_id", "company_id", "employee_id" ], primary_key: [ "id", "company_id", "employee_id" ], name: "fk_w9_review_requests_submission", on_delete: :restrict
+  add_foreign_key "employee_w9_review_requests", "employees", column: [ "employee_id", "company_id" ], primary_key: [ "id", "company_id" ], name: "fk_w9_review_requests_employee", on_delete: :restrict
+  add_foreign_key "employee_w9_review_requests", "users", column: "reviewed_by_id", on_delete: :restrict
+  add_foreign_key "employee_w9_submissions", "companies", on_delete: :restrict
+  add_foreign_key "employee_w9_submissions", "employee_account_links", column: [ "employee_account_link_id", "employee_id", "company_id" ], primary_key: [ "id", "employee_id", "company_id" ], name: "fk_w9_submissions_employee_account_link", on_delete: :restrict
+  add_foreign_key "employee_w9_submissions", "employee_signed_form_uploads", column: [ "signed_form_upload_id", "company_id", "employee_id", "upload_form_kind" ], primary_key: [ "id", "company_id", "employee_id", "form_kind" ], name: "fk_w9_submissions_signed_form_upload", on_delete: :restrict
+  add_foreign_key "employee_w9_submissions", "employee_w9_invites", column: [ "invite_id", "company_id", "employee_id" ], primary_key: [ "id", "company_id", "employee_id" ], name: "fk_w9_submissions_invite", on_delete: :restrict
+  add_foreign_key "employee_w9_submissions", "employees", column: [ "employee_id", "company_id" ], primary_key: [ "id", "company_id" ], name: "fk_w9_submissions_employee", on_delete: :restrict
+  add_foreign_key "employee_w9_submissions", "w9_ceremony_versions", column: [ "ceremony_version_id", "ceremony_digest" ], primary_key: [ "id", "digest" ], name: "fk_w9_submissions_ceremony_version", on_delete: :restrict
   add_foreign_key "employee_wage_rate_versions", "companies", on_delete: :restrict
   add_foreign_key "employee_wage_rate_versions", "employee_wage_rates", column: [ "employee_wage_rate_id", "employee_id" ], primary_key: [ "id", "employee_id" ], name: "fk_wage_rate_versions_rate_employee", on_delete: :restrict
   add_foreign_key "employee_wage_rate_versions", "employees", column: [ "employee_id", "company_id" ], primary_key: [ "id", "company_id" ], name: "fk_wage_rate_versions_employee_company", on_delete: :restrict

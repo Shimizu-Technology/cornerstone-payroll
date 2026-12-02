@@ -36,6 +36,10 @@ export function w4ReviewsPath(companyId: number, reviewId?: number): string {
   return `${employeesPath(companyId)}/w4-reviews${reviewId ? `/${reviewId}` : ''}`;
 }
 
+export function w9ReviewsPath(companyId: number, reviewId?: number): string {
+  return `${employeesPath(companyId)}/w9-reviews${reviewId ? `/${reviewId}` : ''}`;
+}
+
 export function w4ExemptRenewalsPath(companyId: number, query = ''): string {
   return `${employeesPath(companyId)}/w4-exempt-renewals${normalizeQuery(query)}`;
 }

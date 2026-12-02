@@ -4,5 +4,7 @@ const PUBLIC_PATHS = new Set(['/', '/login', '/invite', '/privacy', '/terms']);
 
 export function isPublicPath(pathname: string): boolean {
   // React Router also matches "/privacy/", so ignore a trailing slash.
-  return PUBLIC_PATHS.has(pathname.length > 1 ? pathname.replace(/\/+$/, '') : pathname);
+  const normalized = pathname.length > 1 ? pathname.replace(/\/+$/, '') : pathname;
+  if (normalized.startsWith('/w9/')) return true;
+  return PUBLIC_PATHS.has(normalized);
 }

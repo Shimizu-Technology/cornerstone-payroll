@@ -127,7 +127,7 @@ class SignedFormUploadService
             content_type: upload.content_type,
             byte_size: upload.byte_size,
             sha256: upload.sha256,
-            purpose: upload.form_kind == "i9" ? "i9_verification" : "w4_record"
+            purpose: upload.form_kind == "i9" ? "i9_verification" : "#{upload.form_kind}_record"
           }.compact
         )
       end
@@ -165,8 +165,8 @@ class SignedFormUploadService
     unless EmployeeSignedFormUpload::FORM_KINDS.include?(@form_kind)
       raise Error.new("Unsupported form kind", field: :form_kind)
     end
-    if @form_kind == "w9" || form_switch_key.nil?
-      raise ModuleSwitch::Off, "Digital W-9 is not enabled for this company"
+    if form_switch_key.nil?
+      raise ModuleSwitch::Off, "This form module is not enabled for this company"
     end
     unless ModuleSwitch.on?(@company, EmployeeSignedFormUpload::SWITCH_KEY)
       raise ModuleSwitch::Off, "Signed paper form uploads are not enabled for this company"
@@ -301,6 +301,15 @@ class SignedFormUploadService
       end
 
       [ nil, record ]
+    when "w9"
+      unless @employee.contractor?
+        raise Error.new("Paper W-9 uploads apply only to 1099 contractors.", field: :employee_id)
+      end
+      if @employee_w4_election_id || @employee_change_request_id || @employee_i9_record_id
+        raise Error.new("Paper W-9 uploads cannot reference W-4 or I-9 records.", field: :form_kind)
+      end
+
+      [ nil, nil ]
     else
       raise Error.new("Unsupported form kind", field: :form_kind)
     end
@@ -336,6 +345,8 @@ class SignedFormUploadService
       scope.where(employee_change_request_id: w4_request.id).exists?
     elsif i9_record
       scope.where(employee_i9_record_id: i9_record.id).exists?
+    elsif @form_kind == "w9"
+      scope.where(form_kind: "w9").exists?
     else
       false
     end

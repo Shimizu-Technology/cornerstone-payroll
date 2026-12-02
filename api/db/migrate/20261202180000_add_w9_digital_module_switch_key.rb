@@ -1,0 +1,35 @@
+# frozen_string_literal: true
+
+# W9-1: allows the hr.w9_digital module key (Digital W-9, default off per
+# client). The check constraint is added NOT VALID under a bounded lock timeout
+# and validated in the companion migration. Rolling back fails while any
+# hr.w9_digital history exists, because module activation history is retained.
+class AddW9DigitalModuleSwitchKey < ActiveRecord::Migration[8.1]
+  CONSTRAINT = "company_module_switches_key_check"
+  PREVIOUS_KEYS = %w[
+    hr.checklists hr.checklists.client_view hr.i9_dates hr.new_hire_report hr.policies hr.credentials
+    hr.final_pay_proof hr.w4_summary hr.w4_digital hr.pto_handoff payroll.remittance_estimates
+    payroll.remittance_recording payroll.remittance_tax_dates payroll.remittance_client_view
+    payroll.remittance_queue hr.signed_form_uploads
+  ].freeze
+  KEYS = (PREVIOUS_KEYS + %w[hr.w9_digital]).freeze
+
+  def up
+    replace_key_check(KEYS, validate: false)
+  end
+
+  def down
+    replace_key_check(PREVIOUS_KEYS, validate: true)
+  end
+
+  private
+
+  def replace_key_check(keys, validate:)
+    execute "SET LOCAL lock_timeout = '5s'"
+    remove_check_constraint :company_module_switches, name: CONSTRAINT
+    add_check_constraint :company_module_switches,
+      "key IN (#{keys.map { |key| connection.quote(key) }.join(', ')})",
+      name: CONSTRAINT,
+      validate: validate
+  end
+end

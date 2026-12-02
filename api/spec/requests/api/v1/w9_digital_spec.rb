@@ -1,0 +1,253 @@
+# frozen_string_literal: true
+
+require "rails_helper"
+require "pdf/reader"
+
+RSpec.describe "Digital W-9 API endpoints", type: :request do
+  include W9SpecHelpers
+  include EmployeeLinkHelpers
+
+  let(:company) { create(:company) }
+  let(:admin) { create(:user, role: :org_admin, company: company, organization: company.organization, clerk_id: "clerk_w9_admin") }
+  let(:accountant) { create(:user, role: :accountant, company: company, organization: company.organization, clerk_id: "clerk_w9_accountant") }
+  let(:client_manager) { create(:user, :with_client_assignment, role: :client, client_access_level: "manager", company: company, organization: company.organization, clerk_id: "clerk_w9_mgr") }
+  let(:client_viewer) { create(:user, :with_client_assignment, role: :client, client_access_level: "viewer", company: company, organization: company.organization, clerk_id: "clerk_w9_viewer") }
+  let(:contractor) do
+    create(:employee, company: company, employment_type: "contractor", contractor_type: "individual",
+      first_name: "Casey", last_name: "Synthetic", email: "casey@example.test",
+      ssn_encrypted: W9SpecHelpers::SYNTHETIC_SSN, w9_on_file: false)
+  end
+
+  before { stub_w9_fingerprint_key! }
+
+  def auth_headers(user)
+    bearer(user.clerk_id, fva: [ 0, 0 ], two_factor_enabled: true).merge("X-Company-Id" => company.id.to_s)
+  end
+
+  it "returns 404 module_switched_off when hr.w9_digital is off" do
+    get "/api/v1/admin/w9_reviews", headers: auth_headers(admin)
+    expect(response).to have_http_status(:not_found)
+    expect(response.parsed_body["code"]).to eq("module_switched_off")
+  end
+
+  it "blocks real-company e-sign invites while ceremony is draft, and runs full invite-OTP-sign-review flow once approved" do
+    TenantScope.with_company(company.id) { enable_w9_digital!(company, admin) }
+
+    # Draft ceremony blocks real company invite with 503.
+    post "/api/v1/admin/employees/#{contractor.id}/w9/invites",
+      params: { recipient_email: contractor.email, email_binding_confirmed: true },
+      headers: auth_headers(admin), as: :json
+    expect(response).to have_http_status(:service_unavailable)
+    expect(response.parsed_body["code"]).to eq("w9_ceremony_not_approved")
+
+    # Approve ceremony + DRT confirmation.
+    ceremony = create_approved_w9_ceremony!
+
+    # Out-of-band email binding confirmation is required.
+    post "/api/v1/admin/employees/#{contractor.id}/w9/invites",
+      params: { recipient_email: contractor.email, email_binding_confirmed: false },
+      headers: auth_headers(admin), as: :json
+    expect(response).to have_http_status(:unprocessable_content)
+
+    # Client viewer is forbidden from inviting.
+    post "/api/v1/client/employees/#{contractor.id}/w9/invites",
+      params: { recipient_email: contractor.email, email_binding_confirmed: true },
+      headers: auth_headers(client_viewer), as: :json
+    expect(response).to have_http_status(:forbidden)
+
+    # Client manager creates invite.
+    raw_token = nil
+    allow(W9Notifications::InviteEmail).to receive(:deliver_invite) do |token:, **|
+      raw_token = token
+      :captured
+    end
+    post "/api/v1/client/employees/#{contractor.id}/w9/invites",
+      params: { recipient_email: contractor.email, email_binding_confirmed: true },
+      headers: auth_headers(client_manager), as: :json
+    expect(response).to have_http_status(:created)
+    expect(raw_token).to be_present
+
+    # Contractor opens invite link.
+    get "/api/v1/public/w9_invites/#{raw_token}"
+    expect(response).to have_http_status(:ok)
+    expect(response.headers["Cache-Control"]).to include("no-store")
+    expect(response.parsed_body.dig("data", "company_name")).to eq(company.name)
+
+    # Send OTP and capture 6-digit code.
+    otp_code = nil
+    allow(W9Notifications::InviteEmail).to receive(:deliver_otp) do |code:, **|
+      otp_code = code
+      :captured
+    end
+    post "/api/v1/public/w9_invites/#{raw_token}/send_otp"
+    expect(response).to have_http_status(:ok)
+    expect(otp_code).to match(/\A\d{6}\z/)
+
+    # Wrong OTP fails with 422.
+    post "/api/v1/public/w9_invites/#{raw_token}/verify_otp", params: { code: "000000" }, as: :json
+    expect(response).to have_http_status(:unprocessable_content)
+
+    # Valid OTP returns session token.
+    post "/api/v1/public/w9_invites/#{raw_token}/verify_otp", params: { code: otp_code }, as: :json
+    expect(response).to have_http_status(:ok)
+    session_token = response.parsed_body.dig("data", "session_token")
+    expect(session_token).to be_present
+    session_headers = { "X-W9-Session-Token" => session_token }
+
+    # Foreign payee redirect returns 422 with W-8 / 8233 guidance.
+    post "/api/v1/public/w9_invites/#{raw_token}/preview",
+      params: { w9: synthetic_w9_entries("us_person_certified" => false) },
+      headers: session_headers, as: :json
+    expect(response).to have_http_status(:unprocessable_content)
+    expect(response.parsed_body["code"]).to eq("foreign_payee_w8_required")
+
+    # Preview returns canonical masked payload and SHA-256 (no full TIN).
+    entries = synthetic_w9_entries("tin_type" => "itin", "tin" => W9SpecHelpers::SYNTHETIC_ITIN, "backup_withholding_item2_struck" => true)
+    post "/api/v1/public/w9_invites/#{raw_token}/preview", params: { w9: entries }, headers: session_headers, as: :json
+    expect(response).to have_http_status(:ok)
+    expect(response.body).not_to include(W9SpecHelpers::SYNTHETIC_ITIN)
+    payload_sha256 = response.parsed_body.dig("data", "payload_sha256")
+
+    # Tampered payload SHA-256 is rejected with 409.
+    post "/api/v1/public/w9_invites/#{raw_token}/sign",
+      params: { w9: entries, payload_sha256: "f" * 64, typed_name: "Casey Synthetic", ceremony_version_id: ceremony.id },
+      headers: session_headers, as: :json
+    expect(response).to have_http_status(:conflict)
+
+    # Valid sign creates submission & pending review request, and consumes invite.
+    post "/api/v1/public/w9_invites/#{raw_token}/sign",
+      params: { w9: entries, payload_sha256: payload_sha256, typed_name: "Casey Synthetic", ceremony_version_id: ceremony.id },
+      headers: session_headers, as: :json
+    expect(response).to have_http_status(:created)
+    expect(response.body).not_to include(W9SpecHelpers::SYNTHETIC_ITIN)
+
+    # Reusing completed invite returns 410 Gone.
+    get "/api/v1/public/w9_invites/#{raw_token}"
+    expect(response).to have_http_status(:gone)
+
+    # Staff review queue lists it with backup withholding flag.
+    get "/api/v1/admin/w9_reviews", headers: auth_headers(admin)
+    expect(response).to have_http_status(:ok)
+    review_id = response.parsed_body.dig("data", 0, "id")
+    expect(response.parsed_body.dig("data", 0, "backup_withholding_item2_struck")).to be(true)
+
+    # Accountant cannot apply or download agency copy.
+    post "/api/v1/admin/w9_reviews/#{review_id}/apply", headers: auth_headers(accountant)
+    expect(response).to have_http_status(:forbidden)
+    post "/api/v1/admin/w9_reviews/#{review_id}/agency_copy", headers: auth_headers(accountant)
+    expect(response).to have_http_status(:forbidden)
+
+    # Admin applies and downloads agency copy containing full original ITIN.
+    post "/api/v1/admin/w9_reviews/#{review_id}/apply", headers: auth_headers(admin)
+    expect(response).to have_http_status(:ok)
+    expect(response.parsed_body.dig("data", "status")).to eq("applied")
+
+    post "/api/v1/admin/w9_reviews/#{review_id}/agency_copy", headers: auth_headers(admin)
+    expect(response).to have_http_status(:ok)
+    expect(response.headers["Cache-Control"]).to include("no-store")
+    text = PDF::Reader.new(StringIO.new(response.body)).pages.first.text
+    expect(text).to include("900", "70", "3030")
+  end
+
+  it "locks out OTP after 5 failed verification attempts" do
+    TenantScope.with_company(company.id) { enable_w9_digital!(company, admin) }
+    create_approved_w9_ceremony!
+    raw_token = nil
+    allow(W9Notifications::InviteEmail).to receive(:deliver_invite) { |token:, **| raw_token = token; :captured }
+    allow(W9Notifications::InviteEmail).to receive(:deliver_otp).and_return(:captured)
+
+    post "/api/v1/admin/employees/#{contractor.id}/w9/invites",
+      params: { recipient_email: contractor.email, email_binding_confirmed: true },
+      headers: auth_headers(admin), as: :json
+    post "/api/v1/public/w9_invites/#{raw_token}/send_otp"
+
+    4.times do
+      post "/api/v1/public/w9_invites/#{raw_token}/verify_otp", params: { code: "111111" }, as: :json
+      expect(response).to have_http_status(:unprocessable_content)
+    end
+    post "/api/v1/public/w9_invites/#{raw_token}/verify_otp", params: { code: "111111" }, as: :json
+    expect(response).to have_http_status(:too_many_requests)
+    expect(response.parsed_body["code"]).to eq("otp_locked")
+  end
+
+  it "supports paper W-9 upload behind hr.w9_digital + hr.signed_form_uploads and staff invalidation" do
+    TenantScope.with_company(company.id) do
+      enable_w9_digital!(company, admin)
+      enable_signed_form_uploads!(company, admin)
+    end
+
+    # Client viewer cannot upload paper W-9.
+    post "/api/v1/client/employees/#{contractor.id}/w9/paper_upload",
+      params: { file: synthetic_pdf_upload, received_on: Date.current.iso8601, legibility_confirmed: true },
+      headers: auth_headers(client_viewer)
+    expect(response).to have_http_status(:forbidden)
+
+    # Client manager uploads paper W-9 without counsel approval.
+    post "/api/v1/client/employees/#{contractor.id}/w9/paper_upload",
+      params: { file: synthetic_pdf_upload, received_on: Date.current.iso8601, legibility_confirmed: true },
+      headers: auth_headers(client_manager)
+    expect(response).to have_http_status(:created)
+    upload_id = response.parsed_body.dig("data", "upload_id")
+    review_id = response.parsed_body.dig("data", "review_request_id")
+
+    # Client viewer sees metadata but gets 403 on raw download.
+    get "/api/v1/client/employees/#{contractor.id}/signed_form_uploads/#{upload_id}/download",
+      headers: auth_headers(client_viewer)
+    expect(response).to have_http_status(:forbidden)
+
+    # Admin can mark invalid with reason code and note (rejecting SSN patterns in note).
+    post "/api/v1/admin/w9_reviews/#{review_id}/invalid",
+      params: { reason: "other", note: "Contains 123-45-6789" },
+      headers: auth_headers(admin), as: :json
+    expect(response).to have_http_status(:unprocessable_content)
+
+    post "/api/v1/admin/w9_reviews/#{review_id}/invalid",
+      params: { reason: "incomplete_or_illegible", note: "Signature line is cut off" },
+      headers: auth_headers(admin), as: :json
+    expect(response).to have_http_status(:ok)
+    expect(response.parsed_body.dig("data", "status")).to eq("rejected")
+  end
+
+  it "lets an authenticated portal contractor sign Form W-9 with step-up verification" do
+    TenantScope.with_company(company.id) do
+      enable_w9_digital!(company, admin)
+      company.client_operating_profiles.create!(
+        effective_on: PayrollBusinessClock.today, version: 1, offering: "payroll_service", hours_source: "manual",
+        employee_portal_enabled: true,
+        options: { "subdomain_enabled" => false, "employee_portal" => { "features" => { "tax_forms" => true } } }
+      )
+      activate_employee_app!(company)
+    end
+    ceremony = create_approved_w9_ceremony!
+    portal_user = create(:user, role: :portal_employee, company: company, organization: company.organization, clerk_id: "clerk_w9_contractor")
+    link = EmployeeAccountLink.create!(company: company, employee: contractor, user: portal_user, status: "active")
+
+    portal_headers = bearer(portal_user.clerk_id, fva: [ 0, 0 ], two_factor_enabled: true).merge("X-Employee-Link-Id" => link.id.to_s)
+    entries = synthetic_w9_entries("tin_type" => "ssn", "tin" => W9SpecHelpers::SYNTHETIC_SSN)
+
+    post "/api/v1/employee/w9/preview", params: { w9: entries }, headers: portal_headers, as: :json
+    expect(response).to have_http_status(:ok)
+    sha = response.parsed_body.dig("data", "payload_sha256")
+
+    post "/api/v1/employee/w9/sign",
+      params: { w9: entries, payload_sha256: sha, typed_name: "Casey Synthetic", ceremony_version_id: ceremony.id },
+      headers: portal_headers, as: :json
+    expect(response).to have_http_status(:created)
+    expect(response.body).not_to include(W9SpecHelpers::SYNTHETIC_SSN)
+  end
+
+  it "allows the demo company to use draft W-9 ceremony wording" do
+    demo = create(:company, demo: true)
+    demo_admin = create(:user, role: :org_admin, company: demo, organization: demo.organization, clerk_id: "clerk_w9_demo_admin")
+    demo_contractor = create(:employee, company: demo, employment_type: "contractor", contractor_type: "individual",
+      email: "demo-contractor@example.test", ssn_encrypted: W9SpecHelpers::SYNTHETIC_SSN, w9_on_file: false)
+    TenantScope.with_company(demo.id) { enable_w9_digital!(demo, demo_admin) }
+
+    demo_headers = bearer(demo_admin.clerk_id, fva: [ 0, 0 ], two_factor_enabled: true).merge("X-Company-Id" => demo.id.to_s)
+    post "/api/v1/admin/employees/#{demo_contractor.id}/w9/invites",
+      params: { recipient_email: demo_contractor.email, email_binding_confirmed: true },
+      headers: demo_headers, as: :json
+    expect(response).to have_http_status(:created)
+    expect(response.parsed_body.dig("data", "invite_url")).to include("/w9/")
+  end
+end
