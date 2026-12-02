@@ -475,8 +475,11 @@ export function usePayRunController({
 
   useEffect(() => {
     if (!payPeriod) return;
-    if (payPeriod.cycle === 'supplemental') return; // never loads its own supplementals
-    if (payPeriod.status !== 'committed') return;
+    // Never loads its own supplementals; an in-flight request was invalidated by the previous cleanup.
+    if (payPeriod.cycle === 'supplemental' || payPeriod.status !== 'committed') {
+      setSupplementalsLoading(false);
+      return;
+    }
     void loadSupplementals(payPeriod.id);
     return () => {
       supplementalsRequestIdRef.current += 1;
