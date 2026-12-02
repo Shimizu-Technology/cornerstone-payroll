@@ -29,7 +29,7 @@ RSpec.describe AddLinkedToLegacySourceToEmployeeSignedFormUploads do
     }.merge(attrs)
   end
 
-  it "adds a nullable column with no default, a check that binds new W-4 rows only, and keeps the append-only guards" do
+  it "adds a nullable column with no default and no database check, and keeps the append-only guards" do
     ApplicationRecord.with_connection do |connection|
       described_class.new.down
       expect(connection.column_exists?(:employee_signed_form_uploads, :linked_to_legacy_source)).to be(false)
@@ -38,17 +38,16 @@ RSpec.describe AddLinkedToLegacySourceToEmployeeSignedFormUploads do
       column = connection.columns(:employee_signed_form_uploads).find { |item| item.name == "linked_to_legacy_source" }
       expect(column.null).to be(true)
       expect(column.default).to be_nil
-      check = connection.check_constraints(:employee_signed_form_uploads)
-        .find { |item| item.name == "signed_form_uploads_w4_legacy_flag_check" }
-      expect(check).to be_present
-      expect(check.validate?).to be(false)
+      # The previous app revision still writes W-4 scans without the flag during a deploy.
+      expect(connection.check_constraints(:employee_signed_form_uploads).map(&:expression).join)
+        .not_to include("linked_to_legacy_source")
       expect(DatabaseIntegrity.verify!(connection)).to be(true)
     ensure
       EmployeeSignedFormUpload.reset_column_information
     end
   end
 
-  it "stores an explicit flag on a new W-4 upload and refuses a W-4 row without one at the database" do
+  it "stores an explicit flag on a new W-4 upload, and still accepts a previous-revision row without one" do
     company = create(:company)
     employee = create(:employee, company: company)
     actor = create(:user, company: company, role: "admin")
@@ -59,9 +58,8 @@ RSpec.describe AddLinkedToLegacySourceToEmployeeSignedFormUploads do
     row = upload_attrs(company: company, employee: employee, actor: actor, election: election)
       .except(:company, :employee, :uploaded_by, :employee_w4_election)
       .merge(company_id: company.id, employee_id: employee.id, uploaded_by_id: actor.id, employee_w4_election_id: election.id)
-    expect do
-      EmployeeSignedFormUpload.transaction(requires_new: true) { EmployeeSignedFormUpload.insert_all!([ row ]) }
-    end.to raise_error(ActiveRecord::StatementInvalid, /signed_form_uploads_w4_legacy_flag_check/)
+    expect { EmployeeSignedFormUpload.insert_all!([ row ]) }.to change(EmployeeSignedFormUpload, :count).by(1)
+    expect(EmployeeSignedFormUpload.order(:id).last.read_attribute(:linked_to_legacy_source)).to be_nil
   end
 
   it "reports a legacy-linked scan from before the migration as true, and a paper one as false" do

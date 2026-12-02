@@ -10,17 +10,16 @@
 # sources, and the append-only trigger refuses the UPDATE that would classify
 # them. A reader derives the flag for a NULL row from the linked election
 # (EmployeeSignedFormUpload#linked_to_legacy_source?). New W-4 uploads always
-# store true or false; the check is added NOT VALID so it binds new rows only
-# and no existing row is scanned or rewritten.
+# store true or false, enforced by the model. There is deliberately no database
+# check yet: the previous app revision keeps serving uploads during a deploy (and
+# after an app rollback) and doesn't set the column, so a check would refuse its
+# W-4 scans. Add it in a later release once every writer sets the flag.
 class AddLinkedToLegacySourceToEmployeeSignedFormUploads < ActiveRecord::Migration[8.1]
   TABLE = :employee_signed_form_uploads
-  CHECK = "signed_form_uploads_w4_legacy_flag_check"
 
   def up
     execute "SET LOCAL lock_timeout = '5s'"
     add_column TABLE, :linked_to_legacy_source, :boolean
-    add_check_constraint TABLE, "form_kind <> 'w4' OR linked_to_legacy_source IS NOT NULL",
-      name: CHECK, validate: false
   end
 
   def down
@@ -30,7 +29,6 @@ class AddLinkedToLegacySourceToEmployeeSignedFormUploads < ActiveRecord::Migrati
     if select_value("SELECT EXISTS (SELECT 1 FROM #{TABLE} WHERE linked_to_legacy_source IS NOT NULL)")
       raise ActiveRecord::IrreversibleMigration, "Signed form uploads already use linked_to_legacy_source; roll forward instead."
     end
-    remove_check_constraint TABLE, name: CHECK
     remove_column TABLE, :linked_to_legacy_source
   end
 end
