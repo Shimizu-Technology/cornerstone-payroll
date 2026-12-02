@@ -198,6 +198,8 @@ jobs:
         with:
           path: tmp/quality-rspec/timings.json
           key: ${{ needs.changes.outputs.rspec_timings_key }}
+          # Both groups must partition from the same snapshot; a mid-run eviction fails loudly.
+          fail-on-cache-miss: true
       - name: Run three isolated RSpec workers
         run: bash ../.github/scripts/quality-rspec-workers.sh
       - uses: actions/upload-artifact@v4
