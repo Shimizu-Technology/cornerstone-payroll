@@ -18,8 +18,8 @@ class W4PaperEntryService
   CORRECTABLE_SOURCES = %w[paper staff client_direct client_approved employee_creation].freeze
   MAX_LOCATION_LENGTH = 180
 
-  PreparedEntry = Data.define(:election_attrs, :original, :final_reason)
-  TimingPlan = Data.define(:timing, :targets, :default_target, :conflict, :prospective_correction, :successor)
+  PreparedEntry = Data.define(:election_attrs, :original, :final_reason, :replayed_election)
+  TimingPlan = Data.define(:timing, :targets, :default_target, :conflict, :prospective_correction, :original, :successor)
 
   class Error < StandardError
     attr_reader :field
@@ -170,6 +170,7 @@ class W4PaperEntryService
         field: :w4_corrects_election_id
       )
     end
+    lower_bound = original&.effective_on
     upper_bound = successor ? successor.effective_on - 1 : nil
 
     exempt_deadline = exempt_renewal_deadline_for(
@@ -192,7 +193,7 @@ class W4PaperEntryService
     prospective_correction = false
     if original.present? && timing.conflict.present?
       latest_closed = timing.latest_closed_pay_date
-      prospective_received = [ received_on, latest_closed&.next_day ].compact.max
+      prospective_received = [ received_on, lower_bound, latest_closed&.next_day ].compact.max
 
       if successor.present? && prospective_received >= successor.effective_on
         raise Error.new(
@@ -220,11 +221,18 @@ class W4PaperEntryService
     targets = timing.targets
     conflict = timing.conflict
 
-    if original.present? && upper_bound.present?
-      targets = targets.select do |target|
-        target.effective_on <= upper_bound && (target.pay_date.nil? || target.pay_date < successor.effective_on)
+    if original.present?
+      targets = targets.filter_map do |target|
+        next if target.pay_date.present? && target.pay_date < lower_bound
+        next if upper_bound.present? && target.pay_date.present? && target.pay_date >= successor.effective_on
+
+        bounded_effective_on = [ target.effective_on, lower_bound ].max
+        next if upper_bound.present? && bounded_effective_on > upper_bound
+        next if timing.effective_on_error(bounded_effective_on).present?
+
+        bounded_effective_on == target.effective_on ? target : target.with(effective_on: bounded_effective_on)
       end
-      if targets.empty? && conflict.nil?
+      if targets.empty? && conflict.nil? && upper_bound.present?
         raise Error.new(
           "Cannot correct election ##{original.id} because a newer W-4 election already governs starting #{successor.effective_on.iso8601}.",
           field: :w4_corrects_election_id
@@ -253,6 +261,7 @@ class W4PaperEntryService
       default_target: default_target,
       conflict: conflict,
       prospective_correction: prospective_correction,
+      original: original,
       successor: successor
     )
   end
@@ -428,6 +437,31 @@ class W4PaperEntryService
       received_on: received_on
     )
     source_reference = build_source_reference!
+    check_no_identifiers!(reason, field: :w4_change_reason) if reason.present?
+
+    if original.nil? && employee.persisted? && raw[:w4_effective_on].present?
+      submitted_effective_on = self.class.parse_iso_date!(raw[:w4_effective_on], field: :w4_effective_on, label: "Effective payroll")
+      replay_attrs = build_election_attributes(
+        form_year: edition.year,
+        signed_on: signed_on,
+        received_on: received_on,
+        effective_on: submitted_effective_on,
+        source_reference: source_reference,
+        withholding_exempt: withholding_exempt,
+        exempt_tax_year: exempt_tax_year,
+        nonresident_alien: nonresident_alien
+      )
+      replayed = find_exact_paper_replay(submitted_effective_on, replay_attrs)
+      if replayed
+        return PreparedEntry.new(
+          election_attrs: replay_attrs,
+          original: nil,
+          final_reason: nil,
+          replayed_election: replayed
+        )
+      end
+    end
+
     final_reason = build_reason!(original: original)
 
     plan = self.class.build_timing_plan!(
@@ -455,15 +489,17 @@ class W4PaperEntryService
       nonresident_alien: nonresident_alien
     )
 
-    PreparedEntry.new(election_attrs: election_attrs, original: original, final_reason: final_reason)
+    PreparedEntry.new(election_attrs: election_attrs, original: original, final_reason: final_reason, replayed_election: nil)
   rescue W4Timing::TimingError => error
     raise Error.new(error.message, field: :w4_effective_on)
   end
 
   def persist!(prepared)
-    prior = employee.employee_w4_elections.recent_first.first
-    if prepared.original.nil? && exact_paper_duplicate?(prior, prepared.election_attrs)
-      return prior
+    return prepared.replayed_election if prepared.replayed_election
+
+    if prepared.original.nil?
+      replayed = find_exact_paper_replay(prepared.election_attrs[:w4_effective_on], prepared.election_attrs)
+      return replayed if replayed
     end
 
     election = EmployeeW4ElectionChangeService.new(
@@ -510,6 +546,13 @@ class W4PaperEntryService
 
   attr_reader :employee, :raw, :actor, :reason, :corrects_election_id, :today
 
+  def find_exact_paper_replay(effective_on, election_attrs)
+    return nil unless employee.persisted? && effective_on.present?
+
+    existing = employee.employee_w4_elections.where(effective_on: effective_on).recent_first.first
+    exact_paper_duplicate?(existing, election_attrs) ? existing : nil
+  end
+
   def exact_paper_duplicate?(prior, election_attrs)
     return false unless prior
     return false unless prior.source == "paper" && prior.receipt_method == "paper"
@@ -527,7 +570,7 @@ class W4PaperEntryService
   def comparable_value(value)
     case value
     when BigDecimal, Numeric
-      BigDecimal(value.to_s).to_s("F")
+      BigDecimal(value.to_s)
     when Date, Time, DateTime
       value.to_date.iso8601
     else
@@ -586,6 +629,13 @@ class W4PaperEntryService
   def resolve_effective_on!(plan, withholding_exempt:, exempt_tax_year:)
     effective_on = self.class.parse_iso_date!(raw[:w4_effective_on], field: :w4_effective_on, label: "Effective payroll")
     plan.timing.validate_effective_on!(effective_on)
+
+    if plan.original.present? && effective_on < plan.original.effective_on
+      raise Error.new(
+        "Cannot correct election ##{plan.original.id} effective before it governed on #{plan.original.effective_on.iso8601}.",
+        field: :w4_effective_on
+      )
+    end
 
     if plan.successor.present? && effective_on >= plan.successor.effective_on
       raise Error.new(

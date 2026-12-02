@@ -1165,5 +1165,171 @@ RSpec.describe "Staff paper W-4 entry and exempt renewal list", type: :request d
         )
       end
     end
+
+    it "bounds paper corrections below by the original election's effective_on in both timing preview and save" do
+      travel_to(Time.utc(2026, 6, 15, 2)) do
+        prior = employee.employee_w4_elections.create!(
+          company: company,
+          effective_on: Date.new(2026, 6, 1),
+          filing_status: "single",
+          w4_form_version: 2026,
+          w4_signed_on: Date.new(2026, 6, 1),
+          source: "staff",
+          reason: "Prior June 1 election",
+          created_by: admin
+        )
+        june26_paper = employee.employee_w4_elections.create!(
+          company: company,
+          effective_on: Date.new(2026, 6, 26),
+          filing_status: "married",
+          w4_form_version: 2026,
+          w4_signed_on: Date.new(2026, 6, 10),
+          received_on: Date.new(2026, 6, 12),
+          receipt_method: "paper",
+          w4_source_reference: "Client office: June binder",
+          source: "paper",
+          reason: "June paper W-4 scheduled for June 26",
+          created_by: admin
+        )
+        june19_run = create(:pay_period, company: company, status: "draft",
+          start_date: Date.new(2026, 6, 8), end_date: Date.new(2026, 6, 14), pay_date: Date.new(2026, 6, 19))
+        june26_run = create(:pay_period, company: company, status: "draft",
+          start_date: Date.new(2026, 6, 15), end_date: Date.new(2026, 6, 21), pay_date: Date.new(2026, 6, 26))
+        create(:pay_period, company: company, status: "draft",
+          start_date: Date.new(2026, 6, 22), end_date: Date.new(2026, 6, 28), pay_date: Date.new(2026, 7, 3))
+
+        # Timing preview must not offer June 19 or any effective_on before 2026-06-26
+        get "/api/v1/admin/employees/#{employee.id}/w4_paper_entry/timing",
+          params: { received_on: "2026-06-12", signed_on: "2026-06-10", form_year: 2026, corrects_election_id: june26_paper.id },
+          headers: auth_headers(admin)
+        expect(response).to have_http_status(:ok), response.body
+        targets = response.parsed_body.dig("data", "targets")
+        expect(targets).not_to be_empty
+        expect(targets.map { |t| t["pay_date"] }).not_to include("2026-06-19")
+        expect(targets.all? { |t| Date.iso8601(t["effective_on"]) >= Date.new(2026, 6, 26) }).to be(true)
+        expect(targets.first).to include("pay_date" => "2026-06-26", "effective_on" => "2026-06-26")
+
+        # Attempting to save the correction effective 2026-06-12 must return 422 and leave June 19 governed by prior
+        expect {
+          post "/api/v1/admin/employees/#{employee.id}/w4_paper_entry",
+            params: {
+              w4_paper_entry: {
+                received_on: "2026-06-12",
+                w4_signed_on: "2026-06-10",
+                w4_form_version: 2026,
+                filing_status: "head_of_household",
+                w4_original_holder: "client_office",
+                w4_original_location: "June binder",
+                w4_effective_on: "2026-06-12",
+                w4_change_reason: "Correct filing status",
+                w4_corrects_election_id: june26_paper.id
+              }
+            },
+            headers: auth_headers(admin)
+        }.not_to change { employee.employee_w4_elections.count }
+        expect(response).to have_http_status(:unprocessable_entity)
+        expect(response.parsed_body.dig("details", "w4_effective_on").first).to include("2026-06-26")
+        expect(employee.w4_election_on(june19_run.pay_date).id).to eq(prior.id)
+
+        # Saving within the original's governing interval (2026-06-26) succeeds without affecting June 19
+        post "/api/v1/admin/employees/#{employee.id}/w4_paper_entry",
+          params: {
+            w4_paper_entry: {
+              received_on: "2026-06-12",
+              w4_signed_on: "2026-06-10",
+              w4_form_version: 2026,
+              filing_status: "head_of_household",
+              w4_original_holder: "client_office",
+              w4_original_location: "June binder",
+              w4_effective_on: "2026-06-26",
+              w4_change_reason: "Correct filing status",
+              w4_corrects_election_id: june26_paper.id
+            }
+          },
+          headers: auth_headers(admin)
+        expect(response).to have_http_status(:created), response.body
+        expect(employee.w4_election_on(june19_run.pay_date).id).to eq(prior.id)
+        expect(employee.w4_election_on(june26_run.pay_date).filing_status).to eq("head_of_household")
+      end
+    end
+
+    it "returns exact paper replays idempotently without requiring a reason or duplicating rows when a later election is scheduled" do
+      travel_to(Time.utc(2026, 6, 15, 2)) do
+        fresh = create(:employee, company: company, first_name: "Avery", last_name: "Replay", hire_date: Date.new(2026, 6, 10))
+        fresh.employee_w4_elections.delete_all
+
+        first_payload = {
+          w4_paper_entry: {
+            received_on: "2026-06-12",
+            w4_signed_on: "2026-06-10",
+            w4_form_version: 2026,
+            filing_status: "single",
+            w4_original_holder: "client_office",
+            w4_original_location: "HR binder A",
+            w4_effective_on: "2026-06-12",
+            w4_change_reason: ""
+          }
+        }
+
+        # First paper W-4 succeeds with no change reason
+        expect {
+          post "/api/v1/admin/employees/#{fresh.id}/w4_paper_entry", params: first_payload, headers: auth_headers(admin)
+        }.to change { fresh.employee_w4_elections.count }.by(1)
+          .and change { AuditLog.where(action: "employee_w4#paper_recorded").count }.by(1)
+        expect(response).to have_http_status(:created), response.body
+        june12_election = fresh.employee_w4_elections.recent_first.first
+
+        # Case B: Replaying the first paper W-4 with no change reason returns the same row idempotently (no 422, no duplicate row/audit)
+        expect {
+          post "/api/v1/admin/employees/#{fresh.id}/w4_paper_entry", params: first_payload, headers: auth_headers(admin)
+        }.not_to change { fresh.employee_w4_elections.count }
+        expect(response).to have_http_status(:created), response.body
+        expect(response.parsed_body.dig("data", "id")).to eq(june12_election.id)
+        expect(AuditLog.where(action: "employee_w4#paper_recorded").count).to eq(1)
+
+        # Schedule a later July 10 paper election
+        create(:pay_period, company: company, status: "draft",
+          start_date: Date.new(2026, 6, 22), end_date: Date.new(2026, 7, 5), pay_date: Date.new(2026, 7, 9))
+        create(:pay_period, company: company, status: "draft",
+          start_date: Date.new(2026, 7, 6), end_date: Date.new(2026, 7, 9), pay_date: Date.new(2026, 7, 10))
+        expect {
+          post "/api/v1/admin/employees/#{fresh.id}/w4_paper_entry",
+            params: {
+              w4_paper_entry: {
+                received_on: "2026-06-15",
+                w4_signed_on: "2026-06-14",
+                w4_form_version: 2026,
+                filing_status: "married",
+                w4_original_holder: "client_office",
+                w4_original_location: "HR binder B",
+                w4_effective_on: "2026-07-10",
+                w4_change_reason: "Scheduled July 10 change"
+              }
+            },
+            headers: auth_headers(admin)
+        }.to change { fresh.employee_w4_elections.count }.by(1)
+          .and change { AuditLog.where(action: "employee_w4#paper_recorded").count }.by(1)
+        expect(response).to have_http_status(:created), response.body
+        july10_election = fresh.employee_w4_elections.recent_first.first
+
+        # Case A: Retrying the June 12 entry while July 10 is scheduled returns June 12 idempotently and leaves July 10 untouched
+        expect {
+          post "/api/v1/admin/employees/#{fresh.id}/w4_paper_entry", params: first_payload, headers: auth_headers(admin)
+        }.not_to change { fresh.employee_w4_elections.count }
+        expect(response).to have_http_status(:created), response.body
+        expect(response.parsed_body.dig("data", "id")).to eq(june12_election.id)
+        expect(AuditLog.where(action: "employee_w4#paper_recorded").count).to eq(2)
+        expect(fresh.reload.w4_election_on(Date.new(2026, 7, 10)).id).to eq(july10_election.id)
+
+        # Genuinely new change without a reason is still rejected with 422
+        post "/api/v1/admin/employees/#{fresh.id}/w4_paper_entry",
+          params: {
+            w4_paper_entry: first_payload[:w4_paper_entry].merge(filing_status: "head_of_household")
+          },
+          headers: auth_headers(admin)
+        expect(response).to have_http_status(:unprocessable_entity)
+        expect(response.parsed_body.dig("details", "w4_change_reason")).to be_present
+      end
+    end
   end
 end
