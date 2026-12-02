@@ -27,6 +27,7 @@ class W4EmployeeEntries
   PUBLIC_FIELDS = (STEPS.values.flatten.uniq - %w[exempt_intent step3_total_manual]).freeze
   FILING_STATUSES = %w[single married head_of_household].freeze
   AMOUNT = /\A[0-9]{1,8}(?:\.[0-9]{1,2})?\z/
+  EIN_PATTERN = /(?<!\d)\d{2}[\s-]+\d{7}(?!\d)/
   NAME_MESSAGE = "Type your name as it appears on record, or ask your manager to correct the record."
   SSN_MESSAGE = "That SSN doesn't match what your employer has on file. Ask your manager to check it, or give them a paper W-4."
 
@@ -64,6 +65,7 @@ class W4EmployeeEntries
       if entries["nonresident_alien"] && !changes.key?("nra_notation")
         invalid!("Answer whether this Form W-4 should have the nonresident-alien notation.")
       end
+      entries["nra_notation"] = false unless entries["nonresident_alien"]
     when "credits"
       validate_credit_total!(entries) unless entries["exempt_intent"]
     when "exempt"
@@ -85,7 +87,7 @@ class W4EmployeeEntries
     values = PUBLIC_FIELDS.index_with { |field| entries[field] }
     unless values["withholding_exempt"]
       values["w4_step2_multiple_jobs"] ||= false
-      values["nra_notation"] ||= false
+      values["nra_notation"] = values["nonresident_alien"] == true && values["nra_notation"] == true
     end
     EmployeeW4Signature.canonical_payload(values.merge(
       "ssn_last4" => draft.ssn_last4,
@@ -100,6 +102,13 @@ class W4EmployeeEntries
       raise Error.new("w4_name_mismatch", NAME_MESSAGE)
     end
     typed.squish
+  end
+
+  def safe_prefill(field, value)
+    reject_identifiers!(field, value)
+    value
+  rescue HrTaskWriter::Invalid
+    nil
   end
 
   private
@@ -124,16 +133,23 @@ class W4EmployeeEntries
       invalid!("Enter a shorter value using letters, numbers or punctuation.")
     end
     value = value.squish
-    unless field == "zip" && EmployeeW4Signature::ZIP_CODE.match?(value) &&
-        W4SsnFingerprint.digits(value) != W4SsnFingerprint.digits(employee.ssn_encrypted)
-      HrTaskEvidence.reject_identifiers!(value)
-    end
+    reject_identifiers!(field, value)
     if field == "filing_status" && !FILING_STATUSES.include?(value)
       invalid!("Choose a filing status.")
     end
     value.presence
   rescue HrTaskWriter::Invalid
     invalid!("Enter the Social Security number only in its own field.")
+  end
+
+  def reject_identifiers!(field, value)
+    if field == "zip" && EmployeeW4Signature::ZIP_CODE.match?(value) &&
+        W4SsnFingerprint.digits(value) != W4SsnFingerprint.digits(employee.ssn_encrypted)
+      return
+    end
+
+    HrTaskEvidence.reject_identifiers!(value)
+    raise HrTaskWriter::Invalid if EIN_PATTERN.match?(HrTaskEvidence.normalize_for_scan(value))
   end
 
   def validate_credit_total!(entries)

@@ -13,7 +13,7 @@ function jobsAmounts(values: WorksheetValues): Result {
   return { '2c': threeJobs, '4': payPeriods ? Math.round(annual / payPeriods) : 0 };
 }
 
-function deductionsAmounts(values: WorksheetValues): { totals: Result; needsIncomeLimit: boolean } {
+function deductionsAmounts(values: WorksheetValues): { totals: Result; missingLine?: 'income' | 'standardDeduction' } {
   const amount = (line: string): number => w4AmountInCents(values[line]) ?? 0;
   const income = w4AmountInCents(values['8a']);
   const threshold = w4AmountInCents(values['9']);
@@ -21,13 +21,19 @@ function deductionsAmounts(values: WorksheetValues): { totals: Result; needsInco
   const line4 = amount('3a') + amount('3b');
   const line7 = amount('6a') + amount('6b') + amount('6c') + amount('6d') + amount('6e');
   const line8b = income === null ? undefined : Math.max(0, income - line4);
-  const line13 = amount('11') + amount('12');
+  const line11 = w4AmountInCents(values['11']);
+  const line12 = amount('12');
+  const line13 = (line11 ?? 0) + line12;
   const totals = { '2': line2, '4': line4, '7': line7, '8b': line8b, '13': line13 };
-  if (line7 > 0 && (income === null || threshold === null)) return { totals, needsIncomeLimit: true };
+  if (line7 > 0 && (income === null || (line4 <= income && threshold === null))) {
+    return { totals, missingLine: 'income' };
+  }
 
   const line10 = income === null || line4 > income ? 0 : income - line4 < (threshold ?? 0) ? line7 : Math.round(line7 * 0.94);
-  const line14 = line10 > line13 ? line10 - amount('11') : amount('12');
-  return { totals: { ...totals, '10': line10, '14': line14, '15': line2 + line4 + amount('5') + line14 }, needsIncomeLimit: false };
+  if (line10 > 0 && line11 === null) return { totals: { ...totals, '10': line10 }, missingLine: 'standardDeduction' };
+
+  const line14 = line10 > line13 ? line10 - (line11 ?? 0) : line12;
+  return { totals: { ...totals, '10': line10, '14': line14, '15': line2 + line4 + amount('5') + line14 } };
 }
 
 export function IrsText({ text, nra }: { text: string; nra: boolean }): ReactElement {
@@ -61,7 +67,7 @@ function Worksheet({ form, kind, nra, disabled, onUse }: {
   const [applied, setApplied] = useState(false);
   const inputs = useRef<HTMLFieldSetElement>(null);
   const jobs = kind === 'jobs';
-  const { totals, needsIncomeLimit } = jobs ? { totals: jobsAmounts(values), needsIncomeLimit: false } : deductionsAmounts(values);
+  const { totals, missingLine } = jobs ? { totals: jobsAmounts(values), missingLine: undefined } : deductionsAmounts(values);
   const result = totals[jobs ? '4' : '15'];
   const period = jobs ? /^[1-9][0-9]{0,2}$/.test(values['3'] ?? '') : true;
 
@@ -83,10 +89,11 @@ function Worksheet({ form, kind, nra, disabled, onUse }: {
                   setValues({ ...values, [line]: event.target.value });
                   setApplied(false);
                 }} />
+              {line === '11' && missingLine === 'standardDeduction' && <p role="status">Enter the standard deduction on line 11.</p>}
             </> : <>
               <p id={id} className="whitespace-pre-line">{line}. <IrsText text={text} nra={nra} /></p>
               {total !== undefined && <output className="block font-semibold" aria-labelledby={id}>{formatMoney(String(total / 100))}</output>}
-              {line === '10' && needsIncomeLimit && <p role="status">Enter your total income on line 8a and the amount for your filing status on line 9.</p>}
+              {line === '10' && missingLine === 'income' && <p role="status">Enter your total income on line 8a and the amount for your filing status on line 9.</p>}
             </>}
           </div>;
         })}

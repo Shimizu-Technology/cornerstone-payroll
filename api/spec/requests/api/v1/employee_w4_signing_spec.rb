@@ -153,6 +153,38 @@ RSpec.describe "Employee W-4 signing", type: :request do
         expect(response).to have_http_status(:ok), response.body
       end
 
+      it "counts mismatches on existing drafts across discard and restart" do
+        ceremony
+        save_step("identity", identity, ssn: "900-43-1010")
+        expect(response).to have_http_status(:ok), response.body
+        first_id = response.parsed_body.fetch("id")
+        2.times do
+          save_step("identity", identity, draft_id: first_id, ssn: "900-43-2222")
+          assert_error(:unprocessable_content, "w4_ssn_mismatch")
+        end
+
+        delete "/api/v1/employee/w4/draft", headers: headers
+        expect(response).to have_http_status(:no_content)
+        save_step("identity", identity, ssn: "900-43-1010")
+        expect(response).to have_http_status(:ok), response.body
+        second_id = response.parsed_body.fetch("id")
+        expect(second_id).not_to eq(first_id)
+        3.times do
+          save_step("identity", identity, draft_id: second_id, ssn: "900-43-2222")
+          assert_error(:unprocessable_content, "w4_ssn_mismatch")
+        end
+
+        save_step("identity", identity, draft_id: second_id, ssn: "900-43-1010")
+        assert_error(:too_many_requests, "w4_ssn_attempt_limit")
+        expect(EmployeeW4Draft.for_link(link).sole.ssn_last4).to eq("1010")
+
+        delete "/api/v1/employee/w4/draft", headers: headers
+        expect(response).to have_http_status(:no_content)
+        save_step("identity", identity, ssn: "900-43-1010")
+        assert_error(:too_many_requests, "w4_ssn_attempt_limit")
+        expect(AuditLog.where(action: "employee_w4#ssn_mismatch", company: company).count).to eq(5)
+      end
+
       it "reports a missing SSN before requesting a match" do
         ceremony
         employee.update_columns(ssn_encrypted: nil)
@@ -211,6 +243,30 @@ RSpec.describe "Employee W-4 signing", type: :request do
         get "/api/v1/employee/w4/draft", headers: headers
         expect(response.parsed_body.fetch("suggested_entries")).to include("filing_status" => "married",
           "w4_dependent_credit" => "500.00", "additional_withholding" => "3.50", "w4_step4b_deductions" => nil)
+      end
+
+      it "omits identifier-shaped profile text from identity prefill and keeps valid ZIP+4" do
+        employee.update_columns(address_line1: "101 Sample St", address_line2: "Unit ９００–４３–１０１０",
+          city: "EIN 00-1234567", state: "900-71-0001", zip: "96910-0101", name_suffix: "900-43-2222")
+
+        get "/api/v1/employee/w4/draft", headers: headers
+
+        expect(response).to have_http_status(:ok)
+        expect(response.parsed_body.fetch("suggested_entries")).to include("first_name" => "Ana",
+          "address_line1" => "101 Sample St", "address_line2" => nil, "city" => nil, "state" => nil, "zip" => "96910-0101")
+        expect(response.body).not_to include("９００–４３–１０１０", "00-1234567", "900-71-0001", "900-43-2222")
+
+        employee.update_columns(zip: "90043-1010")
+        get "/api/v1/employee/w4/draft", headers: headers
+        expect(response.parsed_body.dig("suggested_entries", "zip")).to be_nil
+      end
+
+      it "clears a resident's jobs-step NRA notation before review" do
+        ceremony
+        form = prepare_form(answers: { "jobs" => { w4_step2_multiple_jobs: true, nra_notation: true } })
+
+        expect(form.dig("entries", "nra_notation")).to be(false)
+        expect(form.dig("review", "entries", "nra_notation")).to be(false)
       end
 
       it "prefills a current exempt certificate without payroll's filing status" do
@@ -332,6 +388,7 @@ RSpec.describe "Employee W-4 signing", type: :request do
         expect(signature.ssn_last4).to eq("1010")
         expect(signature.payload).not_to have_key("ssn")
         expect(signature.session_ref_sha256).to eq(Digest::SHA256.hexdigest("sess_user_w4_signer"))
+        expect(signature.second_factor_verified_at).to eq(Time.current - 2.minutes)
         expect(signature.visited_steps.keys).to match_array(W4EmployeeSigning::STEPS + [ "confirm" ])
         expect(request.proposed_changes).to include("w4_dependent_credit" => "2210.25", "additional_withholding" => "9.53")
         expect(AuditLog.where(action: "employee_w4#signed", record_id: signature.id)).to exist

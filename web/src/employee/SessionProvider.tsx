@@ -32,7 +32,7 @@ export function EmployeeSessionProvider({ viewOnly = false, support, initialLink
   const [chosenId, setChosenId] = useState<string | null>(initialLinkId);
   const opened = useRef(false);
   const [switchFailure, setSwitchFailure] = useState(false);
-  const switching = useRef(false);
+  const switching = useRef<AbortController | null>(null);
   const [memory, setMemory] = useState(() => new Map<string, unknown>());
 
   useEffect(() => {
@@ -120,6 +120,12 @@ export function EmployeeSessionProvider({ viewOnly = false, support, initialLink
     setState({ status: 'problem', problem: problemFor(error, { opened: opened.current }) });
   }, []);
 
+  useEffect(() => () => {
+    const pending = switching.current;
+    switching.current = null;
+    pending?.abort();
+  }, [api]);
+
   const chooseLinkId = useCallback((linkId: string | null): void => {
     if (switching.current || (state.status === 'ready' && linkId === state.link.id)) return;
     const move = (): void => {
@@ -136,11 +142,23 @@ export function EmployeeSessionProvider({ viewOnly = false, support, initialLink
       move();
       return;
     }
-    switching.current = true;
-    void api.discardW4Draft(state.link.id).then(move, (error: unknown) => {
+    const controller = new AbortController();
+    switching.current = controller;
+    const timer = window.setTimeout(() => controller.abort(), SESSION_LOAD_TIMEOUT_MS);
+    // Token acquisition can hang independently of the cancellable DELETE.
+    const cancelled = new Promise<never>((_, reject) => {
+      controller.signal.addEventListener('abort', () => reject(new SessionLoadTimeout()), { once: true });
+    });
+    void Promise.race([api.discardW4Draft(state.link.id, controller.signal), cancelled]).then(() => {
+      if (switching.current === controller) move();
+    }, (error: unknown) => {
+      if (switching.current !== controller) return;
       if (error instanceof EmployeeApiError && ['not_found', 'resource_not_found'].includes(error.kind)) move();
       else setSwitchFailure(true);
-    }).finally(() => { switching.current = false; });
+    }).finally(() => {
+      window.clearTimeout(timer);
+      if (switching.current === controller) switching.current = null;
+    });
   }, [api, state, support, viewOnly]);
 
   // Tracked apart, so a view-only look at a former employee shows exactly what that employee sees.

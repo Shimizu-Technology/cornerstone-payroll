@@ -47,7 +47,7 @@ class W4EmployeeSigning
   def draft_state
     current = self.class.offered_drafts(link).first
     {
-      legal_name: employee.legal_name,
+      legal_name: entry_rules.safe_prefill("legal_name", employee.legal_name).to_s,
       ssn_on_file: employee.ssn_encrypted.present?,
       suggested_entries: suggested_entries,
       editions: W4FormEdition.offered_on.map { |edition| { year: edition.year, source_url: edition.source_url, text: edition.employee_text } },
@@ -123,7 +123,7 @@ class W4EmployeeSigning
       {
         review: review(draft),
         ceremony: { id: ceremony.id.to_s, digest: ceremony.digest, text: ceremony.text },
-        legal_name: employee.legal_name
+        legal_name: entry_rules.safe_prefill("legal_name", employee.legal_name).to_s
       }
     end
   end
@@ -222,8 +222,8 @@ class W4EmployeeSigning
     raise SecondFactorRequired unless MfaPolicy.recently_verified_second_factor?(claims, now: now)
 
     session_hash
-    # Clerk exposes the factor's age in minutes, not its original timestamp.
-    now - MfaPolicy.factor_age_minutes(claims, 1, now: now).minutes
+    # Clerk floors fva to whole minutes. Record the earliest possible verification time.
+    now - (MfaPolicy.factor_age_minutes(claims, 1, now: now) + 1).minutes
   end
 
   def session_hash
@@ -382,6 +382,7 @@ class W4EmployeeSigning
   def suggested_entries
     election = employee.w4_election_on(PayrollBusinessClock.today)
     identity = employee.attributes.slice(*EmployeeW4Signature::SIGNER_FIELDS).merge("middle_initial" => employee.middle_name.to_s[0])
+    identity = identity.to_h { |field, value| [ field, entry_rules.safe_prefill(field, value) ] }
     return identity unless election && election.source != "default_withholding"
 
     if election.withholding_exempt?

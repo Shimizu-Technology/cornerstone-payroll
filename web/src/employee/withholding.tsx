@@ -36,7 +36,7 @@ export function W4Selections({ entries, ssnLast4, hideAmounts = false }: {
   if (ssnLast4) {
     rows.push(['Name', ['first_name', 'middle_initial', 'last_name'].map(string).filter(Boolean).join(' ')]);
     rows.push(['Mailing address', ['address_line1', 'address_line2', 'city', 'state', 'zip'].map(string).filter(Boolean).join(', ')]);
-    rows.push(['Social Security number', `Ending in ${ssnLast4}`]);
+    rows.push(['Social Security number', `***-**-${ssnLast4}`]);
   }
   rows.push(['Nonresident alien for tax purposes', entries.nonresident_alien ? 'Yes' : 'No']);
   if (entries.nonresident_alien && typeof entries.nra_notation === 'boolean') {

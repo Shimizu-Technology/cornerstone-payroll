@@ -268,6 +268,7 @@ export function createEmployeeApi({ baseUrl, getToken, grantToken, fetchImpl = (
 
     let response: Response;
     try {
+      signal?.throwIfAborted();
       response = await fetchImpl(url.toString(), {
         method,
         headers,
@@ -377,8 +378,8 @@ export function createEmployeeApi({ baseUrl, getToken, grantToken, fetchImpl = (
     saveW4Step(linkId: string, body: { year: number; step: W4Step; draft_id?: string; w4_entries: W4Entries; ssn?: string; payload_sha256?: string }): Promise<W4Draft> {
       return w4Data('/employee/w4/draft', { linkId, method: 'PATCH', body });
     },
-    async discardW4Draft(linkId: string): Promise<void> {
-      await request('/employee/w4/draft', { linkId, method: 'DELETE' });
+    async discardW4Draft(linkId: string, signal?: AbortSignal): Promise<void> {
+      await request('/employee/w4/draft', { linkId, method: 'DELETE', signal });
     },
     confirmW4(linkId: string, body: { draft_id: string; payload_sha256: string }): Promise<W4Confirmation> {
       return w4Data('/employee/w4/confirm', { linkId, method: 'POST', body, stepUp: true });

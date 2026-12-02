@@ -129,6 +129,7 @@ for (const scenario of ['new hire', 'update', 'exempt'] as const) {
 
     if (scenario === 'new hire') {
       await ssn.fill('900431011');
+      await expect(ssn).toHaveJSProperty('defaultValue', '');
       await form.getByRole('button', { name: 'Continue' }).click();
       await expect(form.getByRole('alert')).toHaveText('That SSN doesn’t match your employer’s record.');
       await expect(ssn).toHaveAttribute('aria-invalid', 'true');
@@ -213,7 +214,7 @@ for (const scenario of ['new hire', 'update', 'exempt'] as const) {
 
     await next.click();
     await checkScreen(page, 'Review your W-4');
-    await expect(page.getByText('Ending in 1010', { exact: true })).toBeVisible();
+    await expect(page.getByText('***-**-1010', { exact: true })).toBeVisible();
     if (update) await expect(page.getByText('$98.75', { exact: true })).toBeVisible();
     if (exempt) await expect(page.getByText('Claimed', { exact: true })).toBeVisible();
     await page.getByRole('button', { name: 'Save and continue' }).click();
@@ -225,6 +226,7 @@ for (const scenario of ['new hire', 'update', 'exempt'] as const) {
 
     await checkScreen(page, 'Sign your W-4');
     const signForm = page.getByRole('form', { name: 'Sign your W-4' });
+    await expect(signForm.getByText('***-**-1010', { exact: true })).toBeVisible();
     const exactJurat = signForm.getByText(jurat, { exact: true });
     await expect(exactJurat).toBeVisible();
     await expect(exactJurat.locator('xpath=preceding-sibling::*[1]')).toHaveJSProperty('tagName', 'DL');
@@ -252,6 +254,33 @@ for (const scenario of ['new hire', 'update', 'exempt'] as const) {
     await expect(page.getByRole('heading', { name: '2026 W-4 · Paper scan' })).toBeVisible();
   });
 }
+
+test('locks edits and clears the SSN as soon as the identity save starts', async ({ page }) => {
+  await signIn(page);
+  await mockWithholding(page, false);
+  let releaseSave: () => void = () => undefined;
+  const pendingSave = new Promise<void>((resolve) => { releaseSave = resolve; });
+  await page.route('**/api/v1/employee/w4/draft', async (route) => {
+    if (route.request().method() === 'PATCH') await pendingSave;
+    await route.fallback();
+  });
+  await page.goto(`/taxes/withholding/form?${tenantQuery}`);
+  const form = page.getByRole('form', { name: /Personal information/ });
+  const ssn = form.getByLabel('Social Security number', { exact: true });
+  await ssn.fill('900431010');
+  await form.getByRole('radio', { name: 'No', exact: true }).check();
+  await form.getByRole('button', { name: 'Continue', exact: true }).click();
+
+  try {
+    await expect(form.getByRole('button', { name: 'Working…' })).toBeDisabled();
+    await expect(ssn).toHaveValue('');
+    await expect(form.getByLabel('Mailing address', { exact: true })).toBeDisabled();
+    await expect(form.getByRole('radio', { name: 'No', exact: true })).toBeDisabled();
+  } finally {
+    releaseSave();
+  }
+  await checkScreen(page, /Filing status/);
+});
 
 test('resumes or discards a draft and explains an invalid certificate and manual withholding', async ({ page }) => {
   await signIn(page);

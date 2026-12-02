@@ -162,7 +162,6 @@ function W4Filling({ initial, reopen }: { initial: W4DraftState; reopen: () => v
   const [screen, setScreen] = useState<Screen>(() => nextPage(initial.draft));
   const [year, setYear] = useState(initial.draft?.year ?? initial.editions[0]?.year);
   const [entries, setEntries] = useState(initial.draft?.entries ?? initial.suggested_entries);
-  const [ssn, setSsn] = useState('');
   const [typedName, setTypedName] = useState('');
   const [confirmation, setConfirmation] = useState<W4Confirmation | null>(null);
   const [receipt, setReceipt] = useState<W4Receipt | null>(null);
@@ -177,7 +176,6 @@ function W4Filling({ initial, reopen }: { initial: W4DraftState; reopen: () => v
   function go(next: Screen, problem: unknown = null): void {
     focusHeadingOnNextScreen();
     setError(problem);
-    setSsn('');
     setTypedName('');
     setScreen(next);
   }
@@ -229,12 +227,15 @@ function W4Filling({ initial, reopen }: { initial: W4DraftState; reopen: () => v
     }
   }
 
-  function advance(step: W4Step): void {
+  function advance(step: W4Step, form: HTMLFormElement): void {
     void perform(async () => {
       if (!edition) return;
+      const ssnInput = step === 'identity' ? form.querySelector<HTMLInputElement>('#w4-ssn') : null;
+      const ssn = ssnInput?.value;
+      if (ssnInput) ssnInput.value = '';
       const saved = await api.saveW4Step(linkId, {
         year: edition.year, step, draft_id: draft?.id, w4_entries: stepValues(step),
-        ...(step === 'identity' && ssn ? { ssn } : {}),
+        ...(ssn ? { ssn } : {}),
         ...(step === 'review' && preview ? { payload_sha256: preview.payload_sha256 } : {}),
       });
       memory.delete(`${linkId}:w4-history`);
@@ -242,10 +243,9 @@ function W4Filling({ initial, reopen }: { initial: W4DraftState; reopen: () => v
       setEntries(saved.entries);
       go(nextPage(saved));
     });
-    setSsn('');
   }
 
-  function submit(event: FormEvent): void {
+  function submit(event: FormEvent<HTMLFormElement>): void {
     event.preventDefault();
     if (screen === 'confirm' && draft?.review) {
       const payload = { draft_id: draft.id, payload_sha256: draft.review.payload_sha256 };
@@ -267,7 +267,7 @@ function W4Filling({ initial, reopen }: { initial: W4DraftState; reopen: () => v
         go('receipt');
       });
     } else if (screen !== 'receipt' && screen !== 'confirm' && screen !== 'sign') {
-      advance(screen);
+      advance(screen, event.currentTarget);
     }
   }
 
@@ -300,54 +300,55 @@ function W4Filling({ initial, reopen }: { initial: W4DraftState; reopen: () => v
         <form aria-label={headings[screen]} className="space-y-5" autoComplete="off" data-ph-no-autocapture onSubmit={submit} aria-busy={busy}>
           {error !== null && <FormMessage tone="bad">{error instanceof Error && error.message === 'Confirm your identity again to sign.' ? error.message : w4Message(error)}</FormMessage>}
           {draftChanged && <EmpButton variant="secondary" onClick={reopen}>Reload draft</EmpButton>}
-          {screen === 'identity' && <>
-            <p>You can give your employer a paper Form W-4. <a href={edition.source_url} className="emp-link-inline" target="_blank" rel="noreferrer">View the official IRS form</a>.</p>
-            <p>Guam employers use the federal Form W-4 for Guam income tax withholding.</p>
-            <p>Name on record: <strong>{initial.legal_name}</strong></p>
-            {!draft && initial.editions.length > 1 && <label className="block font-semibold" htmlFor="w4-year">
-              Form year <select id="w4-year" className="emp-input" value={year} onChange={(event) => setYear(Number(event.target.value))}>
-                {initial.editions.map((item) => <option key={item.year} value={item.year}>{item.year}</option>)}
-              </select>
-            </label>}
-            {identityFields.map(([key, label, required]) => <Field key={key} id={`w4-${key}`} label={label} required={required}
-              value={textValue(entries, key)} autoComplete="off" maxLength={key === 'middle_initial' ? 1 : key === 'state' ? 2 : key === 'zip' ? 10 : 80}
-              pattern={key === 'state' ? '[A-Za-z]{2}' : key === 'zip' ? '[0-9]{5}(\\x2D[0-9]{4})?' : undefined}
-              inputMode={key === 'zip' ? 'numeric' : undefined}
-              onChange={(event) => setEntry(key, event.target.value)} />)}
-            <Field label="Social Security number" id="w4-ssn" type="password" inputMode="numeric" required={!draft?.ssn_verified || errorCode === 'w4_ssn_mismatch'}
-              autoComplete="off" maxLength={16} value={ssn} aria-invalid={errorCode === 'w4_ssn_mismatch' || undefined}
-              hint={draft?.ssn_verified ? 'Your Social Security number was verified. Enter it again if you need to recheck it.' : 'Enter all nine digits so we can match your employer’s record.'}
-              onChange={(event) => setSsn(event.target.value)} />
-            <YesNo field="nonresident_alien" label="Are you a nonresident alien for tax purposes?"
-              value={typeof entries.nonresident_alien === 'boolean' ? entries.nonresident_alien : null} onChange={(answer) => setEntry('nonresident_alien', answer)} />
-            <p>See <IrsText text="Notice 1392" nra={nra} /> if you’re unsure. A treaty exemption uses paper Form 8233.</p>
-            {!nra && <label className="flex min-h-11 items-start gap-3">
-              <input className="mt-1.5" type="checkbox" checked={entries.exempt_intent === true}
-                onChange={(event) => setEntry('exempt_intent', event.target.checked)} />
-              I plan to claim exemption. I had no federal income tax liability last year and expect none this year.
-            </label>}
-          </>}
-          {referenceStep && <W4AnswerFields screen={referenceStep} copy={edition.text} entries={entries} setEntry={setEntry} />}
-          {screen === 'review' && <>
-            <W4Selections entries={preview?.entries ?? entries} ssnLast4={preview?.ssn_last4} />
-            <p>Next, we’ll save your selections and ask you to confirm your identity.</p>
-          </>}
-          {screen === 'confirm' && <p>Your draft is saved. Confirm with your second sign-in factor to open the signing page.</p>}
-          {screen === 'sign' && confirmation && <>
-            <p>Name on record: <strong>{confirmation.legal_name}</strong></p>
-            <W4Selections entries={confirmation.review.entries} ssnLast4={confirmation.review.ssn_last4} />
-            {confirmation.ceremony.text.split(/\n\s*\n/).map((paragraph) => <p key={paragraph}>{paragraph}</p>)}
-            <Field id="w4-typed-name" label="Type your full legal name" autoComplete="off" maxLength={180} value={typedName} required
-              aria-invalid={errorCode === 'w4_name_mismatch' || undefined} onChange={(event) => setTypedName(event.target.value)} />
-          </>}
-          <div className="flex flex-wrap gap-2">
-            <EmpButton type="submit" disabled={busy || draftChanged || errorCode === 'w4_ssn_attempt_limit'}>
-              {busy ? 'Working…' : screen === 'review' ? 'Save and continue' : screen === 'confirm' ? 'Confirm it’s you' : screen === 'sign' ? 'Sign W-4' : 'Continue'}
-            </EmpButton>
-            {(index > 0 || screen === 'confirm') && <EmpButton variant="quiet" disabled={busy} onClick={() => go(screen === 'confirm' ? 'review' : W4_STEPS[index - 1])}>
-              Back
-            </EmpButton>}
-          </div>
+          <fieldset disabled={busy} className="min-w-0 space-y-5">
+            {screen === 'identity' && <>
+              <p>You can give your employer a paper Form W-4. <a href={edition.source_url} className="emp-link-inline" target="_blank" rel="noreferrer">View the official IRS form</a>.</p>
+              <p>Guam employers use the federal Form W-4 for Guam income tax withholding.</p>
+              <p>Name on record: <strong>{initial.legal_name}</strong></p>
+              {!draft && initial.editions.length > 1 && <label className="block font-semibold" htmlFor="w4-year">
+                Form year <select id="w4-year" className="emp-input" value={year} onChange={(event) => setYear(Number(event.target.value))}>
+                  {initial.editions.map((item) => <option key={item.year} value={item.year}>{item.year}</option>)}
+                </select>
+              </label>}
+              {identityFields.map(([key, label, required]) => <Field key={key} id={`w4-${key}`} label={label} required={required}
+                value={textValue(entries, key)} autoComplete="off" maxLength={key === 'middle_initial' ? 1 : key === 'state' ? 2 : key === 'zip' ? 10 : 80}
+                pattern={key === 'state' ? '[A-Za-z]{2}' : key === 'zip' ? '[0-9]{5}(\\x2D[0-9]{4})?' : undefined}
+                inputMode={key === 'zip' ? 'numeric' : undefined}
+                onChange={(event) => setEntry(key, event.target.value)} />)}
+              <Field label="Social Security number" id="w4-ssn" type="password" inputMode="numeric" required={!draft?.ssn_verified || errorCode === 'w4_ssn_mismatch'}
+                autoComplete="off" maxLength={16} aria-invalid={errorCode === 'w4_ssn_mismatch' || undefined}
+                hint={draft?.ssn_verified ? 'Your Social Security number was verified. Enter it again if you need to recheck it.' : 'Enter all nine digits so we can match your employer’s record.'} />
+              <YesNo field="nonresident_alien" label="Are you a nonresident alien for tax purposes?"
+                value={typeof entries.nonresident_alien === 'boolean' ? entries.nonresident_alien : null} onChange={(answer) => setEntry('nonresident_alien', answer)} />
+              <p>See <IrsText text="Notice 1392" nra={nra} /> if you’re unsure. A treaty exemption uses paper Form 8233.</p>
+              {!nra && <label className="flex min-h-11 items-start gap-3">
+                <input className="mt-1.5" type="checkbox" checked={entries.exempt_intent === true}
+                  onChange={(event) => setEntry('exempt_intent', event.target.checked)} />
+                I plan to claim exemption. I had no federal income tax liability last year and expect none this year.
+              </label>}
+            </>}
+            {referenceStep && <W4AnswerFields screen={referenceStep} copy={edition.text} entries={entries} setEntry={setEntry} />}
+            {screen === 'review' && <>
+              <W4Selections entries={preview?.entries ?? entries} ssnLast4={preview?.ssn_last4} />
+              <p>Next, we’ll save your selections and ask you to confirm your identity.</p>
+            </>}
+            {screen === 'confirm' && <p>Your draft is saved. Confirm with your second sign-in factor to open the signing page.</p>}
+            {screen === 'sign' && confirmation && <>
+              <p>Name on record: <strong>{confirmation.legal_name}</strong></p>
+              <W4Selections entries={confirmation.review.entries} ssnLast4={confirmation.review.ssn_last4} />
+              {confirmation.ceremony.text.split(/\n\s*\n/).map((paragraph) => <p key={paragraph}>{paragraph}</p>)}
+              <Field id="w4-typed-name" label="Type your full legal name" autoComplete="off" maxLength={180} value={typedName} required
+                aria-invalid={errorCode === 'w4_name_mismatch' || undefined} onChange={(event) => setTypedName(event.target.value)} />
+            </>}
+            <div className="flex flex-wrap gap-2">
+              <EmpButton type="submit" disabled={busy || draftChanged || errorCode === 'w4_ssn_attempt_limit'}>
+                {busy ? 'Working…' : screen === 'review' ? 'Save and continue' : screen === 'confirm' ? 'Confirm it’s you' : screen === 'sign' ? 'Sign W-4' : 'Continue'}
+              </EmpButton>
+              {(index > 0 || screen === 'confirm') && <EmpButton variant="quiet" disabled={busy} onClick={() => go(screen === 'confirm' ? 'review' : W4_STEPS[index - 1])}>
+                Back
+              </EmpButton>}
+            </div>
+          </fieldset>
         </form>
       </Card>}
       {referenceStep && <W4References active={referenceStep} copy={edition.text} nra={nra} disabled={entries.exempt_intent === true || busy}
