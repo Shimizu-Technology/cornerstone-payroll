@@ -7,6 +7,7 @@ import re
 import stat
 import subprocess
 import tempfile
+import sys
 import unittest
 from unittest import mock
 
@@ -17,6 +18,8 @@ spec = importlib.util.spec_from_file_location(
     "dependency_advisories", SCRIPTS_DIR / "dependency_advisories.py"
 )
 dependency_advisories = importlib.util.module_from_spec(spec)
+# Python 3.12's dataclass resolves string annotations through sys.modules.
+sys.modules[spec.name] = dependency_advisories
 spec.loader.exec_module(dependency_advisories)
 
 
