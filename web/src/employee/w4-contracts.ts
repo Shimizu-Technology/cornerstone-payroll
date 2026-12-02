@@ -1,5 +1,9 @@
 export type W4Entries = Record<string, string | boolean | null>;
 
+export function w4AmountInCents(value = ''): number | null {
+  return /^\d{1,8}(?:\.\d{1,2})?$/.test(value) ? Math.round(Number(value) * 100) : null;
+}
+
 export interface W4SignatureReceipt {
   id: string;
   year: number;
@@ -14,9 +18,15 @@ export interface W4Receipt extends W4SignatureReceipt {
 
 export interface W4History {
   can_sign: boolean;
+  has_draft: boolean;
   paper_copies: boolean;
   election: (W4Entries & { effective_on: string; default_withholding: boolean }) | null;
-  signatures: W4SignatureReceipt[];
+  signatures: W4SignatureHistory[];
+}
+
+export interface W4SignatureHistory extends W4SignatureReceipt {
+  status: 'pending' | 'applied' | 'superseded' | 'invalid';
+  rejection_reason: string | null;
 }
 
 export interface W4PaperCopy {
@@ -54,6 +64,7 @@ export interface W4Confirmation {
 
 export interface W4DraftState {
   legal_name: string;
+  ssn_on_file: boolean;
   suggested_entries: W4Entries;
   editions: { year: number; source_url: string; text: W4Copy }[];
   draft: W4Draft | null;

@@ -31,10 +31,11 @@
   "instructions": [
     "General Instructions",
     "Section references are to the Internal Revenue Code unless otherwise noted.",
-    "Future Developments For the latest information about developments related to Form W-4, such as legislation enacted after it was published, go to www.irs.gov/FormW4.",
-    "Purpose of Form Complete Form W-4 so that your employer can withhold the correct federal income tax from your pay. If too little is withheld, you will generally owe tax when you file your tax return and may owe a penalty. If too much is withheld, you will generally be due a refund. Complete a new Form W-4 when changes to your personal or financial situation would change the entries on the form. For more information on withholding and when you must furnish a new Form W-4, see Pub. 505, Tax Withholding and Estimated Tax.",
-    "Exemption from withholding. You may claim exemption from withholding for 2026 if you meet both of the following conditions: you had no federal income tax liability in 2025 and you expect to have no federal income tax liability in 2026. You had no federal income tax liability in 2025 if (1) your total tax on line 24 on your 2025 Form 1040 or 1040-SR is zero (or less than the sum of lines 27a, 28, 29, and 30), or (2) you were not required to file a return because your income was below the filing threshold for your correct filing status. If you claim exemption, you will have no income tax withheld from your paycheck and may owe taxes and penalties when you file your 2026 tax return. To claim exemption from withholding, certify that you meet both of the conditions by checking the box in the Exempt from withholding section. Then, complete Steps 1(a), 1(b), and",
-    "5. Do not complete any other steps. You will need to submit a new Form W-4 by February 16, 2027.",
+    "Future Developments",
+    "For the latest information about developments related to Form W-4, such as legislation enacted after it was published, go to www.irs.gov/FormW4.",
+    "Purpose of Form",
+    "Complete Form W-4 so that your employer can withhold the correct federal income tax from your pay. If too little is withheld, you will generally owe tax when you file your tax return and may owe a penalty. If too much is withheld, you will generally be due a refund. Complete a new Form W-4 when changes to your personal or financial situation would change the entries on the form. For more information on withholding and when you must furnish a new Form W-4, see Pub. 505, Tax Withholding and Estimated Tax.",
+    "Exemption from withholding. You may claim exemption from withholding for 2026 if you meet both of the following conditions: you had no federal income tax liability in 2025 and you expect to have no federal income tax liability in 2026. You had no federal income tax liability in 2025 if (1) your total tax on line 24 on your 2025 Form 1040 or 1040-SR is zero (or less than the sum of lines 27a, 28, 29, and 30), or (2) you were not required to file a return because your income was below the filing threshold for your correct filing status. If you claim exemption, you will have no income tax withheld from your paycheck and may owe taxes and penalties when you file your 2026 tax return. To claim exemption from withholding, certify that you meet both of the conditions by checking the box in the Exempt from withholding section. Then, complete Steps 1(a), 1(b), and 5. Do not complete any other steps. You will need to submit a new Form W-4 by February 16, 2027.",
     "Your privacy. Steps 2(c) and 4(a) ask for information regarding income you received from sources other than the job associated with this Form W-4. If you have concerns with providing the information asked for in Step 2(c), you may choose Step 2(b) as an alternative; if you have concerns with providing the information asked for in Step 4(a), you may enter an additional amount you want withheld per pay period in Step 4(c) as an alternative.",
     "When to use the estimator. Consider using the estimator at www.irs.gov/W4App if you:",
     "1. Are submitting this form after the beginning of the year;",
@@ -47,17 +48,15 @@
     "Nonresident alien. If you’re a nonresident alien, see Notice 1392, Supplemental Form W-4 Instructions for Nonresident Aliens, before completing this form.",
     "Specific Instructions",
     "Step 1(c). Check your anticipated filing status. This will determine the standard deduction and tax rates used to compute your withholding.",
-    "Step",
-    "2. Use this step if you (1) have more than one job at the same time, or (2) are married filing jointly and you and your spouse both work. Submit a separate Form W-4 for each job. Option (a) most accurately calculates the additional tax you need to have withheld, while option (b) does so with a little less accuracy.",
-    "Instead, if you (and your spouse) have a total of only two jobs, you may check the box in option (c). The box must also be checked on the Form W-4 for the other job. If the box is checked, the standard deduction and tax brackets will be cut in half for each job to calculate withholding. This option is accurate for jobs with similar pay; otherwise, more tax than necessary may be withheld, and this extra amount of tax withheld will be larger the greater the difference in pay is between the two jobs. Multiple jobs. Complete Steps 3 through 4(b) on only CAUTION: one Form W-4. Withholding will be most accurate if you do this on the Form W-4 for the highest paying job.",
-    "Step",
-    "3. This step provides instructions for determining the amount of the child tax credit and the credit for other dependents that you may be able to claim when you file your tax return. To qualify for the child tax credit, the child must be under age 17 as of December 31, must be your dependent who generally lives with you for more than half the year, and must have the required social security number. You (and/or your spouse if married filing jointly) must have the required social security number to claim certain credits. You may be able to claim a credit for other dependents for whom a child tax credit can’t be claimed, such as an older child or a qualifying relative. For additional eligibility requirements for these credits, see Pub. 501, Dependents, Standard Deduction, and Filing Information. You can also include other tax credits for which you are eligible in this step, such as the foreign tax credit and the education tax credits. To do so, add an estimate of the amount for the year to your credits for dependents and enter the total amount in Step",
-    "3. Including these credits will increase your paycheck and reduce the amount of any refund you may receive when you file your tax return. Step",
-    "4.",
+    "Step 2. Use this step if you (1) have more than one job at the same time, or (2) are married filing jointly and you and your spouse both work. Submit a separate Form W-4 for each job. Option (a) most accurately calculates the additional tax you need to have withheld, while option (b) does so with a little less accuracy.",
+    "Instead, if you (and your spouse) have a total of only two jobs, you may check the box in option (c). The box must also be checked on the Form W-4 for the other job. If the box is checked, the standard deduction and tax brackets will be cut in half for each job to calculate withholding. This option is accurate for jobs with similar pay; otherwise, more tax than necessary may be withheld, and this extra amount of tax withheld will be larger the greater the difference in pay is between the two jobs.",
+    "CAUTION",
+    "Multiple jobs. Complete Steps 3 through 4(b) on only one Form W-4. Withholding will be most accurate if you do this on the Form W-4 for the highest paying job.",
+    "Step 3. This step provides instructions for determining the amount of the child tax credit and the credit for other dependents that you may be able to claim when you file your tax return. To qualify for the child tax credit, the child must be under age 17 as of December 31, must be your dependent who generally lives with you for more than half the year, and must have the required social security number. You (and/or your spouse if married filing jointly) must have the required social security number to claim certain credits. You may be able to claim a credit for other dependents for whom a child tax credit can’t be claimed, such as an older child or a qualifying relative. For additional eligibility requirements for these credits, see Pub. 501, Dependents, Standard Deduction, and Filing Information. You can also include other tax credits for which you are eligible in this step, such as the foreign tax credit and the education tax credits. To do so, add an estimate of the amount for the year to your credits for dependents and enter the total amount in Step 3. Including these credits will increase your paycheck and reduce the amount of any refund you may receive when you file your tax return.",
+    "Step 4.",
     "Step 4(a). Enter in this step the total of your other estimated income for the year, if any. You shouldn’t include income from any jobs or self-employment. If you complete Step 4(a), you likely won’t have to make estimated tax payments for that income. If you prefer to pay estimated tax rather than having tax on other income withheld from your paycheck, see Form 1040-ES, Estimated Tax for Individuals.",
     "Step 4(b). Enter in this step the amount from the Deductions Worksheet, line 15, if you expect to claim deductions other than the basic standard deduction on your 2026 tax return and want to reduce your withholding to account for these deductions. This includes both itemized deductions and other deductions such as for qualified tips, overtime compensation, and passenger vehicle loan interest; student loan interest; IRAs; and seniors. You (and/or your spouse if married filing jointly) must have the required social security number to claim certain deductions. For additional eligibility requirements, see Pub. 501.",
-    "Step 4(c). Enter in this step any additional tax you want withheld from your pay each pay period, including any amounts from the Multiple Jobs Worksheet, line",
-    "4. Entering an amount here will reduce your paycheck and will either increase your refund or reduce any amount of tax that you owe when you file your tax return."
+    "Step 4(c). Enter in this step any additional tax you want withheld from your pay each pay period, including any amounts from the Multiple Jobs Worksheet, line 4. Entering an amount here will reduce your paycheck and will either increase your refund or reduce any amount of tax that you owe when you file your tax return."
   ],
   "jobs_worksheet": {
     "title": "Step 2(b)—Multiple Jobs Worksheet (Keep for your records.)",
@@ -126,7 +125,7 @@
       },
       {
         "line": "1c",
-        "text": "Qualified passenger vehicle loan interest. If your total income is less than $100,000 ($200,000 if married filing jointly), enter an estimate of your qualified passenger vehicle loan interest up to $10,000 1c $",
+        "text": "Qualified passenger vehicle loan interest. If your total income is less than $100,000 ($200,000 if married filing jointly), enter an estimate of your qualified passenger vehicle loan interest up to $10,000",
         "input": true
       },
       {
@@ -166,12 +165,12 @@
       },
       {
         "line": "6a",
-        "text": "Medical and dental expenses. Enter expenses in excess of 7.5% (0.075) of your total income .",
+        "text": "Medical and dental expenses. Enter expenses in excess of 7.5% (0.075) of your total income",
         "input": true
       },
       {
         "line": "6b",
-        "text": "State and local taxes. If your total income is less than $505,000 ($252,500 if married filing separately), enter state and local taxes paid up to $40,400 ($20,200 if married filing separately) .",
+        "text": "State and local taxes. If your total income is less than $505,000 ($252,500 if married filing separately), enter state and local taxes paid up to $40,400 ($20,200 if married filing separately)",
         "input": true
       },
       {
@@ -206,12 +205,12 @@
       },
       {
         "line": "8b",
-        "text": "Subtract line 4 from line 8a. If line 4 is greater than line 8a, enter -0- here and on line 10. Skip line 9 8b $\n• $768,700 if you’re married filing jointly or a qualifying surviving spouse",
+        "text": "Subtract line 4 from line 8a. If line 4 is greater than line 8a, enter -0- here and on line 10. Skip line 9",
         "input": false
       },
       {
         "line": "9",
-        "text": "Enter: • $640,600 if you’re single or head of household\n• $384,350 if you’re married filing separately",
+        "text": "Enter:\n• $768,700 if you’re married filing jointly or a qualifying surviving spouse\n• $640,600 if you’re single or head of household\n• $384,350 if you’re married filing separately",
         "input": true
       },
       {
@@ -221,7 +220,7 @@
       },
       {
         "line": "11",
-        "text": "Standard deduction.\n• $32,200 if you’re married filing jointly or a qualifying surviving spouse\nEnter: • $24,150 if you’re head of household\n• $16,100 if you’re single or married filing separately",
+        "text": "Standard deduction.\nEnter:\n• $32,200 if you’re married filing jointly or a qualifying surviving spouse\n• $24,150 if you’re head of household\n• $16,100 if you’re single or married filing separately",
         "input": true
       },
       {
@@ -247,14 +246,9 @@
     ]
   },
   "privacy": [
-    "Privacy Act and Paperwork Reduction Act Notice. We ask for the information on this form to carry out the Internal Revenue laws of the United States. Internal Revenue Code sections 3402(f)(2) and 6109 and their regulations require you to provide this information; your employer uses it to determine your federal income tax withholding. Failure to provide a properly completed form will result in your being treated as a single person with no other entries on the form; providing fraudulent information may subject you to penalties. Routine uses of this information include giving it to the",
-    "Department of Justice for civil and criminal litigation; to cities, states, the District of",
-    "Columbia, and U.S. commonwealths and territories for use in administering their tax",
-    "laws; and to the Department of Health and Human Services for use in the National Directory of New Hires. We may also disclose this information to other countries under a tax treaty, to federal and state agencies to enforce federal nontax criminal laws, or to federal law enforcement and intelligence agencies to combat terrorism.",
+    "Privacy Act and Paperwork Reduction Act Notice. We ask for the information on this form to carry out the Internal Revenue laws of the United States. Internal Revenue Code sections 3402(f)(2) and 6109 and their regulations require you to provide this information; your employer uses it to determine your federal income tax withholding. Failure to provide a properly completed form will result in your being treated as a single person with no other entries on the form; providing fraudulent information may subject you to penalties. Routine uses of this information include giving it to the Department of Justice for civil and criminal litigation; to cities, states, the District of Columbia, and U.S. commonwealths and territories for use in administering their tax laws; and to the Department of Health and Human Services for use in the National Directory of New Hires. We may also disclose this information to other countries under a tax treaty, to federal and state agencies to enforce federal nontax criminal laws, or to federal law enforcement and intelligence agencies to combat terrorism.",
     "You are not required to provide the information requested on a form that is subject to the Paperwork Reduction Act unless the form displays a valid OMB control number. Books or records relating to a form or its instructions must be retained as long as their contents may become material in the administration of any Internal Revenue law. Generally, tax returns and return information are confidential, as required by Code section 6103.",
-    "The average time and expenses required to complete and file this form will vary",
-    "depending on individual circumstances. For estimated averages, see the",
-    "instructions for your income tax return.",
+    "The average time and expenses required to complete and file this form will vary depending on individual circumstances. For estimated averages, see the instructions for your income tax return.",
     "If you have suggestions for making this form simpler, we would be happy to hear from you. See the instructions for your income tax return."
   ],
   "tables": [

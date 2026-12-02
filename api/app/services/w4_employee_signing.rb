@@ -12,14 +12,28 @@ class W4EmployeeSigning
   DRAFT_NOTICE = "When you select Sign W-4, you are making the declaration above. Your electronic signature counts the same as signing the paper form. You can still give your employer a paper Form W-4 instead."
   DRAFT_TEXT = [ W4FormEdition.fetch(2026).jurat, DRAFT_NOTICE ].join("\n\n").freeze
   STEPS = W4EmployeeEntries::STEPS.keys.freeze
+  SSN_ATTEMPT_LIMIT = 5
+  SSN_MISMATCH_ACTION = "employee_w4#ssn_mismatch"
 
   def self.history_open?(link)
     link && CompanyFeatures.for(link.company).employee_portal_feature?(:tax_forms) && ModuleSwitch.on?(link.company, KEY)
   end
 
   def self.signing_open?(link)
-    link&.active? && link.user&.portal_employee? && link.employee.w2_employee? &&
+    return false unless link&.active? && link.user&.portal_employee?
+
+    employee = link.employee
+    employee.w2_employee? && employee.active? &&
+      (employee.termination_date.nil? || employee.termination_date > PayrollBusinessClock.today) &&
       (link.company.demo? || CompanyFeatures.for(link.company).employee_portal_feature?(:w4_requests))
+  end
+
+  def self.has_draft?(link)
+    offered_drafts(link).exists?
+  end
+
+  def self.offered_drafts(link)
+    EmployeeW4Draft.for_link(link).unexpired.where(form_year: W4FormEdition.offered_on.map(&:year))
   end
 
   def initialize(link:, user:, claims:)
@@ -31,9 +45,10 @@ class W4EmployeeSigning
   end
 
   def draft_state
-    current = offered_drafts.first
+    current = self.class.offered_drafts(link).first
     {
       legal_name: employee.legal_name,
+      ssn_on_file: employee.ssn_encrypted.present?,
       suggested_entries: suggested_entries,
       editions: W4FormEdition.offered_on.map { |edition| { year: edition.year, source_url: edition.source_url, text: edition.employee_text } },
       draft: serialize_draft(current)
@@ -41,8 +56,8 @@ class W4EmployeeSigning
   end
 
   def save_step!(step:, year:, draft_id:, entries:, ssn:, payload_sha256:)
-    with_locked_link do |company|
-      draft = draft_id.present? ? drafts.unexpired.lock.first : offered_drafts.lock.first
+    result = with_locked_link do |company|
+      draft = draft_id.present? ? drafts.unexpired.lock.first : self.class.offered_drafts(link).lock.first
       if draft_id.present?
         require_draft!(draft, draft_id)
       elsif draft
@@ -52,19 +67,23 @@ class W4EmployeeSigning
       new_draft = draft.nil?
       if new_draft
         unvisited! unless step == STEPS.first
-        drafts.delete_all
         draft = drafts.new(form_year: edition.year)
       end
       conflict!("w4_draft_changed", "Restart the draft to use a different form year.") unless draft.form_year == edition.year
 
       step_index = STEPS.index(step)
       unvisited! unless step_index && STEPS.take(step_index).all? { |previous| draft.visited_steps.key?(previous) }
-      ensure_ceremony!(company, create_demo_draft: true)
+      ensure_ceremony!(company) unless company.demo?
+      ensure_ssn_on_file! if step == "identity"
       previous = new_draft ? suggested_entries : draft.entries
       values = entry_rules.update(step, entries, previous: previous)
       if step == "identity"
-        check_ssn!(draft, ssn) if new_draft || ssn.present?
-        recheck_ssn!(draft)
+        if new_draft || !ssn.nil?
+          mismatch = verify_ssn_attempt(draft, ssn)
+          next mismatch if mismatch
+        else
+          recheck_ssn!(draft)
+        end
       end
       if step == "review"
         recheck_ssn!(draft)
@@ -72,10 +91,17 @@ class W4EmployeeSigning
           conflict!("w4_payload_changed", "The W-4 entries changed. Review the form again before signing.")
         end
       end
+      ensure_ceremony!(company, create_demo_draft: true) if company.demo?
+      drafts.delete_all if new_draft
       visits = draft.visited_steps.slice(*STEPS.take(step_index)).merge(step => Time.current.utc.iso8601(6))
+      visits = visits.slice("identity") if step == "exempt" && !values["withholding_exempt"] && values["filing_status"].blank?
       draft.update!(entries: values, visited_steps: visits, expires_at: 24.hours.from_now, confirmation_session_sha256: nil)
       serialize_draft(draft)
     end
+    # The failed match is recorded under the link lock and survives the error response.
+    raise result if result.is_a?(Error)
+
+    result
   end
 
   def discard!
@@ -103,7 +129,21 @@ class W4EmployeeSigning
   end
 
   def sign!(draft_id:, entries:, payload_sha256:, ceremony_id:, ceremony_digest:, typed_name:, ip_address:, user_agent:)
-    storage_key = nil
+    Current.prevent_view_as_side_effects!
+    company = link.company
+    verify_signer!
+    verify_factor!(Time.current)
+    signing_ceremony!(company, ceremony_id, ceremony_digest)
+    draft = require_draft!(drafts.unexpired.first, draft_id)
+    received_on = PayrollBusinessClock.today
+    edition = edition!(draft.form_year, date: received_on)
+    payload = validate_signature!(draft, entries, payload_sha256)
+    signer_name = entry_rules.validate_typed_name!(typed_name)
+    pdf = W4OfficialPdf.new(form_year: edition.year, entries: payload, signed_on: received_on, typed_name: signer_name).generate
+    storage_key = StagingStoragePolicy.new_key("signed_w4/company_#{company.id}/#{SecureRandom.uuid}.pdf")
+    storage.upload_immutable_private(storage_key, pdf, content_type: "application/pdf")
+    pdf_sha256 = Digest::SHA256.hexdigest(pdf)
+
     # A savepoint lets cleanup query safely after any failed INSERT, even
     # if the caller already opened a transaction.
     EmployeeW4Signature.transaction(requires_new: true) do
@@ -112,30 +152,20 @@ class W4EmployeeSigning
         verify_locked_link!(company)
         now = Time.current
         second_factor_verified_at = verify_factor!(now)
-        ceremony = ensure_ceremony!(company)
-        unless same_id?(ceremony.id, ceremony_id) && matches_digest?(ceremony.digest, ceremony_digest)
-          conflict!("w4_ceremony_changed", "The signing text changed. Confirm your identity again to see the current text.")
-        end
+        ceremony = signing_ceremony!(company, ceremony_id, ceremony_digest)
         draft = require_draft!(drafts.unexpired.lock.first, draft_id)
-        validate_review!(draft, payload_sha256)
-        unless matches_digest?(draft.confirmation_session_sha256, session_hash)
-          conflict!("w4_confirmation_required", "Confirm your identity before signing.")
+        validate_signature!(draft, entries, payload_sha256)
+        entry_rules.validate_typed_name!(typed_name)
+        if now.in_time_zone(PayrollBusinessClock::TIME_ZONE).to_date != received_on
+          conflict!("w4_draft_changed", "The signing date changed. Reopen Withholding to continue.")
         end
-        payload = submitted_payload!(draft, entries, payload_sha256)
-        typed_name = entry_rules.validate_typed_name!(typed_name)
-        received_on = now.in_time_zone(PayrollBusinessClock::TIME_ZONE).to_date
-        edition = edition!(draft.form_year, date: received_on)
-        pdf = W4OfficialPdf.new(form_year: edition.year, entries: payload, signed_on: received_on, typed_name: typed_name).generate
-        key = StagingStoragePolicy.new_key("signed_w4/company_#{company.id}/#{SecureRandom.uuid}.pdf")
-        storage.upload_immutable_private(key, pdf, content_type: "application/pdf")
-        storage_key = key
         signature = EmployeeW4Signature.create!(
           company: company, employee: employee, user: user, employee_account_link: link, ceremony_version: ceremony,
-          form_year: edition.year, form_template_sha256: edition.template_sha256, payload: payload, typed_name: typed_name,
+          form_year: edition.year, form_template_sha256: edition.template_sha256, payload: payload, typed_name: signer_name,
           ssn_matched_record: true, signed_at: now, received_on: received_on, ip_address: ip_address,
           user_agent: user_agent.to_s.scrub.truncate(1024), session_ref_sha256: session_hash,
           second_factor_verified_at: second_factor_verified_at,
-          visited_steps: draft.visited_steps, pdf_storage_key: key, pdf_sha256: Digest::SHA256.hexdigest(pdf),
+          visited_steps: draft.visited_steps, pdf_storage_key: storage_key, pdf_sha256: pdf_sha256,
           renderer_version: W4OfficialPdf::VERSION
         )
         draft.destroy!
@@ -170,7 +200,11 @@ class W4EmployeeSigning
     link.company = company
     link.employee = employee
     link.association(:user).reset
-    unless link.user_id == user.id && !link.activation_locked? && link.user.payroll_access_allowed?(deactivate_closed_practice: false) &&
+    verify_signer!
+  end
+
+  def verify_signer!
+    unless link.user_id == user.id && !link.activation_locked? && link.user&.payroll_access_allowed?(deactivate_closed_practice: false) &&
         self.class.history_open?(link) && self.class.signing_open?(link)
       raise Error.new("w4_signing_unavailable", "Online W-4 signing is unavailable.", status: :not_found)
     end
@@ -202,10 +236,6 @@ class W4EmployeeSigning
 
   def drafts
     EmployeeW4Draft.for_link(link)
-  end
-
-  def offered_drafts
-    drafts.unexpired.where(form_year: W4FormEdition.offered_on.map(&:year))
   end
 
   def require_draft!(draft, id)
@@ -252,15 +282,40 @@ class W4EmployeeSigning
       ssn_fingerprint_key_version: version, ssn_checked_at: Time.current)
   end
 
+  def verify_ssn_attempt(draft, ssn)
+    if AuditLog.where(company_id: link.company_id, action: SSN_MISMATCH_ACTION, record_type: "EmployeeAccountLink", record_id: link.id)
+        .where("created_at > ?", 24.hours.ago).limit(SSN_ATTEMPT_LIMIT).count >= SSN_ATTEMPT_LIMIT
+      raise Error.new("w4_ssn_attempt_limit", "We couldn't verify your SSN. Ask your manager for a paper W-4.",
+        status: :too_many_requests)
+    end
+
+    check_ssn!(draft, ssn)
+    recheck_ssn!(draft)
+    nil
+  rescue Error => error
+    raise unless error.code == "w4_ssn_mismatch"
+
+    AuditLog.record!(user: user, company_id: link.company_id, action: SSN_MISMATCH_ACTION,
+      record_type: "EmployeeAccountLink", record_id: link.id, event_category: "security", metadata: { employee_id: employee.id })
+    error
+  end
+
   def ssn_number?(digits)
     !digits.start_with?("000", "666") && digits[3, 2] != "00" && digits.last(4) != "0000" &&
       !(digits.start_with?("9") && (50..99).cover?(digits[3, 2].to_i))
   end
 
   def recheck_ssn!(draft)
+    ensure_ssn_on_file!
     unless draft.ssn_checked_at && draft.ssn_last4 == employee.ssn_last_four &&
         W4SsnFingerprint.matches?(employee.ssn_encrypted, fingerprint: draft.ssn_fingerprint, version: draft.ssn_fingerprint_key_version)
       ssn_mismatch!
+    end
+  end
+
+  def ensure_ssn_on_file!
+    if employee.ssn_encrypted.blank?
+      raise Error.new("w4_ssn_missing", "Your SSN isn't on file. Give your manager a paper W-4.")
     end
   end
 
@@ -276,6 +331,21 @@ class W4EmployeeSigning
     unless matches_digest?(EmployeeW4Signature.digest_for(entry_rules.canonical(draft)), hash)
       conflict!("w4_payload_changed", "The W-4 entries changed. Review the form again before signing.")
     end
+  end
+
+  def validate_signature!(draft, entries, hash)
+    validate_review!(draft, hash)
+    unless matches_digest?(draft.confirmation_session_sha256, session_hash)
+      conflict!("w4_confirmation_required", "Confirm your identity before signing.")
+    end
+    submitted_payload!(draft, entries, hash)
+  end
+
+  def signing_ceremony!(company, id, digest)
+    ceremony = ensure_ceremony!(company)
+    return ceremony if same_id?(ceremony.id, id) && matches_digest?(ceremony.digest, digest)
+
+    conflict!("w4_ceremony_changed", "The signing text changed. Confirm your identity again to see the current text.")
   end
 
   def submitted_payload!(draft, entries, hash)
@@ -314,8 +384,18 @@ class W4EmployeeSigning
     identity = employee.attributes.slice(*EmployeeW4Signature::SIGNER_FIELDS).merge("middle_initial" => employee.middle_name.to_s[0])
     return identity unless election && election.source != "default_withholding"
 
-    identity.merge(election.attributes.slice(*W4EmployeeEntries::ADJUSTABLE, "nonresident_alien"))
-      .tap { |entries| entries["filing_status"] = "single" if entries["filing_status"] == "married_separate" }
+    if election.withholding_exempt?
+      return identity.merge("withholding_exempt" => true, "exempt_intent" => true, "nonresident_alien" => false)
+        .merge(W4EmployeeEntries::ADJUSTABLE.index_with(nil))
+    end
+
+    entries = election.attributes.slice(*W4EmployeeEntries::ADJUSTABLE, "nonresident_alien")
+    EmployeeW4Signature::MONEY_FIELDS.each do |field|
+      amount = entries[field]
+      entries[field] = amount&.positive? ? format("%.2f", amount) : nil
+    end
+    entries["filing_status"] = "single" if entries["filing_status"] == "married_separate"
+    identity.merge(entries)
   end
 
   def unvisited!

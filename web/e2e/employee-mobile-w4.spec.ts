@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { expect, test, type Page } from '@playwright/test';
 import { context, employeeBaseUrl, json, mockEmployeeApi, PDF_BYTES, signIn, tenantQuery } from './employee-fixtures';
-import { W4_STEPS, type W4Draft, type W4Entries, type W4SignatureReceipt, type W4Step } from '../src/employee/w4-contracts';
+import { W4_STEPS, type W4Draft, type W4Entries, type W4SignatureHistory, type W4Step } from '../src/employee/w4-contracts';
 
 test.use({ baseURL: employeeBaseUrl, viewport: { width: 390, height: 844 }, reducedMotion: 'reduce' });
 
@@ -17,9 +17,11 @@ const realElection = { filing_status: 'married', w4_step2_multiple_jobs: false, 
 const cleared = ['filing_status', 'w4_step2_multiple_jobs', 'nra_notation', 'step3_children_credit', 'step3_other_dependents_credit',
   'w4_dependent_credit', 'w4_step4a_other_income', 'w4_step4b_deductions', 'additional_withholding'];
 
-async function mockWithholding(page: Page, update: boolean) {
+async function mockWithholding(page: Page, update: boolean, {
+  ssnOnFile = true, nonresident = false, history = [],
+}: { ssnOnFile?: boolean; nonresident?: boolean; history?: W4SignatureHistory[] } = {}) {
   let draft: W4Draft | null = null;
-  let signatures: W4SignatureReceipt[] = [];
+  let signatures = history;
   const submissions: W4Entries[] = [];
   const suggestedEntries = { ...identity, ...(update ? realElection : {}) };
   await mockEmployeeApi(page, { context: jurisdiction });
@@ -34,28 +36,35 @@ async function mockWithholding(page: Page, update: boolean) {
     if (path === 'w4_uploads/72/download') return route.fulfill({ status: 200, contentType: 'image/png', body: scanBytes });
     if (path === 'w4/15/pdf') return route.fulfill({ status: 200, contentType: 'application/pdf', body: PDF_BYTES });
     if (path === 'w4') return json(route, {
-      can_sign: true, paper_copies: true, signatures,
-      election: { ...(update ? realElection : { filing_status: 'single' }), effective_on: '2026-10-11', default_withholding: !update },
+      can_sign: true, has_draft: draft !== null, paper_copies: true, signatures,
+      election: { ...(update ? realElection : { filing_status: 'single' }), effective_on: '2026-10-11',
+        default_withholding: !update, nonresident_alien: nonresident },
     });
     if (path === 'w4/draft' && request.method() === 'GET') return json(route, {
-      draft, legal_name: 'Tala Mendiola Reyes', suggested_entries: suggestedEntries,
+      draft, ssn_on_file: ssnOnFile, legal_name: 'Tala Mendiola Reyes', suggested_entries: suggestedEntries,
       editions: [{ year: 2026, source_url: 'https://www.irs.gov/pub/irs-pdf/fw4.pdf', text: formText }],
     });
 
+    if (path === 'w4/draft' && request.method() === 'DELETE') {
+      draft = null;
+      return route.fulfill({ status: 204 });
+    }
     const body = request.postDataJSON();
     if (path === 'w4/draft') {
       const { step, w4_entries, ssn, payload_sha256 } = body as { step: W4Step; w4_entries: W4Entries; ssn?: string; payload_sha256?: string };
-      if (step === 'identity' && ssn !== '900431010') return json(route, { code: 'w4_ssn_mismatch', error: 'That SSN doesn’t match your employer’s record.' }, 422);
+      if (step === 'identity' && !draft && ssn !== '900431010') return json(route, { code: 'w4_ssn_mismatch', error: 'That SSN doesn’t match your employer’s record.' }, 422);
       expect(step === 'identity' || ssn === undefined).toBe(true);
       const entries: W4Entries = { ...(draft?.entries ?? suggestedEntries), ...w4_entries };
+      if (step === 'exempt') entries.exempt_intent = entries.withholding_exempt;
       if (entries.exempt_intent || entries.withholding_exempt) cleared.forEach((field) => { entries[field] = null; });
       const ix = W4_STEPS.indexOf(step);
-      const steps = W4_STEPS.slice(0, ix + 1);
-      const preview = { entries: Object.fromEntries(Object.entries(entries).filter(([key]) => key !== 'exempt_intent')),
+      const needsFiling = step === 'exempt' && !entries.withholding_exempt && !entries.filing_status;
+      const steps = W4_STEPS.slice(0, needsFiling ? 1 : ix + 1);
+      const preview = { entries: Object.fromEntries(Object.entries(entries).filter(([key]) => !['exempt_intent', 'step3_total_manual'].includes(key))),
         payload_sha256: createHash('sha256').update(JSON.stringify(entries)).digest('hex'), ssn_last4: '1010' };
       if (step === 'review') expect(payload_sha256).toBe(preview.payload_sha256);
       draft = { id: '190', year: 2026, ssn_verified: true, entries, steps,
-        ...(step === 'review' ? { review: preview } : step === 'exempt' ? { preview } : {}) };
+        ...(step === 'review' ? { review: preview } : step === 'exempt' && !needsFiling ? { preview } : {}) };
       return json(route, draft);
     }
     if (path === 'w4/confirm') {
@@ -74,7 +83,7 @@ async function mockWithholding(page: Page, update: boolean) {
     expect(JSON.stringify(body)).not.toContain('900431010');
     submissions.push(body.w4_entries);
     const receipt = { id: '15', year: 2026, received_on: '2026-12-03' };
-    signatures = [receipt];
+    signatures = [{ ...receipt, status: 'pending', rejection_reason: null }, ...signatures];
     draft = null;
     return json(route, { ...receipt, expected_pay_date: '2026-12-20', apply_by_pay_date: '2027-01-03', due_on: '2027-01-02' }, 201);
   });
@@ -109,6 +118,7 @@ for (const scenario of ['new hire', 'update', 'exempt'] as const) {
     await page.getByRole('link', { name: update ? 'Change my W-4' : 'Complete my W-4' }).click();
     await checkScreen(page, /Personal information/);
     const form = page.getByRole('form', { name: /Personal information/ });
+    await expect(form.getByText('Guam employers use the federal Form W-4 for Guam income tax withholding.')).toBeVisible();
     await expect(form.getByLabel('First name')).toHaveValue('Tala');
     const ssn = form.getByLabel('Social Security number', { exact: true });
     await ssn.focus();
@@ -138,14 +148,29 @@ for (const scenario of ['new hire', 'update', 'exempt'] as const) {
     await checkScreen(page, /Multiple jobs or spouse works/);
     if (update) {
       const jobWorksheet = page.getByRole('region', { name: /Step 2\(b\).*Multiple Jobs Worksheet/ });
-      await jobWorksheet.getByLabel(/1\. Two jobs/).fill('260');
+      const twoJobs = jobWorksheet.getByLabel(/1\. Two jobs/);
+      await jobWorksheet.locator('label').filter({ hasText: 'Two jobs.' }).first().click({ position: { x: 16, y: 8 } });
+      await expect(twoJobs).toBeFocused();
+      await jobWorksheet.getByRole('link', { name: 'page 5' }).first().click();
+      await expect(page.locator('#w4-irs-page-5')).toBeFocused();
+      await twoJobs.fill('260');
       await jobWorksheet.getByLabel(/3\. Enter the number/).fill('26');
       await jobWorksheet.getByRole('button', { name: 'Use amount in Step 4(c)' }).click();
-      await expect(jobWorksheet.getByRole('status').filter({ hasText: 'Added' })).toHaveText('Added $10.00 to Step 4(c).');
+      await expect(jobWorksheet.getByRole('status').filter({ hasText: 'Set' })).toHaveText('Set Step 4(c) to $10.00.');
     }
     await next.click();
     await checkScreen(page, /Claim dependent and other credits/);
-    if (update) await page.getByLabel('Step 3 · Total credits', { exact: true }).fill('98.75');
+    if (update) {
+      const children = page.getByLabel('Step 3(a) · Qualifying children amount', { exact: true });
+      const other = page.getByLabel('Step 3(b) · Other dependents amount', { exact: true });
+      const total = page.getByLabel('Step 3 · Total credits', { exact: true });
+      await children.fill('50.50');
+      await other.fill('25');
+      await expect(total).toHaveValue('75.50');
+      await total.fill('98.75');
+      await other.fill('26');
+      await expect(total).toHaveValue('98.75');
+    }
     if (exempt) await expect(page.getByLabel('Step 3 · Total credits', { exact: true })).toBeDisabled();
 
     await next.click();
@@ -156,6 +181,30 @@ for (const scenario of ['new hire', 'update', 'exempt'] as const) {
       await deductions.getByLabel(/1a\. Qualified tips/).fill('125');
       await deductions.getByRole('button', { name: 'Use amount in Step 4(b)' }).click();
       await expect(page.getByLabel('Step 4(b) · Deductions')).toHaveValue('125.00');
+      const useAmount = deductions.getByRole('button', { name: 'Use amount in Step 4(b)' });
+      await deductions.getByLabel(/1a\. Qualified tips/).clear();
+      const mortgage = deductions.getByLabel(/6c\. Home mortgage interest/);
+      const ageDeduction = deductions.getByLabel(/3a\. Enter/);
+      const income = deductions.getByLabel(/8a\. Enter your total income/);
+      const limit = deductions.getByLabel(/^9\. Enter/);
+      await ageDeduction.fill('6000');
+      await useAmount.click();
+      await expect(page.getByLabel('Step 4(b) · Deductions')).toHaveValue('6000.00');
+      await ageDeduction.clear();
+      await mortgage.fill('30000');
+      await deductions.getByLabel(/11\. Standard deduction/).fill('16100');
+      await expect(deductions.getByText('Enter your total income on line 8a and the amount for your filing status on line 9.')).toBeVisible();
+      await expect(useAmount).toBeDisabled();
+      await income.fill('32000');
+      await expect(useAmount).toBeDisabled();
+      await limit.fill('640600');
+      await useAmount.click();
+      await expect(page.getByLabel('Step 4(b) · Deductions')).toHaveValue('13900.00');
+      await income.fill('700000');
+      await useAmount.click();
+      await expect(page.getByLabel('Step 4(b) · Deductions')).toHaveValue('12100.00');
+      await income.fill('32000');
+      await useAmount.click();
     }
     await next.click();
     await checkScreen(page, 'Exempt from withholding');
@@ -191,7 +240,7 @@ for (const scenario of ['new hire', 'update', 'exempt'] as const) {
     await expect(page.getByText(/Cornerstone is reviewing your W-4/)).toBeVisible();
     expect(submissions).toHaveLength(1);
     if (exempt) expect(submissions[0]).toMatchObject({ withholding_exempt: true, filing_status: null, additional_withholding: null });
-    if (update) expect(submissions[0]).toMatchObject({ w4_dependent_credit: '98.75', w4_step4b_deductions: '125.00', additional_withholding: '10.00' });
+    if (update) expect(submissions[0]).toMatchObject({ w4_dependent_credit: '98.75', w4_step4b_deductions: '13900.00', additional_withholding: '10.00' });
     if (scenario === 'new hire') expect(submissions[0]).toMatchObject({ address_line1: '105 Example Rd' });
 
     const download = page.waitForEvent('download');
@@ -199,6 +248,69 @@ for (const scenario of ['new hire', 'update', 'exempt'] as const) {
     expect((await download).suggestedFilename()).toBe('w-4-2026-2026-12-03.pdf');
     await page.getByRole('link', { name: 'Back to Withholding' }).click();
     await expect(page.getByRole('heading', { name: '2026 W-4 · Electronically signed' })).toBeVisible();
+    await expect(page.getByText('Pending review', { exact: true })).toBeVisible();
     await expect(page.getByRole('heading', { name: '2026 W-4 · Paper scan' })).toBeVisible();
   });
 }
+
+test('resumes or discards a draft and explains an invalid certificate and manual withholding', async ({ page }) => {
+  await signIn(page);
+  await mockWithholding(page, true, {
+    nonresident: true,
+    history: [{ id: '15', year: 2026, received_on: '2026-12-03', status: 'invalid', rejection_reason: 'The signer’s identity could not be verified' }],
+  });
+  await page.goto(`/taxes/withholding?${tenantQuery}`);
+  await expect(page.getByText('Cornerstone figures your withholding by hand.')).toBeVisible();
+  await expect(page.getByText('Invalid', { exact: true })).toBeVisible();
+  await expect(page.getByText(/The signer’s identity could not be verified/)).toBeVisible();
+  await page.getByRole('link', { name: 'Change my W-4' }).click();
+  await page.getByLabel('Social Security number', { exact: true }).fill('900431010');
+  await page.getByRole('radio', { name: 'No', exact: true }).check();
+  await page.getByRole('button', { name: 'Continue' }).click();
+  await checkScreen(page, /Filing status/);
+  const back = page.getByRole('link', { name: 'Back to Withholding' });
+  await back.click();
+  const resume = page.getByRole('link', { name: 'Resume W-4 draft' });
+  await resume.click();
+  await checkScreen(page, /Filing status/);
+  await back.click();
+  await page.getByRole('button', { name: 'Discard draft', exact: true }).click();
+  await page.getByRole('button', { name: 'Keep draft', exact: true }).click();
+  await expect(resume).toBeVisible();
+  await page.getByRole('button', { name: 'Discard draft', exact: true }).click();
+  await page.getByRole('button', { name: 'Yes, discard draft' }).click();
+  await expect(page.getByText('Draft discarded.')).toBeVisible();
+  await page.reload();
+  await expect(page.getByRole('link', { name: 'Change my W-4' })).toBeVisible();
+  await expect(resume).toHaveCount(0);
+});
+
+test('directs an employee without an SSN on file to a paper W-4', async ({ page }) => {
+  await signIn(page);
+  await mockWithholding(page, false, { ssnOnFile: false });
+  await page.goto(`/taxes/withholding/form?${tenantQuery}`);
+  await expect(page.getByRole('alert')).toHaveText("Your SSN isn't on file. Give your manager a paper W-4.");
+  await expect(page.getByLabel('Social Security number', { exact: true })).toHaveCount(0);
+  await expect(page.getByRole('button', { name: 'Continue' })).toHaveCount(0);
+});
+
+test('returns to filing after an exempt claim is removed, including after reload', async ({ page }) => {
+  await signIn(page);
+  await mockWithholding(page, false);
+  await page.goto(`/taxes/withholding/form?${tenantQuery}`);
+  await page.getByLabel('Social Security number', { exact: true }).fill('900431010');
+  await page.getByRole('radio', { name: 'No', exact: true }).check();
+  await page.getByRole('checkbox', { name: /I plan to claim exemption/ }).check();
+  const next = page.getByRole('button', { name: 'Continue', exact: true });
+  for (const step of [/Filing status/, /Multiple jobs or spouse works/, /Claim dependent and other credits/, /Other adjustments/]) {
+    await next.click();
+    await checkScreen(page, step);
+  }
+  await next.click();
+  await page.getByRole('group', { name: 'Do you claim exemption from withholding?' }).getByRole('radio', { name: 'No', exact: true }).check();
+  await next.click();
+  await checkScreen(page, /Filing status/);
+  await page.reload();
+  await checkScreen(page, /Filing status/);
+  await expect(page.getByRole('radio', { name: 'Single or Married filing separately', exact: true })).toBeEnabled();
+});

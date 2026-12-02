@@ -1,31 +1,33 @@
 import { useRef, useState, type ReactElement } from 'react';
 import { formatMoney } from './format';
 import { EmpButton } from './ui';
-import type { W4Copy, W4Worksheet } from './w4-contracts';
+import { w4AmountInCents, type W4Copy, type W4Worksheet } from './w4-contracts';
 
 type WorksheetValues = Record<string, string>;
-type Result = Record<string, number>;
-
-const toCents = (value = ''): number => /^\d{1,8}(?:\.\d{1,2})?$/.test(value) ? Math.round(Number(value) * 100) : 0;
+type Result = Partial<Record<string, number>>;
 
 function jobsAmounts(values: WorksheetValues): Result {
-  const threeJobs = toCents(values['2a']) + toCents(values['2b']);
-  const annual = values['2a'] || values['2b'] ? threeJobs : toCents(values['1']);
+  const threeJobs = (w4AmountInCents(values['2a']) ?? 0) + (w4AmountInCents(values['2b']) ?? 0);
+  const annual = values['2a'] || values['2b'] ? threeJobs : w4AmountInCents(values['1']) ?? 0;
   const payPeriods = values['3']?.match(/^\d{1,3}$/) ? Number(values['3']) : 0;
   return { '2c': threeJobs, '4': payPeriods ? Math.round(annual / payPeriods) : 0 };
 }
 
-function deductionsAmounts(values: WorksheetValues): Result {
-  const amount = (line: string): number => toCents(values[line]);
-  const income = amount('8a');
+function deductionsAmounts(values: WorksheetValues): { totals: Result; needsIncomeLimit: boolean } {
+  const amount = (line: string): number => w4AmountInCents(values[line]) ?? 0;
+  const income = w4AmountInCents(values['8a']);
+  const threshold = w4AmountInCents(values['9']);
   const line2 = amount('1a') + amount('1b') + amount('1c');
   const line4 = amount('3a') + amount('3b');
   const line7 = amount('6a') + amount('6b') + amount('6c') + amount('6d') + amount('6e');
-  const line8b = Math.max(0, income - line4);
-  const line10 = line4 > income ? 0 : line8b < amount('9') ? line7 : Math.round(line7 * 0.94);
+  const line8b = income === null ? undefined : Math.max(0, income - line4);
   const line13 = amount('11') + amount('12');
+  const totals = { '2': line2, '4': line4, '7': line7, '8b': line8b, '13': line13 };
+  if (line7 > 0 && (income === null || threshold === null)) return { totals, needsIncomeLimit: true };
+
+  const line10 = income === null || line4 > income ? 0 : income - line4 < (threshold ?? 0) ? line7 : Math.round(line7 * 0.94);
   const line14 = line10 > line13 ? line10 - amount('11') : amount('12');
-  return { '2': line2, '4': line4, '7': line7, '8b': line8b, '10': line10, '13': line13, '14': line14, '15': line2 + line4 + amount('5') + line14 };
+  return { totals: { ...totals, '10': line10, '14': line14, '15': line2 + line4 + amount('5') + line14 }, needsIncomeLimit: false };
 }
 
 export function IrsText({ text, nra }: { text: string; nra: boolean }): ReactElement {
@@ -59,7 +61,7 @@ function Worksheet({ form, kind, nra, disabled, onUse }: {
   const [applied, setApplied] = useState(false);
   const inputs = useRef<HTMLFieldSetElement>(null);
   const jobs = kind === 'jobs';
-  const totals = jobs ? jobsAmounts(values) : deductionsAmounts(values);
+  const { totals, needsIncomeLimit } = jobs ? { totals: jobsAmounts(values), needsIncomeLimit: false } : deductionsAmounts(values);
   const result = totals[jobs ? '4' : '15'];
   const period = jobs ? /^[1-9][0-9]{0,2}$/.test(values['3'] ?? '') : true;
 
@@ -71,9 +73,10 @@ function Worksheet({ form, kind, nra, disabled, onUse }: {
         <legend className="sr-only">{form.title} entries</legend>
         {form.lines.map(({ line, text, input }) => {
           const id = `w4-${kind}-${line}`;
+          const total = totals[line];
           return <div key={line} className="space-y-2 border-t border-neutral-200 pt-3">
             {input ? <>
-              <label className="block whitespace-pre-line font-semibold" htmlFor={id}>{line}. {text}</label>
+              <label className="block whitespace-pre-line font-semibold" htmlFor={id}>{line}. <IrsText text={text} nra={nra} /></label>
               <input id={id} className="emp-input" value={values[line] ?? ''} inputMode={jobs && line === '3' ? 'numeric' : 'decimal'}
                 autoComplete="off" maxLength={11} pattern={jobs && line === '3' ? '[1-9][0-9]{0,2}' : '[0-9]{1,8}(\\.[0-9]{1,2})?'}
                 onChange={(event) => {
@@ -82,17 +85,19 @@ function Worksheet({ form, kind, nra, disabled, onUse }: {
                 }} />
             </> : <>
               <p id={id} className="whitespace-pre-line">{line}. <IrsText text={text} nra={nra} /></p>
-              {line in totals && <output className="block font-semibold" aria-labelledby={id}>{formatMoney(String(totals[line] / 100))}</output>}
+              {total !== undefined && <output className="block font-semibold" aria-labelledby={id}>{formatMoney(String(total / 100))}</output>}
+              {line === '10' && needsIncomeLimit && <p role="status">Enter your total income on line 8a and the amount for your filing status on line 9.</p>}
             </>}
           </div>;
         })}
-        {onUse && <EmpButton variant="secondary" disabled={!period || !Object.values(values).some(Boolean)} onClick={() => {
+        {onUse && <EmpButton variant="secondary" disabled={result === undefined || !period || !Object.values(values).some(Boolean)} onClick={() => {
+          if (result === undefined) return;
           const invalid = inputs.current?.querySelector<HTMLInputElement>('input:invalid');
           if (invalid) { invalid.reportValidity(); return; }
           onUse((result / 100).toFixed(2));
           setApplied(true);
         }}>Use amount in Step 4({jobs ? 'c' : 'b'})</EmpButton>}
-        {applied && <p role="status">Added {formatMoney(String(result / 100))} to Step 4({jobs ? 'c' : 'b'}).</p>}
+        {applied && result !== undefined && <p role="status">Set Step 4({jobs ? 'c' : 'b'}) to {formatMoney(String(result / 100))}.</p>}
       </fieldset>
     </section>
   );

@@ -8,7 +8,7 @@ import { Card, EmpButton, EmpButtonLink, Field, FormMessage, Page, SkeletonRows 
 import { isSessionError } from './useEmployeeData';
 import { WITHHOLDING_PATH, W4Download, W4Selections } from './withholding';
 import {
-  W4ApiProblem, W4_STEPS, type W4Confirmation, type W4Copy, type W4Draft,
+  W4ApiProblem, W4_STEPS, w4AmountInCents, type W4Confirmation, type W4Copy, type W4Draft,
   type W4DraftState, type W4Entries, type W4Receipt, type W4Step,
 } from './w4-contracts';
 import { IrsText, W4References } from './w4-worksheets';
@@ -55,6 +55,11 @@ const amountFields = {
 function textValue(values: W4Entries, field: string): string {
   const value = values[field];
   return typeof value === 'string' ? value : '';
+}
+
+function dependentCredits(entries: W4Entries): number {
+  return (w4AmountInCents(textValue(entries, 'step3_children_credit')) ?? 0) +
+    (w4AmountInCents(textValue(entries, 'step3_other_dependents_credit')) ?? 0);
 }
 
 function pick(values: W4Entries, keys: readonly string[]): W4Entries {
@@ -178,7 +183,19 @@ function W4Filling({ initial, reopen }: { initial: W4DraftState; reopen: () => v
   }
 
   function setEntry(key: string, value: string | boolean): void {
-    setEntries((old) => ({ ...old, [key]: value }));
+    setEntries((old) => {
+      const updated = { ...old, [key]: value };
+      if (key === 'w4_dependent_credit') return { ...updated, step3_total_manual: true };
+      if (key !== 'step3_children_credit' && key !== 'step3_other_dependents_credit') return updated;
+
+      const savedTotal = w4AmountInCents(textValue(old, 'w4_dependent_credit'));
+      const manual = typeof old.step3_total_manual === 'boolean' ? old.step3_total_manual :
+        savedTotal !== null && savedTotal !== dependentCredits(old);
+      const total = dependentCredits(updated);
+      const hasComponent = textValue(updated, 'step3_children_credit') || textValue(updated, 'step3_other_dependents_credit');
+      return { ...updated, step3_total_manual: manual,
+        w4_dependent_credit: manual ? old.w4_dependent_credit : hasComponent ? (total / 100).toFixed(2) : '' };
+    });
   }
 
   function stepValues(step: W4Step): W4Entries {
@@ -187,7 +204,8 @@ function W4Filling({ initial, reopen }: { initial: W4DraftState; reopen: () => v
       case 'filing': return pick(entries, ['filing_status']);
       case 'jobs': return entries.exempt_intent ? {} : pick(entries,
         ['w4_step2_multiple_jobs', 'nra_notation', 'additional_withholding'].filter((field) => entries[field] !== null));
-      case 'credits': return pick(entries, amountFields.credits.map(([name]) => name));
+      case 'credits': return pick(entries, [...amountFields.credits.map(([name]) => name),
+        ...(typeof entries.step3_total_manual === 'boolean' ? ['step3_total_manual'] : [])]);
       case 'adjustments': return pick(entries, amountFields.adjustments.map(([name]) => name));
       case 'exempt': return { withholding_exempt: !nra && entries.withholding_exempt === true };
       case 'review': return {};
@@ -219,11 +237,10 @@ function W4Filling({ initial, reopen }: { initial: W4DraftState; reopen: () => v
         ...(step === 'identity' && ssn ? { ssn } : {}),
         ...(step === 'review' && preview ? { payload_sha256: preview.payload_sha256 } : {}),
       });
+      memory.delete(`${linkId}:w4-history`);
       setDraft(saved);
       setEntries(saved.entries);
-      const next = step === 'exempt' && !saved.entries.withholding_exempt && !saved.entries.filing_status
-        ? 'filing' : W4_STEPS[W4_STEPS.indexOf(step) + 1] ?? 'confirm';
-      go(next);
+      go(nextPage(saved));
     });
     setSsn('');
   }
@@ -262,6 +279,10 @@ function W4Filling({ initial, reopen }: { initial: W4DraftState; reopen: () => v
     <p>You can give your employer a paper Form W-4.</p>
   </Page>;
 
+  if (!initial.ssn_on_file || errorCode === 'w4_ssn_missing') return <Page title={headings.identity} before={before}>
+    <Card><FormMessage tone="bad">Your SSN isn't on file. Give your manager a paper W-4.</FormMessage></Card>
+  </Page>;
+
   return (
     <Page title={headings[screen]} key={screen} before={before}>
       <div className="space-y-1">
@@ -281,6 +302,7 @@ function W4Filling({ initial, reopen }: { initial: W4DraftState; reopen: () => v
           {draftChanged && <EmpButton variant="secondary" onClick={reopen}>Reload draft</EmpButton>}
           {screen === 'identity' && <>
             <p>You can give your employer a paper Form W-4. <a href={edition.source_url} className="emp-link-inline" target="_blank" rel="noreferrer">View the official IRS form</a>.</p>
+            <p>Guam employers use the federal Form W-4 for Guam income tax withholding.</p>
             <p>Name on record: <strong>{initial.legal_name}</strong></p>
             {!draft && initial.editions.length > 1 && <label className="block font-semibold" htmlFor="w4-year">
               Form year <select id="w4-year" className="emp-input" value={year} onChange={(event) => setYear(Number(event.target.value))}>
@@ -319,7 +341,7 @@ function W4Filling({ initial, reopen }: { initial: W4DraftState; reopen: () => v
               aria-invalid={errorCode === 'w4_name_mismatch' || undefined} onChange={(event) => setTypedName(event.target.value)} />
           </>}
           <div className="flex flex-wrap gap-2">
-            <EmpButton type="submit" disabled={busy || draftChanged}>
+            <EmpButton type="submit" disabled={busy || draftChanged || errorCode === 'w4_ssn_attempt_limit'}>
               {busy ? 'Working…' : screen === 'review' ? 'Save and continue' : screen === 'confirm' ? 'Confirm it’s you' : screen === 'sign' ? 'Sign W-4' : 'Continue'}
             </EmpButton>
             {(index > 0 || screen === 'confirm') && <EmpButton variant="quiet" disabled={busy} onClick={() => go(screen === 'confirm' ? 'review' : W4_STEPS[index - 1])}>

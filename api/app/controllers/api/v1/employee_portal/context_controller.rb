@@ -13,7 +13,7 @@ module Api
           response.headers["Cache-Control"] = "no-store"
           features = CompanyFeatures.for(employee_access_context.company)
           open_features = FEATURES.index_with { |feature| feature_open?(features, feature) }
-          if W4EmployeeSigning.history_open?(@employee_link)
+          if W4EmployeeSigning.history_open?(employee_access_context)
             open_features[:withholding] = true
             open_features[:w4_drafts] = true if W4EmployeeSigning.signing_open?(@employee_link)
           end

@@ -1,4 +1,4 @@
-import { useCallback, type ReactElement } from 'react';
+import { useCallback, useState, type ReactElement } from 'react';
 import { Navigate } from 'react-router';
 import { Download } from 'lucide-react';
 import { useHideAmounts, useReadySession } from './contexts';
@@ -6,8 +6,8 @@ import { useDownload } from './download';
 import { focusHeadingOnNextScreen } from './focus';
 import { formatMoney, longDate, pdfDownloadLabel } from './format';
 import { Card, Chip, EmpButton, EmpButtonLink, FormMessage, LoadProblem, Page, SkeletonRows } from './ui';
-import { useEmployeeData } from './useEmployeeData';
-import type { W4Entries, W4History, W4PaperCopy } from './w4-contracts';
+import { isSessionError, useEmployeeData } from './useEmployeeData';
+import type { W4Entries, W4History, W4PaperCopy, W4SignatureHistory } from './w4-contracts';
 
 export const WITHHOLDING_PATH = '/taxes/withholding';
 export const W4_FORM_PATH = '/taxes/withholding/form';
@@ -82,10 +82,15 @@ export function W4Download({ id, receivedOn, year, paper }: { id: string; receiv
 
 type History = { summary: W4History; uploads: W4PaperCopy[] };
 
+const reviewLabels: Record<W4SignatureHistory['status'], string> = {
+  pending: 'Pending review', applied: 'Applied', superseded: 'Superseded', invalid: 'Invalid',
+};
+
 function W4HistoryCards(): ReactElement {
-  const { readOnly } = useReadySession();
+  const { api, state: session, readOnly, reportError } = useReadySession();
   const { hidden } = useHideAmounts();
-  const { state, reload } = useEmployeeData<History>('w4-history', async (api, linkId, signal) => {
+  const [discard, setDiscard] = useState<'idle' | 'confirm' | 'working' | 'failed' | 'done'>('idle');
+  const { state, reload, update } = useEmployeeData<History>('w4-history', async (api, linkId, signal) => {
     const summary = await api.w4History(linkId, signal);
     return { summary, uploads: summary.paper_copies ? await api.w4PaperCopies(linkId, signal) : [] };
   });
@@ -95,9 +100,21 @@ function W4HistoryCards(): ReactElement {
   const { summary, uploads } = state.data;
   const election = summary.election;
   const copies = [
-    ...summary.signatures.map((row) => ({ ...row, key: `signed-${row.id}`, paper: undefined })),
-    ...uploads.map((paper) => ({ ...paper, year: paper.form_year, key: `paper-${paper.id}`, paper })),
+    ...summary.signatures.map((row) => ({ ...row, key: `signed-${row.id}`, paper: undefined, review: row })),
+    ...uploads.map((paper) => ({ ...paper, year: paper.form_year, key: `paper-${paper.id}`, paper, review: undefined })),
   ].sort((first, second) => second.received_on.localeCompare(first.received_on));
+
+  async function discardDraft(): Promise<void> {
+    setDiscard('working');
+    try {
+      await api.discardW4Draft(session.link.id);
+      update({ summary: { ...summary, has_draft: false }, uploads });
+      setDiscard('done');
+    } catch (error) {
+      if (isSessionError(error)) reportError(error);
+      setDiscard('failed');
+    }
+  }
 
   return <>
     <Card title="Current withholding">
@@ -105,11 +122,25 @@ function W4HistoryCards(): ReactElement {
         {election ? <>
           <p>In effect since {longDate(election.effective_on)}.</p>
           {election.default_withholding && <p>Your employer is using default withholding.</p>}
+          {election.nonresident_alien && <p>Cornerstone figures your withholding by hand.</p>}
           <W4Selections entries={election} hideAmounts={hidden} />
         </> : <p>Your current withholding hasn’t been posted here yet.</p>}
-        {!readOnly && summary.can_sign && <EmpButtonLink to={W4_FORM_PATH} onClick={focusHeadingOnNextScreen} block>
-          {election && !election.default_withholding ? 'Change my W-4' : 'Complete my W-4'}
+        {!readOnly && summary.can_sign && discard !== 'working' && <EmpButtonLink to={W4_FORM_PATH} onClick={focusHeadingOnNextScreen} block>
+          {summary.has_draft ? 'Resume W-4 draft' : election && !election.default_withholding ? 'Change my W-4' : 'Complete my W-4'}
         </EmpButtonLink>}
+        {!readOnly && summary.has_draft && (discard === 'confirm' || discard === 'working' || discard === 'failed'
+          ? <div className="space-y-2">
+            <p>Discard your saved W-4 draft?</p>
+            {discard === 'failed' && <FormMessage tone="bad">Couldn’t discard your draft. Try again.</FormMessage>}
+            <div className="flex flex-wrap gap-2">
+              <EmpButton variant="secondary" disabled={discard === 'working'} onClick={() => void discardDraft()}>
+                {discard === 'working' ? 'Discarding…' : 'Yes, discard draft'}
+              </EmpButton>
+              <EmpButton variant="quiet" disabled={discard === 'working'} onClick={() => setDiscard('idle')}>Keep draft</EmpButton>
+            </div>
+          </div>
+          : <EmpButton variant="quiet" onClick={() => setDiscard('confirm')}>Discard draft</EmpButton>)}
+        {discard === 'done' && <FormMessage tone="good">Draft discarded.</FormMessage>}
         {!readOnly && <p className="text-neutral-700">You can give your employer a paper Form W-4.</p>}
       </div>
     </Card>
@@ -119,8 +150,13 @@ function W4HistoryCards(): ReactElement {
           <div className="flex flex-wrap items-center gap-2">
             <h3 className="font-bold">{copy.year ? `${copy.year} W-4` : 'W-4'} · {copy.paper ? 'Paper scan' : 'Electronically signed'}</h3>
             {copy.paper?.replaced_by_upload_id && <Chip tone="neutral">Replaced scan</Chip>}
+            {copy.review && <Chip tone={copy.review.status === 'invalid' ? 'bad' : 'neutral'}>{reviewLabels[copy.review.status]}</Chip>}
           </div>
           <p className="text-neutral-700">Received {longDate(copy.received_on)}</p>
+          {copy.review?.status === 'invalid' && <p>
+            We couldn’t use the W-4 you signed on {longDate(copy.received_on)}: {copy.review.rejection_reason}. Your withholding hasn’t changed.
+            {!readOnly && ' Please sign a new one or give your manager a paper W-4.'}
+          </p>}
           <W4Download id={copy.id} receivedOn={copy.received_on} year={copy.year} paper={copy.paper} />
         </li>)}
       </ul>}
@@ -129,8 +165,8 @@ function W4HistoryCards(): ReactElement {
 }
 
 export function WithholdingScreen(): ReactElement {
-  const { state, isViewOnly } = useReadySession();
-  if (!state.info.features.withholding || isViewOnly) return <Navigate to="/taxes" replace />;
+  const { state } = useReadySession();
+  if (!state.info.features.withholding) return <Navigate to="/taxes" replace />;
   return <Page title="Withholding (W-4)" before={<EmpButtonLink to="/taxes" variant="quiet" onClick={focusHeadingOnNextScreen}>Back to Tax forms</EmpButtonLink>}>
     <p className="emp-lead">{state.link.companyName}</p>
     <div className="emp-cards-grid"><W4HistoryCards /></div>

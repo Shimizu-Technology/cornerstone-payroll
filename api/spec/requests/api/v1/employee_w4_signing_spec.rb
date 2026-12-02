@@ -132,6 +132,96 @@ RSpec.describe "Employee W-4 signing", type: :request do
         assert_error(:forbidden, "w4_mfa_not_enforced")
       end
 
+      it "limits the link to five mismatches in 24 hours and audits those comparisons without digits" do
+        ceremony
+        5.times do
+          save_step("identity", identity, ssn: "900-43-2222")
+          assert_error(:unprocessable_content, "w4_ssn_mismatch")
+        end
+        rows = AuditLog.where(action: "employee_w4#ssn_mismatch", company: company)
+        expect(rows.size).to eq(5)
+        expect(rows.pluck(:record_id, :metadata).uniq).to eq([ [ link.id, { "employee_id" => employee.id } ] ])
+
+        save_step("identity", identity, ssn: "900-43-1010")
+        assert_error(:too_many_requests, "w4_ssn_attempt_limit")
+        expect(response.parsed_body["error"]).to include("Ask your manager for a paper W-4.")
+        expect(rows.count).to eq(5)
+        expect(EmployeeW4Draft.for_link(link)).not_to exist
+
+        travel 24.hours
+        save_step("identity", identity, ssn: "900-43-1010")
+        expect(response).to have_http_status(:ok), response.body
+      end
+
+      it "reports a missing SSN before requesting a match" do
+        ceremony
+        employee.update_columns(ssn_encrypted: nil)
+        get "/api/v1/employee/w4/draft", headers: headers
+        expect(response.parsed_body).to include("ssn_on_file" => false)
+        save_step("identity", identity, ssn: "900-43-2222")
+        assert_error(:unprocessable_content, "w4_ssn_missing")
+        expect(response.parsed_body["error"]).to eq("Your SSN isn't on file. Give your manager a paper W-4.")
+        expect(AuditLog.where(action: "employee_w4#ssn_mismatch", company: company)).not_to exist
+      end
+
+      it "blocks signing for a terminated employee with an active link" do
+        employee.update_columns(status: "inactive", termination_date: PayrollBusinessClock.today - 1)
+        expect(link.reload).to be_active
+        get "/api/v1/employee/w4", headers: headers
+        expect(response.parsed_body).to include("can_sign" => false)
+        get "/api/v1/employee/w4/draft", headers: headers
+        assert_error(:not_found, "w4_signing_unavailable")
+      end
+
+      it "resumes at filing after the employee removes an exempt claim" do
+        ceremony
+        form = prepare_form(reviewed: false, answers: { "exempt" => { withholding_exempt: true } })
+        id = form.fetch("id")
+        save_step("exempt", { withholding_exempt: false }, draft_id: id)
+        expect(response.parsed_body).to include("steps" => [ "identity" ])
+        get "/api/v1/employee/w4/draft", headers: headers
+        expect(response.parsed_body.dig("draft", "steps")).to eq([ "identity" ])
+        expect(response.parsed_body.fetch("draft")).not_to have_key("preview")
+      end
+
+      it "requires the Step 3 total and applies the amount the employee signs" do
+        ceremony
+        form = prepare_form(reviewed: false)
+        save_step("credits", { step3_children_credit: "2200", step3_other_dependents_credit: "500", w4_dependent_credit: "" }, draft_id: form.fetch("id"))
+        assert_error(:unprocessable_content, "w4_invalid_entries")
+        expect(response.parsed_body["error"]).to include("total for Step 3")
+        delete "/api/v1/employee/w4/draft", headers: headers
+
+        form = prepare_form(answers: { "credits" => {
+          step3_children_credit: "2200", step3_other_dependents_credit: "500", w4_dependent_credit: "2700"
+        } })
+        expect(form.dig("review", "entries")).to include("step3_children_credit" => "2200.00", "step3_other_dependents_credit" => "500.00",
+          "w4_dependent_credit" => "2700.00")
+        submit_form(form, confirm(form))
+        expect(response).to have_http_status(:created), response.body
+        request = EmployeeChangeRequest.w4.pending.sole
+        election = request.apply!(actor: admin, effective_on: request.w4_timing.default_target.effective_on)
+        expect(election.w4_dependent_credit).to eq(2700)
+      end
+
+      it "prefills an existing election with blanks and two-decimal amounts" do
+        employee.employee_w4_elections.create!(company: company, source: "staff", reason: "Synthetic W-4", created_by: admin,
+          effective_on: PayrollBusinessClock.today, filing_status: "married", w4_form_version: 2026,
+          w4_signed_on: PayrollBusinessClock.today, w4_dependent_credit: 500, additional_withholding: 3.5)
+        get "/api/v1/employee/w4/draft", headers: headers
+        expect(response.parsed_body.fetch("suggested_entries")).to include("filing_status" => "married",
+          "w4_dependent_credit" => "500.00", "additional_withholding" => "3.50", "w4_step4b_deductions" => nil)
+      end
+
+      it "prefills a current exempt certificate without payroll's filing status" do
+        employee.employee_w4_elections.create!(company: company, source: "staff", reason: "Synthetic W-4", created_by: admin,
+          effective_on: PayrollBusinessClock.today, filing_status: "single", w4_form_version: 2026,
+          w4_signed_on: PayrollBusinessClock.today, exempt_tax_year: 2026, withholding_exempt: true)
+        get "/api/v1/employee/w4/draft", headers: headers
+        expect(response.parsed_body.fetch("suggested_entries")).to include("withholding_exempt" => true, "exempt_intent" => true,
+          **W4EmployeeEntries::ADJUSTABLE.index_with(nil))
+      end
+
       it "refuses first-factor-only authentication and requires a fresh second factor" do
         post "/api/v1/employee/w4/sign", params: {}, headers: headers(two_factor_enabled: false), as: :json
         assert_error(:forbidden, "mfa_enrollment_required")
@@ -336,6 +426,102 @@ RSpec.describe "Employee W-4 signing", type: :request do
         expect(previous.reload).to be_pending
         expect(EmployeeW4Signature.count).to eq(1)
         expect(EmployeeW4Draft.for_link(link).sole.id.to_s).to eq(second.fetch("id"))
+      end
+
+      it "uploads before locking and reconciles the PDF if the draft changes during upload" do
+        ceremony
+        form = prepare_form
+        authorization = confirm(form)
+        uploaded_key = nil
+        allow(storage).to receive(:upload_immutable_private) do |key, bytes, **|
+          uploaded_key = key
+          objects[key] = bytes
+          EmployeeW4Draft.for_link(link).delete_all
+        end
+        expect(W4ReviewSubmission).to receive(:signed!).and_wrap_original do |submission, **arguments, &block|
+          expect(uploaded_key).to be_present
+          submission.call(**arguments, &block)
+        end
+        allow(storage).to receive(:delete).and_raise(R2StorageService::UploadError, "Synthetic cleanup failure")
+
+        submit_form(form, authorization)
+        assert_error(:conflict, "w4_draft_changed")
+        expect(EmployeeW4Signature.count).to eq(0)
+        expect(EmployeeChangeRequest.w4.count).to eq(0)
+        expect(PortalUploadCleanup.where(company_id: company.id, file_key: uploaded_key)).to exist
+      end
+
+      it "shows draft availability and the four review outcomes without staff notes" do
+        ceremony
+        path = "/api/v1/employee/w4"
+        get path, headers: headers
+        expect(response.parsed_body).to include("has_draft" => false)
+
+        form = prepare_form
+        get path, headers: headers
+        expect(response.parsed_body).to include("has_draft" => true)
+        submit_form(form, confirm(form))
+        expect(response).to have_http_status(:created)
+        applied = EmployeeChangeRequest.w4.pending.sole
+        applied.apply!(actor: admin, effective_on: applied.w4_timing.default_target.effective_on)
+
+        form = prepare_form
+        submit_form(form, confirm(form))
+        expect(response).to have_http_status(:created)
+        prior = EmployeeChangeRequest.w4.pending.sole
+        form = prepare_form
+        submit_form(form, confirm(form))
+        expect(response).to have_http_status(:created)
+        recent = EmployeeChangeRequest.w4.pending.sole
+
+        get path, headers: headers
+        expect(response.parsed_body).to include("has_draft" => false)
+        expect(response.parsed_body.fetch("signatures").pluck("status")).to eq(%w[pending superseded applied])
+
+        recent.reject!(actor: admin, invalid_reason: "identity_doubt", review_notes: "Synthetic internal note")
+        expect(prior.reload).to be_pending
+        get path, headers: headers
+        expect(response.parsed_body.fetch("signatures").first).to include("status" => "invalid",
+          "rejection_reason" => "The signer's identity could not be verified")
+        expect(response.body).not_to include("Synthetic internal note")
+      end
+
+      it "lets a grant view history and download the masked copy without accessing the draft ceremony" do
+        ceremony
+        form = prepare_form
+        submit_form(form, confirm(form))
+        expect(response).to have_http_status(:created)
+        signature = EmployeeW4Signature.sole
+        prepare_form
+
+        support = create(:user, company: company, organization: company.organization, role: :super_admin,
+          view_as_allowed: true, clerk_id: "user_w4_support")
+        token = SecureRandom.urlsafe_base64(32)
+        ViewAsGrant.create!(company: company, staff_user: support, target_employee: employee,
+          token_digest: Digest::SHA256.hexdigest(token), reason: "Synthetic support check", mode: "view_only", expires_at: 30.minutes.from_now)
+        support_headers = headers(actor: support).merge(ViewAsGrant::HEADER => token)
+
+        get "/api/v1/employee/context", headers: support_headers
+        expect(response).to have_http_status(:ok), response.body
+        expect(response.parsed_body.fetch("features")).to include("withholding" => true)
+        expect(response.parsed_body.fetch("features")).not_to have_key("w4_drafts")
+
+        get "/api/v1/employee/w4", headers: support_headers
+        expect(response).to have_http_status(:ok)
+        expect(response.parsed_body).to include("can_sign" => false, "has_draft" => false)
+        expect(response.parsed_body.fetch("signatures").pluck("id")).to eq([ signature.id.to_s ])
+        get "/api/v1/employee/w4/#{signature.id}/pdf", headers: support_headers
+        expect(response).to have_http_status(:ok)
+        expect(Digest::SHA256.hexdigest(response.body)).to eq(signature.pdf_sha256)
+        expect(AuditLog.find_by!(action: "employee_w4#employee_copy", record_id: signature.id).real_user_id).to eq(support.id)
+
+        get "/api/v1/employee/w4/draft", headers: support_headers
+        expect(response).to have_http_status(:not_found)
+        [ [ :patch, "draft" ], [ :delete, "draft" ], [ :post, "confirm" ], [ :post, "sign" ] ].each do |method, segment|
+          public_send(method, "/api/v1/employee/w4/#{segment}", headers: support_headers, params: {}, as: :json)
+          assert_error(:forbidden, "view_as_read_only")
+        end
+        expect(EmployeeW4Draft.for_link(link)).to exist
       end
 
       it "discards only this link's draft and expires saved drafts at 24 hours" do

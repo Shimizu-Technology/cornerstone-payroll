@@ -70,9 +70,9 @@ RSpec.describe "Employee endpoint isolation matrix", type: :request do
     [ "GET",    "/api/v1/employee/tax_forms/:id/pdf" ] =>
       { kind: :link, access: :read, feature: :tax_forms, resource: :tax_form },
     [ "GET",    "/api/v1/employee/w4" ] =>
-      { kind: :link, access: :read, feature: :tax_forms, view_as_denied: true },
+      { kind: :link, access: :read, feature: :tax_forms },
     [ "GET",    "/api/v1/employee/w4/:id/pdf" ] =>
-      { kind: :link, access: :read, feature: :tax_forms, resource: :w4_signature, view_as_denied: true },
+      { kind: :link, access: :read, feature: :tax_forms, resource: :w4_signature },
     [ "GET",    "/api/v1/employee/w4/draft" ] =>
       { kind: :link, access: :read, feature: :tax_forms, signing_locked: true, view_as_denied: true },
     [ "PATCH",  "/api/v1/employee/w4/draft" ] =>
@@ -1177,6 +1177,9 @@ RSpec.describe "Employee endpoint isolation matrix", type: :request do
           expect(response.parsed_body.fetch("statements").pluck("id")).not_to include(resources_b[:statement].id.to_s)
         elsif route.last == "/api/v1/employee/tax_forms"
           expect(response.parsed_body.fetch("tax_forms").pluck("id")).not_to include(resources_b[:tax_form].id.to_s)
+        elsif route.last == "/api/v1/employee/w4"
+          expect(response.parsed_body).to include("can_sign" => false, "has_draft" => false)
+          expect(response.parsed_body.fetch("signatures").pluck("id")).to eq([ resources_a[:w4_signature].id.to_s ])
         end
 
         if meta[:resource]

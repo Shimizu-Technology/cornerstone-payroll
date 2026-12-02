@@ -18,13 +18,13 @@ class W4EmployeeEntries
     "identity" => EmployeeW4Signature::SIGNER_FIELDS + %w[nonresident_alien exempt_intent],
     "filing" => %w[filing_status],
     "jobs" => %w[w4_step2_multiple_jobs nra_notation additional_withholding],
-    "credits" => %w[step3_children_credit step3_other_dependents_credit w4_dependent_credit],
+    "credits" => %w[step3_children_credit step3_other_dependents_credit w4_dependent_credit step3_total_manual],
     "adjustments" => %w[w4_step4a_other_income w4_step4b_deductions additional_withholding],
     "exempt" => %w[withholding_exempt],
     "review" => []
   }.freeze
   ADJUSTABLE = STEPS.values_at("filing", "jobs", "credits", "adjustments").flatten.uniq.freeze
-  PUBLIC_FIELDS = (STEPS.values.flatten.uniq - %w[exempt_intent]).freeze
+  PUBLIC_FIELDS = (STEPS.values.flatten.uniq - %w[exempt_intent step3_total_manual]).freeze
   FILING_STATUSES = %w[single married head_of_household].freeze
   AMOUNT = /\A[0-9]{1,8}(?:\.[0-9]{1,2})?\z/
   NAME_MESSAGE = "Type your name as it appears on record, or ask your manager to correct the record."
@@ -64,6 +64,8 @@ class W4EmployeeEntries
       if entries["nonresident_alien"] && !changes.key?("nra_notation")
         invalid!("Answer whether this Form W-4 should have the nonresident-alien notation.")
       end
+    when "credits"
+      validate_credit_total!(entries) unless entries["exempt_intent"]
     when "exempt"
       invalid!("Choose whether you claim exemption from withholding.") unless changes.key?("withholding_exempt")
       invalid!("Nonresident aliens cannot claim exemption from withholding on Form W-4.") if entries["nonresident_alien"] && entries["withholding_exempt"]
@@ -71,6 +73,7 @@ class W4EmployeeEntries
     when "review"
       validate_identity!(entries)
       invalid!("Choose a filing status.") unless entries["withholding_exempt"] || FILING_STATUSES.include?(entries["filing_status"])
+      validate_credit_total!(entries) unless entries["withholding_exempt"]
     end
     entries = entries.merge(ADJUSTABLE.index_with(nil)) if entries["exempt_intent"]
     entries
@@ -108,9 +111,9 @@ class W4EmployeeEntries
       return nil if value.nil? || value == ""
       invalid!("Enter a dollar amount with up to two decimal places.") unless value.is_a?(String) && AMOUNT.match?(value)
 
-      return BigDecimal(value).to_s("F")
+      return format("%.2f", BigDecimal(value))
     end
-    if field == "exempt_intent" || EmployeeW4Signature::BOOLEAN_FIELDS.include?(field)
+    if %w[exempt_intent step3_total_manual].include?(field) || EmployeeW4Signature::BOOLEAN_FIELDS.include?(field)
       return value if value == true || value == false
 
       invalid!("Choose an answer for each question.")
@@ -131,6 +134,13 @@ class W4EmployeeEntries
     value.presence
   rescue HrTaskWriter::Invalid
     invalid!("Enter the Social Security number only in its own field.")
+  end
+
+  def validate_credit_total!(entries)
+    if entries["w4_dependent_credit"].blank? &&
+        entries.values_at("step3_children_credit", "step3_other_dependents_credit").any? { |amount| amount.to_s.to_d.positive? }
+      invalid!("Enter your total for Step 3, including any other credits.")
+    end
   end
 
   def validate_identity!(entries)
