@@ -184,7 +184,9 @@ jobs:
           bundler-cache: true
           working-directory: api
       - name: Verify Ruby YJIT is enabled
-        run: ruby -e 'abort("YJIT is not enabled on Ruby #{RUBY_VERSION}") unless defined?(RubyVM::YJIT) && RubyVM::YJIT.enabled?; puts "Ruby #{RUBY_VERSION} YJIT enabled"'
+        # Block scalar: in a plain YAML scalar, " #" would start a comment and cut the command.
+        run: |
+          ruby -e 'abort("YJIT is not enabled on Ruby #{RUBY_VERSION}") unless defined?(RubyVM::YJIT) && RubyVM::YJIT.enabled?; puts "Ruby #{RUBY_VERSION} YJIT enabled"'
       - name: Install libvips for logo variant generation
         if: runner.environment == 'github-hosted'
         run: |
