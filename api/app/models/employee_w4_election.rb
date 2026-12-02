@@ -85,6 +85,14 @@ class EmployeeW4Election < ApplicationRecord
       .merge(w4_effective_on: effective_on)
   end
 
+  def setup_copy_attributes
+    copy = attributes.except("id", "created_at", "updated_at", "employee_change_request_id", "employee_w4_signature_id")
+    # An e-signed source requires the original worker's signature. Keep the
+    # imported election values and dates without attributing a signature to the copy.
+    copy["source"] = "staff" if source == "employee_esigned"
+    copy
+  end
+
   def election_only_attributes
     ELECTION_ONLY_ATTRIBUTES.index_with { |attribute| public_send(attribute) }
   end

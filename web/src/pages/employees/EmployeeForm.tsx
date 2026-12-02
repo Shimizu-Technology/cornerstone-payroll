@@ -308,7 +308,7 @@ export function EmployeeForm() {
   const [staffPaperW4, setStaffPaperW4] = useState<StaffPaperW4Value>(() => initialStaffPaperW4Value());
   const [staffPaperW4Timing, setStaffPaperW4Timing] = useState<W4TimingResponse | null>(null);
   const w4DigitalEnabled = activeCompany?.w4_digital_enabled === true || loadedEmployee?.w4_digital_enabled === true;
-  const clientPaperReview = isClient && w4DigitalEnabled && !clientManaged;
+  const clientPaperReview = isClient && w4DigitalEnabled && (!clientManaged || Boolean(lifecycleContext?.own_record));
   const [paperScan, setPaperScan] = useState<File | null>(null);
   const [paperScanLegible, setPaperScanLegible] = useState(false);
   const w4DatePrefilled = useRef(false);

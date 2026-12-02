@@ -6410,7 +6410,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_02_150300) do
   add_foreign_key "employee_w4_elections", "employees", on_delete: :restrict
   add_foreign_key "employee_w4_elections", "users", column: "created_by_id", on_delete: :restrict
   add_foreign_key "employee_w4_signatures", "companies", on_delete: :restrict
-  add_foreign_key "employee_w4_signatures", "employee_account_links", on_delete: :restrict
+  add_foreign_key "employee_w4_signatures", "employee_account_links", column: [ "employee_account_link_id", "employee_id", "company_id" ], primary_key: [ "id", "employee_id", "company_id" ], name: "fk_w4_signatures_employee_account_link", on_delete: :restrict
   add_foreign_key "employee_w4_signatures", "employees", column: [ "employee_id", "company_id" ], primary_key: [ "id", "company_id" ], on_delete: :restrict
   add_foreign_key "employee_w4_signatures", "users", on_delete: :restrict
   add_foreign_key "employee_w4_signatures", "w4_ceremony_versions", column: [ "ceremony_version_id", "company_id", "ceremony_digest" ], primary_key: [ "id", "company_id", "digest" ], on_delete: :restrict

@@ -23,6 +23,13 @@ RSpec.describe W4ExemptLapseService do
     )
   end
 
+  def register_synthetic_2027_edition!
+    edition = W4FormEdition.fetch(2026).with(
+      year: 2027, available_on: Date.new(2027, 1, 1), exempt_renewal_deadline: Date.new(2028, 2, 15)
+    )
+    stub_const("W4FormEdition::EDITIONS", W4FormEdition::EDITIONS.merge(2027 => edition))
+  end
+
   def create_exempt_2026!(target_employee = employee)
     target_employee.employee_w4_elections.create!(
       company: target_employee.company,
@@ -243,10 +250,7 @@ RSpec.describe W4ExemptLapseService do
   end
 
   it "holds the lapse for a timely pending renewal, then lapses in the same transaction on invalidation" do
-    edition_2027 = W4FormEdition.fetch(2026).with(
-      year: 2027, available_on: Date.new(2027, 1, 1), exempt_renewal_deadline: Date.new(2028, 2, 15)
-    )
-    stub_const("W4FormEdition::EDITIONS", W4FormEdition::EDITIONS.merge(2027 => edition_2027))
+    register_synthetic_2027_edition!
     manager = create(:user, :with_client_assignment, company: company, organization: organization, role: :client)
     travel_to(Time.utc(2027, 2, 18, 1)) do
       enable_w4_digital!(company)
@@ -264,5 +268,45 @@ RSpec.describe W4ExemptLapseService do
       lapse = employee.employee_w4_elections.find_by!(source: "system_exempt_lapse")
       expect(lapse.effective_on).to eq(Date.new(2027, 2, 17))
     end
+  end
+
+  it "lapses after the last reportable closed payday when invalidating a pending renewal" do
+    register_synthetic_2027_edition!
+    enable_w4_digital!(company)
+    expired = create_exempt_2026!
+    manager = create(:user, :with_client_assignment, company: company, organization: organization, role: :client)
+    renewal = travel_to(Time.utc(2027, 2, 10, 12)) do
+      W4ReviewSubmission.call!(employee: employee, actor: manager, attributes: paper_w4(received_on: "2027-02-10",
+        filing_status: "single", w4_form_version: 2027, withholding_exempt: true, exempt_tax_year: 2027))
+    end
+    closed = Date.new(2027, 2, 19)
+    create(:pay_period, company: company, start_date: closed - 14, end_date: closed - 1, pay_date: closed)
+      .update_columns(status: "committed")
+    create(:pay_period, company: company, start_date: closed + 1, end_date: closed + 14, pay_date: closed + 15)
+      .update_columns(status: "approved", parallel_run: true)
+
+    travel_to(Time.utc(2027, 2, 20, 12)) do
+      renewal.reject!(actor: admin, invalid_reason: "identity_doubt", review_notes: nil)
+    end
+
+    expect(employee.w4_election_on(closed)).to eq(expired)
+    expect(employee.w4_election_on(closed.next_day)).to have_attributes(source: "system_exempt_lapse", effective_on: closed.next_day)
+  end
+
+  it "lapses even with an undecided timely renewal after the switch is turned off" do
+    register_synthetic_2027_edition!
+    enable_w4_digital!(company)
+    create_exempt_2026!
+    manager = create(:user, :with_client_assignment, company: company, organization: organization, role: :client)
+    renewal = travel_to(Time.utc(2027, 2, 10, 12)) do
+      W4ReviewSubmission.call!(employee: employee, actor: manager, attributes: paper_w4(received_on: "2027-02-10",
+        filing_status: "single", w4_form_version: 2027, withholding_exempt: true, exempt_tax_year: 2027))
+    end
+    activation = CompanyModuleSwitch.open.find_by!(company: company, key: described_class::KEY)
+    ModuleSwitch.turn_off!(company, described_class::KEY, actor: admin, expected_id: activation.id, reason: "Synthetic switch-off verification")
+
+    result = described_class.run_for_company!(company.id, as_of: Date.new(2027, 2, 17))
+    expect(result.lapsed_employee_ids).to eq([ employee.id ])
+    expect(renewal.reload).to be_pending
   end
 end

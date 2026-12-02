@@ -4,6 +4,7 @@ require "rails_helper"
 
 RSpec.describe "Lifecycle PR 3: Client-managed employee lifecycle API & no-self-dealing", type: :request do
   include ActiveSupport::Testing::TimeHelpers
+  include W4ReviewSpecHelpers
 
   let!(:organization) { create(:organization, name: "Harborview Org") }
   let!(:company) { create(:company, organization: organization, name: "Harborview Bistro") }
@@ -360,6 +361,26 @@ RSpec.describe "Lifecycle PR 3: Client-managed employee lifecycle API & no-self-
   describe "client_managed employee creation, direct edits, verification coalescing, terminate, and rehire" do
     before do
       unlock_and_enable_client_managed!
+    end
+
+    it "records the new-hire verification after applying the paper withholding election" do
+      travel_to(Time.utc(2026, 11, 20, 12)) do
+        admin = create(:user, company: company, organization: organization, role: "org_admin", clerk_id: "synthetic_w43_hire_admin")
+        enable_w4_review!(company, admin)
+        post "/api/v1/client/employees", params: {
+          employee: {
+            first_name: "Jordan", last_name: "Synthetic", employment_type: "hourly", hire_date: "2026-11-01",
+            w4_paper_receipt: paper_w4(received_on: "2026-11-01")
+          }
+        }, as: :json
+
+        expect(response).to have_http_status(:created), response.body
+        worker = company.employees.find_by!(first_name: "Jordan", last_name: "Synthetic")
+        verification = worker.employee_verification_items.find_by!(event_kind: "new_hire")
+        expect(worker.employee_w4_elections.sole).to have_attributes(source: "client_direct")
+        expect(verification.metadata.fetch("missing_keys")).to match_array(response.parsed_body.dig("readiness", "missing_keys"))
+        expect(verification.metadata.fetch("missing_keys")).not_to include("withholding")
+      end
     end
 
     it "creates an Incomplete hire directly with readiness_gate_enforced=true, transitions to Ready on update, and records verification items" do

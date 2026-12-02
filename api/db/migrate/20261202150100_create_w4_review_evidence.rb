@@ -57,7 +57,7 @@ class CreateW4ReviewEvidence < ActiveRecord::Migration[8.1]
     create_table :employee_w4_signatures do |t|
       t.references :company, null: false, index: false, foreign_key: { on_delete: :restrict }
       t.bigint :employee_id, null: false
-      t.references :employee_account_link, null: false, foreign_key: { on_delete: :restrict }
+      t.references :employee_account_link, null: false
       t.references :user, null: false, foreign_key: { on_delete: :restrict }
       t.integer :form_year, null: false
       t.string :form_template_sha256, null: false
@@ -101,6 +101,9 @@ class CreateW4ReviewEvidence < ActiveRecord::Migration[8.1]
     end
     add_foreign_key :employee_w4_signatures, :employees,
       column: %i[employee_id company_id], primary_key: %i[id company_id], on_delete: :restrict
+    add_foreign_key :employee_w4_signatures, :employee_account_links,
+      column: %i[employee_account_link_id employee_id company_id], primary_key: %i[id employee_id company_id],
+      name: :fk_w4_signatures_employee_account_link, on_delete: :restrict
     add_foreign_key :employee_w4_signatures, :w4_ceremony_versions,
       column: %i[ceremony_version_id company_id ceremony_digest], primary_key: %i[id company_id digest], on_delete: :restrict
   end
@@ -133,13 +136,26 @@ class CreateW4ReviewEvidence < ActiveRecord::Migration[8.1]
       END;
       $$;
     SQL
+    execute <<~SQL
+      CREATE TRIGGER w4_ceremony_versions_append_only BEFORE UPDATE OR DELETE ON w4_ceremony_versions
+        FOR EACH ROW EXECUTE FUNCTION prevent_w4_evidence_mutation();
+
+      CREATE TRIGGER w4_ceremony_versions_no_truncate BEFORE TRUNCATE ON w4_ceremony_versions
+        FOR EACH STATEMENT EXECUTE FUNCTION prevent_w4_evidence_mutation();
+
+      CREATE TRIGGER employee_w4_signatures_append_only BEFORE UPDATE OR DELETE ON employee_w4_signatures
+        FOR EACH ROW EXECUTE FUNCTION prevent_w4_evidence_mutation();
+
+      CREATE TRIGGER employee_w4_signatures_no_truncate BEFORE TRUNCATE ON employee_w4_signatures
+        FOR EACH STATEMENT EXECUTE FUNCTION prevent_w4_evidence_mutation();
+
+      CREATE TRIGGER employee_tax_id_history_append_only BEFORE UPDATE OR DELETE ON employee_tax_id_history
+        FOR EACH ROW EXECUTE FUNCTION prevent_w4_evidence_mutation();
+
+      CREATE TRIGGER employee_tax_id_history_no_truncate BEFORE TRUNCATE ON employee_tax_id_history
+        FOR EACH STATEMENT EXECUTE FUNCTION prevent_w4_evidence_mutation();
+    SQL
     TABLES.each do |table|
-      execute <<~SQL
-        CREATE TRIGGER #{table}_append_only BEFORE UPDATE OR DELETE ON #{table}
-          FOR EACH ROW EXECUTE FUNCTION prevent_w4_evidence_mutation();
-        CREATE TRIGGER #{table}_no_truncate BEFORE TRUNCATE ON #{table}
-          FOR EACH STATEMENT EXECUTE FUNCTION prevent_w4_evidence_mutation();
-      SQL
       execute "SELECT pg_temp.install_company_policy(current_schema(), '#{table}', NULL, NULL, false)"
       next unless enforced
 

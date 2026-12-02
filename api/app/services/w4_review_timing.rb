@@ -103,19 +103,23 @@ class W4ReviewTiming
   end
 
   def late_application?(effective_on)
-    effective_on > due_on && latest_committed_requiring_late_application.present?
+    effective_on > closed_run_deadline && latest_committed_requiring_late_application.present?
   end
 
   private
 
   attr_reader :employee, :values, :request
 
+  def closed_run_deadline
+    timing.first_w4? ? [ due_on, employee.hire_date ].compact.max : due_on
+  end
+
   def approved_on_or_after_due
-    timing.runs.select { |run| run.status == "approved" && run.pay_date >= due_on }
+    timing.runs.select { |run| run.status == "approved" && run.pay_date >= closed_run_deadline }
   end
 
   def latest_committed_requiring_late_application
-    timing.runs.select { |run| run.status == "committed" && run.pay_date >= due_on }.map(&:pay_date).max
+    timing.runs.select { |run| run.status == "committed" && run.pay_date >= closed_run_deadline }.map(&:pay_date).max
   end
 
   def late_target
@@ -123,7 +127,8 @@ class W4ReviewTiming
     return unless latest_committed && approved_on_or_after_due.empty?
     return if timing.latest_closed_pay_date > latest_committed
 
-    effective_on = [ timing.signed_on, received_on, latest_committed.next_day ].max
+    fixed_date = timing.fixed_effective_on if timing.fixed_effective_on?
+    effective_on = [ timing.signed_on, received_on, closed_run_deadline, latest_committed.next_day, fixed_date ].compact.max
     next_payroll = timing.pay_dates.find { |target| target.pay_date >= effective_on }
     W4Timing::Target.new(pay_date: next_payroll&.pay_date, runs: next_payroll&.runs || [], effective_on: effective_on)
   end

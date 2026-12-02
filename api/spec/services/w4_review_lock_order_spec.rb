@@ -8,7 +8,7 @@ RSpec.describe "W-4 submission and review lock order", :postgres_concurrency do
   include W4ReviewSpecHelpers
 
   let!(:company) { create(:company) }
-  let!(:employee) { create(:employee, company: company, hire_date: Date.new(2026, 1, 1), ssn_encrypted: "900-46-1111") }
+  let!(:employee) { create(:employee, company: company, department: nil, hire_date: Date.new(2026, 1, 1), ssn_encrypted: "900-46-1111") }
   let!(:admin) { create(:user, role: :org_admin, company: company, organization: company.organization, clerk_id: "w43_#{SecureRandom.hex(6)}") }
   let!(:signer) { create(:user, role: :portal_employee, company: company, organization: company.organization) }
   let!(:link) { EmployeeAccountLink.create!(company: company, employee: employee, user: signer, status: "active") }
@@ -134,5 +134,27 @@ RSpec.describe "W-4 submission and review lock order", :postgres_concurrency do
     expect(election.employee_change_request_id).to eq(original.id)
     expect(replacement).to be_pending
     expect(replacement.supersedes_w4_request_id).to be_nil
+  end
+
+  it "serializes apply and invalidation and writes only the winning decision" do
+    original = sign("2026-02-01")
+    effective_on = original.w4_timing.default_target.effective_on
+    apply_under_lock = lambda do |&hold|
+      Company.transaction do
+        Company.lock.find(company.id)
+        hold.call
+        EmployeeChangeRequest.find(original.id).apply!(actor: admin, effective_on: effective_on)
+      end
+    end
+    election, conflict = race(apply_under_lock) do
+      EmployeeChangeRequest.find(original.id).reject!(actor: admin, invalid_reason: "identity_doubt", review_notes: nil)
+    rescue W4ReviewDecision::Conflict => error
+      error
+    end
+
+    expect(conflict).to be_a(W4ReviewDecision::Conflict)
+    expect(original.reload).to be_approved
+    expect(employee.employee_w4_elections.sole).to eq(election)
+    expect(AuditLog.where(company_id: company.id, action: "employee_w4#invalid")).to be_empty
   end
 end

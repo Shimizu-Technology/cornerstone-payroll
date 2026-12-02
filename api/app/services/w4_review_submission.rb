@@ -17,14 +17,17 @@ class W4ReviewSubmission
   end
 
   def paper!(attributes)
-    with_submission_lock do
+    with_submission_lock do |company|
       current_actor = User.lock.find_by(id: actor.id)
-      unless current_actor&.client? && !current_actor.client_viewer? && current_actor.payroll_access_allowed? &&
-          current_actor.can_access_company?(employee.company_id)
+      company.company_assignments.where(user_id: actor.id).lock.load
+      unless current_actor&.client? && !current_actor.client_viewer? &&
+          current_actor.payroll_access_allowed?(deactivate_closed_practice: false) &&
+          current_actor.can_access_company?(employee.company_id) && !company.test_workspace_read_only?
         raise W4ReviewDecision::AccessDenied, "A client manager with access to this employee must submit the paper W-4."
       end
       values = W4PaperEntryService.new(employee: employee, attributes: attributes, actor: actor).prepare_for_review!
-      if CompanyFeatures.for(employee.company).client_managed_employee_lifecycle?
+      if CompanyFeatures.for(company).client_managed_employee_lifecycle? &&
+          !EmployeeProfileIdentity.own_record_for_client_managed?(employee, current_actor)
         apply_client_managed!(values, attributes.to_h.symbolize_keys[:w4_effective_on])
       else
         submit!(values)
@@ -49,7 +52,7 @@ class W4ReviewSubmission
     EmployeeChangeRequest.transaction do
       company = Company.lock.find(employee.company_id)
       employee.lock!
-      ModuleSwitch.with_open!(company, W4PaperEntryService::KEY) { yield }
+      ModuleSwitch.with_open!(company, W4PaperEntryService::KEY) { yield company }
     end
   end
 

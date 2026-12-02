@@ -4,6 +4,7 @@ require "rails_helper"
 require "tempfile"
 
 RSpec.describe "Staff W-4 review", type: :request do
+  include W4ReviewSpecHelpers
   include EmployeeLinkHelpers
 
   let(:company) { create(:company) }
@@ -66,6 +67,13 @@ RSpec.describe "Staff W-4 review", type: :request do
 
     post "#{endpoint}/#{request.id}/apply", params: { effective_on: starting_on }, headers: headers(admin)
     expect(response).to have_http_status(:conflict)
+  end
+
+  it "filters a W-4 decision note without masking similarly named parameter keys" do
+    filter = ActiveSupport::ParameterFilter.new(Rails.application.config.filter_parameters)
+
+    expect(filter.filter("note" => "Synthetic private reviewer note", "notes_count" => 2, "notification_enabled" => true))
+      .to eq("note" => "[FILTERED]", "notes_count" => 2, "notification_enabled" => true)
   end
 
   it "allows invalidation without sharing the staff note with the client" do
@@ -155,5 +163,43 @@ RSpec.describe "Staff W-4 review", type: :request do
     get "/api/v1/admin/employees/#{employee.id}/signed_form_uploads/#{upload.id}/download", headers: headers(admin)
     expect(response).to have_http_status(:ok)
     expect(response.body.b).to eq(bytes)
+  end
+
+  %w[apply invalid agency_copy].each do |action|
+    it "denies #{action} in a view-as session before writing or accessing evidence" do
+      enable_digital!
+      staff = create(:user, company: company, role: "super_admin", clerk_id: "w43_support_admin", view_as_allowed: true)
+      employee.update!(ssn_encrypted: "900-46-1111")
+      signature = e_signed_w4_evidence!(employee, signed_on: "2026-02-01")
+      review = W4ReviewSubmission.signed!(employee: employee, actor: signature.user, link: signature.employee_account_link) { signature }
+      post "/api/v1/auth/view_as", headers: headers(staff), params: {
+        target_type: "client", target_id: manager.id, reason: "Review synthetic client access"
+      }, as: :json
+      expect(response).to have_http_status(:created)
+      support_headers = headers(staff).merge(ViewAsGrant::HEADER => response.parsed_body.fetch("token"))
+
+      expect do
+        post "#{endpoint}/#{review.id}/#{action}", headers: support_headers,
+          params: { effective_on: review.w4_timing.default_target.effective_on, reason: "identity_doubt" }
+      end.not_to change { AuditLog.where("action LIKE 'employee_w4#%'").count }
+      expect(response).to have_http_status(:forbidden)
+      expect(response.parsed_body).to include("code" => "view_as_read_only")
+      expect(review.reload).to be_pending
+    end
+  end
+
+  it "returns a pending W-4 for both client-managed endpoints when a manager submits their own paper form" do
+    enable_digital!
+    allow_any_instance_of(CompanyFeatures).to receive(:client_managed_employee_lifecycle?).and_return(true)
+    EmployeeAccountLink.create!(company: company, employee: employee, user: manager, status: "active")
+
+    post "/api/v1/client/employees/#{employee.id}/w4_paper_entry", params: { w4_paper_entry: paper }, headers: headers(manager)
+    expect(response).to have_http_status(:created)
+
+    patch "/api/v1/client/employees/#{employee.id}", params: { employee: { w4_paper_receipt: paper } }, headers: headers(manager)
+    expect(response).to have_http_status(:ok)
+    pending = EmployeeChangeRequest.w4.pending.find(response.parsed_body.dig("w4_request", "id"))
+    expect(pending.employee).to eq(employee)
+    expect(employee.employee_w4_elections).to be_empty
   end
 end

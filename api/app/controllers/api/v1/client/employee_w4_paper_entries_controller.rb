@@ -22,6 +22,10 @@ module Api
           render json: { error: "Validation failed", details: error.record.errors.messages }, status: :unprocessable_entity
         end
 
+        rescue_from EmployeeProfileIdentity::LinkCheckUnavailable do |error|
+          render json: { error: error.message }, status: :service_unavailable
+        end
+
         def timing
           data = W4PaperEntryService.timing_payload(company: current_company, employee: @employee,
             received_on: params[:received_on].presence || PayrollBusinessClock.today,

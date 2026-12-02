@@ -94,4 +94,34 @@ RSpec.describe "Pending W-4 payroll deadline" do
     expect(employee.w4_election_on(committed.pay_date)).to eq(previous)
     expect(AuditLog.find_by!(record_id: result.id, action: "employee_w4#applied").metadata).to include("late_application" => true)
   end
+
+  it "skips comparison, training, and voided payrolls" do
+    run = calculated_run
+    submit("2026-02-01")
+    expect(W4PendingReview.for_run(run).size).to eq(1)
+
+    source = create(:pay_period, company: company)
+    batch = create(:historical_import_batch, company: company)
+    [
+      { parallel_run: true },
+      { test_workspace_role: "baseline", test_workspace_source_pay_period_id: source.id },
+      { correction_status: "voided" },
+      { status: "retired_history", retired_to_historical_import_batch_id: batch.id }
+    ].each do |change|
+      PayPeriod.transaction(requires_new: true) do
+        run.update_columns(change)
+        expect(W4PendingReview.for_run(run)).to be_empty
+        raise ActiveRecord::Rollback
+      end
+      run.reload
+    end
+  end
+
+  it "skips an old contractor paycheck after the worker converts to W-2" do
+    run = calculated_run
+    run.payroll_items.sole.update_columns(employment_type: "contractor")
+    submit("2026-02-01")
+
+    expect(W4PendingReview.for_run(run)).to be_empty
+  end
 end

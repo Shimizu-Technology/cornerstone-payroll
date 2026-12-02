@@ -63,6 +63,13 @@ RSpec.describe W4EvidenceCopy do
 
     expect do
       pdf = described_class.new(request: request, actor: admin).agency!
+      form = read_form(pdf)
+      signature = request.employee_w4_signature
+      expect(form.page_count).to eq(6)
+      expect(form.pages.second.text).to include(
+        "furnished this Form W-4", signature.signed_at.utc.iso8601,
+        signature.second_factor_verified_at.utc.iso8601, "second_factor", signature.ceremony_digest, signature.payload_sha256
+      )
       text = read_form(pdf).pages.first.text
       expect(text).to include("900-42-1111", "Harbor Synthetic Co", "100 Synthetic Business Road", "12-3456789", "01/01/2026")
       expect(text).not_to include("900-42-2222", "900-42-3333")

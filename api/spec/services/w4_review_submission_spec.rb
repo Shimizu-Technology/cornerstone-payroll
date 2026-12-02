@@ -39,6 +39,20 @@ RSpec.describe W4ReviewSubmission do
     expect(second.w4_timing.due_on).to eq(Date.new(2026, 1, 6))
     expect(first.reload).to be_superseded
     expect(address.reload).to be_pending
+    expect(AuditLog.find_by!(action: "employee_w4#invalid", record_id: third.id).metadata)
+      .to include("reinstated_request_id" => second.id)
+  end
+
+  it "omits a rejected predecessor from the invalidation audit" do
+    first = submit("2026-01-05")
+    latest = submit("2026-01-06")
+    first.update!(status: :rejected, reviewed_by: admin, reviewed_at: Time.current)
+
+    latest.reject!(actor: admin, invalid_reason: "identity_doubt", review_notes: nil)
+
+    expect(first.reload).to be_rejected
+    expect(AuditLog.find_by!(action: "employee_w4#invalid", record_id: latest.id).metadata)
+      .not_to have_key("reinstated_request_id")
   end
 
   it "rejects a link from a different worker even within the same company" do
@@ -61,5 +75,40 @@ RSpec.describe W4ReviewSubmission do
     expect(request.apply!(actor: admin, effective_on: date, confirmed_election_id: original.id)).to have_attributes(
       employee_change_request_id: request.id, filing_status: "married"
     )
+  end
+
+  it "queues a client manager’s own paper W-4 in a client-managed company" do
+    allow_any_instance_of(CompanyFeatures).to receive(:client_managed_employee_lifecycle?).and_return(true)
+    EmployeeAccountLink.create!(company: company, employee: employee, user: manager, status: "active")
+
+    request = nil
+    expect { request = submit("2026-01-05") }.not_to change(EmployeeW4Election, :count)
+    expect(request).to be_a(EmployeeChangeRequest).and be_pending
+  end
+
+  it "locks the client's company assignment before checking write access" do
+    assignment_lock = /SELECT .*"company_assignments".*FOR UPDATE/m
+    queries = []
+    callback = ->(*, payload) { queries << payload[:sql] if payload[:sql].match?(assignment_lock) }
+    ActiveSupport::Notifications.subscribed(callback, "sql.active_record") { submit("2026-01-05") }
+
+    expect(queries.size).to eq(1)
+  end
+
+  it "keeps a future hire’s first W-4 eligible when earlier payrolls are closed" do
+    employee.update!(hire_date: Date.new(2026, 3, 1))
+    [
+      [ Date.new(2026, 1, 16), "committed" ],
+      [ Date.new(2026, 2, 16), "approved" ]
+    ].each do |pay_date, status|
+      create(:pay_period, company: company, start_date: pay_date - 14, end_date: pay_date - 1, pay_date: pay_date)
+        .update_columns(status: status)
+    end
+
+    request = submit("2026-01-05")
+    review = request.w4_timing
+    expect(review.default_target.effective_on).to eq(employee.hire_date)
+    expect(review).not_to be_late_application(employee.hire_date)
+    expect(review.conflict).to be_nil
   end
 end

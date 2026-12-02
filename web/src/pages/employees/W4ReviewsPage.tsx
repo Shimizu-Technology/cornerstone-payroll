@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Link, useParams } from 'react-router';
 import { Header } from '@/components/layout/Header';
 import { PdfPreviewProvider, useMountedPdfPreview } from '@/components/documents/PdfPreview';
@@ -11,6 +11,7 @@ import { formatDate } from '@/lib/display-date';
 import { employeesPath, w4ReviewsPath } from '@/lib/routes';
 import { saveBlob } from '@/lib/save-blob';
 import { formatCurrency } from '@/lib/utils';
+import { formatW4RunSummary } from '@/lib/w4-display';
 import { ApiError } from '@/services/api';
 import { signedFormUploadsApi } from '@/services/signed-form-uploads';
 import { w4ReviewsApi, type W4ReviewDetail, type W4ReviewRow, type W4ReviewTarget } from '@/services/w4-reviews';
@@ -89,7 +90,10 @@ function Review({ companyId, id }: { companyId: number; id: number }) {
   const [invalidating, setInvalidating] = useState(false);
   const [reason, setReason] = useState('');
   const [note, setNote] = useState('');
-  const [busy, setBusy] = useState(false);
+  const [decision, setDecision] = useState<'apply' | 'invalid'>();
+  const [copyBusy, setCopyBusy] = useState(false);
+  const inFlight = useRef(false);
+  const busy = Boolean(decision) || copyBusy;
   const [error, setError] = useState('');
   const [reload, setReload] = useState(0);
   const preview = useMountedPdfPreview();
@@ -109,13 +113,16 @@ function Review({ companyId, id }: { companyId: number; id: number }) {
     return () => controller.abort();
   }, [companyId, id, reload]);
 
-  const target = review?.timing.targets.find((choice) => targetKey(choice) === selectedKey);
+  const target = review?.status === 'pending'
+    ? review.timing.targets.find((choice) => targetKey(choice) === selectedKey)
+    : undefined;
 
   async function decide(action: 'apply' | 'invalid') {
+    if (inFlight.current || (action === 'apply' && !target)) return;
+    inFlight.current = true;
     setError('');
-    setBusy(true);
+    setDecision(action);
     try {
-      if (action === 'apply' && !target) return;
       const { data } = action === 'apply' && target
         ? await w4ReviewsApi.apply(companyId, id, target, confirmed)
         : await w4ReviewsApi.invalid(companyId, id, reason, note.trim());
@@ -125,14 +132,16 @@ function Review({ companyId, id }: { companyId: number; id: number }) {
       setError(message(failure));
       if (failure instanceof ApiError && failure.status === 409) setReload((value) => value + 1);
     } finally {
-      setBusy(false);
+      inFlight.current = false;
+      setDecision(undefined);
     }
   }
 
   async function openCopy(copy: 'masked' | 'agency', uploadId?: number) {
-    if (!review) return;
+    if (!review || inFlight.current) return;
+    inFlight.current = true;
     setError('');
-    setBusy(true);
+    setCopyBusy(true);
     try {
       if (uploadId) {
         const result = await signedFormUploadsApi.download({ companyId, employeeId: review.employee_id, uploadId, audience: 'admin' });
@@ -147,7 +156,8 @@ function Review({ companyId, id }: { companyId: number; id: number }) {
     } catch (failure) {
       setError(message(failure));
     } finally {
-      setBusy(false);
+      inFlight.current = false;
+      setCopyBusy(false);
     }
   }
 
@@ -187,7 +197,10 @@ function Review({ companyId, id }: { companyId: number; id: number }) {
             <CardContent className="space-y-4">
               <p className="text-sm text-neutral-700">Apply by {review.apply_by?.pay_date ? formatDate(review.apply_by.pay_date) : `payroll paid on or after ${formatDate(review.due_on)}`}.</p>
               {review.timing.conflict && <Alert tone="warning">{review.timing.conflict.message}</Alert>}
-              {review.timing.targets.length > 0 && <fieldset className="space-y-2">
+              {review.timing.targets.length === 0 && !review.timing.conflict && (
+                <Alert tone="warning" role="alert">{review.timing.unavailable_reason || 'There is no eligible payroll for this form. Check the pay dates or ask for a corrected W-4.'}</Alert>
+              )}
+              {review.timing.targets.length > 0 && <fieldset className="space-y-2" disabled={busy}>
                 <legend className="mb-2 text-sm font-semibold">Starting payroll</legend>
                 {review.timing.targets.map((choice) => (
                   <label key={targetKey(choice)} className="flex cursor-pointer items-start gap-3 rounded-xl border border-neutral-200 p-3 text-sm">
@@ -196,8 +209,7 @@ function Review({ companyId, id }: { companyId: number; id: number }) {
                     <span className="min-w-0">
                       <strong>{choice.pay_date ? formatDate(choice.pay_date) : 'Next payroll you create'}</strong>
                       {choice.runs.map((run) => <span className="block text-neutral-700" key={run.id ?? `${run.start_date}:${run.run_purpose}`}>
-                        {run.start_date && run.end_date ? `${formatDate(run.start_date)} to ${formatDate(run.end_date)} · ` : ''}
-                        {run.run_purpose.replaceAll('_', ' ')} · {run.status}
+                        {formatW4RunSummary(run)}
                       </span>)}
                       {choice.recalculation_needed && <span className="block font-medium text-amber-800">Recalculation needed</span>}
                       {choice.late && <span className="block font-medium text-amber-800">Late application after committed payroll</span>}
@@ -205,25 +217,28 @@ function Review({ companyId, id }: { companyId: number; id: number }) {
                   </label>
                 ))}
               </fieldset>}
-              {target && <div className="space-y-3 border-t border-neutral-200 pt-4">
-                <h2 className="font-semibold">Withholding comparison</h2>
-                <dl className="grid gap-2 text-sm sm:grid-cols-2">
-                  {target.changes.map((change) => <div key={change.label} className="rounded-lg bg-neutral-50 p-3">
-                    <dt className="font-medium">{change.label}</dt>
-                    <dd>{change.before} → {change.after}</dd>
-                  </div>)}
-                </dl>
-                {'unavailable' in target.withholding_preview
-                  ? <p className="text-sm text-neutral-700">{target.withholding_preview.unavailable}</p>
-                  : <p className="text-sm text-neutral-700">Estimated tax per check {formatCurrency(target.withholding_preview.before)} → {formatCurrency(target.withholding_preview.after)} on {formatCurrency(target.withholding_preview.gross)} gross pay.</p>}
-                {target.needs_confirmation && review.can_review && (
-                  <label className="flex gap-2 text-sm"><input type="checkbox" checked={confirmed} onChange={(event) => setConfirmed(event.target.checked)} />
-                    Withholding changed after receipt. I reviewed the current election and the submitted W-4.</label>
-                )}
-              </div>}
             </CardContent>
           </Card>
         )}
+        <Card>
+          <CardHeader><CardTitle>Withholding comparison</CardTitle></CardHeader>
+          <CardContent className="space-y-3">
+            <p className="text-sm text-neutral-700">Current withholding → Submitted W-4</p>
+            <dl className="grid gap-2 text-sm sm:grid-cols-2">
+              {(target?.changes ?? review.comparison ?? review.changes).map((change) => <div key={change.label} className="rounded-lg bg-neutral-50 p-3">
+                <dt className="font-medium">{change.label}</dt>
+                <dd>{change.before} → {change.after}</dd>
+              </div>)}
+            </dl>
+            {target && ('unavailable' in target.withholding_preview
+              ? <p className="text-sm text-neutral-700">{target.withholding_preview.unavailable}</p>
+              : <p className="text-sm text-neutral-700">Estimated tax per check {formatCurrency(target.withholding_preview.before)} → {formatCurrency(target.withholding_preview.after)} on {formatCurrency(target.withholding_preview.gross)} gross pay.</p>)}
+            {target?.needs_confirmation && review.can_review && (
+              <label className="flex gap-2 text-sm"><input type="checkbox" checked={confirmed} disabled={busy} onChange={(event) => setConfirmed(event.target.checked)} />
+                Withholding changed after receipt. I reviewed the current election and the submitted W-4.</label>
+            )}
+          </CardContent>
+        </Card>
         {review.can_review && <Card><CardContent className="space-y-4 p-4 sm:p-6">
           {invalidating ? (
             <form className="space-y-3" onSubmit={(event) => { event.preventDefault(); void decide('invalid'); }}>
@@ -235,14 +250,14 @@ function Review({ companyId, id }: { companyId: number; id: number }) {
               <textarea id="w4-invalid-note" className="w-full rounded-lg border border-neutral-300 p-2" value={note} onChange={(event) => setNote(event.target.value)}
                 maxLength={500} required={reason === 'other'} />
               <div className="flex flex-wrap gap-2">
-                <Button type="submit" variant="danger" disabled={busy || !reason || (reason === 'other' && !note.trim())}>Confirm invalid</Button>
+                <Button type="submit" variant="danger" disabled={busy || !reason || (reason === 'other' && !note.trim())}>{decision === 'invalid' ? 'Saving…' : 'Confirm invalid'}</Button>
                 <Button type="button" variant="outline" disabled={busy} onClick={() => setInvalidating(false)}>Cancel</Button>
               </div>
             </form>
           ) : (
             <div className="flex flex-wrap gap-2">
               <Button disabled={busy || !target || (target.needs_confirmation && !confirmed)} onClick={() => void decide('apply')}>
-                Apply starting {target?.pay_date ? formatDate(target.pay_date) : 'next payroll'}
+                {decision === 'apply' ? 'Applying…' : target ? `Apply starting ${target.pay_date ? formatDate(target.pay_date) : 'next payroll'}` : 'Apply W-4'}
               </Button>
               <Button variant="outline" disabled={busy} onClick={() => setInvalidating(true)}>Treat as invalid</Button>
             </div>

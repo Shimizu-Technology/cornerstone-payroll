@@ -4,6 +4,7 @@ require "rails_helper"
 
 RSpec.describe "Lifecycle PR 3: Mode preflights, scheduled activation, guardrails, classification & invites", type: :request do
   include ActiveSupport::Testing::TimeHelpers
+  include W4ReviewSpecHelpers
 
   let!(:organization) { create(:organization, name: "Cornerstone Practice") }
   let!(:company) { create(:company, organization: organization, name: "Pacific Trade Works") }
@@ -105,7 +106,11 @@ RSpec.describe "Lifecycle PR 3: Mode preflights, scheduled activation, guardrail
         expect(response.parsed_body["error"]).to include("incomplete-employee entry window")
         expect(response.parsed_body["error"]).to include("staff notification recipient")
 
-        # Clear all three blockers, while leaving a pending profile_address? request (should NOT block!)
+        enable_w4_review!(company, org_admin)
+        w4 = W4ReviewSubmission.call!(employee: worker, actor: client_manager, attributes: paper_w4)
+        expect(w4).to be_pending
+
+        # Pending address and W-4 requests use their own queues.
         pending_pay_request.update!(status: :rejected, reviewed_by: manager, reviewed_at: Time.current, review_notes: "Cleared")
         company.update!(employee_intake_expires_at: nil)
         PortalNotificationRecipient.create!(company: company, user: manager, team_role: "backup", added_by: org_admin)

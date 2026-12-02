@@ -8,7 +8,7 @@ import { EmployeeForm } from './EmployeeForm';
 const mocks = vi.hoisted(() => ({
   auth: { user: { company_id: 1, role: 'manager' }, isClient: false, isSuperAdmin: true, isManager: true },
   activeCompanyId: 1,
-  activeCompany: { id: 1, name: 'Synthetic Co', w4_digital_enabled: true, client_capabilities: ['manage_client_configuration'] },
+  activeCompany: { employee_lifecycle_mode: undefined as string | undefined, id: 1, name: 'Synthetic Co', w4_digital_enabled: true, client_capabilities: ['manage_client_configuration'] },
   get: vi.fn(),
   clientGet: vi.fn(),
   update: vi.fn(),
@@ -199,7 +199,7 @@ describe('EmployeeForm staff paper W-4 flow (W4-2b)', () => {
     vi.clearAllMocks();
     mocks.auth = { user: { company_id: 1, role: 'manager' }, isClient: false, isSuperAdmin: true, isManager: true };
     mocks.activeCompanyId = 1;
-    mocks.activeCompany = { id: 1, name: 'Synthetic Co', w4_digital_enabled: true, client_capabilities: ['manage_client_configuration'] };
+    mocks.activeCompany = { employee_lifecycle_mode: undefined, id: 1, name: 'Synthetic Co', w4_digital_enabled: true, client_capabilities: ['manage_client_configuration'] };
     mocks.get.mockResolvedValue({ data: baseEmployee });
     mocks.clientGet.mockResolvedValue({ data: baseEmployee });
     mocks.update.mockResolvedValue({ data: baseEmployee });
@@ -280,7 +280,7 @@ describe('EmployeeForm staff paper W-4 flow (W4-2b)', () => {
   });
 
   it('keeps the legacy W-4 form unchanged when hr.w4_digital is off', async () => {
-    mocks.activeCompany = { id: 1, name: 'Synthetic Co', w4_digital_enabled: false, client_capabilities: ['manage_client_configuration'] };
+    mocks.activeCompany = { employee_lifecycle_mode: undefined, id: 1, name: 'Synthetic Co', w4_digital_enabled: false, client_capabilities: ['manage_client_configuration'] };
     mocks.get.mockResolvedValue({ data: { ...baseEmployee, w4_digital_enabled: false } });
     renderEdit();
 
@@ -298,6 +298,23 @@ describe('EmployeeForm staff paper W-4 flow (W4-2b)', () => {
     expect(screen.getByText(/Cornerstone will review the form and choose the starting payroll/i)).toBeTruthy();
     expect(screen.queryByTestId('w4-timing-picker')).toBeNull();
     expect(screen.queryByLabelText(/Reason for this W-4 entry/i)).toBeNull();
+  });
+
+  it('shows review timing for a client manager editing their own W-4 in client-managed mode', async () => {
+    mocks.auth = { user: { company_id: 1, role: 'client_admin' }, isClient: true, isSuperAdmin: false, isManager: false };
+    mocks.activeCompany.employee_lifecycle_mode = 'client_managed';
+    mocks.clientGet.mockResolvedValue({ data: { ...baseEmployee, lifecycle_edit_context: {
+      own_record: true,
+      today: '2026-06-12',
+      compensation_default_on: '2026-06-12',
+      approved_runs: [],
+    } } });
+    renderEdit();
+
+    await screen.findByTestId('staff-paper-w4-section');
+    fireEvent.click(screen.getByRole('checkbox', { name: /Record a new paper Form W-4/i }));
+    expect(screen.getByText(/Cornerstone will review the form and choose the starting payroll/i)).toBeTruthy();
+    expect(screen.queryByTestId('w4-timing-picker')).toBeNull();
   });
 
   it('preserves first paper W-4 fields while keeping allowances cleared on the verification-queue route', async () => {
@@ -368,7 +385,7 @@ describe('EmployeeForm staff paper W-4 flow (W4-2b)', () => {
     fireEvent.change(screen.getByLabelText(/Filing location/i), { target: { value: 'Company 1 binder' } });
 
     mocks.activeCompanyId = 2;
-    mocks.activeCompany = { id: 2, name: 'Second Synthetic Co', w4_digital_enabled: true, client_capabilities: ['manage_client_configuration'] };
+    mocks.activeCompany = { employee_lifecycle_mode: undefined, id: 2, name: 'Second Synthetic Co', w4_digital_enabled: true, client_capabilities: ['manage_client_configuration'] };
     view.rerender(
       <MemoryRouter initialEntries={['/companies/1/employees/new']}>
         <Routes>

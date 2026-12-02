@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { Alert } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
 import { W4ScanFields } from './W4ScanFields';
@@ -13,16 +13,20 @@ export function W4RequestScanUpload({ employeeId, requestId, companyId, received
   const [file, setFile] = useState<File | null>(null);
   const [confirmed, setConfirmed] = useState(false);
   const [busy, setBusy] = useState(false);
+  const inFlight = useRef(false);
   const [error, setError] = useState('');
   const [uploaded, setUploaded] = useState(false);
 
   async function upload() {
+    if (inFlight.current) return;
+
     const invalid = validateSignedFormFileClientSide(file);
     if (invalid || !file || !confirmed) {
       setError(invalid || 'Confirm that the signed form is legible.');
       return;
     }
 
+    inFlight.current = true;
     setBusy(true);
     setError('');
     try {
@@ -32,6 +36,7 @@ export function W4RequestScanUpload({ employeeId, requestId, companyId, received
     } catch (failure) {
       setError(failure instanceof Error ? failure.message : 'The signed form could not be uploaded.');
     } finally {
+      inFlight.current = false;
       setBusy(false);
     }
   }
@@ -43,7 +48,7 @@ export function W4RequestScanUpload({ employeeId, requestId, companyId, received
           onFile={(value) => { setFile(value); setConfirmed(false); }} onConfirm={setConfirmed} />
         {error && <Alert tone="error">{error}</Alert>}
         <Button type="button" variant="outline" onClick={() => void upload()} disabled={!file || !confirmed || busy}>
-          {busy ? 'Uploading…' : 'Attach signed original'}
+          {busy ? 'Saving…' : 'Attach signed original'}
         </Button>
       </div>;
 }

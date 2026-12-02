@@ -20,7 +20,15 @@ class W4OfficialPdf < OfficialPdfOverlay
       raise TemplateUnavailableError, "The registered Form W-4 template could not be verified."
     end
 
-    super(page_count: edition.page_count)
+    form = super(page_count: edition.page_count)
+    return form unless agency
+
+    pages = CombinePDF.parse(form).pages
+    output = CombinePDF.new
+    output << pages.first
+    output << CombinePDF.parse(agency_signing_record).pages.first
+    pages.drop(1).each { |page| output << page }
+    output.to_pdf
   rescue Errno::ENOENT
     raise TemplateUnavailableError, "The registered Form W-4 template is unavailable."
   end
@@ -83,6 +91,29 @@ class W4OfficialPdf < OfficialPdfOverlay
     end
     draw_text_box(pdf, [ 36, 760, 576, 773 ], label, align: :right)
     draw_text_box(pdf, [ 36, 18, 576, 31 ], "Nonresident alien", align: :right) if entries["nonresident_alien"] == true
+  end
+
+  def agency_signing_record
+    signature = agency.fetch(:signature)
+    employer = agency.fetch(:employee).company
+    pdf = PdfUnicodeFont.document(cjk: false, page_size: PAGE_SIZE, margin: 48)
+    pdf.text "Form W-4 signing record", size: 18, style: :bold
+    pdf.move_down 18
+    pdf.text "#{employer.name} certifies that #{signature.typed_name} furnished this Form W-4 electronically.", size: 11
+    pdf.move_down 18
+    {
+      "Signed at (UTC)" => signature.signed_at.utc.iso8601,
+      "Received on (Guam)" => signature.received_on.iso8601,
+      "Second factor verified at (UTC)" => signature.second_factor_verified_at.utc.iso8601,
+      "Authentication level" => signature.auth_level,
+      "Ceremony digest" => signature.ceremony_digest,
+      "Payload SHA-256" => signature.payload_sha256
+    }.each do |label, value|
+      pdf.text label, size: 11, style: :bold
+      pdf.text value, size: 11
+      pdf.move_down 10
+    end
+    pdf.render
   end
 
   def draw_employer(pdf, fields)

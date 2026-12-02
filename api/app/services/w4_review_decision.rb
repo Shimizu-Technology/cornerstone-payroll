@@ -45,7 +45,7 @@ class W4ReviewDecision
     apply_expired_lapse!
     AuditLog.record!(user: actor, company_id: request.company_id, action: "employee_w4#invalid",
       record_type: "EmployeeChangeRequest", record_id: request.id, event_category: "compliance",
-      metadata: { employee_id: request.employee_id, reason: reason, reinstated_request_id: prior&.id }.compact)
+      metadata: { employee_id: request.employee_id, reason: reason, reinstated_request_id: (prior.id if reinstated) }.compact)
     PortalNotifications.w4_decided!(request, actor: actor, invalid_reason: reason)
     request
   end

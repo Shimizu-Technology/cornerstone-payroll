@@ -31,6 +31,7 @@ export interface W4ReviewRow {
 }
 
 export interface W4ReviewDetail extends W4ReviewRow {
+  comparison: Change[];
   can_review: boolean;
   can_download_agency_copy: boolean;
   scan_upload_ids: number[];
@@ -43,6 +44,7 @@ export interface W4ReviewDetail extends W4ReviewRow {
     default_pay_date: string | null;
     targets: W4ReviewTarget[];
     conflict: { message: string } | null;
+    unavailable_reason: string | null;
   };
 }
 

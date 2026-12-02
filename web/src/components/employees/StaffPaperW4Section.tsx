@@ -7,7 +7,8 @@ import { Input } from '@/components/ui/input';
 import { Select } from '@/components/ui/select';
 import { formatDate } from '@/lib/display-date';
 import { guamBusinessDate } from '@/lib/payrollBusinessDate';
-import { filingStatusLabels, formatCurrency } from '@/lib/utils';
+import { formatCurrency } from '@/lib/utils';
+import { formatW4FilingStatus, formatW4RunSummary } from '@/lib/w4-display';
 import {
   DEFAULT_W4_EDITIONS,
   w4PaperEntryApi,
@@ -15,7 +16,6 @@ import {
   type W4EditionOption,
   type W4OriginalHolder,
   type W4TimingResponse,
-  type W4TimingRun,
   type W4TimingTarget,
 } from '@/services/w4-paper-entry';
 import type { EmployeeW4Election, FilingStatus } from '@/types';
@@ -42,21 +42,6 @@ function parseSourceReference(reference?: string | null): { holder: W4OriginalHo
     return { holder: 'cornerstone_file', location: raw.slice('Cornerstone file:'.length).trim() };
   }
   return { holder: '', location: raw };
-}
-
-function formatRunSummary(run: W4TimingRun): string {
-  const range = run.start_date && run.end_date
-    ? `${formatDate(run.start_date)} – ${formatDate(run.end_date)}`
-    : `Pay date ${formatDate(run.pay_date)}`;
-  const purpose = run.run_purpose && run.run_purpose !== 'regular'
-    ? ` (${run.run_purpose.replaceAll('_', ' ')})`
-    : '';
-  const status = run.predicted
-    ? 'Predicted'
-    : run.status === 'calculated'
-      ? 'Calculated — recalculation needed'
-      : run.status.charAt(0).toUpperCase() + run.status.slice(1);
-  return `${range}${purpose} · ${status}`;
 }
 
 function targetHeadline(target: W4TimingTarget): string {
@@ -310,9 +295,7 @@ export function StaffPaperW4Section({
             <div>
               <dt className="text-xs text-primary-700">Filing status</dt>
               <dd className="font-medium">
-                {currentW4.withholding_exempt
-                  ? 'Exempt (Single placeholder)'
-                  : filingStatusLabels[currentW4.filing_status] || currentW4.filing_status}
+                {formatW4FilingStatus(currentW4.filing_status, currentW4.withholding_exempt)}
               </dd>
             </div>
             <div>
@@ -761,7 +744,7 @@ export function StaffPaperW4Section({
                               <ul className="space-y-0.5 text-xs text-neutral-600">
                                 {target.runs.map((run, index) => (
                                   <li key={`${run.id ?? 'pred'}-${index}`} className="[overflow-wrap:anywhere]">
-                                    {formatRunSummary(run)}
+                                    {formatW4RunSummary(run)}
                                   </li>
                                 ))}
                               </ul>
@@ -853,7 +836,7 @@ export function StaffPaperW4Section({
                   <p className="mt-1 text-xs text-neutral-700">
                     {election.withholding_exempt
                       ? `Exempt (${election.exempt_tax_year ?? election.w4_form_version})`
-                      : `${filingStatusLabels[election.filing_status] || election.filing_status} · Step 3 ${formatCurrency(Number(election.w4_dependent_credit) || 0)} · Extra ${formatCurrency(Number(election.additional_withholding) || 0)}`}
+                      : `${formatW4FilingStatus(election.filing_status)} · Step 3 ${formatCurrency(Number(election.w4_dependent_credit) || 0)} · Extra ${formatCurrency(Number(election.additional_withholding) || 0)}`}
                     {' · '}Form {election.w4_form_version}
                   </p>
                   {election.reason && (

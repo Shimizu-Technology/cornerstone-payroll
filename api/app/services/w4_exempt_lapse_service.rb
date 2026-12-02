@@ -54,6 +54,7 @@ class W4ExemptLapseService
 
   def self.pending_exempt_renewal?(employee:, exempt_year:, deadline:, checker: nil)
     return checker.call(employee: employee, exempt_year: exempt_year, deadline: deadline) if checker
+    return false unless ModuleSwitch.on?(employee.company, KEY)
 
     request = EmployeeChangeRequest.w4.pending.find_by(company_id: employee.company_id, employee_id: employee.id)
     return false unless request
@@ -75,7 +76,9 @@ class W4ExemptLapseService
       employee = Employee.where(company_id: company.id).lock.find_by(id: employee_id)
       next :skipped unless employee && !employee.contractor?
 
-      lapse_effective_on = edition.exempt_renewal_deadline + 1
+      closed_runs = company.pay_periods.reportable_periods.without_training_baselines.where(status: %w[approved committed])
+      closed_runs = closed_runs.where(parallel_run: false) unless company.practice_copy?
+      lapse_effective_on = [ edition.exempt_renewal_deadline.next_day, closed_runs.maximum(:pay_date)&.next_day ].compact.max
       governing = employee.w4_election_on(lapse_effective_on)
       next :skipped unless governing&.withholding_exempt? && governing.exempt_tax_year == edition.year
 

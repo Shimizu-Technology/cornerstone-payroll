@@ -7,6 +7,10 @@ class W4ReviewDetails
     "w4_step4b_deductions" => "Deductions", "additional_withholding" => "Extra withholding",
     "withholding_exempt" => "Exempt from withholding", "nonresident_alien" => "Nonresident alien"
   }.freeze
+  FILING_STATUS_LABELS = {
+    "single" => "Single", "married" => "Married filing jointly",
+    "married_separate" => "Married filing separately", "head_of_household" => "Head of household"
+  }.freeze
   ADDRESS_FIELDS = %w[address_line1 address_line2 city state zip].freeze
 
   def initialize(request, actor:)
@@ -31,13 +35,16 @@ class W4ReviewDetails
     default = review.default_target
     summary.merge(
       can_review: request.pending? && request.reviewable_by?(actor), can_download_agency_copy: can_download_agency_copy?,
+      comparison: comparison(request.pending? ? default_date : review.timing.today),
       scan_upload_ids: scan_upload_ids, form_year: request.proposed_changes["w4_form_version"],
       signed_on: request.proposed_changes["w4_signed_on"], original_location: request.proposed_changes["w4_source_reference"],
       rejection: (JSON.parse(request.review_notes) if request.rejected? && request.review_notes.present?),
       timing: {
         default_effective_on: default&.effective_on, default_pay_date: default&.pay_date,
-        conflict: (W4PaperEntryService.serialize_conflict(review.conflict))
-      }.merge(targets: review.targets.map { |target| serialize_target(target) })
+        conflict: W4PaperEntryService.serialize_conflict(review.conflict),
+        unavailable_reason: unavailable_reason,
+        targets: review.targets.map { |target| serialize_target(target) }
+      }
     )
   end
 
@@ -47,7 +54,18 @@ class W4ReviewDetails
 
   def signature = request.employee_w4_signature
 
-  def default_date = review.default_target&.pay_date || review.default_target&.effective_on || review.received_on
+  def default_date = review.default_target&.pay_date || review.default_target&.effective_on || review.timing.today
+
+  def unavailable_reason
+    return unless request.pending? && review.targets.empty? && !review.conflict
+
+    edition = W4FormEdition.for(request.proposed_changes["exempt_tax_year"])
+    if edition&.exemption_expired_on?(review.timing.today)
+      "This exemption has expired. Ask for a current W-4 before changing withholding."
+    else
+      "There is no eligible payroll for this form. Check the pay dates or ask for a corrected W-4."
+    end
+  end
 
   def scan_upload_ids
     return [] unless ModuleSwitch.on?(request.company, EmployeeSignedFormUpload::SWITCH_KEY)
@@ -83,7 +101,7 @@ class W4ReviewDetails
       current_election_id: current&.id,
       needs_confirmation: original&.id != current&.id,
       changes: comparison(date),
-      withholding_preview: withholding_preview(date),
+      withholding_preview: withholding_preview(target),
       late: review.late_application?(target.effective_on)
     )
   end
@@ -92,7 +110,7 @@ class W4ReviewDetails
     before = election_values_on(date)
     after = request.proposed_changes
     FORM_FIELDS.map do |field, label|
-      { label: label, before: display(field, before[field]), after: display(field, after[field]) }
+      { label: label, before: display(field, before), after: display(field, after) }
     end
   end
 
@@ -105,31 +123,27 @@ class W4ReviewDetails
     end
   end
 
-  def display(field, value)
-    return value.to_s.humanize if field == "filing_status"
+  def display(field, values)
+    value = values[field]
+    if field == "filing_status"
+      return "Blank (exempt; Single placeholder)" if values["withholding_exempt"] == true
+
+      return FILING_STATUS_LABELS.fetch(value, "Unavailable")
+    end
     return value == true ? "Yes" : "No" if field.in?(%w[w4_step2_multiple_jobs withholding_exempt nonresident_alien])
 
     format("$%.2f", value.to_d)
   end
 
-  def withholding_preview(date)
-    basis = employee.payroll_compensation_on(date)
-    rate = basis.pay_rate.to_d
+  def withholding_preview(target)
+    date = target.pay_date || target.effective_on
+    saved_item = regular_payroll_items.where(pay_period_id: target.runs.filter_map { |run| run.pay_period&.id }).order(:id).last
+    basis_date = saved_item&.pay_period&.end_date || target.runs.find { |run| run.run_purpose == "regular" }&.end_date || date
+    basis = employee.payroll_compensation_on(basis_date)
     frequency = basis.pay_frequency
-    periods = GuamTaxCalculatorV2::PAY_FREQUENCIES.fetch(frequency)
-    gross = case basis.employment_type
-    when "hourly"
-      # Prefer scheduled hours for the selected run, then the most recent
-      # recorded regular paycheck's hours. Variable pay needs a saved run.
-      hours = latest_regular_hours(date)
-      return { unavailable: "No recorded regular-pay hours are available for this estimate." } if hours.nil?
+    gross = preview_gross(basis, saved_item, date)
+    return { unavailable: "Enter positive pay for this payroll to estimate withholding." } unless gross&.positive?
 
-      rate * hours
-    else
-      return { unavailable: "Enter pay for this payroll to estimate withholding." } if basis.salary_type == "variable"
-
-      basis.salary_type == "annual" ? rate / periods : rate
-    end
     before = election_values_on(date)
     after = request.proposed_changes
     if before["nonresident_alien"] == true || after["nonresident_alien"] == true
@@ -141,13 +155,52 @@ class W4ReviewDetails
     { unavailable: "Verified tax rules and pay setup are required to estimate withholding." }
   end
 
-  def latest_regular_hours(date)
+  def preview_gross(basis, saved_item, date)
+    return if basis.employment_type == "contractor"
+    if saved_item
+      return item_gross(saved_item) if basis.employment_type == "hourly"
+
+      gross = saved_item.gross_pay.to_d
+      return gross unless saved_item.pay_period.draft? && gross.zero?
+    end
+
+    case basis.employment_type
+    when "hourly"
+      prior = regular_payroll_items.where(pay_periods: { pay_date: ..date, status: %w[calculated approved committed] })
+        .where("payroll_items.gross_pay > 0").order("pay_periods.pay_date DESC", id: :desc).first
+      item_gross(prior) if prior
+    when "salary"
+      return if basis.salary_type == "variable"
+
+      rate = basis.pay_rate.to_d
+      basis.salary_type == "annual" ? rate / GuamTaxCalculatorV2::PAY_FREQUENCIES.fetch(basis.pay_frequency) : rate
+    end
+  end
+
+  def regular_payroll_items
     PayrollItem.financially_reportable.where(company_id: employee.company_id, employee_id: employee.id)
-      .joins(:pay_period).where(pay_periods: { run_purpose: "regular", pay_date: ..date })
-      .where("payroll_items.hours_worked > 0").order("pay_periods.pay_date DESC", id: :desc).pick(:hours_worked)
+      .where.not(employment_type: "contractor")
+      .joins(:pay_period).includes(:pay_period)
+      .merge(PayPeriod.reportable_periods.without_training_baselines.where(run_purpose: "regular", parallel_run: false))
+  end
+
+  def item_gross(item)
+    gross = item.gross_pay.to_d
+    return gross unless item.pay_period.draft? && gross.zero?
+
+    hours_by_rate = item.wage_rate_hours.presence || [ {
+      "rate" => item.pay_rate, "regular_hours" => item.hours_worked, "overtime_hours" => item.overtime_hours,
+      "pto_hours" => item.pto_hours, "holiday_hours" => item.holiday_hours
+    } ]
+    hours_by_rate.sum do |entry|
+      regular = entry["regular_hours"].to_d + entry["pto_hours"].to_d + entry["holiday_hours"].to_d
+      entry["rate"].to_d * (regular + entry["overtime_hours"].to_d * 1.5.to_d)
+    end
   end
 
   def withholding(values, gross, frequency, date)
+    return 0.0 if values["withholding_exempt"] == true
+
     calculator = GuamTaxCalculatorV2.new(tax_year: date.year, filing_status: values["filing_status"], pay_frequency: frequency,
       w4_step2_multiple_jobs: values["w4_step2_multiple_jobs"], w4_step4a_other_income: values["w4_step4a_other_income"],
       w4_step4b_deductions: values["w4_step4b_deductions"], w4_form_version: values["w4_form_version"],

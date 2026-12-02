@@ -3,6 +3,7 @@
 require "rails_helper"
 
 RSpec.describe "General test workspaces" do
+  include W4ReviewSpecHelpers
   include ActiveJob::TestHelper
 
   let(:organization) { create(:organization, client_limit: 1) }
@@ -16,6 +17,25 @@ RSpec.describe "General test workspaces" do
 
   before { ActiveJob::Base.queue_adapter = :test }
   after { clear_enqueued_jobs }
+
+  it "copies applied W-4 values without copying employee-specific signing evidence" do
+    source_company.pay_periods.update_all(status: "draft")
+    employee.update!(ssn_encrypted: "900-46-1111")
+    actor.update!(clerk_id: "synthetic_w43_workspace", role: "org_admin")
+    enable_w4_review!(source_company, actor)
+    signature = e_signed_w4_evidence!(employee, signed_on: "2026-09-15")
+    request = W4ReviewSubmission.signed!(employee: employee, actor: signature.user, link: signature.employee_account_link) { signature }
+    election = request.apply!(actor: actor, effective_on: request.w4_timing.default_target.effective_on)
+    expect(election.source).to eq("employee_esigned")
+    target = create(:company, organization: organization, payroll_environment: "migration_rehearsal", test_workspace_purpose: "sandbox",
+      migration_rehearsal_status: "ready", migration_source_company: source_company)
+
+    copied = TestWorkspace::SetupCloner.new(source_company: source_company, target_company: target, actor: actor)
+      .call.fetch(:employees).fetch(employee.id).employee_w4_elections.sole
+
+    expect(copied).to have_attributes(employee_w4_signature_id: nil, employee_change_request_id: nil,
+      filing_status: election.filing_status, effective_on: election.effective_on, source: "staff")
+  end
 
   it "previews a flexible copy without requiring committed recent payrolls" do
     latest_period.update_columns(status: "calculated", committed_at: nil)

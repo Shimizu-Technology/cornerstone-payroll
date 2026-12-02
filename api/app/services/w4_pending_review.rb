@@ -22,11 +22,16 @@ class W4PendingReview
   end
 
   def self.for_run(pay_period)
-    return [] unless ModuleSwitch.on?(pay_period.company, W4PaperEntryService::KEY) && pay_period.pay_date
+    return [] unless pay_period.pay_date && pay_period.correction_status.in?([ nil, "correction" ])
+    return [] if pay_period.training_baseline? || pay_period.retired_history?
+    return [] if pay_period.parallel_run? && !pay_period.company.practice_copy?
+    return [] unless ModuleSwitch.on?(pay_period.company, W4PaperEntryService::KEY)
 
     participant_ids = pay_period.payroll_items.financially_reportable.includes(:employee, :correction_for_payroll_item)
       .filter_map do |item|
-        next if item.employee.contractor? || EmployeeDocumentReadiness.replays_original_w4?(item, pay_period)
+        next if item.employment_type == "contractor" ||
+          item.employee.payroll_compensation_on(pay_period.end_date).employment_type == "contractor" ||
+          EmployeeDocumentReadiness.replays_original_w4?(item, pay_period)
 
         item.employee_id
       end

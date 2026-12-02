@@ -417,11 +417,7 @@ RSpec.describe "Api::V1::Admin::EmployeeNotes", type: :request do
         "note%5Breason%5D" => "Mistake"
       )
 
-      expect(filtered.fetch("note")).to eq(
-        "body" => "[FILTERED]",
-        "reason" => "[FILTERED]",
-        "hidden_reason" => "[FILTERED]"
-      )
+      expect(filtered.fetch("note")).to eq("[FILTERED]")
       expect(filtered.fetch("employee_note")).to eq(
         "body" => "[FILTERED]",
         "reason" => "[FILTERED]",
@@ -445,7 +441,7 @@ RSpec.describe "Api::V1::Admin::EmployeeNotes", type: :request do
       end
 
       expect(response).to have_http_status(:unprocessable_content)
-      expect(params.dig("note", "body")).to eq("[FILTERED]")
+      expect(params.fetch("note")).to eq("[FILTERED]")
       expect(log).to include("Parameters:", "[FILTERED]")
       expect(log).not_to include(rejected_ssn)
 
@@ -459,7 +455,7 @@ RSpec.describe "Api::V1::Admin::EmployeeNotes", type: :request do
       end
 
       expect(response).to have_http_status(:ok)
-      expect(hide_params.dig("note", "reason")).to eq("[FILTERED]")
+      expect(hide_params.fetch("note")).to eq("[FILTERED]")
       expect(hide_log).to include("Parameters:", "[FILTERED]")
       expect(hide_log).not_to include(hide_reason)
     end

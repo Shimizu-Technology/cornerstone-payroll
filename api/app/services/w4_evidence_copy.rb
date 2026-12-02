@@ -36,7 +36,7 @@ class W4EvidenceCopy
     EmployeeTaxIdHistory.with_audited_agency_ssn(request, actor: actor) do |ssn|
       W4OfficialPdf.new(form_year: signature.form_year, entries: signature.payload,
         signed_on: signature.received_on, typed_name: signature.typed_name,
-        agency: { employee: signature.employee, ssn: ssn }).generate
+        agency: { employee: signature.employee, ssn: ssn, signature: signature }).generate
     end
   end
 

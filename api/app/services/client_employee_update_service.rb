@@ -358,10 +358,19 @@ class ClientEmployeeUpdateService
   def attach_digital_paper!(result)
     election = submit_digital_paper!
     return unless election
+    if election.is_a?(EmployeeChangeRequest)
+      result.w4_request = election
+      return
+    end
 
     result.w4_election = election
     result.employee.reload
     result.readiness = EmployeeReadinessEvaluator.evaluate(result.employee)
+    Array(result.verification_items).select { |item| item.event_kind == "new_hire" }.each do |item|
+      item.update!(metadata: item.metadata.merge(
+        "readiness_status" => result.readiness.status, "missing_keys" => result.readiness.missing_keys
+      ))
+    end
     result.verification_items = Array(result.verification_items) + EmployeeVerificationItem.where(
       employee_id: employee.id, company_id: company.id, event_kind: "w4_change", source_record: election
     ).to_a
