@@ -1,0 +1,17 @@
+# yaml-language-server: $schema=https://coderabbit.ai/integrations/schema.v2.json
+reviews:
+  # Exclusions only: in CodeRabbit, adding any positive include pattern turns
+  # path_filters into an allowlist (skipping all other repo paths) and
+  # exclusions always win regardless of order.
+  path_filters:
+    - "!docs/**"
+    - "!**/*.md"
+  auto_review:
+    enabled: true
+    drafts: false
+    auto_incremental_review: false
+    auto_pause_after_reviewed_commits: 2
+    ignore_title_keywords:
+      - "[WIP]"
+      - "DO NOT MERGE"
+      - "Release train"
