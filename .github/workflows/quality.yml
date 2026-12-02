@@ -420,7 +420,9 @@ jobs:
     if: ${{ always() && !(github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.changes.result == 'success' && needs.changes.outputs.browser == 'false' && needs.changes.outputs.reason == 'main-push-merge-queue') }}
     needs: [changes, browser-e2e]
     runs-on: ${{ vars.PAYROLL_CI_RUNNER == 'asus' && fromJSON('["self-hosted","linux","x64","payroll"]') || 'ubuntu-24.04' }}
-    timeout-minutes: 3
+    # The artifact download can stall for minutes under load; a 3-minute cap cancelled
+    # this required check and dropped a PR from the merge queue (Dec 2, #759).
+    timeout-minutes: 10
     steps:
       - name: Require browser E2E job
         env:
