@@ -20,7 +20,9 @@ RSpec.describe PayPeriodLifecycleService, :postgres_concurrency, type: :service 
       status: "approved",
       approved_at: Time.current,
       approved_by_id: actor.id,
-      pay_date: Date.current + 3.days
+      start_date: Date.new(2026, 6, 1),
+      end_date: Date.new(2026, 6, 14),
+      pay_date: Date.new(2026, 6, 19)
     )
   end
   let!(:payroll_item) do

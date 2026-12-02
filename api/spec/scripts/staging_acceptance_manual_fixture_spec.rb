@@ -26,6 +26,8 @@ RSpec.describe StagingAcceptance::ManualFixture do
       allow(ActiveRecord::Base.connection).to receive(:select_value).with("SELECT current_database()").and_return("cornerstone_payroll_staging_v2")
       allow(ActiveRecord::Base.connection).to receive(:select_value).with("SELECT current_user").and_return("payroll_staging_v2")
       allow(ActiveRecord::Base.connection_db_config).to receive(:configuration_hash).and_return({ host: "payroll-db" })
+      allow(Process).to receive(:clock_gettime).and_call_original
+      allow(Process).to receive(:clock_gettime).with(Process::CLOCK_REALTIME) { Time.current.to_f }
     end
 
     it "allows only the exact guarded local staging target" do
@@ -58,6 +60,10 @@ RSpec.describe StagingAcceptance::ManualFixture do
 
     it "rejects clock acceleration" do
       environment["CERTIFICATION_CLOCK_FILE"] = "/tmp/fixture-clock"
+      expect { fixture.guard_environment! }.to raise_error(described_class::GuardError, /real clock/)
+
+      environment.delete("CERTIFICATION_CLOCK_FILE")
+      allow(Process).to receive(:clock_gettime).with(Process::CLOCK_REALTIME) { Time.current.to_f - 10 }
       expect { fixture.guard_environment! }.to raise_error(described_class::GuardError, /real clock/)
     end
 

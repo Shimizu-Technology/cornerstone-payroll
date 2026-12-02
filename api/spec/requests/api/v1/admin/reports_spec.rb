@@ -1411,11 +1411,11 @@ RSpec.describe "Api::V1::Admin::Reports", type: :request do
     end
 
     it "defaults to current year when year param is omitted" do
-      allow(Date).to receive(:current).and_return(Date.new(2025, 6, 1))
+      travel_to(Time.utc(2025, 6, 1, 12)) do
+        get "/api/v1/admin/reports/w2_gu_csv"
 
-      get "/api/v1/admin/reports/w2_gu_csv"
-
-      expect(response).to have_http_status(:ok)
+        expect(response).to have_http_status(:ok)
+      end
     end
   end
 
@@ -1484,11 +1484,11 @@ RSpec.describe "Api::V1::Admin::Reports", type: :request do
     end
 
     it "defaults to current year when year param is omitted" do
-      allow(Date).to receive(:current).and_return(Date.new(2025, 6, 1))
+      travel_to(Time.utc(2025, 6, 1, 12)) do
+        get "/api/v1/admin/reports/w2_gu_pdf"
 
-      get "/api/v1/admin/reports/w2_gu_pdf"
-
-      expect(response).to have_http_status(:ok)
+        expect(response).to have_http_status(:ok)
+      end
     end
 
     it "generates PDF for a year with no committed payroll (empty employees list)" do
@@ -2245,7 +2245,7 @@ RSpec.describe "Api::V1::Admin::Reports", type: :request do
     end
 
     it "surfaces custom totals in employee pay history reports" do
-      get "/api/v1/admin/reports/employee_pay_history", params: { employee_id: employee.id }
+      get "/api/v1/admin/reports/employee_pay_history", params: { employee_id: employee.id, year: 2026 }
 
       expect(response).to have_http_status(:ok)
       report = response.parsed_body.fetch("report")
@@ -2262,7 +2262,7 @@ RSpec.describe "Api::V1::Admin::Reports", type: :request do
       item = employee.payroll_items.first
       item.update!(hours_worked: 40.5, overtime_hours: 0, holiday_hours: 2, pto_hours: 4,
         check_number: "HOURS-100", check_printed_at: Time.current)
-      get "/api/v1/admin/reports/employee_pay_history", params: { employee_id: employee.id }
+      get "/api/v1/admin/reports/employee_pay_history", params: { employee_id: employee.id, year: 2026 }
       expect(response).to have_http_status(:ok)
       expect(response.parsed_body.dig("report", "history", 0)).to include(
         "hours_worked" => 40.5, "overtime_hours" => 0.0, "holiday_hours" => 2.0,
@@ -2274,7 +2274,7 @@ RSpec.describe "Api::V1::Admin::Reports", type: :request do
     it "reports the recorded payment method for a direct-deposit paycheck" do
       employee.payroll_items.first.update!(payment_delivery_method: "direct_deposit", check_number: nil)
 
-      get "/api/v1/admin/reports/employee_pay_history", params: { employee_id: employee.id }
+      get "/api/v1/admin/reports/employee_pay_history", params: { employee_id: employee.id, year: 2026 }
 
       expect(response).to have_http_status(:ok)
       expect(response.parsed_body.dig("report", "history", 0)).to include(
@@ -3832,11 +3832,11 @@ RSpec.describe "Api::V1::Admin::Reports", type: :request do
     end
 
     it "defaults to current year when year param is omitted" do
-      allow(Date).to receive(:current).and_return(Date.new(2025, 6, 1))
+      travel_to(Time.utc(2025, 6, 1, 12)) do
+        get "/api/v1/admin/reports/tax_summary_csv"
 
-      get "/api/v1/admin/reports/tax_summary_csv"
-
-      expect(response).to have_http_status(:ok)
+        expect(response).to have_http_status(:ok)
+      end
     end
 
     it "includes Q label when quarter is provided" do
@@ -3905,11 +3905,11 @@ RSpec.describe "Api::V1::Admin::Reports", type: :request do
     end
 
     it "defaults to current year when year param is omitted" do
-      allow(Date).to receive(:current).and_return(Date.new(2025, 6, 1))
+      travel_to(Time.utc(2025, 6, 1, 12)) do
+        get "/api/v1/admin/reports/tax_summary_pdf"
 
-      get "/api/v1/admin/reports/tax_summary_pdf"
-
-      expect(response).to have_http_status(:ok)
+        expect(response).to have_http_status(:ok)
+      end
     end
 
     it "includes quarter filter in filename when quarter is provided" do
