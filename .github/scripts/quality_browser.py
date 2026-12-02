@@ -3,7 +3,9 @@
 
 Each lane lists its tests (`playwright test --list`) and then runs them with the JSON
 reporter. This verifier fails closed unless every expected lane reported exactly once, in
-exactly one shard, and its executed tests match its listed tests one-for-one.
+exactly one shard, and its executed tests match its listed tests one-for-one by Playwright's
+test ID, each with exactly one execution result. Every lane must also have at least one test
+that ran and passed; conditional skips are allowed and reported.
 """
 import argparse
 from collections import Counter
@@ -20,14 +22,25 @@ PASSING_STATUSES = {'expected', 'skipped'}
 
 
 def flatten(report):
-    """Return one (id, status) pair per Playwright test in a JSON report."""
+    """Return one dict per Playwright test in a JSON report, keyed by Playwright's own test ID.
+
+    Titles are display-only: `group > case` and a `case` inside describe('group') print the
+    same, but Playwright gives them different IDs.
+    """
     tests = []
 
     def walk(suite, titles):
         for spec in suite.get('specs', []):
+            if not spec.get('id'):
+                raise ValueError(f"Playwright reported no test ID for {' > '.join([*titles, spec['title']])}")
             for test in spec.get('tests', []):
-                test_id = '|'.join([test['projectName'], spec['file'], ' > '.join([*titles, spec['title']])])
-                tests.append((test_id, test.get('status'), test['projectName'], len(test.get('results', []))))
+                tests.append({
+                    'id': f"{test['projectName']}|{spec['id']}",
+                    'title': ' > '.join([*titles, spec['title']]),
+                    'status': test.get('status'),
+                    'project': test['projectName'],
+                    'runs': len(test.get('results', [])),
+                })
         for child in suite.get('suites', []):
             walk(child, [*titles, child['title']])
 
@@ -36,6 +49,10 @@ def flatten(report):
     if report.get('errors'):
         raise ValueError(f"Playwright reported {len(report['errors'])} error(s) outside of tests")
     return tests
+
+
+def duplicate_ids(tests):
+    return sorted(test_id for test_id, count in Counter(test['id'] for test in tests).items() if count > 1)
 
 
 def find_lane_files(directory):
@@ -65,21 +82,31 @@ def verify(directory, lanes):
         executed = flatten(json.loads(results_path.read_text()))
         if not listed:
             raise ValueError(f'Browser lane {lane} listed no tests')
-        projects = {project for _, _, project, _ in listed} | {project for _, _, project, _ in executed}
+        projects = {test['project'] for test in listed + executed}
         if projects != {LANE_PROJECTS[lane]}:
             raise ValueError(f'Browser lane {lane} must only cover project {LANE_PROJECTS[lane]}, got {sorted(projects)}')
-        listed_ids = Counter(test_id for test_id, _, _, _ in listed)
-        executed_ids = Counter(test_id for test_id, _, _, _ in executed)
+        for name, tests in (('listed', listed), ('executed', executed)):
+            repeated = duplicate_ids(tests)
+            if repeated:
+                raise ValueError(f'Browser lane {lane} {name} test IDs more than once: {repeated[:5]}')
+        listed_ids = {test['id'] for test in listed}
+        executed_ids = {test['id'] for test in executed}
         if listed_ids != executed_ids:
-            raise ValueError(f'Browser lane {lane} coverage differs: missing={listed_ids - executed_ids}, extra={executed_ids - listed_ids}')
-        bad = [(test_id, status) for test_id, status, _, _ in executed if status not in PASSING_STATUSES]
+            raise ValueError(f'Browser lane {lane} coverage differs: missing={sorted(listed_ids - executed_ids)[:5]}, extra={sorted(executed_ids - listed_ids)[:5]}')
+        bad = [(test['title'], test['status']) for test in executed if test['status'] not in PASSING_STATUSES]
         if bad:
             raise ValueError(f'Browser lane {lane} has non-passing tests: {bad[:5]}')
-        never_ran = [test_id for test_id, status, _, runs in executed if status != 'skipped' and runs != 1]
-        if never_ran:
-            raise ValueError(f'Browser lane {lane} tests did not run exactly once: {never_ran[:5]}')
-        skipped = sum(1 for _, status, _, _ in executed if status == 'skipped')
-        summary.append(f'{lane}={len(executed)} ({skipped} skipped)')
+        # A skipped test still reports one result; a missing result means it never ran at all.
+        not_once = [test['title'] for test in executed if test['runs'] != 1]
+        if not_once:
+            raise ValueError(f'Browser lane {lane} tests did not report exactly one execution result: {not_once[:5]}')
+        passed = sum(1 for test in executed if test['status'] == 'expected')
+        skipped = [test['title'] for test in executed if test['status'] == 'skipped']
+        if passed == 0:
+            raise ValueError(f'Browser lane {lane} ran no tests to a pass: all {len(executed)} were skipped')
+        if skipped:
+            print(f"::notice::Browser lane {lane} skipped {len(skipped)} of {len(executed)} test(s): {'; '.join(skipped[:10])}")
+        summary.append(f'{lane}={len(executed)} ({passed} passed, {len(skipped)} skipped)')
     print(f"Browser coverage verified: {', '.join(summary)}; each lane ran in exactly one shard and each test ran once.")
 
 

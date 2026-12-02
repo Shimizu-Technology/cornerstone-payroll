@@ -4,6 +4,8 @@
 return if defined?(FutureClock)
 
 require "date"
+require "fileutils"
+require "json"
 require "time"
 require "timeout"
 
@@ -20,6 +22,10 @@ require "timeout"
 # and the database clock (now(), CURRENT_DATE in SQL). A failure that only appears
 # at a shifted date can therefore be a real time bomb or a Ruby/database clock
 # mismatch; read the failing spec before fixing the app.
+#
+# SPEC_FUTURE_CLOCK_REPORT (a path prefix) makes each process record the instant it really
+# installed as <prefix>-<pid>.json, so the nightly reporter can prove every runner group
+# used the instant it was assigned.
 #
 # SPEC_EXAMPLE_TIMEOUT (seconds) additionally fails any example that runs longer,
 # so a loop that waits on a date that never arrives cannot hang the run.
@@ -55,6 +61,17 @@ module FutureClock
       end
 
       warn "[future-clock] #{target.utc.iso8601} (offset #{(shift / 86_400).to_f.round(1)} days)"
+      write_report(target)
+    end
+
+    private
+
+    def write_report(target)
+      prefix = ENV["SPEC_FUTURE_CLOCK_REPORT"].to_s.strip
+      return if prefix.empty?
+
+      FileUtils.mkdir_p(File.dirname(prefix))
+      File.write("#{prefix}-#{Process.pid}.json", JSON.generate(at: target.utc.iso8601))
     end
   end
 end

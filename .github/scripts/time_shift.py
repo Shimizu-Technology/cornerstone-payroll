@@ -2,6 +2,8 @@
 """Helpers for .github/workflows/time-shift.yml.
 
 date    Print the shifted clock instant for a target (jan-6, mar-1, jan-1-next-year).
+matrix  Compute every target's instant once and print the workflow matrix and instants as
+        GITHUB_OUTPUT lines, so every group and the reporter share one set of instants.
 report  Read the nightly RSpec shard results and open, update, or close the single
         `time-bomb` issue. Report-only: spec failures never make this script fail.
         Incomplete results (a lost shard) do, and leave the issue untouched.
@@ -17,9 +19,17 @@ import re
 import subprocess
 import sys
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from dependency_advisories import _escape_markdown as escape_markdown  # noqa: E402
+
 LABEL = 'time-bomb'
 TITLE = 'Time-bomb: specs fail when the clock is shifted forward'
 MARKER = 'time-bomb-fingerprint'
+# First line of every issue this automation writes. The fingerprint is the last line.
+AUTOMATION_MARKER = '<!-- time-bomb-automation:nightly-time-shift -->'
+FINGERPRINT_RE = re.compile(rf'\A<!-- {MARKER}:([0-9a-f]+) -->\Z')
+# Only issues the scheduled workflow itself opened may be edited or closed.
+BOT_AUTHORS = frozenset({'github-actions', 'app/github-actions', 'github-actions[bot]'})
 # GitHub rejects issue bodies and comments above 65,536 characters.
 BODY_LIMIT = 60_000
 TARGETS = ('jan-6', 'mar-1', 'jan-1-next-year')
@@ -43,6 +53,13 @@ def target_date(target, today):
 
 def clock_instant(target, today):
     return dt.datetime.combine(target_date(target, today), CLOCK_TIME, tzinfo=dt.timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')
+
+
+def matrix(today, groups):
+    """The instant per target, computed once, and the include-matrix that hands it to each group."""
+    instants = {target: clock_instant(target, today) for target in TARGETS}
+    include = [{'target': target, 'group': group, 'at': instants[target]} for target in TARGETS for group in range(1, groups + 1)]
+    return instants, {'include': include}
 
 
 def example_ids(report):
@@ -88,16 +105,32 @@ def load_target(directory, shards):
     return failures, sum(expected.values())
 
 
-def collect(results_dir, targets, shards):
+def verify_clock(directory, expected):
+    """Every clock report in a group's artifact must show the instant that group was assigned."""
+    reports = sorted(directory.glob('future-clock-*.json'))
+    if not reports:
+        raise ValueError(f'{directory.name}: no clock report, so the shifted instant is unproven')
+    for path in reports:
+        actual = json.loads(path.read_text()).get('at')
+        if actual != expected:
+            raise ValueError(f'{directory.name}: ran with clock {actual!r} but was assigned {expected!r}')
+
+
+def collect(results_dir, targets, shards, instants, groups=2):
     """Map target -> (failures, example_count) from <results_dir>/time-shift-<target>-group-<n>/."""
     collected = {}
     for target in targets:
+        if target not in instants:
+            raise ValueError(f'{target}: no assigned clock instant')
         merged = results_dir / f'merged-{target}'
         merged.mkdir(parents=True, exist_ok=True)
-        groups = sorted(results_dir.glob(f'time-shift-{target}-group-*'))
-        if not groups:
+        directories = [results_dir / f'time-shift-{target}-group-{group}' for group in range(1, groups + 1)]
+        if not any(directory.is_dir() for directory in directories):
             raise ValueError(f'{target}: no result artifacts')
-        for group in groups:
+        for number, group in enumerate(directories, start=1):
+            if not group.is_dir():
+                raise ValueError(f'{target}: group {number} produced no result artifact')
+            verify_clock(group, instants[target])
             for source in group.glob('*.json'):
                 (merged / source.name).write_bytes(source.read_bytes())
         collected[target] = load_target(merged, shards)
@@ -113,9 +146,16 @@ def failure_keys(collected):
     return {(target, key) for target, (failures, _) in collected.items() for key in failures}
 
 
+def code_text(text):
+    """Text for a code span: one line, with no backtick that could end the span early."""
+    return ' '.join(str(text).split()).replace('`', "'")
+
+
 def render_body(collected, instants, run_url):
     total = sum(len(failures) for failures, _ in collected.values())
     lines = [
+        AUTOMATION_MARKER,
+        '',
         f'The nightly time-shift run moves the Ruby clock forward and re-runs the backend suite. '
         f'{total} example failure(s) across {sum(1 for f, _ in collected.values() if f)} of {len(collected)} shifted date(s).',
         '',
@@ -128,8 +168,8 @@ def render_body(collected, instants, run_url):
         lines.append(f'### {target} (clock {instants[target]}): {len(failures)} failing of {count}')
         lines.append('')
         for item in sorted(failures.values(), key=lambda value: value['location']):
-            detail = f' — {item["message"]}' if item['message'] else ''
-            lines.append(f'- `{item["location"]}` {item["description"]}{detail}')
+            detail = f' — {escape_markdown(item["message"])}' if item['message'] else ''
+            lines.append(f'- `{code_text(item["location"])}` {escape_markdown(item["description"])}{detail}')
         if not failures:
             lines.append('- clean')
         lines.append('')
@@ -140,7 +180,9 @@ def render_body(collected, instants, run_url):
 
 
 def previous_fingerprint(body):
-    match = re.search(rf'<!-- {MARKER}:([0-9a-f]+) -->', body or '')
+    """The fingerprint from the body's last line only, never from text in the middle."""
+    lines = (body or '').rstrip().splitlines()
+    match = FINGERPRINT_RE.match(lines[-1]) if lines else None
     return match.group(1) if match else None
 
 
@@ -152,9 +194,21 @@ def gh(*args, input_text=None):
     return result.stdout
 
 
+def is_automation_issue(issue):
+    """True only for an issue this workflow opened: bot author, the label, and the marker first line."""
+    labels = {label.get('name') for label in issue.get('labels') or []}
+    lines = (issue.get('body') or '').lstrip().splitlines()
+    return (
+        (issue.get('author') or {}).get('login') in BOT_AUTHORS
+        and LABEL in labels
+        and bool(lines)
+        and lines[0].strip() == AUTOMATION_MARKER
+    )
+
+
 def find_open_issue():
-    issues = json.loads(gh('issue', 'list', '--label', LABEL, '--state', 'open', '--limit', '1', '--json', 'number,body'))
-    return issues[0] if issues else None
+    issues = json.loads(gh('issue', 'list', '--label', LABEL, '--state', 'open', '--limit', '100', '--json', 'number,body,author,labels'))
+    return next((issue for issue in issues if is_automation_issue(issue)), None)
 
 
 def report(collected, instants, run_url):
@@ -187,23 +241,33 @@ def main(argv=None):
     date = commands.add_parser('date')
     date.add_argument('--target', required=True, choices=TARGETS)
     date.add_argument('--today', type=dt.date.fromisoformat, default=None)
+    shifted = commands.add_parser('matrix')
+    shifted.add_argument('--groups', type=int, default=2)
+    shifted.add_argument('--today', type=dt.date.fromisoformat, default=None)
     summary = commands.add_parser('report')
     summary.add_argument('--results', type=Path, required=True)
+    summary.add_argument('--instants', default=os.environ.get('CLOCK_INSTANTS', ''),
+                         help='JSON of target -> instant assigned by the matrix job (env CLOCK_INSTANTS)')
+    summary.add_argument('--groups', type=int, default=2)
     summary.add_argument('--targets', nargs='+', default=list(TARGETS), choices=TARGETS)
     summary.add_argument('--shards', type=int, default=6)
     summary.add_argument('--run-url', default=os.environ.get('RUN_URL', ''))
-    summary.add_argument('--today', type=dt.date.fromisoformat, default=None)
     args = parser.parse_args(argv)
-    today = args.today or dt.datetime.now(dt.timezone.utc).date()
+    today = getattr(args, 'today', None) or dt.datetime.now(dt.timezone.utc).date()
     if args.command == 'date':
         print(clock_instant(args.target, today))
         return 0
+    if args.command == 'matrix':
+        instants, include = matrix(today, args.groups)
+        print(f'instants={json.dumps(instants, separators=(",", ":"))}')
+        print(f'matrix={json.dumps(include, separators=(",", ":"))}')
+        return 0
     try:
-        collected = collect(args.results, args.targets, args.shards)
+        instants = json.loads(args.instants or '{}')
+        collected = collect(args.results, args.targets, args.shards, instants, args.groups)
     except ValueError as error:
         print(f'::error::Incomplete time-shift results, leaving the issue untouched: {error}', file=sys.stderr)
         return 1
-    instants = {target: clock_instant(target, today) for target in args.targets}
     report(collected, instants, args.run_url)
     return 0
 

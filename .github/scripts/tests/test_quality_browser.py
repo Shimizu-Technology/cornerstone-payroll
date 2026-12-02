@@ -1,4 +1,6 @@
+import contextlib
 import importlib.util
+import io
 import json
 from pathlib import Path
 import re
@@ -12,11 +14,17 @@ browser = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(browser)
 
 
-def report(project, titles, status='expected', runs=1, describe=None):
-    """A minimal Playwright JSON report with one file suite holding the given spec titles."""
+def report(project, titles, status='expected', runs=1, describe=None, statuses=None):
+    """A minimal Playwright JSON report with one file suite holding the given spec titles.
+
+    Spec IDs are distinct per (describe, title) the way Playwright's are; `statuses` maps a
+    title to its own status, and a skipped test keeps its one (skipped) result like a real run.
+    """
+    statuses = statuses or {}
     specs = [
-        {'title': title, 'file': f'{project}.spec.ts', 'tests': [
-            {'projectName': project, 'status': status, 'results': [{'status': 'passed'}] * runs}
+        {'title': title, 'file': f'{project}.spec.ts', 'id': f'{project}-{describe or "root"}-{title}', 'tests': [
+            {'projectName': project, 'status': statuses.get(title, status),
+             'results': [{'status': 'skipped' if statuses.get(title, status) == 'skipped' else 'passed'}] * runs}
         ]}
         for title in titles
     ]
@@ -54,9 +62,64 @@ class QualityBrowserTest(unittest.TestCase):
     def test_every_listed_test_ran_exactly_once(self):
         self.verify()
 
-    def test_nested_describe_titles_are_part_of_the_test_id(self):
-        tests = browser.flatten(report('pay-items', ['x'], describe='group'))
-        self.assertEqual(tests[0][0], 'pay-items|pay-items.spec.ts|group > x')
+    def test_tests_are_keyed_by_playwrights_id_and_titles_are_display_only(self):
+        (test,) = browser.flatten(report('pay-items', ['x'], describe='group'))
+        self.assertEqual(test['id'], 'pay-items|pay-items-group-x')
+        self.assertEqual(test['title'], 'group > x')
+
+    def test_a_title_that_looks_like_a_describe_path_is_still_a_different_test(self):
+        # `group > case` and `case` inside describe('group') print the same path.
+        flat = report('gate0-release', ['group > case'])
+        nested = report('gate0-release', ['case'], describe='group')
+        flat['suites'][0]['suites'] = nested['suites'][0]['suites']
+        flat['suites'][0]['suites'][0]['title'] = 'group'
+        keys = {test['id'] for test in browser.flatten(flat)}
+        self.assertEqual(len(keys), 2)
+
+    def test_same_test_id_listed_or_executed_twice_fails(self):
+        both = report('gate0-release', ['a', 'b'])
+        both['suites'][0]['specs'][1]['id'] = both['suites'][0]['specs'][0]['id']
+        for name, inventory, results in (('listed', both, report('gate0-release', ['a', 'b'])),
+                                         ('executed', report('gate0-release', ['a', 'b']), both)):
+            def clash(root, inventory=inventory, results=results):
+                self.write_lane(root, 'release', 'release', inventory, results)
+            with self.subTest(side=name), self.assertRaisesRegex(ValueError, f'{name} test IDs more than once'):
+                self.verify(clash)
+
+    def test_missing_test_id_fails(self):
+        broken = report('gate0-release', ['a', 'b'])
+        del broken['suites'][0]['specs'][0]['id']
+        def no_id(root):
+            self.write_lane(root, 'release', 'release', broken, report('gate0-release', ['a', 'b']))
+        with self.assertRaisesRegex(ValueError, 'no test ID'):
+            self.verify(no_id)
+
+    def test_a_lane_where_every_test_was_skipped_fails(self):
+        def all_skipped(root):
+            self.write_lane(root, 'release', 'release', report('gate0-release', ['a', 'b'], status='skipped', runs=0),
+                            report('gate0-release', ['a', 'b'], status='skipped', runs=1))
+        with self.assertRaisesRegex(ValueError, 'ran no tests to a pass'):
+            self.verify(all_skipped)
+
+    def test_a_listed_test_with_no_execution_result_fails_even_when_skipped(self):
+        def missing_result(root):
+            self.write_lane(root, 'release', 'release', report('gate0-release', ['a', 'b']),
+                            report('gate0-release', ['a', 'b'], statuses={'b': 'skipped'}, runs=1))
+            executed = json.loads((root / 'browser-reports-release' / 'results-release.json').read_text())
+            executed['suites'][0]['specs'][1]['tests'][0]['results'] = []
+            (root / 'browser-reports-release' / 'results-release.json').write_text(json.dumps(executed))
+        with self.assertRaisesRegex(ValueError, 'exactly one execution result'):
+            self.verify(missing_result)
+
+    def test_conditional_skips_are_allowed_and_reported(self):
+        def some_skipped(root):
+            self.write_lane(root, 'release', 'release', report('gate0-release', ['a', 'b']),
+                            report('gate0-release', ['a', 'b'], statuses={'b': 'skipped'}))
+        stdout = io.StringIO()
+        with contextlib.redirect_stdout(stdout):
+            self.verify(some_skipped)
+        self.assertIn('::notice::Browser lane release skipped 1 of 2', stdout.getvalue())
+        self.assertIn('release=2 (1 passed, 1 skipped)', stdout.getvalue())
 
     def test_missing_lane_fails(self):
         def drop(root):
@@ -86,7 +149,7 @@ class QualityBrowserTest(unittest.TestCase):
     def test_duplicated_test_fails(self):
         def duplicate(root):
             self.write_lane(root, 'release', 'release', report('gate0-release', ['a', 'b']), report('gate0-release', ['a', 'b', 'b']))
-        with self.assertRaisesRegex(ValueError, 'coverage differs'):
+        with self.assertRaisesRegex(ValueError, 'executed test IDs more than once'):
             self.verify(duplicate)
 
     def test_empty_inventory_fails(self):
@@ -117,7 +180,7 @@ class QualityBrowserTest(unittest.TestCase):
     def test_retried_test_fails(self):
         def retried(root):
             self.write_lane(root, 'release', 'release', report('gate0-release', ['a', 'b']), report('gate0-release', ['a', 'b'], runs=2))
-        with self.assertRaisesRegex(ValueError, 'exactly once'):
+        with self.assertRaisesRegex(ValueError, 'exactly one execution result'):
             self.verify(retried)
 
     def test_playwright_errors_outside_tests_fail(self):

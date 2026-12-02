@@ -1,4 +1,6 @@
+import contextlib
 import datetime as dt
+import io
 import importlib.util
 import json
 from pathlib import Path
@@ -14,6 +16,7 @@ spec.loader.exec_module(shift)
 
 RUN_URL = 'https://example.test/runs/1'
 SHARDS = 3
+INSTANTS = {'jan-6': '2027-01-06T12:00:00Z', 'mar-1': '2027-03-01T12:00:00Z', 'jan-1-next-year': '2027-01-01T12:00:00Z'}
 
 
 def example(index, status='passed', file_path='./spec/a_spec.rb', line=1):
@@ -43,32 +46,53 @@ class TargetDateTest(unittest.TestCase):
         self.assertEqual(self.instant('jan-1-next-year', '2027-01-01'), '2028-01-01T12:00:00Z')
         self.assertEqual(self.instant('jan-1-next-year', '2027-06-15'), '2028-01-01T12:00:00Z')
 
+    def test_matrix_computes_every_instant_once_and_hands_it_to_each_group(self):
+        instants, include = shift.matrix(dt.date(2026, 12, 31), 2)
+        self.assertEqual(instants['jan-1-next-year'], '2027-01-01T12:00:00Z')
+        self.assertEqual(len(include['include']), len(shift.TARGETS) * 2)
+        for entry in include['include']:
+            self.assertEqual(entry['at'], instants[entry['target']])
+        self.assertEqual({(e['target'], e['group']) for e in include['include']}, {(t, g) for t in shift.TARGETS for g in (1, 2)})
+
+    def test_matrix_command_prints_github_output_lines(self):
+        buffer = io.StringIO()
+        with contextlib.redirect_stdout(buffer):
+            self.assertEqual(shift.main(['matrix', '--groups', '2', '--today', '2026-12-31']), 0)
+        outputs = dict(line.split('=', 1) for line in buffer.getvalue().splitlines())
+        self.assertEqual(json.loads(outputs['instants'])['jan-6'], '2027-01-06T12:00:00Z')
+        self.assertEqual(len(json.loads(outputs['matrix'])['include']), 6)
+
     def test_unknown_target_is_rejected(self):
         with self.assertRaises(ValueError):
             shift.target_date('feb-30', dt.date(2026, 12, 2))
 
 
 class ResultsTest(unittest.TestCase):
-    def write_target(self, root, target, statuses, groups=2, drop_shard=None):
+    def write_target(self, root, target, statuses, groups=2, drop_shard=None, clock=None, skip_group=None):
         """statuses: one list of example statuses per shard."""
         every = [[example(shard * 10 + n, status, file_path=f'./spec/s{shard}_spec.rb', line=n + 1) for n, status in enumerate(items)]
                  for shard, items in enumerate(statuses, start=1)]
         inventory = {'examples': [item for items in every for item in items]}
         for group in range(1, groups + 1):
+            if group == skip_group:
+                continue
             directory = root / f'time-shift-{target}-group-{group}'
             directory.mkdir(parents=True, exist_ok=True)
             (directory / f'inventory-group-{group}.json').write_text(json.dumps(inventory))
+            (directory / 'future-clock-4242.json').write_text(json.dumps({'at': clock or INSTANTS[target]}))
         for shard, items in enumerate(every, start=1):
             if shard == drop_shard:
                 continue
             directory = root / f'time-shift-{target}-group-{1 if shard <= SHARDS // 2 + 1 else 2}'
+            if not directory.exists():
+                continue
             (directory / f'shard-{shard}.json').write_text(json.dumps({'examples': items, 'summary': {'errors_outside_of_examples_count': 0}}))
 
     def collect(self, build, targets=('jan-6',)):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
             build(root)
-            return shift.collect(root, list(targets), SHARDS)
+            return shift.collect(root, list(targets), SHARDS, INSTANTS)
 
     def test_passing_run_has_no_failures(self):
         collected = self.collect(lambda root: self.write_target(root, 'jan-6', [['passed'], ['passed', 'pending'], ['passed']]))
@@ -86,6 +110,26 @@ class ResultsTest(unittest.TestCase):
     def test_lost_shard_is_an_error_not_a_pass(self):
         with self.assertRaisesRegex(ValueError, 'shard 2 produced no results'):
             self.collect(lambda root: self.write_target(root, 'jan-6', [['passed'], ['passed'], ['passed']], drop_shard=2))
+
+    def test_a_group_that_ran_a_different_year_is_an_error(self):
+        with self.assertRaisesRegex(ValueError, 'ran with clock .2028-01-06T12:00:00Z. but was assigned .2027-01-06T12:00:00Z.'):
+            self.collect(lambda root: self.write_target(root, 'jan-6', [['passed']] * 3, clock='2028-01-06T12:00:00Z'))
+
+    def test_a_group_with_no_clock_report_is_an_error(self):
+        def build(root):
+            self.write_target(root, 'jan-6', [['passed']] * 3)
+            (root / 'time-shift-jan-6-group-2' / 'future-clock-4242.json').unlink()
+        with self.assertRaisesRegex(ValueError, 'no clock report'):
+            self.collect(build)
+
+    def test_a_missing_group_artifact_is_an_error(self):
+        with self.assertRaisesRegex(ValueError, 'group 2 produced no result artifact'):
+            self.collect(lambda root: self.write_target(root, 'jan-6', [['passed']] * 3, skip_group=2))
+
+    def test_a_target_without_an_assigned_instant_is_an_error(self):
+        with tempfile.TemporaryDirectory() as temp:
+            with self.assertRaisesRegex(ValueError, 'no assigned clock instant'):
+                shift.collect(Path(temp), ['jan-6'], SHARDS, {})
 
     def test_missing_target_artifacts_are_an_error(self):
         with self.assertRaisesRegex(ValueError, 'no result artifacts'):
@@ -127,15 +171,19 @@ class ResultsTest(unittest.TestCase):
         self.assertNotEqual(shift.fingerprint(both), shift.fingerprint(only_jan))
 
 
+def issue(number, body, author='github-actions', labels=('time-bomb',)):
+    return {'number': number, 'body': body, 'author': {'login': author}, 'labels': [{'name': name} for name in labels]}
+
+
 class FakeGh:
-    def __init__(self, open_issue=None):
-        self.open_issue = open_issue
+    def __init__(self, open_issues=None):
+        self.open_issues = open_issues or []
         self.calls = []
 
     def __call__(self, *args, input_text=None):
         self.calls.append((args, input_text))
         if args[:2] == ('issue', 'list'):
-            return json.dumps([self.open_issue] if self.open_issue else [])
+            return json.dumps(self.open_issues)
         if args[:2] == ('issue', 'create'):
             return 'https://example.test/issues/9\n'
         return ''
@@ -151,8 +199,8 @@ class ReportTest(unittest.TestCase):
         failures = {f'./spec/a_spec.rb[1:{n}]': {'location': f'spec/a_spec.rb:{n}', 'description': f'example {n}', 'message': 'boom'} for n in failing}
         return {'jan-6': (failures, 10)}
 
-    def report(self, collected, open_issue=None):
-        gh = FakeGh(open_issue)
+    def report(self, collected, open_issue=None, open_issues=None):
+        gh = FakeGh(open_issues if open_issues is not None else [open_issue] if open_issue else [])
         with patch.object(shift, 'gh', gh):
             shift.report(collected, self.instants, RUN_URL)
         return gh
@@ -167,18 +215,77 @@ class ReportTest(unittest.TestCase):
 
     def test_unchanged_failure_set_posts_nothing(self):
         body = shift.render_body(self.collected([1, 2]), self.instants, 'https://example.test/runs/old')
-        gh = self.report(self.collected([1, 2]), open_issue={'number': 5, 'body': body})
+        gh = self.report(self.collected([1, 2]), open_issue=issue(5, body))
         self.assertEqual(gh.verbs(), ['issue list'])
 
     def test_changed_failure_set_updates_body_and_comments_once(self):
         body = shift.render_body(self.collected([1, 2]), self.instants, RUN_URL)
-        gh = self.report(self.collected([1, 3]), open_issue={'number': 5, 'body': body})
+        gh = self.report(self.collected([1, 3]), open_issue=issue(5, body))
         self.assertEqual(gh.verbs(), ['issue list', 'issue edit', 'issue comment'])
         self.assertIn('`spec/a_spec.rb:3`', gh.calls[1][1])
 
-    def test_clean_run_closes_the_open_issue(self):
-        gh = self.report(self.collected([]), open_issue={'number': 5, 'body': 'x'})
+    def automation_body(self):
+        return shift.render_body(self.collected([1]), self.instants, RUN_URL)
+
+    def test_clean_run_closes_the_automations_own_issue(self):
+        gh = self.report(self.collected([]), open_issue=issue(5, self.automation_body()))
         self.assertEqual(gh.verbs(), ['issue list', 'issue close'])
+
+    def test_a_clean_run_never_touches_another_time_bomb_issue(self):
+        body = self.automation_body()
+        unrelated = [
+            issue(3, 'A person filed this by hand.', author='leonshimizu'),
+            issue(4, body, author='leonshimizu'),  # marker copied by a human
+            issue(6, 'Bot issue without the marker.'),
+            issue(7, body, labels=('bug',)),  # marker but not the label
+            issue(8, f'intro\n{shift.AUTOMATION_MARKER}\n'),  # marker not on the first line
+        ]
+        for report_collected in (self.collected([]), self.collected([1, 2])):
+            gh = self.report(report_collected, open_issues=unrelated)
+            self.assertNotIn('issue close', gh.verbs())
+            self.assertNotIn('issue edit', gh.verbs())
+            self.assertNotIn('issue comment', gh.verbs())
+        self.assertEqual(self.report(self.collected([1]), open_issues=unrelated).verbs(), ['issue list', 'label create', 'issue create'])
+
+    def test_the_automations_issue_is_found_among_other_time_bomb_issues(self):
+        gh = self.report(self.collected([]), open_issues=[issue(3, 'hand-filed', author='leonshimizu'), issue(5, self.automation_body())])
+        self.assertEqual(gh.verbs(), ['issue list', 'issue close'])
+        self.assertEqual(gh.calls[-1][0][2], '5')
+
+    def test_issue_list_asks_for_the_author_and_labels_it_filters_on(self):
+        gh = self.report(self.collected([]))
+        args = gh.calls[0][0]
+        self.assertIn('author,labels', args[args.index('--json') + 1])
+        self.assertEqual(args[args.index('--limit') + 1], '100')
+
+    def test_spec_output_is_escaped_in_the_issue(self):
+        hostile = {'./spec/a_spec.rb[1:1]': {
+            'location': 'spec/a`_spec.rb:1',
+            'description': 'pings @octocat <script>alert(1)</script> [x](https://evil.test) **bold** https://evil.test www.evil.test',
+            'message': 'oops @org/team <img src=x> `code`',
+        }}
+        body = shift.render_body({'jan-6': (hostile, 5)}, self.instants, RUN_URL)
+        self.assertNotIn('@octocat', body)
+        self.assertNotIn('@org', body)
+        for raw in ('<script>', '<img', '[x](', '**bold**', 'https://evil.test', 'www.evil.test'):
+            self.assertNotIn(raw, body)
+        self.assertIn('&lt;script&gt;', body)
+        self.assertIn('`spec/a\'_spec.rb:1`', body)
+
+    def test_a_marker_shaped_description_cannot_spoof_the_fingerprint(self):
+        spoof = f'<!-- {shift.MARKER}:{"a" * 16} -->'
+        failures = {'k': {'location': 'spec/a_spec.rb:1', 'description': spoof, 'message': spoof}}
+        collected = {'jan-6': (failures, 3)}
+        body = shift.render_body(collected, self.instants, RUN_URL)
+        self.assertEqual(shift.previous_fingerprint(body), shift.fingerprint(collected))
+        self.assertEqual(body.count(f'<!-- {shift.MARKER}:'), 1)
+        # Even raw marker text in the middle of a body is ignored; only the last line counts.
+        forged = f'{shift.AUTOMATION_MARKER}\n{spoof}\nbody\n<!-- {shift.MARKER}:{"b" * 16} -->\n'
+        self.assertEqual(shift.previous_fingerprint(forged), 'b' * 16)
+        self.assertIsNone(shift.previous_fingerprint(f'{shift.AUTOMATION_MARKER}\n{spoof}\nno footer\n'))
+
+    def test_the_body_starts_with_the_automation_marker(self):
+        self.assertEqual(self.automation_body().splitlines()[0], shift.AUTOMATION_MARKER)
 
     def test_clean_run_without_an_issue_does_nothing(self):
         self.assertEqual(self.report(self.collected([])).verbs(), ['issue list'])
@@ -190,7 +297,12 @@ class ReportTest(unittest.TestCase):
 
     def test_incomplete_results_exit_nonzero_without_touching_issues(self):
         with tempfile.TemporaryDirectory() as temp, patch.object(shift, 'gh') as gh:
-            self.assertEqual(shift.main(['report', '--results', temp, '--targets', 'jan-6']), 1)
+            self.assertEqual(shift.main(['report', '--results', temp, '--targets', 'jan-6', '--instants', json.dumps(INSTANTS)]), 1)
+            gh.assert_not_called()
+
+    def test_missing_instants_exit_nonzero_without_touching_issues(self):
+        with tempfile.TemporaryDirectory() as temp, patch.object(shift, 'gh') as gh:
+            self.assertEqual(shift.main(['report', '--results', temp, '--targets', 'jan-6', '--instants', '']), 1)
             gh.assert_not_called()
 
 
@@ -208,9 +320,17 @@ class WorkflowTest(unittest.TestCase):
             ).stdout
             return json.loads(rendered)
 
+    # Psych reads the bare `on:` key as boolean true, which JSON.generate writes as "true".
+    def triggers(self, wf):
+        return wf.get('on') or wf.get(True) or wf.get('true')
+
+    def test_trigger_lookup_handles_the_ruby_fallback_key(self):
+        for key in ('on', True, 'true'):
+            self.assertEqual(self.triggers({key: {'workflow_dispatch': None}}), {'workflow_dispatch': None})
+
     def test_only_scheduled_and_manual_triggers(self):
         wf = self.load()
-        triggers = wf.get('on') or wf.get(True)
+        triggers = self.triggers(wf)
         self.assertEqual(set(triggers), {'schedule', 'workflow_dispatch'})
         self.assertEqual(triggers['schedule'], [{'cron': '0 17 * * *'}])
 
@@ -219,6 +339,7 @@ class WorkflowTest(unittest.TestCase):
         self.assertEqual(wf['permissions'], {'contents': 'read'})
         self.assertEqual(wf['jobs']['time-shift']['permissions'], {'contents': 'read'})
         self.assertEqual(wf['jobs']['report']['permissions'], {'contents': 'read', 'issues': 'write'})
+        self.assertEqual(wf['jobs']['clock']['permissions'], {'contents': 'read'})
 
     def test_every_action_is_pinned_to_a_full_sha(self):
         for job_id, job in self.load()['jobs'].items():
@@ -229,19 +350,32 @@ class WorkflowTest(unittest.TestCase):
 
     def test_matrix_targets_match_the_script_and_spec_failures_do_not_fail_the_job(self):
         job = self.load()['jobs']['time-shift']
-        self.assertEqual(tuple(job['strategy']['matrix']['target']), shift.TARGETS)
-        self.assertEqual(job['strategy']['matrix']['group'], [1, 2])
+        self.assertEqual(job['strategy']['matrix'], '${{ fromJSON(needs.clock.outputs.matrix) }}')
+        self.assertEqual(job['needs'], ['clock'])
         self.assertEqual(job['env']['RSPEC_GROUPS'], '2')
         self.assertEqual(job['env']['RSPEC_WORKERS'], '3')
         self.assertIn('SPEC_EXAMPLE_TIMEOUT', job['env'])
         workers = [step for step in job['steps'] if 'quality-rspec-workers.sh' in str(step.get('run', ''))]
         self.assertEqual(len(workers), 1)
         self.assertTrue(workers[0]['continue-on-error'])
-        self.assertIn('SPEC_FUTURE_CLOCK_AT', workers[0]['env'])
+        # The instant comes from the clock job's matrix, not a per-group computation.
+        self.assertEqual(job['env']['SPEC_FUTURE_CLOCK_AT'], '${{ matrix.at }}')
+        self.assertIn('SPEC_FUTURE_CLOCK_REPORT', job['env'])
+        self.assertNotIn('env', workers[0])
         report = self.load()['jobs']['report']
         run = [step['run'] for step in report['steps'] if 'time_shift.py report' in str(step.get('run', ''))]
         self.assertEqual(len(run), 1)
         self.assertIn('--shards 6', run[0])
+        self.assertIn('--groups 2', run[0])
+        self.assertEqual(report['needs'], ['clock', 'time-shift'])
+        self.assertEqual(report['steps'][-1]['env']['CLOCK_INSTANTS'], '${{ needs.clock.outputs.instants }}')
+
+    def test_instants_are_computed_in_one_job_only(self):
+        wf = self.load()
+        self.assertEqual(wf['jobs']['clock']['outputs'], {'instants': '${{ steps.pick.outputs.instants }}', 'matrix': '${{ steps.pick.outputs.matrix }}'})
+        for job_id, job in wf['jobs'].items():
+            computing = [step for step in job['steps'] if 'time_shift.py date' in str(step.get('run', '')) or 'time_shift.py matrix' in str(step.get('run', ''))]
+            self.assertEqual(len(computing), 1 if job_id == 'clock' else 0, job_id)
 
 
 if __name__ == '__main__':

@@ -20,13 +20,33 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  # The target instants are computed once per run. Every group and the reporter use
+  # these outputs, so a run that crosses midnight UTC or New Year can never split the
+  # groups across different years.
+  clock:
+    name: Pick the shifted clock instants
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      instants: ${{ steps.pick.outputs.instants }}
+      matrix: ${{ steps.pick.outputs.matrix }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Compute the instants once
+        id: pick
+        run: |
+          python3 .github/scripts/time_shift.py matrix --groups 2 | tee -a "$GITHUB_OUTPUT"
+
   time-shift:
     name: Time shift ${{ matrix.target }} (${{ matrix.group }}/2)
+    needs: [clock]
     strategy:
       fail-fast: false
-      matrix:
-        target: [jan-6, mar-1, jan-1-next-year]
-        group: [1, 2]
+      matrix: ${{ fromJSON(needs.clock.outputs.matrix) }}
     runs-on: ${{ vars.PAYROLL_CI_RUNNER == 'asus' && fromJSON('["self-hosted","linux","x64","payroll"]') || 'ubuntu-24.04' }}
     timeout-minutes: 40
     permissions:
@@ -57,6 +77,10 @@ jobs:
       RSPEC_WORKERS: "3"
       # A loop waiting on a date that never arrives must not hang the run.
       SPEC_EXAMPLE_TIMEOUT: "120"
+      # The instant this group was assigned by the clock job. Each RSpec process writes
+      # the instant it really installed next to its results; the reporter compares them.
+      SPEC_FUTURE_CLOCK_AT: ${{ matrix.at }}
+      SPEC_FUTURE_CLOCK_REPORT: ${{ github.workspace }}/tmp/quality-rspec/results/future-clock
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -71,20 +95,14 @@ jobs:
         run: |
           "$GITHUB_WORKSPACE/.github/scripts/apt-refresh.sh"
           sudo apt-get install -y --no-install-recommends libvips-tools
-      - name: Pick the shifted clock instant
-        id: clock
+      - name: Show the assigned clock instant
         env:
           TARGET: ${{ matrix.target }}
-        run: |
-          at="$(python3 "$GITHUB_WORKSPACE/.github/scripts/time_shift.py" date --target "$TARGET")"
-          echo "at=$at" >> "$GITHUB_OUTPUT"
-          echo "Shifting the Ruby clock to $at for target $TARGET"
+        run: echo "Shifting the Ruby clock to $SPEC_FUTURE_CLOCK_AT for target $TARGET"
       # Spec failures are the report, not a CI failure: the `report` job decides what
       # to say, and a lost shard (no results file) is what turns it red.
       - name: Run three isolated RSpec workers with the clock shifted
         continue-on-error: true
-        env:
-          SPEC_FUTURE_CLOCK_AT: ${{ steps.clock.outputs.at }}
         run: bash ../.github/scripts/quality-rspec-workers.sh
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: always()
@@ -96,7 +114,7 @@ jobs:
 
   report:
     name: Open or update the time-bomb issue
-    needs: [time-shift]
+    needs: [clock, time-shift]
     if: ${{ !cancelled() }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -116,4 +134,5 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
-        run: python3 .github/scripts/time_shift.py report --results tmp/time-shift --shards 6
+          CLOCK_INSTANTS: ${{ needs.clock.outputs.instants }}
+        run: python3 .github/scripts/time_shift.py report --results tmp/time-shift --shards 6 --groups 2
