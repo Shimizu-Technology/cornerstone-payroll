@@ -35,6 +35,7 @@ const Dashboard = lazy(() => import('@/pages/Dashboard').then((module) => ({ def
 const EmployeeList = lazy(() => import('@/pages/employees/EmployeeList').then((module) => ({ default: module.EmployeeList })));
 const EmployeeContactDetails = lazy(() => import('@/pages/employees/EmployeeContactDetails').then((module) => ({ default: module.EmployeeContactDetails })));
 const StaffEmployeeContactDetails = lazy(() => import('@/pages/employees/StaffEmployeeContactDetails').then((module) => ({ default: module.StaffEmployeeContactDetails })));
+const W4ExemptRenewalsPage = lazy(() => import('@/pages/employees/W4ExemptRenewalsPage').then((module) => ({ default: module.W4ExemptRenewalsPage })));
 const EmployeeForm = lazy(() => import('@/pages/employees/EmployeeForm').then((module) => ({ default: module.EmployeeForm })));
 const EmployeeWorkspace = lazy(() => import('@/pages/employees/EmployeeWorkspace').then((module) => ({ default: module.EmployeeWorkspace })));
 const ClientEmployeeOverview = lazy(() => import('@/pages/employees/ClientEmployeeOverview').then((module) => ({ default: module.ClientEmployeeOverview })));
@@ -438,6 +439,7 @@ function AppRoutes() {
           <Route path="client-change-requests" element={<CapabilityRoute capability="manage_client_configuration" clientCapability="manage_client_configuration"><AdminEmployeeChangeRequestsPage /></CapabilityRoute>} />
           <Route path="employees" element={<EmployeeList />} />
           <Route path="employees/contact-details" element={isClient ? <EmployeeContactDetails /> : <StaffEmployeeContactDetails />} />
+          <Route path="employees/w4-exempt-renewals" element={<StaffOnlyRoute><CapabilityRoute capability="payroll_operations"><W4ExemptRenewalsPage /></CapabilityRoute></StaffOnlyRoute>} />
           <Route path="employees/new" element={<EmployeeForm />} />
           <Route path="employees/:id/edit" element={<EmployeeForm />} />
           <Route path="employees/:id/:tab?" element={isClient ? <ClientEmployeeOverview /> : <EmployeeWorkspace />} />

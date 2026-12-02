@@ -139,6 +139,7 @@ Rails.application.routes.draw do
           post :policy_acknowledgments, to: "employee_policies#create_acknowledgment"
           resources :credentials, only: [ :index, :create, :update ], controller: :employee_credentials
         end
+        resources :w4_exempt_renewals, only: :index
         resources :policies, only: [ :index, :show ], controller: :company_policies
         resources :credential_types, only: [ :index ], controller: :company_credential_types
         resources :verification_items, only: [ :index ], controller: :verification_items do
@@ -492,6 +493,8 @@ Rails.application.routes.draw do
 
         resources :payroll_fields, except: [ :new, :edit ], controller: :payroll_fields
         resources :pay_component_tax_rules, only: [ :index, :create, :update ]
+        get "w4_paper_entry/timing", to: "employee_w4_paper_entries#timing"
+        resources :w4_exempt_renewals, only: :index, controller: :w4_exempt_renewals
 
         resources :employees, only: [ :index, :show, :create, :update, :destroy ] do
           get :readiness_override, to: "employee_readiness_overrides#show", on: :member
@@ -508,6 +511,9 @@ Rails.application.routes.draw do
           end
           resource :hours_evidence, only: :show, controller: :employee_hours_evidence
           resource :w4_summary, only: :show, controller: :employee_w4_summaries
+          resource :w4_paper_entry, only: :create, controller: :employee_w4_paper_entries do
+            get :timing
+          end
           resources :work_profiles, only: [ :index, :create ], controller: :employee_work_profiles
           resources :tipped_occupations, only: %i[index create update destroy], controller: :employee_tipped_occupations
           resources :retirement_elections, only: [ :index, :create ], controller: :employee_retirement_elections

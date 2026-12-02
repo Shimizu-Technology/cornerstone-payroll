@@ -60,7 +60,8 @@ RSpec.describe TimeTracking::LegacyIdentityBindingService do
     second = allocation.dup
     second.source_time_entry_id = "42"
     second.save!
-    assignment.update!(expires_at: 1.minute.ago)
+    db_now = ApplicationRecord.connection.select_value("SELECT CURRENT_TIMESTAMP")
+    assignment.update!(expires_at: [ 1.minute.ago, db_now - 1.minute ].min)
     fresh_actor = User.find(actor.id)
     denied = described_class.new(source: source, actor: fresh_actor, manifest_sha256: digest, client: client)
     expect { denied.verify!(evidence: evidence, identity: identity) }

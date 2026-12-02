@@ -45,6 +45,16 @@ module PayrollSubmissions
       derivable?(schedule)
     end
 
+    def derivable?(target)
+      return false unless target
+
+      case target.period_rule
+      when "weekly", "biweekly" then target.period_anchor_date.present?
+      when "semimonthly" then true
+      else false
+      end
+    end
+
     def next_scheduled_entry(on_or_after:)
       target = CompanyPaySchedule.for_date(company.id, on_or_after)
       return unless derivable?(target)
@@ -151,16 +161,6 @@ module PayrollSubmissions
     def entry_for_record(record)
       Entry.new(start_date: record.start_date, end_date: record.end_date, pay_date: record.pay_date,
         pay_period: record.pay_period, schedule: record.company_pay_schedule, source: record.source, record: record)
-    end
-
-    def derivable?(target)
-      return false unless target
-
-      case target.period_rule
-      when "weekly", "biweekly" then target.period_anchor_date.present?
-      when "semimonthly" then true
-      else false
-      end
     end
 
     def local_today(target)

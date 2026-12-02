@@ -218,7 +218,7 @@ RSpec.describe DemoCompany::Seed do
 
     # A record left without its election (an older partial run) is repaired.
     emp10 = person(kitchen, "Employee", "10")
-    EmployeeW4Election.where(employee_id: emp10.id).delete_all
+    without_w4_election_guard { EmployeeW4Election.where(employee_id: emp10.id).delete_all }
     seed!
     expect(emp10.reload.employee_w4_elections.count).to eq(1)
   end

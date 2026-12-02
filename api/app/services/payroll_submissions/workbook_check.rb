@@ -14,6 +14,7 @@ module PayrollSubmissions
     MAX_LISTED = 8
     MAX_ECHOED_TEXT = PayrollIntake::UniversalWorkbook::Parser::MAX_ECHOED_TEXT
     TEMPLATE_REQUIRED = "Please use the hours template downloaded for this pay period (Download template). Other files can be emailed to Cornerstone."
+    OVERTIME_SETTING_UNSUPPORTED = "Your hours workbook settings need an update from Cornerstone before you can upload hours for this pay period. Please contact Cornerstone to update your overtime setting, then try uploading again."
     WORKWEEK_NOT_SET_UP = "Cornerstone is still setting up your workweek, which it needs to work out overtime, so it will check these hours by hand. You don't need to do anything."
     WORKWEEK_MISMATCH = "This pay period doesn't line up with the workweek Cornerstone has on file, so Cornerstone will check the weekly hours by hand. You don't need to do anything."
     Result = Struct.new(:problems, :notices, keyword_init: true)
@@ -81,6 +82,8 @@ module PayrollSubmissions
       rows = adapter.normalize(extracted_rows: extracted[:rows], detected_period: extracted[:detected_period])[:rows]
       messages = rows.flat_map { |row| row_messages(row, extracted[:rows][row[:position]]) }.uniq
       summarize(messages)
+    rescue PayrollIntake::Adapters::CornerstoneWorkbook::IncompatibleOvertimeSettingError
+      [ OVERTIME_SETTING_UNSUPPORTED ]
     rescue PayrollIntake::UniversalWorkbook::Parser::TemplateRequired
       [ TEMPLATE_REQUIRED ]
     rescue PayrollIntake::UniversalWorkbook::Parser::InvalidWorkbook, ArgumentError => error

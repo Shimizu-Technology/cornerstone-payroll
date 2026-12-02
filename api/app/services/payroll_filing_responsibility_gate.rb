@@ -16,14 +16,15 @@ class PayrollFilingResponsibilityGate
   }.freeze
 
   def self.quarterly(company:, tax_year:, quarter:)
-    coverage = source_coverage(company: company, tax_year: tax_year, quarter: quarter)
+    coverage, latest_historical_lock_at = source_coverage_with_lock_at(company: company, tax_year: tax_year, quarter: quarter)
     filings = PayrollFilingResponsibility::QUARTERLY_FILING_TYPES.index_with do |filing_type|
       new(
         company: company,
         tax_year: tax_year,
         quarter: quarter,
         filing_type: filing_type,
-        source_coverage: coverage
+        source_coverage: coverage,
+        latest_historical_lock_at: latest_historical_lock_at
       ).payload
     end
 
@@ -31,13 +32,14 @@ class PayrollFilingResponsibilityGate
   end
 
   def self.annual(company:, tax_year:)
-    coverage = source_coverage(company: company, tax_year: tax_year, quarter: nil)
+    coverage, latest_historical_lock_at = source_coverage_with_lock_at(company: company, tax_year: tax_year, quarter: nil)
     filings = PayrollFilingResponsibility::ANNUAL_FILING_TYPES.index_with do |filing_type|
       new(
         company: company,
         tax_year: tax_year,
         filing_type: filing_type,
-        source_coverage: coverage
+        source_coverage: coverage,
+        latest_historical_lock_at: latest_historical_lock_at
       ).payload
     end
 
@@ -51,30 +53,7 @@ class PayrollFilingResponsibilityGate
   end
 
   def self.source_coverage(company:, tax_year:, quarter:)
-    range = filing_range(tax_year: tax_year, quarter: quarter)
-    native_scope = PayPeriod.reportable_committed.where(company_id: company.id, pay_date: range)
-    historical_scope = HistoricalPayPeriod.joins(:historical_import_batch)
-                                            .where(
-                                              company_id: company.id,
-                                              period_type: "regular",
-                                              pay_date: range,
-                                              historical_import_batches: { status: "locked" }
-                                            )
-
-    native_count = native_scope.count
-    historical_count = historical_scope.count
-    latest_historical_lock_at = historical_scope.maximum("historical_import_batches.locked_at")
-
-    {
-      native_pay_period_count: native_count,
-      historical_pay_period_count: historical_count,
-      has_native_payroll: native_count.positive?,
-      has_historical_payroll: historical_count.positive?,
-      mixed_sources: native_count.positive? && historical_count.positive?,
-      latest_historical_lock_at: latest_historical_lock_at&.iso8601,
-      historical_scope: "locked_regular_pay_periods",
-      period_basis: "pay_date"
-    }
+    source_coverage_with_lock_at(company: company, tax_year: tax_year, quarter: quarter).first
   end
 
   def self.filing_range(tax_year:, quarter:)
@@ -88,17 +67,23 @@ class PayrollFilingResponsibilityGate
     Date.new(year, first_month, 1)..Date.new(year, first_month + 2, -1)
   end
 
-  def initialize(company:, tax_year:, filing_type:, quarter: nil, source_coverage: nil)
+  def initialize(company:, tax_year:, filing_type:, quarter: nil, source_coverage: nil, latest_historical_lock_at: nil)
     @company = company
     @tax_year = Integer(tax_year)
     @quarter = quarter.nil? ? nil : Integer(quarter)
     @filing_type = filing_type.to_s
     validate_period!
-    @source_coverage = source_coverage || self.class.source_coverage(
-      company: company,
-      tax_year: @tax_year,
-      quarter: @quarter
-    )
+    if source_coverage
+      @source_coverage = source_coverage
+      @latest_historical_lock_at = latest_historical_lock_at
+    else
+      @source_coverage, @latest_historical_lock_at = self.class.send(
+        :source_coverage_with_lock_at,
+        company: company,
+        tax_year: @tax_year,
+        quarter: @quarter
+      )
+    end
   end
 
   def payload
@@ -124,7 +109,41 @@ class PayrollFilingResponsibilityGate
 
   private
 
-  attr_reader :company, :tax_year, :quarter, :filing_type, :source_coverage
+  attr_reader :company, :tax_year, :quarter, :filing_type, :source_coverage, :latest_historical_lock_at
+
+  # Keep source_coverage[:latest_historical_lock_at] at whole-second iso8601 so
+  # the serialized timestamp (hashed by W2FilingInputsFingerprint) stays
+  # byte-identical, while returning the raw timestamp for sub-second staleness
+  # comparisons. A decision this newly marks stale changes the W-2 digest
+  # through its status and blockers, which is intended: it needs a fresh review.
+  def self.source_coverage_with_lock_at(company:, tax_year:, quarter:)
+    range = filing_range(tax_year: tax_year, quarter: quarter)
+    native_scope = PayPeriod.reportable_committed.where(company_id: company.id, pay_date: range)
+    historical_scope = HistoricalPayPeriod.joins(:historical_import_batch)
+                                            .where(
+                                              company_id: company.id,
+                                              period_type: "regular",
+                                              pay_date: range,
+                                              historical_import_batches: { status: "locked" }
+                                            )
+
+    native_count = native_scope.count
+    historical_count = historical_scope.count
+    latest_historical_lock_at = historical_scope.maximum("historical_import_batches.locked_at")
+
+    coverage = {
+      native_pay_period_count: native_count,
+      historical_pay_period_count: historical_count,
+      has_native_payroll: native_count.positive?,
+      has_historical_payroll: historical_count.positive?,
+      mixed_sources: native_count.positive? && historical_count.positive?,
+      latest_historical_lock_at: latest_historical_lock_at&.iso8601,
+      historical_scope: "locked_regular_pay_periods",
+      period_basis: "pay_date"
+    }
+
+    [ coverage, latest_historical_lock_at ]
+  end
 
   def self.grouped_payload(scope:, tax_year:, quarter:, coverage:, filings:)
     blockers = filings.flat_map do |filing_type, filing|
@@ -146,7 +165,7 @@ class PayrollFilingResponsibilityGate
     }
   end
 
-  private_class_method :grouped_payload
+  private_class_method :source_coverage_with_lock_at, :grouped_payload
 
   def validate_period!
     unless filing_type.in?(PayrollFilingResponsibility::FILING_TYPES)
@@ -231,8 +250,11 @@ class PayrollFilingResponsibilityGate
   end
 
   def responsibility_stale?
-    locked_at = source_coverage[:latest_historical_lock_at]
-    locked_at.present? && responsibility.reviewed_at < Time.iso8601(locked_at)
+    locked_at = latest_historical_lock_at || source_coverage[:latest_historical_lock_at]
+    return false if locked_at.blank?
+
+    locked_time = locked_at.is_a?(String) ? Time.iso8601(locked_at) : locked_at
+    responsibility.reviewed_at < locked_time
   end
 
   def blocker(code:, message:)

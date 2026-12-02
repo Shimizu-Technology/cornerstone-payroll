@@ -10,8 +10,11 @@ module MigrationPromotion
       email phone address_line1 address_line2 city state zip contact_source
     ].freeze
 
-    def initialize(rehearsal:, target_company:, actor:, mapping:, replace_contact_employee_ids: [])
+    # w4_governs_from: the first promoted pay date. The rehearsal's W-4
+    # elections must govern from then on; earlier dates pay nothing here.
+    def initialize(rehearsal:, target_company:, actor:, mapping:, replace_contact_employee_ids: [], w4_governs_from: nil)
       @rehearsal = rehearsal
+      @w4_governs_from = w4_governs_from&.to_date
       @target_company = target_company
       @actor = actor
       @mapping = mapping
@@ -28,7 +31,7 @@ module MigrationPromotion
       workweek_map = copy_collection(rehearsal.company_workweeks, CompanyWorkweek, company: target_company)
       copy_collection(rehearsal.pay_component_tax_rules, PayComponentTaxRule, company: target_company)
       field_definition_map = copy_field_definitions!(employee_map)
-      copy_employee_setup!(employee_map, deduction_type_map)
+      w4_election_map = copy_employee_setup!(employee_map, deduction_type_map)
       loan_map = copy_loans!(employee_map, deduction_type_map)
       copy_payroll_fields!(employee_map, field_definition_map, loan_map)
 
@@ -39,13 +42,14 @@ module MigrationPromotion
         pay_schedules: pay_schedule_map,
         workweeks: workweek_map,
         payroll_field_definitions: field_definition_map,
-        loans: loan_map
+        loans: loan_map,
+        w4_elections: w4_election_map
       }
     end
 
     private
 
-    attr_reader :rehearsal, :target_company, :actor, :mapping, :replace_contact_employee_ids
+    attr_reader :rehearsal, :target_company, :actor, :mapping, :replace_contact_employee_ids, :w4_governs_from
 
     def clear_replaceable_setup!
       # Company-scoped payroll fields, deductions, and loans must be replaced
@@ -65,7 +69,6 @@ module MigrationPromotion
       EmployeePayrollField.where(employee_id: all_employee_ids).delete_all
       EmployeeDeduction.where(employee_id: all_employee_ids).delete_all
       EmployeeCompensationChangeService.purge_compensation_setup!(mapped_employee_ids)
-      EmployeeW4Election.where(employee_id: mapped_employee_ids).delete_all
       EmployeeWorkProfile.where(employee_id: mapped_employee_ids).delete_all
       status_events.delete_all
       EmployeeTippedOccupation.where(employee_id: mapped_employee_ids).delete_all
@@ -203,13 +206,20 @@ module MigrationPromotion
       (normalized_current || current_phone.to_s.strip) == normalized_incoming
     end
 
+    # W-4 election history is append-only, so the rehearsal's elections are
+    # appended after the clean client's. From the first promoted pay date on,
+    # the newer copies must govern every date the rehearsal's own elections
+    # do; verify that before anything is paid.
+    # Returns { rehearsal election id => clean-client copy }.
     def copy_employee_setup!(employee_map, deduction_type_map)
-      rehearsal.employees.order(:id).each do |source|
+      rehearsal.employees.order(:id).each_with_object({}) do |source, w4_election_map|
         target = employee_map.fetch(source.id)
         EmployeeCompensationChangeService.copy_history!(source: source, target: target, actor: actor) do
           copy_collection(source.employee_wage_rates, EmployeeWageRate, employee: target)
         end
-        copy_collection(source.employee_w4_elections, EmployeeW4Election, company: target_company, employee: target)
+        copies = copy_collection(source.employee_w4_elections, EmployeeW4Election, company: target_company, employee: target)
+        verify_w4_elections_govern!(source, target, copies)
+        w4_election_map.merge!(copies)
         copy_collection(source.employee_work_profiles, EmployeeWorkProfile, company: target_company, employee: target)
         copy_collection(source.employee_status_events, EmployeeStatusEvent, company: target_company, employee: target)
         copy_collection(source.employee_tipped_occupations, EmployeeTippedOccupation, employee: target)
@@ -228,6 +238,22 @@ module MigrationPromotion
             deduction_type: deduction_type_map.fetch(deduction.deduction_type_id)
           )
         end
+      end
+    end
+
+    def verify_w4_elections_govern!(source, target, copies)
+      source_elections = source.employee_w4_elections.to_a
+      target_elections = target.employee_w4_elections.reload.to_a
+      dates = (source_elections + target_elections).flat_map { |election| [ election.effective_on, election.w4_signed_on ] }.compact
+      # The governing election changes only at these boundaries.
+      dates = (dates.select { |date| date >= w4_governs_from } + [ w4_governs_from ]) if w4_governs_from
+      dates = dates.uniq.sort
+      dates.each do |date|
+        expected = source.w4_election_on(date)&.then { |election| copies.fetch(election.id) }
+        next if target.w4_election_on(date) == expected
+
+        raise ArgumentError, "#{target.full_name}'s clean-client W-4 election would still govern payroll paid on #{date.iso8601}. " \
+          "Record the same W-4 in the rehearsal, then apply again."
       end
     end
 

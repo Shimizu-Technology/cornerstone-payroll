@@ -21,11 +21,11 @@ class GuamTaxCalculatorV2
   }.freeze
 
   attr_reader :annual_config, :filing_status_config, :pay_frequency, :periods_per_year, :allowances,
-              :w4_step2_multiple_jobs, :w4_step4a_other_income, :w4_step4b_deductions
+              :w4_step2_multiple_jobs, :w4_step4a_other_income, :w4_step4b_deductions, :withholding_exempt
 
   def initialize(tax_year:, filing_status:, pay_frequency:, allowances: 0,
                  w4_step2_multiple_jobs: false, w4_step4a_other_income: 0, w4_step4b_deductions: 0,
-                 w4_form_version: 2020, rule_snapshot: nil)
+                 w4_form_version: 2020, rule_snapshot: nil, withholding_exempt: false)
     @source_rule_snapshot = rule_snapshot&.deep_stringify_keys
     if @source_rule_snapshot.present?
       build_config_from_snapshot!
@@ -55,6 +55,7 @@ class GuamTaxCalculatorV2
     @w4_step2_multiple_jobs = w4_step2_multiple_jobs
     @w4_step4a_other_income = worksheet_1a? ? w4_step4a_other_income.to_d : w4_step4a_other_income.to_f
     @w4_step4b_deductions = worksheet_1a? ? w4_step4b_deductions.to_d : w4_step4b_deductions.to_f
+    @withholding_exempt = withholding_exempt == true
   end
 
   def worksheet_1a?
@@ -194,8 +195,12 @@ class GuamTaxCalculatorV2
   # schedule and do not subtract the Worksheet 1A adjustment.
   #
   # @param gross_pay [Decimal] Gross pay subject to withholding
+  # An exempt W-4 withholds no income tax under any method. FICA and the
+  # withholding wage base (W-2 Box 1) are calculated as usual.
+  #
   # @param w4_dependent_credit [Decimal] Annual W-4 Step 3 credit (default 0)
   def calculate_withholding(gross_pay, w4_dependent_credit: 0)
+    return 0.to_d if withholding_exempt
     return calculate_worksheet_1a(gross_pay, w4_dependent_credit:) if worksheet_1a?
     return calculate_pub_15_t_withholding(gross_pay, w4_dependent_credit:) if @withholding_method == "irs_pub_15_t_worksheet_1a_2026"
 

@@ -325,6 +325,151 @@ RSpec.describe MigrationPromotion::Apply do
       created_by: actor, external_roth_deferrals: 2_000.to_d)
   end
 
+  describe "W-4 elections" do
+    let(:election_attributes) do
+      { effective_on: Date.new(2026, 1, 1), filing_status: "single", w4_form_version: 2026,
+        w4_signed_on: Date.new(2026, 1, 1), source: "staff", reason: "Synthetic W-4" }
+    end
+
+    def refresh_backup!
+      backup.update_columns(test_workspace_manifest: backup.test_workspace_manifest.merge(
+        "source_fingerprint" => MigrationPromotion::TargetFingerprint.call(target_company)))
+    end
+
+    def pay_with!(period, election)
+      item = period.payroll_items.find_by!(employee: source_employee)
+      item.update_columns(tax_rule_snapshot: { "w4" => { "election_id" => election.id, "election_source" => election.source } })
+    end
+
+    it "appends the rehearsal's elections, keeps the clean client's, and records their copies on promoted payroll" do
+      live = target_employee.employee_w4_elections.create!(election_attributes.merge(company: target_company, created_by: actor))
+      source_employee.employee_w4_elections.create!(election_attributes.merge(company: rehearsal))
+      married = source_employee.employee_w4_elections.create!(election_attributes.merge(company: rehearsal, filing_status: "married",
+        effective_on: Date.new(2026, 9, 1), w4_signed_on: Date.new(2026, 8, 28)))
+      [ first_source_period, second_source_period ].each { |period| pay_with!(period, married) }
+      refresh_backup!
+
+      historical, unpaid = described_class.new(rehearsal: rehearsal, actor: actor, acknowledgement: described_class::ACKNOWLEDGEMENT,
+        payment_dispositions: { first_source_period.id => "record_only", second_source_period.id => "process_in_cornerstone" }).call
+
+      target_employee.employee_w4_elections.reset
+      expect(EmployeeW4Election.exists?(live.id)).to be(true)
+      expect(target_employee.employee_w4_elections.count).to eq(3)
+      copy = target_employee.w4_election_on(Date.new(2026, 9, 24))
+      expect(copy).to have_attributes(filing_status: "married", company_id: target_company.id)
+      expect(target_employee.w4_election_on(Date.new(2026, 3, 1))).not_to eq(live)
+      [ historical, unpaid ].each do |period|
+        expect(period.payroll_items.find_by!(employee: target_employee).tax_rule_snapshot.dig("w4", "election_id")).to eq(copy.id)
+      end
+      expect { EmployeeDocumentReadiness.require_payroll_ready!(unpaid) }.not_to raise_error
+    end
+
+    it "refuses to promote while a clean-client election the rehearsal doesn't carry would govern promoted payroll" do
+      target_employee.employee_w4_elections.create!(election_attributes.merge(company: target_company, created_by: actor,
+        effective_on: Date.new(2026, 6, 1), w4_signed_on: Date.new(2026, 6, 1), filing_status: "head_of_household"))
+      source_employee.employee_w4_elections.create!(election_attributes.merge(company: rehearsal))
+      refresh_backup!
+
+      expect { apply }.to raise_error(ArgumentError, /clean-client W-4 election would still govern payroll paid on 2026-09-10/)
+      expect(target_employee.employee_w4_elections.count).to eq(1)
+    end
+
+    it "ignores a clean-client difference that ends before the first promoted pay date, and keeps both histories" do
+      june = target_employee.employee_w4_elections.create!(election_attributes.merge(company: target_company, created_by: actor,
+        effective_on: Date.new(2026, 6, 1), w4_signed_on: Date.new(2026, 6, 1), filing_status: "head_of_household"))
+      source_employee.employee_w4_elections.create!(election_attributes.merge(company: rehearsal))
+      source_employee.employee_w4_elections.create!(election_attributes.merge(company: rehearsal, filing_status: "married",
+        effective_on: Date.new(2026, 9, 1), w4_signed_on: Date.new(2026, 9, 1)))
+      refresh_backup!
+
+      expect { apply }.not_to raise_error
+      target_employee.employee_w4_elections.reset
+      expect(target_employee.w4_election_on(Date.new(2026, 7, 1))).to eq(june)
+      [ Date.new(2026, 9, 10), Date.new(2026, 9, 24), Date.new(2027, 6, 1) ].each do |date|
+        expect(target_employee.w4_election_on(date)).to have_attributes(filing_status: "married", company_id: target_company.id)
+      end
+    end
+
+    context "with payroll promoted before W-4 slice W4-1, which recorded the rehearsal's election id" do
+      # sep_9_shape: snapshots written Sep 9–11, 2026 (f5522e8c9 until
+      # 99a9f4d58) had no signed_on or source_reference keys.
+      def promote_with_old_snapshot!(sep_9_shape: false, **election_overrides)
+        allow($stdout).to receive(:puts)
+        load Rails.root.join("db/seeds/tax_configs.rb")
+        rehearsal_election = source_employee.employee_w4_elections.create!(election_attributes.merge(company: rehearsal,
+          w4_dependent_credit: 2_200, additional_withholding: 15, w4_source_reference: "Synthetic signed form").merge(election_overrides))
+        source_item = first_source_period.payroll_items.find_by!(employee: source_employee)
+        # The calculator's own W-4 snapshot writer, as used when the rehearsal payroll was calculated.
+        recorded = PayrollCalculator.for(source_employee, source_item).send(:employee_w4_snapshot)
+        recorded["w4"] = recorded["w4"].except("signed_on", "source_reference") if sep_9_shape
+        source_item.update_columns(tax_rule_snapshot: source_item.tax_rule_snapshot.merge(recorded))
+        expect(source_item.tax_rule_snapshot.dig("w4", "election_id")).to eq(rehearsal_election.id)
+        refresh_backup!
+
+        unpaid, _historical = described_class.new(rehearsal: rehearsal, actor: actor, acknowledgement: described_class::ACKNOWLEDGEMENT,
+          payment_dispositions: { first_source_period.id => "process_in_cornerstone", second_source_period.id => "record_only" }).call
+        promoted = unpaid.payroll_items.find_by!(employee: target_employee)
+        # The pre-W4-1 promotion copied the snapshot unchanged.
+        promoted.update_columns(tax_rule_snapshot: source_item.tax_rule_snapshot)
+        [ unpaid, promoted ]
+      end
+
+      it "approves when the clean client's copy of that election still governs with the same values" do
+        unpaid, promoted = promote_with_old_snapshot!
+        expect(promoted.tax_rule_snapshot.dig("w4", "election_id")).not_to eq(target_employee.w4_election_on(unpaid.pay_date).id)
+
+        expect { EmployeeDocumentReadiness.require_payroll_ready!(unpaid) }.not_to raise_error
+      end
+
+      context "in the Sep 9–11 shape, without signed_on or source_reference" do
+        it "approves when the governing copy has neither and every other value matches" do
+          unpaid, promoted = promote_with_old_snapshot!(sep_9_shape: true, w4_signed_on: nil, w4_source_reference: nil)
+          expect(promoted.tax_rule_snapshot["w4"].keys).not_to include("signed_on", "source_reference")
+
+          expect { EmployeeDocumentReadiness.require_payroll_ready!(unpaid) }.not_to raise_error
+        end
+
+        it "still blocks when the governing copy has a signed date or source reference" do
+          unpaid, = promote_with_old_snapshot!(sep_9_shape: true)
+
+          expect { EmployeeDocumentReadiness.require_payroll_ready!(unpaid) }.to raise_error(EmployeeDocumentReadiness::BlockedError, /withholding setup/)
+        end
+
+        it "still blocks when another recorded value differs" do
+          unpaid, promoted = promote_with_old_snapshot!(sep_9_shape: true, w4_signed_on: nil, w4_source_reference: nil)
+          snapshot = promoted.tax_rule_snapshot
+          promoted.update_columns(tax_rule_snapshot: snapshot.merge("w4" => snapshot["w4"].merge("filing_status_entered" => "married")))
+
+          expect { EmployeeDocumentReadiness.require_payroll_ready!(unpaid) }.to raise_error(EmployeeDocumentReadiness::BlockedError, /withholding setup/)
+        end
+
+        it "still blocks a snapshot missing only one of the two keys" do
+          unpaid, promoted = promote_with_old_snapshot!(w4_signed_on: nil, w4_source_reference: nil)
+          snapshot = promoted.tax_rule_snapshot
+          promoted.update_columns(tax_rule_snapshot: snapshot.merge("w4" => snapshot["w4"].except("signed_on")))
+
+          expect { EmployeeDocumentReadiness.require_payroll_ready!(unpaid) }.to raise_error(EmployeeDocumentReadiness::BlockedError, /withholding setup/)
+        end
+      end
+
+      it "still blocks a W-4 change made after promotion" do
+        unpaid, = promote_with_old_snapshot!
+        target_employee.employee_w4_elections.create!(election_attributes.merge(company: target_company, created_by: actor,
+          effective_on: Date.new(2026, 9, 5), w4_signed_on: Date.new(2026, 9, 5), filing_status: "married"))
+
+        expect { EmployeeDocumentReadiness.require_payroll_ready!(unpaid) }.to raise_error(EmployeeDocumentReadiness::BlockedError, /withholding setup/)
+      end
+
+      it "still blocks when a recorded value differs from the governing copy" do
+        unpaid, promoted = promote_with_old_snapshot!
+        snapshot = promoted.tax_rule_snapshot
+        promoted.update_columns(tax_rule_snapshot: snapshot.merge("w4" => snapshot["w4"].merge("step3_dependent_credit" => 4_400.0)))
+
+        expect { EmployeeDocumentReadiness.require_payroll_ready!(unpaid) }.to raise_error(EmployeeDocumentReadiness::BlockedError, /withholding setup/)
+      end
+    end
+  end
+
   it "refuses to replace a mapped status event tied to paper I-9 evidence" do
     event = EmployeeStatusEvent.create!(company: target_company, employee: target_employee, event_type: "reactivated",
       previous_status: "terminated", resulting_status: "active", source: "operator", effective_date: Date.new(2026, 1, 1))

@@ -1,0 +1,340 @@
+// @vitest-environment jsdom
+import { useState } from 'react';
+import { cleanup, render, screen, waitFor } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { StaffPaperW4Section } from './StaffPaperW4Section';
+import {
+  initialStaffPaperW4Value,
+  w4PaperEntryApi,
+  type StaffPaperW4Value,
+  type W4TimingResponse,
+} from '@/services/w4-paper-entry';
+import type { EmployeeW4Election } from '@/types';
+
+vi.mock('@/services/w4-paper-entry', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/services/w4-paper-entry')>();
+  return {
+    ...actual,
+    w4PaperEntryApi: {
+      ...actual.w4PaperEntryApi,
+      timing: vi.fn(),
+    },
+  };
+});
+
+const timingFixture: W4TimingResponse = {
+  first_w4: false,
+  fixed_effective_on: false,
+  predictable: true,
+  received_on: '2026-06-12',
+  signed_on: '2026-06-11',
+  due_on: '2026-07-12',
+  apply_by: {
+    pay_date: '2026-07-17',
+    effective_on: '2026-07-04',
+    recalculation_needed: false,
+    all_open_drafts: true,
+    runs: [
+      {
+        id: null,
+        start_date: '2026-06-29',
+        end_date: '2026-07-12',
+        pay_date: '2026-07-17',
+        status: 'predicted',
+        run_purpose: 'regular',
+        predicted: true,
+      },
+    ],
+  },
+  default_effective_on: '2026-06-20',
+  targets: [
+    {
+      pay_date: '2026-06-19',
+      effective_on: '2026-06-12',
+      recalculation_needed: true,
+      all_open_drafts: false,
+      runs: [
+        {
+          id: 101,
+          start_date: '2026-06-01',
+          end_date: '2026-06-14',
+          pay_date: '2026-06-19',
+          status: 'calculated',
+          run_purpose: 'regular',
+          predicted: false,
+        },
+      ],
+    },
+    {
+      pay_date: '2026-07-03',
+      effective_on: '2026-06-20',
+      recalculation_needed: false,
+      all_open_drafts: true,
+      runs: [
+        {
+          id: 102,
+          start_date: '2026-06-15',
+          end_date: '2026-06-28',
+          pay_date: '2026-07-03',
+          status: 'draft',
+          run_purpose: 'regular',
+          predicted: false,
+        },
+      ],
+    },
+  ],
+  conflict: null,
+  editions: [
+    {
+      year: 2026,
+      available_on: '2026-01-01',
+      exempt_renewal_deadline: '2027-02-16',
+      step3_child_amount: 2200,
+      source_url: 'https://www.irs.gov/pub/irs-pdf/fw4.pdf',
+    },
+  ],
+  original_holders: [
+    { value: 'client_office', label: 'Client office' },
+    { value: 'cornerstone_file', label: 'Cornerstone file' },
+  ],
+};
+
+function Harness({
+  initial,
+  elections = [],
+}: {
+  initial?: Partial<StaffPaperW4Value>;
+  elections?: EmployeeW4Election[];
+}) {
+  const [value, setValue] = useState<StaffPaperW4Value>(() => ({
+    ...initialStaffPaperW4Value(),
+    received_on: '2026-06-12',
+    w4_signed_on: '2026-06-11',
+    ...initial,
+  }));
+  return (
+    <StaffPaperW4Section
+      companyId={7}
+      employeeId={42}
+      isEditing={true}
+      elections={elections}
+      value={value}
+      onChange={setValue}
+      errors={{}}
+    />
+  );
+}
+
+describe('StaffPaperW4Section', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    vi.mocked(w4PaperEntryApi.timing).mockResolvedValue({ data: timingFixture });
+  });
+  afterEach(cleanup);
+
+  it('shows W4Timing pay-date radio choices and never renders a raw date picker for effective_on', async () => {
+    const user = userEvent.setup();
+    render(<Harness />);
+
+    await user.click(screen.getByRole('checkbox', { name: /Record a new paper Form W-4/i }));
+
+    await waitFor(() => {
+      expect(screen.getByText(/Pay date Jun 19, 2026/i)).toBeTruthy();
+      expect(screen.getByText(/Pay date Jul 3, 2026/i)).toBeTruthy();
+    });
+
+    expect(screen.getByText('Recalculation needed')).toBeTruthy();
+    expect(document.querySelector('input[type="date"][name="w4_effective_on"]')).toBeNull();
+    const radios = screen.getAllByRole('radio');
+    expect(radios).toHaveLength(2);
+    expect((radios[1] as HTMLInputElement).checked).toBe(true);
+  });
+
+  it('clears and locks Steps 1(c)-4 when Exempt is checked, and restricts filing status when NRA is checked', async () => {
+    const user = userEvent.setup();
+    render(<Harness initial={{ active: true, filing_status: 'married', w4_dependent_credit: '2200' }} />);
+
+    await waitFor(() => expect(w4PaperEntryApi.timing).toHaveBeenCalled());
+
+    const exemptBox = screen.getByRole('checkbox', { name: /Exempt from income tax withholding/i });
+    const nraBox = screen.getByRole('checkbox', { name: /Nonresident alien/i });
+    const filingSelect = screen.getByLabelText(/Step 1\(c\) Filing status/i) as HTMLSelectElement;
+
+    await user.click(exemptBox);
+    expect(filingSelect.disabled).toBe(true);
+    expect(filingSelect.value).toBe('single');
+    expect((nraBox as HTMLInputElement).disabled).toBe(true);
+    expect((screen.getByLabelText(/Exempt tax year/i) as HTMLInputElement).value).toBe('2026');
+    expect(screen.getByText(/Expires Feb 16, 2027/i)).toBeTruthy();
+
+    await user.click(exemptBox);
+    expect(filingSelect.disabled).toBe(false);
+    expect((nraBox as HTMLInputElement).disabled).toBe(false);
+
+    await user.click(nraBox);
+    expect((exemptBox as HTMLInputElement).disabled).toBe(true);
+    expect(screen.queryByRole('option', { name: 'Married filing jointly' })).toBeNull();
+    expect(screen.getByRole('option', { name: 'Married filing separately' })).toBeTruthy();
+  });
+
+  it('offers Correct paper entry on paper elections and never on employee e-signed elections', () => {
+    const elections: EmployeeW4Election[] = [
+      {
+        id: 11,
+        employee_id: 42,
+        company_id: 7,
+        effective_on: '2026-03-01',
+        filing_status: 'single',
+        allowances: 0,
+        additional_withholding: 0,
+        w4_dependent_credit: 0,
+        w4_step2_multiple_jobs: false,
+        w4_step4a_other_income: 0,
+        w4_step4b_deductions: 0,
+        w4_form_version: 2026,
+        w4_signed_on: '2026-02-20',
+        received_on: '2026-02-21',
+        w4_source_reference: 'Client office: Drawer 1',
+        source: 'paper',
+        reason: 'Paper W-4',
+        created_at: '2026-02-21T00:00:00Z',
+      },
+      {
+        id: 12,
+        employee_id: 42,
+        company_id: 7,
+        effective_on: '2026-04-01',
+        filing_status: 'married',
+        allowances: 0,
+        additional_withholding: 0,
+        w4_dependent_credit: 0,
+        w4_step2_multiple_jobs: false,
+        w4_step4a_other_income: 0,
+        w4_step4b_deductions: 0,
+        w4_form_version: 2026,
+        w4_signed_on: '2026-03-20',
+        received_on: '2026-03-20',
+        source: 'employee_esigned',
+        reason: 'E-signed W-4',
+        created_at: '2026-03-20T00:00:00Z',
+      },
+    ];
+
+    render(<Harness elections={elections} />);
+    const buttons = screen.getAllByRole('button', { name: /Correct paper entry/i });
+    expect(buttons).toHaveLength(1);
+  });
+
+  it('preserves user form edits made while a slow timing response is still pending', async () => {
+    let resolveTiming!: (value: { data: W4TimingResponse }) => void;
+    const pendingTiming = new Promise<{ data: W4TimingResponse }>((resolve) => {
+      resolveTiming = resolve;
+    });
+    vi.mocked(w4PaperEntryApi.timing).mockReturnValueOnce(pendingTiming);
+
+    const user = userEvent.setup();
+    render(<Harness initial={{ active: true }} />);
+
+    // While timing is still pending, staff fills custodian, filing location, and reason
+    await user.selectOptions(screen.getByLabelText(/Custodian/i), 'client_office');
+    await user.type(screen.getByLabelText(/Filing location/i), 'Cabinet C binder 4');
+    await user.type(screen.getByLabelText(/Reason for this W-4 entry/i), 'Updated paper W-4');
+
+    // Now the slow timing response resolves
+    resolveTiming({ data: timingFixture });
+
+    await waitFor(() => {
+      expect(screen.getByText(/Pay date Jul 3, 2026/i)).toBeTruthy();
+    });
+
+    // Timing defaulted effective_on AND all concurrent form edits were preserved
+    const radios = screen.getAllByRole('radio') as HTMLInputElement[];
+    expect(radios[1].checked).toBe(true);
+    expect((screen.getByLabelText(/Custodian/i) as HTMLSelectElement).value).toBe('client_office');
+    expect((screen.getByLabelText(/Filing location/i) as HTMLInputElement).value).toBe('Cabinet C binder 4');
+    expect((screen.getByLabelText(/Reason for this W-4 entry/i) as HTMLInputElement).value).toBe('Updated paper W-4');
+  });
+
+  it('clears timingLoading and stale timing errors when Date received is cleared during a pending request', async () => {
+    const neverResolving = new Promise<{ data: W4TimingResponse }>(() => {});
+    vi.mocked(w4PaperEntryApi.timing).mockReturnValueOnce(neverResolving);
+
+    const user = userEvent.setup();
+    render(<Harness initial={{ active: true }} />);
+
+    await waitFor(() => {
+      expect(screen.getByText(/Checking eligible pay dates/i)).toBeTruthy();
+    });
+
+    await user.clear(screen.getByLabelText(/Date received/i));
+
+    await waitFor(() => {
+      expect(screen.queryByText(/Checking eligible pay dates/i)).toBeNull();
+    });
+    expect(screen.queryByRole('alert')).toBeNull();
+  });
+
+  it('clears a previously selected w4_effective_on when a subsequent timing request fails', async () => {
+    vi.mocked(w4PaperEntryApi.timing)
+      .mockResolvedValueOnce({ data: timingFixture })
+      .mockRejectedValueOnce(new Error('Timing lookup failed'));
+
+    const user = userEvent.setup();
+    const stateRef: { current: StaffPaperW4Value | null } = { current: null };
+    function ObservedHarness() {
+      const [value, setValue] = useState<StaffPaperW4Value>(() => ({
+        ...initialStaffPaperW4Value(),
+        active: true,
+        received_on: '2026-06-12',
+        w4_signed_on: '2026-06-11',
+      }));
+      stateRef.current = value;
+      return (
+        <StaffPaperW4Section
+          companyId={7}
+          employeeId={42}
+          isEditing={true}
+          elections={[]}
+          value={value}
+          onChange={setValue}
+          errors={{}}
+        />
+      );
+    }
+
+    render(<ObservedHarness />);
+    await waitFor(() => expect(stateRef.current?.w4_effective_on).toBe('2026-06-20'));
+
+    const receivedInput = screen.getByLabelText(/Date received/i);
+    await user.clear(receivedInput);
+    await user.type(receivedInput, '2026-06-14');
+
+    await waitFor(() => expect(screen.getByText(/Timing lookup failed/i)).toBeTruthy());
+    expect(stateRef.current?.w4_effective_on).toBe('');
+  });
+
+  it('explains the exempt deadline on a next-created payroll target', async () => {
+    vi.mocked(w4PaperEntryApi.timing).mockResolvedValueOnce({
+      data: {
+        ...timingFixture,
+        default_effective_on: '2027-02-16',
+        targets: [
+          {
+            pay_date: null,
+            effective_on: '2027-02-16',
+            recalculation_needed: false,
+            all_open_drafts: true,
+            runs: [],
+            must_pay_on_or_before: '2027-02-16',
+          },
+        ],
+      },
+    });
+
+    render(<Harness initial={{ active: true, withholding_exempt: true, exempt_tax_year: 2026, received_on: '2027-02-16', w4_signed_on: '2027-02-16' }} />);
+    await waitFor(() => {
+      expect(screen.getByText(/on or before Feb 16, 2027/i)).toBeTruthy();
+    });
+  });
+});

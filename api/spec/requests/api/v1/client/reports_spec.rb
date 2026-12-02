@@ -6,6 +6,10 @@ require "pdf/reader"
 require "roo"
 
 RSpec.describe "Api::V1::Client::Reports", type: :request do
+  include ActiveSupport::Testing::TimeHelpers
+
+  around { |example| travel_to(Time.utc(2026, 6, 1, 12)) { example.run } }
+
   let!(:company) { create(:company, name: "Reports Co") }
   let!(:department) { create(:department, company: company) }
   let!(:client_user) { create(:user, company: company, role: "client", email: "reports-client@example.com") }

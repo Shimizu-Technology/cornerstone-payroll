@@ -10,6 +10,7 @@ module ModuleSwitch
     hr.credentials
     hr.final_pay_proof
     hr.w4_summary
+    hr.w4_digital
     hr.pto_handoff
     payroll.remittance_estimates
     payroll.remittance_recording
@@ -25,6 +26,7 @@ module ModuleSwitch
     "hr.policies" => "hr.checklists",
     "hr.credentials" => "hr.checklists",
     "hr.final_pay_proof" => "hr.checklists",
+    "hr.w4_digital" => "hr.w4_summary",
     "payroll.remittance_tax_dates" => "payroll.remittance_estimates",
     "payroll.remittance_client_view" => "payroll.remittance_recording",
     "payroll.remittance_queue" => "payroll.remittance_estimates"
@@ -32,15 +34,26 @@ module ModuleSwitch
 
   LABELS = KEYS.zip([
     "Staff checklists", "Client checklists", "Paper I-9 dates", "New-hire reporting", "Policies",
-    "Credentials", "Final-pay proof", "Paper W-4 summary", "PTO handoff", "Remittance estimates",
+    "Credentials", "Final-pay proof", "Paper W-4 summary", "Digital W-4", "PTO handoff", "Remittance estimates",
     "Remittance recording", "Tax deposit dates", "Client remittance view", "Remittance queue"
   ]).to_h.freeze
 
   CREDENTIALS_BLOCKER = "Add at least one active credential type before turning on Credentials."
 
+  # Turning these on needs the admin's own second factor verified within
+  # MfaPolicy::STEP_UP_MAX_AGE_MINUTES, with no first-factor fallback while
+  # REQUIRE_MFA is off. Not an activation blocker: the admin can verify and
+  # retry (CompanyModuleSwitchesController answers with Clerk's prompt).
+  SECOND_FACTOR_KEYS = %w[hr.w4_digital].freeze
+
+  # Keys whose behaviour ships in a later update. They can be turned on, and
+  # the status shows this note until the behaviour arrives.
+  NOTES = {}.freeze
+
   CHECKS = {
     "hr.checklists.client_view" => { "staff_script" => "Staff checklist walkthrough passed for this client" },
     "hr.new_hire_report" => { "submitter" => "Who submits new-hire reports for this employer?" },
+    "hr.w4_digital" => { "staff_script" => "Staff paper W-4 and exempt walkthrough passed for this client" },
     "hr.final_pay_proof" => {
       "discharge_ui" => "Confirmation that the discharge workflow is available",
       "discharge_rule" => "Recorded counsel-approved discharge rule, or “none yet”"
@@ -59,6 +72,7 @@ module ModuleSwitch
   class Conflict < StandardError; end
   class Forbidden < StandardError; end
   class Invalid < StandardError; end
+  class StepUpRequired < StandardError; end
 
   class << self
     def on?(company, key)
@@ -126,7 +140,9 @@ module ModuleSwitch
         actor.payroll_access_allowed? && actor.can_access_company?(company.id)
     end
 
-    def turn_on!(company, key, actor:, expected_id:, checks: {}, catch_up_from: nil)
+    # session_claims: the actor's verified Clerk session token payload. Only
+    # SECOND_FACTOR_KEYS read it; every other key ignores it.
+    def turn_on!(company, key, actor:, expected_id:, checks: {}, catch_up_from: nil, session_claims: nil)
       transition(company, key, actor, expected_id, currently_on: false) do
         parent = PARENTS[key]
         if parent && switches_for(company, parent).open.lock("FOR SHARE").first.nil?
@@ -135,8 +151,13 @@ module ModuleSwitch
         raise Invalid, "PTO handoff requires an effective payroll PTO setting" if key == "hr.pto_handoff"
 
         now = Time.current
+        recorded = recorded_checks(company, key, checks)
+        catch_up = catch_up_date(catch_up_from, now)
+        # After every other check, so the admin isn't asked to verify for a
+        # change that would be refused anyway.
+        require_second_factor!(key, session_claims)
         activation = CompanyModuleSwitch.create!(company: company, key: key, turned_on_at: now, turned_on_by: actor,
-          checks: recorded_checks(company, key, checks), catch_up_from: catch_up_date(catch_up_from, now))
+          checks: recorded, catch_up_from: catch_up)
         audit!(activation, actor, "turned_on", { checks: activation.checks, catch_up_from: activation.catch_up_from })
         activation
       end
@@ -208,6 +229,16 @@ module ModuleSwitch
 
         yield latest
       end
+    end
+
+    # A Clerk impersonation token ("act") carries the impersonator's session,
+    # not the actor's own second factor, so it never passes.
+    def require_second_factor!(key, session_claims)
+      return unless SECOND_FACTOR_KEYS.include?(key)
+      return if session_claims.is_a?(Hash) && !session_claims.key?("act") &&
+        MfaPolicy.recently_verified_second_factor?(session_claims)
+
+      raise StepUpRequired, "Confirm it's you with your second sign-in step to turn on #{LABELS.fetch(key)}."
     end
 
     def recorded_checks(company, key, values)

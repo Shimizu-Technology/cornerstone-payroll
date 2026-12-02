@@ -18,6 +18,13 @@ import { EmployeeClassificationTransitionDialog } from '@/components/employees/E
 import { EmployeeStatusTransitionDialog } from '@/components/employees/EmployeeStatusTransitionDialog';
 import { EmployeeWorkProfilePanel } from '@/components/employees/EmployeeWorkProfilePanel';
 import { EmployeeNotesPanel } from '@/components/employees/EmployeeNotesPanel';
+import { StaffPaperW4Section } from '@/components/employees/StaffPaperW4Section';
+import {
+  initialStaffPaperW4Value,
+  parseStrictNonNegativeCurrency,
+  type StaffPaperW4Value,
+} from '@/services/w4-paper-entry';
+import type { W4TimingResponse } from '@/services/w4-paper-entry';
 import { canonicalSsn, importedProfileAllowsBlank, validateHireDate, withDocumentReadiness } from '@/lib/employee-profile';
 import { useSelectedCompanyCapability } from '@/hooks/useSelectedCompanyCapability';
 import { canWriteClientEmployeeProfile, canWriteCompany, companyReadOnlyMessage } from '@/lib/company-write-access';
@@ -296,6 +303,9 @@ export function EmployeeForm() {
   const [w4ChangeReason, setW4ChangeReason] = useState('');
   const [payChangeTiming, setPayChangeTiming] = useState<PayChangeEffectiveDateValue>(emptyPayChangeEffectiveDate);
   const [w4ElectionReceived, setW4ElectionReceived] = useState(false);
+  const [staffPaperW4, setStaffPaperW4] = useState<StaffPaperW4Value>(() => initialStaffPaperW4Value());
+  const [staffPaperW4Timing, setStaffPaperW4Timing] = useState<W4TimingResponse | null>(null);
+  const w4DigitalEnabled = !isClient && (activeCompany?.w4_digital_enabled === true || loadedEmployee?.w4_digital_enabled === true);
   const w4DatePrefilled = useRef(false);
   const [employeeStatus, setEmployeeStatus] = useState<string>('active');
   // Bringing back a terminated worker is a rehire, which stays with client configuration.
@@ -424,6 +434,8 @@ export function EmployeeForm() {
       setInitialEmploymentType(employee.employment_type);
       setW4ChangeReason('');
       setW4ElectionReceived(false);
+      setStaffPaperW4(initialStaffPaperW4Value(employee.w4_editions));
+      setStaffPaperW4Timing(null);
       w4DatePrefilled.current = false;
       setW4CurrencyDrafts({
         additional_withholding: toCurrencyDraft(nextForm.additional_withholding),
@@ -523,6 +535,10 @@ export function EmployeeForm() {
       w4_step4a_other_income: toCurrencyDraft(initialFormData.w4_step4a_other_income),
       w4_step4b_deductions: toCurrencyDraft(initialFormData.w4_step4b_deductions),
     });
+    setW4ChangeReason('');
+    setW4ElectionReceived(false);
+    setStaffPaperW4(initialStaffPaperW4Value());
+    setStaffPaperW4Timing(null);
     setEmployeeStatus('active');
     setTerminationDate(null);
     setErrors({});
@@ -829,10 +845,11 @@ export function EmployeeForm() {
   }
   const payBasisChanged = Object.keys(basisEdits).length > 0;
   const readinessGatedEdit = Boolean(verifyItemId) && loadedEmployee?.readiness_gate_enforced === true;
+  const paperEntryActive = w4DigitalEnabled && form.employment_type !== 'contractor' && staffPaperW4.active;
   const leavingPayRateBlank = readinessGatedEdit && savedPayRate === 0 && formPayRate === 0
     && !payBasisChanged && (!supportsMultipleHourlyRates || scalarOnly);
   const leavingWithholdingBlank = readinessGatedEdit && !loadedEmployee?.w4_effective_on && !form.w4_effective_on
-    && !w4HasChanged && !w4ElectionReceived;
+    && !w4HasChanged && !w4ElectionReceived && !paperEntryActive;
   const payHasChanged = Boolean(compensationHistory && (payBasisChanged || scalarPayChanged || wageRateEdits.length));
   const clientPayChanged = clientManaged && isEditing && (payBasisChanged || scalarPayChanged || wageRateEdits.length > 0);
   const payChangeDates = payHasChanged ? compensationHistory?.effective_dates
@@ -1030,27 +1047,76 @@ export function EmployeeForm() {
       newErrors.retirement_rate = ['Combined retirement contributions cannot exceed 100%'];
     }
     const w4EffectiveDate = clientManaged ? clientW4Date : form.w4_effective_on;
-    if (form.employment_type !== 'contractor' && !w4EffectiveDate && !allowsUnverifiedBlank('withholding_election')) {
-      newErrors.w4_effective_on = ['Enter the date this W-4 became effective'];
-    }
-    if (w4DateOrderEnforced && (!clientManaged || w4ElectionReceived) && w4EffectiveDate && form.w4_signed_on && w4EffectiveDate < form.w4_signed_on) {
-      newErrors.w4_effective_on = ['Set the effective date on or after the date the W-4 was signed.'];
+    if (w4DigitalEnabled && form.employment_type !== 'contractor') {
+      if (!isEditing && !staffPaperW4.active && !allowsUnverifiedBlank('withholding_election')) {
+        newErrors.w4_effective_on = ['Record the new hire’s signed paper Form W-4 before saving, or enable incomplete employee entry to defer it.'];
+      }
+      if (staffPaperW4.active) {
+        const guamToday = guamBusinessDate();
+        if (!staffPaperW4.w4_signed_on) {
+          newErrors.w4_signed_on = ['Enter the date the employee signed the paper W-4'];
+        } else if (staffPaperW4.w4_signed_on > guamToday) {
+          newErrors.w4_signed_on = ["Signed date can't be after today"];
+        }
+        if (!staffPaperW4.received_on) {
+          newErrors.received_on = ['Enter the date the employer received the paper W-4'];
+        } else if (staffPaperW4.received_on > guamToday) {
+          newErrors.received_on = ["Date received can't be after today"];
+        } else if (staffPaperW4.w4_signed_on && staffPaperW4.received_on < staffPaperW4.w4_signed_on) {
+          newErrors.received_on = ["Date received can't be before the date the W-4 was signed"];
+        }
+        if (!staffPaperW4.w4_original_holder) {
+          newErrors.w4_original_holder = ['Choose where the signed paper original is kept'];
+        }
+        if (!staffPaperW4.w4_original_location.trim()) {
+          newErrors.w4_original_location = ['Enter where the signed paper original is kept'];
+        }
+        if (!staffPaperW4.withholding_exempt) {
+          const moneyFields: Array<['w4_dependent_credit' | 'w4_step4a_other_income' | 'w4_step4b_deductions' | 'additional_withholding', string]> = [
+            ['w4_dependent_credit', staffPaperW4.w4_dependent_credit],
+            ['w4_step4a_other_income', staffPaperW4.w4_step4a_other_income],
+            ['w4_step4b_deductions', staffPaperW4.w4_step4b_deductions],
+            ['additional_withholding', staffPaperW4.additional_withholding],
+          ];
+          for (const [field, rawAmount] of moneyFields) {
+            if (parseStrictNonNegativeCurrency(rawAmount) === null) {
+              newErrors[field] = ['Enter a valid non-negative dollar amount (for example 2,200.00)'];
+            }
+          }
+        }
+        if (staffPaperW4Timing?.conflict) {
+          newErrors.w4_effective_on = [staffPaperW4Timing.conflict.message];
+        } else if (!staffPaperW4.w4_effective_on) {
+          newErrors.w4_effective_on = ['Choose an eligible payroll effective date'];
+        }
+        const hasExistingW4 = Boolean(loadedEmployee?.current_w4_election || loadedEmployee?.w4_elections?.length);
+        if (((isEditing && hasExistingW4) || staffPaperW4.w4_corrects_election_id) && !staffPaperW4.w4_change_reason.trim()) {
+          newErrors.w4_change_reason = ['Explain why this W-4 election is changing'];
+        }
+      }
+    } else {
+      if (form.employment_type !== 'contractor' && !w4EffectiveDate && !allowsUnverifiedBlank('withholding_election')) {
+        newErrors.w4_effective_on = ['Enter the date this W-4 became effective'];
+      }
+      if (w4DateOrderEnforced && (!clientManaged || w4ElectionReceived) && w4EffectiveDate && form.w4_signed_on && w4EffectiveDate < form.w4_signed_on) {
+        newErrors.w4_effective_on = ['Set the effective date on or after the date the W-4 was signed.'];
+      }
+      if (isEditing && !isClient && form.employment_type !== 'contractor' && (w4HasChanged || w4ElectionReceived) && !w4ChangeReason.trim()) {
+        newErrors.w4_change_reason = ['Explain why this W-4 election is changing'];
+      }
+      if (!clientManaged && loadedEmployee?.current_w4_election?.source === 'default_withholding' && w4HasChanged && !w4ElectionReceived) newErrors.w4_election_received = ['Confirm that the employee withholding election was received before replacing the approved default.'];
+      const w4EvidenceMissing = !form.w4_signed_on && !form.w4_source_reference?.trim();
+      if (clientManaged && form.employment_type !== 'contractor' && w4ElectionReceived && w4EvidenceMissing) {
+        newErrors.w4_signed_on = ['Enter the signed date or provide a reference to the signed form.'];
+      }
+      if (!clientManaged && w4ElectionReceived && (!w4EffectiveDate || w4EvidenceMissing)) {
+        newErrors.w4_election_received = ['Enter the received election effective date and its signed date or source reference.'];
+      }
     }
     if (payChangeDates) {
       Object.assign(newErrors, payChangeEffectiveDateErrors(payChangeTiming, payChangeDates, {
         basisChanged: payBasisChanged, canCorrect: canCorrectPay, requireReason: !isClient,
       }));
-    }
-    if (isEditing && !isClient && form.employment_type !== 'contractor' && (w4HasChanged || w4ElectionReceived) && !w4ChangeReason.trim()) {
-      newErrors.w4_change_reason = ['Explain why this W-4 election is changing'];
-    }
-    if (!clientManaged && loadedEmployee?.current_w4_election?.source === 'default_withholding' && w4HasChanged && !w4ElectionReceived) newErrors.w4_election_received = ['Confirm that the employee withholding election was received before replacing the approved default.'];
-    const w4EvidenceMissing = !form.w4_signed_on && !form.w4_source_reference?.trim();
-    if (clientManaged && form.employment_type !== 'contractor' && w4ElectionReceived && w4EvidenceMissing) {
-      newErrors.w4_signed_on = ['Enter the signed date or provide a reference to the signed form.'];
-    }
-    if (!clientManaged && w4ElectionReceived && (!w4EffectiveDate || w4EvidenceMissing)) {
-      newErrors.w4_election_received = ['Enter the received election effective date and its signed date or source reference.'];
     }
     const employerPreTaxMatch = form.employer_retirement_match_rate ?? 0;
     const employerRothMatch = form.employer_roth_match_rate ?? 0;
@@ -1144,9 +1210,34 @@ export function EmployeeForm() {
           label: earning.label.trim(),
           amount: roundCurrencyValue(Number(earning.amount) || 0),
         })),
-        w4_election_received: w4ElectionReceived || undefined,
-        w4_change_reason: (w4HasChanged || w4ElectionReceived) ? w4ChangeReason.trim() : undefined,
-        w4_source_reference: form.w4_source_reference?.trim() || null,
+        ...(w4DigitalEnabled && form.employment_type !== 'contractor'
+          ? staffPaperW4.active
+            ? {
+                w4_paper_entry: true,
+                received_on: staffPaperW4.received_on,
+                w4_signed_on: staffPaperW4.w4_signed_on,
+                w4_form_version: staffPaperW4.w4_form_version,
+                withholding_exempt: staffPaperW4.withholding_exempt,
+                exempt_tax_year: staffPaperW4.withholding_exempt ? (staffPaperW4.exempt_tax_year ?? staffPaperW4.w4_form_version) : null,
+                nonresident_alien: staffPaperW4.nonresident_alien,
+                filing_status: staffPaperW4.withholding_exempt ? ('single' as FilingStatus) : staffPaperW4.filing_status,
+                w4_step2_multiple_jobs: staffPaperW4.withholding_exempt ? false : staffPaperW4.w4_step2_multiple_jobs,
+                w4_dependent_credit: staffPaperW4.withholding_exempt ? 0 : (parseStrictNonNegativeCurrency(staffPaperW4.w4_dependent_credit) ?? 0),
+                w4_step4a_other_income: staffPaperW4.withholding_exempt ? 0 : (parseStrictNonNegativeCurrency(staffPaperW4.w4_step4a_other_income) ?? 0),
+                w4_step4b_deductions: staffPaperW4.withholding_exempt ? 0 : (parseStrictNonNegativeCurrency(staffPaperW4.w4_step4b_deductions) ?? 0),
+                additional_withholding: staffPaperW4.withholding_exempt ? 0 : (parseStrictNonNegativeCurrency(staffPaperW4.additional_withholding) ?? 0),
+                w4_original_holder: staffPaperW4.w4_original_holder || undefined,
+                w4_original_location: staffPaperW4.w4_original_location.trim(),
+                w4_effective_on: staffPaperW4.w4_effective_on,
+                w4_change_reason: staffPaperW4.w4_change_reason.trim() || undefined,
+                w4_corrects_election_id: staffPaperW4.w4_corrects_election_id ?? undefined,
+              }
+            : {}
+          : {
+              w4_election_received: w4ElectionReceived || undefined,
+              w4_change_reason: (w4HasChanged || w4ElectionReceived) ? w4ChangeReason.trim() : undefined,
+              w4_source_reference: form.w4_source_reference?.trim() || null,
+            }),
       };
       const employeePayload = clientManaged
         ? clientManagedEmployeePayload({
@@ -1184,6 +1275,8 @@ export function EmployeeForm() {
             w4_effective_on: undefined, w4_signed_on: undefined, w4_source_reference: undefined,
             w4_form_version: undefined, w4_dependent_credit: undefined, w4_step2_multiple_jobs: undefined,
             w4_step4a_other_income: undefined, w4_step4b_deductions: undefined,
+          } : readinessGatedEdit && paperEntryActive ? {
+            allowances: undefined,
           } : {}),
           default_payroll_adjustments: undefined,
           default_custom_earnings: undefined,
@@ -2342,6 +2435,22 @@ export function EmployeeForm() {
               </p>
             </CardHeader>
             <CardContent>
+              {w4DigitalEnabled ? (
+                <StaffPaperW4Section
+                  companyId={companyId}
+                  employeeId={isEditing && id ? parseInt(id, 10) : undefined}
+                  isEditing={isEditing}
+                  hireDate={form.hire_date}
+                  currentW4={currentW4}
+                  elections={loadedEmployee?.w4_elections || []}
+                  editions={loadedEmployee?.w4_editions}
+                  value={staffPaperW4}
+                  onChange={setStaffPaperW4}
+                  onTimingChange={setStaffPaperW4Timing}
+                  errors={errors}
+                />
+              ) : (
+              <>
               {isEditing && currentW4 && (!isClient || clientManaged) && (
                 <div className="mb-5 rounded-2xl border border-primary-100 bg-primary-50/60 p-4">
                   <div className="flex flex-wrap items-start justify-between gap-3">
@@ -2594,6 +2703,8 @@ export function EmployeeForm() {
               )}
 
               </>}
+              </>
+              )}
               {/* Retirement Contributions */}
               <div className="mt-6 pt-4 border-t border-gray-200">
                 <h4 className="text-sm font-semibold text-gray-800 mb-1">Retirement Contributions</h4>

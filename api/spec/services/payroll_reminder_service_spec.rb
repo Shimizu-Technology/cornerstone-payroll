@@ -40,6 +40,8 @@ RSpec.describe PayrollReminderService do
   end
 
   describe ".run_all!" do
+    around { |example| travel_to(Time.utc(2026, 6, 15, 12)) { example.run } }
+
     context "when no configs are enabled" do
       it "does nothing" do
         create(:payroll_reminder_config, company: company, enabled: false)

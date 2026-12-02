@@ -10,7 +10,12 @@ class EmployeeW4SummaryBuilder
     "employee_creation" => "Initial hire entry",
     "legacy_profile" => "Legacy profile",
     "quickbooks_history" => "QuickBooks history",
-    "default_withholding" => "Default withholding"
+    "default_withholding" => "Default withholding",
+    "paper" => "Paper W-4",
+    "employee_esigned" => "Employee e-signed",
+    "agency_lock_in" => "Tax agency lock-in",
+    "agency_release" => "Tax agency release",
+    "system_exempt_lapse" => "Automatic exempt lapse"
   }.freeze
 
   APPROVAL_STATUS_LABELS = {
@@ -21,8 +26,16 @@ class EmployeeW4SummaryBuilder
     "superseded" => "Superseded",
     "staff_recorded" => "Entered by Cornerstone staff",
     "default_withholding" => "Temporary default withholding",
-    "imported" => "Imported historical record"
+    "imported" => "Imported historical record",
+    "employee_esigned" => "E-signed and applied by Cornerstone",
+    "agency_lock_in" => "Tax agency lock-in directive",
+    "agency_release" => "Tax agency release directive",
+    "system_exempt_lapse" => "Automatic lapse (expired exemption)"
   }.freeze
+
+  # Sources that explicitly capture withholding_exempt on the election row and
+  # must never fall back to free-text note scanning.
+  STRUCTURED_EXEMPT_SOURCES = %w[paper employee_esigned agency_lock_in agency_release system_exempt_lapse].freeze
 
   CHANGE_REQUEST_REASON_PATTERN = /\AApproved client employee change request #(\d+)\z/
   EXEMPT_TERM_PATTERN = /\bexempt(?:ion)?\b/i
@@ -219,7 +232,9 @@ class EmployeeW4SummaryBuilder
   def client_owner_label(user, fallback_source: nil)
     if user.present?
       return "You" if user.client?
-      return "Employee (on paper)" if user.portal_employee?
+      if user.portal_employee?
+        return fallback_source.to_s == "employee_esigned" ? "Employee (electronic)" : "Employee (on paper)"
+      end
 
       return "Cornerstone"
     end
@@ -227,7 +242,12 @@ class EmployeeW4SummaryBuilder
     case fallback_source.to_s
     when "client_direct", "client_approved"
       "You"
-    when "staff", "employee_creation", "default_withholding", "legacy_profile", "quickbooks_history"
+    when "employee_esigned"
+      "Employee (electronic)"
+    when "system_exempt_lapse"
+      "System"
+    when "staff", "paper", "employee_creation", "default_withholding", "legacy_profile", "quickbooks_history",
+         "agency_lock_in", "agency_release"
       "Cornerstone"
     end
   end
@@ -551,7 +571,14 @@ class EmployeeW4SummaryBuilder
     explicitly_non_exempt_ids = Set.new
 
     elections.each do |record|
-      next if record.source == "default_withholding"
+      if record.withholding_exempt?
+        exempt_ids.add(record.id)
+        next
+      end
+      if record.source == "default_withholding" || record.source.in?(STRUCTURED_EXEMPT_SOURCES)
+        explicitly_non_exempt_ids.add(record.id)
+        next
+      end
 
       texts = election_note_texts(
         record,
@@ -665,7 +692,12 @@ class EmployeeW4SummaryBuilder
       filing_status: record.filing_status,
       w4_form_version: record.w4_form_version,
       w4_signed_on: record.w4_signed_on&.iso8601,
-      signed_by_label: record.w4_signed_on.present? ? "Employee (on paper)" : nil,
+      received_on: record.received_on&.iso8601,
+      receipt_method: record.receipt_method,
+      withholding_exempt: record.withholding_exempt,
+      exempt_tax_year: record.exempt_tax_year,
+      nonresident_alien: record.nonresident_alien,
+      signed_by_label: signed_by_label_for(record),
       w4_step2_multiple_jobs: record.w4_step2_multiple_jobs,
       w4_dependent_credit: record.w4_dependent_credit.to_f,
       w4_step4a_other_income: record.w4_step4a_other_income.to_f,
@@ -744,6 +776,50 @@ class EmployeeW4SummaryBuilder
         approved_at: nil,
         approval_status: "pending_verification"
       }
+    when "paper"
+      if record.created_by&.client?
+        {
+          entered_by_name: format_actor_name(record.created_by, fallback_source: "client_direct"),
+          approved_by_name: nil,
+          approved_at: nil,
+          approval_status: "pending_verification"
+        }
+      else
+        {
+          entered_by_name: format_actor_name(record.created_by, fallback_source: "paper"),
+          approved_by_name: format_actor_name(record.created_by, fallback_source: "staff"),
+          approved_at: record.created_at.iso8601,
+          approval_status: "staff_recorded"
+        }
+      end
+    when "employee_esigned"
+      {
+        entered_by_name: client_audience? ? "Employee (electronic)" : "Employee (e-signed)",
+        approved_by_name: format_actor_name(record.created_by, fallback_source: "staff"),
+        approved_at: record.created_at.iso8601,
+        approval_status: "employee_esigned"
+      }
+    when "agency_lock_in"
+      {
+        entered_by_name: format_actor_name(record.created_by, fallback_source: "agency_lock_in"),
+        approved_by_name: format_actor_name(record.created_by, fallback_source: "agency_lock_in"),
+        approved_at: record.created_at.iso8601,
+        approval_status: "agency_lock_in"
+      }
+    when "agency_release"
+      {
+        entered_by_name: format_actor_name(record.created_by, fallback_source: "agency_release"),
+        approved_by_name: format_actor_name(record.created_by, fallback_source: "agency_release"),
+        approved_at: record.created_at.iso8601,
+        approval_status: "agency_release"
+      }
+    when "system_exempt_lapse"
+      {
+        entered_by_name: client_audience? ? "System" : "System (exempt lapse)",
+        approved_by_name: nil,
+        approved_at: record.created_at.iso8601,
+        approval_status: "system_exempt_lapse"
+      }
     when "staff", "employee_creation"
       {
         entered_by_name: format_actor_name(record.created_by, fallback_source: record.source),
@@ -768,6 +844,21 @@ class EmployeeW4SummaryBuilder
     end
   end
 
+  def signed_by_label_for(record)
+    return nil if record.w4_signed_on.blank?
+    return "Employee (electronic)" if record.source == "employee_esigned" || record.receipt_method == "employee_esign"
+
+    "Employee (on paper)"
+  end
+
+  def exempt_renewal_due_on(exempt_year)
+    W4FormEdition.for(exempt_year)&.exempt_renewal_deadline || Date.new(exempt_year + 1, 2, 15)
+  end
+
+  def format_notice_date(date)
+    date.strftime("%b %-d, %Y")
+  end
+
   def format_actor_name(user, fallback_source: nil)
     if client_audience?
       client_owner_label(user, fallback_source: fallback_source)
@@ -790,13 +881,17 @@ class EmployeeW4SummaryBuilder
     return true if candidate.effective_on > record.effective_on
     return false if candidate.effective_on < record.effective_on
 
-    [ candidate.created_at, candidate.id ] > [ record.created_at, record.id ]
+    created_cmp = candidate.created_at <=> record.created_at
+    return created_cmp == 1 unless created_cmp.nil? || created_cmp.zero?
+
+    candidate.id > record.id
   end
 
   def build_election_exempt_claim(record, all_elections:, exempt_election_ids:)
     unless exempt_election_ids.include?(record.id)
       return {
         claimed: false,
+        recorded_exempt_flag: false,
         exempt_year: nil,
         renewal_year: nil,
         renewal_due_on: nil,
@@ -805,19 +900,30 @@ class EmployeeW4SummaryBuilder
       }
     end
 
-    exempt_year = election_tax_year(record)
+    exempt_year = record.withholding_exempt? && record.exempt_tax_year.present? ? record.exempt_tax_year : election_tax_year(record)
     renewal_year = exempt_year + 1
-    renewal_due_on = Date.new(renewal_year, 2, 15)
+    renewal_due_on = exempt_renewal_due_on(exempt_year)
+    formatted_due = format_notice_date(renewal_due_on)
 
     renewed_by_later_year = all_elections.any? do |candidate|
-      next false if candidate.source == "default_withholding"
+      next false if candidate.source.in?(%w[default_withholding system_exempt_lapse])
       next false unless later_election?(candidate, record)
+      next false unless candidate.effective_on <= as_of_pay_date &&
+        (candidate.w4_signed_on.nil? || candidate.w4_signed_on <= as_of_pay_date)
 
-      election_tax_year(candidate) >= renewal_year
+      candidate_year = candidate.withholding_exempt? && candidate.exempt_tax_year.present? ? candidate.exempt_tax_year : election_tax_year(candidate)
+      candidate_year >= renewal_year
     end
 
-    cleared_by_same_year_non_exempt = !renewed_by_later_year && all_elections.any? do |candidate|
-      next false if candidate.source == "default_withholding"
+    lapsed_by_system = !renewed_by_later_year && all_elections.any? do |candidate|
+      candidate.source == "system_exempt_lapse" &&
+        later_election?(candidate, record) &&
+        candidate.effective_on > renewal_due_on &&
+        candidate.effective_on <= as_of_pay_date
+    end
+
+    cleared_by_same_year_non_exempt = !renewed_by_later_year && !lapsed_by_system && all_elections.any? do |candidate|
+      next false if candidate.source.in?(%w[default_withholding system_exempt_lapse])
       next false if exempt_election_ids.include?(candidate.id)
       next false unless later_election?(candidate, record)
 
@@ -826,6 +932,8 @@ class EmployeeW4SummaryBuilder
 
     status = if renewed_by_later_year
       "renewed"
+    elsif lapsed_by_system
+      "lapsed"
     elsif cleared_by_same_year_non_exempt
       "superseded"
     elsif as_of_pay_date > renewal_due_on
@@ -837,17 +945,19 @@ class EmployeeW4SummaryBuilder
     notice = case status
     when "renewed"
       "#{exempt_year} exempt election was followed by a #{renewal_year} Form W-4 election."
+    when "lapsed"
+      "#{exempt_year} exempt status lapsed after #{formatted_due}. Withholding defaulted to Single with no adjustments."
     when "superseded"
       "#{exempt_year} exempt election was replaced by a later non-exempt Form W-4 election."
     when "overdue"
-      "#{exempt_year} exempt status expired after Feb 15, #{renewal_year}. Collect a new signed paper Form W-4 (#{renewal_year} exempt renewals stay on paper)."
+      "#{exempt_year} exempt status expired after #{formatted_due}. Collect a new signed paper Form W-4 (#{renewal_year} exempt renewals stay on paper)."
     else
-      holiday_note = renewal_year == 2027 ? " Confirm Feb 15 vs Feb 16 holiday rule with DRT." : ""
-      "#{exempt_year} exempt election requires a new signed paper Form W-4 by Feb 15, #{renewal_year}.#{holiday_note} #{renewal_year} exempt renewals stay on paper."
+      "#{exempt_year} exempt election requires a new signed paper Form W-4 by #{formatted_due}. #{renewal_year} exempt renewals stay on paper."
     end
 
     {
       claimed: true,
+      recorded_exempt_flag: record.withholding_exempt,
       exempt_year: exempt_year,
       renewal_year: renewal_year,
       renewal_due_on: renewal_due_on.iso8601,
@@ -912,6 +1022,7 @@ class EmployeeW4SummaryBuilder
     cleared_by_later_election = elections.any? do |candidate|
       next false if candidate.source == "default_withholding"
       next false if candidate.effective_on <= signal_pay_date
+      next true if candidate.source == "system_exempt_lapse"
 
       election_tax_year(candidate) >= renewal_year ||
         (election_tax_year(candidate) == signal_year && !exempt_election_ids.include?(candidate.id))
@@ -923,15 +1034,16 @@ class EmployeeW4SummaryBuilder
       detected: true,
       year: signal_year,
       renewal_year: renewal_year,
-      renewal_due_on: Date.new(renewal_year, 2, 15).iso8601,
+      renewal_due_on: exempt_renewal_due_on(signal_year).iso8601,
       zero_override: has_zero_override,
       pay_date: signal_pay_date.iso8601
     }
   end
 
   def build_possible_exempt_notice(signal)
+    formatted_due = format_notice_date(Date.iso8601(signal[:renewal_due_on]))
     if client_audience?
-      return "A #{signal[:year]} W-2 paycheck had $0.00 federal income tax withheld. Please confirm against the employee's signed paper Form W-4 whether exempt status was claimed for #{signal[:year]}. If so, collect a new signed paper Form W-4 by Feb 15, #{signal[:renewal_year]} (#{signal[:renewal_year]} exempt renewals stay on paper)."
+      return "A #{signal[:year]} W-2 paycheck had $0.00 federal income tax withheld. Please confirm against the employee's signed paper Form W-4 whether exempt status was claimed for #{signal[:year]}. If so, collect a new signed paper Form W-4 by #{formatted_due} (#{signal[:renewal_year]} exempt renewals stay on paper)."
     end
 
     reason = if signal[:zero_override]
@@ -940,7 +1052,7 @@ class EmployeeW4SummaryBuilder
       "A #{signal[:year]} W-2 paycheck has federal taxable wages with $0.00 federal withholding."
     end
 
-    "Possible exempt, confirm against the signed paper Form W-4. #{reason} If the employee claimed exempt for #{signal[:year]}, collect a new signed paper Form W-4 by Feb 15, #{signal[:renewal_year]} (#{signal[:renewal_year]} exempt renewals stay on paper)."
+    "Possible exempt, confirm against the signed paper Form W-4. #{reason} If the employee claimed exempt for #{signal[:year]}, collect a new signed paper Form W-4 by #{formatted_due} (#{signal[:renewal_year]} exempt renewals stay on paper)."
   end
 
   def standard_2026_step3_amount?(amount)
@@ -962,12 +1074,24 @@ class EmployeeW4SummaryBuilder
       return hints
     end
 
-    if record.w4_signed_on.blank?
+    if record.source == "system_exempt_lapse"
       hints << {
-        code: "missing_signed_date",
-        severity: "warning",
-        message: "Signed date is not recorded. Confirm the signature date on the paper Form W-4."
+        code: "system_exempt_lapse_active",
+        severity: "info",
+        message: "Prior exempt status expired and automatically lapsed to Single with no adjustments."
       }
+      return hints
+    end
+
+    unsigned_source = record.source.in?(EmployeeW4Election::UNSIGNED_SOURCES)
+    if record.w4_signed_on.blank?
+      unless unsigned_source
+        hints << {
+          code: "missing_signed_date",
+          severity: "warning",
+          message: "Signed date is not recorded. Confirm the signature date on the paper Form W-4."
+        }
+      end
     else
       if record.w4_form_version > record.w4_signed_on.year
         december_next_year = record.w4_signed_on.month == 12 && record.w4_form_version == record.w4_signed_on.year + 1
@@ -1006,7 +1130,7 @@ class EmployeeW4SummaryBuilder
       }
     end
 
-    if !client_audience? && record.w4_signed_on.blank? && record.w4_source_reference.blank?
+    if !client_audience? && !unsigned_source && record.w4_signed_on.blank? && record.w4_source_reference.blank?
       hints << {
         code: "missing_source_evidence",
         severity: "warning",
@@ -1065,10 +1189,20 @@ class EmployeeW4SummaryBuilder
         }
       end
 
+      unless record.withholding_exempt?
+        hints << {
+          code: "exempt_paper_verification",
+          severity: "info",
+          message: "This summary flags exempt notes for review and does not change payroll withholding calculation."
+        }
+      end
+    end
+
+    if record.nonresident_alien?
       hints << {
-        code: "exempt_paper_verification",
+        code: "nonresident_alien_manual_withholding",
         severity: "info",
-        message: "This summary flags exempt notes for review and does not change payroll withholding calculation."
+        message: "Nonresident alien status is recorded. Payroll holds approval until Cornerstone enters the Pub 15-T manual withholding override."
       }
     end
 
@@ -1082,7 +1216,9 @@ class EmployeeW4SummaryBuilder
     else
       serialized_elections.find do |item|
         item.dig(:exempt_claim, :claimed) && item.dig(:exempt_claim, :renewal_status).in?(%w[renewal_required overdue])
-      end
+      end || (effective_serialized&.dig(:source) == "system_exempt_lapse" && serialized_elections.find do |item|
+        item.dig(:exempt_claim, :claimed) && item.dig(:exempt_claim, :renewal_status) == "lapsed"
+      end)
     end
 
     if candidate

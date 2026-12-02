@@ -123,7 +123,7 @@ RSpec.describe "Employee W-4 summary API", type: :request do
         expect(data.dig("employee", "ssn_last_four")).to eq("3456")
         expect(data.dig("employee", "ssn_masked")).to eq("***-**-3456")
         expect(data.dig("exempt_renewal", "flagged")).to be(true)
-        expect(data.dig("exempt_renewal", "renewal_due_on")).to eq("2027-02-15")
+        expect(data.dig("exempt_renewal", "renewal_due_on")).to eq("2027-02-16")
       end
 
       get admin_path, params: { pay_date: "06/01/2026" }, headers: headers_for(org_admin)

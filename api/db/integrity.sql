@@ -1812,3 +1812,19 @@ CREATE TRIGGER federal_deposit_second_reviews_append_only BEFORE UPDATE OR DELET
 DROP TRIGGER IF EXISTS federal_deposit_second_reviews_no_truncate ON federal_deposit_schedule_second_reviews;
 CREATE TRIGGER federal_deposit_second_reviews_no_truncate BEFORE TRUNCATE ON federal_deposit_schedule_second_reviews
   FOR EACH STATEMENT EXECUTE FUNCTION reject_federal_deposit_second_review_mutation();
+
+-- 20261202010000_add_w4_election_foundations.rb
+CREATE OR REPLACE FUNCTION prevent_employee_w4_election_mutation() RETURNS trigger
+LANGUAGE plpgsql AS $$
+BEGIN
+  RAISE EXCEPTION 'W-4 election history is append-only' USING ERRCODE = 'check_violation';
+END;
+$$;
+
+DROP TRIGGER IF EXISTS employee_w4_elections_append_only ON employee_w4_elections;
+CREATE TRIGGER employee_w4_elections_append_only BEFORE UPDATE OR DELETE ON employee_w4_elections
+  FOR EACH ROW EXECUTE FUNCTION prevent_employee_w4_election_mutation();
+
+DROP TRIGGER IF EXISTS employee_w4_elections_no_truncate ON employee_w4_elections;
+CREATE TRIGGER employee_w4_elections_no_truncate BEFORE TRUNCATE ON employee_w4_elections
+  FOR EACH STATEMENT EXECUTE FUNCTION prevent_employee_w4_election_mutation();
