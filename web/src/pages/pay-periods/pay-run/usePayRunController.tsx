@@ -56,6 +56,8 @@ export function usePayRunController({
   const [payPeriod, setPayPeriod] = useState<PayPeriod | null>(null);
   const initialPayPeriodRef = useRef(initialPayPeriod);
   const loadRequestIdRef = useRef(0);
+  const comparisonRequestIdRef = useRef(0);
+  const supplementalsRequestIdRef = useRef(0);
   const lastRefreshTokenRef = useRef(refreshToken);
   const loadedPeriodIdRef = useRef<number | null>(null);
   const [payrollItems, setPayrollItems] = useState<PayrollItem[]>([]);
@@ -418,49 +420,70 @@ export function usePayRunController({
   });
 
   const loadComparison = useCallback(async (payPeriodId: number) => {
+    const requestId = ++comparisonRequestIdRef.current;
     setComparisonLoading(true);
     setComparisonError(null);
     try {
       const res = await payPeriodsApi.comparison(payPeriodId);
+      if (comparisonRequestIdRef.current !== requestId) return;
       setComparison(res);
     } catch (err) {
+      if (comparisonRequestIdRef.current !== requestId) return;
       setComparison(null);
       setComparisonError(err instanceof Error ? err.message : 'Failed to load pay period comparison');
     } finally {
-      setComparisonLoading(false);
+      if (comparisonRequestIdRef.current === requestId) {
+        setComparisonLoading(false);
+      }
     }
   }, []);
 
   // Load any linked corrective supplemental periods for a regular,
   // committed period. Refetches whenever a new corrective is issued.
   const loadSupplementals = useCallback(async (payPeriodId: number) => {
+    const requestId = ++supplementalsRequestIdRef.current;
     setSupplementalsLoading(true);
     try {
       const res = await payPeriodsApi.supplementalPayPeriods(payPeriodId);
+      if (supplementalsRequestIdRef.current !== requestId) return;
       setSupplementals(res.supplemental_pay_periods);
     } catch {
+      if (supplementalsRequestIdRef.current !== requestId) return;
       // Non-fatal: hide the section silently
       setSupplementals([]);
     } finally {
-      setSupplementalsLoading(false);
+      if (supplementalsRequestIdRef.current === requestId) {
+        setSupplementalsLoading(false);
+      }
     }
   }, []);
 
   useEffect(() => {
     if (!payPeriod) return;
     if (payPeriod.cycle === 'supplemental' || !['calculated', 'approved', 'committed'].includes(payPeriod.status)) {
+      comparisonRequestIdRef.current += 1;
       setComparison(null);
       setComparisonError(null);
+      setComparisonLoading(false);
       return;
     }
-    loadComparison(payPeriod.id);
+    void loadComparison(payPeriod.id);
+    return () => {
+      comparisonRequestIdRef.current += 1;
+    };
   }, [payPeriod, loadComparison]);
 
   useEffect(() => {
     if (!payPeriod) return;
-    if (payPeriod.cycle === 'supplemental') return; // never loads its own supplementals
-    if (payPeriod.status !== 'committed') return;
-    loadSupplementals(payPeriod.id);
+    // Never loads its own supplementals; an in-flight request was invalidated by the previous cleanup.
+    if (payPeriod.cycle === 'supplemental' || payPeriod.status !== 'committed') {
+      setSupplementalsLoading(false);
+      return;
+    }
+    void loadSupplementals(payPeriod.id);
+    return () => {
+      supplementalsRequestIdRef.current += 1;
+    };
   }, [payPeriod, loadSupplementals]);
 
   // The Checks tab mounts only when opened, but the Results FIT-deposit
