@@ -13,6 +13,8 @@ const apiMocks = vi.hoisted(() => ({
   employeesList: vi.fn(),
   liabilities: vi.fn(),
   payrollFieldInputs: vi.fn(),
+  comparison: vi.fn(),
+  supplementalPayPeriods: vi.fn(),
   nonEmployeeChecksList: vi.fn(),
 }));
 
@@ -26,6 +28,9 @@ vi.mock('@/services/api', async (importOriginal) => {
       runPayroll: apiMocks.runPayroll,
       liabilities: apiMocks.liabilities,
       payrollFieldInputs: apiMocks.payrollFieldInputs,
+      comparison: (...args: unknown[]) => apiMocks.comparison(...args) ?? Promise.resolve(null),
+      supplementalPayPeriods: (...args: unknown[]) =>
+        apiMocks.supplementalPayPeriods(...args) ?? Promise.resolve({ supplemental_pay_periods: [] }),
     },
     employeesApi: {
       ...actual.employeesApi,
