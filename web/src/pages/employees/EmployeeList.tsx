@@ -2,10 +2,10 @@ import { EmployeeOrganizationPanel } from '@/components/employees/EmployeeOrgani
 import { useFeedbackState, ActionFeedback } from '@/components/ui/action-feedback';
 import { useState, useEffect, useLayoutEffect, useCallback, useMemo, useRef } from 'react';
 import { useLocation, useNavigate, useSearchParams } from 'react-router';
-import { 
-  Plus, 
-  Search, 
-  ChevronLeft, 
+import {
+  Plus,
+  Search,
+  ChevronLeft,
   ChevronRight,
   ChevronDown,
   ArrowUp,
@@ -13,7 +13,8 @@ import {
   ArrowUpDown,
   Users,
   Mail,
-  Upload
+  Upload,
+  FileCheck2
 } from 'lucide-react';
 import { Header } from '@/components/layout/Header';
 import { Button } from '@/components/ui/button';
@@ -42,7 +43,7 @@ import { EmployeeReadinessBadge } from './EmployeeReadinessCard';
 import { useAuth } from '@/contexts/AuthContext';
 import { canWriteClientEmployeeProfile, canWriteCompany } from '@/lib/company-write-access';
 import { useCompany } from '@/contexts/CompanyContext';
-import { currentAppPath, employeeContactDetailsPath, employeePath, newEmployeePath } from '@/lib/routes';
+import { currentAppPath, employeeContactDetailsPath, employeePath, newEmployeePath, w4ExemptRenewalsPath } from '@/lib/routes';
 import { EmployeeIntakeSettingsPanel } from '@/components/employees/EmployeeIntakeSettingsPanel';
 import { EmployeeBulkImportModal } from '@/components/employees/EmployeeBulkImportModal';
 import { employeePaymentDelivery, paymentMethodMissing } from '@/lib/employee-payment-delivery';
@@ -65,7 +66,7 @@ export function EmployeeList() {
   const location = useLocation();
   const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
-  const { user, isClient, isClientViewer } = useAuth();
+  const { user, isClient, isClientViewer, hasCapability } = useAuth();
   const { activeCompanyId, activeCompany } = useCompany();
   const readOnlyWorkspace = !canWriteCompany(activeCompany);
   const companyId = activeCompanyId ?? user?.company_id ?? DEV_COMPANY_ID;
@@ -343,6 +344,12 @@ export function EmployeeList() {
                 </Badge>
               )}
             </Button>
+            {!isClient && hasCapability?.('payroll_operations') && activeCompany?.w4_digital_enabled === true && (
+              <Button variant="outline" onClick={() => navigate(w4ExemptRenewalsPath(companyId))}>
+                <FileCheck2 className="w-4 h-4 mr-2" />
+                Exempt W-4 Renewals
+              </Button>
+            )}
             {canAddEmployee && !isClient && (
               <Button variant="outline" onClick={() => setShowBulkImport(true)}>
                 <Upload className="w-4 h-4 mr-2" />

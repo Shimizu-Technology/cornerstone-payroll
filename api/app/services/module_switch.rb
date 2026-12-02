@@ -48,7 +48,7 @@ module ModuleSwitch
 
   # Keys whose behaviour ships in a later update. They can be turned on, and
   # the status shows this note until the behaviour arrives.
-  NOTES = { "hr.w4_digital" => "Arrives with paper W-4 entry. Until then, turning this on changes nothing." }.freeze
+  NOTES = {}.freeze
 
   CHECKS = {
     "hr.checklists.client_view" => { "staff_script" => "Staff checklist walkthrough passed for this client" },

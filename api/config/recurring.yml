@@ -83,6 +83,13 @@ production:
     queue: default
     schedule: "5 0 * * * Pacific/Guam"
 
+  # Lapses expired W-4 exempt elections the day after each edition's renewal
+  # deadline for companies with hr.w4_digital enabled (digital W-4 plan, §4.6).
+  lapse_expired_w4_exemptions:
+    class: LapseExpiredW4ExemptionsJob
+    queue: default
+    schedule: "15 0 * * * Pacific/Guam"
+
   # Activates due future-dated Client-managed employee lifecycle profiles at
   # Guam midnight and hourly as a backstop after rechecking preflight checks.
   activate_scheduled_lifecycle_modes:

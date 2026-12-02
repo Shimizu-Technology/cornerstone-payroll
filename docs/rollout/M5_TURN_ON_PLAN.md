@@ -22,9 +22,9 @@ None of the M5 HR or remittance switches change the employee mobile app. Employe
 
 ## Switch Status Summary
 
-Nine switches are ready to pilot per client. Six switches exist in the switch store for upcoming releases and must stay **Off**.
+Ten switches are ready to pilot per client (Digital W-4 requires Clerk Pro and admin second-factor enrollment in production). Five switches exist in the switch store for upcoming releases and must stay **Off**.
 
-### Ready to Pilot Now (9 Switches)
+### Ready to Pilot Now (10 Switches)
 
 | Switch key | Label in **Modules** | Parent required | Audience when on |
 |---|---|---|---|
@@ -35,15 +35,15 @@ Nine switches are ready to pilot per client. Six switches exist in the switch st
 | `hr.policies` | **Policies** | `hr.checklists` | Staff; clients if `hr.checklists.client_view` is also on |
 | `hr.credentials` | **Credentials** | `hr.checklists` | Staff; clients if `hr.checklists.client_view` is also on |
 | `hr.w4_summary` | **Paper W-4 summary** | None (staff); requires `hr.checklists.client_view` for clients | Staff; clients if `hr.checklists.client_view` is also on |
+| `hr.w4_digital` | **Digital W-4** | `hr.w4_summary` | Cornerstone payroll staff only (paper W-4 entry, exempt & NRA flags, renewal list, and daily exempt lapse job; admin second-factor step-up required) |
 | `payroll.remittance_estimates` | **Remittance estimates** | None | Cornerstone payroll staff only |
 | `payroll.remittance_recording` | **Remittance recording** | None | Cornerstone payroll staff only |
 
-### Reserved for Upcoming Releases — Leave Off (6 Switches)
+### Reserved for Upcoming Releases — Leave Off (5 Switches)
 
 | Switch key | Label in **Modules** | Parent | Why it stays Off |
 |---|---|---|---|
 | `hr.final_pay_proof` | **Final-pay proof** | `hr.checklists` | Final-pay proof workflow has not shipped yet. Also requires counsel confirmation on the Guam discharge-pay rule. |
-| `hr.w4_digital` | **Digital W-4** | `hr.w4_summary` | Nothing behind it until paper W-4 entry (W4-2b) ships. Turning it on needs the admin's own second factor verified within 10 minutes, never a first factor, so it can't be turned on in production until Clerk Pro, MFA runbook steps 1–3 and the admin's enrollment are in place (`docs/plans/DIGITAL_W4_PLAN_2026-12.md` §7). |
 | `hr.pto_handoff` | **PTO handoff** | None | Server-blocked until an effective payroll PTO setting ships. |
 | `payroll.remittance_tax_dates` | **Tax deposit dates** | `payroll.remittance_estimates` | Reserved for the upcoming tax deposit due-date slice (R4) after DRT holiday rules are confirmed. |
 | `payroll.remittance_client_view` | **Client remittance view** | `payroll.remittance_recording` | Reserved for the future client-facing remittance view (requires at least one full pay period on `payroll.remittance_recording` first). |
@@ -126,9 +126,21 @@ Nine switches are ready to pilot per client. Six switches exist in the switch st
   - Staff see the read-only **Paper W-4 summary** card on every W-2 employee's **Pay setup** tab immediately.
   - Clients see it only if **both** `hr.w4_summary` and `hr.checklists.client_view` are **On**—with internal staff notes, source references, staff names, and staff-only documents stripped.
   - Employees see nothing in the employee app.
-- **How to turn off safely:** Click **Turn off** with a reason. The confirmation explicitly notes: *"Turning this off hides the W-4 summary. Saved W-4 elections stay unchanged. Nothing is deleted."*
+- **How to turn off safely:** Click **Turn off** with a reason. The confirmation explicitly notes: *"Turning this off hides the W-4 summary. Saved W-4 elections stay unchanged. Nothing is deleted."* Turning off `hr.w4_summary` also closes `hr.w4_digital`.
 
-### 8. `payroll.remittance_estimates` — Remittance estimates (R1)
+### 8. `hr.w4_digital` — Digital W-4 (staff paper entry, exempt & lapse)
+- **Prerequisites before turn-on:**
+  - `hr.w4_summary` is **On**.
+  - Clerk Pro, MFA runbook steps 1–3, and the administrator's own second-factor enrollment are in place (`docs/plans/DIGITAL_W4_PLAN_2026-12.md` §7). Turning `hr.w4_digital` on requires a fresh second factor verified within 10 minutes, with no first-factor fallback.
+  - Cornerstone staff have completed the paper W-4, exempt flag, and renewal-list walkthrough on the demo company.
+- **Readiness checks required in UI:** `Staff paper W-4 and exempt walkthrough passed for this client`.
+- **Who decides:** Cornerstone principal / org admin.
+- **What clients and employees see:**
+  - Strictly staff-only in W4-2b: enables structured staff paper W-4 entry (date received, form edition year, exempt flag with tax year, nonresident alien flag, original storage location, and pay-date timing choices from `W4Timing`), the staff **Exempt W-4 Renewals** list, and the daily 00:15 Guam-time exempt lapse job.
+  - Client managers' W-4 entry stays unchanged until W4-3. Employees see nothing in the employee app until `employee_portal.features.w4_requests` unlocks in W4-6.
+- **How to turn off safely:** Click **Turn off** with a reason. Staff W-4 entry reverts to the standard form and the renewal list hides. Saved W-4 elections stay intact, and the daily exempt lapse job continues to lapse any already-recorded exempt claims after their deadline so payroll is never stranded.
+
+### 9. `payroll.remittance_estimates` — Remittance estimates (R1)
 - **Prerequisites before turn-on:**
   - Confirm a pay schedule with an **automatic payday** under Settings → **Pay Schedule** (`Days after period ends` or existing legacy semimonthly schedule). Manual-pay-date or unconfirmed schedules are blocked by the server.
   - Confirm whether any non-tax deduction recipient in the last 90 days (e.g., 401(k) custodian, health/dental carrier) has an earlier contract or plan remittance deadline than Guam 22 GCA § 3217(b) (wage-due date + 5 calendar days).
@@ -142,7 +154,7 @@ Nine switches are ready to pilot per client. Six switches exist in the switch st
 - **What clients and employees see:** Nothing. Strictly staff-only inside **Checks & Payments** → **Payroll liability center** → **Due-date estimates**.
 - **How to turn off safely:** Click **Turn off** with a reason. Hides the **Due-date estimates** panel immediately and closes any open child switches (`payroll.remittance_tax_dates`, `payroll.remittance_queue`). Existing Liability Center balances and typed due dates are untouched.
 
-### 9. `payroll.remittance_recording` — Remittance recording (R2)
+### 10. `payroll.remittance_recording` — Remittance recording (R2)
 - **Prerequisites before turn-on:**
   - Confirm with the client who pays each liability recipient (**Cornerstone**, **Client**, or **Other payer**) for taxes, 401(k), insurance, child support, and garnishments.
   - Agree on how Cornerstone receives payment confirmation numbers or receipts when the client pays a recipient directly.
@@ -173,7 +185,7 @@ Start on the demo company first (see [M4_ACCEPTANCE_SCRIPT.md](M4_ACCEPTANCE_SCR
 Restaurant clients typically have higher turnover, food-handler health certificates, tip-pool/handbook sign-offs, and frequent rehires. Roll out in four short waves:
 
 1. **Wave 1 — Staff-only foundation (before or during Cycle 1):**
-   - Turn on `hr.w4_summary` (zero setup friction; immediately helps verify W-4s and spot 2026 exempt claims needing Feb 15, 2027 renewal).
+   - Turn on `hr.w4_summary` (zero setup friction; immediately helps verify W-4s and spot 2026 exempt claims needing Feb 16, 2027 renewal).
    - Turn on `hr.checklists` and save **Offboarding settings** (keys, uniform/apron, POS card/badge, and support-order notice owner).
    - Pre-configure credential types (such as `DPHSS Ordinary Health Certificate`, `DPHSS Temporary Health Certificate`, `Food Safety Manager`) while `hr.credentials` is still off, then turn on `hr.credentials` and load current staff certificates.
 2. **Wave 2 — Paper compliance & policies (Cycle 2, still staff-only):**

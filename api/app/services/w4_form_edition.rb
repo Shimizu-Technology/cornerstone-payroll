@@ -24,6 +24,9 @@ class W4FormEdition
       page_count: 5,
       source_url: "https://www.irs.gov/pub/irs-pdf/fw4.pdf"
     )
+    # TODO: Register the 2027 Form W-4 edition only after the IRS publishes the
+    # final 2027 Form W-4 (never draft forms) with its verified renewal deadline,
+    # Step 3 child amount, page count, and source URL citation.
   }.freeze
 
   def self.for(year)

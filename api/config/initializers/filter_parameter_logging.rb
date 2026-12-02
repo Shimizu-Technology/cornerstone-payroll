@@ -52,6 +52,7 @@ SENSITIVE_EXACT_PARAM_NAMES = %w[
   line7_adj_fractions_cents line10_total_taxes_after_adj line12_total_after_credits
   starting_balance opening_balance loan_amount wages ytd_gross ytd_net
   tax_amount allowances w4_dependent_credit w4_step4a_other_income w4_step4b_deductions
+  w4_original_location w4_change_reason w4_source_reference
   retirement_rate roth_retirement_rate employer_retirement_match_rate employer_roth_match_rate
   traditional_rate traditional_amount roth_rate roth_amount eligible_compensation
   employer_match_rate employer_match_deferral_cap_rate employer_match_period_cap

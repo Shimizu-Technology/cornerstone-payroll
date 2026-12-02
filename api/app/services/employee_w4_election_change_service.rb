@@ -3,7 +3,7 @@
 class EmployeeW4ElectionChangeService
   class Error < StandardError; end
 
-  def initialize(employee:, attributes:, actor:, source:, reason:, election_received: false)
+  def initialize(employee:, attributes:, actor:, source:, reason:, election_received: false, force_append: false)
     @employee = employee
     given = attributes.to_h.symbolize_keys
     @attributes = given.slice(*EmployeeW4Election::PROFILE_ATTRIBUTES, *EmployeeW4Election::ELECTION_ONLY_ATTRIBUTES)
@@ -11,6 +11,7 @@ class EmployeeW4ElectionChangeService
     @receipt_evidence = given.slice(*EmployeeW4Election::EVIDENCE_ATTRIBUTES)
     @attributes[:w4_source_reference] = @attributes[:w4_source_reference].to_s.strip.presence if @attributes.key?(:w4_source_reference)
     @election_received = ActiveModel::Type::Boolean.new.cast(election_received)
+    @force_append = ActiveModel::Type::Boolean.new.cast(force_append)
     @actor = actor
     @source = source
     @reason = reason.to_s.strip
@@ -30,7 +31,7 @@ class EmployeeW4ElectionChangeService
     prior = employee.employee_w4_elections.recent_first.first
     changed = changed_from?(prior, values)
     replacing_default = prior&.source == "default_withholding" && source != "default_withholding"
-    return prior unless changed || (replacing_default && election_received)
+    return prior unless @force_append || changed || (replacing_default && election_received)
 
     validate_default_replacement!(prior: prior, values: values)
 
@@ -119,8 +120,15 @@ class EmployeeW4ElectionChangeService
     baseline_election = applicable_default || prior
     baseline = baseline_election&.profile_attributes ||
       EmployeeW4Election::PROFILE_ATTRIBUTES.index_with { |attribute| employee.public_send(attribute) }
-    election_only = baseline_election&.election_only_attributes ||
-      { withholding_exempt: false, exempt_tax_year: nil, nonresident_alien: false }
+    # A new employee-furnished W-4 replaces the whole form: its exempt and
+    # nonresident-alien values come from the new form (default false/nil) and
+    # are never carried forward from the prior election.
+    default_election_only = { withholding_exempt: false, exempt_tax_year: nil, nonresident_alien: false }
+    election_only = if source.in?(EmployeeW4Election::SIGNED_FORM_SOURCES)
+      default_election_only
+    else
+      baseline_election&.election_only_attributes || default_election_only
+    end
     profile = baseline.merge(election_only).merge(attributes)
     if profile[:w4_effective_on].blank? && employee.employee_w4_elections.none?
       profile[:w4_effective_on] = employee.hire_date || Date.current

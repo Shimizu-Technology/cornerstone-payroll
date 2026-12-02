@@ -290,7 +290,7 @@ RSpec.describe EmployeeW4SummaryBuilder do
     expect(client_by_id.fetch(direct_election.id).keys).not_to include(:reason, :w4_source_reference, :created_by_id)
   end
 
-  it "flags 2026 exempt elections for Feb 15, 2027 paper renewal, marks overdue after Feb 15, and clears when renewed" do
+  it "flags 2026 exempt elections for Feb 16, 2027 paper renewal, marks overdue after Feb 16, and clears when renewed" do
     exempt_2026 = employee.employee_w4_elections.create!(
       company: company,
       effective_on: Date.new(2026, 1, 15),
@@ -303,23 +303,23 @@ RSpec.describe EmployeeW4SummaryBuilder do
       created_by: staff_user
     )
 
-    due_summary = described_class.new(employee: employee, as_of_pay_date: Date.new(2027, 2, 15)).call
+    due_summary = described_class.new(employee: employee, as_of_pay_date: Date.new(2027, 2, 16)).call
     expect(due_summary[:exempt_renewal]).to include(
       flagged: true,
       election_id: exempt_2026.id,
       exempt_year: 2026,
       renewal_year: 2027,
-      renewal_due_on: "2027-02-15",
+      renewal_due_on: "2027-02-16",
       status: "renewal_required",
       paper_only: true
     )
     expect(due_summary[:completeness_hints].pluck(:code)).to include("exempt_renewal_required")
 
-    overdue_summary = described_class.new(employee: employee, as_of_pay_date: Date.new(2027, 2, 16)).call
+    overdue_summary = described_class.new(employee: employee, as_of_pay_date: Date.new(2027, 2, 17)).call
     expect(overdue_summary[:exempt_renewal]).to include(
       flagged: true,
       status: "overdue",
-      renewal_due_on: "2027-02-15"
+      renewal_due_on: "2027-02-16"
     )
     expect(overdue_summary[:completeness_hints].pluck(:code)).to include("exempt_renewal_overdue")
 
@@ -480,7 +480,7 @@ RSpec.describe EmployeeW4SummaryBuilder do
       status: "possible_exempt",
       exempt_year: 2026,
       renewal_year: 2027,
-      renewal_due_on: "2027-02-15"
+      renewal_due_on: "2027-02-16"
     )
     expect(signal_summary.dig(:exempt_renewal, :notice)).to include("Possible exempt, confirm")
     expect(signal_summary[:completeness_hints].pluck(:code)).to include("possible_exempt_confirm")
@@ -1323,5 +1323,209 @@ RSpec.describe EmployeeW4SummaryBuilder do
     expect { described_class.parse_pay_date("2026-02-30") }.to raise_error(described_class::InvalidPayDateError)
     expect { described_class.parse_pay_date("06/15/2026") }.to raise_error(described_class::InvalidPayDateError)
     expect(described_class.parse_pay_date("")).to be_nil
+  end
+
+  it "uses the real exempt flag, W4FormEdition deadlines, and labels for the new W-4 sources" do
+    paper_exempt = employee.employee_w4_elections.create!(
+      company: company,
+      effective_on: Date.new(2026, 2, 1),
+      filing_status: "single",
+      w4_form_version: 2026,
+      w4_signed_on: Date.new(2026, 1, 20),
+      received_on: Date.new(2026, 1, 22),
+      receipt_method: "paper",
+      withholding_exempt: true,
+      exempt_tax_year: 2026,
+      w4_source_reference: "Client office: Binder 3",
+      source: "paper",
+      reason: "Annual update",
+      created_by: staff_user
+    )
+
+    before_lapse = described_class.new(employee: employee, as_of_pay_date: Date.new(2027, 2, 16), audience: :staff).call
+    expect(before_lapse[:exempt_renewal]).to include(
+      flagged: true,
+      election_id: paper_exempt.id,
+      exempt_year: 2026,
+      renewal_year: 2027,
+      renewal_due_on: "2027-02-16",
+      status: "renewal_required"
+    )
+    expect(before_lapse.dig(:effective_election, :withholding_exempt)).to be(true)
+    expect(before_lapse.dig(:effective_election, :exempt_claim, :recorded_exempt_flag)).to be(true)
+    expect(before_lapse.dig(:effective_election, :source_label)).to eq("Paper W-4")
+    expect(before_lapse.dig(:effective_election, :received_on)).to eq("2026-01-22")
+    expect(before_lapse[:completeness_hints].pluck(:code)).not_to include("exempt_paper_verification")
+
+    lapse = employee.employee_w4_elections.create!(
+      company: company,
+      effective_on: Date.new(2027, 2, 17),
+      filing_status: "single",
+      w4_form_version: 2026,
+      receipt_method: "system",
+      source: "system_exempt_lapse",
+      reason: "Automatic exempt lapse after deadline"
+    )
+    esigned = employee.employee_w4_elections.create!(
+      company: company,
+      effective_on: Date.new(2027, 3, 1),
+      filing_status: "single",
+      w4_form_version: 2026,
+      w4_signed_on: Date.new(2027, 2, 25),
+      received_on: Date.new(2027, 2, 25),
+      receipt_method: "employee_esign",
+      nonresident_alien: true,
+      source: "employee_esigned",
+      reason: "Employee e-signed W-4",
+      created_by: staff_user
+    )
+    lock_in = employee.employee_w4_elections.create!(
+      company: company,
+      effective_on: Date.new(2027, 4, 1),
+      filing_status: "single",
+      w4_form_version: 2026,
+      receipt_method: "agency_letter",
+      source: "agency_lock_in",
+      reason: "DRT lock-in letter",
+      created_by: staff_user
+    )
+    release = employee.employee_w4_elections.create!(
+      company: company,
+      effective_on: Date.new(2027, 5, 1),
+      filing_status: "single",
+      w4_form_version: 2026,
+      receipt_method: "agency_letter",
+      source: "agency_release",
+      reason: "DRT release letter",
+      created_by: staff_user
+    )
+
+    staff_summary = described_class.new(employee: employee, as_of_pay_date: Date.new(2027, 5, 15), audience: :staff).call
+    staff_by_id = staff_summary[:elections].index_by { |row| row[:id] }
+
+    expect(staff_by_id.fetch(paper_exempt.id).dig(:exempt_claim, :renewal_status)).to eq("renewed")
+    expect(staff_by_id.fetch(lapse.id)).to include(
+      source_label: "Automatic exempt lapse",
+      approval_status: "system_exempt_lapse",
+      approval_status_label: "Automatic lapse (expired exemption)"
+    )
+    expect(staff_by_id.fetch(lapse.id).dig(:exempt_claim, :claimed)).to be(false)
+    expect(staff_by_id.fetch(lapse.id)[:completeness_hints].pluck(:code)).to include("system_exempt_lapse_active")
+    expect(staff_by_id.fetch(lapse.id)[:completeness_hints].pluck(:code)).not_to include("missing_signed_date", "missing_source_evidence")
+
+    expect(staff_by_id.fetch(esigned.id)).to include(
+      source_label: "Employee e-signed",
+      signed_by_label: "Employee (electronic)",
+      approval_status: "employee_esigned",
+      approval_status_label: "E-signed and applied by Cornerstone",
+      nonresident_alien: true
+    )
+    expect(staff_by_id.fetch(esigned.id)[:completeness_hints].pluck(:code)).to include("nonresident_alien_manual_withholding")
+
+    expect(staff_by_id.fetch(lock_in.id)).to include(
+      source_label: "Tax agency lock-in",
+      approval_status: "agency_lock_in",
+      approval_status_label: "Tax agency lock-in directive"
+    )
+    expect(staff_by_id.fetch(release.id)).to include(
+      source_label: "Tax agency release",
+      approval_status: "agency_release",
+      approval_status_label: "Tax agency release directive"
+    )
+
+    client_summary = described_class.new(employee: employee, as_of_pay_date: Date.new(2027, 5, 15), audience: :client).call
+    client_by_id = client_summary[:elections].index_by { |row| row[:id] }
+    expect(client_by_id.fetch(paper_exempt.id)[:entered_by_name]).to eq("Cornerstone")
+    expect(client_by_id.fetch(lapse.id)[:entered_by_name]).to eq("System")
+    expect(client_by_id.fetch(esigned.id)[:entered_by_name]).to eq("Employee (electronic)")
+    expect(client_by_id.fetch(lock_in.id)[:entered_by_name]).to eq("Cornerstone")
+    expect(client_by_id.fetch(release.id)[:entered_by_name]).to eq("Cornerstone")
+  end
+
+  it "keeps an exempt claim in renewal_required on Feb 16 and marks it lapsed once as_of_pay_date reaches Feb 17" do
+    exempt = employee.employee_w4_elections.create!(
+      company: company,
+      effective_on: Date.new(2026, 2, 1),
+      filing_status: "single",
+      w4_form_version: 2026,
+      w4_signed_on: Date.new(2026, 1, 20),
+      received_on: Date.new(2026, 1, 22),
+      receipt_method: "paper",
+      withholding_exempt: true,
+      exempt_tax_year: 2026,
+      w4_source_reference: "Client office: Binder 3",
+      source: "paper",
+      reason: "2026 exempt W-4",
+      created_by: staff_user
+    )
+    employee.employee_w4_elections.create!(
+      company: company,
+      effective_on: Date.new(2027, 2, 17),
+      filing_status: "single",
+      w4_form_version: 2026,
+      receipt_method: "system",
+      source: "system_exempt_lapse",
+      reason: "Automatic exempt lapse after deadline"
+    )
+
+    on_deadline = described_class.new(employee: employee, as_of_pay_date: Date.new(2027, 2, 16), audience: :staff).call
+    on_deadline_exempt = on_deadline[:elections].find { |row| row[:id] == exempt.id }
+    expect(on_deadline_exempt.dig(:exempt_claim, :renewal_status)).to eq("renewal_required")
+    expect(on_deadline.dig(:exempt_renewal, :status)).to eq("renewal_required")
+
+    after_deadline = described_class.new(employee: employee, as_of_pay_date: Date.new(2027, 2, 17), audience: :staff).call
+    after_deadline_exempt = after_deadline[:elections].find { |row| row[:id] == exempt.id }
+    expect(after_deadline_exempt.dig(:exempt_claim, :renewal_status)).to eq("lapsed")
+    expect(after_deadline.dig(:exempt_renewal, :status)).to eq("lapsed")
+  end
+
+  it "keeps the Feb 17 lapse visible until a future Mar 1 replacement takes effect" do
+    exempt = employee.employee_w4_elections.create!(
+      company: company,
+      effective_on: Date.new(2026, 2, 1),
+      filing_status: "single",
+      w4_form_version: 2026,
+      w4_signed_on: Date.new(2026, 1, 20),
+      received_on: Date.new(2026, 1, 22),
+      receipt_method: "paper",
+      withholding_exempt: true,
+      exempt_tax_year: 2026,
+      w4_source_reference: "Client office: Binder 4",
+      source: "paper",
+      reason: "2026 exempt W-4",
+      created_by: staff_user
+    )
+    employee.employee_w4_elections.create!(
+      company: company,
+      effective_on: Date.new(2027, 2, 17),
+      filing_status: "single",
+      w4_form_version: 2026,
+      receipt_method: "system",
+      source: "system_exempt_lapse",
+      reason: "Automatic exempt lapse after deadline"
+    )
+    employee.employee_w4_elections.create!(
+      company: company,
+      effective_on: Date.new(2027, 3, 1),
+      filing_status: "married",
+      w4_form_version: 2026,
+      w4_signed_on: Date.new(2027, 2, 20),
+      received_on: Date.new(2027, 2, 21),
+      receipt_method: "paper",
+      w4_source_reference: "Client office: Binder 5",
+      source: "paper",
+      reason: "Post-lapse 2027 replacement W-4",
+      created_by: staff_user
+    )
+
+    on_lapse = described_class.new(employee: employee, as_of_pay_date: Date.new(2027, 2, 17), audience: :staff).call
+    on_lapse_exempt = on_lapse[:elections].find { |row| row[:id] == exempt.id }
+    expect(on_lapse_exempt.dig(:exempt_claim, :renewal_status)).to eq("lapsed")
+    expect(on_lapse.dig(:exempt_renewal, :status)).to eq("lapsed")
+
+    on_replacement = described_class.new(employee: employee, as_of_pay_date: Date.new(2027, 3, 1), audience: :staff).call
+    on_replacement_exempt = on_replacement[:elections].find { |row| row[:id] == exempt.id }
+    expect(on_replacement_exempt.dig(:exempt_claim, :renewal_status)).to eq("renewed")
+    expect(on_replacement.dig(:exempt_renewal, :status)).to eq("none")
   end
 end

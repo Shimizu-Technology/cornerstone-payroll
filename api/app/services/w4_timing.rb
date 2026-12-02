@@ -50,10 +50,20 @@ class W4Timing
     due
   end
 
-  attr_reader :employee, :received_on, :signed_on, :form_year, :due_on, :today
+  attr_reader :employee, :received_on, :signed_on, :form_year, :due_on, :today, :min_effective_on, :max_effective_on
 
   # first_w4 defaults to "no election other than default withholding yet".
-  def initialize(employee:, received_on:, signed_on: nil, form_year: nil, first_w4: nil, exempt_deadline: nil, today: PayrollBusinessClock.today)
+  def initialize(
+    employee:,
+    received_on:,
+    signed_on: nil,
+    form_year: nil,
+    first_w4: nil,
+    exempt_deadline: nil,
+    min_effective_on: nil,
+    max_effective_on: nil,
+    today: PayrollBusinessClock.today
+  )
     @employee = employee
     @received_on = received_on.to_date
     @signed_on = (signed_on || received_on).to_date
@@ -61,6 +71,8 @@ class W4Timing
 
     @form_year = form_year&.to_i
     @first_w4 = first_w4.nil? ? employee.employee_w4_elections.where.not(source: "default_withholding").none? : first_w4
+    @min_effective_on = min_effective_on&.to_date
+    @max_effective_on = max_effective_on&.to_date
     @today = today.to_date
     @due_on = self.class.due_on(received_on: @received_on, first_w4: @first_w4, form_year: @form_year, exempt_deadline: exempt_deadline)
   end
@@ -113,13 +125,13 @@ class W4Timing
     return fixed_effective_on if fixed_effective_on?
 
     previous = pay_date && runs.map(&:pay_date).select { |date| date < pay_date }.max
-    [ signed_on, received_on, previous&.next_day ].compact.max
+    [ signed_on, received_on, min_effective_on, previous&.next_day ].compact.max
   end
 
   # The one effective date of a first W-4 or a next-year edition.
   # Both floors apply to a new hire's first W-4 on next year's edition.
   def fixed_effective_on
-    floors = [ signed_on, received_on, latest_closed_pay_date&.next_day ]
+    floors = [ signed_on, received_on, min_effective_on, latest_closed_pay_date&.next_day ]
     floors << employee.hire_date if first_w4?
     floors << Date.new(form_year, 1, 1) if next_year_edition?
     floors.compact.max
@@ -166,6 +178,10 @@ class W4Timing
   def effective_on_error(date)
     if date < [ signed_on, received_on ].max
       "A W-4 can't take effect before the employer received it"
+    elsif min_effective_on && date < min_effective_on
+      "This correction can't take effect before the original election governed on #{min_effective_on.iso8601}"
+    elsif max_effective_on && date > max_effective_on
+      "This correction can't take effect on or after the replacement W-4 starting #{max_effective_on.next_day.iso8601}"
     elsif next_year_edition? && date < Date.new(form_year, 1, 1)
       "A W-4 can't take effect before January 1 of its form year"
     elsif (closed = latest_closed_pay_date) && date <= closed
@@ -228,14 +244,18 @@ class W4Timing
 
   def candidate_targets
     if fixed_effective_on?
-      first = pay_dates.find { |target| target.pay_date >= fixed_effective_on }
+      first = pay_dates.find do |target|
+        target.pay_date >= fixed_effective_on && (max_effective_on.nil? || target.pay_date <= max_effective_on)
+      end
       return [ first ? first.with(effective_on: fixed_effective_on) : next_created_target(fixed_effective_on) ]
     end
 
     closed = latest_closed_pay_date
-    limit = apply_by&.pay_date
+    limit = [ apply_by&.pay_date, max_effective_on ].compact.min
     choices = pay_dates.select do |target|
-      (closed.nil? || target.pay_date > closed) && (limit.nil? || target.pay_date <= limit)
+      (closed.nil? || target.pay_date > closed) &&
+        (min_effective_on.nil? || target.pay_date >= min_effective_on) &&
+        (limit.nil? || target.pay_date <= limit)
     end
     return choices if predictable? || choices.any?(&:all_open_drafts?)
 
@@ -265,9 +285,10 @@ class W4Timing
         entry = catalog.next_scheduled_entry(on_or_after: reference)
         unless entry&.pay_date
           gap_start = reference
-          manual = CompanyPaySchedule.for_date(company.id, gap_start).present?
+          schedule = CompanyPaySchedule.for_date(company.id, gap_start)
+          unpredictable = schedule.present? && (entry.present? || !predictable_schedule?(schedule))
           reference = company.company_pay_schedules.where("effective_on > ?", reference).minimum(:effective_on)
-          if manual && (reference || horizon) + CompanyPaySchedule::MAX_PAY_DATE_OFFSET_DAYS >= received_on
+          if unpredictable && (reference || horizon) + CompanyPaySchedule::MAX_PAY_DATE_OFFSET_DAYS >= received_on
             gap_from = [ gap_start, received_on ].max
             break
           end
@@ -297,12 +318,17 @@ class W4Timing
   # Section 4.5: with no saved run left to target, "the next payroll you
   # create", effective the day after the latest saved pay date.
   def replacement_fallback_effective_on
-    latest_saved = runs.reject(&:predicted?).map(&:pay_date).max
-    [ signed_on, received_on, latest_saved&.next_day ].compact.max
+    latest_saved = runs.reject(&:predicted?).map(&:pay_date)
+      .select { |date| max_effective_on.nil? || date <= max_effective_on }.max
+    [ signed_on, received_on, min_effective_on, latest_saved&.next_day ].compact.max
   end
 
   def next_created_target(effective_on)
     Target.new(pay_date: nil, runs: [], effective_on: effective_on)
+  end
+
+  def predictable_schedule?(schedule)
+    catalog.derivable?(schedule) && !schedule.manual_dates?
   end
 
   def business_day?(date)

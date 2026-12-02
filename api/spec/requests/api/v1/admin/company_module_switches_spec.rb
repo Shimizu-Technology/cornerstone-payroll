@@ -267,7 +267,7 @@ RSpec.describe "Staff module switches", type: :request do
 
     before { ModuleSwitch.turn_on!(company, "hr.w4_summary", actor: admin, expected_id: nil) }
 
-    it "lists the switch under the paper W-4 summary with its note, check and step-up flag" do
+    it "lists the switch under the paper W-4 summary with its check and step-up flag" do
       get path, headers: token_headers
 
       expect(response).to have_http_status(:ok), response.body
@@ -275,7 +275,7 @@ RSpec.describe "Staff module switches", type: :request do
         "label" => "Digital W-4", "on" => false, "parent_label" => "Paper W-4 summary", "parent_on" => true,
         "required_checks" => { "staff_script" => "Staff paper W-4 and exempt walkthrough passed for this client" },
         "activation_blocker" => nil, "second_factor_required" => true,
-        "note" => "Arrives with paper W-4 entry. Until then, turning this on changes nothing."
+        "note" => nil
       )
       other = response.parsed_body.fetch("modules").find { |item| item.fetch("key") == "hr.w4_summary" }
       expect(other).to include("note" => nil, "second_factor_required" => false)

@@ -396,6 +396,14 @@ export interface Employee {
   current_w4_election?: EmployeeW4Election | null;
   upcoming_w4_election?: EmployeeW4Election | null;
   w4_elections?: EmployeeW4Election[];
+  w4_digital_enabled?: boolean;
+  w4_editions?: Array<{
+    year: number;
+    available_on: string;
+    exempt_renewal_deadline: string;
+    step3_child_amount: number;
+    source_url: string;
+  }>;
   compensation_history?: EmployeeCompensationHistory;
   compensation_effective_dates?: PayChangeEffectiveDates;
   current_retirement_election?: EmployeeRetirementElection | null;
@@ -488,7 +496,19 @@ export interface EmployeeDeliveryConsentsSummary {
   company_counts?: Partial<Record<EmployeeDeliveryConsentItem['kind'], EmployeeDeliveryAnswerCounts>>;
 }
 
-export type EmployeeW4ElectionSource = 'client_direct' | 'default_withholding' | 'staff' | 'client_approved' | 'employee_creation' | 'legacy_profile' | 'quickbooks_history';
+export type EmployeeW4ElectionSource =
+  | 'client_direct'
+  | 'default_withholding'
+  | 'staff'
+  | 'client_approved'
+  | 'employee_creation'
+  | 'legacy_profile'
+  | 'quickbooks_history'
+  | 'paper'
+  | 'employee_esigned'
+  | 'agency_lock_in'
+  | 'agency_release'
+  | 'system_exempt_lapse';
 
 export interface EmployeeW4Election {
   id: number;
@@ -505,6 +525,11 @@ export interface EmployeeW4Election {
   w4_form_version: number;
   w4_signed_on?: string | null;
   w4_source_reference?: string | null;
+  received_on?: string | null;
+  receipt_method?: string | null;
+  withholding_exempt?: boolean;
+  exempt_tax_year?: number | null;
+  nonresident_alien?: boolean;
   source: EmployeeW4ElectionSource;
   reason?: string;
   created_by_name?: string | null;
@@ -764,6 +789,14 @@ export interface EmployeeFormData {
   w4_source_reference?: string | null;
   w4_effective_on?: string | null;
   w4_change_reason?: string;
+  w4_paper_entry?: boolean;
+  received_on?: string | null;
+  withholding_exempt?: boolean;
+  exempt_tax_year?: number | null;
+  nonresident_alien?: boolean;
+  w4_original_holder?: string;
+  w4_original_location?: string;
+  w4_corrects_election_id?: number | null;
   // Pay changes (M3-4): when they take effect, why, and whether they knowingly
   // correct history for payroll that is already approved or committed.
   compensation_effective_on?: string;
