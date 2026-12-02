@@ -4,6 +4,7 @@ require "rails_helper"
 
 RSpec.describe "Api::V1::Admin::PayPeriods", type: :request do
   before { ensure_verified_test_tax_years(2024, 2025, 2026) }
+  let(:anchor_date) { Date.new(2026, 6, 15) }
   let!(:organization) { create(:organization, name: "Pay Period Firm") }
   let!(:company) { Company.create!(name: "Test Company", organization: organization) }
   let!(:department) { Department.create!(name: "Engineering", company: company) }
@@ -34,15 +35,15 @@ RSpec.describe "Api::V1::Admin::PayPeriods", type: :request do
       state: "GU",
       zip: "96910",
       status: "active",
-      hire_date: Date.today - 1.year
+      hire_date: anchor_date - 1.year
     )
   end
   let!(:pay_period) do
     PayPeriod.create!(
       company: company,
-      start_date: Date.today - 14.days,
-      end_date: Date.today,
-      pay_date: Date.today + 3.days,
+      start_date: anchor_date - 14.days,
+      end_date: anchor_date,
+      pay_date: anchor_date + 3.days,
       status: "draft"
     )
   end
@@ -98,7 +99,7 @@ RSpec.describe "Api::V1::Admin::PayPeriods", type: :request do
     it "rejects a starting number from an accountant without changing the company" do
       admin_user.update!(role: "accountant")
       original = company.next_check_number
-      post "/api/v1/admin/pay_periods", params: { pay_period: { start_date: Date.today, end_date: Date.today + 14, pay_date: Date.today + 17, starting_check_number: "1250" } }
+      post "/api/v1/admin/pay_periods", params: { pay_period: { start_date: anchor_date, end_date: anchor_date + 14, pay_date: anchor_date + 17, starting_check_number: "1250" } }
       expect(response).to have_http_status(:unprocessable_entity)
       expect(company.reload.next_check_number).to eq(original)
       expect(response.parsed_body["error"]).to include("access required")
@@ -187,7 +188,7 @@ RSpec.describe "Api::V1::Admin::PayPeriods", type: :request do
     end
 
     it "filters by status" do
-      PayPeriod.create!(company: company, start_date: Date.today - 28.days, end_date: Date.today - 14.days, pay_date: Date.today - 11.days, status: "committed")
+      PayPeriod.create!(company: company, start_date: anchor_date - 28.days, end_date: anchor_date - 14.days, pay_date: anchor_date - 11.days, status: "committed")
 
       get "/api/v1/admin/pay_periods", params: { status: "draft" }
 
@@ -577,9 +578,9 @@ RSpec.describe "Api::V1::Admin::PayPeriods", type: :request do
     it "creates a new pay period" do
       params = {
         pay_period: {
-          start_date: Date.today,
-          end_date: Date.today + 14.days,
-          pay_date: Date.today + 17.days
+          start_date: anchor_date,
+          end_date: anchor_date + 14.days,
+          pay_date: anchor_date + 17.days
         }
       }
 
@@ -604,16 +605,16 @@ RSpec.describe "Api::V1::Admin::PayPeriods", type: :request do
         company: company,
         source_company: source_company,
         historical_import_batch: batch,
-        effective_on: Date.current,
+        effective_on: anchor_date,
         plan_digest: "d" * 64,
         status: "setup_applied"
       )
 
       post "/api/v1/admin/pay_periods", params: {
         pay_period: {
-          start_date: Date.current,
-          end_date: Date.current + 14.days,
-          pay_date: Date.current + 17.days
+          start_date: anchor_date,
+          end_date: anchor_date + 14.days,
+          pay_date: anchor_date + 17.days
         }
       }
 
@@ -629,7 +630,7 @@ RSpec.describe "Api::V1::Admin::PayPeriods", type: :request do
         company: company,
         source_company: source_company,
         historical_import_batch: batch,
-        effective_on: Date.current,
+        effective_on: anchor_date,
         plan_digest: "d" * 64,
         status: "setup_applied"
       )
@@ -637,9 +638,9 @@ RSpec.describe "Api::V1::Admin::PayPeriods", type: :request do
 
       post "/api/v1/admin/pay_periods", params: {
         pay_period: {
-          start_date: Date.current,
-          end_date: Date.current + 14.days,
-          pay_date: Date.current + 17.days,
+          start_date: anchor_date,
+          end_date: anchor_date + 14.days,
+          pay_date: anchor_date + 17.days,
           starting_check_number: "9900"
         }
       }
@@ -652,9 +653,9 @@ RSpec.describe "Api::V1::Admin::PayPeriods", type: :request do
     it "defaults a non-regular run to no base salary" do
       post "/api/v1/admin/pay_periods", params: {
         pay_period: {
-          start_date: Date.today,
-          end_date: Date.today + 14.days,
-          pay_date: Date.today + 17.days,
+          start_date: anchor_date,
+          end_date: anchor_date + 14.days,
+          pay_date: anchor_date + 17.days,
           run_purpose: "bonus"
         }
       }
@@ -670,9 +671,9 @@ RSpec.describe "Api::V1::Admin::PayPeriods", type: :request do
     it "allows an operator to explicitly include recurring setup on a special run" do
       post "/api/v1/admin/pay_periods", params: {
         pay_period: {
-          start_date: Date.today,
-          end_date: Date.today + 14.days,
-          pay_date: Date.today + 17.days,
+          start_date: anchor_date,
+          end_date: anchor_date + 14.days,
+          pay_date: anchor_date + 17.days,
           run_purpose: "bonus",
           includes_recurring_items: true
         }
@@ -689,9 +690,9 @@ RSpec.describe "Api::V1::Admin::PayPeriods", type: :request do
     it "rejects base salary on an off-cycle tips run" do
       post "/api/v1/admin/pay_periods", params: {
         pay_period: {
-          start_date: Date.today,
-          end_date: Date.today + 14.days,
-          pay_date: Date.today + 17.days,
+          start_date: anchor_date,
+          end_date: anchor_date + 14.days,
+          pay_date: anchor_date + 17.days,
           run_purpose: "off_cycle_tips",
           includes_base_salary: true
         }
@@ -718,9 +719,9 @@ RSpec.describe "Api::V1::Admin::PayPeriods", type: :request do
 
       post "/api/v1/admin/pay_periods", params: {
         pay_period: {
-          start_date: Date.today,
-          end_date: Date.today + 14.days,
-          pay_date: Date.today + 17.days,
+          start_date: anchor_date,
+          end_date: anchor_date + 14.days,
+          pay_date: anchor_date + 17.days,
           starting_check_number: "1250"
         }
       }
@@ -735,9 +736,9 @@ RSpec.describe "Api::V1::Admin::PayPeriods", type: :request do
       expect {
         post "/api/v1/admin/pay_periods", params: {
           pay_period: {
-            start_date: Date.today,
-            end_date: Date.today + 14.days,
-            pay_date: Date.today + 17.days,
+            start_date: anchor_date,
+            end_date: anchor_date + 14.days,
+            pay_date: anchor_date + 17.days,
             starting_check_number: "999"
           }
         }
@@ -754,9 +755,9 @@ RSpec.describe "Api::V1::Admin::PayPeriods", type: :request do
       expect {
         post "/api/v1/admin/pay_periods", params: {
           pay_period: {
-            start_date: Date.today,
-            end_date: Date.today + 14.days,
-            pay_date: Date.today + 17.days,
+            start_date: anchor_date,
+            end_date: anchor_date + 14.days,
+            pay_date: anchor_date + 17.days,
             starting_check_number: "999"
           }
         }
@@ -774,9 +775,9 @@ RSpec.describe "Api::V1::Admin::PayPeriods", type: :request do
 
       post "/api/v1/admin/pay_periods", params: {
         pay_period: {
-          start_date: Date.today,
-          end_date: Date.today + 14.days,
-          pay_date: Date.today + 17.days,
+          start_date: anchor_date,
+          end_date: anchor_date + 14.days,
+          pay_date: anchor_date + 17.days,
           starting_check_number: "1250"
         }
       }
@@ -788,9 +789,9 @@ RSpec.describe "Api::V1::Admin::PayPeriods", type: :request do
     it "returns errors for invalid data" do
       params = {
         pay_period: {
-          start_date: Date.today,
-          end_date: Date.today - 1.day, # End before start
-          pay_date: Date.today + 17.days
+          start_date: anchor_date,
+          end_date: anchor_date - 1.day, # End before start
+          pay_date: anchor_date + 17.days
         }
       }
 
@@ -1240,9 +1241,9 @@ RSpec.describe "Api::V1::Admin::PayPeriods", type: :request do
     it "deletes a draft correction-run pay period and clears source superseded link" do
       source = PayPeriod.create!(
         company: company,
-        start_date: Date.today - 28.days,
-        end_date: Date.today - 14.days,
-        pay_date: Date.today - 11.days,
+        start_date: anchor_date - 28.days,
+        end_date: anchor_date - 14.days,
+        pay_date: anchor_date - 11.days,
         status: "committed",
         correction_status: "voided"
       )
@@ -1275,9 +1276,9 @@ RSpec.describe "Api::V1::Admin::PayPeriods", type: :request do
     it "blocks deleting non-draft correction runs" do
       source = PayPeriod.create!(
         company: company,
-        start_date: Date.today - 28.days,
-        end_date: Date.today - 14.days,
-        pay_date: Date.today - 11.days,
+        start_date: anchor_date - 28.days,
+        end_date: anchor_date - 14.days,
+        pay_date: anchor_date - 11.days,
         status: "committed",
         correction_status: "voided"
       )
@@ -1296,9 +1297,9 @@ RSpec.describe "Api::V1::Admin::PayPeriods", type: :request do
     it "returns 422 for orphaned draft correction run delete" do
       source = PayPeriod.create!(
         company: company,
-        start_date: Date.today - 28.days,
-        end_date: Date.today - 14.days,
-        pay_date: Date.today - 11.days,
+        start_date: anchor_date - 28.days,
+        end_date: anchor_date - 14.days,
+        pay_date: anchor_date - 11.days,
         status: "committed",
         correction_status: "voided"
       )
@@ -1406,7 +1407,7 @@ RSpec.describe "Api::V1::Admin::PayPeriods", type: :request do
     before do
       # Create tax tables for calculations (use find_or_create to avoid uniqueness conflicts)
       TaxTable.find_or_create_by!(
-        tax_year: Date.today.year,
+        tax_year: pay_period.pay_date.year,
         filing_status: "single",
         pay_frequency: "biweekly"
       ) do |t|
@@ -1487,7 +1488,7 @@ RSpec.describe "Api::V1::Admin::PayPeriods", type: :request do
       deduction_type = DeductionType.create!(company: company, name: "Employee Loan", category: "post_tax", sub_category: "loan", active: true)
       EmployeeDeduction.create!(employee: employee, deduction_type: deduction_type, amount: 50.0, is_percentage: false, active: true)
       EmployeeLoan.create!(employee: employee, company: company, deduction_type: deduction_type, name: "Tool Advance",
-        original_amount: 200.0, current_balance: 200.0, payment_amount: 50.0, status: "active")
+        original_amount: 200.0, current_balance: 200.0, payment_amount: 50.0, balance_as_of: pay_period.start_date, status: "active")
       PayrollItem.create!(pay_period: pay_period, employee: employee, company: company, employment_type: "hourly",
         pay_rate: 15.00, hours_worked: 80)
 
@@ -2095,7 +2096,7 @@ RSpec.describe "Api::V1::Admin::PayPeriods", type: :request do
         pay_rate: 175.00,
         pay_frequency: "biweekly",
         status: "active",
-        hire_date: Date.today - 1.year,
+        hire_date: anchor_date - 1.year,
         ssn_encrypted: "123-45-6789",
         address_line1: "123 Marine Corps Dr",
         city: "Hagatna",
@@ -2127,16 +2128,16 @@ RSpec.describe "Api::V1::Admin::PayPeriods", type: :request do
 
     it "stores YTD values as of the pay date and excludes later committed payroll" do
       pay_period.update!(
-        start_date: Date.new(Date.today.year, 1, 1),
-        end_date: Date.new(Date.today.year, 1, 14),
-        pay_date: Date.new(Date.today.year, 1, 17)
+        start_date: Date.new(2026, 1, 1),
+        end_date: Date.new(2026, 1, 14),
+        pay_date: Date.new(2026, 1, 17)
       )
 
       later_period = PayPeriod.create!(
         company: company,
-        start_date: Date.new(Date.today.year, 2, 1),
-        end_date: Date.new(Date.today.year, 2, 14),
-        pay_date: Date.new(Date.today.year, 2, 17),
+        start_date: Date.new(2026, 2, 1),
+        end_date: Date.new(2026, 2, 14),
+        pay_date: Date.new(2026, 2, 17),
         status: "committed",
         committed_at: Time.current
       )
@@ -2309,11 +2310,11 @@ RSpec.describe "Api::V1::Admin::PayPeriods", type: :request do
         company: other_company, first_name: "Rowan", last_name: "Elsewhere", employment_type: "hourly",
         ssn_encrypted: "900-70-0011", pay_rate: 15, pay_frequency: "biweekly", filing_status: "single",
         address_line1: "9 Other Way", city: "Hagatna", state: "GU", zip: "96910", status: "active",
-        hire_date: Date.today - 1.week, document_readiness_required: true
+        hire_date: anchor_date - 1.week, document_readiness_required: true
       )
       create(:employee_document_requirement, company: other_company, employee: other_employee)
-      other_period = PayPeriod.create!(company: other_company, start_date: Date.today - 14.days, end_date: Date.today,
-        pay_date: Date.today + 3.days, status: "calculated")
+      other_period = PayPeriod.create!(company: other_company, start_date: anchor_date - 14.days, end_date: anchor_date,
+        pay_date: anchor_date + 3.days, status: "calculated")
       create(:payroll_item, pay_period: other_period, company: other_company, employee: other_employee, gross_pay: 100, net_pay: 90)
       pay_period.update!(status: "calculated")
       create(:payroll_item, pay_period: pay_period, company: company, employee: employee, gross_pay: 100, net_pay: 90)
@@ -2775,9 +2776,9 @@ RSpec.describe "Api::V1::Admin::PayPeriods", type: :request do
     it "returns 422 when correction-commit audit validation fails" do
       source = PayPeriod.create!(
         company: company,
-        start_date: Date.today - 28.days,
-        end_date: Date.today - 14.days,
-        pay_date: Date.today - 11.days,
+        start_date: anchor_date - 28.days,
+        end_date: anchor_date - 14.days,
+        pay_date: anchor_date - 11.days,
         status: "committed",
         correction_status: "voided"
       )
@@ -2836,6 +2837,7 @@ RSpec.describe "Api::V1::Admin::PayPeriods", type: :request do
         original_amount: 200.0,
         current_balance: 200.0,
         payment_amount: 50.0,
+        balance_as_of: pay_period.start_date,
         status: "active"
       )
 

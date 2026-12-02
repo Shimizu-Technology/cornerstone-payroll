@@ -56,7 +56,8 @@ RSpec.describe TimeTrackingSource do
     assignment = create(:company_assignment, user: actor, company: company)
     receipt = AireVerifiedHistoryRolloutReceipt.create!(attrs.merge(approved_by: User.find(actor.id)))
     expect(receipt).to be_persisted
-    assignment.update!(expires_at: 1.minute.ago)
+    db_now = ApplicationRecord.connection.select_value("SELECT CURRENT_TIMESTAMP")
+    assignment.update!(expires_at: [ 1.minute.ago, db_now - 1.minute ].min)
     expect { ApplicationRecord.transaction(requires_new: true) {
       AireVerifiedHistoryRolloutReceipt.insert_all!([ raw.merge("manifest_sha256" => "b" * 64, "accepted_manifest_sha256" => "b" * 64) ])
     } }.to raise_error(ActiveRecord::StatementInvalid, /owner approval/)
