@@ -1,4 +1,5 @@
 import api from '@/services/api';
+import { sendPayrollApprovalRequest } from '@/services/payroll-approval-api';
 
 interface ModuleChange {
   id: number;
@@ -19,6 +20,10 @@ export interface CompanyModule {
   parent_on: boolean;
   required_checks: Record<string, string>;
   activation_blocker: string | null;
+  /** Shown for a key whose behaviour arrives in a later update. */
+  note?: string | null;
+  /** Turning it on needs the admin's fresh second factor (useStepUpRequest). */
+  second_factor_required?: boolean;
   remittance_readiness?: {
     schedule_id: number | null;
     schedule_frequency: string | null;
@@ -39,7 +44,7 @@ export interface ModuleSwitchStatus {
   modules: CompanyModule[];
 }
 
-type Transition = {
+export type Transition = {
   key: string;
   expected_id: number | null;
 } & ({ on: true; checks: Record<string, string | number | null | Record<string, string>>; catch_up_from: string | null } | { on: false; reason: string });
@@ -53,4 +58,7 @@ export const moduleSwitchesApi = {
     api.get<{ employees: number; sources: number }>(path(companyId), { catch_up_from: from, key }, { companyId, signal }),
   update: (companyId: number, transition: Transition) =>
     api.patch<ModuleSwitchStatus>(path(companyId), transition, { companyId }),
+  /** The same change as a raw request, for useStepUpRequest to retry after Clerk's prompt. */
+  sendWithToken: (token: string, companyId: number, transition: Transition) =>
+    sendPayrollApprovalRequest(token, companyId, path(companyId), 'PATCH', transition),
 };

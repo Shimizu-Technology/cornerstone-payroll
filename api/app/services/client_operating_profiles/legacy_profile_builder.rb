@@ -8,19 +8,20 @@ module ClientOperatingProfiles
   class LegacyProfileBuilder
     BACKFILL_REASON = "Backfilled from legacy company configuration"
 
-    def self.attributes_for(company, effective_on: nil, active_aire_company_ids: nil)
-      new(company, effective_on: effective_on, active_aire_company_ids: active_aire_company_ids).attributes
+    def self.attributes_for(company, effective_on: nil, active_aire_company_ids: nil, schedule_on: nil)
+      new(company, effective_on: effective_on, active_aire_company_ids: active_aire_company_ids, schedule_on: schedule_on).attributes
     end
 
-    def self.build(company, effective_on: nil, active_aire_company_ids: nil)
+    def self.build(company, effective_on: nil, active_aire_company_ids: nil, schedule_on: nil)
       ClientOperatingProfile.new(
-        attributes_for(company, effective_on: effective_on, active_aire_company_ids: active_aire_company_ids)
+        attributes_for(company, effective_on: effective_on, active_aire_company_ids: active_aire_company_ids, schedule_on: schedule_on)
       )
     end
 
-    def initialize(company, effective_on: nil, active_aire_company_ids: nil)
+    def initialize(company, effective_on: nil, active_aire_company_ids: nil, schedule_on: nil)
       @company = company
       @requested_effective_on = effective_on&.to_date
+      @schedule_on = (schedule_on || effective_on || PayrollBusinessClock.today).to_date
       @active_aire_company_ids = active_aire_company_ids
     end
 
@@ -43,7 +44,7 @@ module ClientOperatingProfiles
 
     private
 
-    attr_reader :company, :requested_effective_on, :active_aire_company_ids
+    attr_reader :company, :requested_effective_on, :schedule_on, :active_aire_company_ids
 
     def classify
       return [ "workforce_suite", "connected_app", nil ] if active_aire_source?
@@ -129,12 +130,17 @@ module ClientOperatingProfiles
       end
 
       options["tips"]["default"] = intake_adapter == "spike_email" ? "already_paid_out" : "paid_in_check"
-      options["overtime"]["mode"] = if hours_source == "connected_app" || intake_adapter == "mosa_revel"
+      period_totals_workbook = period_totals_workbook?(intake_adapter)
+      options["overtime"]["mode"] = if hours_source == "connected_app" || intake_adapter == "mosa_revel" || period_totals_workbook
         "source_reports"
       else
         "weekly_split"
       end
-      options["workweek"]["alignment"] = intake_adapter == "mosa_revel" ? "warn_if_offset" : "aligned"
+      options["workweek"]["alignment"] = if intake_adapter == "mosa_revel" || period_totals_workbook
+        "warn_if_offset"
+      else
+        "aligned"
+      end
 
       options["year_end"]["kind_of_employer"] = company.kind_of_employer.presence || "N"
       options["year_end"]["contact"]["name"] = company.filing_contact_name.presence
@@ -144,6 +150,15 @@ module ClientOperatingProfiles
       options["subdomain_enabled"] = false
       options["time_module_enabled"] = false
       options
+    end
+
+    # Same schedule rule as EffectiveSettings: semimonthly and monthly hours
+    # workbooks report period totals rather than 7-day workweek splits.
+    def period_totals_workbook?(intake_adapter)
+      return false unless intake_adapter == "cornerstone_workbook"
+
+      frequency = PayrollIntake::WorkweekEvidence.pay_frequency_for(company: company, start_date: schedule_on)
+      frequency.in?(%w[semimonthly monthly])
     end
   end
 end

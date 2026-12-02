@@ -15,7 +15,23 @@ class EmployeeW4Election < ApplicationRecord
     w4_effective_on
   ].freeze
   SNAPSHOT_ATTRIBUTES = PROFILE_ATTRIBUTES - [ :w4_effective_on ]
-  SOURCES = %w[default_withholding staff client_approved client_direct employee_creation legacy_profile quickbooks_history].freeze
+  # Stored on the election only. They have no employees cache column, so they
+  # stay out of PROFILE_ATTRIBUTES and reach snapshots and fingerprints only
+  # when true (see #engine_flags).
+  ELECTION_ONLY_ATTRIBUTES = %i[withholding_exempt exempt_tax_year nonresident_alien].freeze
+  ENGINE_FLAGS = %w[withholding_exempt nonresident_alien].freeze
+  # Receipt evidence. Never compared, cached, or used by the engine.
+  EVIDENCE_ATTRIBUTES = %i[received_on receipt_method].freeze
+  RECEIPT_METHODS = %w[employee_esign paper agency_letter system].freeze
+  SOURCES = %w[
+    default_withholding staff client_approved client_direct employee_creation legacy_profile quickbooks_history
+    employee_esigned paper agency_lock_in agency_release system_exempt_lapse
+  ].freeze
+  SIGNED_FORM_SOURCES = %w[staff client_approved client_direct employee_creation employee_esigned paper].freeze
+  RECEIPT_REQUIRED_SOURCES = %w[employee_esigned paper].freeze
+  # Agency letters and the exempt lapse carry no employee signature.
+  UNSIGNED_SOURCES = %w[agency_lock_in agency_release system_exempt_lapse].freeze
+  NONRESIDENT_ALIEN_FILING_STATUSES = %w[single married_separate].freeze
 
   EFFECTIVE_BEFORE_SIGNATURE_MESSAGE = "Set the effective date on or after the date the W-4 was signed.".freeze
 
@@ -40,7 +56,14 @@ class EmployeeW4Election < ApplicationRecord
     numericality: { only_integer: true, greater_than_or_equal_to: 1987, less_than_or_equal_to: ->(_) { Date.current.year + 1 } }
   validates :source, inclusion: { in: SOURCES }
   validates :reason, presence: true
+  validates :receipt_method, inclusion: { in: RECEIPT_METHODS }, allow_nil: true
+  validates :received_on, presence: true, if: -> { source.in?(RECEIPT_REQUIRED_SOURCES) }
+  validates :exempt_tax_year, numericality: { only_integer: true, greater_than_or_equal_to: 2020 }, allow_nil: true
   validate :effective_date_on_or_after_signed_date
+  validate :received_on_or_after_signed_date
+  validate :exempt_claim_has_no_other_entries
+  validate :nonresident_alien_election_shape
+  validate :unsigned_source_has_no_signed_date
   validate :company_matches_employee
   validate :creator_belongs_to_company_organization
 
@@ -56,8 +79,18 @@ class EmployeeW4Election < ApplicationRecord
       .merge(w4_effective_on: effective_on)
   end
 
+  def election_only_attributes
+    ELECTION_ONLY_ATTRIBUTES.index_with { |attribute| public_send(attribute) }
+  end
+
+  # The flags payroll records in snapshots and fingerprints, only when true,
+  # so every election that claims neither keeps its existing digests.
+  def engine_flags
+    ENGINE_FLAGS.select { |flag| public_send(flag) == true }.index_with(true)
+  end
+
   def effective_before_signature?
-    source.in?(%w[staff client_approved client_direct employee_creation]) &&
+    source.in?(SIGNED_FORM_SOURCES) &&
       effective_on && w4_signed_on && effective_on < w4_signed_on
   end
 
@@ -65,6 +98,41 @@ class EmployeeW4Election < ApplicationRecord
 
   def effective_date_on_or_after_signed_date
     errors.add(:w4_effective_on, EFFECTIVE_BEFORE_SIGNATURE_MESSAGE) if effective_before_signature?
+  end
+
+  # A form never governs wages paid before the employer received it.
+  def received_on_or_after_signed_date
+    errors.add(:received_on, "can't be before the date the W-4 was signed") if received_on && w4_signed_on && received_on < w4_signed_on
+    return unless source.in?(RECEIPT_REQUIRED_SOURCES) && received_on && effective_on && effective_on < received_on
+
+    errors.add(:w4_effective_on, "Set the effective date on or after the date the W-4 was received.")
+  end
+
+  # Form W-4 (2026): an exempt claimant completes only Steps 1(a), 1(b) and 5.
+  # Single is the engine placeholder for the blank Step 1(c).
+  def exempt_claim_has_no_other_entries
+    unless withholding_exempt
+      errors.add(:exempt_tax_year, "applies only to an exempt claim") if exempt_tax_year.present?
+      return
+    end
+
+    errors.add(:exempt_tax_year, "is required for an exempt claim") if exempt_tax_year.blank?
+    entries = filing_status != "single" || w4_step2_multiple_jobs ||
+      [ w4_dependent_credit, w4_step4a_other_income, w4_step4b_deductions, additional_withholding ].any? { |amount| amount.to_d.nonzero? }
+    errors.add(:withholding_exempt, "can't be claimed with filing status or Step 2 to Step 4 entries") if entries
+    errors.add(:nonresident_alien, "can't claim exempt") if nonresident_alien
+  end
+
+  # Notice 1392: Single or Married filing separately, and never exempt.
+  def nonresident_alien_election_shape
+    return unless nonresident_alien && !withholding_exempt
+    return if filing_status.in?(NONRESIDENT_ALIEN_FILING_STATUSES)
+
+    errors.add(:filing_status, "must be single or married filing separately for a nonresident alien")
+  end
+
+  def unsigned_source_has_no_signed_date
+    errors.add(:w4_signed_on, "must be blank for #{source.humanize(capitalize: false)}") if source.in?(UNSIGNED_SOURCES) && w4_signed_on
   end
 
   def prevent_mutation

@@ -234,7 +234,7 @@ RSpec.describe EmployeeIntakePolicy do
     employee = incomplete_employee
     confirm(employee)
     # Signed after the period ended but before payday.
-    employee.employee_w4_elections.update_all(w4_signed_on: Date.new(2026, 1, 17))
+    without_w4_election_guard { employee.employee_w4_elections.update_all(w4_signed_on: Date.new(2026, 1, 17)) }
     period = create(:pay_period, company: company, start_date: "2026-01-01", end_date: "2026-01-14", pay_date: "2026-01-19")
     election = employee.reload.w4_election_on(period.pay_date)
     expect(election).to be_present

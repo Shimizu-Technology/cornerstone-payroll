@@ -884,7 +884,7 @@ RSpec.describe "Portal-origin MoSa import review", type: :request do
       get "#{url}/current_import"
       rows = response.parsed_body.dig("preview", "matched").select { |row| [ owner.id, second.id ].include?(row["employee_id"]) }
       expect(rows).to all(include("period_pay_missing" => false, "payroll_setup_only" => true))
-      post "#{url}/apply_import", params: { import_id: data["import_id"], portal_source_id: data.dig("portal_source", "selection_id"), force_overwrite: true }, as: :json
+      post "#{url}/apply_import", params: { import_id: data["import_id"], portal_source_id: data.dig("portal_source", "selection_id"), force_overwrite: true, overwrite_employee_ids: [ owner.id, second.id ] }, as: :json
       expect(response).to have_http_status(:ok), response.body
       expect(run.payroll_items.find_by!(employee: owner).salary_override).to eq(4500)
       expect(run.payroll_items.find_by!(employee: second).salary_override).to eq(5200)
@@ -948,6 +948,12 @@ RSpec.describe "Portal-origin MoSa import review", type: :request do
         "saved_period_pay" => "3000.0", "pay_conflict" => true)
       reviewed = { import_id: data["import_id"], portal_source_id: data.dig("portal_source", "selection_id"), confirm_client_changes: true,
         reviewed_changes: [ { change_index: 0, amount: "4500.00", pay_choice: "client", saved_period_pay: "3000.0" } ] }
+
+      post "#{url}/apply_import", params: reviewed.merge(force_overwrite: true), as: :json
+      expect(response).to have_http_status(:unprocessable_entity), response.body
+      expect(response.parsed_body["error"]).to eq("This review page is out of date. Reload it and review the import again.")
+      expect(item.reload.salary_override).to eq(3000)
+      expect(run.payroll_items.find_by(employee: employee)).to be_nil
 
       [ {}, { force_overwrite: true, overwrite_employee_ids: [ employee.id ] }, { force_overwrite: true, overwrite_employee_ids: [] } ].each do |confirmation|
         post "#{url}/apply_import", params: reviewed.merge(confirmation), as: :json
@@ -1533,7 +1539,7 @@ RSpec.describe "Portal-origin MoSa import review", type: :request do
         create(:payroll_item, pay_period: run, company: company, employee: manual_worker, pay_rate: 35, **own)
         data = preview(standing_source)
         post "#{url}/apply_import", params: reviewed_standing_params(data).merge(portal_source_id: data.dig("portal_source", "selection_id"),
-          force_overwrite: true, confirm_overwrite: true), as: :json
+          force_overwrite: true, overwrite_employee_ids: [ manual_worker.id ], confirm_overwrite: true), as: :json
         expect(response).to have_http_status(:unprocessable_entity)
         expect(response.body).to include("Choose")
         expect(run.payroll_items.find_by!(employee: manual_worker)).to have_attributes(own)
@@ -1697,7 +1703,7 @@ RSpec.describe "Portal-origin MoSa import review", type: :request do
       stub_portal_user(Api::V1::Admin::PayrollItemsController, staff, company)
       post "#{url}/payroll_items", params: { employee_id: owner.id, salary_override: "4500.00", expected_import_id: data.fetch("import_id") }, as: :json
       expect(response).to have_http_status(:created), response.body
-      post "#{url}/apply_import", params: { import_id: data.fetch("import_id"), portal_source_id: data.dig("portal_source", "selection_id"), force_overwrite: true }, as: :json
+      post "#{url}/apply_import", params: { import_id: data.fetch("import_id"), portal_source_id: data.dig("portal_source", "selection_id"), force_overwrite: true, overwrite_employee_ids: [ owner.id ] }, as: :json
       expect(response).to have_http_status(:ok), response.body
       expect(run.payroll_items.find_by!(employee: owner).salary_override).to eq(BigDecimal("4500.00"))
     end
