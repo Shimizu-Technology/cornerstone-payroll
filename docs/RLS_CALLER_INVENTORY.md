@@ -2,7 +2,7 @@
 
 [Build plan, §2.1 and PR M3-7](MILESTONE_3_FOUNDATIONS_BUILD_PLAN_2026-11-22.md#21-postgres-rls-safely-with-rails--neon)
 
-Cornerstone Payroll staff and client users operate on behalf of companies. Employee and AIRE callers use verified links or source credentials. Organization finance, identity and queue infrastructure retain their existing authorization paths. The primary schema has 241 classified tables: 169 directly protected, 10 protected through parent FKs, 40 exempt and 22 global. This includes the 26 tables promoted in #541, the four Milestone 3 tables, employee notes and payroll history review items. The classification test checks the live schema against [the registry](../api/lib/rls_tables.rb).
+Cornerstone Payroll staff and client users operate on behalf of companies. Employee and AIRE callers use verified links or source credentials. Organization finance, identity and queue infrastructure retain their existing authorization paths. The primary schema has 242 classified tables: 170 directly protected, 10 protected through parent FKs, 40 exempt and 22 global. This includes the 26 tables promoted in #541, the four Milestone 3 tables, employee notes, payroll history review items and signed paper form uploads (`employee_signed_form_uploads`). The classification test checks the live schema against [the registry](../api/lib/rls_tables.rb).
 
 `company` uses a company selected through the existing authorization or trusted job payload. `system` is explicit cross-company access for a listed purpose. Review the application’s existing authorization and query predicates when adding a system caller. `exempt_tables_only` covers identity, organization, finance or infrastructure reads without tenant policies.
 
@@ -189,6 +189,7 @@ Paths in this table are relative to `api/app/controllers/`. The base callbacks c
 | `api/v1/admin/employee_work_profiles_controller.rb` | `company` via base scope. |
 | `api/v1/admin/employees_controller.rb` | `company` via base scope. |
 | `api/v1/admin/employee_w4_paper_entries_controller.rb` | `company` via base scope. |
+| `api/v1/admin/employee_signed_form_uploads_controller.rb` | `company` via base scope. Enforces `hr.signed_form_uploads` + matching form switch and 8 CFR §274a.2(b)(4) I-9 verification role restriction. |
 | `api/v1/admin/w4_exempt_renewals_controller.rb` | `company` via base scope. |
 | `api/v1/admin/expense_payments_controller.rb` | `system` via admin finance scope. |
 | `api/v1/admin/expense_vendors_controller.rb` | `system` via admin finance scope. |
@@ -267,6 +268,7 @@ Paths in this table are relative to `api/app/controllers/`. The base callbacks c
 | `api/v1/client/employee_document_requirements_controller.rb` | `company` via base scope. |
 | `api/v1/client/employee_intake_settings_controller.rb` | `company` via base scope. |
 | `api/v1/client/employees_controller.rb` | `company` via base scope. |
+| `api/v1/client/employee_signed_form_uploads_controller.rb` | `company` via base scope. Enforces `hr.signed_form_uploads` + matching form switch; client viewers see W-4 metadata only and are refused raw download and all I-9 scan access. |
 | `api/v1/client/imported_pay_periods_controller.rb` | `company` via base scope. |
 | `api/v1/client/pay_periods_controller.rb` | `company` via base scope. |
 | `api/v1/client/pay_stubs_controller.rb` | `company` via base scope. |
@@ -279,6 +281,7 @@ Paths in this table are relative to `api/app/controllers/`. The base callbacks c
 | `api/v1/companies_controller.rb` | `system` for counts across accessible companies. |
 | `api/v1/employee_portal/base_controller.rb` | `system` for the verified user’s link lookup after MFA. `company` from the authorized link. |
 | `api/v1/employee_portal/context_controller.rb` | `company`. |
+| `api/v1/employee_portal/w4_uploads_controller.rb` | `company` from the authorized employee link; lists and downloads only the employee's own `w4` supplemental scans when `tax_forms`, `hr.w4_digital`, and `hr.signed_form_uploads` are on. |
 | `api/v1/finance/access_controller.rb` | `system` after finance book-token checks, including org audit. |
 | `api/v1/form_500s_controller.rb` | `company` for the selected and authorized payroll period. |
 | `api/v1/integrations/aire/cutoff_changes_controller.rb` | `system` for authenticated period discovery, then `company` for the cutoff change. |
@@ -328,7 +331,7 @@ Paths are relative to `api/app/jobs/`. The scope covers Active Job deserializati
 | `migration_rehearsal/clone_job.rb` | `system` for batch, clone or dispatch work. |
 | `ocr_process_job.rb` | `system` for the queued ID, existing `company` when called inline in a tenant scope. |
 | `portal_notification_dispatch_job.rb` | `system` for batch, clone or dispatch work. |
-| `portal_upload_cleanup_job.rb` | `system` for batch, clone or dispatch work. |
+| `portal_upload_cleanup_job.rb` | `system` for batch, clone or dispatch work; verifies no committed `employee_signed_form_uploads` row references a key before deleting. |
 | `queue_durability_probe_job.rb` | `exempt_tables_only`. |
 | `quickbooks_history/client_bootstrap_job.rb` | `system` for the queued ID, existing `company` when called inline in a tenant scope. |
 | `quickbooks_history/cutover_verification_job.rb` | `system` for the queued ID, existing `company` when called inline in a tenant scope. |

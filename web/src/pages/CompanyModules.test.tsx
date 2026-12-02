@@ -344,5 +344,34 @@ describe('CompanyModules', () => {
       expect(moduleSwitchesApi.update).toHaveBeenCalledWith(7, { key: 'hr.w4_digital', on: false, expected_id: 31, reason: 'Pause rollout' });
       expect(moduleSwitchesApi.sendWithToken).not.toHaveBeenCalled();
     });
+
+    it('turns Signed paper form uploads off with retention messaging and keeps saved uploads', async () => {
+      const uploadsOn: CompanyModule = {
+        ...on,
+        key: 'hr.signed_form_uploads',
+        label: 'Signed paper form uploads',
+        latest_id: 41,
+        required_checks: { upload_walkthrough: 'Signed paper form upload walkthrough passed' },
+        second_factor_required: true,
+      };
+      const uploadsOff: CompanyModule = { ...uploadsOn, on: false };
+      vi.mocked(moduleSwitchesApi.get).mockResolvedValue({ ...defaultStatus, modules: [uploadsOn] });
+      vi.mocked(moduleSwitchesApi.update).mockResolvedValue({ ...defaultStatus, modules: [uploadsOff] });
+      const user = userEvent.setup();
+      render(<CompanyModules companyId={7} canManage />);
+
+      await user.click(await screen.findByRole('button', { name: 'Turn off Signed paper form uploads' }));
+      const form = within(screen.getByRole('form', { name: 'Turn off Signed paper form uploads' }));
+      expect(form.getByText('Turning this off hides signed paper form uploads. Saved uploads stay retained and unchanged. Nothing is deleted.')).toBeTruthy();
+      await user.type(form.getByLabelText('Reason for turning off'), 'Pause uploads');
+      await user.click(form.getByRole('button', { name: 'Confirm turn off' }));
+
+      expect(moduleSwitchesApi.update).toHaveBeenCalledWith(7, {
+        key: 'hr.signed_form_uploads',
+        on: false,
+        expected_id: 41,
+        reason: 'Pause uploads',
+      });
+    });
   });
 });

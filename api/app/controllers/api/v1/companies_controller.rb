@@ -28,6 +28,8 @@ module Api
         descriptor_audience = current_user.staff_member? ? :staff : :client
         @w4_summary_company_ids = w4_summary_enabled_company_ids(companies)
         @w4_digital_company_ids = w4_digital_enabled_company_ids(companies)
+        @signed_form_uploads_company_ids = signed_form_uploads_enabled_company_ids(companies)
+        @w4_signed_form_uploads_company_ids = w4_signed_form_uploads_enabled_company_ids(companies)
 
         render json: {
           companies: companies.map do |company|
@@ -108,6 +110,8 @@ module Api
         summary[:staff_employee_lifecycle_available] = true if @staff_employee_lifecycle_company_ids&.include?(company.id)
         summary[:w4_summary_enabled] = true if @w4_summary_company_ids&.include?(company.id)
         summary[:w4_digital_enabled] = true if @w4_digital_company_ids&.include?(company.id)
+        summary[:signed_form_uploads_enabled] = true if @signed_form_uploads_company_ids&.include?(company.id)
+        summary[:w4_signed_form_uploads_enabled] = true if @w4_signed_form_uploads_company_ids&.include?(company.id)
         if @active_employee_lifecycle_company_ids
           if preloaded_profile&.client_portal_enabled? && preloaded_profile.lifecycle_mode_activation_failed_at.present? &&
               preloaded_profile.lifecycle_mode_activated_at.nil? && preloaded_profile.option_value("client_portal.employee_lifecycle_mode") == "client_managed"
@@ -175,6 +179,22 @@ module Api
         return Set.new if eligible_ids.empty?
 
         CompanyModuleSwitch.open.where(company_id: eligible_ids, key: W4PaperEntryService::KEY).distinct.pluck(:company_id).to_set
+      end
+
+      def signed_form_uploads_enabled_company_ids(companies)
+        return Set.new unless current_user.client? || StaffRolePolicy.allowed?(current_user, :payroll_operations)
+
+        eligible_ids = companies.reject(&:practice_copy?).map(&:id)
+        return Set.new if eligible_ids.empty?
+
+        CompanyModuleSwitch.open.where(company_id: eligible_ids, key: EmployeeSignedFormUpload::SWITCH_KEY).distinct.pluck(:company_id).to_set
+      end
+
+      def w4_signed_form_uploads_enabled_company_ids(companies)
+        upload_ids = @signed_form_uploads_company_ids
+        return Set.new if upload_ids.blank?
+
+        CompanyModuleSwitch.open.where(company_id: upload_ids.to_a, key: W4PaperEntryService::KEY).distinct.pluck(:company_id).to_set
       end
     end
   end

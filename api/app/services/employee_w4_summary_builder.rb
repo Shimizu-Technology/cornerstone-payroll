@@ -128,6 +128,8 @@ class EmployeeW4SummaryBuilder
       default_pay_date: default_pay_date_info[:pay_date].iso8601,
       default_pay_date_source: default_pay_date_info[:source],
       default_pay_date_label: default_pay_date_info[:label],
+      signed_form_uploads_enabled: ModuleSwitch.on?(employee.company, EmployeeSignedFormUpload::SWITCH_KEY) &&
+        ModuleSwitch.on?(employee.company, W4PaperEntryService::KEY),
       company: {
         id: employee.company_id,
         name: employee.company.name

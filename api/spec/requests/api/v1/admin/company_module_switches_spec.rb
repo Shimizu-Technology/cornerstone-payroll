@@ -339,4 +339,42 @@ RSpec.describe "Staff module switches", type: :request do
       expect(response).to have_http_status(:ok), response.body
     end
   end
+
+  describe "turning on Signed paper form uploads" do
+    let(:admin) { create(:user, company: company, role: "org_admin", clerk_id: "user_uploads_admin") }
+    let(:key) { "hr.signed_form_uploads" }
+    let(:checks) { { upload_walkthrough: "Demo upload walkthrough passed" } }
+
+    def token_headers(**claims)
+      headers.merge(bearer(admin.clerk_id, **claims))
+    end
+
+    it "lists hr.signed_form_uploads as default-off, parentless, with step-up and walkthrough check" do
+      get path, headers: token_headers
+
+      expect(response).to have_http_status(:ok), response.body
+      expect(module_status).to include(
+        "label" => "Signed paper form uploads",
+        "on" => false,
+        "parent_label" => nil,
+        "parent_on" => true,
+        "required_checks" => {
+          "upload_walkthrough" => "Signed paper form upload, download, private-bucket and role-restriction walkthrough passed for this client"
+        },
+        "second_factor_required" => true
+      )
+    end
+
+    it "requires a fresh second factor and turns on cleanly when verified" do
+      toggle_module(request_headers: token_headers(fva: [ 0, -1 ], two_factor_enabled: true),
+        on: true, expected_id: nil, checks: checks)
+      expect(response).to have_http_status(:forbidden)
+      expect(response.parsed_body.dig("clerk_error", "metadata", "reverification", "level")).to eq("second_factor")
+
+      toggle_module(request_headers: token_headers(fva: [ 10, 0 ], two_factor_enabled: true),
+        on: true, expected_id: nil, checks: checks)
+      expect(response).to have_http_status(:ok), response.body
+      expect(module_status).to include("on" => true)
+    end
+  end
 end

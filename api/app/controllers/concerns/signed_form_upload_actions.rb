@@ -1,0 +1,255 @@
+# frozen_string_literal: true
+
+module SignedFormUploadActions
+  extend ActiveSupport::Concern
+
+  PAPER_RETENTION_NOTICE = "Uploaded scans are supplemental copies only. The employer must keep the original signed paper form per IRS/DRT and USCIS retention rules.".freeze
+
+  included do
+    include ClientDocumentUploadRateLimit
+
+    before_action :set_private_no_store_headers
+    before_action :load_upload_employee!
+  end
+
+  def index
+    return render_module_off unless ModuleSwitch.on?(current_company, EmployeeSignedFormUpload::SWITCH_KEY)
+
+    requested_kind = params[:form_kind].presence&.to_s&.strip&.downcase
+    if requested_kind
+      unless EmployeeSignedFormUpload::FORM_KINDS.include?(requested_kind)
+        return render json: { error: "Unsupported form kind" }, status: :unprocessable_entity
+      end
+      return render_module_off unless form_switch_open?(requested_kind)
+      return render_i9_forbidden if requested_kind == "i9" && !i9_access_allowed?
+
+      allowed_kinds = [ requested_kind ]
+    else
+      allowed_kinds = visible_form_kinds
+      return render_module_off if allowed_kinds.empty?
+    end
+
+    uploads = EmployeeSignedFormUpload
+      .where(company_id: current_company_id, employee_id: @upload_employee.id, form_kind: allowed_kinds)
+      .includes(:uploaded_by, :employee_w4_election, :employee_i9_record)
+      .recent_first
+      .to_a
+
+    replaced_by = {}
+    uploads.each do |item|
+      next if item.replaces_upload_id.blank?
+
+      replaced_by[item.replaces_upload_id] ||= item.id
+    end
+
+    can_download = requested_kind == "i9" ? i9_access_allowed? : can_download_w4?
+    can_upload = if Current.view_as_grant || (client_audience? && current_user.client_viewer?)
+      false
+    elsif requested_kind == "i9"
+      i9_access_allowed?
+    else
+      true
+    end
+
+    skip_default_audit_log!
+    render json: {
+      data: uploads.map { |upload| serialize_upload(upload, replaced_by_id: replaced_by[upload.id]) },
+      meta: {
+        can_upload: can_upload,
+        can_download: can_download,
+        paper_retention_notice: PAPER_RETENTION_NOTICE
+      }
+    }
+  end
+
+  def create
+    return render_module_off unless ModuleSwitch.on?(current_company, EmployeeSignedFormUpload::SWITCH_KEY)
+    if Current.view_as_grant
+      return render json: { error: "Uploads are not allowed in View as mode." }, status: :forbidden
+    end
+
+    attrs = upload_params
+    form_kind = attrs[:form_kind].to_s.strip.downcase
+    unless EmployeeSignedFormUpload::FORM_KINDS.include?(form_kind)
+      return render json: { error: "Unsupported form kind", details: { form_kind: [ "Unsupported form kind" ] } }, status: :unprocessable_entity
+    end
+    return render_module_off unless form_switch_open?(form_kind)
+    return render_i9_forbidden if form_kind == "i9" && !i9_access_allowed?
+
+    upload = SignedFormUploadService.new(
+      company: current_company,
+      employee: @upload_employee,
+      actor: current_user,
+      form_kind: form_kind,
+      file: attrs[:file],
+      received_on: attrs[:received_on],
+      legibility_confirmed: attrs[:legibility_confirmed],
+      employee_w4_election_id: attrs[:employee_w4_election_id],
+      employee_i9_record_id: attrs[:employee_i9_record_id],
+      replaces_upload_id: attrs[:replaces_upload_id],
+      form_year: attrs[:form_year],
+      notes: attrs[:notes],
+      ip_address: request.remote_ip,
+      user_agent: request.user_agent
+    ).call! { revalidate_upload_write_access! }
+
+    skip_default_audit_log!
+    render json: { data: serialize_upload(upload, replaced_by_id: nil) }, status: :created
+  rescue ModuleSwitch::Off => error
+    render json: { error: error.message, code: "module_switched_off" }, status: :not_found
+  rescue SignedFormUploadService::DuplicateUploadError => error
+    render json: {
+      error: error.message,
+      code: "duplicate_upload",
+      details: { error.field => [ error.message ] }
+    }, status: :conflict
+  rescue SignedFormUploadService::TargetNotFoundError => error
+    render json: { error: error.message }, status: :not_found
+  rescue SignedFormUploadService::Error => error
+    render json: { error: error.message, details: { error.field => [ error.message ] } }, status: :unprocessable_entity
+  rescue ActiveRecord::RecordInvalid => error
+    render json: { error: "Validation failed", details: error.record.errors.messages }, status: :unprocessable_entity
+  rescue R2StorageService::ConfigurationError, R2StorageService::UploadError => error
+    render json: { error: error.message }, status: :service_unavailable
+  end
+
+  def download
+    return render_module_off unless ModuleSwitch.on?(current_company, EmployeeSignedFormUpload::SWITCH_KEY)
+
+    upload = EmployeeSignedFormUpload
+      .where(company_id: current_company_id, employee_id: @upload_employee.id)
+      .find_by(id: params[:id])
+    return render json: { error: "Signed form upload not found" }, status: :not_found unless upload
+
+    return render_module_off unless form_switch_open?(upload.form_kind)
+    return render_i9_forbidden if upload.form_kind == "i9" && !i9_access_allowed?
+    if client_audience? && current_user.client_viewer?
+      return render json: { error: "View-only users cannot download raw signed form scans.", code: "client_view_only" }, status: :forbidden
+    end
+
+    result = SignedFormUploadDownloadService.new(upload: upload).fetch_verified_bytes!
+    unless ModuleSwitch.on?(current_company, EmployeeSignedFormUpload::SWITCH_KEY) && form_switch_open?(upload.form_kind)
+      return render_module_off
+    end
+
+    AuditLog.record!(
+      user: current_user,
+      company_id: current_company_id,
+      organization_id: current_company.organization_id,
+      action: "signed_form_upload#download",
+      record_type: "EmployeeSignedFormUpload",
+      record_id: upload.id,
+      event_category: "compliance",
+      ip_address: request.remote_ip,
+      user_agent: request.user_agent,
+      metadata: {
+        form_kind: upload.form_kind,
+        employee_id: @upload_employee.id,
+        sha256: upload.sha256,
+        audience: client_audience? ? "client" : "staff",
+        purpose: upload.form_kind == "i9" ? "i9_verification" : "w4_review"
+      }
+    )
+    skip_default_audit_log!
+
+    send_data result.bytes,
+      filename: result.filename,
+      type: result.content_type,
+      disposition: "attachment"
+  rescue ClientDocumentScanner::Blocked => error
+    render json: { error: error.message }, status: :unprocessable_entity
+  rescue SignedFormUploadDownloadService::IntegrityError => error
+    render json: { error: error.message }, status: :service_unavailable
+  end
+
+  private
+
+  def set_private_no_store_headers
+    response.headers["Cache-Control"] = "private, no-store"
+    response.headers["Pragma"] = "no-cache"
+    response.headers["X-Content-Type-Options"] = "nosniff"
+  end
+
+  def load_upload_employee!
+    @upload_employee = Employee.where(company_id: current_company_id).find_by(id: params[:employee_id])
+    return if @upload_employee
+
+    render json: { error: "Employee not found" }, status: :not_found
+  end
+
+  def upload_params
+    source = params[:signed_form_upload].is_a?(ActionController::Parameters) ? params.require(:signed_form_upload) : params
+    source.permit(
+      :form_kind,
+      :file,
+      :received_on,
+      :legibility_confirmed,
+      :employee_w4_election_id,
+      :employee_i9_record_id,
+      :replaces_upload_id,
+      :form_year,
+      :notes
+    )
+  end
+
+  def form_switch_open?(form_kind)
+    key = EmployeeSignedFormUpload::FORM_SWITCH_KEYS[form_kind]
+    key.present? && ModuleSwitch.on?(current_company, key)
+  end
+
+  def visible_form_kinds
+    kinds = []
+    kinds << "w4" if form_switch_open?("w4")
+    kinds << "i9" if form_switch_open?("i9") && i9_access_allowed?
+    kinds
+  end
+
+  def render_module_off
+    render json: { error: "Signed paper form uploads are not enabled for this company", code: "module_switched_off" }, status: :not_found
+  end
+
+  def render_i9_forbidden
+    render json: {
+      error: "Form I-9 scans are restricted to roles with an explicit I-9 verification need (8 CFR 274a.2(b)(4)).",
+      code: "i9_verification_role_required"
+    }, status: :forbidden
+  end
+
+  def can_download_w4?
+    !(client_audience? && current_user.client_viewer?)
+  end
+
+  def serialize_upload(upload, replaced_by_id:)
+    uploader_name = if client_audience?
+      upload.uploaded_by&.client? ? upload.uploaded_by.name : "Cornerstone"
+    else
+      upload.uploaded_by&.name
+    end
+    viewer = client_audience? && current_user.client_viewer?
+
+    {
+      id: upload.id,
+      form_kind: upload.form_kind,
+      employee_id: upload.employee_id,
+      employee_w4_election_id: upload.employee_w4_election_id,
+      employee_i9_record_id: upload.employee_i9_record_id,
+      replaces_upload_id: upload.replaces_upload_id,
+      replaced_by_upload_id: replaced_by_id,
+      received_on: upload.received_on.iso8601,
+      form_year: upload.form_year,
+      legibility_confirmed_at: upload.legibility_confirmed_at.iso8601,
+      original_filename: upload.original_filename,
+      content_type: upload.content_type,
+      byte_size: upload.byte_size,
+      sha256: upload.sha256,
+      scan_status: upload.scan_status,
+      notes: viewer ? nil : upload.notes,
+      uploaded_by_name: uploader_name,
+      election_effective_on: upload.employee_w4_election&.effective_on&.iso8601,
+      election_source: upload.employee_w4_election&.source,
+      can_download: upload.form_kind == "i9" ? i9_access_allowed? : can_download_w4?,
+      retention_guidance: upload.retention_guidance,
+      created_at: upload.created_at.iso8601
+    }
+  end
+end

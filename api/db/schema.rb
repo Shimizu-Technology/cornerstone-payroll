@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_12_02_130000) do
+ActiveRecord::Schema[8.1].define(version: 2026_12_02_140100) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "btree_gist"
   enable_extension "pg_catalog.plpgsql"
@@ -776,12 +776,12 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_02_130000) do
     t.index [ "created_by_id" ], name: "index_company_credential_types_on_created_by_id"
     t.index [ "id", "company_id" ], name: "index_company_credential_types_on_id_and_company_id", unique: true
     t.check_constraint "(status::text = 'archived'::text) = (archived_at IS NOT NULL)", name: "company_credential_types_archived_at"
-    t.check_constraint "category::text = ANY (ARRAY['health_certificate'::character varying, 'license'::character varying, 'certification'::character varying, 'permit'::character varying, 'other'::character varying]::text[])", name: "company_credential_types_category"
+    t.check_constraint "category::text = ANY (ARRAY['health_certificate'::character varying::text, 'license'::character varying::text, 'certification'::character varying::text, 'permit'::character varying::text, 'other'::character varying::text])", name: "company_credential_types_category"
     t.check_constraint "jsonb_typeof(applies_to) = 'object'::text", name: "company_credential_types_applies_to_object"
     t.check_constraint "jsonb_typeof(reminder_days) = 'array'::text", name: "company_credential_types_reminder_days_array"
     t.check_constraint "length(btrim(name::text)) > 0", name: "company_credential_types_name_present"
-    t.check_constraint "owner_party::text = ANY (ARRAY['client'::character varying, 'cornerstone'::character varying]::text[])", name: "company_credential_types_owner_party"
-    t.check_constraint "status::text = ANY (ARRAY['active'::character varying, 'archived'::character varying]::text[])", name: "company_credential_types_status"
+    t.check_constraint "owner_party::text = ANY (ARRAY['client'::character varying::text, 'cornerstone'::character varying::text])", name: "company_credential_types_owner_party"
+    t.check_constraint "status::text = ANY (ARRAY['active'::character varying::text, 'archived'::character varying::text])", name: "company_credential_types_status"
   end
 
   create_table "company_help_contacts", force: :cascade do |t|
@@ -841,7 +841,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_02_130000) do
     t.index [ "turned_off_by_id" ], name: "index_company_module_switches_on_turned_off_by_id"
     t.index [ "turned_on_by_id" ], name: "index_company_module_switches_on_turned_on_by_id"
     t.check_constraint "jsonb_typeof(checks) = 'array'::text", name: "company_module_switches_checks_array"
-    t.check_constraint "key::text = ANY (ARRAY['hr.checklists'::character varying, 'hr.checklists.client_view'::character varying, 'hr.i9_dates'::character varying, 'hr.new_hire_report'::character varying, 'hr.policies'::character varying, 'hr.credentials'::character varying, 'hr.final_pay_proof'::character varying, 'hr.w4_summary'::character varying, 'hr.pto_handoff'::character varying, 'payroll.remittance_estimates'::character varying, 'payroll.remittance_recording'::character varying, 'payroll.remittance_tax_dates'::character varying, 'payroll.remittance_client_view'::character varying, 'payroll.remittance_queue'::character varying, 'hr.w4_digital'::character varying]::text[])", name: "company_module_switches_key_check"
+    t.check_constraint "key::text = ANY (ARRAY['hr.checklists'::character varying, 'hr.checklists.client_view'::character varying, 'hr.i9_dates'::character varying, 'hr.new_hire_report'::character varying, 'hr.policies'::character varying, 'hr.credentials'::character varying, 'hr.final_pay_proof'::character varying, 'hr.w4_summary'::character varying, 'hr.w4_digital'::character varying, 'hr.pto_handoff'::character varying, 'payroll.remittance_estimates'::character varying, 'payroll.remittance_recording'::character varying, 'payroll.remittance_tax_dates'::character varying, 'payroll.remittance_client_view'::character varying, 'payroll.remittance_queue'::character varying, 'hr.signed_form_uploads'::character varying]::text[])", name: "company_module_switches_key_check"
     t.check_constraint "turned_off_at IS NULL AND turned_off_by_id IS NULL AND off_reason IS NULL OR turned_off_at IS NOT NULL AND turned_off_at >= turned_on_at AND turned_off_by_id IS NOT NULL AND off_reason IS NOT NULL AND btrim(off_reason) <> ''::text", name: "company_module_switches_close_fields"
   end
 
@@ -910,8 +910,8 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_02_130000) do
     t.check_constraint "ack_due_days >= 0 AND ack_due_days <= 365", name: "company_policies_ack_due_days"
     t.check_constraint "jsonb_typeof(audience_rule) = 'object'::text", name: "company_policies_audience_rule_object"
     t.check_constraint "length(btrim(title::text)) > 0", name: "company_policies_title_present"
-    t.check_constraint "owner_party::text = ANY (ARRAY['client'::character varying, 'cornerstone'::character varying]::text[])", name: "company_policies_owner_party"
-    t.check_constraint "status::text = ANY (ARRAY['active'::character varying, 'archived'::character varying]::text[])", name: "company_policies_status"
+    t.check_constraint "owner_party::text = ANY (ARRAY['client'::character varying::text, 'cornerstone'::character varying::text])", name: "company_policies_owner_party"
+    t.check_constraint "status::text = ANY (ARRAY['active'::character varying::text, 'archived'::character varying::text])", name: "company_policies_status"
   end
 
   create_table "company_policy_versions", force: :cascade do |t|
@@ -1451,12 +1451,12 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_02_130000) do
     t.index [ "recorded_by_id" ], name: "index_employee_credentials_on_recorded_by_id"
     t.index [ "state_changed_by_id" ], name: "index_employee_credentials_on_state_changed_by_id"
     t.index [ "verified_by_id" ], name: "index_employee_credentials_on_verified_by_id"
-    t.check_constraint "(state::text <> ALL (ARRAY['waived'::character varying, 'inactive'::character varying]::text[])) OR state_reason IS NOT NULL AND length(btrim(state_reason)) > 0", name: "employee_credentials_state_reason"
+    t.check_constraint "(state::text <> ALL (ARRAY['waived'::character varying::text, 'inactive'::character varying::text])) OR state_reason IS NOT NULL AND length(btrim(state_reason)) > 0", name: "employee_credentials_state_reason"
     t.check_constraint "(verified_by_id IS NULL) = (verified_at IS NULL)", name: "employee_credentials_verification"
     t.check_constraint "expires_on IS NULL OR expires_on >= issued_on", name: "employee_credentials_dates"
     t.check_constraint "identifier_last4 IS NULL OR identifier_last4::text ~ '^[A-Za-z0-9]{1,4}$'::text", name: "employee_credentials_identifier_last4"
     t.check_constraint "replaces_credential_id IS NULL OR replaces_credential_id <> id", name: "employee_credentials_not_self_replacing"
-    t.check_constraint "state::text = ANY (ARRAY['active'::character varying, 'replaced'::character varying, 'waived'::character varying, 'inactive'::character varying]::text[])", name: "employee_credentials_state"
+    t.check_constraint "state::text = ANY (ARRAY['active'::character varying::text, 'replaced'::character varying::text, 'waived'::character varying::text, 'inactive'::character varying::text])", name: "employee_credentials_state"
   end
 
   create_table "employee_deductions", force: :cascade do |t|
@@ -1688,8 +1688,9 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_02_130000) do
     t.datetime "created_at", null: false
     t.datetime "updated_at", null: false
     t.index [ "company_id", "employee_id", "employment_event_id" ], name: "idx_employee_i9_records_span", unique: true, nulls_not_distinct: true
+    t.index [ "id", "company_id", "employee_id" ], name: "idx_employee_i9_records_same_worker_key", unique: true
     t.index [ "id", "company_id" ], name: "index_employee_i9_records_on_id_and_company_id", unique: true
-    t.check_constraint "form_choice::text = ANY (ARRAY['new_form'::character varying, 'supplement_b'::character varying]::text[])", name: "employee_i9_records_form_choice"
+    t.check_constraint "form_choice::text = ANY (ARRAY['new_form'::character varying::text, 'supplement_b'::character varying::text])", name: "employee_i9_records_form_choice"
     t.check_constraint "form_choice::text IS DISTINCT FROM 'supplement_b'::text OR prior_i9_record_id IS NOT NULL", name: "employee_i9_records_supplement_prior"
   end
 
@@ -1894,6 +1895,49 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_02_130000) do
     t.check_constraint "tax_year >= 2000 AND tax_year <= 2200", name: "retirement_year_input_year"
   end
 
+  create_table "employee_signed_form_uploads", force: :cascade do |t|
+    t.bigint "company_id", null: false
+    t.bigint "employee_id", null: false
+    t.string "form_kind", null: false
+    t.bigint "employee_w4_election_id"
+    t.bigint "employee_i9_record_id"
+    t.bigint "replaces_upload_id"
+    t.bigint "uploaded_by_id", null: false
+    t.date "received_on", null: false
+    t.integer "form_year"
+    t.datetime "legibility_confirmed_at", null: false
+    t.string "original_filename", null: false
+    t.string "content_type", null: false
+    t.bigint "byte_size", null: false
+    t.string "sha256", null: false
+    t.string "storage_key", null: false
+    t.string "scan_status", default: "not_scanned", null: false
+    t.text "notes"
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index [ "company_id", "employee_i9_record_id", "sha256" ], name: "idx_signed_form_uploads_i9_unique_sha256", unique: true, where: "(employee_i9_record_id IS NOT NULL)"
+    t.index [ "company_id", "employee_i9_record_id" ], name: "idx_signed_form_uploads_i9_record", where: "(employee_i9_record_id IS NOT NULL)"
+    t.index [ "company_id", "employee_id", "form_kind", "created_at" ], name: "idx_signed_form_uploads_employee_form_created"
+    t.index [ "company_id", "employee_w4_election_id", "sha256" ], name: "idx_signed_form_uploads_w4_unique_sha256", unique: true, where: "(employee_w4_election_id IS NOT NULL)"
+    t.index [ "company_id", "employee_w4_election_id" ], name: "idx_signed_form_uploads_w4_election", where: "(employee_w4_election_id IS NOT NULL)"
+    t.index [ "id", "company_id", "employee_id", "form_kind" ], name: "idx_signed_form_uploads_same_worker_kind_key", unique: true
+    t.index [ "id", "company_id", "employee_id" ], name: "idx_signed_form_uploads_same_worker_key", unique: true
+    t.index [ "id", "company_id" ], name: "idx_signed_form_uploads_tenant_key", unique: true
+    t.index [ "replaces_upload_id" ], name: "index_employee_signed_form_uploads_on_replaces_upload_id", where: "(replaces_upload_id IS NOT NULL)"
+    t.index [ "storage_key" ], name: "index_employee_signed_form_uploads_on_storage_key", unique: true
+    t.index [ "uploaded_by_id" ], name: "index_employee_signed_form_uploads_on_uploaded_by_id"
+    t.check_constraint "byte_size > 0 AND byte_size <= 10485760", name: "signed_form_uploads_byte_size_check"
+    t.check_constraint "content_type::text = ANY (ARRAY['application/pdf'::character varying, 'image/png'::character varying, 'image/jpeg'::character varying, 'image/webp'::character varying]::text[])", name: "signed_form_uploads_content_type_check"
+    t.check_constraint "form_kind::text = 'w4'::text AND employee_w4_election_id IS NOT NULL AND employee_i9_record_id IS NULL OR form_kind::text = 'i9'::text AND employee_i9_record_id IS NOT NULL AND employee_w4_election_id IS NULL OR form_kind::text = 'w9'::text AND employee_w4_election_id IS NULL AND employee_i9_record_id IS NULL", name: "signed_form_uploads_target_check"
+    t.check_constraint "form_kind::text = ANY (ARRAY['w4'::character varying, 'w9'::character varying, 'i9'::character varying]::text[])", name: "signed_form_uploads_form_kind_check"
+    t.check_constraint "form_year IS NULL OR form_kind::text = 'w4'::text AND form_year >= 1987", name: "signed_form_uploads_form_year_check"
+    t.check_constraint "notes IS NULL OR char_length(notes) <= 500", name: "signed_form_uploads_notes_length_check"
+    t.check_constraint "replaces_upload_id IS NULL OR replaces_upload_id <> id", name: "signed_form_uploads_replaces_distinct_check"
+    t.check_constraint "scan_status::text = ANY (ARRAY['not_scanned'::character varying, 'pending'::character varying, 'clean'::character varying, 'infected'::character varying, 'error'::character varying]::text[])", name: "signed_form_uploads_scan_status_check"
+    t.check_constraint "sha256::text ~ '^[0-9a-f]{64}$'::text", name: "signed_form_uploads_sha256_check"
+    t.check_constraint "storage_key::text !~ '://'::text", name: "signed_form_uploads_storage_key_not_url_check"
+  end
+
   create_table "employee_status_events", force: :cascade do |t|
     t.bigint "actor_id"
     t.bigint "company_id", null: false
@@ -1911,8 +1955,8 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_02_130000) do
     t.index [ "actor_id" ], name: "index_employee_status_events_on_actor_id"
     t.index [ "company_id" ], name: "index_employee_status_events_on_company_id"
     t.index [ "employee_id", "effective_date", "id" ], name: "idx_employee_status_events_timeline"
-    t.index [ "id", "company_id" ], name: "idx_employee_status_events_tenant_key", unique: true
     t.index [ "employee_id" ], name: "index_employee_status_events_on_employee_id"
+    t.index [ "id", "company_id" ], name: "idx_employee_status_events_tenant_key", unique: true
     t.index [ "id", "employee_id", "company_id" ], name: "idx_employee_status_events_id_employee_company", unique: true
     t.check_constraint "event_type::text = ANY (ARRAY['terminated'::character varying::text, 'reactivated'::character varying::text, 'deactivated'::character varying::text])", name: "employee_status_events_type_check"
     t.check_constraint "last_worked_on IS NULL OR last_worked_on <= effective_date", name: "employee_status_events_last_worked_check"
@@ -2020,15 +2064,16 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_02_130000) do
     t.index [ "created_by_id" ], name: "index_employee_w4_elections_on_created_by_id"
     t.index [ "employee_id", "effective_on", "created_at" ], name: "idx_employee_w4_elections_effective"
     t.index [ "employee_id" ], name: "index_employee_w4_elections_on_employee_id"
+    t.index [ "id", "company_id", "employee_id" ], name: "idx_employee_w4_elections_same_worker_key", unique: true
     t.index [ "id", "company_id" ], name: "idx_employee_w4_elections_tenant_key", unique: true
-    t.check_constraint "filing_status::text = ANY (ARRAY['single'::character varying::text, 'married'::character varying::text, 'married_separate'::character varying::text, 'head_of_household'::character varying::text])", name: "employee_w4_elections_filing_status_check"
-    t.check_constraint "((source::text <> ALL (ARRAY['employee_esigned'::character varying, 'paper'::character varying]::text[])) OR received_on IS NOT NULL AND effective_on >= received_on) AND (received_on IS NULL OR w4_signed_on IS NULL OR received_on >= w4_signed_on)", name: "employee_w4_elections_received_on_check"
-    t.check_constraint "(source::text <> ALL (ARRAY['agency_lock_in'::character varying, 'agency_release'::character varying, 'system_exempt_lapse'::character varying]::text[])) OR w4_signed_on IS NULL", name: "employee_w4_elections_unsigned_sources_check"
-    t.check_constraint "NOT nonresident_alien OR NOT withholding_exempt AND (filing_status::text = ANY (ARRAY['single'::character varying, 'married_separate'::character varying]::text[]))", name: "employee_w4_elections_nonresident_alien_check"
+    t.check_constraint "((source::text <> ALL (ARRAY['employee_esigned'::character varying::text, 'paper'::character varying::text])) OR received_on IS NOT NULL AND effective_on >= received_on) AND (received_on IS NULL OR w4_signed_on IS NULL OR received_on >= w4_signed_on)", name: "employee_w4_elections_received_on_check"
+    t.check_constraint "(source::text <> ALL (ARRAY['agency_lock_in'::character varying::text, 'agency_release'::character varying::text, 'system_exempt_lapse'::character varying::text])) OR w4_signed_on IS NULL", name: "employee_w4_elections_unsigned_sources_check"
+    t.check_constraint "NOT nonresident_alien OR NOT withholding_exempt AND (filing_status::text = ANY (ARRAY['single'::character varying::text, 'married_separate'::character varying::text]))", name: "employee_w4_elections_nonresident_alien_check"
     t.check_constraint "NOT withholding_exempt OR filing_status::text = 'single'::text AND NOT w4_step2_multiple_jobs AND w4_dependent_credit = 0::numeric AND w4_step4a_other_income = 0::numeric AND w4_step4b_deductions = 0::numeric AND additional_withholding = 0::numeric AND exempt_tax_year IS NOT NULL AND NOT nonresident_alien", name: "employee_w4_elections_exempt_check"
     t.check_constraint "exempt_tax_year IS NULL OR withholding_exempt AND exempt_tax_year >= 2020", name: "employee_w4_elections_exempt_year_check"
-    t.check_constraint "receipt_method IS NULL OR (receipt_method::text = ANY (ARRAY['employee_esign'::character varying, 'paper'::character varying, 'agency_letter'::character varying, 'system'::character varying]::text[]))", name: "employee_w4_elections_receipt_method_check"
-    t.check_constraint "source::text = ANY (ARRAY['staff'::character varying, 'client_approved'::character varying, 'client_direct'::character varying, 'employee_creation'::character varying, 'legacy_profile'::character varying, 'quickbooks_history'::character varying, 'default_withholding'::character varying, 'employee_esigned'::character varying, 'paper'::character varying, 'agency_lock_in'::character varying, 'agency_release'::character varying, 'system_exempt_lapse'::character varying]::text[])", name: "employee_w4_elections_source_check"
+    t.check_constraint "filing_status::text = ANY (ARRAY['single'::character varying::text, 'married'::character varying::text, 'married_separate'::character varying::text, 'head_of_household'::character varying::text])", name: "employee_w4_elections_filing_status_check"
+    t.check_constraint "receipt_method IS NULL OR (receipt_method::text = ANY (ARRAY['employee_esign'::character varying::text, 'paper'::character varying::text, 'agency_letter'::character varying::text, 'system'::character varying::text]))", name: "employee_w4_elections_receipt_method_check"
+    t.check_constraint "source::text = ANY (ARRAY['staff'::character varying::text, 'client_approved'::character varying::text, 'client_direct'::character varying::text, 'employee_creation'::character varying::text, 'legacy_profile'::character varying::text, 'quickbooks_history'::character varying::text, 'default_withholding'::character varying::text, 'employee_esigned'::character varying::text, 'paper'::character varying::text, 'agency_lock_in'::character varying::text, 'agency_release'::character varying::text, 'system_exempt_lapse'::character varying::text])", name: "employee_w4_elections_source_check"
   end
 
   create_table "employee_wage_rate_versions", force: :cascade do |t|
@@ -2354,8 +2399,8 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_02_130000) do
     t.index [ "company_id", "tax_year" ], name: "idx_federal_deposit_determinations_company_year", unique: true
     t.index [ "last_edited_by_id" ], name: "idx_on_last_edited_by_id_3608f87a4b"
     t.index [ "reviewed_by_id" ], name: "idx_on_reviewed_by_id_d2e61a9743"
-    t.check_constraint "basis::text = ANY (ARRAY['filed_941'::character varying, 'form_944'::character varying, 'new_employer'::character varying]::text[])", name: "federal_deposit_determinations_basis_check"
-    t.check_constraint "schedule::text = ANY (ARRAY['monthly'::character varying, 'semiweekly'::character varying]::text[])", name: "federal_deposit_determinations_schedule_check"
+    t.check_constraint "basis::text = ANY (ARRAY['filed_941'::character varying::text, 'form_944'::character varying::text, 'new_employer'::character varying::text])", name: "federal_deposit_determinations_basis_check"
+    t.check_constraint "schedule::text = ANY (ARRAY['monthly'::character varying::text, 'semiweekly'::character varying::text])", name: "federal_deposit_determinations_schedule_check"
   end
 
   create_table "federal_deposit_schedule_second_reviews", force: :cascade do |t|
@@ -3402,7 +3447,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_02_130000) do
     t.index [ "company_id", "employee_hr_task_id" ], name: "idx_on_company_id_employee_hr_task_id_7ae461f7d8"
     t.index [ "company_id", "new_hire_report_submission_id", "employee_hr_task_id" ], name: "idx_csed_item_once_per_submission", unique: true, nulls_not_distinct: true
     t.check_constraint "(result IS NULL) = (new_hire_report_submission_id IS NULL)", name: "csed_submission_items_evidence"
-    t.check_constraint "result::text = ANY (ARRAY['submitted'::character varying, 'accepted'::character varying, 'rejected'::character varying, 'resubmit'::character varying]::text[])", name: "csed_submission_items_result"
+    t.check_constraint "result::text = ANY (ARRAY['submitted'::character varying::text, 'accepted'::character varying::text, 'rejected'::character varying::text, 'resubmit'::character varying::text])", name: "csed_submission_items_result"
   end
 
   create_table "new_hire_report_submissions", force: :cascade do |t|
@@ -3416,7 +3461,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_02_130000) do
     t.datetime "updated_at", null: false
     t.index [ "id", "company_id" ], name: "index_new_hire_report_submissions_on_id_and_company_id", unique: true
     t.index [ "recorded_by_id" ], name: "index_new_hire_report_submissions_on_recorded_by_id"
-    t.check_constraint "channel::text = ANY (ARRAY['mail'::character varying, 'fax'::character varying, 'electronic'::character varying, 'other'::character varying]::text[])", name: "new_hire_report_submissions_channel"
+    t.check_constraint "channel::text = ANY (ARRAY['mail'::character varying::text, 'fax'::character varying::text, 'electronic'::character varying::text, 'other'::character varying::text])", name: "new_hire_report_submissions_channel"
   end
 
   create_table "non_employee_check_edits", force: :cascade do |t|
@@ -5010,7 +5055,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_02_130000) do
     t.index [ "released_by_id" ], name: "index_remittance_settlement_applications_on_released_by_id"
     t.index [ "settlement_id", "non_employee_check_id" ], name: "idx_active_remittance_applications", unique: true, where: "((state)::text = 'active'::text)"
     t.check_constraint "amount > 0::numeric", name: "remittance_application_positive"
-    t.check_constraint "state::text = 'active'::text AND released_reason IS NULL AND released_at IS NULL AND released_by_id IS NULL OR state::text = 'released'::text AND released_reason IS NOT NULL AND (released_reason::text = ANY (ARRAY['bookkeeping_reallocation'::character varying, 'payment_returned'::character varying]::text[])) AND released_at IS NOT NULL AND released_by_id IS NOT NULL", name: "remittance_application_release"
+    t.check_constraint "state::text = 'active'::text AND released_reason IS NULL AND released_at IS NULL AND released_by_id IS NULL OR state::text = 'released'::text AND released_reason IS NOT NULL AND (released_reason::text = ANY (ARRAY['bookkeeping_reallocation'::character varying::text, 'payment_returned'::character varying::text])) AND released_at IS NOT NULL AND released_by_id IS NOT NULL", name: "remittance_application_release"
   end
 
   create_table "remittance_settlements", force: :cascade do |t|
@@ -5051,11 +5096,11 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_02_130000) do
     t.index [ "intended_allocation" ], name: "index_remittance_settlements_on_intended_allocation", using: :gin
     t.index [ "recorded_by_id" ], name: "index_remittance_settlements_on_recorded_by_id"
     t.index [ "verified_by_id" ], name: "index_remittance_settlements_on_verified_by_id"
-    t.check_constraint "(evidence_kind::text = ANY (ARRAY['electronic_confirmation'::character varying, 'reference_only'::character varying, 'independently_verified'::character varying]::text[])) AND (evidence_kind::text <> 'independently_verified'::text OR verified_by_id IS NOT NULL AND verified_on IS NOT NULL AND verification_source IS NOT NULL)", name: "remittance_evidence_kind"
+    t.check_constraint "(evidence_kind::text = ANY (ARRAY['electronic_confirmation'::character varying::text, 'reference_only'::character varying::text, 'independently_verified'::character varying::text])) AND (evidence_kind::text <> 'independently_verified'::text OR verified_by_id IS NOT NULL AND verified_on IS NOT NULL AND verification_source IS NOT NULL)", name: "remittance_evidence_kind"
     t.check_constraint "amount > 0::numeric AND jsonb_typeof(intended_allocation) = 'array'::text", name: "remittance_proof_shape"
-    t.check_constraint "method::text = ANY (ARRAY['check'::character varying, 'client_paper_check'::character varying, 'ach'::character varying, 'eftps'::character varying, 'wire'::character varying, 'card'::character varying, 'cash'::character varying, 'other'::character varying]::text[])", name: "remittance_method"
+    t.check_constraint "method::text = ANY (ARRAY['check'::character varying::text, 'client_paper_check'::character varying::text, 'ach'::character varying::text, 'eftps'::character varying::text, 'wire'::character varying::text, 'card'::character varying::text, 'cash'::character varying::text, 'other'::character varying::text])", name: "remittance_method"
     t.check_constraint "module_switch_id IS NOT NULL OR returned_at IS NOT NULL", name: "remittance_activation_required"
-    t.check_constraint "payer::text = ANY (ARRAY['cornerstone'::character varying, 'client'::character varying, 'other'::character varying]::text[])", name: "remittance_payer"
+    t.check_constraint "payer::text = ANY (ARRAY['cornerstone'::character varying::text, 'client'::character varying::text, 'other'::character varying::text])", name: "remittance_payer"
   end
 
   create_table "solid_queue_blocked_executions", force: :cascade do |t|
@@ -5710,7 +5755,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_02_130000) do
     t.index [ "organization_id", "activity_date" ], name: "idx_user_daily_activities_org_date"
     t.index [ "user_id", "activity_date", "area" ], name: "idx_user_daily_activities_unique", unique: true
     t.check_constraint "hit_count > 0", name: "user_daily_activities_hit_count_positive"
-    t.check_constraint "role_group::text = ANY (ARRAY['staff'::character varying, 'client'::character varying, 'employee'::character varying]::text[])", name: "user_daily_activities_role_group_check"
+    t.check_constraint "role_group::text = ANY (ARRAY['staff'::character varying::text, 'client'::character varying::text, 'employee'::character varying::text])", name: "user_daily_activities_role_group_check"
   end
 
   create_table "user_invitations", force: :cascade do |t|
@@ -5863,7 +5908,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_02_130000) do
     t.index [ "company_id", "pay_period_id" ], name: "idx_current_wage_delivery_attestations", unique: true, where: "(superseded_by_id IS NULL)"
     t.index [ "company_id", "pay_period_id" ], name: "idx_on_company_id_pay_period_id_ef026a35de"
     t.index [ "id", "company_id" ], name: "index_wage_delivery_attestations_on_id_and_company_id", unique: true
-    t.check_constraint "basis::text = ANY (ARRAY['signed_receipts'::character varying, 'client_confirmation'::character varying, 'bank_statement'::character varying, 'other'::character varying]::text[])", name: "wage_delivery_basis"
+    t.check_constraint "basis::text = ANY (ARRAY['signed_receipts'::character varying::text, 'client_confirmation'::character varying::text, 'bank_statement'::character varying::text, 'other'::character varying::text])", name: "wage_delivery_basis"
   end
 
   create_table "work_hour_client_links", force: :cascade do |t|
@@ -6008,7 +6053,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_02_130000) do
     t.check_constraint "\nCASE\n    WHEN source_scope::text = 'payroll_item'::text THEN payroll_item_id IS NOT NULL AND historical_paycheck_id IS NULL AND historical_employee_ytd_balance_id IS NULL\n    WHEN source_scope::text = 'historical_paycheck'::text THEN historical_paycheck_id IS NOT NULL AND payroll_item_id IS NULL AND historical_employee_ytd_balance_id IS NULL\n    WHEN source_scope::text = 'historical_balance'::text THEN historical_employee_ytd_balance_id IS NOT NULL AND payroll_item_id IS NULL AND historical_paycheck_id IS NULL\n    ELSE false\nEND", name: "year_end_box12_classifications_source_scope_shape"
     t.check_constraint "cash_tips_reported IS NOT NULL OR qualified_overtime_compensation IS NOT NULL", name: "year_end_box12_classifications_amount_present"
     t.check_constraint "char_length(btrim(evidence_reference)) >= 5 AND char_length(btrim(evidence_reference)) <= 2000", name: "year_end_box12_classifications_evidence_length"
-    t.check_constraint "classification_method::text = ANY (ARRAY['pos_tender_reconciliation'::character varying, 'flsa_workweek_recalculation'::character varying, 'source_payroll_review'::character varying, 'verified_nonqualifying_zero'::character varying, 'service_charge_wage_reclassification'::character varying, 'employer_attestation'::character varying]::text[])", name: "year_end_box12_classifications_method_check"
+    t.check_constraint "classification_method::text = ANY (ARRAY['pos_tender_reconciliation'::character varying::text, 'flsa_workweek_recalculation'::character varying::text, 'source_payroll_review'::character varying::text, 'verified_nonqualifying_zero'::character varying::text, 'service_charge_wage_reclassification'::character varying::text, 'employer_attestation'::character varying::text])", name: "year_end_box12_classifications_method_check"
     t.check_constraint "source_evidence_digest::text ~ '^[0-9a-f]{64}$'::text", name: "year_end_box12_classifications_digest_format"
     t.check_constraint "tax_year >= 2026 AND tax_year <= 2200", name: "year_end_box12_classifications_tax_year_check"
   end
@@ -6226,11 +6271,11 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_02_130000) do
   add_foreign_key "employee_hr_tasks", "companies", on_delete: :restrict
   add_foreign_key "employee_hr_tasks", "company_module_switches", column: [ "module_switch_id", "company_id" ], primary_key: [ "id", "company_id" ], name: "fk_employee_hr_tasks_activation", on_delete: :restrict
   add_foreign_key "employee_hr_tasks", "employees", column: [ "employee_id", "company_id" ], primary_key: [ "id", "company_id" ], name: "fk_employee_hr_tasks_employee", on_delete: :restrict
+  add_foreign_key "employee_hr_tasks", "users", column: "completed_by_id", on_delete: :restrict
   add_foreign_key "employee_i9_records", "companies", on_delete: :restrict
   add_foreign_key "employee_i9_records", "employee_i9_records", column: [ "prior_i9_record_id", "company_id" ], primary_key: [ "id", "company_id" ], name: "fk_i9_prior", on_delete: :restrict
   add_foreign_key "employee_i9_records", "employee_status_events", column: [ "employment_event_id", "company_id" ], primary_key: [ "id", "company_id" ], name: "fk_i9_employment_event", on_delete: :restrict
   add_foreign_key "employee_i9_records", "employees", column: [ "employee_id", "company_id" ], primary_key: [ "id", "company_id" ], name: "fk_i9_employee", on_delete: :restrict
-  add_foreign_key "employee_hr_tasks", "users", column: "completed_by_id", on_delete: :restrict
   add_foreign_key "employee_loans", "companies"
   add_foreign_key "employee_loans", "deduction_types"
   add_foreign_key "employee_loans", "employees"
@@ -6259,6 +6304,12 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_02_130000) do
   add_foreign_key "employee_retirement_year_inputs", "companies"
   add_foreign_key "employee_retirement_year_inputs", "employees"
   add_foreign_key "employee_retirement_year_inputs", "users", column: "created_by_id"
+  add_foreign_key "employee_signed_form_uploads", "companies", on_delete: :restrict
+  add_foreign_key "employee_signed_form_uploads", "employee_i9_records", column: [ "employee_i9_record_id", "company_id", "employee_id" ], primary_key: [ "id", "company_id", "employee_id" ], on_delete: :restrict
+  add_foreign_key "employee_signed_form_uploads", "employee_signed_form_uploads", column: [ "replaces_upload_id", "company_id", "employee_id", "form_kind" ], primary_key: [ "id", "company_id", "employee_id", "form_kind" ], on_delete: :restrict
+  add_foreign_key "employee_signed_form_uploads", "employee_w4_elections", column: [ "employee_w4_election_id", "company_id", "employee_id" ], primary_key: [ "id", "company_id", "employee_id" ], on_delete: :restrict
+  add_foreign_key "employee_signed_form_uploads", "employees", column: [ "employee_id", "company_id" ], primary_key: [ "id", "company_id" ], on_delete: :restrict
+  add_foreign_key "employee_signed_form_uploads", "users", column: "uploaded_by_id", on_delete: :restrict
   add_foreign_key "employee_status_events", "companies"
   add_foreign_key "employee_status_events", "employees"
   add_foreign_key "employee_status_events", "users", column: "actor_id"

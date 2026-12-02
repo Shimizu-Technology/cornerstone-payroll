@@ -211,7 +211,7 @@ RSpec.describe ModuleSwitch do
         checks = described_class::CHECKS.fetch(module_key, {}).transform_values { "Verified fixture" }
         expect(described_class.turn_on!(company, module_key, actor: actor, expected_id: nil, checks: checks)).to be_persisted
       end
-      expect(described_class::SECOND_FACTOR_KEYS).to eq(%w[hr.w4_digital])
+      expect(described_class::SECOND_FACTOR_KEYS).to eq(%w[hr.w4_digital hr.signed_form_uploads])
     end
 
     it "closes with its paper W-4 summary parent" do
@@ -232,6 +232,33 @@ RSpec.describe ModuleSwitch do
           .to raise_error(described_class::StepUpRequired)
         expect(turn_on_digital(target: demo, session_claims: claims(fva: [ 0, 0 ]))).to be_persisted
       end
+    end
+
+    it "requires a fresh second factor and walkthrough check for hr.signed_form_uploads without needing a parent switch" do
+      other = create(:company, organization: company.organization)
+      upload_checks = { "upload_walkthrough" => "Upload walkthrough passed" }
+
+      expect do
+        described_class.turn_on!(other, "hr.signed_form_uploads", actor: actor, expected_id: nil,
+          checks: upload_checks, session_claims: claims(fva: [ 0, -1 ]))
+      end.to raise_error(described_class::StepUpRequired, /second sign-in step/)
+
+      expect do
+        described_class.turn_on!(other, "hr.signed_form_uploads", actor: actor, expected_id: nil,
+          checks: {}, session_claims: claims(fva: [ 0, 0 ]))
+      end.to raise_error(described_class::Invalid, /readiness check/)
+
+      activation = described_class.turn_on!(other, "hr.signed_form_uploads", actor: actor, expected_id: nil,
+        checks: upload_checks, session_claims: claims(fva: [ 15, 2 ]))
+      expect(activation).to have_attributes(key: "hr.signed_form_uploads", turned_on_by: actor)
+      expect(activation.checks).to eq([
+        {
+          "key" => "upload_walkthrough",
+          "label" => "Signed paper form upload, download, private-bucket and role-restriction walkthrough passed for this client",
+          "result" => "Upload walkthrough passed"
+        }
+      ])
+      expect(described_class.on?(other, "hr.signed_form_uploads")).to be(true)
     end
   end
 end

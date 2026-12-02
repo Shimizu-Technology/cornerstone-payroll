@@ -45,6 +45,7 @@ class EmployeeW4Election < ApplicationRecord
   belongs_to :company
   belongs_to :employee
   belongs_to :created_by, class_name: "User", optional: true
+  has_many :signed_form_uploads, class_name: "EmployeeSignedFormUpload", dependent: :restrict_with_error
 
   validates :effective_on, presence: true
   validates :filing_status, inclusion: { in: %w[single married married_separate head_of_household] }

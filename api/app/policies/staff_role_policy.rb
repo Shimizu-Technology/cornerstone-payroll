@@ -33,6 +33,9 @@ class StaffRolePolicy
     manage_historical_time_reconciliation: %w[super_admin org_admin admin manager accountant],
     recover_clerk_invitation: %w[super_admin org_admin],
     manage_organization: %w[super_admin org_admin admin],
+    # 8 CFR 274a.2(b)(4): Form I-9 scans are restricted to compliance/admin roles
+    # with an explicit verification need, never general payroll_operations.
+    manage_i9_verification: %w[super_admin org_admin admin],
     # Cost and margin per client from the practice's own staff pay: owners
     # and admins only, never managers or accountants.
     view_client_profitability: %w[super_admin org_admin admin],
@@ -76,6 +79,7 @@ class StaffRolePolicy
     manage_historical_time_reconciliation: "Historical time reconciliation access required",
     recover_clerk_invitation: "Organization or platform admin access required",
     manage_organization: "Admin access required",
+    manage_i9_verification: "Form I-9 verification access required",
     view_client_profitability: "Admin access required to see client profitability",
     view_system_activity: "Admin access required to view live activity",
     view_deploy_readiness: "Super admin access required to view deploy readiness",
@@ -95,6 +99,7 @@ class StaffRolePolicy
     "api/v1/admin/employee_hours_evidence" => :payroll_operations,
     "api/v1/admin/employee_w4_summaries" => :payroll_operations,
     "api/v1/admin/employee_w4_paper_entries" => :payroll_operations,
+    "api/v1/admin/employee_signed_form_uploads" => :payroll_operations,
     "api/v1/admin/w4_exempt_renewals" => :payroll_operations,
     "api/v1/admin/employee_notes" => :payroll_operations,
     "api/v1/admin/employee_readiness_overrides" => :override_employee_readiness,
