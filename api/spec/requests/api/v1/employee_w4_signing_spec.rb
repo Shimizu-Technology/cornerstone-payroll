@@ -139,12 +139,16 @@ RSpec.describe "Employee W-4 signing", type: :request do
         load Rails.root.join("db/seeds/tax_configs.rb")
         record_test_lock_in!(amount: "0", filing_status: "head_of_household")
         record_test_lock_in!(letter_type: "release", begin_on: "2026-06-22", reference: "TEST-LOCK-RELEASE")
+        get "/api/v1/employee/w4", headers: headers
+        expect(response.parsed_body["locked_by_tax_agency"]).to be(true)
         form = prepare_form(reviewed: false)
         save_step("review", draft_id: form.fetch("id"), payload_sha256: form.dig("preview", "payload_sha256"))
         assert_error(:unprocessable_content, "w4_lock_in_decrease")
         expect(EmployeeW4Signature.count).to eq(0)
 
         travel 21.hours
+        get "/api/v1/employee/w4", headers: headers
+        expect(response.parsed_body["locked_by_tax_agency"]).to be(false)
         save_step("review", draft_id: form.fetch("id"), payload_sha256: form.dig("preview", "payload_sha256"))
         expect(response).to have_http_status(:ok), response.body
       end

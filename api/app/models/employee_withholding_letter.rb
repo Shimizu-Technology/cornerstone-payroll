@@ -33,6 +33,6 @@ class EmployeeWithholdingLetter < ApplicationRecord
     EmployeeW4Election::DEFAULT_PROFILE_ATTRIBUTES.merge(
       withholding_exempt: false, exempt_tax_year: nil, nonresident_alien: false,
       filing_status: filing_status || "single"
-    ).merge(adjustments.to_h.symbolize_keys)
+    ).merge(adjustments.to_h.symbolize_keys.slice(*ADJUSTMENT_FIELDS))
   end
 end

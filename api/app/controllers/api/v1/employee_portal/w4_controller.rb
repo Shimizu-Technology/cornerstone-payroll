@@ -23,13 +23,16 @@ module Api
 
         def show
           context = employee_access_context
-          election = context.employee.w4_election_on(PayrollBusinessClock.today)
+          today = PayrollBusinessClock.today
+          election = context.employee.w4_election_on(today)
+          locked = W4WithholdingLetterTimeline.new(context.employee).active_on(today).present?
           draft_access = !impersonated_session? && W4EmployeeSigning.signing_open?(@employee_link)
           render json: {
             can_sign: draft_access && MfaPolicy.enabled? && W4FormEdition.offered_on.any?,
             has_draft: draft_access && W4EmployeeSigning.has_draft?(@employee_link),
             paper_copies: ModuleSwitch.on?(context.company, EmployeeSignedFormUpload::SWITCH_KEY),
             election: election_summary(election),
+            locked_by_tax_agency: locked,
             signatures: signature_history
           }
         end

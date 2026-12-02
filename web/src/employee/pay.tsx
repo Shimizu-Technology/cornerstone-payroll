@@ -2,14 +2,14 @@
 // Desktop (1024px+): Pay is the list on the left and the stub on the right,
 // with Older and Newer. Phone: Pay opens directly on the full list by year,
 // with the latest stub on top; a stub opens as its own screen.
-import { useCallback, useMemo, useState, type ReactElement, type ReactNode } from 'react';
+import { useCallback, useEffect, useMemo, useState, type ReactElement, type ReactNode } from 'react';
 import { ArrowLeft, ArrowRight, Banknote, CalendarDays, ChevronLeft, ChevronRight, Download, FileText, House } from 'lucide-react';
 import { Link, useLocation, useNavigate, useParams } from 'react-router';
 import { formatDateRange } from '@/lib/display-date';
 import { formatGuamDateTime } from '@/lib/utils';
 import { EmployeeApiError } from './api';
 import { askManager } from './brand';
-import type { AmountLine, EarlierVersion, EarningLine, StatementDetail, StatementPage, StatementSummary, TaxLine } from './contracts';
+import type { AmountLine, EarlierVersion, EmployeeContextInfo, EarningLine, StatementDetail, StatementPage, StatementSummary, TaxLine } from './contracts';
 import { useBrand, useHideAmounts, useReadySession } from './contexts';
 import { useDownload } from './download';
 import { focusHeadingOnNextScreen } from './focus';
@@ -311,16 +311,7 @@ export function HomeTab(): ReactElement {
       <JobLine />
       <FormerNotice />
       <NextPayday />
-      {session.info.w4Task && (
-        <Card title="Complete your W-4">
-          {session.info.w4Task.state === 'submitted' ? <p>Submitted. Cornerstone is reviewing your form.</p> : (
-            <>
-              <p>{session.info.w4Task.dueOn ? `Due before your first payday, ${longDate(session.info.w4Task.dueOn)}.` : 'Due before your first payday.'}</p>
-              <EmpButtonLink to="/taxes/withholding">Open Withholding</EmpButtonLink>
-            </>
-          )}
-        </Card>
-      )}
+      {session.info.w4Task && <W4HomeTask key={session.link.id} initial={session.info.w4Task} />}
       <DeliveryHomeCards />
       {stubsOn ? <HomeWithPay /> : (
         <div className="emp-home-grid">
@@ -347,6 +338,34 @@ export function HomeTab(): ReactElement {
         </div>
       )}
     </Page>
+  );
+}
+
+function W4HomeTask({ initial }: { initial: NonNullable<EmployeeContextInfo['w4Task']> }): ReactElement | null {
+  const { api, state: session, reportError } = useReadySession();
+  const linkId = session.link.id;
+  const [task, setTask] = useState<EmployeeContextInfo['w4Task']>(initial);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    void api.context(linkId, controller.signal).then(
+      info => { if (!controller.signal.aborted) setTask(info.w4Task); },
+      error => { if (!controller.signal.aborted && isSessionError(error)) reportError(error); },
+    );
+    return () => controller.abort();
+  }, [api, linkId, reportError]);
+
+  if (!task) return null;
+
+  return (
+    <Card title="Complete your W-4">
+      {task.state === 'submitted' ? <p>Submitted. Cornerstone is reviewing your form.</p> : (
+        <>
+          <p>{task.dueOn ? `Due before your first payday, ${longDate(task.dueOn)}.` : 'Due before your first payday.'}</p>
+          <EmpButtonLink to="/taxes/withholding">Open Withholding</EmpButtonLink>
+        </>
+      )}
+    </Card>
   );
 }
 
