@@ -17,6 +17,7 @@ class W4PaperEntryService
 
   CORRECTABLE_SOURCES = %w[paper staff client_direct client_approved employee_creation].freeze
   MAX_LOCATION_LENGTH = 180
+  STRICT_DECIMAL_PATTERN = /\A(?:\d+(?:\.\d+)?|\.\d+)\z/
 
   PreparedEntry = Data.define(:election_attrs, :original, :final_reason, :replayed_election)
   TimingPlan = Data.define(:timing, :targets, :default_target, :conflict, :prospective_correction, :original, :successor)
@@ -187,6 +188,8 @@ class W4PaperEntryService
       form_year: form_year,
       first_w4: first_w4,
       exempt_deadline: exempt_deadline,
+      min_effective_on: lower_bound,
+      max_effective_on: upper_bound,
       today: today
     )
 
@@ -213,6 +216,8 @@ class W4PaperEntryService
         form_year: form_year,
         first_w4: false,
         exempt_deadline: exempt_deadline,
+        min_effective_on: lower_bound,
+        max_effective_on: upper_bound,
         today: today
       )
       prospective_correction = true
@@ -221,23 +226,11 @@ class W4PaperEntryService
     targets = timing.targets
     conflict = timing.conflict
 
-    if original.present?
-      targets = targets.filter_map do |target|
-        next if target.pay_date.present? && target.pay_date < lower_bound
-        next if upper_bound.present? && target.pay_date.present? && target.pay_date >= successor.effective_on
-
-        bounded_effective_on = [ target.effective_on, lower_bound ].max
-        next if upper_bound.present? && bounded_effective_on > upper_bound
-        next if timing.effective_on_error(bounded_effective_on).present?
-
-        bounded_effective_on == target.effective_on ? target : target.with(effective_on: bounded_effective_on)
-      end
-      if targets.empty? && conflict.nil? && upper_bound.present?
-        raise Error.new(
-          "Cannot correct election ##{original.id} because a newer W-4 election already governs starting #{successor.effective_on.iso8601}.",
-          field: :w4_corrects_election_id
-        )
-      end
+    if original.present? && upper_bound.present? && targets.empty? && conflict.nil?
+      raise Error.new(
+        "Cannot correct election ##{original.id} because a newer W-4 election already governs starting #{successor.effective_on.iso8601}.",
+        field: :w4_corrects_election_id
+      )
     end
 
     if withholding_exempt && exempt_tax_year.present?
@@ -628,7 +621,6 @@ class W4PaperEntryService
 
   def resolve_effective_on!(plan, withholding_exempt:, exempt_tax_year:)
     effective_on = self.class.parse_iso_date!(raw[:w4_effective_on], field: :w4_effective_on, label: "Effective payroll")
-    plan.timing.validate_effective_on!(effective_on)
 
     if plan.original.present? && effective_on < plan.original.effective_on
       raise Error.new(
@@ -643,6 +635,8 @@ class W4PaperEntryService
         field: :w4_effective_on
       )
     end
+
+    plan.timing.validate_effective_on!(effective_on)
 
     if withholding_exempt && exempt_tax_year.present?
       edition = W4FormEdition.for(exempt_tax_year)
@@ -672,6 +666,11 @@ class W4PaperEntryService
     exempt_tax_year:,
     nonresident_alien:
   )
+    dep_credit = parse_monetary_amount!(raw[:w4_dependent_credit], field: :w4_dependent_credit)
+    other_income = parse_monetary_amount!(raw[:w4_step4a_other_income], field: :w4_step4a_other_income)
+    deductions = parse_monetary_amount!(raw[:w4_step4b_deductions], field: :w4_step4b_deductions)
+    extra = parse_monetary_amount!(raw[:additional_withholding], field: :additional_withholding)
+
     if withholding_exempt
       # Form W-4 (2026): an exempt claimant completes only Steps 1(a), 1(b) and 5.
       # If caller explicitly sent non-zero Steps 2-4 or non-single filing status,
@@ -679,10 +678,6 @@ class W4PaperEntryService
       # if omitted, explicitly clear them so prior election values never carry over.
       filing_status = raw[:filing_status].presence || "single"
       step2 = raw.key?(:w4_step2_multiple_jobs) ? ActiveModel::Type::Boolean.new.cast(raw[:w4_step2_multiple_jobs]) == true : false
-      dep_credit = raw[:w4_dependent_credit].present? ? raw[:w4_dependent_credit] : 0
-      other_income = raw[:w4_step4a_other_income].present? ? raw[:w4_step4a_other_income] : 0
-      deductions = raw[:w4_step4b_deductions].present? ? raw[:w4_step4b_deductions] : 0
-      extra = raw[:additional_withholding].present? ? raw[:additional_withholding] : 0
     else
       filing_status = raw[:filing_status].to_s.strip
       raise Error.new("Select a filing status", field: :filing_status) if filing_status.blank?
@@ -691,10 +686,6 @@ class W4PaperEntryService
       end
 
       step2 = ActiveModel::Type::Boolean.new.cast(raw[:w4_step2_multiple_jobs]) == true
-      dep_credit = raw[:w4_dependent_credit].presence || 0
-      other_income = raw[:w4_step4a_other_income].presence || 0
-      deductions = raw[:w4_step4b_deductions].presence || 0
-      extra = raw[:additional_withholding].presence || 0
     end
 
     {
@@ -715,6 +706,35 @@ class W4PaperEntryService
       received_on: received_on,
       receipt_method: "paper"
     }
+  end
+
+  def parse_monetary_amount!(value, field:)
+    return BigDecimal("0") if value.nil?
+
+    amount = case value
+    when Integer
+      BigDecimal(value)
+    when BigDecimal
+      raise Error.new("must be a valid non-negative number", field: field) unless value.finite?
+
+      value
+    when Float
+      raise Error.new("must be a valid non-negative number", field: field) unless value.finite?
+
+      BigDecimal(value.to_s)
+    when String
+      text = value.strip
+      return BigDecimal("0") if text.blank?
+      raise Error.new("must be a valid non-negative number", field: field) unless text.match?(STRICT_DECIMAL_PATTERN)
+
+      BigDecimal(text)
+    else
+      raise Error.new("must be a valid non-negative number", field: field)
+    end
+
+    raise Error.new("must be greater than or equal to 0", field: field) if amount.negative?
+
+    amount
   end
 
   def check_no_identifiers!(value, field:)

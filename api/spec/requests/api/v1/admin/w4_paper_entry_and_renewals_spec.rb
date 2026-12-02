@@ -1331,5 +1331,112 @@ RSpec.describe "Staff paper W-4 entry and exempt renewal list", type: :request d
         expect(response.parsed_body.dig("details", "w4_change_reason")).to be_present
       end
     end
+
+    it "keeps the next-created correction fallback available when only an earlier draft exists before original.effective_on" do
+      travel_to(Time.utc(2026, 6, 15, 2)) do
+        prior = employee.employee_w4_elections.create!(
+          company: company,
+          effective_on: Date.new(2026, 6, 1),
+          filing_status: "single",
+          w4_form_version: 2026,
+          w4_signed_on: Date.new(2026, 6, 1),
+          source: "staff",
+          reason: "Prior June 1 election",
+          created_by: admin
+        )
+        june26_paper = employee.employee_w4_elections.create!(
+          company: company,
+          effective_on: Date.new(2026, 6, 26),
+          filing_status: "married",
+          w4_form_version: 2026,
+          w4_signed_on: Date.new(2026, 6, 10),
+          received_on: Date.new(2026, 6, 12),
+          receipt_method: "paper",
+          w4_source_reference: "Client office: June binder",
+          source: "paper",
+          reason: "June paper W-4 scheduled for June 26",
+          created_by: admin
+        )
+        # Only a June 19 draft remains (June 25 / June 26 drafts deleted, no predictable schedule)
+        june19_run = create(:pay_period, company: company, status: "draft",
+          start_date: Date.new(2026, 6, 8), end_date: Date.new(2026, 6, 14), pay_date: Date.new(2026, 6, 19))
+
+        get "/api/v1/admin/employees/#{employee.id}/w4_paper_entry/timing",
+          params: { received_on: "2026-06-12", signed_on: "2026-06-10", form_year: 2026, corrects_election_id: june26_paper.id },
+          headers: auth_headers(admin)
+        expect(response).to have_http_status(:ok), response.body
+        targets = response.parsed_body.dig("data", "targets")
+        expect(targets.size).to eq(1)
+        expect(targets.first).to include("pay_date" => nil, "effective_on" => "2026-06-26")
+        expect(response.parsed_body.dig("data", "default_effective_on")).to eq("2026-06-26")
+
+        post "/api/v1/admin/employees/#{employee.id}/w4_paper_entry",
+          params: {
+            w4_paper_entry: {
+              received_on: "2026-06-12",
+              w4_signed_on: "2026-06-10",
+              w4_form_version: 2026,
+              filing_status: "head_of_household",
+              w4_original_holder: "client_office",
+              w4_original_location: "June binder",
+              w4_effective_on: "2026-06-26",
+              w4_change_reason: "Correct filing status after deleting June 26 draft",
+              w4_corrects_election_id: june26_paper.id
+            }
+          },
+          headers: auth_headers(admin)
+        expect(response).to have_http_status(:created), response.body
+        expect(employee.reload.w4_election_on(june19_run.pay_date).id).to eq(prior.id)
+        expect(employee.w4_election_on(Date.new(2026, 6, 26)).filing_status).to eq("head_of_household")
+      end
+    end
+
+    it "rejects grouped or invalid monetary inputs on all four amount fields before exact-replay matching" do
+      travel_to(Time.utc(2026, 6, 15, 2)) do
+        fresh = create(:employee, company: company, first_name: "Casey", last_name: "Currency", hire_date: Date.new(2026, 6, 10))
+        fresh.employee_w4_elections.delete_all
+
+        base_payload = {
+          received_on: "2026-06-12",
+          w4_signed_on: "2026-06-10",
+          w4_form_version: 2026,
+          filing_status: "single",
+          w4_dependent_credit: "1.00",
+          w4_step4a_other_income: "1.00",
+          w4_step4b_deductions: "1.00",
+          additional_withholding: "1.00",
+          w4_original_holder: "client_office",
+          w4_original_location: "HR binder C",
+          w4_effective_on: "2026-06-12",
+          w4_change_reason: ""
+        }
+
+        post "/api/v1/admin/employees/#{fresh.id}/w4_paper_entry",
+          params: { w4_paper_entry: base_payload },
+          headers: auth_headers(admin)
+        expect(response).to have_http_status(:created), response.body
+        stored = fresh.employee_w4_elections.recent_first.first
+
+        %i[w4_dependent_credit w4_step4a_other_income w4_step4b_deductions additional_withholding].each do |field|
+          %w[1,000 abc -1].each do |bad_value|
+            post "/api/v1/admin/employees/#{fresh.id}/w4_paper_entry",
+              params: { w4_paper_entry: base_payload.merge(field => bad_value) },
+              headers: auth_headers(admin)
+            expect(response).to have_http_status(:unprocessable_entity),
+              "Expected 422 for #{field}=#{bad_value.inspect}, got #{response.status}: #{response.body}"
+            expect(response.parsed_body.dig("details", field.to_s)).to be_present
+          end
+        end
+
+        # Valid matching decimal still resolves as an exact idempotent replay
+        expect {
+          post "/api/v1/admin/employees/#{fresh.id}/w4_paper_entry",
+            params: { w4_paper_entry: base_payload },
+            headers: auth_headers(admin)
+        }.not_to change { fresh.employee_w4_elections.count }
+        expect(response).to have_http_status(:created), response.body
+        expect(response.parsed_body.dig("data", "id")).to eq(stored.id)
+      end
+    end
   end
 end
