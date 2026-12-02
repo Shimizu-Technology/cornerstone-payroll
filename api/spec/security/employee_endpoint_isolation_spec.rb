@@ -10,6 +10,7 @@ require "rails_helper"
 # is added without isolation coverage here.
 RSpec.describe "Employee endpoint isolation matrix", type: :request do
   include EmployeeLinkHelpers
+  include W4ReviewSpecHelpers
   include ActiveSupport::Testing::TimeHelpers
 
   # Every mounted route under /api/v1/employee (or api/v1/employee_portal/*)
@@ -68,6 +69,20 @@ RSpec.describe "Employee endpoint isolation matrix", type: :request do
       { kind: :link, access: :read, feature: :tax_forms, resource: :tax_form },
     [ "GET",    "/api/v1/employee/tax_forms/:id/pdf" ] =>
       { kind: :link, access: :read, feature: :tax_forms, resource: :tax_form },
+    [ "GET",    "/api/v1/employee/w4" ] =>
+      { kind: :link, access: :read, feature: :tax_forms, view_as_denied: true },
+    [ "GET",    "/api/v1/employee/w4/:id/pdf" ] =>
+      { kind: :link, access: :read, feature: :tax_forms, resource: :w4_signature, view_as_denied: true },
+    [ "GET",    "/api/v1/employee/w4/draft" ] =>
+      { kind: :link, access: :read, feature: :tax_forms, signing_locked: true, view_as_denied: true },
+    [ "PATCH",  "/api/v1/employee/w4/draft" ] =>
+      { kind: :link, access: :write, feature: :tax_forms, signing_locked: true },
+    [ "DELETE", "/api/v1/employee/w4/draft" ] =>
+      { kind: :link, access: :write, feature: :tax_forms, signing_locked: true },
+    [ "POST",   "/api/v1/employee/w4/confirm" ] =>
+      { kind: :link, access: :write, feature: :tax_forms, signing_locked: true },
+    [ "POST",   "/api/v1/employee/w4/sign" ] =>
+      { kind: :link, access: :write, feature: :tax_forms, signing_locked: true },
     [ "GET",    "/api/v1/employee/w4_uploads" ] =>
       { kind: :link, access: :read, feature: :tax_forms },
     [ "GET",    "/api/v1/employee/w4_uploads/:id/download" ] =>
@@ -179,6 +194,7 @@ RSpec.describe "Employee endpoint isolation matrix", type: :request do
 
   before do
     DeliveryDisclosures::DraftSeeds.seed!
+    stub_w4_fingerprint_key!
     @alpha_profile = enable_all_employee_features!(alpha)
     @bravo_profile = enable_all_employee_features!(bravo)
     allow(R2StorageService).to receive(:new).and_return(storage)
@@ -186,7 +202,7 @@ RSpec.describe "Employee endpoint isolation matrix", type: :request do
       key.include?("w2gu") ? w2_pdf_bytes : stub_pdf_bytes
     end
     allow(storage).to receive(:download_with_limit) do |key, max_bytes:|
-      key.include?("signed_forms") ? w4_pdf_bytes : stub_pdf_bytes
+      key.start_with?("signed_forms", "w4/spec") ? w4_pdf_bytes : stub_pdf_bytes
     end
     allow(PortalNotifications::Transport).to receive(:configured?).and_return(true)
     allow(PortalNotifications::Transport).to receive(:from_email).and_return("noreply@example.test")
@@ -269,7 +285,11 @@ RSpec.describe "Employee endpoint isolation matrix", type: :request do
       scan_status: "not_scanned",
       linked_to_legacy_source: false
     )
-    { statement: statement, tax_form: tax_form, w4_upload: w4_upload, emergency_contact: contact, address_request: address_request }
+    ceremony = W4CeremonyVersion.find_or_create_by!(company: employee.company, version: "iso-draft") { |row| row.text = "Synthetic ceremony" }
+    w4_signature = synthetic_w4_signature!(employee: employee, user: link.user, link: link, ceremony: ceremony,
+      pdf_sha256: Digest::SHA256.hexdigest(w4_pdf_bytes))
+    { statement: statement, tax_form: tax_form, w4_upload: w4_upload, w4_signature: w4_signature,
+      emergency_contact: contact, address_request: address_request }
   end
 
   def resolve_path(template, resources)
@@ -355,6 +375,8 @@ RSpec.describe "Employee endpoint isolation matrix", type: :request do
       change_requests: EmployeeChangeRequest.where(employee_id: employee.id).order(:id).map { |r| r.attributes.except("updated_at") },
       delivery_consents: DeliveryConsent.where(employee_id: employee.id).order(:id).map { |c| c.attributes.except("updated_at") },
       delivery_preferences: DeliveryPreference.where(employee_id: employee.id).order(:id).map { |p| p.attributes.except("updated_at") },
+      w4_drafts: EmployeeW4Draft.for_link(link).order(:id).map(&:attributes),
+      w4_signatures: EmployeeW4Signature.where(employee_id: employee.id).order(:id).map(&:attributes),
       changes_to_confirm: EmployeeContactChangeToConfirm.where(employee_id: employee.id).order(:id).map { |c| c.attributes.except("updated_at") }
     }
   end
@@ -406,7 +428,10 @@ RSpec.describe "Employee endpoint isolation matrix", type: :request do
 
       path = resolve_path(route, resources)
       send_employee_request(route, path: path, headers: headers, body: payload_for(route))
-      if route.last == "/api/v1/employee/profile/email/confirm"
+      if ENDPOINT_MANIFEST.fetch(route)[:signing_locked]
+        expect(response).to have_http_status(:not_found)
+        expect(response.parsed_body).to eq("code" => "w4_signing_unavailable")
+      elsif route.last == "/api/v1/employee/profile/email/confirm"
         # The dummy verification_id reaches the code check itself, so this
         # specific error proves auth, link, feature, and step-up all passed.
         expect(response).to have_http_status(:unprocessable_content), "Baseline confirm returned #{response.status} (#{response.body})"
@@ -442,6 +467,11 @@ RSpec.describe "Employee endpoint isolation matrix", type: :request do
         alpha_path = resolve_path(route, resources_a)
         send_employee_request(route, path: alpha_path,
           headers: link_headers(link_a, azp: alpha_origin).merge("X-Company-Id" => bravo.id.to_s))
+        if ENDPOINT_MANIFEST.fetch(route)[:signing_locked]
+          expect(response).to have_http_status(:not_found)
+          expect(response.parsed_body).to eq("code" => "w4_signing_unavailable")
+          next
+        end
         expect(response).to have_http_status(:ok)
         expect(response.body).not_to include("Bravo Manager", "300 Palm Dr", "jordan.bravo@example.net")
         if route.last == "/api/v1/employee/statements"
@@ -567,6 +597,11 @@ RSpec.describe "Employee endpoint isolation matrix", type: :request do
       elsif ENDPOINT_MANIFEST.fetch(route)[:access] == :read
         a_path = resolve_path(route, resources_a)
         send_employee_request(route, path: a_path, headers: headers_a)
+        if ENDPOINT_MANIFEST.fetch(route)[:signing_locked]
+          expect(response).to have_http_status(:not_found)
+          expect(response.parsed_body).to eq("code" => "w4_signing_unavailable")
+          next
+        end
         expect(response).to have_http_status(:ok)
         expect(response.body).not_to include("Casey", "casey.emp@example.net", "200 Oak Ave", "Emergency #{emp_b.id}")
         if route.last == "/api/v1/employee/statements"
@@ -666,8 +701,16 @@ RSpec.describe "Employee endpoint isolation matrix", type: :request do
         expect(DeliveryConsent.where(employee_id: emp_a.id, kind: "pay_statements").sole.withdrawn_at).to be_present
       }
     }
+    locked_writes = link_routes.select { |route| ENDPOINT_MANIFEST.fetch(route).values_at(:access, :signing_locked) == [ :write, true ] }
+    locked_writes.each do |route|
+      send_employee_request(route, path: route.last, headers: headers_a, body: { employee_id: emp_b.id, employee_account_link_id: link_b.id })
+      expect(response).to have_http_status(:not_found)
+      expect(response.parsed_body).to eq("code" => "w4_signing_unavailable")
+      expect(employee_write_snapshot(emp_a, link_a)).to eq(a_before)
+      expect(employee_write_snapshot(emp_b, link_b)).to eq(b_before)
+    end
     no_id_writes = link_routes.select { |route| ENDPOINT_MANIFEST.fetch(route).values_at(:access, :resource) == [ :write, nil ] }
-    expect(effects.keys.sort).to eq(no_id_writes.sort), "Every link-scoped write without a resource ID needs an effect check here"
+    expect((effects.keys + locked_writes).sort).to eq(no_id_writes.sort), "Every link-scoped write without a resource ID needs an effect check here"
 
     effects.each do |route, expect_effect_on_a|
       # None of these routes takes a target selector; the body names B anyway.
@@ -757,7 +800,7 @@ RSpec.describe "Employee endpoint isolation matrix", type: :request do
         meta = ENDPOINT_MANIFEST.fetch(route)
         path = resolve_path(route, resources_before)
         send_employee_request(route, path: path, headers: headers, body: payload_for(route))
-        if meta[:access] == :read || meta[:former_writable]
+        if (meta[:access] == :read && !meta[:signing_locked]) || meta[:former_writable]
           expect(response).to have_http_status(:ok), "Open former #{route.join(' ')} returned #{response.status}: #{response.body}"
         else
           expect_empty_not_found("open former write #{route.join(' ')}")
@@ -1119,7 +1162,7 @@ RSpec.describe "Employee endpoint isolation matrix", type: :request do
         # A rejected write must not have changed anything before answering 403.
         expect(employee_write_snapshot(emp_a, link_a)).to eq(a_before), "view-only write #{route.join(' ')} changed Employee A"
         expect(employee_write_snapshot(emp_b, link_b)).to eq(b_before), "view-only write #{route.join(' ')} changed Employee B"
-      elsif meta[:kind] == :account
+      elsif meta[:kind] == :account || meta[:view_as_denied]
         # GET /api/v1/employee/links is not part of an employee support view surface.
         send_employee_request(route, path: path, headers: view_headers)
         expect(response).to have_http_status(:not_found),

@@ -90,6 +90,11 @@ production:
     queue: default
     schedule: "15 0 * * * Pacific/Guam"
 
+  delete_expired_w4_drafts:
+    class: DeleteExpiredW4DraftsJob
+    queue: default
+    schedule: "30 0 * * * Pacific/Guam"
+
   notify_due_w4_reviews:
     class: NotifyDueW4ReviewsJob
     queue: default

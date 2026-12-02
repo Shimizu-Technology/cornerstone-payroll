@@ -1,0 +1,449 @@
+{
+  "filing": {
+    "options": {
+      "single": "Single or Married filing separately",
+      "married": "Married filing jointly or Qualifying surviving spouse",
+      "head_of_household": "Head of household (Check only if you’re unmarried and pay more than half the costs of keeping up a home for yourself and a qualifying individual.)"
+    },
+    "caution": "Caution: To claim certain credits or deductions on your tax return, you (and/or your spouse if married filing jointly) are required to have a social security number valid for employment. See page 2 for more information.",
+    "tip": "TIP: Consider using the estimator at www.irs.gov/W4App to determine the most accurate withholding for the rest of the year if you: are completing this form after the beginning of the year; expect to work only part of the year; or have changes during the year in your marital status, number of jobs for you (and/or your spouse if married filing jointly), dependents, other income (not from jobs), deductions, or credits. Have your most recent pay stub(s) from this year available when using the estimator. At the beginning of next year, use the estimator again to recheck your withholding.",
+    "skip": "Complete Steps 2–4 ONLY if they apply to you; otherwise, skip to Step 5. See page 2 for more information on each step, who can claim exemption from withholding, and when to use the estimator at www.irs.gov/W4App."
+  },
+  "jobs": {
+    "intro": "Complete this step if you (1) hold more than one job at a time, or (2) are married filing jointly and your spouse also works. The correct amount of withholding depends on income earned from all of these jobs. Do only one of the following.",
+    "a": "(a) Use the estimator at www.irs.gov/W4App for the most accurate withholding for this step (and Steps 3–4). If you or your spouse have self-employment income, use this option; or",
+    "b": "(b) Use the Multiple Jobs Worksheet on page 3 and enter the result in Step 4(c) below; or",
+    "c": "(c) If there are only two jobs total, you may check this box. Do the same on Form W-4 for the other job. This option is generally more accurate than Step 2(b) if pay at the lower paying job is more than half of the pay at the higher paying job. Otherwise, Step 2(b) is more accurate.",
+    "end": "Complete Steps 3–4(b) on Form W-4 for only ONE of these jobs. Leave those steps blank for the other jobs. (Your withholding will be most accurate if you complete Steps 3–4(b) on the Form W-4 for the highest paying job.)"
+  },
+  "credits": {
+    "intro": "If your total income will be $200,000 or less ($400,000 or less if married filing jointly):",
+    "step3_children_credit": "(a) Multiply the number of qualifying children under age 17 by $2,200",
+    "step3_other_dependents_credit": "(b) Multiply the number of other dependents by $500",
+    "w4_dependent_credit": "Add the amounts from Steps 3(a) and 3(b), plus the amount for other credits. Enter the total here"
+  },
+  "adjustments": {
+    "w4_step4a_other_income": "(a) Other income (not from jobs). If you want tax withheld for other income you expect this year that won’t have withholding, enter the amount of other income here. This may include interest, dividends, and retirement income.",
+    "w4_step4b_deductions": "(b) Deductions. Use the Deductions Worksheet on page 4 to determine the amount of deductions you may claim, which will reduce your withholding. (If you skip this line, your withholding will be based on the standard deduction.) Enter the result here",
+    "additional_withholding": "(c) Extra withholding. Enter any additional tax you want withheld each pay period"
+  },
+  "exempt": "I claim exemption from withholding for 2026, and I certify that I meet both of the conditions for exemption for 2026. See Exemption from withholding on page 2. I understand I will need to submit a new Form W-4 for 2027",
+  "instructions": [
+    "General Instructions",
+    "Section references are to the Internal Revenue Code unless otherwise noted.",
+    "Future Developments For the latest information about developments related to Form W-4, such as legislation enacted after it was published, go to www.irs.gov/FormW4.",
+    "Purpose of Form Complete Form W-4 so that your employer can withhold the correct federal income tax from your pay. If too little is withheld, you will generally owe tax when you file your tax return and may owe a penalty. If too much is withheld, you will generally be due a refund. Complete a new Form W-4 when changes to your personal or financial situation would change the entries on the form. For more information on withholding and when you must furnish a new Form W-4, see Pub. 505, Tax Withholding and Estimated Tax.",
+    "Exemption from withholding. You may claim exemption from withholding for 2026 if you meet both of the following conditions: you had no federal income tax liability in 2025 and you expect to have no federal income tax liability in 2026. You had no federal income tax liability in 2025 if (1) your total tax on line 24 on your 2025 Form 1040 or 1040-SR is zero (or less than the sum of lines 27a, 28, 29, and 30), or (2) you were not required to file a return because your income was below the filing threshold for your correct filing status. If you claim exemption, you will have no income tax withheld from your paycheck and may owe taxes and penalties when you file your 2026 tax return. To claim exemption from withholding, certify that you meet both of the conditions by checking the box in the Exempt from withholding section. Then, complete Steps 1(a), 1(b), and",
+    "5. Do not complete any other steps. You will need to submit a new Form W-4 by February 16, 2027.",
+    "Your privacy. Steps 2(c) and 4(a) ask for information regarding income you received from sources other than the job associated with this Form W-4. If you have concerns with providing the information asked for in Step 2(c), you may choose Step 2(b) as an alternative; if you have concerns with providing the information asked for in Step 4(a), you may enter an additional amount you want withheld per pay period in Step 4(c) as an alternative.",
+    "When to use the estimator. Consider using the estimator at www.irs.gov/W4App if you:",
+    "1. Are submitting this form after the beginning of the year;",
+    "2. Expect to work only part of the year;",
+    "3. Have changes during the year in your marital status, number of jobs for you (and/or your spouse if married filing jointly), or number of dependents, or changes in your deductions or credits;",
+    "4. Receive dividends, capital gains, social security, bonuses, or business income, or are subject to the Additional Medicare Tax or Net Investment Income Tax; or",
+    "5. Prefer the most accurate withholding for multiple job situations.",
+    "TIP: Have your most recent pay stub(s) from this year available when using the estimator to account for federal income tax that has already been withheld this year. At the beginning of next year, use the estimator again to recheck your withholding.",
+    "Self-employment. Generally, you will owe both income and self-employment taxes on any self-employment income you receive separate from the wages you receive as an employee. If you want to pay these taxes through withholding from your wages, use the estimator at www.irs.gov/W4App to figure the amount to have withheld.",
+    "Nonresident alien. If you’re a nonresident alien, see Notice 1392, Supplemental Form W-4 Instructions for Nonresident Aliens, before completing this form.",
+    "Specific Instructions",
+    "Step 1(c). Check your anticipated filing status. This will determine the standard deduction and tax rates used to compute your withholding.",
+    "Step",
+    "2. Use this step if you (1) have more than one job at the same time, or (2) are married filing jointly and you and your spouse both work. Submit a separate Form W-4 for each job. Option (a) most accurately calculates the additional tax you need to have withheld, while option (b) does so with a little less accuracy.",
+    "Instead, if you (and your spouse) have a total of only two jobs, you may check the box in option (c). The box must also be checked on the Form W-4 for the other job. If the box is checked, the standard deduction and tax brackets will be cut in half for each job to calculate withholding. This option is accurate for jobs with similar pay; otherwise, more tax than necessary may be withheld, and this extra amount of tax withheld will be larger the greater the difference in pay is between the two jobs. Multiple jobs. Complete Steps 3 through 4(b) on only CAUTION: one Form W-4. Withholding will be most accurate if you do this on the Form W-4 for the highest paying job.",
+    "Step",
+    "3. This step provides instructions for determining the amount of the child tax credit and the credit for other dependents that you may be able to claim when you file your tax return. To qualify for the child tax credit, the child must be under age 17 as of December 31, must be your dependent who generally lives with you for more than half the year, and must have the required social security number. You (and/or your spouse if married filing jointly) must have the required social security number to claim certain credits. You may be able to claim a credit for other dependents for whom a child tax credit can’t be claimed, such as an older child or a qualifying relative. For additional eligibility requirements for these credits, see Pub. 501, Dependents, Standard Deduction, and Filing Information. You can also include other tax credits for which you are eligible in this step, such as the foreign tax credit and the education tax credits. To do so, add an estimate of the amount for the year to your credits for dependents and enter the total amount in Step",
+    "3. Including these credits will increase your paycheck and reduce the amount of any refund you may receive when you file your tax return. Step",
+    "4.",
+    "Step 4(a). Enter in this step the total of your other estimated income for the year, if any. You shouldn’t include income from any jobs or self-employment. If you complete Step 4(a), you likely won’t have to make estimated tax payments for that income. If you prefer to pay estimated tax rather than having tax on other income withheld from your paycheck, see Form 1040-ES, Estimated Tax for Individuals.",
+    "Step 4(b). Enter in this step the amount from the Deductions Worksheet, line 15, if you expect to claim deductions other than the basic standard deduction on your 2026 tax return and want to reduce your withholding to account for these deductions. This includes both itemized deductions and other deductions such as for qualified tips, overtime compensation, and passenger vehicle loan interest; student loan interest; IRAs; and seniors. You (and/or your spouse if married filing jointly) must have the required social security number to claim certain deductions. For additional eligibility requirements, see Pub. 501.",
+    "Step 4(c). Enter in this step any additional tax you want withheld from your pay each pay period, including any amounts from the Multiple Jobs Worksheet, line",
+    "4. Entering an amount here will reduce your paycheck and will either increase your refund or reduce any amount of tax that you owe when you file your tax return."
+  ],
+  "jobs_worksheet": {
+    "title": "Step 2(b)—Multiple Jobs Worksheet (Keep for your records.)",
+    "instructions": [
+      "If you choose the option in Step 2(b) on Form W-4, complete this worksheet (which calculates the total extra tax for all jobs) on only ONE Form W-4. Withholding will be most accurate if you complete the worksheet and enter the result on the Form W-4 for the highest paying job. To be accurate, submit a new Form W-4 for all other jobs if you have not updated your withholding since 2019.",
+      "Note: If more than one job has annual wages of more than $120,000 or there are more than three jobs, see Pub. 505 for additional tables; or, you can use the online withholding estimator at www.irs.gov/W4App."
+    ],
+    "lines": [
+      {
+        "line": "1",
+        "text": "Two jobs. If you have two jobs or you’re married filing jointly and you and your spouse each have one job, find the amount from the appropriate table on page 5. Using the “Higher Paying Job” row and the “Lower Paying Job” column, find the value at the intersection of the two household salaries and enter that value on line 1. Then, skip to line 3",
+        "input": true
+      },
+      {
+        "line": "2",
+        "text": "Three jobs. If you and/or your spouse have three jobs at the same time, complete lines 2a, 2b, and 2c below. Otherwise, skip to line 3.",
+        "input": false
+      },
+      {
+        "line": "2a",
+        "text": "Find the amount from the appropriate table on page 5 using the annual wages from the highest paying job in the “Higher Paying Job” row and the annual wages for your next highest paying job in the “Lower Paying Job” column. Find the value at the intersection of the two household salaries and enter that value on line 2a",
+        "input": true
+      },
+      {
+        "line": "2b",
+        "text": "Add the annual wages of the two highest paying jobs from line 2a together and use the total as the wages in the “Higher Paying Job” row and use the annual wages for your third job in the “Lower Paying Job” column to find the amount from the appropriate table on page 5 and enter this amount on line 2b",
+        "input": true
+      },
+      {
+        "line": "2c",
+        "text": "Add the amounts from lines 2a and 2b and enter the result on line 2c",
+        "input": false
+      },
+      {
+        "line": "3",
+        "text": "Enter the number of pay periods per year for the highest paying job. For example, if that job pays weekly, enter 52; if it pays every other week, enter 26; if it pays monthly, enter 12, etc",
+        "input": true
+      },
+      {
+        "line": "4",
+        "text": "Divide the annual amount on line 1 or line 2c by the number of pay periods on line 3. Enter this amount here and in Step 4(c) of Form W-4 for the highest paying job (plus any other additional amount you want withheld)",
+        "input": false
+      }
+    ]
+  },
+  "deductions_worksheet": {
+    "title": "Step 4(b)—Deductions Worksheet (Keep for your records.)",
+    "instructions": [
+      "See the Instructions for Schedule 1-A (Form 1040) for more information about whether you qualify for the deductions on lines 1a, 1b, 1c, 3a, and 3b."
+    ],
+    "lines": [
+      {
+        "line": "1",
+        "text": "Deductions for qualified tips, overtime compensation, and passenger vehicle loan interest.",
+        "input": false
+      },
+      {
+        "line": "1a",
+        "text": "Qualified tips. If your total income is less than $150,000 ($300,000 if married filing jointly), enter an estimate of your qualified tips up to $25,000",
+        "input": true
+      },
+      {
+        "line": "1b",
+        "text": "Qualified overtime compensation. If your total income is less than $150,000 ($300,000 if married filing jointly), enter an estimate of your qualified overtime compensation up to $12,500 ($25,000 if married filing jointly) of the “and-a-half” portion of time-and-a-half compensation",
+        "input": true
+      },
+      {
+        "line": "1c",
+        "text": "Qualified passenger vehicle loan interest. If your total income is less than $100,000 ($200,000 if married filing jointly), enter an estimate of your qualified passenger vehicle loan interest up to $10,000 1c $",
+        "input": true
+      },
+      {
+        "line": "2",
+        "text": "Add lines 1a, 1b, and 1c. Enter the result here",
+        "input": false
+      },
+      {
+        "line": "3",
+        "text": "Seniors age 65 or older. If your total income is less than $75,000 ($150,000 if married filing jointly):",
+        "input": false
+      },
+      {
+        "line": "3a",
+        "text": "Enter $6,000 if you are age 65 or older before the end of the year",
+        "input": true
+      },
+      {
+        "line": "3b",
+        "text": "Enter $6,000 if your spouse is age 65 or older before the end of the year and has a social security number valid for employment",
+        "input": true
+      },
+      {
+        "line": "4",
+        "text": "Add lines 3a and 3b. Enter the result here",
+        "input": false
+      },
+      {
+        "line": "5",
+        "text": "Enter an estimate of your student loan interest, deductible IRA contributions, educator expenses, alimony paid, and certain other adjustments from Schedule 1 (Form 1040), Part II. See Pub. 505 for more information",
+        "input": true
+      },
+      {
+        "line": "6",
+        "text": "Itemized deductions. Enter an estimate of your 2026 itemized deductions from Schedule A (Form 1040). Such deductions may include qualifying:",
+        "input": false
+      },
+      {
+        "line": "6a",
+        "text": "Medical and dental expenses. Enter expenses in excess of 7.5% (0.075) of your total income .",
+        "input": true
+      },
+      {
+        "line": "6b",
+        "text": "State and local taxes. If your total income is less than $505,000 ($252,500 if married filing separately), enter state and local taxes paid up to $40,400 ($20,200 if married filing separately) .",
+        "input": true
+      },
+      {
+        "line": "6c",
+        "text": "Home mortgage interest. If your home acquisition debt is less than $750,000 ($375,000 if married filing separately), enter your home mortgage interest expense (including mortgage insurance premiums)",
+        "input": true
+      },
+      {
+        "line": "6d",
+        "text": "Gifts to charities. Enter contributions in excess of 0.5% (0.005) of your total income",
+        "input": true
+      },
+      {
+        "line": "6e",
+        "text": "Other itemized deductions. Enter the amount for other itemized deductions",
+        "input": true
+      },
+      {
+        "line": "7",
+        "text": "Add lines 6a, 6b, 6c, 6d, and 6e. Enter the result here",
+        "input": false
+      },
+      {
+        "line": "8",
+        "text": "Limitation on itemized deductions.",
+        "input": false
+      },
+      {
+        "line": "8a",
+        "text": "Enter your total income",
+        "input": true
+      },
+      {
+        "line": "8b",
+        "text": "Subtract line 4 from line 8a. If line 4 is greater than line 8a, enter -0- here and on line 10. Skip line 9 8b $\n• $768,700 if you’re married filing jointly or a qualifying surviving spouse",
+        "input": false
+      },
+      {
+        "line": "9",
+        "text": "Enter: • $640,600 if you’re single or head of household\n• $384,350 if you’re married filing separately",
+        "input": true
+      },
+      {
+        "line": "10",
+        "text": "If line 9 is greater than line 8b, enter the amount from line 7. Otherwise, multiply line 7 by 94% (0.94) and enter the result here",
+        "input": false
+      },
+      {
+        "line": "11",
+        "text": "Standard deduction.\n• $32,200 if you’re married filing jointly or a qualifying surviving spouse\nEnter: • $24,150 if you’re head of household\n• $16,100 if you’re single or married filing separately",
+        "input": true
+      },
+      {
+        "line": "12",
+        "text": "Cash gifts to charities. If you take the standard deduction, enter cash contributions up to $1,000 ($2,000 if married filing jointly)",
+        "input": true
+      },
+      {
+        "line": "13",
+        "text": "Add lines 11 and 12. Enter the result here",
+        "input": false
+      },
+      {
+        "line": "14",
+        "text": "If line 10 is greater than line 13, subtract line 11 from line 10 and enter the result here. If line 13 is greater than line 10, enter the amount from line 12",
+        "input": false
+      },
+      {
+        "line": "15",
+        "text": "Add lines 2, 4, 5, and 14. Enter the result here and in Step 4(b) of Form W-4",
+        "input": false
+      }
+    ]
+  },
+  "privacy": [
+    "Privacy Act and Paperwork Reduction Act Notice. We ask for the information on this form to carry out the Internal Revenue laws of the United States. Internal Revenue Code sections 3402(f)(2) and 6109 and their regulations require you to provide this information; your employer uses it to determine your federal income tax withholding. Failure to provide a properly completed form will result in your being treated as a single person with no other entries on the form; providing fraudulent information may subject you to penalties. Routine uses of this information include giving it to the",
+    "Department of Justice for civil and criminal litigation; to cities, states, the District of",
+    "Columbia, and U.S. commonwealths and territories for use in administering their tax",
+    "laws; and to the Department of Health and Human Services for use in the National Directory of New Hires. We may also disclose this information to other countries under a tax treaty, to federal and state agencies to enforce federal nontax criminal laws, or to federal law enforcement and intelligence agencies to combat terrorism.",
+    "You are not required to provide the information requested on a form that is subject to the Paperwork Reduction Act unless the form displays a valid OMB control number. Books or records relating to a form or its instructions must be retained as long as their contents may become material in the administration of any Internal Revenue law. Generally, tax returns and return information are confidential, as required by Code section 6103.",
+    "The average time and expenses required to complete and file this form will vary",
+    "depending on individual circumstances. For estimated averages, see the",
+    "instructions for your income tax return.",
+    "If you have suggestions for making this form simpler, we would be happy to hear from you. See the instructions for your income tax return."
+  ],
+  "tables": [
+    {
+      "title": "Married Filing Jointly or Qualifying Surviving Spouse",
+      "rows": [
+        {
+          "range": "$0 - 9,999",
+          "values": [0, 0, 480, 850, 850, 1020, 1020, 1020, 1020, 1020, 1020, 1020]
+        },
+        {
+          "range": "$10,000 - 19,999",
+          "values": [0, 480, 1480, 1850, 2050, 2220, 2220, 2220, 2220, 2220, 2220, 2620]
+        },
+        {
+          "range": "$20,000 - 29,999",
+          "values": [480, 1480, 2480, 3050, 3250, 3420, 3420, 3420, 3420, 3420, 3820, 4820]
+        },
+        {
+          "range": "$30,000 - 39,999",
+          "values": [850, 1850, 3050, 3620, 3820, 3990, 3990, 3990, 3990, 4390, 5390, 6390]
+        },
+        {
+          "range": "$40,000 - 49,999",
+          "values": [850, 2050, 3250, 3820, 4020, 4190, 4190, 4190, 4590, 5590, 6590, 7590]
+        },
+        {
+          "range": "$50,000 - 59,999",
+          "values": [1020, 2220, 3420, 3990, 4190, 4360, 4360, 4760, 5760, 6760, 7760, 8760]
+        },
+        {
+          "range": "$60,000 - 69,999",
+          "values": [1020, 2220, 3420, 3990, 4190, 4360, 4760, 5760, 6760, 7760, 8760, 9760]
+        },
+        {
+          "range": "$70,000 - 79,999",
+          "values": [1020, 2220, 3420, 3990, 4190, 4760, 5760, 6760, 7760, 8760, 9760, 10760]
+        },
+        {
+          "range": "$80,000 - 99,999",
+          "values": [1020, 2220, 3420, 4240, 5440, 6610, 7610, 8610, 9610, 10610, 11610, 12610]
+        },
+        {
+          "range": "$100,000 - 149,999",
+          "values": [1870, 4070, 6270, 7840, 9040, 10210, 11210, 12210, 13210, 14210, 15360, 16560]
+        },
+        {
+          "range": "$150,000 - 239,999",
+          "values": [1870, 4100, 6500, 8270, 9670, 11040, 12240, 13440, 14640, 15840, 17040, 18240]
+        },
+        {
+          "range": "$240,000 - 319,999",
+          "values": [2040, 4440, 6840, 8610, 10010, 11380, 12580, 13780, 14980, 16180, 17380, 18580]
+        },
+        {
+          "range": "$320,000 - 364,999",
+          "values": [2040, 4440, 6840, 8610, 10010, 11380, 12580, 13860, 15860, 17860, 19860, 21860]
+        },
+        {
+          "range": "$365,000 - 524,999",
+          "values": [2720, 5920, 9390, 12260, 14760, 17230, 19530, 21830, 24130, 26430, 28730, 31030]
+        },
+        {
+          "range": "$525,000 and over",
+          "values": [3140, 6840, 10540, 13610, 16310, 18980, 21480, 23980, 26480, 28980, 31480, 33990]
+        }
+      ]
+    },
+    {
+      "title": "Single or Married Filing Separately",
+      "rows": [
+        {
+          "range": "$0 - 9,999",
+          "values": [90, 850, 1020, 1020, 1020, 1070, 1870, 1870, 1870, 1870, 1870, 1970]
+        },
+        {
+          "range": "$10,000 - 19,999",
+          "values": [850, 1780, 1980, 1980, 2030, 3030, 3830, 3830, 3830, 3830, 3930, 4130]
+        },
+        {
+          "range": "$20,000 - 29,999",
+          "values": [1020, 1980, 2180, 2230, 3230, 4230, 5030, 5030, 5030, 5130, 5330, 5530]
+        },
+        {
+          "range": "$30,000 - 39,999",
+          "values": [1020, 1980, 2230, 3230, 4230, 5230, 6030, 6030, 6130, 6330, 6530, 6730]
+        },
+        {
+          "range": "$40,000 - 59,999",
+          "values": [1020, 2880, 4080, 5080, 6080, 7080, 7950, 8150, 8350, 8550, 8750, 8950]
+        },
+        {
+          "range": "$60,000 - 79,999",
+          "values": [1870, 3830, 5030, 6030, 7100, 8300, 9300, 9500, 9700, 9900, 10100, 10300]
+        },
+        {
+          "range": "$80,000 - 99,999",
+          "values": [1870, 3830, 5100, 6300, 7500, 8700, 9700, 9900, 10100, 10300, 10500, 10700]
+        },
+        {
+          "range": "$100,000 - 124,999",
+          "values": [2030, 4190, 5590, 6790, 7990, 9190, 10190, 10390, 10590, 10940, 11940, 12940]
+        },
+        {
+          "range": "$125,000 - 149,999",
+          "values": [2040, 4200, 5600, 6800, 8000, 9200, 10200, 10950, 11950, 12950, 13950, 14950]
+        },
+        {
+          "range": "$150,000 - 174,999",
+          "values": [2040, 4200, 5600, 6800, 8150, 10150, 11950, 12950, 13950, 14950, 16170, 17470]
+        },
+        {
+          "range": "$175,000 - 199,999",
+          "values": [2040, 4200, 6150, 8150, 10150, 12150, 13950, 15020, 16320, 17620, 18920, 20220]
+        },
+        {
+          "range": "$200,000 - 249,999",
+          "values": [2720, 5680, 7880, 10140, 12440, 14740, 16840, 18140, 19440, 20740, 22040, 23340]
+        },
+        {
+          "range": "$250,000 - 449,999",
+          "values": [2970, 6230, 8730, 11030, 13330, 15630, 17730, 19030, 20330, 21630, 22930, 24240]
+        },
+        {
+          "range": "$450,000 and over",
+          "values": [3140, 6600, 9300, 11800, 14300, 16800, 19100, 20600, 22100, 23600, 25100, 26610]
+        }
+      ]
+    },
+    {
+      "title": "Head of Household",
+      "rows": [
+        {
+          "range": "$0 - 9,999",
+          "values": [0, 280, 850, 950, 1020, 1020, 1020, 1020, 1560, 1870, 1870, 1870]
+        },
+        {
+          "range": "$10,000 - 19,999",
+          "values": [280, 1280, 1950, 2150, 2220, 2220, 2220, 2760, 3760, 4070, 4070, 4210]
+        },
+        {
+          "range": "$20,000 - 29,999",
+          "values": [850, 1950, 2720, 2920, 2980, 2980, 3520, 4520, 5520, 5830, 5980, 6180]
+        },
+        {
+          "range": "$30,000 - 39,999",
+          "values": [950, 2150, 2920, 3120, 3180, 3720, 4720, 5720, 6720, 7180, 7380, 7580]
+        },
+        {
+          "range": "$40,000 - 59,999",
+          "values": [1020, 2220, 2980, 3570, 4640, 5640, 6640, 7750, 8950, 9460, 9660, 9860]
+        },
+        {
+          "range": "$60,000 - 79,999",
+          "values": [1020, 2610, 4370, 5570, 6640, 7750, 8950, 10150, 11350, 11860, 12060, 12260]
+        },
+        {
+          "range": "$80,000 - 99,999",
+          "values": [1870, 4070, 5830, 7150, 8410, 9610, 10810, 12010, 13210, 13720, 13920, 14120]
+        },
+        {
+          "range": "$100,000 - 124,999",
+          "values": [1870, 4270, 6230, 7630, 8900, 10100, 11300, 12500, 13700, 14210, 14720, 15720]
+        },
+        {
+          "range": "$125,000 - 149,999",
+          "values": [2040, 4440, 6400, 7800, 9070, 10270, 11470, 12670, 14580, 15890, 16890, 17890]
+        },
+        {
+          "range": "$150,000 - 174,999",
+          "values": [2040, 4440, 6400, 7800, 9070, 10580, 12580, 14580, 16580, 17890, 18890, 20170]
+        },
+        {
+          "range": "$175,000 - 199,999",
+          "values": [2040, 4440, 6400, 8510, 10580, 12580, 14580, 16580, 18710, 20320, 21620, 22920]
+        },
+        {
+          "range": "$200,000 - 249,999",
+          "values": [2720, 5920, 8680, 10900, 13270, 15570, 17870, 20170, 22470, 24080, 25380, 26680]
+        },
+        {
+          "range": "$250,000 - 449,999",
+          "values": [2970, 6470, 9540, 12040, 14410, 16710, 19010, 21310, 23610, 25220, 26520, 27820]
+        },
+        {
+          "range": "$450,000 and over",
+          "values": [3140, 6840, 10110, 12810, 15380, 17880, 20380, 22880, 25380, 27190, 28690, 30190]
+        }
+      ]
+    }
+  ]
+}

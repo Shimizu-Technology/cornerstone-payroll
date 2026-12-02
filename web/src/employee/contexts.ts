@@ -85,6 +85,7 @@ export interface EmployeeSessionValue {
   reportError: (error: unknown) => void;
   /** Opens one employer's pay (the picker, or "Switch employer"). Null goes back to the picker. */
   chooseLink: (linkId: string | null) => void;
+  switchFailure?: boolean;
   /** The open link is a former job: past pay only, no next payday, nothing can change. */
   isFormer: boolean;
   /** A Cornerstone admin's view-only "Sign in as" (M4-9): nothing can change, whatever the job's status. */

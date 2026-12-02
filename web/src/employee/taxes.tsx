@@ -8,8 +8,9 @@ import { DeliveryConsentSection } from './consent';
 import { useDownload } from './download';
 import { focusHeadingOnNextScreen } from './focus';
 import { pdfDownloadLabel } from './format';
-import { Card, Chip, EmpButton, LoadProblem, Page, Placeholder, SkeletonRows } from './ui';
+import { Card, Chip, EmpButton, EmpButtonLink, LoadProblem, Page, Placeholder, SkeletonRows } from './ui';
 import { useEmployeeData } from './useEmployeeData';
+import { WITHHOLDING_PATH } from './withholding';
 
 /**
  * How the paper copy reaches the employee, in plain words (§8a). Former
@@ -104,6 +105,9 @@ export function TaxesTab(): ReactElement {
             </Placeholder>
           </Card>
         )}
+        {state.info.features.withholding && <Card title="Withholding (W-4)">
+          <EmpButtonLink to={WITHHOLDING_PATH} variant="secondary" onClick={focusHeadingOnNextScreen}>View withholding and W-4 copies</EmpButtonLink>
+        </Card>}
         {state.info.features.deliveryConsent && (
           <DeliveryConsentSection kinds={['w2gu']} />
         )}

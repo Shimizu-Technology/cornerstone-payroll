@@ -94,7 +94,7 @@ export interface EmployeeContextInfo {
   /** True only for a demo company (D-3). */
   demo?: boolean;
   /** The company's employee_portal.features switches. A missing switch counts as off. */
-  features: { stubs: boolean; taxForms: boolean; profileRequests: boolean; deliveryConsent: boolean };
+  features: { stubs: boolean; taxForms: boolean; profileRequests: boolean; deliveryConsent: boolean; withholding?: boolean; w4Drafts?: boolean };
 }
 
 export function parseContext(data: unknown): EmployeeContextInfo {
@@ -110,6 +110,8 @@ export function parseContext(data: unknown): EmployeeContextInfo {
     features: {
       stubs: bool(features.stubs),
       taxForms: bool(features.tax_forms),
+      ...(features.withholding === true ? { withholding: true } : {}),
+      ...(features.w4_drafts === true ? { w4Drafts: true } : {}),
       profileRequests: bool(features.profile_requests),
       deliveryConsent: bool(features.delivery_consent),
     },

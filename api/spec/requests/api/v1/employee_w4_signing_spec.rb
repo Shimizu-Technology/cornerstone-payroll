@@ -1,0 +1,386 @@
+# frozen_string_literal: true
+
+require "rails_helper"
+require "pdf/reader"
+
+RSpec.describe "Employee W-4 signing", type: :request do
+  include ActiveSupport::Testing::TimeHelpers
+  include EmployeeLinkHelpers
+  include W4ReviewSpecHelpers
+
+  let(:company) { create(:company, subdomain_slug: "w4-signing") }
+  let(:admin) { create(:user, role: :org_admin, organization: company.organization, company: company) }
+  let(:worker) { create(:user, role: :portal_employee, organization: company.organization, company: company, clerk_id: "user_w4_signer") }
+  let(:employee) do
+    create(:employee, company: company, first_name: "Ana", middle_name: "Maria", last_name: "D’Áñon-Cruz",
+      name_suffix: "Jr.", ssn_encrypted: "900-43-1010", hire_date: Date.new(2026, 5, 1))
+  end
+  let!(:link) { EmployeeAccountLink.create!(company: company, employee: employee, user: worker, status: "active") }
+  let(:origin) { "https://w4-signing.shimizu-technology.com" }
+  let(:identity) { { first_name: "Ana", last_name: "D’Áñon-Cruz", middle_initial: "M", address_line1: "101 Sample St", city: "Agana", state: "GU", zip: "96910", nonresident_alien: false } }
+  let(:year) { 2026 }
+  let(:storage) { instance_double(R2StorageService) }
+  let(:objects) { {} }
+  let(:ceremony) do
+    W4CeremonyVersion.create!(company: company, version: "synthetic-approved", text: W4EmployeeSigning::DRAFT_TEXT,
+      status: "approved", approved_at: 1.day.ago, approval_reference: "Synthetic test approval")
+  end
+
+  around { |example| travel_to(Time.utc(2026, 6, 20, 17, 45)) { example.run } }
+
+  before do
+    company.client_operating_profiles.create!(
+      effective_on: PayrollBusinessClock.today, version: 1, offering: "payroll_service", hours_source: "manual",
+      employee_portal_enabled: true, options: { "subdomain_enabled" => true, "employee_portal" => { "features" => { "tax_forms" => true } } }
+    )
+    activate_employee_app!(company)
+    stub_w4_fingerprint_key!
+    allow(MfaPolicy).to receive(:enabled?).and_return(true)
+    allow(R2StorageService).to receive(:new).and_return(storage)
+    allow(storage).to receive(:upload_immutable_private) { |key, bytes, **| objects[key] = bytes; key }
+    allow(storage).to receive(:download_with_limit) { |key, **| objects[key] }
+    allow(storage).to receive(:delete) { |key| objects.delete(key) }
+  end
+
+  def headers(actor: worker, for_link: link, request_origin: origin, **claims)
+    bearer(actor.clerk_id, azp: request_origin, **{ fva: [ 0, 1 ], two_factor_enabled: true }.merge(claims))
+      .merge("Origin" => request_origin, "X-Employee-Link-Id" => for_link.id.to_s)
+  end
+
+  def save_step(step, values = {}, ssn: nil, draft_id: nil, edition: year, payload_sha256: nil)
+    patch "/api/v1/employee/w4/draft", params: { year: edition, step: step, w4_entries: values, ssn: ssn,
+      draft_id: draft_id, payload_sha256: payload_sha256 }, headers: headers, as: :json
+  end
+
+  def assert_error(status, code)
+    expect(response).to have_http_status(status)
+    expect(response.parsed_body.fetch("code")).to eq(code)
+    expect(response.headers.fetch("Cache-Control")).to include("no-store")
+  end
+
+  def prepare_form(answers: {}, reviewed: true)
+    save_step("identity", identity, ssn: "900-43-1010")
+    expect(response).to have_http_status(:ok), response.body
+    id = response.parsed_body.fetch("id")
+    {
+      "filing" => { filing_status: "married" },
+      "jobs" => { w4_step2_multiple_jobs: true },
+      "credits" => { step3_children_credit: "2200.00", w4_dependent_credit: "2210.25" },
+      "adjustments" => { additional_withholding: "9.53" },
+      "exempt" => { withholding_exempt: false }
+    }.merge(answers).each do |step, fields|
+      save_step(step, fields, draft_id: id)
+      expect(response).to have_http_status(:ok), response.body
+    end
+    form = response.parsed_body
+    return form unless reviewed
+
+    save_step("review", draft_id: id, payload_sha256: form.fetch("preview").fetch("payload_sha256"))
+    expect(response).to have_http_status(:ok), response.body
+    response.parsed_body
+  end
+
+  def confirm(form, **claims)
+    post "/api/v1/employee/w4/confirm",
+      params: { draft_id: form.fetch("id"), payload_sha256: form.fetch("review").fetch("payload_sha256") },
+      headers: headers(**claims), as: :json
+    expect(response).to have_http_status(:ok), response.body
+    response.parsed_body
+  end
+
+  def submit_form(form, authorization, typed_name: "Ana M. Danon Cruz", claims: {}, **overrides)
+    reviewed = authorization.fetch("review")
+    shown_ceremony = authorization.fetch("ceremony")
+    post "/api/v1/employee/w4/sign", params: {
+      draft_id: form.fetch("id"), payload_sha256: reviewed.fetch("payload_sha256"), w4_entries: reviewed.fetch("entries"),
+      ceremony_version_id: shown_ceremony.fetch("id"), ceremony_digest: shown_ceremony.fetch("digest"), typed_name: typed_name
+    }.merge(overrides), headers: headers(**claims), as: :json
+  end
+
+  it "returns the module-off response for an authenticated employee" do
+    get "/api/v1/employee/w4", headers: headers
+    assert_error(:not_found, "module_switched_off")
+    post "/api/v1/employee/w4/sign", params: {}, headers: headers, as: :json
+    assert_error(:not_found, "module_switched_off")
+  end
+
+  context "with the module enabled" do
+    before { enable_w4_review!(company, admin) }
+
+    it "keeps signing unreachable for real companies with the feature locked, even with an approved ceremony" do
+      ceremony
+      get "/api/v1/employee/w4", headers: headers
+      expect(response.parsed_body).to include("can_sign" => false)
+      post "/api/v1/employee/w4/sign", params: {}, headers: headers, as: :json
+      assert_error(:not_found, "w4_signing_unavailable")
+    end
+
+    it "returns the module-off response for paper history while preserving its own upload switch" do
+      get "/api/v1/employee/w4_uploads", headers: headers
+      assert_error(:not_found, "module_switched_off")
+    end
+
+    context "exercising the signing path before the real-company feature unlock" do
+      before do
+        allow_any_instance_of(CompanyFeatures).to receive(:employee_portal_feature?).and_call_original
+        allow_any_instance_of(CompanyFeatures).to receive(:employee_portal_feature?).with(:w4_requests).and_return(true)
+      end
+
+      it "refuses unenforced MFA even with a fresh verified second factor" do
+        allow(MfaPolicy).to receive(:enabled?).and_return(false)
+        post "/api/v1/employee/w4/sign", params: {}, headers: headers, as: :json
+        assert_error(:forbidden, "w4_mfa_not_enforced")
+      end
+
+      it "refuses first-factor-only authentication and requires a fresh second factor" do
+        post "/api/v1/employee/w4/sign", params: {}, headers: headers(two_factor_enabled: false), as: :json
+        assert_error(:forbidden, "mfa_enrollment_required")
+        post "/api/v1/employee/w4/sign", params: {}, headers: headers(fva: [ 0, -1 ]), as: :json
+        assert_error(:forbidden, "mfa_required")
+        post "/api/v1/employee/w4/sign", params: {}, headers: headers(fva: [ 0, 10 ]), as: :json
+        expect(response).to have_http_status(:forbidden)
+        expect(response.parsed_body.dig("clerk_error", "metadata", "reverification")).to eq("level" => "second_factor", "afterMinutes" => 10)
+      end
+
+      it "refuses former, staff, client, impersonation and another worker's link" do
+        client = create(:user, :with_client_assignment, role: :client, company: company,
+          organization: company.organization, clerk_id: "user_w4_client")
+        other = create(:user, role: :portal_employee, company: company,
+          organization: company.organization, clerk_id: "user_w4_other")
+        link.update!(status: "former", former_access_until: 1.month.from_now)
+        post "/api/v1/employee/w4/sign", params: {}, headers: headers, as: :json
+        expect(response).to have_http_status(:not_found)
+        link.update!(status: "active", former_access_until: nil)
+        [ client, admin, other ].each do |actor|
+          post "/api/v1/employee/w4/sign", params: {}, headers: headers(actor: actor), as: :json
+          expect(response).to have_http_status(:not_found)
+        end
+        post "/api/v1/employee/w4/sign", params: {}, headers: headers(act: { sub: "user_staff" }), as: :json
+        expect(response).to have_http_status(:not_found)
+        post "/api/v1/employee/w4/sign", params: {}, headers: headers.merge(ViewAsGrant::HEADER => "synthetic-support-grant"), as: :json
+        assert_error(:forbidden, "view_as_read_only")
+      end
+
+      it "refuses an SSN mismatch, an unsupported edition, missing fingerprint credentials and out-of-order pages" do
+        ceremony
+        save_step("identity", identity, ssn: "900-43-2222")
+        assert_error(:unprocessable_content, "w4_ssn_mismatch")
+        save_step("identity", identity, ssn: "900-43-1010", edition: 2025)
+        assert_error(:unprocessable_content, "w4_edition_unavailable")
+        save_step("review")
+        assert_error(:conflict, "w4_unvisited_step")
+        allow(Rails.application.credentials).to receive(:[]).with(:W4_SSN_FINGERPRINT_KEY_V1).and_return(nil)
+        save_step("identity", identity, ssn: "900-43-1010")
+        assert_error(:service_unavailable, "w4_fingerprint_unavailable")
+      end
+      it "refuses a draft (or future approval) at a real company before rendering a signing screen" do
+        W4CeremonyVersion.create!(company: company, version: "draft", text: W4EmployeeSigning::DRAFT_TEXT)
+        W4CeremonyVersion.create!(company: company, version: "future", text: W4EmployeeSigning::DRAFT_TEXT,
+          status: "approved", approved_at: 1.day.from_now, approval_reference: "Synthetic future approval")
+        save_step("identity", identity, ssn: "900-43-1010")
+        assert_error(:forbidden, "w4_ceremony_unavailable")
+        post "/api/v1/employee/w4/sign", params: {}, headers: headers, as: :json
+        assert_error(:forbidden, "w4_ceremony_unavailable")
+      end
+
+      it "rejects malformed inputs, including TINs in form fields" do
+        ceremony
+        save_step("identity", identity.merge(ssn: "900-43-1010"), ssn: "900-43-1010")
+        assert_error(:unprocessable_content, "w4_invalid_entries")
+        save_step("identity", identity.merge(address_line2: "900-43-1010"), ssn: "900-43-1010")
+        assert_error(:unprocessable_content, "w4_invalid_entries")
+        save_step("identity", identity, ssn: "900-55-4321")
+        assert_error(:unprocessable_content, "w4_ssn_mismatch")
+      end
+
+      it "requires the exact review, signature ceremony, active Clerk session and matching legal name" do
+        ceremony
+        preview = prepare_form(reviewed: false)
+        save_step("review", draft_id: preview.fetch("id"), payload_sha256: "0" * 64)
+        assert_error(:conflict, "w4_payload_changed")
+        shown = { "review" => preview.fetch("preview"), "ceremony" => { "id" => ceremony.id.to_s, "digest" => ceremony.digest } }
+        submit_form(preview, shown)
+        assert_error(:conflict, "w4_unvisited_step")
+        save_step("review", draft_id: preview.fetch("id"), payload_sha256: shown.dig("review", "payload_sha256"))
+        reviewed = response.parsed_body
+        submit_form(reviewed, shown)
+        assert_error(:conflict, "w4_confirmation_required")
+        authorized = confirm(reviewed)
+        submit_form(reviewed, authorized, claims: { sid: "sess_different" })
+        assert_error(:conflict, "w4_confirmation_required")
+        submit_form(reviewed, authorized, claims: { sid: nil })
+        assert_error(:forbidden, "w4_session_unavailable")
+        submit_form(reviewed, authorized, typed_name: "Some Other Name")
+        assert_error(:unprocessable_content, "w4_name_mismatch")
+        submit_form(reviewed, authorized, ceremony_digest: "f" * 64)
+        assert_error(:conflict, "w4_ceremony_changed")
+        submit_form(reviewed, authorized, payload_sha256: "f" * 64)
+        assert_error(:conflict, "w4_payload_changed")
+        submit_form(reviewed, authorized, w4_entries: authorized.dig("review", "entries").merge("w4_dependent_credit" => "999.00"))
+        assert_error(:conflict, "w4_payload_changed")
+        employee.update!(ssn_encrypted: "900-43-1011")
+        submit_form(reviewed, authorized)
+        assert_error(:unprocessable_content, "w4_ssn_mismatch")
+        expect(EmployeeW4Signature.count).to eq(0)
+        expect(EmployeeChangeRequest.w4.count).to eq(0)
+      end
+
+      it "records immutable masked evidence, queues review, and lets the employee download their own copy" do
+        ceremony
+        form = prepare_form
+        expect(form.fetch("entries")).not_to have_key("ssn")
+        get "/api/v1/employee/w4/draft", headers: headers
+        expect(response.parsed_body.dig("draft", "review")).to eq(form.fetch("review"))
+        expect(response.body).not_to include("900-43-1010", W4SsnFingerprint.compute("900-43-1010"))
+        authorization = confirm(form)
+        submit_form(form, authorization, typed_name: "Ana Maria D'Áñon-Cruz Jr.")
+        expect(response).to have_http_status(:created), response.body
+        expect(response.parsed_body).to include("received_on" => "2026-06-21", "due_on" => "2026-06-21")
+        request = EmployeeChangeRequest.w4.pending.sole
+        signature = request.employee_w4_signature
+        expect(signature.payload_sha256).to eq(form.dig("review", "payload_sha256"))
+        expect(signature.ssn_last4).to eq("1010")
+        expect(signature.payload).not_to have_key("ssn")
+        expect(signature.session_ref_sha256).to eq(Digest::SHA256.hexdigest("sess_user_w4_signer"))
+        expect(signature.visited_steps.keys).to match_array(W4EmployeeSigning::STEPS + [ "confirm" ])
+        expect(request.proposed_changes).to include("w4_dependent_credit" => "2210.25", "additional_withholding" => "9.53")
+        expect(AuditLog.where(action: "employee_w4#signed", record_id: signature.id)).to exist
+        expect(PortalNotificationEvent.where(event_type: %w[w4_submitted w4_received]).count).to eq(2)
+        expect(EmployeeW4Draft.count).to eq(0)
+
+        get "/api/v1/employee/w4/#{signature.id}/pdf", headers: headers
+        expect(response).to have_http_status(:ok)
+        expect(response.headers["Content-Disposition"]).to start_with("attachment")
+        expect(Digest::SHA256.hexdigest(response.body)).to eq(signature.pdf_sha256)
+        pdf = PDF::Reader.new(StringIO.new(response.body))
+        expect(pdf.page_count).to eq(5)
+        expect(pdf.pages.first.text).to include("***-**-1010")
+        expect(pdf.pages.first.text).not_to include("900-43-1010")
+        objects[signature.pdf_storage_key] = "tampered"
+        get "/api/v1/employee/w4/#{signature.id}/pdf", headers: headers
+        assert_error(:service_unavailable, "w4_copy_unavailable")
+
+        submit_form(form, authorization)
+        assert_error(:conflict, "w4_draft_changed")
+        expect(EmployeeW4Signature.count).to eq(1)
+        expect(request.reload).to be_pending
+      end
+
+      it "binds review, signing and PDF history to the presenting employer link" do
+        ceremony
+        other_company = create(:company, organization: company.organization, subdomain_slug: "w4-other-employer")
+        other_employee = create(:employee, company: other_company)
+        other_link = EmployeeAccountLink.create!(company: other_company, employee: other_employee, user: worker, status: "active")
+        other_company.client_operating_profiles.create!(
+          effective_on: PayrollBusinessClock.today, version: 1, offering: "payroll_service", hours_source: "manual",
+          employee_portal_enabled: true, options: { "subdomain_enabled" => true, "employee_portal" => { "features" => { "tax_forms" => true } } }
+        )
+        activate_employee_app!(other_company)
+        other_admin = create(:user, role: :org_admin, organization: other_company.organization, company: other_company)
+        enable_w4_review!(other_company, other_admin)
+        other_headers = headers(for_link: other_link, request_origin: "https://w4-other-employer.shimizu-technology.com")
+
+        form = prepare_form
+        get "/api/v1/employee/w4/draft", headers: other_headers
+        expect(response).to have_http_status(:ok)
+        expect(response.parsed_body["draft"]).to be_nil
+        post "/api/v1/employee/w4/confirm",
+          params: { draft_id: form.fetch("id"), payload_sha256: form.dig("review", "payload_sha256") }, headers: other_headers, as: :json
+        assert_error(:conflict, "w4_draft_changed")
+
+        submit_form(form, confirm(form))
+        expect(response).to have_http_status(:created), response.body
+        signature_id = response.parsed_body.fetch("id")
+        get "/api/v1/employee/w4", headers: other_headers
+        expect(response.parsed_body.fetch("signatures")).to be_empty
+        get "/api/v1/employee/w4/#{signature_id}/pdf", headers: other_headers
+        expect(response).to have_http_status(:not_found)
+      end
+
+      it "preserves the ZIP+4 form entry without allowing the record SSN in that field" do
+        ceremony
+        save_step("identity", identity.merge(zip: "90043-1010"), ssn: "900-43-1010")
+        assert_error(:unprocessable_content, "w4_invalid_entries")
+        form = prepare_form(answers: {})
+        save_step("identity", identity.merge(zip: "96910-0101"), draft_id: form.fetch("id"))
+        expect(response).to have_http_status(:ok), response.body
+        expect(response.parsed_body.dig("entries", "zip")).to eq("96910-0101")
+      end
+
+      it "clears exempt choices on the certificate and applies the engine's exempt placeholders" do
+        ceremony
+        form = prepare_form(answers: { "exempt" => { withholding_exempt: true } })
+        submit_form(form, confirm(form))
+        expect(response).to have_http_status(:created), response.body
+        request = EmployeeChangeRequest.w4.pending.sole
+        expect(request.employee_w4_signature.payload).to include("withholding_exempt" => true, "exempt_tax_year" => 2026,
+          "filing_status" => nil, "w4_step2_multiple_jobs" => nil, "w4_dependent_credit" => nil)
+        target = request.w4_timing.default_target
+        election = request.w4_timing.append!(actor: admin, source: "employee_esigned", target: target)
+        expect(election).to have_attributes(filing_status: "single", withholding_exempt: true,
+          exempt_tax_year: 2026, w4_step2_multiple_jobs: false, w4_dependent_credit: 0)
+      end
+
+      it "keeps the previous W-4 pending when a second signature cannot store its PDF" do
+        ceremony
+        first = prepare_form
+        submit_form(first, confirm(first))
+        expect(response).to have_http_status(:created)
+        previous = EmployeeChangeRequest.w4.pending.sole
+
+        second = prepare_form
+        authorization = confirm(second)
+        allow(storage).to receive(:upload_immutable_private).and_raise(R2StorageService::UploadError, "Synthetic storage failure")
+        submit_form(second, authorization)
+        assert_error(:service_unavailable, "w4_copy_unavailable")
+        expect(previous.reload).to be_pending
+        expect(EmployeeW4Signature.count).to eq(1)
+        expect(EmployeeW4Draft.for_link(link).sole.id.to_s).to eq(second.fetch("id"))
+      end
+
+      it "discards only this link's draft and expires saved drafts at 24 hours" do
+        ceremony
+        form = prepare_form
+        expect(EmployeeW4Draft.for_link(link).sole.expires_at).to eq(24.hours.from_now)
+        travel 24.hours
+        get "/api/v1/employee/w4/draft", headers: headers
+        expect(response.parsed_body["draft"]).to be_nil
+        expect { DeleteExpiredW4DraftsJob.perform_now }.to change(EmployeeW4Draft, :count).by(-1)
+        prepare_form
+        delete "/api/v1/employee/w4/draft", headers: headers
+        expect(response).to have_http_status(:no_content)
+        expect(EmployeeW4Draft.where(id: form.fetch("id"))).not_to exist
+        expect(EmployeeW4Draft.for_link(link)).not_to exist
+      end
+    end
+  end
+  context "in the guarded demo" do
+    let(:company) { create_live_demo_company(organization: create(:organization), subdomain_slug: "w4-signing") }
+    let(:worker) do
+      create(:user, role: :portal_employee, organization: company.organization, company: company,
+        clerk_id: "user_w4_signer", email: "w4-worker@demo.example.test")
+    end
+
+    around do |example|
+      original = ENV[DemoOutbound::ENV_KEY]
+      ENV[DemoOutbound::ENV_KEY] = "w4-worker@demo.example.test"
+      example.run
+    ensure
+      ENV[DemoOutbound::ENV_KEY] = original
+    end
+
+    it "uses the versioned draft ceremony while the real-company toggle remains locked" do
+      allow(EmployeeAppSwitch::Enforcement).to receive(:database_state)
+        .and_return({ phase: "enforced", enforced: true, kill_switch_bypass: false, enforced_tables: 184, protected_tables: 184 })
+      EmployeeAppSwitch::Enforcement.reset_cache!
+      enable_w4_review!(company, admin)
+      expect(CompanyFeatures.for(company).employee_portal_feature?(:w4_requests)).to be(false)
+      form = prepare_form
+      sign_screen = confirm(form)
+      expect(sign_screen.dig("ceremony", "text")).to eq(W4EmployeeSigning::DRAFT_TEXT)
+      submit_form(form, sign_screen)
+      expect(response).to have_http_status(:created), response.body
+      expect(EmployeeW4Signature.sole.ceremony_version).to have_attributes(status: "draft", version: W4EmployeeSigning::DRAFT_VERSION)
+    end
+  end
+end
