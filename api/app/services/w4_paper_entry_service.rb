@@ -537,6 +537,12 @@ class W4PaperEntryService
   end
 
   def persist!(prepared)
+    begin
+      W4LockInGuard.check!(employee: employee, values: prepared.election_attrs, on: prepared.election_attrs.fetch(:received_on))
+      W4LockInGuard.check!(employee: employee, values: prepared.election_attrs, on: prepared.election_attrs.fetch(:w4_effective_on))
+    rescue W4LockInGuard::Decrease
+      return W4ReviewSubmission.invalid_paper!(employee: employee, actor: actor, values: prepared.election_attrs)
+    end
     return prepared.replayed_election if prepared.replayed_election
 
     replayed = find_exact_paper_replay(
@@ -578,6 +584,10 @@ class W4PaperEntryService
       }.compact
     )
 
+    W4HrTasks.complete!(employee, on: election.received_on)
+    timing = W4Timing.new(employee: employee, received_on: election.received_on, signed_on: election.w4_signed_on, first_w4: false)
+    pay_date = timing.runs.find { |run| run.pay_date >= election.effective_on }&.pay_date
+    PortalNotifications.w4_paper_applied!(employee, election, pay_date: pay_date)
     election
   rescue EmployeeW4ElectionChangeService::Error => error
     raise Error.new(error.message, field: :w4_effective_on)

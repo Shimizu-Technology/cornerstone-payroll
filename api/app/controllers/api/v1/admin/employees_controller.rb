@@ -278,7 +278,7 @@ module Api
             ).call!
             if use_digital_paper
               ModuleSwitch.with_open!(current_company, W4PaperEntryService::KEY) do
-                W4PaperEntryService.new(
+                @paper_w4_result = W4PaperEntryService.new(
                   employee: @employee,
                   attributes: w4_attributes.merge(paper_entry),
                   actor: current_user,
@@ -309,6 +309,7 @@ module Api
           render json: {
             data: data,
             payment_method_review: { reapproval_pay_period_ids: @payment_default_service&.reapproval_pay_period_ids || [] },
+            **(@paper_w4_result.is_a?(EmployeeChangeRequest) ? { w4_paper_status: "rejected" } : {}),
             compensation_warnings: @compensation_result&.warnings || [],
             contact_warnings: @contact_validation_result&.warnings || []
           }

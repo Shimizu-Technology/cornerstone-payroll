@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_12_02_180300) do
+ActiveRecord::Schema[8.1].define(version: 2026_12_03_100100) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "btree_gist"
   enable_extension "pg_catalog.plpgsql"
@@ -1672,7 +1672,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_02_180300) do
     t.check_constraint "lifecycle_kind::text = ANY (ARRAY['onboarding'::character varying::text, 'offboarding'::character varying::text, 'standing'::character varying::text])", name: "employee_hr_tasks_lifecycle"
     t.check_constraint "owner_party::text = ANY (ARRAY['client'::character varying::text, 'cornerstone'::character varying::text, 'employee'::character varying::text])", name: "employee_hr_tasks_owner"
     t.check_constraint "source_id > 0 AND (source_version IS NULL OR source_version > 0)", name: "employee_hr_tasks_source_ids"
-    t.check_constraint "source_type::text = ANY (ARRAY['employee_created'::character varying::text, 'status_event'::character varying::text, 'policy_version'::character varying::text, 'credential'::character varying::text])", name: "employee_hr_tasks_source_type"
+    t.check_constraint "source_type::text = ANY (ARRAY['employee_created'::character varying, 'status_event'::character varying, 'policy_version'::character varying, 'credential'::character varying, 'withholding_letter'::character varying]::text[])", name: "employee_hr_tasks_source_type"
     t.check_constraint "status::text = ANY (ARRAY['open'::character varying::text, 'done'::character varying::text, 'waived'::character varying::text, 'not_applicable'::character varying::text, 'cancelled'::character varying::text])", name: "employee_hr_tasks_status"
   end
 
@@ -2112,6 +2112,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_02_180300) do
     t.bigint "employee_w4_signature_id"
     t.bigint "employee_change_request_id"
     t.bigint "corrects_election_id"
+    t.bigint "employee_withholding_letter_id"
     t.index "employee_id, date_part('year'::text, effective_on)", name: "idx_employee_w4_elections_one_lapse_per_year", unique: true, where: "((source)::text = 'system_exempt_lapse'::text)"
     t.index [ "company_id", "effective_on" ], name: "idx_employee_w4_elections_company_effective"
     t.index [ "company_id", "employee_id", "corrects_election_id" ], name: "idx_employee_w4_elections_corrects_election", where: "(corrects_election_id IS NOT NULL)"
@@ -2122,6 +2123,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_02_180300) do
     t.index [ "employee_id" ], name: "index_employee_w4_elections_on_employee_id"
     t.index [ "id", "company_id", "employee_id" ], name: "idx_employee_w4_elections_same_worker_key", unique: true
     t.index [ "id", "company_id" ], name: "idx_employee_w4_elections_tenant_key", unique: true
+    t.check_constraint "(source::text = ANY (ARRAY['agency_lock_in'::character varying, 'agency_release'::character varying]::text[])) = (employee_withholding_letter_id IS NOT NULL)", name: "w4_elections_agency_evidence"
     t.check_constraint "((source::text <> ALL (ARRAY['employee_esigned'::character varying::text, 'paper'::character varying::text])) OR received_on IS NOT NULL AND effective_on >= received_on) AND (received_on IS NULL OR w4_signed_on IS NULL OR received_on >= w4_signed_on)", name: "employee_w4_elections_received_on_check"
     t.check_constraint "(source::text <> ALL (ARRAY['agency_lock_in'::character varying::text, 'agency_release'::character varying::text, 'system_exempt_lapse'::character varying::text])) OR w4_signed_on IS NULL", name: "employee_w4_elections_unsigned_sources_check"
     t.check_constraint "NOT nonresident_alien OR NOT withholding_exempt AND (filing_status::text = ANY (ARRAY['single'::character varying::text, 'married_separate'::character varying::text]))", name: "employee_w4_elections_nonresident_alien_check"
@@ -2318,6 +2320,34 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_02_180300) do
     t.index [ "employee_id", "label" ], name: "index_employee_wage_rates_on_employee_id_and_label", unique: true
     t.index [ "employee_id" ], name: "index_employee_wage_rates_on_employee_id"
     t.index [ "id", "employee_id" ], name: "idx_employee_wage_rates_id_employee", unique: true
+  end
+
+  create_table "employee_withholding_letters", force: :cascade do |t|
+    t.bigint "company_id", null: false
+    t.bigint "employee_id", null: false
+    t.bigint "recorded_by_id", null: false
+    t.string "agency", null: false
+    t.string "letter_type", null: false
+    t.date "letter_date", null: false
+    t.date "received_on", null: false
+    t.date "begin_on"
+    t.date "effective_on", null: false
+    t.string "filing_status"
+    t.jsonb "adjustments"
+    t.string "outcome", null: false
+    t.string "reference", limit: 60, null: false
+    t.jsonb "comparison_grid"
+    t.bigint "corrects_letter_id"
+    t.datetime "created_at", null: false
+    t.index [ "company_id", "employee_id", "effective_on" ], name: "idx_withholding_letters_timeline"
+    t.index [ "corrects_letter_id" ], name: "index_employee_withholding_letters_on_corrects_letter_id", unique: true
+    t.index [ "id", "company_id", "employee_id" ], name: "idx_withholding_letters_same_worker", unique: true
+    t.index [ "id", "company_id" ], name: "index_employee_withholding_letters_on_id_and_company_id", unique: true
+    t.index [ "recorded_by_id" ], name: "index_employee_withholding_letters_on_recorded_by_id"
+    t.check_constraint "(agency::text = ANY (ARRAY['irs'::character varying, 'drt'::character varying]::text[])) AND (letter_type::text = ANY (ARRAY['lock_in'::character varying, 'modification'::character varying, 'release'::character varying]::text[]))", name: "withholding_letter_kind"
+    t.check_constraint "(letter_type::text = 'release'::text AND filing_status IS NULL AND adjustments IS NULL OR letter_type::text <> 'release'::text AND filing_status IS NOT NULL AND (filing_status::text = ANY (ARRAY['single'::character varying, 'married'::character varying, 'married_separate'::character varying, 'head_of_household'::character varying]::text[])) AND adjustments IS NOT NULL AND jsonb_typeof(adjustments) = 'object'::text) AND (outcome::text = 'election_appended'::text OR outcome::text = 'current_w4_kept'::text AND letter_type::text = 'lock_in'::text) AND corrects_letter_id IS DISTINCT FROM id", name: "withholding_letter_election_shape"
+    t.check_constraint "received_on >= letter_date AND effective_on >= letter_date AND (begin_on IS NULL AND letter_type::text = 'modification'::text OR begin_on IS NOT NULL AND begin_on = effective_on)", name: "withholding_letter_dates"
+    t.check_constraint "reference::text ~ '^[A-Za-z0-9][A-Za-z0-9 ./_-]{0,59}$'::text AND regexp_replace(reference::text, '[^0-9]'::text, ''::text, 'g'::text) !~ '[0-9]{9}'::text", name: "withholding_letter_reference"
   end
 
   create_table "employee_work_profiles", force: :cascade do |t|
@@ -6572,6 +6602,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_02_180300) do
   add_foreign_key "employee_w4_elections", "employee_w4_signatures", column: [ "employee_w4_signature_id", "company_id", "employee_id" ], primary_key: [ "id", "company_id", "employee_id" ], name: "fk_w4_elections_signature", on_delete: :restrict
   add_foreign_key "employee_w4_elections", "employees", on_delete: :restrict
   add_foreign_key "employee_w4_elections", "users", column: "created_by_id", on_delete: :restrict
+  add_foreign_key "employee_w4_elections", "employee_withholding_letters", column: [ "employee_withholding_letter_id", "company_id", "employee_id" ], primary_key: [ "id", "company_id", "employee_id" ], name: "fk_w4_elections_withholding_letter", on_delete: :restrict
   add_foreign_key "employee_w4_signatures", "companies", on_delete: :restrict
   add_foreign_key "employee_w4_signatures", "employee_account_links", column: [ "employee_account_link_id", "employee_id", "company_id" ], primary_key: [ "id", "employee_id", "company_id" ], name: "fk_w4_signatures_employee_account_link", on_delete: :restrict
   add_foreign_key "employee_w4_signatures", "employees", column: [ "employee_id", "company_id" ], primary_key: [ "id", "company_id" ], on_delete: :restrict
@@ -6598,6 +6629,10 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_02_180300) do
   add_foreign_key "employee_wage_rate_versions", "users", column: "created_by_id", on_delete: :nullify
   add_foreign_key "employee_wage_rates", "employees"
   add_foreign_key "employee_wage_rates", "employees", column: [ "employee_id", "company_id" ], primary_key: [ "id", "company_id" ], name: "fk_employee_wage_rates_company_parent"
+  add_foreign_key "employee_withholding_letters", "companies", on_delete: :restrict
+  add_foreign_key "employee_withholding_letters", "employee_withholding_letters", column: [ "corrects_letter_id", "company_id", "employee_id" ], primary_key: [ "id", "company_id", "employee_id" ], name: "fk_withholding_letters_correction", on_delete: :restrict
+  add_foreign_key "employee_withholding_letters", "employees", column: [ "employee_id", "company_id" ], primary_key: [ "id", "company_id" ], name: "fk_withholding_letters_worker", on_delete: :restrict
+  add_foreign_key "employee_withholding_letters", "users", column: "recorded_by_id", on_delete: :restrict
   add_foreign_key "employee_work_profiles", "companies"
   add_foreign_key "employee_work_profiles", "employees"
   add_foreign_key "employee_work_profiles", "users", column: "confirmed_by_id"

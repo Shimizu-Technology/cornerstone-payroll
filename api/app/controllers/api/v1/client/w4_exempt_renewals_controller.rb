@@ -12,6 +12,8 @@ module Api
             return render json: { error: "Digital W-4 is not enabled for this company", code: "module_switched_off" }, status: :not_found
           end
 
+          return head :forbidden if current_user.client_viewer?
+
           tax_year = params[:tax_year].present? ? Integer(params[:tax_year].to_s, 10) : nil
           report = W4ExemptRenewalListService.new(
             company: current_company,

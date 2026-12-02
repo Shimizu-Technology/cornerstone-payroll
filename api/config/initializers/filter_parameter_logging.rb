@@ -41,6 +41,7 @@ SENSITIVE_EXACT_PARAM_NAMES = %w[
   non_taxable_pay qualified_overtime_compensation
   reimbursement deduction_amount original_amount default_amount default_percentage payment_amount
   loan_payment loan_payments loan_deduction loan_deductions named_loan_payments current_balance amount_applied
+  letter.reference letter.adjustments
   additional_withholding additional_withholding_override withholding
   withholding_tax_adjustment withholding_tax_override
   income_tax_withholding_on_wages tax_withholding_30_percent corporate_estimated_tax

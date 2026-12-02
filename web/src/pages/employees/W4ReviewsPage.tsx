@@ -1,3 +1,4 @@
+import { W4ComparisonGrid } from '@/components/employees/W4WithholdingLetters';
 import { useEffect, useRef, useState } from 'react';
 import { Link, useParams } from 'react-router';
 import { Header } from '@/components/layout/Header';
@@ -196,6 +197,7 @@ function Review({ companyId, id }: { companyId: number; id: number }) {
             <CardHeader><CardTitle>Payroll timing</CardTitle></CardHeader>
             <CardContent className="space-y-4">
               <p className="text-sm text-neutral-700">Apply by {review.apply_by?.pay_date ? formatDate(review.apply_by.pay_date) : `payroll paid on or after ${formatDate(review.due_on)}`}.</p>
+              {review.lock_in_grid && <W4ComparisonGrid grid={review.lock_in_grid} candidate="Submitted W-4" />}
               {review.timing.conflict && <Alert tone="warning">{review.timing.conflict.message}</Alert>}
               {review.timing.targets.length === 0 && !review.timing.conflict && (
                 <Alert tone="warning" role="alert">{review.timing.unavailable_reason || 'There is no eligible payroll for this form. Check the pay dates or ask for a corrected W-4.'}</Alert>

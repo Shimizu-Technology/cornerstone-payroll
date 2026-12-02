@@ -16,6 +16,8 @@ import {
 import { Input } from '@/components/ui/input';
 import { Select } from '@/components/ui/select';
 import { Textarea } from '@/components/ui/textarea';
+import { withholdingLettersApi } from '@/services/w4-withholding-letters';
+import { Alert } from '@/components/ui/alert';
 import { employeesApi } from '@/services/api';
 import type { Employee, EmployeeTerminationInput } from '@/types';
 
@@ -56,6 +58,16 @@ export function EmployeeStatusTransitionDialog({ employee, mode, open, onOpenCha
     setInternalNotes('');
     setError(null);
   }, [open, mode, setError, initialEffectiveDate]);
+
+  const [lockedOn, setLockedOn] = useState('');
+  useEffect(() => {
+    if (!open || mode !== 'reactivate' || employee.status !== 'terminated' || !employee.w4_digital_enabled || !effectiveDate) return;
+    const controller = new AbortController();
+    void withholdingLettersApi.rehireStatus(employee.company_id, employee.id, effectiveDate, controller.signal, false)
+      .then(({ data }) => { if (!controller.signal.aborted) setLockedOn(data.locked ? effectiveDate : ''); })
+      .catch(() => { if (!controller.signal.aborted) setLockedOn(''); });
+    return () => controller.abort();
+  }, [open, mode, employee.status, employee.w4_digital_enabled, employee.company_id, employee.id, effectiveDate]);
 
   const [runCheck, setRunCheck] = useState<{ date: string; runs: NonNullable<Employee['open_pay_runs']> } | null>(null);
   const [runCheckError, setRunCheckError] = useState(false);
@@ -224,6 +236,7 @@ export function EmployeeStatusTransitionDialog({ employee, mode, open, onOpenCha
           </div>
         </div>
 
+        {effectiveDate && lockedOn === effectiveDate && <Alert>Locked by tax agency. The withholding letter still applies on this rehire date.</Alert>}
         <DialogFooter className="sticky bottom-0 z-10 border-t border-neutral-200 bg-neutral-50/95 px-6 py-4 backdrop-blur-md sm:rounded-b-3xl">
           <Button type="button" variant="outline" onClick={() => onOpenChange(false)} disabled={saving}>Cancel</Button>
           <Button type="button" variant={isTermination ? 'danger' : 'default'} onClick={submit} disabled={!canSubmit}>

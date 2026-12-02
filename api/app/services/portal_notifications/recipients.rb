@@ -94,6 +94,17 @@ module PortalNotifications
         end
 
         subject = event.subject
+        if event.event_type.start_with?("w4_") && subject.is_a?(Employee)
+          return false unless subject.company_id == event.company_id && subject.active? &&
+            ModuleSwitch.on?(event.company, W4LockInGuard::KEY)
+
+          return true if event.event_type.start_with?("w4_lapsed", "w4_paper_")
+
+          edition = W4FormEdition.for(event.metadata["exempt_year"])
+          return edition && !edition.exemption_expired_on?(PayrollBusinessClock.date_for(now)) &&
+            subject.w4_election_on(edition.exempt_renewal_deadline)&.exempt_tax_year == edition.year &&
+            !W4ExemptLapseService.pending_exempt_renewal?(employee: subject, exempt_year: edition.year, deadline: edition.exempt_renewal_deadline)
+        end
         if event.event_type.in?(%w[w4_submitted w4_review_due w4_applied w4_invalid w4_received w4_status_changed])
           return false unless subject.is_a?(EmployeeChangeRequest) && subject.w4? && subject.company_id == event.company_id &&
             ModuleSwitch.on?(event.company, W4PaperEntryService::KEY)
@@ -232,6 +243,12 @@ module PortalNotifications
 
       def employee_target(event)
         request = event.subject
+        if request.is_a?(Employee) && event.event_type.start_with?("w4_")
+          return w4_employee_target(request)
+        end
+        if request.is_a?(EmployeeChangeRequest) && request.w4?
+          return w4_employee_target(request.employee)
+        end
         if request.is_a?(EmployeeW9ReviewRequest)
           return unless request.company_id == event.company_id && !request.pending? &&
             Email.employee_portal_url(event.company).present?
@@ -265,6 +282,13 @@ module PortalNotifications
         return unless employee.email_verified_at? && employee.email.present?
 
         Target.new(nil, employee.email)
+      end
+
+      def w4_employee_target(employee)
+        return unless employee&.email_verified_at? && EmployeeLinks.email_format?(EmployeeLinks.normalized_email(employee.email)) &&
+          Email.employee_portal_url(employee.company).present?
+
+        Target.new(nil, EmployeeLinks.normalized_email(employee.email))
       end
 
       def staff_targets(event)
@@ -352,7 +376,7 @@ module PortalNotifications
           return false if event.event_type.in?(%w[payroll_reopened admin_override]) && !event.super_admin_alert? && user.super_admin?
           return false unless staff_can_view_company?(user, company)
 
-          if event.event_type.in?(%w[employee_contact_confirmation_requested tax_form_paper_required w2_ready_to_post credential_expiry_reminder_staff w4_submitted w4_review_due w9_submitted])
+          if event.event_type.in?(%w[employee_contact_confirmation_requested tax_form_paper_required w2_ready_to_post credential_expiry_reminder_staff w4_submitted w4_review_due w4_renewal_staff w4_lapsed_staff w9_submitted])
             StaffRolePolicy.allowed?(user, :payroll_operations, company: company)
           else
             !event.category.in?(%w[employee_changes employee_verifications]) ||

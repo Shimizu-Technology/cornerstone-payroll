@@ -1,3 +1,4 @@
+import type { WithholdingGrid } from '@/services/w4-withholding-letters';
 import api from '@/services/api';
 import type { W4TimingTarget } from '@/services/w4-paper-entry';
 
@@ -32,6 +33,7 @@ export interface W4ReviewRow {
 
 export interface W4ReviewDetail extends W4ReviewRow {
   comparison: Change[];
+  lock_in_grid?: WithholdingGrid | null;
   can_review: boolean;
   can_download_agency_copy: boolean;
   scan_upload_ids: number[];

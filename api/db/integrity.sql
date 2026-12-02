@@ -1919,3 +1919,12 @@ CREATE TRIGGER employee_w9_submissions_append_only BEFORE UPDATE OR DELETE ON em
 DROP TRIGGER IF EXISTS employee_w9_submissions_no_truncate ON employee_w9_submissions;
 CREATE TRIGGER employee_w9_submissions_no_truncate BEFORE TRUNCATE ON employee_w9_submissions
   FOR EACH STATEMENT EXECUTE FUNCTION prevent_w9_evidence_mutation();
+
+-- 20261203100000_create_employee_withholding_letters.rb
+DROP TRIGGER IF EXISTS employee_withholding_letters_append_only ON employee_withholding_letters;
+CREATE TRIGGER employee_withholding_letters_append_only BEFORE UPDATE OR DELETE ON employee_withholding_letters
+  FOR EACH ROW EXECUTE FUNCTION prevent_w4_evidence_mutation();
+
+DROP TRIGGER IF EXISTS employee_withholding_letters_no_truncate ON employee_withholding_letters;
+CREATE TRIGGER employee_withholding_letters_no_truncate BEFORE TRUNCATE ON employee_withholding_letters
+  FOR EACH STATEMENT EXECUTE FUNCTION prevent_w4_evidence_mutation();

@@ -143,6 +143,14 @@ module PortalNotifications
     "w4_submitted" => { category: "employee_changes" },
     "w4_review_due" => { category: "employee_changes" },
     "w4_received" => { category: "employee_address_decisions" },
+    "w4_renewal_reminder" => { category: "employee_address_decisions" },
+    "w4_paper_applied" => { category: "employee_address_decisions" },
+    "w4_paper_status" => { category: "payroll_updates", client_managers_only: true },
+    "w4_lapsed" => { category: "employee_address_decisions" },
+    "w4_renewal_client" => { category: "payroll_updates", client_managers_only: true },
+    "w4_lapsed_client" => { category: "payroll_updates", client_managers_only: true },
+    "w4_renewal_staff" => { category: "employee_changes" },
+    "w4_lapsed_staff" => { category: "employee_changes" },
     "w4_status_changed" => { category: "payroll_updates", client_managers_only: true },
     "w9_submitted" => { category: "employee_changes" },
     "w9_status_changed" => { category: "payroll_updates", client_managers_only: true },
@@ -228,6 +236,33 @@ module PortalNotifications
       record!(event_type: "employee_contact_confirmation_requested", company: entry.company, actor: actor,
         subject: entry, dedupe_key: "employee_contact_confirmation_requested:#{entry.id}")
     end
+
+    def w4_renewal!(employee, edition:, phase:)
+      metadata = { deadline: edition.exempt_renewal_deadline.iso8601, exempt_year: edition.year }
+      types = phase == "january" ? %w[w4_renewal_reminder w4_renewal_client w4_renewal_staff] : %w[w4_renewal_reminder]
+      types.each { |type| record_w4_employee_event!(type, employee, "#{edition.year}:#{phase}", metadata) }
+    end
+
+    def w4_paper_applied!(employee, election, pay_date:)
+      metadata = { effective_on: election.effective_on.iso8601, pay_date: pay_date&.iso8601 }.compact
+      %w[w4_paper_applied w4_paper_status].each do |type|
+        record_w4_employee_event!(type, employee, election.id, metadata)
+      end
+    end
+
+    def w4_lapsed!(employee, election)
+      %w[w4_lapsed w4_lapsed_client w4_lapsed_staff].each do |type|
+        record_w4_employee_event!(type, employee, election.id, { effective_on: election.effective_on.iso8601, election_id: election.id })
+      end
+    end
+
+    def record_w4_employee_event!(type, employee, reference, metadata)
+      return unless ModuleSwitch.on?(employee.company, W4LockInGuard::KEY)
+
+      record!(event_type: type, company: employee.company, actor: nil, subject: employee,
+        dedupe_key: "#{type}:#{employee.id}:#{reference}", metadata: metadata)
+    end
+    private :record_w4_employee_event!
 
     def w4_submitted!(change_request, actor:)
       record!(event_type: "w4_submitted", company: change_request.company, actor: actor,
@@ -427,7 +462,9 @@ module PortalNotifications
       end
       # Rows recorded while email is off are final: enabling email later must
       # never send activity that happened before it was turned on.
-      if !DemoOutbound.permit?(company: event.company, email: target.user&.email || target.email, channel: "portal_notification", user: target.user)
+      if event.company.demo? && event.event_type.start_with?("w4_")
+        skipped.call("recipient_not_allowed")
+      elsif !DemoOutbound.permit?(company: event.company, email: target.user&.email || target.email, channel: "portal_notification", user: target.user)
         skipped.call("recipient_not_allowed")
       elsif !delivery_enabled?
         skipped.call("email_delivery_disabled")

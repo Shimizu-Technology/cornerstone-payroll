@@ -95,6 +95,11 @@ production:
     queue: default
     schedule: "30 0 * * * Pacific/Guam"
 
+  remind_w4_exempt_renewals:
+    class: RemindW4ExemptRenewalsJob
+    queue: default
+    schedule: "30 6 * * * Pacific/Guam"
+
   notify_due_w4_reviews:
     class: NotifyDueW4ReviewsJob
     queue: default

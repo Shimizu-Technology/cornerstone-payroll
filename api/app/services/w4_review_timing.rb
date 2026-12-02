@@ -93,7 +93,7 @@ class W4ReviewTiming
 
   def attention_needed?
     next_run = timing.runs.find { |run| !run.predicted? && !run.closed? && run.pay_date >= timing.today }
-    timing.today >= due_on || (next_run && next_run.pay_date >= due_on) || timing.attention_needed?
+    timing.today >= due_on || (next_run && next_run.pay_date >= due_on) || timing.attention_needed? || timing.next_run_due?
   end
 
   def conflict

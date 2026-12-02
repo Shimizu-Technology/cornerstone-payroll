@@ -20,6 +20,18 @@ class W4ReviewDecision
     timing = request.w4_timing
     target = timing.selected_target!(effective_on: effective_on, target_pay_date: target_pay_date)
     date = target.pay_date || target.effective_on
+    governing_letter = W4WithholdingLetterTimeline.new(request.employee).governing_on(date)
+    if governing_letter&.release? &&
+        [ timing.received_on, timing.timing.signed_on ].min < governing_letter.effective_on
+      raise Conflict, "Ask the employee for a new W-4 signed and received on or after the release date."
+    end
+    begin
+      W4LockInGuard.check!(employee: request.employee, values: request.proposed_changes, on: date)
+    rescue W4LockInGuard::Decrease => error
+      return reject!(actor: actor, reason: "lock_in_decrease", note: nil) unless request.employee_w4_signature_id
+
+      raise Conflict, error.message
+    end
     current = request.employee.w4_election_on(date)
     expected = original_election_on(date)
     confirmed = confirmed_election_id.present? && confirmed_election_id.to_s == (current&.id&.to_s || "none")
@@ -30,6 +42,7 @@ class W4ReviewDecision
     source = request.employee_w4_signature_id ? "employee_esigned" : "paper"
     election = timing.append!(actor: actor, source: source, target: target)
     request.update!(status: :approved, reviewed_by: actor, reviewed_at: Time.current)
+    W4HrTasks.complete!(request.employee, on: timing.received_on)
     PortalNotifications.w4_decided!(request, actor: actor, pay_date: target.pay_date, effective_on: election.effective_on)
     election
   end

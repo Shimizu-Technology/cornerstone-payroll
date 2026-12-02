@@ -37,11 +37,16 @@ module EmployeeHrTaskActions
     switches = CompanyModuleSwitch.where(company_id: current_company_id)
     latest = switches.select("DISTINCT ON (key) company_module_switches.*").order(:key, id: :desc).index_by(&:key)
     parent = latest[HrTaskSources::KEY]
-    return head :no_content unless parent
-    return head :no_content if client_audience? && !(parent.open? && latest["hr.checklists.client_view"]&.open?)
+    digital = latest[W4HrTasks::KEY]
+    general_visible = parent && (!client_audience? || (parent.open? && latest["hr.checklists.client_view"]&.open?))
+    return head :no_content unless general_visible || digital&.open?
 
     tasks = hr_employee_tasks.includes(:module_switch).order(created_at: :desc, id: :asc)
+    w4_keys = [ W4HrTasks::COMPLETE, W4HrTasks::COPY ]
+    tasks = tasks.where(task_key: w4_keys) unless general_visible
+    tasks = tasks.where.not(task_key: w4_keys) unless digital&.open?
     if client_audience?
+      tasks = tasks.where.not(task_key: W4HrTasks::COPY).or(tasks.where(task_key: W4HrTasks::COPY, owner_party: "client"))
       tasks = tasks.where(module_switch_id: switches.where(key: latest.values.select(&:open?).map(&:key)).select(:id))
     end
 
@@ -60,8 +65,11 @@ module EmployeeHrTaskActions
     end
 
     render json: {
-      turned_off_at: parent.turned_off_at,
-      tasks: tasks.map { |task| task_json(task, active: parent.open? && HrTaskWriter.active?(task, latest[task.module_switch.key])) }
+      turned_off_at: (parent&.turned_off_at unless digital&.open?),
+      tasks: tasks.map do |task|
+        active = (task.task_key.in?(w4_keys) || parent&.open?) && HrTaskWriter.active?(task, latest[task.module_switch.key])
+        task_json(task, active: active)
+      end
     }
   end
 
@@ -74,7 +82,10 @@ module EmployeeHrTaskActions
       Company.lock.find(current_company_id)
       revalidate_hr_write!
       task = hr_employee_tasks.find(params[:id])
-      ModuleSwitch.with_open!(current_company, HrTaskSources::KEY) do
+      key = task.task_key == W4HrTasks::COPY ? W4HrTasks::KEY : HrTaskSources::KEY
+      ModuleSwitch.with_open!(current_company, key) do
+        raise ModuleSwitch::Forbidden, "This task is completed when a W-4 is applied" if task.task_key == W4HrTasks::COMPLETE
+
         authorize_hr_change!(task)
         if HrComplianceTasks.family_for(task)
           update_compliance!(task)
@@ -130,7 +141,7 @@ module EmployeeHrTaskActions
     payload = {
       id: task.id, label: definition.label, task_key: task.task_key, lifecycle_kind: task.lifecycle_kind,
       owner_party: task.owner_party, status: task.status, completed_on: task.completed_on,
-      writable: active && task.open? && !Current.view_as_grant &&
+      writable: active && task.open? && task.task_key != W4HrTasks::COMPLETE && !Current.view_as_grant &&
         (!client_audience? || (!current_user.client_viewer? && !status_only)),
       lock_version: task.lock_version, activation_ended_on: task.module_switch.turned_off_at
     }

@@ -58,7 +58,7 @@ class EmployeeDocumentReadiness
 
   def self.require_payroll_ready!(pay_period)
     employee_ids = pay_period.payroll_items.financially_reportable.select(:employee_id)
-    items = pay_period.payroll_items.financially_reportable.includes(employee: :employee_w4_elections).to_a
+    items = pay_period.payroll_items.financially_reportable.includes(employee: [ :employee_w4_elections, :employee_withholding_letters ]).to_a
     stale_setup = items.select do |item|
       employee = item.employee
       next false if employee.intake_exception.blank? || employee.intake_payroll_confirmed_at.blank?

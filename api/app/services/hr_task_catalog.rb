@@ -4,6 +4,8 @@ class HrTaskCatalog
   Definition = Data.define(:label, :owner_party, :lifecycle_kind, :switch_key)
 
   ENTRIES = {
+    "complete_your_w4" => Definition.new("Complete your W-4", "employee", "onboarding", "hr.w4_digital"),
+    "give_withholding_letter_copy" => Definition.new("Give the employee a copy of the letter", "cornerstone", "standing", "hr.w4_digital"),
     "onboarding_paperwork" => Definition.new("Review onboarding paperwork", "client", "onboarding", "hr.checklists"),
     "employee_app_access" => Definition.new("Former-employee app access", "cornerstone", "offboarding", "hr.checklists"),
     "client_portal_access" => Definition.new("Review client portal access", "cornerstone", "offboarding", "hr.checklists"),
@@ -21,7 +23,7 @@ class HrTaskCatalog
   }.freeze
 
   OWNER_PARTIES = %w[client cornerstone employee].freeze
-  SOURCE_TYPES = %w[employee_created status_event policy_version credential].freeze
+  SOURCE_TYPES = %w[employee_created status_event policy_version credential withholding_letter].freeze
 
   def self.fetch(task_key)
     ENTRIES.fetch(task_key)

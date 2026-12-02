@@ -21,6 +21,7 @@ import { EmployeeNotesPanel } from '@/components/employees/EmployeeNotesPanel';
 import { W4ScanFields } from '@/components/employees/W4ScanFields';
 import { ContractorW9Section } from '@/components/employees/ContractorW9Section';
 import { signedFormUploadsApi, validateSignedFormFileClientSide } from '@/services/signed-form-uploads';
+import { W4WithholdingLetters } from '@/components/employees/W4WithholdingLetters';
 import { StaffPaperW4Section } from '@/components/employees/StaffPaperW4Section';
 import {
   initialStaffPaperW4Value,
@@ -1285,6 +1286,7 @@ export function EmployeeForm() {
       let portalChangeRequestId: number | null = null;
       let w4ReviewRequestId: number | undefined;
       let w4ElectionId: number | undefined;
+      let paperW4Rejected = false;
       let aireMappingNotice: string | null = null;
       let createdMissingDocuments: string[] = [];
       let compensationWarnings: string[] = [];
@@ -1368,6 +1370,7 @@ export function EmployeeForm() {
           savedEmployeeId = response.data.id;
           portalNotice = response.message || null;
           w4ReviewRequestId = response.w4_request?.id;
+          paperW4Rejected = response.w4_request?.status === 'rejected';
           w4ElectionId = response.w4_election_id;
           portalChangeRequestId = w4ReviewRequestId || response.change_request?.id || null;
           lifecycleWarnings = response.warnings || [];
@@ -1377,6 +1380,7 @@ export function EmployeeForm() {
             ...(maskTaxIds ? { mask_tax_ids: true } : {}),
           }, requestedCompanyId);
           savedEmployeeId = response.data.id;
+          paperW4Rejected = response.w4_paper_status === 'rejected';
           compensationWarnings = response.compensation_warnings || [];
           fallbackRevision = response.data.compensation_history?.revision || fallbackRevision;
         }
@@ -1386,6 +1390,7 @@ export function EmployeeForm() {
           savedEmployeeId = response.data.id;
           portalNotice = response.message || null;
           w4ReviewRequestId = response.w4_request?.id;
+          paperW4Rejected = response.w4_request?.status === 'rejected';
           w4ElectionId = response.w4_election_id;
           portalChangeRequestId = w4ReviewRequestId || response.change_request?.id || null;
           lifecycleWarnings = response.warnings || [];
@@ -1493,6 +1498,9 @@ export function EmployeeForm() {
         : { tone: 'success', message: portalNotice || (isEditing ? 'Employee updated.' : 'Employee created.') });
       // Warnings owned by this form are cleared when it navigates away; an
       // info notice stays with the employee list.
+      if (paperW4Rejected) {
+        notify({ tone: 'info', message: 'Paper W-4 kept as invalid. The tax agency’s withholding requirement still applies.' });
+      }
       compensationWarnings.forEach((message) => notify({ tone: 'info', message }));
       lifecycleWarnings.forEach((message) => notify({ tone: 'info', message: maskLifecycleNote(message) }));
       const saveDestination = isClient && portalChangeRequestId
@@ -2497,6 +2505,9 @@ export function EmployeeForm() {
             <CardContent>
               {w4DigitalEnabled ? (
                 <>
+                {!isClient && canManageClientConfiguration && isEditing && loadedEmployee && (
+                  <W4WithholdingLetters key={`${companyId}:${loadedEmployee.id}`} companyId={companyId} employeeId={loadedEmployee.id} />
+                )}
                 <StaffPaperW4Section
                   companyId={companyId}
                   employeeId={isEditing && id ? parseInt(id, 10) : undefined}

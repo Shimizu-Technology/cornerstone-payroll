@@ -645,6 +645,7 @@ export const employeesApi = {
       data: Employee;
       payment_method_review?: { reapproval_pay_period_ids: number[] };
       compensation_warnings?: string[];
+      w4_paper_status?: 'rejected';
       contact_warnings?: import('@/types').EmployeeContactWarning[];
     }>(
       `/admin/employees/${id}`,

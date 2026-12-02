@@ -132,6 +132,7 @@ class W4ExemptLapseService
           effective_on: lapse_effective_on.iso8601
         }
       )
+      PortalNotifications.w4_lapsed!(employee, election)
       :lapsed
     end
   rescue ActiveRecord::RecordNotUnique

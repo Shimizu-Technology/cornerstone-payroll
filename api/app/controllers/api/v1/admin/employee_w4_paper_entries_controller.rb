@@ -61,6 +61,11 @@ module Api
             end
           end
 
+          if election.is_a?(EmployeeChangeRequest)
+            return render json: { data: { id: election.id, kind: "w4_request", status: "rejected", reason: "lock_in_decrease" } },
+              status: :created
+          end
+
           render json: {
             data: election.as_json(except: [ :created_by_id ]).merge(
               "created_by_name" => election.created_by&.name

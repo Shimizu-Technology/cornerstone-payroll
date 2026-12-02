@@ -204,6 +204,11 @@ class W4Timing
     date
   end
 
+  def next_run_due?
+    next_run = runs.find { |run| !run.closed? && run.pay_date >= today }
+    next_run.present? && next_run.pay_date >= due_on
+  end
+
   def attention_needed?
     runs.none? { |run| !run.predicted? && run.pay_date >= due_on } && today >= attention_on
   end

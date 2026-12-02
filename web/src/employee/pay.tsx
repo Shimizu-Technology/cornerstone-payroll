@@ -311,6 +311,16 @@ export function HomeTab(): ReactElement {
       <JobLine />
       <FormerNotice />
       <NextPayday />
+      {session.info.w4Task && (
+        <Card title="Complete your W-4">
+          {session.info.w4Task.state === 'submitted' ? <p>Submitted. Cornerstone is reviewing your form.</p> : (
+            <>
+              <p>{session.info.w4Task.dueOn ? `Due before your first payday, ${longDate(session.info.w4Task.dueOn)}.` : 'Due before your first payday.'}</p>
+              <EmpButtonLink to="/taxes/withholding">Open Withholding</EmpButtonLink>
+            </>
+          )}
+        </Card>
+      )}
       <DeliveryHomeCards />
       {stubsOn ? <HomeWithPay /> : (
         <div className="emp-home-grid">
