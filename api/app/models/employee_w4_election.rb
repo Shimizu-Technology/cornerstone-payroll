@@ -47,6 +47,8 @@ class EmployeeW4Election < ApplicationRecord
   belongs_to :created_by, class_name: "User", optional: true
   belongs_to :employee_change_request, optional: true
   belongs_to :employee_w4_signature, optional: true
+  # The election a paper correction replaces. Same worker, enforced by a composite foreign key.
+  belongs_to :corrects_election, class_name: "EmployeeW4Election", optional: true
   has_many :signed_form_uploads, class_name: "EmployeeSignedFormUpload", dependent: :restrict_with_error
 
   validates :employee_w4_signature, presence: true, if: -> { source == "employee_esigned" }
@@ -72,6 +74,7 @@ class EmployeeW4Election < ApplicationRecord
   validate :unsigned_source_has_no_signed_date
   validate :company_matches_employee
   validate :creator_belongs_to_company_organization
+  validate :corrects_election_is_same_worker
 
   before_update :prevent_mutation
   before_destroy :prevent_mutation
@@ -86,7 +89,9 @@ class EmployeeW4Election < ApplicationRecord
   end
 
   def setup_copy_attributes
-    copy = attributes.except("id", "created_at", "updated_at", "employee_change_request_id", "employee_w4_signature_id")
+    # Links to other rows point at the source company's records; a copy can't keep them.
+    copy = attributes.except("id", "created_at", "updated_at", "employee_change_request_id", "employee_w4_signature_id",
+      "corrects_election_id")
     # An e-signed source requires the original worker's signature. Keep the
     # imported election values and dates without attributing a signature to the copy.
     copy["source"] = "staff" if source == "employee_esigned"
@@ -171,6 +176,15 @@ class EmployeeW4Election < ApplicationRecord
 
   def unsigned_source_has_no_signed_date
     errors.add(:w4_signed_on, "must be blank for #{source.humanize(capitalize: false)}") if source.in?(UNSIGNED_SOURCES) && w4_signed_on
+  end
+
+  def corrects_election_is_same_worker
+    return if corrects_election_id.blank?
+
+    original = corrects_election
+    if original.blank? || original.company_id != company_id || original.employee_id != employee_id
+      errors.add(:corrects_election, "must be an election of the same employee")
+    end
   end
 
   def prevent_mutation

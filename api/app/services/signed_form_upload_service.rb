@@ -95,6 +95,7 @@ class SignedFormUploadService
           replaces_upload: replaces_upload,
           received_on: parsed_received_on,
           form_year: resolved_form_year,
+          linked_to_legacy_source: legacy_source_flag(w4_election, w4_request),
           legibility_confirmed_at: Time.current,
           original_filename: validated.original_filename,
           content_type: validated.content_type,
@@ -122,6 +123,7 @@ class SignedFormUploadService
             employee_change_request_id: upload.employee_change_request_id,
             employee_i9_record_id: upload.employee_i9_record_id,
             replaces_upload_id: upload.replaces_upload_id,
+            linked_to_legacy_source: upload.linked_to_legacy_source? || nil,
             content_type: upload.content_type,
             byte_size: upload.byte_size,
             sha256: upload.sha256,
@@ -146,6 +148,14 @@ class SignedFormUploadService
   end
 
   private
+
+  # A scan on a pending W-4 review is the paper form under review, never one
+  # entered before paper entry existed.
+  def legacy_source_flag(w4_election, w4_request)
+    return w4_election.source.in?(EmployeeSignedFormUpload::LEGACY_PAPER_W4_SOURCES) if w4_election
+
+    false if w4_request
+  end
 
   def form_switch_key
     EmployeeSignedFormUpload::FORM_SWITCH_KEYS[@form_kind]

@@ -14,7 +14,12 @@ class EmployeeSignedFormUpload < ApplicationRecord
     image/webp
   ].freeze
   SCAN_STATUSES = %w[not_scanned pending clean infected error].freeze
-  PAPER_ELIGIBLE_W4_SOURCES = %w[paper staff client_approved client_direct employee_creation].freeze
+  # Paper W-4s recorded before W4-2b kept the source they were entered with.
+  # Scans of those link too, and a new upload row records that they did.
+  # Rows saved before the column existed hold NULL, which the append-only
+  # trigger leaves in place; linked_to_legacy_source? derives theirs.
+  LEGACY_PAPER_W4_SOURCES = %w[staff client_approved client_direct employee_creation].freeze
+  PAPER_ELIGIBLE_W4_SOURCES = ([ "paper" ] + LEGACY_PAPER_W4_SOURCES).freeze
   MAX_FILE_SIZE = 10.megabytes
   MAX_NOTES_LENGTH = 500
   SHA256_PATTERN = /\A[0-9a-f]{64}\z/
@@ -52,6 +57,8 @@ class EmployeeSignedFormUpload < ApplicationRecord
   validate :storage_key_must_not_be_a_url
   validate :company_matches_employee
   validate :uploader_belongs_to_company_organization
+  validates :linked_to_legacy_source, inclusion: { in: [ true, false ], message: "must be recorded for a W-4 upload" },
+    if: -> { form_kind == "w4" }, on: :create
   validate :target_link_matches_form_kind
   validate :replaces_upload_matches_worker_and_kind
   validate :received_on_not_in_future
@@ -72,6 +79,14 @@ class EmployeeSignedFormUpload < ApplicationRecord
     return sanitized if sanitized.present?
 
     "signed-#{form_kind}-#{id}.#{default_extension}"
+  end
+
+  # What reports and the API show. A stored true/false stands; a row saved
+  # before the flag existed (NULL) follows the source of its linked election.
+  def linked_to_legacy_source?
+    return linked_to_legacy_source unless linked_to_legacy_source.nil?
+
+    employee_w4_election&.source.in?(LEGACY_PAPER_W4_SOURCES) || false
   end
 
   def retention_guidance
@@ -138,11 +153,16 @@ class EmployeeSignedFormUpload < ApplicationRecord
         unless employee_w4_election.source.in?(PAPER_ELIGIBLE_W4_SOURCES)
           errors.add(:employee_w4_election, "must be a paper or entered W-4 election")
         end
+        if !linked_to_legacy_source.nil? &&
+            linked_to_legacy_source != employee_w4_election.source.in?(LEGACY_PAPER_W4_SOURCES)
+          errors.add(:linked_to_legacy_source, "must match whether the W-4 election predates paper entry")
+        end
       end
     when "i9"
       errors.add(:employee_change_request_id, "must be blank for an I-9 upload") if employee_change_request_id.present?
       errors.add(:employee_i9_record_id, "is required for an I-9 upload") if employee_i9_record_id.blank?
       errors.add(:employee_w4_election_id, "must be blank for an I-9 upload") if employee_w4_election_id.present?
+      errors.add(:linked_to_legacy_source, "applies only to W-4 uploads") if linked_to_legacy_source
       errors.add(:form_year, "applies only to W-4 uploads") if form_year.present?
       if employee_i9_record.present?
         unless employee_i9_record.company_id == company_id && employee_i9_record.employee_id == employee_id
@@ -153,6 +173,7 @@ class EmployeeSignedFormUpload < ApplicationRecord
       errors.add(:employee_change_request_id, "must be blank for a W-9 upload") if employee_change_request_id.present?
       errors.add(:employee_w4_election_id, "must be blank for a W-9 upload") if employee_w4_election_id.present?
       errors.add(:employee_i9_record_id, "must be blank for a W-9 upload") if employee_i9_record_id.present?
+      errors.add(:linked_to_legacy_source, "applies only to W-4 uploads") if linked_to_legacy_source
       errors.add(:form_year, "applies only to W-4 uploads") if form_year.present?
     end
   end

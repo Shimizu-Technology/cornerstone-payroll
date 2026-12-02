@@ -24,6 +24,7 @@ export interface SignedFormUpload {
   uploaded_by_name: string | null;
   election_effective_on: string | null;
   election_source: string | null;
+  linked_to_legacy_source: boolean;
   can_download: boolean;
   retention_guidance: string;
   created_at: string;

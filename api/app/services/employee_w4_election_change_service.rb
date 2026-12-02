@@ -3,7 +3,7 @@
 class EmployeeW4ElectionChangeService
   class Error < StandardError; end
 
-  def initialize(employee:, attributes:, actor:, source:, reason:, election_received: false, force_append: false)
+  def initialize(employee:, attributes:, actor:, source:, reason:, election_received: false, force_append: false, corrects_election_id: nil)
     @employee = employee
     given = attributes.to_h.symbolize_keys
     @attributes = given.slice(*EmployeeW4Election::PROFILE_ATTRIBUTES, *EmployeeW4Election::ELECTION_ONLY_ATTRIBUTES)
@@ -12,6 +12,7 @@ class EmployeeW4ElectionChangeService
     @attributes[:w4_source_reference] = @attributes[:w4_source_reference].to_s.strip.presence if @attributes.key?(:w4_source_reference)
     @election_received = ActiveModel::Type::Boolean.new.cast(election_received)
     @force_append = ActiveModel::Type::Boolean.new.cast(force_append)
+    @corrects_election_id = corrects_election_id
     @actor = actor
     @source = source
     @reason = reason.to_s.strip
@@ -42,6 +43,7 @@ class EmployeeW4ElectionChangeService
 
     election = employee.employee_w4_elections.create!(
       values.merge(receipt_evidence).merge(
+        corrects_election_id: corrects_election_id,
         company: employee.company,
         created_by: actor,
         source: source,
@@ -97,7 +99,7 @@ class EmployeeW4ElectionChangeService
 
   private
 
-  attr_reader :employee, :attributes, :receipt_evidence, :actor, :source, :reason, :election_received
+  attr_reader :employee, :attributes, :receipt_evidence, :actor, :source, :reason, :election_received, :corrects_election_id
 
   def default_election_to_replace(prior, values)
     return prior if prior&.source == "default_withholding"

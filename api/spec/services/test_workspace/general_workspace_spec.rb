@@ -37,6 +37,23 @@ RSpec.describe "General test workspaces" do
       filing_status: election.filing_status, effective_on: election.effective_on, source: "staff")
   end
 
+  it "copies a paper correction without its link to the source company's election" do
+    paper = { company: source_company, w4_form_version: 2026, w4_signed_on: Date.new(2026, 8, 1),
+      received_on: Date.new(2026, 8, 2), receipt_method: "paper", source: "paper", created_by: actor }
+    original = employee.employee_w4_elections.create!(**paper, effective_on: Date.new(2026, 8, 8),
+      filing_status: "single", reason: "Paper W-4")
+    employee.employee_w4_elections.create!(**paper, effective_on: Date.new(2026, 8, 8), filing_status: "married",
+      reason: "Correction to election ##{original.id}: filing status", corrects_election: original)
+    target = create(:company, organization: organization, payroll_environment: "migration_rehearsal", test_workspace_purpose: "sandbox",
+      migration_rehearsal_status: "ready", migration_source_company: source_company)
+
+    copies = TestWorkspace::SetupCloner.new(source_company: source_company, target_company: target, actor: actor)
+      .call.fetch(:employees).fetch(employee.id).employee_w4_elections.order(:created_at, :id)
+
+    expect(copies.map(&:filing_status)).to eq(%w[single married])
+    expect(copies.map(&:corrects_election_id)).to all(be_nil)
+  end
+
   it "previews a flexible copy without requiring committed recent payrolls" do
     latest_period.update_columns(status: "calculated", committed_at: nil)
 

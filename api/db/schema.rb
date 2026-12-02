@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_12_02_150300) do
+ActiveRecord::Schema[8.1].define(version: 2026_12_02_160200) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "btree_gist"
   enable_extension "pg_catalog.plpgsql"
@@ -1923,6 +1923,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_02_150300) do
     t.datetime "created_at", null: false
     t.datetime "updated_at", null: false
     t.bigint "employee_change_request_id"
+    t.boolean "linked_to_legacy_source"
     t.index [ "company_id", "employee_i9_record_id", "sha256" ], name: "idx_signed_form_uploads_i9_unique_sha256", unique: true, where: "(employee_i9_record_id IS NOT NULL)"
     t.index [ "company_id", "employee_i9_record_id" ], name: "idx_signed_form_uploads_i9_record", where: "(employee_i9_record_id IS NOT NULL)"
     t.index [ "company_id", "employee_id", "form_kind", "created_at" ], name: "idx_signed_form_uploads_employee_form_created"
@@ -1946,6 +1947,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_02_150300) do
     t.check_constraint "sha256::text ~ '^[0-9a-f]{64}$'::text", name: "signed_form_uploads_sha256_check"
     t.check_constraint "storage_key::text !~ '://'::text", name: "signed_form_uploads_storage_key_not_url_check"
   end
+
 
   create_table "employee_status_events", force: :cascade do |t|
     t.bigint "actor_id"
@@ -2081,8 +2083,10 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_02_150300) do
     t.boolean "nonresident_alien", default: false, null: false
     t.bigint "employee_w4_signature_id"
     t.bigint "employee_change_request_id"
+    t.bigint "corrects_election_id"
     t.index "employee_id, date_part('year'::text, effective_on)", name: "idx_employee_w4_elections_one_lapse_per_year", unique: true, where: "((source)::text = 'system_exempt_lapse'::text)"
     t.index [ "company_id", "effective_on" ], name: "idx_employee_w4_elections_company_effective"
+    t.index [ "company_id", "employee_id", "corrects_election_id" ], name: "idx_employee_w4_elections_corrects_election", where: "(corrects_election_id IS NOT NULL)"
     t.index [ "company_id" ], name: "index_employee_w4_elections_on_company_id"
     t.index [ "created_by_id" ], name: "index_employee_w4_elections_on_created_by_id"
     t.index [ "employee_change_request_id" ], name: "idx_w4_elections_once_per_request", unique: true, where: "(employee_change_request_id IS NOT NULL)"
@@ -2094,6 +2098,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_02_150300) do
     t.check_constraint "(source::text <> ALL (ARRAY['agency_lock_in'::character varying::text, 'agency_release'::character varying::text, 'system_exempt_lapse'::character varying::text])) OR w4_signed_on IS NULL", name: "employee_w4_elections_unsigned_sources_check"
     t.check_constraint "NOT nonresident_alien OR NOT withholding_exempt AND (filing_status::text = ANY (ARRAY['single'::character varying::text, 'married_separate'::character varying::text]))", name: "employee_w4_elections_nonresident_alien_check"
     t.check_constraint "NOT withholding_exempt OR filing_status::text = 'single'::text AND NOT w4_step2_multiple_jobs AND w4_dependent_credit = 0::numeric AND w4_step4a_other_income = 0::numeric AND w4_step4b_deductions = 0::numeric AND additional_withholding = 0::numeric AND exempt_tax_year IS NOT NULL AND NOT nonresident_alien", name: "employee_w4_elections_exempt_check"
+    t.check_constraint "corrects_election_id IS NULL OR corrects_election_id <> id", name: "employee_w4_elections_corrects_distinct_check"
     t.check_constraint "exempt_tax_year IS NULL OR withholding_exempt AND exempt_tax_year >= 2020", name: "employee_w4_elections_exempt_year_check"
     t.check_constraint "filing_status::text = ANY (ARRAY['single'::character varying::text, 'married'::character varying::text, 'married_separate'::character varying::text, 'head_of_household'::character varying::text])", name: "employee_w4_elections_filing_status_check"
     t.check_constraint "receipt_method IS NULL OR (receipt_method::text = ANY (ARRAY['employee_esign'::character varying::text, 'paper'::character varying::text, 'agency_letter'::character varying::text, 'system'::character varying::text]))", name: "employee_w4_elections_receipt_method_check"
@@ -6406,6 +6411,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_02_150300) do
   add_foreign_key "employee_verification_items", "users", column: "verified_by_id", on_delete: :nullify
   add_foreign_key "employee_w4_elections", "companies", on_delete: :restrict
   add_foreign_key "employee_w4_elections", "employee_change_requests", column: [ "employee_change_request_id", "company_id", "employee_id" ], primary_key: [ "id", "company_id", "employee_id" ], name: "fk_w4_elections_request", on_delete: :restrict
+  add_foreign_key "employee_w4_elections", "employee_w4_elections", column: [ "corrects_election_id", "company_id", "employee_id" ], primary_key: [ "id", "company_id", "employee_id" ], name: "fk_employee_w4_elections_corrects_same_worker", on_delete: :restrict
   add_foreign_key "employee_w4_elections", "employee_w4_signatures", column: [ "employee_w4_signature_id", "company_id", "employee_id" ], primary_key: [ "id", "company_id", "employee_id" ], name: "fk_w4_elections_signature", on_delete: :restrict
   add_foreign_key "employee_w4_elections", "employees", on_delete: :restrict
   add_foreign_key "employee_w4_elections", "users", column: "created_by_id", on_delete: :restrict

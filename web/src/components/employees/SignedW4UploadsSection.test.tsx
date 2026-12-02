@@ -80,6 +80,7 @@ const existingUpload: SignedFormUpload = {
   uploaded_by_name: 'Dana Staff',
   election_effective_on: '2026-02-01',
   election_source: 'paper',
+  linked_to_legacy_source: false,
   can_download: true,
   retention_guidance: 'Supplemental copy only. Keep the signed paper Form W-4.',
   created_at: '2026-01-21T03:00:00Z',
@@ -152,6 +153,137 @@ describe('SignedW4UploadsSection', () => {
 
     await screen.findByText(/Uploaded signed-w4-2026\.pdf/i);
     expect(screen.getByText('signed-w4-2026.pdf')).toBeTruthy();
+  });
+
+  const legacyElection: W4SummaryElection = {
+    ...paperElection,
+    id: 103,
+    effective_on: '2025-03-01',
+    received_on: null,
+    receipt_method: null,
+    source: 'client_direct',
+    source_label: 'Client manager entry',
+  };
+
+  const uploadMeta = { can_upload: true, can_download: true, paper_retention_notice: 'Supplemental copy only.' };
+
+  function renderSection(elections: W4SummaryElection[]) {
+    return render(
+      <SignedW4UploadsSection
+        companyId={1}
+        employeeId={2}
+        audience="admin"
+        guamToday="2026-06-15"
+        elections={elections}
+      />,
+    );
+  }
+
+  function attachFileAndConfirm() {
+    fireEvent.change(screen.getByLabelText(/Signed W-4 scan or PDF/i), {
+      target: { files: [new File(['%PDF-1.4 sample'], 'legacy.pdf', { type: 'application/pdf' })] },
+    });
+    fireEvent.click(screen.getByRole('checkbox', { name: /complete and legible/i }));
+  }
+
+  it('lists W-4s entered without a paper scan in the picker, says how each was entered, and uploads to one', async () => {
+    mocks.list.mockResolvedValue({ data: [], meta: uploadMeta });
+    mocks.uploadW4.mockResolvedValue({ data: { ...existingUpload, employee_w4_election_id: 103, linked_to_legacy_source: true } });
+
+    const notEmployeeFurnished: W4SummaryElection[] = (
+      ['default_withholding', 'legacy_profile', 'quickbooks_history', 'system_exempt_lapse', 'agency_lock_in', 'agency_release'] as const
+    ).map((source, index) => ({ ...paperElection, id: 200 + index, source, source_label: `Not furnished ${source}` }));
+
+    renderSection([paperElection, legacyElection, ...notEmployeeFurnished]);
+
+    const picker = await screen.findByLabelText(/Linked W-4 election/i);
+    const labels = Array.from((picker as HTMLSelectElement).options).map((option) => option.textContent ?? '');
+    expect(labels).toHaveLength(2);
+    expect(labels[0]).not.toMatch(/without a paper scan/i);
+    expect(labels[1]).toMatch(/Client manager entry/);
+    expect(labels[1]).toMatch(/Entered without a paper scan \(client change\)/);
+    expect(labels.join(' ')).not.toMatch(/before paper entry/i);
+
+    fireEvent.change(picker, { target: { value: '103' } });
+    expect(screen.getByText(/Entered without a paper scan \(client change\)\. The scan is attached/)).toBeTruthy();
+
+    attachFileAndConfirm();
+    fireEvent.change(screen.getByLabelText(/Date signed form received/i), { target: { value: '2026-02-10' } });
+    fireEvent.click(screen.getByRole('button', { name: /Upload signed copy/i }));
+
+    await waitFor(() => {
+      expect(mocks.uploadW4).toHaveBeenCalledWith(
+        expect.objectContaining({ employeeW4ElectionId: 103, receivedOn: '2026-02-10' }),
+      );
+    });
+    await screen.findByText(/Uploaded signed-w4-2026\.pdf/i);
+  });
+
+  it.each<[W4SummaryElection['source'], string]>([
+    ['staff', 'staff edit'],
+    ['client_approved', 'client change'],
+    ['employee_creation', 'new hire'],
+  ])('words a %s election as entered without a paper scan (%s)', async (source, how) => {
+    mocks.list.mockResolvedValue({ data: [], meta: uploadMeta });
+    renderSection([{ ...legacyElection, source }]);
+
+    const picker = await screen.findByLabelText(/Linked W-4 election/i);
+    const label = (picker as HTMLSelectElement).options[0].textContent ?? '';
+    expect(label).toContain(`Entered without a paper scan (${how})`);
+  });
+
+  it('leaves the receipt date blank for an election with no recorded date and does not submit until it is entered', async () => {
+    mocks.list.mockResolvedValue({ data: [], meta: uploadMeta });
+    mocks.uploadW4.mockResolvedValue({ data: existingUpload });
+
+    renderSection([paperElection, legacyElection]);
+
+    const dateInput = (await screen.findByLabelText(/Date signed form received/i)) as HTMLInputElement;
+    expect(dateInput.value).toBe('2026-01-21');
+    expect(screen.queryByText(/No receipt date is recorded/i)).toBeNull();
+
+    fireEvent.change(screen.getByLabelText(/Linked W-4 election/i), { target: { value: '103' } });
+    expect(dateInput.value).toBe('');
+    expect(screen.getByText(/No receipt date is recorded for this W-4/i)).toBeTruthy();
+
+    attachFileAndConfirm();
+    fireEvent.click(screen.getByRole('button', { name: /Upload signed copy/i }));
+    expect(mocks.uploadW4).not.toHaveBeenCalled();
+
+    fireEvent.change(dateInput, { target: { value: '2026-02-10' } });
+    fireEvent.click(screen.getByRole('button', { name: /Upload signed copy/i }));
+    await waitFor(() => {
+      expect(mocks.uploadW4).toHaveBeenCalledWith(expect.objectContaining({ receivedOn: '2026-02-10' }));
+    });
+
+    fireEvent.change(screen.getByLabelText(/Linked W-4 election/i), { target: { value: '102' } });
+    expect(dateInput.value).toBe('2026-01-21');
+  });
+
+  it('starts blank when the first election has no recorded receipt date', async () => {
+    mocks.list.mockResolvedValue({ data: [], meta: uploadMeta });
+
+    renderSection([legacyElection, paperElection]);
+
+    const dateInput = (await screen.findByLabelText(/Date signed form received/i)) as HTMLInputElement;
+    expect(dateInput.value).toBe('');
+    expect(screen.getByText(/No receipt date is recorded for this W-4/i)).toBeTruthy();
+
+    attachFileAndConfirm();
+    fireEvent.click(screen.getByRole('button', { name: /Upload signed copy/i }));
+    expect(mocks.uploadW4).not.toHaveBeenCalled();
+  });
+
+  it('marks an uploaded scan of a W-4 that was entered without a paper scan', async () => {
+    mocks.list.mockResolvedValue({
+      data: [{ ...existingUpload, election_source: 'staff', linked_to_legacy_source: true }],
+      meta: { can_upload: false, can_download: true, paper_retention_notice: 'Supplemental copy only.' },
+    });
+
+    renderSection([paperElection]);
+
+    await screen.findByText('signed-w4-2026.pdf');
+    expect(screen.getByText('Entered without a paper scan (staff edit)')).toBeTruthy();
   });
 
   it('rejects unsupported file types client-side and surfaces server errors', async () => {
