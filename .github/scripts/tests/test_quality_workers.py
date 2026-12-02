@@ -1,6 +1,7 @@
 import os
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import tempfile
 import time
@@ -24,6 +25,9 @@ class QualityWorkersTest(unittest.TestCase):
             psql = commands / 'psql'
             psql.write_text('''#!/bin/sh
 echo "psql $*" >> "$MARKERS/calls.log"
+case "$*" in
+  *current_setting*) echo "fsync=off synchronous_commit=off full_page_writes=off" ;;
+esac
 ''')
             psql.chmod(0o755)
 
@@ -183,3 +187,107 @@ exit 23
                     text=True,
                 )
                 self.assertNotEqual(res.returncode, 0)
+
+
+class QualityPostgresTuningTest(unittest.TestCase):
+    """The workers script must prove the asynchronous pg_reload_conf() took effect."""
+
+    def run_script(self, applied_after, hang=False, extra_env=None, link_timeout=False):
+        script = Path(__file__).resolve().parents[1] / 'quality-rspec-workers.sh'
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            api_dir = root / 'api'
+            api_dir.mkdir()
+            commands = root / 'bin'
+            commands.mkdir()
+            # The settings read "on" until the Nth poll, or forever when applied_after is None.
+            psql = commands / 'psql'
+            psql.write_text('''#!/bin/sh
+echo "psql $*" >> "$MARKERS/calls.log"
+echo "connect=$PGCONNECT_TIMEOUT options=$PGOPTIONS" >> "$MARKERS/psql-env.log"
+case "$*" in
+  *current_setting*)
+    # A wedged server: the connection is open but no statement ever answers.
+    if [ -n "$HANG" ]; then exec sleep 300; fi
+    echo poll >> "$MARKERS/polls.log"
+    polls=$(wc -l < "$MARKERS/polls.log")
+    if [ -n "$APPLIED_AFTER" ] && [ "$polls" -ge "$APPLIED_AFTER" ]; then
+      echo "fsync=off synchronous_commit=off full_page_writes=off"
+    else
+      echo "fsync=on synchronous_commit=off full_page_writes=off"
+    fi
+    ;;
+esac
+''')
+            psql.chmod(0o755)
+            for name in ('createdb', 'bundle', 'python3'):
+                stub = commands / name
+                stub.write_text(f'#!/bin/sh\necho "{name} $*" >> "$MARKERS/calls.log"\n')
+                stub.chmod(0o755)
+            if link_timeout:
+                (commands / 'timeout').symlink_to(shutil.which('timeout'))
+            started = time.monotonic()
+            result = subprocess.run(
+                ['bash', str(script)],
+                cwd=api_dir,
+                env={
+                    **os.environ,
+                    'PATH': f'{commands}:/usr/bin:/bin',
+                    'MARKERS': temp,
+                    'APPLIED_AFTER': '' if applied_after is None else str(applied_after),
+                    'HANG': '1' if hang else '',
+                    'PG_TUNING_ATTEMPTS': '5',
+                    'PG_TUNING_INTERVAL': '0.01',
+                    'RSPEC_WORKERS': '1',
+                    **(extra_env or {}),
+                },
+                capture_output=True,
+                text=True,
+                timeout=60,
+            )
+            self.elapsed = time.monotonic() - started
+            calls = (root / 'calls.log').read_text().splitlines()
+            self.psql_env = (root / 'psql-env.log').read_text().splitlines()
+            return result, calls
+
+    def test_polls_until_every_setting_reads_off_before_loading_template(self):
+        result, calls = self.run_script(applied_after=3)
+        self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
+        self.assertIn('CI Postgres settings: fsync=off synchronous_commit=off full_page_writes=off', result.stdout)
+        first_createdb = next(i for i, call in enumerate(calls) if call.startswith('createdb '))
+        polls = [i for i, call in enumerate(calls) if 'current_setting' in call]
+        self.assertEqual(len(polls), 3, calls)
+        self.assertLess(max(polls), first_createdb)
+
+    def test_fails_before_loading_template_when_tuning_never_applies(self):
+        result, calls = self.run_script(applied_after=None)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('CI Postgres tuning did not apply', result.stderr)
+        self.assertIn('fsync=on', result.stderr)
+        self.assertEqual([call for call in calls if call.startswith(('createdb ', 'bundle ', 'python3 '))], [])
+
+    def test_every_psql_probe_has_a_connect_and_a_statement_timeout(self):
+        result, _ = self.run_script(applied_after=1)
+        self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
+        self.assertGreaterEqual(len(self.psql_env), 3)
+        for line in self.psql_env:
+            self.assertRegex(line, r'^connect=\d+ options=.*-c statement_timeout=\d+$')
+
+    def test_a_hung_postgres_probe_fails_with_the_diagnostic_inside_the_poll_deadline(self):
+        if shutil.which('timeout') is None:
+            self.skipTest('GNU timeout is not installed')
+        result, calls = self.run_script(
+            applied_after=None, hang=True, link_timeout=True,
+            extra_env={'PG_TUNING_TIMEOUT': '3', 'PG_PROBE_TIMEOUT': '1', 'PG_TUNING_ATTEMPTS': '1000'},
+        )
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('CI Postgres tuning did not apply within 3s', result.stderr)
+        self.assertLess(self.elapsed, 10)
+        self.assertEqual([call for call in calls if call.startswith(('createdb ', 'bundle ', 'python3 '))], [])
+
+    def test_the_probe_limit_never_outlasts_the_remaining_poll_deadline(self):
+        # A 1s deadline caps a 5s per-probe limit, so the statement timeout is at most 1000 ms.
+        result, _ = self.run_script(applied_after=None, extra_env={'PG_TUNING_TIMEOUT': '1', 'PG_TUNING_INTERVAL': '0.2'})
+        self.assertNotEqual(result.returncode, 0)
+        limits = [int(re.search(r'statement_timeout=(\d+)', line).group(1)) for line in self.psql_env[1:]]
+        self.assertTrue(limits and all(limit <= 1000 for limit in limits), limits)
