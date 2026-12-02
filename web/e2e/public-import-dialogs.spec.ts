@@ -407,7 +407,7 @@ test('MoSa import takes missing period pay in the review and requires review bef
   try {
     const requestPromise = page.waitForRequest((request) => request.url().endsWith('/apply_import'));
     await dialog.getByRole('button', { name: /Apply Import/ }).click();
-    expect((await requestPromise).postDataJSON()).toMatchObject({ import_id: 904, force_overwrite: true });
+    expect((await requestPromise).postDataJSON()).toMatchObject({ import_id: 904, force_overwrite: true, overwrite_employee_ids: [801] });
     failure.release();
     await expect(dialog.getByText('Reviewed request received')).toBeVisible();
   } finally {

@@ -105,7 +105,7 @@ module ClientOperatingProfiles
     end
 
     def create_baseline!
-      attributes = LegacyProfileBuilder.attributes_for(@company)
+      attributes = LegacyProfileBuilder.attributes_for(@company, schedule_on: @effective_on)
       # A company may have opened its first run on the day the change begins.
       # Give its legacy baseline a non-overlapping interval in that case.
       attributes[:effective_on] = [ attributes.fetch(:effective_on), @effective_on - 1 ].min

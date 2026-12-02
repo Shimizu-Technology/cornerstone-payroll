@@ -67,6 +67,20 @@ class AddW4ElectionFoundations < ActiveRecord::Migration[8.1]
 
   def down
     execute "SET LOCAL lock_timeout = '5s'"
+    # Hold the table from the check through the drops, so no row with the new
+    # data can commit in between.
+    execute "LOCK TABLE #{TABLE} IN ACCESS EXCLUSIVE MODE"
+    # Dropping the columns would silently erase W-4 data an original-source row
+    # can also carry (a staff election marked exempt, say). Refuse instead.
+    if select_value(<<~SQL)
+      SELECT EXISTS (
+        SELECT 1 FROM #{TABLE}
+        WHERE withholding_exempt OR nonresident_alien OR exempt_tax_year IS NOT NULL
+          OR receipt_method IS NOT NULL OR received_on IS NOT NULL
+      )
+    SQL
+      raise ActiveRecord::IrreversibleMigration, "W-4 elections already use the new columns; roll forward instead."
+    end
     execute <<~SQL
       DROP TRIGGER IF EXISTS employee_w4_elections_no_truncate ON employee_w4_elections;
       DROP TRIGGER IF EXISTS employee_w4_elections_append_only ON employee_w4_elections;
