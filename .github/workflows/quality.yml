@@ -134,7 +134,7 @@ jobs:
   backend-specs:
     name: Backend RSpec workers
     needs: [changes]
-    if: ${{ !cancelled() && needs.changes.outputs.backend != 'false' }}
+    if: ${{ !cancelled() && needs.changes.result == 'success' && needs.changes.outputs.backend != 'false' }}
     runs-on: ${{ vars.PAYROLL_CI_RUNNER == 'asus' && fromJSON('["self-hosted","linux","x64","payroll"]') || 'ubuntu-24.04' }}
     timeout-minutes: 30
     services:
@@ -183,7 +183,7 @@ jobs:
 
   backend-checks:
     needs: [changes]
-    if: ${{ !cancelled() && needs.changes.outputs.backend != 'false' }}
+    if: ${{ !cancelled() && needs.changes.result == 'success' && needs.changes.outputs.backend != 'false' }}
     runs-on: ${{ vars.PAYROLL_CI_RUNNER == 'asus' && fromJSON('["self-hosted","linux","x64","payroll"]') || 'ubuntu-24.04' }}
     timeout-minutes: 10
     services:
@@ -299,7 +299,7 @@ jobs:
   frontend-gate:
     name: Frontend gate
     needs: [changes]
-    if: ${{ !cancelled() && needs.changes.outputs.frontend != 'false' }}
+    if: ${{ !cancelled() && needs.changes.result == 'success' && needs.changes.outputs.frontend != 'false' }}
     runs-on: ${{ vars.PAYROLL_CI_RUNNER == 'asus' && fromJSON('["self-hosted","linux","x64","payroll"]') || 'ubuntu-24.04' }}
     timeout-minutes: 15
     defaults:
@@ -327,7 +327,7 @@ jobs:
   frontend-e2e:
     name: Frontend E2E (Chromium + WebKit)
     needs: [changes]
-    if: ${{ !cancelled() && needs.changes.outputs.frontend != 'false' }}
+    if: ${{ !cancelled() && needs.changes.result == 'success' && needs.changes.outputs.frontend != 'false' }}
     runs-on: ${{ vars.PAYROLL_CI_RUNNER == 'asus' && fromJSON('["self-hosted","linux","x64","payroll"]') || 'ubuntu-24.04' }}
     timeout-minutes: 15
     container:
@@ -404,7 +404,7 @@ jobs:
   browser-e2e:
     name: Browser E2E
     needs: [changes]
-    if: ${{ !cancelled() && needs.changes.outputs.browser != 'false' }}
+    if: ${{ !cancelled() && needs.changes.result == 'success' && needs.changes.outputs.browser != 'false' }}
     runs-on: ${{ vars.PAYROLL_CI_RUNNER == 'asus' && fromJSON('["self-hosted","linux","x64","payroll"]') || 'ubuntu-24.04' }}
     timeout-minutes: 18
     services:

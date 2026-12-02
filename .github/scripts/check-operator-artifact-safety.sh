@@ -22,16 +22,17 @@ for rel in "${retired_paths[@]}"; do
 done
 
 set +e
-grep_output="$(git -C "$repo_root" grep -n -I -E 'GOG_KEYRING_PASSWORD[[:space:]]*=' -- scripts docs 2>&1)"
+# -l: report file names only, so a matched password never reaches the CI log.
+grep_output="$(git -C "$repo_root" grep -l -I -E 'GOG_KEYRING_PASSWORD[[:space:]]*=' -- scripts docs 2>&1)"
 grep_status=$?
 set -e
 
 if [[ "$grep_status" -eq 0 ]]; then
-  echo "::error::Found embedded keyring-password assignments in scripts/ or docs/:" >&2
+  echo "::error::Found embedded keyring-password assignments in these files (values not shown):" >&2
   printf '%s\n' "$grep_output" >&2
   exit 1
 elif [[ "$grep_status" -ne 1 ]]; then
-  echo "::error::git grep failed while scanning scripts/ and docs/ (exit ${grep_status}): ${grep_output}" >&2
+  echo "::error::git grep failed while scanning scripts/ and docs/ (exit ${grep_status})." >&2
   exit 1
 fi
 
