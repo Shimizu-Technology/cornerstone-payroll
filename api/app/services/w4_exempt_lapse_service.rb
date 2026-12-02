@@ -8,9 +8,6 @@
 # an existing exemption behind the post-deadline readiness guard. New paper W-4
 # entry remains gated on hr.w4_digital.
 #
-# Pending w4 change requests arrive in W4-3. Until then,
-# .pending_exempt_renewal? returns false unless a caller supplies a custom
-# checker; W4-3 replaces its default body with the pending-request query.
 class W4ExemptLapseService
   KEY = "hr.w4_digital"
 
@@ -55,14 +52,21 @@ class W4ExemptLapseService
       .sort_by(&:year)
   end
 
-  # Hook for W4-3: pending w4 change requests do not exist until W4-3.
-  # W4-3 fills this method to return true when the employee has a pending w4
-  # change request claiming exempt for a year > exempt_year received on or
-  # before deadline.
   def self.pending_exempt_renewal?(employee:, exempt_year:, deadline:, checker: nil)
     return checker.call(employee: employee, exempt_year: exempt_year, deadline: deadline) if checker
 
-    false
+    request = EmployeeChangeRequest.w4.pending.find_by(company_id: employee.company_id, employee_id: employee.id)
+    return false unless request
+
+    values = request.proposed_changes
+    values["withholding_exempt"] == true && values["exempt_tax_year"].to_i > exempt_year &&
+      request.w4_timing.received_on <= deadline
+  end
+
+  def self.lapse_expired_employee!(employee:)
+    expired_editions_on(PayrollBusinessClock.today).each do |edition|
+      lapse_employee_for_edition!(company: employee.company, employee_id: employee.id, edition: edition)
+    end
   end
 
   def self.lapse_employee_for_edition!(company:, employee_id:, edition:, pending_renewal_checker: nil)

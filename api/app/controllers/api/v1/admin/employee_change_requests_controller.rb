@@ -18,7 +18,7 @@ module Api
         end
 
         def index
-          requests = EmployeeChangeRequest.for_company(current_company_id)
+          requests = EmployeeChangeRequest.for_company(current_company_id).without_w4
                                           .includes(:employee, :requested_by, :reviewed_by)
                                           .recent_first
 
@@ -81,7 +81,7 @@ module Api
         private
 
         def set_change_request
-          @change_request = EmployeeChangeRequest.find_by(id: params[:id], company_id: current_company_id)
+          @change_request = EmployeeChangeRequest.without_w4.find_by(id: params[:id], company_id: current_company_id)
           return if @change_request
 
           render json: { error: "Change request not found" }, status: :not_found
@@ -109,7 +109,7 @@ module Api
           if include_payloads
             payload[:can_review] = change_request.pending? &&
               StaffRolePolicy.allowed?(current_user, :manage_client_configuration, company: current_company) &&
-              (!change_request.profile_address_origin? || !change_request.same_person_reviewer?(current_user))
+              change_request.reviewable_by?(current_user)
             payload[:proposed_compensation_effective_on] = change_request.proposed_compensation_effective_on
             payload[:proposed_changes] = sanitize_payload(change_request.proposed_changes)
             payload[:original_values] = sanitize_payload(change_request.original_values)

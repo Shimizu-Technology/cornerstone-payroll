@@ -4,6 +4,7 @@ require "rails_helper"
 
 RSpec.describe W4ExemptLapseService do
   include ActiveSupport::Testing::TimeHelpers
+  include W4ReviewSpecHelpers
 
   let(:organization) { create(:organization) }
   let(:company) { create(:company, organization: organization, name: "Harbor Synthetic Co") }
@@ -238,6 +239,30 @@ RSpec.describe W4ExemptLapseService do
       expect(executed_sql.first).to include("DROP INDEX CONCURRENTLY IF EXISTS idx_employee_w4_elections_one_lapse_per_year")
       expect(executed_sql.second).to include("CREATE UNIQUE INDEX CONCURRENTLY IF NOT EXISTS idx_employee_w4_elections_one_lapse_per_year")
       expect(executed_sql.second).to include("date_part('year'::text, effective_on)")
+    end
+  end
+
+  it "holds the lapse for a timely pending renewal, then lapses in the same transaction on invalidation" do
+    edition_2027 = W4FormEdition.fetch(2026).with(
+      year: 2027, available_on: Date.new(2027, 1, 1), exempt_renewal_deadline: Date.new(2028, 2, 15)
+    )
+    stub_const("W4FormEdition::EDITIONS", W4FormEdition::EDITIONS.merge(2027 => edition_2027))
+    manager = create(:user, :with_client_assignment, company: company, organization: organization, role: :client)
+    travel_to(Time.utc(2027, 2, 18, 1)) do
+      enable_w4_digital!(company)
+      create_exempt_2026!
+      request = W4ReviewSubmission.call!(employee: employee, actor: manager, attributes: paper_w4(
+        received_on: "2027-02-15", w4_form_version: 2027, withholding_exempt: true, filing_status: "single"
+      ))
+      expect(request.w4_timing.due_on).to eq(Date.new(2027, 2, 17))
+
+      result = described_class.run_for_company!(company.id)
+      expect(result.skipped_pending_employee_ids).to eq([ employee.id ])
+      expect(employee.employee_w4_elections.where(source: "system_exempt_lapse")).to be_empty
+
+      request.reject!(actor: admin, invalid_reason: "other", review_notes: "Synthetic renewal was unsigned")
+      lapse = employee.employee_w4_elections.find_by!(source: "system_exempt_lapse")
+      expect(lapse.effective_on).to eq(Date.new(2027, 2, 17))
     end
   end
 end

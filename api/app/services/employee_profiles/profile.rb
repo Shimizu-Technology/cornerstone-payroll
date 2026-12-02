@@ -27,7 +27,7 @@ module EmployeeProfiles
     end
 
     def requests
-      EmployeeChangeRequest.for_company(@link.company_id).where(employee_id: @link.employee_id)
+      EmployeeChangeRequest.for_company(@link.company_id).without_w4.where(employee_id: @link.employee_id)
     end
 
     def own_requests

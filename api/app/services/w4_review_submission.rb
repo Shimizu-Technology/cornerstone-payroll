@@ -1,0 +1,111 @@
+# frozen_string_literal: true
+
+class W4ReviewSubmission
+  def self.call!(employee:, actor:, attributes:)
+    new(employee: employee, actor: actor).paper!(attributes)
+  end
+
+  # W4-4 supplies the signing ceremony and writes the signature in this block
+  # after the company, employee, and previous pending request are locked.
+  def self.signed!(employee:, actor:, link:, &create_signature)
+    new(employee: employee, actor: actor).signed!(link, &create_signature)
+  end
+
+  def initialize(employee:, actor:)
+    @employee = employee
+    @actor = actor
+  end
+
+  def paper!(attributes)
+    with_submission_lock do
+      current_actor = User.lock.find_by(id: actor.id)
+      unless current_actor&.client? && !current_actor.client_viewer? && current_actor.payroll_access_allowed? &&
+          current_actor.can_access_company?(employee.company_id)
+        raise W4ReviewDecision::AccessDenied, "A client manager with access to this employee must submit the paper W-4."
+      end
+      values = W4PaperEntryService.new(employee: employee, attributes: attributes, actor: actor).prepare_for_review!
+      if CompanyFeatures.for(employee.company).client_managed_employee_lifecycle?
+        apply_client_managed!(values, attributes.to_h.symbolize_keys[:w4_effective_on])
+      else
+        submit!(values)
+      end
+    end
+  end
+
+  def signed!(link)
+    with_submission_lock do
+      previous = supersede_pending!
+      signature = yield employee
+      submit!(signature.election_attributes, previous: previous, signature: signature, link: link)
+    end
+  end
+
+  private
+
+  attr_reader :employee, :actor
+
+  def with_submission_lock
+    Current.prevent_view_as_side_effects!
+    EmployeeChangeRequest.transaction do
+      company = Company.lock.find(employee.company_id)
+      employee.lock!
+      ModuleSwitch.with_open!(company, W4PaperEntryService::KEY) { yield }
+    end
+  end
+
+  def supersede_pending!
+    previous = EmployeeChangeRequest.w4.pending.lock.find_by(company_id: employee.company_id, employee_id: employee.id)
+    previous&.update!(status: :superseded, reviewed_by: nil, reviewed_at: nil)
+    previous
+  end
+
+  def submit!(values, previous: nil, signature: nil, link: nil)
+    values = values.stringify_keys
+    if signature.nil?
+      previous = EmployeeChangeRequest.w4.pending.lock.find_by(company_id: employee.company_id, employee_id: employee.id)
+      return previous if previous&.requested_by_id == actor.id && previous.proposed_changes == values.as_json
+
+      previous&.update!(status: :superseded, reviewed_by: nil, reviewed_at: nil)
+    end
+
+    request = EmployeeChangeRequest.new(
+      company_id: employee.company_id, employee: employee, requested_by: actor, request_kind: "w4",
+      requested_by_link: link, employee_w4_signature: signature, supersedes_w4_request: previous,
+      proposed_changes: values, original_values: {
+        election_id: employee.w4_election_on(values.fetch("received_on").to_date)&.id,
+        election_history_through_id: employee.employee_w4_elections.maximum(:id)
+      }
+    )
+    unless signature
+      identity_fields = EmployeeW4Signature::SIGNER_FIELDS - [ "middle_initial" ]
+      request.original_values["paper_identity"] = employee.slice(*identity_fields)
+        .merge("middle_initial" => employee.middle_name.to_s.first, "ssn_last4" => employee.ssn_last_four)
+    end
+    timing = request.w4_timing
+    request.original_values = request.original_values.merge(
+      "first_w4" => timing.timing.first_w4?, "due_on" => timing.due_on.iso8601,
+      "exempt_renewal_deadline" => timing.renewal_deadline&.iso8601
+    )
+    request.save!
+    PortalNotifications.w4_submitted!(request, actor: actor)
+    AuditLog.record!(user: actor, company_id: employee.company_id, action: "employee_w4#submitted",
+      record_type: "EmployeeChangeRequest", record_id: request.id, subject_name: employee.full_name,
+      event_category: "compliance", metadata: { employee_id: employee.id, superseded_request_id: previous&.id }.compact)
+    request
+  end
+
+  def apply_client_managed!(values, effective_on)
+    timing = W4ReviewTiming.new(employee: employee, values: values)
+    target = timing.selected_target!(effective_on: effective_on)
+    before = employee.w4_election_on(target.pay_date || target.effective_on)
+    election = timing.append!(actor: actor, source: "client_direct", target: target)
+    EmployeeVerificationItems::Recorder.record!(
+      employee: employee, actor: actor, event_kind: "w4_change", source_record: election,
+      changed_fields: (EmployeeW4Election::PROFILE_ATTRIBUTES + EmployeeW4Election::ELECTION_ONLY_ATTRIBUTES).map(&:to_s),
+      before_values: before ? before.profile_attributes.merge(before.election_only_attributes) : {},
+      after_values: election.profile_attributes.merge(election.election_only_attributes),
+      effective_on: election.effective_on
+    )
+    election
+  end
+end

@@ -792,6 +792,7 @@ export interface EmployeeFormData {
   w4_effective_on?: string | null;
   w4_change_reason?: string;
   w4_paper_entry?: boolean;
+  w4_paper_receipt?: Partial<import('@/services/w4-paper-entry').W4PaperEntryPayload>;
   received_on?: string | null;
   withholding_exempt?: boolean;
   exempt_tax_year?: number | null;

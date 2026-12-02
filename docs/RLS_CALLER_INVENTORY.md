@@ -2,7 +2,7 @@
 
 [Build plan, §2.1 and PR M3-7](MILESTONE_3_FOUNDATIONS_BUILD_PLAN_2026-11-22.md#21-postgres-rls-safely-with-rails--neon)
 
-Cornerstone Payroll staff and client users operate on behalf of companies. Employee and AIRE callers use verified links or source credentials. Organization finance, identity and queue infrastructure retain their existing authorization paths. The primary schema has 242 classified tables: 170 directly protected, 10 protected through parent FKs, 40 exempt and 22 global. This includes the 26 tables promoted in #541, the four Milestone 3 tables, employee notes, payroll history review items and signed paper form uploads (`employee_signed_form_uploads`). The classification test checks the live schema against [the registry](../api/lib/rls_tables.rb).
+Cornerstone Payroll staff and client users operate on behalf of companies. Employee and AIRE callers use verified links or source credentials. Organization finance, identity and queue infrastructure retain their existing authorization paths. The primary schema has 245 classified tables: 173 directly protected, 10 protected through parent FKs, 40 exempt and 22 global. This includes the 26 tables promoted in #541, the four Milestone 3 tables, employee notes, payroll history review items and signed paper form uploads (`employee_signed_form_uploads`). The classification test checks the live schema against [the registry](../api/lib/rls_tables.rb).
 
 `company` uses a company selected through the existing authorization or trusted job payload. `system` is explicit cross-company access for a listed purpose. Review the application’s existing authorization and query predicates when adding a system caller. `exempt_tables_only` covers identity, organization, finance or infrastructure reads without tenant policies.
 
@@ -466,3 +466,12 @@ The backend suite defaults to guard mode `raise`. Request and Active Job entry p
 | C6 date projection accessor | company | Read by explicit company and year. The caller owns scope establishment. |
 
 The migration stages the company policy and mirrors the existing enforcement phase.
+
+### W-4 review and evidence (W4-3)
+
+| Table | Callers and scope |
+| --- | --- |
+| `employee_w4_signatures` | `company`. `W4ReviewSubmission` locks the company and worker before inserting evidence through the signer. Staff reads use the company-scoped W-4 review controller. The SSN replacement callback looks up fingerprint versions for the same worker. |
+| `w4_ceremony_versions` | `company`. Signature creation binds the supplied same-company ceremony version and digest. Draft or approved wording is append-only. |
+| `employee_tax_id_history` | `company`. The employee SSN replacement callback writes prior encrypted values for previously signed forms using a transaction-local insert policy. Only the audited agency-copy service opens the read policy, after checking `:manage_client_configuration` and denying view-as. Both policies also enforce company isolation. |
+| `employee_change_requests`, `employee_signed_form_uploads`, `employee_w4_elections` | `company`. Staff queue and PDF endpoints, client paper entry and uploads and payroll approval/commit run in the active company context. Exempt lapse and due-review reminders discover candidate companies in a reason-tagged system scope and run one company at a time. Links are scoped to the same worker. |

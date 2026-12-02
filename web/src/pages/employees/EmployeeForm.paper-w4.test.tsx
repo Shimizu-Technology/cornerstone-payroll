@@ -289,12 +289,15 @@ describe('EmployeeForm staff paper W-4 flow (W4-2b)', () => {
     expect(document.querySelector('input[type="date"][name="w4_effective_on"]')).toBeTruthy();
   });
 
-  it('never renders StaffPaperW4Section for client managers even if w4_digital_enabled is true', async () => {
+  it('shows paper receipt fields without letting an approval-first client choose the starting payroll', async () => {
     mocks.auth = { user: { company_id: 1, role: 'client_admin' }, isClient: true, isSuperAdmin: false, isManager: false };
     renderEdit();
 
-    await waitFor(() => expect(mocks.clientGet).toHaveBeenCalled());
-    expect(screen.queryByTestId('staff-paper-w4-section')).toBeNull();
+    await screen.findByTestId('staff-paper-w4-section');
+    fireEvent.click(screen.getByRole('checkbox', { name: /Record a new paper Form W-4/i }));
+    expect(screen.getByText(/Cornerstone will review the form and choose the starting payroll/i)).toBeTruthy();
+    expect(screen.queryByTestId('w4-timing-picker')).toBeNull();
+    expect(screen.queryByLabelText(/Reason for this W-4 entry/i)).toBeNull();
   });
 
   it('preserves first paper W-4 fields while keeping allowances cleared on the verification-queue route', async () => {

@@ -1844,3 +1844,35 @@ CREATE TRIGGER employee_signed_form_uploads_append_only BEFORE UPDATE OR DELETE 
 DROP TRIGGER IF EXISTS employee_signed_form_uploads_no_truncate ON employee_signed_form_uploads;
 CREATE TRIGGER employee_signed_form_uploads_no_truncate BEFORE TRUNCATE ON employee_signed_form_uploads
   FOR EACH STATEMENT EXECUTE FUNCTION prevent_employee_signed_form_upload_mutation();
+
+-- 20261202150100_create_w4_review_evidence.rb
+CREATE OR REPLACE FUNCTION prevent_w4_evidence_mutation() RETURNS trigger
+LANGUAGE plpgsql AS $$
+BEGIN
+  RAISE EXCEPTION 'W-4 evidence is append-only and must be retained' USING ERRCODE = 'check_violation';
+END;
+$$;
+
+DROP TRIGGER IF EXISTS w4_ceremony_versions_append_only ON w4_ceremony_versions;
+CREATE TRIGGER w4_ceremony_versions_append_only BEFORE UPDATE OR DELETE ON w4_ceremony_versions
+  FOR EACH ROW EXECUTE FUNCTION prevent_w4_evidence_mutation();
+
+DROP TRIGGER IF EXISTS w4_ceremony_versions_no_truncate ON w4_ceremony_versions;
+CREATE TRIGGER w4_ceremony_versions_no_truncate BEFORE TRUNCATE ON w4_ceremony_versions
+  FOR EACH STATEMENT EXECUTE FUNCTION prevent_w4_evidence_mutation();
+
+DROP TRIGGER IF EXISTS employee_w4_signatures_append_only ON employee_w4_signatures;
+CREATE TRIGGER employee_w4_signatures_append_only BEFORE UPDATE OR DELETE ON employee_w4_signatures
+  FOR EACH ROW EXECUTE FUNCTION prevent_w4_evidence_mutation();
+
+DROP TRIGGER IF EXISTS employee_w4_signatures_no_truncate ON employee_w4_signatures;
+CREATE TRIGGER employee_w4_signatures_no_truncate BEFORE TRUNCATE ON employee_w4_signatures
+  FOR EACH STATEMENT EXECUTE FUNCTION prevent_w4_evidence_mutation();
+
+DROP TRIGGER IF EXISTS employee_tax_id_history_append_only ON employee_tax_id_history;
+CREATE TRIGGER employee_tax_id_history_append_only BEFORE UPDATE OR DELETE ON employee_tax_id_history
+  FOR EACH ROW EXECUTE FUNCTION prevent_w4_evidence_mutation();
+
+DROP TRIGGER IF EXISTS employee_tax_id_history_no_truncate ON employee_tax_id_history;
+CREATE TRIGGER employee_tax_id_history_no_truncate BEFORE TRUNCATE ON employee_tax_id_history
+  FOR EACH STATEMENT EXECUTE FUNCTION prevent_w4_evidence_mutation();

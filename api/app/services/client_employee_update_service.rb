@@ -93,6 +93,8 @@ class ClientEmployeeUpdateService
   Result = Struct.new(
     :employee,
     :change_request,
+    :w4_request,
+    :w4_election,
     :applied_direct_fields,
     :approval_fields,
     :changed_fields,
@@ -110,8 +112,9 @@ class ClientEmployeeUpdateService
 
   def initialize(employee:, attrs:, requested_by:, company:, confirm_same_person_email: false, row_revision: nil, baseline_values: nil,
                  email_locked: false, attempt_lifecycle_activation: false, expected_lifecycle_mode: nil,
-                 ssn_confirmation: nil, enforce_ssn_confirmation: false)
+                 ssn_confirmation: nil, enforce_ssn_confirmation: false, paper_w4: nil)
     @employee = employee
+    @paper_w4 = paper_w4.presence
     @email_locked = email_locked
     @attempt_lifecycle_activation = attempt_lifecycle_activation
     @expected_lifecycle_mode = expected_lifecycle_mode.presence
@@ -147,8 +150,9 @@ class ClientEmployeeUpdateService
 
   def create!
     ensure_lifecycle_activation_outside_transaction!
-    direct_attrs = attrs.slice(*DIRECT_FIELDS)
-    approval_attrs = attrs.slice(*APPROVAL_FIELDS)
+    direct_attrs = {}
+    approval_attrs = {}
+    w4_result = nil
     candidate = nil
     change_request = nil
     contact_result = nil
@@ -157,8 +161,12 @@ class ClientEmployeeUpdateService
     ActiveRecord::Base.transaction do
       company.lock!
       ensure_expected_lifecycle_mode_in_lock!
+      configure_digital_w4_fields!(creation: true)
+      direct_attrs = attrs.slice(*DIRECT_FIELDS)
+      approval_attrs = attrs.slice(*APPROVAL_FIELDS)
       if client_managed_employee_lifecycle?
         client_managed_result = create_client_managed_in_lock!
+        attach_digital_paper!(client_managed_result)
         next
       end
 
@@ -195,6 +203,7 @@ class ClientEmployeeUpdateService
         direct_changes: serialized_values_for(direct_attrs.keys),
         request_kind: "create"
       )
+      w4_result = submit_digital_paper!
     end
 
     return client_managed_result if client_managed_result
@@ -204,6 +213,7 @@ class ClientEmployeeUpdateService
     Result.new(
       employee: employee.reload,
       change_request: change_request,
+      w4_request: w4_result,
       applied_direct_fields: direct_fields,
       approval_fields: approval_fields,
       changed_fields: direct_fields + approval_fields,
@@ -225,6 +235,7 @@ class ClientEmployeeUpdateService
     direct_before = {}
     approval_before = {}
     change_request = nil
+    w4_result = nil
     contact_result = nil
     client_managed_result = nil
 
@@ -233,10 +244,12 @@ class ClientEmployeeUpdateService
       ensure_expected_lifecycle_mode_in_lock!
       if client_managed_employee_lifecycle?
         client_managed_result = update_client_managed_in_lock!
+        attach_digital_paper!(client_managed_result)
         next
       end
 
       employee.lock!
+      configure_digital_w4_fields!(creation: false)
       configure_ssn_confirmation_for!(employee, creation: false)
       EmployeeContactRevisionGuard.check!(
         employee: employee,
@@ -293,6 +306,7 @@ class ClientEmployeeUpdateService
         own_record: own_address.present?,
         own_record_signal: own_address.present? ? "strong" : nil
       ) if approval_attrs.present?
+      w4_result = submit_digital_paper!
     end
 
     return client_managed_result if client_managed_result
@@ -302,6 +316,7 @@ class ClientEmployeeUpdateService
     Result.new(
       employee: employee.reload,
       change_request: change_request,
+      w4_request: w4_result,
       applied_direct_fields: direct_fields,
       approval_fields: approval_fields,
       changed_fields: direct_fields + approval_fields,
@@ -317,6 +332,40 @@ class ClientEmployeeUpdateService
   private
 
   attr_reader :employee, :attrs, :requested_by, :company, :confirm_same_person_email, :row_revision, :baseline_values
+
+  def configure_digital_w4_fields!(creation:)
+    enabled = ModuleSwitch.on?(company, W4PaperEntryService::KEY)
+    raise ModuleSwitch::Off, "Digital W-4 is not enabled for this company" if @paper_w4 && !enabled
+    return unless enabled
+
+    legacy_w4 = attrs.slice(*W4_VERIFICATION_FIELDS)
+    submitted = if creation
+      attrs[:employment_type].to_s != "contractor" && w4_supplied_on_create?(legacy_w4, employee)
+    else
+      !employee.contractor? && changed_attributes_subset(legacy_w4).present?
+    end
+    if submitted && !@paper_w4
+      raise W4PaperEntryService::Error.new("Record the paper W-4 receipt, edition, and original location.", field: :received_on)
+    end
+
+    attrs.except!(*W4_VERIFICATION_FIELDS)
+  end
+
+  def submit_digital_paper!
+    W4ReviewSubmission.call!(employee: employee, actor: requested_by, attributes: @paper_w4) if @paper_w4
+  end
+
+  def attach_digital_paper!(result)
+    election = submit_digital_paper!
+    return unless election
+
+    result.w4_election = election
+    result.employee.reload
+    result.readiness = EmployeeReadinessEvaluator.evaluate(result.employee)
+    result.verification_items = Array(result.verification_items) + EmployeeVerificationItem.where(
+      employee_id: employee.id, company_id: company.id, event_kind: "w4_change", source_record: election
+    ).to_a
+  end
 
   def apply_contact_changes!(direct_attrs, target:, creation:)
     EmployeeContactChanges.new(
@@ -690,6 +739,7 @@ class ClientEmployeeUpdateService
   def update_client_managed_in_lock!
     prelock_payment_method_periods! if attrs.key?(PAYMENT_METHOD_FIELD)
     employee.lock!
+    configure_digital_w4_fields!(creation: false)
     configure_ssn_confirmation_for!(employee, creation: false)
     identity_name_before = { "first_name" => employee.first_name, "last_name" => employee.last_name }
     EmployeeContactRevisionGuard.check!(
@@ -1158,7 +1208,7 @@ class ClientEmployeeUpdateService
   end
 
   def ensure_no_pending_request!(address_request: false, collision: false)
-    pending = EmployeeChangeRequest.for_company(company.id).find_by(employee: employee, status: :pending)
+    pending = EmployeeChangeRequest.for_company(company.id).without_w4.find_by(employee: employee, status: :pending)
     return unless pending || collision
 
     if pending&.profile_address? && (profile_requests_enabled? || pending.requested_by_id == requested_by.id)

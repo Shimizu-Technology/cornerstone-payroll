@@ -22,6 +22,7 @@ class SignedFormUploadService
     received_on:,
     legibility_confirmed:,
     employee_w4_election_id: nil,
+    employee_change_request_id: nil,
     employee_i9_record_id: nil,
     replaces_upload_id: nil,
     form_year: nil,
@@ -39,6 +40,7 @@ class SignedFormUploadService
     @received_on = received_on
     @legibility_confirmed = legibility_confirmed
     @employee_w4_election_id = employee_w4_election_id.presence
+    @employee_change_request_id = employee_change_request_id.presence
     @employee_i9_record_id = employee_i9_record_id.presence
     @replaces_upload_id = replaces_upload_id.presence
     @form_year = form_year.presence
@@ -77,9 +79,10 @@ class SignedFormUploadService
 
       with_required_switches_open! do
         replaces_upload = resolve_replaces_upload!
-        w4_election, i9_record = resolve_target_records!(replaces_upload)
-        resolved_form_year = resolve_form_year(parsed_form_year, w4_election)
-        check_duplicate!(w4_election: w4_election, i9_record: i9_record, sha256: validated.sha256)
+        w4_election, i9_record, w4_request = resolve_target_records!(replaces_upload)
+        w4_request&.lock!
+        resolved_form_year = resolve_form_year(parsed_form_year, w4_election, w4_request)
+        check_duplicate!(w4_election: w4_election, i9_record: i9_record, w4_request: w4_request, sha256: validated.sha256)
 
         upload = EmployeeSignedFormUpload.create!(
           company: @company,
@@ -87,6 +90,7 @@ class SignedFormUploadService
           uploaded_by: @actor,
           form_kind: @form_kind,
           employee_w4_election: w4_election,
+          employee_change_request: w4_request,
           employee_i9_record: i9_record,
           replaces_upload: replaces_upload,
           received_on: parsed_received_on,
@@ -115,6 +119,7 @@ class SignedFormUploadService
             form_kind: upload.form_kind,
             employee_id: @employee.id,
             employee_w4_election_id: upload.employee_w4_election_id,
+            employee_change_request_id: upload.employee_change_request_id,
             employee_i9_record_id: upload.employee_i9_record_id,
             replaces_upload_id: upload.replaces_upload_id,
             content_type: upload.content_type,
@@ -238,8 +243,8 @@ class SignedFormUploadService
 
   def precheck_targets_and_duplicates!(sha256)
     replaces_upload = resolve_replaces_upload!
-    w4_election, i9_record = resolve_target_records!(replaces_upload)
-    check_duplicate!(w4_election: w4_election, i9_record: i9_record, sha256: sha256)
+    w4_election, i9_record, w4_request = resolve_target_records!(replaces_upload)
+    check_duplicate!(w4_election: w4_election, i9_record: i9_record, w4_request: w4_request, sha256: sha256)
   end
 
   def resolve_replaces_upload!
@@ -256,6 +261,10 @@ class SignedFormUploadService
   end
 
   def resolve_target_records!(replaces_upload)
+    if @employee_change_request_id || replaces_upload&.employee_change_request_id
+      return resolve_w4_request_target!(replaces_upload)
+    end
+
     case @form_kind
     when "w4"
       election_id = @employee_w4_election_id || replaces_upload&.employee_w4_election_id
@@ -287,16 +296,34 @@ class SignedFormUploadService
     end
   end
 
-  def resolve_form_year(parsed_form_year, w4_election)
-    return nil unless @form_kind == "w4"
+  def resolve_w4_request_target!(replaces_upload)
+    if @form_kind != "w4" || @employee_w4_election_id || @employee_i9_record_id
+      raise Error.new("Select only one paper W-4 target.", field: :employee_change_request_id)
+    end
+    request_id = @employee_change_request_id || replaces_upload.employee_change_request_id
+    request = EmployeeChangeRequest.w4.find_by(id: request_id, company_id: @company.id, employee_id: @employee.id,
+      employee_w4_signature_id: nil, status: %i[pending approved])
+    raise TargetNotFoundError, "Paper W-4 request not found for this employee" unless request
 
-    parsed_form_year || w4_election&.w4_form_version
+    if replaces_upload && replaces_upload.employee_change_request_id != request.id
+      raise Error.new("Replacement scan must match the previous upload's W-4 request.", field: :replaces_upload_id)
+    end
+
+    [ nil, nil, request ]
   end
 
-  def check_duplicate!(w4_election:, i9_record:, sha256:)
+  def resolve_form_year(parsed_form_year, w4_election, w4_request)
+    return nil unless @form_kind == "w4"
+
+    parsed_form_year || w4_election&.w4_form_version || w4_request&.proposed_changes&.fetch("w4_form_version")
+  end
+
+  def check_duplicate!(w4_election:, i9_record:, w4_request:, sha256:)
     scope = EmployeeSignedFormUpload.where(company_id: @company.id, employee_id: @employee.id, sha256: sha256)
     duplicate = if w4_election
-      scope.where(employee_w4_election_id: w4_election.id).exists?
+      scope.where(id: w4_election.linked_signed_form_uploads.select(:id)).exists?
+    elsif w4_request
+      scope.where(employee_change_request_id: w4_request.id).exists?
     elsif i9_record
       scope.where(employee_i9_record_id: i9_record.id).exists?
     else

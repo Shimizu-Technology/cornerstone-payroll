@@ -74,7 +74,19 @@ BEGIN
   EXECUTE format('DROP POLICY IF EXISTS company_update ON %s', target);
   EXECUTE format('DROP POLICY IF EXISTS company_delete ON %s', target);
 
-  IF shared_read THEN
+  IF child_table = 'employee_tax_id_history' THEN
+    -- The runtime role must opt in twice: a tenant scope and an explicit,
+    -- transaction-local read (agency copy) or write (identifier replacement).
+    -- There are no runtime update or delete policies.
+    EXECUTE format(
+      'CREATE POLICY company_select ON %s FOR SELECT USING ((%s) AND current_setting(''app.tax_id_history_access'', true) = ''agency_copy'')',
+      target, condition
+    );
+    EXECUTE format(
+      'CREATE POLICY company_insert ON %s FOR INSERT WITH CHECK ((%s) AND current_setting(''app.tax_id_history_access'', true) = ''replace'')',
+      target, condition
+    );
+  ELSIF shared_read THEN
     EXECUTE format(
       'CREATE POLICY company_select ON %s FOR SELECT USING (company_id IS NULL OR (%s))',
       target, condition

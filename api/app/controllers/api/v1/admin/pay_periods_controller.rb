@@ -1486,6 +1486,10 @@ module Api
           fica_review = pay_period.annual_fica_review
           fica_review_note = pay_period.annual_fica_review_note(review: fica_review)
 
+          w4_notices = if include_items && !pay_period.committed?
+            W4PendingReview.for_run(pay_period).map { |entry| entry.due_on <= pay_period.pay_date ? entry.overdue_message : entry.notice }
+          end
+
           json = {
             id: pay_period.id,
             check_number_summary: !list && pay_period.approved? ? check_number_summary(pay_period.company) : nil,
@@ -1512,7 +1516,7 @@ module Api
             training_baseline_locked: pay_period.training_baseline?,
             company_pay_schedule_id: pay_period.company_pay_schedule_id,
             company_workweek_id: pay_period.company_workweek_id,
-            compliance_warnings: pay_period.compliance_warnings(fica_review_note: fica_review_note),
+            compliance_warnings: pay_period.compliance_warnings(fica_review_note: fica_review_note) + Array(w4_notices),
             compensation_warnings: pay_period.mid_period_compensation_warnings,
             annual_fica_review_note: fica_review_note,
             annual_fica_review: fica_review,

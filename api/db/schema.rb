@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_12_02_140100) do
+ActiveRecord::Schema[8.1].define(version: 2026_12_02_150300) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "btree_gist"
   enable_extension "pg_catalog.plpgsql"
@@ -1336,16 +1336,23 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_02_140100) do
     t.integer "status", default: 0, null: false
     t.datetime "updated_at", null: false
     t.string "own_record_signal"
+    t.bigint "employee_w4_signature_id"
+    t.bigint "supersedes_w4_request_id"
     t.index [ "company_id", "status" ], name: "index_employee_change_requests_on_company_id_and_status"
     t.index [ "company_id" ], name: "index_employee_change_requests_on_company_id"
     t.index [ "employee_id", "created_at" ], name: "index_employee_change_requests_on_employee_id_and_created_at"
-    t.index [ "employee_id" ], name: "idx_employee_change_requests_one_pending", unique: true, where: "(status = 0)"
+    t.index [ "employee_id" ], name: "idx_employee_change_requests_one_pending", unique: true, where: "((status = 0) AND ((request_kind)::text <> 'w4'::text))"
+    t.index [ "employee_id" ], name: "idx_employee_change_requests_one_pending_w4", unique: true, where: "((status = 0) AND ((request_kind)::text = 'w4'::text))"
     t.index [ "employee_id" ], name: "index_employee_change_requests_on_employee_id"
+    t.index [ "employee_w4_signature_id" ], name: "idx_change_requests_once_per_w4_signature", unique: true, where: "(employee_w4_signature_id IS NOT NULL)"
+    t.index [ "id", "company_id", "employee_id" ], name: "idx_change_requests_same_worker_key", unique: true
+    t.index [ "id", "company_id" ], name: "idx_change_requests_tenant_key", unique: true
     t.index [ "requested_by_id" ], name: "index_employee_change_requests_on_requested_by_id"
     t.index [ "requested_by_link_id" ], name: "index_employee_change_requests_on_requested_by_link_id"
     t.index [ "reviewed_by_id" ], name: "index_employee_change_requests_on_reviewed_by_id"
     t.check_constraint "own_record_signal IS NULL OR (own_record_signal::text = ANY (ARRAY['strong'::character varying::text, 'name_only'::character varying::text]))", name: "employee_change_requests_own_record_signal_check"
-    t.check_constraint "request_kind::text = ANY (ARRAY['create'::character varying::text, 'update'::character varying::text])", name: "employee_change_requests_kind_check"
+    t.check_constraint "request_kind::text = 'w4'::text AND (requested_by_link_id IS NULL OR employee_w4_signature_id IS NOT NULL) AND supersedes_w4_request_id IS DISTINCT FROM id OR request_kind::text <> 'w4'::text AND employee_w4_signature_id IS NULL AND supersedes_w4_request_id IS NULL", name: "change_requests_w4_signature_check"
+    t.check_constraint "request_kind::text = ANY (ARRAY['create'::character varying::text, 'update'::character varying::text, 'w4'::character varying::text])", name: "employee_change_requests_kind_check"
     t.check_constraint "status = ANY (ARRAY[0, 1, 2, 3, 4])", name: "employee_change_requests_status_check"
   end
 
@@ -1915,11 +1922,13 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_02_140100) do
     t.text "notes"
     t.datetime "created_at", null: false
     t.datetime "updated_at", null: false
+    t.bigint "employee_change_request_id"
     t.index [ "company_id", "employee_i9_record_id", "sha256" ], name: "idx_signed_form_uploads_i9_unique_sha256", unique: true, where: "(employee_i9_record_id IS NOT NULL)"
     t.index [ "company_id", "employee_i9_record_id" ], name: "idx_signed_form_uploads_i9_record", where: "(employee_i9_record_id IS NOT NULL)"
     t.index [ "company_id", "employee_id", "form_kind", "created_at" ], name: "idx_signed_form_uploads_employee_form_created"
     t.index [ "company_id", "employee_w4_election_id", "sha256" ], name: "idx_signed_form_uploads_w4_unique_sha256", unique: true, where: "(employee_w4_election_id IS NOT NULL)"
     t.index [ "company_id", "employee_w4_election_id" ], name: "idx_signed_form_uploads_w4_election", where: "(employee_w4_election_id IS NOT NULL)"
+    t.index [ "employee_change_request_id", "sha256" ], name: "idx_signed_form_uploads_request_unique_sha256", unique: true, where: "(employee_change_request_id IS NOT NULL)"
     t.index [ "id", "company_id", "employee_id", "form_kind" ], name: "idx_signed_form_uploads_same_worker_kind_key", unique: true
     t.index [ "id", "company_id", "employee_id" ], name: "idx_signed_form_uploads_same_worker_key", unique: true
     t.index [ "id", "company_id" ], name: "idx_signed_form_uploads_tenant_key", unique: true
@@ -1928,7 +1937,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_02_140100) do
     t.index [ "uploaded_by_id" ], name: "index_employee_signed_form_uploads_on_uploaded_by_id"
     t.check_constraint "byte_size > 0 AND byte_size <= 10485760", name: "signed_form_uploads_byte_size_check"
     t.check_constraint "content_type::text = ANY (ARRAY['application/pdf'::character varying, 'image/png'::character varying, 'image/jpeg'::character varying, 'image/webp'::character varying]::text[])", name: "signed_form_uploads_content_type_check"
-    t.check_constraint "form_kind::text = 'w4'::text AND employee_w4_election_id IS NOT NULL AND employee_i9_record_id IS NULL OR form_kind::text = 'i9'::text AND employee_i9_record_id IS NOT NULL AND employee_w4_election_id IS NULL OR form_kind::text = 'w9'::text AND employee_w4_election_id IS NULL AND employee_i9_record_id IS NULL", name: "signed_form_uploads_target_check"
+    t.check_constraint "form_kind::text = 'w4'::text AND num_nonnulls(employee_w4_election_id, employee_change_request_id) = 1 AND employee_i9_record_id IS NULL OR form_kind::text = 'i9'::text AND employee_i9_record_id IS NOT NULL AND num_nonnulls(employee_w4_election_id, employee_change_request_id) = 0 OR form_kind::text = 'w9'::text AND num_nonnulls(employee_w4_election_id, employee_change_request_id, employee_i9_record_id) = 0", name: "signed_form_uploads_target_check"
     t.check_constraint "form_kind::text = ANY (ARRAY['w4'::character varying, 'w9'::character varying, 'i9'::character varying]::text[])", name: "signed_form_uploads_form_kind_check"
     t.check_constraint "form_year IS NULL OR form_kind::text = 'w4'::text AND form_year >= 1987", name: "signed_form_uploads_form_year_check"
     t.check_constraint "notes IS NULL OR char_length(notes) <= 500", name: "signed_form_uploads_notes_length_check"
@@ -1963,6 +1972,18 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_02_140100) do
     t.check_constraint "previous_status::text = ANY (ARRAY['active'::character varying::text, 'inactive'::character varying::text, 'terminated'::character varying::text])", name: "employee_status_events_previous_status_check"
     t.check_constraint "resulting_status::text = ANY (ARRAY['active'::character varying::text, 'inactive'::character varying::text, 'terminated'::character varying::text])", name: "employee_status_events_resulting_status_check"
     t.check_constraint "source::text = ANY (ARRAY['operator'::character varying::text, 'production_migration'::character varying::text, 'client_portal'::character varying::text])", name: "employee_status_events_source_check"
+  end
+
+  create_table "employee_tax_id_history", force: :cascade do |t|
+    t.bigint "company_id", null: false
+    t.bigint "employee_id", null: false
+    t.string "tin_type", null: false
+    t.string "tin_fingerprint", null: false
+    t.integer "tin_fingerprint_key_version", null: false
+    t.text "tin_encrypted", null: false
+    t.datetime "recorded_at", null: false
+    t.index [ "company_id", "employee_id", "tin_type", "tin_fingerprint_key_version", "tin_fingerprint" ], name: "idx_employee_tax_id_history_lookup"
+    t.check_constraint "tin_type::text = 'ssn'::text AND tin_fingerprint::text ~ '^[0-9a-f]{64}$'::text AND tin_fingerprint_key_version > 0", name: "employee_tax_id_history_fingerprint_check"
   end
 
   create_table "employee_terms_versions", force: :cascade do |t|
@@ -2058,10 +2079,13 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_02_140100) do
     t.boolean "withholding_exempt", default: false, null: false
     t.integer "exempt_tax_year"
     t.boolean "nonresident_alien", default: false, null: false
+    t.bigint "employee_w4_signature_id"
+    t.bigint "employee_change_request_id"
     t.index "employee_id, date_part('year'::text, effective_on)", name: "idx_employee_w4_elections_one_lapse_per_year", unique: true, where: "((source)::text = 'system_exempt_lapse'::text)"
     t.index [ "company_id", "effective_on" ], name: "idx_employee_w4_elections_company_effective"
     t.index [ "company_id" ], name: "index_employee_w4_elections_on_company_id"
     t.index [ "created_by_id" ], name: "index_employee_w4_elections_on_created_by_id"
+    t.index [ "employee_change_request_id" ], name: "idx_w4_elections_once_per_request", unique: true, where: "(employee_change_request_id IS NOT NULL)"
     t.index [ "employee_id", "effective_on", "created_at" ], name: "idx_employee_w4_elections_effective"
     t.index [ "employee_id" ], name: "index_employee_w4_elections_on_employee_id"
     t.index [ "id", "company_id", "employee_id" ], name: "idx_employee_w4_elections_same_worker_key", unique: true
@@ -2073,7 +2097,46 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_02_140100) do
     t.check_constraint "exempt_tax_year IS NULL OR withholding_exempt AND exempt_tax_year >= 2020", name: "employee_w4_elections_exempt_year_check"
     t.check_constraint "filing_status::text = ANY (ARRAY['single'::character varying::text, 'married'::character varying::text, 'married_separate'::character varying::text, 'head_of_household'::character varying::text])", name: "employee_w4_elections_filing_status_check"
     t.check_constraint "receipt_method IS NULL OR (receipt_method::text = ANY (ARRAY['employee_esign'::character varying::text, 'paper'::character varying::text, 'agency_letter'::character varying::text, 'system'::character varying::text]))", name: "employee_w4_elections_receipt_method_check"
+    t.check_constraint "source::text <> 'employee_esigned'::text OR employee_w4_signature_id IS NOT NULL", name: "w4_elections_signature_required"
     t.check_constraint "source::text = ANY (ARRAY['staff'::character varying::text, 'client_approved'::character varying::text, 'client_direct'::character varying::text, 'employee_creation'::character varying::text, 'legacy_profile'::character varying::text, 'quickbooks_history'::character varying::text, 'default_withholding'::character varying::text, 'employee_esigned'::character varying::text, 'paper'::character varying::text, 'agency_lock_in'::character varying::text, 'agency_release'::character varying::text, 'system_exempt_lapse'::character varying::text])", name: "employee_w4_elections_source_check"
+  end
+
+  create_table "employee_w4_signatures", force: :cascade do |t|
+    t.bigint "company_id", null: false
+    t.bigint "employee_id", null: false
+    t.bigint "employee_account_link_id", null: false
+    t.bigint "user_id", null: false
+    t.integer "form_year", null: false
+    t.string "form_template_sha256", null: false
+    t.bigint "ceremony_version_id", null: false
+    t.string "ceremony_digest", null: false
+    t.jsonb "payload", null: false
+    t.string "payload_sha256", null: false
+    t.boolean "ssn_matched_record", null: false
+    t.string "typed_name", null: false
+    t.datetime "signed_at", null: false
+    t.date "received_on", null: false
+    t.inet "ip_address", null: false
+    t.text "user_agent", null: false
+    t.string "session_ref_sha256", null: false
+    t.datetime "second_factor_verified_at", null: false
+    t.string "auth_level", default: "second_factor", null: false
+    t.jsonb "visited_steps", null: false
+    t.string "pdf_storage_key", null: false
+    t.string "pdf_sha256", null: false
+    t.string "renderer_version", null: false
+    t.datetime "created_at", null: false
+    t.index [ "company_id", "employee_id" ], name: "index_employee_w4_signatures_on_company_id_and_employee_id"
+    t.index [ "employee_account_link_id" ], name: "index_employee_w4_signatures_on_employee_account_link_id"
+    t.index [ "id", "company_id", "employee_id" ], name: "idx_w4_signatures_same_worker_key", unique: true
+    t.index [ "id", "company_id" ], name: "index_employee_w4_signatures_on_id_and_company_id", unique: true
+    t.index [ "pdf_storage_key" ], name: "index_employee_w4_signatures_on_pdf_storage_key", unique: true
+    t.index [ "user_id" ], name: "index_employee_w4_signatures_on_user_id"
+    t.check_constraint "auth_level::text = 'second_factor'::text AND second_factor_verified_at <= signed_at", name: "w4_signature_auth_check"
+    t.check_constraint "form_template_sha256::text ~ '^[0-9a-f]{64}$'::text AND payload_sha256::text ~ '^[0-9a-f]{64}$'::text AND pdf_sha256::text ~ '^[0-9a-f]{64}$'::text AND session_ref_sha256::text ~ '^[0-9a-f]{64}$'::text", name: "w4_signature_digests_check"
+    t.check_constraint "jsonb_typeof(payload) = 'object'::text AND payload ?& ARRAY['ssn_last4'::text, 'ssn_fingerprint'::text, 'ssn_fingerprint_key_version'::text] AND COALESCE(payload ->> 'ssn_last4'::text, ''::text) ~ '^[0-9]{4}$'::text AND COALESCE(payload ->> 'ssn_fingerprint'::text, ''::text) ~ '^[0-9a-f]{64}$'::text AND COALESCE(payload ->> 'ssn_fingerprint_key_version'::text, ''::text) ~ '^[1-9][0-9]*$'::text AND NOT payload ?| ARRAY['ssn'::text, 'ssn_encrypted'::text, 'tin'::text, 'tin_encrypted'::text]", name: "w4_signature_masked_payload_check"
+    t.check_constraint "pdf_storage_key::text !~ '://'::text", name: "w4_signature_pdf_key_check"
+    t.check_constraint "ssn_matched_record", name: "w4_signature_ssn_matched_check"
   end
 
   create_table "employee_wage_rate_versions", force: :cascade do |t|
@@ -5893,6 +5956,21 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_02_140100) do
     t.index [ "marked_ready_by_id" ], name: "index_w2_filing_readinesses_on_marked_ready_by_id"
   end
 
+  create_table "w4_ceremony_versions", force: :cascade do |t|
+    t.bigint "company_id", null: false
+    t.string "version", null: false
+    t.text "text", null: false
+    t.string "digest", null: false
+    t.string "status", default: "draft", null: false
+    t.datetime "approved_at"
+    t.string "approval_reference"
+    t.datetime "created_at", null: false
+    t.index [ "company_id", "version" ], name: "index_w4_ceremony_versions_on_company_id_and_version", unique: true
+    t.index [ "id", "company_id", "digest" ], name: "index_w4_ceremony_versions_on_id_and_company_id_and_digest", unique: true
+    t.check_constraint "digest::text ~ '^[0-9a-f]{64}$'::text", name: "w4_ceremony_digest_check"
+    t.check_constraint "status::text = 'draft'::text AND approved_at IS NULL AND approval_reference IS NULL OR status::text = 'approved'::text AND approved_at IS NOT NULL AND length(btrim(approval_reference::text)) > 0 AND approval_reference IS NOT NULL", name: "w4_ceremony_approval_check"
+  end
+
   create_table "wage_delivery_attestations", force: :cascade do |t|
     t.bigint "company_id", null: false
     t.bigint "pay_period_id", null: false
@@ -6215,6 +6293,8 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_02_140100) do
   add_foreign_key "employee_app_early_access_windows", "users", column: "set_by_id", on_delete: :restrict
   add_foreign_key "employee_change_requests", "companies"
   add_foreign_key "employee_change_requests", "employee_account_links", column: [ "requested_by_link_id", "employee_id", "company_id" ], primary_key: [ "id", "employee_id", "company_id" ], name: "fk_employee_change_requests_requester_link"
+  add_foreign_key "employee_change_requests", "employee_change_requests", column: [ "supersedes_w4_request_id", "company_id", "employee_id" ], primary_key: [ "id", "company_id", "employee_id" ], name: "fk_change_requests_supersedes_w4", on_delete: :restrict
+  add_foreign_key "employee_change_requests", "employee_w4_signatures", column: [ "employee_w4_signature_id", "company_id", "employee_id" ], primary_key: [ "id", "company_id", "employee_id" ], name: "fk_change_requests_w4_signature", on_delete: :restrict
   add_foreign_key "employee_change_requests", "employees"
   add_foreign_key "employee_change_requests", "users", column: "requested_by_id"
   add_foreign_key "employee_change_requests", "users", column: "reviewed_by_id"
@@ -6305,6 +6385,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_02_140100) do
   add_foreign_key "employee_retirement_year_inputs", "employees"
   add_foreign_key "employee_retirement_year_inputs", "users", column: "created_by_id"
   add_foreign_key "employee_signed_form_uploads", "companies", on_delete: :restrict
+  add_foreign_key "employee_signed_form_uploads", "employee_change_requests", column: [ "employee_change_request_id", "company_id", "employee_id" ], primary_key: [ "id", "company_id", "employee_id" ], name: "fk_signed_form_uploads_request", on_delete: :restrict
   add_foreign_key "employee_signed_form_uploads", "employee_i9_records", column: [ "employee_i9_record_id", "company_id", "employee_id" ], primary_key: [ "id", "company_id", "employee_id" ], on_delete: :restrict
   add_foreign_key "employee_signed_form_uploads", "employee_signed_form_uploads", column: [ "replaces_upload_id", "company_id", "employee_id", "form_kind" ], primary_key: [ "id", "company_id", "employee_id", "form_kind" ], on_delete: :restrict
   add_foreign_key "employee_signed_form_uploads", "employee_w4_elections", column: [ "employee_w4_election_id", "company_id", "employee_id" ], primary_key: [ "id", "company_id", "employee_id" ], on_delete: :restrict
@@ -6313,6 +6394,8 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_02_140100) do
   add_foreign_key "employee_status_events", "companies"
   add_foreign_key "employee_status_events", "employees"
   add_foreign_key "employee_status_events", "users", column: "actor_id"
+  add_foreign_key "employee_tax_id_history", "companies", on_delete: :restrict
+  add_foreign_key "employee_tax_id_history", "employees", column: [ "employee_id", "company_id" ], primary_key: [ "id", "company_id" ], on_delete: :restrict
   add_foreign_key "employee_tipped_occupations", "employees", column: [ "employee_id", "company_id" ], primary_key: [ "id", "company_id" ], name: "fk_employee_tipped_occupations_company_parent", on_delete: :cascade
   add_foreign_key "employee_tipped_occupations", "employees", on_delete: :cascade
   add_foreign_key "employee_verification_items", "companies", on_delete: :restrict
@@ -6322,8 +6405,15 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_02_140100) do
   add_foreign_key "employee_verification_items", "users", column: "source_actor_id", on_delete: :nullify
   add_foreign_key "employee_verification_items", "users", column: "verified_by_id", on_delete: :nullify
   add_foreign_key "employee_w4_elections", "companies", on_delete: :restrict
+  add_foreign_key "employee_w4_elections", "employee_change_requests", column: [ "employee_change_request_id", "company_id", "employee_id" ], primary_key: [ "id", "company_id", "employee_id" ], name: "fk_w4_elections_request", on_delete: :restrict
+  add_foreign_key "employee_w4_elections", "employee_w4_signatures", column: [ "employee_w4_signature_id", "company_id", "employee_id" ], primary_key: [ "id", "company_id", "employee_id" ], name: "fk_w4_elections_signature", on_delete: :restrict
   add_foreign_key "employee_w4_elections", "employees", on_delete: :restrict
   add_foreign_key "employee_w4_elections", "users", column: "created_by_id", on_delete: :restrict
+  add_foreign_key "employee_w4_signatures", "companies", on_delete: :restrict
+  add_foreign_key "employee_w4_signatures", "employee_account_links", on_delete: :restrict
+  add_foreign_key "employee_w4_signatures", "employees", column: [ "employee_id", "company_id" ], primary_key: [ "id", "company_id" ], on_delete: :restrict
+  add_foreign_key "employee_w4_signatures", "users", on_delete: :restrict
+  add_foreign_key "employee_w4_signatures", "w4_ceremony_versions", column: [ "ceremony_version_id", "company_id", "ceremony_digest" ], primary_key: [ "id", "company_id", "digest" ], on_delete: :restrict
   add_foreign_key "employee_wage_rate_versions", "companies", on_delete: :restrict
   add_foreign_key "employee_wage_rate_versions", "employee_wage_rates", column: [ "employee_wage_rate_id", "employee_id" ], primary_key: [ "id", "employee_id" ], name: "fk_wage_rate_versions_rate_employee", on_delete: :restrict
   add_foreign_key "employee_wage_rate_versions", "employees", column: [ "employee_id", "company_id" ], primary_key: [ "id", "company_id" ], name: "fk_wage_rate_versions_employee_company", on_delete: :restrict
@@ -6878,6 +6968,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_02_140100) do
   add_foreign_key "view_as_grants", "companies", on_delete: :cascade
   add_foreign_key "w2_filing_readinesses", "companies"
   add_foreign_key "w2_filing_readinesses", "users", column: "marked_ready_by_id"
+  add_foreign_key "w4_ceremony_versions", "companies", on_delete: :restrict
   add_foreign_key "wage_delivery_attestations", "companies", on_delete: :restrict
   add_foreign_key "wage_delivery_attestations", "company_module_switches", column: [ "module_switch_id", "company_id" ], primary_key: [ "id", "company_id" ]
   add_foreign_key "wage_delivery_attestations", "pay_periods", column: [ "pay_period_id", "company_id" ], primary_key: [ "id", "company_id" ]

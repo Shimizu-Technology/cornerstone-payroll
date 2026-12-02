@@ -192,6 +192,7 @@ export interface W4ExemptRenewalListResponse {
 export const w4PaperEntryApi = {
   timing: ({
     companyId,
+    audience = 'admin',
     employeeId,
     receivedOn,
     signedOn,
@@ -203,6 +204,7 @@ export const w4PaperEntryApi = {
     signal,
   }: {
     companyId: number;
+    audience?: 'admin' | 'client';
     employeeId?: number;
     receivedOn: string;
     signedOn?: string | null;
@@ -214,8 +216,8 @@ export const w4PaperEntryApi = {
     signal?: AbortSignal;
   }) => {
     const path = employeeId
-      ? `/admin/employees/${employeeId}/w4_paper_entry/timing`
-      : '/admin/w4_paper_entry/timing';
+      ? `/${audience}/employees/${employeeId}/w4_paper_entry/timing`
+      : `/${audience}/w4_paper_entry/timing`;
     return api.get<{ data: W4TimingResponse }>(
       path,
       {

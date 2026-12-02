@@ -136,6 +136,9 @@ Rails.application.routes.draw do
             post :rehire
           end
           resource :w4_summary, only: :show, controller: :employee_w4_summaries
+          resource :w4_paper_entry, only: :create, controller: :employee_w4_paper_entries do
+            get :timing
+          end
           resources :signed_form_uploads, only: %i[index create], controller: :employee_signed_form_uploads do
             get :download, on: :member
           end
@@ -145,6 +148,7 @@ Rails.application.routes.draw do
           post :policy_acknowledgments, to: "employee_policies#create_acknowledgment"
           resources :credentials, only: [ :index, :create, :update ], controller: :employee_credentials
         end
+        get "w4_paper_entry/timing", to: "employee_w4_paper_entries#timing"
         resources :w4_exempt_renewals, only: :index
         resources :policies, only: [ :index, :show ], controller: :company_policies
         resources :credential_types, only: [ :index ], controller: :company_credential_types
@@ -500,6 +504,14 @@ Rails.application.routes.draw do
         resources :payroll_fields, except: [ :new, :edit ], controller: :payroll_fields
         resources :pay_component_tax_rules, only: [ :index, :create, :update ]
         get "w4_paper_entry/timing", to: "employee_w4_paper_entries#timing"
+        resources :w4_reviews, only: %i[index show] do
+          member do
+            post :apply
+            post :invalid
+            get :masked_copy
+            post :agency_copy
+          end
+        end
         resources :w4_exempt_renewals, only: :index, controller: :w4_exempt_renewals
 
         resources :employees, only: [ :index, :show, :create, :update, :destroy ] do

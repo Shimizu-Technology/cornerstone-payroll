@@ -33,6 +33,8 @@ const DEFAULT_EDITIONS = DEFAULT_W4_EDITIONS;
 function parseSourceReference(reference?: string | null): { holder: W4OriginalHolder | ''; location: string } {
   const raw = (reference || '').trim();
   if (!raw) return { holder: '', location: '' };
+  if (raw === 'Client office') return { holder: 'client_office', location: '' };
+  if (raw === 'Cornerstone file') return { holder: 'cornerstone_file', location: '' };
   if (raw.startsWith('Client office:')) {
     return { holder: 'client_office', location: raw.slice('Client office:'.length).trim() };
   }
@@ -67,6 +69,7 @@ function targetHeadline(target: W4TimingTarget): string {
 interface StaffPaperW4SectionProps {
   companyId: number;
   employeeId?: number;
+  entryMode?: 'staff' | 'client-review' | 'client-direct';
   isEditing: boolean;
   hireDate?: string;
   currentW4?: EmployeeW4Election | null;
@@ -81,6 +84,7 @@ interface StaffPaperW4SectionProps {
 export function StaffPaperW4Section({
   companyId,
   employeeId,
+  entryMode = 'staff',
   isEditing,
   hireDate,
   currentW4,
@@ -91,6 +95,8 @@ export function StaffPaperW4Section({
   onTimingChange,
   errors,
 }: StaffPaperW4SectionProps): ReactElement {
+  const awaitingReview = entryMode === 'client-review';
+  const staffEntry = entryMode === 'staff';
   const guamToday = guamBusinessDate();
   const [timing, setTiming] = useState<W4TimingResponse | null>(null);
   const [timingLoading, setTimingLoading] = useState(false);
@@ -112,7 +118,7 @@ export function StaffPaperW4Section({
   };
 
   useEffect(() => {
-    if (!value.active) {
+    if (!value.active || awaitingReview) {
       setTiming(null);
       setTimingLoading(false);
       setTimingError(null);
@@ -143,6 +149,7 @@ export function StaffPaperW4Section({
     void w4PaperEntryApi
       .timing({
         companyId,
+        audience: staffEntry ? 'admin' : 'client',
         employeeId,
         receivedOn: value.received_on,
         signedOn: value.w4_signed_on || undefined,
@@ -187,6 +194,8 @@ export function StaffPaperW4Section({
   }, [
     companyId,
     employeeId,
+    awaitingReview,
+    staffEntry,
     isEditing,
     hireDate,
     value.active,
@@ -360,7 +369,7 @@ export function StaffPaperW4Section({
         </div>
         {!value.active && (
           <p className="mt-1 text-xs leading-5 text-neutral-600">
-            Leave unchecked when editing other employee details. Check this box to enter a signed paper Form W-4 with its receipt date and payroll timing.
+            Leave unchecked when editing other employee details. {awaitingReview ? 'Check this box to submit a signed paper Form W-4 for review.' : 'Check this box to enter a signed paper Form W-4 with its receipt date and payroll timing.'}
           </p>
         )}
       </div>
@@ -648,7 +657,7 @@ export function StaffPaperW4Section({
 
               <div>
                 <label className="mb-1 block text-sm font-medium text-neutral-700" htmlFor="w4-paper-original-location">
-                  Filing location <span className="text-danger-600">*</span>
+                  Filing location {staffEntry ? <span className="text-danger-600">*</span> : '(optional)'}
                 </label>
                 <Input
                   id="w4-paper-original-location"
@@ -659,14 +668,16 @@ export function StaffPaperW4Section({
                   placeholder="Example: HR binder, drawer 2 (no SSNs or ID numbers)"
                   error={getFieldError('w4_original_location')}
                   helperText="Do not enter Social Security numbers or document numbers."
-                  required
+                  required={staffEntry}
                 />
               </div>
             </div>
           </div>
 
           {/* W4Timing Pay-Date Choices (never a raw date picker for effective_on) */}
-          <div className="rounded-2xl border border-amber-200 bg-amber-50 p-4" data-testid="w4-timing-picker">
+          {awaitingReview ? (
+            <Alert tone="info">Cornerstone will review the form and choose the starting payroll. The current election applies until review.</Alert>
+          ) : <div className="rounded-2xl border border-amber-200 bg-amber-50 p-4" data-testid="w4-timing-picker">
             <div className="flex flex-wrap items-start justify-between gap-2">
               <div className="min-w-0">
                 <p className="flex items-center gap-2 text-sm font-semibold text-amber-950">
@@ -773,10 +784,10 @@ export function StaffPaperW4Section({
             {getFieldError('w4_effective_on') && (
               <p className="mt-2 text-sm text-danger-600" role="alert">{getFieldError('w4_effective_on')}</p>
             )}
-          </div>
+          </div>}
 
           {/* Reason */}
-          <div>
+          {staffEntry && <div>
             <label htmlFor="w4-paper-change-reason" className="mb-1 block text-sm font-semibold text-neutral-900">
               {value.w4_corrects_election_id ? 'Reason for this correction' : 'Reason for this W-4 entry'}
               {(isEditing || value.w4_corrects_election_id) && <span className="text-danger-600"> *</span>}
@@ -794,7 +805,7 @@ export function StaffPaperW4Section({
               error={getFieldError('w4_change_reason')}
               required={isEditing || Boolean(value.w4_corrects_election_id)}
             />
-          </div>
+          </div>}
         </div>
       )}
 
@@ -805,7 +816,7 @@ export function StaffPaperW4Section({
           </summary>
           <div className="mt-4 space-y-3">
             {elections.map((election) => {
-              const canCorrect = CORRECTABLE_SOURCES.has(election.source);
+              const canCorrect = staffEntry && CORRECTABLE_SOURCES.has(election.source);
               return (
                 <div key={election.id} className="rounded-xl border border-neutral-200 bg-white px-4 py-3 text-sm">
                   <div className="flex flex-wrap items-start justify-between gap-2">

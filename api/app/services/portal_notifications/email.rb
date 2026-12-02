@@ -23,6 +23,12 @@ module PortalNotifications
     PAYROLL_REVIEW_EVENTS = %w[payroll_review_published payroll_review_decided].freeze
 
     CATALOG_COPY = {
+      "w4_review_due" => [ "W-4 review due", "A Form W-4 needs review before payroll can proceed." ],
+      "w4_received" => [ "Form W-4 received", "Open the employee portal to see your W-4 status." ],
+      "w4_submitted" => [ "W-4 waiting for review", "A Form W-4 is waiting for Cornerstone review." ],
+      "w4_status_changed" => [ "W-4 status updated", "Cornerstone reviewed a Form W-4. Open the portal for its status." ],
+      "w4_applied" => [ "W-4 applied", "Your Form W-4 was applied. Open the portal for its effective date." ],
+      "w4_invalid" => [ "W-4 could not be used", "Please sign a new W-4 or give your manager a signed paper W-4." ],
       "payroll_committed" => [ "Payroll committed", "Payroll is final. Pay statements post on pay date." ],
       "admin_override" => [ "Administrative change recorded", "Sign in to review your client workspace." ],
       "payroll_reopened" => [ "Payroll rolled back or reopened", "View the current payroll status in the portal." ],
@@ -182,6 +188,8 @@ module PortalNotifications
         return [ :payroll_review_decided, event.company_id, pay_period_id_for(event), event.metadata["decision"] ]
       end
 
+      return [ :w4_reviews, event.company_id ] if event.event_type.in?(%w[w4_submitted w4_review_due])
+      return [ :w4_status, event.company_id ] if event.event_type == "w4_status_changed"
       return :file_requests if FILE_REQUEST_EVENTS.include?(event.event_type)
       return [ :contact_confirmation, event.company_id ] if event.event_type == "employee_contact_confirmation_requested"
       if event.event_type.in?(%w[credential_expiry_reminder_staff credential_expiry_reminder_client])
@@ -234,6 +242,16 @@ module PortalNotifications
         heading = "Payroll rolled back by its own operator"
       end
       details = copies.map(&:last)
+      if events.one? && event.event_type == "w4_applied" && event.metadata["pay_date"]
+        date = Date.iso8601(event.metadata.fetch("pay_date")).strftime("%b %-d, %Y")
+        details = [ "Your new W-4 applies starting with the #{date} payroll." ]
+      elsif events.one? && event.event_type == "w4_received" && event.metadata["received_on"]
+        date = Date.iso8601(event.metadata.fetch("received_on")).strftime("%b %-d, %Y")
+        details = [ "We received your Form W-4 on #{date}." ]
+      elsif events.one? && event.event_type == "w4_invalid"
+        reason = W4ReviewDecision::INVALID_REASONS[event.metadata["invalid_reason"]]
+        details = [ "#{reason}. Your withholding hasn't changed. #{details.first}" ] if reason
+      end
       details << (events.all?(&:message_event?) ? MESSAGE_LINE : UPDATE_LINE) if has_generic_updates
       brand = portal_brand(
         audience: audience,
@@ -287,6 +305,8 @@ module PortalNotifications
       when :messages, :file_requests then audience == "staff" ? "client-messages" : "messages"
       when :payroll then audience == "staff" ? "payroll-submissions" : "payroll-files"
       when :changes then audience == "staff" ? "client-change-requests" : "change-requests"
+      when :w4_reviews then "employees/w4-reviews"
+      when :w4_status then "change-requests?request_id=#{event.subject_id}"
       when :contact_changes then "change-requests?view=contact"
       when :credentials then "credentials"
       else audience == "staff" ? "client-documents" : "documents"

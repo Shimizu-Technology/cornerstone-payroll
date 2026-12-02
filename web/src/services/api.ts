@@ -422,8 +422,8 @@ class ApiClient {
   }
 
   // POST with JSON body returning a Blob (for reports with complex params like arrays)
-  async postBlob(endpoint: string, body?: Record<string, unknown>): Promise<BlobDownload> {
-    const initiatingCompanyId = this.activeCompanyId;
+  async postBlob(endpoint: string, body?: Record<string, unknown>, options: Pick<RequestOptions, 'companyId'> = {}): Promise<BlobDownload> {
+    const initiatingCompanyId = options.companyId === undefined ? this.activeCompanyId : options.companyId;
     const headers: Record<string, string> = { 'Content-Type': 'application/json', ...this.financeHeaders(endpoint) };
     const token = await this.resolveAuthToken();
     if (token) headers['Authorization'] = `Bearer ${token}`;
@@ -4954,6 +4954,8 @@ companiesApi.initFromStorage();
 export interface ClientEmployeeUpdateResponse {
   data: Employee;
   change_request?: EmployeeChangeRequest | null;
+  w4_request?: Pick<EmployeeChangeRequest, 'id' | 'status' | 'request_kind'>;
+  w4_election_id?: number;
   applied_direct_fields?: string[];
   contact_warnings?: import('@/types').EmployeeContactWarning[];
   warnings?: string[];
@@ -5136,7 +5138,12 @@ export interface EmployeeChangeRequest {
   proposed_compensation_effective_on?: string | null;
   id: number;
   status: 'pending' | 'approved' | 'rejected' | 'cancelled' | 'superseded';
-  request_kind: 'create' | 'update';
+  request_kind: 'create' | 'update' | 'w4';
+  apply_by_pay_date?: string | null;
+  can_attach_w4_scan?: boolean;
+  company_id?: number;
+  due_on?: string | null;
+  received_on?: string | null;
   employee_id: number;
   employee_name: string;
   requested_by_id: number;

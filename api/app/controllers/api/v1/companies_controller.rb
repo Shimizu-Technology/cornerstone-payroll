@@ -172,8 +172,8 @@ module Api
       end
 
       def w4_digital_enabled_company_ids(companies)
-        return Set.new if current_user.client? || Current.view_as_grant
-        return Set.new unless StaffRolePolicy.allowed?(current_user, :payroll_operations)
+        return Set.new if Current.view_as_grant || (current_user.client? && current_user.client_viewer?)
+        return Set.new unless current_user.client? || StaffRolePolicy.allowed?(current_user, :payroll_operations)
 
         eligible_ids = companies.reject(&:practice_copy?).map(&:id)
         return Set.new if eligible_ids.empty?

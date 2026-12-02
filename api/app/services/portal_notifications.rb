@@ -138,6 +138,12 @@ module PortalNotifications
     "address_approval_requested" => { category: "address_approvals", client_managers_only: true },
     "employee_contact_confirmation_requested" => { category: "contact_confirmations" },
     "employee_contact_changed" => { category: "contact_changes", client_managers_only: true },
+    "w4_applied" => { category: "employee_address_decisions" },
+    "w4_invalid" => { category: "employee_address_decisions" },
+    "w4_submitted" => { category: "employee_changes" },
+    "w4_review_due" => { category: "employee_changes" },
+    "w4_received" => { category: "employee_address_decisions" },
+    "w4_status_changed" => { category: "payroll_updates", client_managers_only: true },
     "employee_address_decided" => { category: "employee_address_decisions" },
     "staff_reply" => { category: "portal_replies", message: true },
     "employee_change_decided" => { category: "employee_change_decisions" },
@@ -217,6 +223,36 @@ module PortalNotifications
     def delivery_consent_withdrawn!(entry, actor: entry.changed_by)
       record!(event_type: "employee_contact_confirmation_requested", company: entry.company, actor: actor,
         subject: entry, dedupe_key: "employee_contact_confirmation_requested:#{entry.id}")
+    end
+
+    def w4_submitted!(change_request, actor:)
+      record!(event_type: "w4_submitted", company: change_request.company, actor: actor,
+        subject: change_request, dedupe_key: "w4_submitted:#{change_request.id}")
+      return unless change_request.employee_w4_signature_id
+
+      record!(event_type: "w4_received", company: change_request.company, actor: actor,
+        subject: change_request, dedupe_key: "w4_received:#{change_request.id}",
+        metadata: { received_on: change_request.w4_timing.received_on.iso8601 })
+      w4_status_changed!(change_request, actor: actor)
+    end
+
+    def w4_review_due!(change_request)
+      record!(event_type: "w4_review_due", company: change_request.company, actor: nil,
+        subject: change_request, dedupe_key: "w4_review_due:#{change_request.id}")
+    end
+
+    def w4_decided!(change_request, actor:, pay_date: nil, effective_on: nil, invalid_reason: nil)
+      type = invalid_reason ? "w4_invalid" : "w4_applied"
+      metadata = { pay_date: pay_date&.iso8601, effective_on: effective_on&.iso8601, invalid_reason: invalid_reason }.compact
+      record!(event_type: type, company: change_request.company, actor: actor,
+        subject: change_request, dedupe_key: "#{type}:#{change_request.id}", metadata: metadata)
+      w4_status_changed!(change_request, actor: actor)
+    end
+
+    def w4_status_changed!(change_request, actor:)
+      record!(event_type: "w4_status_changed", company: change_request.company, actor: actor,
+        subject: change_request, dedupe_key: "w4_status_changed:#{change_request.id}:#{change_request.status}",
+        metadata: { status: change_request.status })
     end
 
     def employee_address_decided!(change_request, actor:)

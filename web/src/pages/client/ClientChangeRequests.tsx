@@ -18,6 +18,8 @@ import { appendUniqueById, hasMorePages } from '@/lib/paged-list';
 import { ApiError, clientEmployeeChangeRequestsApi } from '@/services/api';
 import { ViewOnlyNotice } from '@/components/client-portal/ViewOnlyNotice';
 import { useClientViewOnly } from '@/hooks/useClientViewOnly';
+import { formatDate } from '@/lib/display-date';
+import { W4RequestScanUpload } from '@/components/employees/W4RequestScanUpload';
 import type { BoundedListMeta, EmployeeChangeRequest } from '@/services/api';
 
 export function ClientChangeRequests() {
@@ -290,6 +292,13 @@ export function ClientChangeRequests() {
                     <p className="text-sm text-gray-600">{selected.employee_name}</p>
                   </div>
                   <DetailBlock title="Request type" value={requestLabel(selected)} />
+                  {selected.request_kind === 'w4' && selected.due_on && (
+                    <DetailBlock title="Apply by" value={selected.apply_by_pay_date ? formatDate(selected.apply_by_pay_date) : `Payroll paid on or after ${formatDate(selected.due_on)}`} />
+                  )}
+                  {!viewOnly && selected.can_attach_w4_scan && selected.company_id && selected.received_on && (
+                    <W4RequestScanUpload key={selected.id} requestId={selected.id} employeeId={selected.employee_id}
+                      companyId={selected.company_id} receivedOn={selected.received_on} />
+                  )}
                   <DetailBlock title="Request notes" value={selected.request_notes} />
                   <DetailBlock title="Review notes" value={selected.review_notes} />
                   <ChangeComparison
@@ -359,6 +368,7 @@ function DetailBlock({ title, value }: { title: string; value?: string | null })
 }
 
 function requestLabel(request: EmployeeChangeRequest) {
+  if (request.request_kind === 'w4') return 'Paper or digital W-4';
   if (request.profile_address) return 'Address change';
   return request.request_kind === 'create' ? 'New worker' : 'Employee update';
 }

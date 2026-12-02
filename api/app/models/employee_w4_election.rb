@@ -21,7 +21,7 @@ class EmployeeW4Election < ApplicationRecord
   ELECTION_ONLY_ATTRIBUTES = %i[withholding_exempt exempt_tax_year nonresident_alien].freeze
   ENGINE_FLAGS = %w[withholding_exempt nonresident_alien].freeze
   # Receipt evidence. Never compared, cached, or used by the engine.
-  EVIDENCE_ATTRIBUTES = %i[received_on receipt_method].freeze
+  EVIDENCE_ATTRIBUTES = %i[received_on receipt_method employee_change_request_id employee_w4_signature_id].freeze
   RECEIPT_METHODS = %w[employee_esign paper agency_letter system].freeze
   SOURCES = %w[
     default_withholding staff client_approved client_direct employee_creation legacy_profile quickbooks_history
@@ -45,7 +45,12 @@ class EmployeeW4Election < ApplicationRecord
   belongs_to :company
   belongs_to :employee
   belongs_to :created_by, class_name: "User", optional: true
+  belongs_to :employee_change_request, optional: true
+  belongs_to :employee_w4_signature, optional: true
   has_many :signed_form_uploads, class_name: "EmployeeSignedFormUpload", dependent: :restrict_with_error
+
+  validates :employee_w4_signature, presence: true, if: -> { source == "employee_esigned" }
+  validate :w4_evidence_matches_employee
 
   validates :effective_on, presence: true
   validates :filing_status, inclusion: { in: %w[single married married_separate head_of_household] }
@@ -90,12 +95,30 @@ class EmployeeW4Election < ApplicationRecord
     ENGINE_FLAGS.select { |flag| public_send(flag) == true }.index_with(true)
   end
 
+  def linked_signed_form_uploads
+    direct = EmployeeSignedFormUpload.where(company_id: company_id, employee_id: employee_id, employee_w4_election_id: id)
+    return direct unless employee_change_request_id
+
+    direct.or(EmployeeSignedFormUpload.where(company_id: company_id, employee_id: employee_id, employee_change_request_id: employee_change_request_id))
+  end
+
   def effective_before_signature?
     source.in?(SIGNED_FORM_SOURCES) &&
       effective_on && w4_signed_on && effective_on < w4_signed_on
   end
 
   private
+
+  def w4_evidence_matches_employee
+    [ employee_change_request, employee_w4_signature ].compact.each do |record|
+      if record.employee_id != employee_id || record.company_id != company_id
+        errors.add(:base, "W-4 evidence must belong to the employee")
+      end
+    end
+    if employee_change_request && !employee_change_request.w4?
+      errors.add(:employee_change_request, "must be a W-4 request")
+    end
+  end
 
   def effective_date_on_or_after_signed_date
     errors.add(:w4_effective_on, EFFECTIVE_BEFORE_SIGNATURE_MESSAGE) if effective_before_signature?

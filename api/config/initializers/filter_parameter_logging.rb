@@ -114,7 +114,7 @@ SCOPED_SENSITIVE_AMOUNT_QUERY_PATTERN = /(?:(?:\A(?:#{SENSITIVE_AMOUNT_PARENTS.j
 Rails.application.config.filter_parameters += [
   :override_reason, :client_approval_disable_reason,
   :passw, :email, :secret, :token, :ticket, :_key, :crypt, :salt, :certificate, :otp, :ssn, :cvv, :cvc,
-  :invite_nonce, :code, :state, :birth, :upload, /\Afiles?\z/i,
+  :invite_nonce, :code, :state, :birth, :upload, :tin_fingerprint, :tin_encrypted, :review_notes, :w4_original_location, :typed_name, /\Afiles?\z/i,
   SENSITIVE_EXACT_PARAM_PATTERN,
   SENSITIVE_BRACKETED_PARAM_PATTERN,
   SCOPED_SENSITIVE_NAME_PATH_PATTERN,
