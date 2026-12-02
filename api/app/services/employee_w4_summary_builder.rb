@@ -908,6 +908,8 @@ class EmployeeW4SummaryBuilder
     renewed_by_later_year = all_elections.any? do |candidate|
       next false if candidate.source.in?(%w[default_withholding system_exempt_lapse])
       next false unless later_election?(candidate, record)
+      next false unless candidate.effective_on <= as_of_pay_date &&
+        (candidate.w4_signed_on.nil? || candidate.w4_signed_on <= as_of_pay_date)
 
       candidate_year = candidate.withholding_exempt? && candidate.exempt_tax_year.present? ? candidate.exempt_tax_year : election_tax_year(candidate)
       candidate_year >= renewal_year

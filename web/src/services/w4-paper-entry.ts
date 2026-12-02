@@ -100,6 +100,7 @@ export interface W4TimingTarget {
   recalculation_needed: boolean;
   all_open_drafts: boolean;
   runs: W4TimingRun[];
+  must_pay_on_or_before?: string;
 }
 
 export interface W4TimingConflict {

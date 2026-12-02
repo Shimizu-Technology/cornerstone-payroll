@@ -1478,4 +1478,54 @@ RSpec.describe EmployeeW4SummaryBuilder do
     expect(after_deadline_exempt.dig(:exempt_claim, :renewal_status)).to eq("lapsed")
     expect(after_deadline.dig(:exempt_renewal, :status)).to eq("lapsed")
   end
+
+  it "keeps the Feb 17 lapse visible until a future Mar 1 replacement takes effect" do
+    exempt = employee.employee_w4_elections.create!(
+      company: company,
+      effective_on: Date.new(2026, 2, 1),
+      filing_status: "single",
+      w4_form_version: 2026,
+      w4_signed_on: Date.new(2026, 1, 20),
+      received_on: Date.new(2026, 1, 22),
+      receipt_method: "paper",
+      withholding_exempt: true,
+      exempt_tax_year: 2026,
+      w4_source_reference: "Client office: Binder 4",
+      source: "paper",
+      reason: "2026 exempt W-4",
+      created_by: staff_user
+    )
+    employee.employee_w4_elections.create!(
+      company: company,
+      effective_on: Date.new(2027, 2, 17),
+      filing_status: "single",
+      w4_form_version: 2026,
+      receipt_method: "system",
+      source: "system_exempt_lapse",
+      reason: "Automatic exempt lapse after deadline"
+    )
+    employee.employee_w4_elections.create!(
+      company: company,
+      effective_on: Date.new(2027, 3, 1),
+      filing_status: "married",
+      w4_form_version: 2026,
+      w4_signed_on: Date.new(2027, 2, 20),
+      received_on: Date.new(2027, 2, 21),
+      receipt_method: "paper",
+      w4_source_reference: "Client office: Binder 5",
+      source: "paper",
+      reason: "Post-lapse 2027 replacement W-4",
+      created_by: staff_user
+    )
+
+    on_lapse = described_class.new(employee: employee, as_of_pay_date: Date.new(2027, 2, 17), audience: :staff).call
+    on_lapse_exempt = on_lapse[:elections].find { |row| row[:id] == exempt.id }
+    expect(on_lapse_exempt.dig(:exempt_claim, :renewal_status)).to eq("lapsed")
+    expect(on_lapse.dig(:exempt_renewal, :status)).to eq("lapsed")
+
+    on_replacement = described_class.new(employee: employee, as_of_pay_date: Date.new(2027, 3, 1), audience: :staff).call
+    on_replacement_exempt = on_replacement[:elections].find { |row| row[:id] == exempt.id }
+    expect(on_replacement_exempt.dig(:exempt_claim, :renewal_status)).to eq("renewed")
+    expect(on_replacement.dig(:exempt_renewal, :status)).to eq("none")
+  end
 end

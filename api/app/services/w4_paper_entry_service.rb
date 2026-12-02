@@ -74,9 +74,10 @@ class W4PaperEntryService
     target_employee = employee || Employee.new(company: company, hire_date: parsed_hire_date)
     exempt = ActiveModel::Type::Boolean.new.cast(withholding_exempt) == true
     resolved_exempt_year = if exempt
-      year = exempt_tax_year.present? ? parse_form_year(exempt_tax_year) : parsed_form_year
+      year = exempt_tax_year.present? ? parse_form_year(exempt_tax_year, field: :exempt_tax_year) : parsed_form_year
       validate_exempt_edition!(exempt_tax_year: year, form_year: parsed_form_year, received_on: received)
     end
+    exempt_deadline = resolved_exempt_year ? W4FormEdition.for(resolved_exempt_year)&.exempt_renewal_deadline : nil
 
     plan = build_timing_plan!(
       employee: target_employee,
@@ -100,7 +101,7 @@ class W4PaperEntryService
       due_on: plan.timing.due_on.iso8601,
       apply_by: serialize_target(plan.timing.apply_by),
       default_effective_on: plan.default_target&.effective_on&.iso8601,
-      targets: plan.targets.map { |target| serialize_target(target) },
+      targets: plan.targets.map { |target| serialize_target(target, exempt_deadline: exempt_deadline) },
       conflict: serialize_conflict(plan.conflict),
       editions: editions_payload(as_of: today_date),
       original_holders: ORIGINAL_HOLDERS.map { |value, label| { value: value, label: label } }
@@ -237,7 +238,9 @@ class W4PaperEntryService
       exempt_edition = W4FormEdition.for(exempt_tax_year)
       if exempt_edition
         deadline = exempt_edition.exempt_renewal_deadline
-        targets = targets.select { |target| target.effective_on <= deadline }
+        targets = targets.select do |target|
+          target.effective_on <= deadline && (target.pay_date.nil? || target.pay_date <= deadline)
+        end
         if targets.empty? && conflict.nil?
           raise Error.new(
             "#{exempt_edition.year} Form W-4 exempt claims expire after #{deadline.iso8601} and cannot take effect on a later payroll.",
@@ -318,16 +321,20 @@ class W4PaperEntryService
     original
   end
 
-  def self.serialize_target(target)
+  def self.serialize_target(target, exempt_deadline: nil)
     return nil unless target
 
-    {
+    payload = {
       pay_date: target.pay_date&.iso8601,
       effective_on: target.effective_on.iso8601,
       recalculation_needed: target.recalculation_needed?,
       all_open_drafts: target.all_open_drafts?,
       runs: target.runs.map { |run| serialize_run(run) }
     }
+    if target.pay_date.nil? && exempt_deadline.present?
+      payload[:must_pay_on_or_before] = exempt_deadline.iso8601
+    end
+    payload
   end
 
   def self.serialize_run(run)
@@ -384,12 +391,13 @@ class W4PaperEntryService
     raise Error.new("Enter a valid #{label.downcase} (YYYY-MM-DD)", field: field)
   end
 
-  def self.parse_form_year(raw)
+  def self.parse_form_year(raw, field: :w4_form_version)
     return nil if raw.blank?
 
     Integer(raw.to_s, 10)
   rescue ArgumentError
-    raise Error.new("Select a valid Form W-4 edition year", field: :w4_form_version)
+    message = field == :exempt_tax_year ? "Enter a valid exempt tax year" : "Select a valid Form W-4 edition year"
+    raise Error.new(message, field: field)
   end
 
   def initialize(employee:, attributes:, actor:, reason: nil, corrects_election_id: nil, today: PayrollBusinessClock.today)
@@ -431,8 +439,9 @@ class W4PaperEntryService
     )
     source_reference = build_source_reference!
     check_no_identifiers!(reason, field: :w4_change_reason) if reason.present?
+    correction_reason = build_reason!(original: original) if original.present?
 
-    if original.nil? && employee.persisted? && raw[:w4_effective_on].present?
+    if employee.persisted? && raw[:w4_effective_on].present?
       submitted_effective_on = self.class.parse_iso_date!(raw[:w4_effective_on], field: :w4_effective_on, label: "Effective payroll")
       replay_attrs = build_election_attributes(
         form_year: edition.year,
@@ -444,18 +453,18 @@ class W4PaperEntryService
         exempt_tax_year: exempt_tax_year,
         nonresident_alien: nonresident_alien
       )
-      replayed = find_exact_paper_replay(submitted_effective_on, replay_attrs)
+      replayed = find_exact_paper_replay(submitted_effective_on, replay_attrs, original: original)
       if replayed
         return PreparedEntry.new(
           election_attrs: replay_attrs,
-          original: nil,
-          final_reason: nil,
+          original: original,
+          final_reason: correction_reason,
           replayed_election: replayed
         )
       end
     end
 
-    final_reason = build_reason!(original: original)
+    final_reason = correction_reason || build_reason!(original: original)
 
     plan = self.class.build_timing_plan!(
       employee: employee,
@@ -490,10 +499,12 @@ class W4PaperEntryService
   def persist!(prepared)
     return prepared.replayed_election if prepared.replayed_election
 
-    if prepared.original.nil?
-      replayed = find_exact_paper_replay(prepared.election_attrs[:w4_effective_on], prepared.election_attrs)
-      return replayed if replayed
-    end
+    replayed = find_exact_paper_replay(
+      prepared.election_attrs[:w4_effective_on],
+      prepared.election_attrs,
+      original: prepared.original
+    )
+    return replayed if replayed
 
     election = EmployeeW4ElectionChangeService.new(
       employee: employee,
@@ -539,11 +550,15 @@ class W4PaperEntryService
 
   attr_reader :employee, :raw, :actor, :reason, :corrects_election_id, :today
 
-  def find_exact_paper_replay(effective_on, election_attrs)
+  def find_exact_paper_replay(effective_on, election_attrs, original: nil)
     return nil unless employee.persisted? && effective_on.present?
 
-    existing = employee.employee_w4_elections.where(effective_on: effective_on).recent_first.first
-    exact_paper_duplicate?(existing, election_attrs) ? existing : nil
+    correction_prefix = original ? "Correction to election ##{original.id}: " : nil
+    employee.employee_w4_elections.where(effective_on: effective_on).recent_first.detect do |row|
+      next false if original && (row.id == original.id || !row.reason.to_s.start_with?(correction_prefix))
+
+      exact_paper_duplicate?(row, election_attrs)
+    end
   end
 
   def exact_paper_duplicate?(prior, election_attrs)

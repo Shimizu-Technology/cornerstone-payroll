@@ -124,6 +124,7 @@ export function StaffPaperW4Section({
       setTimingLoading(false);
       setTimingError(null);
       onTimingChange?.(null);
+      onChange((current) => (current.w4_effective_on ? { ...current, w4_effective_on: '' } : current));
       return;
     }
     if (value.w4_signed_on && value.received_on < value.w4_signed_on) {
@@ -131,6 +132,7 @@ export function StaffPaperW4Section({
       setTimingLoading(false);
       setTimingError("Date received can't be before the date the W-4 was signed.");
       onTimingChange?.(null);
+      onChange((current) => (current.w4_effective_on ? { ...current, w4_effective_on: '' } : current));
       return;
     }
 
@@ -177,6 +179,7 @@ export function StaffPaperW4Section({
         setTimingLoading(false);
         setTimingError(caught instanceof Error ? caught.message : 'Could not load eligible pay dates.');
         onTimingChange?.(null);
+        onChange((current) => (current.w4_effective_on ? { ...current, w4_effective_on: '' } : current));
       });
 
     return () => controller.abort();
@@ -753,7 +756,9 @@ export function StaffPaperW4Section({
                               </ul>
                             ) : (
                               <p className="text-xs text-neutral-600">
-                                Governs the next payroll you create paid on or after {formatDate(target.effective_on)}.
+                                {target.must_pay_on_or_before
+                                  ? `Governs the next payroll you create paid on or after ${formatDate(target.effective_on)} and on or before ${formatDate(target.must_pay_on_or_before)} (this exempt claim expires after ${formatDate(target.must_pay_on_or_before)}).`
+                                  : `Governs the next payroll you create paid on or after ${formatDate(target.effective_on)}.`}
                               </p>
                             )}
                           </span>

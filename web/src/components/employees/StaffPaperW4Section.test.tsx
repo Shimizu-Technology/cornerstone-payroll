@@ -274,4 +274,67 @@ describe('StaffPaperW4Section', () => {
     });
     expect(screen.queryByRole('alert')).toBeNull();
   });
+
+  it('clears a previously selected w4_effective_on when a subsequent timing request fails', async () => {
+    vi.mocked(w4PaperEntryApi.timing)
+      .mockResolvedValueOnce({ data: timingFixture })
+      .mockRejectedValueOnce(new Error('Timing lookup failed'));
+
+    const user = userEvent.setup();
+    const stateRef: { current: StaffPaperW4Value | null } = { current: null };
+    function ObservedHarness() {
+      const [value, setValue] = useState<StaffPaperW4Value>(() => ({
+        ...initialStaffPaperW4Value(),
+        active: true,
+        received_on: '2026-06-12',
+        w4_signed_on: '2026-06-11',
+      }));
+      stateRef.current = value;
+      return (
+        <StaffPaperW4Section
+          companyId={7}
+          employeeId={42}
+          isEditing={true}
+          elections={[]}
+          value={value}
+          onChange={setValue}
+          errors={{}}
+        />
+      );
+    }
+
+    render(<ObservedHarness />);
+    await waitFor(() => expect(stateRef.current?.w4_effective_on).toBe('2026-06-20'));
+
+    const receivedInput = screen.getByLabelText(/Date received/i);
+    await user.clear(receivedInput);
+    await user.type(receivedInput, '2026-06-14');
+
+    await waitFor(() => expect(screen.getByText(/Timing lookup failed/i)).toBeTruthy());
+    expect(stateRef.current?.w4_effective_on).toBe('');
+  });
+
+  it('explains the exempt deadline on a next-created payroll target', async () => {
+    vi.mocked(w4PaperEntryApi.timing).mockResolvedValueOnce({
+      data: {
+        ...timingFixture,
+        default_effective_on: '2027-02-16',
+        targets: [
+          {
+            pay_date: null,
+            effective_on: '2027-02-16',
+            recalculation_needed: false,
+            all_open_drafts: true,
+            runs: [],
+            must_pay_on_or_before: '2027-02-16',
+          },
+        ],
+      },
+    });
+
+    render(<Harness initial={{ active: true, withholding_exempt: true, exempt_tax_year: 2026, received_on: '2027-02-16', w4_signed_on: '2027-02-16' }} />);
+    await waitFor(() => {
+      expect(screen.getByText(/on or before Feb 16, 2027/i)).toBeTruthy();
+    });
+  });
 });

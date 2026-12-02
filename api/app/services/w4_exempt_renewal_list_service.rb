@@ -113,6 +113,9 @@ class W4ExemptRenewalListService
       elsif governing_at_eval&.source == "system_exempt_lapse"
         renewal_status = as_of >= governing_at_eval.effective_on ? "lapsed" : "renewal_required"
         replacement = nil
+      elsif governing_at_eval.nil? || governing_at_eval.source == "default_withholding"
+        renewal_status = as_of > deadline ? "lapsed" : "renewal_required"
+        replacement = nil
       else
         renewal_status = "renewed"
         replacement = governing_at_eval
@@ -134,7 +137,7 @@ class W4ExemptRenewalListService
     end
 
     upcoming_after_deadline = employee.employee_w4_elections
-      .select { |election| election.effective_on > eval_date && election.source != "system_exempt_lapse" }
+      .select { |election| election.effective_on > eval_date && !election.source.in?(%w[default_withholding system_exempt_lapse]) }
       .min_by { |election| [ election.effective_on, election.id ] }
 
     {

@@ -108,7 +108,8 @@ module Api
                   employee: @employee,
                   attributes: w4_attributes.merge(paper_entry),
                   actor: current_user,
-                  reason: w4_reason
+                  reason: w4_reason,
+                  corrects_election_id: paper_entry[:w4_corrects_election_id]
                 )
                 prepared_paper = paper_service.prepare!(first_w4: true)
                 @employee.assign_attributes(prepared_paper.election_attrs.slice(*EmployeeW4Election::PROFILE_ATTRIBUTES))
@@ -233,6 +234,11 @@ module Api
             digital_w4_on = ModuleSwitch.on?(current_company, W4PaperEntryService::KEY)
             use_digital_paper = digital_w4_on && @employee.w2_employee? &&
               (paper_entry_requested?(paper_entry) || w4_profile_attributes_changed?(@employee, w4_attributes))
+            if digital_w4_on && @employee.w2_employee? && !use_digital_paper &&
+                ActiveModel::Type::Boolean.new.cast(election_received) == true
+              @employee.errors.add(:w4_election_received, "Record received paper Form W-4s through paper W-4 entry while digital W-4 is enabled.")
+              raise ActiveRecord::RecordInvalid, @employee
+            end
             if digital_w4_on
               @employee.assign_attributes(attributes)
             else
@@ -691,7 +697,7 @@ module Api
 
         def paper_entry_requested?(paper_entry)
           ActiveModel::Type::Boolean.new.cast(paper_entry[:w4_paper_entry]) == true ||
-            paper_entry.slice(:received_on, :w4_original_holder, :w4_original_location, :w4_corrects_election_id).values.any?(&:present?) ||
+            paper_entry.slice(:received_on, :exempt_tax_year, :w4_original_holder, :w4_original_location, :w4_corrects_election_id).values.any?(&:present?) ||
             ActiveModel::Type::Boolean.new.cast(paper_entry[:withholding_exempt]) == true ||
             ActiveModel::Type::Boolean.new.cast(paper_entry[:nonresident_alien]) == true
         end
