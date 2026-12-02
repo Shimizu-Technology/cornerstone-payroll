@@ -103,6 +103,14 @@ module PortalNotifications
 
           return true
         end
+        if event.event_type.in?(%w[w9_submitted w9_status_changed w9_applied w9_invalid])
+          return false unless subject.is_a?(EmployeeW9ReviewRequest) && subject.company_id == event.company_id &&
+            ModuleSwitch.on?(event.company, W9Digital::KEY)
+
+          return subject.pending? if event.event_type == "w9_submitted"
+
+          return true
+        end
         return payroll_review_publication_actionable?(event) if event.event_type == "payroll_review_published"
 
         employee_submission = event.event_type == "employee_change_submitted" && subject.is_a?(EmployeeChangeRequest) &&
@@ -224,6 +232,23 @@ module PortalNotifications
 
       def employee_target(event)
         request = event.subject
+        if request.is_a?(EmployeeW9ReviewRequest)
+          return unless request.company_id == event.company_id && !request.pending? &&
+            Email.employee_portal_url(event.company).present?
+
+          link = EmployeeAccountLink.portal_eligible.where(company_id: request.company_id, employee_id: request.employee_id).find_by(status: "active")
+          return unless link&.user&.payroll_access_allowed?
+
+          employee = link.employee
+          return unless employee&.active? && EmployeeLinks.email_format?(EmployeeLinks.normalized_email(employee.email))
+
+          return {
+            recipient_key: "employee:#{employee.id}",
+            email: EmployeeLinks.normalized_email(employee.email),
+            user: link.user,
+            app_user: true
+          }
+        end
         return unless request.is_a?(EmployeeChangeRequest) && request.company_id == event.company_id &&
           (request.profile_address? || request.w4?) &&
           (!request.pending? || event.event_type == "w4_received") && Email.employee_portal_url(event.company).present?
@@ -327,7 +352,7 @@ module PortalNotifications
           return false if event.event_type.in?(%w[payroll_reopened admin_override]) && !event.super_admin_alert? && user.super_admin?
           return false unless staff_can_view_company?(user, company)
 
-          if event.event_type.in?(%w[employee_contact_confirmation_requested tax_form_paper_required w2_ready_to_post credential_expiry_reminder_staff w4_submitted w4_review_due])
+          if event.event_type.in?(%w[employee_contact_confirmation_requested tax_form_paper_required w2_ready_to_post credential_expiry_reminder_staff w4_submitted w4_review_due w9_submitted])
             StaffRolePolicy.allowed?(user, :payroll_operations, company: company)
           else
             !event.category.in?(%w[employee_changes employee_verifications]) ||

@@ -1,0 +1,329 @@
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { Link } from 'react-router';
+import { Download, FileUp, Send } from 'lucide-react';
+import { Alert } from '@/components/ui/alert';
+import { Badge } from '@/components/ui/badge';
+import { Button } from '@/components/ui/button';
+import { Input } from '@/components/ui/input';
+import { formatDate } from '@/lib/display-date';
+import { w9ReviewsPath } from '@/lib/routes';
+import { saveBlob } from '@/lib/save-blob';
+import { statusLabels } from '@/lib/w9-status-labels';
+import {
+  SIGNED_FORM_ACCEPT,
+  signedFormUploadsApi,
+  validateSignedFormFileClientSide,
+} from '@/services/signed-form-uploads';
+import { contractorW9Api, type ContractorW9Overview } from '@/services/w9-digital';
+
+interface ContractorW9SectionProps {
+  companyId: number;
+  employeeId: number;
+  audience: 'staff' | 'client';
+  readOnly?: boolean;
+  defaultEmail?: string | null;
+}
+
+const msg = (err: unknown) => (err instanceof Error ? err.message : 'The request could not be completed.');
+
+export function ContractorW9Section({
+  companyId,
+  employeeId,
+  audience,
+  readOnly = false,
+  defaultEmail,
+}: ContractorW9SectionProps) {
+  const [overview, setOverview] = useState<ContractorW9Overview>();
+  const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState('');
+
+  const recipientEmail = overview?.recipient_email_default ?? defaultEmail ?? '';
+  const [bindingConfirmed, setBindingConfirmed] = useState(false);
+  const [inviting, setInviting] = useState(false);
+  const [inviteMessage, setInviteMessage] = useState('');
+  const [inviteError, setInviteError] = useState('');
+
+  const [file, setFile] = useState<File | null>(null);
+  const [receivedOn, setReceivedOn] = useState('');
+  const [notes, setNotes] = useState('');
+  const [legible, setLegible] = useState(false);
+  const [uploading, setUploading] = useState(false);
+  const [uploadMessage, setUploadMessage] = useState('');
+  const [uploadError, setUploadError] = useState('');
+  const [downloadingId, setDownloadingId] = useState<number | null>(null);
+  const fileRef = useRef<HTMLInputElement | null>(null);
+
+  const load = useCallback((signal?: AbortSignal) => {
+    setLoading(true);
+    setLoadError('');
+    return contractorW9Api.get(companyId, employeeId, audience, signal)
+      .then(({ data }) => {
+        if (signal?.aborted) return;
+        setOverview(data);
+      })
+      .catch((err: unknown) => {
+        if (!signal?.aborted) setLoadError(msg(err));
+      })
+      .finally(() => {
+        if (!signal?.aborted) setLoading(false);
+      });
+  }, [companyId, employeeId, audience]);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    void load(controller.signal);
+    return () => controller.abort();
+  }, [load]);
+
+  async function handleInvite() {
+    setInviting(true);
+    setInviteError('');
+    setInviteMessage('');
+    try {
+      const { data } = await contractorW9Api.sendInvite(companyId, employeeId, audience, {
+        recipient_email: recipientEmail,
+        email_binding_confirmed: bindingConfirmed,
+      });
+      setBindingConfirmed(false);
+      setInviteMessage(
+        data.invite_url
+          ? `Digital W-9 invite created for ${data.masked_email}. Demo link: ${data.invite_url}`
+          : `Digital W-9 invite sent to ${data.masked_email}.`,
+      );
+      await load();
+    } catch (err) {
+      setInviteError(msg(err));
+    } finally {
+      setInviting(false);
+    }
+  }
+
+  async function handleUpload() {
+    if (!file) {
+      setUploadError('Choose a PDF or image scan of the signed paper Form W-9.');
+      return;
+    }
+    const validation = validateSignedFormFileClientSide(file);
+    if (validation) {
+      setUploadError(validation);
+      return;
+    }
+    setUploading(true);
+    setUploadError('');
+    setUploadMessage('');
+    try {
+      await contractorW9Api.uploadPaper(companyId, employeeId, audience, {
+        file,
+        receivedOn,
+        legibilityConfirmed: legible,
+        notes,
+      });
+      setFile(null);
+      setReceivedOn('');
+      setNotes('');
+      setLegible(false);
+      if (fileRef.current) fileRef.current.value = '';
+      setUploadMessage('Signed paper Form W-9 uploaded and queued for Cornerstone review.');
+      await load();
+    } catch (err) {
+      setUploadError(msg(err));
+    } finally {
+      setUploading(false);
+    }
+  }
+
+  async function handleDownload(uploadId: number, filename: string | null) {
+    setDownloadingId(uploadId);
+    setUploadError('');
+    try {
+      const download = await signedFormUploadsApi.download({
+        companyId,
+        employeeId,
+        uploadId,
+        audience: audience === 'staff' ? 'admin' : 'client',
+      });
+      saveBlob(download.blob, filename || download.filename || `signed-w9-${uploadId}.pdf`);
+    } catch (err) {
+      setUploadError(msg(err));
+    } finally {
+      setDownloadingId(null);
+    }
+  }
+
+  return (
+    <div className="mt-6 space-y-4 border-t border-neutral-200 pt-5">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div>
+          <h3 className="text-base font-semibold text-neutral-900">Digital Form W-9 &amp; signed paper copies</h3>
+          <p className="text-xs text-neutral-600">Request an electronically signed Form W-9 (Rev. March 2024) or upload a signed paper scan.</p>
+        </div>
+        {audience === 'staff' && (
+          <Link className="text-sm font-medium text-primary-700 underline" to={w9ReviewsPath(companyId)}>
+            Open W-9 review queue
+          </Link>
+        )}
+      </div>
+
+      {loadError && <Alert tone="error" role="alert">{loadError}</Alert>}
+      {loading && !overview && <p role="status" className="text-sm text-neutral-600">Loading W-9 details…</p>}
+
+      {overview && (
+        <div className="space-y-4">
+          {!readOnly && (
+            <div className="rounded-xl border border-neutral-200 p-4 space-y-3">
+              <div className="flex items-center gap-2">
+                <Send className="h-4 w-4 text-primary-700" />
+                <h4 className="text-sm font-semibold text-neutral-900">Send digital W-9 request</h4>
+              </div>
+              {overview.ceremony_gate_blocked ? (
+                <Alert tone="info">
+                  Electronic Form W-9 invites require counsel-approved ceremony wording and recorded Guam DRT confirmation before inviting real contractors. Paper W-9 uploads remain available when enabled.
+                </Alert>
+              ) : (
+                <div className="space-y-3">
+                  <Input
+                    label="Contractor email"
+                    name="w9_recipient_email"
+                    type="email"
+                    readOnly
+                    value={recipientEmail}
+                  />
+                  <p className="text-xs text-neutral-600">To change the recipient, update the email in the contractor profile first.</p>
+                  <label className="flex items-start gap-2 text-xs leading-5 text-neutral-700">
+                    <input
+                      type="checkbox"
+                      className="mt-0.5 h-4 w-4 rounded border-neutral-300"
+                      checked={bindingConfirmed}
+                      onChange={(e) => setBindingConfirmed(e.target.checked)}
+                    />
+                    <span>I confirmed out-of-band that this email address belongs to the contractor or their authorized signer.</span>
+                  </label>
+                  {inviteError && <Alert tone="error" role="alert">{inviteError}</Alert>}
+                  {inviteMessage && <Alert tone="success" role="status">{inviteMessage}</Alert>}
+                  <Button
+                    type="button"
+                    size="sm"
+                    disabled={inviting || !bindingConfirmed || !recipientEmail.trim()}
+                    onClick={() => void handleInvite()}
+                  >
+                    {inviting ? 'Sending…' : 'Send digital W-9 request'}
+                  </Button>
+                </div>
+              )}
+            </div>
+          )}
+
+          {overview.paper_uploads_enabled && !readOnly && overview.can_upload_paper && (
+            <div className="rounded-xl border border-neutral-200 p-4 space-y-3">
+              <div className="flex items-center gap-2">
+                <FileUp className="h-4 w-4 text-primary-700" />
+                <h4 className="text-sm font-semibold text-neutral-900">Upload signed paper W-9</h4>
+              </div>
+              <p className="text-xs text-neutral-600">{overview.paper_retention_notice}</p>
+              <div className="space-y-3">
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                  <div>
+                    <label className="mb-1 block text-xs font-medium text-neutral-700" htmlFor={`w9-paper-file-${employeeId}`}>
+                      Signed Form W-9 scan (PDF, PNG, JPEG, or WebP, max 10 MB)
+                    </label>
+                    <input
+                      id={`w9-paper-file-${employeeId}`}
+                      ref={fileRef}
+                      type="file"
+                      accept={SIGNED_FORM_ACCEPT}
+                      className="block w-full text-sm text-neutral-700"
+                      onChange={(e) => {
+                        setFile(e.target.files?.[0] ?? null);
+                        setUploadError('');
+                      }}
+                    />
+                  </div>
+                  <Input
+                    label="Date received"
+                    type="date"
+                    value={receivedOn}
+                    onChange={(e) => setReceivedOn(e.target.value)}
+                  />
+                </div>
+                <Input
+                  label="Notes (optional, do not enter a TIN)"
+                  maxLength={500}
+                  value={notes}
+                  onChange={(e) => setNotes(e.target.value)}
+                />
+                <label className="flex items-start gap-2 text-xs leading-5 text-neutral-700">
+                  <input
+                    type="checkbox"
+                    className="mt-0.5 h-4 w-4 rounded border-neutral-300"
+                    checked={legible}
+                    onChange={(e) => setLegible(e.target.checked)}
+                  />
+                  <span>All pages, entries, and signatures on this signed paper Form W-9 are complete and legible.</span>
+                </label>
+                {uploadError && <Alert tone="error" role="alert">{uploadError}</Alert>}
+                {uploadMessage && <Alert tone="success" role="status">{uploadMessage}</Alert>}
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  disabled={uploading || !file || !receivedOn || !legible}
+                  onClick={() => void handleUpload()}
+                >
+                  {uploading ? 'Uploading…' : 'Upload signed paper W-9'}
+                </Button>
+              </div>
+            </div>
+          )}
+
+          {overview.submissions.length > 0 && (
+            <div className="space-y-2">
+              <h4 className="text-sm font-semibold text-neutral-900">W-9 submission history</h4>
+              <ul className="divide-y divide-neutral-200 rounded-xl border border-neutral-200">
+                {overview.submissions.map((sub) => (
+                  <li key={sub.id} className="flex flex-wrap items-center justify-between gap-3 p-3 text-sm">
+                    <div className="min-w-0 space-y-1">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="font-medium text-neutral-900">
+                          {sub.source === 'paper_upload' ? 'Signed paper W-9' : 'Electronically signed W-9'}
+                        </span>
+                        <Badge variant={sub.review_status === 'applied' ? 'success' : sub.review_status === 'rejected' ? 'danger' : 'warning'}>
+                          {sub.review_status ? statusLabels[sub.review_status] : 'Submitted'}
+                        </Badge>
+                        {sub.backup_withholding_item2_struck && <Badge variant="warning">Item 2 struck</Badge>}
+                        {sub.applied_for && <Badge variant="warning">Applied For</Badge>}
+                      </div>
+                      <p className="text-xs text-neutral-600">
+                        Received {formatDate(sub.received_on)}
+                        {sub.masked_tin ? ` · TIN ${sub.masked_tin}` : ''}
+                        {sub.tin_follow_up_due_on ? ` · 60-day follow-up due ${formatDate(sub.tin_follow_up_due_on)}` : ''}
+                      </p>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      {audience === 'staff' && sub.review_request_id && (
+                        <Link className="text-xs font-medium text-primary-700 underline" to={w9ReviewsPath(companyId, sub.review_request_id)}>
+                          Review
+                        </Link>
+                      )}
+                      {sub.signed_form_upload_id && overview.can_download_paper && (
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="outline"
+                          disabled={downloadingId === sub.signed_form_upload_id}
+                          onClick={() => void handleDownload(sub.signed_form_upload_id!, sub.original_filename)}
+                        >
+                          <Download className="mr-1.5 h-3.5 w-3.5" />
+                          {downloadingId === sub.signed_form_upload_id ? 'Downloading…' : 'Download scan'}
+                        </Button>
+                      )}
+                    </div>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}

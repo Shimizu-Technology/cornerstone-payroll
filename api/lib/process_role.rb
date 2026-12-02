@@ -19,6 +19,10 @@ module ProcessRole
       | /api/v1/public/tenant_branding/manifest(?:/:file)?
     )\z
   }x
+  PUBLIC_W9_ROUTES = %w[/api/v1/public/w9_invites /api/v1/public/w9_invites/send_otp
+    /api/v1/public/w9_invites/verify_otp /api/v1/public/w9_invites/step
+    /api/v1/public/w9_invites/preview /api/v1/public/w9_invites/sign].freeze
+
   # Primary-pool ceiling for the employee service (M4-10, Neon budget).
   EMPLOYEE_WEB_DB_POOL_MAX = 3
 

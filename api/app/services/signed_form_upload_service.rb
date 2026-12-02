@@ -51,7 +51,7 @@ class SignedFormUploadService
     @user_agent = user_agent
   end
 
-  def call!(&revalidate_write_access)
+  def call!(after_record: nil, &revalidate_write_access)
     Current.prevent_view_as_side_effects!
     validate_form_kind_and_switches!
     ensure_legibility_confirmed!
@@ -72,7 +72,7 @@ class SignedFormUploadService
     @storage.upload_immutable_private(storage_key, validated.bytes, content_type: validated.content_type)
     uploaded_key = storage_key
 
-    EmployeeSignedFormUpload.transaction do
+    EmployeeSignedFormUpload.transaction(requires_new: true) do
       Company.lock.find(@company.id)
       revalidate_write_access&.call
       @employee.lock!
@@ -127,9 +127,10 @@ class SignedFormUploadService
             content_type: upload.content_type,
             byte_size: upload.byte_size,
             sha256: upload.sha256,
-            purpose: upload.form_kind == "i9" ? "i9_verification" : "w4_record"
+            purpose: upload.form_kind == "i9" ? "i9_verification" : "#{upload.form_kind}_record"
           }.compact
         )
+        after_record&.call(upload)
       end
     end
 
@@ -165,8 +166,8 @@ class SignedFormUploadService
     unless EmployeeSignedFormUpload::FORM_KINDS.include?(@form_kind)
       raise Error.new("Unsupported form kind", field: :form_kind)
     end
-    if @form_kind == "w9" || form_switch_key.nil?
-      raise ModuleSwitch::Off, "Digital W-9 is not enabled for this company"
+    if form_switch_key.nil?
+      raise ModuleSwitch::Off, "This form module is not enabled for this company"
     end
     unless ModuleSwitch.on?(@company, EmployeeSignedFormUpload::SWITCH_KEY)
       raise ModuleSwitch::Off, "Signed paper form uploads are not enabled for this company"
@@ -227,6 +228,9 @@ class SignedFormUploadService
       raise Error.new("Notes must be 500 characters or fewer.", field: :notes)
     end
 
+    if @form_kind == "w9" && W9Digital.full_tin?(value)
+      raise Error.new("Remove taxpayer IDs from the notes.", field: :notes)
+    end
     HrTaskEvidence.reject_identifiers!(value)
     value
   rescue HrTaskWriter::Invalid => error
@@ -301,6 +305,15 @@ class SignedFormUploadService
       end
 
       [ nil, record ]
+    when "w9"
+      unless @employee.contractor?
+        raise Error.new("Paper W-9 uploads apply only to 1099 contractors.", field: :employee_id)
+      end
+      if @employee_w4_election_id || @employee_change_request_id || @employee_i9_record_id
+        raise Error.new("Paper W-9 uploads cannot reference W-4 or I-9 records.", field: :form_kind)
+      end
+
+      [ nil, nil ]
     else
       raise Error.new("Unsupported form kind", field: :form_kind)
     end
@@ -336,6 +349,8 @@ class SignedFormUploadService
       scope.where(employee_change_request_id: w4_request.id).exists?
     elsif i9_record
       scope.where(employee_i9_record_id: i9_record.id).exists?
+    elsif @form_kind == "w9"
+      scope.where(form_kind: "w9").exists?
     else
       false
     end

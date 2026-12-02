@@ -211,7 +211,7 @@ RSpec.describe ModuleSwitch do
         checks = described_class::CHECKS.fetch(module_key, {}).transform_values { "Verified fixture" }
         expect(described_class.turn_on!(company, module_key, actor: actor, expected_id: nil, checks: checks)).to be_persisted
       end
-      expect(described_class::SECOND_FACTOR_KEYS).to eq(%w[hr.w4_digital hr.signed_form_uploads])
+      expect(described_class::SECOND_FACTOR_KEYS).to eq(%w[hr.w4_digital hr.w9_digital hr.signed_form_uploads])
     end
 
     it "closes with its paper W-4 summary parent" do

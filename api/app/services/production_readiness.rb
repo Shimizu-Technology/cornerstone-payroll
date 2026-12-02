@@ -152,6 +152,12 @@ class ProductionReadiness
 
   def configuration_checks
     checks = base_configuration_checks + employee_web_checks
+    if env.fetch("APP_PROCESS_ROLE", ProcessRole::ALL) == ProcessRole::PAYROLL_WEB
+      checks << check("payroll_web: contractor W-9 routes are mounted on fixed paths") do
+        paths = route_paths.call.select { |path| path.start_with?("/api/v1/public/w9_invites") }
+        process_role.call == ProcessRole::PAYROLL_WEB && paths.sort == ProcessRole::PUBLIC_W9_ROUTES.sort
+      end
+    end
     checks << resend_webhook_check unless employee_web?
     checks << process_role_check if RlsConfiguration.mode(env) == "raise"
     checks

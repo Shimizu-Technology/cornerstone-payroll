@@ -42,6 +42,8 @@ module Api
             actor&.payroll_access_allowed? && company && actor.can_access_company?(company.id) &&
             TestWorkspaceAccessPolicy.allowed?(user: actor, company: company, request_method: request.request_method, capability: capability)
           raise CompanyWriteAccessChanged unless allowed
+
+          actor
         end
 
         def enforce_finance_context!

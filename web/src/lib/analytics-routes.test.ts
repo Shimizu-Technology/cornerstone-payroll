@@ -3,6 +3,8 @@ import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
+import { PAPERLESS_PATH } from '../employee/paperlessState';
+import { SECURITY_PATH } from '../employee/security';
 import { resolveRouteTemplate, UNKNOWN_ROUTE_TEMPLATE } from './analytics-routes';
 
 const srcDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -111,7 +113,7 @@ function extractStaffAppRoutePatterns(source: string): string[] {
 }
 
 function extractEmployeeAppRoutePatterns(source: string): string[] {
-  const patterns = new Set<string>(['/']);
+  const patterns = new Set<string>(['/', PAPERLESS_PATH, SECURITY_PATH]);
 
   const routesBlockMatch = /<Routes>([\s\S]*?)<\/Routes>/.exec(source);
   if (!routesBlockMatch) {

@@ -195,9 +195,11 @@ export function CompanyModules({ companyId, canManage }: { companyId: number; ca
                           ? 'Turning this off hides the W-4 summary. Saved W-4 elections stay unchanged. Nothing is deleted.'
                           : item.key === 'hr.w4_digital'
                             ? 'Saved W-4 elections stay unchanged. Nothing is deleted.'
-                            : item.key === 'hr.signed_form_uploads'
-                              ? 'Turning this off hides signed paper form uploads. Saved uploads stay retained and unchanged. Nothing is deleted.'
-                              : 'Turning this off stops new messages at once. A message that was already being sent (at most one per person) may still arrive.'}
+                            : item.key === 'hr.w9_digital'
+                              ? 'Turning this off hides digital W-9 invites, paper W-9 uploads, and the W-9 review queue. Saved W-9 submissions and contractor tax fields stay unchanged. Nothing is deleted.'
+                              : item.key === 'hr.signed_form_uploads'
+                                ? 'Turning this off hides signed paper form uploads. Saved uploads stay retained and unchanged. Nothing is deleted.'
+                                : 'Turning this off stops new messages at once. A message that was already being sent (at most one per person) may still arrive.'}
                       </p>
                       {children.length > 0 && <p className="text-sm text-neutral-700">
                         Also turns off {children.map(child => child.label).join(', ')}.

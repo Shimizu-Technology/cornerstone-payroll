@@ -1877,6 +1877,7 @@ DROP TRIGGER IF EXISTS employee_tax_id_history_no_truncate ON employee_tax_id_hi
 CREATE TRIGGER employee_tax_id_history_no_truncate BEFORE TRUNCATE ON employee_tax_id_history
   FOR EACH STATEMENT EXECUTE FUNCTION prevent_w4_evidence_mutation();
 
+-- 20261202170000_create_employee_w4_drafts.rb
 -- A W-4 draft is editable, but survives neither link closure nor reassignment.
 CREATE OR REPLACE FUNCTION discard_ended_employee_w4_draft() RETURNS trigger
 LANGUAGE plpgsql AS $$
@@ -1894,3 +1895,27 @@ CREATE TRIGGER employee_account_links_discard_w4_draft
   AFTER UPDATE OF status, user_id ON employee_account_links
   FOR EACH ROW
   EXECUTE FUNCTION discard_ended_employee_w4_draft();
+
+-- 20261202180100_create_digital_w9_tables.rb
+CREATE OR REPLACE FUNCTION prevent_w9_evidence_mutation() RETURNS trigger
+LANGUAGE plpgsql AS $$
+BEGIN
+  RAISE EXCEPTION 'W-9 evidence is append-only and must be retained' USING ERRCODE = 'check_violation';
+END;
+$$;
+
+DROP TRIGGER IF EXISTS w9_ceremony_versions_append_only ON w9_ceremony_versions;
+CREATE TRIGGER w9_ceremony_versions_append_only BEFORE UPDATE OR DELETE ON w9_ceremony_versions
+  FOR EACH ROW EXECUTE FUNCTION prevent_w9_evidence_mutation();
+
+DROP TRIGGER IF EXISTS w9_ceremony_versions_no_truncate ON w9_ceremony_versions;
+CREATE TRIGGER w9_ceremony_versions_no_truncate BEFORE TRUNCATE ON w9_ceremony_versions
+  FOR EACH STATEMENT EXECUTE FUNCTION prevent_w9_evidence_mutation();
+
+DROP TRIGGER IF EXISTS employee_w9_submissions_append_only ON employee_w9_submissions;
+CREATE TRIGGER employee_w9_submissions_append_only BEFORE UPDATE OR DELETE ON employee_w9_submissions
+  FOR EACH ROW EXECUTE FUNCTION prevent_w9_evidence_mutation();
+
+DROP TRIGGER IF EXISTS employee_w9_submissions_no_truncate ON employee_w9_submissions;
+CREATE TRIGGER employee_w9_submissions_no_truncate BEFORE TRUNCATE ON employee_w9_submissions
+  FOR EACH STATEMENT EXECUTE FUNCTION prevent_w9_evidence_mutation();

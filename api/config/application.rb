@@ -38,6 +38,8 @@ module Api
     # not contain `.rb` files, or that should not be reloaded or eager loaded.
     # Common ones are `templates`, `generators`, or `middleware`, for example.
     config.autoload_lib(ignore: %w[assets tasks])
+    require_relative "../lib/w9_request_privacy"
+    config.middleware.insert_before Rails::Rack::Logger, W9RequestPrivacy
 
     # Configuration for the application, engines, and railties goes here.
     #

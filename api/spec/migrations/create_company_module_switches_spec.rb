@@ -10,6 +10,8 @@ require Rails.root.join("db/migrate/20261202120000_add_w4_digital_module_switch_
 require Rails.root.join("db/migrate/20261202140000_add_signed_form_uploads_module_switch_key")
 require Rails.root.join("db/migrate/20261202140100_create_employee_signed_form_uploads")
 require Rails.root.join("db/migrate/20261202160000_add_corrects_election_to_employee_w4_elections")
+require Rails.root.join("db/migrate/20261202180000_add_w9_digital_module_switch_key")
+require Rails.root.join("db/migrate/20261202180100_create_digital_w9_tables")
 
 RSpec.describe CreateCompanyModuleSwitches do
   [ false, true ].each do |enforced|
@@ -30,6 +32,10 @@ RSpec.describe CreateCompanyModuleSwitches do
         switches = described_class.new
         # The corrects_election_id foreign key relies on the same-worker index the uploads migration owns.
         corrects = AddCorrectsElectionToEmployeeW4Elections.new
+        w9_tables = CreateDigitalW9Tables.new
+        w9_digital_key = AddW9DigitalModuleSwitchKey.new
+        w9_tables.suppress_messages { w9_tables.down }
+        w9_digital_key.suppress_messages { w9_digital_key.down }
         corrects.suppress_messages { corrects.down }
         signed_uploads.suppress_messages { signed_uploads.down }
         signed_uploads_key.suppress_messages { signed_uploads_key.down }
@@ -50,6 +56,8 @@ RSpec.describe CreateCompanyModuleSwitches do
         signed_uploads_key.suppress_messages { signed_uploads_key.up }
         signed_uploads.suppress_messages { signed_uploads.up }
         corrects.suppress_messages { corrects.up }
+        w9_digital_key.suppress_messages { w9_digital_key.up }
+        w9_tables.suppress_messages { w9_tables.up }
 
         expect(DatabaseIntegrity.verify!(connection)).to be(true)
         expect(RlsDatabase.table_status(connection).find { |row| row.fetch("table") == "company_module_switches" })

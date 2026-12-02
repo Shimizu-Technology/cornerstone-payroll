@@ -70,6 +70,11 @@ module SignedFormUploadActions
 
     attrs = upload_params
     form_kind = attrs[:form_kind].to_s.strip.downcase
+    if form_kind == "w9"
+      path = "/#{controller_path.delete_suffix('/employee_signed_form_uploads')}/employees/#{@upload_employee.id}/w9/paper_upload"
+      return render json: { error: "Upload a paper W-9 through the contractor's W-9 section.", paper_upload_path: path },
+        status: :unprocessable_entity
+    end
     unless EmployeeSignedFormUpload::FORM_KINDS.include?(form_kind)
       return render json: { error: "Unsupported form kind", details: { form_kind: [ "Unsupported form kind" ] } }, status: :unprocessable_entity
     end
@@ -149,7 +154,7 @@ module SignedFormUploadActions
         employee_id: @upload_employee.id,
         sha256: upload.sha256,
         audience: client_audience? ? "client" : "staff",
-        purpose: upload.form_kind == "i9" ? "i9_verification" : "w4_review"
+        purpose: upload.form_kind == "i9" ? "i9_verification" : "#{upload.form_kind}_review"
       }
     )
     skip_default_audit_log!
@@ -211,6 +216,7 @@ module SignedFormUploadActions
   def visible_form_kinds
     kinds = []
     kinds << "w4" if form_switch_open?("w4")
+    kinds << "w9" if form_switch_open?("w9")
     kinds << "i9" if !client_audience? && form_switch_open?("i9") && i9_access_allowed?
     kinds
   end

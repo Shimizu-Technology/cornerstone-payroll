@@ -5,6 +5,7 @@ import { EmployeeContactCard } from '@/components/employees/EmployeeContactCard'
 import { EmployeeDocumentReadinessNotice } from '@/components/employees/EmployeeDocumentReadinessNotice';
 import { EmployeeDocumentsPanel } from '@/components/employees/EmployeeDocumentsPanel';
 import { EmployeeW4SummaryPanel } from '@/components/employees/EmployeeW4SummaryPanel';
+import { ContractorW9Section } from '@/components/employees/ContractorW9Section';
 import { useCallback, useEffect, useState } from 'react';
 import { Link, Navigate, useLocation, useParams, useSearchParams } from 'react-router';
 import { ArrowLeft, FileText, Pencil, UserRound } from 'lucide-react';
@@ -187,6 +188,19 @@ export function ClientEmployeeOverview() {
                 {openPayroll && <Detail label="Open payroll rate" value={`${openPayrollRateText(openPayroll, payRateUnit(employee))} · ${payrollDateRange(openPayroll)} payroll`} />}
               </CardContent>
             </Card>
+            {activeCompany?.w9_digital_enabled === true && employee.employment_type === 'contractor' && (
+              <Card>
+                <CardContent className="pt-6">
+                  <ContractorW9Section
+                    companyId={companyId}
+                    employeeId={employeeId}
+                    audience="client"
+                    readOnly={viewOnly}
+                    defaultEmail={employee.email}
+                  />
+                </CardContent>
+              </Card>
+            )}
             {activeCompany?.w4_summary_enabled === true && employee.employment_type !== 'contractor' && (
               <EmployeeW4SummaryPanel
                 key={`w4-summary:${companyId}:${employeeId}`}

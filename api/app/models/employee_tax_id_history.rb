@@ -2,7 +2,7 @@
 
 class EmployeeTaxIdHistory < ApplicationRecord
   self.table_name = "employee_tax_id_history"
-  self.filter_attributes += [ :tin_encrypted, :tin_fingerprint ]
+  self.filter_attributes += [ :tin_encrypted, :tin_fingerprint, :w9_tin_key ]
 
   belongs_to :company
   belongs_to :employee
@@ -73,6 +73,84 @@ class EmployeeTaxIdHistory < ApplicationRecord
     end
   end
 
+  # W-9 signatures share one protected version for the same worker, TIN type
+  # and fingerprint key version. No plaintext read is needed during capture.
+  def self.capture_w9_version!(employee, built)
+    return if built.formatted_tin.nil?
+
+    payload = built.payload
+    version = payload.fetch("tin_fingerprint_key_version")
+    fingerprint = payload.fetch("tin_fingerprint")
+    key = [ built.tin_type, version, fingerprint ].join(":")
+    Rails.logger.silence do
+      with_access("w9_capture") do
+        insert_all!([ {
+          company_id: employee.company_id, employee_id: employee.id, tin_type: built.tin_type,
+          tin_fingerprint: fingerprint, tin_fingerprint_key_version: version, tin_encrypted: built.formatted_tin,
+          recorded_at: Time.current, w9_tin_key: key
+        } ], returning: false)
+      end
+    rescue ActiveRecord::RecordNotUnique => error
+      raise unless error.cause.respond_to?(:result) &&
+        error.cause.result.error_field(PG::Result::PG_DIAG_CONSTRAINT_NAME) == "idx_w9_tin_version"
+    end
+    key
+  end
+
+  def self.with_audited_w9_agency_tin(review, actor:)
+    company = review.company
+    unless Current.view_as_grant.nil? && actor&.payroll_access_allowed? && actor.can_access_company?(company.id) &&
+        StaffRolePolicy.allowed?(actor, :manage_client_configuration, company: company)
+      raise W9EvidenceCopy::AccessDenied, "Client configuration access required"
+    end
+    raise ModuleSwitch::Off, "This module is off" unless ModuleSwitch.on?(company, W9Digital::KEY)
+
+    submission = review.submission
+    raise W9EvidenceCopy::Unavailable, "Use the employer's signed paper original." if submission.paper_upload?
+
+    transaction do
+      audit_w9_read!(review, actor, "agency_copy")
+      yield read_w9_tin(submission, purpose: "w9_agency_copy", unavailable: W9EvidenceCopy::Unavailable)
+    end
+  end
+
+  def self.with_audited_w9_apply_tin(review, actor:)
+    raise W9ReviewDecision::AccessDenied, "Client configuration access required" unless review.reviewable_by?(actor)
+    raise ModuleSwitch::Off, "This module is off" unless ModuleSwitch.on?(review.company, W9Digital::KEY)
+
+    transaction do
+      audit_w9_read!(review, actor, "apply_tin_read")
+      yield read_w9_tin(review.submission, purpose: "w9_apply", unavailable: W9ReviewDecision::Invalid)
+    end
+  end
+
+  def self.audit_w9_read!(review, actor, action)
+    AuditLog.record!(user: actor, company_id: review.company_id, organization_id: review.company.organization_id,
+      action: "employee_w9##{action}", record_type: "EmployeeW9Submission", record_id: review.employee_w9_submission_id,
+      event_category: "compliance", metadata: { employee_id: review.employee_id, review_request_id: review.id })
+  end
+  private_class_method :audit_w9_read!
+
+  def self.read_w9_tin(submission, purpose:, unavailable:)
+    return if submission.applied_for?
+
+    Rails.logger.silence do
+      with_access(purpose) do
+        value = where(company_id: submission.company_id, employee_id: submission.employee_id,
+          w9_tin_key: submission.w9_tin_key).pick(:tin_encrypted) if submission.w9_tin_key.present?
+        if W9TinFingerprint.matches?(value, fingerprint: submission.tin_fingerprint, version: submission.tin_fingerprint_key_version) &&
+            W9TinFingerprint.digits(value)&.last(4) == submission.tin_last4
+          value
+        else
+          raise unavailable, "The original taxpayer ID could not be verified against the signed W-9."
+        end
+      end
+    end
+  rescue KeyError, ActiveRecord::Encryption::Errors::Base
+    raise unavailable, "The original taxpayer ID could not be verified against the signed W-9."
+  end
+  private_class_method :read_w9_tin
+
   def self.ssn_for_agency_copy(signature)
     version = signature.ssn_fingerprint_key_version
     fingerprint = signature.ssn_fingerprint
@@ -81,9 +159,10 @@ class EmployeeTaxIdHistory < ApplicationRecord
 
     Rails.logger.silence do
       with_access("agency_copy") do
-        where(company_id: signature.company_id, employee_id: signature.employee_id, tin_type: "ssn",
+        history = where(company_id: signature.company_id, employee_id: signature.employee_id, tin_type: "ssn",
           tin_fingerprint: fingerprint, tin_fingerprint_key_version: version)
-          .order(recorded_at: :desc).pluck(:tin_encrypted).find do |value|
+        history = history.where(w9_tin_key: nil) if column_names.include?("w9_tin_key")
+        history.order(recorded_at: :desc).pluck(:tin_encrypted).find do |value|
             W4SsnFingerprint.matches?(value, fingerprint: fingerprint, version: version)
           end
       end

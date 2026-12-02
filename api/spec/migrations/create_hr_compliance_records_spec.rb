@@ -4,6 +4,7 @@ require "rails_helper"
 require Rails.root.join("db/migrate/20261130142000_create_hr_compliance_records")
 require Rails.root.join("db/migrate/20261202140100_create_employee_signed_form_uploads")
 require Rails.root.join("db/migrate/20261202160000_add_corrects_election_to_employee_w4_elections")
+require Rails.root.join("db/migrate/20261202180100_create_digital_w9_tables")
 
 RSpec.describe CreateHrComplianceRecords do
   [ false, true ].each do |enforced|
@@ -14,9 +15,11 @@ RSpec.describe CreateHrComplianceRecords do
           connection.execute("ALTER TABLE employee_hr_tasks FORCE ROW LEVEL SECURITY")
         end
 
+        w9_tables = CreateDigitalW9Tables.new
         signed_uploads = CreateEmployeeSignedFormUploads.new
-        # The corrects_election_id foreign key relies on the same-worker index the uploads migration owns.
+        # The corrects_election_id and W-9 foreign keys rely on employee_signed_form_uploads and its indexes.
         corrects = AddCorrectsElectionToEmployeeW4Elections.new
+        w9_tables.suppress_messages { w9_tables.down }
         corrects.suppress_messages { corrects.down }
         signed_uploads.suppress_messages { signed_uploads.down }
         migration = described_class.new
@@ -30,6 +33,7 @@ RSpec.describe CreateHrComplianceRecords do
         migration.suppress_messages { migration.up }
         signed_uploads.suppress_messages { signed_uploads.up }
         corrects.suppress_messages { corrects.up }
+        w9_tables.suppress_messages { w9_tables.up }
 
         expect(DatabaseIntegrity.verify!(connection)).to be(true)
         statuses = RlsDatabase.table_status(connection).index_by { |row| row.fetch("table") }

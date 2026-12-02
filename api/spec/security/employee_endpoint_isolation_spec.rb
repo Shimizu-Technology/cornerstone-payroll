@@ -87,6 +87,12 @@ RSpec.describe "Employee endpoint isolation matrix", type: :request do
       { kind: :link, access: :read, feature: :tax_forms },
     [ "GET",    "/api/v1/employee/w4_uploads/:id/download" ] =>
       { kind: :link, access: :read, feature: :tax_forms, resource: :w4_upload },
+    [ "GET",    "/api/v1/employee/w9" ] =>
+      { kind: :link, access: :read, feature: :tax_forms, contractor_only: true },
+    [ "POST",   "/api/v1/employee/w9/preview" ] =>
+      { kind: :link, access: :write, feature: :tax_forms, contractor_only: true },
+    [ "POST",   "/api/v1/employee/w9/sign" ] =>
+      { kind: :link, access: :write, feature: :tax_forms, contractor_only: true },
     [ "GET",    "/api/v1/employee/links" ] =>
       { kind: :account, access: :read, feature: :portal },
     [ "POST",   "/api/v1/employee/links/claim" ] =>
@@ -174,6 +180,35 @@ RSpec.describe "Employee endpoint isolation matrix", type: :request do
     EmployeeAccountLink.create!(user: worker_a, company: bravo, employee: emp_bravo, status: "active", activated_at: 2.days.ago)
   end
 
+  let(:contractor_a) do
+    create(:employee, company: alpha, employment_type: "contractor", contractor_type: "individual",
+      first_name: "Jordan", last_name: "Reyes", email: "jordan.contractor@example.net",
+      date_of_birth: Date.new(1992, 6, 30), address_line1: "100 Main St", city: "Tamuning", state: "GU", zip: "96913")
+  end
+  let(:contractor_b) do
+    create(:employee, company: alpha, employment_type: "contractor", contractor_type: "individual",
+      first_name: "Casey", last_name: "Cruz", email: "casey.contractor@example.net",
+      date_of_birth: Date.new(1991, 3, 15), address_line1: "200 Oak Ave", city: "Hagatna", state: "GU", zip: "96910")
+  end
+  let(:contractor_bravo) do
+    create(:employee, company: bravo, employment_type: "contractor", contractor_type: "individual",
+      first_name: "Jordan", last_name: "Reyes", email: "jordan.bravo.contractor@example.net",
+      date_of_birth: Date.new(1992, 6, 30), address_line1: "300 Palm Dr", city: "Dededo", state: "GU", zip: "96929")
+  end
+  let(:contractor_user_a) do
+    create(:user, company: alpha, organization: organization, role: :portal_employee, clerk_id: "user_iso_contractor_a",
+      name: "Jordan Reyes", email: "jordan.contractor.user@example.net")
+  end
+  let(:contractor_link_a) do
+    EmployeeAccountLink.create!(user: contractor_user_a, company: alpha, employee: contractor_a, status: "active", activated_at: 2.days.ago)
+  end
+  let(:contractor_link_b) do
+    EmployeeAccountLink.create!(user: worker_b, company: alpha, employee: contractor_b, status: "active", activated_at: 2.days.ago)
+  end
+  let(:contractor_link_bravo) do
+    EmployeeAccountLink.create!(user: contractor_user_a, company: bravo, employee: contractor_bravo, status: "active", activated_at: 2.days.ago)
+  end
+
   let(:stub_pdf_bytes) { "%PDF-1.4 isolation-stub" }
   let(:w2_pdf_bytes) { "%PDF-1.4 isolation-w2gu" }
   let(:w4_pdf_bytes) { "%PDF-1.4 isolation-w4-upload" }
@@ -195,6 +230,18 @@ RSpec.describe "Employee endpoint isolation matrix", type: :request do
   before do
     DeliveryDisclosures::DraftSeeds.seed!
     stub_w4_fingerprint_key!
+    allow(Rails.application.credentials).to receive(:[]).with(:W9_TIN_FINGERPRINT_KEY_V1).and_return("w9-isolation-test-hmac-key")
+    @w9_ceremony = W9CeremonyVersion.create!(
+      version: "2024-03-iso-approved",
+      form_revision: W9Digital::FORM_REVISION,
+      certification_text: W9FormEdition.current.certification_text,
+      program_notice: "Approved isolation test W-9 notice.",
+      status: "approved",
+      approved_at: 1.day.ago,
+      approval_reference: "COUNSEL-12c-ISO",
+      drt_confirmed_at: 1.day.ago,
+      drt_confirmation_reference: "DRT-W9-ISO"
+    )
     @alpha_profile = enable_all_employee_features!(alpha)
     @bravo_profile = enable_all_employee_features!(bravo)
     allow(R2StorageService).to receive(:new).and_return(storage)
@@ -204,6 +251,7 @@ RSpec.describe "Employee endpoint isolation matrix", type: :request do
     allow(storage).to receive(:download_with_limit) do |key, max_bytes:|
       key.start_with?("signed_forms", "w4/spec") ? w4_pdf_bytes : stub_pdf_bytes
     end
+    allow(storage).to receive(:upload_immutable_private).and_return(true)
     allow(PortalNotifications::Transport).to receive(:configured?).and_return(true)
     allow(PortalNotifications::Transport).to receive(:from_email).and_return("noreply@example.test")
     allow(PortalNotifications::Transport).to receive(:deliver).and_return("id" => "msg_iso_1")
@@ -222,7 +270,7 @@ RSpec.describe "Employee endpoint isolation matrix", type: :request do
     activate_employee_app!(company) if enabled
     if enabled && defaults.merge(features)["tax_forms"]
       TenantScope.as_system(reason: "Enable W-4 upload module switches for isolation fixture") do
-        %w[hr.w4_summary hr.w4_digital hr.signed_form_uploads].each do |switch_key|
+        %w[hr.w4_summary hr.w4_digital hr.w9_digital hr.signed_form_uploads].each do |switch_key|
           next if CompanyModuleSwitch.open.exists?(company_id: company.id, key: switch_key)
 
           CompanyModuleSwitch.create!(company: company, key: switch_key, turned_on_at: Time.current, turned_on_by: staff)
@@ -326,9 +374,40 @@ RSpec.describe "Employee endpoint isolation matrix", type: :request do
       { kind: "w2gu" }
     when "/api/v1/employee/delivery_consents/w2gu_access_proof/pdf"
       {}
+    when "/api/v1/employee/w9/preview"
+      { w9: w9_isolation_entries }
+    when "/api/v1/employee/w9/sign"
+      built = W9PayloadBuilder.new(w9_isolation_entries).call!
+      {
+        w9: w9_isolation_entries,
+        payload_sha256: built.payload_sha256,
+        typed_name: "Jordan Reyes",
+        ceremony_version_id: @w9_ceremony.id
+      }
     else
       {}
     end
+  end
+
+  def w9_isolation_entries
+    {
+      "line1_name" => "Jordan Reyes",
+      "line2_business_name" => "",
+      "line3a_tax_classification" => "individual_sole_proprietor",
+      "line3b_foreign_partners" => false,
+      "line5_address" => "100 Main St",
+      "line6_city" => "Tamuning",
+      "line6_state" => "GU",
+      "line6_zip" => "96913",
+      "tin_type" => "ssn",
+      "tin" => "899-43-1010",
+      "backup_withholding_item2_struck" => false,
+      "us_person_certified" => true
+    }
+  end
+
+  def route_link(route, default_link, contractor_link)
+    ENDPOINT_MANIFEST.fetch(route)[:contractor_only] ? contractor_link : default_link
   end
 
   def send_employee_request(template, path:, headers:, body: nil)
@@ -377,7 +456,8 @@ RSpec.describe "Employee endpoint isolation matrix", type: :request do
       delivery_preferences: DeliveryPreference.where(employee_id: employee.id).order(:id).map { |p| p.attributes.except("updated_at") },
       w4_drafts: EmployeeW4Draft.for_link(link).order(:id).map(&:attributes),
       w4_signatures: EmployeeW4Signature.where(employee_id: employee.id).order(:id).map(&:attributes),
-      changes_to_confirm: EmployeeContactChangeToConfirm.where(employee_id: employee.id).order(:id).map { |c| c.attributes.except("updated_at") }
+      changes_to_confirm: EmployeeContactChangeToConfirm.where(employee_id: employee.id).order(:id).map { |c| c.attributes.except("updated_at") },
+      w9_submissions: EmployeeW9Submission.where(employee_id: employee.id).order(:id).map { |s| s.attributes.except("updated_at") }
     }
   end
 
@@ -407,6 +487,8 @@ RSpec.describe "Employee endpoint isolation matrix", type: :request do
   it "reaches every link-scoped employee endpoint under valid real auth and RLS raise" do
     resources = seed_employee_resources(emp_a, link_a)
     headers = link_headers(link_a, azp: alpha_origin)
+    contractor_headers = link_headers(contractor_link_a, azp: alpha_origin)
+    w9_preview_token = nil
 
     link_routes.each do |route|
       # Keep an active pending address request for update/delete, and clear before create.
@@ -427,7 +509,18 @@ RSpec.describe "Employee endpoint isolation matrix", type: :request do
       end
 
       path = resolve_path(route, resources)
-      send_employee_request(route, path: path, headers: headers, body: payload_for(route))
+      if ENDPOINT_MANIFEST.fetch(route)[:contractor_only]
+        send_employee_request(route, path: path, headers: headers, body: payload_for(route))
+        expect_empty_not_found("non-contractor #{route.join(' ')}")
+      end
+
+      active_headers = ENDPOINT_MANIFEST.fetch(route)[:contractor_only] ? contractor_headers : headers
+      body = payload_for(route)
+      body[:preview_token] = w9_preview_token if route.last == "/api/v1/employee/w9/sign"
+      send_employee_request(route, path: path, headers: active_headers, body: body)
+      if route.last == "/api/v1/employee/w9/preview"
+        w9_preview_token = response.parsed_body.dig("data", "preview_token")
+      end
       if ENDPOINT_MANIFEST.fetch(route)[:signing_locked]
         expect(response).to have_http_status(:not_found)
         expect(response.parsed_body).to eq("code" => "w4_signing_unavailable")
@@ -455,18 +548,20 @@ RSpec.describe "Employee endpoint isolation matrix", type: :request do
     # (c) spoofed X-Company-Id header never exposes bravo data
     link_routes.each do |route|
       bravo_path = resolve_path(route, resources_bravo)
-      send_employee_request(route, path: bravo_path, headers: link_headers(link_bravo, azp: alpha_origin), body: payload_for(route))
+      bravo_link = route_link(route, link_bravo, contractor_link_bravo)
+      alpha_link = route_link(route, link_a, contractor_link_a)
+      send_employee_request(route, path: bravo_path, headers: link_headers(bravo_link, azp: alpha_origin), body: payload_for(route))
       expect_empty_not_found("cross-company subdomain #{route.join(' ')}")
 
       if ENDPOINT_MANIFEST.fetch(route)[:resource]
-        send_employee_request(route, path: bravo_path, headers: link_headers(link_a, azp: alpha_origin), body: payload_for(route))
+        send_employee_request(route, path: bravo_path, headers: link_headers(alpha_link, azp: alpha_origin), body: payload_for(route))
         expect_empty_not_found("cross-company resource #{route.join(' ')}")
       end
 
       if ENDPOINT_MANIFEST.fetch(route)[:access] == :read && !ENDPOINT_MANIFEST.fetch(route)[:resource]
         alpha_path = resolve_path(route, resources_a)
         send_employee_request(route, path: alpha_path,
-          headers: link_headers(link_a, azp: alpha_origin).merge("X-Company-Id" => bravo.id.to_s))
+          headers: link_headers(alpha_link, azp: alpha_origin).merge("X-Company-Id" => bravo.id.to_s))
         if ENDPOINT_MANIFEST.fetch(route)[:signing_locked]
           expect(response).to have_http_status(:not_found)
           expect(response.parsed_body).to eq("code" => "w4_signing_unavailable")
@@ -596,14 +691,15 @@ RSpec.describe "Employee endpoint isolation matrix", type: :request do
         expect_empty_not_found("cross-employee resource #{route.join(' ')}")
       elsif ENDPOINT_MANIFEST.fetch(route)[:access] == :read
         a_path = resolve_path(route, resources_a)
-        send_employee_request(route, path: a_path, headers: headers_a)
+        read_headers = ENDPOINT_MANIFEST.fetch(route)[:contractor_only] ? link_headers(contractor_link_a, azp: alpha_origin) : headers_a
+        send_employee_request(route, path: a_path, headers: read_headers)
         if ENDPOINT_MANIFEST.fetch(route)[:signing_locked]
           expect(response).to have_http_status(:not_found)
           expect(response.parsed_body).to eq("code" => "w4_signing_unavailable")
           next
         end
         expect(response).to have_http_status(:ok)
-        expect(response.body).not_to include("Casey", "casey.emp@example.net", "200 Oak Ave", "Emergency #{emp_b.id}")
+        expect(response.body).not_to include("Casey", "casey.emp@example.net", "casey.contractor@example.net", "200 Oak Ave", "Emergency #{emp_b.id}")
         if route.last == "/api/v1/employee/statements"
           expect(response.parsed_body.fetch("statements").pluck("id")).not_to include(resources_b[:statement].id.to_s)
         elsif route.last == "/api/v1/employee/tax_forms"
@@ -649,8 +745,10 @@ RSpec.describe "Employee endpoint isolation matrix", type: :request do
     seed_active_consent!(emp_b, link_b)
     EmployeeChangeRequest.where(employee_id: emp_a.id, status: :pending).delete_all
     headers_a = link_headers(link_a, azp: alpha_origin)
+    contractor_headers_a = link_headers(contractor_link_a, azp: alpha_origin)
     a_before = employee_write_snapshot(emp_a, link_a)
     b_before = employee_write_snapshot(emp_b, link_b)
+    contractor_b_before = employee_write_snapshot(contractor_b, contractor_link_b)
     consent_audits = ->(link, event) { AuditLog.where(action: "employee_delivery_consents##{event}", record_id: link.id) }
     delivered_emails = []
     allow(PortalNotifications::Transport).to receive(:deliver) do |payload, **|
@@ -660,6 +758,7 @@ RSpec.describe "Employee endpoint isolation matrix", type: :request do
     issued_email_verification = {}
 
     # Ordered: email code is issued before it is confirmed; consent is given before it is withdrawn.
+    w9_preview_token = nil
     effects = {
       [ "PATCH", "/api/v1/employee/profile/phone" ] => lambda {
         expect(emp_a.reload.phone).not_to eq(a_before[:employee]["phone"])
@@ -699,6 +798,15 @@ RSpec.describe "Employee endpoint isolation matrix", type: :request do
       },
       [ "POST", "/api/v1/employee/delivery_consents/withdraw" ] => lambda {
         expect(DeliveryConsent.where(employee_id: emp_a.id, kind: "pay_statements").sole.withdrawn_at).to be_present
+      },
+      [ "POST", "/api/v1/employee/w9/preview" ] => lambda {
+        expect(response.parsed_body.dig("data", "payload_sha256")).to be_present
+        w9_preview_token = response.parsed_body.dig("data", "preview_token")
+        expect(EmployeeW9Submission.where(employee_id: contractor_b.id)).to be_empty
+      },
+      [ "POST", "/api/v1/employee/w9/sign" ] => lambda {
+        expect(EmployeeW9Submission.where(employee_id: contractor_a.id).count).to eq(1)
+        expect(EmployeeW9Submission.where(employee_id: contractor_b.id)).to be_empty
       }
     }
     locked_writes = link_routes.select { |route| ENDPOINT_MANIFEST.fetch(route).values_at(:access, :signing_locked) == [ :write, true ] }
@@ -714,12 +822,18 @@ RSpec.describe "Employee endpoint isolation matrix", type: :request do
 
     effects.each do |route, expect_effect_on_a|
       # None of these routes takes a target selector; the body names B anyway.
+      contractor_route = ENDPOINT_MANIFEST.fetch(route)[:contractor_only]
       base_payload = route.last == "/api/v1/employee/profile/email/confirm" ? issued_email_verification : payload_for(route)
-      body = base_payload.merge(employee_id: emp_b.id, employee_account_link_id: link_b.id)
-      send_employee_request(route, path: route.last, headers: headers_a, body: body)
+      base_payload[:preview_token] = w9_preview_token if route.last == "/api/v1/employee/w9/sign"
+      spoofed_emp = contractor_route ? contractor_b : emp_b
+      spoofed_link = contractor_route ? contractor_link_b : link_b
+      body = base_payload.merge(employee_id: spoofed_emp.id, employee_account_link_id: spoofed_link.id)
+      send_employee_request(route, path: route.last, headers: contractor_route ? contractor_headers_a : headers_a, body: body)
       expect([ 200, 201, 202 ]).to include(response.status), "#{route.join(' ')} returned #{response.status} (#{response.body})"
       expect_effect_on_a.call
       expect(employee_write_snapshot(emp_b, link_b)).to eq(b_before), "#{route.join(' ')} with A's link changed Employee B"
+      expect(employee_write_snapshot(contractor_b, contractor_link_b)).to eq(contractor_b_before),
+        "#{route.join(' ')} with A's link changed Contractor B"
     end
   end
 
@@ -732,8 +846,9 @@ RSpec.describe "Employee endpoint isolation matrix", type: :request do
     link_routes.each do |route|
       # Worker A presenting Worker B's link header -> 404.
       b_path = resolve_path(route, resources_b)
+      other_link = route_link(route, link_b, contractor_link_b)
       send_employee_request(route, path: b_path,
-        headers: link_headers(link_b, subject: worker_a.clerk_id, azp: alpha_origin), body: payload_for(route))
+        headers: link_headers(other_link, subject: worker_a.clerk_id, azp: alpha_origin), body: payload_for(route))
       expect_empty_not_found("cross-link other user #{route.join(' ')}")
 
       # Worker A presenting own alpha link header with own bravo link's resource ID -> 404.
@@ -792,14 +907,17 @@ RSpec.describe "Employee endpoint isolation matrix", type: :request do
       # Consent given while active, so the former-window withdrawal has a real record to withdraw.
       prior_consent = seed_active_consent!(emp_a, link_a)
       link_a.update!(status: "former", former_at: Time.current, former_access_until: cutoff, former_profile_access_until: cutoff)
+      contractor_link_a.update!(status: "former", former_at: Time.current, former_access_until: cutoff, former_profile_access_until: cutoff)
       headers = link_headers(link_a, azp: alpha_origin)
+      contractor_headers = link_headers(contractor_link_a, azp: alpha_origin)
 
       # Phase A: Open former window -> reads allowed (within window), writes refused (404),
       # except one-tap delivery consent withdrawal (allowed per §8a).
       link_routes.each do |route|
         meta = ENDPOINT_MANIFEST.fetch(route)
         path = resolve_path(route, resources_before)
-        send_employee_request(route, path: path, headers: headers, body: payload_for(route))
+        active_headers = meta[:contractor_only] ? contractor_headers : headers
+        send_employee_request(route, path: path, headers: active_headers, body: payload_for(route))
         if (meta[:access] == :read && !meta[:signing_locked]) || meta[:former_writable]
           expect(response).to have_http_status(:ok), "Open former #{route.join(' ')} returned #{response.status}: #{response.body}"
         else
@@ -831,9 +949,11 @@ RSpec.describe "Employee endpoint isolation matrix", type: :request do
       # Phase C: Past former_access_until -> EVERY link-scoped endpoint (including withdraw) is 404,
       # and GET /links excludes it.
       link_a.update!(former_access_until: 1.minute.ago)
+      contractor_link_a.update!(former_access_until: 1.minute.ago)
       link_routes.each do |route|
         path = resolve_path(route, resources_before)
-        send_employee_request(route, path: path, headers: headers, body: payload_for(route))
+        active_headers = ENDPOINT_MANIFEST.fetch(route)[:contractor_only] ? contractor_headers : headers
+        send_employee_request(route, path: path, headers: active_headers, body: payload_for(route))
         expect_empty_not_found("expired former #{route.join(' ')}")
       end
 
@@ -865,11 +985,14 @@ RSpec.describe "Employee endpoint isolation matrix", type: :request do
     require_all_non_link_routes_exercised!(:revoked) do
     resources_a = seed_employee_resources(emp_a, link_a)
     link_a.update!(status: "revoked", revoked_at: Time.current, revoked_reason: "Lost device")
+    contractor_link_a.update!(status: "revoked", revoked_at: Time.current, revoked_reason: "Lost device")
     headers = link_headers(link_a, azp: alpha_origin)
+    contractor_headers = link_headers(contractor_link_a, azp: alpha_origin)
 
     link_routes.each do |route|
       path = resolve_path(route, resources_a)
-      send_employee_request(route, path: path, headers: headers, body: payload_for(route))
+      active_headers = ENDPOINT_MANIFEST.fetch(route)[:contractor_only] ? contractor_headers : headers
+      send_employee_request(route, path: path, headers: active_headers, body: payload_for(route))
       expect_empty_not_found("revoked #{route.join(' ')}")
     end
 
@@ -900,11 +1023,14 @@ RSpec.describe "Employee endpoint isolation matrix", type: :request do
     require_all_non_link_routes_exercised!(:locked) do
     resources_a = seed_employee_resources(emp_a, link_a)
     link_a.update!(failed_activation_attempts: 5, activation_locked_at: Time.current, activation_locked_until: 24.hours.from_now)
+    contractor_link_a.update!(failed_activation_attempts: 5, activation_locked_at: Time.current, activation_locked_until: 24.hours.from_now)
     headers = link_headers(link_a, azp: alpha_origin)
+    contractor_headers = link_headers(contractor_link_a, azp: alpha_origin)
 
     link_routes.each do |route|
       path = resolve_path(route, resources_a)
-      send_employee_request(route, path: path, headers: headers, body: payload_for(route))
+      active_headers = ENDPOINT_MANIFEST.fetch(route)[:contractor_only] ? contractor_headers : headers
+      send_employee_request(route, path: path, headers: active_headers, body: payload_for(route))
       expect_empty_not_found("locked #{route.join(' ')}")
     end
 
@@ -987,6 +1113,7 @@ RSpec.describe "Employee endpoint isolation matrix", type: :request do
     require_all_non_link_routes_exercised!(:feature_off) do
     resources_a = seed_employee_resources(emp_a, link_a)
     headers = link_headers(link_a, azp: alpha_origin)
+    contractor_headers = link_headers(contractor_link_a, azp: alpha_origin)
 
     # First: portal on, individual sub-features off -> every gated endpoint returns empty 404.
     @alpha_profile.update!(options: {
@@ -1002,7 +1129,8 @@ RSpec.describe "Employee endpoint isolation matrix", type: :request do
       next if meta[:feature] == :portal
 
       path = resolve_path(route, resources_a)
-      send_employee_request(route, path: path, headers: headers, body: payload_for(route))
+      active_headers = meta[:contractor_only] ? contractor_headers : headers
+      send_employee_request(route, path: path, headers: active_headers, body: payload_for(route))
       expect_empty_not_found("sub-feature off #{route.join(' ')}")
     end
 
@@ -1015,7 +1143,8 @@ RSpec.describe "Employee endpoint isolation matrix", type: :request do
 
     link_routes.each do |route|
       path = resolve_path(route, resources_a)
-      send_employee_request(route, path: path, headers: headers, body: payload_for(route))
+      active_headers = ENDPOINT_MANIFEST.fetch(route)[:contractor_only] ? contractor_headers : headers
+      send_employee_request(route, path: path, headers: active_headers, body: payload_for(route))
       expect_empty_not_found("portal off #{route.join(' ')}")
     end
 
@@ -1144,18 +1273,28 @@ RSpec.describe "Employee endpoint isolation matrix", type: :request do
     grant_token = response.parsed_body.fetch("token")
     grant = ViewAsGrant.last
 
+    post "/api/v1/auth/view_as",
+      params: { target_type: "employee", target_id: contractor_a.id, reason: "Verify contractor W-9 isolation matrix" }, as: :json,
+      headers: bearer(staff.clerk_id, fva: [ 0, 0 ], two_factor_enabled: true).merge("X-Company-Id" => alpha.id.to_s)
+    expect(response).to have_http_status(:created)
+    contractor_grant_token = response.parsed_body.fetch("token")
+    contractor_grant = ViewAsGrant.last
+
     view_headers = bearer(staff.clerk_id, azp: alpha_origin, fva: [ 0, 0 ], two_factor_enabled: true)
       .merge(ViewAsGrant::HEADER => grant_token)
+    contractor_view_headers = bearer(staff.clerk_id, azp: alpha_origin, fva: [ 0, 0 ], two_factor_enabled: true)
+      .merge(ViewAsGrant::HEADER => contractor_grant_token)
     a_before = employee_write_snapshot(emp_a, link_a)
     b_before = employee_write_snapshot(emp_b, link_b)
 
     self.class.mounted_employee_routes.each do |route|
       meta = ENDPOINT_MANIFEST.fetch(route)
       path = resolve_path(route, resources_a)
+      active_view_headers = meta[:contractor_only] ? contractor_view_headers : view_headers
 
       if meta[:access] == :write
         expect do
-          send_employee_request(route, path: path, headers: view_headers, body: payload_for(route))
+          send_employee_request(route, path: path, headers: active_view_headers, body: payload_for(route))
         end.not_to have_enqueued_job
         expect(response).to have_http_status(:forbidden),
           "view-only write #{route.join(' ')} returned #{response.status}: #{response.body}"
@@ -1169,7 +1308,8 @@ RSpec.describe "Employee endpoint isolation matrix", type: :request do
           "view-only account route #{route.join(' ')} returned #{response.status}"
       else
         # Read endpoint allowed for target employee, and cannot read another employee's resource.
-        send_employee_request(route, path: path, headers: view_headers.merge("X-Employee-Link-Id" => link_b.id.to_s))
+        spoofed_other_link = meta[:contractor_only] ? contractor_link_b : link_b
+        send_employee_request(route, path: path, headers: active_view_headers.merge("X-Employee-Link-Id" => spoofed_other_link.id.to_s))
         expect(response).to have_http_status(:ok),
           "view-only read #{route.join(' ')} returned #{response.status}: #{response.body}"
         expect(response.body).not_to include("Casey", "casey.emp@example.net", "200 Oak Ave")
@@ -1184,7 +1324,7 @@ RSpec.describe "Employee endpoint isolation matrix", type: :request do
 
         if meta[:resource]
           b_path = resolve_path(route, resources_b)
-          send_employee_request(route, path: b_path, headers: view_headers)
+          send_employee_request(route, path: b_path, headers: active_view_headers)
           expect(response).to have_http_status(:not_found),
             "view-only cross-employee #{route.join(' ')} returned #{response.status}"
         end
@@ -1195,7 +1335,7 @@ RSpec.describe "Employee endpoint isolation matrix", type: :request do
     expect(active_consent.reload.withdrawn_at).to be_nil
     expect(PortalNotificationEvent.count).to eq(0)
     expect(AuditLog.where(user_id: worker_a.id)).to be_empty
-    expect(AuditLog.where(view_as_grant_id: grant.id).distinct.pluck(:user_id, :real_user_id)).to eq([ [ staff.id, staff.id ] ])
+    expect(AuditLog.where(view_as_grant_id: [ grant.id, contractor_grant.id ]).distinct.pluck(:user_id, :real_user_id)).to eq([ [ staff.id, staff.id ] ])
     end
   end
 end

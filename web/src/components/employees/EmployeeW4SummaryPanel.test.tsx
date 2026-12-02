@@ -591,6 +591,6 @@ describe('EmployeeW4SummaryPanel', () => {
     );
 
     expect(await screen.findByRole('region', { name: /Uploaded signed paper W-4 copies/i })).toBeTruthy();
-    expect(mocks.listSignedUploads).toHaveBeenCalledTimes(1);
+    await waitFor(() => expect(mocks.listSignedUploads).toHaveBeenCalledTimes(1));
   });
 });

@@ -115,6 +115,9 @@ class Employee < ApplicationRecord
   has_many :employee_ytd_totals, dependent: :destroy
   has_many :employee_loans, dependent: :destroy
   has_many :employee_w4_elections, dependent: :restrict_with_error
+  has_many :employee_w9_invites, dependent: :restrict_with_error
+  has_many :employee_w9_submissions, dependent: :restrict_with_error
+  has_many :employee_w9_review_requests, dependent: :restrict_with_error
   has_many :signed_form_uploads, class_name: "EmployeeSignedFormUpload", dependent: :restrict_with_error
   has_many :employee_retirement_elections, dependent: :restrict_with_error
   has_many :employee_retirement_year_inputs, dependent: :restrict_with_error
