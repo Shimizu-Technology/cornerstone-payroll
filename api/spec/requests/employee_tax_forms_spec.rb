@@ -480,20 +480,22 @@ RSpec.describe "Employee tax forms", type: :request do
     it "keep profile reads to their original cutoff while the copy stays open" do
       enable_tax_forms!(company, profile_requests: true)
       final!
-      cutoff = Time.zone.parse("2027-03-01T13:59:59Z")
+      # Dates follow the run date so the example holds whenever it runs (the nightly
+      # time-shift run caught a fixed Mar 1, 2027 cutoff that the clock had passed).
+      cutoff = 30.days.from_now.change(usec: 0)
       # Made former before the original cutoff was recorded separately.
       link.update!(status: "former", former_at: Time.current, former_access_until: cutoff)
       post_copies!
       expect(link.reload.former_access_until).to be_within(1.second).of(EmployeeDocuments::TaxFormRetention.available_through(2026))
       expect(link.former_profile_access_until).to eq(cutoff)
 
-      travel_to(Time.zone.parse("2027-02-01T00:00:00Z")) do
+      travel_to(15.days.from_now) do
         get "/api/v1/employee/profile", headers: employee_headers
         expect(response).to have_http_status(:ok), response.body
         get "/api/v1/employee/context", headers: employee_headers
         expect(response.parsed_body["features"]).to include("profile_requests" => true, "tax_forms" => true)
       end
-      travel_to(Time.zone.parse("2027-04-01T00:00:00Z")) do
+      travel_to(cutoff + 30.days) do
         get "/api/v1/employee/profile", headers: employee_headers
         expect_empty_not_found
         get "/api/v1/employee/context", headers: employee_headers
