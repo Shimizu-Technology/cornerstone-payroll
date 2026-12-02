@@ -206,10 +206,10 @@ class QualityChangesClassificationTest(unittest.TestCase):
         web_dep_cases = (
             ["web/package.json"],
             ["web/package-lock.json"],
+            ["web/.npmrc"],
             ["web/scripts/audit-gate.mjs"],
             ["package.json"],
             ["package-lock.json"],
-            ["ops/staging-v2/package-lock.json"],
         )
         for paths in web_dep_cases:
             with self.subTest(web_paths=paths):
@@ -222,9 +222,9 @@ class QualityChangesClassificationTest(unittest.TestCase):
             ["api/Gemfile.lock"],
             ["api/.bundler-audit.yml"],
             ["api/config/bundler-audit.yml"],
+            ["api/bin/bundler-audit"],
             ["Gemfile"],
             ["Gemfile.lock"],
-            ["ops/local-prod/Gemfile.lock"],
         )
         for paths in api_dep_cases:
             with self.subTest(api_paths=paths):
@@ -237,6 +237,8 @@ class QualityChangesClassificationTest(unittest.TestCase):
             ["web/src/components/PayRunTable.tsx", "docs/README.md"],
             ["api/app/models/user.rb"],
             [".github/workflows/quality.yml"],
+            ["ops/staging-v2/package-lock.json"],
+            ["ops/local-prod/Gemfile.lock"],
         )
         for paths in non_dep_cases:
             with self.subTest(non_dep_paths=paths):
@@ -447,6 +449,7 @@ class QualityChangesEventRoutingTest(unittest.TestCase):
                 repo_dir=checkout,
                 merge_group_base_sha=base_sha,
                 merge_group_head_sha=head_sha,
+                diff_base_fetch_outcome="success",
             )
             self.assertEqual(
                 (
@@ -459,6 +462,22 @@ class QualityChangesEventRoutingTest(unittest.TestCase):
                 ),
                 (True, True, True, False, False, "merge-group"),
             )
+
+            # A failed/skipped/missing fetch outcome must fail closed even when
+            # the base commit already exists locally in the repository.
+            for outcome in ("failure", "skipped", "cancelled", "", None):
+                with self.subTest(fetch_outcome=outcome):
+                    failed_fetch = quality_changes.decide(
+                        event_name="merge_group",
+                        ref="refs/heads/gh-readonly-queue/main/pr-2-abc",
+                        repo_dir=checkout,
+                        merge_group_base_sha=base_sha,
+                        merge_group_head_sha=head_sha,
+                        diff_base_fetch_outcome=outcome,
+                    )
+                    self.assertTrue(failed_fetch["web_deps_changed"])
+                    self.assertTrue(failed_fetch["api_deps_changed"])
+                    self.assertEqual(failed_fetch["reason"], "merge-group")
 
         with tempfile.TemporaryDirectory() as tmp:
             checkout, base_sha, head_sha = _build_merge_group_checkout(
@@ -474,6 +493,7 @@ class QualityChangesEventRoutingTest(unittest.TestCase):
                 repo_dir=checkout,
                 merge_group_base_sha=base_sha,
                 merge_group_head_sha=head_sha,
+                diff_base_fetch_outcome="success",
             )
             self.assertFalse(decision["web_deps_changed"])
             self.assertTrue(decision["api_deps_changed"])
@@ -491,10 +511,98 @@ class QualityChangesEventRoutingTest(unittest.TestCase):
                 repo_dir=checkout,
                 merge_group_base_sha=base_sha,
                 merge_group_head_sha=head_sha,
+                diff_base_fetch_outcome="success",
             )
             self.assertTrue(decision["web_deps_changed"])
             self.assertTrue(decision["api_deps_changed"])
             self.assertEqual(decision["reason"], "merge-group")
+
+    def test_push_to_staging_v2_gates_dependencies_and_fails_closed(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            checkout, before_sha, head_sha = _build_merge_group_checkout(
+                Path(tmp),
+                commits=[{"web/src/App.tsx": "export const a = 1;\n"}],
+            )
+            decision = quality_changes.decide(
+                event_name="push",
+                ref="refs/heads/staging-v2",
+                merge_queue_enabled="true",
+                repo_dir=checkout,
+                push_before_sha=before_sha,
+                push_head_sha=head_sha,
+                diff_base_fetch_outcome="success",
+            )
+            self.assertEqual(
+                (
+                    decision["backend"],
+                    decision["frontend"],
+                    decision["browser"],
+                    decision["web_deps_changed"],
+                    decision["api_deps_changed"],
+                    decision["reason"],
+                ),
+                (True, True, True, False, False, "push-full"),
+            )
+
+            # Failed fetch outcome fails closed even when before_sha is present locally.
+            failed_fetch = quality_changes.decide(
+                event_name="push",
+                ref="refs/heads/staging-v2",
+                merge_queue_enabled="true",
+                repo_dir=checkout,
+                push_before_sha=before_sha,
+                push_head_sha=head_sha,
+                diff_base_fetch_outcome="failure",
+            )
+            self.assertTrue(failed_fetch["web_deps_changed"])
+            self.assertTrue(failed_fetch["api_deps_changed"])
+
+            # All-zeros or missing `before` fails closed.
+            for bad_before in ("0" * 40, "", None):
+                with self.subTest(bad_before=bad_before):
+                    zero_decision = quality_changes.decide(
+                        event_name="push",
+                        ref="refs/heads/staging-v2",
+                        merge_queue_enabled="true",
+                        repo_dir=checkout,
+                        push_before_sha=bad_before,
+                        push_head_sha=head_sha,
+                        diff_base_fetch_outcome="success",
+                    )
+                    self.assertTrue(zero_decision["web_deps_changed"])
+                    self.assertTrue(zero_decision["api_deps_changed"])
+
+        with tempfile.TemporaryDirectory() as tmp:
+            checkout, before_sha, head_sha = _build_merge_group_checkout(
+                Path(tmp),
+                commits=[{"web/.npmrc": "audit=true\n"}],
+            )
+            decision = quality_changes.decide(
+                event_name="push",
+                ref="refs/heads/staging-v2",
+                repo_dir=checkout,
+                push_before_sha=before_sha,
+                push_head_sha=head_sha,
+                diff_base_fetch_outcome="success",
+            )
+            self.assertTrue(decision["web_deps_changed"])
+            self.assertFalse(decision["api_deps_changed"])
+
+        with tempfile.TemporaryDirectory() as tmp:
+            checkout, before_sha, head_sha = _build_merge_group_checkout(
+                Path(tmp),
+                commits=[{"api/config/bundler-audit.yml": "ignore: []\n"}],
+            )
+            decision = quality_changes.decide(
+                event_name="push",
+                ref="refs/heads/staging-v2",
+                repo_dir=checkout,
+                push_before_sha=before_sha,
+                push_head_sha=head_sha,
+                diff_base_fetch_outcome="success",
+            )
+            self.assertFalse(decision["web_deps_changed"])
+            self.assertTrue(decision["api_deps_changed"])
 
     def test_push_to_main_never_blocks_on_dependency_audits(self):
         for flag in ("", "false", "true"):
@@ -753,21 +861,50 @@ class QualityWorkflowInvariantsTest(unittest.TestCase):
         self.assertEqual(len(fast_path_scan_steps), 1)
         self.assertEqual(fast_path_scan_steps[0].get("if"), "needs.changes.outputs.backend == 'false'")
 
-        # Policy A: dependency audits are fail-closed gated on changes outputs.
+        # Policy A: dependency audits are fail-closed gated on changes outputs and
+        # still run if the `changes` job itself fails.
         self.assertIn("web_deps_changed", jobs["changes"]["outputs"])
         self.assertIn("api_deps_changed", jobs["changes"]["outputs"])
+        fetch_steps = [
+            step for step in jobs["changes"]["steps"]
+            if step.get("id") == "fetch_diff_base"
+        ]
+        self.assertEqual(len(fetch_steps), 1)
+        self.assertNotIn("base64", str(fetch_steps[0].get("run", "")))
+        self.assertNotIn("AUTHORIZATION", str(fetch_steps[0].get("run", "")))
+        self.assertNotIn("GH_TOKEN", fetch_steps[0].get("env", {}))
+        detect_step = next(step for step in jobs["changes"]["steps"] if step.get("id") == "detect")
+        self.assertEqual(
+            detect_step["env"].get("DIFF_BASE_FETCH_OUTCOME"),
+            "${{ steps.fetch_diff_base.outcome }}",
+        )
+        self.assertEqual(
+            detect_step["env"].get("PUSH_BEFORE_SHA"),
+            "${{ github.event.before }}",
+        )
+
+        self.assertIn("needs.changes.result != 'success'", str(jobs["frontend-gate"].get("if", "")))
+        self.assertIn("needs.changes.result != 'success'", str(jobs["backend-checks"].get("if", "")))
+
         web_audit_steps = [
             step for step in jobs["frontend-gate"]["steps"]
             if "npm run audit:gate" in str(step.get("run", ""))
         ]
         self.assertEqual(len(web_audit_steps), 1)
-        self.assertEqual(web_audit_steps[0].get("if"), "needs.changes.outputs.web_deps_changed != 'false'")
+        self.assertEqual(
+            web_audit_steps[0].get("if"),
+            "${{ needs.changes.result != 'success' || needs.changes.outputs.web_deps_changed != 'false' }}",
+        )
         api_audit_steps = [
             step for step in jobs["backend-checks"]["steps"]
             if "bundler-audit check" in str(step.get("run", ""))
         ]
         self.assertEqual(len(api_audit_steps), 1)
-        self.assertEqual(api_audit_steps[0].get("if"), "needs.changes.outputs.api_deps_changed != 'false'")
+        self.assertEqual(
+            api_audit_steps[0].get("if"),
+            "${{ needs.changes.result != 'success' || needs.changes.outputs.api_deps_changed != 'false' }}",
+        )
+        self.assertIn("--config config/bundler-audit.yml", str(api_audit_steps[0].get("run", "")))
 
     def test_frontend_aggregator_script_fail_closed_matrix(self):
         wf = self._load_workflow()

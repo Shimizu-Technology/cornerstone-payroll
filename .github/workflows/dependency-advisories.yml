@@ -47,8 +47,7 @@ jobs:
           mkdir -p tmp/dependency-advisories
           web_report="$GITHUB_WORKSPACE/tmp/dependency-advisories/web-audit.json"
           api_report="$GITHUB_WORKSPACE/tmp/dependency-advisories/api-audit.json"
-          web_failed=0
-          api_failed=0
+          rm -f "$web_report" "$api_report"
 
           echo "::group::Web dependency audit (npm audit gate)"
           set +e
@@ -56,27 +55,21 @@ jobs:
           web_rc=$?
           set -e
           echo "::endgroup::"
-          if [[ ! -s "$web_report" ]]; then
-            echo "::error::Web dependency audit failed to produce a JSON report (exit=$web_rc)."
-            web_failed=1
-          fi
+          echo "Web dependency audit exited with code $web_rc."
 
           echo "::group::Ruby dependency audit (bundler-audit)"
           set +e
-          (cd api && bundle exec bundler-audit check --update --format json --output "$api_report")
+          (cd api && bundle exec bundler-audit check --update --config config/bundler-audit.yml --format json --output "$api_report")
           api_rc=$?
           set -e
           echo "::endgroup::"
-          if [[ ! -s "$api_report" ]]; then
-            echo "::error::Ruby dependency audit failed to produce a JSON report (exit=$api_rc)."
-            api_failed=1
-          fi
+          echo "Ruby dependency audit exited with code $api_rc."
 
           {
             echo "web_report=$web_report"
+            echo "web_rc=$web_rc"
             echo "api_report=$api_report"
-            echo "web_failed=$web_failed"
-            echo "api_failed=$api_failed"
+            echo "api_rc=$api_rc"
           } >> "$GITHUB_OUTPUT"
       - name: Report advisories to GitHub issues
         shell: bash
@@ -85,23 +78,19 @@ jobs:
           GITHUB_REPOSITORY: ${{ github.repository }}
           DRY_RUN: ${{ inputs.dry_run && 'true' || 'false' }}
           WEB_REPORT: ${{ steps.run_audits.outputs.web_report }}
+          WEB_RC: ${{ steps.run_audits.outputs.web_rc }}
           API_REPORT: ${{ steps.run_audits.outputs.api_report }}
-          WEB_FAILED: ${{ steps.run_audits.outputs.web_failed }}
-          API_FAILED: ${{ steps.run_audits.outputs.api_failed }}
+          API_RC: ${{ steps.run_audits.outputs.api_rc }}
         run: |
           set -euo pipefail
-          args=(--repo "$GITHUB_REPOSITORY")
-          if [[ -s "$WEB_REPORT" ]]; then
-            args+=(--web-report "$WEB_REPORT")
-          fi
-          if [[ -s "$API_REPORT" ]]; then
-            args+=(--api-report "$API_REPORT")
-          fi
+          args=(
+            --repo "$GITHUB_REPOSITORY"
+            --web-report "$WEB_REPORT"
+            --web-exit-code "$WEB_RC"
+            --api-report "$API_REPORT"
+            --api-exit-code "$API_RC"
+          )
           if [[ "$DRY_RUN" == "true" ]]; then
             args+=(--dry-run)
           fi
           python3 .github/scripts/dependency_advisories.py "${args[@]}"
-          if [[ "$WEB_FAILED" != "0" || "$API_FAILED" != "0" ]]; then
-            echo "::error::One or more dependency audits failed to run cleanly (web_failed=$WEB_FAILED, api_failed=$API_FAILED)."
-            exit 1
-          fi

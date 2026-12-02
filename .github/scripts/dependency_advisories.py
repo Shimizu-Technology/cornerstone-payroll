@@ -4,11 +4,14 @@ from __future__ import annotations
 
 import argparse
 from dataclasses import asdict, dataclass
+import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
+from urllib.parse import quote, unquote, urlsplit, urlunsplit
 
 LABEL_NAME = "dependency-advisory"
 LABEL_DESCRIPTION = "Dependency security advisory detected by scheduled audit"
@@ -24,6 +27,39 @@ SEVERITY_RANK = {
     "info": 1,
     "unknown": 0,
 }
+
+_CONTROL_AND_WHITESPACE_RE = re.compile(r"[\x00-\x1f\x7f\t\r\n]+")
+_MENTION_RE = re.compile(r"@(?=[A-Za-z0-9_-])")
+_MD_ESCAPE_RE = re.compile(r"([\\`*_\[\]()!~|#{}])")
+_DEDUPE_MARKER_RE = re.compile(
+    r"^<!-- dependency-advisory: ecosystem=(?P<ecosystem>[a-z0-9_-]+) package=(?P<package>.+?) -->$"
+)
+_FINGERPRINT_MARKER_RE = re.compile(
+    r"^<!-- dependency-advisory-fingerprint: sha256=(?P<sha256>[0-9a-f]{64}) -->$"
+)
+
+
+def _sanitize_single_line(raw: object, default: str = "") -> str:
+    text = _CONTROL_AND_WHITESPACE_RE.sub(" ", str(raw if raw is not None else ""))
+    text = re.sub(r" {2,}", " ", text).strip()
+    return text or default
+
+
+def _neutralize_mentions(text: str) -> str:
+    return _MENTION_RE.sub("@\u200b", text)
+
+
+def _escape_markdown(raw: object, default: str = "") -> str:
+    text = _sanitize_single_line(raw, default)
+    text = text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+    text = _MD_ESCAPE_RE.sub(r"\\\1", text)
+    return _neutralize_mentions(text)
+
+
+def _marker_token(value: str) -> str:
+    cleaned = _sanitize_single_line(value, "unknown")
+    cleaned = cleaned.replace("<!--", "").replace("-->", "").strip()
+    return cleaned or "unknown"
 
 
 @dataclass(frozen=True)
@@ -47,11 +83,33 @@ class PackageAdvisoryGroup:
 
     @property
     def title(self) -> str:
-        return f"Dependency advisory: {self.package} ({self.severity})"
+        safe_pkg = _sanitize_single_line(self.package, "unknown")
+        safe_sev = _sanitize_single_line(self.severity, "unknown")
+        return f"Dependency advisory: {safe_pkg} ({safe_sev})"
 
     @property
     def marker(self) -> str:
-        return f"<!-- dependency-advisory: ecosystem={self.ecosystem} package={self.package} -->"
+        return (
+            f"<!-- dependency-advisory: ecosystem={_marker_token(self.ecosystem)} "
+            f"package={_marker_token(self.package)} -->"
+        )
+
+    @property
+    def fingerprint(self) -> str:
+        canonical = sorted(
+            (
+                _sanitize_single_line(f.advisory_id, "unknown"),
+                _normalize_severity(f.severity),
+                _sanitize_single_line(f.fixed_version, "None available"),
+            )
+            for f in self.findings
+        )
+        payload = json.dumps(canonical, separators=(",", ":"), ensure_ascii=True).encode("utf-8")
+        return hashlib.sha256(payload).hexdigest()
+
+    @property
+    def fingerprint_marker(self) -> str:
+        return f"<!-- dependency-advisory-fingerprint: sha256={self.fingerprint} -->"
 
 
 def _normalize_severity(raw: object) -> str:
@@ -64,18 +122,100 @@ def _clean_text(raw: object, default: str = "") -> str:
     return text or default
 
 
-def _code(text: str) -> str:
-    safe = text.replace("`", "'")
+def _code(raw: object, default: str = "unknown") -> str:
+    safe = _sanitize_single_line(raw, default).replace("`", "'")
     return f"`{safe}`"
 
 
+def _sanitize_https_url(raw: object) -> str | None:
+    text = str(raw if raw is not None else "").strip()
+    if not text or _CONTROL_AND_WHITESPACE_RE.search(text):
+        return None
+    try:
+        parsed = urlsplit(text)
+    except ValueError:
+        return None
+    if parsed.scheme.lower() != "https":
+        return None
+    if not parsed.hostname or parsed.username is not None or parsed.password is not None:
+        return None
+    forbidden_netloc = " \t\r\n()<>`\"'\\"
+    if any(ch in parsed.netloc for ch in forbidden_netloc):
+        return None
+    if ("[" in parsed.netloc or "]" in parsed.netloc) and not (
+        parsed.netloc.startswith("[") and "]" in parsed.netloc
+    ):
+        return None
+    try:
+        port = parsed.port
+    except ValueError:
+        return None
+    host = parsed.hostname
+    if ":" in host and not host.startswith("["):
+        netloc = f"[{host}]"
+    else:
+        netloc = host
+    if port is not None:
+        netloc = f"{netloc}:{port}"
+    encoded_path = quote(unquote(parsed.path), safe="/:@!$&*+,;=-._~")
+    encoded_query = quote(unquote(parsed.query), safe="=&/:@!+*,-._~")
+    encoded_fragment = quote(unquote(parsed.fragment), safe="/:@!+*,-._~")
+    safe_url = urlunsplit(("https", netloc, encoded_path, encoded_query, encoded_fragment))
+    if any(ch in safe_url for ch in " \t\r\n()<>`\"'"):
+        return None
+    return safe_url
+
+
 def _format_advisory_link(advisory_id: str, url: str) -> str:
+    safe_label = _escape_markdown(advisory_id, "unknown")
     clean_url = url.strip()
-    if clean_url.startswith(("https://", "http://")):
-        return f"[{advisory_id}]({clean_url})"
+    safe_url = _sanitize_https_url(clean_url)
+    if safe_url is not None:
+        return f"[{safe_label}]({safe_url})"
     if clean_url:
-        return f"{advisory_id} ({_code(clean_url)})"
+        return f"{_code(advisory_id)} (non-HTTPS or invalid advisory URL omitted)"
     return f"{_code(advisory_id)} (no advisory URL)"
+
+
+def extract_dedupe_marker(body: str) -> tuple[str, str] | None:
+    if not body:
+        return None
+    first_line = body.replace("\r\n", "\n").split("\n", 1)[0].strip()
+    match = _DEDUPE_MARKER_RE.match(first_line)
+    if not match:
+        return None
+    return (match.group("ecosystem"), match.group("package"))
+
+
+def extract_issue_fingerprint(body: str) -> str | None:
+    if not body or extract_dedupe_marker(body) is None:
+        return None
+    lines = body.replace("\r\n", "\n").split("\n")
+    if len(lines) < 2:
+        return None
+    match = _FINGERPRINT_MARKER_RE.match(lines[1].strip())
+    return match.group("sha256") if match else None
+
+
+def extract_comment_fingerprint(body: str) -> str | None:
+    if not body:
+        return None
+    first_line = body.replace("\r\n", "\n").split("\n", 1)[0].strip()
+    match = _FINGERPRINT_MARKER_RE.match(first_line)
+    return match.group("sha256") if match else None
+
+
+def last_recorded_fingerprint(issue: dict[str, object]) -> str | None:
+    last_fp = extract_issue_fingerprint(str(issue.get("body") or ""))
+    comments = issue.get("comments")
+    if isinstance(comments, list):
+        for comment in comments:
+            if not isinstance(comment, dict):
+                continue
+            comment_fp = extract_comment_fingerprint(str(comment.get("body") or ""))
+            if comment_fp is not None:
+                last_fp = comment_fp
+    return last_fp
 
 
 def parse_web_report(path: Path) -> list[AdvisoryFinding]:
@@ -86,12 +226,14 @@ def parse_web_report(path: Path) -> list[AdvisoryFinding]:
     for entry in data["blocking"]:
         if not isinstance(entry, dict):
             raise ValueError(f"Invalid web audit entry in {path}: {entry!r}")
-        package = _clean_text(entry.get("package"), "unknown")
+        package = _sanitize_single_line(entry.get("package"), "unknown")
         severity = _normalize_severity(entry.get("severity"))
         url = _clean_text(entry.get("url"))
-        advisory_id = _clean_text(entry.get("id")) or (url.rsplit("/", 1)[-1] if url else "unknown")
+        advisory_id = _sanitize_single_line(entry.get("id")) or (
+            _sanitize_single_line(url.rsplit("/", 1)[-1], "unknown") if url else "unknown"
+        )
         title = _clean_text(entry.get("title"), advisory_id)
-        fixed_version = _clean_text(entry.get("fixed_version"), "None available")
+        fixed_version = _sanitize_single_line(entry.get("fixed_version"), "None available")
         findings.append(
             AdvisoryFinding(
                 ecosystem="npm",
@@ -114,17 +256,17 @@ def parse_bundler_audit_report(path: Path) -> list[AdvisoryFinding]:
     for entry in data["results"]:
         if not isinstance(entry, dict):
             raise ValueError(f"Invalid bundler-audit result in {path}: {entry!r}")
-        result_type = _clean_text(entry.get("type"), "unknown")
+        result_type = _sanitize_single_line(entry.get("type"), "unknown")
         if result_type == "unpatched_gem":
             gem = entry.get("gem") if isinstance(entry.get("gem"), dict) else {}
             advisory = entry.get("advisory") if isinstance(entry.get("advisory"), dict) else {}
-            package = _clean_text(gem.get("name"), "unknown")
-            installed_version = _clean_text(gem.get("version"))
+            package = _sanitize_single_line(gem.get("name"), "unknown")
+            installed_version = _sanitize_single_line(gem.get("version"))
             severity = _normalize_severity(advisory.get("criticality"))
-            cve = _clean_text(advisory.get("cve"))
-            ghsa = _clean_text(advisory.get("ghsa"))
+            cve = _sanitize_single_line(advisory.get("cve"))
+            ghsa = _sanitize_single_line(advisory.get("ghsa"))
             advisory_id = (
-                _clean_text(advisory.get("id"))
+                _sanitize_single_line(advisory.get("id"))
                 or (f"CVE-{cve}" if cve else "")
                 or (f"GHSA-{ghsa}" if ghsa else "")
                 or "unknown"
@@ -133,7 +275,10 @@ def parse_bundler_audit_report(path: Path) -> list[AdvisoryFinding]:
             title = _clean_text(advisory.get("title"), advisory_id)
             patched = advisory.get("patched_versions")
             if isinstance(patched, list) and patched:
-                fixed_version = ", ".join(_clean_text(v) for v in patched if _clean_text(v)) or "None listed"
+                fixed_version = (
+                    ", ".join(_sanitize_single_line(v) for v in patched if _sanitize_single_line(v))
+                    or "None listed"
+                )
             else:
                 fixed_version = "None listed"
             findings.append(
@@ -149,7 +294,7 @@ def parse_bundler_audit_report(path: Path) -> list[AdvisoryFinding]:
                 )
             )
         elif result_type == "insecure_source":
-            source = _clean_text(entry.get("source"), "unknown")
+            source = _sanitize_single_line(entry.get("source"), "unknown")
             findings.append(
                 AdvisoryFinding(
                     ecosystem="bundler",
@@ -174,6 +319,60 @@ def parse_bundler_audit_report(path: Path) -> list[AdvisoryFinding]:
                 )
             )
     return findings
+
+
+def load_and_validate_audit_report(
+    ecosystem: str,
+    report_path: Path | None,
+    exit_code: int | None,
+) -> tuple[list[AdvisoryFinding], str | None]:
+    """Validate an audit tool's exit code together with its JSON report."""
+    if report_path is None and exit_code is None:
+        return ([], None)
+
+    if exit_code is not None:
+        if exit_code < 0:
+            return ([], f"{ecosystem} dependency audit terminated by signal {-exit_code}.")
+        if exit_code >= 128:
+            return (
+                [],
+                f"{ecosystem} dependency audit terminated by signal {exit_code - 128} (exit {exit_code}).",
+            )
+        if exit_code not in (0, 1):
+            return ([], f"{ecosystem} dependency audit exited with unexpected status {exit_code}.")
+
+    if report_path is None or not report_path.exists():
+        rc_note = f" (exit {exit_code})" if exit_code is not None else ""
+        return ([], f"{ecosystem} dependency audit did not produce a JSON report{rc_note}.")
+
+    try:
+        if report_path.stat().st_size == 0:
+            rc_note = f" (exit {exit_code})" if exit_code is not None else ""
+            return ([], f"{ecosystem} dependency audit produced an empty JSON report{rc_note}.")
+        if ecosystem == "npm":
+            findings = parse_web_report(report_path)
+        elif ecosystem == "bundler":
+            findings = parse_bundler_audit_report(report_path)
+        else:
+            return ([], f"Unsupported audit ecosystem: {ecosystem}")
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError, ValueError) as error:
+        return (
+            [],
+            f"{ecosystem} dependency audit report is unreadable or invalid: {_sanitize_single_line(error)}",
+        )
+
+    if exit_code == 0 and findings:
+        return (
+            [],
+            f"{ecosystem} dependency audit exited 0 but reported {len(findings)} advisory finding(s).",
+        )
+    if exit_code == 1 and not findings:
+        return (
+            [],
+            f"{ecosystem} dependency audit exited 1 but reported no advisory findings; refusing to treat as clean.",
+        )
+
+    return (findings, None)
 
 
 def group_findings(findings: list[AdvisoryFinding]) -> list[PackageAdvisoryGroup]:
@@ -217,21 +416,24 @@ def find_matching_open_issue(
         except (TypeError, ValueError):
             return 0
 
+    expected_ecosystem = _marker_token(group.ecosystem)
+    expected_package = _marker_token(group.package)
+
     def _same_or_unmarked_ecosystem(issue: dict[str, object]) -> bool:
-        body = str(issue.get("body") or "")
-        if "<!-- dependency-advisory: ecosystem=" not in body:
+        marker = extract_dedupe_marker(str(issue.get("body") or ""))
+        if marker is None:
             return True
-        return f"<!-- dependency-advisory: ecosystem={group.ecosystem} " in body
+        return marker[0] == expected_ecosystem
 
     ordered = sorted(open_issues, key=_issue_number)
     for issue in ordered:
-        body = str(issue.get("body") or "")
-        if group.marker in body:
+        marker = extract_dedupe_marker(str(issue.get("body") or ""))
+        if marker == (expected_ecosystem, expected_package):
             return issue
     for issue in ordered:
         if _same_or_unmarked_ecosystem(issue) and str(issue.get("title") or "") == group.title:
             return issue
-    prefix = f"Dependency advisory: {group.package} ("
+    prefix = f"Dependency advisory: {_sanitize_single_line(group.package, 'unknown')} ("
     for issue in ordered:
         if _same_or_unmarked_ecosystem(issue) and str(issue.get("title") or "").startswith(prefix):
             return issue
@@ -257,22 +459,26 @@ def _format_details_lines(
 
     if len(group.findings) == 1:
         finding = group.findings[0]
-        lines.append(f"- **Advisory:** {_format_advisory_link(finding.advisory_id, finding.url)} — {finding.title}")
+        safe_title = _escape_markdown(finding.title, finding.advisory_id)
+        lines.append(f"- **Advisory:** {_format_advisory_link(finding.advisory_id, finding.url)} — {safe_title}")
         lines.append(f"- **Fixed version:** {_code(finding.fixed_version)}")
     else:
         lines.append("- **Advisories:**")
         for finding in group.findings:
+            safe_title = _escape_markdown(finding.title, finding.advisory_id)
             lines.append(
                 f"  - {_format_advisory_link(finding.advisory_id, finding.url)} "
-                f"({_code(finding.severity)}): {finding.title} — fixed version: {_code(finding.fixed_version)}"
+                f"({_code(finding.severity)}): {safe_title} — fixed version: {_code(finding.fixed_version)}"
             )
 
-    if run_url or commit_sha:
+    safe_run_url = _sanitize_https_url(run_url) if run_url else None
+    safe_sha = _sanitize_single_line(commit_sha)
+    if safe_run_url or safe_sha:
         lines.append("")
-        if run_url:
-            lines.append(f"Workflow run: {run_url}")
-        if commit_sha:
-            lines.append(f"Commit: {_code(commit_sha[:12])}")
+        if safe_run_url:
+            lines.append(f"Workflow run: {safe_run_url}")
+        if safe_sha:
+            lines.append(f"Commit: {_code(safe_sha[:12])}")
     return lines
 
 
@@ -283,6 +489,7 @@ def format_issue_body(
 ) -> str:
     lines = [
         group.marker,
+        group.fingerprint_marker,
         "A scheduled dependency audit on `main` detected an active security advisory.",
         "",
         *_format_details_lines(group, run_url=run_url, commit_sha=commit_sha),
@@ -296,7 +503,8 @@ def format_comment_body(
     commit_sha: str = "",
 ) -> str:
     lines = [
-        "Scheduled dependency audit on `main` still detects an active security advisory.",
+        group.fingerprint_marker,
+        "Scheduled dependency audit on `main` detected updated security advisory details.",
         "",
         *_format_details_lines(group, run_url=run_url, commit_sha=commit_sha),
     ]
@@ -312,8 +520,9 @@ def _run_gh(args: list[str], *, input_text: str | None = None) -> str:
         check=False,
     )
     if proc.returncode != 0:
+        err_text = _sanitize_single_line(proc.stderr or proc.stdout, "unknown gh error")
         raise RuntimeError(
-            f"gh {' '.join(args[:3])} failed (exit {proc.returncode}): {proc.stderr.strip() or proc.stdout.strip()}"
+            f"gh {' '.join(args[:3])} failed (exit {proc.returncode}): {err_text}"
         )
     return proc.stdout
 
@@ -329,7 +538,7 @@ def list_open_advisory_issues(repo: str) -> list[dict[str, object]]:
         "--limit",
         "200",
         "--json",
-        "number,title,body,url",
+        "number,title,body,url,comments",
     ]
     if repo:
         args.extend(["--repo", repo])
@@ -379,26 +588,48 @@ def sync_advisory_issues(
         existing = find_matching_open_issue(group, open_issues)
         if existing is not None:
             issue_number = int(existing["number"])  # type: ignore[arg-type]
+            display_title = _sanitize_single_line(existing.get("title") or group.title, group.title)
+            previous_fingerprint = last_recorded_fingerprint(existing)
+            if previous_fingerprint == group.fingerprint:
+                action_record: dict[str, object] = {
+                    "action": "unchanged",
+                    "ecosystem": group.ecosystem,
+                    "package": group.package,
+                    "severity": group.severity,
+                    "issue_number": issue_number,
+                    "title": display_title,
+                    "fingerprint": group.fingerprint,
+                    "dry_run": dry_run,
+                }
+                prefix = "[dry-run] " if dry_run else ""
+                print(
+                    f"{prefix}Skipped duplicate comment on issue #{issue_number}: "
+                    f"{display_title} (fingerprint unchanged)"
+                )
+                actions.append(action_record)
+                continue
+
             body = format_comment_body(group, run_url=run_url, commit_sha=commit_sha)
-            action_record: dict[str, object] = {
+            action_record = {
                 "action": "comment",
                 "ecosystem": group.ecosystem,
                 "package": group.package,
                 "severity": group.severity,
                 "issue_number": issue_number,
-                "title": str(existing.get("title") or group.title),
+                "title": display_title,
+                "fingerprint": group.fingerprint,
                 "body": body,
                 "dry_run": dry_run,
             }
             if dry_run:
-                print(f"[dry-run] Would comment on issue #{issue_number}: {action_record['title']}")
+                print(f"[dry-run] Would comment on issue #{issue_number}: {display_title}")
             else:
                 comment_args = ["issue", "comment", str(issue_number), "--body-file", "-"]
                 if repo:
                     comment_args.extend(["--repo", repo])
-                output = _run_gh(comment_args, input_text=body).strip()
+                output = _sanitize_single_line(_run_gh(comment_args, input_text=body))
                 action_record["result"] = output
-                print(f"Commented on issue #{issue_number}: {action_record['title']}")
+                print(f"Commented on issue #{issue_number}: {display_title}")
             actions.append(action_record)
         else:
             body = format_issue_body(group, run_url=run_url, commit_sha=commit_sha)
@@ -409,6 +640,7 @@ def sync_advisory_issues(
                 "severity": group.severity,
                 "title": group.title,
                 "label": LABEL_NAME,
+                "fingerprint": group.fingerprint,
                 "body": body,
                 "dry_run": dry_run,
             }
@@ -430,7 +662,7 @@ def sync_advisory_issues(
                 ]
                 if repo:
                     create_args.extend(["--repo", repo])
-                output = _run_gh(create_args, input_text=body).strip()
+                output = _sanitize_single_line(_run_gh(create_args, input_text=body))
                 action_record["result"] = output
                 print(f"Created issue: {group.title} -> {output}")
             actions.append(action_record)
@@ -451,7 +683,9 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--repo", default=os.environ.get("GITHUB_REPOSITORY", ""))
     parser.add_argument("--web-report", type=Path, default=None)
+    parser.add_argument("--web-exit-code", type=int, default=None)
     parser.add_argument("--api-report", type=Path, default=None)
+    parser.add_argument("--api-exit-code", type=int, default=None)
     parser.add_argument("--existing-issues-file", type=Path, default=None)
     parser.add_argument("--json-summary", type=Path, default=None)
     parser.add_argument("--run-url", default=_default_run_url())
@@ -463,14 +697,30 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
     findings: list[AdvisoryFinding] = []
-    if args.web_report is not None:
-        findings.extend(parse_web_report(args.web_report))
-    if args.api_report is not None:
-        findings.extend(parse_bundler_audit_report(args.api_report))
+    scan_errors: list[str] = []
+
+    web_findings, web_error = load_and_validate_audit_report(
+        "npm", args.web_report, args.web_exit_code
+    )
+    if web_error is not None:
+        scan_errors.append(web_error)
+        print(f"::error::{_sanitize_single_line(web_error)}", file=sys.stderr)
+    else:
+        findings.extend(web_findings)
+
+    api_findings, api_error = load_and_validate_audit_report(
+        "bundler", args.api_report, args.api_exit_code
+    )
+    if api_error is not None:
+        scan_errors.append(api_error)
+        print(f"::error::{_sanitize_single_line(api_error)}", file=sys.stderr)
+    else:
+        findings.extend(api_findings)
 
     groups = group_findings(findings)
     if not groups:
-        print("No dependency advisories detected.")
+        if not scan_errors:
+            print("No dependency advisories detected.")
         actions: list[dict[str, object]] = []
     else:
         if args.existing_issues_file is not None:
@@ -491,10 +741,11 @@ def main(argv: list[str] | None = None) -> int:
         payload = {
             "findings": [asdict(f) for f in findings],
             "actions": actions,
+            "scan_errors": scan_errors,
         }
         args.json_summary.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
 
-    return 0
+    return 1 if scan_errors else 0
 
 
 if __name__ == "__main__":
