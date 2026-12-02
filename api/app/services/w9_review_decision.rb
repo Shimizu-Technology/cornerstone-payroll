@@ -107,10 +107,9 @@ class W9ReviewDecision
   # PAYEE_W9_MISSING re-raises and Form1099InputsFingerprint invalidates.
   def apply_applied_for!(employee:, review:, submission:, now:)
     employee.update!(w9_on_file: false) if employee.w9_on_file?
-    employee.employee_document_requirements.where(requirement_type: "contractor_tax_form").where.not(employee_w9_submission_id: nil)
-      .find_each do |requirement|
-        requirement.update!(status: "missing", employee_w9_submission: nil, reviewed_by: nil, reviewed_at: nil, review_note: nil)
-      end
+    employee.employee_document_requirements.linked_contractor_tax_forms.find_each do |requirement|
+      requirement.update!(status: "missing", employee_w9_submission: nil, reviewed_by: nil, reviewed_at: nil, review_note: nil)
+    end
     due_on = review.tin_follow_up_due_on || (submission.received_on + W9Digital::APPLIED_FOR_FOLLOW_UP_DAYS.days)
     review.update!(
       status: "applied_for_pending_tin",
@@ -228,6 +227,8 @@ class W9ReviewDecision
   end
 
   def validate_no_identifiers!(text)
+    raise Invalid, "Remove taxpayer IDs from the review note." if W9Digital.full_tin?(text)
+
     HrTaskEvidence.reject_identifiers!(text)
   rescue HrTaskWriter::Invalid => error
     raise Invalid, error.message

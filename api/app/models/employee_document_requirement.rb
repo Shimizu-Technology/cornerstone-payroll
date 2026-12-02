@@ -27,6 +27,7 @@ class EmployeeDocumentRequirement < ApplicationRecord
 
   scope :required_for_payroll, -> { where(required_for_payroll: true) }
   scope :unresolved, -> { where.not(status: SATISFIED_STATUSES) }
+  scope :linked_contractor_tax_forms, -> { where(requirement_type: "contractor_tax_form").where.not(employee_w9_submission_id: nil) }
 
   def satisfied?
     status.in?(SATISFIED_STATUSES)

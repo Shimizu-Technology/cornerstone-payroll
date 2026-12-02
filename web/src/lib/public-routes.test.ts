@@ -8,6 +8,11 @@ describe('isPublicPath', () => {
     expect(isPublicPath('/privacy/')).toBe(true);
   });
 
+  it('allows W-9 invite links with a fragment and no path suffix', () => {
+    expect(isPublicPath(new URL('https://payroll.example.test/w9#t=fixture').pathname)).toBe(true);
+    expect(isPublicPath('/w9/')).toBe(true);
+  });
+
   it('keeps the existing public pages and nothing else', () => {
     expect(['/', '/login', '/invite'].every(isPublicPath)).toBe(true);
     expect(isPublicPath('/app')).toBe(false);

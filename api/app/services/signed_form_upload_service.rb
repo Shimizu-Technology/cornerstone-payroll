@@ -228,6 +228,9 @@ class SignedFormUploadService
       raise Error.new("Notes must be 500 characters or fewer.", field: :notes)
     end
 
+    if @form_kind == "w9" && W9Digital.full_tin?(value)
+      raise Error.new("Remove taxpayer IDs from the notes.", field: :notes)
+    end
     HrTaskEvidence.reject_identifiers!(value)
     value
   rescue HrTaskWriter::Invalid => error

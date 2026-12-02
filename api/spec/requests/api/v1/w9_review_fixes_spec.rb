@@ -17,6 +17,13 @@ RSpec.describe "Digital W-9 review regressions", type: :request do
     end
   end
 
+  it "explains the taxpayer ID screening when a Line 7 account number has nine digits" do
+    entries = synthetic_w9_entries("line7_account_numbers" => "Account 000000001")
+    expect { W9PayloadBuilder.new(entries).call! }.to raise_error(
+      W9PayloadBuilder::Invalid, "Account numbers can't look like a taxpayer ID. Leave Line 7 blank or shorten the number."
+    ) { |error| expect(error.field).to eq(:line7_account_numbers) }
+  end
+
   it "rejects demo-only SSN ranges outside a demo company" do
     expect(W9TinFingerprint.valid_for_type?("ssn", "900-43-1010")).to be(false)
     expect(W9TinFingerprint.valid_for_type?("ssn", "900-43-1010", demo: true)).to be(true)

@@ -72,7 +72,7 @@ export function PublicW9SignPage() {
   const [error, setError] = useState('');
   const [showTin, setShowTin] = useState(false);
   const [verificationExpired, setVerificationExpired] = useState(false);
-  const [recovering, setRecovering] = useState(false);
+  const [recoveryStep, setRecoveryStep] = useState<Step>();
   const signingRef = useRef(false);
 
   useEffect(() => {
@@ -139,7 +139,7 @@ export function PublicW9SignPage() {
     try {
       const { data } = await publicW9Api.verifyOtp(token, otpCode.trim());
       setSessionToken(data.session_token);
-      if (!recovering) setForm((prev) => ({
+      if (!recoveryStep) setForm((prev) => ({
         ...prev,
         line1_name: data.prefill.line1_name || prev.line1_name,
         line2_business_name: data.prefill.line2_business_name || prev.line2_business_name,
@@ -150,8 +150,8 @@ export function PublicW9SignPage() {
         line6_state: data.prefill.line6_state || prev.line6_state,
         line6_zip: data.prefill.line6_zip || prev.line6_zip,
       }));
-      setStep(recovering ? 'certify' : 'identity');
-      setRecovering(false);
+      setStep(recoveryStep ?? 'identity');
+      setRecoveryStep(undefined);
       setVerificationExpired(false);
     } catch (err) {
       setError(errorMessage(err));
@@ -189,7 +189,7 @@ export function PublicW9SignPage() {
     setPreview(undefined);
     setError('');
     setVerificationExpired(false);
-    setRecovering(true);
+    setRecoveryStep(step === 'sign' ? 'certify' : step);
     setStep('verify');
   }
 

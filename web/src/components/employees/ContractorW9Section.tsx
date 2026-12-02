@@ -8,6 +8,7 @@ import { Input } from '@/components/ui/input';
 import { formatDate } from '@/lib/display-date';
 import { w9ReviewsPath } from '@/lib/routes';
 import { saveBlob } from '@/lib/save-blob';
+import { statusLabels } from '@/lib/w9-status-labels';
 import {
   SIGNED_FORM_ACCEPT,
   signedFormUploadsApi,
@@ -286,7 +287,7 @@ export function ContractorW9Section({
                           {sub.source === 'paper_upload' ? 'Signed paper W-9' : 'Electronically signed W-9'}
                         </span>
                         <Badge variant={sub.review_status === 'applied' ? 'success' : sub.review_status === 'rejected' ? 'danger' : 'warning'}>
-                          {sub.review_status || 'submitted'}
+                          {sub.review_status ? statusLabels[sub.review_status] : 'Submitted'}
                         </Badge>
                         {sub.backup_withholding_item2_struck && <Badge variant="warning">Item 2 struck</Badge>}
                         {sub.applied_for && <Badge variant="warning">Applied For</Badge>}

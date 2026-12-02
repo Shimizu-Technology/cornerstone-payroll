@@ -171,7 +171,14 @@ class W9PayloadBuilder
   end
 
   def reject_identifiers!(text, field:)
-    raise Invalid.new("Enter the taxpayer ID only in Part I.", field: field) if W9Digital.full_tin?(text)
+    if W9Digital.full_tin?(text)
+      message = if field == :line7_account_numbers
+        "Account numbers can't look like a taxpayer ID. Leave Line 7 blank or shorten the number."
+      else
+        "Enter the taxpayer ID only in Part I."
+      end
+      raise Invalid.new(message, field: field)
+    end
 
     HrTaskEvidence.reject_identifiers!(text)
   rescue HrTaskWriter::Invalid => error

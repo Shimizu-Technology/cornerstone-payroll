@@ -167,6 +167,7 @@ class W9InviteService
 
       session_token = SecureRandom.urlsafe_base64(32)
       invite.update!(
+        otp_attempts: 0,
         otp_verified_at: now,
         otp_session_digest: EmployeeW9Invite.digest_token(session_token),
         otp_digest: nil,

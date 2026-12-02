@@ -116,13 +116,13 @@ class W9ReviewDetails
     return [
       { label: "W-9 on file", before: @employee.w9_on_file? ? "Yes" : "No", after: "Yes (paper scan)" }
     ] if @submission.paper_upload?
+    return applied_for_comparison_rows if @submission.applied_for?
 
     p = @submission.payload
     current_tin = @employee.form_1099_tin
     before_tin = current_tin ? W9TinFingerprint.mask_tin(current_tin[:type].downcase, current_tin[:digits].last(4)) : "None"
     before_address = [ @employee.address_line1, @employee.city, @employee.state, @employee.zip ].compact_blank.join(", ").presence || "None"
     after_address = [ p["line5_address"], p["line6_city"], p["line6_state"], p["line6_zip"] ].compact_blank.join(", ")
-    after_w9 = @submission.applied_for? ? "No (Applied For — pending TIN)" : "Yes"
     business_name = if @submission.tin_type == "ein"
       p["line1_name"]
     else
@@ -132,9 +132,20 @@ class W9ReviewDetails
     [
       { label: "Line 1 legal name", before: @employee.business_contractor? ? (@employee.business_name.presence || @employee.full_name) : @employee.full_name, after: p["line1_name"] },
       { label: "Business / DBA name", before: @employee.business_name.presence || "None", after: business_name.presence || "None" },
-      { label: "Taxpayer ID (masked)", before: before_tin, after: @submission.masked_tin || "Applied For" },
+      { label: "Taxpayer ID (masked)", before: before_tin, after: @submission.masked_tin },
       { label: "Mailing address", before: before_address, after: after_address },
-      { label: "W-9 on file", before: @employee.w9_on_file? ? "Yes" : "No", after: after_w9 }
+      { label: "W-9 on file", before: @employee.w9_on_file? ? "Yes" : "No", after: "Yes" }
     ]
+  end
+
+  def applied_for_comparison_rows
+    return [] unless @review.pending?
+
+    rows = []
+    rows << { label: "W-9 on file", before: "Yes", after: "No" } if @employee.w9_on_file?
+    if @employee.employee_document_requirements.linked_contractor_tax_forms.exists?
+      rows << { label: "Signed contractor tax form", before: "Verified", after: "Missing" }
+    end
+    rows
   end
 end

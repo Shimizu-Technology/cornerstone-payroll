@@ -56,7 +56,9 @@ class SignedFormUploadFileValidator
     validate_declared_type!(expected_type)
 
     sanitized_name = EmployeeSignedFormUpload.sanitize_filename(raw_filename)
-    sanitized_name = "signed-#{@form_kind}.#{extension}" if sanitized_name.blank?
+    if sanitized_name.blank? || (@form_kind == "w9" && W9Digital.full_tin?(sanitized_name))
+      sanitized_name = "signed-#{@form_kind}.#{extension}"
+    end
 
     Result.new(
       bytes: bytes,

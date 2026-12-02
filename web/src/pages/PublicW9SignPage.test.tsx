@@ -4,6 +4,7 @@ import userEvent from '@testing-library/user-event';
 import { MemoryRouter, Route, Routes } from 'react-router';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { PublicW9SignPage } from './PublicW9SignPage';
+import { ApiError } from '@/services/api';
 import { publicW9Api, type PublicW9InviteInfo } from '@/services/w9-digital';
 
 vi.mock('@/services/w9-digital', async () => {
@@ -76,6 +77,36 @@ describe('PublicW9SignPage', () => {
       data: { session_token: 'sess-tok-1', verified_at: '2026-12-03T00:00:00Z', prefill: prefillFixture },
     });
     vi.mocked(publicW9Api.recordStep).mockResolvedValue({ data: { recorded: true } });
+  });
+
+  it.each([
+    { step: 1, label: /Line 1 — Name/, value: 'Casey Updated', next: /Continue to Address & TIN/i },
+    { step: 2, label: /Line 5 — Address/, value: '200 Synthetic Ave', next: /Continue to Part II Certification/i },
+  ])('reopens step $step with its edits after email verification expires', async ({ step, label, value, next }) => {
+    const user = userEvent.setup();
+    async function verifyEmail() {
+      await user.click(await screen.findByRole('button', { name: 'Send 6-digit verification code' }));
+      await user.type(screen.getByLabelText('6-digit verification code'), '123456');
+      await user.click(screen.getByRole('button', { name: 'Verify code & continue' }));
+    }
+
+    renderPage();
+    await verifyEmail();
+    if (step === 2) {
+      await user.click(await screen.findByRole('button', { name: /Continue to Address & TIN/i }));
+      await user.selectOptions(await screen.findByLabelText('TIN type'), 'applied_for');
+    }
+
+    const field = await screen.findByLabelText(label);
+    await user.clear(field);
+    await user.type(field, value);
+    vi.mocked(publicW9Api.recordStep).mockRejectedValueOnce(new ApiError('Verification expired', 401));
+    await user.click(screen.getByRole('button', { name: next }));
+    await user.click(await screen.findByRole('button', { name: 'Verify email again' }));
+    await verifyEmail();
+
+    expect(await screen.findByLabelText(label)).toHaveProperty('value', value);
+    expect(screen.getByRole('button', { name: next })).toBeTruthy();
   });
 
   it('redirects non-U.S. persons to Form W-8 / 8233 instead of W-9 signing', async () => {

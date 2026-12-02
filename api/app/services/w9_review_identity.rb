@@ -30,7 +30,7 @@ module W9ReviewIdentity
   end
 
   def normalize(name)
-    name.to_s.squish.downcase.sub(/\b(jr|sr)\.\z/, '\1')
+    name.to_s.squish.downcase.sub(/[\s,]+(#{SUFFIXES.join('|')})\.?\z/i, ' \1')
   end
 
   def paper_profile(employee)

@@ -11,20 +11,13 @@ import { Select } from '@/components/ui/select';
 import { formatDate } from '@/lib/display-date';
 import { employeesPath, w9ReviewsPath } from '@/lib/routes';
 import { saveBlob } from '@/lib/save-blob';
+import { statusLabels } from '@/lib/w9-status-labels';
 import { signedFormUploadsApi } from '@/services/signed-form-uploads';
 import { w9ReviewsApi, type W9NameFields, type W9ReviewDetail, type W9ReviewRow } from '@/services/w9-digital';
 
 const sourceLabels: Record<W9ReviewRow['source'], string> = {
   contractor_esigned: 'Contractor e-signed',
   paper_upload: 'Paper W-9 upload',
-};
-
-const statusLabels: Record<W9ReviewRow['status'], string> = {
-  pending: 'Pending review',
-  applied: 'W-9 applied',
-  applied_for_pending_tin: 'Applied For — TIN pending',
-  rejected: 'W-9 marked invalid',
-  superseded: 'Superseded',
 };
 
 const reasonLabels: Record<string, string> = {
@@ -279,6 +272,9 @@ function ReviewDetail({ companyId, id }: { companyId: number; id: number }) {
                   <span className="break-words text-neutral-900">{row.before} → <strong>{row.after}</strong></span>
                 </div>
               ))}
+              {review.applied_for && (
+                <p className="text-neutral-700">The taxpayer ID and mailing address on file stay in place until a complete W-9 is applied.</p>
+              )}
             </CardContent>
           </Card>
 

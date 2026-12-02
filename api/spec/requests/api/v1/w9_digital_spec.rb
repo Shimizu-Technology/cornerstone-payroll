@@ -228,29 +228,60 @@ RSpec.describe "Digital W-9 API endpoints", type: :request do
     expect(TenantScope.with_company(company.id) { EmployeeSignedFormUpload.where(employee_id: contractor.id).count }).to eq(0)
 
     # Client manager uploads paper W-9 without counsel approval.
+    filename = "W9 Jordan #{W9SpecHelpers::SYNTHETIC_SSN}.pdf"
     post "/api/v1/client/employees/#{contractor.id}/w9/paper_upload",
-      params: { file: synthetic_pdf_upload, received_on: Date.current.iso8601, legibility_confirmed: true },
+      params: { file: synthetic_pdf_upload(filename: filename), received_on: Date.current.iso8601, legibility_confirmed: true },
       headers: auth_headers(client_manager)
     expect(response).to have_http_status(:created)
     upload_id = response.parsed_body.dig("data", "upload_id")
     review_id = response.parsed_body.dig("data", "review_request_id")
+    expect(response.parsed_body.dig("data", "submission", "original_filename")).to eq("signed-w9.pdf")
+    TenantScope.with_company(company.id) do
+      expect(EmployeeSignedFormUpload.find(upload_id).original_filename).to eq("signed-w9.pdf")
+      expect(EmployeeW9ReviewRequest.find(review_id).submission.payload["original_filename"]).to eq("signed-w9.pdf")
+    end
 
     # Client viewer sees metadata but gets 403 on raw download.
     get "/api/v1/client/employees/#{contractor.id}/signed_form_uploads/#{upload_id}/download",
       headers: auth_headers(client_viewer)
     expect(response).to have_http_status(:forbidden)
 
-    # Admin can mark invalid with reason code and note (rejecting SSN patterns in note).
-    post "/api/v1/admin/w9_reviews/#{review_id}/invalid",
-      params: { reason: "other", note: "Contains 123-45-6789" },
-      headers: auth_headers(admin), as: :json
-    expect(response).to have_http_status(:unprocessable_content)
-
     post "/api/v1/admin/w9_reviews/#{review_id}/invalid",
       params: { reason: "incomplete_or_illegible", note: "Signature line is cut off" },
       headers: auth_headers(admin), as: :json
     expect(response).to have_http_status(:ok)
     expect(response.parsed_body.dig("data", "status")).to eq("rejected")
+  end
+
+  [ W9SpecHelpers::SYNTHETIC_EIN, W9SpecHelpers::SYNTHETIC_SSN.tr("-", ".") ].each do |tin|
+    it "rejects a #{tin.include?('.') ? 'dotted SSN' : 'formatted EIN'} in paper W-9 upload notes" do
+      TenantScope.with_company(company.id) do
+        enable_w9_digital!(company, admin)
+        enable_signed_form_uploads!(company, admin)
+      end
+
+      post "/api/v1/client/employees/#{contractor.id}/w9/paper_upload",
+        params: { file: synthetic_pdf_upload, received_on: Date.current.iso8601, legibility_confirmed: true, notes: "Contains #{tin}" },
+        headers: auth_headers(client_manager)
+      expect(response).to have_http_status(:unprocessable_content)
+      expect(response.body).not_to include(tin)
+      expect(TenantScope.with_company(company.id) { EmployeeSignedFormUpload.where(employee_id: contractor.id).count }).to eq(0)
+    end
+
+    it "rejects a #{tin.include?('.') ? 'dotted SSN' : 'formatted EIN'} in W-9 invalidation notes" do
+      review = TenantScope.with_company(company.id) do
+        enable_w9_digital!(company, admin)
+        enable_signed_form_uploads!(company, admin)
+        W9PaperUploadService.new(company: company, employee: contractor, actor: admin, file: synthetic_pdf_upload,
+          received_on: Date.current, legibility_confirmed: true).call!.review_request
+      end
+
+      post "/api/v1/admin/w9_reviews/#{review.id}/invalid",
+        params: { reason: "other", note: "Contains #{tin}" }, headers: auth_headers(admin), as: :json
+      expect(response).to have_http_status(:unprocessable_content)
+      expect(response.body).not_to include(tin)
+      expect(TenantScope.with_company(company.id) { review.reload.status }).to eq("pending")
+    end
   end
 
   it "distinguishes switch-off from missing access and binds portal signing to the session" do

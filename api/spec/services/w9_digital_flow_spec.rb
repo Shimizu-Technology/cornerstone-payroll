@@ -172,15 +172,25 @@ RSpec.describe "Digital W-9 services and 1099-NEC handoff" do
   it "enforces the Applied For exception rule: clears w9_on_file=false when a W-9 was already on file" do
     TenantScope.with_company(company.id) do
       enable_w9_digital!(company, admin)
-      contractor.update!(w9_on_file: true)
+      EmployeeDocumentReadiness.seed_new_hire!(employee: contractor, actor: admin)
+      complete = sign_via_invite!(synthetic_w9_entries)
+      W9ReviewDecision.new(review_request: complete.review_request, actor: admin).apply!
+      contractor.reload
       create(:non_employee_check, :with_check_number, company: company, payee_employee: contractor, check_type: "contractor",
         payable_to: contractor.full_name, amount: 1200, tax_year: 2026, payment_date: Date.new(2026, 6, 1), printed_at: Time.current)
       before_fp = Form1099InputsFingerprint.new(company: company, year: 2026).call
 
-      entries = synthetic_w9_entries("tin_type" => "applied_for", "tin" => nil)
+      entries = synthetic_w9_entries("tin_type" => "applied_for", "tin" => nil,
+        "line1_name" => "Changed Synthetic", "line2_business_name" => "Synthetic DBA", "line5_address" => "200 New Rd")
       result = sign_via_invite!(entries)
       expect(result.submission.applied_for?).to be(true)
       expect(result.submission.w9_tin_key).to be_nil
+      expect(W9ReviewDetails.new(result.review_request, actor: admin).detail[:comparison]).to eq([
+        { label: "W-9 on file", before: "Yes", after: "No" },
+        { label: "Signed contractor tax form", before: "Verified", after: "Missing" }
+      ])
+      filing_profile = contractor.slice(:first_name, :last_name, :business_name, :address_line1, :city, :state, :zip)
+      filing_tin = contractor.form_1099_tin
 
       W9ReviewDecision.new(review_request: result.review_request, actor: admin).apply!
       result.review_request.reload
@@ -189,6 +199,10 @@ RSpec.describe "Digital W-9 services and 1099-NEC handoff" do
       expect(result.review_request.status).to eq("applied_for_pending_tin")
       expect(result.review_request.tin_follow_up_due_on).to eq(result.submission.received_on + 60.days)
       expect(contractor.w9_on_file).to be(false)
+      expect(contractor.slice(*filing_profile.keys)).to eq(filing_profile)
+      expect(contractor.form_1099_tin).to eq(filing_tin)
+      expect(contractor.employee_document_requirements.sole).to have_attributes(status: "missing", employee_w9_submission_id: nil)
+      expect(W9ReviewDetails.new(result.review_request, actor: admin).detail[:comparison]).to be_empty
       expect(Form1099InputsFingerprint.new(company: company, year: 2026).call).not_to eq(before_fp)
       report = Form1099NecAggregator.new(company, 2026).generate
       expect(report[:reportable_contractors].first[:w9_on_file]).to be(false)
@@ -351,10 +365,30 @@ RSpec.describe "Digital W-9 services and 1099-NEC handoff" do
     end
   end
 
+  it "keeps the OTP attempt count across resends and resets it after verification" do
+    TenantScope.with_company(company.id) do
+      enable_w9_digital!(company, admin)
+      create_approved_w9_ceremony!
+      invite = W9InviteService.create!(company: company, employee: contractor, actor: admin,
+        recipient_email: contractor.email, email_binding_confirmed: true).invite
+      code = W9InviteService.send_otp!(invite: invite)
+      wrong_code = code == "000000" ? "000001" : "000000"
+      expect { W9InviteService.verify_otp!(invite: invite, code: wrong_code) }.to raise_error(W9InviteService::Error, /4 attempts/)
+      travel(W9Digital::OTP_RESEND_COOLDOWN + 1.second) do
+        code = W9InviteService.send_otp!(invite: invite)
+        expect(invite.reload.otp_attempts).to eq(1)
+        W9InviteService.verify_otp!(invite: invite, code: code)
+        expect(invite.reload.otp_attempts).to eq(0)
+      end
+    end
+  end
+
   [
     [ "Juan", "San Nicolas", nil, " JUAN  San Nicolas " ],
     [ "Marta", "De La Cruz", nil, "Marta De La Cruz" ],
-    [ "Jose", "Cruz", "JR", "Jose Cruz Jr." ]
+    [ "Jose", "Cruz", "JR", "Jose Cruz Jr." ],
+    [ "Jose", "Cruz", "JR", "Jose Cruz, Jr." ],
+    [ "Avery", "Synthetic", "III", "Avery Synthetic, III" ]
   ].each do |first, surname, suffix, line1|
     it "preserves existing name fields for #{line1.strip}" do
       TenantScope.with_company(company.id) do
@@ -371,7 +405,7 @@ RSpec.describe "Digital W-9 services and 1099-NEC handoff" do
   it "requires staff to confirm a changed compound surname and suffix in separate fields" do
     TenantScope.with_company(company.id) do
       enable_w9_digital!(company, admin)
-      signed = sign_via_invite!(synthetic_w9_entries("line1_name" => "Jose De La Cruz Jr."))
+      signed = sign_via_invite!(synthetic_w9_entries("line1_name" => "Jose De La Cruz, Jr."))
       expect(W9ReviewDetails.new(signed.review_request, actor: admin).detail[:proposed_name])
         .to include("first_name" => "Jordan", "last_name" => "Synthetic")
       review = W9ReviewDecision.new(review_request: signed.review_request, actor: admin)

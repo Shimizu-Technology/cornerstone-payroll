@@ -13,8 +13,16 @@ async function checkAccessibility(page: Page) {
 for (const width of [390, 1280]) {
   test(`contractor digital W-9 e-sign flow (including W-8 redirect, ITIN, item 2 strikeout) at ${width}px`, async ({ page }) => {
     await page.setViewportSize({ width, height: 844 });
+    const signedIn = width === 1280;
     let previewCalled = 0;
     let signCalled = 0;
+
+    await page.route('**/api/v1/auth/me', (route) => signedIn
+      ? route.fulfill({ json: { user: {
+        id: 41, name: 'Casey Synthetic', email: 'casey@example.test', role: 'portal_employee',
+        organization_id: 1, company_id: 1, capabilities: [],
+      } } })
+      : route.fulfill({ status: 401, json: { error: 'Not signed in' } }));
 
     await page.route(/\/api\/v1\/public\/w9_invites(?:\/.*)?$/, async (route) => {
       const request = route.request();
@@ -158,7 +166,9 @@ for (const width of [390, 1280]) {
       return route.fulfill({ status: 404, json: { error: 'Not found' } });
     });
 
+    const authResponse = page.waitForResponse('**/api/v1/auth/me');
     await page.goto('/w9#t=tok-w9-demo');
+    expect((await authResponse).status()).toBe(signedIn ? 200 : 401);
     await expect(page.getByText('Harbor Synthetic Co')).toBeVisible();
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
 
@@ -398,7 +408,10 @@ for (const width of [390, 1280]) {
                 masked_tin: row.masked_tin,
                 backup_withholding_item2_struck: row.backup_withholding_item2_struck,
               },
-              comparison: [
+              comparison: row.applied_for ? [
+                { label: 'W-9 on file', before: 'Yes', after: 'No' },
+                { label: 'Signed contractor tax form', before: 'Verified', after: 'Missing' },
+              ] : [
                 { label: 'Name (Line 1)', before: row.employee_name, after: row.line1_name },
                 { label: 'TIN', before: 'On file', after: row.masked_tin || 'Applied For' },
               ],
@@ -437,6 +450,8 @@ for (const width of [390, 1280]) {
     await page.getByRole('link', { name: 'Back to W-9 reviews' }).click();
     await page.getByRole('link', { name: 'Morgan AppliedFor' }).click();
     await expect(page.getByText(/without a complete W-9 on file/i)).toBeVisible();
+    await expect(page.getByText('The taxpayer ID and mailing address on file stay in place until a complete W-9 is applied.')).toBeVisible();
+    await expect(page.getByText('Signed contractor tax form', { exact: true })).toBeVisible();
 
     await page.getByRole('button', { name: 'Treat as invalid' }).click();
     await page.getByLabel('Reason').selectOption('incomplete_or_illegible');

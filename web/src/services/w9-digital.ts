@@ -110,7 +110,7 @@ export interface W9SubmissionSummary {
   signed_form_upload_id: number | null;
   original_filename: string | null;
   review_request_id: number | null;
-  review_status: string | null;
+  review_status: W9ReviewRow['status'] | null;
   tin_follow_up_due_on: string | null;
   created_at: string;
 }
