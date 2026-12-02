@@ -5,6 +5,7 @@ class EmployeeI9Record < ApplicationRecord
   belongs_to :employee
   belongs_to :employment_event, class_name: "EmployeeStatusEvent", optional: true
   belongs_to :prior_i9_record, class_name: "EmployeeI9Record", optional: true
+  has_many :signed_form_uploads, class_name: "EmployeeSignedFormUpload", dependent: :restrict_with_error
 
   validates :form_choice, inclusion: { in: %w[new_form supplement_b] }, allow_nil: true
   validates :section1_completed_by_name, :section2_completed_by_name, :paper_location, length: { maximum: 160 }

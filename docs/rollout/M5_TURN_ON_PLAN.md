@@ -1,6 +1,6 @@
 # M5 Per-Client Module Turn-On Plan
 
-All 14 per-client module switches deployed on December 1, 2026, and `hr.w4_digital` added after them, start **Off** for every live client. Nothing appears to clients or changes payroll behavior until a Cornerstone administrator turns a switch on under Settings → **How this client runs** → **Modules**.
+All 14 per-client module switches deployed on December 1, 2026, plus `hr.w4_digital` and `hr.signed_form_uploads` added after them, start **Off** for every live client. Nothing appears to clients or changes payroll behavior until a Cornerstone administrator turns a switch on under Settings → **How this client runs** → **Modules**.
 
 Use this plan to decide which modules to turn on for a client, finish the required setup first, and turn a module back off cleanly if needed.
 
@@ -22,9 +22,9 @@ None of the M5 HR or remittance switches change the employee mobile app. Employe
 
 ## Switch Status Summary
 
-Ten switches are ready to pilot per client (Digital W-4 requires Clerk Pro and admin second-factor enrollment in production). Five switches exist in the switch store for upcoming releases and must stay **Off**.
+Eleven switches are ready to pilot per client (Digital W-4 and Signed paper form uploads require Clerk Pro and admin second-factor enrollment in production). Five switches exist in the switch store for upcoming releases and must stay **Off**.
 
-### Ready to Pilot Now (10 Switches)
+### Ready to Pilot Now (11 Switches)
 
 | Switch key | Label in **Modules** | Parent required | Audience when on |
 |---|---|---|---|
@@ -36,6 +36,7 @@ Ten switches are ready to pilot per client (Digital W-4 requires Clerk Pro and a
 | `hr.credentials` | **Credentials** | `hr.checklists` | Staff; clients if `hr.checklists.client_view` is also on |
 | `hr.w4_summary` | **Paper W-4 summary** | None (staff); requires `hr.checklists.client_view` for clients | Staff; clients if `hr.checklists.client_view` is also on |
 | `hr.w4_digital` | **Digital W-4** | `hr.w4_summary` | Cornerstone payroll staff only (paper W-4 entry, exempt & NRA flags, renewal list, and daily exempt lapse job; admin second-factor step-up required) |
+| `hr.signed_form_uploads` | **Signed paper form uploads** | None (form-gated: `hr.w4_digital` for W-4, `hr.i9_dates` for I-9; client W-4 access also requires `hr.w4_summary` + `hr.checklists.client_view`) | Staff (`:payroll_operations` for W-4; compliance admins `:manage_i9_verification` only for I-9); client managers for W-4 when client view is on (never I-9); client viewers metadata-only for W-4 (admin second-factor step-up required) |
 | `payroll.remittance_estimates` | **Remittance estimates** | None | Cornerstone payroll staff only |
 | `payroll.remittance_recording` | **Remittance recording** | None | Cornerstone payroll staff only |
 
@@ -139,6 +140,24 @@ Ten switches are ready to pilot per client (Digital W-4 requires Clerk Pro and a
   - Strictly staff-only in W4-2b: enables structured staff paper W-4 entry (date received, form edition year, exempt flag with tax year, nonresident alien flag, original storage location, and pay-date timing choices from `W4Timing`), the staff **Exempt W-4 Renewals** list, and the daily 00:15 Guam-time exempt lapse job.
   - Client managers' W-4 entry stays unchanged until W4-3. Employees see nothing in the employee app until `employee_portal.features.w4_requests` unlocks in W4-6.
 - **How to turn off safely:** Click **Turn off** with a reason. Staff W-4 entry reverts to the standard form and the renewal list hides. Saved W-4 elections stay intact, and the daily exempt lapse job continues to lapse any already-recorded exempt claims after their deadline so payroll is never stranded.
+
+### 8b. `hr.signed_form_uploads` — Signed paper form uploads (W4-2c)
+- **Prerequisites before turn-on:**
+  - Matching form module switch is **On** (`hr.w4_digital` for paper W-4 scans, `hr.i9_dates` for paper I-9 scans). Client portal W-4 scan access also requires both `hr.w4_summary` and `hr.checklists.client_view` to be **On**.
+  - Clerk Pro, MFA runbook steps 1–3, and the administrator's own second-factor enrollment are in place. Turning `hr.signed_form_uploads` on requires a fresh second factor verified within 10 minutes, with no first-factor fallback.
+  - Confirm the **production bucket has no `r2.dev` or custom-domain public access** (private R2 bucket only; `R2_PUBLIC_URL` unset).
+  - Verify **a second PUT to the same key on staging R2 returns 412** (`If-None-Match: *` conditional write enforced so committed evidence objects cannot be overwritten).
+  - Confirm with the client that uploaded scans are **supplemental copies only** and the employer must retain the physical signed paper original per IRS/DRT (at least 4 years after tax due or paid) and USCIS (later of 3 years after hire or 1 year after termination) retention schedules.
+- **Readiness checks required in UI:**
+  - `Signed paper form upload, download, private-bucket and role-restriction walkthrough passed for this client`
+  - `Production bucket has no r2.dev or custom-domain public access`
+  - `A second PUT to the same key on staging R2 returns 412`
+- **Who decides:** Cornerstone principal / org admin.
+- **What clients and employees see:**
+  - Cornerstone `:payroll_operations` staff can upload and download supplemental W-4 scans when `hr.w4_digital` is on. Only Cornerstone compliance/admin roles (`:manage_i9_verification`, excluding `accountant` and `manager`) can access paper I-9 scans (8 CFR §274a.2(b)(4)).
+  - Client managers can upload and download supplemental W-4 scans only when `hr.signed_form_uploads`, `hr.w4_digital`, `hr.w4_summary`, and `hr.checklists.client_view` are all **On**; client viewers see W-4 upload metadata only (`403` on upload and raw download). Client users (managers and viewers) cannot access Form I-9 scans (`403`) until per-user client I-9 manager designation exists.
+  - Employees have a gated self-download API for their own W-4 scans (`/api/v1/employee/w4_uploads` behind `employee_portal.features.tax_forms`, `hr.w4_digital`, and `hr.signed_form_uploads`); the employee app W-4 screen lands in W4-4.
+- **How to turn off safely:** Click **Turn off** with a reason. Upload and download endpoints immediately return `404` (`module_switched_off`) and the W-4 upload card hides. Saved upload rows and private-bucket objects remain append-only and untouched.
 
 ### 9. `payroll.remittance_estimates` — Remittance estimates (R1)
 - **Prerequisites before turn-on:**

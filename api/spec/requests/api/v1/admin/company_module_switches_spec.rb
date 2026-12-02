@@ -339,4 +339,50 @@ RSpec.describe "Staff module switches", type: :request do
       expect(response).to have_http_status(:ok), response.body
     end
   end
+
+  describe "turning on Signed paper form uploads" do
+    let(:admin) { create(:user, company: company, role: "org_admin", clerk_id: "user_uploads_admin") }
+    let(:key) { "hr.signed_form_uploads" }
+    let(:checks) do
+      {
+        upload_walkthrough: "Demo upload walkthrough passed",
+        r2_private_bucket: "No r2.dev or custom-domain public access on production bucket",
+        r2_no_overwrite_412: "Second PUT to same key returned 412 on staging R2"
+      }
+    end
+
+    def token_headers(**claims)
+      headers.merge(bearer(admin.clerk_id, **claims))
+    end
+
+    it "lists hr.signed_form_uploads as default-off, parentless, with step-up and walkthrough checks" do
+      get path, headers: token_headers
+
+      expect(response).to have_http_status(:ok), response.body
+      expect(module_status).to include(
+        "label" => "Signed paper form uploads",
+        "on" => false,
+        "parent_label" => nil,
+        "parent_on" => true,
+        "required_checks" => {
+          "upload_walkthrough" => "Signed paper form upload, download, private-bucket and role-restriction walkthrough passed for this client",
+          "r2_private_bucket" => "Production bucket has no r2.dev or custom-domain public access",
+          "r2_no_overwrite_412" => "A second PUT to the same key on staging R2 returns 412"
+        },
+        "second_factor_required" => true
+      )
+    end
+
+    it "requires a fresh second factor and turns on cleanly when verified" do
+      toggle_module(request_headers: token_headers(fva: [ 0, -1 ], two_factor_enabled: true),
+        on: true, expected_id: nil, checks: checks)
+      expect(response).to have_http_status(:forbidden)
+      expect(response.parsed_body.dig("clerk_error", "metadata", "reverification", "level")).to eq("second_factor")
+
+      toggle_module(request_headers: token_headers(fva: [ 10, 0 ], two_factor_enabled: true),
+        on: true, expected_id: nil, checks: checks)
+      expect(response).to have_http_status(:ok), response.body
+      expect(module_status).to include("on" => true)
+    end
+  end
 end

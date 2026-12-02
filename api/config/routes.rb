@@ -100,6 +100,9 @@ Rails.application.routes.draw do
         resources :tax_forms, only: [ :index, :show ], format: false do
           get :pdf, on: :member
         end
+        resources :w4_uploads, only: [ :index ], format: false do
+          get :download, on: :member
+        end
         post :activation, to: "activations#create", format: false
         get :links, to: "account#links", format: false
         post "links/claim", to: "account#claim", format: false
@@ -133,6 +136,9 @@ Rails.application.routes.draw do
             post :rehire
           end
           resource :w4_summary, only: :show, controller: :employee_w4_summaries
+          resources :signed_form_uploads, only: %i[index create], controller: :employee_signed_form_uploads do
+            get :download, on: :member
+          end
           resources :document_requirements, only: :index, controller: :employee_document_requirements
           resources :hr_tasks, only: [ :index, :update ], controller: :employee_hr_tasks
           resources :policies, only: [ :index ], controller: :employee_policies
@@ -513,6 +519,9 @@ Rails.application.routes.draw do
           resource :w4_summary, only: :show, controller: :employee_w4_summaries
           resource :w4_paper_entry, only: :create, controller: :employee_w4_paper_entries do
             get :timing
+          end
+          resources :signed_form_uploads, only: %i[index create], controller: :employee_signed_form_uploads do
+            get :download, on: :member
           end
           resources :work_profiles, only: [ :index, :create ], controller: :employee_work_profiles
           resources :tipped_occupations, only: %i[index create update destroy], controller: :employee_tipped_occupations
