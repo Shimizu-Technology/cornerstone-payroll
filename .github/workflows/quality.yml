@@ -99,7 +99,8 @@ jobs:
     if: ${{ always() && !(github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.changes.result == 'success' && needs.changes.outputs.backend == 'false' && needs.changes.outputs.reason == 'main-push-merge-queue') }}
     needs: [changes, backend-checks, backend-specs]
     runs-on: ${{ vars.PAYROLL_CI_RUNNER == 'asus' && fromJSON('["self-hosted","linux","x64","payroll"]') || 'ubuntu-24.04' }}
-    timeout-minutes: 3
+    # Downloads are bounded and retried (download-run-artifacts.sh); this covers the worst case.
+    timeout-minutes: 6
     steps:
       - name: Require every backend job
         env:
@@ -140,12 +141,11 @@ jobs:
         run: bash .github/scripts/check-operator-artifact-safety.sh
       - if: needs.changes.outputs.backend != 'false'
         run: python3 -m unittest discover -s .github/scripts/tests -v
-      - uses: actions/download-artifact@v4
+      - name: Download backend spec results
         if: needs.changes.outputs.backend != 'false'
-        with:
-          pattern: backend-specs-*
-          path: tmp/quality-rspec
-          merge-multiple: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash .github/scripts/download-run-artifacts.sh 'backend-specs-*' tmp/quality-rspec --merge
       - name: Prove full RSpec coverage and collect timings
         if: needs.changes.outputs.backend != 'false'
         run: python3 .github/scripts/quality_rspec.py verify --count 6 --groups 2 --directory tmp/quality-rspec
@@ -420,9 +420,8 @@ jobs:
     if: ${{ always() && !(github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.changes.result == 'success' && needs.changes.outputs.browser == 'false' && needs.changes.outputs.reason == 'main-push-merge-queue') }}
     needs: [changes, browser-e2e]
     runs-on: ${{ vars.PAYROLL_CI_RUNNER == 'asus' && fromJSON('["self-hosted","linux","x64","payroll"]') || 'ubuntu-24.04' }}
-    # The artifact download can stall for minutes under load; a 3-minute cap cancelled
-    # this required check and dropped a PR from the merge queue (Dec 2, #759).
-    timeout-minutes: 10
+    # Downloads are bounded and retried (download-run-artifacts.sh); this covers the worst case.
+    timeout-minutes: 6
     steps:
       - name: Require browser E2E job
         env:
@@ -458,11 +457,11 @@ jobs:
         if: needs.changes.outputs.browser != 'false'
         with:
           persist-credentials: false
-      - uses: actions/download-artifact@v4
+      - name: Download browser reports
         if: needs.changes.outputs.browser != 'false'
-        with:
-          pattern: browser-reports-*
-          path: tmp/quality-browser
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash .github/scripts/download-run-artifacts.sh 'browser-reports-*' tmp/quality-browser
       - name: Prove every browser lane ran its listed tests exactly once
         if: needs.changes.outputs.browser != 'false'
         run: python3 .github/scripts/quality_browser.py verify --directory tmp/quality-browser --lanes release refresh pay-items
