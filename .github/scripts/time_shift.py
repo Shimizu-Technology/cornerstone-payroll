@@ -110,6 +110,10 @@ def verify_clock(directory, expected):
     reports = sorted(directory.glob('future-clock-*.json'))
     if not reports:
         raise ValueError(f'{directory.name}: no clock report, so the shifted instant is unproven')
+    # Each shard's own rspec process must prove its clock; the inventory process's report doesn't.
+    for shard in sorted(directory.glob('shard-*.json')):
+        if not (directory / f'future-clock-{shard.stem}.json').exists():
+            raise ValueError(f'{directory.name}: {shard.stem} has no clock report, so its shifted instant is unproven')
     for path in reports:
         actual = json.loads(path.read_text()).get('at')
         if actual != expected:

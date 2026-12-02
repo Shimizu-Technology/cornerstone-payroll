@@ -101,6 +101,17 @@ class QualityBrowserTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'ran no tests to a pass'):
             self.verify(all_skipped)
 
+    def test_an_expected_failure_does_not_count_as_a_pass(self):
+        # test.fail() that fails reports status `expected` with a `failed` result.
+        def expected_failure(root):
+            self.write_lane(root, 'release', 'release', report('gate0-release', ['a', 'b']),
+                            report('gate0-release', ['a', 'b'], statuses={'b': 'skipped'}))
+            executed = json.loads((root / 'browser-reports-release' / 'results-release.json').read_text())
+            executed['suites'][0]['specs'][0]['tests'][0]['results'] = [{'status': 'failed'}]
+            (root / 'browser-reports-release' / 'results-release.json').write_text(json.dumps(executed))
+        with self.assertRaisesRegex(ValueError, 'ran no tests to a pass'):
+            self.verify(expected_failure)
+
     def test_a_listed_test_with_no_execution_result_fails_even_when_skipped(self):
         def missing_result(root):
             self.write_lane(root, 'release', 'release', report('gate0-release', ['a', 'b']),

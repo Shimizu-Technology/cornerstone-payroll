@@ -40,6 +40,9 @@ def flatten(report):
                     'status': test.get('status'),
                     'project': test['projectName'],
                     'runs': len(test.get('results', [])),
+                    # `expected` also covers a test.fail() that failed as expected; only a
+                    # result that really passed proves the lane exercised the app.
+                    'result': (test.get('results') or [{}])[-1].get('status'),
                 })
         for child in suite.get('suites', []):
             walk(child, [*titles, child['title']])
@@ -100,10 +103,10 @@ def verify(directory, lanes):
         not_once = [test['title'] for test in executed if test['runs'] != 1]
         if not_once:
             raise ValueError(f'Browser lane {lane} tests did not report exactly one execution result: {not_once[:5]}')
-        passed = sum(1 for test in executed if test['status'] == 'expected')
+        passed = sum(1 for test in executed if test['status'] == 'expected' and test['result'] == 'passed')
         skipped = [test['title'] for test in executed if test['status'] == 'skipped']
         if passed == 0:
-            raise ValueError(f'Browser lane {lane} ran no tests to a pass: all {len(executed)} were skipped')
+            raise ValueError(f'Browser lane {lane} ran no tests to a pass: none of {len(executed)} actually passed')
         if skipped:
             print(f"::notice::Browser lane {lane} skipped {len(skipped)} of {len(executed)} test(s): {'; '.join(skipped[:10])}")
         summary.append(f'{lane}={len(executed)} ({passed} passed, {len(skipped)} skipped)')

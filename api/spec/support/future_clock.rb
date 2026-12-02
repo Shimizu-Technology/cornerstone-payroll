@@ -71,7 +71,9 @@ module FutureClock
       return if prefix.empty?
 
       FileUtils.mkdir_p(File.dirname(prefix))
-      File.write("#{prefix}-#{Process.pid}.json", JSON.generate(at: target.utc.iso8601))
+      shard = ENV["SPEC_FUTURE_CLOCK_SHARD"].to_s.strip
+      name = shard.empty? ? Process.pid.to_s : "shard-#{shard}"
+      File.write("#{prefix}-#{name}.json", JSON.generate(at: target.utc.iso8601))
     end
   end
 end

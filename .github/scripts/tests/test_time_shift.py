@@ -68,7 +68,7 @@ class TargetDateTest(unittest.TestCase):
 
 
 class ResultsTest(unittest.TestCase):
-    def write_target(self, root, target, statuses, groups=2, drop_shard=None, clock=None, skip_group=None):
+    def write_target(self, root, target, statuses, groups=2, drop_shard=None, clock=None, skip_group=None, drop_shard_clock=None):
         """statuses: one list of example statuses per shard."""
         every = [[example(shard * 10 + n, status, file_path=f'./spec/s{shard}_spec.rb', line=n + 1) for n, status in enumerate(items)]
                  for shard, items in enumerate(statuses, start=1)]
@@ -87,6 +87,8 @@ class ResultsTest(unittest.TestCase):
             if not directory.exists():
                 continue
             (directory / f'shard-{shard}.json').write_text(json.dumps({'examples': items, 'summary': {'errors_outside_of_examples_count': 0}}))
+            if shard != drop_shard_clock:
+                (directory / f'future-clock-shard-{shard}.json').write_text(json.dumps({'at': clock or INSTANTS[target]}))
 
     def collect(self, build, targets=('jan-6',)):
         with tempfile.TemporaryDirectory() as temp:
@@ -118,9 +120,15 @@ class ResultsTest(unittest.TestCase):
     def test_a_group_with_no_clock_report_is_an_error(self):
         def build(root):
             self.write_target(root, 'jan-6', [['passed']] * 3)
-            (root / 'time-shift-jan-6-group-2' / 'future-clock-4242.json').unlink()
+            for report in (root / 'time-shift-jan-6-group-2').glob('future-clock-*.json'):
+                report.unlink()
         with self.assertRaisesRegex(ValueError, 'no clock report'):
             self.collect(build)
+
+    def test_a_shard_without_its_own_clock_report_is_an_error(self):
+        # The inventory process's report alone doesn't prove the shard's rspec ran shifted.
+        with self.assertRaisesRegex(ValueError, 'shard-2 has no clock report'):
+            self.collect(lambda root: self.write_target(root, 'jan-6', [['passed']] * 3, drop_shard_clock=2))
 
     def test_a_missing_group_artifact_is_an_error(self):
         with self.assertRaisesRegex(ValueError, 'group 2 produced no result artifact'):
