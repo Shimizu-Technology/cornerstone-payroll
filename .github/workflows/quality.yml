@@ -206,10 +206,16 @@ jobs:
           DEPLOYMENT_ENV: production
           VITE_DEPLOYMENT_ENV: production
           VITEST_MAX_WORKERS: "3"
-      - uses: actions/cache@v4
+      - name: Resolve Playwright version
+        id: playwright-version
+        run: |
+          version="$(node -e "const v = require('./package-lock.json').packages?.['node_modules/@playwright/test']?.version; if (!v) { console.error('Could not resolve @playwright/test version'); process.exit(1); } console.log(v);")"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+      - name: Cache Playwright browsers
+        uses: actions/cache@v4
         with:
           path: ~/.cache/ms-playwright
-          key: playwright-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('web/package-lock.json') }}
+          key: playwright-chromium-webkit-${{ runner.os }}-${{ runner.arch }}-${{ steps.playwright-version.outputs.version }}
       - name: Install Playwright Chromium
         env:
           RUNNER_ENVIRONMENT: ${{ runner.environment }}
@@ -226,14 +232,39 @@ jobs:
           VITE_CLERK_PUBLISHABLE_KEY: ""
       # The employee app on an iPhone profile (WebKit). It can't run on the Mac mini, so it runs here.
       - name: Install Playwright WebKit
+        timeout-minutes: 6
         env:
           RUNNER_ENVIRONMENT: ${{ runner.environment }}
         run: |
-          if [[ "$RUNNER_ENVIRONMENT" == github-hosted ]]; then
-            npx playwright install --with-deps webkit
-          else
-            npx playwright install webkit
-          fi
+          deps_installed=false
+          for attempt in 1 2; do
+            ok=true
+            if [[ "$RUNNER_ENVIRONMENT" == github-hosted && "$deps_installed" == false ]]; then
+              if sudo env "PATH=$PATH" timeout --kill-after=15s 120s npx playwright install-deps webkit; then
+                deps_installed=true
+              else
+                ok=false
+              fi
+            fi
+
+            if [[ "$ok" == true ]]; then
+              if timeout --kill-after=15s 120s npx playwright install webkit; then
+                exit 0
+              fi
+            fi
+
+            if [[ "$attempt" -eq 2 ]]; then
+              echo "::error::Playwright WebKit install failed after 2 attempts."
+              exit 1
+            fi
+
+            echo "::warning::Playwright WebKit install attempt 1 failed or timed out; retrying once."
+            if [[ "$RUNNER_ENVIRONMENT" == github-hosted && "$deps_installed" == false ]]; then
+              sudo dpkg --configure -a || true
+              "$GITHUB_WORKSPACE/.github/scripts/apt-refresh.sh"
+            fi
+            sleep 5
+          done
       - run: npm run test:e2e:employee-webkit
         env:
           VITE_CLERK_PUBLISHABLE_KEY: ""
