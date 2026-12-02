@@ -38,6 +38,8 @@ jobs:
       backend: ${{ steps.detect.outputs.backend }}
       frontend: ${{ steps.detect.outputs.frontend }}
       browser: ${{ steps.detect.outputs.browser }}
+      web_deps_changed: ${{ steps.detect.outputs.web_deps_changed }}
+      api_deps_changed: ${{ steps.detect.outputs.api_deps_changed }}
       reason: ${{ steps.detect.outputs.reason }}
       rspec_timings_key: ${{ steps.rspec_timings.outputs.cache-matched-key }}
     steps:
@@ -45,11 +47,30 @@ jobs:
         with:
           fetch-depth: ${{ github.event_name == 'pull_request' && 2 || 1 }}
           persist-credentials: false
+      - name: Fetch diff base commit
+        id: fetch_diff_base
+        if: github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref != 'refs/heads/main')
+        continue-on-error: true
+        env:
+          BASE_SHA: ${{ github.event_name == 'merge_group' && github.event.merge_group.base_sha || github.event.before }}
+        run: |
+          set -euo pipefail
+          if [[ "$BASE_SHA" =~ ^[0-9a-fA-F]{40}$ && "$BASE_SHA" != "0000000000000000000000000000000000000000" ]]; then
+            git fetch --no-tags --depth=1 origin "$BASE_SHA"
+          else
+            echo "::warning::Diff base SHA is missing, all zeros, or invalid; failing closed." >&2
+            exit 1
+          fi
       - name: Classify changed files
         id: detect
         env:
           MERGE_QUEUE_ENABLED: ${{ vars.MERGE_QUEUE_ENABLED }}
           PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          MERGE_GROUP_BASE_SHA: ${{ github.event.merge_group.base_sha }}
+          MERGE_GROUP_HEAD_SHA: ${{ github.event.merge_group.head_sha }}
+          PUSH_BEFORE_SHA: ${{ github.event.before }}
+          PUSH_HEAD_SHA: ${{ github.sha }}
+          DIFF_BASE_FETCH_OUTCOME: ${{ steps.fetch_diff_base.outcome }}
         run: python3 .github/scripts/quality_changes.py
       - name: Pin RSpec timings cache key
         id: rspec_timings
@@ -211,7 +232,7 @@ jobs:
 
   backend-checks:
     needs: [changes]
-    if: ${{ !cancelled() && needs.changes.result == 'success' && needs.changes.outputs.backend != 'false' }}
+    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.backend != 'false') }}
     runs-on: ${{ vars.PAYROLL_CI_RUNNER == 'asus' && fromJSON('["self-hosted","linux","x64","payroll"]') || 'ubuntu-24.04' }}
     timeout-minutes: 10
     services:
@@ -281,7 +302,9 @@ jobs:
           RLS_CONTEXT_GUARD_MODE: "off"
         run: bundle exec rspec spec/services/payment_transition_lock_transaction_pooler_spec.rb spec/services/payment_transition_lock_spec.rb
       - run: bundle exec brakeman -q
-      - run: bundle exec bundler-audit check --update
+      - name: Audit Ruby dependencies
+        if: ${{ needs.changes.result != 'success' || needs.changes.outputs.api_deps_changed != 'false' }}
+        run: bundle exec bundler-audit check --update --config config/bundler-audit.yml
 
   # Stable required context: gates frontend-gate and frontend-e2e (Chromium + WebKit)
   # in parallel. Requires `changes` to succeed, and accepts a skip only for a
@@ -327,7 +350,7 @@ jobs:
   frontend-gate:
     name: Frontend gate
     needs: [changes]
-    if: ${{ !cancelled() && needs.changes.result == 'success' && needs.changes.outputs.frontend != 'false' }}
+    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.frontend != 'false') }}
     runs-on: ${{ vars.PAYROLL_CI_RUNNER == 'asus' && fromJSON('["self-hosted","linux","x64","payroll"]') || 'ubuntu-24.04' }}
     timeout-minutes: 15
     defaults:
@@ -341,7 +364,9 @@ jobs:
           cache: npm
           cache-dependency-path: web/package-lock.json
       - run: npm ci
-      - run: npm run audit:gate
+      - name: Audit web dependencies
+        if: ${{ needs.changes.result != 'success' || needs.changes.outputs.web_deps_changed != 'false' }}
+        run: npm run audit:gate
       - run: bash scripts/test-netlify-ignore-build.sh
       - run: npm run gate
         env:

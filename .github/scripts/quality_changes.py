@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 
@@ -22,12 +23,50 @@ BACKEND_TESTED_WEB_PATHS = frozenset({
     "web/src/lib/__fixtures__/draft-gross.json",
 })
 
+# Dependency manifests, lockfiles, and audit configuration that gate blocking
+# dependency audits in quality.yml (Policy A).
+WEB_DEP_EXACT_PATHS = frozenset({
+    "web/package.json",
+    "web/package-lock.json",
+    "web/npm-shrinkwrap.json",
+    "web/yarn.lock",
+    "web/pnpm-lock.yaml",
+    "web/.npmrc",
+    "web/scripts/audit-gate.mjs",
+    "package.json",
+    "package-lock.json",
+    "npm-shrinkwrap.json",
+    "yarn.lock",
+    "pnpm-lock.yaml",
+})
+API_DEP_EXACT_PATHS = frozenset({
+    "api/Gemfile",
+    "api/Gemfile.lock",
+    "api/.bundler-audit.yml",
+    "api/config/bundler-audit.yml",
+    "api/bin/bundler-audit",
+    "Gemfile",
+    "Gemfile.lock",
+    ".bundler-audit.yml",
+})
 
-def full_decision(reason: str, sample_paths: list[str] | None = None) -> dict[str, object]:
+SHA_RE = re.compile(r"^[0-9a-fA-F]{40}$")
+ZERO_SHA = "0" * 40
+
+
+def full_decision(
+    reason: str,
+    sample_paths: list[str] | None = None,
+    *,
+    web_deps_changed: bool = True,
+    api_deps_changed: bool = True,
+) -> dict[str, object]:
     return {
         "backend": True,
         "frontend": True,
         "browser": True,
+        "web_deps_changed": web_deps_changed,
+        "api_deps_changed": api_deps_changed,
         "reason": reason,
         "sample_paths": sample_paths or [],
     }
@@ -62,6 +101,14 @@ def is_safe_web_path(path: str) -> bool:
     return path.startswith("web/")
 
 
+def is_web_dep_path(path: str) -> bool:
+    return path in WEB_DEP_EXACT_PATHS
+
+
+def is_api_dep_path(path: str) -> bool:
+    return path in API_DEP_EXACT_PATHS
+
+
 def classify_paths(paths: list[str]) -> dict[str, object]:
     if not paths:
         return full_decision("fail-closed:empty-diff")
@@ -70,11 +117,16 @@ def classify_paths(paths: list[str]) -> dict[str, object]:
     except ValueError:
         return full_decision("fail-closed:invalid-path")
 
+    web_deps_changed = any(is_web_dep_path(path) for path in normalized)
+    api_deps_changed = any(is_api_dep_path(path) for path in normalized)
+
     if all(is_safe_doc_path(path) for path in normalized):
         return {
             "backend": False,
             "frontend": False,
             "browser": False,
+            "web_deps_changed": web_deps_changed,
+            "api_deps_changed": api_deps_changed,
             "reason": "pr-docs-only",
             "sample_paths": normalized[:5],
         }
@@ -84,6 +136,8 @@ def classify_paths(paths: list[str]) -> dict[str, object]:
             "backend": False,
             "frontend": True,
             "browser": True,
+            "web_deps_changed": web_deps_changed,
+            "api_deps_changed": api_deps_changed,
             "reason": "pr-web-only",
             "sample_paths": [path for path in normalized if is_safe_web_path(path)][:5],
         }
@@ -91,7 +145,12 @@ def classify_paths(paths: list[str]) -> dict[str, object]:
     full_triggers = [
         path for path in normalized if not (is_safe_web_path(path) or is_safe_doc_path(path))
     ]
-    return full_decision("pr-full", sample_paths=full_triggers[:5])
+    return full_decision(
+        "pr-full",
+        sample_paths=full_triggers[:5],
+        web_deps_changed=web_deps_changed,
+        api_deps_changed=api_deps_changed,
+    )
 
 
 def _git(repo_dir: Path, *args: str, check: bool = True) -> subprocess.CompletedProcess[bytes]:
@@ -125,6 +184,53 @@ def pr_changed_paths(repo_dir: Path, expected_head_sha: str | None = None) -> li
     return paths
 
 
+def commit_range_changed_paths(
+    repo_dir: Path,
+    base_sha: str,
+    expected_head_sha: str | None = None,
+    *,
+    label: str = "diff",
+) -> list[str]:
+    base = base_sha.strip()
+    if not SHA_RE.match(base) or base == ZERO_SHA:
+        raise RuntimeError(f"{label} base_sha is missing, all zeros, or invalid: {base_sha!r}")
+
+    head_proc = _git(repo_dir, "rev-parse", "--verify", "--quiet", "HEAD^{commit}", check=False)
+    if head_proc.returncode != 0:
+        raise RuntimeError("HEAD is not a valid commit")
+    actual_head_sha = head_proc.stdout.decode("utf-8", errors="strict").strip()
+    if expected_head_sha:
+        expected = expected_head_sha.strip()
+        if actual_head_sha != expected:
+            raise RuntimeError(
+                f"HEAD ({actual_head_sha}) does not match {label} head ({expected})"
+            )
+
+    base_proc = _git(repo_dir, "rev-parse", "--verify", "--quiet", f"{base}^{{commit}}", check=False)
+    if base_proc.returncode != 0:
+        raise RuntimeError(f"{label} base_sha ({base}) is not available locally")
+
+    diff = _git(repo_dir, "diff", "--name-only", "--no-renames", "-z", base, "HEAD")
+    raw_entries = diff.stdout.split(b"\x00")
+    paths = [entry.decode("utf-8", errors="strict") for entry in raw_entries if entry]
+    if not paths:
+        raise RuntimeError(f"git diff {base} HEAD returned no changed files")
+    return paths
+
+
+def merge_group_changed_paths(
+    repo_dir: Path,
+    base_sha: str,
+    expected_head_sha: str | None = None,
+) -> list[str]:
+    return commit_range_changed_paths(
+        repo_dir,
+        base_sha,
+        expected_head_sha,
+        label="merge_group",
+    )
+
+
 def decide(
     event_name: str,
     ref: str,
@@ -132,24 +238,91 @@ def decide(
     merge_queue_enabled: str = "",
     repo_dir: Path | None = None,
     expected_head_sha: str | None = None,
+    merge_group_base_sha: str | None = None,
+    merge_group_head_sha: str | None = None,
+    push_before_sha: str | None = None,
+    push_head_sha: str | None = None,
+    diff_base_fetch_outcome: str | None = None,
 ) -> dict[str, object]:
     if event_name == "merge_group":
-        return full_decision("merge-group")
+        if diff_base_fetch_outcome != "success":
+            print(
+                f"::warning::Merge group base fetch did not succeed (outcome={diff_base_fetch_outcome!r}); failing closed to run dependency audits.",
+                file=sys.stderr,
+            )
+            return full_decision("merge-group")
+        try:
+            paths = merge_group_changed_paths(
+                repo_dir or Path.cwd(),
+                merge_group_base_sha or "",
+                merge_group_head_sha,
+            )
+            classified = classify_paths(paths)
+        except Exception as error:
+            print(
+                f"::warning::Merge group dependency diff failed ({error}); failing closed to run dependency audits.",
+                file=sys.stderr,
+            )
+            return full_decision("merge-group")
+        if str(classified["reason"]).startswith("fail-closed:"):
+            return full_decision("merge-group")
+        return full_decision(
+            "merge-group",
+            sample_paths=list(classified.get("sample_paths") or []),
+            web_deps_changed=bool(classified["web_deps_changed"]),
+            api_deps_changed=bool(classified["api_deps_changed"]),
+        )
 
     if event_name == "push":
-        if ref == "refs/heads/main" and merge_queue_enabled == "true":
-            return {
-                "backend": False,
-                "frontend": False,
-                "browser": False,
-                "reason": "main-push-merge-queue",
-                "sample_paths": [],
-            }
-        return full_decision("push-full")
+        if ref == "refs/heads/main":
+            if merge_queue_enabled == "true":
+                return {
+                    "backend": False,
+                    "frontend": False,
+                    "browser": False,
+                    "web_deps_changed": False,
+                    "api_deps_changed": False,
+                    "reason": "main-push-merge-queue",
+                    "sample_paths": [],
+                }
+            # Only push to main may skip blocking audits; the merge queue already ran them.
+            return full_decision(
+                "push-full",
+                web_deps_changed=False,
+                api_deps_changed=False,
+            )
+
+        # Pushes to non-main branches (e.g. staging-v2) keep fail-closed dependency-diff gating.
+        if diff_base_fetch_outcome != "success":
+            print(
+                f"::warning::Push base fetch did not succeed for {ref or 'unknown'} (outcome={diff_base_fetch_outcome!r}); failing closed to run dependency audits.",
+                file=sys.stderr,
+            )
+            return full_decision("push-full")
+        try:
+            paths = commit_range_changed_paths(
+                repo_dir or Path.cwd(),
+                push_before_sha or "",
+                push_head_sha,
+                label="push",
+            )
+            classified = classify_paths(paths)
+        except Exception as error:
+            print(
+                f"::warning::Push dependency diff failed for {ref or 'unknown'} ({error}); failing closed to run dependency audits.",
+                file=sys.stderr,
+            )
+            return full_decision("push-full")
+        if str(classified["reason"]).startswith("fail-closed:"):
+            return full_decision("push-full")
+        return full_decision(
+            "push-full",
+            sample_paths=list(classified.get("sample_paths") or []),
+            web_deps_changed=bool(classified["web_deps_changed"]),
+            api_deps_changed=bool(classified["api_deps_changed"]),
+        )
 
     if event_name == "pull_request":
-        if base_ref == "staging-v2":
-            return full_decision("pr-staging-v2")
         try:
             paths = pr_changed_paths(repo_dir or Path.cwd(), expected_head_sha)
         except Exception as error:
@@ -157,8 +330,18 @@ def decide(
                 f"::warning::Change detection failed ({error}); failing closed to run all lanes.",
                 file=sys.stderr,
             )
+            if base_ref == "staging-v2":
+                return full_decision("pr-staging-v2")
             return full_decision("fail-closed:detection-error")
-        return classify_paths(paths)
+        decision = classify_paths(paths)
+        if base_ref == "staging-v2":
+            return full_decision(
+                "pr-staging-v2",
+                sample_paths=list(decision.get("sample_paths") or []),
+                web_deps_changed=bool(decision["web_deps_changed"]),
+                api_deps_changed=bool(decision["api_deps_changed"]),
+            )
+        return decision
 
     return full_decision(f"event-{event_name or 'unknown'}")
 
@@ -172,6 +355,8 @@ def write_outputs(decision: dict[str, object], output_path: Path | None) -> None
         f"backend={_bool_str(bool(decision['backend']))}",
         f"frontend={_bool_str(bool(decision['frontend']))}",
         f"browser={_bool_str(bool(decision['browser']))}",
+        f"web_deps_changed={_bool_str(bool(decision['web_deps_changed']))}",
+        f"api_deps_changed={_bool_str(bool(decision['api_deps_changed']))}",
         f"reason={decision['reason']}",
     ]
     if output_path is not None:
@@ -191,6 +376,11 @@ def main() -> int:
     base_ref = os.environ.get("GITHUB_BASE_REF", "")
     merge_queue_enabled = os.environ.get("MERGE_QUEUE_ENABLED", "")
     expected_head_sha = os.environ.get("PR_HEAD_SHA", "") or None
+    merge_group_base_sha = os.environ.get("MERGE_GROUP_BASE_SHA", "") or None
+    merge_group_head_sha = os.environ.get("MERGE_GROUP_HEAD_SHA", "") or None
+    push_before_sha = os.environ.get("PUSH_BEFORE_SHA", "") or None
+    push_head_sha = os.environ.get("PUSH_HEAD_SHA", "") or os.environ.get("GITHUB_SHA", "") or None
+    diff_base_fetch_outcome = os.environ.get("DIFF_BASE_FETCH_OUTCOME", "") or None
     repo_dir = Path(os.environ.get("GITHUB_WORKSPACE", os.getcwd()))
     output_env = os.environ.get("GITHUB_OUTPUT", "")
     output_path = Path(output_env) if output_env else None
@@ -203,6 +393,11 @@ def main() -> int:
             merge_queue_enabled=merge_queue_enabled,
             repo_dir=repo_dir,
             expected_head_sha=expected_head_sha,
+            merge_group_base_sha=merge_group_base_sha,
+            merge_group_head_sha=merge_group_head_sha,
+            push_before_sha=push_before_sha,
+            push_head_sha=push_head_sha,
+            diff_base_fetch_outcome=diff_base_fetch_outcome,
         )
     except Exception as error:
         print(
