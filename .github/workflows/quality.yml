@@ -3,6 +3,8 @@ run-name: ${{ inputs.payroll_sha && format('Connected payroll {0} + {1}', inputs
 
 on:
   pull_request:
+  merge_group:
+    types: [checks_requested]
   push:
     branches: [main, staging-v2]
   workflow_dispatch:
@@ -25,6 +27,30 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  # Lightweight fail-closed change detection for PR fast paths and post-merge
+  # main pushes already covered by the merge queue. Never use workflow-level
+  # `paths:` filters, which leave required status checks stuck Pending.
+  changes:
+    name: Detect changed lanes
+    runs-on: ${{ vars.PAYROLL_CI_RUNNER == 'asus' && fromJSON('["self-hosted","linux","x64","payroll"]') || 'ubuntu-24.04' }}
+    timeout-minutes: 5
+    outputs:
+      backend: ${{ steps.detect.outputs.backend }}
+      frontend: ${{ steps.detect.outputs.frontend }}
+      browser: ${{ steps.detect.outputs.browser }}
+      reason: ${{ steps.detect.outputs.reason }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: ${{ github.event_name == 'pull_request' && 2 || 1 }}
+          persist-credentials: false
+      - name: Classify changed files
+        id: detect
+        env:
+          MERGE_QUEUE_ENABLED: ${{ vars.MERGE_QUEUE_ENABLED }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: python3 .github/scripts/quality_changes.py
+
   connected-payroll:
     name: Connected payroll exact-pair certification
     if: github.event_name == 'workflow_dispatch' && (inputs.payroll_sha != '' || inputs.aire_sha != '')
@@ -34,31 +60,71 @@ jobs:
       payroll_sha: ${{ inputs.payroll_sha }}
       aire_sha: ${{ inputs.aire_sha }}
 
-  # Stable required context: never let a failed/skipped shard pass the gate.
+  # Stable required context: never let a failed, cancelled, or unexplained skipped
+  # job pass the gate. Requires `changes` to succeed, and accepts a skip only for
+  # a documented pull_request fast-path reason (while still running the lightweight
+  # operator artifact safety scan over scripts/ and docs/).
   backend:
-    if: always()
-    needs: [backend-checks, backend-specs]
+    if: ${{ always() && !(github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.changes.result == 'success' && needs.changes.outputs.backend == 'false' && needs.changes.outputs.reason == 'main-push-merge-queue') }}
+    needs: [changes, backend-checks, backend-specs]
     runs-on: ${{ vars.PAYROLL_CI_RUNNER == 'asus' && fromJSON('["self-hosted","linux","x64","payroll"]') || 'ubuntu-24.04' }}
     timeout-minutes: 3
     steps:
-      - uses: actions/checkout@v4
-      - run: python3 -m unittest discover -s .github/scripts/tests -v
       - name: Require every backend job
         env:
-          RESULTS: ${{ toJSON(needs) }}
-        run: echo "$RESULTS" | jq -e 'all(.[]; .result == "success")'
+          EVENT_NAME: ${{ github.event_name }}
+          CHANGES_RESULT: ${{ needs.changes.result }}
+          LANE_NEEDED: ${{ needs.changes.outputs.backend }}
+          SKIP_REASON: ${{ needs.changes.outputs.reason }}
+          CHECKS_RESULT: ${{ needs.backend-checks.result }}
+          SPECS_RESULT: ${{ needs.backend-specs.result }}
+        run: |
+          set -euo pipefail
+          if [[ "$CHANGES_RESULT" != "success" ]]; then
+            echo "::error::Backend lane failed: changes job did not succeed (changes=$CHANGES_RESULT, checks=$CHECKS_RESULT, specs=$SPECS_RESULT)."
+            exit 1
+          fi
+          if [[ "$LANE_NEEDED" == "false" ]]; then
+            if [[ "$EVENT_NAME" == "pull_request" && ( "$SKIP_REASON" == "pr-docs-only" || "$SKIP_REASON" == "pr-web-only" ) ]]; then
+              if [[ "$CHECKS_RESULT" == "skipped" && "$SPECS_RESULT" == "skipped" ]]; then
+                echo "Backend lane skipped cleanly ($SKIP_REASON)."
+                exit 0
+              fi
+              echo "::error::Backend lane marked skipped ($SKIP_REASON), but upstream results were checks=$CHECKS_RESULT specs=$SPECS_RESULT."
+              exit 1
+            fi
+            echo "::error::Backend lane skip rejected for event='$EVENT_NAME' reason='${SKIP_REASON:-<empty>}'."
+            exit 1
+          fi
+          if [[ "$LANE_NEEDED" == "true" && "$CHECKS_RESULT" == "success" && "$SPECS_RESULT" == "success" ]]; then
+            exit 0
+          fi
+          echo "::error::Backend lane failed: changes=$CHANGES_RESULT event=$EVENT_NAME lane_needed=${LANE_NEEDED:-<empty>} reason=${SKIP_REASON:-<empty>} checks=$CHECKS_RESULT specs=$SPECS_RESULT."
+          exit 1
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Check operator artifact safety (fast path)
+        if: needs.changes.outputs.backend == 'false'
+        run: bash .github/scripts/check-operator-artifact-safety.sh
+      - if: needs.changes.outputs.backend != 'false'
+        run: python3 -m unittest discover -s .github/scripts/tests -v
       - uses: actions/download-artifact@v4
+        if: needs.changes.outputs.backend != 'false'
         with:
           pattern: backend-specs-*
           path: tmp/quality-rspec
           merge-multiple: true
       - name: Prove full RSpec coverage and collect timings
+        if: needs.changes.outputs.backend != 'false'
         run: python3 .github/scripts/quality_rspec.py verify --count 3 --directory tmp/quality-rspec
       - uses: actions/cache/save@v4
+        if: needs.changes.outputs.backend != 'false'
         with:
           path: tmp/quality-rspec/timings.json
           key: quality-rspec-timings-${{ github.run_id }}-${{ github.run_attempt }}
       - uses: actions/upload-artifact@v4
+        if: needs.changes.outputs.backend != 'false'
         with:
           name: backend-coverage-proof
           path: tmp/quality-rspec
@@ -67,6 +133,8 @@ jobs:
   # Workers usually finish in 11-13 minutes; 30 leaves room for a slow runner.
   backend-specs:
     name: Backend RSpec workers
+    needs: [changes]
+    if: ${{ !cancelled() && needs.changes.result == 'success' && needs.changes.outputs.backend != 'false' }}
     runs-on: ${{ vars.PAYROLL_CI_RUNNER == 'asus' && fromJSON('["self-hosted","linux","x64","payroll"]') || 'ubuntu-24.04' }}
     timeout-minutes: 30
     services:
@@ -114,6 +182,8 @@ jobs:
           if-no-files-found: error
 
   backend-checks:
+    needs: [changes]
+    if: ${{ !cancelled() && needs.changes.result == 'success' && needs.changes.outputs.backend != 'false' }}
     runs-on: ${{ vars.PAYROLL_CI_RUNNER == 'asus' && fromJSON('["self-hosted","linux","x64","payroll"]') || 'ubuntu-24.04' }}
     timeout-minutes: 10
     services:
@@ -185,9 +255,53 @@ jobs:
       - run: bundle exec brakeman -q
       - run: bundle exec bundler-audit check --update
 
+  # Stable required context: gates frontend-gate and frontend-e2e (Chromium + WebKit)
+  # in parallel. Requires `changes` to succeed, and accepts a skip only for a
+  # documented pull_request fast-path reason valid for frontend.
   frontend:
+    if: ${{ always() && !(github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.changes.result == 'success' && needs.changes.outputs.frontend == 'false' && needs.changes.outputs.reason == 'main-push-merge-queue') }}
+    needs: [changes, frontend-gate, frontend-e2e]
     runs-on: ${{ vars.PAYROLL_CI_RUNNER == 'asus' && fromJSON('["self-hosted","linux","x64","payroll"]') || 'ubuntu-24.04' }}
-    timeout-minutes: 30
+    timeout-minutes: 3
+    steps:
+      - name: Require every frontend job
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          CHANGES_RESULT: ${{ needs.changes.result }}
+          LANE_NEEDED: ${{ needs.changes.outputs.frontend }}
+          SKIP_REASON: ${{ needs.changes.outputs.reason }}
+          GATE_RESULT: ${{ needs.frontend-gate.result }}
+          E2E_RESULT: ${{ needs.frontend-e2e.result }}
+        run: |
+          set -euo pipefail
+          if [[ "$CHANGES_RESULT" != "success" ]]; then
+            echo "::error::Frontend lane failed: changes job did not succeed (changes=$CHANGES_RESULT, gate=$GATE_RESULT, e2e=$E2E_RESULT)."
+            exit 1
+          fi
+          if [[ "$LANE_NEEDED" == "false" ]]; then
+            if [[ "$EVENT_NAME" == "pull_request" && "$SKIP_REASON" == "pr-docs-only" ]]; then
+              if [[ "$GATE_RESULT" == "skipped" && "$E2E_RESULT" == "skipped" ]]; then
+                echo "Frontend lane skipped cleanly ($SKIP_REASON)."
+                exit 0
+              fi
+              echo "::error::Frontend lane marked skipped ($SKIP_REASON), but upstream results were gate=$GATE_RESULT e2e=$E2E_RESULT."
+              exit 1
+            fi
+            echo "::error::Frontend lane skip rejected for event='$EVENT_NAME' reason='${SKIP_REASON:-<empty>}'."
+            exit 1
+          fi
+          if [[ "$LANE_NEEDED" == "true" && "$GATE_RESULT" == "success" && "$E2E_RESULT" == "success" ]]; then
+            exit 0
+          fi
+          echo "::error::Frontend lane failed: changes=$CHANGES_RESULT event=$EVENT_NAME lane_needed=${LANE_NEEDED:-<empty>} reason=${SKIP_REASON:-<empty>} gate=$GATE_RESULT e2e=$E2E_RESULT."
+          exit 1
+
+  frontend-gate:
+    name: Frontend gate
+    needs: [changes]
+    if: ${{ !cancelled() && needs.changes.result == 'success' && needs.changes.outputs.frontend != 'false' }}
+    runs-on: ${{ vars.PAYROLL_CI_RUNNER == 'asus' && fromJSON('["self-hosted","linux","x64","payroll"]') || 'ubuntu-24.04' }}
+    timeout-minutes: 15
     defaults:
       run:
         working-directory: web
@@ -206,35 +320,14 @@ jobs:
           DEPLOYMENT_ENV: production
           VITE_DEPLOYMENT_ENV: production
           VITEST_MAX_WORKERS: "3"
-      - name: Resolve Playwright version
-        id: playwright-version
-        run: |
-          version="$(node -e "const v = require('./package-lock.json').packages?.['node_modules/@playwright/test']?.version; if (!v) { console.error('Could not resolve @playwright/test version'); process.exit(1); } console.log(v);")"
-          echo "version=$version" >> "$GITHUB_OUTPUT"
-      - name: Cache Playwright browsers
-        uses: actions/cache@v4
-        with:
-          path: ~/.cache/ms-playwright
-          key: playwright-chromium-${{ runner.os }}-${{ runner.arch }}-${{ steps.playwright-version.outputs.version }}
-      - name: Install Playwright Chromium
-        env:
-          RUNNER_ENVIRONMENT: ${{ runner.environment }}
-        run: |
-          if [[ "$RUNNER_ENVIRONMENT" == github-hosted ]]; then
-            "$GITHUB_WORKSPACE/.github/scripts/apt-refresh.sh"
-            npx playwright install --with-deps chromium
-          else
-            npx playwright install chromium
-          fi
-      - run: npm run test:e2e:public
-        env:
-          VITE_AUTH_ENABLED: "false"
-          VITE_CLERK_PUBLISHABLE_KEY: ""
 
-  # The employee app on an iPhone profile (WebKit). Runs in the official Playwright
-  # container so WebKit and its 172 system packages are preinstalled with no apt fetch.
-  employee-webkit:
-    name: Employee WebKit E2E
+  # Runs both public/employee Chromium E2E and employee iPhone WebKit E2E inside
+  # the official Playwright container so browsers and system packages are preinstalled
+  # with no apt fetch or Playwright cache churn.
+  frontend-e2e:
+    name: Frontend E2E (Chromium + WebKit)
+    needs: [changes]
+    if: ${{ !cancelled() && needs.changes.result == 'success' && needs.changes.outputs.frontend != 'false' }}
     runs-on: ${{ vars.PAYROLL_CI_RUNNER == 'asus' && fromJSON('["self-hosted","linux","x64","payroll"]') || 'ubuntu-24.04' }}
     timeout-minutes: 15
     container:
@@ -243,31 +336,75 @@ jobs:
     defaults:
       run:
         working-directory: web
-        # Container steps default to sh (dash); the version guard uses bash syntax.
+        # Container steps default to sh (dash); use bash explicitly.
         shell: bash
     steps:
       - uses: actions/checkout@v4
       - name: Verify Playwright container matches package-lock.json
         env:
           PLAYWRIGHT_IMAGE_VERSION: "1.61.1"
-        run: |
-          lockfile_version="$(node -e "const v = require('./package-lock.json').packages?.['node_modules/@playwright/test']?.version; if (!v) { console.error('Could not resolve @playwright/test version'); process.exit(1); } console.log(v);")"
-          if [[ "$lockfile_version" != "$PLAYWRIGHT_IMAGE_VERSION" ]]; then
-            echo "::error::Playwright version drift: web/package-lock.json has @playwright/test@$lockfile_version, but employee-webkit container is pinned to v$PLAYWRIGHT_IMAGE_VERSION. Update container.image and PLAYWRIGHT_IMAGE_VERSION in .github/workflows/quality.yml."
-            exit 1
-          fi
+        run: sh ../.github/scripts/check-playwright-container-version.sh "$PLAYWRIGHT_IMAGE_VERSION" package-lock.json
       - uses: actions/setup-node@v4
         with:
           node-version-file: .node-version
           cache: npm
           cache-dependency-path: web/package-lock.json
       - run: npm ci
-      - run: npm run test:e2e:employee-webkit
+      - name: Public and employee mobile Chromium E2E
+        run: npm run test:e2e:public
+        env:
+          VITE_AUTH_ENABLED: "false"
+          VITE_CLERK_PUBLISHABLE_KEY: ""
+      - name: Employee mobile WebKit E2E
+        run: npm run test:e2e:employee-webkit
         env:
           VITE_CLERK_PUBLISHABLE_KEY: ""
 
-  # Stateful lanes stay serial within one runner; their fixtures remain isolated.
+  # Stable required context: keeps `browser` reporting success on documented fast
+  # paths and failing closed if `changes` did not succeed or if cancelled/skipped
+  # without a valid pull_request fast-path reason.
   browser:
+    if: ${{ always() && !(github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.changes.result == 'success' && needs.changes.outputs.browser == 'false' && needs.changes.outputs.reason == 'main-push-merge-queue') }}
+    needs: [changes, browser-e2e]
+    runs-on: ${{ vars.PAYROLL_CI_RUNNER == 'asus' && fromJSON('["self-hosted","linux","x64","payroll"]') || 'ubuntu-24.04' }}
+    timeout-minutes: 3
+    steps:
+      - name: Require browser E2E job
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          CHANGES_RESULT: ${{ needs.changes.result }}
+          LANE_NEEDED: ${{ needs.changes.outputs.browser }}
+          SKIP_REASON: ${{ needs.changes.outputs.reason }}
+          BROWSER_RESULT: ${{ needs.browser-e2e.result }}
+        run: |
+          set -euo pipefail
+          if [[ "$CHANGES_RESULT" != "success" ]]; then
+            echo "::error::Browser lane failed: changes job did not succeed (changes=$CHANGES_RESULT, browser_e2e=$BROWSER_RESULT)."
+            exit 1
+          fi
+          if [[ "$LANE_NEEDED" == "false" ]]; then
+            if [[ "$EVENT_NAME" == "pull_request" && "$SKIP_REASON" == "pr-docs-only" ]]; then
+              if [[ "$BROWSER_RESULT" == "skipped" ]]; then
+                echo "Browser lane skipped cleanly ($SKIP_REASON)."
+                exit 0
+              fi
+              echo "::error::Browser lane marked skipped ($SKIP_REASON), but upstream result was browser_e2e=$BROWSER_RESULT."
+              exit 1
+            fi
+            echo "::error::Browser lane skip rejected for event='$EVENT_NAME' reason='${SKIP_REASON:-<empty>}'."
+            exit 1
+          fi
+          if [[ "$LANE_NEEDED" == "true" && "$BROWSER_RESULT" == "success" ]]; then
+            exit 0
+          fi
+          echo "::error::Browser lane failed: changes=$CHANGES_RESULT event=$EVENT_NAME lane_needed=${LANE_NEEDED:-<empty>} reason=${SKIP_REASON:-<empty>} browser_e2e=$BROWSER_RESULT."
+          exit 1
+
+  # Stateful lanes stay serial within one runner; their fixtures remain isolated.
+  browser-e2e:
+    name: Browser E2E
+    needs: [changes]
+    if: ${{ !cancelled() && needs.changes.result == 'success' && needs.changes.outputs.browser != 'false' }}
     runs-on: ${{ vars.PAYROLL_CI_RUNNER == 'asus' && fromJSON('["self-hosted","linux","x64","payroll"]') || 'ubuntu-24.04' }}
     timeout-minutes: 18
     services:
