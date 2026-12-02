@@ -266,7 +266,8 @@ RSpec.describe "Employee endpoint isolation matrix", type: :request do
       byte_size: w4_pdf_bytes.bytesize,
       sha256: Digest::SHA256.hexdigest(w4_pdf_bytes),
       storage_key: "signed_forms/company_#{employee.company_id}/w4/2026/01/iso-#{employee.id}.pdf",
-      scan_status: "not_scanned"
+      scan_status: "not_scanned",
+      linked_to_legacy_source: false
     )
     { statement: statement, tax_form: tax_form, w4_upload: w4_upload, emergency_contact: contact, address_request: address_request }
   end

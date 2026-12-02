@@ -44,7 +44,8 @@ RSpec.describe "Employee signed form uploads RLS and composite FKs", :rls do
         byte_size: 30,
         sha256: Digest::SHA256.hexdigest("w4-bytes-#{suffix}"),
         storage_key: "signed_forms/company_#{company.id}/w4/2026/01/#{SecureRandom.uuid}.pdf",
-        scan_status: "not_scanned"
+        scan_status: "not_scanned",
+        linked_to_legacy_source: false
       )
       i9_upload = EmployeeSignedFormUpload.create!(
         company: company,
@@ -106,6 +107,7 @@ RSpec.describe "Employee signed form uploads RLS and composite FKs", :rls do
         content_type: "application/pdf",
         byte_size: 25,
         scan_status: "not_scanned",
+        linked_to_legacy_source: false,
         created_at: Time.current,
         updated_at: Time.current
       }

@@ -412,6 +412,28 @@ RSpec.describe SignedFormUploadService do
       expect(replacement.linked_to_legacy_source).to be(true)
     end
 
+    it "requires a new W-4 upload to carry an explicit flag" do
+      unflagged = EmployeeSignedFormUpload.new(
+        company: company, employee: employee, uploaded_by: admin, form_kind: "w4", employee_w4_election: paper_election,
+        received_on: Date.new(2026, 1, 21), legibility_confirmed_at: Time.current, original_filename: "w4.pdf",
+        content_type: "application/pdf", byte_size: 10, sha256: Digest::SHA256.hexdigest("unflagged"),
+        storage_key: "signed_forms/company_#{company.id}/w4/2026/01/#{SecureRandom.uuid}.pdf", linked_to_legacy_source: nil
+      )
+
+      expect(unflagged).not_to be_valid
+      expect(unflagged.errors[:linked_to_legacy_source]).to be_present
+    end
+
+    it "derives the flag from the election for a row saved without one" do
+      legacy_row = EmployeeSignedFormUpload.new(form_kind: "w4", employee_w4_election: election_from("client_approved"))
+      paper_row = EmployeeSignedFormUpload.new(form_kind: "w4", employee_w4_election: paper_election)
+      stored_row = EmployeeSignedFormUpload.new(form_kind: "w4", employee_w4_election: paper_election, linked_to_legacy_source: true)
+
+      expect(legacy_row.linked_to_legacy_source?).to be(true)
+      expect(paper_row.linked_to_legacy_source?).to be(false)
+      expect(stored_row.linked_to_legacy_source?).to be(true)
+    end
+
     it "rejects a row whose flag disagrees with the linked election's source" do
       legacy = election_from("client_direct")
       mismatched = EmployeeSignedFormUpload.new(

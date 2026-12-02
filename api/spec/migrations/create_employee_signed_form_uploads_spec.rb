@@ -60,7 +60,8 @@ RSpec.describe CreateEmployeeSignedFormUploads do
       byte_size: 24,
       sha256: Digest::SHA256.hexdigest("%PDF-1.4 immutable-test"),
       storage_key: "signed_forms/company_#{company.id}/w4/2026/01/#{SecureRandom.uuid}.pdf",
-      scan_status: "not_scanned"
+      scan_status: "not_scanned",
+      linked_to_legacy_source: false
     )
 
     expect do

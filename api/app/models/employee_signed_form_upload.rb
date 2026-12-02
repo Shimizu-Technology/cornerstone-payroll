@@ -15,7 +15,9 @@ class EmployeeSignedFormUpload < ApplicationRecord
   ].freeze
   SCAN_STATUSES = %w[not_scanned pending clean infected error].freeze
   # Paper W-4s recorded before W4-2b kept the source they were entered with.
-  # Scans of those link too, and the upload row records that they did.
+  # Scans of those link too, and a new upload row records that they did.
+  # Rows saved before the column existed hold NULL, which the append-only
+  # trigger leaves in place; linked_to_legacy_source? derives theirs.
   LEGACY_PAPER_W4_SOURCES = %w[staff client_approved client_direct employee_creation].freeze
   PAPER_ELIGIBLE_W4_SOURCES = ([ "paper" ] + LEGACY_PAPER_W4_SOURCES).freeze
   MAX_FILE_SIZE = 10.megabytes
@@ -54,6 +56,8 @@ class EmployeeSignedFormUpload < ApplicationRecord
   validate :storage_key_must_not_be_a_url
   validate :company_matches_employee
   validate :uploader_belongs_to_company_organization
+  validates :linked_to_legacy_source, inclusion: { in: [ true, false ], message: "must be recorded for a W-4 upload" },
+    if: -> { form_kind == "w4" }, on: :create
   validate :target_link_matches_form_kind
   validate :replaces_upload_matches_worker_and_kind
   validate :received_on_not_in_future
@@ -74,6 +78,14 @@ class EmployeeSignedFormUpload < ApplicationRecord
     return sanitized if sanitized.present?
 
     "signed-#{form_kind}-#{id}.#{default_extension}"
+  end
+
+  # What reports and the API show. A stored true/false stands; a row saved
+  # before the flag existed (NULL) follows the source of its linked election.
+  def linked_to_legacy_source?
+    return linked_to_legacy_source unless linked_to_legacy_source.nil?
+
+    employee_w4_election&.source.in?(LEGACY_PAPER_W4_SOURCES) || false
   end
 
   def retention_guidance
@@ -135,7 +147,8 @@ class EmployeeSignedFormUpload < ApplicationRecord
         unless employee_w4_election.source.in?(PAPER_ELIGIBLE_W4_SOURCES)
           errors.add(:employee_w4_election, "must be a paper or entered W-4 election")
         end
-        if linked_to_legacy_source != employee_w4_election.source.in?(LEGACY_PAPER_W4_SOURCES)
+        if !linked_to_legacy_source.nil? &&
+            linked_to_legacy_source != employee_w4_election.source.in?(LEGACY_PAPER_W4_SOURCES)
           errors.add(:linked_to_legacy_source, "must match whether the W-4 election predates paper entry")
         end
       end

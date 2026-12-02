@@ -17,10 +17,20 @@ import {
 } from '@/services/signed-form-uploads';
 import type { W4SummaryAudience, W4SummaryElection } from '@/services/w4-summary';
 
-// Paper W-4s recorded before paper entry existed kept the source they were entered with.
-const LEGACY_PAPER_W4_SOURCES = new Set(['staff', 'client_approved', 'client_direct', 'employee_creation']);
-const PAPER_ELIGIBLE_W4_SOURCES = new Set(['paper', ...LEGACY_PAPER_W4_SOURCES]);
-const LEGACY_ELECTION_NOTE = 'recorded before paper entry';
+// W-4s entered without a paper scan kept the source they were entered with. The source says how the
+// W-4 was entered, not when: client changes are still saved this way after paper entry exists.
+const NO_SCAN_ENTRY_LABELS = new Map<string, string>([
+  ['staff', 'staff edit'],
+  ['client_direct', 'client change'],
+  ['client_approved', 'client change'],
+  ['employee_creation', 'new hire'],
+]);
+const PAPER_ELIGIBLE_W4_SOURCES = new Set(['paper', ...NO_SCAN_ENTRY_LABELS.keys()]);
+
+function enteredWithoutScanLabel(source: string | null | undefined): string {
+  const how = source ? NO_SCAN_ENTRY_LABELS.get(source) : undefined;
+  return how ? `Entered without a paper scan (${how})` : 'Entered without a paper scan';
+}
 
 interface SignedW4UploadsSectionProps {
   companyId: number;
@@ -53,9 +63,8 @@ export function SignedW4UploadsSection({
   );
   const [replacesUpload, setReplacesUpload] = useState<SignedFormUpload | null>(null);
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
-  const [receivedOn, setReceivedOn] = useState<string>(
-    () => paperElections[0]?.received_on || guamToday,
-  );
+  // Blank when the election has no recorded receipt date: staff enter the real one, never today's.
+  const [receivedOn, setReceivedOn] = useState<string>(() => paperElections[0]?.received_on ?? '');
   const [notes, setNotes] = useState('');
   const [legibilityConfirmed, setLegibilityConfirmed] = useState(false);
 
@@ -67,9 +76,12 @@ export function SignedW4UploadsSection({
   const [downloadError, setDownloadError] = useState<string | null>(null);
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
-  const selectedElectionIsLegacy = paperElections.some(
-    (election) => String(election.id) === selectedElectionId && LEGACY_PAPER_W4_SOURCES.has(election.source),
-  );
+  const selectedElection = paperElections.find((election) => String(election.id) === selectedElectionId);
+  const selectedElectionNoScanLabel =
+    selectedElection && NO_SCAN_ENTRY_LABELS.has(selectedElection.source)
+      ? enteredWithoutScanLabel(selectedElection.source)
+      : null;
+  const receiptDateNeeded = !replacesUpload && Boolean(selectedElection) && !selectedElection?.received_on;
 
   useEffect(() => {
     if (paperElections.length === 0) {
@@ -80,9 +92,9 @@ export function SignedW4UploadsSection({
     if (!stillValid) {
       const first = paperElections[0];
       setSelectedElectionId(String(first.id));
-      setReceivedOn(first.received_on || guamToday);
+      setReceivedOn(first.received_on ?? '');
     }
-  }, [guamToday, paperElections, selectedElectionId]);
+  }, [paperElections, selectedElectionId]);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -120,7 +132,7 @@ export function SignedW4UploadsSection({
     setSelectedElectionId(nextElectionId);
     setReplacesUpload(null);
     const chosen = paperElections.find((election) => String(election.id) === nextElectionId);
-    setReceivedOn(chosen?.received_on || guamToday);
+    setReceivedOn(chosen?.received_on ?? '');
   };
 
   const handleStartReplacement = (upload: SignedFormUpload) => {
@@ -128,7 +140,7 @@ export function SignedW4UploadsSection({
     if (upload.employee_w4_election_id) {
       setSelectedElectionId(String(upload.employee_w4_election_id));
     }
-    setReceivedOn(upload.received_on || guamToday);
+    setReceivedOn(upload.received_on);
     setUploadError(null);
     setUploadSuccess(null);
     fileInputRef.current?.focus();
@@ -173,8 +185,6 @@ export function SignedW4UploadsSection({
       return;
     }
 
-    const selectedElection = paperElections.find((election) => election.id === electionId);
-
     setUploading(true);
     try {
       const response = await signedFormUploadsApi.uploadW4({
@@ -186,7 +196,7 @@ export function SignedW4UploadsSection({
         legibilityConfirmed: true,
         employeeW4ElectionId: electionId,
         replacesUploadId: replacesUpload?.id ?? null,
-        formYear: selectedElection?.w4_form_version ?? null,
+        formYear: paperElections.find((election) => election.id === electionId)?.w4_form_version ?? null,
         notes,
       });
 
@@ -330,7 +340,7 @@ export function SignedW4UploadsSection({
                         <Badge variant="outline">Clearer replacement</Badge>
                       )}
                       {upload.linked_to_legacy_source && (
-                        <Badge variant="outline">Recorded before paper entry</Badge>
+                        <Badge variant="outline">{enteredWithoutScanLabel(upload.election_source)}</Badge>
                       )}
                     </div>
                     <p className="text-xs text-neutral-600 [overflow-wrap:anywhere]">
@@ -445,7 +455,7 @@ export function SignedW4UploadsSection({
                     options={paperElections.map((election) => ({
                       value: String(election.id),
                       label: `Effective ${formatDate(election.effective_on)} · ${election.source_label}${
-                        LEGACY_PAPER_W4_SOURCES.has(election.source) ? ` · ${LEGACY_ELECTION_NOTE}` : ''
+                        NO_SCAN_ENTRY_LABELS.has(election.source) ? ` · ${enteredWithoutScanLabel(election.source)}` : ''
                       } (Form ${election.w4_form_version})`,
                     }))}
                   />
@@ -455,15 +465,20 @@ export function SignedW4UploadsSection({
                     value={receivedOn}
                     max={guamToday}
                     required
+                    helperText={
+                      receiptDateNeeded
+                        ? 'No receipt date is recorded for this W-4. Enter the date it was actually received.'
+                        : undefined
+                    }
                     onChange={(event) => setReceivedOn(event.target.value)}
                   />
                 </div>
 
-                {selectedElectionIsLegacy && (
+                {selectedElectionNoScanLabel && (
                   <p className="flex items-start gap-1.5 text-xs leading-5 text-neutral-600">
                     <Info className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                    This W-4 was recorded before paper entry was added. The scan is attached to it as it stands;
-                    the election itself does not change.
+                    {selectedElectionNoScanLabel}. The scan is attached to it as it stands; the election itself
+                    does not change.
                   </p>
                 )}
 

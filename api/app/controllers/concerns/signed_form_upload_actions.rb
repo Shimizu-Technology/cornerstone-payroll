@@ -256,7 +256,7 @@ module SignedFormUploadActions
       uploaded_by_name: uploader_name,
       election_effective_on: upload.employee_w4_election&.effective_on&.iso8601,
       election_source: upload.employee_w4_election&.source,
-      linked_to_legacy_source: upload.linked_to_legacy_source,
+      linked_to_legacy_source: upload.linked_to_legacy_source?,
       can_download: upload.form_kind == "i9" ? i9_access_allowed? : can_download_w4?,
       retention_guidance: upload.retention_guidance,
       created_at: upload.created_at.iso8601

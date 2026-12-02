@@ -1711,13 +1711,59 @@ RSpec.describe "Staff paper W-4 entry and exempt renewal list", type: :request d
         expect(AuditLog.where(action: "employee_w4#paper_corrected").count).to eq(0)
       end
 
-      it "still recognizes a retry of a correction saved before the link existed by its reason text" do
+      def record_correction_audit(election, corrected_id:)
+        AuditLog.record!(
+          user: admin, company_id: company.id, organization_id: company.organization_id,
+          action: "employee_w4#paper_corrected", record_type: "EmployeeW4Election", record_id: election.id,
+          subject_name: fresh.full_name, event_category: "compliance",
+          metadata: { employee_id: fresh.id, corrects_election_id: corrected_id }
+        )
+      end
+
+      it "still recognizes a retry of a correction saved before the link existed by its correction audit event" do
         legacy = saved_correction(reason: "Correction to election ##{original.id}: Fixed filing status typo")
+        record_correction_audit(legacy, corrected_id: original.id)
         expect(legacy.corrects_election_id).to be_nil
 
         expect { post_correction }.not_to change { fresh.employee_w4_elections.count }
         expect(response).to have_http_status(:created), response.body
         expect(response.parsed_body.dig("data", "id")).to eq(legacy.id)
+      end
+
+      # An ordinary paper entry for the same date, entered before the original so it does not supersede it.
+      def saved_earlier_ordinary_entry(reason:)
+        saved_correction(reason: reason, created_at: original.created_at - 1.hour)
+      end
+
+      it "does not take an ordinary paper entry whose reason starts like a correction for a retry of one" do
+        ordinary = saved_earlier_ordinary_entry(reason: "Correction to election ##{original.id}: Fixed filing status typo")
+        expect(ordinary.corrects_election_id).to be_nil
+        expect(AuditLog.where(action: "employee_w4#paper_corrected", record_id: ordinary.id)).to be_empty
+
+        expect { post_correction }.to change { fresh.employee_w4_elections.count }.by(1)
+        expect(response).to have_http_status(:created), response.body
+        corrected = fresh.employee_w4_elections.find(response.parsed_body.dig("data", "id"))
+        expect(corrected.id).not_to eq(ordinary.id)
+        expect(corrected.corrects_election_id).to eq(original.id)
+        expect(AuditLog.where(action: "employee_w4#paper_corrected", record_id: corrected.id).count).to eq(1)
+      end
+
+      it "does not take a later ordinary paper entry with a correction-style reason for a retry, and says the original is superseded" do
+        saved_correction(reason: "Correction to election ##{original.id}: Fixed filing status typo")
+
+        expect { post_correction }.not_to change { fresh.employee_w4_elections.count }
+        expect(response).to have_http_status(:unprocessable_entity)
+        expect(response.parsed_body.dig("details", "w4_corrects_election_id").first).to include("superseded")
+        expect(AuditLog.where(action: "employee_w4#paper_corrected").count).to eq(0)
+      end
+
+      it "does not take a correction audited against another election for a retry of this one" do
+        legacy = saved_earlier_ordinary_entry(reason: "Correction to election ##{original.id}: Fixed filing status typo")
+        record_correction_audit(legacy, corrected_id: original.id + 1000)
+
+        expect { post_correction }.to change { fresh.employee_w4_elections.count }.by(1)
+        expect(response).to have_http_status(:created), response.body
+        expect(response.parsed_body.dig("data", "id")).not_to eq(legacy.id)
       end
 
       it "does not take an unlinked row with other reason text for a correction of the original" do

@@ -1915,7 +1915,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_02_160200) do
     t.text "notes"
     t.datetime "created_at", null: false
     t.datetime "updated_at", null: false
-    t.boolean "linked_to_legacy_source", default: false, null: false
+    t.boolean "linked_to_legacy_source"
     t.index [ "company_id", "employee_i9_record_id", "sha256" ], name: "idx_signed_form_uploads_i9_unique_sha256", unique: true, where: "(employee_i9_record_id IS NOT NULL)"
     t.index [ "company_id", "employee_i9_record_id" ], name: "idx_signed_form_uploads_i9_record", where: "(employee_i9_record_id IS NOT NULL)"
     t.index [ "company_id", "employee_id", "form_kind", "created_at" ], name: "idx_signed_form_uploads_employee_form_created"
@@ -1938,6 +1938,8 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_02_160200) do
     t.check_constraint "sha256::text ~ '^[0-9a-f]{64}$'::text", name: "signed_form_uploads_sha256_check"
     t.check_constraint "storage_key::text !~ '://'::text", name: "signed_form_uploads_storage_key_not_url_check"
   end
+
+  add_check_constraint "employee_signed_form_uploads", "form_kind::text <> 'w4'::text OR linked_to_legacy_source IS NOT NULL", name: "signed_form_uploads_w4_legacy_flag_check", validate: false
 
   create_table "employee_status_events", force: :cascade do |t|
     t.bigint "actor_id"

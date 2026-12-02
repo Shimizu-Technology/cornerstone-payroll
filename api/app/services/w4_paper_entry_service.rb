@@ -565,11 +565,22 @@ class W4PaperEntryService
     return false if row.id == original.id
     return row.corrects_election_id == original.id if row.corrects_election_id
 
-    # Corrections saved before corrects_election_id existed carry only the
-    # reason prefix, and the append-only table can't backfill them. Remove this
-    # fallback once none remain: no election has corrects_election_id NULL and
-    # a reason that starts with "Correction to election #".
-    row.reason.to_s.start_with?(correction_reason_prefix(original))
+    audited_correction_of?(row, original)
+  end
+
+  # Corrections saved before corrects_election_id existed have no link, and the
+  # append-only table can't backfill them. Their correction audit event names
+  # the election they corrected; the reason text is free text and proves
+  # nothing, since an ordinary entry can start with the same words. Remove this
+  # fallback once no election has corrects_election_id NULL and a
+  # employee_w4#paper_corrected event.
+  def audited_correction_of?(row, original)
+    AuditLog.where(
+      company_id: row.company_id,
+      action: "employee_w4#paper_corrected",
+      record_type: "EmployeeW4Election",
+      record_id: row.id
+    ).where("metadata ->> 'corrects_election_id' = ?", original.id.to_s).exists?
   end
 
   def correction_reason_prefix(original)
