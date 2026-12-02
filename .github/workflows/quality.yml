@@ -61,16 +61,18 @@ jobs:
       aire_sha: ${{ inputs.aire_sha }}
 
   # Stable required context: never let a failed, cancelled, or unexplained skipped
-  # job pass the gate. Skipped counts as success only when `changes` succeeded and
-  # explicitly marked this lane false.
+  # job pass the gate. Requires `changes` to succeed, and accepts a skip only for
+  # a documented pull_request fast-path reason (while still running the lightweight
+  # operator artifact safety scan over scripts/ and docs/).
   backend:
-    if: ${{ always() && !(github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.changes.result == 'success' && needs.changes.outputs.backend == 'false') }}
+    if: ${{ always() && !(github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.changes.result == 'success' && needs.changes.outputs.backend == 'false' && needs.changes.outputs.reason == 'main-push-merge-queue') }}
     needs: [changes, backend-checks, backend-specs]
     runs-on: ${{ vars.PAYROLL_CI_RUNNER == 'asus' && fromJSON('["self-hosted","linux","x64","payroll"]') || 'ubuntu-24.04' }}
     timeout-minutes: 3
     steps:
       - name: Require every backend job
         env:
+          EVENT_NAME: ${{ github.event_name }}
           CHANGES_RESULT: ${{ needs.changes.result }}
           LANE_NEEDED: ${{ needs.changes.outputs.backend }}
           SKIP_REASON: ${{ needs.changes.outputs.reason }}
@@ -78,21 +80,33 @@ jobs:
           SPECS_RESULT: ${{ needs.backend-specs.result }}
         run: |
           set -euo pipefail
-          if [[ "$CHANGES_RESULT" == "success" && "$LANE_NEEDED" == "false" ]]; then
-            if [[ "$CHECKS_RESULT" == "skipped" && "$SPECS_RESULT" == "skipped" ]]; then
-              echo "Backend lane skipped cleanly (${SKIP_REASON:-fast-path})."
-              exit 0
-            fi
-            echo "::error::Backend lane marked skipped (${SKIP_REASON:-fast-path}), but upstream results were checks=$CHECKS_RESULT specs=$SPECS_RESULT."
+          if [[ "$CHANGES_RESULT" != "success" ]]; then
+            echo "::error::Backend lane failed: changes job did not succeed (changes=$CHANGES_RESULT, checks=$CHECKS_RESULT, specs=$SPECS_RESULT)."
             exit 1
           fi
-          if [[ "$CHECKS_RESULT" == "success" && "$SPECS_RESULT" == "success" ]]; then
+          if [[ "$LANE_NEEDED" == "false" ]]; then
+            if [[ "$EVENT_NAME" == "pull_request" && ( "$SKIP_REASON" == "pr-docs-only" || "$SKIP_REASON" == "pr-web-only" ) ]]; then
+              if [[ "$CHECKS_RESULT" == "skipped" && "$SPECS_RESULT" == "skipped" ]]; then
+                echo "Backend lane skipped cleanly ($SKIP_REASON)."
+                exit 0
+              fi
+              echo "::error::Backend lane marked skipped ($SKIP_REASON), but upstream results were checks=$CHECKS_RESULT specs=$SPECS_RESULT."
+              exit 1
+            fi
+            echo "::error::Backend lane skip rejected for event='$EVENT_NAME' reason='${SKIP_REASON:-<empty>}'."
+            exit 1
+          fi
+          if [[ "$LANE_NEEDED" == "true" && "$CHECKS_RESULT" == "success" && "$SPECS_RESULT" == "success" ]]; then
             exit 0
           fi
-          echo "::error::Backend lane failed: changes=$CHANGES_RESULT lane_needed=${LANE_NEEDED:-<empty>} checks=$CHECKS_RESULT specs=$SPECS_RESULT."
+          echo "::error::Backend lane failed: changes=$CHANGES_RESULT event=$EVENT_NAME lane_needed=${LANE_NEEDED:-<empty>} reason=${SKIP_REASON:-<empty>} checks=$CHECKS_RESULT specs=$SPECS_RESULT."
           exit 1
       - uses: actions/checkout@v4
-        if: needs.changes.outputs.backend != 'false'
+        with:
+          persist-credentials: false
+      - name: Check operator artifact safety (fast path)
+        if: needs.changes.outputs.backend == 'false'
+        run: bash .github/scripts/check-operator-artifact-safety.sh
       - if: needs.changes.outputs.backend != 'false'
         run: python3 -m unittest discover -s .github/scripts/tests -v
       - uses: actions/download-artifact@v4
@@ -242,16 +256,17 @@ jobs:
       - run: bundle exec bundler-audit check --update
 
   # Stable required context: gates frontend-gate and frontend-e2e (Chromium + WebKit)
-  # in parallel. Skipped counts as success only when `changes` succeeded and marked
-  # this lane false.
+  # in parallel. Requires `changes` to succeed, and accepts a skip only for a
+  # documented pull_request fast-path reason valid for frontend.
   frontend:
-    if: ${{ always() && !(github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.changes.result == 'success' && needs.changes.outputs.frontend == 'false') }}
+    if: ${{ always() && !(github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.changes.result == 'success' && needs.changes.outputs.frontend == 'false' && needs.changes.outputs.reason == 'main-push-merge-queue') }}
     needs: [changes, frontend-gate, frontend-e2e]
     runs-on: ${{ vars.PAYROLL_CI_RUNNER == 'asus' && fromJSON('["self-hosted","linux","x64","payroll"]') || 'ubuntu-24.04' }}
     timeout-minutes: 3
     steps:
       - name: Require every frontend job
         env:
+          EVENT_NAME: ${{ github.event_name }}
           CHANGES_RESULT: ${{ needs.changes.result }}
           LANE_NEEDED: ${{ needs.changes.outputs.frontend }}
           SKIP_REASON: ${{ needs.changes.outputs.reason }}
@@ -259,18 +274,26 @@ jobs:
           E2E_RESULT: ${{ needs.frontend-e2e.result }}
         run: |
           set -euo pipefail
-          if [[ "$CHANGES_RESULT" == "success" && "$LANE_NEEDED" == "false" ]]; then
-            if [[ "$GATE_RESULT" == "skipped" && "$E2E_RESULT" == "skipped" ]]; then
-              echo "Frontend lane skipped cleanly (${SKIP_REASON:-fast-path})."
-              exit 0
-            fi
-            echo "::error::Frontend lane marked skipped (${SKIP_REASON:-fast-path}), but upstream results were gate=$GATE_RESULT e2e=$E2E_RESULT."
+          if [[ "$CHANGES_RESULT" != "success" ]]; then
+            echo "::error::Frontend lane failed: changes job did not succeed (changes=$CHANGES_RESULT, gate=$GATE_RESULT, e2e=$E2E_RESULT)."
             exit 1
           fi
-          if [[ "$GATE_RESULT" == "success" && "$E2E_RESULT" == "success" ]]; then
+          if [[ "$LANE_NEEDED" == "false" ]]; then
+            if [[ "$EVENT_NAME" == "pull_request" && "$SKIP_REASON" == "pr-docs-only" ]]; then
+              if [[ "$GATE_RESULT" == "skipped" && "$E2E_RESULT" == "skipped" ]]; then
+                echo "Frontend lane skipped cleanly ($SKIP_REASON)."
+                exit 0
+              fi
+              echo "::error::Frontend lane marked skipped ($SKIP_REASON), but upstream results were gate=$GATE_RESULT e2e=$E2E_RESULT."
+              exit 1
+            fi
+            echo "::error::Frontend lane skip rejected for event='$EVENT_NAME' reason='${SKIP_REASON:-<empty>}'."
+            exit 1
+          fi
+          if [[ "$LANE_NEEDED" == "true" && "$GATE_RESULT" == "success" && "$E2E_RESULT" == "success" ]]; then
             exit 0
           fi
-          echo "::error::Frontend lane failed: changes=$CHANGES_RESULT lane_needed=${LANE_NEEDED:-<empty>} gate=$GATE_RESULT e2e=$E2E_RESULT."
+          echo "::error::Frontend lane failed: changes=$CHANGES_RESULT event=$EVENT_NAME lane_needed=${LANE_NEEDED:-<empty>} reason=${SKIP_REASON:-<empty>} gate=$GATE_RESULT e2e=$E2E_RESULT."
           exit 1
 
   frontend-gate:
@@ -338,33 +361,43 @@ jobs:
           VITE_CLERK_PUBLISHABLE_KEY: ""
 
   # Stable required context: keeps `browser` reporting success on documented fast
-  # paths and failing closed if cancelled or unexpectedly skipped.
+  # paths and failing closed if `changes` did not succeed or if cancelled/skipped
+  # without a valid pull_request fast-path reason.
   browser:
-    if: ${{ always() && !(github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.changes.result == 'success' && needs.changes.outputs.browser == 'false') }}
+    if: ${{ always() && !(github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.changes.result == 'success' && needs.changes.outputs.browser == 'false' && needs.changes.outputs.reason == 'main-push-merge-queue') }}
     needs: [changes, browser-e2e]
     runs-on: ${{ vars.PAYROLL_CI_RUNNER == 'asus' && fromJSON('["self-hosted","linux","x64","payroll"]') || 'ubuntu-24.04' }}
     timeout-minutes: 3
     steps:
       - name: Require browser E2E job
         env:
+          EVENT_NAME: ${{ github.event_name }}
           CHANGES_RESULT: ${{ needs.changes.result }}
           LANE_NEEDED: ${{ needs.changes.outputs.browser }}
           SKIP_REASON: ${{ needs.changes.outputs.reason }}
           BROWSER_RESULT: ${{ needs.browser-e2e.result }}
         run: |
           set -euo pipefail
-          if [[ "$CHANGES_RESULT" == "success" && "$LANE_NEEDED" == "false" ]]; then
-            if [[ "$BROWSER_RESULT" == "skipped" ]]; then
-              echo "Browser lane skipped cleanly (${SKIP_REASON:-fast-path})."
-              exit 0
-            fi
-            echo "::error::Browser lane marked skipped (${SKIP_REASON:-fast-path}), but upstream result was browser_e2e=$BROWSER_RESULT."
+          if [[ "$CHANGES_RESULT" != "success" ]]; then
+            echo "::error::Browser lane failed: changes job did not succeed (changes=$CHANGES_RESULT, browser_e2e=$BROWSER_RESULT)."
             exit 1
           fi
-          if [[ "$BROWSER_RESULT" == "success" ]]; then
+          if [[ "$LANE_NEEDED" == "false" ]]; then
+            if [[ "$EVENT_NAME" == "pull_request" && "$SKIP_REASON" == "pr-docs-only" ]]; then
+              if [[ "$BROWSER_RESULT" == "skipped" ]]; then
+                echo "Browser lane skipped cleanly ($SKIP_REASON)."
+                exit 0
+              fi
+              echo "::error::Browser lane marked skipped ($SKIP_REASON), but upstream result was browser_e2e=$BROWSER_RESULT."
+              exit 1
+            fi
+            echo "::error::Browser lane skip rejected for event='$EVENT_NAME' reason='${SKIP_REASON:-<empty>}'."
+            exit 1
+          fi
+          if [[ "$LANE_NEEDED" == "true" && "$BROWSER_RESULT" == "success" ]]; then
             exit 0
           fi
-          echo "::error::Browser lane failed: changes=$CHANGES_RESULT lane_needed=${LANE_NEEDED:-<empty>} browser_e2e=$BROWSER_RESULT."
+          echo "::error::Browser lane failed: changes=$CHANGES_RESULT event=$EVENT_NAME lane_needed=${LANE_NEEDED:-<empty>} reason=${SKIP_REASON:-<empty>} browser_e2e=$BROWSER_RESULT."
           exit 1
 
   # Stateful lanes stay serial within one runner; their fixtures remain isolated.

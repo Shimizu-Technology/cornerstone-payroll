@@ -345,6 +345,123 @@ class PlaywrightContainerVersionGuardTest(unittest.TestCase):
         self.assertNotEqual(result_missing.returncode, 0)
 
 
+class OperatorArtifactSafetyFastPathTest(unittest.TestCase):
+    SCRIPT = SCRIPTS_DIR / "check-operator-artifact-safety.sh"
+    SPEC_PATH = REPO_ROOT / "api" / "spec" / "security" / "operator_artifact_safety_spec.rb"
+
+    def test_real_repo_passes_operator_artifact_safety(self):
+        result = subprocess.run(
+            ["bash", str(self.SCRIPT), str(REPO_ROOT)],
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
+
+    def test_docs_only_pr_with_keyring_password_is_caught_by_fast_path_scan(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            checkout, pr_head = _build_pr_merge_checkout(
+                Path(tmp),
+                pr_commits=[{"docs/guide.md": "export GOG_KEYRING_PASSWORD=dummy-secret\n"}],
+            )
+            decision = quality_changes.decide(
+                event_name="pull_request",
+                ref="refs/pull/747/merge",
+                base_ref="main",
+                repo_dir=checkout,
+                expected_head_sha=pr_head,
+            )
+            self.assertEqual(
+                (decision["backend"], decision["frontend"], decision["browser"], decision["reason"]),
+                (False, False, False, "pr-docs-only"),
+            )
+
+            scan = subprocess.run(
+                ["bash", str(self.SCRIPT), str(checkout)],
+                capture_output=True,
+                text=True,
+            )
+            self.assertNotEqual(scan.returncode, 0, "docs-only PR with keyring password must fail scan")
+            self.assertIn("docs/guide.md", scan.stderr)
+
+    def test_web_plus_docs_pr_with_spaced_keyring_password_is_caught(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            checkout, pr_head = _build_pr_merge_checkout(
+                Path(tmp),
+                pr_commits=[{
+                    "web/src/App.tsx": "export const ok = true;\n",
+                    "docs/notes.md": "GOG_KEYRING_PASSWORD = leaked\n",
+                }],
+            )
+            decision = quality_changes.decide(
+                event_name="pull_request",
+                ref="refs/pull/748/merge",
+                base_ref="main",
+                repo_dir=checkout,
+                expected_head_sha=pr_head,
+            )
+            self.assertEqual(
+                (decision["backend"], decision["frontend"], decision["browser"], decision["reason"]),
+                (False, True, True, "pr-web-only"),
+            )
+
+            scan = subprocess.run(
+                ["bash", str(self.SCRIPT), str(checkout)],
+                capture_output=True,
+                text=True,
+            )
+            self.assertNotEqual(scan.returncode, 0)
+            self.assertIn("docs/notes.md", scan.stderr)
+
+    def test_clean_docs_only_pr_passes_fast_path_scan(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            checkout, _ = _build_pr_merge_checkout(
+                Path(tmp),
+                pr_commits=[{"docs/guide.md": "Clean operator documentation.\n"}],
+            )
+            scan = subprocess.run(
+                ["bash", str(self.SCRIPT), str(checkout)],
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(scan.returncode, 0, scan.stderr + scan.stdout)
+
+    def test_retired_path_and_forbidden_guidance_term_fail_scan(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            checkout, _ = _build_pr_merge_checkout(
+                Path(tmp),
+                pr_commits=[{"scripts/mosa_run.sh": "#!/bin/sh\n"}],
+            )
+            scan = subprocess.run(["bash", str(self.SCRIPT), str(checkout)], capture_output=True, text=True)
+            self.assertNotEqual(scan.returncode, 0)
+            self.assertIn("scripts/mosa_run.sh", scan.stderr)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            checkout, _ = _build_pr_merge_checkout(
+                Path(tmp),
+                pr_commits=[{"docs/OPERATOR_AND_RECOVERY_ACCEPTANCE.md": "Run payroll_items.destroy_all\n"}],
+            )
+            scan = subprocess.run(["bash", str(self.SCRIPT), str(checkout)], capture_output=True, text=True)
+            self.assertNotEqual(scan.returncode, 0)
+            self.assertIn("payroll_items.destroy_all", scan.stderr)
+
+    def test_fast_path_script_stays_in_sync_with_rspec_security_spec(self):
+        script_text = self.SCRIPT.read_text(encoding="utf-8")
+        spec_text = self.SPEC_PATH.read_text(encoding="utf-8")
+        for expected in (
+            "scripts/download_mosa_attachments.sh",
+            "scripts/download_mosa_attachments.py",
+            "scripts/mosa_run.sh",
+            "api/scripts/mosa_full_year_validation.rb",
+            "api/scripts/mosa_backfill_employees.rb",
+            "GOG_KEYRING_PASSWORD[[:space:]]*=",
+            "docs/rollout/02-MOSA-CYCLE-RUNBOOK.md",
+            "docs/OPERATOR_AND_RECOVERY_ACCEPTANCE.md",
+            "payroll_items.destroy_all",
+        ):
+            self.assertIn(expected, spec_text)
+            self.assertIn(expected, script_text)
+
+
 class QualityWorkflowInvariantsTest(unittest.TestCase):
     WORKFLOW_PATH = REPO_ROOT / ".github" / "workflows" / "quality.yml"
 
@@ -406,44 +523,62 @@ class QualityWorkflowInvariantsTest(unittest.TestCase):
         ]["node_modules/@playwright/test"]["version"]
         self.assertEqual(image_version, lock_version)
 
+        # Backend aggregator must run the lightweight operator artifact safety scan on fast paths.
+        fast_path_scan_steps = [
+            step for step in jobs["backend"]["steps"]
+            if "check-operator-artifact-safety.sh" in str(step.get("run", ""))
+        ]
+        self.assertEqual(len(fast_path_scan_steps), 1)
+        self.assertEqual(fast_path_scan_steps[0].get("if"), "needs.changes.outputs.backend == 'false'")
+
     def test_frontend_aggregator_script_fail_closed_matrix(self):
         wf = self._load_workflow()
         script = wf["jobs"]["frontend"]["steps"][0]["run"]
 
         cases = [
-            # (changes, needed, gate, e2e, expect_ok)
-            ("success", "true", "success", "success", True),
-            ("failure", "", "success", "success", True),
-            ("success", "false", "skipped", "skipped", True),
-            ("success", "false", "skipped", "failure", False),
-            ("success", "false", "cancelled", "skipped", False),
-            ("failure", "false", "skipped", "skipped", False),
-            ("cancelled", "", "skipped", "skipped", False),
-            ("success", "true", "success", "failure", False),
-            ("success", "true", "success", "cancelled", False),
-            ("success", "true", "skipped", "success", False),
-            ("success", "", "skipped", "skipped", False),
+            # (event, changes, needed, reason, gate, e2e, expect_ok)
+            ("pull_request", "success", "true", "pr-full", "success", "success", True),
+            ("pull_request", "success", "true", "fail-closed:detection-error", "success", "success", True),
+            ("merge_group", "success", "true", "merge-group", "success", "success", True),
+            ("pull_request", "success", "false", "pr-docs-only", "skipped", "skipped", True),
+            # Detector failure/cancellation must fail even when upstream jobs succeeded.
+            ("pull_request", "failure", "true", "pr-full", "success", "success", False),
+            ("pull_request", "failure", "", "", "success", "success", False),
+            ("pull_request", "cancelled", "true", "pr-full", "success", "success", False),
+            ("pull_request", "cancelled", "", "", "skipped", "skipped", False),
+            ("pull_request", "failure", "false", "pr-docs-only", "skipped", "skipped", False),
+            # Empty, unknown, wrong-event, or wrong-lane skip reasons must fail.
+            ("pull_request", "success", "false", "", "skipped", "skipped", False),
+            ("pull_request", "success", "false", "unknown-reason", "skipped", "skipped", False),
+            ("pull_request", "success", "false", "pr-web-only", "skipped", "skipped", False),
+            ("pull_request", "success", "false", "main-push-merge-queue", "skipped", "skipped", False),
+            ("merge_group", "success", "false", "pr-docs-only", "skipped", "skipped", False),
+            ("push", "success", "false", "pr-docs-only", "skipped", "skipped", False),
+            # Upstream failures, cancellations, or unexpected skips must fail.
+            ("pull_request", "success", "false", "pr-docs-only", "skipped", "failure", False),
+            ("pull_request", "success", "false", "pr-docs-only", "cancelled", "skipped", False),
+            ("pull_request", "success", "true", "pr-full", "success", "failure", False),
+            ("pull_request", "success", "true", "pr-full", "success", "cancelled", False),
+            ("pull_request", "success", "true", "pr-full", "skipped", "success", False),
+            ("pull_request", "success", "", "pr-full", "success", "success", False),
         ]
-        for changes, needed, gate, e2e, expect_ok in cases:
-            with self.subTest(changes=changes, needed=needed, gate=gate, e2e=e2e):
+        for event, changes, needed, reason, gate, e2e, expect_ok in cases:
+            with self.subTest(event=event, changes=changes, needed=needed, reason=reason, gate=gate, e2e=e2e):
                 res = subprocess.run(
                     ["bash", "-c", script],
                     env={
                         **os.environ,
+                        "EVENT_NAME": event,
                         "CHANGES_RESULT": changes,
                         "LANE_NEEDED": needed,
-                        "SKIP_REASON": "pr-docs-only",
+                        "SKIP_REASON": reason,
                         "GATE_RESULT": gate,
                         "E2E_RESULT": e2e,
                     },
                     capture_output=True,
                     text=True,
                 )
-                if expect_ok:
-                    self.assertEqual(res.returncode, 0, res.stderr + res.stdout)
-                else:
-                    self.assertNotEqual(res.returncode, 0, f"expected failure for {(changes, needed, gate, e2e)}")
-
+                self.assertEqual(res.returncode == 0, expect_ok, res.stderr + res.stdout)
 
     def test_backend_and_browser_aggregator_scripts_fail_closed(self):
         wf = self._load_workflow()
@@ -451,23 +586,39 @@ class QualityWorkflowInvariantsTest(unittest.TestCase):
         browser_script = wf["jobs"]["browser"]["steps"][0]["run"]
 
         backend_cases = [
-            ("success", "true", "success", "success", True),
-            ("success", "false", "skipped", "skipped", True),
-            ("failure", "", "success", "success", True),
-            ("failure", "false", "skipped", "skipped", False),
-            ("cancelled", "", "skipped", "skipped", False),
-            ("success", "true", "success", "cancelled", False),
-            ("success", "false", "skipped", "failure", False),
+            # (event, changes, needed, reason, checks, specs, expect_ok)
+            ("pull_request", "success", "true", "pr-full", "success", "success", True),
+            ("pull_request", "success", "true", "fail-closed:detection-error", "success", "success", True),
+            ("merge_group", "success", "true", "merge-group", "success", "success", True),
+            ("pull_request", "success", "false", "pr-docs-only", "skipped", "skipped", True),
+            ("pull_request", "success", "false", "pr-web-only", "skipped", "skipped", True),
+            # Detector failure/cancellation must fail even if upstream jobs succeeded.
+            ("pull_request", "failure", "true", "pr-full", "success", "success", False),
+            ("pull_request", "failure", "", "", "success", "success", False),
+            ("pull_request", "cancelled", "true", "pr-full", "success", "success", False),
+            ("pull_request", "cancelled", "", "", "skipped", "skipped", False),
+            ("pull_request", "failure", "false", "pr-web-only", "skipped", "skipped", False),
+            # Empty, unknown, or wrong-event skip reasons must fail.
+            ("pull_request", "success", "false", "", "skipped", "skipped", False),
+            ("pull_request", "success", "false", "unknown-reason", "skipped", "skipped", False),
+            ("pull_request", "success", "false", "main-push-merge-queue", "skipped", "skipped", False),
+            ("merge_group", "success", "false", "pr-docs-only", "skipped", "skipped", False),
+            ("push", "success", "false", "pr-web-only", "skipped", "skipped", False),
+            # Upstream failures/cancellations/missing lane value must fail.
+            ("pull_request", "success", "true", "pr-full", "success", "cancelled", False),
+            ("pull_request", "success", "false", "pr-web-only", "skipped", "failure", False),
+            ("pull_request", "success", "", "pr-full", "success", "success", False),
         ]
-        for changes, needed, checks, specs, expect_ok in backend_cases:
-            with self.subTest(job="backend", changes=changes, needed=needed, checks=checks, specs=specs):
+        for event, changes, needed, reason, checks, specs, expect_ok in backend_cases:
+            with self.subTest(job="backend", event=event, changes=changes, needed=needed, reason=reason, checks=checks, specs=specs):
                 res = subprocess.run(
                     ["bash", "-c", backend_script],
                     env={
                         **os.environ,
+                        "EVENT_NAME": event,
                         "CHANGES_RESULT": changes,
                         "LANE_NEEDED": needed,
-                        "SKIP_REASON": "pr-web-only",
+                        "SKIP_REASON": reason,
                         "CHECKS_RESULT": checks,
                         "SPECS_RESULT": specs,
                     },
@@ -477,24 +628,40 @@ class QualityWorkflowInvariantsTest(unittest.TestCase):
                 self.assertEqual(res.returncode == 0, expect_ok, res.stderr + res.stdout)
 
         browser_cases = [
-            ("success", "true", "success", True),
-            ("success", "false", "skipped", True),
-            ("failure", "", "success", True),
-            ("failure", "false", "skipped", False),
-            ("cancelled", "", "skipped", False),
-            ("success", "true", "cancelled", False),
-            ("success", "true", "skipped", False),
-            ("success", "false", "failure", False),
+            # (event, changes, needed, reason, browser, expect_ok)
+            ("pull_request", "success", "true", "pr-full", "success", True),
+            ("pull_request", "success", "true", "fail-closed:detection-error", "success", True),
+            ("merge_group", "success", "true", "merge-group", "success", True),
+            ("pull_request", "success", "false", "pr-docs-only", "skipped", True),
+            # Detector failure/cancellation must fail even if browser_e2e succeeded.
+            ("pull_request", "failure", "true", "pr-full", "success", False),
+            ("pull_request", "failure", "", "", "success", False),
+            ("pull_request", "cancelled", "true", "pr-full", "success", False),
+            ("pull_request", "cancelled", "", "", "skipped", False),
+            ("pull_request", "failure", "false", "pr-docs-only", "skipped", False),
+            # Empty, unknown, wrong-event, or wrong-lane skip reasons must fail.
+            ("pull_request", "success", "false", "", "skipped", False),
+            ("pull_request", "success", "false", "unknown-reason", "skipped", False),
+            ("pull_request", "success", "false", "pr-web-only", "skipped", False),
+            ("pull_request", "success", "false", "main-push-merge-queue", "skipped", False),
+            ("merge_group", "success", "false", "pr-docs-only", "skipped", False),
+            ("push", "success", "false", "pr-docs-only", "skipped", False),
+            # Upstream failures/cancellations/skips must fail.
+            ("pull_request", "success", "true", "pr-full", "cancelled", False),
+            ("pull_request", "success", "true", "pr-full", "skipped", False),
+            ("pull_request", "success", "false", "pr-docs-only", "failure", False),
+            ("pull_request", "success", "", "pr-full", "success", False),
         ]
-        for changes, needed, browser, expect_ok in browser_cases:
-            with self.subTest(job="browser", changes=changes, needed=needed, browser=browser):
+        for event, changes, needed, reason, browser, expect_ok in browser_cases:
+            with self.subTest(job="browser", event=event, changes=changes, needed=needed, reason=reason, browser=browser):
                 res = subprocess.run(
                     ["bash", "-c", browser_script],
                     env={
                         **os.environ,
+                        "EVENT_NAME": event,
                         "CHANGES_RESULT": changes,
                         "LANE_NEEDED": needed,
-                        "SKIP_REASON": "pr-docs-only",
+                        "SKIP_REASON": reason,
                         "BROWSER_RESULT": browser,
                     },
                     capture_output=True,
