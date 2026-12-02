@@ -55,9 +55,9 @@ const prefillFixture = {
 
 function renderPage() {
   return render(
-    <MemoryRouter initialEntries={['/w9/test-token-123']}>
+    <MemoryRouter initialEntries={['/w9#t=test-token-123']}>
       <Routes>
-        <Route path="/w9/:token" element={<PublicW9SignPage />} />
+        <Route path="/w9" element={<PublicW9SignPage />} />
       </Routes>
     </MemoryRouter>,
   );
@@ -94,6 +94,9 @@ describe('PublicW9SignPage', () => {
     await user.click(screen.getByRole('button', { name: /Continue to Part II Certification/i }));
 
     await screen.findByText(/Are you a U\.S\. citizen or other U\.S\. person/i);
+    expect(screen.getByLabelText(/Yes — I am a U.S. citizen/i)).toHaveProperty('checked', false);
+    expect(screen.getByLabelText(/No — I am a foreign person or foreign entity/i)).toHaveProperty('checked', false);
+    expect(screen.getByRole('button', { name: /Review & Sign Form W-9/i })).toHaveProperty('disabled', true);
     await user.click(screen.getByLabelText(/No — I am a foreign person or foreign entity/i));
 
     expect(await screen.findByText(/Do not use Form W-9 — furnish Form W-8 or Form 8233 instead/i)).toBeTruthy();
@@ -125,6 +128,7 @@ describe('PublicW9SignPage', () => {
           us_person_certified: true,
         },
         payload_sha256: 'b'.repeat(64),
+        preview_token: 'signed-preview-fixture',
         masked_tin: null,
         ceremony: inviteFixture.ceremony,
       },
@@ -154,6 +158,7 @@ describe('PublicW9SignPage', () => {
     await user.selectOptions(screen.getByLabelText('TIN type'), 'applied_for');
     await user.click(screen.getByRole('button', { name: /Continue to Part II Certification/i }));
 
+    await user.click(screen.getByLabelText(/Yes — I am a U.S. citizen/i));
     await user.click(screen.getByLabelText(/I have been notified by the IRS that I am currently subject to backup withholding/i));
     await user.click(screen.getByRole('button', { name: /Review & Sign Form W-9/i }));
 
@@ -165,6 +170,6 @@ describe('PublicW9SignPage', () => {
     await waitFor(() => {
       expect(screen.getByText('Form W-9 received')).toBeTruthy();
     });
-    expect(screen.getByText(/Applied For \(60-day follow-up\)/i)).toBeTruthy();
+    expect(screen.getByText(/Applied For \(awaiting taxpayer ID\)/i)).toBeTruthy();
   });
 });

@@ -2,6 +2,8 @@
 
 require "rails_helper"
 require Rails.root.join("db/migrate/20261202180300_index_digital_w9_links")
+require Rails.root.join("db/migrate/20261202180100_create_digital_w9_tables")
+require Rails.root.join("db/migrate/20261202180000_add_w9_digital_module_switch_key")
 
 RSpec.describe "Digital W-9 migrations and database constraints" do
   include W9SpecHelpers
@@ -81,6 +83,7 @@ RSpec.describe "Digital W-9 migrations and database constraints" do
         recipient_email: contractor_b.email, email_binding_confirmed: true
       ).invite
       built = W9PayloadBuilder.new(synthetic_w9_entries).call!
+      tin_key = EmployeeTaxIdHistory.capture_w9_version!(contractor_a, built)
 
       expect do
         EmployeeW9Submission.transaction(requires_new: true) do
@@ -88,7 +91,7 @@ RSpec.describe "Digital W-9 migrations and database constraints" do
             company_id: company.id, employee_id: contractor_a.id, source: "contractor_esigned",
             form_revision: "2024-03", ceremony_version_id: ceremony.id, ceremony_digest: ceremony.digest,
             invite_id: invite_b.id, payload: built.payload, payload_sha256: built.payload_sha256,
-            tin_encrypted: built.formatted_tin, typed_name: "Jordan Synthetic", signed_at: Time.current,
+            w9_tin_key: tin_key, requester_text: "Synthetic requester", typed_name: "Jordan Synthetic", signed_at: Time.current,
             received_on: Date.current, ip_address: "127.0.0.1", user_agent: "RSpec",
             session_ref_sha256: "a" * 64, auth_method: "invite_email_otp", verified_at: 1.minute.ago,
             access_events: [], pdf_storage_key: "w9_evidence/test/#{SecureRandom.uuid}.pdf",
@@ -143,6 +146,50 @@ RSpec.describe "Digital W-9 migrations and database constraints" do
           } ])
         end
       end.to raise_error(ActiveRecord::StatementInvalid, /w9_submissions_masked_payload_check/)
+    end
+  end
+
+  it "refuses rollback when ceremony or module-switch history exists" do
+    W9CeremonyVersion.ensure_draft!
+    expect do
+      ActiveRecord::Base.transaction(requires_new: true) { CreateDigitalW9Tables.new.down }
+    end.to raise_error(ActiveRecord::IrreversibleMigration, /roll back the application code/)
+    TenantScope.with_company(company.id) { enable_w9_digital!(company, admin) }
+    expect do
+      ActiveRecord::Base.transaction(requires_new: true) { AddW9DigitalModuleSwitchKey.new.down }
+    end.to raise_error(ActiveRecord::IrreversibleMigration, /roll back the application code/)
+  end
+
+  it "rejects a null upload kind and missing or JSON-null electronic TIN type on direct inserts" do
+    TenantScope.with_company(company.id) do
+      enable_w9_digital!(company, admin)
+      enable_signed_form_uploads!(company, admin)
+      paper = W9PaperUploadService.new(company: company, employee: contractor_a, actor: admin,
+        file: synthetic_pdf_upload, received_on: Date.current, legibility_confirmed: true).call!
+      paper_row = paper.submission.attributes.except("id").merge("upload_form_kind" => nil)
+      expect do
+        EmployeeW9Submission.transaction(requires_new: true) { EmployeeW9Submission.insert_all!([ paper_row ]) }
+      end.to raise_error(ActiveRecord::StatementInvalid, /w9_submissions_upload_kind_check|w9_submissions_source_fields_check/)
+
+      ceremony = create_approved_w9_ceremony!
+      invite = W9InviteService.create!(company: company, employee: contractor_a, actor: admin,
+        recipient_email: contractor_a.email, email_binding_confirmed: true).invite
+      [ {}, { "tin_type" => nil } ].each do |payload|
+        expect do
+          EmployeeW9Submission.transaction(requires_new: true) do
+            EmployeeW9Submission.insert_all!([ {
+              company_id: company.id, employee_id: contractor_a.id, source: "contractor_esigned",
+              ceremony_version_id: ceremony.id, ceremony_digest: ceremony.digest, invite_id: invite.id,
+              payload: payload, payload_sha256: Digest::SHA256.hexdigest(JSON.generate(payload)),
+              requester_text: company.name, typed_name: "Synthetic Contractor",
+              received_on: Date.current, ip_address: "127.0.0.1", user_agent: "RSpec",
+              session_ref_sha256: "a" * 64, auth_method: "invite_email_otp", verified_at: 1.minute.ago,
+              signed_at: Time.current, pdf_storage_key: "w9_evidence/test/synthetic.pdf",
+              pdf_sha256: "b" * 64, renderer_version: W9OfficialPdf::VERSION, created_at: Time.current
+            } ])
+          end
+        end.to raise_error(ActiveRecord::StatementInvalid, /w9_submissions_source_fields_check/)
+      end
     end
   end
 

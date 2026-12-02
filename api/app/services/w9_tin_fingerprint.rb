@@ -13,7 +13,7 @@ module W9TinFingerprint
     cleaned if NINE_DIGITS.match?(cleaned)
   end
 
-  def valid_for_type?(tin_type, value)
+  def valid_for_type?(tin_type, value, demo: false)
     cleaned = digits(value)
     return false unless cleaned
 
@@ -22,7 +22,7 @@ module W9TinFingerprint
       area = cleaned[0, 3].to_i
       group = cleaned[3, 2].to_i
       serial = cleaned[5, 4].to_i
-      area.positive? && area != 666 && group.positive? && serial.positive? && !itin_digits?(cleaned)
+      area.positive? && area != 666 && (area < 900 || demo) && group.positive? && serial.positive? && !itin_digits?(cleaned)
     when "itin"
       itin_digits?(cleaned)
     when "ein"

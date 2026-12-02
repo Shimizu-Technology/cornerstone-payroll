@@ -6,6 +6,13 @@ module W9Digital
   INVITE_LIFETIME = 14.days
   OTP_LIFETIME = 10.minutes
   OTP_MAX_ATTEMPTS = 5
+  OTP_RESEND_COOLDOWN = 1.minute
+  SESSION_LIFETIME = 30.minutes
+  PREVIEW_LIFETIME = 10.minutes
+  TOKEN_PATTERN = /\A[A-Za-z0-9_-]{43}\z/
+  STEP_NAMES = %w[identity tin certify review sign].freeze
+  FULL_TIN_PATTERN = /(?<![0-9])(?:[0-9]{9}|[0-9]{3}[[:space:].\p{Pd}]+[0-9]{2}[[:space:].\p{Pd}]+[0-9]{4}|[0-9]{2}[[:space:].\p{Pd}]+[0-9]{7})(?![0-9])/
+
   APPLIED_FOR_FOLLOW_UP_DAYS = 60
 
   TAX_CLASSIFICATIONS = %w[
@@ -32,6 +39,10 @@ module W9Digital
     "payee_says_false" => "Contractor stated the form is inaccurate or unauthorized",
     "other" => "Other"
   }.freeze
+
+  def self.full_tin?(text)
+    FULL_TIN_PATTERN.match?(text.to_s.unicode_normalize(:nfkc))
+  end
 
   def self.line3b_applicable?(classification, llc_tax_code = nil)
     return true if %w[partnership trust_estate].include?(classification.to_s)

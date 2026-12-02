@@ -1220,6 +1220,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_02_180300) do
     t.string "activation_notice_status"
     t.integer "activation_notice_attempts", default: 0, null: false
     t.datetime "activation_notice_sent_at"
+    t.jsonb "w9_signing_preview"
     t.index [ "activation_notice_status" ], name: "idx_employee_account_links_unsent_activation_notice", where: "((activation_notice_status)::text = ANY (ARRAY[('pending'::character varying)::text, ('failed'::character varying)::text]))"
     t.index [ "claim_user_id" ], name: "index_employee_account_links_on_claim_user_id"
     t.index [ "company_id" ], name: "index_employee_account_links_on_company_id"
@@ -1548,6 +1549,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_02_180300) do
     t.bigint "reviewed_by_id"
     t.string "status", default: "missing", null: false
     t.datetime "updated_at", null: false
+    t.bigint "employee_w9_submission_id"
     t.index [ "client_document_id" ], name: "index_employee_document_requirements_on_client_document_id"
     t.index [ "company_id", "status" ], name: "index_employee_document_requirements_on_company_and_status"
     t.index [ "company_id" ], name: "index_employee_document_requirements_on_company_id"
@@ -1984,8 +1986,10 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_02_180300) do
     t.integer "tin_fingerprint_key_version", null: false
     t.text "tin_encrypted", null: false
     t.datetime "recorded_at", null: false
+    t.string "w9_tin_key"
     t.index [ "company_id", "employee_id", "tin_type", "tin_fingerprint_key_version", "tin_fingerprint" ], name: "idx_employee_tax_id_history_lookup"
-    t.check_constraint "tin_type::text = 'ssn'::text AND tin_fingerprint::text ~ '^[0-9a-f]{64}$'::text AND tin_fingerprint_key_version > 0", name: "employee_tax_id_history_fingerprint_check"
+    t.index [ "employee_id", "company_id", "w9_tin_key" ], name: "idx_w9_tin_version", unique: true
+    t.check_constraint "(w9_tin_key IS NULL AND tin_type::text = 'ssn'::text OR w9_tin_key IS NOT NULL AND (tin_type::text = ANY (ARRAY['ssn'::character varying, 'ein'::character varying, 'itin'::character varying]::text[])) AND w9_tin_key::text = ((((tin_type::text || ':'::text) || tin_fingerprint_key_version) || ':'::text) || tin_fingerprint::text)) AND tin_fingerprint::text ~ '^[0-9a-f]{64}$'::text AND tin_fingerprint_key_version > 0", name: "employee_tax_id_history_fingerprint_check"
   end
 
   create_table "employee_terms_versions", force: :cascade do |t|
@@ -2157,6 +2161,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_02_180300) do
     t.datetime "otp_expires_at"
     t.integer "otp_attempts", default: 0, null: false
     t.datetime "otp_verified_at"
+    t.jsonb "w9_signing_preview"
     t.string "otp_session_digest"
     t.jsonb "access_events", default: [], null: false
     t.string "status", default: "pending", null: false
@@ -2216,7 +2221,8 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_02_180300) do
     t.bigint "employee_account_link_id"
     t.jsonb "payload", null: false
     t.string "payload_sha256", null: false
-    t.text "tin_encrypted"
+    t.string "w9_tin_key"
+    t.text "requester_text"
     t.string "typed_name"
     t.string "signer_title"
     t.datetime "signed_at"
@@ -2244,8 +2250,8 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_02_180300) do
     t.check_constraint "pdf_sha256 IS NULL OR pdf_sha256::text ~ '^[0-9a-f]{64}$'::text", name: "w9_submissions_pdf_sha256_check"
     t.check_constraint "pdf_storage_key IS NULL OR pdf_storage_key::text !~ '://'::text", name: "w9_submissions_pdf_key_check"
     t.check_constraint "session_ref_sha256 IS NULL OR session_ref_sha256::text ~ '^[0-9a-f]{64}$'::text", name: "w9_submissions_session_ref_check"
-    t.check_constraint "signed_form_upload_id IS NULL AND upload_form_kind IS NULL OR signed_form_upload_id IS NOT NULL AND upload_form_kind::text = 'w9'::text", name: "w9_submissions_upload_kind_check"
-    t.check_constraint "source::text = 'paper_upload'::text AND signed_form_upload_id IS NOT NULL AND upload_form_kind::text = 'w9'::text AND ceremony_version_id IS NULL AND ceremony_digest IS NULL AND invite_id IS NULL AND employee_account_link_id IS NULL AND tin_encrypted IS NULL AND pdf_storage_key IS NULL AND pdf_sha256 IS NULL OR source::text = 'contractor_esigned'::text AND signed_form_upload_id IS NULL AND upload_form_kind IS NULL AND ceremony_version_id IS NOT NULL AND ceremony_digest IS NOT NULL AND num_nonnulls(invite_id, employee_account_link_id) = 1 AND typed_name IS NOT NULL AND signed_at IS NOT NULL AND ip_address IS NOT NULL AND user_agent IS NOT NULL AND session_ref_sha256 IS NOT NULL AND auth_method IS NOT NULL AND verified_at IS NOT NULL AND verified_at <= signed_at AND pdf_storage_key IS NOT NULL AND pdf_sha256 IS NOT NULL AND renderer_version IS NOT NULL AND ((payload ->> 'tin_type'::text) = ANY (ARRAY['ssn'::text, 'ein'::text, 'itin'::text, 'applied_for'::text])) AND ((payload ->> 'tin_type'::text) = 'applied_for'::text AND tin_encrypted IS NULL AND (payload ->> 'tin_last4'::text) IS NULL AND (payload ->> 'tin_fingerprint'::text) IS NULL OR ((payload ->> 'tin_type'::text) = ANY (ARRAY['ssn'::text, 'ein'::text, 'itin'::text])) AND tin_encrypted IS NOT NULL AND length(btrim(tin_encrypted)) > 0 AND COALESCE(payload ->> 'tin_last4'::text, ''::text) ~ '^[0-9]{4}$'::text AND COALESCE(payload ->> 'tin_fingerprint'::text, ''::text) ~ '^[0-9a-f]{64}$'::text AND COALESCE(payload ->> 'tin_fingerprint_key_version'::text, ''::text) ~ '^[1-9][0-9]*$'::text)", name: "w9_submissions_source_fields_check"
+    t.check_constraint "signed_form_upload_id IS NULL AND upload_form_kind IS NULL OR signed_form_upload_id IS NOT NULL AND upload_form_kind IS NOT NULL AND upload_form_kind::text = 'w9'::text", name: "w9_submissions_upload_kind_check"
+    t.check_constraint "source::text = 'paper_upload'::text AND signed_form_upload_id IS NOT NULL AND upload_form_kind IS NOT NULL AND upload_form_kind::text = 'w9'::text AND ceremony_version_id IS NULL AND ceremony_digest IS NULL AND invite_id IS NULL AND employee_account_link_id IS NULL AND w9_tin_key IS NULL AND pdf_storage_key IS NULL AND pdf_sha256 IS NULL OR source::text = 'contractor_esigned'::text AND signed_form_upload_id IS NULL AND upload_form_kind IS NULL AND ceremony_version_id IS NOT NULL AND ceremony_digest IS NOT NULL AND num_nonnulls(invite_id, employee_account_link_id) = 1 AND typed_name IS NOT NULL AND signed_at IS NOT NULL AND ip_address IS NOT NULL AND user_agent IS NOT NULL AND session_ref_sha256 IS NOT NULL AND auth_method IS NOT NULL AND verified_at IS NOT NULL AND verified_at <= signed_at AND pdf_storage_key IS NOT NULL AND pdf_sha256 IS NOT NULL AND renderer_version IS NOT NULL AND requester_text IS NOT NULL AND (payload ->> 'tin_type'::text) IS NOT NULL AND ((payload ->> 'tin_type'::text) = ANY (ARRAY['ssn'::text, 'ein'::text, 'itin'::text, 'applied_for'::text])) AND ((payload ->> 'tin_type'::text) = 'applied_for'::text AND w9_tin_key IS NULL AND (payload ->> 'tin_last4'::text) IS NULL AND (payload ->> 'tin_fingerprint'::text) IS NULL OR ((payload ->> 'tin_type'::text) = ANY (ARRAY['ssn'::text, 'ein'::text, 'itin'::text])) AND w9_tin_key IS NOT NULL AND w9_tin_key::text = concat_ws(':'::text, payload ->> 'tin_type'::text, payload ->> 'tin_fingerprint_key_version'::text, payload ->> 'tin_fingerprint'::text) AND COALESCE(payload ->> 'tin_last4'::text, ''::text) ~ '^[0-9]{4}$'::text AND COALESCE(payload ->> 'tin_fingerprint'::text, ''::text) ~ '^[0-9a-f]{64}$'::text AND COALESCE(payload ->> 'tin_fingerprint_key_version'::text, ''::text) ~ '^[1-9][0-9]*$'::text)", name: "w9_submissions_source_fields_check"
     t.check_constraint "source::text = ANY (ARRAY['contractor_esigned'::character varying, 'paper_upload'::character varying]::text[])", name: "w9_submissions_source_check"
   end
 
@@ -6470,6 +6476,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_02_180300) do
   add_foreign_key "employee_documents", "historical_paychecks", column: [ "historical_paycheck_id", "company_id" ], primary_key: [ "id", "company_id" ], name: "fk_employee_documents_historical_paycheck_id"
   add_foreign_key "employee_documents", "payroll_items", column: [ "payroll_item_id", "company_id" ], primary_key: [ "id", "company_id" ], name: "fk_employee_documents_payroll_item_id"
   add_foreign_key "employee_documents", "users", column: "withdrawn_by_id"
+  add_foreign_key "employee_document_requirements", "employee_w9_submissions", column: [ "employee_w9_submission_id", "company_id", "employee_id" ], primary_key: [ "id", "company_id", "employee_id" ], name: "fk_document_requirements_w9_submission", on_delete: :restrict
   add_foreign_key "employee_email_change_notices", "companies", on_delete: :restrict
   add_foreign_key "employee_email_change_notices", "employees", on_delete: :restrict
   add_foreign_key "employee_emergency_contacts", "companies"
@@ -6555,6 +6562,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_02_180300) do
   add_foreign_key "employee_w9_submissions", "companies", on_delete: :restrict
   add_foreign_key "employee_w9_submissions", "employee_account_links", column: [ "employee_account_link_id", "employee_id", "company_id" ], primary_key: [ "id", "employee_id", "company_id" ], name: "fk_w9_submissions_employee_account_link", on_delete: :restrict
   add_foreign_key "employee_w9_submissions", "employee_signed_form_uploads", column: [ "signed_form_upload_id", "company_id", "employee_id", "upload_form_kind" ], primary_key: [ "id", "company_id", "employee_id", "form_kind" ], name: "fk_w9_submissions_signed_form_upload", on_delete: :restrict
+  add_foreign_key "employee_w9_submissions", "employee_tax_id_history", column: [ "employee_id", "company_id", "w9_tin_key" ], primary_key: [ "employee_id", "company_id", "w9_tin_key" ], name: "fk_w9_submissions_tin_version", on_delete: :restrict
   add_foreign_key "employee_w9_submissions", "employee_w9_invites", column: [ "invite_id", "company_id", "employee_id" ], primary_key: [ "id", "company_id", "employee_id" ], name: "fk_w9_submissions_invite", on_delete: :restrict
   add_foreign_key "employee_w9_submissions", "employees", column: [ "employee_id", "company_id" ], primary_key: [ "id", "company_id" ], name: "fk_w9_submissions_employee", on_delete: :restrict
   add_foreign_key "employee_w9_submissions", "w9_ceremony_versions", column: [ "ceremony_version_id", "ceremony_digest" ], primary_key: [ "id", "digest" ], name: "fk_w9_submissions_ceremony_version", on_delete: :restrict

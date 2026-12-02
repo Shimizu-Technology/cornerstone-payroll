@@ -5,7 +5,7 @@ class EmployeeW9ReviewRequest < ApplicationRecord
 
   belongs_to :company
   belongs_to :employee
-  belongs_to :submission, -> { without_tin }, class_name: "EmployeeW9Submission",
+  belongs_to :submission, class_name: "EmployeeW9Submission",
     foreign_key: :employee_w9_submission_id, inverse_of: :review_request
   belongs_to :reviewed_by, class_name: "User", optional: true
 

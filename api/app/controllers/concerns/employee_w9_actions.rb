@@ -16,6 +16,10 @@ module EmployeeW9Actions
       render json: { error: error.message, code: "module_switched_off" }, status: :not_found
     end
 
+    rescue_from W9InviteService::AccessDenied do |error|
+      render json: { error: error.message }, status: :forbidden
+    end
+
     rescue_from W9InviteService::GateBlocked do |error|
       render json: { error: error.message, code: error.code || "w9_ceremony_not_approved" }, status: :service_unavailable
     end
@@ -36,7 +40,7 @@ module EmployeeW9Actions
   def show
     ceremony = W9CeremonyVersion.ensure_draft!
     invites = EmployeeW9Invite.where(company_id: current_company_id, employee_id: @contractor.id).recent_first.limit(5)
-    submissions = EmployeeW9Submission.without_tin
+    submissions = EmployeeW9Submission
       .where(company_id: current_company_id, employee_id: @contractor.id)
       .includes(:review_request, :signed_form_upload)
       .recent_first
@@ -75,7 +79,7 @@ module EmployeeW9Actions
       email_binding_confirmed: params[:email_binding_confirmed],
       ip_address: request.remote_ip,
       user_agent: request.user_agent
-    )
+    ) { revalidate_w9_write_access! }
 
     skip_default_audit_log!
     payload = serialize_invite(result.invite).merge(delivery_status: result.delivery_status)

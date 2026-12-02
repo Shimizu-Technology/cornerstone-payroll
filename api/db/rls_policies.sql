@@ -74,7 +74,22 @@ BEGIN
   EXECUTE format('DROP POLICY IF EXISTS company_update ON %s', target);
   EXECUTE format('DROP POLICY IF EXISTS company_delete ON %s', target);
 
-  IF child_table = 'employee_tax_id_history' THEN
+  IF child_table = 'employee_tax_id_history' AND EXISTS (
+    SELECT 1 FROM pg_attribute WHERE attrelid = to_regclass(target) AND attname = 'w9_tin_key' AND NOT attisdropped
+  ) THEN
+    EXECUTE format(
+      'CREATE POLICY company_select ON %s FOR SELECT USING ((%s) AND
+        ((w9_tin_key IS NULL AND current_setting(''app.tax_id_history_access'', true) = ''agency_copy'') OR
+         (w9_tin_key IS NOT NULL AND current_setting(''app.tax_id_history_access'', true) IN (''w9_agency_copy'', ''w9_apply''))))',
+      target, condition
+    );
+    EXECUTE format(
+      'CREATE POLICY company_insert ON %s FOR INSERT WITH CHECK ((%s) AND
+        ((w9_tin_key IS NULL AND current_setting(''app.tax_id_history_access'', true) = ''replace'') OR
+         (w9_tin_key IS NOT NULL AND current_setting(''app.tax_id_history_access'', true) = ''w9_capture'')))',
+      target, condition
+    );
+  ELSIF child_table = 'employee_tax_id_history' THEN
     -- The runtime role must opt in twice: a tenant scope and an explicit,
     -- transaction-local read (agency copy) or write (identifier replacement).
     -- There are no runtime update or delete policies.

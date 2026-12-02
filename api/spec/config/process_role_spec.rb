@@ -50,7 +50,8 @@ RSpec.describe "APP_PROCESS_ROLE" do
     result = boot_role("payroll_web", "/api/v1/employee/context")
     expect(result).to include(up: 200, up_queries: [], forbidden: 404)
     expect(result[:cable_mount_path]).to eq("/cable")
-    expect(result[:paths]).to all(match(%r{\A(?:/cable\z|(?:/up|/health/dependencies)\(|/api/v1/(?:(?:admin|client|auth|form_500s|finance|integrations)/|(?:companies|cable_ticket|notification_settings|activity/heartbeat)\(|public/tenant_branding(?:\z|/(?:logo|icons)/|/manifest(?:\z|/))))}))
+    expect(result[:paths]).to all(match(%r{\A(?:/cable\z|(?:/up|/health/dependencies)\(|/api/v1/(?:(?:admin|client|auth|form_500s|finance|integrations)/|(?:companies|cable_ticket|notification_settings|activity/heartbeat)\(|public/(?:w9_invites(?:/(?:send_otp|verify_otp|step|preview|sign))?\z|tenant_branding(?:\z|/(?:logo|icons)/|/manifest(?:\z|/)))))}))
+    expect(result[:paths]).to include(*ProcessRole::PUBLIC_W9_ROUTES)
     expect(result[:paths]).to include("/cable", "/health/dependencies(.:format)", "/api/v1/public/tenant_branding",
       "/api/v1/admin/companies(.:format)", "/api/v1/auth/me(.:format)", "/api/v1/activity/heartbeat(.:format)")
   end

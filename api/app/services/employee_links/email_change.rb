@@ -32,6 +32,7 @@ module EmployeeLinks
     def call(employee:, from:, to:, actor: nil)
       return if EmployeeLinks.normalized_email(from).to_s == EmployeeLinks.normalized_email(to).to_s
 
+      revoke_w9_invites!(employee, actor || Current.user) if employee.contractor?
       links = EmployeeAccountLink.where(employee_id: employee.id).where.not(status: "revoked").order(:id).lock.to_a
       return if links.empty?
 
@@ -45,6 +46,18 @@ module EmployeeLinks
       return unless links.any? { |link| link.invited? || link.active? || link.former? }
 
       schedule_notice!(employee, from)
+    end
+
+    def revoke_w9_invites!(employee, user)
+      now = Time.current
+      count = EmployeeW9Invite.where(company_id: employee.company_id, employee_id: employee.id, status: "pending")
+        .update_all(status: "revoked", revoked_at: now, updated_at: now, otp_digest: nil,
+          otp_session_digest: nil, w9_signing_preview: nil)
+      return if count.zero?
+
+      AuditLog.record!(user: user, actor: change_actor(user), company_id: employee.company_id,
+        organization_id: employee.company.organization_id, action: "employee_w9#invites_revoked_after_email_change",
+        record_type: "Employee", record_id: employee.id, event_category: "compliance", metadata: { revoked_count: count })
     end
 
     def close_invite!(link, now, user, audit_actor)

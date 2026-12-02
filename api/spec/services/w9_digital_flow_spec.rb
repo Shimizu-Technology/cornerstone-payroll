@@ -5,6 +5,7 @@ require "pdf/reader"
 
 RSpec.describe "Digital W-9 services and 1099-NEC handoff" do
   include W9SpecHelpers
+  include ActiveSupport::Testing::TimeHelpers
 
   let(:company) { create(:company) }
   let(:admin) { create(:user, role: :org_admin, company: company, organization: company.organization) }
@@ -33,15 +34,15 @@ RSpec.describe "Digital W-9 services and 1099-NEC handoff" do
     ).invite
     otp = W9InviteService.send_otp!(invite: invite)
     verified = W9InviteService.verify_otp!(invite: invite, code: otp)
-    built = W9PayloadBuilder.new(entries).call!
-    W9SigningService.new(
+    args = {
       company: company, employee: target_contractor, entries: entries,
-      payload_sha256: built.payload_sha256, typed_name: typed_name, signer_title: signer_title,
       ceremony_version_id: ceremony.id, invite: verified.invite,
-      auth_method: "invite_email_otp", verified_at: verified.invite.otp_verified_at,
-      session_ref_sha256: verified.invite.otp_session_digest,
+      auth_method: "invite_email_otp", session_ref_sha256: verified.invite.otp_session_digest,
       ip_address: "127.0.0.1", user_agent: "RSpec"
-    ).call!
+    }
+    preview = W9SigningService.new(**args).preview!
+    W9SigningService.new(**args, payload_sha256: preview.fetch(:payload_sha256), preview_token: preview.fetch(:preview_token),
+      typed_name: typed_name, signer_title: signer_title).call!
   end
 
   it "requires an admin second factor to enable hr.w9_digital" do
@@ -121,9 +122,9 @@ RSpec.describe "Digital W-9 services and 1099-NEC handoff" do
       # Masked copy never contains the full TIN, and shows item 2 strikeout.
       masked_pdf = W9EvidenceCopy.new(review_request: result.review_request, actor: accountant).masked!
       masked_text = PDF::Reader.new(StringIO.new(masked_pdf)).pages.first.text
-      expect(masked_text).to include("1010")
+      expect(masked_text.gsub(/\s/, "")).to include("1010")
       expect(masked_text).to include("ITEM 2 CROSSED OUT")
-      expect(masked_text).not_to include("900")
+      expect(masked_text.gsub(/\s/, "")).not_to include("899431010")
 
       # Accountant cannot apply or download agency copy.
       expect { W9ReviewDecision.new(review_request: result.review_request, actor: accountant).apply! }
@@ -132,7 +133,7 @@ RSpec.describe "Digital W-9 services and 1099-NEC handoff" do
         .to raise_error(W9EvidenceCopy::AccessDenied)
 
       # Admin applies: updates contractor profile, sets w9_on_file=true, invalidates 1099 fingerprint.
-      W9ReviewDecision.new(review_request: result.review_request, actor: admin).apply!
+      W9ReviewDecision.new(review_request: result.review_request, actor: admin).apply!(name: { first_name: "Jordan", last_name: "Updated" })
       contractor.reload
       expect(contractor.w9_on_file).to be(true)
       expect(contractor.last_name).to eq("Updated")
@@ -150,9 +151,9 @@ RSpec.describe "Digital W-9 services and 1099-NEC handoff" do
         call_order << :audit if kwargs[:action] == "employee_w9#agency_copy"
         m.call(**kwargs)
       end
-      allow_any_instance_of(EmployeeW9Submission).to receive(:read_verified_tin!).and_wrap_original do |m, *args|
+      allow(EmployeeTaxIdHistory).to receive(:read_w9_tin).and_wrap_original do |m, *args, **kwargs|
         call_order << :read_tin
-        m.call(*args)
+        m.call(*args, **kwargs)
       end
 
       agency_pdf = W9EvidenceCopy.new(review_request: result.review_request, actor: admin).agency!
@@ -161,7 +162,7 @@ RSpec.describe "Digital W-9 services and 1099-NEC handoff" do
       reader = PDF::Reader.new(StringIO.new(agency_pdf))
       page1 = reader.pages[0].text
       page2 = reader.pages[1].text
-      expect(page1).to include("900", "43", "1010")
+      expect(page1.gsub(/\s/, "")).to include("899431010")
       expect(page1).not_to include("2020")
       expect(page1).to include("ITEM 2 CROSSED OUT")
       expect(page2).to include("Form W-9 electronic signing record", "Yes")
@@ -179,7 +180,7 @@ RSpec.describe "Digital W-9 services and 1099-NEC handoff" do
       entries = synthetic_w9_entries("tin_type" => "applied_for", "tin" => nil)
       result = sign_via_invite!(entries)
       expect(result.submission.applied_for?).to be(true)
-      expect(result.submission.read_verified_tin!).to be_nil
+      expect(result.submission.w9_tin_key).to be_nil
 
       W9ReviewDecision.new(review_request: result.review_request, actor: admin).apply!
       result.review_request.reload
@@ -240,6 +241,229 @@ RSpec.describe "Digital W-9 services and 1099-NEC handoff" do
       expect(result.submission.source).to eq("paper_upload")
       expect(result.submission.signed_form_upload_id).to eq(result.upload.id)
       expect(result.review_request.status).to eq("pending")
+    end
+  end
+  it "draws every full ITIN and EIN digit in its own 14.4-point box" do
+    [
+      [ "itin", W9SpecHelpers::SYNTHETIC_ITIN, [ 417.6, 432, 446.4, 475.2, 489.6, 518.4, 532.8, 547.2, 561.6 ] ],
+      [ "ein", W9SpecHelpers::SYNTHETIC_EIN, [ 417.6, 432, 460.8, 475.2, 489.6, 504, 518.4, 532.8, 547.2 ] ]
+    ].each do |type, tin, expected_left_edges|
+      renderer = W9OfficialPdf.new(payload: { "tin_type" => type }, signed_on: Date.current, typed_name: "Synthetic Contractor",
+        agency: { tin: tin })
+      boxes = []
+      allow(renderer).to receive(:draw_text_box) do |_pdf, (left, _, right, _), digit, **|
+        boxes << [ left.round(1), (right - left).round(1), digit ]
+      end
+      renderer.send(:draw_tin, nil, W9FormEdition.current.field_map)
+      expect(boxes).to eq(expected_left_edges.zip([ 14.4 ] * 9, W9TinFingerprint.digits(tin).chars))
+    end
+  end
+
+  it "uses one protected TIN version per worker and keeps the original requester on the agency copy" do
+    TenantScope.with_company(company.id) do
+      enable_w9_digital!(company, admin)
+      company.update!(name: "Synthetic Original Payer")
+      original = sign_via_invite!(synthetic_w9_entries)
+      company.update!(name: "Synthetic Renamed Payer")
+      repeated = sign_via_invite!(synthetic_w9_entries)
+      revised = sign_via_invite!(synthetic_w9_entries("tin" => W9SpecHelpers::SYNTHETIC_SSN_NEW))
+
+      expect(original.submission.w9_tin_key).to eq(repeated.submission.w9_tin_key)
+      expect(original.submission.w9_tin_key).not_to eq(revised.submission.w9_tin_key)
+      expect(original.submission).not_to respond_to(:read_verified_tin!)
+      expect(EmployeeTaxIdHistory).not_to respond_to(:read_w9_tin)
+      pdf = W9EvidenceCopy.new(review_request: original.review_request, actor: admin).agency!
+      reader = PDF::Reader.new(StringIO.new(pdf))
+      expect(reader.pages.first.text).to include("Synthetic Original Payer")
+      expect(reader.pages.map(&:text).join).not_to include("Synthetic Renamed Payer")
+    end
+  end
+
+  it "stops both authorized TIN reads when the pre-read audit fails" do
+    TenantScope.with_company(company.id) do
+      enable_w9_digital!(company, admin)
+      signed = sign_via_invite!(synthetic_w9_entries)
+      allow(AuditLog).to receive(:record!).and_raise(ActiveRecord::RecordInvalid)
+      expect(EmployeeTaxIdHistory).not_to receive(:read_w9_tin)
+
+      expect { W9EvidenceCopy.new(review_request: signed.review_request, actor: admin).agency! }
+        .to raise_error(ActiveRecord::RecordInvalid)
+      expect { W9ReviewDecision.new(review_request: signed.review_request, actor: admin).apply! }
+        .to raise_error(ActiveRecord::RecordInvalid)
+      expect(signed.review_request.reload.status).to eq("pending")
+      expect(contractor.reload.w9_on_file?).to be(false)
+    end
+  end
+
+  it "requires the exact unexpired preview and rechecks the mailbox and session after taking the locks" do
+    TenantScope.with_company(company.id) do
+      enable_w9_digital!(company, admin)
+      ceremony = create_approved_w9_ceremony!
+      invite = W9InviteService.create!(company: company, employee: contractor, actor: admin,
+        recipient_email: contractor.email, email_binding_confirmed: true).invite
+      code = W9InviteService.send_otp!(invite: invite)
+      W9InviteService.verify_otp!(invite: invite, code: code)
+      args = { company: company, employee: contractor, entries: synthetic_w9_entries, invite: invite,
+        auth_method: "invite_email_otp", session_ref_sha256: invite.otp_session_digest,
+        ip_address: "127.0.0.1", user_agent: "RSpec" }
+      first = W9SigningService.new(**args).preview!
+      sign_args = { **args, payload_sha256: first[:payload_sha256], preview_token: first[:preview_token], typed_name: "Jordan Synthetic" }
+
+      # A stored preview is bound to the wording returned with it.
+      replacement = W9CeremonyVersion.create!(version: "replacement-wording", form_revision: ceremony.form_revision,
+        certification_text: ceremony.certification_text, program_notice: "Updated electronic signing notice.",
+        status: "approved", approved_at: Time.current, approval_reference: "SYNTHETIC-APPROVAL",
+        drt_confirmed_at: Time.current, drt_confirmation_reference: "SYNTHETIC-DRT")
+      expect { W9SigningService.new(**sign_args, ceremony_version_id: replacement.id).call! }
+        .to raise_error(W9SigningService::PayloadMismatch)
+      travel W9Digital::PREVIEW_LIFETIME + 1.second do
+        expect { W9SigningService.new(**sign_args, ceremony_version_id: ceremony.id).call! }
+          .to raise_error(W9SigningService::PayloadMismatch)
+      end
+
+      second = W9SigningService.new(**args, ceremony_version_id: ceremony.id).preview!
+      sign_args[:preview_token] = second[:preview_token]
+      invite_stale = EmployeeW9Invite.find(invite.id)
+      invite.update!(otp_verified_at: 31.minutes.ago)
+      expect { W9SigningService.new(**sign_args.merge(invite: invite_stale), ceremony_version_id: ceremony.id).call! }
+        .to raise_error(W9InviteService::VerificationRequired)
+      invite.update!(otp_verified_at: Time.current)
+      stale = Employee.find(contractor.id)
+      contractor.update!(email: "different@example.test")
+      expect(invite.reload.status).to eq("revoked")
+      expect(AuditLog.where(action: "employee_w9#invites_revoked_after_email_change").exists?).to be(true)
+      expect { W9SigningService.new(**sign_args.merge(employee: stale, invite: invite_stale), ceremony_version_id: ceremony.id).call! }
+        .to raise_error(W9InviteService::Expired)
+      expect(EmployeeW9Submission.count).to eq(0)
+    end
+  end
+
+  it "retains both step events written from stale invite instances" do
+    TenantScope.with_company(company.id) do
+      enable_w9_digital!(company, admin)
+      create_approved_w9_ceremony!
+      invite = W9InviteService.create!(company: company, employee: contractor, actor: admin,
+        recipient_email: contractor.email, email_binding_confirmed: true).invite
+      stale = EmployeeW9Invite.find(invite.id)
+      invite.append_access_event!(event: "step_viewed", step: "identity")
+      stale.append_access_event!(event: "step_viewed", step: "tin")
+      expect(invite.reload.access_events.filter_map { |event| event["step"] }).to eq(%w[identity tin])
+    end
+  end
+
+  [
+    [ "Juan", "San Nicolas", nil, " JUAN  San Nicolas " ],
+    [ "Marta", "De La Cruz", nil, "Marta De La Cruz" ],
+    [ "Jose", "Cruz", "JR", "Jose Cruz Jr." ]
+  ].each do |first, surname, suffix, line1|
+    it "preserves existing name fields for #{line1.strip}" do
+      TenantScope.with_company(company.id) do
+        enable_w9_digital!(company, admin)
+        contractor.update!(first_name: first, last_name: surname, name_suffix: suffix)
+        signed = sign_via_invite!(synthetic_w9_entries("line1_name" => line1))
+        expect(W9ReviewDetails.new(signed.review_request, actor: admin).detail[:proposed_name]).to be_nil
+        W9ReviewDecision.new(review_request: signed.review_request, actor: admin).apply!
+        expect(contractor.reload).to have_attributes(first_name: first, middle_name: nil, last_name: surname, name_suffix: suffix)
+      end
+    end
+  end
+
+  it "requires staff to confirm a changed compound surname and suffix in separate fields" do
+    TenantScope.with_company(company.id) do
+      enable_w9_digital!(company, admin)
+      signed = sign_via_invite!(synthetic_w9_entries("line1_name" => "Jose De La Cruz Jr."))
+      expect(W9ReviewDetails.new(signed.review_request, actor: admin).detail[:proposed_name])
+        .to include("first_name" => "Jordan", "last_name" => "Synthetic")
+      review = W9ReviewDecision.new(review_request: signed.review_request, actor: admin)
+      expect { review.apply! }.to raise_error(W9ReviewDecision::Invalid, /Confirm/)
+      expect { review.apply!(name: { first_name: "Jose De La", last_name: "Jr." }) }.to raise_error(W9ReviewDecision::Invalid, /suffix/)
+      review.apply!(name: { first_name: "Jose", last_name: "De La Cruz", name_suffix: "JR" })
+      expect(contractor.reload).to have_attributes(first_name: "Jose", last_name: "De La Cruz", name_suffix: "JR")
+    end
+  end
+
+  it "uses the sole proprietor's Line 1 for an EIN and closes existing taxpayer ID follow-ups" do
+    TenantScope.with_company(company.id) do
+      enable_w9_digital!(company, admin)
+      waiting = sign_via_invite!(synthetic_w9_entries("tin_type" => "applied_for", "tin" => nil))
+      W9ReviewDecision.new(review_request: waiting.review_request, actor: admin).apply!
+      expect(EmployeeW9ReviewRequest.applied_for_follow_up.ids).to include(waiting.review_request.id)
+      completed = sign_via_invite!(synthetic_w9_entries("tin_type" => "ein", "tin" => W9SpecHelpers::SYNTHETIC_EIN,
+        "line2_business_name" => "Synthetic DBA"))
+      W9ReviewDecision.new(review_request: completed.review_request, actor: admin).apply!
+
+      expect(contractor.reload).to have_attributes(business_name: "Jordan Synthetic", contractor_type: "business")
+      expect(contractor.form_1099_tin[:type]).to eq("EIN")
+      expect(EmployeeW9ReviewRequest.applied_for_follow_up.ids).not_to include(waiting.review_request.id)
+    end
+  end
+
+  it "verifies the new-hire contractor tax requirement with the applied submission" do
+    TenantScope.with_company(company.id) do
+      enable_w9_digital!(company, admin)
+      EmployeeDocumentReadiness.seed_new_hire!(employee: contractor, actor: admin)
+      period = create(:pay_period, company: company, start_date: Date.current, end_date: Date.current + 6.days,
+        pay_date: Date.current + 7.days)
+      create(:payroll_item, pay_period: period, employee: contractor, employment_type: "contractor", gross_pay: 100)
+
+      expect { EmployeeDocumentReadiness.require_payroll_ready!(period) }
+        .to raise_error(EmployeeDocumentReadiness::BlockedError, /Signed contractor tax form/)
+      signed = sign_via_invite!(synthetic_w9_entries)
+      W9ReviewDecision.new(review_request: signed.review_request, actor: admin).apply!
+      expect { EmployeeDocumentReadiness.require_payroll_ready!(period) }.not_to raise_error
+      expect(contractor.employee_document_requirements.sole).to have_attributes(
+        status: "verified", employee_w9_submission_id: signed.submission.id
+      )
+    end
+  end
+
+  it "rolls back the paper scan and deletes its object when review creation fails, then accepts a retry" do
+    TenantScope.with_company(company.id) do
+      enable_w9_digital!(company, admin)
+      enable_signed_form_uploads!(company, admin)
+      storage = instance_double(R2StorageService)
+      keys = []
+      allow(storage).to receive(:upload_immutable_private) { |key, _bytes, **| keys << key }
+      allow(storage).to receive(:delete)
+      service = -> {
+        W9PaperUploadService.new(company: company, employee: contractor, actor: admin, storage: storage,
+          file: synthetic_pdf_upload, received_on: Date.current, legibility_confirmed: true)
+      }
+      allow(EmployeeW9ReviewRequest).to receive(:create!).and_raise(ActiveRecord::RecordInvalid)
+      expect { service.call.call! }.to raise_error(ActiveRecord::RecordInvalid)
+      expect(EmployeeSignedFormUpload.where(employee_id: contractor.id)).to be_empty
+      expect(EmployeeW9Submission.where(employee_id: contractor.id)).to be_empty
+      expect(storage).to have_received(:delete).with(keys.sole)
+      allow(EmployeeW9ReviewRequest).to receive(:create!).and_call_original
+      result = service.call.call!
+      profile = W9ReviewDetails.new(result.review_request, actor: admin).detail.fetch(:paper_profile)
+      expect(profile).to include(name: "Jordan Synthetic", masked_tin: "***-**-1010")
+      decision = W9ReviewDecision.new(review_request: result.review_request, actor: admin)
+      expect { decision.apply! }.to raise_error(W9ReviewDecision::Invalid, /matches the signed scan/)
+      contractor.update!(address_line1: "2 New Road")
+      expect { decision.apply!(profile_matches_scan: true, profile_version: profile[:version]) }
+        .to raise_error(W9ReviewDecision::Invalid, /matches the signed scan/)
+      decision.apply!(profile_matches_scan: true, profile_version: W9ReviewIdentity.paper_profile(contractor.reload)[:version])
+      expect(contractor.reload.w9_on_file?).to be(true)
+    end
+  end
+
+  it "revalidates a stale staff actor on invite, apply and reject" do
+    TenantScope.with_company(company.id) do
+      enable_w9_digital!(company, admin)
+      signed = sign_via_invite!(synthetic_w9_entries)
+      stale = User.find(admin.id)
+      admin.update!(role: :accountant)
+      decision = W9ReviewDecision.new(review_request: signed.review_request, actor: stale)
+
+      expect { decision.apply! }.to raise_error(W9ReviewDecision::AccessDenied)
+      expect { W9ReviewDecision.new(review_request: signed.review_request, actor: stale).reject!(reason: "tin_mismatch") }
+        .to raise_error(W9ReviewDecision::AccessDenied)
+      admin.update!(role: :client, client_access_level: "viewer")
+      expect do
+        W9InviteService.create!(company: company, employee: contractor, actor: stale,
+          recipient_email: contractor.email, email_binding_confirmed: true)
+      end.to raise_error(W9InviteService::AccessDenied)
     end
   end
 end

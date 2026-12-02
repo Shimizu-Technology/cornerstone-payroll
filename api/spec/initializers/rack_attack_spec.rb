@@ -64,6 +64,49 @@ RSpec.describe Rack::Attack do
     end
   end
 
+  describe "Digital W-9 rate limits" do
+    include ActiveSupport::Testing::TimeHelpers
+
+    let(:client) { Rack::MockRequest.new(described_class.new(->(_env) { [ 200, {}, [ "ok" ] ] })) }
+
+    around do |example|
+      freeze_time do
+        described_class.cache.store.clear
+        example.run
+      ensure
+        described_class.cache.store.clear
+      end
+    end
+
+    def w9_post(action, ip:, invite: "a" * 43, session: "b" * 43)
+      client.post("/api/v1/public/w9_invites/#{action}", "REMOTE_ADDR" => ip,
+        "HTTP_X_W9_INVITE_TOKEN" => invite, "HTTP_X_W9_SESSION_TOKEN" => session)
+    end
+
+    %w[send_otp verify_otp].each do |action|
+      it "limits #{action} by invite across networks and by IP across invites" do
+        invite_limit = described_class.throttles.fetch("w9/#{action}_invite").limit
+        ip_limit = described_class.throttles.fetch("w9/#{action}_ip").limit
+        invite_limit.times do |i|
+          expect(w9_post(action, ip: "203.0.113.#{i + 1}").status).to eq(200)
+        end
+        expect(w9_post(action, ip: "198.51.100.1").status).to eq(429)
+        ip_limit.times do |i|
+          invite = Digest::SHA256.base64digest("fixture-#{i}").tr("+/", "-_").delete("=")
+          expect(w9_post(action, ip: "192.0.2.12", invite: invite).status).to eq(200)
+        end
+        expect(w9_post(action, ip: "192.0.2.12", invite: "c" * 43).status).to eq(429)
+      end
+    end
+
+    it "shares a TIN preview and signing bucket for the same session across networks" do
+      limit = described_class.throttles.fetch("w9/tin_session").limit
+      limit.times { expect(w9_post("preview", ip: "198.51.100.1").status).to eq(200) }
+      expect(w9_post("sign", ip: "192.0.2.12").status).to eq(429)
+      expect(w9_post("sign", ip: "192.0.2.12", session: "d" * 43).status).to eq(200)
+    end
+  end
+
   describe "AIRE worker statement throttles" do
     let(:app) { described_class.new(lambda { |_env| [ 200, { "Content-Type" => "text/plain" }, [ "ok" ] ] }) }
     let(:worker) { "6f1c1d3e-9a4b-4c2d-8e7f-0a1b2c3d4e5f" }

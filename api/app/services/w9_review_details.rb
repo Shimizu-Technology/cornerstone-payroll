@@ -59,6 +59,8 @@ class W9ReviewDetails
       review_reason_label: W9Digital::INVALID_REASONS[@review.review_reason_code],
       review_notes: @review.review_notes,
       form: form_fields,
+      proposed_name: W9ReviewIdentity.proposed_name(@employee, @submission),
+      paper_profile: @submission.paper_upload? ? W9ReviewIdentity.paper_profile(@employee) : nil,
       comparison: comparison_rows
     )
   end
@@ -77,11 +79,11 @@ class W9ReviewDetails
     items = []
     items << "Backup withholding (Part II item 2 struck)" if @submission.backup_withholding_item2_struck?
     if @submission.applied_for?
-      items << (@review.follow_up_overdue? ? "Applied For — 60-day TIN follow-up overdue" : "Applied For — TIN pending (60-day watch)")
+      items << (@review.follow_up_overdue? ? "Applied For — taxpayer ID overdue" : "Applied For — awaiting taxpayer ID")
     end
     items << "Paper W-9 scan" if @submission.paper_upload?
     items << "Foreign partners / owners / beneficiaries (Line 3b)" if @submission.payload["line3b_foreign_partners"] == true
-    items << "W-9 already on file (will clear on Applied For)" if @submission.applied_for? && @employee.w9_on_file? && @review.pending?
+    items << "A complete W-9 is already on file" if @submission.applied_for? && @employee.w9_on_file? && @review.pending?
     items
   end
 
@@ -121,10 +123,15 @@ class W9ReviewDetails
     before_address = [ @employee.address_line1, @employee.city, @employee.state, @employee.zip ].compact_blank.join(", ").presence || "None"
     after_address = [ p["line5_address"], p["line6_city"], p["line6_state"], p["line6_zip"] ].compact_blank.join(", ")
     after_w9 = @submission.applied_for? ? "No (Applied For — pending TIN)" : "Yes"
+    business_name = if @submission.tin_type == "ein"
+      p["line1_name"]
+    else
+      p["line2_business_name"]
+    end
 
     [
       { label: "Line 1 legal name", before: @employee.business_contractor? ? (@employee.business_name.presence || @employee.full_name) : @employee.full_name, after: p["line1_name"] },
-      { label: "Business / DBA name", before: @employee.business_name.presence || "None", after: p["line2_business_name"].presence || "None" },
+      { label: "Business / DBA name", before: @employee.business_name.presence || "None", after: business_name.presence || "None" },
       { label: "Taxpayer ID (masked)", before: before_tin, after: @submission.masked_tin || "Applied For" },
       { label: "Mailing address", before: before_address, after: after_address },
       { label: "W-9 on file", before: @employee.w9_on_file? ? "Yes" : "No", after: after_w9 }

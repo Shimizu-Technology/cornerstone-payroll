@@ -381,7 +381,7 @@ RSpec.describe "Employee endpoint isolation matrix", type: :request do
       "line6_state" => "GU",
       "line6_zip" => "96913",
       "tin_type" => "ssn",
-      "tin" => "900-43-1010",
+      "tin" => "899-43-1010",
       "backup_withholding_item2_struck" => false,
       "us_person_certified" => true
     }
@@ -436,7 +436,7 @@ RSpec.describe "Employee endpoint isolation matrix", type: :request do
       delivery_consents: DeliveryConsent.where(employee_id: employee.id).order(:id).map { |c| c.attributes.except("updated_at") },
       delivery_preferences: DeliveryPreference.where(employee_id: employee.id).order(:id).map { |p| p.attributes.except("updated_at") },
       changes_to_confirm: EmployeeContactChangeToConfirm.where(employee_id: employee.id).order(:id).map { |c| c.attributes.except("updated_at") },
-      w9_submissions: EmployeeW9Submission.without_tin.where(employee_id: employee.id).order(:id).map { |s| s.attributes.except("updated_at") }
+      w9_submissions: EmployeeW9Submission.where(employee_id: employee.id).order(:id).map { |s| s.attributes.except("updated_at") }
     }
   end
 
@@ -467,6 +467,7 @@ RSpec.describe "Employee endpoint isolation matrix", type: :request do
     resources = seed_employee_resources(emp_a, link_a)
     headers = link_headers(link_a, azp: alpha_origin)
     contractor_headers = link_headers(contractor_link_a, azp: alpha_origin)
+    w9_preview_token = nil
 
     link_routes.each do |route|
       # Keep an active pending address request for update/delete, and clear before create.
@@ -493,7 +494,12 @@ RSpec.describe "Employee endpoint isolation matrix", type: :request do
       end
 
       active_headers = ENDPOINT_MANIFEST.fetch(route)[:contractor_only] ? contractor_headers : headers
-      send_employee_request(route, path: path, headers: active_headers, body: payload_for(route))
+      body = payload_for(route)
+      body[:preview_token] = w9_preview_token if route.last == "/api/v1/employee/w9/sign"
+      send_employee_request(route, path: path, headers: active_headers, body: body)
+      if route.last == "/api/v1/employee/w9/preview"
+        w9_preview_token = response.parsed_body.dig("data", "preview_token")
+      end
       if route.last == "/api/v1/employee/profile/email/confirm"
         # The dummy verification_id reaches the code check itself, so this
         # specific error proves auth, link, feature, and step-up all passed.
@@ -718,6 +724,7 @@ RSpec.describe "Employee endpoint isolation matrix", type: :request do
     issued_email_verification = {}
 
     # Ordered: email code is issued before it is confirmed; consent is given before it is withdrawn.
+    w9_preview_token = nil
     effects = {
       [ "PATCH", "/api/v1/employee/profile/phone" ] => lambda {
         expect(emp_a.reload.phone).not_to eq(a_before[:employee]["phone"])
@@ -760,6 +767,7 @@ RSpec.describe "Employee endpoint isolation matrix", type: :request do
       },
       [ "POST", "/api/v1/employee/w9/preview" ] => lambda {
         expect(response.parsed_body.dig("data", "payload_sha256")).to be_present
+        w9_preview_token = response.parsed_body.dig("data", "preview_token")
         expect(EmployeeW9Submission.where(employee_id: contractor_b.id)).to be_empty
       },
       [ "POST", "/api/v1/employee/w9/sign" ] => lambda {
@@ -774,6 +782,7 @@ RSpec.describe "Employee endpoint isolation matrix", type: :request do
       # None of these routes takes a target selector; the body names B anyway.
       contractor_route = ENDPOINT_MANIFEST.fetch(route)[:contractor_only]
       base_payload = route.last == "/api/v1/employee/profile/email/confirm" ? issued_email_verification : payload_for(route)
+      base_payload[:preview_token] = w9_preview_token if route.last == "/api/v1/employee/w9/sign"
       spoofed_emp = contractor_route ? contractor_b : emp_b
       spoofed_link = contractor_route ? contractor_link_b : link_b
       body = base_payload.merge(employee_id: spoofed_emp.id, employee_account_link_id: spoofed_link.id)

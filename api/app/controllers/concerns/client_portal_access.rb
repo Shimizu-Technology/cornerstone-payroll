@@ -31,7 +31,7 @@ module ClientPortalAccess
   def revalidate_client_company_write_access!
     actor = User.lock.find_by(id: current_user.id)
     current_company.company_assignments.where(user_id: current_user.id).lock.load
-    return if actor&.client? && !actor.client_viewer? &&
+    return actor if actor&.client? && !actor.client_viewer? &&
       actor.payroll_access_allowed?(deactivate_closed_practice: false) && actor.can_access_company?(current_company.id) &&
       !current_company.test_workspace_read_only?
 

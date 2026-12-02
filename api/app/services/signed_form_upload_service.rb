@@ -51,7 +51,7 @@ class SignedFormUploadService
     @user_agent = user_agent
   end
 
-  def call!(&revalidate_write_access)
+  def call!(after_record: nil, &revalidate_write_access)
     Current.prevent_view_as_side_effects!
     validate_form_kind_and_switches!
     ensure_legibility_confirmed!
@@ -72,7 +72,7 @@ class SignedFormUploadService
     @storage.upload_immutable_private(storage_key, validated.bytes, content_type: validated.content_type)
     uploaded_key = storage_key
 
-    EmployeeSignedFormUpload.transaction do
+    EmployeeSignedFormUpload.transaction(requires_new: true) do
       Company.lock.find(@company.id)
       revalidate_write_access&.call
       @employee.lock!
@@ -130,6 +130,7 @@ class SignedFormUploadService
             purpose: upload.form_kind == "i9" ? "i9_verification" : "#{upload.form_kind}_record"
           }.compact
         )
+        after_record&.call(upload)
       end
     end
 

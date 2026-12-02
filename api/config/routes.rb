@@ -28,14 +28,14 @@ Rails.application.routes.draw do
         get "tenant_branding/manifest", to: "tenant_branding#manifest", format: false
         get "tenant_branding/manifest/:file", to: "tenant_branding#manifest", format: false,
             constraints: { file: /[a-z0-9-]+\.webmanifest/ }
-        scope "w9_invites/:token", controller: :w9_invites, format: false do
+        scope "w9_invites", controller: :w9_invites, format: false do
           get "/", action: :show
           post :send_otp
           post :verify_otp
           post :step, action: :record_step
           post :preview
           post :sign
-        end
+        end if payroll_routes
       end
 
       namespace :finance do

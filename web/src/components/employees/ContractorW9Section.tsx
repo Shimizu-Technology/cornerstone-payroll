@@ -36,7 +36,7 @@ export function ContractorW9Section({
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState('');
 
-  const [recipientEmail, setRecipientEmail] = useState(defaultEmail || '');
+  const recipientEmail = overview?.recipient_email_default ?? defaultEmail ?? '';
   const [bindingConfirmed, setBindingConfirmed] = useState(false);
   const [inviting, setInviting] = useState(false);
   const [inviteMessage, setInviteMessage] = useState('');
@@ -59,7 +59,6 @@ export function ContractorW9Section({
       .then(({ data }) => {
         if (signal?.aborted) return;
         setOverview(data);
-        setRecipientEmail((prev) => prev || data.recipient_email_default || '');
       })
       .catch((err: unknown) => {
         if (!signal?.aborted) setLoadError(msg(err));
@@ -81,7 +80,7 @@ export function ContractorW9Section({
     setInviteMessage('');
     try {
       const { data } = await contractorW9Api.sendInvite(companyId, employeeId, audience, {
-        recipient_email: recipientEmail.trim(),
+        recipient_email: recipientEmail,
         email_binding_confirmed: bindingConfirmed,
       });
       setBindingConfirmed(false);
@@ -177,7 +176,7 @@ export function ContractorW9Section({
               </div>
               {overview.ceremony_gate_blocked ? (
                 <Alert tone="info">
-                  Electronic Form W-9 invites require counsel-approved ceremony wording (tracker item 12c) and recorded Guam DRT confirmation before inviting real contractors. Paper W-9 uploads remain available when enabled.
+                  Electronic Form W-9 invites require counsel-approved ceremony wording and recorded Guam DRT confirmation before inviting real contractors. Paper W-9 uploads remain available when enabled.
                 </Alert>
               ) : (
                 <div className="space-y-3">
@@ -185,10 +184,10 @@ export function ContractorW9Section({
                     label="Contractor email"
                     name="w9_recipient_email"
                     type="email"
-                    required
+                    readOnly
                     value={recipientEmail}
-                    onChange={(e) => setRecipientEmail(e.target.value)}
                   />
+                  <p className="text-xs text-neutral-600">To change the recipient, update the email in the contractor profile first.</p>
                   <label className="flex items-start gap-2 text-xs leading-5 text-neutral-700">
                     <input
                       type="checkbox"

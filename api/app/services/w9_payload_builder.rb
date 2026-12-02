@@ -30,7 +30,8 @@ class W9PayloadBuilder
 
   Result = Data.define(:payload, :payload_sha256, :formatted_tin, :tin_type)
 
-  def initialize(params)
+  def initialize(params, demo: false)
+    @demo = demo
     @params = params.is_a?(ActionController::Parameters) ? params.to_unsafe_h : params.to_h
     @params = @params.stringify_keys
   end
@@ -40,12 +41,10 @@ class W9PayloadBuilder
     raise ForeignPayeeError, "Form W-9 applies only to U.S. persons. Furnish Form W-8 or Form 8233 instead." if us_person == false
     raise Invalid.new("Confirm whether you are a U.S. citizen or other U.S. person (Part II item 3).", field: :us_person_certified) if us_person.nil?
 
-    line1_name = clean_text(@params["line1_name"], max: 120)
+    line1_name = clean_text(@params["line1_name"], max: 120, field: :line1_name)
     raise Invalid.new("Enter Line 1 name of entity or individual.", field: :line1_name) if line1_name.blank?
-    reject_identifiers!(line1_name, field: :line1_name)
 
-    line2_business_name = clean_text(@params["line2_business_name"], max: 120)
-    reject_identifiers!(line2_business_name, field: :line2_business_name) if line2_business_name.present?
+    line2_business_name = clean_text(@params["line2_business_name"], max: 120, field: :line2_business_name)
 
     classification = @params["line3a_tax_classification"].to_s.strip
     unless W9Digital::TAX_CLASSIFICATIONS.include?(classification)
@@ -53,7 +52,7 @@ class W9PayloadBuilder
     end
 
     llc_code = @params["line3a_llc_tax_code"].to_s.strip.upcase.presence
-    other_desc = clean_text(@params["line3a_other_description"], max: 100)
+    other_desc = clean_text(@params["line3a_other_description"], max: 100, field: :line3a_other_description)
     if classification == "llc"
       unless W9Digital::LLC_TAX_CODES.include?(llc_code)
         raise Invalid.new("Enter LLC tax classification code C, S, or P.", field: :line3a_llc_tax_code)
@@ -61,7 +60,6 @@ class W9PayloadBuilder
       other_desc = nil
     elsif classification == "other"
       raise Invalid.new("Describe the 'Other' federal tax classification on Line 3a.", field: :line3a_other_description) if other_desc.blank?
-      reject_identifiers!(other_desc, field: :line3a_other_description)
       llc_code = nil
     else
       llc_code = nil
@@ -82,9 +80,9 @@ class W9PayloadBuilder
       raise Invalid.new("Enter a valid FATCA exemption code (A-M) or leave blank.", field: :line4_fatca_exemption_code)
     end
 
-    line5_address = clean_text(@params["line5_address"], max: 150)
+    line5_address = clean_text(@params["line5_address"], max: 150, field: :line5_address)
     raise Invalid.new("Enter Line 5 street address.", field: :line5_address) if line5_address.blank?
-    line6_city = clean_text(@params["line6_city"], max: 80)
+    line6_city = clean_text(@params["line6_city"], max: 80, field: :line6_city)
     raise Invalid.new("Enter Line 6 city.", field: :line6_city) if line6_city.blank?
     line6_state = @params["line6_state"].to_s.strip.upcase
     unless line6_state.match?(/\A[A-Z]{2}\z/)
@@ -94,8 +92,7 @@ class W9PayloadBuilder
     unless line6_zip.match?(/\A\d{5}(?:-\d{4})?\z/)
       raise Invalid.new("Enter a valid 5-digit or ZIP+4 postal code.", field: :line6_zip)
     end
-    line7_accounts = clean_text(@params["line7_account_numbers"], max: 120)
-    reject_identifiers!(line7_accounts, field: :line7_account_numbers) if line7_accounts.present?
+    line7_accounts = clean_text(@params["line7_account_numbers"], max: 120, field: :line7_account_numbers)
 
     tin_type = @params["tin_type"].to_s.strip.downcase
     unless W9Digital::TIN_TYPES.include?(tin_type)
@@ -146,7 +143,7 @@ class W9PayloadBuilder
       return [ nil, nil, nil, nil ]
     end
 
-    unless W9TinFingerprint.valid_for_type?(tin_type, raw_tin)
+    unless W9TinFingerprint.valid_for_type?(tin_type, raw_tin, demo: @demo)
       label = { "ssn" => "Social Security Number (XXX-XX-XXXX)", "ein" => "Employer Identification Number (XX-XXXXXXX)", "itin" => "Individual Taxpayer Identification Number (9XX-XX-XXXX)" }.fetch(tin_type)
       raise Invalid.new("Enter a valid #{label}.", field: :tin)
     end
@@ -157,7 +154,8 @@ class W9PayloadBuilder
     [ formatted, digits.last(4), fingerprint, W9TinFingerprint::CURRENT_VERSION ]
   end
 
-  def clean_text(value, max:)
+  def clean_text(value, max:, field:)
+    reject_identifiers!(value.to_s, field: field)
     text = value.to_s.strip.gsub(/\s+/, " ")
     return nil if text.blank?
     raise Invalid.new("Value must be #{max} characters or fewer.") if text.length > max
@@ -166,12 +164,15 @@ class W9PayloadBuilder
   end
 
   def cast_boolean(value)
-    return nil if value.nil? || value == ""
-
-    ActiveModel::Type::Boolean.new.cast(value)
+    case value
+    when true, "true", "1", 1 then true
+    when false, "false", "0", 0 then false
+    end
   end
 
   def reject_identifiers!(text, field:)
+    raise Invalid.new("Enter the taxpayer ID only in Part I.", field: field) if W9Digital.full_tin?(text)
+
     HrTaskEvidence.reject_identifiers!(text)
   rescue HrTaskWriter::Invalid => error
     raise Invalid.new(error.message, field: field)

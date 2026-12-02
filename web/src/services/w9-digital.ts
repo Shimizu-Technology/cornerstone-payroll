@@ -64,11 +64,12 @@ export interface W9EntryInput {
   tin_type: W9TinType;
   tin?: string;
   backup_withholding_item2_struck: boolean;
-  us_person_certified: boolean;
+  us_person_certified?: boolean;
 }
 
 export interface W9PreviewData {
   canonical_payload: Record<string, unknown>;
+  preview_token: string;
   payload_sha256: string;
   masked_tin: string | null;
   ceremony: W9Ceremony;
@@ -147,7 +148,16 @@ export interface W9ReviewRow {
   created_at: string;
 }
 
+export interface W9NameFields {
+  first_name: string;
+  middle_name: string | null;
+  last_name: string;
+  name_suffix: string | null;
+}
+
 export interface W9ReviewDetail extends W9ReviewRow {
+  proposed_name?: W9NameFields | null;
+  paper_profile?: { name: string; masked_tin: string | null; address: string; version: string } | null;
   can_review: boolean;
   can_download_agency_copy: boolean;
   signed_form_upload_id: number | null;
@@ -187,12 +197,15 @@ export interface W9ReviewDetail extends W9ReviewRow {
   comparison: { label: string; before: string; after: string }[];
 }
 
-async function publicRequest<T>(path: string, init: RequestInit = {}): Promise<T> {
+async function publicRequest<T>(path: string, token: string, init: RequestInit = {}): Promise<T> {
   const response = await fetch(`${API_BASE}${path}`, {
     ...init,
+    cache: 'no-store',
+    referrerPolicy: 'no-referrer',
     headers: {
       'Content-Type': 'application/json',
       Accept: 'application/json',
+      'X-W9-Invite-Token': token,
       ...(init.headers || {}),
     },
   });
@@ -210,22 +223,22 @@ async function publicRequest<T>(path: string, init: RequestInit = {}): Promise<T
 
 export const publicW9Api = {
   getInvite: (token: string, signal?: AbortSignal) =>
-    publicRequest<{ data: PublicW9InviteInfo }>(`/public/w9_invites/${encodeURIComponent(token)}`, { method: 'GET', signal }),
+    publicRequest<{ data: PublicW9InviteInfo }>('/public/w9_invites', token, { method: 'GET', signal }),
   sendOtp: (token: string) =>
-    publicRequest<{ data: { masked_email: string; otp_expires_at: string } }>(`/public/w9_invites/${encodeURIComponent(token)}/send_otp`, { method: 'POST', body: '{}' }),
+    publicRequest<{ data: { masked_email: string; otp_expires_at: string } }>('/public/w9_invites/send_otp', token, { method: 'POST', body: '{}' }),
   verifyOtp: (token: string, code: string) =>
-    publicRequest<{ data: { session_token: string; verified_at: string; prefill: W9Prefill } }>(`/public/w9_invites/${encodeURIComponent(token)}/verify_otp`, {
+    publicRequest<{ data: { session_token: string; verified_at: string; prefill: W9Prefill } }>('/public/w9_invites/verify_otp', token, {
       method: 'POST',
       body: JSON.stringify({ code }),
     }),
   recordStep: (token: string, sessionToken: string, step: string) =>
-    publicRequest<{ data: { recorded: boolean } }>(`/public/w9_invites/${encodeURIComponent(token)}/step`, {
+    publicRequest<{ data: { recorded: boolean } }>('/public/w9_invites/step', token, {
       method: 'POST',
       headers: { 'X-W9-Session-Token': sessionToken },
       body: JSON.stringify({ step }),
     }),
   preview: (token: string, sessionToken: string, w9: W9EntryInput) =>
-    publicRequest<{ data: W9PreviewData }>(`/public/w9_invites/${encodeURIComponent(token)}/preview`, {
+    publicRequest<{ data: W9PreviewData }>('/public/w9_invites/preview', token, {
       method: 'POST',
       headers: { 'X-W9-Session-Token': sessionToken },
       body: JSON.stringify({ w9 }),
@@ -233,9 +246,9 @@ export const publicW9Api = {
   sign: (
     token: string,
     sessionToken: string,
-    payload: { w9: W9EntryInput; payload_sha256: string; typed_name: string; signer_title?: string; ceremony_version_id: number },
+    payload: { w9: W9EntryInput; payload_sha256: string; preview_token: string; typed_name: string; signer_title?: string; ceremony_version_id: number },
   ) =>
-    publicRequest<{ data: W9SignReceipt }>(`/public/w9_invites/${encodeURIComponent(token)}/sign`, {
+    publicRequest<{ data: W9SignReceipt }>('/public/w9_invites/sign', token, {
       method: 'POST',
       headers: { 'X-W9-Session-Token': sessionToken },
       body: JSON.stringify(payload),
@@ -284,8 +297,8 @@ export const w9ReviewsApi = {
     api.get<{ data: W9ReviewRow[] }>(reviewsRoot, { status }, { companyId, signal }),
   get: (companyId: number, id: number, signal?: AbortSignal) =>
     api.get<{ data: W9ReviewDetail }>(`${reviewsRoot}/${id}`, undefined, { companyId, signal }),
-  apply: (companyId: number, id: number) =>
-    api.post<{ data: W9ReviewDetail }>(`${reviewsRoot}/${id}/apply`, {}, { companyId }),
+  apply: (companyId: number, id: number, body: { name?: W9NameFields; profile_matches_scan?: boolean; profile_version?: string }) =>
+    api.post<{ data: W9ReviewDetail }>(`${reviewsRoot}/${id}/apply`, body, { companyId }),
   invalid: (companyId: number, id: number, reason: string, note: string) =>
     api.post<{ data: W9ReviewDetail }>(`${reviewsRoot}/${id}/invalid`, { reason, note }, { companyId }),
   maskedCopy: (companyId: number, id: number) =>

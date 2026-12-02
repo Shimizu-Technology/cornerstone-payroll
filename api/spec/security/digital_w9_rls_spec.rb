@@ -14,7 +14,7 @@ RSpec.describe "Digital W-9 RLS and append-only protections", :rls do
     TenantScope.with_company(company.id) do
       admin = create(:user, role: :org_admin, company: company, organization: company.organization, clerk_id: "w9_rls_#{suffix}")
       contractor = create(:employee, company: company, employment_type: "contractor", contractor_type: "individual",
-        email: "contractor-#{suffix}@example.test", ssn_encrypted: "900-43-1#{suffix}0", w9_on_file: false)
+        email: "contractor-#{suffix}@example.test", ssn_encrypted: "899-43-1#{suffix}0", w9_on_file: false)
       enable_w9_digital!(company, admin)
       ceremony = W9CeremonyVersion.where(status: "approved").first || create_approved_w9_ceremony!
       invite_result = W9InviteService.create!(
@@ -23,23 +23,23 @@ RSpec.describe "Digital W-9 RLS and append-only protections", :rls do
       )
       otp = W9InviteService.send_otp!(invite: invite_result.invite)
       verified = W9InviteService.verify_otp!(invite: invite_result.invite, code: otp)
-      entries = synthetic_w9_entries("tin" => "900-43-1#{suffix}0")
-      built = W9PayloadBuilder.new(entries).call!
-      signed = W9SigningService.new(
+      entries = synthetic_w9_entries("tin" => "899-43-1#{suffix}0")
+      args = {
         company: company, employee: contractor, entries: entries,
-        payload_sha256: built.payload_sha256, typed_name: "Jordan Synthetic",
         ceremony_version_id: ceremony.id, invite: verified.invite,
-        auth_method: "invite_email_otp", verified_at: verified.invite.otp_verified_at,
-        session_ref_sha256: verified.invite.otp_session_digest,
+        auth_method: "invite_email_otp", session_ref_sha256: verified.invite.otp_session_digest,
         ip_address: "127.0.0.1", user_agent: "RSpec"
-      ).call!
+      }
+      preview = W9SigningService.new(**args).preview!
+      signed = W9SigningService.new(**args, payload_sha256: preview.fetch(:payload_sha256),
+        preview_token: preview.fetch(:preview_token), typed_name: "Jordan Synthetic").call!
       [ contractor, admin, ceremony, invite_result.invite, signed.submission, signed.review_request ]
     end
   end
 
   it "isolates invites, submissions, and review requests across tenants under RLS_CONTEXT_GUARD_MODE=raise" do
     allow(RlsContextGuard).to receive(:mode).and_return("raise")
-    a, _admin_a, ceremony, invite_a, sub_a, rev_a = seed_contractor_w9(create(:company), "01")
+    a, admin_a, ceremony, invite_a, sub_a, rev_a = seed_contractor_w9(create(:company), "01")
     _b, _admin_b, _, invite_b, sub_b, rev_b = seed_contractor_w9(create(:company), "02")
     connection.execute("SET CONSTRAINTS ALL IMMEDIATE")
     enforce_as_runtime_role!
@@ -53,11 +53,14 @@ RSpec.describe "Digital W-9 RLS and append-only protections", :rls do
 
     TenantScope.with_company(a.company_id) do
       expect(EmployeeW9Invite.ids).to eq([ invite_a.id ])
-      expect(EmployeeW9Submission.without_tin.ids).to eq([ sub_a.id ])
+      expect(EmployeeW9Submission.ids).to eq([ sub_a.id ])
       expect(EmployeeW9ReviewRequest.ids).to eq([ rev_a.id ])
       expect(EmployeeW9Invite.find_by(id: invite_b.id)).to be_nil
-      expect(EmployeeW9Submission.without_tin.find_by(id: sub_b.id)).to be_nil
+      expect(EmployeeW9Submission.find_by(id: sub_b.id)).to be_nil
       expect(EmployeeW9ReviewRequest.find_by(id: rev_b.id)).to be_nil
+      expect(EmployeeTaxIdHistory.where(w9_tin_key: sub_a.w9_tin_key)).to be_empty
+      expect(W9EvidenceCopy.new(review_request: rev_a, actor: admin_a).agency!).to start_with("%PDF")
+      expect(EmployeeTaxIdHistory.where(w9_tin_key: sub_a.w9_tin_key)).to be_empty
     end
   end
 

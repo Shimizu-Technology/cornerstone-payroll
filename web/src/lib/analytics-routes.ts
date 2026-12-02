@@ -13,7 +13,7 @@ export const STAFF_ROUTE_OBJECTS: RouteObject[] = [
   { path: '/' },
   { path: '/login' },
   { path: '/invite' },
-  { path: '/w9/:token' },
+  { path: '/w9' },
   { path: '/privacy' },
   { path: '/terms' },
   { path: '/callback' },

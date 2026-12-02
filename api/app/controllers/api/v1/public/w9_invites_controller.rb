@@ -28,6 +28,10 @@ module Api
           render json: { error: error.message, code: error.code || "otp_locked" }, status: :too_many_requests
         end
 
+        rescue_from W9InviteService::VerificationRequired do |error|
+          render json: { error: error.message, code: error.code }, status: :unauthorized
+        end
+
         rescue_from W9PayloadBuilder::ForeignPayeeError do |error|
           render json: error.guidance, status: :unprocessable_entity
         end
@@ -92,48 +96,25 @@ module Api
         end
 
         def record_step
-          require_verified_session!
-          step = params[:step].to_s.strip.first(60)
-          return render json: { error: "Step name is required." }, status: :unprocessable_entity if step.blank?
-
-          @invite.append_access_event!(event: "step_viewed", step: step, ip_address: request.remote_ip, user_agent: request.user_agent)
+          step = params[:step].to_s
+          unless W9Digital::STEP_NAMES.include?(step)
+            return render json: { error: "Choose a valid form step." }, status: :unprocessable_entity
+          end
+          @invite.with_lock do
+            require_verified_session!
+            @invite.append_access_event!(event: "step_viewed", step: step, ip_address: request.remote_ip, user_agent: request.user_agent)
+          end
           render json: { data: { recorded: true } }
         end
 
         def preview
           require_verified_session!
-          ceremony = current_usable_ceremony!
-          built = W9PayloadBuilder.new(w9_entry_params).call!
-          @invite.append_access_event!(event: "step_viewed", step: "review", ip_address: request.remote_ip, user_agent: request.user_agent)
-
-          render json: {
-            data: {
-              canonical_payload: built.payload,
-              payload_sha256: built.payload_sha256,
-              masked_tin: W9TinFingerprint.mask_tin(built.tin_type, built.payload["tin_last4"]),
-              ceremony: serialize_ceremony(ceremony)
-            }
-          }
+          render json: { data: signing_service.preview! }
         end
 
         def sign
           require_verified_session!
-          result = W9SigningService.new(
-            company: @company,
-            employee: @invite.employee,
-            entries: w9_entry_params,
-            payload_sha256: params[:payload_sha256],
-            typed_name: params[:typed_name],
-            signer_title: params[:signer_title],
-            ceremony_version_id: params[:ceremony_version_id],
-            invite: @invite,
-            auth_method: "invite_email_otp",
-            verified_at: @invite.otp_verified_at,
-            session_ref_sha256: @invite.otp_session_digest,
-            ip_address: request.remote_ip,
-            user_agent: request.user_agent
-          ).call!
-
+          result = signing_service.call!
           render json: {
             data: {
               submission_id: result.submission.id,
@@ -156,7 +137,7 @@ module Api
         end
 
         def with_invite_scope!
-          digest = EmployeeW9Invite.digest_token(params[:token])
+          digest = EmployeeW9Invite.digest_token(request.headers["X-W9-Invite-Token"].to_s[W9Digital::TOKEN_PATTERN])
           if digest.blank?
             return render json: { error: "Form W-9 invite not found" }, status: :not_found
           end
@@ -185,31 +166,39 @@ module Api
           ceremony = W9CeremonyVersion.ensure_draft!
           unless ceremony.usable_for_company?(@company)
             raise W9InviteService::GateBlocked.new(
-              "Electronic Form W-9 signing requires counsel-approved wording (tracker item 12c) and recorded Guam DRT confirmation.",
+              "Electronic Form W-9 signing requires counsel-approved wording and recorded Guam DRT confirmation.",
               code: "w9_ceremony_not_approved"
             )
           end
           ceremony
         end
 
-        def session_token_header
-          request.headers["X-W9-Session-Token"].to_s.strip.presence
+        def session_digest
+          EmployeeW9Invite.digest_token(request.headers["X-W9-Session-Token"].to_s[W9Digital::TOKEN_PATTERN])
         end
 
         def valid_session_header?
-          @invite.session_verified?(session_token_header)
+          @invite.usable_session_digest?(session_digest)
         end
 
         def require_verified_session!
-          return if valid_session_header?
+          W9InviteService.ensure_verified_session!(@invite, session_digest)
+        end
 
-          render json: { error: "Verify your email with the 6-digit code before continuing.", code: "otp_verification_required" },
-            status: :unauthorized
+        def signing_service
+          W9SigningService.new(
+            company: @company, employee: @invite.employee, invite: @invite, entries: w9_entry_params,
+            payload_sha256: params[:payload_sha256], preview_token: params[:preview_token],
+            typed_name: params[:typed_name], signer_title: params[:signer_title],
+            ceremony_version_id: action_name == "sign" ? params[:ceremony_version_id] : nil,
+            auth_method: "invite_email_otp", session_ref_sha256: session_digest,
+            ip_address: request.remote_ip, user_agent: request.user_agent
+          )
         end
 
         def safe_prefill(employee)
           {
-            line1_name: employee.business_contractor? ? (employee.business_name.presence || employee.full_name) : employee.full_name,
+            line1_name: employee.business_contractor? ? (employee.business_name.presence || employee.legal_name) : employee.legal_name,
             line2_business_name: employee.business_contractor? ? nil : employee.business_name,
             line3a_tax_classification: employee.business_contractor? ? "llc" : "individual_sole_proprietor",
             line5_address: employee.address_line1,

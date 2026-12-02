@@ -8,8 +8,8 @@ module Api
 
         before_action :require_contractor_w9_access!
         before_action :require_active_link!, only: %i[preview sign]
-        before_action :require_direct_signer!, only: :sign
-        before_action :require_recent_verification!, only: :sign
+        before_action :require_direct_signer!, only: %i[preview sign]
+        before_action :require_recent_verification!, only: %i[preview sign]
 
         rescue_from W9PayloadBuilder::Invalid, W9SigningService::Error do |error|
           render json: { error: error.message, code: error.try(:code), details: { error.field => [ error.message ] } }.compact,
@@ -17,7 +17,15 @@ module Api
         end
 
         rescue_from ModuleSwitch::Off do
+          render json: { code: "module_switched_off" }, status: :not_found
+        end
+
+        rescue_from W9SigningService::MissingPortalAccess do
           head :not_found
+        end
+
+        rescue_from W9SigningService::PortalVerificationExpired do
+          render_reverification_required(level: MfaPolicy.step_up_level)
         end
 
         rescue_from W9SigningService::GateBlocked do |error|
@@ -35,7 +43,7 @@ module Api
         def show
           ceremony = W9CeremonyVersion.current || W9CeremonyVersion.fallback_draft
           edition = W9FormEdition.fetch(ceremony.form_revision)
-          submissions = EmployeeW9Submission.without_tin
+          submissions = EmployeeW9Submission
             .where(company_id: current_company_id, employee_id: current_employee.id)
             .includes(:review_request)
             .recent_first
@@ -75,57 +83,11 @@ module Api
         end
 
         def preview
-          ceremony = W9CeremonyVersion.ensure_draft!
-          unless ceremony.usable_for_company?(current_company)
-            raise W9SigningService::GateBlocked.new("Electronic Form W-9 signing is not yet approved for this company.", code: "w9_ceremony_not_approved")
-          end
-          built = W9PayloadBuilder.new(w9_entry_params).call!
-          response.headers["X-Content-Type-Options"] = "nosniff"
-          render json: {
-            data: {
-              canonical_payload: built.payload,
-              payload_sha256: built.payload_sha256,
-              masked_tin: W9TinFingerprint.mask_tin(built.tin_type, built.payload["tin_last4"]),
-              ceremony: {
-                id: ceremony.id,
-                version: ceremony.version,
-                certification_text: ceremony.certification_text,
-                program_notice: ceremony.program_notice,
-                digest: ceremony.digest
-              }
-            }
-          }
+          render json: { data: signing_service.preview! }
         end
 
         def sign
-          result = nil
-          Employee.transaction(requires_new: true) do
-            @employee_link.lock!
-            unless writable_link?
-              head :not_found
-              next
-            end
-
-            session_ref = Digest::SHA256.hexdigest(@clerk_token_payload&.fetch("sid", nil).to_s.presence || "portal-#{current_user.id}-#{Time.current.to_i}")
-            result = W9SigningService.new(
-              company: current_company,
-              employee: current_employee,
-              entries: w9_entry_params,
-              payload_sha256: params[:payload_sha256],
-              typed_name: params[:typed_name],
-              signer_title: params[:signer_title],
-              ceremony_version_id: params[:ceremony_version_id],
-              employee_account_link: @employee_link,
-              auth_method: "portal_step_up",
-              verified_at: Time.current,
-              session_ref_sha256: session_ref,
-              ip_address: request.remote_ip,
-              user_agent: request.user_agent,
-              actor: current_user
-            ).call!
-          end
-          return if performed?
-
+          result = signing_service.call!
           response.headers["X-Content-Type-Options"] = "nosniff"
           render json: {
             data: {
@@ -154,9 +116,15 @@ module Api
           head :not_found unless @employee_link&.active?
         end
 
-        def writable_link?
-          @employee_link.active? && !@employee_link.activation_locked? &&
-            EmployeeLinks.openable?(@current_user, @employee_link, azp: @clerk_token_payload["azp"], origin: request_origin)
+        def signing_service
+          W9SigningService.new(
+            company: current_company, employee: current_employee, employee_account_link: @employee_link,
+            actor: current_user, entries: w9_entry_params, payload_sha256: params[:payload_sha256],
+            preview_token: params[:preview_token], typed_name: params[:typed_name], signer_title: params[:signer_title],
+            ceremony_version_id: action_name == "sign" ? params[:ceremony_version_id] : nil,
+            portal_claims: @clerk_token_payload, origin: request_origin, auth_method: "portal_step_up",
+            ip_address: request.remote_ip, user_agent: request.user_agent
+          )
         end
 
         def require_direct_signer!
@@ -168,11 +136,11 @@ module Api
         def require_contractor_w9_access!
           company = current_company
           employee = current_employee
-          allowed = company && employee &&
-            employee.contractor? &&
-            CompanyFeatures.for(company).employee_portal_feature?(:tax_forms) &&
-            ModuleSwitch.on?(company, W9Digital::KEY)
-          head :not_found unless allowed
+          unless company && employee&.contractor? && CompanyFeatures.for(company).employee_portal_feature?(:tax_forms)
+            return head :not_found
+          end
+
+          raise ModuleSwitch::Off unless ModuleSwitch.on?(company, W9Digital::KEY)
         end
 
         def w9_entry_params

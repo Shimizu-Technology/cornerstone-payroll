@@ -12,6 +12,10 @@ class CreateDigitalW9Tables < ActiveRecord::Migration[8.1]
   ].freeze
 
   DEFERRED_FKS = [
+    [ :employee_w9_submissions, :employee_tax_id_history,
+      %i[employee_id company_id w9_tin_key], %i[employee_id company_id w9_tin_key], :fk_w9_submissions_tin_version ],
+    [ :employee_document_requirements, :employee_w9_submissions,
+      %i[employee_w9_submission_id company_id employee_id], %i[id company_id employee_id], :fk_document_requirements_w9_submission ],
     [ :employee_w9_invites, :employees, %i[employee_id company_id], %i[id company_id], :fk_w9_invites_employee ],
     [ :employee_w9_submissions, :employees, %i[employee_id company_id], %i[id company_id], :fk_w9_submissions_employee ],
     [ :employee_w9_submissions, :employee_signed_form_uploads,
@@ -39,24 +43,55 @@ class CreateDigitalW9Tables < ActiveRecord::Migration[8.1]
 
   def up
     execute "SET LOCAL lock_timeout = '5s'"
+    add_column :employee_tax_id_history, :w9_tin_key, :string
+    add_index :employee_tax_id_history, %i[employee_id company_id w9_tin_key], unique: true, name: :idx_w9_tin_version
+    replace_history_check(w9: true)
+    add_column :employee_account_links, :w9_signing_preview, :jsonb
     create_ceremony_versions
     create_invites
     create_submissions
     create_review_requests
+    add_column :employee_document_requirements, :employee_w9_submission_id, :bigint
     add_deferred_foreign_keys
     install_protections
   end
 
   def down
     execute "SET LOCAL lock_timeout = '5s'"
+    execute "SET LOCAL row_security = off"
+    tables = TENANT_TABLES + [ :w9_ceremony_versions ]
+    execute "LOCK TABLE #{tables.join(', ')} IN ACCESS EXCLUSIVE MODE"
+    execute "LOCK TABLE employee_tax_id_history IN ACCESS EXCLUSIVE MODE"
+    stored_tin_exists = connection.select_value("SELECT EXISTS (SELECT 1 FROM employee_tax_id_history WHERE w9_tin_key IS NOT NULL)")
+    if stored_tin_exists || tables.any? { |table| connection.select_value("SELECT EXISTS (SELECT 1 FROM #{table})") }
+      raise ActiveRecord::IrreversibleMigration, "W-9 records must be retained. Switch off Digital W-9 and roll back the application code."
+    end
+
+    remove_column :employee_account_links, :w9_signing_preview
+    remove_column :employee_document_requirements, :employee_w9_submission_id
     drop_table :employee_w9_review_requests
     drop_table :employee_w9_submissions
     drop_table :employee_w9_invites
     drop_table :w9_ceremony_versions
     execute "DROP FUNCTION IF EXISTS prevent_w9_evidence_mutation()"
+    replace_history_check(w9: false)
+    execute "DROP POLICY IF EXISTS company_select ON employee_tax_id_history"
+    execute "DROP POLICY IF EXISTS company_insert ON employee_tax_id_history"
+    remove_column :employee_tax_id_history, :w9_tin_key
+    execute File.read(Rails.root.join("db/rls_policies.sql"))
+    execute "SELECT pg_temp.install_company_policy(current_schema(), 'employee_tax_id_history', NULL, NULL, false)"
   end
 
   private
+
+  def replace_history_check(w9:)
+    w4 = "tin_type = 'ssn'"
+    types = w9 ? "((w9_tin_key IS NULL AND #{w4}) OR (w9_tin_key IS NOT NULL AND tin_type IN ('ssn', 'ein', 'itin') AND w9_tin_key = tin_type || ':' || tin_fingerprint_key_version || ':' || tin_fingerprint))" : w4
+    name = :employee_tax_id_history_fingerprint_check
+    remove_check_constraint :employee_tax_id_history, name: name
+    add_check_constraint :employee_tax_id_history,
+      "#{types} AND tin_fingerprint ~ '^[0-9a-f]{64}$' AND tin_fingerprint_key_version > 0", name: name
+  end
 
   def create_ceremony_versions
     create_table :w9_ceremony_versions do |t|
@@ -100,6 +135,7 @@ class CreateDigitalW9Tables < ActiveRecord::Migration[8.1]
       t.datetime :otp_expires_at
       t.integer :otp_attempts, null: false, default: 0
       t.datetime :otp_verified_at
+      t.jsonb :w9_signing_preview
       t.string :otp_session_digest
       t.jsonb :access_events, null: false, default: []
       t.string :status, null: false, default: "pending"
@@ -136,7 +172,8 @@ class CreateDigitalW9Tables < ActiveRecord::Migration[8.1]
       t.bigint :employee_account_link_id
       t.jsonb :payload, null: false
       t.string :payload_sha256, null: false
-      t.text :tin_encrypted
+      t.string :w9_tin_key
+      t.text :requester_text
       t.string :typed_name
       t.string :signer_title
       t.datetime :signed_at
@@ -160,7 +197,7 @@ class CreateDigitalW9Tables < ActiveRecord::Migration[8.1]
       t.check_constraint "source IN ('contractor_esigned', 'paper_upload')", name: :w9_submissions_source_check
       t.check_constraint <<~SQL.squish, name: :w9_submissions_upload_kind_check
         (signed_form_upload_id IS NULL AND upload_form_kind IS NULL)
-        OR (signed_form_upload_id IS NOT NULL AND upload_form_kind = 'w9')
+        OR (signed_form_upload_id IS NOT NULL AND upload_form_kind IS NOT NULL AND upload_form_kind = 'w9')
       SQL
       t.check_constraint <<~SQL.squish, name: :w9_submissions_masked_payload_check
         jsonb_typeof(payload) = 'object'
@@ -176,12 +213,12 @@ class CreateDigitalW9Tables < ActiveRecord::Migration[8.1]
         (
           source = 'paper_upload'
           AND signed_form_upload_id IS NOT NULL
-          AND upload_form_kind = 'w9'
+          AND upload_form_kind IS NOT NULL AND upload_form_kind = 'w9'
           AND ceremony_version_id IS NULL
           AND ceremony_digest IS NULL
           AND invite_id IS NULL
           AND employee_account_link_id IS NULL
-          AND tin_encrypted IS NULL
+          AND w9_tin_key IS NULL
           AND pdf_storage_key IS NULL
           AND pdf_sha256 IS NULL
         )
@@ -203,18 +240,20 @@ class CreateDigitalW9Tables < ActiveRecord::Migration[8.1]
           AND pdf_storage_key IS NOT NULL
           AND pdf_sha256 IS NOT NULL
           AND renderer_version IS NOT NULL
+          AND requester_text IS NOT NULL
+          AND payload->>'tin_type' IS NOT NULL
           AND payload->>'tin_type' IN ('ssn', 'ein', 'itin', 'applied_for')
           AND (
             (
               payload->>'tin_type' = 'applied_for'
-              AND tin_encrypted IS NULL
+              AND w9_tin_key IS NULL
               AND payload->>'tin_last4' IS NULL
               AND payload->>'tin_fingerprint' IS NULL
             )
             OR (
               payload->>'tin_type' IN ('ssn', 'ein', 'itin')
-              AND tin_encrypted IS NOT NULL
-              AND length(btrim(tin_encrypted)) > 0
+              AND w9_tin_key IS NOT NULL
+              AND w9_tin_key = concat_ws(':', payload->>'tin_type', payload->>'tin_fingerprint_key_version', payload->>'tin_fingerprint')
               AND coalesce(payload->>'tin_last4', '') ~ '^[0-9]{4}$'
               AND coalesce(payload->>'tin_fingerprint', '') ~ '^[0-9a-f]{64}$'
               AND coalesce(payload->>'tin_fingerprint_key_version', '') ~ '^[1-9][0-9]*$'
@@ -263,6 +302,7 @@ class CreateDigitalW9Tables < ActiveRecord::Migration[8.1]
 
   def install_protections
     execute File.read(Rails.root.join("db/rls_policies.sql"))
+    execute "SELECT pg_temp.install_company_policy(current_schema(), 'employee_tax_id_history', NULL, NULL, false)"
     enforced = connection.select_value("SELECT relrowsecurity FROM pg_class WHERE oid = 'non_employee_checks'::regclass")
 
     execute <<~SQL

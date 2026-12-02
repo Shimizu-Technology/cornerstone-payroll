@@ -74,7 +74,7 @@ module W9Notifications
     end
 
     def invite_url(token)
-      "#{PortalNotifications::Email.frontend_url}/w9/#{token}"
+      "#{PortalNotifications::Email.frontend_url}/w9#t=#{token}"
     end
 
     def delivery_ready?(company, email, channel)

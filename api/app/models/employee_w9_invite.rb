@@ -61,11 +61,11 @@ class EmployeeW9Invite < ApplicationRecord
     otp_expires_at.nil? || otp_expires_at <= at
   end
 
-  def session_verified?(raw_session_token)
-    return false if raw_session_token.blank? || otp_session_digest.blank? || otp_verified_at.blank?
+  def usable_session_digest?(digest, at: Time.current)
+    return false if digest.blank? || otp_session_digest.blank? || otp_verified_at.blank?
+    return false if otp_verified_at <= at - W9Digital::SESSION_LIFETIME
 
-    candidate = self.class.digest_token(raw_session_token)
-    ActiveSupport::SecurityUtils.secure_compare(candidate, otp_session_digest)
+    ActiveSupport::SecurityUtils.secure_compare(digest, otp_session_digest)
   end
 
   def masked_email
@@ -86,8 +86,10 @@ class EmployeeW9Invite < ApplicationRecord
       "user_agent" => user_agent.to_s.truncate(250).presence,
       "step" => step.to_s.presence
     }.compact
-    updated = Array(access_events) + [ entry ]
-    update!(access_events: updated)
+    with_lock do
+      W9InviteService.ensure_invite_usable!(self, at: Time.current)
+      update!(access_events: Array(access_events) + [ entry ])
+    end
   end
 
   private

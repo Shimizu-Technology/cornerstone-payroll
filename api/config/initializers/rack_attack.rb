@@ -206,6 +206,39 @@ class Rack::Attack
     end
   end
 
+  W9_CREDENTIAL = /\A[A-Za-z0-9_-]{43}\z/
+  W9_INVITE_OTP_PATH = %r{\A/api/v1/public/w9_invites/(send_otp|verify_otp)/?\z}
+  W9_TIN_PATH = %r{\A/api/v1/(public/w9_invites|employee/w9)/(preview|sign)/?\z}
+
+  %w[send_otp verify_otp].each do |action|
+    throttle("w9/#{action}_ip", limit: action == "send_otp" ? 25 : 40, period: 15.minutes) do |request|
+      throttle_ip(request) if request.post? && throttle_path(request)[W9_INVITE_OTP_PATH, 1] == action
+    end
+
+    throttle("w9/#{action}_invite", limit: action == "send_otp" ? 5 : 10, period: 15.minutes) do |request|
+      if request.post? && throttle_path(request)[W9_INVITE_OTP_PATH, 1] == action
+        token = request.get_header("HTTP_X_W9_INVITE_TOKEN").to_s[W9_CREDENTIAL]
+        Digest::SHA256.hexdigest(token) if token
+      end
+    end
+  end
+
+  throttle("w9/tin_ip", limit: 60, period: 1.minute) do |request|
+    throttle_ip(request) if request.post? && W9_TIN_PATH.match?(throttle_path(request))
+  end
+
+  throttle("w9/tin_session", limit: 10, period: 1.minute) do |request|
+    match = W9_TIN_PATH.match(throttle_path(request)) if request.post?
+    if match && match[1] == "employee/w9"
+      throttle_session(request)
+    elsif match
+      # The presented secret is unguessable. Hash it before storing a bucket
+      # key. The controller independently verifies that it belongs to the invite.
+      token = request.get_header("HTTP_X_W9_SESSION_TOKEN").to_s[W9_CREDENTIAL]
+      Digest::SHA256.hexdigest(token) if token
+    end
+  end
+
   # A shift signing up together on one Wi-Fi stays under this; each invite's
   # own token or code, and each signed-in session, keep the strict limits.
   throttle("employee/activation_ip", limit: 150, period: 15.minutes) do |request|

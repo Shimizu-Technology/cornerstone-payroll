@@ -384,7 +384,7 @@ function AppRoutes() {
       <Route path="/" element={<PublicHome />} />
       <Route path="/login" element={<Login />} />
       <Route path="/invite" element={<Invite />} />
-      <Route path="/w9/:token" element={<PublicW9SignPage />} />
+      <Route path="/w9" element={<PublicW9SignPage />} />
       <Route path="/privacy" element={<PrivacyPolicy />} />
       <Route path="/terms" element={<TermsOfService />} />
       <Route path="/callback" element={<CallbackRedirect />} />

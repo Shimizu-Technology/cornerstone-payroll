@@ -14,7 +14,7 @@ class W9EvidenceCopy
 
   def masked!
     authorize!(:payroll_operations)
-    submission = load_submission_without_tin!
+    submission = load_submission!
     raise Unavailable, "For a paper Form W-9, download the uploaded signed original." if submission.paper_upload?
 
     bytes = @storage.download_with_limit(submission.pdf_storage_key, max_bytes: MAX_PDF_BYTES)
@@ -27,24 +27,16 @@ class W9EvidenceCopy
     raise Unavailable, "The signed Form W-9 copy is unavailable."
   end
 
-  # Admin-only (:manage_client_configuration, never view-as) exact-original
-  # agency/payer copy. AuditLog is written BEFORE reading tin_encrypted.
   def agency!
-    authorize!(:manage_client_configuration)
-    submission = load_submission_without_tin!
-    raise Unavailable, "For a paper Form W-9, use the employer's signed original." if submission.paper_upload?
-
-    EmployeeW9Submission.transaction do
-      audit!("agency_copy", submission)
-      verified_tin = submission.read_verified_tin!
-      requester = [ submission.company.name, submission.company.full_address ].compact_blank.join("\n")
+    submission = review_request.submission
+    EmployeeTaxIdHistory.with_audited_w9_agency_tin(review_request, actor: actor) do |verified_tin|
       W9OfficialPdf.new(
         form_revision: submission.form_revision,
         payload: submission.payload,
         signed_on: submission.received_on,
         typed_name: submission.typed_name,
         signer_title: submission.signer_title,
-        requester: requester,
+        requester: submission.requester_text,
         agency: { submission: submission, tin: verified_tin }
       ).generate
     end
@@ -54,8 +46,8 @@ class W9EvidenceCopy
 
   attr_reader :review_request, :actor
 
-  def load_submission_without_tin!
-    EmployeeW9Submission.without_tin
+  def load_submission!
+    EmployeeW9Submission
       .where(company_id: review_request.company_id)
       .includes(:company)
       .find(review_request.employee_w9_submission_id)

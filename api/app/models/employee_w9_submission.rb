@@ -1,7 +1,7 @@
 # frozen_string_literal: true
 
 class EmployeeW9Submission < ApplicationRecord
-  self.filter_attributes += [ :tin_encrypted ]
+  self.filter_attributes += [ :w9_tin_key, :payload ]
 
   SOURCES = %w[contractor_esigned paper_upload].freeze
   AUTH_METHODS = %w[invite_email_otp portal_step_up].freeze
@@ -15,8 +15,6 @@ class EmployeeW9Submission < ApplicationRecord
   belongs_to :employee_account_link, optional: true
   has_one :review_request, class_name: "EmployeeW9ReviewRequest", foreign_key: :employee_w9_submission_id,
     inverse_of: :submission, dependent: :restrict_with_error
-
-  encrypts :tin_encrypted
 
   validates :source, inclusion: { in: SOURCES }
   validates :form_revision, :payload, :payload_sha256, :received_on, presence: true
@@ -32,8 +30,6 @@ class EmployeeW9Submission < ApplicationRecord
   before_destroy :prevent_mutation
 
   scope :recent_first, -> { order(created_at: :desc, id: :desc) }
-  # General queries avoid loading tin_encrypted; only audited agency copy reads it.
-  scope :without_tin, -> { select(*(column_names - %w[tin_encrypted])) }
 
   def readonly?
     persisted? || super
@@ -41,7 +37,7 @@ class EmployeeW9Submission < ApplicationRecord
 
   def serializable_hash(options = nil)
     opts = (options || {}).dup
-    opts[:except] = Array(opts[:except]) + [ :tin_encrypted, "tin_encrypted" ]
+    opts[:except] = Array(opts[:except]) + [ :w9_tin_key, "w9_tin_key" ]
     super(opts)
   end
 
@@ -81,20 +77,6 @@ class EmployeeW9Submission < ApplicationRecord
     W9TinFingerprint.mask_tin(tin_type, tin_last4)
   end
 
-  # Must only be called after authorization and AuditLog.record! (agency copy) or
-  # inside Cornerstone review apply! under Rails.logger.silence.
-  def read_verified_tin!
-    return nil if paper_upload? || applied_for?
-
-    raw_tin = Rails.logger.silence do
-      self.class.where(id: id, company_id: company_id).pick(:tin_encrypted)
-    end
-    return nil if raw_tin.blank?
-    return raw_tin if W9TinFingerprint.matches?(raw_tin, fingerprint: tin_fingerprint, version: tin_fingerprint_key_version)
-
-    nil
-  end
-
   private
 
   def payload_is_masked_and_canonical
@@ -126,6 +108,7 @@ class EmployeeW9Submission < ApplicationRecord
     end
 
     errors.add(:ceremony_version, "is required for an e-signed W-9") if ceremony_version_id.blank?
+    errors.add(:requester_text, "is required") if requester_text.nil?
     errors.add(:typed_name, "is required for an e-signed W-9") if typed_name.blank?
     errors.add(:signed_at, "is required for an e-signed W-9") if signed_at.blank?
     errors.add(:pdf_storage_key, "must not be a URL") if pdf_storage_key.to_s.include?("://")
@@ -133,9 +116,9 @@ class EmployeeW9Submission < ApplicationRecord
       errors.add(:base, "e-signed W-9 must reference either an invite or an employee account link")
     end
     if applied_for?
-      errors.add(:tin_encrypted, "must be blank for an Applied For submission") if tin_encrypted.present?
+      errors.add(:w9_tin_key, "must be blank for an Applied For submission") if w9_tin_key.present?
     elsif tin_type.in?(%w[ssn ein itin])
-      errors.add(:tin_encrypted, "is required for a complete TIN submission") if tin_encrypted.blank?
+      errors.add(:w9_tin_key, "is required for a complete TIN submission") if w9_tin_key.blank?
     else
       errors.add(:payload, "must include a valid tin_type")
     end

@@ -1,17 +1,18 @@
 import { useEffect, useRef, useState } from 'react';
 import { Link, useParams } from 'react-router';
 import { Header } from '@/components/layout/Header';
-import { PdfPreviewProvider, useMountedPdfPreview } from '@/components/documents/PdfPreview';
+import { PdfDocumentView, PdfPreviewProvider, useMountedPdfPreview } from '@/components/documents/PdfPreview';
 import { Alert } from '@/components/ui/alert';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
-import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
+import { Card, CardContent, CardHeader } from '@/components/ui/card';
+import { Input } from '@/components/ui/input';
 import { Select } from '@/components/ui/select';
 import { formatDate } from '@/lib/display-date';
 import { employeesPath, w9ReviewsPath } from '@/lib/routes';
 import { saveBlob } from '@/lib/save-blob';
 import { signedFormUploadsApi } from '@/services/signed-form-uploads';
-import { w9ReviewsApi, type W9ReviewDetail, type W9ReviewRow } from '@/services/w9-digital';
+import { w9ReviewsApi, type W9NameFields, type W9ReviewDetail, type W9ReviewRow } from '@/services/w9-digital';
 
 const sourceLabels: Record<W9ReviewRow['source'], string> = {
   contractor_esigned: 'Contractor e-signed',
@@ -66,12 +67,12 @@ function ReviewQueue({ companyId }: { companyId: number }) {
 
   return (
     <div className="space-y-5">
-      <Header title="W-9s to review" description="Review contractor Form W-9 submissions and 60-day Applied For follow-ups." />
+      <Header title="W-9s to review" description="Review contractor submissions and follow up on missing taxpayer IDs." />
       <div className="flex flex-wrap items-center justify-between gap-3">
         <Link className="inline-block text-sm font-medium text-primary-700 underline" to={employeesPath(companyId)}>
           Back to Employees
         </Link>
-        <div className="flex flex-wrap gap-2" role="tablist" aria-label="W-9 review filters">
+        <div className="flex flex-wrap gap-2" role="group" aria-label="W-9 review filters">
           {([
             ['pending', 'Pending review'],
             ['applied_for_pending_tin', 'Applied For follow-up'],
@@ -82,6 +83,7 @@ function ReviewQueue({ companyId }: { companyId: number }) {
               type="button"
               size="sm"
               variant={filter === key ? 'primary' : 'outline'}
+              aria-pressed={filter === key}
               onClick={() => setFilter(key)}
             >
               {label}
@@ -131,6 +133,9 @@ function ReviewQueue({ companyId }: { companyId: number }) {
 
 function ReviewDetail({ companyId, id }: { companyId: number; id: number }) {
   const [review, setReview] = useState<W9ReviewDetail>();
+  const [name, setName] = useState<W9NameFields>();
+  const [profileMatches, setProfileMatches] = useState(false);
+  const [paperScan, setPaperScan] = useState<{ blob: Blob; filename: string; imageUrl?: string }>();
   const [invalidating, setInvalidating] = useState(false);
   const [reason, setReason] = useState('');
   const [note, setNote] = useState('');
@@ -144,13 +149,22 @@ function ReviewDetail({ companyId, id }: { companyId: number; id: number }) {
     const controller = new AbortController();
     void w9ReviewsApi.get(companyId, id, controller.signal)
       .then(({ data }) => {
-        if (!controller.signal.aborted) setReview(data);
+        if (controller.signal.aborted) return;
+        setReview(data);
+        setName(data.proposed_name ?? undefined);
+        setProfileMatches(false);
       })
       .catch((err: unknown) => {
         if (!controller.signal.aborted) setError(msg(err));
       });
     return () => controller.abort();
   }, [companyId, id]);
+
+  useEffect(() => {
+    return () => {
+      if (paperScan?.imageUrl) URL.revokeObjectURL(paperScan.imageUrl);
+    };
+  }, [paperScan]);
 
   async function decide(action: 'apply' | 'invalid') {
     if (inFlight.current || !review) return;
@@ -159,7 +173,11 @@ function ReviewDetail({ companyId, id }: { companyId: number; id: number }) {
     setError('');
     try {
       const response = action === 'apply'
-        ? await w9ReviewsApi.apply(companyId, id)
+        ? await w9ReviewsApi.apply(companyId, id, {
+          name,
+          profile_matches_scan: review.paper_profile ? profileMatches : undefined,
+          profile_version: review.paper_profile?.version,
+        })
         : await w9ReviewsApi.invalid(companyId, id, reason, note.trim());
       setReview(response.data);
       setInvalidating(false);
@@ -183,7 +201,11 @@ function ReviewDetail({ companyId, id }: { companyId: number; id: number }) {
           uploadId: review.signed_form_upload_id,
           audience: 'admin',
         });
-        saveBlob(download.blob, download.filename || `signed-w9-paper-${review.id}.pdf`);
+        setPaperScan({
+          blob: download.blob,
+          filename: download.filename || `signed-w9-paper-${review.id}`,
+          imageUrl: /^image\/(?:jpeg|png|webp)$/.test(download.blob.type) ? URL.createObjectURL(download.blob) : undefined,
+        });
       } else {
         const download = await w9ReviewsApi.maskedCopy(companyId, id);
         preview({
@@ -244,12 +266,12 @@ function ReviewDetail({ companyId, id }: { companyId: number; id: number }) {
           )}
           {review.applied_for && (
             <Alert tone="warning" role="alert">
-              Payee selected <strong>Applied For</strong>. Applying this submission records a 60-day TIN follow-up watch and sets <code>W-9 on file = false</code> (re-raising PAYEE_W9_MISSING if a W-9 was previously on file) until a new complete W-9 arrives.
+              The payee is waiting for a taxpayer ID. Request a new W-9 once they receive it. Applying this form leaves the contractor without a complete W-9 on file.
             </Alert>
           )}
 
           <Card>
-            <CardHeader><CardTitle>What changes on contractor record</CardTitle></CardHeader>
+            <CardHeader><h2 className="font-display text-lg font-bold tracking-tight text-neutral-950">What changes on contractor record</h2></CardHeader>
             <CardContent className="space-y-2 text-sm">
               {review.comparison.map((row) => (
                 <div key={row.label} className="grid grid-cols-1 gap-1 border-b border-neutral-100 pb-2 sm:grid-cols-[180px_minmax(0,1fr)]">
@@ -262,7 +284,7 @@ function ReviewDetail({ companyId, id }: { companyId: number; id: number }) {
 
           {review.form && (
             <Card>
-              <CardHeader><CardTitle>Form W-9 (Rev. March 2024) entries</CardTitle></CardHeader>
+              <CardHeader><h2 className="font-display text-lg font-bold tracking-tight text-neutral-950">Form W-9 (Rev. March 2024) entries</h2></CardHeader>
               <CardContent className="grid grid-cols-1 gap-3 text-sm sm:grid-cols-2">
                 <div><span className="text-neutral-500 block">Line 1 name</span><span className="break-words font-medium">{review.form.line1_name}</span></div>
                 <div><span className="text-neutral-500 block">Line 2 business / DBA</span><span className="break-words font-medium">{review.form.line2_business_name || '—'}</span></div>
@@ -275,11 +297,11 @@ function ReviewDetail({ companyId, id }: { companyId: number; id: number }) {
           )}
 
           <Card>
-            <CardHeader><CardTitle>Documents &amp; decision</CardTitle></CardHeader>
+            <CardHeader><h2 className="font-display text-lg font-bold tracking-tight text-neutral-950">Documents &amp; decision</h2></CardHeader>
             <CardContent className="space-y-4">
               <div className="flex flex-wrap gap-3">
                 <Button type="button" variant="outline" disabled={busy} onClick={() => void openMaskedCopy()}>
-                  {review.source === 'paper_upload' ? 'Download paper W-9 scan' : 'Open masked W-9 PDF'}
+                  {review.source === 'paper_upload' ? 'Open signed paper W-9 scan' : 'Open masked W-9 PDF'}
                 </Button>
                 {review.can_download_agency_copy && (
                   <Button type="button" variant="outline" disabled={busy} onClick={() => void downloadAgencyCopy()}>
@@ -288,10 +310,51 @@ function ReviewDetail({ companyId, id }: { companyId: number; id: number }) {
                 )}
               </div>
 
+              {review.paper_profile && (
+                <div className={paperScan ? "grid gap-4 lg:grid-cols-[minmax(0,2fr)_minmax(0,1fr)]" : undefined}>
+                  {paperScan && (
+                    <div className="min-w-0 space-y-2">
+                      {paperScan.imageUrl
+                        ? <img className="h-auto max-w-full" src={paperScan.imageUrl} alt="Signed paper W-9 scan" />
+                        : <PdfDocumentView blob={paperScan.blob} />}
+                      <Button type="button" variant="outline" size="sm" onClick={() => saveBlob(paperScan.blob, paperScan.filename)}>
+                        Download scan
+                      </Button>
+                    </div>
+                  )}
+                  <dl className="grid content-start gap-2 rounded-lg bg-neutral-50 p-3 text-sm">
+                    <div><dt>Current payee name</dt><dd className="break-words font-medium">{review.paper_profile.name}</dd></div>
+                    <div><dt>Current taxpayer ID (masked)</dt><dd className="font-medium">{review.paper_profile.masked_tin || 'Missing'}</dd></div>
+                    <div><dt>Current mailing address</dt><dd className="whitespace-pre-line break-words font-medium">{review.paper_profile.address || 'Missing'}</dd></div>
+                  </dl>
+                </div>
+              )}
+
               {review.status === 'pending' && review.can_review && (
                 <div className="space-y-4 border-t border-neutral-200 pt-4">
+                  {review.paper_profile && (
+                    <label className="flex items-center gap-2 text-sm">
+                      <input type="checkbox" checked={profileMatches} disabled={!paperScan} onChange={(e) => setProfileMatches(e.target.checked)} />
+                      I checked the scan and confirmed it matches the contractor profile.
+                    </label>
+                  )}
+                  {name && (
+                    <fieldset className="grid gap-3 sm:grid-cols-2">
+                      <legend className="mb-2 text-sm font-medium">Confirm the name fields for Line 1: {review.form?.line1_name}</legend>
+                      <Input label="First name" value={name.first_name} onChange={(e) => setName({ ...name, first_name: e.target.value })} />
+                      <Input label="Middle name" value={name.middle_name ?? ''} onChange={(e) => setName({ ...name, middle_name: e.target.value })} />
+                      <Input label="Last name (include all parts)" value={name.last_name} onChange={(e) => setName({ ...name, last_name: e.target.value })} />
+                      <div>
+                        <label className="mb-1 block text-sm font-medium" htmlFor="w9-name-suffix">Suffix</label>
+                        <Select id="w9-name-suffix" value={name.name_suffix ?? ''} onChange={(e) => setName({ ...name, name_suffix: e.target.value })}>
+                          <option value="">None</option>
+                          {['JR', 'SR', 'II', 'III', 'IV', 'V', 'VI'].map((suffix) => <option key={suffix}>{suffix}</option>)}
+                        </Select>
+                      </div>
+                    </fieldset>
+                  )}
                   <div className="flex flex-wrap gap-3">
-                    <Button type="button" disabled={busy} onClick={() => void decide('apply')}>
+                    <Button type="button" disabled={busy || Boolean(review.paper_profile && (!profileMatches || !review.paper_profile.masked_tin)) || Boolean(name && (!name.first_name.trim() || !name.last_name.trim()))} onClick={() => void decide('apply')}>
                       {decision === 'apply'
                         ? 'Applying…'
                         : review.applied_for

@@ -33,6 +33,8 @@ class W9PaperUploadService
   end
 
   def call!(&revalidate_write_access)
+    submission = nil
+    review_request = nil
     upload = SignedFormUploadService.new(
       company: @company,
       employee: @employee,
@@ -46,68 +48,64 @@ class W9PaperUploadService
       storage: @storage,
       ip_address: @ip_address,
       user_agent: @user_agent
-    ).call!(&revalidate_write_access)
-
-    submission = nil
-    review_request = nil
-
-    EmployeeW9Submission.transaction do
-      Company.lock.find(@company.id)
-      @employee.lock!
-      ModuleSwitch.with_open!(@company, W9Digital::KEY) do
-        EmployeeW9ReviewRequest.where(company_id: @company.id, employee_id: @employee.id, status: "pending")
-          .lock.find_each do |existing|
-            existing.update!(status: "superseded")
-          end
-
-        payload = QuickbooksHistory::CanonicalJson.normalize(
-          "form_revision" => W9Digital::FORM_REVISION,
-          "paper_upload_id" => upload.id,
-          "received_on" => upload.received_on.iso8601,
-          "original_filename" => upload.original_filename,
-          "sha256" => upload.sha256,
-          "replaces_upload_id" => upload.replaces_upload_id
-        )
-
-        submission = EmployeeW9Submission.create!(
-          company: @company,
-          employee: @employee,
-          source: "paper_upload",
-          form_revision: W9Digital::FORM_REVISION,
-          signed_form_upload: upload,
-          upload_form_kind: "w9",
-          payload: payload,
-          payload_sha256: Digest::SHA256.hexdigest(JSON.generate(payload)),
-          received_on: upload.received_on,
-          ip_address: @ip_address,
-          user_agent: @user_agent.to_s.truncate(500).presence,
-          access_events: [
-            {
-              "event" => "paper_uploaded",
-              "at" => Time.current.utc.iso8601,
-              "uploaded_by_id" => @actor.id
-            }
-          ]
-        )
-
-        review_request = EmployeeW9ReviewRequest.create!(
-          company: @company,
-          employee: @employee,
-          submission: submission,
-          status: "pending"
-        )
-
-        PortalNotifications.record!(
-          company: @company,
-          actor: @actor,
-          event_type: "w9_submitted",
-          subject: review_request,
-          dedupe_key: "w9_submitted:#{review_request.id}",
-          metadata: { employee_id: @employee.id, review_request_id: review_request.id, paper_upload: true }
-        )
-      end
-    end
+    ).call!(after_record: ->(scan) { submission, review_request = record_submission!(scan) }, &revalidate_write_access)
 
     Result.new(upload: upload, submission: submission, review_request: review_request)
+  end
+
+  private
+
+  def record_submission!(upload)
+    EmployeeW9ReviewRequest.where(company_id: @company.id, employee_id: @employee.id, status: "pending")
+      .lock.find_each do |existing|
+        existing.update!(status: "superseded")
+      end
+
+    payload = QuickbooksHistory::CanonicalJson.normalize(
+      "form_revision" => W9Digital::FORM_REVISION,
+      "paper_upload_id" => upload.id,
+      "received_on" => upload.received_on.iso8601,
+      "original_filename" => upload.original_filename,
+      "sha256" => upload.sha256,
+      "replaces_upload_id" => upload.replaces_upload_id
+    )
+
+    submission = EmployeeW9Submission.create!(
+      company: @company,
+      employee: @employee,
+      source: "paper_upload",
+      form_revision: W9Digital::FORM_REVISION,
+      signed_form_upload: upload,
+      upload_form_kind: "w9",
+      payload: payload,
+      payload_sha256: Digest::SHA256.hexdigest(JSON.generate(payload)),
+      received_on: upload.received_on,
+      ip_address: @ip_address,
+      user_agent: @user_agent.to_s.truncate(500).presence,
+      access_events: [
+        {
+          "event" => "paper_uploaded",
+          "at" => Time.current.utc.iso8601,
+          "uploaded_by_id" => @actor.id
+        }
+      ]
+    )
+
+    review_request = EmployeeW9ReviewRequest.create!(
+      company: @company,
+      employee: @employee,
+      submission: submission,
+      status: "pending"
+    )
+
+    PortalNotifications.record!(
+      company: @company,
+      actor: @actor,
+      event_type: "w9_submitted",
+      subject: review_request,
+      dedupe_key: "w9_submitted:#{review_request.id}",
+      metadata: { employee_id: @employee.id, review_request_id: review_request.id, paper_upload: true }
+    )
+    [ submission, review_request ]
   end
 end

@@ -1,6 +1,14 @@
-import { expect, test } from '@playwright/test';
+import AxeBuilder from '@axe-core/playwright';
+import { expect, test, type Page } from '@playwright/test';
 
 const SYNTHETIC_ITIN = '900-70-3030';
+
+async function checkAccessibility(page: Page) {
+  await expect(page.getByRole('main')).toHaveCount(1);
+  const result = await new AxeBuilder({ page }).include('main')
+    .withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'best-practice']).analyze();
+  expect(result.violations.map(({ id, nodes }) => ({ id, targets: nodes.map((node) => node.target) }))).toEqual([]);
+}
 
 for (const width of [390, 1280]) {
   test(`contractor digital W-9 e-sign flow (including W-8 redirect, ITIN, item 2 strikeout) at ${width}px`, async ({ page }) => {
@@ -8,11 +16,13 @@ for (const width of [390, 1280]) {
     let previewCalled = 0;
     let signCalled = 0;
 
-    await page.route('**/api/v1/public/w9_invites/**', async (route) => {
+    await page.route(/\/api\/v1\/public\/w9_invites(?:\/.*)?$/, async (route) => {
       const request = route.request();
       const path = new URL(request.url()).pathname;
 
-      if (path.endsWith('/w9_invites/tok-w9-demo')) {
+      expect(request.headers()['x-w9-invite-token']).toBe('tok-w9-demo');
+      expect(request.url()).not.toContain('tok-w9-demo');
+      if (path.endsWith('/w9_invites')) {
         return route.fulfill({
           json: {
             data: {
@@ -101,6 +111,7 @@ for (const width of [390, 1280]) {
                 us_person_certified: true,
               },
               payload_sha256: 'c'.repeat(64),
+              preview_token: 'preview-synthetic',
               masked_tin: 'XXX-XX-3030',
               ceremony: {
                 id: 7,
@@ -119,9 +130,13 @@ for (const width of [390, 1280]) {
       if (path.endsWith('/sign')) {
         signCalled += 1;
         expect(request.headers()['x-w9-session-token']).toBe('w9-session-demo');
+        if (signCalled === 1) {
+          return route.fulfill({ status: 401, json: { error: 'Verification expired', code: 'otp_verification_required' } });
+        }
         expect(request.postDataJSON()).toMatchObject({
           payload_sha256: 'c'.repeat(64),
           typed_name: 'Casey Synthetic',
+          preview_token: 'preview-synthetic',
           ceremony_version_id: 7,
         });
         return route.fulfill({
@@ -143,9 +158,11 @@ for (const width of [390, 1280]) {
       return route.fulfill({ status: 404, json: { error: 'Not found' } });
     });
 
-    await page.goto('/w9/tok-w9-demo');
+    await page.goto('/w9#t=tok-w9-demo');
     await expect(page.getByText('Harbor Synthetic Co')).toBeVisible();
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+
+    await checkAccessibility(page);
 
     // Step 0: Email OTP
     await page.getByRole('button', { name: 'Send 6-digit verification code' }).click();
@@ -163,11 +180,20 @@ for (const width of [390, 1280]) {
     // Step 2: Address & Part I TIN (ITIN)
     await expect(page.getByText('Step 2: Address & Part I Taxpayer Identification Number')).toBeVisible();
     await page.getByLabel('TIN type').selectOption('itin');
-    await page.getByLabel('ITIN (9XX-XX-XXXX)').fill(SYNTHETIC_ITIN);
+    const tinInput = page.getByLabel('ITIN (9XX-XX-XXXX)');
+    await expect(tinInput).toHaveAttribute('inputmode', 'numeric');
+    await tinInput.fill(SYNTHETIC_ITIN);
+    await page.getByRole('button', { name: 'Show taxpayer ID' }).click();
+    await expect(tinInput).toHaveAttribute('type', 'text');
+    await expect(tinInput).toHaveValue(SYNTHETIC_ITIN);
+    await page.getByRole('button', { name: 'Hide taxpayer ID' }).click();
+    await expect(tinInput).toHaveAttribute('type', 'password');
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
     await page.getByRole('button', { name: 'Continue to Part II Certification' }).click();
 
     // Step 3: Part II Certification (W-8/8233 redirect check, then item 2 strikeout)
+    await expect(page.getByLabel(/Yes — I am a U.S. citizen/i)).not.toBeChecked();
+    await expect(page.getByLabel(/No — I am a foreign person or foreign entity/i)).not.toBeChecked();
     await page.getByLabel(/No — I am a foreign person or foreign entity/i).check();
     await expect(page.getByText(/Do not use Form W-9 — furnish Form W-8 or Form 8233 instead/i)).toBeVisible();
     await expect(page.getByRole('button', { name: 'Review & Sign Form W-9' })).toBeDisabled();
@@ -181,15 +207,25 @@ for (const width of [390, 1280]) {
     await expect(page.getByText('Part II item 2 crossed out (backup withholding)')).toBeVisible();
     await expect(page.locator('body')).not.toContainText(SYNTHETIC_ITIN);
 
+    await checkAccessibility(page);
     await page.getByLabel('Type your full legal name').fill('Casey Synthetic');
+    await page.getByRole('button', { name: 'Sign Form W-9' }).click();
+
+    await page.getByRole('button', { name: 'Verify email again' }).click();
+    await page.getByRole('button', { name: 'Send 6-digit verification code' }).click();
+    await page.getByLabel('6-digit verification code').fill('246810');
+    await page.getByRole('button', { name: 'Verify code & continue' }).click();
+    await expect(page.getByLabel(/Yes — I am a U.S. citizen/i)).toBeChecked();
+    await page.getByRole('button', { name: 'Review & Sign Form W-9' }).click();
+    await expect(page.getByLabel('Type your full legal name')).toHaveValue('Casey Synthetic');
     await page.getByRole('button', { name: 'Sign Form W-9' }).click();
 
     // Step 5: Receipt
     await expect(page.getByText('Form W-9 received')).toBeVisible();
     await expect(page.getByText('XXX-XX-3030')).toBeVisible();
     await expect(page.locator('body')).not.toContainText(SYNTHETIC_ITIN);
-    expect(previewCalled).toBe(1);
-    expect(signCalled).toBe(1);
+    expect(previewCalled).toBe(2);
+    expect(signCalled).toBe(2);
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
   });
 
@@ -209,7 +245,7 @@ for (const width of [390, 1280]) {
         applied_for: false,
         tin_follow_up_due_on: null,
         backup_withholding_item2_struck: true,
-        line1_name: 'Casey Synthetic',
+        line1_name: 'Casey San Nicolas Jr.',
         line2_business_name: 'Island Design Studio',
         line3a_tax_classification: 'individual_sole_proprietor',
         line3a_llc_tax_code: null,
@@ -237,6 +273,23 @@ for (const width of [390, 1280]) {
         flags: ['Applied For (60-day follow-up)'],
       },
     ];
+
+    const paper = {
+      ...rows[0],
+      id: 53,
+      employee_id: 203,
+      employee_name: 'Avery Paper',
+      source: 'paper_upload',
+      signed_form_upload_id: 36,
+      masked_tin: null,
+      backup_withholding_item2_struck: false,
+      can_review: true,
+      can_download_agency_copy: false,
+      form: null,
+      comparison: [],
+      flags: [],
+      paper_profile: { name: 'Avery Paper', masked_tin: '***-**-1010', address: '100 Synthetic Way, Tamuning', version: 'profile-fixture' },
+    };
 
     let applyCount = 0;
     let invalidCount = 0;
@@ -275,7 +328,20 @@ for (const width of [390, 1280]) {
 
       if (path.endsWith('/w9_reviews')) {
         return route.fulfill({
-          json: { data: rows.filter((item) => item.status === 'pending') },
+          json: { data: [...rows, paper].filter((item) => item.status === 'pending') },
+        });
+      }
+
+      if (path.endsWith('/w9_reviews/53')) return route.fulfill({ json: { data: paper } });
+      if (path.endsWith('/w9_reviews/53/apply')) {
+        expect(request.postDataJSON()).toMatchObject({ profile_matches_scan: true, profile_version: 'profile-fixture' });
+        paper.status = 'applied';
+        return route.fulfill({ json: { data: { ...paper, can_review: false } } });
+      }
+      if (path.endsWith('/signed_form_uploads/36/download')) {
+        return route.fulfill({
+          contentType: 'image/png',
+          body: Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jY2kAAAAASUVORK5CYII=', 'base64'),
         });
       }
 
@@ -283,6 +349,9 @@ for (const width of [390, 1280]) {
       const row = rows.find((item) => item.id === Number(match?.[1]));
       if (row && match) {
         if (match[2] === 'apply') {
+          expect(request.postDataJSON()).toMatchObject({
+            name: { first_name: 'Casey', last_name: 'San Nicolas', name_suffix: 'JR' },
+          });
           applyCount += 1;
           if (applyCount > 1) return route.fulfill({ status: 409, json: { error: 'W-9 already decided' } });
           await new Promise<void>((resolve) => { releaseDecision = resolve; });
@@ -302,6 +371,9 @@ for (const width of [390, 1280]) {
               can_download_agency_copy: true,
               signed_form_upload_id: null,
               submission_id: row.id + 100,
+              proposed_name: row.id === 51 && row.status === 'pending'
+                ? { first_name: 'Casey', middle_name: null, last_name: 'Synthetic', name_suffix: null }
+                : null,
               signed_at: '2026-12-02T00:00:00Z',
               typed_name: row.employee_name,
               signer_title: null,
@@ -340,6 +412,7 @@ for (const width of [390, 1280]) {
 
     await page.goto('/companies/1/employees/w9-reviews');
     await expect(page.getByRole('link', { name: 'Casey Synthetic' })).toBeVisible();
+    await checkAccessibility(page);
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
 
     await page.getByRole('link', { name: 'Casey Synthetic' }).click();
@@ -347,6 +420,9 @@ for (const width of [390, 1280]) {
     await expect(page.getByText('ITIN · XXX-XX-3030')).toBeVisible();
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
 
+    await expect(page.getByLabel('Last name (include all parts)')).toHaveValue('Synthetic');
+    await page.getByLabel('Last name (include all parts)').fill('San Nicolas');
+    await page.getByLabel('Suffix').selectOption('JR');
     const applyBtn = page.getByRole('button', { name: 'Apply W-9 to contractor' });
     await applyBtn.evaluate((button) => {
       button.dispatchEvent(new MouseEvent('click', { bubbles: true }));
@@ -360,7 +436,7 @@ for (const width of [390, 1280]) {
 
     await page.getByRole('link', { name: 'Back to W-9 reviews' }).click();
     await page.getByRole('link', { name: 'Morgan AppliedFor' }).click();
-    await expect(page.getByText(/re-raising PAYEE_W9_MISSING/i)).toBeVisible();
+    await expect(page.getByText(/without a complete W-9 on file/i)).toBeVisible();
 
     await page.getByRole('button', { name: 'Treat as invalid' }).click();
     await page.getByLabel('Reason').selectOption('incomplete_or_illegible');
@@ -371,6 +447,17 @@ for (const width of [390, 1280]) {
     releaseDecision?.();
     await expect(page.getByText('W-9 marked invalid', { exact: true })).toBeVisible();
     expect(invalidCount).toBe(1);
+    await page.getByRole('link', { name: 'Back to W-9 reviews' }).click();
+    await page.getByRole('link', { name: 'Avery Paper' }).click();
+    await expect(page.getByText('***-**-1010')).toBeVisible();
+    await expect(page.getByText('100 Synthetic Way, Tamuning')).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Apply W-9 to contractor' })).toBeDisabled();
+    await page.getByRole('button', { name: 'Open signed paper W-9 scan' }).click();
+    await expect(page.getByRole('img', { name: 'Signed paper W-9 scan' })).toBeVisible();
+    await checkAccessibility(page);
+    await page.getByRole('checkbox', { name: /I checked the scan/i }).check();
+    await page.getByRole('button', { name: 'Apply W-9 to contractor' }).click();
+    await expect(page.getByText('W-9 applied', { exact: true })).toBeVisible();
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
   });
 }

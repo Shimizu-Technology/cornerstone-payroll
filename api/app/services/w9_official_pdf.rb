@@ -5,7 +5,7 @@
 # admin-only agency/payer copies draw the verified full original TIN plus
 # visible Part II item 2 strikeout lines and a second-page signing record.
 class W9OfficialPdf < OfficialPdfOverlay
-  VERSION = "w9-overlay-v1"
+  VERSION = "w9-overlay-v2"
   PAGE_SIZE = [ 611.976, 791.968 ].freeze
 
   def initialize(form_revision: W9Digital::FORM_REVISION, payload:, signed_on:, typed_name:, signer_title: nil, requester: nil, agency: nil)
@@ -92,25 +92,18 @@ class W9OfficialPdf < OfficialPdfOverlay
 
     full = W9TinFingerprint.digits(agency&.fetch(:tin, nil))
     last4 = payload["tin_last4"].to_s
+    digits = full || ("*****#{last4}" if last4.match?(/\A[0-9]{4}\z/))
+    return unless digits
 
-    if tin_type == "ein"
-      if full
-        draw_text_box(pdf, fields.fetch(:ein_1), full[0, 2], size: 11, align: :center)
-        draw_text_box(pdf, fields.fetch(:ein_2), full[2, 7], size: 11, align: :center)
-      elsif last4.match?(/\A[0-9]{4}\z/)
-        draw_text_box(pdf, fields.fetch(:ein_1), "**", size: 11, align: :center)
-        draw_text_box(pdf, fields.fetch(:ein_2), "***#{last4}", size: 11, align: :center)
+    groups = tin_type == "ein" ? { ein_1: 2, ein_2: 7 } : { ssn_1: 3, ssn_2: 2, ssn_3: 4 }
+    offset = 0
+    groups.each do |field, length|
+      left, bottom, _, top = fields.fetch(field)
+      length.times do |index|
+        x = left + index * 14.4
+        draw_text_box(pdf, [ x, bottom, x + 14.4, top ], digits[offset + index], size: 11, align: :center)
       end
-    elsif tin_type.in?(%w[ssn itin])
-      if full
-        draw_text_box(pdf, fields.fetch(:ssn_1), full[0, 3], size: 11, align: :center)
-        draw_text_box(pdf, fields.fetch(:ssn_2), full[3, 2], size: 11, align: :center)
-        draw_text_box(pdf, fields.fetch(:ssn_3), full[5, 4], size: 11, align: :center)
-      elsif last4.match?(/\A[0-9]{4}\z/)
-        draw_text_box(pdf, fields.fetch(:ssn_1), "***", size: 11, align: :center)
-        draw_text_box(pdf, fields.fetch(:ssn_2), "**", size: 11, align: :center)
-        draw_text_box(pdf, fields.fetch(:ssn_3), last4, size: 11, align: :center)
-      end
+      offset += length
     end
   end
 
@@ -126,9 +119,7 @@ class W9OfficialPdf < OfficialPdfOverlay
   end
 
   def draw_copy_label(pdf)
-    label = if agency && payload["tin_type"] != "applied_for" && agency[:tin].blank?
-      "Agency / payer copy - original TIN could not be verified. Masked TIN shown."
-    elsif agency
+    label = if agency
       "Agency / payer copy"
     else
       "Electronically signed - TIN masked"
@@ -138,11 +129,11 @@ class W9OfficialPdf < OfficialPdfOverlay
 
   def agency_signing_record
     submission = agency.fetch(:submission)
-    payer = submission.company
+    payer_name = submission.requester_text.to_s.lines.first.to_s.strip
     pdf = PdfUnicodeFont.document(cjk: false, page_size: PAGE_SIZE, margin: 48)
     pdf.text "Form W-9 electronic signing record", size: 18, style: :bold
     pdf.move_down 16
-    pdf.text "#{payer.name} certifies that #{submission.typed_name} furnished this Form W-9 (Rev. March 2024) electronically.", size: 11
+    pdf.text "#{payer_name} certifies that #{submission.typed_name} furnished this Form W-9 (Rev. March 2024) electronically.", size: 11
     pdf.move_down 16
     rows = {
       "Form revision" => submission.form_revision,

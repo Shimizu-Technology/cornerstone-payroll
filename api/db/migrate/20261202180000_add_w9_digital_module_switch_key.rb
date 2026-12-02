@@ -19,6 +19,13 @@ class AddW9DigitalModuleSwitchKey < ActiveRecord::Migration[8.1]
   end
 
   def down
+    execute "SET LOCAL lock_timeout = '5s'"
+    execute "SET LOCAL row_security = off"
+    execute "LOCK TABLE company_module_switches IN ACCESS EXCLUSIVE MODE"
+    if connection.select_value("SELECT EXISTS (SELECT 1 FROM company_module_switches WHERE key = 'hr.w9_digital')")
+      raise ActiveRecord::IrreversibleMigration, "W-9 module history must be retained. Switch off Digital W-9 and roll back the application code."
+    end
+
     replace_key_check(PREVIOUS_KEYS, validate: true)
   end
 

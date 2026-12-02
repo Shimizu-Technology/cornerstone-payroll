@@ -1,9 +1,10 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
-import { useParams } from 'react-router';
+import { useLocation } from 'react-router';
+import { ApiError } from '@/services/api';
 import { Alert } from '@/components/ui/alert';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
-import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
+import { Card, CardContent, CardHeader } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
 import { Select } from '@/components/ui/select';
 import { formatDate } from '@/lib/display-date';
@@ -18,7 +19,7 @@ import {
 } from '@/services/w9-digital';
 
 const CLASSIFICATIONS: { value: W9TaxClassification; label: string }[] = [
-  { value: 'individual_sole_proprietor', label: 'Individual / sole proprietor or single-member LLC' },
+  { value: 'individual_sole_proprietor', label: 'Individual/sole proprietor' },
   { value: 'c_corporation', label: 'C corporation' },
   { value: 's_corporation', label: 'S corporation' },
   { value: 'partnership', label: 'Partnership' },
@@ -46,7 +47,7 @@ const initialForm = (): W9EntryInput => ({
   tin_type: 'ssn',
   tin: '',
   backup_withholding_item2_struck: false,
-  us_person_certified: true,
+  us_person_certified: undefined,
 });
 
 function errorMessage(err: unknown): string {
@@ -54,7 +55,8 @@ function errorMessage(err: unknown): string {
 }
 
 export function PublicW9SignPage() {
-  const { token = '' } = useParams();
+  const { hash } = useLocation();
+  const token = new URLSearchParams(hash.slice(1)).get('t') ?? '';
   const [invite, setInvite] = useState<PublicW9InviteInfo>();
   const [loadError, setLoadError] = useState('');
   const [step, setStep] = useState<Step>('verify');
@@ -68,6 +70,9 @@ export function PublicW9SignPage() {
   const [receipt, setReceipt] = useState<W9SignReceipt>();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  const [showTin, setShowTin] = useState(false);
+  const [verificationExpired, setVerificationExpired] = useState(false);
+  const [recovering, setRecovering] = useState(false);
   const signingRef = useRef(false);
 
   useEffect(() => {
@@ -134,7 +139,7 @@ export function PublicW9SignPage() {
     try {
       const { data } = await publicW9Api.verifyOtp(token, otpCode.trim());
       setSessionToken(data.session_token);
-      setForm((prev) => ({
+      if (!recovering) setForm((prev) => ({
         ...prev,
         line1_name: data.prefill.line1_name || prev.line1_name,
         line2_business_name: data.prefill.line2_business_name || prev.line2_business_name,
@@ -145,7 +150,9 @@ export function PublicW9SignPage() {
         line6_state: data.prefill.line6_state || prev.line6_state,
         line6_zip: data.prefill.line6_zip || prev.line6_zip,
       }));
-      setStep('identity');
+      setStep(recovering ? 'certify' : 'identity');
+      setRecovering(false);
+      setVerificationExpired(false);
     } catch (err) {
       setError(errorMessage(err));
     } finally {
@@ -156,9 +163,34 @@ export function PublicW9SignPage() {
   async function moveToStep(next: Step) {
     setError('');
     if (sessionToken) {
-      void publicW9Api.recordStep(token, sessionToken, next).catch(() => undefined);
+      try {
+        await publicW9Api.recordStep(token, sessionToken, next);
+      } catch (err) {
+        handleSigningError(err);
+        return;
+      }
     }
     setStep(next);
+  }
+
+  function handleSigningError(err: unknown) {
+    if (err instanceof ApiError && err.status === 401) setVerificationExpired(true);
+    if (err instanceof ApiError && err.status === 409) {
+      setPreview(undefined);
+      setStep('certify');
+    }
+    setError(errorMessage(err));
+  }
+
+  function recoverVerification() {
+    setSessionToken('');
+    setOtpCode('');
+    setOtpSent(false);
+    setPreview(undefined);
+    setError('');
+    setVerificationExpired(false);
+    setRecovering(true);
+    setStep('verify');
   }
 
   async function handlePreview(event: FormEvent) {
@@ -171,7 +203,7 @@ export function PublicW9SignPage() {
       setPreview(data);
       setStep('sign');
     } catch (err) {
-      setError(errorMessage(err));
+      handleSigningError(err);
     } finally {
       setBusy(false);
     }
@@ -187,6 +219,7 @@ export function PublicW9SignPage() {
       const { data } = await publicW9Api.sign(token, sessionToken, {
         w9: form,
         payload_sha256: preview.payload_sha256,
+        preview_token: preview.preview_token,
         typed_name: typedName.trim(),
         signer_title: isEntity ? signerTitle.trim() : undefined,
         ceremony_version_id: preview.ceremony.id,
@@ -195,7 +228,7 @@ export function PublicW9SignPage() {
       setReceipt(data);
       setStep('receipt');
     } catch (err) {
-      setError(errorMessage(err));
+      handleSigningError(err);
     } finally {
       signingRef.current = false;
       setBusy(false);
@@ -203,7 +236,7 @@ export function PublicW9SignPage() {
   }
 
   return (
-    <div className="min-h-screen bg-neutral-50 px-4 py-6 sm:py-10">
+    <main className="min-h-screen bg-neutral-50 px-4 py-6 sm:py-10">
       <div className="mx-auto w-full max-w-2xl space-y-5">
         <header className="space-y-1">
           <div className="flex flex-wrap items-center gap-2">
@@ -223,9 +256,16 @@ export function PublicW9SignPage() {
         {loadError && <Alert tone="error" role="alert">{loadError}</Alert>}
         {!invite && !loadError && <p role="status" className="text-sm text-neutral-600">Loading Form W-9 request…</p>}
 
+        {verificationExpired && (
+          <Alert tone="warning">
+            <p>Your verification expired. Verify your email again to continue with the entries on this page.</p>
+            <Button type="button" variant="outline" className="mt-2" onClick={recoverVerification}>Verify email again</Button>
+          </Alert>
+        )}
+
         {invite && step === 'verify' && (
           <Card>
-            <CardHeader><CardTitle>Verify your email</CardTitle></CardHeader>
+            <CardHeader><h2 className="font-display text-lg font-bold tracking-tight text-neutral-950">Verify your email</h2></CardHeader>
             <CardContent className="space-y-4">
               <p className="text-sm text-neutral-700">{invite.paper_alternative_notice}</p>
               <p className="text-sm text-neutral-700">
@@ -265,7 +305,7 @@ export function PublicW9SignPage() {
 
         {invite && step === 'identity' && (
           <Card>
-            <CardHeader><CardTitle>Step 1: Name & Federal Tax Classification (Lines 1–4)</CardTitle></CardHeader>
+            <CardHeader><h2 className="font-display text-lg font-bold tracking-tight text-neutral-950">Step 1: Name & Federal Tax Classification (Lines 1–4)</h2></CardHeader>
             <CardContent>
               <form className="space-y-4" onSubmit={(e) => { e.preventDefault(); void moveToStep('tin'); }}>
                 {error && <Alert tone="error" role="alert">{error}</Alert>}
@@ -298,6 +338,9 @@ export function PublicW9SignPage() {
                       <option key={opt.value} value={opt.value}>{opt.label}</option>
                     ))}
                   </Select>
+                  {form.line3a_tax_classification === 'individual_sole_proprietor' && (
+                    <p className="mt-1 text-sm text-neutral-600">For a disregarded single-member LLC, select the tax classification of its owner. Use this option if the owner is an individual.</p>
+                  )}
                 </div>
                 {form.line3a_tax_classification === 'llc' && (
                   <div>
@@ -367,7 +410,7 @@ export function PublicW9SignPage() {
 
         {invite && step === 'tin' && (
           <Card>
-            <CardHeader><CardTitle>Step 2: Address &amp; Part I Taxpayer Identification Number</CardTitle></CardHeader>
+            <CardHeader><h2 className="font-display text-lg font-bold tracking-tight text-neutral-950">Step 2: Address &amp; Part I Taxpayer Identification Number</h2></CardHeader>
             <CardContent>
               <form className="space-y-4" onSubmit={(e) => { e.preventDefault(); void moveToStep('certify'); }}>
                 {error && <Alert tone="error" role="alert">{error}</Alert>}
@@ -414,7 +457,7 @@ export function PublicW9SignPage() {
                 />
 
                 <div className="space-y-3 rounded-xl border border-neutral-200 p-4">
-                  <h2 className="text-sm font-semibold text-neutral-900">Part I — Taxpayer Identification Number (TIN)</h2>
+                  <h3 className="text-sm font-semibold text-neutral-900">Part I — Taxpayer Identification Number (TIN)</h3>
                   <div>
                     <label className="mb-1 block text-sm font-medium text-neutral-700" htmlFor="w9-tin-type">TIN type</label>
                     <Select
@@ -431,19 +474,26 @@ export function PublicW9SignPage() {
                   </div>
                   {form.tin_type === 'applied_for' ? (
                     <Alert tone="warning">
-                      Selecting <strong>Applied For</strong> submits your Form W-9 to Cornerstone&apos;s 60-day TIN follow-up queue. Your W-9 will not be marked on file until you submit a new Form W-9 with your issued TIN.
+                      Select <strong>Applied For</strong> if you have applied for a taxpayer ID or plan to apply soon. Submit a new W-9 once you receive your number.
                     </Alert>
                   ) : (
+                    <div className="space-y-2">
                     <Input
+                      id="w9-tin"
                       label={form.tin_type === 'ein' ? 'Employer Identification Number (XX-XXXXXXX)' : form.tin_type === 'itin' ? 'ITIN (9XX-XX-XXXX)' : 'Social Security Number (XXX-XX-XXXX)'}
                       name="tin"
-                      type="password"
+                      type={showTin ? 'text' : 'password'}
+                      inputMode="numeric"
                       autoComplete="off"
                       required
                       maxLength={11}
                       value={form.tin || ''}
                       onChange={(e) => updateField('tin', e.target.value)}
                     />
+                    <Button type="button" variant="outline" size="sm" aria-controls="w9-tin" onClick={() => setShowTin((visible) => !visible)}>
+                      {showTin ? 'Hide taxpayer ID' : 'Show taxpayer ID'}
+                    </Button>
+                    </div>
                   )}
                 </div>
 
@@ -458,7 +508,7 @@ export function PublicW9SignPage() {
 
         {invite && step === 'certify' && (
           <Card>
-            <CardHeader><CardTitle>Step 3: Part II Certification</CardTitle></CardHeader>
+            <CardHeader><h2 className="font-display text-lg font-bold tracking-tight text-neutral-950">Step 3: Part II Certification</h2></CardHeader>
             <CardContent>
               <form className="space-y-4" onSubmit={(e) => void handlePreview(e)}>
                 {error && <Alert tone="error" role="alert">{error}</Alert>}
@@ -471,7 +521,7 @@ export function PublicW9SignPage() {
                     <input
                       type="radio"
                       name="us_person"
-                      checked={form.us_person_certified}
+                      checked={form.us_person_certified === true}
                       onChange={() => updateField('us_person_certified', true)}
                     />
                     Yes — I am a U.S. citizen or other U.S. person
@@ -480,14 +530,14 @@ export function PublicW9SignPage() {
                     <input
                       type="radio"
                       name="us_person"
-                      checked={!form.us_person_certified}
+                      checked={form.us_person_certified === false}
                       onChange={() => updateField('us_person_certified', false)}
                     />
                     No — I am a foreign person or foreign entity
                   </label>
                 </fieldset>
 
-                {!form.us_person_certified ? (
+                {form.us_person_certified === false ? (
                   <Alert tone="warning" role="alert">
                     <p className="font-semibold">Do not use Form W-9 — furnish Form W-8 or Form 8233 instead</p>
                     <p className="mt-1">
@@ -543,7 +593,7 @@ export function PublicW9SignPage() {
 
         {invite && step === 'sign' && preview && (
           <Card>
-            <CardHeader><CardTitle>Review &amp; Sign Form W-9</CardTitle></CardHeader>
+            <CardHeader><h2 className="font-display text-lg font-bold tracking-tight text-neutral-950">Review &amp; Sign Form W-9</h2></CardHeader>
             <CardContent>
               <form className="space-y-5" onSubmit={(e) => void handleSign(e)}>
                 {error && <Alert tone="error" role="alert">{error}</Alert>}
@@ -578,12 +628,10 @@ export function PublicW9SignPage() {
                       {String(preview.canonical_payload.line5_address || '')}, {String(preview.canonical_payload.line6_city || '')}, {String(preview.canonical_payload.line6_state || '')} {String(preview.canonical_payload.line6_zip || '')}
                     </dd>
                   </div>
-                  {preview.canonical_payload.backup_withholding_item2_struck === true && (
-                    <div className="sm:col-span-2">
-                      <Badge variant="warning">Part II item 2 crossed out (backup withholding)</Badge>
-                    </div>
-                  )}
                 </dl>
+                {preview.canonical_payload.backup_withholding_item2_struck === true && (
+                  <Badge variant="warning">Part II item 2 crossed out (backup withholding)</Badge>
+                )}
 
                 <div className="space-y-3 rounded-xl border border-neutral-300 bg-white p-4 text-sm leading-6 text-neutral-900">
                   <p className="whitespace-pre-line">{preview.ceremony.certification_text}</p>
@@ -618,7 +666,7 @@ export function PublicW9SignPage() {
                   <Button type="button" variant="outline" onClick={() => setStep('certify')} disabled={busy}>
                     Edit entries
                   </Button>
-                  <Button type="submit" disabled={busy || !typedName.trim() || (isEntity && !signerTitle.trim())}>
+                  <Button type="submit" disabled={busy || verificationExpired || !typedName.trim() || (isEntity && !signerTitle.trim())}>
                     {busy ? 'Signing…' : 'Sign Form W-9'}
                   </Button>
                 </div>
@@ -629,13 +677,13 @@ export function PublicW9SignPage() {
 
         {invite && step === 'receipt' && receipt && (
           <Card>
-            <CardHeader><CardTitle>Form W-9 received</CardTitle></CardHeader>
+            <CardHeader><h2 className="font-display text-lg font-bold tracking-tight text-neutral-950">Form W-9 received</h2></CardHeader>
             <CardContent className="space-y-3 text-sm text-neutral-700">
               <Alert tone="success" role="status">
                 We received your electronically signed Form W-9 for <strong>{invite.company_name}</strong> on {formatDate(receipt.received_on)}.
               </Alert>
               <p>
-                Taxpayer ID on file: <strong>{receipt.applied_for ? 'Applied For (60-day follow-up)' : receipt.masked_tin}</strong>
+                Taxpayer ID on file: <strong>{receipt.applied_for ? 'Applied For (awaiting taxpayer ID)' : receipt.masked_tin}</strong>
               </p>
               {receipt.backup_withholding_item2_struck && (
                 <p className="text-amber-800">Part II item 2 was recorded as crossed out (backup withholding).</p>
@@ -645,6 +693,6 @@ export function PublicW9SignPage() {
           </Card>
         )}
       </div>
-    </div>
+    </main>
   );
 }

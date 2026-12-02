@@ -54,14 +54,17 @@ module Api
         end
 
         def apply
-          W9ReviewDecision.new(review_request: @review, actor: current_user).apply!
+          attrs = params.permit(:profile_matches_scan, :profile_version, name: W9ReviewIdentity::NAME_FIELDS)
+          W9ReviewDecision.new(review_request: @review, actor: current_user)
+            .apply!(name: attrs[:name]&.to_h || {}, profile_matches_scan: attrs[:profile_matches_scan],
+              profile_version: attrs[:profile_version]) { revalidate_review_write! }
           skip_default_audit_log!
           render json: { data: review_detail }
         end
 
         def invalid
           W9ReviewDecision.new(review_request: @review, actor: current_user)
-            .reject!(reason: params[:reason], notes: params[:note])
+            .reject!(reason: params[:reason], notes: params[:note]) { revalidate_review_write! }
           skip_default_audit_log!
           render json: { data: review_detail }
         end
@@ -79,6 +82,10 @@ module Api
         end
 
         private
+
+        def revalidate_review_write!
+          revalidate_current_company_write_access!(capability: :manage_client_configuration)
+        end
 
         def private_response!
           response.headers["Cache-Control"] = "private, no-store"
