@@ -24,6 +24,9 @@ class QualityWorkersTest(unittest.TestCase):
             psql = commands / 'psql'
             psql.write_text('''#!/bin/sh
 echo "psql $*" >> "$MARKERS/calls.log"
+case "$*" in
+  *current_setting*) echo "fsync=off synchronous_commit=off full_page_writes=off" ;;
+esac
 ''')
             psql.chmod(0o755)
 
@@ -183,3 +186,70 @@ exit 23
                     text=True,
                 )
                 self.assertNotEqual(res.returncode, 0)
+
+
+class QualityPostgresTuningTest(unittest.TestCase):
+    """The workers script must prove the asynchronous pg_reload_conf() took effect."""
+
+    def run_script(self, applied_after):
+        script = Path(__file__).resolve().parents[1] / 'quality-rspec-workers.sh'
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            api_dir = root / 'api'
+            api_dir.mkdir()
+            commands = root / 'bin'
+            commands.mkdir()
+            # The settings read "on" until the Nth poll, or forever when applied_after is None.
+            psql = commands / 'psql'
+            psql.write_text('''#!/bin/sh
+echo "psql $*" >> "$MARKERS/calls.log"
+case "$*" in
+  *current_setting*)
+    echo poll >> "$MARKERS/polls.log"
+    polls=$(wc -l < "$MARKERS/polls.log")
+    if [ -n "$APPLIED_AFTER" ] && [ "$polls" -ge "$APPLIED_AFTER" ]; then
+      echo "fsync=off synchronous_commit=off full_page_writes=off"
+    else
+      echo "fsync=on synchronous_commit=off full_page_writes=off"
+    fi
+    ;;
+esac
+''')
+            psql.chmod(0o755)
+            for name in ('createdb', 'bundle', 'python3'):
+                stub = commands / name
+                stub.write_text(f'#!/bin/sh\necho "{name} $*" >> "$MARKERS/calls.log"\n')
+                stub.chmod(0o755)
+            result = subprocess.run(
+                ['bash', str(script)],
+                cwd=api_dir,
+                env={
+                    **os.environ,
+                    'PATH': f'{commands}:/usr/bin:/bin',
+                    'MARKERS': temp,
+                    'APPLIED_AFTER': '' if applied_after is None else str(applied_after),
+                    'PG_TUNING_ATTEMPTS': '5',
+                    'PG_TUNING_INTERVAL': '0.01',
+                    'RSPEC_WORKERS': '1',
+                },
+                capture_output=True,
+                text=True,
+            )
+            calls = (root / 'calls.log').read_text().splitlines()
+            return result, calls
+
+    def test_polls_until_every_setting_reads_off_before_loading_template(self):
+        result, calls = self.run_script(applied_after=3)
+        self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
+        self.assertIn('CI Postgres settings: fsync=off synchronous_commit=off full_page_writes=off', result.stdout)
+        first_createdb = next(i for i, call in enumerate(calls) if call.startswith('createdb '))
+        polls = [i for i, call in enumerate(calls) if 'current_setting' in call]
+        self.assertEqual(len(polls), 3, calls)
+        self.assertLess(max(polls), first_createdb)
+
+    def test_fails_before_loading_template_when_tuning_never_applies(self):
+        result, calls = self.run_script(applied_after=None)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('CI Postgres tuning did not apply', result.stderr)
+        self.assertIn('fsync=on', result.stderr)
+        self.assertEqual([call for call in calls if call.startswith(('createdb ', 'bundle ', 'python3 '))], [])

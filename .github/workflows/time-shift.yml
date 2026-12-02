@@ -1,0 +1,119 @@
+name: Time shift
+run-name: Time shift ${{ github.event_name }}
+
+# Report-only nightly run: the backend suite with the Ruby clock moved to the next
+# Jan 6, the next Mar 1 and Jan 1 of next year, to find specs and code that quietly
+# depend on today's date. Failures open or update one `time-bomb` issue. This
+# workflow has no pull_request or merge_group trigger, is not a required check,
+# and keeps its jobs green on spec failures so it can never block a PR.
+on:
+  schedule:
+    # 03:00 Guam (UTC+10) is 17:00 UTC the day before.
+    - cron: "0 17 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: time-shift
+  cancel-in-progress: false
+
+jobs:
+  time-shift:
+    name: Time shift ${{ matrix.target }} (${{ matrix.group }}/2)
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [jan-6, mar-1, jan-1-next-year]
+        group: [1, 2]
+    runs-on: ${{ vars.PAYROLL_CI_RUNNER == 'asus' && fromJSON('["self-hosted","linux","x64","payroll"]') || 'ubuntu-24.04' }}
+    timeout-minutes: 40
+    permissions:
+      contents: read
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: postgres
+          POSTGRES_INITDB_ARGS: "--nosync"
+        ports: ["127.0.0.1:5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 10s --health-timeout 5s --health-retries 5
+          --mount type=tmpfs,destination=/var/lib/postgresql/data
+    defaults:
+      run:
+        working-directory: api
+    env:
+      RAILS_ENV: test
+      AUTH_ENABLED: "false"
+      PGPASSWORD: postgres
+      RUBY_YJIT_ENABLE: "1"
+      RSPEC_GROUP: ${{ matrix.group }}
+      RSPEC_GROUPS: "2"
+      RSPEC_WORKERS: "3"
+      # A loop waiting on a date that never arrives must not hang the run.
+      SPEC_EXAMPLE_TIMEOUT: "120"
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: ruby/setup-ruby@be3c7df29b3349ec6bcfc6b4792f1cf9f5237d18 # v1.343.0
+        with:
+          ruby-version: .ruby-version
+          bundler-cache: true
+          working-directory: api
+      - name: Install libvips for logo variant generation
+        if: runner.environment == 'github-hosted'
+        run: |
+          "$GITHUB_WORKSPACE/.github/scripts/apt-refresh.sh"
+          sudo apt-get install -y --no-install-recommends libvips-tools
+      - name: Pick the shifted clock instant
+        id: clock
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          at="$(python3 "$GITHUB_WORKSPACE/.github/scripts/time_shift.py" date --target "$TARGET")"
+          echo "at=$at" >> "$GITHUB_OUTPUT"
+          echo "Shifting the Ruby clock to $at for target $TARGET"
+      # Spec failures are the report, not a CI failure: the `report` job decides what
+      # to say, and a lost shard (no results file) is what turns it red.
+      - name: Run three isolated RSpec workers with the clock shifted
+        continue-on-error: true
+        env:
+          SPEC_FUTURE_CLOCK_AT: ${{ steps.clock.outputs.at }}
+        run: bash ../.github/scripts/quality-rspec-workers.sh
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with:
+          name: time-shift-${{ matrix.target }}-group-${{ matrix.group }}
+          path: tmp/quality-rspec/results
+          if-no-files-found: warn
+          retention-days: 7
+
+  report:
+    name: Open or update the time-bomb issue
+    needs: [time-shift]
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          pattern: time-shift-*
+          path: tmp/time-shift
+      - name: Report failing specs
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: python3 .github/scripts/time_shift.py report --results tmp/time-shift --shards 6

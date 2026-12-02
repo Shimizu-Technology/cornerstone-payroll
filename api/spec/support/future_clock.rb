@@ -1,0 +1,75 @@
+# frozen_string_literal: true
+
+# The glob in rails_helper requires this file again after spec_helper has.
+return if defined?(FutureClock)
+
+require "date"
+require "time"
+require "timeout"
+
+# Moves the process clock to a future instant so the nightly time-shift workflow
+# (.github/workflows/time-shift.yml) can find specs that only pass on today's date.
+#
+# Inert unless SPEC_FUTURE_CLOCK_AT names an ISO 8601 instant, for example
+# SPEC_FUTURE_CLOCK_AT=2027-01-06T12:00:00Z. The clock keeps ticking from that
+# instant. Time.now, Time.current, Date.today, Date.current and DateTime.now all
+# move, and ActiveSupport's travel_to still wins inside its block because it
+# replaces these same methods and restores them afterwards.
+#
+# Not shifted: Time.new with no arguments, Process.clock_gettime(CLOCK_REALTIME),
+# and the database clock (now(), CURRENT_DATE in SQL). A failure that only appears
+# at a shifted date can therefore be a real time bomb or a Ruby/database clock
+# mismatch; read the failing spec before fixing the app.
+#
+# SPEC_EXAMPLE_TIMEOUT (seconds) additionally fails any example that runs longer,
+# so a loop that waits on a date that never arrives cannot hang the run.
+module FutureClock
+  ExampleTimeout = Class.new(Timeout::Error)
+
+  class << self
+    attr_reader :offset
+
+    def installed?
+      !offset.nil?
+    end
+
+    def install!(target_iso8601)
+      return if installed?
+
+      target = Time.iso8601(target_iso8601)
+      @offset = target.to_r - Time.now.to_r
+      shift = @offset
+
+      Time.singleton_class.class_eval do
+        alias_method :__future_clock_real_now, :now
+        define_method(:now) { |**options| __future_clock_real_now(**options) + shift }
+      end
+      Date.singleton_class.class_eval do
+        define_method(:today) do |start = Date::ITALY|
+          now = Time.now
+          Date.new(now.year, now.month, now.day, start)
+        end
+      end
+      DateTime.singleton_class.class_eval do
+        define_method(:now) { |start = Date::ITALY| Time.now.to_datetime.new_start(start) }
+      end
+
+      warn "[future-clock] #{target.utc.iso8601} (offset #{(shift / 86_400).to_f.round(1)} days)"
+    end
+  end
+end
+
+future_clock_at = ENV["SPEC_FUTURE_CLOCK_AT"].to_s.strip
+FutureClock.install!(future_clock_at) unless future_clock_at.empty?
+
+example_timeout = ENV["SPEC_EXAMPLE_TIMEOUT"].to_s.strip
+unless example_timeout.empty?
+  seconds = Float(example_timeout)
+  raise ArgumentError, "SPEC_EXAMPLE_TIMEOUT must be positive" unless seconds.positive?
+
+  RSpec.configure do |config|
+    config.around do |example|
+      Timeout.timeout(seconds, FutureClock::ExampleTimeout, "example exceeded #{seconds}s (SPEC_EXAMPLE_TIMEOUT)") { example.run }
+    end
+  end
+end

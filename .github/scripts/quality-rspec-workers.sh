@@ -45,11 +45,29 @@ psql --host 127.0.0.1 --username postgres --dbname postgres -v ON_ERROR_STOP=1 \
   -c "ALTER SYSTEM SET full_page_writes = off" \
   -c "SELECT pg_reload_conf()"
 
+# pg_reload_conf() only signals the postmaster, so poll until every setting
+# reads off. Fail before loading the template DB rather than quietly running
+# the whole suite with durability still on.
+pg_settings_summary=""
+pg_settings_applied=false
+for ((attempt = 1; attempt <= ${PG_TUNING_ATTEMPTS:-20}; attempt++)); do
+  pg_settings_summary="$(psql --host 127.0.0.1 --username postgres --dbname postgres -At -v ON_ERROR_STOP=1 \
+    -c "SELECT format('fsync=%s synchronous_commit=%s full_page_writes=%s', current_setting('fsync'), current_setting('synchronous_commit'), current_setting('full_page_writes'))")" || true
+  if [[ "$pg_settings_summary" == "fsync=off synchronous_commit=off full_page_writes=off" ]]; then
+    pg_settings_applied=true
+    break
+  fi
+  sleep "${PG_TUNING_INTERVAL:-0.5}"
+done
+if [[ "$pg_settings_applied" != "true" ]]; then
+  echo "::error::CI Postgres tuning did not apply (last read: ${pg_settings_summary:-<none>}); expected fsync=off synchronous_commit=off full_page_writes=off." >&2
+  exit 1
+fi
+echo "CI Postgres settings: ${pg_settings_summary}"
+
 # Load schema, integrity guards, and RLS policies once into the template DB.
 t_schema=$SECONDS
 createdb --host 127.0.0.1 --username postgres "$template_db"
-psql --host 127.0.0.1 --username postgres --dbname postgres -At -v ON_ERROR_STOP=1 \
-  -c "SELECT format('CI Postgres settings: fsync=%s synchronous_commit=%s full_page_writes=%s', current_setting('fsync'), current_setting('synchronous_commit'), current_setting('full_page_writes'))"
 
 DATABASE_URL="$template_url" \
 TEST_DATABASE_URL="$template_url" \
