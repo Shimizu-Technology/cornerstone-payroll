@@ -13,6 +13,11 @@
 # it.
 #
 # See https://rubydoc.info/gems/rspec-core/RSpec/Core/Configuration
+# Nightly time-shift lane (.github/workflows/time-shift.yml); inert unless
+# SPEC_FUTURE_CLOCK_AT or SPEC_EXAMPLE_TIMEOUT is set. Loaded first so the clock
+# moves before Rails boots.
+require_relative "support/future_clock"
+
 RSpec.configure do |config|
   # rspec-expectations config goes here. You can use an alternate
   # assertion/expectation library such as wrong or the stdlib/minitest
@@ -91,4 +96,16 @@ RSpec.configure do |config|
   # as the one that triggered the failure.
   Kernel.srand config.seed
 =end
+
+  # CI runs partitioned shards and proves each example runs exactly once from a
+  # full --dry-run inventory. A committed focus tag would silently shrink both
+  # the inventory and the shards, so CI never filters by focus and refuses to
+  # load a suite that contains one (`fit`, `fdescribe`, `fcontext`, `focus: true`).
+  if ENV["CI"].to_s.empty?
+    config.filter_run_when_matching :focus
+  else
+    config.when_first_matching_example_defined(:focus) do
+      raise "Focused examples (fit/fdescribe/fcontext/focus: true) are not allowed in CI"
+    end
+  end
 end
