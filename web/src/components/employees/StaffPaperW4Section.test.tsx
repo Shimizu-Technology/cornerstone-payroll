@@ -255,4 +255,23 @@ describe('StaffPaperW4Section', () => {
     expect((screen.getByLabelText(/Filing location/i) as HTMLInputElement).value).toBe('Cabinet C binder 4');
     expect((screen.getByLabelText(/Reason for this W-4 entry/i) as HTMLInputElement).value).toBe('Updated paper W-4');
   });
+
+  it('clears timingLoading and stale timing errors when Date received is cleared during a pending request', async () => {
+    const neverResolving = new Promise<{ data: W4TimingResponse }>(() => {});
+    vi.mocked(w4PaperEntryApi.timing).mockReturnValueOnce(neverResolving);
+
+    const user = userEvent.setup();
+    render(<Harness initial={{ active: true }} />);
+
+    await waitFor(() => {
+      expect(screen.getByText(/Checking eligible pay dates/i)).toBeTruthy();
+    });
+
+    await user.clear(screen.getByLabelText(/Date received/i));
+
+    await waitFor(() => {
+      expect(screen.queryByText(/Checking eligible pay dates/i)).toBeNull();
+    });
+    expect(screen.queryByRole('alert')).toBeNull();
+  });
 });

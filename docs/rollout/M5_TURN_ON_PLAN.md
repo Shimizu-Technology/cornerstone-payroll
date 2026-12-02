@@ -138,7 +138,7 @@ Ten switches are ready to pilot per client (Digital W-4 requires Clerk Pro and a
 - **What clients and employees see:**
   - Strictly staff-only in W4-2b: enables structured staff paper W-4 entry (date received, form edition year, exempt flag with tax year, nonresident alien flag, original storage location, and pay-date timing choices from `W4Timing`), the staff **Exempt W-4 Renewals** list, and the daily 00:15 Guam-time exempt lapse job.
   - Client managers' W-4 entry stays unchanged until W4-3. Employees see nothing in the employee app until `employee_portal.features.w4_requests` unlocks in W4-6.
-- **How to turn off safely:** Click **Turn off** with a reason. Staff W-4 entry reverts to the standard form, the renewal list hides, and the daily exempt lapse job skips the client immediately. Saved W-4 elections and lapse rows stay intact.
+- **How to turn off safely:** Click **Turn off** with a reason. Staff W-4 entry reverts to the standard form and the renewal list hides. Saved W-4 elections stay intact, and the daily exempt lapse job continues to lapse any already-recorded exempt claims after their deadline so payroll is never stranded.
 
 ### 9. `payroll.remittance_estimates` — Remittance estimates (R1)
 - **Prerequisites before turn-on:**

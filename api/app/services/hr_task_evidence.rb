@@ -16,6 +16,7 @@ module HrTaskEvidence
     return nil if value.nil?
 
     value.to_s
+      .unicode_normalize(:nfkc)
       .gsub(ZERO_WIDTH_CHARS, "")
       .gsub(UNICODE_DASHES, "-")
       .gsub(UNICODE_SPACES, " ")

@@ -35,6 +35,23 @@ export const DEFAULT_W4_EDITIONS: W4EditionOption[] = [
   },
 ];
 
+export function parseStrictNonNegativeCurrency(raw: string): number | null {
+  const trimmed = raw.trim();
+  if (trimmed === '') return 0;
+
+  const withoutSymbol = trimmed.startsWith('$') ? trimmed.slice(1).trim() : trimmed;
+  if (!/^(?:\d+|\d{1,3}(?:,\d{3})+)(?:\.\d{1,2})?$/.test(withoutSymbol)) {
+    return null;
+  }
+
+  const parsed = Number(withoutSymbol.replaceAll(',', ''));
+  if (!Number.isFinite(parsed) || parsed < 0) {
+    return null;
+  }
+
+  return Math.round((parsed + Number.EPSILON) * 100) / 100;
+}
+
 export function initialStaffPaperW4Value(editions?: W4EditionOption[]): StaffPaperW4Value {
   const defaultYear = editions?.[editions.length - 1]?.year ?? DEFAULT_W4_EDITIONS[0].year;
   return {

@@ -19,7 +19,7 @@ class W4PaperEntryService
   MAX_LOCATION_LENGTH = 180
 
   PreparedEntry = Data.define(:election_attrs, :original, :final_reason)
-  TimingPlan = Data.define(:timing, :targets, :default_target, :conflict, :prospective_correction)
+  TimingPlan = Data.define(:timing, :targets, :default_target, :conflict, :prospective_correction, :successor)
 
   class Error < StandardError
     attr_reader :field
@@ -57,12 +57,14 @@ class W4PaperEntryService
     today: PayrollBusinessClock.today
   )
     today_date = today.to_date
-    received = parse_iso_date!(received_on, field: :received_on, label: "Date received")
-    raise Error.new("Date received can't be after today", field: :received_on) if received > today_date
-
-    signed = signed_on.present? ? parse_iso_date!(signed_on, field: :w4_signed_on, label: "Signed date") : received
-    raise Error.new("Signed date can't be after today", field: :w4_signed_on) if signed > today_date
-    raise Error.new("Date received can't be before the date the W-4 was signed", field: :received_on) if received < signed
+    original = resolve_corrected_election_for!(employee: employee, corrects_election_id: corrects_election_id)
+    received, signed = resolve_dates_for_entry!(
+      received_on_raw: received_on,
+      signed_on_raw: signed_on,
+      original: original,
+      today: today_date,
+      allow_missing_signed: true
+    )
 
     parsed_form_year = parse_form_year(form_year)
     edition = validate_edition!(form_year: parsed_form_year, signed_on: signed, today: today_date) if parsed_form_year
@@ -74,7 +76,6 @@ class W4PaperEntryService
       year = exempt_tax_year.present? ? parse_form_year(exempt_tax_year) : parsed_form_year
       validate_exempt_edition!(exempt_tax_year: year, form_year: parsed_form_year, received_on: received)
     end
-    original = resolve_corrected_election_for!(employee: employee, corrects_election_id: corrects_election_id)
 
     plan = build_timing_plan!(
       employee: target_employee,
@@ -107,6 +108,50 @@ class W4PaperEntryService
     raise Error.new(error.message, field: :w4_effective_on)
   end
 
+  def self.resolve_dates_for_entry!(received_on_raw:, signed_on_raw:, original:, today:, allow_missing_signed: false)
+    if original.present?
+      # For a paper correction, always derive signature and receipt dates from
+      # the original election when present and ignore client-supplied dates.
+      signed = original.w4_signed_on || (signed_on_raw.present? ? parse_iso_date!(signed_on_raw, field: :w4_signed_on, label: "Signed date") : nil)
+      received = original.received_on || (received_on_raw.present? ? parse_iso_date!(received_on_raw, field: :received_on, label: "Date received") : nil)
+      if signed.nil?
+        raise Error.new("Signed date is required", field: :w4_signed_on) unless allow_missing_signed
+
+        signed = received
+      end
+      received ||= signed
+      raise Error.new("Date received is required", field: :received_on) unless received
+    else
+      received = parse_iso_date!(received_on_raw, field: :received_on, label: "Date received")
+      signed = if signed_on_raw.present?
+        parse_iso_date!(signed_on_raw, field: :w4_signed_on, label: "Signed date")
+      elsif allow_missing_signed
+        received
+      else
+        raise Error.new("Signed date is required", field: :w4_signed_on)
+      end
+    end
+
+    raise Error.new("Date received can't be after today", field: :received_on) if received > today
+    raise Error.new("Signed date can't be after today", field: :w4_signed_on) if signed > today
+    raise Error.new("Date received can't be before the date the W-4 was signed", field: :received_on) if received < signed
+
+    [ received, signed ]
+  end
+
+  def self.next_election_after(employee, original)
+    return nil unless employee&.persisted? && original
+
+    employee.employee_w4_elections.chronological.find do |candidate|
+      next false if candidate.id == original.id
+      next true if candidate.effective_on > original.effective_on
+      next false if candidate.effective_on < original.effective_on
+
+      created_cmp = candidate.created_at <=> original.created_at
+      created_cmp == 1 || ((created_cmp.nil? || created_cmp.zero?) && candidate.id > original.id)
+    end
+  end
+
   def self.build_timing_plan!(
     employee:,
     received_on:,
@@ -118,6 +163,15 @@ class W4PaperEntryService
     original:,
     today:
   )
+    successor = next_election_after(employee, original)
+    if original.present? && successor.present? && successor.effective_on == original.effective_on
+      raise Error.new(
+        "Election ##{original.id} has already been superseded by a newer W-4 election on #{successor.effective_on.iso8601}.",
+        field: :w4_corrects_election_id
+      )
+    end
+    upper_bound = successor ? successor.effective_on - 1 : nil
+
     exempt_deadline = exempt_renewal_deadline_for(
       employee: employee.persisted? ? employee : nil,
       received_on: received_on,
@@ -137,12 +191,20 @@ class W4PaperEntryService
 
     prospective_correction = false
     if original.present? && timing.conflict.present?
+      latest_closed = timing.latest_closed_pay_date
+      prospective_received = [ received_on, latest_closed&.next_day ].compact.max
+
+      if successor.present? && prospective_received >= successor.effective_on
+        raise Error.new(
+          "Cannot correct election ##{original.id} prospectively because a newer W-4 election already governs starting #{successor.effective_on.iso8601}.",
+          field: :w4_corrects_election_id
+        )
+      end
+
       # Paper transcription correction after closed payroll (plan §3.4.4 / §3.5):
       # leave closed runs untouched (handled by corrective-paycheck workflow) and
       # compute prospective open targets starting after the latest closed pay date,
       # while preserving the original form's received_on and w4_signed_on on the row.
-      latest_closed = timing.latest_closed_pay_date
-      prospective_received = [ received_on, latest_closed&.next_day ].compact.max
       timing = W4Timing.new(
         employee: employee,
         received_on: prospective_received,
@@ -157,6 +219,18 @@ class W4PaperEntryService
 
     targets = timing.targets
     conflict = timing.conflict
+
+    if original.present? && upper_bound.present?
+      targets = targets.select do |target|
+        target.effective_on <= upper_bound && (target.pay_date.nil? || target.pay_date < successor.effective_on)
+      end
+      if targets.empty? && conflict.nil?
+        raise Error.new(
+          "Cannot correct election ##{original.id} because a newer W-4 election already governs starting #{successor.effective_on.iso8601}.",
+          field: :w4_corrects_election_id
+        )
+      end
+    end
 
     if withholding_exempt && exempt_tax_year.present?
       exempt_edition = W4FormEdition.for(exempt_tax_year)
@@ -178,7 +252,8 @@ class W4PaperEntryService
       targets: targets,
       default_target: default_target,
       conflict: conflict,
-      prospective_correction: prospective_correction
+      prospective_correction: prospective_correction,
+      successor: successor
     )
   end
 
@@ -328,12 +403,14 @@ class W4PaperEntryService
     Current.prevent_view_as_side_effects!
     raise Error.new("Form W-4 applies to W-2 employees only", field: :base) if employee.contractor?
 
-    received_on = self.class.parse_iso_date!(raw[:received_on], field: :received_on, label: "Date received")
-    raise Error.new("Date received can't be after today", field: :received_on) if received_on > today
-
-    signed_on = self.class.parse_iso_date!(raw[:w4_signed_on], field: :w4_signed_on, label: "Signed date")
-    raise Error.new("Signed date can't be after today", field: :w4_signed_on) if signed_on > today
-    raise Error.new("Date received can't be before the date the W-4 was signed", field: :received_on) if received_on < signed_on
+    original = self.class.resolve_corrected_election_for!(employee: employee, corrects_election_id: corrects_election_id)
+    received_on, signed_on = self.class.resolve_dates_for_entry!(
+      received_on_raw: raw[:received_on],
+      signed_on_raw: raw[:w4_signed_on],
+      original: original,
+      today: today,
+      allow_missing_signed: false
+    )
 
     form_year = self.class.parse_form_year(raw[:w4_form_version])
     edition = self.class.validate_edition!(form_year: form_year, signed_on: signed_on, today: today)
@@ -351,7 +428,6 @@ class W4PaperEntryService
       received_on: received_on
     )
     source_reference = build_source_reference!
-    original = self.class.resolve_corrected_election_for!(employee: employee, corrects_election_id: corrects_election_id)
     final_reason = build_reason!(original: original)
 
     plan = self.class.build_timing_plan!(
@@ -385,6 +461,11 @@ class W4PaperEntryService
   end
 
   def persist!(prepared)
+    prior = employee.employee_w4_elections.recent_first.first
+    if prepared.original.nil? && exact_paper_duplicate?(prior, prepared.election_attrs)
+      return prior
+    end
+
     election = EmployeeW4ElectionChangeService.new(
       employee: employee,
       attributes: prepared.election_attrs,
@@ -392,7 +473,7 @@ class W4PaperEntryService
       source: "paper",
       reason: prepared.final_reason,
       election_received: true,
-      force_append: prepared.original.present?
+      force_append: true
     ).call!
 
     AuditLog.record!(
@@ -428,6 +509,31 @@ class W4PaperEntryService
   private
 
   attr_reader :employee, :raw, :actor, :reason, :corrects_election_id, :today
+
+  def exact_paper_duplicate?(prior, election_attrs)
+    return false unless prior
+    return false unless prior.source == "paper" && prior.receipt_method == "paper"
+
+    candidate = EmployeeW4Election.new(
+      election_attrs.except(:w4_effective_on).merge(effective_on: election_attrs[:w4_effective_on], source: "paper")
+    )
+    compared = EmployeeW4Election::SNAPSHOT_ATTRIBUTES +
+      EmployeeW4Election::ELECTION_ONLY_ATTRIBUTES +
+      [ :effective_on, :received_on, :receipt_method ]
+
+    compared.all? { |attr| comparable_value(prior.public_send(attr)) == comparable_value(candidate.public_send(attr)) }
+  end
+
+  def comparable_value(value)
+    case value
+    when BigDecimal, Numeric
+      BigDecimal(value.to_s).to_s("F")
+    when Date, Time, DateTime
+      value.to_date.iso8601
+    else
+      value
+    end
+  end
 
   def validate_exempt_year!(withholding_exempt:, form_year:, received_on:)
     if withholding_exempt
@@ -480,6 +586,13 @@ class W4PaperEntryService
   def resolve_effective_on!(plan, withholding_exempt:, exempt_tax_year:)
     effective_on = self.class.parse_iso_date!(raw[:w4_effective_on], field: :w4_effective_on, label: "Effective payroll")
     plan.timing.validate_effective_on!(effective_on)
+
+    if plan.successor.present? && effective_on >= plan.successor.effective_on
+      raise Error.new(
+        "Cannot correct election ##{corrects_election_id} effective on or after the replacement W-4 starting #{plan.successor.effective_on.iso8601}.",
+        field: :w4_effective_on
+      )
+    end
 
     if withholding_exempt && exempt_tax_year.present?
       edition = W4FormEdition.for(exempt_tax_year)

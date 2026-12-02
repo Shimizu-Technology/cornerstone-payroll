@@ -7,7 +7,8 @@ import { EmployeeForm } from './EmployeeForm';
 
 const mocks = vi.hoisted(() => ({
   auth: { user: { company_id: 1, role: 'manager' }, isClient: false, isSuperAdmin: true, isManager: true },
-  activeCompany: { id: 1, name: 'Synthetic Co', w4_digital_enabled: true },
+  activeCompanyId: 1,
+  activeCompany: { id: 1, name: 'Synthetic Co', w4_digital_enabled: true, client_capabilities: ['manage_client_configuration'] },
   get: vi.fn(),
   clientGet: vi.fn(),
   update: vi.fn(),
@@ -15,13 +16,15 @@ const mocks = vi.hoisted(() => ({
   fields: vi.fn(),
   assignments: vi.fn(),
   timing: vi.fn(),
+  verifyGet: vi.fn(),
+  employeeForFix: vi.fn(),
 }));
 
 vi.mock('@/contexts/AuthContext', () => ({ useAuth: () => mocks.auth }));
 vi.mock('@/contexts/CompanyContext', () => ({
   useCompany: () => ({
     refreshCompanies: async () => {},
-    activeCompanyId: 1,
+    activeCompanyId: mocks.activeCompanyId,
     activeCompany: mocks.activeCompany,
   }),
 }));
@@ -37,6 +40,12 @@ vi.mock('@/components/employees/EmployeeStatusTransitionDialog', () => ({
   EmployeeStatusTransitionDialog: () => null,
 }));
 vi.mock('@/components/employees/EmployeeWorkProfilePanel', () => ({ EmployeeWorkProfilePanel: () => null }));
+vi.mock('@/services/staff-employee-lifecycle', () => ({
+  staffEmployeeLifecycleApi: {
+    get: mocks.verifyGet,
+    employeeForFix: mocks.employeeForFix,
+  },
+}));
 vi.mock('@/services/w4-paper-entry', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@/services/w4-paper-entry')>();
   return {
@@ -173,12 +182,13 @@ const baseEmployee = {
   wage_rates: [],
 };
 
-function renderEdit() {
+function renderEdit(initialEntry = '/companies/1/employees/7/edit') {
   return render(
-    <MemoryRouter initialEntries={['/companies/1/employees/7/edit']}>
+    <MemoryRouter initialEntries={[initialEntry]}>
       <Routes>
         <Route path="/companies/:companyId/employees/:id/edit" element={<EmployeeForm />} />
         <Route path="/companies/:companyId/employees" element={<p>Employee list</p>} />
+        <Route path="/companies/:companyId/verifications" element={<p>Verification queue</p>} />
       </Routes>
     </MemoryRouter>
   );
@@ -188,7 +198,8 @@ describe('EmployeeForm staff paper W-4 flow (W4-2b)', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     mocks.auth = { user: { company_id: 1, role: 'manager' }, isClient: false, isSuperAdmin: true, isManager: true };
-    mocks.activeCompany = { id: 1, name: 'Synthetic Co', w4_digital_enabled: true };
+    mocks.activeCompanyId = 1;
+    mocks.activeCompany = { id: 1, name: 'Synthetic Co', w4_digital_enabled: true, client_capabilities: ['manage_client_configuration'] };
     mocks.get.mockResolvedValue({ data: baseEmployee });
     mocks.clientGet.mockResolvedValue({ data: baseEmployee });
     mocks.update.mockResolvedValue({ data: baseEmployee });
@@ -196,6 +207,29 @@ describe('EmployeeForm staff paper W-4 flow (W4-2b)', () => {
     mocks.fields.mockResolvedValue({ payroll_fields: [] });
     mocks.assignments.mockResolvedValue({ employee_payroll_fields: [] });
     mocks.timing.mockResolvedValue({ data: timingFixture });
+    mocks.verifyGet.mockResolvedValue({
+      data: {
+        id: 55,
+        company_id: 1,
+        employee_id: 7,
+        can_review: true,
+        event_kind: 'new_hire',
+        status: 'pending_verification',
+        warnings: { approved_pay_period_ids: [] },
+      },
+    });
+    mocks.employeeForFix.mockResolvedValue({
+      data: {
+        ...baseEmployee,
+        ssn: null,
+        ssn_last_four: '1234',
+        readiness_gate_enforced: true,
+        w4_effective_on: '',
+        w4_signed_on: null,
+        current_w4_election: null,
+        w4_elections: [],
+      },
+    });
     HTMLElement.prototype.scrollIntoView = vi.fn();
   });
 
@@ -246,7 +280,7 @@ describe('EmployeeForm staff paper W-4 flow (W4-2b)', () => {
   });
 
   it('keeps the legacy W-4 form unchanged when hr.w4_digital is off', async () => {
-    mocks.activeCompany = { id: 1, name: 'Synthetic Co', w4_digital_enabled: false };
+    mocks.activeCompany = { id: 1, name: 'Synthetic Co', w4_digital_enabled: false, client_capabilities: ['manage_client_configuration'] };
     mocks.get.mockResolvedValue({ data: { ...baseEmployee, w4_digital_enabled: false } });
     renderEdit();
 
@@ -261,5 +295,88 @@ describe('EmployeeForm staff paper W-4 flow (W4-2b)', () => {
 
     await waitFor(() => expect(mocks.clientGet).toHaveBeenCalled());
     expect(screen.queryByTestId('staff-paper-w4-section')).toBeNull();
+  });
+
+  it('preserves first paper W-4 fields while keeping allowances cleared on the verification-queue route', async () => {
+    renderEdit('/companies/1/employees/7/edit?verify_item_id=55');
+    await screen.findByTestId('staff-paper-w4-section');
+
+    fireEvent.click(screen.getByRole('checkbox', { name: /Record a new paper Form W-4/i }));
+    fireEvent.change(screen.getByLabelText(/Date signed/i), { target: { value: '2026-06-10' } });
+    fireEvent.change(screen.getByLabelText(/Date received/i), { target: { value: '2026-06-12' } });
+
+    await waitFor(() => expect(screen.getByText(/Pay date Jul 3, 2026/i)).toBeTruthy());
+
+    fireEvent.change(screen.getByLabelText(/Step 1\(c\) Filing status/i), { target: { value: 'married' } });
+    fireEvent.change(screen.getByLabelText(/Step 3 Credits/i), { target: { value: '2,200.00' } });
+    fireEvent.change(screen.getByLabelText(/Custodian/i), { target: { value: 'client_office' } });
+    fireEvent.change(screen.getByLabelText(/Filing location/i), { target: { value: 'HR cabinet B' } });
+
+    fireEvent.submit(document.getElementById('employee-form')!);
+
+    await waitFor(() => expect(mocks.update).toHaveBeenCalledTimes(1));
+    const submitted = mocks.update.mock.calls[0][1];
+    expect(submitted).toMatchObject({
+      w4_paper_entry: true,
+      received_on: '2026-06-12',
+      w4_signed_on: '2026-06-10',
+      w4_effective_on: '2026-06-20',
+      filing_status: 'married',
+      w4_dependent_credit: 2200,
+      w4_original_holder: 'client_office',
+      w4_original_location: 'HR cabinet B',
+    });
+    expect(submitted.allowances).toBeUndefined();
+  });
+
+  it('rejects non-numeric W-4 currency values with a field error instead of coercing to 0', async () => {
+    renderEdit();
+    await screen.findByTestId('staff-paper-w4-section');
+
+    fireEvent.click(screen.getByRole('checkbox', { name: /Record a new paper Form W-4/i }));
+    fireEvent.change(screen.getByLabelText(/Date signed/i), { target: { value: '2026-06-10' } });
+    fireEvent.change(screen.getByLabelText(/Date received/i), { target: { value: '2026-06-12' } });
+    await waitFor(() => expect(screen.getByText(/Pay date Jul 3, 2026/i)).toBeTruthy());
+
+    fireEvent.change(screen.getByLabelText(/Step 4\(c\) Extra withholding/i), { target: { value: 'abc' } });
+    fireEvent.change(screen.getByLabelText(/Custodian/i), { target: { value: 'client_office' } });
+    fireEvent.change(screen.getByLabelText(/Filing location/i), { target: { value: 'HR binder B' } });
+    fireEvent.change(document.querySelector('[name="w4_change_reason"]')!, { target: { value: 'Updated W-4' } });
+
+    fireEvent.submit(document.getElementById('employee-form')!);
+
+    expect(await screen.findByText(/Enter a valid non-negative dollar amount/i)).toBeTruthy();
+    expect(mocks.update).not.toHaveBeenCalled();
+  });
+
+  it('resets paper W-4 draft state when switching company scope', async () => {
+    const view = render(
+      <MemoryRouter initialEntries={['/companies/1/employees/new']}>
+        <Routes>
+          <Route path="/companies/:companyId/employees/new" element={<EmployeeForm />} />
+        </Routes>
+      </MemoryRouter>,
+    );
+    await screen.findByTestId('staff-paper-w4-section');
+
+    const toggle = screen.getByRole('checkbox', { name: /Record a paper Form W-4 with this hire/i }) as HTMLInputElement;
+    fireEvent.click(toggle);
+    expect(toggle.checked).toBe(true);
+    fireEvent.change(screen.getByLabelText(/Filing location/i), { target: { value: 'Company 1 binder' } });
+
+    mocks.activeCompanyId = 2;
+    mocks.activeCompany = { id: 2, name: 'Second Synthetic Co', w4_digital_enabled: true, client_capabilities: ['manage_client_configuration'] };
+    view.rerender(
+      <MemoryRouter initialEntries={['/companies/1/employees/new']}>
+        <Routes>
+          <Route path="/companies/:companyId/employees/new" element={<EmployeeForm />} />
+        </Routes>
+      </MemoryRouter>,
+    );
+
+    await waitFor(() => {
+      expect((screen.getByRole('checkbox', { name: /Record a paper Form W-4 with this hire/i }) as HTMLInputElement).checked).toBe(false);
+    });
+    expect(screen.queryByDisplayValue('Company 1 binder')).toBeNull();
   });
 });

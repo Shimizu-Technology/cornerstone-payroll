@@ -1441,4 +1441,41 @@ RSpec.describe EmployeeW4SummaryBuilder do
     expect(client_by_id.fetch(lock_in.id)[:entered_by_name]).to eq("Cornerstone")
     expect(client_by_id.fetch(release.id)[:entered_by_name]).to eq("Cornerstone")
   end
+
+  it "keeps an exempt claim in renewal_required on Feb 16 and marks it lapsed once as_of_pay_date reaches Feb 17" do
+    exempt = employee.employee_w4_elections.create!(
+      company: company,
+      effective_on: Date.new(2026, 2, 1),
+      filing_status: "single",
+      w4_form_version: 2026,
+      w4_signed_on: Date.new(2026, 1, 20),
+      received_on: Date.new(2026, 1, 22),
+      receipt_method: "paper",
+      withholding_exempt: true,
+      exempt_tax_year: 2026,
+      w4_source_reference: "Client office: Binder 3",
+      source: "paper",
+      reason: "2026 exempt W-4",
+      created_by: staff_user
+    )
+    employee.employee_w4_elections.create!(
+      company: company,
+      effective_on: Date.new(2027, 2, 17),
+      filing_status: "single",
+      w4_form_version: 2026,
+      receipt_method: "system",
+      source: "system_exempt_lapse",
+      reason: "Automatic exempt lapse after deadline"
+    )
+
+    on_deadline = described_class.new(employee: employee, as_of_pay_date: Date.new(2027, 2, 16), audience: :staff).call
+    on_deadline_exempt = on_deadline[:elections].find { |row| row[:id] == exempt.id }
+    expect(on_deadline_exempt.dig(:exempt_claim, :renewal_status)).to eq("renewal_required")
+    expect(on_deadline.dig(:exempt_renewal, :status)).to eq("renewal_required")
+
+    after_deadline = described_class.new(employee: employee, as_of_pay_date: Date.new(2027, 2, 17), audience: :staff).call
+    after_deadline_exempt = after_deadline[:elections].find { |row| row[:id] == exempt.id }
+    expect(after_deadline_exempt.dig(:exempt_claim, :renewal_status)).to eq("lapsed")
+    expect(after_deadline.dig(:exempt_renewal, :status)).to eq("lapsed")
+  end
 end

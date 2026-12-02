@@ -166,18 +166,31 @@ RSpec.describe W4ExemptLapseService do
     expect(employee.employee_w4_elections.where(source: "system_exempt_lapse")).to be_empty
   end
 
-  it "does nothing when hr.w4_digital is turned off" do
+  it "still lapses an already-recorded exemption after hr.w4_digital is turned off so payroll is not stranded" do
+    enable_w4_digital!(company)
     create_exempt_2026!
+    switch = CompanyModuleSwitch.open.find_by!(company_id: company.id, key: "hr.w4_digital")
+    ModuleSwitch.turn_off!(company, "hr.w4_digital", actor: admin, expected_id: switch.id, reason: "Pause digital W-4 pilot")
+    expect(ModuleSwitch.on?(company, "hr.w4_digital")).to be(false)
 
     result = described_class.run_for_company!(company.id, as_of: Date.new(2027, 2, 17))
-    expect(result.lapsed_employee_ids).to be_empty
-    expect(employee.employee_w4_elections.where(source: "system_exempt_lapse")).to be_empty
+    expect(result.lapsed_employee_ids).to eq([ employee.id ])
+    lapse = employee.employee_w4_elections.find_by!(source: "system_exempt_lapse")
+    expect(lapse.effective_on).to eq(Date.new(2027, 2, 17))
+
+    post_deadline = create(:pay_period, :calculated, company: company,
+      start_date: Date.new(2027, 2, 15), end_date: Date.new(2027, 2, 28), pay_date: Date.new(2027, 3, 5))
+    create(:payroll_item, company: company, employee: employee, pay_period: post_deadline,
+      tax_rule_snapshot: { "w4" => { "election_id" => lapse.id } })
+    expect { EmployeeDocumentReadiness.require_payroll_ready!(post_deadline) }.not_to raise_error
   end
 
   describe LapseExpiredW4ExemptionsJob do
-    it "runs only for companies with hr.w4_digital enabled and uses RLS-safe per-company scoping" do
+    it "lapses any already-recorded expired exemption regardless of switch state using RLS-safe per-company scoping" do
       other_company = create(:company, organization: organization, name: "Switch Off Synthetic Co")
       other_employee = create(:employee, company: other_company, first_name: "Morgan", last_name: "Synthetic", hire_date: Date.new(2026, 1, 5))
+      non_exempt_company = create(:company, organization: organization, name: "Regular Synthetic Co")
+      non_exempt_employee = create(:employee, company: non_exempt_company, first_name: "Taylor", last_name: "Regular", hire_date: Date.new(2026, 1, 5))
 
       enable_w4_digital!(company)
       create_exempt_2026!(employee)
@@ -186,7 +199,8 @@ RSpec.describe W4ExemptLapseService do
       described_class.perform_now("2027-02-17")
 
       expect(employee.employee_w4_elections.where(source: "system_exempt_lapse").count).to eq(1)
-      expect(other_employee.employee_w4_elections.where(source: "system_exempt_lapse")).to be_empty
+      expect(other_employee.employee_w4_elections.where(source: "system_exempt_lapse").count).to eq(1)
+      expect(non_exempt_employee.employee_w4_elections.where(source: "system_exempt_lapse")).to be_empty
     end
 
     it "is scheduled daily at 00:15 Guam time in Solid Queue recurring.yml" do

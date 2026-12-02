@@ -19,7 +19,11 @@ import { EmployeeStatusTransitionDialog } from '@/components/employees/EmployeeS
 import { EmployeeWorkProfilePanel } from '@/components/employees/EmployeeWorkProfilePanel';
 import { EmployeeNotesPanel } from '@/components/employees/EmployeeNotesPanel';
 import { StaffPaperW4Section } from '@/components/employees/StaffPaperW4Section';
-import { initialStaffPaperW4Value, type StaffPaperW4Value } from '@/services/w4-paper-entry';
+import {
+  initialStaffPaperW4Value,
+  parseStrictNonNegativeCurrency,
+  type StaffPaperW4Value,
+} from '@/services/w4-paper-entry';
 import type { W4TimingResponse } from '@/services/w4-paper-entry';
 import { canonicalSsn, importedProfileAllowsBlank, validateHireDate, withDocumentReadiness } from '@/lib/employee-profile';
 import { useSelectedCompanyCapability } from '@/hooks/useSelectedCompanyCapability';
@@ -531,6 +535,10 @@ export function EmployeeForm() {
       w4_step4a_other_income: toCurrencyDraft(initialFormData.w4_step4a_other_income),
       w4_step4b_deductions: toCurrencyDraft(initialFormData.w4_step4b_deductions),
     });
+    setW4ChangeReason('');
+    setW4ElectionReceived(false);
+    setStaffPaperW4(initialStaffPaperW4Value());
+    setStaffPaperW4Timing(null);
     setEmployeeStatus('active');
     setTerminationDate(null);
     setErrors({});
@@ -837,10 +845,11 @@ export function EmployeeForm() {
   }
   const payBasisChanged = Object.keys(basisEdits).length > 0;
   const readinessGatedEdit = Boolean(verifyItemId) && loadedEmployee?.readiness_gate_enforced === true;
+  const paperEntryActive = w4DigitalEnabled && form.employment_type !== 'contractor' && staffPaperW4.active;
   const leavingPayRateBlank = readinessGatedEdit && savedPayRate === 0 && formPayRate === 0
     && !payBasisChanged && (!supportsMultipleHourlyRates || scalarOnly);
   const leavingWithholdingBlank = readinessGatedEdit && !loadedEmployee?.w4_effective_on && !form.w4_effective_on
-    && !w4HasChanged && !w4ElectionReceived;
+    && !w4HasChanged && !w4ElectionReceived && !paperEntryActive;
   const payHasChanged = Boolean(compensationHistory && (payBasisChanged || scalarPayChanged || wageRateEdits.length));
   const clientPayChanged = clientManaged && isEditing && (payBasisChanged || scalarPayChanged || wageRateEdits.length > 0);
   const payChangeDates = payHasChanged ? compensationHistory?.effective_dates
@@ -1062,12 +1071,26 @@ export function EmployeeForm() {
         if (!staffPaperW4.w4_original_location.trim()) {
           newErrors.w4_original_location = ['Enter where the signed paper original is kept'];
         }
+        if (!staffPaperW4.withholding_exempt) {
+          const moneyFields: Array<['w4_dependent_credit' | 'w4_step4a_other_income' | 'w4_step4b_deductions' | 'additional_withholding', string]> = [
+            ['w4_dependent_credit', staffPaperW4.w4_dependent_credit],
+            ['w4_step4a_other_income', staffPaperW4.w4_step4a_other_income],
+            ['w4_step4b_deductions', staffPaperW4.w4_step4b_deductions],
+            ['additional_withholding', staffPaperW4.additional_withholding],
+          ];
+          for (const [field, rawAmount] of moneyFields) {
+            if (parseStrictNonNegativeCurrency(rawAmount) === null) {
+              newErrors[field] = ['Enter a valid non-negative dollar amount (for example 2,200.00)'];
+            }
+          }
+        }
         if (staffPaperW4Timing?.conflict) {
           newErrors.w4_effective_on = [staffPaperW4Timing.conflict.message];
         } else if (!staffPaperW4.w4_effective_on) {
           newErrors.w4_effective_on = ['Choose an eligible payroll effective date'];
         }
-        if ((isEditing || staffPaperW4.w4_corrects_election_id) && !staffPaperW4.w4_change_reason.trim()) {
+        const hasExistingW4 = Boolean(loadedEmployee?.current_w4_election || loadedEmployee?.w4_elections?.length);
+        if (((isEditing && hasExistingW4) || staffPaperW4.w4_corrects_election_id) && !staffPaperW4.w4_change_reason.trim()) {
           newErrors.w4_change_reason = ['Explain why this W-4 election is changing'];
         }
       }
@@ -1199,10 +1222,10 @@ export function EmployeeForm() {
                 nonresident_alien: staffPaperW4.nonresident_alien,
                 filing_status: staffPaperW4.withholding_exempt ? ('single' as FilingStatus) : staffPaperW4.filing_status,
                 w4_step2_multiple_jobs: staffPaperW4.withholding_exempt ? false : staffPaperW4.w4_step2_multiple_jobs,
-                w4_dependent_credit: staffPaperW4.withholding_exempt ? 0 : roundCurrencyValue(parseFloat(staffPaperW4.w4_dependent_credit) || 0),
-                w4_step4a_other_income: staffPaperW4.withholding_exempt ? 0 : roundCurrencyValue(parseFloat(staffPaperW4.w4_step4a_other_income) || 0),
-                w4_step4b_deductions: staffPaperW4.withholding_exempt ? 0 : roundCurrencyValue(parseFloat(staffPaperW4.w4_step4b_deductions) || 0),
-                additional_withholding: staffPaperW4.withholding_exempt ? 0 : roundCurrencyValue(parseFloat(staffPaperW4.additional_withholding) || 0),
+                w4_dependent_credit: staffPaperW4.withholding_exempt ? 0 : (parseStrictNonNegativeCurrency(staffPaperW4.w4_dependent_credit) ?? 0),
+                w4_step4a_other_income: staffPaperW4.withholding_exempt ? 0 : (parseStrictNonNegativeCurrency(staffPaperW4.w4_step4a_other_income) ?? 0),
+                w4_step4b_deductions: staffPaperW4.withholding_exempt ? 0 : (parseStrictNonNegativeCurrency(staffPaperW4.w4_step4b_deductions) ?? 0),
+                additional_withholding: staffPaperW4.withholding_exempt ? 0 : (parseStrictNonNegativeCurrency(staffPaperW4.additional_withholding) ?? 0),
                 w4_original_holder: staffPaperW4.w4_original_holder || undefined,
                 w4_original_location: staffPaperW4.w4_original_location.trim(),
                 w4_effective_on: staffPaperW4.w4_effective_on,
@@ -1252,6 +1275,8 @@ export function EmployeeForm() {
             w4_effective_on: undefined, w4_signed_on: undefined, w4_source_reference: undefined,
             w4_form_version: undefined, w4_dependent_credit: undefined, w4_step2_multiple_jobs: undefined,
             w4_step4a_other_income: undefined, w4_step4b_deductions: undefined,
+          } : readinessGatedEdit && paperEntryActive ? {
+            allowances: undefined,
           } : {}),
           default_payroll_adjustments: undefined,
           default_custom_earnings: undefined,

@@ -3,9 +3,10 @@
 # Appends system_exempt_lapse elections after an edition's exempt renewal
 # deadline has passed (digital W-4 plan, section 4.6).
 #
-# Runs only for companies with hr.w4_digital enabled. For each employee whose
-# election governing (deadline + 1) is still exempt for year Y, appends a
-# Single / no-adjustments / non-exempt row effective (deadline + 1).
+# Processes any already-recorded exempt election regardless of whether
+# hr.w4_digital is currently on or off, so turning the switch off never strands
+# an existing exemption behind the post-deadline readiness guard. New paper W-4
+# entry remains gated on hr.w4_digital.
 #
 # Pending w4 change requests arrive in W4-3. Until then,
 # .pending_exempt_renewal? returns false unless a caller supplies a custom
@@ -21,7 +22,7 @@ class W4ExemptLapseService
     return Result.new(lapsed_employee_ids: [], skipped_pending_employee_ids: []) if expired_editions.empty?
 
     company = Company.find_by(id: company_id)
-    return Result.new(lapsed_employee_ids: [], skipped_pending_employee_ids: []) unless company && ModuleSwitch.on?(company, KEY)
+    return Result.new(lapsed_employee_ids: [], skipped_pending_employee_ids: []) unless company
 
     candidate_employee_ids = EmployeeW4Election
       .where(company_id: company.id, withholding_exempt: true, exempt_tax_year: expired_editions.map(&:year))
@@ -67,69 +68,64 @@ class W4ExemptLapseService
   def self.lapse_employee_for_edition!(company:, employee_id:, edition:, pending_renewal_checker: nil)
     Employee.transaction(requires_new: true) do
       Company.lock("FOR KEY SHARE").find(company.id)
-      outcome = :skipped
-      ModuleSwitch.with_open_or_skip(company, KEY) do
-        employee = Employee.where(company_id: company.id).lock.find_by(id: employee_id)
-        next unless employee && !employee.contractor?
+      employee = Employee.where(company_id: company.id).lock.find_by(id: employee_id)
+      next :skipped unless employee && !employee.contractor?
 
-        lapse_effective_on = edition.exempt_renewal_deadline + 1
-        governing = employee.w4_election_on(lapse_effective_on)
-        next unless governing&.withholding_exempt? && governing.exempt_tax_year == edition.year
+      lapse_effective_on = edition.exempt_renewal_deadline + 1
+      governing = employee.w4_election_on(lapse_effective_on)
+      next :skipped unless governing&.withholding_exempt? && governing.exempt_tax_year == edition.year
 
-        if pending_exempt_renewal?(
-          employee: employee,
-          exempt_year: edition.year,
-          deadline: edition.exempt_renewal_deadline,
-          checker: pending_renewal_checker
-        )
-          outcome = :skipped_pending
-          next
-        end
-
-        election = EmployeeW4ElectionChangeService.new(
-          employee: employee,
-          actor: nil,
-          source: "system_exempt_lapse",
-          reason: lapse_reason(edition),
-          attributes: {
-            filing_status: "single",
-            allowances: 0,
-            additional_withholding: 0,
-            w4_dependent_credit: 0,
-            w4_step2_multiple_jobs: false,
-            w4_step4a_other_income: 0,
-            w4_step4b_deductions: 0,
-            w4_form_version: governing.w4_form_version,
-            w4_effective_on: lapse_effective_on,
-            w4_signed_on: nil,
-            w4_source_reference: nil,
-            withholding_exempt: false,
-            exempt_tax_year: nil,
-            nonresident_alien: false,
-            received_on: nil,
-            receipt_method: "system"
-          }
-        ).call!
-
-        AuditLog.record!(
-          actor: Current.actor || AuditActor.system_job("W4ExemptLapseService"),
-          company_id: company.id,
-          organization_id: company.organization_id,
-          action: "employee_w4#exempt_lapsed",
-          record_type: "EmployeeW4Election",
-          record_id: election.id,
-          subject_name: employee.full_name,
-          event_category: "compliance",
-          metadata: {
-            employee_id: employee.id,
-            expired_exempt_tax_year: edition.year,
-            exempt_renewal_deadline: edition.exempt_renewal_deadline.iso8601,
-            effective_on: lapse_effective_on.iso8601
-          }
-        )
-        outcome = :lapsed
+      if pending_exempt_renewal?(
+        employee: employee,
+        exempt_year: edition.year,
+        deadline: edition.exempt_renewal_deadline,
+        checker: pending_renewal_checker
+      )
+        next :skipped_pending
       end
-      outcome
+
+      election = EmployeeW4ElectionChangeService.new(
+        employee: employee,
+        actor: nil,
+        source: "system_exempt_lapse",
+        reason: lapse_reason(edition),
+        attributes: {
+          filing_status: "single",
+          allowances: 0,
+          additional_withholding: 0,
+          w4_dependent_credit: 0,
+          w4_step2_multiple_jobs: false,
+          w4_step4a_other_income: 0,
+          w4_step4b_deductions: 0,
+          w4_form_version: governing.w4_form_version,
+          w4_effective_on: lapse_effective_on,
+          w4_signed_on: nil,
+          w4_source_reference: nil,
+          withholding_exempt: false,
+          exempt_tax_year: nil,
+          nonresident_alien: false,
+          received_on: nil,
+          receipt_method: "system"
+        }
+      ).call!
+
+      AuditLog.record!(
+        actor: Current.actor || AuditActor.system_job("W4ExemptLapseService"),
+        company_id: company.id,
+        organization_id: company.organization_id,
+        action: "employee_w4#exempt_lapsed",
+        record_type: "EmployeeW4Election",
+        record_id: election.id,
+        subject_name: employee.full_name,
+        event_category: "compliance",
+        metadata: {
+          employee_id: employee.id,
+          expired_exempt_tax_year: edition.year,
+          exempt_renewal_deadline: edition.exempt_renewal_deadline.iso8601,
+          effective_on: lapse_effective_on.iso8601
+        }
+      )
+      :lapsed
     end
   rescue ActiveRecord::RecordNotUnique
     :already_lapsed

@@ -916,7 +916,8 @@ class EmployeeW4SummaryBuilder
     lapsed_by_system = !renewed_by_later_year && all_elections.any? do |candidate|
       candidate.source == "system_exempt_lapse" &&
         later_election?(candidate, record) &&
-        candidate.effective_on > renewal_due_on
+        candidate.effective_on > renewal_due_on &&
+        candidate.effective_on <= as_of_pay_date
     end
 
     cleared_by_same_year_non_exempt = !renewed_by_later_year && !lapsed_by_system && all_elections.any? do |candidate|
@@ -1213,7 +1214,9 @@ class EmployeeW4SummaryBuilder
     else
       serialized_elections.find do |item|
         item.dig(:exempt_claim, :claimed) && item.dig(:exempt_claim, :renewal_status).in?(%w[renewal_required overdue])
-      end
+      end || (effective_serialized&.dig(:source) == "system_exempt_lapse" && serialized_elections.find do |item|
+        item.dig(:exempt_claim, :claimed) && item.dig(:exempt_claim, :renewal_status) == "lapsed"
+      end)
     end
 
     if candidate

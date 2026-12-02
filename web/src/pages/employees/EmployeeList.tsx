@@ -66,7 +66,7 @@ export function EmployeeList() {
   const location = useLocation();
   const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
-  const { user, isClient, isClientViewer } = useAuth();
+  const { user, isClient, isClientViewer, hasCapability } = useAuth();
   const { activeCompanyId, activeCompany } = useCompany();
   const readOnlyWorkspace = !canWriteCompany(activeCompany);
   const companyId = activeCompanyId ?? user?.company_id ?? DEV_COMPANY_ID;
@@ -344,7 +344,7 @@ export function EmployeeList() {
                 </Badge>
               )}
             </Button>
-            {!isClient && activeCompany?.w4_digital_enabled === true && (
+            {!isClient && hasCapability?.('payroll_operations') && activeCompany?.w4_digital_enabled === true && (
               <Button variant="outline" onClick={() => navigate(w4ExemptRenewalsPath(companyId))}>
                 <FileCheck2 className="w-4 h-4 mr-2" />
                 Exempt W-4 Renewals

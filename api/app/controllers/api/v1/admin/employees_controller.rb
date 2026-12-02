@@ -99,7 +99,8 @@ module Api
                 w4_attributes[:w4_effective_on].present? ||
                 w4_attributes[:w4_signed_on].present? ||
                 w4_attributes[:w4_source_reference].present? ||
-                ActiveModel::Type::Boolean.new.cast(election_received) == true
+                ActiveModel::Type::Boolean.new.cast(election_received) == true ||
+                non_default_w4_values?(w4_attributes)
               deferring_w4 = EmployeeIntakePolicy.enabled?(current_company) && !w4_submitted
 
               unless deferring_w4
@@ -693,6 +694,21 @@ module Api
             paper_entry.slice(:received_on, :w4_original_holder, :w4_original_location, :w4_corrects_election_id).values.any?(&:present?) ||
             ActiveModel::Type::Boolean.new.cast(paper_entry[:withholding_exempt]) == true ||
             ActiveModel::Type::Boolean.new.cast(paper_entry[:nonresident_alien]) == true
+        end
+
+        def non_default_w4_values?(w4_attributes)
+          return false if w4_attributes.blank?
+
+          defaults = EmployeeW4Election::DEFAULT_PROFILE_ATTRIBUTES
+          return true if w4_attributes[:filing_status].present? && w4_attributes[:filing_status].to_s != defaults[:filing_status]
+          return true if ActiveModel::Type::Boolean.new.cast(w4_attributes[:w4_step2_multiple_jobs]) == true
+
+          %i[allowances additional_withholding w4_dependent_credit w4_step4a_other_income w4_step4b_deductions].any? do |field|
+            raw = w4_attributes[field]
+            raw.present? && BigDecimal(raw.to_s) != 0
+          end
+        rescue ArgumentError
+          true
         end
 
         def w4_profile_attributes_changed?(employee, w4_attributes)

@@ -36,6 +36,7 @@ module Parity
     # employee/client/staff paycheck parity boundary.
     EXEMPT_SURFACES = {
       "app/controllers/api/v1/admin/employee_bulk_imports_controller.rb" => "Admin employee bulk CSV import setup",
+      "app/controllers/api/v1/admin/employee_w4_paper_entries_controller.rb" => "Admin paper Form W-4 election input setup (additional_withholding is a W-4 input, not a calculated paycheck result)",
       "app/controllers/api/v1/admin/historical_imports_controller.rb" => "Admin historical import ingestion/preview",
       "app/controllers/api/v1/admin/non_employee_checks_controller.rb" => "Non-employee / FIT deposit vendor checks",
       "app/controllers/api/v1/admin/pay_stubs_controller.rb" => "Admin pay stub PDF wrapper (delegates to PayStubGenerator, covered via PayStubPdfExtractor)",

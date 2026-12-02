@@ -114,17 +114,21 @@ export function StaffPaperW4Section({
   useEffect(() => {
     if (!value.active) {
       setTiming(null);
+      setTimingLoading(false);
       setTimingError(null);
       onTimingChange?.(null);
       return;
     }
     if (!value.received_on) {
       setTiming(null);
+      setTimingLoading(false);
+      setTimingError(null);
       onTimingChange?.(null);
       return;
     }
     if (value.w4_signed_on && value.received_on < value.w4_signed_on) {
       setTiming(null);
+      setTimingLoading(false);
       setTimingError("Date received can't be before the date the W-4 was signed.");
       onTimingChange?.(null);
       return;
@@ -563,6 +567,7 @@ export function StaffPaperW4Section({
                   disabled={value.withholding_exempt}
                   value={value.withholding_exempt ? '0' : value.w4_dependent_credit}
                   onChange={(event) => update({ w4_dependent_credit: event.target.value })}
+                  error={getFieldError('w4_dependent_credit')}
                 />
               </div>
               <div>
@@ -577,6 +582,7 @@ export function StaffPaperW4Section({
                   disabled={value.withholding_exempt}
                   value={value.withholding_exempt ? '0' : value.w4_step4a_other_income}
                   onChange={(event) => update({ w4_step4a_other_income: event.target.value })}
+                  error={getFieldError('w4_step4a_other_income')}
                 />
               </div>
               <div>
@@ -591,6 +597,7 @@ export function StaffPaperW4Section({
                   disabled={value.withholding_exempt}
                   value={value.withholding_exempt ? '0' : value.w4_step4b_deductions}
                   onChange={(event) => update({ w4_step4b_deductions: event.target.value })}
+                  error={getFieldError('w4_step4b_deductions')}
                 />
               </div>
               <div>
@@ -605,6 +612,7 @@ export function StaffPaperW4Section({
                   disabled={value.withholding_exempt}
                   value={value.withholding_exempt ? '0' : value.additional_withholding}
                   onChange={(event) => update({ additional_withholding: event.target.value })}
+                  error={getFieldError('additional_withholding')}
                 />
               </div>
             </div>

@@ -100,19 +100,22 @@ class W4ExemptRenewalListService
     # Decide outreach from the election governing at the renewal deadline, so a
     # December-received exemption taking effect in early January is included,
     # while an exemption replaced mid-year by a non-exempt W-4 is excluded.
+    # Evaluate post-deadline replacements through as_of so an employee stays
+    # lapsed until a later replacement takes effect, matching EmployeeW4SummaryBuilder.
+    eval_date = [ lapse_effective_on, as_of ].max
     governing_on_deadline = employee.w4_election_on(deadline)
-    governing_after_deadline = employee.w4_election_on(lapse_effective_on)
+    governing_at_eval = employee.w4_election_on(eval_date)
 
     if governing_on_deadline&.withholding_exempt? && governing_on_deadline.exempt_tax_year == exempt_year
-      if governing_after_deadline&.withholding_exempt? && governing_after_deadline.exempt_tax_year == exempt_year
+      if governing_at_eval&.withholding_exempt? && governing_at_eval.exempt_tax_year == exempt_year
         renewal_status = as_of > deadline ? "overdue" : "renewal_required"
         replacement = nil
-      elsif governing_after_deadline&.source == "system_exempt_lapse"
-        renewal_status = "lapsed"
+      elsif governing_at_eval&.source == "system_exempt_lapse"
+        renewal_status = as_of >= governing_at_eval.effective_on ? "lapsed" : "renewal_required"
         replacement = nil
       else
         renewal_status = "renewed"
-        replacement = governing_after_deadline
+        replacement = governing_at_eval
       end
     elsif renewed_before_deadline?(governing_on_deadline, exempt_election: exempt_election, exempt_year: exempt_year, year_end: year_end)
       renewal_status = "renewed"
@@ -131,7 +134,7 @@ class W4ExemptRenewalListService
     end
 
     upcoming_after_deadline = employee.employee_w4_elections
-      .select { |election| election.effective_on > lapse_effective_on && election.source != "system_exempt_lapse" }
+      .select { |election| election.effective_on > eval_date && election.source != "system_exempt_lapse" }
       .min_by { |election| [ election.effective_on, election.id ] }
 
     {
