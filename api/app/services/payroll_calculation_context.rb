@@ -61,11 +61,15 @@ class PayrollCalculationContext
         w4_profile
       end
       resolved_retirement_election = retirement_election.equal?(UNSPECIFIED) ? nil : retirement_election
+      # Exempt and nonresident-alien flags live on the election only, and are
+      # recorded only when true so existing snapshots stay byte-identical.
+      w4_flags = w4_election.equal?(UNSPECIFIED) ? {} : (w4_election&.engine_flags || {})
 
       snapshot = {
         "version" => VERSION,
         "intake_setup_fingerprint" => employee.intake_exception.present? ? intake_setup_fingerprint(employee: employee, rates_on: rates_on) : nil,
-        "employee" => employee_snapshot(employee, w4_profile: resolved_w4_profile).merge(employee_basis || EmployeeCompensationChangeService.snapshot(employee, rates_on)),
+        "employee" => employee_snapshot(employee, w4_profile: resolved_w4_profile).merge(w4_flags)
+          .merge(employee_basis || EmployeeCompensationChangeService.snapshot(employee, rates_on)),
         "employee_deductions" => deduction_snapshots(employee_deductions),
         "payroll_field_assignments" => payroll_field_snapshots(payroll_field_assignments),
         "retirement_election" => resolved_retirement_election&.snapshot_attributes&.deep_stringify_keys
@@ -161,7 +165,7 @@ class PayrollCalculationContext
           "effective_on" => election.effective_on&.iso8601,
           "w4_signed_on" => election.w4_signed_on&.iso8601,
           "profile" => resolved_w4_profile
-        }
+        }.merge(election.engine_flags)
       else
         {
           "election_id" => nil,

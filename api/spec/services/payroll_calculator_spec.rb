@@ -147,7 +147,7 @@ RSpec.describe PayrollCalculator do
           filing_status: "married"
         )
         # Reproduce a record and its cache as saved before the date validation.
-        election.update_columns(effective_on: Date.new(2024, 6, 1))
+        without_w4_election_guard { election.update_columns(effective_on: Date.new(2024, 6, 1)) }
         employee.update_columns(election.profile_attributes)
         election
       end

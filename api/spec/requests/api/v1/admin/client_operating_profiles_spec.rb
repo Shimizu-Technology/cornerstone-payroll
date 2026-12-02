@@ -125,6 +125,36 @@ RSpec.describe "Api::V1::Admin::ClientOperatingProfiles", type: :request do
       expect(body.fetch("payroll_intake_source_types")).to contain_exactly("mosa_revel", "cornerstone_workbook")
     end
 
+    it "defaults cornerstone_workbook to source_reports and warn_if_offset on semimonthly and monthly schedules, leaving weekly and biweekly unchanged" do
+      other_company.update!(
+        payroll_intake_source_types: [ "cornerstone_workbook" ],
+        payroll_intake_primary_portal_source: "cornerstone_workbook"
+      )
+      org_admin = create(:user, organization: organization, company: other_company, role: "org_admin")
+      sign_in_as(org_admin)
+
+      {
+        "weekly" => %w[weekly_split aligned],
+        "biweekly" => %w[weekly_split aligned],
+        "semimonthly" => %w[source_reports warn_if_offset],
+        "monthly" => %w[source_reports warn_if_offset]
+      }.each do |frequency, (expected_mode, expected_alignment)|
+        other_company.update!(pay_frequency: frequency)
+        get "/api/v1/admin/companies/#{other_company.id}/operating_profile"
+        expect(response).to have_http_status(:ok), response.body
+        expect(response.parsed_body.dig("effective", "options", "overtime", "mode")).to eq(expected_mode), frequency
+        expect(response.parsed_body.dig("effective", "options", "workweek", "alignment")).to eq(expected_alignment), frequency
+      end
+
+      # An effective-dated CompanyPaySchedule wins over company.pay_frequency, matching EffectiveSettings.
+      other_company.update!(pay_frequency: "biweekly")
+      create(:company_pay_schedule, company: other_company, frequency: "semimonthly", effective_on: Date.new(2026, 7, 1), confirmed_by: org_admin)
+      get "/api/v1/admin/companies/#{other_company.id}/operating_profile", params: { on: "2026-07-15" }
+      expect(response).to have_http_status(:ok), response.body
+      expect(response.parsed_body.dig("effective", "options", "overtime", "mode")).to eq("source_reports")
+      expect(response.parsed_body.dig("effective", "options", "workweek", "alignment")).to eq("warn_if_offset")
+    end
+
     it "returns effective profile, version history, full catalog, and all editable keys for an org_admin" do
       org_admin = create(:user, organization: organization, company: company, role: "org_admin")
       sign_in_as(org_admin)

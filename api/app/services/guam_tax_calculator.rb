@@ -20,9 +20,9 @@ class GuamTaxCalculator
     "monthly" => 12
   }.freeze
 
-  attr_reader :tax_table, :allowances, :pay_frequency, :periods_per_year
+  attr_reader :tax_table, :allowances, :pay_frequency, :periods_per_year, :withholding_exempt
 
-  def initialize(tax_year:, filing_status:, pay_frequency:, allowances: 0, rule_snapshot: nil)
+  def initialize(tax_year:, filing_status:, pay_frequency:, allowances: 0, rule_snapshot: nil, withholding_exempt: false)
     @source_rule_snapshot = rule_snapshot&.deep_stringify_keys
     @tax_table = if @source_rule_snapshot.present?
       SnapshotTaxTable.new(@source_rule_snapshot)
@@ -42,6 +42,7 @@ class GuamTaxCalculator
     @allowances = allowances
     @pay_frequency = pay_frequency
     @periods_per_year = PAY_FREQUENCIES[pay_frequency]
+    @withholding_exempt = withholding_exempt == true
   end
 
   # Calculate all taxes for a pay period
@@ -147,7 +148,10 @@ class GuamTaxCalculator
   # 1. Subtracting the allowance amount from gross pay
   # 2. Finding the applicable bracket
   # 3. Applying the base tax + rate on excess
+  # An exempt W-4 withholds no income tax; FICA and Box 1 wages are unchanged.
   def calculate_withholding(gross_pay)
+    return 0.0 if withholding_exempt
+
     # Apply allowance deduction
     allowance_deduction = allowances * allowance_per_period
     taxable_income = [ gross_pay - allowance_deduction, 0 ].max

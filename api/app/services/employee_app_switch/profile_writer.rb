@@ -63,7 +63,7 @@ module EmployeeAppSwitch
     end
 
     def create_baseline!
-      attributes = ClientOperatingProfiles::LegacyProfileBuilder.attributes_for(@company)
+      attributes = ClientOperatingProfiles::LegacyProfileBuilder.attributes_for(@company, schedule_on: @today)
       attributes[:effective_on] = [ attributes.fetch(:effective_on), @today - 1 ].min
       ClientOperatingProfile.create!(attributes)
     end

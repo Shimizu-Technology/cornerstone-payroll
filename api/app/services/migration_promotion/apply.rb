@@ -51,7 +51,8 @@ module MigrationPromotion
           target_company: target_company,
           actor: actor,
           mapping: mapping,
-          replace_contact_employee_ids: replace_contact_employee_ids
+          replace_contact_employee_ids: replace_contact_employee_ids,
+          w4_governs_from: preview.source_periods.map(&:pay_date).min
         ).call
         promoted_periods = preview.source_periods.map do |source|
           copy_period!(source, maps, payment_disposition: payment_disposition_for(source))
@@ -163,7 +164,8 @@ module MigrationPromotion
             # Committed payroll must retain the choice that applied when the
             # rehearsal was calculated. A nil committed value means paper
             # check, even when the employee is configured for direct deposit.
-            payment_delivery_method: source_item.effective_payment_delivery_method
+            payment_delivery_method: source_item.effective_payment_delivery_method,
+            tax_rule_snapshot: promoted_tax_rule_snapshot(source_item, maps)
           )
         )
         source_item.payroll_item_earnings.order(:id).each do |earning|
@@ -190,6 +192,19 @@ module MigrationPromotion
         copy_record!(excluded, pay_period: target, employee: maps.fetch(:employees).fetch(excluded.employee_id))
       end
       target
+    end
+
+    # The recorded W-4 election is the clean client's copy of the rehearsal
+    # election, so the approval stale-election check compares like with like.
+    def promoted_tax_rule_snapshot(source_item, maps)
+      snapshot = source_item.tax_rule_snapshot.deep_dup
+      w4 = snapshot["w4"]
+      return snapshot unless w4.is_a?(Hash) && w4["election_id"].present?
+
+      copy = maps.fetch(:w4_elections)[w4["election_id"]]
+      raise ArgumentError, "Rehearsal payroll records a W-4 election that wasn't copied" unless copy
+
+      snapshot.merge("w4" => w4.merge("election_id" => copy.id))
     end
 
     def apply_financial_effects!(periods)
