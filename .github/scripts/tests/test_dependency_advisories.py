@@ -145,6 +145,31 @@ console.log(JSON.stringify({{ active, expired }}));
             self.assertEqual(proc.returncode, 1)
             self.assertFalse(json_out.exists())
 
+    def test_audit_gate_fails_closed_on_incomplete_vulnerability_entries(self):
+        reports = {
+            "empty-entry": {"auditReportVersion": 2, "vulnerabilities": {"example": {}}},
+            "no-advisories": {
+                "auditReportVersion": 2,
+                "vulnerabilities": {
+                    "a": {"severity": "high", "via": ["b"]},
+                    "b": {"severity": "high", "via": ["a"]},
+                },
+            },
+        }
+        for name, report in reports.items():
+            with self.subTest(name), tempfile.TemporaryDirectory() as tmp:
+                input_file = Path(tmp) / "report.json"
+                json_out = Path(tmp) / "gate-out.json"
+                input_file.write_text(json.dumps(report), encoding="utf-8")
+
+                proc = subprocess.run(
+                    ["node", str(self.SCRIPT), "--input", str(input_file), "--json-out", str(json_out)],
+                    capture_output=True,
+                    text=True,
+                )
+                self.assertEqual(proc.returncode, 1)
+                self.assertFalse(json_out.exists())
+
     def _run_with_fake_npm(self, tmp: Path, npm_script: str) -> tuple[subprocess.CompletedProcess[str], Path]:
         fake_bin = tmp / "bin"
         fake_bin.mkdir()
@@ -775,7 +800,7 @@ class DependencyAdvisoriesScriptTest(unittest.TestCase):
         # 3. Next day with that comment recorded -> no duplicate comment.
         issue_with_comment = {
             **issue_with_same_fp,
-            "comments": [{"body": comment_body}],
+            "comments": [{"author": {"login": "github-actions"}, "body": comment_body}],
         }
         with mock.patch.object(dependency_advisories, "_run_gh") as mocked_gh:
             actions = dependency_advisories.sync_advisory_issues(
@@ -790,12 +815,52 @@ class DependencyAdvisoriesScriptTest(unittest.TestCase):
         # 4. Spoofed fingerprint marker on line 2+ of a comment is ignored.
         issue_with_spoofed_comment = {
             **issue_with_same_fp,
-            "comments": [{"body": f"Normal comment\n{group_updated.fingerprint_marker}\n"}],
+            "comments": [
+                {"author": {"login": "github-actions"}, "body": f"Normal comment\n{group_updated.fingerprint_marker}\n"}
+            ],
         }
         self.assertEqual(
             dependency_advisories.last_recorded_fingerprint(issue_with_spoofed_comment),
             group_ab.fingerprint,
         )
+
+        # 5. A line-1 marker from anyone but the workflow bot is ignored.
+        issue_with_user_marker = {
+            **issue_with_same_fp,
+            "comments": [{"author": {"login": "someone"}, "body": comment_body}],
+        }
+        self.assertEqual(
+            dependency_advisories.last_recorded_fingerprint(issue_with_user_marker),
+            group_ab.fingerprint,
+        )
+
+    def test_open_issue_listing_paginates_every_comment(self):
+        bot_marker = "<!-- dependency-advisory-fingerprint: sha256=" + "a" * 64 + " -->"
+        calls: list[list[str]] = []
+
+        def fake_gh(args: list[str], *, input_text: str | None = None) -> str:
+            calls.append(args)
+            if args[:2] == ["issue", "list"]:
+                return json.dumps([{"number": 910, "title": "t", "body": "", "url": "u", "comments": []}])
+            comment = {"author": {"login": "github-actions[bot]"}, "body": bot_marker}
+            return "\n".join([json.dumps({"author": {"login": "someone"}, "body": "hi"})] * 120 + [json.dumps(comment)])
+
+        with mock.patch.object(dependency_advisories, "_run_gh", side_effect=fake_gh):
+            issues = dependency_advisories.list_open_advisory_issues("Shimizu-Technology/cornerstone-payroll")
+
+        self.assertEqual(calls[1][:2], ["api", "--paginate"])
+        self.assertIn("repos/Shimizu-Technology/cornerstone-payroll/issues/910/comments", calls[1])
+        self.assertEqual(len(issues[0]["comments"]), 121)
+        self.assertEqual(dependency_advisories.last_recorded_fingerprint(issues[0]), "a" * 64)
+
+    def test_links_keep_percent_escapes_and_bare_urls_in_text_stay_inert(self):
+        self.assertEqual(
+            dependency_advisories._sanitize_https_url("https://example.test/a%20b?id=C%2B%2B&x=1"),
+            "https://example.test/a%20b?id=C%2B%2B&x=1",
+        )
+        text = dependency_advisories._escape_markdown("see http://evil.test and www.evil.test now")
+        self.assertNotIn("http://", text)
+        self.assertNotIn("www.", text)
 
 
 class DependencyAdvisoriesWorkflowInvariantsTest(unittest.TestCase):

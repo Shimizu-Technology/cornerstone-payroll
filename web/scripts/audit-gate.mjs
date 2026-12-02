@@ -136,6 +136,25 @@ export function evaluateAuditReport(report, options = {}) {
       errors: ['npm audit exited with status 1 despite reporting no vulnerabilities; refusing to pass.'],
     }
   }
+  // Every flagged package must be a well-formed entry, or a partial report could pass as clean.
+  for (const [vulnName, vulnerability] of Object.entries(report.vulnerabilities)) {
+    if (
+      !vulnerability ||
+      typeof vulnerability !== 'object' ||
+      !LEVELS.includes(vulnerability.severity) ||
+      !Array.isArray(vulnerability.via) ||
+      vulnerability.via.length === 0
+    ) {
+      return {
+        ok: false,
+        fatal: true,
+        blocking: [],
+        accepted: [],
+        logs,
+        errors: [`npm audit returned a malformed entry for ${sanitizeLogText(vulnName)}; refusing to pass.`],
+      }
+    }
+  }
   for (const exception of exceptions) {
     if (!/^\d{4}-\d{2}-\d{2}$/.test(exception.expires)) {
       return {
@@ -162,6 +181,17 @@ export function evaluateAuditReport(report, options = {}) {
         const pkgVuln = report.vulnerabilities[via.name] || vulnerability
         advisories.set(via.url, { advisory: via, vulnerability: pkgVuln, vulnName: via.name || vulnName })
       }
+    }
+  }
+
+  if (Object.keys(report.vulnerabilities).length > 0 && advisories.size === 0 && malformed.length === 0) {
+    return {
+      ok: false,
+      fatal: true,
+      blocking: [],
+      accepted: [],
+      logs,
+      errors: ['npm audit flagged packages but listed no advisories; refusing to pass.'],
     }
   }
 

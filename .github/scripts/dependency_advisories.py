@@ -11,7 +11,7 @@ from pathlib import Path
 import re
 import subprocess
 import sys
-from urllib.parse import quote, unquote, urlsplit, urlunsplit
+from urllib.parse import quote, urlsplit, urlunsplit
 
 LABEL_NAME = "dependency-advisory"
 LABEL_DESCRIPTION = "Dependency security advisory detected by scheduled audit"
@@ -31,6 +31,10 @@ SEVERITY_RANK = {
 _CONTROL_AND_WHITESPACE_RE = re.compile(r"[\x00-\x1f\x7f\t\r\n]+")
 _MENTION_RE = re.compile(r"@(?=[A-Za-z0-9_-])")
 _MD_ESCAPE_RE = re.compile(r"([\\`*_\[\]()!~|#{}])")
+_AUTOLINK_SCHEME_RE = re.compile(r"(?i)\b([a-z][a-z0-9+.-]*):(?=//)")
+_AUTOLINK_WWW_RE = re.compile(r"(?i)\bwww\.")
+# Only comments written by the scheduled workflow can record a fingerprint.
+FINGERPRINT_AUTHORS = frozenset({"github-actions", "github-actions[bot]"})
 _DEDUPE_MARKER_RE = re.compile(
     r"^<!-- dependency-advisory: ecosystem=(?P<ecosystem>[a-z0-9_-]+) package=(?P<package>.+?) -->$"
 )
@@ -49,11 +53,17 @@ def _neutralize_mentions(text: str) -> str:
     return _MENTION_RE.sub("@\u200b", text)
 
 
+def _neutralize_autolinks(text: str) -> str:
+    # GitHub autolinks bare URLs; a zero-width space keeps advisory text inert.
+    text = _AUTOLINK_SCHEME_RE.sub(lambda m: f"{m.group(1)}:\u200b", text)
+    return _AUTOLINK_WWW_RE.sub(lambda m: f"{m.group(0)[:3]}\u200b.", text)
+
+
 def _escape_markdown(raw: object, default: str = "") -> str:
     text = _sanitize_single_line(raw, default)
     text = text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
     text = _MD_ESCAPE_RE.sub(r"\\\1", text)
-    return _neutralize_mentions(text)
+    return _neutralize_autolinks(_neutralize_mentions(text))
 
 
 def _marker_token(value: str) -> str:
@@ -157,9 +167,10 @@ def _sanitize_https_url(raw: object) -> str | None:
         netloc = host
     if port is not None:
         netloc = f"{netloc}:{port}"
-    encoded_path = quote(unquote(parsed.path), safe="/:@!$&*+,;=-._~")
-    encoded_query = quote(unquote(parsed.query), safe="=&/:@!+*,-._~")
-    encoded_fragment = quote(unquote(parsed.fragment), safe="/:@!+*,-._~")
+    # Keep existing percent escapes: decoding %2B to "+" would change the query's meaning.
+    encoded_path = quote(parsed.path, safe="%/:@!$&*+,;=-._~")
+    encoded_query = quote(parsed.query, safe="%=&/:@!+*,-._~")
+    encoded_fragment = quote(parsed.fragment, safe="%/:@!+*,-._~")
     safe_url = urlunsplit(("https", netloc, encoded_path, encoded_query, encoded_fragment))
     if any(ch in safe_url for ch in " \t\r\n()<>`\"'"):
         return None
@@ -211,6 +222,10 @@ def last_recorded_fingerprint(issue: dict[str, object]) -> str | None:
     if isinstance(comments, list):
         for comment in comments:
             if not isinstance(comment, dict):
+                continue
+            author = comment.get("author")
+            login = author.get("login") if isinstance(author, dict) else None
+            if login not in FINGERPRINT_AUTHORS:
                 continue
             comment_fp = extract_comment_fingerprint(str(comment.get("body") or ""))
             if comment_fp is not None:
@@ -546,7 +561,28 @@ def list_open_advisory_issues(repo: str) -> list[dict[str, object]]:
     data = json.loads(raw or "[]")
     if not isinstance(data, list):
         raise RuntimeError("gh issue list did not return a JSON list")
+    # `gh issue list` returns at most 100 comments per issue; the latest fingerprint can be past that.
+    for issue in data:
+        if isinstance(issue, dict) and issue.get("number") is not None:
+            issue["comments"] = list_issue_comments(repo, int(issue["number"]))  # type: ignore[arg-type]
     return data
+
+
+def list_issue_comments(repo: str, issue_number: int) -> list[dict[str, object]]:
+    raw = _run_gh(
+        [
+            "api",
+            "--paginate",
+            f"repos/{repo or '{owner}/{repo}'}/issues/{issue_number}/comments",
+            "--jq",
+            ".[] | {author: {login: .user.login}, body: .body}",
+        ]
+    )
+    comments: list[dict[str, object]] = []
+    for line in raw.splitlines():
+        if line.strip():
+            comments.append(json.loads(line))
+    return comments
 
 
 def ensure_label_exists(repo: str) -> None:
