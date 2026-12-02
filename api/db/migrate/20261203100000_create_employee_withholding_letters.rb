@@ -27,6 +27,7 @@ class CreateEmployeeWithholdingLetters < ActiveRecord::Migration[8.1]
       t.index %i[id company_id], unique: true
       t.index %i[id company_id employee_id], unique: true, name: :idx_withholding_letters_same_worker
       t.index %i[company_id employee_id effective_on], name: :idx_withholding_letters_timeline
+      t.index %i[id company_id employee_id letter_type], unique: true, name: :idx_withholding_letters_same_kind
       t.index :corrects_letter_id, unique: true
       t.check_constraint "agency IN ('irs', 'drt') AND letter_type IN ('lock_in', 'modification', 'release')", name: :withholding_letter_kind
       t.check_constraint "received_on >= letter_date AND effective_on >= letter_date AND " \
@@ -45,8 +46,8 @@ class CreateEmployeeWithholdingLetters < ActiveRecord::Migration[8.1]
 
     add_foreign_key LETTERS, :employees, column: %i[employee_id company_id], primary_key: %i[id company_id],
       name: :fk_withholding_letters_worker, on_delete: :restrict
-    add_foreign_key LETTERS, LETTERS, column: %i[corrects_letter_id company_id employee_id],
-      primary_key: %i[id company_id employee_id], name: :fk_withholding_letters_correction, on_delete: :restrict
+    add_foreign_key LETTERS, LETTERS, column: %i[corrects_letter_id company_id employee_id letter_type],
+      primary_key: %i[id company_id employee_id letter_type], name: :fk_withholding_letters_correction, on_delete: :restrict
     add_column ELECTIONS, :employee_withholding_letter_id, :bigint
     add_foreign_key ELECTIONS, LETTERS, column: %i[employee_withholding_letter_id company_id employee_id],
       primary_key: %i[id company_id employee_id], name: :fk_w4_elections_withholding_letter, on_delete: :restrict, validate: false
@@ -62,15 +63,46 @@ class CreateEmployeeWithholdingLetters < ActiveRecord::Migration[8.1]
       execute "ALTER TABLE employee_withholding_letters ENABLE ROW LEVEL SECURITY"
       execute "ALTER TABLE employee_withholding_letters FORCE ROW LEVEL SECURITY"
     end
+    install_evidence_triggers
+  end
+
+  def down
+    raise ActiveRecord::IrreversibleMigration, "Withholding letter evidence must be retained"
+  end
+
+  private
+
+  def install_evidence_triggers
     execute <<~SQL
+      CREATE OR REPLACE FUNCTION validate_w4_agency_election() RETURNS trigger
+      LANGUAGE plpgsql AS $$
+      DECLARE
+        letter employee_withholding_letters%ROWTYPE;
+      BEGIN
+        IF NEW.employee_withholding_letter_id IS NULL THEN RETURN NEW; END IF;
+        SELECT * INTO letter FROM employee_withholding_letters
+        WHERE id = NEW.employee_withholding_letter_id
+          AND company_id = NEW.company_id AND employee_id = NEW.employee_id;
+        IF FOUND AND (
+          letter.outcome <> 'election_appended' OR
+          (letter.letter_type = 'release') IS DISTINCT FROM (NEW.source = 'agency_release') OR
+          NEW.receipt_method IS DISTINCT FROM 'agency_letter' OR
+          NEW.received_on IS DISTINCT FROM letter.received_on OR NEW.effective_on IS DISTINCT FROM letter.effective_on
+        ) THEN
+          RAISE EXCEPTION 'Agency W-4 election does not match its letter' USING ERRCODE = '23514';
+        END IF;
+        RETURN NEW;
+      END;
+      $$;
+
+      CREATE TRIGGER w4_agency_election_matches_letter BEFORE INSERT ON employee_w4_elections
+        FOR EACH ROW
+        EXECUTE FUNCTION validate_w4_agency_election();
+
       CREATE TRIGGER employee_withholding_letters_append_only BEFORE UPDATE OR DELETE ON employee_withholding_letters
         FOR EACH ROW EXECUTE FUNCTION prevent_w4_evidence_mutation();
       CREATE TRIGGER employee_withholding_letters_no_truncate BEFORE TRUNCATE ON employee_withholding_letters
         FOR EACH STATEMENT EXECUTE FUNCTION prevent_w4_evidence_mutation();
     SQL
-  end
-
-  def down
-    raise ActiveRecord::IrreversibleMigration, "Withholding letter evidence must be retained"
   end
 end

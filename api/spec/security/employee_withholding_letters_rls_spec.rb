@@ -57,6 +57,15 @@ RSpec.describe "Withholding letter database protections", :rls do
         end
       end.to raise_error(ActiveRecord::InvalidForeignKey, /fk_w4_elections_withholding_letter/)
       expect do
+        EmployeeW4Election.transaction(requires_new: true) do
+          EmployeeW4Election.insert_all!([ EmployeeW4Election::DEFAULT_PROFILE_ATTRIBUTES.except(:w4_effective_on).merge(
+            company_id: company.id, employee_id: employee.id, source: "agency_lock_in", reason: "Synthetic wrong type",
+            employee_withholding_letter_id: letter.id, effective_on: letter.effective_on,
+            received_on: letter.received_on, receipt_method: "agency_letter"
+          ) ])
+        end
+      end.to raise_error(ActiveRecord::StatementInvalid, /does not match its letter/)
+      expect do
         EmployeeWithholdingLetter.transaction(requires_new: true) { connection.execute("TRUNCATE employee_withholding_letters CASCADE") }
       end.to raise_error(ActiveRecord::StatementInvalid, /append-only/)
       expect(employee.employee_withholding_letters.ids).to eq([ letter.id ])

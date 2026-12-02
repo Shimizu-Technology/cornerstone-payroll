@@ -18,6 +18,7 @@ import { Select } from '@/components/ui/select';
 import { Textarea } from '@/components/ui/textarea';
 import { withholdingLettersApi } from '@/services/w4-withholding-letters';
 import { Alert } from '@/components/ui/alert';
+import { useCompany } from '@/contexts/CompanyContext';
 import { employeesApi } from '@/services/api';
 import type { Employee, EmployeeTerminationInput } from '@/types';
 
@@ -59,15 +60,17 @@ export function EmployeeStatusTransitionDialog({ employee, mode, open, onOpenCha
     setError(null);
   }, [open, mode, setError, initialEffectiveDate]);
 
+  const { activeCompany } = useCompany();
+  const digitalW4 = employee.w4_digital_enabled || (activeCompany?.id === employee.company_id && activeCompany?.w4_digital_enabled);
   const [lockedOn, setLockedOn] = useState('');
   useEffect(() => {
-    if (!open || mode !== 'reactivate' || employee.status !== 'terminated' || !employee.w4_digital_enabled || !effectiveDate) return;
+    if (!open || mode !== 'reactivate' || employee.status !== 'terminated' || !digitalW4 || !effectiveDate) return;
     const controller = new AbortController();
     void withholdingLettersApi.rehireStatus(employee.company_id, employee.id, effectiveDate, controller.signal, false)
       .then(({ data }) => { if (!controller.signal.aborted) setLockedOn(data.locked ? effectiveDate : ''); })
       .catch(() => { if (!controller.signal.aborted) setLockedOn(''); });
     return () => controller.abort();
-  }, [open, mode, employee.status, employee.w4_digital_enabled, employee.company_id, employee.id, effectiveDate]);
+  }, [open, mode, employee.status, digitalW4, employee.company_id, employee.id, effectiveDate]);
 
   const [runCheck, setRunCheck] = useState<{ date: string; runs: NonNullable<Employee['open_pay_runs']> } | null>(null);
   const [runCheckError, setRunCheckError] = useState(false);

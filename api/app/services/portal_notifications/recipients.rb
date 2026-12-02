@@ -101,9 +101,7 @@ module PortalNotifications
           return true if event.event_type.start_with?("w4_lapsed", "w4_paper_")
 
           edition = W4FormEdition.for(event.metadata["exempt_year"])
-          return edition && !edition.exemption_expired_on?(PayrollBusinessClock.date_for(now)) &&
-            subject.w4_election_on(edition.exempt_renewal_deadline)&.exempt_tax_year == edition.year &&
-            !W4ExemptLapseService.pending_exempt_renewal?(employee: subject, exempt_year: edition.year, deadline: edition.exempt_renewal_deadline)
+          return edition && W4ExemptLapseService.renewal_needed?(subject, edition, as_of: PayrollBusinessClock.date_for(now))
         end
         if event.event_type.in?(%w[w4_submitted w4_review_due w4_applied w4_invalid w4_received w4_status_changed])
           return false unless subject.is_a?(EmployeeChangeRequest) && subject.w4? && subject.company_id == event.company_id &&
@@ -243,11 +241,11 @@ module PortalNotifications
 
       def employee_target(event)
         request = event.subject
-        if request.is_a?(Employee) && event.event_type.start_with?("w4_")
-          return w4_employee_target(request)
-        end
-        if request.is_a?(EmployeeChangeRequest) && request.w4?
-          return w4_employee_target(request.employee)
+        if event.event_type.start_with?("w4_")
+          if request.is_a?(EmployeeChangeRequest) && request.w4? && (!request.pending? || event.event_type == "w4_received")
+            return w4_employee_target(request.employee, link_id: request.requested_by_link_id, user_id: request.requested_by_id)
+          end
+          return w4_employee_target(request) if request.is_a?(Employee)
         end
         if request.is_a?(EmployeeW9ReviewRequest)
           return unless request.company_id == event.company_id && !request.pending? &&
@@ -267,15 +265,10 @@ module PortalNotifications
           }
         end
         return unless request.is_a?(EmployeeChangeRequest) && request.company_id == event.company_id &&
-          (request.profile_address? || request.w4?) &&
-          (!request.pending? || event.event_type == "w4_received") && Email.employee_portal_url(event.company).present?
+          request.profile_address? && !request.pending? && Email.employee_portal_url(event.company).present?
 
-        links = EmployeeAccountLink.portal_eligible.where(company_id: request.company_id, employee_id: request.employee_id)
-        link = if request.w4? && request.requested_by_link_id.nil?
-          links.find_by(status: "active")
-        else
-          links.find_by(id: request.requested_by_link_id, user_id: request.requested_by_id)
-        end
+        link = EmployeeAccountLink.portal_eligible.where(company_id: request.company_id, employee_id: request.employee_id)
+          .find_by(id: request.requested_by_link_id, user_id: request.requested_by_id)
         return unless link&.user&.payroll_access_allowed?
 
         employee = link.employee
@@ -284,11 +277,25 @@ module PortalNotifications
         Target.new(nil, employee.email)
       end
 
-      def w4_employee_target(employee)
-        return unless employee&.email_verified_at? && EmployeeLinks.email_format?(EmployeeLinks.normalized_email(employee.email)) &&
+      def w4_employee_target(employee, link_id: nil, user_id: nil)
+        email = EmployeeLinks.normalized_email(employee&.email)
+        return unless employee&.email_verified_at? && EmployeeLinks.email_format?(email) &&
           Email.employee_portal_url(employee.company).present?
 
-        Target.new(nil, EmployeeLinks.normalized_email(employee.email))
+        links = EmployeeAccountLink.where(company_id: employee.company_id, employee_id: employee.id)
+        if link_id
+          link = links.portal_eligible.find_by(id: link_id, user_id: user_id)
+          return unless link&.user&.payroll_access_allowed?
+        elsif links.exists?
+          link = links.portal_eligible.order(created_at: :desc, id: :desc).first
+          return unless link&.user&.payroll_access_allowed?
+        else
+          # Paper and assisted workers may have a verified mailbox and no
+          # account. A revoked or expired account must never use this fallback.
+          return unless employee.active?
+        end
+
+        Target.new(nil, email)
       end
 
       def staff_targets(event)

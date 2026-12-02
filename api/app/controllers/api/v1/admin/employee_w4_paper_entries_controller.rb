@@ -62,7 +62,7 @@ module Api
           end
 
           if election.is_a?(EmployeeChangeRequest)
-            return render json: { data: { id: election.id, kind: "w4_request", status: "rejected", reason: "lock_in_decrease" } },
+            return render json: { data: { id: election.id, kind: "w4_request", status: "rejected", reason: JSON.parse(election.review_notes).fetch("reason") } },
               status: :created
           end
 

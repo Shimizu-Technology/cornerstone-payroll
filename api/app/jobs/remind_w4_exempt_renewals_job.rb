@@ -30,7 +30,9 @@ class RemindW4ExemptRenewalsJob < ApplicationJob
             candidate_ids = EmployeeW4Election.where(company_id: company_id, withholding_exempt: true, exempt_tax_year: edition.year)
               .select(:employee_id)
             company.employees.active.where(id: candidate_ids).find_each do |employee|
-              PortalNotifications.w4_renewal!(employee, edition: edition, phase: phase)
+              if W4ExemptLapseService.renewal_needed?(employee, edition, as_of: date)
+                PortalNotifications.w4_renewal!(employee, edition: edition, phase: phase)
+              end
             end
           end
         end

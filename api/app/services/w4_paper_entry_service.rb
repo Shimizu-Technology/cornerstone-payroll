@@ -24,7 +24,7 @@ class W4PaperEntryService
   MAX_LOCATION_LENGTH = 180
   STRICT_DECIMAL_PATTERN = /\A(?:\d+(?:\.\d+)?|\.\d+)\z/
 
-  PreparedEntry = Data.define(:election_attrs, :original, :final_reason, :replayed_election)
+  PreparedEntry = Data.define(:election_attrs, :original, :final_reason, :replayed_election, :target_pay_date)
   TimingPlan = Data.define(:timing, :targets, :default_target, :conflict, :prospective_correction, :original, :successor)
 
   class Error < StandardError
@@ -499,7 +499,7 @@ class W4PaperEntryService
           election_attrs: replay_attrs,
           original: original,
           final_reason: correction_reason,
-          replayed_election: replayed
+          replayed_election: replayed, target_pay_date: nil
         )
       end
     end
@@ -531,18 +531,14 @@ class W4PaperEntryService
       nonresident_alien: nonresident_alien
     )
 
-    PreparedEntry.new(election_attrs: election_attrs, original: original, final_reason: final_reason, replayed_election: nil)
+    pay_date = plan.targets.find { |target| target.effective_on == effective_on }&.pay_date
+    PreparedEntry.new(election_attrs: election_attrs, original: original, final_reason: final_reason,
+      replayed_election: nil, target_pay_date: pay_date)
   rescue W4Timing::TimingError => error
     raise Error.new(error.message, field: :w4_effective_on)
   end
 
   def persist!(prepared)
-    begin
-      W4LockInGuard.check!(employee: employee, values: prepared.election_attrs, on: prepared.election_attrs.fetch(:received_on))
-      W4LockInGuard.check!(employee: employee, values: prepared.election_attrs, on: prepared.election_attrs.fetch(:w4_effective_on))
-    rescue W4LockInGuard::Decrease
-      return W4ReviewSubmission.invalid_paper!(employee: employee, actor: actor, values: prepared.election_attrs)
-    end
     return prepared.replayed_election if prepared.replayed_election
 
     replayed = find_exact_paper_replay(
@@ -551,6 +547,14 @@ class W4PaperEntryService
       original: prepared.original
     )
     return replayed if replayed
+
+    values = prepared.election_attrs
+    begin
+      W4LockInGuard.check!(employee: employee, values: values, on: values.fetch(:received_on))
+      W4LockInGuard.check_payroll!(employee: employee, values: values, on: prepared.target_pay_date || values.fetch(:w4_effective_on))
+    rescue W4LockInGuard::InvalidElection => error
+      return W4ReviewSubmission.invalid_paper!(employee: employee, actor: actor, values: values, reason: error.reason)
+    end
 
     election = EmployeeW4ElectionChangeService.new(
       employee: employee,
@@ -585,9 +589,7 @@ class W4PaperEntryService
     )
 
     W4HrTasks.complete!(employee, on: election.received_on)
-    timing = W4Timing.new(employee: employee, received_on: election.received_on, signed_on: election.w4_signed_on, first_w4: false)
-    pay_date = timing.runs.find { |run| run.pay_date >= election.effective_on }&.pay_date
-    PortalNotifications.w4_paper_applied!(employee, election, pay_date: pay_date)
+    PortalNotifications.w4_paper_applied!(employee, election, pay_date: prepared.target_pay_date)
     election
   rescue EmployeeW4ElectionChangeService::Error => error
     raise Error.new(error.message, field: :w4_effective_on)

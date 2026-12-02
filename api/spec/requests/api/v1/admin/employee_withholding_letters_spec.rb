@@ -133,6 +133,80 @@ RSpec.describe "Employee withholding letters", type: :request do
     expect(employee.employee_w4_elections.where(employee_change_request_id: request.id)).to be_empty
   end
 
+  it "keeps a higher W-4 furnished during the notice window when the lock-in takes effect" do
+    enable_w4_review!(company, actor)
+    record(begin_on: "2026-11-15")
+    higher = employee.employee_w4_elections.create!(company: company, source: "paper", reason: "Synthetic form",
+      effective_on: "2026-10-15", w4_signed_on: "2026-10-10", received_on: "2026-10-10",
+      filing_status: "single", additional_withholding: 100)
+    expect(employee.reload.w4_election_on(Date.new(2026, 11, 20))).to eq(higher)
+  end
+
+  it "preserves root order on the same date and excludes all predecessors of a corrected lock-in" do
+    enable_w4_review!(company, actor)
+    current = employee.employee_w4_elections.create!(company: company, source: "staff", reason: "Synthetic form",
+      effective_on: "2026-03-01", w4_signed_on: "2026-03-01", filing_status: "single", additional_withholding: 60)
+    initial = record(adjustments: { additional_withholding: "80.00" })
+    first_correction = record(corrects_letter_id: initial["id"], reference: "TEST-NEXT",
+      adjustments: { additional_withholding: "70.00" })
+    corrected = record(corrects_letter_id: first_correction["id"], reference: "TEST-LAST",
+      adjustments: { additional_withholding: "40.00" })
+    expect(corrected["outcome"]).to eq("current_w4_kept")
+    expect(employee.reload.w4_election_on(Date.new(2026, 11, 1))).to eq(current)
+    expect(EmployeeHrTask.where(task_key: W4HrTasks::COPY).pluck(:source_id)).to eq([ initial["id"] ])
+
+    release = record(letter_type: "release", reference: "TEST-SAME-DAY", begin_on: "2026-11-01")
+    record(corrects_letter_id: corrected["id"], reference: "TEST-ROOT-ORDER")
+    expect(employee.reload.w4_election_on(Date.new(2026, 11, 1)).employee_withholding_letter_id).to eq(release["id"])
+
+    post endpoint, params: { letter: attributes(letter_type: "release", corrects_letter_id: release["id"],
+      begin_on: "2026-10-15", reference: "TEST-TOO-SOON") }, headers: headers, as: :json
+    expect(response).to have_http_status(:unprocessable_content)
+  end
+
+  it "retains a system lapse after a valid post-release exempt W-4" do
+    enable_w4_review!(company, actor)
+    record
+    record(letter_type: "release", begin_on: "2026-11-10", reference: "TEST-RELEASE")
+    employee.employee_w4_elections.create!(company: company, source: "paper", reason: "Synthetic exempt form",
+      effective_on: "2026-11-15", w4_signed_on: "2026-11-12", received_on: "2026-11-12",
+      filing_status: "single", withholding_exempt: true, exempt_tax_year: 2026)
+    lapse = employee.employee_w4_elections.create!(company: company, source: "system_exempt_lapse",
+      reason: "Synthetic exempt lapse", filing_status: "single", effective_on: "2027-02-17")
+    expect(employee.reload.w4_election_on(Date.new(2027, 2, 20))).to eq(lapse)
+  end
+
+  it "expires a letter received during a separation longer than twelve months" do
+    enable_w4_review!(company, actor)
+    EmployeeStatusEvent.create!(company: company, employee: employee, event_type: "terminated",
+      previous_status: "active", resulting_status: "terminated", source: "operator", effective_date: "2025-10-01")
+    record
+    rehire = EmployeeStatusEvent.create!(company: company, employee: employee, event_type: "reactivated",
+      previous_status: "terminated", resulting_status: "active", source: "operator", effective_date: "2026-12-01")
+
+    expect(W4WithholdingLetterTimeline.new(employee.reload).active_on(rehire.effective_date)).to be_nil
+  end
+
+  it "keeps a staff paper form signed before release as invalid and preserves earlier paper retries" do
+    enable_w4_review!(company, actor)
+    entry = W4PaperEntryService.new(employee: employee, actor: actor, reason: "Synthetic entry", attributes: {})
+    values = paper_w4(received_on: "2026-11-20", filing_status: "single", additional_withholding: "70.00").merge(
+      w4_signed_on: Date.new(2026, 11, 20), received_on: Date.new(2026, 11, 20), w4_effective_on: Date.new(2026, 11, 20))
+    initial_paper = employee.employee_w4_elections.create!(company: company, source: "paper", reason: "Synthetic prior paper",
+      filing_status: "single", effective_on: "2026-11-05", w4_signed_on: "2026-11-05", received_on: "2026-11-05")
+    replay = W4PaperEntryService::PreparedEntry.new(election_attrs: values, original: nil, final_reason: nil,
+      replayed_election: initial_paper, target_pay_date: nil)
+    record
+    record(letter_type: "release", begin_on: "2026-12-01", reference: "TEST-RELEASE")
+    expect(entry.persist!(replay)).to eq(initial_paper)
+
+    prepared = replay.with(replayed_election: nil, target_pay_date: Date.new(2026, 12, 2))
+    result = entry.persist!(prepared)
+    expect(result).to be_rejected
+    expect(JSON.parse(result.review_notes)).to include("reason" => "lock_in_release_requires_new_form")
+    expect(employee.reload.w4_election_on(Date.new(2026, 12, 2)).source).to eq("agency_release")
+  end
+
   it "refuses an SSN-shaped reference and does not create a task" do
     enable_w4_review!(company, actor)
     post endpoint, params: { letter: attributes(reference: "900-70-0001") }, headers: headers, as: :json

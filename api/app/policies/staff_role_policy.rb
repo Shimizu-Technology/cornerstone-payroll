@@ -98,6 +98,7 @@ class StaffRolePolicy
     "api/v1/admin/time_tracking_source_health" => :payroll_operations,
     "api/v1/admin/employee_hours_evidence" => :payroll_operations,
     "api/v1/admin/employee_w4_summaries" => :payroll_operations,
+    "api/v1/admin/employee_withholding_letters" => :manage_client_configuration,
     "api/v1/admin/employee_w4_paper_entries" => :payroll_operations,
     "api/v1/admin/employee_signed_form_uploads" => :payroll_operations,
     "api/v1/admin/w4_exempt_renewals" => :payroll_operations,
@@ -149,6 +150,7 @@ class StaffRolePolicy
   }.freeze
 
   ACTION_CAPABILITIES = {
+    "api/v1/admin/employee_withholding_letters#rehire_status" => :manage_employee_status,
     "api/v1/admin/hr_offboarding_options#show" => :manage_client_configuration,
     "api/v1/admin/hr_offboarding_options#update" => :manage_client_configuration,
     "api/v1/admin/employee_hr_tasks#index" => :payroll_operations,

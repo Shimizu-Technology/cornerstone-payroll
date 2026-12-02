@@ -45,4 +45,20 @@ RSpec.describe "W-4 renewal and lapse notifications" do
       expect(email(event)).not_to include("900-70-0421", "Single", "$")
     end
   end
+  it "allows a verified accountless recipient and suppresses delivery after employee app access is revoked" do
+    enable_w4_review!(company, actor)
+    allow(PortalNotifications::Email).to receive(:employee_portal_url).and_return("https://form-renewal.example.test")
+    election = employee.employee_w4_elections.create!(company: company, source: "system_exempt_lapse",
+      reason: "Synthetic test lapse", filing_status: "single", effective_on: PayrollBusinessClock.today)
+    PortalNotifications.w4_lapsed!(employee, election)
+    event = PortalNotificationEvent.find_by!(subject: employee, event_type: "w4_lapsed")
+    delivery = event.deliveries.sole
+    expect(delivery.recipient_email).to eq(employee.email)
+
+    user = create(:user, company: company, organization: company.organization, role: :portal_employee)
+    link = EmployeeAccountLink.create!(company: company, employee: employee, user: user, status: "active")
+    expect(PortalNotifications::Recipients.revocation_reason(delivery)).to be_nil
+    link.update!(status: "revoked")
+    expect(PortalNotifications::Recipients.revocation_reason(delivery)).to eq("access_revoked")
+  end
 end

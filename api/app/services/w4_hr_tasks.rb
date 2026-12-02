@@ -32,9 +32,11 @@ module W4HrTasks
         next if employee.contractor?
 
         hire_date = type == "employee_created" ? employee.hire_date : source.effective_date
-        timing = W4Timing.new(employee: employee, received_on: hire_date, signed_on: hire_date, first_w4: true)
+        timing = W4Timing.new(employee: employee, received_on: hire_date, signed_on: hire_date, first_w4: true) if hire_date
         task = HrTaskWriter.seed!(employee: employee, task_key: COMPLETE, source_type: type, source_id: source.id,
-          module_switch_id: switch.id, due_on: timing.apply_by&.pay_date, due_basis: "Before first payday")
+          module_switch_id: switch.id, due_on: timing&.apply_by&.pay_date, due_basis: "Before first payday")
+        next task unless hire_date
+
         accepted = employee.employee_w4_elections.where(effective_on: hire_date.., source: EmployeeW4Election::SIGNED_FORM_SOURCES)
           .where.not(w4_signed_on: nil)
         if type == "status_event"
@@ -76,7 +78,7 @@ module W4HrTasks
     separation = span.previous_separation&.effective_date
     return if separation && on <= separation
 
-    HrTaskWriter.complete!(task: task, actor: nil, completed_on: [ on, span.start_on ].max)
+    HrTaskWriter.complete!(task: task, actor: nil, completed_on: [ on, span.start_on ].compact.max)
   end
 
   def portal_status(task)
@@ -92,7 +94,10 @@ module W4HrTasks
       next if item.employment_type == "contractor" || EmployeeDocumentReadiness.replays_original_w4?(item, pay_period)
       employee = item.employee
       task = current(employee)
-      next unless task && pay_period.pay_date >= HrEmploymentSpan.for_task(task).start_on
+      next unless task
+
+      start_on = HrEmploymentSpan.for_task(task).start_on
+      next if start_on && pay_period.pay_date < start_on
       next if EmployeeChangeRequest.w4.pending.exists?(company_id: task.company_id, employee_id: task.employee_id)
 
       election = employee.w4_election_on(pay_period.pay_date)

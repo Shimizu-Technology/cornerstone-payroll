@@ -1499,7 +1499,7 @@ export function EmployeeForm() {
       // Warnings owned by this form are cleared when it navigates away; an
       // info notice stays with the employee list.
       if (paperW4Rejected) {
-        notify({ tone: 'info', message: 'Paper W-4 kept as invalid. The tax agency’s withholding requirement still applies.' });
+        notify({ tone: 'info', message: 'Paper W-4 kept as invalid. Ask the employee for a new W-4.' });
       }
       compensationWarnings.forEach((message) => notify({ tone: 'info', message }));
       lifecycleWarnings.forEach((message) => notify({ tone: 'info', message: maskLifecycleNote(message) }));

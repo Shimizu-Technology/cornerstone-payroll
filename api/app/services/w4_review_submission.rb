@@ -11,20 +11,20 @@ class W4ReviewSubmission
     new(employee: employee, actor: actor).signed!(link, &create_signature)
   end
 
-  def self.invalid_paper!(employee:, actor:, values:)
-    new(employee: employee, actor: actor).record_invalid_paper!(values)
+  def self.invalid_paper!(employee:, actor:, values:, reason:)
+    new(employee: employee, actor: actor).record_invalid_paper!(values, reason:)
   end
 
-  def record_invalid_paper!(values)
+  def record_invalid_paper!(values, reason:)
     values = values.stringify_keys
     prior = EmployeeChangeRequest.w4.rejected.where(company_id: employee.company_id, employee_id: employee.id,
-      requested_by_id: actor.id).find_by(proposed_changes: values.as_json, review_notes: { reason: "lock_in_decrease" }.to_json)
+      requested_by_id: actor.id).find_by(proposed_changes: values.as_json, review_notes: { reason: reason }.to_json)
     return prior if prior
 
     identity_fields = EmployeeW4Signature::SIGNER_FIELDS - [ "middle_initial" ]
     request = EmployeeChangeRequest.create!(company_id: employee.company_id, employee: employee, requested_by: actor,
       request_kind: "w4", status: :rejected, reviewed_by: actor, reviewed_at: Time.current,
-      review_notes: { reason: "lock_in_decrease" }.to_json, proposed_changes: values,
+      review_notes: { reason: reason }.to_json, proposed_changes: values,
       original_values: {
         "election_id" => employee.w4_election_on(values.fetch("received_on").to_date)&.id,
         "election_history_through_id" => employee.employee_w4_elections.maximum(:id),
@@ -33,8 +33,8 @@ class W4ReviewSubmission
       })
     AuditLog.record!(user: actor, company_id: employee.company_id, action: "employee_w4#invalid",
       record_type: "EmployeeChangeRequest", record_id: request.id, event_category: "compliance",
-      metadata: { employee_id: employee.id, reason: "lock_in_decrease" })
-    PortalNotifications.w4_decided!(request, actor: actor, invalid_reason: "lock_in_decrease")
+      metadata: { employee_id: employee.id, reason: reason })
+    PortalNotifications.w4_decided!(request, actor: actor, invalid_reason: reason)
     request
   end
 
@@ -55,8 +55,8 @@ class W4ReviewSubmission
       values = W4PaperEntryService.new(employee: employee, attributes: attributes, actor: actor).prepare_for_review!
       begin
         W4LockInGuard.check!(employee: employee, values: values, on: values.fetch(:received_on).to_date)
-      rescue W4LockInGuard::Decrease
-        next record_invalid_paper!(values)
+      rescue W4LockInGuard::Decrease => error
+        next record_invalid_paper!(values, reason: error.reason)
       end
       if CompanyFeatures.for(company).client_managed_employee_lifecycle? &&
           !EmployeeProfileIdentity.own_record_for_client_managed?(employee, current_actor)
@@ -133,9 +133,9 @@ class W4ReviewSubmission
     timing = W4ReviewTiming.new(employee: employee, values: values)
     target = timing.selected_target!(effective_on: effective_on)
     begin
-      W4LockInGuard.check!(employee: employee, values: values, on: target.pay_date || target.effective_on)
-    rescue W4LockInGuard::Decrease
-      return record_invalid_paper!(values)
+      W4LockInGuard.check_payroll!(employee: employee, values: values, on: target.pay_date || target.effective_on)
+    rescue W4LockInGuard::InvalidElection => error
+      return record_invalid_paper!(values, reason: error.reason)
     end
     before = employee.w4_election_on(target.pay_date || target.effective_on)
     election = timing.append!(actor: actor, source: "client_direct", target: target)

@@ -1928,3 +1928,29 @@ CREATE TRIGGER employee_withholding_letters_append_only BEFORE UPDATE OR DELETE 
 DROP TRIGGER IF EXISTS employee_withholding_letters_no_truncate ON employee_withholding_letters;
 CREATE TRIGGER employee_withholding_letters_no_truncate BEFORE TRUNCATE ON employee_withholding_letters
   FOR EACH STATEMENT EXECUTE FUNCTION prevent_w4_evidence_mutation();
+
+CREATE OR REPLACE FUNCTION validate_w4_agency_election() RETURNS trigger
+LANGUAGE plpgsql AS $$
+DECLARE
+  letter employee_withholding_letters%ROWTYPE;
+BEGIN
+  IF NEW.employee_withholding_letter_id IS NULL THEN RETURN NEW; END IF;
+  SELECT * INTO letter FROM employee_withholding_letters
+  WHERE id = NEW.employee_withholding_letter_id
+    AND company_id = NEW.company_id AND employee_id = NEW.employee_id;
+  IF FOUND AND (
+    letter.outcome <> 'election_appended' OR
+    (letter.letter_type = 'release') IS DISTINCT FROM (NEW.source = 'agency_release') OR
+    NEW.receipt_method IS DISTINCT FROM 'agency_letter' OR
+    NEW.received_on IS DISTINCT FROM letter.received_on OR NEW.effective_on IS DISTINCT FROM letter.effective_on
+  ) THEN
+    RAISE EXCEPTION 'Agency W-4 election does not match its letter' USING ERRCODE = '23514';
+  END IF;
+  RETURN NEW;
+END;
+$$;
+
+DROP TRIGGER IF EXISTS w4_agency_election_matches_letter ON employee_w4_elections;
+CREATE TRIGGER w4_agency_election_matches_letter BEFORE INSERT ON employee_w4_elections
+  FOR EACH ROW
+  EXECUTE FUNCTION validate_w4_agency_election();

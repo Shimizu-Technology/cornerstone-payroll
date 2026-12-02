@@ -80,8 +80,7 @@ class W4ReviewDetails
       StaffRolePolicy.allowed?(actor, :manage_client_configuration, company: request.company)
   end
 
-  def lock_in_grid
-    date = review.received_on
+  def lock_in_grid(date = default_date)
     letter = W4WithholdingLetterTimeline.new(employee).active_on(date)
     return unless letter
 
@@ -92,7 +91,7 @@ class W4ReviewDetails
     identity = signature&.payload || request.original_values.fetch("paper_identity", {})
     data = request.proposed_changes
     list = []
-    list << "Locked by tax agency" if W4WithholdingLetterTimeline.new(employee).active_on(review.received_on)
+    list << "Locked by tax agency" if W4WithholdingLetterTimeline.new(employee).active_on(default_date)
     list << "Nonresident alien" if data["nonresident_alien"] == true
     list << "Exempt" if data["withholding_exempt"] == true
     list << "Multiple jobs or spouse works" if data["w4_step2_multiple_jobs"] == true
@@ -112,6 +111,7 @@ class W4ReviewDetails
       needs_confirmation: original&.id != current&.id,
       changes: comparison(date),
       withholding_preview: withholding_preview(target),
+      lock_in_grid: lock_in_grid(date),
       late: review.late_application?(target.effective_on)
     )
   end

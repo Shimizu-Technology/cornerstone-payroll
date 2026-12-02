@@ -2113,6 +2113,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_03_100100) do
     t.bigint "employee_change_request_id"
     t.bigint "corrects_election_id"
     t.bigint "employee_withholding_letter_id"
+    t.index [ "employee_withholding_letter_id" ], name: "idx_w4_elections_once_per_withholding_letter", unique: true, where: "(employee_withholding_letter_id IS NOT NULL)"
     t.index "employee_id, date_part('year'::text, effective_on)", name: "idx_employee_w4_elections_one_lapse_per_year", unique: true, where: "((source)::text = 'system_exempt_lapse'::text)"
     t.index [ "company_id", "effective_on" ], name: "idx_employee_w4_elections_company_effective"
     t.index [ "company_id", "employee_id", "corrects_election_id" ], name: "idx_employee_w4_elections_corrects_election", where: "(corrects_election_id IS NOT NULL)"
@@ -2342,6 +2343,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_03_100100) do
     t.index [ "company_id", "employee_id", "effective_on" ], name: "idx_withholding_letters_timeline"
     t.index [ "corrects_letter_id" ], name: "index_employee_withholding_letters_on_corrects_letter_id", unique: true
     t.index [ "id", "company_id", "employee_id" ], name: "idx_withholding_letters_same_worker", unique: true
+    t.index [ "id", "company_id", "employee_id", "letter_type" ], name: "idx_withholding_letters_same_kind", unique: true
     t.index [ "id", "company_id" ], name: "index_employee_withholding_letters_on_id_and_company_id", unique: true
     t.index [ "recorded_by_id" ], name: "index_employee_withholding_letters_on_recorded_by_id"
     t.check_constraint "(agency::text = ANY (ARRAY['irs'::character varying, 'drt'::character varying]::text[])) AND (letter_type::text = ANY (ARRAY['lock_in'::character varying, 'modification'::character varying, 'release'::character varying]::text[]))", name: "withholding_letter_kind"
@@ -6630,7 +6632,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_03_100100) do
   add_foreign_key "employee_wage_rates", "employees"
   add_foreign_key "employee_wage_rates", "employees", column: [ "employee_id", "company_id" ], primary_key: [ "id", "company_id" ], name: "fk_employee_wage_rates_company_parent"
   add_foreign_key "employee_withholding_letters", "companies", on_delete: :restrict
-  add_foreign_key "employee_withholding_letters", "employee_withholding_letters", column: [ "corrects_letter_id", "company_id", "employee_id" ], primary_key: [ "id", "company_id", "employee_id" ], name: "fk_withholding_letters_correction", on_delete: :restrict
+  add_foreign_key "employee_withholding_letters", "employee_withholding_letters", column: [ "corrects_letter_id", "company_id", "employee_id", "letter_type" ], primary_key: [ "id", "company_id", "employee_id", "letter_type" ], name: "fk_withholding_letters_correction", on_delete: :restrict
   add_foreign_key "employee_withholding_letters", "employees", column: [ "employee_id", "company_id" ], primary_key: [ "id", "company_id" ], name: "fk_withholding_letters_worker", on_delete: :restrict
   add_foreign_key "employee_withholding_letters", "users", column: "recorded_by_id", on_delete: :restrict
   add_foreign_key "employee_work_profiles", "companies"

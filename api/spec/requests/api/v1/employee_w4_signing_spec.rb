@@ -178,6 +178,23 @@ RSpec.describe "Employee W-4 signing", type: :request do
         expect(response).to have_http_status(:created), response.body
       end
 
+      it "resolves a valid signature that cannot be applied on the later lock-in payroll" do
+        ceremony
+        load Rails.root.join("db/seeds/tax_configs.rb")
+        create(:pay_period, company: company, start_date: "2026-06-13", end_date: "2026-06-22", pay_date: "2026-06-26")
+        record_test_lock_in!(begin_on: "2026-06-23")
+        form = prepare_form
+        submit_form(form, confirm(form))
+        expect(response).to have_http_status(:created), response.body
+        request = EmployeeChangeRequest.w4.pending.sole
+        target = request.w4_timing.default_target
+        expect(target.pay_date).to eq(Date.new(2026, 6, 26))
+        request.apply!(actor: admin, effective_on: target.effective_on, target_pay_date: target.pay_date.iso8601)
+        expect(request.reload).to be_rejected
+        expect(JSON.parse(request.review_notes)).to include("reason" => "lock_in_decrease")
+        expect(request.employee_w4_signature).to be_present
+      end
+
       it "refuses unenforced MFA even with a fresh verified second factor" do
         allow(MfaPolicy).to receive(:enabled?).and_return(false)
         post "/api/v1/employee/w4/sign", params: {}, headers: headers, as: :json

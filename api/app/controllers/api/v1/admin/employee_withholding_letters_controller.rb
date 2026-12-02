@@ -17,13 +17,18 @@ module Api
         def index
           timeline = W4WithholdingLetterTimeline.new(@employee)
           date = params[:on].present? ? Date.iso8601(params[:on]) : PayrollBusinessClock.today
-          if params[:status_only] == "true"
-            return render json: { data: { locked: timeline.active_on(date, prospective_rehire: true).present? } }
-          end
           letters = @employee.employee_withholding_letters.order(effective_on: :desc, id: :desc)
           render json: { data: { locked: timeline.active_on(date).present?, letters: letters.map { |letter| serialize_letter(letter) } } }
         rescue Date::Error
           render json: { error: "Enter a valid date" }, status: :unprocessable_entity
+        end
+
+        def rehire_status
+          date = Date.iso8601(params.require(:on))
+          locked = W4WithholdingLetterTimeline.new(@employee).active_on(date, prospective_rehire: true).present?
+          render json: { data: { locked: locked } }
+        rescue Date::Error
+          render json: { error: "Enter a valid date" }, status: :unprocessable_content
         end
 
         def create
@@ -45,7 +50,8 @@ module Api
         def load_employee!
           skip_default_audit_log!
           response.headers["Cache-Control"] = "private, no-store"
-          require_capability!(:manage_client_configuration)
+          capability = action_name == "rehire_status" ? :manage_employee_status : :manage_client_configuration
+          require_capability!(capability)
           return if performed?
 
           raise ModuleSwitch::Off unless ModuleSwitch.on?(current_company, W4LockInGuard::KEY)

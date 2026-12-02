@@ -21,15 +21,12 @@ class W4WithholdingLetterRecording
     if letter.corrects_letter_id && @employee.employee_withholding_letters.exists?(corrects_letter_id: letter.corrects_letter_id)
       raise Invalid, "This letter has already been corrected"
     end
-    if letter.letter_type != "lock_in" && !letter.corrects_letter_id &&
-        !W4WithholdingLetterTimeline.new(@employee).active_on(letter.effective_on)
-      raise Invalid, "Record the initial lock-in before recording a modification or release"
-    end
+    validate_timeline!(letter)
 
     compare_current_w4(letter) if letter.letter_type == "lock_in"
     letter.save!
     append_election!(letter) if letter.outcome == "election_appended"
-    W4HrTasks.seed_copy!(letter, activation, owner: @input[:copy_owner].presence)
+    W4HrTasks.seed_copy!(letter, activation, owner: @input[:copy_owner].presence) unless letter.corrects_letter_id
     AuditLog.record!(user: @actor, company_id: letter.company_id, action: "employee_w4#agency_letter_recorded",
       record_type: letter.class.name, record_id: letter.id, event_category: "compliance",
       metadata: { employee_id: letter.employee_id, letter_type: letter.letter_type, outcome: letter.outcome,
@@ -38,6 +35,26 @@ class W4WithholdingLetterRecording
   end
 
   private
+
+  def validate_timeline!(letter)
+    timeline = W4WithholdingLetterTimeline.new(@employee)
+    corrects = letter.corrects_letter
+    original_order = timeline.original_order(corrects) if corrects
+    if letter.letter_type != "lock_in" &&
+        !timeline.active_on(letter.effective_on, excluding_letter_id: corrects&.id, before_order: original_order)
+      raise Invalid, "The modification or release must follow the initial lock-in's begin date"
+    end
+    return unless corrects
+
+    rows = timeline.ordered_letters(excluding_letter_id: corrects.id) + [ [ letter, original_order ] ]
+    locked = false
+    rows.sort_by { |row, order| [ row.effective_on, order ] }.each do |row, _|
+      if row.letter_type != "lock_in" && !locked
+        raise Invalid, "This date would put a modification or release before its lock-in"
+      end
+      locked = !row.release?
+    end
+  end
 
   def build_letter
     kind = @input[:letter_type]
@@ -106,9 +123,10 @@ class W4WithholdingLetterRecording
 
   def next_pay_date(receipt)
     timing = W4Timing.new(employee: @employee, received_on: receipt, signed_on: receipt, first_w4: false)
-    # When a manual schedule has no known pay date, the first paycheck after
-    # receipt still uses the modification, regardless of when it is scheduled.
-    timing.runs.find { |run| run.pay_date > receipt }&.pay_date || receipt.next_day
+    # When a manual schedule has no known pay date, the first open paycheck
+    # after receipt still uses the modification, regardless of when it is scheduled.
+    first_open_on = [ receipt.next_day, timing.latest_closed_pay_date&.next_day ].compact.max
+    timing.runs.find { |run| !run.closed? && run.pay_date >= first_open_on }&.pay_date || first_open_on
   end
 
   def compare_current_w4(letter)

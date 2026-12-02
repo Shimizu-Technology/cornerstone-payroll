@@ -56,6 +56,7 @@ class EmployeeW4Election < ApplicationRecord
 
   validates :employee_w4_signature, presence: true, if: -> { source == "employee_esigned" }
   validate :w4_evidence_matches_employee
+  validate :agency_evidence_matches_election
 
   validates :effective_on, presence: true
   validates :filing_status, inclusion: { in: %w[single married married_separate head_of_household] }
@@ -124,6 +125,17 @@ class EmployeeW4Election < ApplicationRecord
   end
 
   private
+
+  def agency_evidence_matches_election
+    letter = employee_withholding_letter
+    return unless letter
+
+    matching_source = letter.release? ? "agency_release" : "agency_lock_in"
+    return if source == matching_source && letter.outcome == "election_appended" && receipt_method == "agency_letter" &&
+      received_on == letter.received_on && effective_on == letter.effective_on
+
+    errors.add(:employee_withholding_letter, "must match the agency election")
+  end
 
   def w4_evidence_matches_employee
     [ employee_change_request, employee_w4_signature, employee_withholding_letter ].compact.each do |record|

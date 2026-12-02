@@ -14,6 +14,7 @@ export interface W4ReviewTarget extends W4TimingTarget {
   changes: Change[];
   withholding_preview: { before: number; after: number; gross: number } | { unavailable: string };
   late: boolean;
+  lock_in_grid?: WithholdingGrid | null;
 }
 
 export interface W4ReviewRow {

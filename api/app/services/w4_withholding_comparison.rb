@@ -61,13 +61,29 @@ class W4WithholdingComparison
     else
       schedule = rules.fetch(values[:w4_step2_multiple_jobs] ? "step2_brackets" : "brackets")
       deduction = rules.fetch("standard_deduction").to_d
-      credit_points = []
+      credit_points = progressive_credit_point(schedule, values[:w4_dependent_credit].to_d)
     end
     adjustment = values[:w4_step4b_deductions].to_d - values[:w4_step4a_other_income].to_d
     adjustment += deduction unless values[:w4_step2_multiple_jobs]
     (schedule.map { |band| band.fetch("min_income").to_d } + credit_points).map do |annual|
       [ (annual + adjustment) / calculator.periods_per_year, 0.to_d ].max
     end
+  end
+
+  def progressive_credit_point(schedule, credit)
+    tax_at_start = 0.to_d
+    schedule.each do |band|
+      minimum = band.fetch("min_income").to_d
+      rate = band.fetch("rate").to_d
+      next unless rate.positive?
+
+      maximum = band["max_income"]&.to_d
+      point = minimum + (credit - tax_at_start) / rate
+      return [ point ] if point >= minimum && (!maximum || point <= maximum)
+
+      tax_at_start += (maximum - minimum) * rate if maximum
+    end
+    []
   end
 
   def withholding(calculator, values, wage)

@@ -8,7 +8,8 @@ class W4ReviewDecision
     "employee_says_false" => "The employee said this form was incorrect",
     "identity_doubt" => "The signer's identity could not be verified",
     "not_current_edition" => "The form edition was out of date",
-    "lock_in_decrease" => "The paper form would reduce agency-required withholding",
+    "lock_in_decrease" => "The form does not increase agency-required withholding",
+    "lock_in_release_requires_new_form" => "This form was signed or received before the agency release took effect",
     "other" => "The form could not be used"
   }.freeze
 
@@ -20,17 +21,10 @@ class W4ReviewDecision
     timing = request.w4_timing
     target = timing.selected_target!(effective_on: effective_on, target_pay_date: target_pay_date)
     date = target.pay_date || target.effective_on
-    governing_letter = W4WithholdingLetterTimeline.new(request.employee).governing_on(date)
-    if governing_letter&.release? &&
-        [ timing.received_on, timing.timing.signed_on ].min < governing_letter.effective_on
-      raise Conflict, "Ask the employee for a new W-4 signed and received on or after the release date."
-    end
     begin
-      W4LockInGuard.check!(employee: request.employee, values: request.proposed_changes, on: date)
-    rescue W4LockInGuard::Decrease => error
-      return reject!(actor: actor, reason: "lock_in_decrease", note: nil) unless request.employee_w4_signature_id
-
-      raise Conflict, error.message
+      W4LockInGuard.check_payroll!(employee: request.employee, values: request.proposed_changes, on: date)
+    rescue W4LockInGuard::InvalidElection => error
+      return reject!(actor: actor, reason: error.reason, note: nil)
     end
     current = request.employee.w4_election_on(date)
     expected = original_election_on(date)
@@ -80,7 +74,7 @@ class W4ReviewDecision
   attr_reader :request
 
   def validate_rejection!(reason, note)
-    unless INVALID_REASONS.key?(reason) && (reason != "lock_in_decrease" || request.employee_w4_signature_id.nil?)
+    unless INVALID_REASONS.key?(reason)
       raise W4PaperEntryService::Error.new("Choose an invalid W-4 reason", field: :reason)
     end
     if reason == "other" && note.blank?

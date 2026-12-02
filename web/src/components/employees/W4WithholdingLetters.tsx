@@ -139,11 +139,11 @@ export function W4WithholdingLetters({ companyId, employeeId }: { companyId: num
             <label className="grid gap-1 text-sm">Letter reference (omit SSN)
               <Input maxLength={60} value={draft.reference} onChange={event => set('reference', event.target.value)} />
             </label>
-            <label className="grid gap-1 text-sm">Who received the letter?
+            {!draft.corrects_letter_id && <label className="grid gap-1 text-sm">Who received the letter?
               <Select value={draft.copy_owner ?? ''} onChange={event => set('copy_owner', event.target.value as WithholdingLetterInput['copy_owner'])}>
                 <option value="">Use company’s HR owner</option><option value="client">Client</option><option value="cornerstone">Cornerstone</option>
               </Select>
-            </label>
+            </label>}
           </div>
           {draft.letter_type !== 'release' && (
             <>

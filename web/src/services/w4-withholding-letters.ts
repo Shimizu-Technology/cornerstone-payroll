@@ -35,8 +35,8 @@ export const withholdingLettersApi = {
   get: (companyId: number, employeeId: number, signal: AbortSignal, on?: string) =>
     api.get<{ data: { locked: boolean; letters: WithholdingLetter[] } }>(path(employeeId), { on }, { companyId, signal }),
   rehireStatus: (companyId: number, employeeId: number, date: string, signal: AbortSignal, client: boolean) =>
-    api.get<{ data: { locked: boolean } }>(client ? `/client/employees/${employeeId}/withholding_status` : path(employeeId),
-      { on: date, status_only: 'true' }, { companyId, signal }),
+    api.get<{ data: { locked: boolean } }>(client ? `/client/employees/${employeeId}/withholding_status` : `${path(employeeId)}/rehire_status`,
+      { on: date }, { companyId, signal }),
   create: (companyId: number, employeeId: number, letter: WithholdingLetterInput) =>
     api.post<{ data: WithholdingLetter }>(path(employeeId), { letter }, { companyId }),
 };
