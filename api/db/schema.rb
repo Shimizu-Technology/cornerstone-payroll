@@ -2061,6 +2061,30 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_02_180300) do
     t.check_constraint "superseded_by_id IS NULL OR superseded_by_id <> id", name: "employee_verification_items_not_self_superseded_check"
   end
 
+  create_table "employee_w4_drafts", force: :cascade do |t|
+    t.bigint "company_id", null: false
+    t.bigint "employee_id", null: false
+    t.bigint "employee_account_link_id", null: false
+    t.bigint "user_id", null: false
+    t.integer "form_year", null: false
+    t.jsonb "entries", default: {}, null: false
+    t.string "ssn_last4"
+    t.string "ssn_fingerprint"
+    t.integer "ssn_fingerprint_key_version"
+    t.datetime "ssn_checked_at"
+    t.jsonb "visited_steps", default: {}, null: false
+    t.string "confirmation_session_sha256"
+    t.datetime "expires_at", null: false
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index [ "company_id", "employee_id" ], name: "index_employee_w4_drafts_on_company_id_and_employee_id"
+    t.index [ "employee_account_link_id" ], name: "index_employee_w4_drafts_on_employee_account_link_id", unique: true
+    t.index [ "expires_at" ], name: "index_employee_w4_drafts_on_expires_at"
+    t.index [ "id", "company_id" ], name: "index_employee_w4_drafts_on_id_and_company_id", unique: true
+    t.index [ "user_id" ], name: "index_employee_w4_drafts_on_user_id"
+    t.check_constraint "jsonb_typeof(entries) = 'object'::text AND jsonb_typeof(visited_steps) = 'object'::text AND NOT entries ?| ARRAY['ssn'::text, 'ssn_encrypted'::text, 'ssn_last4'::text, 'ssn_fingerprint'::text, 'ssn_fingerprint_key_version'::text, 'tin'::text, 'tin_encrypted'::text] AND (num_nonnulls(ssn_last4, ssn_fingerprint, ssn_fingerprint_key_version, ssn_checked_at) = 0 OR num_nonnulls(ssn_last4, ssn_fingerprint, ssn_fingerprint_key_version, ssn_checked_at) = 4 AND ssn_last4::text ~ '^[0-9]{4}$'::text AND ssn_fingerprint::text ~ '^[0-9a-f]{64}$'::text AND ssn_fingerprint_key_version > 0) AND (confirmation_session_sha256 IS NULL OR confirmation_session_sha256::text ~ '^[0-9a-f]{64}$'::text)", name: "w4_draft_masked_entries_check"
+  end
+
   create_table "employee_w4_elections", force: :cascade do |t|
     t.decimal "additional_withholding", precision: 10, scale: 2, default: "0.0", null: false
     t.integer "allowances", default: 0, null: false
@@ -6540,6 +6564,8 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_02_180300) do
   add_foreign_key "employee_verification_items", "users", column: "returned_by_id", on_delete: :nullify
   add_foreign_key "employee_verification_items", "users", column: "source_actor_id", on_delete: :nullify
   add_foreign_key "employee_verification_items", "users", column: "verified_by_id", on_delete: :nullify
+  add_foreign_key "employee_w4_drafts", "employee_account_links", column: [ "employee_account_link_id", "employee_id", "company_id" ], primary_key: [ "id", "employee_id", "company_id" ], name: "fk_w4_drafts_employee_link", on_delete: :cascade
+  add_foreign_key "employee_w4_drafts", "users", name: "fk_w4_drafts_user", on_delete: :cascade
   add_foreign_key "employee_w4_elections", "companies", on_delete: :restrict
   add_foreign_key "employee_w4_elections", "employee_change_requests", column: [ "employee_change_request_id", "company_id", "employee_id" ], primary_key: [ "id", "company_id", "employee_id" ], name: "fk_w4_elections_request", on_delete: :restrict
   add_foreign_key "employee_w4_elections", "employee_w4_elections", column: [ "corrects_election_id", "company_id", "employee_id" ], primary_key: [ "id", "company_id", "employee_id" ], name: "fk_employee_w4_elections_corrects_same_worker", on_delete: :restrict

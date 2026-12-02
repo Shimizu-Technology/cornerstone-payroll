@@ -61,6 +61,15 @@ RSpec.describe "Digital W-9 RLS and append-only protections", :rls do
       expect(EmployeeTaxIdHistory.where(w9_tin_key: sub_a.w9_tin_key)).to be_empty
       expect(W9EvidenceCopy.new(review_request: rev_a, actor: admin_a).agency!).to start_with("%PDF")
       expect(EmployeeTaxIdHistory.where(w9_tin_key: sub_a.w9_tin_key)).to be_empty
+
+      updated_tin = W9PayloadBuilder.new(synthetic_w9_entries("tin" => W9SpecHelpers::SYNTHETIC_SSN_NEW)).call!
+      captured_key = EmployeeTaxIdHistory.capture_w9_version!(a, updated_tin)
+      expect(captured_key).to be_present
+      expect(EmployeeTaxIdHistory.where(w9_tin_key: captured_key)).to be_empty
+
+      W9ReviewDecision.new(review_request: rev_a, actor: admin_a).apply!(name: { first_name: "Jordan", last_name: "Synthetic" })
+      expect(a.reload.w9_on_file?).to be(true)
+      expect(EmployeeTaxIdHistory.where(w9_tin_key: sub_a.w9_tin_key)).to be_empty
     end
   end
 

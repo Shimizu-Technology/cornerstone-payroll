@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactElement, type ReactNode } from 'react';
-import { chooseLink, createEmployeeApi, problemFor, usableLinks, type EmployeeLink } from './api';
+import { chooseLink, createEmployeeApi, EmployeeApiError, problemFor, usableLinks, type EmployeeLink } from './api';
 import { API_BASE_URL, TENANT_SLUG, today } from './config';
 import { EmployeeSessionContext, useEmployeeAuth, type EmployeeSessionState, type EmployeeSessionValue } from './contexts';
 import { useSignOut } from './hooks';
@@ -31,6 +31,8 @@ export function EmployeeSessionProvider({ viewOnly = false, support, initialLink
   const [attempt, setAttempt] = useState(0);
   const [chosenId, setChosenId] = useState<string | null>(initialLinkId);
   const opened = useRef(false);
+  const [switchFailure, setSwitchFailure] = useState(false);
+  const switching = useRef<AbortController | null>(null);
   const [memory, setMemory] = useState(() => new Map<string, unknown>());
 
   useEffect(() => {
@@ -118,23 +120,54 @@ export function EmployeeSessionProvider({ viewOnly = false, support, initialLink
     setState({ status: 'problem', problem: problemFor(error, { opened: opened.current }) });
   }, []);
 
+  useEffect(() => () => {
+    const pending = switching.current;
+    switching.current = null;
+    pending?.abort();
+  }, [api]);
+
   const chooseLinkId = useCallback((linkId: string | null): void => {
-    // Another employer's pay never shows from this one's memory, and analytics
-    // starts a fresh anonymous device session on employer switch.
-    setMemory(new Map());
-    resetAnalytics();
-    opened.current = false;
-    setChosenId(linkId);
-    setAttempt((n) => n + 1);
-  }, []);
+    if (switching.current || (state.status === 'ready' && linkId === state.link.id)) return;
+    const move = (): void => {
+      // This employer's data stays scoped to this session and its analytics instance.
+      setMemory(new Map());
+      resetAnalytics();
+      opened.current = false;
+      setChosenId(linkId);
+      setAttempt((n) => n + 1);
+    };
+
+    setSwitchFailure(false);
+    if (state.status !== 'ready' || !state.info.features.w4Drafts || viewOnly || support) {
+      move();
+      return;
+    }
+    const controller = new AbortController();
+    switching.current = controller;
+    const timer = window.setTimeout(() => controller.abort(), SESSION_LOAD_TIMEOUT_MS);
+    // Token acquisition can hang independently of the cancellable DELETE.
+    const cancelled = new Promise<never>((_, reject) => {
+      controller.signal.addEventListener('abort', () => reject(new SessionLoadTimeout()), { once: true });
+    });
+    void Promise.race([api.discardW4Draft(state.link.id, controller.signal), cancelled]).then(() => {
+      if (switching.current === controller) move();
+    }, (error: unknown) => {
+      if (switching.current !== controller) return;
+      if (error instanceof EmployeeApiError && ['not_found', 'resource_not_found'].includes(error.kind)) move();
+      else setSwitchFailure(true);
+    }).finally(() => {
+      window.clearTimeout(timer);
+      if (switching.current === controller) switching.current = null;
+    });
+  }, [api, state, support, viewOnly]);
 
   // Tracked apart, so a view-only look at a former employee shows exactly what that employee sees.
   const isFormer = state.status === 'ready' && (state.link.status === 'former' || state.info.status === 'former');
   const isViewOnly = viewOnly || Boolean(support);
 
   const value = useMemo<EmployeeSessionValue>(
-    () => ({ state, api, retry, reportError, chooseLink: chooseLinkId, isFormer, isViewOnly, readOnly: isFormer || isViewOnly, memory }),
-    [state, api, retry, reportError, chooseLinkId, isFormer, isViewOnly, memory],
+    () => ({ state, api, retry, reportError, chooseLink: chooseLinkId, switchFailure, isFormer, isViewOnly, readOnly: isFormer || isViewOnly, memory }),
+    [state, api, retry, reportError, chooseLinkId, switchFailure, isFormer, isViewOnly, memory],
   );
   return <EmployeeSessionContext.Provider value={value}>{children}</EmployeeSessionContext.Provider>;
 }

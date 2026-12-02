@@ -67,9 +67,10 @@ class W4ReviewTiming
     effective_on = target.effective_on
     reason = "Apply received Form W-4"
     reason += " after a committed payroll paid on or after the review deadline" if late_application?(effective_on)
+    election_values = values.fetch(:receipt_method, nil) == "employee_esign" ? electronic_election_values : values
     election = EmployeeW4ElectionChangeService.new(
       employee: employee, actor: actor, source: source, reason: reason, election_received: true, force_append: true,
-      attributes: values.merge(w4_effective_on: effective_on, employee_change_request_id: request&.id,
+      attributes: election_values.merge(w4_effective_on: effective_on, employee_change_request_id: request&.id,
         employee_w4_signature_id: request&.employee_w4_signature_id)
     ).call!
     AuditLog.record!(user: actor, company_id: employee.company_id, action: "employee_w4#applied",
@@ -109,6 +110,12 @@ class W4ReviewTiming
   private
 
   attr_reader :employee, :values, :request
+
+  def electronic_election_values
+    defaults = EmployeeW4Election::DEFAULT_PROFILE_ATTRIBUTES.slice(:filing_status, :additional_withholding,
+      :w4_dependent_credit, :w4_step2_multiple_jobs, :w4_step4a_other_income, :w4_step4b_deductions)
+    defaults.merge(values.compact).merge(values.except(*defaults.keys))
+  end
 
   def closed_run_deadline
     timing.first_w4? ? [ due_on, employee.hire_date ].compact.max : due_on

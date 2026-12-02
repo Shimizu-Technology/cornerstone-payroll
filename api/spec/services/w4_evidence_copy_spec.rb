@@ -51,6 +51,19 @@ RSpec.describe W4EvidenceCopy do
     expect(signature.payload).not_to have_key("ssn")
   end
 
+  it "prints the NRA notation only when the signer is a nonresident alien" do
+    signature = submission.employee_w4_signature
+    render = ->(nra) do
+      entries = signature.payload.merge("nonresident_alien" => nra, "nra_notation" => true)
+      pdf = W4OfficialPdf.new(form_year: 2026, entries: entries, signed_on: signature.received_on,
+        typed_name: signature.typed_name).generate
+      read_form(pdf).pages.first.text
+    end
+
+    expect(render.call(false)).not_to include("Nonresident Alien")
+    expect(render.call(true)).to include("Nonresident Alien")
+  end
+
   it "appends only the prior matching SSN on replacement, reproduces it for an admin, and logs no tax ID" do
     request = submission
     expect { employee.update!(ssn_encrypted: "900421111") }.not_to change(EmployeeTaxIdHistory, :count)

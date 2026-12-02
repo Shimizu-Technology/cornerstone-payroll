@@ -148,6 +148,7 @@ interface EmployeeShellProps {
 export function EmployeeShell({ viewAs, showNav = true, children }: EmployeeShellProps): ReactElement {
   const brand = useBrand();
   const online = useOnline();
+  const { switchFailure } = useEmployeeSession();
   const signOut = useSignOut();
   return (
     <div className="emp-shell" data-banner={viewAs ? 'true' : undefined} data-nav={showNav ? undefined : 'hidden'}>
@@ -177,6 +178,7 @@ export function EmployeeShell({ viewAs, showNav = true, children }: EmployeeShel
           You're offline
         </div>
       )}
+      {switchFailure && <div className="emp-offline-bar" role="alert">We couldn’t clear this employer’s W-4 draft. Try switching employers again.</div>}
       <main id="emp-main" className="emp-main">
         <div className="emp-container">{children}</div>
       </main>

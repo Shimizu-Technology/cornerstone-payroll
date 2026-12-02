@@ -39,3 +39,7 @@ affects the obligation. Pending counsel review, staff should mail the paper
 form and its availability notice within 30 calendar days of the
 undeliverable event. The app keeps the employee's consent and records mailing
 through the Year-end checklist. See [26 CFR 31.6051-1(j)(5)(ii)](https://www.govinfo.gov/content/pkg/CFR-2025-title26-vol17/pdf/CFR-2025-title26-vol17-sec31-6051-1.pdf).
+
+## 12a. Self-service Form W-4 signing text
+
+Review the draft version `self-service-2026-12-draft`. It presents the IRS Step 5 jurat, a notice that selecting **Sign W-4** makes that declaration, and the option to furnish a paper Form W-4. It is available to the demo company for testing. Record counsel's approval as a new version before real-client activation. See the [digital W-4 plan, §2.1 and §12.1](../plans/DIGITAL_W4_PLAN_2026-12.md).

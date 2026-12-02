@@ -29,9 +29,9 @@ class W4FormEdition
     ein: [ 469, 35.968, 576, 47.969 ]
   }.transform_values(&:freeze).freeze
 
-  Edition = Data.define(:year, :available_on, :exempt_renewal_deadline, :step3_child_amount, :page_count, :source_url, :template_sha256, :field_map, :jurat) do
+  Edition = Data.define(:year, :available_on, :exempt_renewal_deadline, :step3_child_amount, :page_count, :source_url, :template_sha256, :field_map, :jurat, :employee_text) do
     def initialize(year:, available_on:, exempt_renewal_deadline:, step3_child_amount:, page_count:, source_url:,
-                   template_sha256: nil, field_map: nil, jurat: nil)
+                   template_sha256: nil, field_map: nil, jurat: nil, employee_text: nil)
       super
     end
 
@@ -58,6 +58,7 @@ class W4FormEdition
       source_url: "https://www.irs.gov/pub/irs-pdf/fw4.pdf",
       template_sha256: "92444d8856ce55d9e25dca8b6d1420634fc68b11e1ab1f760916ea29ddd312b2",
       field_map: FIELDS_2026,
+      employee_text: JSON.parse(File.read(Rails.root.join("lib/assets/irs_form_w4_2026_text.json")), freeze: true),
       jurat: "Under penalties of perjury, I declare that this certificate, to the best of my knowledge and belief, is true, correct, and complete."
     )
     # TODO: Register the 2027 Form W-4 edition only after the IRS publishes the

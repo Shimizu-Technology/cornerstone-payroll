@@ -108,6 +108,13 @@ Rails.application.routes.draw do
         resources :tax_forms, only: [ :index, :show ], format: false do
           get :pdf, on: :member
         end
+        get :w4, to: "w4#show", format: false
+        get "w4/draft", to: "w4#draft", format: false
+        patch "w4/draft", to: "w4#save_step", format: false
+        delete "w4/draft", to: "w4#discard", format: false
+        post "w4/confirm", to: "w4#confirm", format: false
+        post "w4/sign", to: "w4#sign", format: false
+        get "w4/:id/pdf", to: "w4#pdf", format: false
         resources :w4_uploads, only: [ :index ], format: false do
           get :download, on: :member
         end

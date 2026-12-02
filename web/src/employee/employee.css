@@ -1707,3 +1707,20 @@ select.emp-input {
 .emp-auth-wide {
   max-width: 56rem;
 }
+
+.w4-reference {
+  border: 1px solid var(--line, #d4d4d4);
+  border-radius: 0.75rem;
+  padding: 0.75rem;
+  overflow-wrap: anywhere;
+}
+
+.w4-reference > summary {
+  cursor: pointer;
+  font-weight: 600;
+  padding-block: 0.375rem;
+}
+
+.w4-reference[open] > :not(summary) {
+  margin-block-start: 0.75rem;
+}

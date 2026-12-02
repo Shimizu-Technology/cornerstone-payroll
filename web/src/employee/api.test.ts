@@ -25,6 +25,32 @@ describe('employee API client', () => {
     expect(init?.credentials).toBe('omit');
   });
 
+  it('keeps the W-4 SSN in the identity body and asks for a fresh token for signing', async () => {
+    const getToken = vi.fn().mockResolvedValue('w4-token');
+    const fetchImpl = vi.fn<typeof fetch>().mockImplementation(async () => jsonResponse({ id: '190' }));
+    const api = createEmployeeApi({ baseUrl: 'https://api.example.test/api/v1', getToken, fetchImpl, isOnline: () => true });
+    await api.saveW4Step('42', { ssn: '900431010', year: 2026, step: 'identity', w4_entries: { first_name: 'Tala' } });
+    expect(fetchImpl.mock.calls[0][0]).toBe('https://api.example.test/api/v1/employee/w4/draft');
+    expect(fetchImpl.mock.calls[0][1]?.body).toContain('900431010');
+    await api.signW4('42', { draft_id: '190', payload_sha256: 'digest', w4_entries: { first_name: 'Tala' },
+      ceremony_version_id: '26', ceremony_digest: 'ceremony-digest', typed_name: 'Tala Reyes' });
+    expect(fetchImpl.mock.calls[1][1]?.body).not.toContain('900431010');
+    expect(fetchImpl.mock.calls[1][1]?.cache).toBe('no-store');
+    expect(getToken).toHaveBeenLastCalledWith({ fresh: true });
+  });
+
+  it('returns W-4 validation errors to the active form and keeps a closed module scoped', async () => {
+    const fetchImpl = vi.fn<typeof fetch>()
+      .mockResolvedValueOnce(jsonResponse({ code: 'w4_ssn_mismatch', error: 'Check your Social Security number.' }, 422))
+      .mockResolvedValueOnce(jsonResponse({ code: 'module_switched_off' }, 404))
+      .mockResolvedValueOnce(jsonResponse({ status: 'active' }));
+    const api = client(fetchImpl);
+    await expect(api.saveW4Step('42', { year: 2026, step: 'identity', w4_entries: {} }))
+      .rejects.toMatchObject({ code: 'w4_ssn_mismatch', message: 'Check your Social Security number.' });
+    await expect(api.w4History('42', new AbortController().signal)).rejects.toMatchObject({ kind: 'resource_not_found' });
+    expect(fetchImpl.mock.calls[2][0]).toBe('https://api.example.test/api/v1/employee/context');
+  });
+
   it('reads links without a link header', async () => {
     const fetchImpl = vi.fn<typeof fetch>(async () => jsonResponse({
       links: [{ id: 7, company_name: "MoSa's", subdomain_slug: 'mosas', status: 'active', former_access_until: null, latest_pay_date: '2026-11-20' }],

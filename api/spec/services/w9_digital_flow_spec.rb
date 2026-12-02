@@ -451,6 +451,23 @@ RSpec.describe "Digital W-9 services and 1099-NEC handoff" do
     end
   end
 
+  it "preserves a committed W-9 PDF if a cleanup intent exists for its key" do
+    cleanup = TenantScope.with_company(company.id) do
+      enable_w9_digital!(company, admin)
+      signed = sign_via_invite!(synthetic_w9_entries)
+      PortalUploadCleanup.create!(company_id: company.id, file_key: signed.submission.pdf_storage_key)
+    end
+    storage = instance_double(R2StorageService)
+    allow(R2StorageService).to receive(:new).and_return(storage)
+    expect(storage).not_to receive(:delete)
+
+    PortalUploadCleanupJob.perform_now(cleanup.id)
+
+    TenantScope.with_company(company.id) do
+      expect(cleanup.reload.completed_at).to be_present
+    end
+  end
+
   it "rolls back the paper scan and deletes its object when review creation fails, then accepts a retry" do
     TenantScope.with_company(company.id) do
       enable_w9_digital!(company, admin)

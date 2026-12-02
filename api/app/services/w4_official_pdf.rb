@@ -55,6 +55,9 @@ class W4OfficialPdf < OfficialPdfOverlay
     draw_text_box(pdf, fields.fetch(:locality), locality)
     draw_text_box(pdf, fields.fetch(:ssn), formatted_ssn)
     draw_steps(pdf, fields)
+    if entries["nonresident_alien"] == true && entries["nra_notation"] == true
+      draw_text_box(pdf, [ 420, 158, 576, 171 ], "Nonresident Alien", align: :right)
+    end
     draw_text_box(pdf, fields.fetch(:signature), typed_name)
     draw_text_box(pdf, fields.fetch(:signed_on), date_string(signed_on))
     draw_copy_label(pdf)
@@ -90,7 +93,7 @@ class W4OfficialPdf < OfficialPdfOverlay
       "Paper transcription - see the signed original"
     end
     draw_text_box(pdf, [ 36, 760, 576, 773 ], label, align: :right)
-    draw_text_box(pdf, [ 36, 18, 576, 31 ], "Nonresident alien", align: :right) if entries["nonresident_alien"] == true
+    draw_text_box(pdf, [ 36, 18, 576, 31 ], "Nonresident alien", align: :right) if entries["nonresident_alien"] == true && !entries.key?("nra_notation")
   end
 
   def agency_signing_record

@@ -1877,6 +1877,25 @@ DROP TRIGGER IF EXISTS employee_tax_id_history_no_truncate ON employee_tax_id_hi
 CREATE TRIGGER employee_tax_id_history_no_truncate BEFORE TRUNCATE ON employee_tax_id_history
   FOR EACH STATEMENT EXECUTE FUNCTION prevent_w4_evidence_mutation();
 
+-- 20261202170000_create_employee_w4_drafts.rb
+-- A W-4 draft is editable, but survives neither link closure nor reassignment.
+CREATE OR REPLACE FUNCTION discard_ended_employee_w4_draft() RETURNS trigger
+LANGUAGE plpgsql AS $$
+BEGIN
+  IF OLD.status = 'active' AND (NEW.status <> 'active' OR OLD.user_id IS DISTINCT FROM NEW.user_id) THEN
+    DELETE FROM employee_w4_drafts
+    WHERE employee_account_link_id = OLD.id AND company_id = OLD.company_id;
+  END IF;
+  RETURN NEW;
+END;
+$$;
+
+DROP TRIGGER IF EXISTS employee_account_links_discard_w4_draft ON employee_account_links;
+CREATE TRIGGER employee_account_links_discard_w4_draft
+  AFTER UPDATE OF status, user_id ON employee_account_links
+  FOR EACH ROW
+  EXECUTE FUNCTION discard_ended_employee_w4_draft();
+
 -- 20261202180100_create_digital_w9_tables.rb
 CREATE OR REPLACE FUNCTION prevent_w9_evidence_mutation() RETURNS trigger
 LANGUAGE plpgsql AS $$
