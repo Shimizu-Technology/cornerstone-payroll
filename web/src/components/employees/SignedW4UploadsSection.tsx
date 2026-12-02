@@ -17,13 +17,10 @@ import {
 } from '@/services/signed-form-uploads';
 import type { W4SummaryAudience, W4SummaryElection } from '@/services/w4-summary';
 
-const PAPER_ELIGIBLE_W4_SOURCES = new Set([
-  'paper',
-  'staff',
-  'client_approved',
-  'client_direct',
-  'employee_creation',
-]);
+// Paper W-4s recorded before paper entry existed kept the source they were entered with.
+const LEGACY_PAPER_W4_SOURCES = new Set(['staff', 'client_approved', 'client_direct', 'employee_creation']);
+const PAPER_ELIGIBLE_W4_SOURCES = new Set(['paper', ...LEGACY_PAPER_W4_SOURCES]);
+const LEGACY_ELECTION_NOTE = 'recorded before paper entry';
 
 interface SignedW4UploadsSectionProps {
   companyId: number;
@@ -70,6 +67,9 @@ export function SignedW4UploadsSection({
   const [downloadError, setDownloadError] = useState<string | null>(null);
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const selectedElectionIsLegacy = paperElections.some(
+    (election) => String(election.id) === selectedElectionId && LEGACY_PAPER_W4_SOURCES.has(election.source),
+  );
 
   useEffect(() => {
     if (paperElections.length === 0) {
@@ -120,9 +120,7 @@ export function SignedW4UploadsSection({
     setSelectedElectionId(nextElectionId);
     setReplacesUpload(null);
     const chosen = paperElections.find((election) => String(election.id) === nextElectionId);
-    if (chosen?.received_on) {
-      setReceivedOn(chosen.received_on);
-    }
+    setReceivedOn(chosen?.received_on || guamToday);
   };
 
   const handleStartReplacement = (upload: SignedFormUpload) => {
@@ -161,7 +159,7 @@ export function SignedW4UploadsSection({
 
     const electionId = Number(selectedElectionId);
     if (!Number.isFinite(electionId) || electionId <= 0) {
-      setUploadError('Select the paper W-4 election this signed scan supports.');
+      setUploadError('Select the W-4 election this signed scan supports.');
       return;
     }
 
@@ -331,6 +329,9 @@ export function SignedW4UploadsSection({
                       {upload.replaces_upload_id && (
                         <Badge variant="outline">Clearer replacement</Badge>
                       )}
+                      {upload.linked_to_legacy_source && (
+                        <Badge variant="outline">Recorded before paper entry</Badge>
+                      )}
                     </div>
                     <p className="text-xs text-neutral-600 [overflow-wrap:anywhere]">
                       Received {formatDate(upload.received_on)}
@@ -437,13 +438,15 @@ export function SignedW4UploadsSection({
               <fieldset disabled={uploading} className="space-y-3">
                 <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                   <Select
-                    label="Linked paper W-4 election"
+                    label="Linked W-4 election"
                     value={selectedElectionId}
                     disabled={Boolean(replacesUpload)}
                     onChange={(event) => handleElectionChange(event.target.value)}
                     options={paperElections.map((election) => ({
                       value: String(election.id),
-                      label: `Effective ${formatDate(election.effective_on)} · ${election.source_label} (Form ${election.w4_form_version})`,
+                      label: `Effective ${formatDate(election.effective_on)} · ${election.source_label}${
+                        LEGACY_PAPER_W4_SOURCES.has(election.source) ? ` · ${LEGACY_ELECTION_NOTE}` : ''
+                      } (Form ${election.w4_form_version})`,
                     }))}
                   />
                   <Input
@@ -455,6 +458,14 @@ export function SignedW4UploadsSection({
                     onChange={(event) => setReceivedOn(event.target.value)}
                   />
                 </div>
+
+                {selectedElectionIsLegacy && (
+                  <p className="flex items-start gap-1.5 text-xs leading-5 text-neutral-600">
+                    <Info className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                    This W-4 was recorded before paper entry was added. The scan is attached to it as it stands;
+                    the election itself does not change.
+                  </p>
+                )}
 
                 <div className="space-y-1.5">
                   <label

@@ -184,6 +184,48 @@ RSpec.describe "Employee signed form uploads API", type: :request do
       expect(response).to have_http_status(:not_found)
     end
 
+    it "lets staff attach a scan to a W-4 recorded before paper entry, flags it, and refuses non-employee sources" do
+      legacy = employee.employee_w4_elections.create!(
+        company: company, effective_on: Date.new(2026, 2, 1), filing_status: "single", w4_form_version: 2026,
+        w4_signed_on: Date.new(2026, 1, 20), source: "client_direct", reason: "Entered by the client", created_by: org_admin
+      )
+      default = employee.employee_w4_elections.create!(
+        company: company, effective_on: Date.new(2026, 1, 1), filing_status: "single", w4_form_version: 2026,
+        source: "default_withholding", reason: "Default withholding", created_by: org_admin
+      )
+
+      post "/api/v1/admin/employees/#{employee.id}/signed_form_uploads",
+        params: {
+          form_kind: "w4", file: uploaded_pdf(valid_pdf_bytes, filename: "legacy-w4.pdf"), received_on: "2026-01-21",
+          legibility_confirmed: "true", employee_w4_election_id: legacy.id
+        },
+        headers: auth_headers(accountant)
+      expect(response).to have_http_status(:created), response.body
+      expect(response.parsed_body.dig("data", "linked_to_legacy_source")).to be(true)
+      expect(response.parsed_body.dig("data", "election_source")).to eq("client_direct")
+
+      post "/api/v1/admin/employees/#{employee.id}/signed_form_uploads",
+        params: {
+          form_kind: "w4", file: uploaded_pdf(clearer_pdf_bytes, filename: "default.pdf"), received_on: "2026-01-21",
+          legibility_confirmed: "true", employee_w4_election_id: default.id
+        },
+        headers: auth_headers(accountant)
+      expect(response).to have_http_status(:unprocessable_entity)
+      expect(response.parsed_body.dig("details", "employee_w4_election_id")).to be_present
+
+      post "/api/v1/admin/employees/#{employee.id}/signed_form_uploads",
+        params: {
+          form_kind: "w4", file: uploaded_pdf(clearer_pdf_bytes, filename: "paper.pdf"), received_on: "2026-01-21",
+          legibility_confirmed: "true", employee_w4_election_id: paper_election.id
+        },
+        headers: auth_headers(accountant)
+      expect(response).to have_http_status(:created), response.body
+      expect(response.parsed_body.dig("data", "linked_to_legacy_source")).to be(false)
+
+      get "/api/v1/admin/employees/#{employee.id}/signed_form_uploads", params: { form_kind: "w4" }, headers: auth_headers(accountant)
+      expect(response.parsed_body.fetch("data").map { |row| row["linked_to_legacy_source"] }).to match_array([ true, false ])
+    end
+
     it "lets client managers upload and download W-4 scans while restricting client viewers to metadata only" do
       post "/api/v1/client/employees/#{employee.id}/signed_form_uploads",
         params: {

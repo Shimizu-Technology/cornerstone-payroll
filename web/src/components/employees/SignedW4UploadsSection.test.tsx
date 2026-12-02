@@ -80,6 +80,7 @@ const existingUpload: SignedFormUpload = {
   uploaded_by_name: 'Dana Staff',
   election_effective_on: '2026-02-01',
   election_source: 'paper',
+  linked_to_legacy_source: false,
   can_download: true,
   retention_guidance: 'Supplemental copy only. Keep the signed paper Form W-4.',
   created_at: '2026-01-21T03:00:00Z',
@@ -152,6 +153,81 @@ describe('SignedW4UploadsSection', () => {
 
     await screen.findByText(/Uploaded signed-w4-2026\.pdf/i);
     expect(screen.getByText('signed-w4-2026.pdf')).toBeTruthy();
+  });
+
+  it('lists W-4s recorded before paper entry in the picker with a clear label and uploads to one', async () => {
+    mocks.list.mockResolvedValue({
+      data: [],
+      meta: { can_upload: true, can_download: true, paper_retention_notice: 'Supplemental copy only.' },
+    });
+    mocks.uploadW4.mockResolvedValue({ data: { ...existingUpload, employee_w4_election_id: 103, linked_to_legacy_source: true } });
+
+    const legacyElection: W4SummaryElection = {
+      ...paperElection,
+      id: 103,
+      effective_on: '2025-03-01',
+      received_on: null,
+      receipt_method: null,
+      source: 'client_direct',
+      source_label: 'Client manager entry',
+    };
+    const notEmployeeFurnished: W4SummaryElection[] = (
+      ['default_withholding', 'legacy_profile', 'quickbooks_history', 'system_exempt_lapse', 'agency_lock_in', 'agency_release'] as const
+    ).map((source, index) => ({ ...paperElection, id: 200 + index, source, source_label: `Not furnished ${source}` }));
+
+    render(
+      <SignedW4UploadsSection
+        companyId={1}
+        employeeId={2}
+        audience="admin"
+        guamToday="2026-06-15"
+        elections={[paperElection, legacyElection, ...notEmployeeFurnished]}
+      />,
+    );
+
+    const picker = await screen.findByLabelText(/Linked W-4 election/i);
+    const labels = Array.from((picker as HTMLSelectElement).options).map((option) => option.textContent ?? '');
+    expect(labels).toHaveLength(2);
+    expect(labels[0]).not.toMatch(/before paper entry/i);
+    expect(labels[1]).toMatch(/Client manager entry/);
+    expect(labels[1]).toMatch(/recorded before paper entry/i);
+
+    fireEvent.change(picker, { target: { value: '103' } });
+    expect(screen.getByText(/recorded before paper entry was added/i)).toBeTruthy();
+
+    fireEvent.change(screen.getByLabelText(/Signed W-4 scan or PDF/i), {
+      target: { files: [new File(['%PDF-1.4 sample'], 'legacy.pdf', { type: 'application/pdf' })] },
+    });
+    fireEvent.click(screen.getByRole('checkbox', { name: /complete and legible/i }));
+    fireEvent.click(screen.getByRole('button', { name: /Upload signed copy/i }));
+
+    await waitFor(() => {
+      expect(mocks.uploadW4).toHaveBeenCalledWith(
+        expect.objectContaining({ employeeW4ElectionId: 103, receivedOn: '2026-06-15' }),
+      );
+    });
+    await screen.findByText(/Uploaded signed-w4-2026\.pdf/i);
+    expect(screen.getAllByText(/Recorded before paper entry/i).length).toBeGreaterThan(0);
+  });
+
+  it('marks an uploaded scan whose election predates paper entry', async () => {
+    mocks.list.mockResolvedValue({
+      data: [{ ...existingUpload, election_source: 'staff', linked_to_legacy_source: true }],
+      meta: { can_upload: false, can_download: true, paper_retention_notice: 'Supplemental copy only.' },
+    });
+
+    render(
+      <SignedW4UploadsSection
+        companyId={1}
+        employeeId={2}
+        audience="admin"
+        guamToday="2026-06-15"
+        elections={[paperElection]}
+      />,
+    );
+
+    await screen.findByText('signed-w4-2026.pdf');
+    expect(screen.getByText('Recorded before paper entry')).toBeTruthy();
   });
 
   it('rejects unsupported file types client-side and surfaces server errors', async () => {

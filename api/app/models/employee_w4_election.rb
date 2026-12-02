@@ -45,6 +45,8 @@ class EmployeeW4Election < ApplicationRecord
   belongs_to :company
   belongs_to :employee
   belongs_to :created_by, class_name: "User", optional: true
+  # The election a paper correction replaces. Same worker, enforced by a composite foreign key.
+  belongs_to :corrects_election, class_name: "EmployeeW4Election", optional: true
   has_many :signed_form_uploads, class_name: "EmployeeSignedFormUpload", dependent: :restrict_with_error
 
   validates :effective_on, presence: true
@@ -67,6 +69,7 @@ class EmployeeW4Election < ApplicationRecord
   validate :unsigned_source_has_no_signed_date
   validate :company_matches_employee
   validate :creator_belongs_to_company_organization
+  validate :corrects_election_is_same_worker
 
   before_update :prevent_mutation
   before_destroy :prevent_mutation
@@ -140,6 +143,15 @@ class EmployeeW4Election < ApplicationRecord
 
   def unsigned_source_has_no_signed_date
     errors.add(:w4_signed_on, "must be blank for #{source.humanize(capitalize: false)}") if source.in?(UNSIGNED_SOURCES) && w4_signed_on
+  end
+
+  def corrects_election_is_same_worker
+    return if corrects_election_id.blank?
+
+    original = corrects_election
+    if original.blank? || original.company_id != company_id || original.employee_id != employee_id
+      errors.add(:corrects_election, "must be an election of the same employee")
+    end
   end
 
   def prevent_mutation

@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { useState } from 'react';
-import { cleanup, render, screen, waitFor } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { StaffPaperW4Section } from './StaffPaperW4Section';
@@ -309,6 +309,52 @@ describe('StaffPaperW4Section', () => {
     const receivedInput = screen.getByLabelText(/Date received/i);
     await user.clear(receivedInput);
     await user.type(receivedInput, '2026-06-14');
+
+    await waitFor(() => expect(screen.getByText(/Timing lookup failed/i)).toBeTruthy());
+    expect(stateRef.current?.w4_effective_on).toBe('');
+  });
+
+  it('clears the selected w4_effective_on when the timing lookup for a changed receipt date is rejected', async () => {
+    let rejectTiming!: (reason: Error) => void;
+    const deferredTiming = new Promise<{ data: W4TimingResponse }>((_resolve, reject) => {
+      rejectTiming = reject;
+    });
+    vi.mocked(w4PaperEntryApi.timing)
+      .mockResolvedValueOnce({ data: timingFixture })
+      .mockReturnValueOnce(deferredTiming);
+
+    const stateRef: { current: StaffPaperW4Value | null } = { current: null };
+    function ObservedHarness() {
+      const [value, setValue] = useState<StaffPaperW4Value>(() => ({
+        ...initialStaffPaperW4Value(),
+        active: true,
+        received_on: '2026-06-12',
+        w4_signed_on: '2026-06-11',
+      }));
+      stateRef.current = value;
+      return (
+        <StaffPaperW4Section
+          companyId={7}
+          employeeId={42}
+          isEditing={true}
+          elections={[]}
+          value={value}
+          onChange={setValue}
+          errors={{}}
+        />
+      );
+    }
+
+    render(<ObservedHarness />);
+    await waitFor(() => expect(stateRef.current?.w4_effective_on).toBe('2026-06-20'));
+
+    // One valid receipt date to another, never empty: only the failed lookup can reset the choice.
+    fireEvent.change(screen.getByLabelText(/Date received/i), { target: { value: '2026-06-14' } });
+    await waitFor(() => expect(w4PaperEntryApi.timing).toHaveBeenCalledTimes(2));
+    expect(stateRef.current?.received_on).toBe('2026-06-14');
+    expect(stateRef.current?.w4_effective_on).toBe('2026-06-20');
+
+    rejectTiming(new Error('Timing lookup failed'));
 
     await waitFor(() => expect(screen.getByText(/Timing lookup failed/i)).toBeTruthy());
     expect(stateRef.current?.w4_effective_on).toBe('');

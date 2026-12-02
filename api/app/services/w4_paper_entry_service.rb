@@ -513,7 +513,8 @@ class W4PaperEntryService
       source: "paper",
       reason: prepared.final_reason,
       election_received: true,
-      force_append: true
+      force_append: true,
+      corrects_election_id: prepared.original&.id
     ).call!
 
     AuditLog.record!(
@@ -553,12 +554,26 @@ class W4PaperEntryService
   def find_exact_paper_replay(effective_on, election_attrs, original: nil)
     return nil unless employee.persisted? && effective_on.present?
 
-    correction_prefix = original ? "Correction to election ##{original.id}: " : nil
     employee.employee_w4_elections.where(effective_on: effective_on).recent_first.detect do |row|
-      next false if original && (row.id == original.id || !row.reason.to_s.start_with?(correction_prefix))
+      next false if original && !correction_of?(row, original)
 
       exact_paper_duplicate?(row, election_attrs)
     end
+  end
+
+  def correction_of?(row, original)
+    return false if row.id == original.id
+    return row.corrects_election_id == original.id if row.corrects_election_id
+
+    # Corrections saved before corrects_election_id existed carry only the
+    # reason prefix, and the append-only table can't backfill them. Remove this
+    # fallback once none remain: no election has corrects_election_id NULL and
+    # a reason that starts with "Correction to election #".
+    row.reason.to_s.start_with?(correction_reason_prefix(original))
+  end
+
+  def correction_reason_prefix(original)
+    "Correction to election ##{original.id}: "
   end
 
   def exact_paper_duplicate?(prior, election_attrs)
@@ -623,7 +638,7 @@ class W4PaperEntryService
     if original
       raise Error.new("Explain the data-entry mistake being corrected", field: :w4_change_reason) if reason.blank?
 
-      prefix = "Correction to election ##{original.id}: "
+      prefix = correction_reason_prefix(original)
       reason.start_with?(prefix) ? reason : "#{prefix}#{reason}"
     elsif employee.persisted? && employee.employee_w4_elections.exists?
       raise Error.new("Explain why this W-4 election is changing", field: :w4_change_reason) if reason.blank?

@@ -2,6 +2,7 @@
 
 require "rails_helper"
 require Rails.root.join("db/migrate/20261202140100_create_employee_signed_form_uploads")
+require Rails.root.join("db/migrate/20261202160000_add_corrects_election_to_employee_w4_elections")
 
 RSpec.describe CreateEmployeeSignedFormUploads do
   [ false, true ].each do |enforced|
@@ -12,10 +13,13 @@ RSpec.describe CreateEmployeeSignedFormUploads do
           connection.execute("ALTER TABLE non_employee_checks FORCE ROW LEVEL SECURITY")
         end
 
+        # The corrects_election_id foreign key relies on the same-worker index this migration owns.
+        AddCorrectsElectionToEmployeeW4Elections.new.down
         described_class.new.down
         expect(connection.table_exists?(:employee_signed_form_uploads)).to be(false)
 
         described_class.new.up
+        AddCorrectsElectionToEmployeeW4Elections.new.up
         expect(connection.table_exists?(:employee_signed_form_uploads)).to be(true)
         expect(DatabaseIntegrity.verify!(connection)).to be(true)
 

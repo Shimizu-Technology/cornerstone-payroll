@@ -345,4 +345,84 @@ RSpec.describe SignedFormUploadService do
       end.to raise_error(ClientDocumentScanner::Blocked)
     end
   end
+
+  describe "scans of W-4s recorded before paper entry" do
+    legacy_sources = %w[staff client_direct client_approved employee_creation].freeze
+    refused_sources = %w[
+      default_withholding legacy_profile quickbooks_history system_exempt_lapse
+      agency_lock_in agency_release employee_esigned
+    ].freeze
+
+    def election_from(source, effective_on: Date.new(2026, 3, 1))
+      unsigned = %w[agency_lock_in agency_release system_exempt_lapse default_withholding legacy_profile quickbooks_history].include?(source)
+      attrs = {
+        company: company, effective_on: effective_on, filing_status: "single", w4_form_version: 2026,
+        source: source, reason: "Synthetic #{source} W-4", created_by: admin
+      }
+      attrs.merge!(w4_signed_on: effective_on - 10) unless unsigned
+      attrs.merge!(received_on: effective_on, receipt_method: "employee_esign") if source == "employee_esigned"
+      employee.employee_w4_elections.create!(attrs)
+    end
+
+    def upload_for(election, bytes: valid_pdf_bytes)
+      described_class.new(
+        company: company, employee: employee, actor: admin, form_kind: "w4",
+        file: uploaded_file(bytes, filename: "scan.pdf", content_type: "application/pdf"),
+        received_on: "2026-01-21", legibility_confirmed: true, employee_w4_election_id: election.id
+      ).call!
+    end
+
+    legacy_sources.each do |source|
+      it "links a #{source} election and records that it predates paper entry, leaving the election untouched" do
+        election = election_from(source)
+        before = election.reload.attributes
+
+        upload = upload_for(election)
+
+        expect(upload.employee_w4_election_id).to eq(election.id)
+        expect(upload.linked_to_legacy_source).to be(true)
+        expect(election.reload.attributes).to eq(before)
+      end
+    end
+
+    it "does not flag a scan of a paper election" do
+      expect(upload_for(paper_election).linked_to_legacy_source).to be(false)
+    end
+
+    refused_sources.each do |source|
+      it "refuses a #{source} election and writes nothing" do
+        election = election_from(source)
+
+        expect { upload_for(election) }
+          .to raise_error(described_class::Error) { |error| expect(error.field).to eq(:employee_w4_election_id) }
+        expect(EmployeeSignedFormUpload.where(employee_id: employee.id)).to be_empty
+      end
+    end
+
+    it "keeps the flag false for a replacement scan of a paper election and true for a legacy one" do
+      legacy = election_from("staff")
+      first = upload_for(legacy)
+      replacement = described_class.new(
+        company: company, employee: employee, actor: admin, form_kind: "w4",
+        file: uploaded_file(valid_png_bytes, filename: "clearer.png", content_type: "image/png"),
+        received_on: "2026-01-21", legibility_confirmed: true, replaces_upload_id: first.id
+      ).call!
+
+      expect(replacement.employee_w4_election_id).to eq(legacy.id)
+      expect(replacement.linked_to_legacy_source).to be(true)
+    end
+
+    it "rejects a row whose flag disagrees with the linked election's source" do
+      legacy = election_from("client_direct")
+      mismatched = EmployeeSignedFormUpload.new(
+        company: company, employee: employee, uploaded_by: admin, form_kind: "w4", employee_w4_election: legacy,
+        received_on: Date.new(2026, 1, 21), legibility_confirmed_at: Time.current, original_filename: "w4.pdf",
+        content_type: "application/pdf", byte_size: 10, sha256: Digest::SHA256.hexdigest("mismatch"),
+        storage_key: "signed_forms/company_#{company.id}/w4/2026/01/#{SecureRandom.uuid}.pdf", linked_to_legacy_source: false
+      )
+
+      expect(mismatched).not_to be_valid
+      expect(mismatched.errors[:linked_to_legacy_source]).to be_present
+    end
+  end
 end

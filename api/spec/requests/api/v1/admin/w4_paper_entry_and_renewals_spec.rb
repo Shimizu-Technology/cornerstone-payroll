@@ -1654,6 +1654,89 @@ RSpec.describe "Staff paper W-4 entry and exempt renewal list", type: :request d
       end
     end
 
+    describe "correction retries" do
+      let(:fresh) { create(:employee, company: company, first_name: "Riley", last_name: "LinkedRetry", hire_date: Date.new(2026, 6, 10)) }
+      let(:entry) do
+        {
+          received_on: "2026-06-12",
+          w4_signed_on: "2026-06-10",
+          w4_form_version: 2026,
+          filing_status: "married",
+          w4_original_holder: "client_office",
+          w4_original_location: "HR binder D",
+          w4_effective_on: "2026-06-12",
+          w4_change_reason: "Fixed filing status typo"
+        }
+      end
+      let!(:original) do
+        fresh.employee_w4_elections.delete_all
+        fresh.employee_w4_elections.create!(
+          company: company, effective_on: Date.new(2026, 6, 12), filing_status: "single", w4_form_version: 2026,
+          w4_signed_on: Date.new(2026, 6, 10), received_on: Date.new(2026, 6, 12), receipt_method: "paper", source: "paper",
+          w4_source_reference: "Client office: HR binder D", reason: "Initial paper W-4 received", created_by: admin
+        )
+      end
+
+      def saved_correction(**overrides)
+        fresh.employee_w4_elections.create!({
+          company: company, effective_on: Date.new(2026, 6, 12), filing_status: "married", w4_form_version: 2026,
+          w4_signed_on: Date.new(2026, 6, 10), received_on: Date.new(2026, 6, 12), receipt_method: "paper", source: "paper",
+          w4_source_reference: "Client office: HR binder D", created_by: admin
+        }.merge(overrides))
+      end
+
+      def post_correction
+        post "/api/v1/admin/employees/#{fresh.id}/w4_paper_entry",
+          params: { w4_paper_entry: entry.merge(w4_corrects_election_id: original.id) }, headers: auth_headers(admin)
+      end
+
+      around { |example| travel_to(Time.utc(2026, 6, 15, 2)) { example.run } }
+
+      it "stores the corrected election id on the new row" do
+        post_correction
+        expect(response).to have_http_status(:created), response.body
+
+        corrected = fresh.employee_w4_elections.recent_first.first
+        expect(corrected.id).not_to eq(original.id)
+        expect(corrected.corrects_election_id).to eq(original.id)
+        expect(original.reload.corrects_election_id).to be_nil
+      end
+
+      it "recognizes a retry from the link when the saved reason has no correction prefix" do
+        correction = saved_correction(reason: "Fixed filing status typo", corrects_election_id: original.id)
+
+        expect { post_correction }.not_to change { fresh.employee_w4_elections.count }
+        expect(response).to have_http_status(:created), response.body
+        expect(response.parsed_body.dig("data", "id")).to eq(correction.id)
+        expect(AuditLog.where(action: "employee_w4#paper_corrected").count).to eq(0)
+      end
+
+      it "still recognizes a retry of a correction saved before the link existed by its reason text" do
+        legacy = saved_correction(reason: "Correction to election ##{original.id}: Fixed filing status typo")
+        expect(legacy.corrects_election_id).to be_nil
+
+        expect { post_correction }.not_to change { fresh.employee_w4_elections.count }
+        expect(response).to have_http_status(:created), response.body
+        expect(response.parsed_body.dig("data", "id")).to eq(legacy.id)
+      end
+
+      it "does not take an unlinked row with other reason text for a correction of the original" do
+        saved_correction(reason: "Fixed filing status typo")
+
+        expect { post_correction }.not_to change { fresh.employee_w4_elections.count }
+        expect(response).to have_http_status(:unprocessable_entity)
+        expect(response.parsed_body.dig("details", "w4_corrects_election_id").first).to include("superseded")
+      end
+
+      it "does not take a correction linked to another election for a retry of this one" do
+        other = saved_correction(reason: "Earlier paper W-4", effective_on: Date.new(2026, 6, 12), filing_status: "head_of_household")
+        saved_correction(reason: "Correction to election ##{original.id}: Fixed filing status typo", corrects_election_id: other.id)
+
+        post_correction
+        expect(response).to have_http_status(:unprocessable_entity)
+      end
+    end
+
     it "does not treat default_withholding as a post-deadline exempt replacement in the renewal list" do
       travel_to(Time.utc(2027, 2, 20, 2)) do
         emp = create(:employee, company: company, first_name: "Jamie", last_name: "DefaultPost", hire_date: Date.new(2026, 1, 5))
