@@ -343,13 +343,19 @@ RSpec.describe "Staff module switches", type: :request do
   describe "turning on Signed paper form uploads" do
     let(:admin) { create(:user, company: company, role: "org_admin", clerk_id: "user_uploads_admin") }
     let(:key) { "hr.signed_form_uploads" }
-    let(:checks) { { upload_walkthrough: "Demo upload walkthrough passed" } }
+    let(:checks) do
+      {
+        upload_walkthrough: "Demo upload walkthrough passed",
+        r2_private_bucket: "No r2.dev or custom-domain public access on production bucket",
+        r2_no_overwrite_412: "Second PUT to same key returned 412 on staging R2"
+      }
+    end
 
     def token_headers(**claims)
       headers.merge(bearer(admin.clerk_id, **claims))
     end
 
-    it "lists hr.signed_form_uploads as default-off, parentless, with step-up and walkthrough check" do
+    it "lists hr.signed_form_uploads as default-off, parentless, with step-up and walkthrough checks" do
       get path, headers: token_headers
 
       expect(response).to have_http_status(:ok), response.body
@@ -359,7 +365,9 @@ RSpec.describe "Staff module switches", type: :request do
         "parent_label" => nil,
         "parent_on" => true,
         "required_checks" => {
-          "upload_walkthrough" => "Signed paper form upload, download, private-bucket and role-restriction walkthrough passed for this client"
+          "upload_walkthrough" => "Signed paper form upload, download, private-bucket and role-restriction walkthrough passed for this client",
+          "r2_private_bucket" => "Production bucket has no r2.dev or custom-domain public access",
+          "r2_no_overwrite_412" => "A second PUT to the same key on staging R2 returns 412"
         },
         "second_factor_required" => true
       )

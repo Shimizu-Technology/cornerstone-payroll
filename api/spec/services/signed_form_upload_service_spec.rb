@@ -60,7 +60,11 @@ RSpec.describe SignedFormUploadService do
     ModuleSwitch.turn_on!(company, "hr.checklists", actor: admin, expected_id: nil)
     ModuleSwitch.turn_on!(company, "hr.i9_dates", actor: admin, expected_id: nil)
     ModuleSwitch.turn_on!(company, "hr.signed_form_uploads", actor: admin, expected_id: nil,
-      checks: { "upload_walkthrough" => "Passed" }, session_claims: claims)
+      checks: {
+        "upload_walkthrough" => "Passed",
+        "r2_private_bucket" => "Verified private bucket",
+        "r2_no_overwrite_412" => "Verified 412 on staging R2"
+      }, session_claims: claims)
   end
 
   around { |example| travel_to(now) { example.run } }

@@ -234,9 +234,13 @@ RSpec.describe ModuleSwitch do
       end
     end
 
-    it "requires a fresh second factor and walkthrough check for hr.signed_form_uploads without needing a parent switch" do
+    it "requires a fresh second factor and walkthrough checks for hr.signed_form_uploads without needing a parent switch" do
       other = create(:company, organization: company.organization)
-      upload_checks = { "upload_walkthrough" => "Upload walkthrough passed" }
+      upload_checks = {
+        "upload_walkthrough" => "Upload walkthrough passed",
+        "r2_private_bucket" => "Verified private bucket with no r2.dev or custom domain",
+        "r2_no_overwrite_412" => "Verified second PUT returns 412 on staging R2"
+      }
 
       expect do
         described_class.turn_on!(other, "hr.signed_form_uploads", actor: actor, expected_id: nil,
@@ -245,7 +249,7 @@ RSpec.describe ModuleSwitch do
 
       expect do
         described_class.turn_on!(other, "hr.signed_form_uploads", actor: actor, expected_id: nil,
-          checks: {}, session_claims: claims(fva: [ 0, 0 ]))
+          checks: { "upload_walkthrough" => "Only one check" }, session_claims: claims(fva: [ 0, 0 ]))
       end.to raise_error(described_class::Invalid, /readiness check/)
 
       activation = described_class.turn_on!(other, "hr.signed_form_uploads", actor: actor, expected_id: nil,
@@ -256,6 +260,16 @@ RSpec.describe ModuleSwitch do
           "key" => "upload_walkthrough",
           "label" => "Signed paper form upload, download, private-bucket and role-restriction walkthrough passed for this client",
           "result" => "Upload walkthrough passed"
+        },
+        {
+          "key" => "r2_private_bucket",
+          "label" => "Production bucket has no r2.dev or custom-domain public access",
+          "result" => "Verified private bucket with no r2.dev or custom domain"
+        },
+        {
+          "key" => "r2_no_overwrite_412",
+          "label" => "A second PUT to the same key on staging R2 returns 412",
+          "result" => "Verified second PUT returns 412 on staging R2"
         }
       ])
       expect(described_class.on?(other, "hr.signed_form_uploads")).to be(true)

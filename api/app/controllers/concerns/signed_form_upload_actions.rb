@@ -20,8 +20,8 @@ module SignedFormUploadActions
       unless EmployeeSignedFormUpload::FORM_KINDS.include?(requested_kind)
         return render json: { error: "Unsupported form kind" }, status: :unprocessable_entity
       end
-      return render_module_off unless form_switch_open?(requested_kind)
       return render_i9_forbidden if requested_kind == "i9" && !i9_access_allowed?
+      return render_module_off unless form_switch_open?(requested_kind)
 
       allowed_kinds = [ requested_kind ]
     else
@@ -73,8 +73,8 @@ module SignedFormUploadActions
     unless EmployeeSignedFormUpload::FORM_KINDS.include?(form_kind)
       return render json: { error: "Unsupported form kind", details: { form_kind: [ "Unsupported form kind" ] } }, status: :unprocessable_entity
     end
-    return render_module_off unless form_switch_open?(form_kind)
     return render_i9_forbidden if form_kind == "i9" && !i9_access_allowed?
+    return render_module_off unless form_switch_open?(form_kind)
 
     upload = SignedFormUploadService.new(
       company: current_company,
@@ -89,6 +89,7 @@ module SignedFormUploadActions
       replaces_upload_id: attrs[:replaces_upload_id],
       form_year: attrs[:form_year],
       notes: attrs[:notes],
+      extra_required_switches: extra_required_switches_for(form_kind),
       ip_address: request.remote_ip,
       user_agent: request.user_agent
     ).call! { revalidate_upload_write_access! }
@@ -121,8 +122,8 @@ module SignedFormUploadActions
       .find_by(id: params[:id])
     return render json: { error: "Signed form upload not found" }, status: :not_found unless upload
 
-    return render_module_off unless form_switch_open?(upload.form_kind)
     return render_i9_forbidden if upload.form_kind == "i9" && !i9_access_allowed?
+    return render_module_off unless form_switch_open?(upload.form_kind)
     if client_audience? && current_user.client_viewer?
       return render json: { error: "View-only users cannot download raw signed form scans.", code: "client_view_only" }, status: :forbidden
     end
@@ -194,13 +195,21 @@ module SignedFormUploadActions
 
   def form_switch_open?(form_kind)
     key = EmployeeSignedFormUpload::FORM_SWITCH_KEYS[form_kind]
-    key.present? && ModuleSwitch.on?(current_company, key)
+    return false unless key.present? && ModuleSwitch.on?(current_company, key)
+
+    extra_required_switches_for(form_kind).all? { |extra_key| ModuleSwitch.on?(current_company, extra_key) }
+  end
+
+  def extra_required_switches_for(form_kind)
+    return %w[hr.w4_summary hr.checklists.client_view] if client_audience? && form_kind == "w4"
+
+    []
   end
 
   def visible_form_kinds
     kinds = []
     kinds << "w4" if form_switch_open?("w4")
-    kinds << "i9" if form_switch_open?("i9") && i9_access_allowed?
+    kinds << "i9" if !client_audience? && form_switch_open?("i9") && i9_access_allowed?
     kinds
   end
 

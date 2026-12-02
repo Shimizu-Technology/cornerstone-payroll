@@ -55,7 +55,11 @@ module ModuleSwitch
     "hr.checklists.client_view" => { "staff_script" => "Staff checklist walkthrough passed for this client" },
     "hr.new_hire_report" => { "submitter" => "Who submits new-hire reports for this employer?" },
     "hr.w4_digital" => { "staff_script" => "Staff paper W-4 and exempt walkthrough passed for this client" },
-    "hr.signed_form_uploads" => { "upload_walkthrough" => "Signed paper form upload, download, private-bucket and role-restriction walkthrough passed for this client" },
+    "hr.signed_form_uploads" => {
+      "upload_walkthrough" => "Signed paper form upload, download, private-bucket and role-restriction walkthrough passed for this client",
+      "r2_private_bucket" => "Production bucket has no r2.dev or custom-domain public access",
+      "r2_no_overwrite_412" => "A second PUT to the same key on staging R2 returns 412"
+    },
     "hr.final_pay_proof" => {
       "discharge_ui" => "Confirmation that the discharge workflow is available",
       "discharge_rule" => "Recorded counsel-approved discharge rule, or “none yet”"

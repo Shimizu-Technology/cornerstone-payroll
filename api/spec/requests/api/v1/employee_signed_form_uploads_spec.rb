@@ -78,7 +78,11 @@ RSpec.describe "Employee signed form uploads API", type: :request do
 
   def enable_uploads_switch!
     ModuleSwitch.turn_on!(company, "hr.signed_form_uploads", actor: org_admin, expected_id: nil,
-      checks: { "upload_walkthrough" => "Passed" }, session_claims: claims)
+      checks: {
+        "upload_walkthrough" => "Passed",
+        "r2_private_bucket" => "Verified private bucket",
+        "r2_no_overwrite_412" => "Verified 412 on staging R2"
+      }, session_claims: claims)
   end
 
   around { |example| travel_to(now) { example.run } }
@@ -262,22 +266,104 @@ RSpec.describe "Employee signed form uploads API", type: :request do
         headers: auth_headers(accountant)
       expect(response).to have_http_status(:forbidden)
 
-      # Client viewer refused I-9 list AND download
-      get "/api/v1/client/employees/#{employee.id}/signed_form_uploads",
-        params: { form_kind: "i9" }, headers: auth_headers(client_viewer)
-      expect(response).to have_http_status(:forbidden)
+      # Client users (both client managers and client viewers) are refused all I-9 scan access
+      # until a per-user designated client I-9 manager role exists (8 CFR 274a.2(b)(4)).
+      [ client_manager, client_viewer ].each do |client_user|
+        get "/api/v1/client/employees/#{employee.id}/signed_form_uploads",
+          params: { form_kind: "i9" }, headers: auth_headers(client_user)
+        expect(response).to have_http_status(:forbidden)
+        expect(response.parsed_body["code"]).to eq("i9_verification_role_required")
 
-      get "/api/v1/client/employees/#{employee.id}/signed_form_uploads/#{i9_upload_id}/download",
-        headers: auth_headers(client_viewer)
-      expect(response).to have_http_status(:forbidden)
-
-      # Client manager (designated employer representative) can list & download I-9 scan (audit-logged)
-      expect do
         get "/api/v1/client/employees/#{employee.id}/signed_form_uploads/#{i9_upload_id}/download",
-          headers: auth_headers(client_manager)
-      end.to change(AuditLog.where(action: "signed_form_upload#download", record_id: i9_upload_id), :count).by(1)
+          headers: auth_headers(client_user)
+        expect(response).to have_http_status(:forbidden)
+        expect(response.parsed_body["code"]).to eq("i9_verification_role_required")
+      end
+
+      post "/api/v1/client/employees/#{employee.id}/signed_form_uploads",
+        params: {
+          form_kind: "i9",
+          file: uploaded_pdf(clearer_pdf_bytes, filename: "client-i9-attempt.pdf"),
+          received_on: "2026-01-21",
+          legibility_confirmed: "true",
+          employee_i9_record_id: i9_record.id
+        },
+        headers: auth_headers(client_manager)
+      expect(response).to have_http_status(:forbidden)
+      expect(response.parsed_body["code"]).to eq("i9_verification_role_required")
+
+      # Default client listing (omitting form_kind) excludes I-9 scans even when hr.i9_dates is on
+      get "/api/v1/client/employees/#{employee.id}/signed_form_uploads",
+        headers: auth_headers(client_manager)
       expect(response).to have_http_status(:ok)
-      expect(response.body.b).to eq(valid_pdf_bytes)
+      expect(response.parsed_body.fetch("data").map { |row| row["form_kind"] }).not_to include("i9")
+    end
+
+    it "refuses client W-4 list, upload, and download and clears client company flags when hr.checklists.client_view is off" do
+      # Seed a W-4 scan as staff first while hr.signed_form_uploads + hr.w4_digital are on
+      w4_upload = SignedFormUploadService.new(
+        company: company,
+        employee: employee,
+        actor: org_admin,
+        form_kind: "w4",
+        file: uploaded_pdf(valid_pdf_bytes, filename: "staff-w4.pdf"),
+        received_on: "2026-01-21",
+        legibility_confirmed: true,
+        employee_w4_election_id: paper_election.id
+      ).call!
+
+      # Confirm client flag is present while hr.checklists.client_view is on
+      get "/api/v1/companies", headers: auth_headers(client_manager)
+      expect(response).to have_http_status(:ok)
+      client_company = response.parsed_body.fetch("companies").find { |c| c["id"] == company.id }
+      expect(client_company["signed_form_uploads_enabled"]).to be(true)
+      expect(client_company["w4_signed_form_uploads_enabled"]).to be(true)
+
+      # Turn off hr.checklists.client_view while keeping hr.w4_summary, hr.w4_digital, and hr.signed_form_uploads ON
+      client_view_switch = CompanyModuleSwitch.open.find_by!(company: company, key: "hr.checklists.client_view")
+      ModuleSwitch.turn_off!(company, "hr.checklists.client_view", actor: org_admin, expected_id: client_view_switch.id,
+        reason: "Disable client portal HR view")
+
+      # Staff still accesses W-4 scans normally
+      get "/api/v1/admin/employees/#{employee.id}/signed_form_uploads",
+        params: { form_kind: "w4" }, headers: auth_headers(accountant)
+      expect(response).to have_http_status(:ok)
+      expect(response.parsed_body.fetch("data").map { |row| row["id"] }).to eq([ w4_upload.id ])
+
+      # Client manager is refused list (both explicit form_kind and default), create, and download with 404 module_switched_off
+      get "/api/v1/client/employees/#{employee.id}/signed_form_uploads",
+        params: { form_kind: "w4" }, headers: auth_headers(client_manager)
+      expect(response).to have_http_status(:not_found)
+      expect(response.parsed_body["code"]).to eq("module_switched_off")
+
+      get "/api/v1/client/employees/#{employee.id}/signed_form_uploads",
+        headers: auth_headers(client_manager)
+      expect(response).to have_http_status(:not_found)
+      expect(response.parsed_body["code"]).to eq("module_switched_off")
+
+      post "/api/v1/client/employees/#{employee.id}/signed_form_uploads",
+        params: {
+          form_kind: "w4",
+          file: uploaded_pdf(clearer_pdf_bytes, filename: "blocked-client-w4.pdf"),
+          received_on: "2026-01-21",
+          legibility_confirmed: "true",
+          employee_w4_election_id: paper_election.id
+        },
+        headers: auth_headers(client_manager)
+      expect(response).to have_http_status(:not_found)
+      expect(response.parsed_body["code"]).to eq("module_switched_off")
+
+      get "/api/v1/client/employees/#{employee.id}/signed_form_uploads/#{w4_upload.id}/download",
+        headers: auth_headers(client_manager)
+      expect(response).to have_http_status(:not_found)
+      expect(response.parsed_body["code"]).to eq("module_switched_off")
+
+      # Client company summary omits upload flags when hr.checklists.client_view is off
+      get "/api/v1/companies", headers: auth_headers(client_manager)
+      expect(response).to have_http_status(:ok)
+      client_company_after = response.parsed_body.fetch("companies").find { |c| c["id"] == company.id }
+      expect(client_company_after["signed_form_uploads_enabled"]).to be_nil
+      expect(client_company_after["w4_signed_form_uploads_enabled"]).to be_nil
     end
 
     it "filters sensitive signed form upload params from Rails logs" do

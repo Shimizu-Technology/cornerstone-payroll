@@ -351,7 +351,11 @@ describe('CompanyModules', () => {
         key: 'hr.signed_form_uploads',
         label: 'Signed paper form uploads',
         latest_id: 41,
-        required_checks: { upload_walkthrough: 'Signed paper form upload walkthrough passed' },
+        required_checks: {
+          upload_walkthrough: 'Signed paper form upload, download, private-bucket and role-restriction walkthrough passed for this client',
+          r2_private_bucket: 'Production bucket has no r2.dev or custom-domain public access',
+          r2_no_overwrite_412: 'A second PUT to the same key on staging R2 returns 412',
+        },
         second_factor_required: true,
       };
       const uploadsOff: CompanyModule = { ...uploadsOn, on: false };

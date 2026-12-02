@@ -12,8 +12,10 @@ module Api
           true
         end
 
+        # 8 CFR 274a.2(b)(4): client users never access Form I-9 scans until a
+        # per-user designated client I-9 manager role exists.
         def i9_access_allowed?
-          !Current.view_as_grant && current_user.client? && !current_user.client_viewer?
+          false
         end
 
         def revalidate_upload_write_access!

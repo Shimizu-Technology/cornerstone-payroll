@@ -187,6 +187,12 @@ module Api
         eligible_ids = companies.reject(&:practice_copy?).map(&:id)
         return Set.new if eligible_ids.empty?
 
+        if current_user.client?
+          # Client signed form uploads require the client W-4 view gates (hr.w4_summary + hr.checklists.client_view).
+          eligible_ids = eligible_ids.select { |id| @w4_summary_company_ids&.include?(id) }
+          return Set.new if eligible_ids.empty?
+        end
+
         CompanyModuleSwitch.open.where(company_id: eligible_ids, key: EmployeeSignedFormUpload::SWITCH_KEY).distinct.pluck(:company_id).to_set
       end
 

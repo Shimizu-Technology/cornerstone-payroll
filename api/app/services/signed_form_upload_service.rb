@@ -26,6 +26,7 @@ class SignedFormUploadService
     replaces_upload_id: nil,
     form_year: nil,
     notes: nil,
+    extra_required_switches: [],
     storage: R2StorageService.new,
     ip_address: nil,
     user_agent: nil
@@ -42,6 +43,7 @@ class SignedFormUploadService
     @replaces_upload_id = replaces_upload_id.presence
     @form_year = form_year.presence
     @notes = notes
+    @extra_required_switches = Array(extra_required_switches).map(&:to_s).uniq
     @storage = storage
     @ip_address = ip_address
     @user_agent = user_agent
@@ -157,13 +159,24 @@ class SignedFormUploadService
     unless ModuleSwitch.on?(@company, form_switch_key)
       raise ModuleSwitch::Off, "This form module is not enabled for this company"
     end
+    @extra_required_switches.each do |extra_key|
+      unless ModuleSwitch.on?(@company, extra_key)
+        raise ModuleSwitch::Off, "This form module is not enabled for this company"
+      end
+    end
   end
 
   def with_required_switches_open!
-    ModuleSwitch.with_open!(@company, EmployeeSignedFormUpload::SWITCH_KEY) do
-      ModuleSwitch.with_open!(@company, form_switch_key) do
-        yield
-      end
+    keys = ([ EmployeeSignedFormUpload::SWITCH_KEY, form_switch_key ] + @extra_required_switches).uniq
+    open_switches_in_order(keys) { yield }
+  end
+
+  def open_switches_in_order(keys, &block)
+    return block.call if keys.empty?
+
+    head, *tail = keys
+    ModuleSwitch.with_open!(@company, head) do
+      open_switches_in_order(tail, &block)
     end
   end
 
