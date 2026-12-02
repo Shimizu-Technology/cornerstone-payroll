@@ -187,8 +187,7 @@ jobs:
 
   frontend:
     runs-on: ${{ vars.PAYROLL_CI_RUNNER == 'asus' && fromJSON('["self-hosted","linux","x64","payroll"]') || 'ubuntu-24.04' }}
-    # Normal run ~16m; 50m leaves room for ~19m before WebKit + 26m cold-cache WebKit worst case + ~2m WebKit tests.
-    timeout-minutes: 50
+    timeout-minutes: 30
     defaults:
       run:
         working-directory: web
@@ -207,37 +206,16 @@ jobs:
           DEPLOYMENT_ENV: production
           VITE_DEPLOYMENT_ENV: production
           VITEST_MAX_WORKERS: "3"
-      - name: Resolve Playwright cache metadata
-        id: playwright-meta
+      - name: Resolve Playwright version
+        id: playwright-version
         run: |
           version="$(node -e "const v = require('./package-lock.json').packages?.['node_modules/@playwright/test']?.version; if (!v) { console.error('Could not resolve @playwright/test version'); process.exit(1); } console.log(v);")"
           echo "version=$version" >> "$GITHUB_OUTPUT"
-          echo "image_os=${ImageOS:-unknown}" >> "$GITHUB_OUTPUT"
-          echo "image_version=${ImageVersion:-unknown}" >> "$GITHUB_OUTPUT"
       - name: Cache Playwright browsers
         uses: actions/cache@v4
         with:
           path: ~/.cache/ms-playwright
-          key: playwright-chromium-webkit-${{ runner.os }}-${{ runner.arch }}-${{ steps.playwright-meta.outputs.version }}
-      - name: Cache Playwright apt archives
-        if: runner.environment == 'github-hosted'
-        uses: actions/cache@v4
-        with:
-          path: ~/.cache/apt-archives
-          key: playwright-apt-${{ runner.os }}-${{ runner.arch }}-${{ steps.playwright-meta.outputs.image_os }}-${{ steps.playwright-meta.outputs.version }}-${{ steps.playwright-meta.outputs.image_version }}
-          restore-keys: |
-            playwright-apt-${{ runner.os }}-${{ runner.arch }}-${{ steps.playwright-meta.outputs.image_os }}-${{ steps.playwright-meta.outputs.version }}-
-      - name: Configure Playwright apt archive cache
-        if: runner.environment == 'github-hosted'
-        run: |
-          mkdir -p "$HOME/.cache/apt-archives/partial"
-          sudo tee /etc/apt/apt.conf.d/99playwright-cache >/dev/null <<EOF
-          Dir::Cache::archives "$HOME/.cache/apt-archives";
-          APT::Keep-Downloaded-Packages "true";
-          Binary::apt::APT::Keep-Downloaded-Packages "true";
-          Binary::apt-get::APT::Keep-Downloaded-Packages "true";
-          APT::Sandbox::User "root";
-          EOF
+          key: playwright-chromium-${{ runner.os }}-${{ runner.arch }}-${{ steps.playwright-version.outputs.version }}
       - name: Install Playwright Chromium
         env:
           RUNNER_ENVIRONMENT: ${{ runner.environment }}
@@ -252,44 +230,36 @@ jobs:
         env:
           VITE_AUTH_ENABLED: "false"
           VITE_CLERK_PUBLISHABLE_KEY: ""
-      # The employee app on an iPhone profile (WebKit). It can't run on the Mac mini, so it runs here.
-      - name: Install Playwright WebKit
-        # Worst case: cold install-deps timeout (495s) + recovery (75s + 255s + 5s) + retry install-deps (495s) + install webkit (165s) = 1490s (~25m).
-        timeout-minutes: 26
+
+  # The employee app on an iPhone profile (WebKit). Runs in the official Playwright
+  # container so WebKit and its 172 system packages are preinstalled with no apt fetch.
+  employee-webkit:
+    name: Employee WebKit E2E
+    runs-on: ${{ vars.PAYROLL_CI_RUNNER == 'asus' && fromJSON('["self-hosted","linux","x64","payroll"]') || 'ubuntu-24.04' }}
+    timeout-minutes: 15
+    container:
+      image: mcr.microsoft.com/playwright:v1.61.1-noble
+      options: --ipc=host
+    defaults:
+      run:
+        working-directory: web
+    steps:
+      - uses: actions/checkout@v4
+      - name: Verify Playwright container matches package-lock.json
         env:
-          RUNNER_ENVIRONMENT: ${{ runner.environment }}
+          PLAYWRIGHT_IMAGE_VERSION: "1.61.1"
         run: |
-          deps_installed=false
-          for attempt in 1 2; do
-            ok=true
-            if [[ "$RUNNER_ENVIRONMENT" == github-hosted && "$deps_installed" == false ]]; then
-              if sudo env "PATH=$PATH" timeout --kill-after=15s 480s npx playwright install-deps webkit; then
-                deps_installed=true
-                sudo rm -rf "$HOME/.cache/apt-archives/lock" "$HOME/.cache/apt-archives/partial"/*
-                sudo chown -R "$(id -u):$(id -g)" "$HOME/.cache/apt-archives"
-              else
-                ok=false
-              fi
-            fi
-
-            if [[ "$ok" == true ]]; then
-              if timeout --kill-after=15s 150s npx playwright install webkit; then
-                exit 0
-              fi
-            fi
-
-            if [[ "$attempt" -eq 2 ]]; then
-              echo "::error::Playwright WebKit install failed after 2 attempts."
-              exit 1
-            fi
-
-            echo "::warning::Playwright WebKit install attempt 1 failed or timed out; retrying once."
-            if [[ "$RUNNER_ENVIRONMENT" == github-hosted && "$deps_installed" == false ]]; then
-              sudo timeout --kill-after=15s 60s dpkg --configure -a || true
-              timeout --kill-after=15s 240s "$GITHUB_WORKSPACE/.github/scripts/apt-refresh.sh" || true
-            fi
-            sleep 5
-          done
+          lockfile_version="$(node -e "const v = require('./package-lock.json').packages?.['node_modules/@playwright/test']?.version; if (!v) { console.error('Could not resolve @playwright/test version'); process.exit(1); } console.log(v);")"
+          if [[ "$lockfile_version" != "$PLAYWRIGHT_IMAGE_VERSION" ]]; then
+            echo "::error::Playwright version drift: web/package-lock.json has @playwright/test@$lockfile_version, but employee-webkit container is pinned to v$PLAYWRIGHT_IMAGE_VERSION. Update container.image and PLAYWRIGHT_IMAGE_VERSION in .github/workflows/quality.yml."
+            exit 1
+          fi
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .node-version
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - run: npm ci
       - run: npm run test:e2e:employee-webkit
         env:
           VITE_CLERK_PUBLISHABLE_KEY: ""
