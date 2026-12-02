@@ -80,6 +80,47 @@ def _build_pr_merge_checkout(
     return dst, pr_head
 
 
+def _build_merge_group_checkout(
+    tmp: Path,
+    commits: list[dict[str, str | None]],
+    *,
+    fetch_base: bool = True,
+) -> tuple[Path, str, str]:
+    """Create a shallow depth=1 checkout of a merge_group commit and optionally its base."""
+    src = tmp / "mg_src"
+    dst = tmp / "mg_dst"
+    src.mkdir()
+    _git(src, "init", "-b", "main")
+    _git(src, "config", "user.email", "ci@example.test")
+    _git(src, "config", "user.name", "CI")
+
+    (src / "api").mkdir()
+    (src / "api" / "base.rb").write_text("# base\n")
+    _git(src, "add", ".")
+    _git(src, "commit", "-m", "base")
+    base_sha = _git(src, "rev-parse", "HEAD")
+
+    for idx, commit_files in enumerate(commits):
+        for rel_path, content in commit_files.items():
+            target = src / rel_path
+            if content is None:
+                target.unlink()
+            else:
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_text(content)
+        _git(src, "add", "-A")
+        _git(src, "commit", "-m", f"merge group commit {idx + 1}")
+    head_sha = _git(src, "rev-parse", "HEAD")
+
+    dst.mkdir()
+    _git(dst, "init")
+    _git(dst, "fetch", "--no-tags", "--depth=1", f"file://{src}", head_sha)
+    _git(dst, "checkout", "--detach", "FETCH_HEAD")
+    if fetch_base:
+        _git(dst, "fetch", "--no-tags", "--depth=1", f"file://{src}", base_sha)
+    return dst, base_sha, head_sha
+
+
 class QualityChangesClassificationTest(unittest.TestCase):
     def test_safe_docs_only_paths_skip_all_heavy_lanes(self):
         decision = quality_changes.classify_paths([
@@ -157,7 +198,51 @@ class QualityChangesClassificationTest(unittest.TestCase):
                 self.assertTrue(decision["backend"])
                 self.assertTrue(decision["frontend"])
                 self.assertTrue(decision["browser"])
+                self.assertTrue(decision["web_deps_changed"])
+                self.assertTrue(decision["api_deps_changed"])
                 self.assertTrue(str(decision["reason"]).startswith("fail-closed:"))
+
+    def test_dependency_change_flags_match_manifests_and_skip_non_dep_files(self):
+        web_dep_cases = (
+            ["web/package.json"],
+            ["web/package-lock.json"],
+            ["web/scripts/audit-gate.mjs"],
+            ["package.json"],
+            ["package-lock.json"],
+            ["ops/staging-v2/package-lock.json"],
+        )
+        for paths in web_dep_cases:
+            with self.subTest(web_paths=paths):
+                decision = quality_changes.classify_paths(paths)
+                self.assertTrue(decision["web_deps_changed"])
+                self.assertFalse(decision["api_deps_changed"])
+
+        api_dep_cases = (
+            ["api/Gemfile"],
+            ["api/Gemfile.lock"],
+            ["api/.bundler-audit.yml"],
+            ["api/config/bundler-audit.yml"],
+            ["Gemfile"],
+            ["Gemfile.lock"],
+            ["ops/local-prod/Gemfile.lock"],
+        )
+        for paths in api_dep_cases:
+            with self.subTest(api_paths=paths):
+                decision = quality_changes.classify_paths(paths)
+                self.assertFalse(decision["web_deps_changed"])
+                self.assertTrue(decision["api_deps_changed"])
+
+        non_dep_cases = (
+            ["web/src/App.tsx"],
+            ["web/src/components/PayRunTable.tsx", "docs/README.md"],
+            ["api/app/models/user.rb"],
+            [".github/workflows/quality.yml"],
+        )
+        for paths in non_dep_cases:
+            with self.subTest(non_dep_paths=paths):
+                decision = quality_changes.classify_paths(paths)
+                self.assertFalse(decision["web_deps_changed"])
+                self.assertFalse(decision["api_deps_changed"])
 
 
 class QualityChangesEventRoutingTest(unittest.TestCase):
@@ -294,7 +379,144 @@ class QualityChangesEventRoutingTest(unittest.TestCase):
                 (decision["backend"], decision["frontend"], decision["browser"]),
                 (True, True, True),
             )
+            self.assertTrue(decision["web_deps_changed"])
+            self.assertTrue(decision["api_deps_changed"])
             self.assertTrue(str(decision["reason"]).startswith("fail-closed:"))
+
+    def test_pr_dependency_gating_with_real_shallow_merge_checkouts(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            checkout, pr_head = _build_pr_merge_checkout(
+                Path(tmp),
+                pr_commits=[{"web/package-lock.json": '{"lockfileVersion": 3}\n'}],
+            )
+            decision = quality_changes.decide(
+                event_name="pull_request",
+                ref="refs/pull/20/merge",
+                base_ref="main",
+                repo_dir=checkout,
+                expected_head_sha=pr_head,
+            )
+            self.assertEqual(
+                (
+                    decision["backend"],
+                    decision["frontend"],
+                    decision["browser"],
+                    decision["web_deps_changed"],
+                    decision["api_deps_changed"],
+                    decision["reason"],
+                ),
+                (False, True, True, True, False, "pr-web-only"),
+            )
+
+        with tempfile.TemporaryDirectory() as tmp:
+            checkout, pr_head = _build_pr_merge_checkout(
+                Path(tmp),
+                pr_commits=[{"web/src/App.tsx": "export const x = 1;\n"}],
+            )
+            decision = quality_changes.decide(
+                event_name="pull_request",
+                ref="refs/pull/21/merge",
+                base_ref="main",
+                repo_dir=checkout,
+                expected_head_sha=pr_head,
+            )
+            self.assertEqual(
+                (
+                    decision["backend"],
+                    decision["frontend"],
+                    decision["browser"],
+                    decision["web_deps_changed"],
+                    decision["api_deps_changed"],
+                    decision["reason"],
+                ),
+                (False, True, True, False, False, "pr-web-only"),
+            )
+
+    def test_merge_group_dependency_detection_and_fail_closed(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            checkout, base_sha, head_sha = _build_merge_group_checkout(
+                Path(tmp),
+                commits=[
+                    {"web/src/App.tsx": "export const a = 1;\n"},
+                    {"api/app/models/user.rb": "class User; end\n"},
+                ],
+            )
+            decision = quality_changes.decide(
+                event_name="merge_group",
+                ref="refs/heads/gh-readonly-queue/main/pr-2-abc",
+                repo_dir=checkout,
+                merge_group_base_sha=base_sha,
+                merge_group_head_sha=head_sha,
+            )
+            self.assertEqual(
+                (
+                    decision["backend"],
+                    decision["frontend"],
+                    decision["browser"],
+                    decision["web_deps_changed"],
+                    decision["api_deps_changed"],
+                    decision["reason"],
+                ),
+                (True, True, True, False, False, "merge-group"),
+            )
+
+        with tempfile.TemporaryDirectory() as tmp:
+            checkout, base_sha, head_sha = _build_merge_group_checkout(
+                Path(tmp),
+                commits=[
+                    {"web/src/App.tsx": "export const a = 1;\n"},
+                    {"api/Gemfile.lock": "GEM\n"},
+                ],
+            )
+            decision = quality_changes.decide(
+                event_name="merge_group",
+                ref="refs/heads/gh-readonly-queue/main/pr-3-abc",
+                repo_dir=checkout,
+                merge_group_base_sha=base_sha,
+                merge_group_head_sha=head_sha,
+            )
+            self.assertFalse(decision["web_deps_changed"])
+            self.assertTrue(decision["api_deps_changed"])
+
+        # Missing base commit fails closed to run both audits.
+        with tempfile.TemporaryDirectory() as tmp:
+            checkout, base_sha, head_sha = _build_merge_group_checkout(
+                Path(tmp),
+                commits=[{"web/src/App.tsx": "export const a = 1;\n"}],
+                fetch_base=False,
+            )
+            decision = quality_changes.decide(
+                event_name="merge_group",
+                ref="refs/heads/gh-readonly-queue/main/pr-4-abc",
+                repo_dir=checkout,
+                merge_group_base_sha=base_sha,
+                merge_group_head_sha=head_sha,
+            )
+            self.assertTrue(decision["web_deps_changed"])
+            self.assertTrue(decision["api_deps_changed"])
+            self.assertEqual(decision["reason"], "merge-group")
+
+    def test_push_to_main_never_blocks_on_dependency_audits(self):
+        for flag in ("", "false", "true"):
+            with self.subTest(flag=flag):
+                decision = quality_changes.decide(
+                    event_name="push",
+                    ref="refs/heads/main",
+                    merge_queue_enabled=flag,
+                )
+                self.assertFalse(decision["web_deps_changed"])
+                self.assertFalse(decision["api_deps_changed"])
+
+    def test_write_outputs_emits_dependency_change_flags(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            out_file = Path(tmp) / "github_output.txt"
+            quality_changes.write_outputs(
+                quality_changes.classify_paths(["web/package-lock.json"]),
+                out_file,
+            )
+            text = out_file.read_text(encoding="utf-8")
+            self.assertIn("web_deps_changed=true\n", text)
+            self.assertIn("api_deps_changed=false\n", text)
 
 
 class PlaywrightContainerVersionGuardTest(unittest.TestCase):
@@ -530,6 +752,22 @@ class QualityWorkflowInvariantsTest(unittest.TestCase):
         ]
         self.assertEqual(len(fast_path_scan_steps), 1)
         self.assertEqual(fast_path_scan_steps[0].get("if"), "needs.changes.outputs.backend == 'false'")
+
+        # Policy A: dependency audits are fail-closed gated on changes outputs.
+        self.assertIn("web_deps_changed", jobs["changes"]["outputs"])
+        self.assertIn("api_deps_changed", jobs["changes"]["outputs"])
+        web_audit_steps = [
+            step for step in jobs["frontend-gate"]["steps"]
+            if "npm run audit:gate" in str(step.get("run", ""))
+        ]
+        self.assertEqual(len(web_audit_steps), 1)
+        self.assertEqual(web_audit_steps[0].get("if"), "needs.changes.outputs.web_deps_changed != 'false'")
+        api_audit_steps = [
+            step for step in jobs["backend-checks"]["steps"]
+            if "bundler-audit check" in str(step.get("run", ""))
+        ]
+        self.assertEqual(len(api_audit_steps), 1)
+        self.assertEqual(api_audit_steps[0].get("if"), "needs.changes.outputs.api_deps_changed != 'false'")
 
     def test_frontend_aggregator_script_fail_closed_matrix(self):
         wf = self._load_workflow()

@@ -1,0 +1,107 @@
+name: Dependency advisories
+
+on:
+  schedule:
+    # 06:00 Guam time (ChST, UTC+10, no DST) = 20:00 UTC the previous day.
+    - cron: "0 20 * * *"
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Parse audit reports and print planned issue actions without creating or commenting on issues"
+        required: false
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+  issues: write
+
+concurrency:
+  group: dependency-advisories
+  cancel-in-progress: false
+
+jobs:
+  audit:
+    name: Daily dependency advisory audit
+    runs-on: ${{ vars.PAYROLL_CI_RUNNER == 'asus' && fromJSON('["self-hosted","linux","x64","payroll"]') || 'ubuntu-24.04' }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version-file: .node-version
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - uses: ruby/setup-ruby@be3c7df29b3349ec6bcfc6b4792f1cf9f5237d18 # v1.343.0
+        with:
+          ruby-version: .ruby-version
+          bundler-cache: true
+          working-directory: api
+      - name: Run web and Ruby dependency audits
+        id: run_audits
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p tmp/dependency-advisories
+          web_report="$GITHUB_WORKSPACE/tmp/dependency-advisories/web-audit.json"
+          api_report="$GITHUB_WORKSPACE/tmp/dependency-advisories/api-audit.json"
+          web_failed=0
+          api_failed=0
+
+          echo "::group::Web dependency audit (npm audit gate)"
+          set +e
+          (cd web && node scripts/audit-gate.mjs --json-out "$web_report")
+          web_rc=$?
+          set -e
+          echo "::endgroup::"
+          if [[ ! -s "$web_report" ]]; then
+            echo "::error::Web dependency audit failed to produce a JSON report (exit=$web_rc)."
+            web_failed=1
+          fi
+
+          echo "::group::Ruby dependency audit (bundler-audit)"
+          set +e
+          (cd api && bundle exec bundler-audit check --update --format json --output "$api_report")
+          api_rc=$?
+          set -e
+          echo "::endgroup::"
+          if [[ ! -s "$api_report" ]]; then
+            echo "::error::Ruby dependency audit failed to produce a JSON report (exit=$api_rc)."
+            api_failed=1
+          fi
+
+          {
+            echo "web_report=$web_report"
+            echo "api_report=$api_report"
+            echo "web_failed=$web_failed"
+            echo "api_failed=$api_failed"
+          } >> "$GITHUB_OUTPUT"
+      - name: Report advisories to GitHub issues
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          DRY_RUN: ${{ inputs.dry_run && 'true' || 'false' }}
+          WEB_REPORT: ${{ steps.run_audits.outputs.web_report }}
+          API_REPORT: ${{ steps.run_audits.outputs.api_report }}
+          WEB_FAILED: ${{ steps.run_audits.outputs.web_failed }}
+          API_FAILED: ${{ steps.run_audits.outputs.api_failed }}
+        run: |
+          set -euo pipefail
+          args=(--repo "$GITHUB_REPOSITORY")
+          if [[ -s "$WEB_REPORT" ]]; then
+            args+=(--web-report "$WEB_REPORT")
+          fi
+          if [[ -s "$API_REPORT" ]]; then
+            args+=(--api-report "$API_REPORT")
+          fi
+          if [[ "$DRY_RUN" == "true" ]]; then
+            args+=(--dry-run)
+          fi
+          python3 .github/scripts/dependency_advisories.py "${args[@]}"
+          if [[ "$WEB_FAILED" != "0" || "$API_FAILED" != "0" ]]; then
+            echo "::error::One or more dependency audits failed to run cleanly (web_failed=$WEB_FAILED, api_failed=$API_FAILED)."
+            exit 1
+          fi
