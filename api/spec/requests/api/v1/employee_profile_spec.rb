@@ -4,6 +4,7 @@ require "rails_helper"
 
 RSpec.describe "Employee profile", :portal_notifications, type: :request do
   include EmployeeLinkHelpers
+  include W4ReviewSpecHelpers
   include ActiveSupport::Testing::TimeHelpers
 
   let(:base) { "/api/v1/employee" }
@@ -41,6 +42,22 @@ RSpec.describe "Employee profile", :portal_notifications, type: :request do
     )
     expect(response.parsed_body).not_to have_key("ssn_last4")
     expect(response.body).not_to include("999-00-0001")
+  end
+
+  it "accepts an employee address request even while a paper W-4 is pending" do
+    w4 = as_staff_in(company) do
+      admin = create(:user, company: company, organization: company.organization, role: :org_admin, clerk_id: "profile_w43_admin")
+      enable_w4_review!(company, admin)
+      W4ReviewSubmission.call!(employee: employee, actor: reviewer, attributes: paper_w4)
+    end
+
+    get "#{base}/profile", headers: employee_headers
+    expect(response).to have_http_status(:ok)
+    expect(response.parsed_body).to include("address_request" => nil, "other_request_pending" => false)
+    post "#{base}/address_requests", params: { address: address }, headers: employee_headers, as: :json
+    expect(response).to have_http_status(:created)
+    expect(response.parsed_body.dig("address_request", "status")).to eq("pending")
+    expect(w4.reload).to be_pending
   end
 
   it "shows the legal name with its suffix, as W-2GU prints it" do

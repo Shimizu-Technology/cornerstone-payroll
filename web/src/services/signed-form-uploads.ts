@@ -8,6 +8,7 @@ export interface SignedFormUpload {
   form_kind: SignedFormKind;
   employee_id: number;
   employee_w4_election_id: number | null;
+  employee_change_request_id?: number | null;
   employee_i9_record_id: number | null;
   replaces_upload_id: number | null;
   replaced_by_upload_id: number | null;
@@ -47,7 +48,8 @@ export interface UploadSignedW4Params {
   file: File;
   receivedOn: string;
   legibilityConfirmed: boolean;
-  employeeW4ElectionId: number;
+  employeeW4ElectionId?: number;
+  employeeChangeRequestId?: number;
   replacesUploadId?: number | null;
   formYear?: number | null;
   notes?: string;
@@ -104,6 +106,7 @@ export const signedFormUploadsApi = {
     receivedOn,
     legibilityConfirmed,
     employeeW4ElectionId,
+    employeeChangeRequestId,
     replacesUploadId,
     formYear,
     notes,
@@ -114,7 +117,8 @@ export const signedFormUploadsApi = {
     formData.append('file', file);
     formData.append('received_on', receivedOn);
     formData.append('legibility_confirmed', legibilityConfirmed ? 'true' : 'false');
-    formData.append('employee_w4_election_id', String(employeeW4ElectionId));
+    if (employeeW4ElectionId) formData.append('employee_w4_election_id', String(employeeW4ElectionId));
+    if (employeeChangeRequestId) formData.append('employee_change_request_id', String(employeeChangeRequestId));
     if (replacesUploadId) {
       formData.append('replaces_upload_id', String(replacesUploadId));
     }

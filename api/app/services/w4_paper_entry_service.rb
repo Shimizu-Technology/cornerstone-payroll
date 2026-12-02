@@ -9,6 +9,11 @@
 # and validation come strictly from W4Timing.
 class W4PaperEntryService
   KEY = "hr.w4_digital"
+  CLIENT_RECEIPT_FIELDS = %i[
+    filing_status w4_step2_multiple_jobs w4_dependent_credit w4_step4a_other_income w4_step4b_deductions
+    additional_withholding w4_form_version w4_signed_on received_on w4_effective_on withholding_exempt
+    exempt_tax_year nonresident_alien w4_original_holder w4_original_location
+  ].freeze
 
   ORIGINAL_HOLDERS = {
     "client_office" => "Client office",
@@ -55,7 +60,8 @@ class W4PaperEntryService
     withholding_exempt: false,
     exempt_tax_year: nil,
     corrects_election_id: nil,
-    today: PayrollBusinessClock.today
+    today: PayrollBusinessClock.today,
+    client_managed: false
   )
     today_date = today.to_date
     original = resolve_corrected_election_for!(employee: employee, corrects_election_id: corrects_election_id)
@@ -90,6 +96,14 @@ class W4PaperEntryService
       original: original,
       today: today_date
     )
+
+    if client_managed
+      review = W4ReviewTiming.new(employee: target_employee, values: {
+        received_on: received, w4_signed_on: signed, w4_form_version: edition&.year,
+        withholding_exempt: exempt, exempt_tax_year: resolved_exempt_year
+      })
+      plan = plan.with(targets: review.targets, default_target: review.default_target, conflict: review.conflict)
+    end
 
     {
       first_w4: plan.timing.first_w4?,
@@ -409,6 +423,32 @@ class W4PaperEntryService
     @today = today.to_date
   end
 
+  # Receipt data is fixed on submission. The reviewer selects payroll timing
+  # later, including when a closed run already makes the form late.
+  def prepare_for_review!
+    Current.prevent_view_as_side_effects!
+    raise Error, "Form W-4 applies to W-2 employees only" if employee.contractor?
+
+    received, signed = self.class.resolve_dates_for_entry!(
+      received_on_raw: raw[:received_on], signed_on_raw: raw[:w4_signed_on], original: nil, today: today
+    )
+    form_year = self.class.parse_form_year(raw[:w4_form_version])
+    edition = self.class.validate_edition!(form_year: form_year, signed_on: signed, today: today)
+    exempt = ActiveModel::Type::Boolean.new.cast(raw[:withholding_exempt]) == true
+    nra = ActiveModel::Type::Boolean.new.cast(raw[:nonresident_alien]) == true
+    values = build_election_attributes(
+      form_year: edition.year, signed_on: signed, received_on: received, effective_on: received,
+      source_reference: build_source_reference!(location_optional: true), withholding_exempt: exempt, nonresident_alien: nra,
+      exempt_tax_year: validate_exempt_year!(withholding_exempt: exempt, form_year: edition.year, received_on: received)
+    )
+    candidate = EmployeeW4Election.new(values.except(:w4_effective_on).merge(
+      employee: employee, company: employee.company, effective_on: received, source: "paper", reason: "Paper W-4 received"
+    ))
+    raise ActiveRecord::RecordInvalid, candidate unless candidate.valid?
+
+    values.except(:w4_effective_on)
+  end
+
   def prepare!(first_w4: nil)
     Current.prevent_view_as_side_effects!
     raise Error.new("Form W-4 applies to W-2 employees only", field: :base) if employee.contractor?
@@ -627,13 +667,14 @@ class W4PaperEntryService
     raise Error.new("Enter a valid exempt tax year", field: :exempt_tax_year)
   end
 
-  def build_source_reference!
+  def build_source_reference!(location_optional: false)
     holder = raw[:w4_original_holder].to_s.strip
     unless ORIGINAL_HOLDERS.key?(holder)
       raise Error.new("Choose where the signed paper original is kept (Client office or Cornerstone file)", field: :w4_original_holder)
     end
 
     location = raw[:w4_original_location].to_s.strip
+    return ORIGINAL_HOLDERS.fetch(holder) if location.blank? && location_optional
     raise Error.new("Enter where the signed paper original is kept", field: :w4_original_location) if location.blank?
     if location.length > MAX_LOCATION_LENGTH
       raise Error.new("Original location must be #{MAX_LOCATION_LENGTH} characters or fewer", field: :w4_original_location)

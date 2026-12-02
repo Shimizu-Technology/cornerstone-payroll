@@ -8,9 +8,6 @@
 # an existing exemption behind the post-deadline readiness guard. New paper W-4
 # entry remains gated on hr.w4_digital.
 #
-# Pending w4 change requests arrive in W4-3. Until then,
-# .pending_exempt_renewal? returns false unless a caller supplies a custom
-# checker; W4-3 replaces its default body with the pending-request query.
 class W4ExemptLapseService
   KEY = "hr.w4_digital"
 
@@ -55,14 +52,22 @@ class W4ExemptLapseService
       .sort_by(&:year)
   end
 
-  # Hook for W4-3: pending w4 change requests do not exist until W4-3.
-  # W4-3 fills this method to return true when the employee has a pending w4
-  # change request claiming exempt for a year > exempt_year received on or
-  # before deadline.
   def self.pending_exempt_renewal?(employee:, exempt_year:, deadline:, checker: nil)
     return checker.call(employee: employee, exempt_year: exempt_year, deadline: deadline) if checker
+    return false unless ModuleSwitch.on?(employee.company, KEY)
 
-    false
+    request = EmployeeChangeRequest.w4.pending.find_by(company_id: employee.company_id, employee_id: employee.id)
+    return false unless request
+
+    values = request.proposed_changes
+    values["withholding_exempt"] == true && values["exempt_tax_year"].to_i > exempt_year &&
+      request.w4_timing.received_on <= deadline
+  end
+
+  def self.lapse_expired_employee!(employee:)
+    expired_editions_on(PayrollBusinessClock.today).each do |edition|
+      lapse_employee_for_edition!(company: employee.company, employee_id: employee.id, edition: edition)
+    end
   end
 
   def self.lapse_employee_for_edition!(company:, employee_id:, edition:, pending_renewal_checker: nil)
@@ -71,7 +76,9 @@ class W4ExemptLapseService
       employee = Employee.where(company_id: company.id).lock.find_by(id: employee_id)
       next :skipped unless employee && !employee.contractor?
 
-      lapse_effective_on = edition.exempt_renewal_deadline + 1
+      closed_runs = company.pay_periods.reportable_periods.without_training_baselines.where(status: %w[approved committed])
+      closed_runs = closed_runs.where(parallel_run: false) unless company.practice_copy?
+      lapse_effective_on = [ edition.exempt_renewal_deadline.next_day, closed_runs.maximum(:pay_date)&.next_day ].compact.max
       governing = employee.w4_election_on(lapse_effective_on)
       next :skipped unless governing&.withholding_exempt? && governing.exempt_tax_year == edition.year
 

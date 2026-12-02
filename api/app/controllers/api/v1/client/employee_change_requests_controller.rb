@@ -6,6 +6,7 @@ module Api
       class EmployeeChangeRequestsController < BaseController
         SENSITIVE_PAYLOAD_KEYS = %w[ssn ssn_encrypted contractor_ein sensitive_payload_encrypted].freeze
 
+        before_action -> { response.headers["Cache-Control"] = "private, no-store" }
         before_action :set_change_request, only: [ :show, :approve, :reject ]
 
         rescue_from EmployeeChangeRequest::Cancelled do |error|
@@ -81,20 +82,43 @@ module Api
 
         def visible_requests
           company_requests = EmployeeChangeRequest.for_company(current_company_id)
-          own_requests = company_requests.where(requested_by_id: current_user.id)
-          return own_requests unless profile_requests_enabled?
-
-          own_requests.or(company_requests.where(id: company_requests.profile_addresses.select(:id)))
+          own_requests = company_requests.without_w4.where(requested_by_id: current_user.id)
+          visible = own_requests
+          if profile_requests_enabled?
+            visible = visible.or(company_requests.where(id: company_requests.profile_addresses.select(:id)))
+          end
+          if ModuleSwitch.on?(current_company, W4PaperEntryService::KEY)
+            visible = visible.or(company_requests.w4)
+          end
+          visible
         end
 
         def set_change_request
           @change_request = visible_requests.find_by(id: params[:id])
           return if @change_request
 
+          if !ModuleSwitch.on?(current_company, W4PaperEntryService::KEY) &&
+              EmployeeChangeRequest.w4.for_company(current_company_id).exists?(id: params[:id])
+            return render json: { error: "Digital W-4 is not enabled for this company", code: "module_switched_off" }, status: :not_found
+          end
           render json: { error: "Change request not found" }, status: :not_found
         end
 
         def serialize_change_request(change_request, include_payloads: false)
+          if change_request.w4?
+            timing = change_request.w4_timing
+            return {
+              id: change_request.id, company_id: current_company_id, status: change_request.status, request_kind: "w4", can_review: false,
+              employee_id: change_request.employee_id, employee_name: change_request.employee.full_name,
+              created_at: change_request.created_at, reviewed_at: change_request.reviewed_at, received_on: timing.received_on,
+              due_on: timing.due_on, apply_by_pay_date: timing.timing.apply_by&.pay_date,
+              can_attach_w4_scan: include_payloads && change_request.pending? && change_request.employee_w4_signature_id.nil? &&
+                !current_user.client_viewer? && Current.view_as_grant.nil? &&
+                ModuleSwitch.on?(current_company, EmployeeSignedFormUpload::SWITCH_KEY) &&
+                ModuleSwitch.on?(current_company, "hr.checklists.client_view")
+            }
+          end
+
           payload = {
             id: change_request.id,
             status: change_request.status,

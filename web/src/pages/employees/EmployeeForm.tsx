@@ -18,6 +18,8 @@ import { EmployeeClassificationTransitionDialog } from '@/components/employees/E
 import { EmployeeStatusTransitionDialog } from '@/components/employees/EmployeeStatusTransitionDialog';
 import { EmployeeWorkProfilePanel } from '@/components/employees/EmployeeWorkProfilePanel';
 import { EmployeeNotesPanel } from '@/components/employees/EmployeeNotesPanel';
+import { W4ScanFields } from '@/components/employees/W4ScanFields';
+import { signedFormUploadsApi, validateSignedFormFileClientSide } from '@/services/signed-form-uploads';
 import { StaffPaperW4Section } from '@/components/employees/StaffPaperW4Section';
 import {
   initialStaffPaperW4Value,
@@ -305,7 +307,10 @@ export function EmployeeForm() {
   const [w4ElectionReceived, setW4ElectionReceived] = useState(false);
   const [staffPaperW4, setStaffPaperW4] = useState<StaffPaperW4Value>(() => initialStaffPaperW4Value());
   const [staffPaperW4Timing, setStaffPaperW4Timing] = useState<W4TimingResponse | null>(null);
-  const w4DigitalEnabled = !isClient && (activeCompany?.w4_digital_enabled === true || loadedEmployee?.w4_digital_enabled === true);
+  const w4DigitalEnabled = activeCompany?.w4_digital_enabled === true || loadedEmployee?.w4_digital_enabled === true;
+  const clientPaperReview = isClient && w4DigitalEnabled && (!clientManaged || Boolean(lifecycleContext?.own_record));
+  const [paperScan, setPaperScan] = useState<File | null>(null);
+  const [paperScanLegible, setPaperScanLegible] = useState(false);
   const w4DatePrefilled = useRef(false);
   const [employeeStatus, setEmployeeStatus] = useState<string>('active');
   // Bringing back a terminated worker is a rehire, which stays with client configuration.
@@ -435,6 +440,8 @@ export function EmployeeForm() {
       setW4ChangeReason('');
       setW4ElectionReceived(false);
       setStaffPaperW4(initialStaffPaperW4Value(employee.w4_editions));
+      setPaperScan(null);
+      setPaperScanLegible(false);
       setStaffPaperW4Timing(null);
       w4DatePrefilled.current = false;
       setW4CurrencyDrafts({
@@ -1048,10 +1055,16 @@ export function EmployeeForm() {
     }
     const w4EffectiveDate = clientManaged ? clientW4Date : form.w4_effective_on;
     if (w4DigitalEnabled && form.employment_type !== 'contractor') {
-      if (!isEditing && !staffPaperW4.active && !allowsUnverifiedBlank('withholding_election')) {
+      if (!isClient && !isEditing && !staffPaperW4.active && !allowsUnverifiedBlank('withholding_election')) {
         newErrors.w4_effective_on = ['Record the new hire’s signed paper Form W-4 before saving, or enable incomplete employee entry to defer it.'];
       }
       if (staffPaperW4.active) {
+        if (isClient && paperScan) {
+          const invalidScan = validateSignedFormFileClientSide(paperScan);
+          if (invalidScan || !paperScanLegible) {
+            newErrors.w4_scan = [invalidScan || 'Confirm that the signed form is complete and legible.'];
+          }
+        }
         const guamToday = guamBusinessDate();
         if (!staffPaperW4.w4_signed_on) {
           newErrors.w4_signed_on = ['Enter the date the employee signed the paper W-4'];
@@ -1068,7 +1081,7 @@ export function EmployeeForm() {
         if (!staffPaperW4.w4_original_holder) {
           newErrors.w4_original_holder = ['Choose where the signed paper original is kept'];
         }
-        if (!staffPaperW4.w4_original_location.trim()) {
+        if (!isClient && !staffPaperW4.w4_original_location.trim()) {
           newErrors.w4_original_location = ['Enter where the signed paper original is kept'];
         }
         if (!staffPaperW4.withholding_exempt) {
@@ -1084,13 +1097,13 @@ export function EmployeeForm() {
             }
           }
         }
-        if (staffPaperW4Timing?.conflict) {
+        if (!clientPaperReview && staffPaperW4Timing?.conflict) {
           newErrors.w4_effective_on = [staffPaperW4Timing.conflict.message];
-        } else if (!staffPaperW4.w4_effective_on) {
+        } else if (!clientPaperReview && !staffPaperW4.w4_effective_on) {
           newErrors.w4_effective_on = ['Choose an eligible payroll effective date'];
         }
         const hasExistingW4 = Boolean(loadedEmployee?.current_w4_election || loadedEmployee?.w4_elections?.length);
-        if (((isEditing && hasExistingW4) || staffPaperW4.w4_corrects_election_id) && !staffPaperW4.w4_change_reason.trim()) {
+        if (!isClient && ((isEditing && hasExistingW4) || staffPaperW4.w4_corrects_election_id) && !staffPaperW4.w4_change_reason.trim()) {
           newErrors.w4_change_reason = ['Explain why this W-4 election is changing'];
         }
       }
@@ -1239,18 +1252,38 @@ export function EmployeeForm() {
               w4_source_reference: form.w4_source_reference?.trim() || null,
             }),
       };
-      const employeePayload = clientManaged
+      const clientPaperReceipt = isClient && paperEntryActive ? {
+        received_on: profilePayload.received_on || '',
+        w4_signed_on: profilePayload.w4_signed_on || '',
+        w4_form_version: profilePayload.w4_form_version,
+        filing_status: profilePayload.filing_status,
+        w4_step2_multiple_jobs: profilePayload.w4_step2_multiple_jobs,
+        w4_dependent_credit: profilePayload.w4_dependent_credit,
+        w4_step4a_other_income: profilePayload.w4_step4a_other_income,
+        w4_step4b_deductions: profilePayload.w4_step4b_deductions,
+        additional_withholding: profilePayload.additional_withholding,
+        withholding_exempt: profilePayload.withholding_exempt,
+        exempt_tax_year: profilePayload.exempt_tax_year,
+        nonresident_alien: profilePayload.nonresident_alien,
+        w4_original_holder: staffPaperW4.w4_original_holder || undefined,
+        w4_original_location: profilePayload.w4_original_location,
+        w4_effective_on: clientPaperReview ? undefined : profilePayload.w4_effective_on || undefined,
+      } : undefined;
+      const employeePayload = clientManaged || (isClient && w4DigitalEnabled)
         ? clientManagedEmployeePayload({
             ...profilePayload,
             ssn: profilePayload.ssn || undefined,
             ssn_confirmation: profilePayload.ssn ? profilePayload.ssn_confirmation : undefined,
-            payment_delivery_method: form.payment_delivery_method || undefined,
-          }, form.employment_type !== 'contractor' && w4ElectionReceived ? clientW4Date : null)
+            payment_delivery_method: clientManaged ? form.payment_delivery_method || undefined : profilePayload.payment_delivery_method,
+            w4_paper_receipt: clientPaperReceipt,
+          }, !w4DigitalEnabled && form.employment_type !== 'contractor' && w4ElectionReceived ? clientW4Date : null)
         : profilePayload;
 
       let savedEmployeeId: number;
       let portalNotice: string | null = null;
       let portalChangeRequestId: number | null = null;
+      let w4ReviewRequestId: number | undefined;
+      let w4ElectionId: number | undefined;
       let aireMappingNotice: string | null = null;
       let createdMissingDocuments: string[] = [];
       let compensationWarnings: string[] = [];
@@ -1333,7 +1366,9 @@ export function EmployeeForm() {
           const response = await clientEmployeesApi.update(parseInt(id, 10), updateData);
           savedEmployeeId = response.data.id;
           portalNotice = response.message || null;
-          portalChangeRequestId = response.change_request?.id || null;
+          w4ReviewRequestId = response.w4_request?.id;
+          w4ElectionId = response.w4_election_id;
+          portalChangeRequestId = w4ReviewRequestId || response.change_request?.id || null;
           lifecycleWarnings = response.warnings || [];
         } else {
           const response = await employeesApi.update(parseInt(id, 10), {
@@ -1349,7 +1384,9 @@ export function EmployeeForm() {
           const response = await clientEmployeesApi.create(employeePayload);
           savedEmployeeId = response.data.id;
           portalNotice = response.message || null;
-          portalChangeRequestId = response.change_request?.id || null;
+          w4ReviewRequestId = response.w4_request?.id;
+          w4ElectionId = response.w4_election_id;
+          portalChangeRequestId = w4ReviewRequestId || response.change_request?.id || null;
           lifecycleWarnings = response.warnings || [];
         } else {
           const response = await employeesApi.create({ ...profilePayload, company_id: companyId });
@@ -1434,6 +1471,19 @@ export function EmployeeForm() {
 
       if (!isCurrentSubmission()) return;
       const createdDocumentsMessage = `Employee created. Before their first payroll is approved, upload and verify: ${createdMissingDocuments.join(', ')}.`;
+      if (isClient && paperEntryActive && paperScan && paperScanLegible && (w4ReviewRequestId || w4ElectionId)) {
+        try {
+          await signedFormUploadsApi.uploadW4({
+            companyId: requestedCompanyId, employeeId: savedEmployeeId, audience: 'client', file: paperScan,
+            legibilityConfirmed: true, receivedOn: staffPaperW4.received_on, formYear: staffPaperW4.w4_form_version,
+            employeeChangeRequestId: w4ReviewRequestId, employeeW4ElectionId: w4ElectionId,
+          });
+        } catch {
+          lifecycleWarnings = [...lifecycleWarnings, w4ReviewRequestId
+            ? 'The W-4 was submitted. Open the change request to retry attaching the signed scan.'
+            : 'The W-4 was saved. Open employee documents to retry attaching the signed scan.'];
+        }
+      }
       notify(!portalNotice && !isEditing && createdMissingDocuments.length
         ? { tone: 'success', message: createdDocumentsMessage, children: <>
           {createdDocumentsMessage}{' '}
@@ -2436,9 +2486,11 @@ export function EmployeeForm() {
             </CardHeader>
             <CardContent>
               {w4DigitalEnabled ? (
+                <>
                 <StaffPaperW4Section
                   companyId={companyId}
                   employeeId={isEditing && id ? parseInt(id, 10) : undefined}
+                  entryMode={isClient ? clientPaperReview ? 'client-review' : 'client-direct' : 'staff'}
                   isEditing={isEditing}
                   hireDate={form.hire_date}
                   currentW4={currentW4}
@@ -2449,6 +2501,14 @@ export function EmployeeForm() {
                   onTimingChange={setStaffPaperW4Timing}
                   errors={errors}
                 />
+                {isClient && paperEntryActive && activeCompany?.w4_signed_form_uploads_enabled === true && (
+                  <div className="mt-4 rounded-xl border border-neutral-200 p-4">
+                    <W4ScanFields selected={Boolean(paperScan)} confirmed={paperScanLegible} disabled={isSaving}
+                      onFile={(file) => { setPaperScan(file); setPaperScanLegible(false); }} onConfirm={setPaperScanLegible} />
+                    {errors.w4_scan?.[0] && <p role="alert" className="text-sm text-danger-700">{errors.w4_scan[0]}</p>}
+                  </div>
+                )}
+                </>
               ) : (
               <>
               {isEditing && currentW4 && (!isClient || clientManaged) && (

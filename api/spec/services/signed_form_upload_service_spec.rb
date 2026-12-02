@@ -4,6 +4,8 @@ require "rails_helper"
 require "tempfile"
 
 RSpec.describe SignedFormUploadService do
+  include W4ReviewSpecHelpers
+
   include ActiveSupport::Testing::TimeHelpers
 
   let(:organization) { create(:organization) }
@@ -360,7 +362,10 @@ RSpec.describe SignedFormUploadService do
         source: source, reason: "Synthetic #{source} W-4", created_by: admin
       }
       attrs.merge!(w4_signed_on: effective_on - 10) unless unsigned
-      attrs.merge!(received_on: effective_on, receipt_method: "employee_esign") if source == "employee_esigned"
+      if source == "employee_esigned"
+        attrs.merge!(received_on: effective_on, receipt_method: "employee_esign",
+          employee_w4_signature: e_signed_w4_evidence!(employee, signed_on: effective_on - 10))
+      end
       employee.employee_w4_elections.create!(attrs)
     end
 

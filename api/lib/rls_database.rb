@@ -127,6 +127,7 @@ module RlsDatabase
               FROM pg_policy WHERE polrelid = c.oid) =
               CASE WHEN c.relname IN (#{shared})
                 THEN ARRAY['company_delete:d', 'company_insert:a', 'company_select:r', 'company_update:w']
+                WHEN c.relname = 'employee_tax_id_history' THEN ARRAY['company_insert:a', 'company_select:r']
                 ELSE ARRAY['company_isolation:*']
               END AS policy
       FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace

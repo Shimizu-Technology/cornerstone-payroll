@@ -148,6 +148,7 @@ class Employee < ApplicationRecord
   # promotion) skip the initial version and copy the source's instead.
   attr_accessor :skip_initial_compensation_history, :initial_compensation_source, :initial_compensation_actor
   validate :valid_supplied_intake_dates
+  before_update :retain_replaced_w4_ssn, if: :will_save_change_to_ssn_encrypted?
   before_update :invalidate_intake_payroll_confirmation
   before_update :guard_compensation_mutation
   before_save :clear_verification_on_contact_change
@@ -990,6 +991,10 @@ class Employee < ApplicationRecord
   SOURCE_FIELD_CONFIGURATION_REVIEW_CODES = %w[
     verify_hire_date quickbooks_nevada_address_suppressed employee_address_missing
   ].freeze
+
+  def retain_replaced_w4_ssn
+    EmployeeTaxIdHistory.retain_replaced_ssn!(self)
+  end
 
   def normalize_w4_source_reference
     self.w4_source_reference = w4_source_reference.to_s.strip.presence

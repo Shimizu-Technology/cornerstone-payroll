@@ -7,7 +7,8 @@ import { Input } from '@/components/ui/input';
 import { Select } from '@/components/ui/select';
 import { formatDate } from '@/lib/display-date';
 import { guamBusinessDate } from '@/lib/payrollBusinessDate';
-import { filingStatusLabels, formatCurrency } from '@/lib/utils';
+import { formatCurrency } from '@/lib/utils';
+import { formatW4FilingStatus, formatW4RunSummary } from '@/lib/w4-display';
 import {
   DEFAULT_W4_EDITIONS,
   w4PaperEntryApi,
@@ -15,7 +16,6 @@ import {
   type W4EditionOption,
   type W4OriginalHolder,
   type W4TimingResponse,
-  type W4TimingRun,
   type W4TimingTarget,
 } from '@/services/w4-paper-entry';
 import type { EmployeeW4Election, FilingStatus } from '@/types';
@@ -33,6 +33,8 @@ const DEFAULT_EDITIONS = DEFAULT_W4_EDITIONS;
 function parseSourceReference(reference?: string | null): { holder: W4OriginalHolder | ''; location: string } {
   const raw = (reference || '').trim();
   if (!raw) return { holder: '', location: '' };
+  if (raw === 'Client office') return { holder: 'client_office', location: '' };
+  if (raw === 'Cornerstone file') return { holder: 'cornerstone_file', location: '' };
   if (raw.startsWith('Client office:')) {
     return { holder: 'client_office', location: raw.slice('Client office:'.length).trim() };
   }
@@ -40,21 +42,6 @@ function parseSourceReference(reference?: string | null): { holder: W4OriginalHo
     return { holder: 'cornerstone_file', location: raw.slice('Cornerstone file:'.length).trim() };
   }
   return { holder: '', location: raw };
-}
-
-function formatRunSummary(run: W4TimingRun): string {
-  const range = run.start_date && run.end_date
-    ? `${formatDate(run.start_date)} – ${formatDate(run.end_date)}`
-    : `Pay date ${formatDate(run.pay_date)}`;
-  const purpose = run.run_purpose && run.run_purpose !== 'regular'
-    ? ` (${run.run_purpose.replaceAll('_', ' ')})`
-    : '';
-  const status = run.predicted
-    ? 'Predicted'
-    : run.status === 'calculated'
-      ? 'Calculated — recalculation needed'
-      : run.status.charAt(0).toUpperCase() + run.status.slice(1);
-  return `${range}${purpose} · ${status}`;
 }
 
 function targetHeadline(target: W4TimingTarget): string {
@@ -67,6 +54,7 @@ function targetHeadline(target: W4TimingTarget): string {
 interface StaffPaperW4SectionProps {
   companyId: number;
   employeeId?: number;
+  entryMode?: 'staff' | 'client-review' | 'client-direct';
   isEditing: boolean;
   hireDate?: string;
   currentW4?: EmployeeW4Election | null;
@@ -81,6 +69,7 @@ interface StaffPaperW4SectionProps {
 export function StaffPaperW4Section({
   companyId,
   employeeId,
+  entryMode = 'staff',
   isEditing,
   hireDate,
   currentW4,
@@ -91,6 +80,8 @@ export function StaffPaperW4Section({
   onTimingChange,
   errors,
 }: StaffPaperW4SectionProps): ReactElement {
+  const awaitingReview = entryMode === 'client-review';
+  const staffEntry = entryMode === 'staff';
   const guamToday = guamBusinessDate();
   const [timing, setTiming] = useState<W4TimingResponse | null>(null);
   const [timingLoading, setTimingLoading] = useState(false);
@@ -112,7 +103,7 @@ export function StaffPaperW4Section({
   };
 
   useEffect(() => {
-    if (!value.active) {
+    if (!value.active || awaitingReview) {
       setTiming(null);
       setTimingLoading(false);
       setTimingError(null);
@@ -143,6 +134,7 @@ export function StaffPaperW4Section({
     void w4PaperEntryApi
       .timing({
         companyId,
+        audience: staffEntry ? 'admin' : 'client',
         employeeId,
         receivedOn: value.received_on,
         signedOn: value.w4_signed_on || undefined,
@@ -187,6 +179,8 @@ export function StaffPaperW4Section({
   }, [
     companyId,
     employeeId,
+    awaitingReview,
+    staffEntry,
     isEditing,
     hireDate,
     value.active,
@@ -301,9 +295,7 @@ export function StaffPaperW4Section({
             <div>
               <dt className="text-xs text-primary-700">Filing status</dt>
               <dd className="font-medium">
-                {currentW4.withholding_exempt
-                  ? 'Exempt (Single placeholder)'
-                  : filingStatusLabels[currentW4.filing_status] || currentW4.filing_status}
+                {formatW4FilingStatus(currentW4.filing_status, currentW4.withholding_exempt)}
               </dd>
             </div>
             <div>
@@ -360,7 +352,7 @@ export function StaffPaperW4Section({
         </div>
         {!value.active && (
           <p className="mt-1 text-xs leading-5 text-neutral-600">
-            Leave unchecked when editing other employee details. Check this box to enter a signed paper Form W-4 with its receipt date and payroll timing.
+            Leave unchecked when editing other employee details. {awaitingReview ? 'Check this box to submit a signed paper Form W-4 for review.' : 'Check this box to enter a signed paper Form W-4 with its receipt date and payroll timing.'}
           </p>
         )}
       </div>
@@ -648,7 +640,7 @@ export function StaffPaperW4Section({
 
               <div>
                 <label className="mb-1 block text-sm font-medium text-neutral-700" htmlFor="w4-paper-original-location">
-                  Filing location <span className="text-danger-600">*</span>
+                  Filing location {staffEntry ? <span className="text-danger-600">*</span> : '(optional)'}
                 </label>
                 <Input
                   id="w4-paper-original-location"
@@ -659,14 +651,16 @@ export function StaffPaperW4Section({
                   placeholder="Example: HR binder, drawer 2 (no SSNs or ID numbers)"
                   error={getFieldError('w4_original_location')}
                   helperText="Do not enter Social Security numbers or document numbers."
-                  required
+                  required={staffEntry}
                 />
               </div>
             </div>
           </div>
 
           {/* W4Timing Pay-Date Choices (never a raw date picker for effective_on) */}
-          <div className="rounded-2xl border border-amber-200 bg-amber-50 p-4" data-testid="w4-timing-picker">
+          {awaitingReview ? (
+            <Alert tone="info">Cornerstone will review the form and choose the starting payroll. The current election applies until review.</Alert>
+          ) : <div className="rounded-2xl border border-amber-200 bg-amber-50 p-4" data-testid="w4-timing-picker">
             <div className="flex flex-wrap items-start justify-between gap-2">
               <div className="min-w-0">
                 <p className="flex items-center gap-2 text-sm font-semibold text-amber-950">
@@ -750,7 +744,7 @@ export function StaffPaperW4Section({
                               <ul className="space-y-0.5 text-xs text-neutral-600">
                                 {target.runs.map((run, index) => (
                                   <li key={`${run.id ?? 'pred'}-${index}`} className="[overflow-wrap:anywhere]">
-                                    {formatRunSummary(run)}
+                                    {formatW4RunSummary(run)}
                                   </li>
                                 ))}
                               </ul>
@@ -773,10 +767,10 @@ export function StaffPaperW4Section({
             {getFieldError('w4_effective_on') && (
               <p className="mt-2 text-sm text-danger-600" role="alert">{getFieldError('w4_effective_on')}</p>
             )}
-          </div>
+          </div>}
 
           {/* Reason */}
-          <div>
+          {staffEntry && <div>
             <label htmlFor="w4-paper-change-reason" className="mb-1 block text-sm font-semibold text-neutral-900">
               {value.w4_corrects_election_id ? 'Reason for this correction' : 'Reason for this W-4 entry'}
               {(isEditing || value.w4_corrects_election_id) && <span className="text-danger-600"> *</span>}
@@ -794,7 +788,7 @@ export function StaffPaperW4Section({
               error={getFieldError('w4_change_reason')}
               required={isEditing || Boolean(value.w4_corrects_election_id)}
             />
-          </div>
+          </div>}
         </div>
       )}
 
@@ -805,7 +799,7 @@ export function StaffPaperW4Section({
           </summary>
           <div className="mt-4 space-y-3">
             {elections.map((election) => {
-              const canCorrect = CORRECTABLE_SOURCES.has(election.source);
+              const canCorrect = staffEntry && CORRECTABLE_SOURCES.has(election.source);
               return (
                 <div key={election.id} className="rounded-xl border border-neutral-200 bg-white px-4 py-3 text-sm">
                   <div className="flex flex-wrap items-start justify-between gap-2">
@@ -842,7 +836,7 @@ export function StaffPaperW4Section({
                   <p className="mt-1 text-xs text-neutral-700">
                     {election.withholding_exempt
                       ? `Exempt (${election.exempt_tax_year ?? election.w4_form_version})`
-                      : `${filingStatusLabels[election.filing_status] || election.filing_status} · Step 3 ${formatCurrency(Number(election.w4_dependent_credit) || 0)} · Extra ${formatCurrency(Number(election.additional_withholding) || 0)}`}
+                      : `${formatW4FilingStatus(election.filing_status)} · Step 3 ${formatCurrency(Number(election.w4_dependent_credit) || 0)} · Extra ${formatCurrency(Number(election.additional_withholding) || 0)}`}
                     {' · '}Form {election.w4_form_version}
                   </p>
                   {election.reason && (

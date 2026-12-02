@@ -35,6 +35,7 @@ class EmployeeSignedFormUpload < ApplicationRecord
   belongs_to :employee
   belongs_to :uploaded_by, class_name: "User"
   belongs_to :employee_w4_election, optional: true
+  belongs_to :employee_change_request, optional: true
   belongs_to :employee_i9_record, optional: true
   belongs_to :replaces_upload, class_name: "EmployeeSignedFormUpload", optional: true
   has_many :replacement_uploads, class_name: "EmployeeSignedFormUpload", foreign_key: :replaces_upload_id,
@@ -138,7 +139,12 @@ class EmployeeSignedFormUpload < ApplicationRecord
   def target_link_matches_form_kind
     case form_kind
     when "w4"
-      errors.add(:employee_w4_election_id, "is required for a W-4 upload") if employee_w4_election_id.blank?
+      unless [ employee_w4_election_id, employee_change_request_id ].compact.one?
+        errors.add(:employee_w4_election_id, "select one W-4 election or request")
+      end
+      if employee_change_request_id.present? && !valid_paper_request?
+        errors.add(:employee_change_request, "must be a paper W-4 request for the same company and employee")
+      end
       errors.add(:employee_i9_record_id, "must be blank for a W-4 upload") if employee_i9_record_id.present?
       if employee_w4_election.present?
         unless employee_w4_election.company_id == company_id && employee_w4_election.employee_id == employee_id
@@ -153,6 +159,7 @@ class EmployeeSignedFormUpload < ApplicationRecord
         end
       end
     when "i9"
+      errors.add(:employee_change_request_id, "must be blank for an I-9 upload") if employee_change_request_id.present?
       errors.add(:employee_i9_record_id, "is required for an I-9 upload") if employee_i9_record_id.blank?
       errors.add(:employee_w4_election_id, "must be blank for an I-9 upload") if employee_w4_election_id.present?
       errors.add(:linked_to_legacy_source, "applies only to W-4 uploads") if linked_to_legacy_source
@@ -163,11 +170,18 @@ class EmployeeSignedFormUpload < ApplicationRecord
         end
       end
     when "w9"
+      errors.add(:employee_change_request_id, "must be blank for a W-9 upload") if employee_change_request_id.present?
       errors.add(:employee_w4_election_id, "must be blank for a W-9 upload") if employee_w4_election_id.present?
       errors.add(:employee_i9_record_id, "must be blank for a W-9 upload") if employee_i9_record_id.present?
       errors.add(:linked_to_legacy_source, "applies only to W-4 uploads") if linked_to_legacy_source
       errors.add(:form_year, "applies only to W-4 uploads") if form_year.present?
     end
+  end
+
+  def valid_paper_request?
+    request = employee_change_request
+    request && request.w4? && request.employee_w4_signature_id.nil? &&
+      request.company_id == company_id && request.employee_id == employee_id
   end
 
   def replaces_upload_matches_worker_and_kind
@@ -184,8 +198,9 @@ class EmployeeSignedFormUpload < ApplicationRecord
         replaces_upload.form_kind == form_kind
       errors.add(:replaces_upload, "must belong to the same company, employee, and form kind")
     end
-    if form_kind == "w4" && employee_w4_election_id.present? && replaces_upload.employee_w4_election_id != employee_w4_election_id
-      errors.add(:replaces_upload, "must belong to the same W-4 election")
+    if form_kind == "w4" && (replaces_upload.employee_w4_election_id != employee_w4_election_id ||
+        replaces_upload.employee_change_request_id != employee_change_request_id)
+      errors.add(:replaces_upload, "must belong to the same W-4 election or request")
     end
     if form_kind == "i9" && employee_i9_record_id.present? && replaces_upload.employee_i9_record_id != employee_i9_record_id
       errors.add(:replaces_upload, "must belong to the same I-9 record")

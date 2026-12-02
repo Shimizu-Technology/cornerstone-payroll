@@ -99,7 +99,7 @@ module ClientOperatingProfiles
 
       def pending_non_address_requests_scope(company)
         company_scope = EmployeeChangeRequest.for_company(company.id)
-        company_scope.pending.where.not(id: company_scope.profile_addresses.select(:id))
+        company_scope.pending.without_w4.where.not(id: company_scope.profile_addresses.select(:id))
       end
 
       def client_managed_active_or_scheduled?(company, as_of: PayrollBusinessClock.today)

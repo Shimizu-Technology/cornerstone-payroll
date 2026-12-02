@@ -3,6 +3,7 @@
 require "rails_helper"
 
 RSpec.describe EmployeeW4SummaryBuilder do
+  include W4ReviewSpecHelpers
   include ActiveSupport::Testing::TimeHelpers
 
   let(:organization) { create(:organization) }
@@ -1375,6 +1376,7 @@ RSpec.describe EmployeeW4SummaryBuilder do
       received_on: Date.new(2027, 2, 25),
       receipt_method: "employee_esign",
       nonresident_alien: true,
+      employee_w4_signature: e_signed_w4_evidence!(employee, signed_on: "2027-02-25"),
       source: "employee_esigned",
       reason: "Employee e-signed W-4",
       created_by: staff_user

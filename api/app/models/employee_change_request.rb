@@ -64,6 +64,9 @@ class EmployeeChangeRequest < ApplicationRecord
   belongs_to :requested_by, class_name: "User", optional: true
   belongs_to :requested_by_link, class_name: "EmployeeAccountLink", optional: true
   belongs_to :reviewed_by, class_name: "User", optional: true
+  belongs_to :employee_w4_signature, optional: true
+  belongs_to :supersedes_w4_request, class_name: "EmployeeChangeRequest", optional: true
+  has_many :signed_form_uploads, class_name: "EmployeeSignedFormUpload", dependent: :restrict_with_error
 
   # superseded: a direct staff or Client manager address edit replaced a
   # pending employee address request (supersede_pending_address!).
@@ -71,14 +74,19 @@ class EmployeeChangeRequest < ApplicationRecord
 
   validates :proposed_changes, presence: true
   validates :requested_by, presence: true, on: :create
-  validates :request_kind, inclusion: { in: %w[create update] }
+  validates :request_kind, inclusion: { in: %w[create update w4] }
   validates :own_record_signal, inclusion: { in: EmployeeProfileIdentity::OWN_RECORD_SIGNALS }, allow_nil: true
 
   before_validation :assign_own_record_signal, on: :create
-  validate :validate_profile_address_origin, on: :create, if: :profile_address_origin?
+  validate :validate_profile_address_origin, on: :create, if: -> { profile_address_origin? && !w4? }
+  validate :validate_w4_evidence, on: :create, if: :w4?
+  validate :preserve_w4_submission, on: :update, if: -> { w4? || request_kind_in_database == "w4" }
 
   scope :recent_first, -> { order(created_at: :desc, id: :desc) }
   scope :for_company, ->(company_id) { where(company_id: company_id) }
+
+  scope :w4, -> { where(request_kind: "w4") }
+  scope :without_w4, -> { where.not(request_kind: "w4") }
 
   scope :profile_addresses, -> {
     where("own_record OR requested_by_link_id IS NOT NULL").where(request_kind: "update", sensitive_payload_encrypted: nil)
@@ -96,7 +104,7 @@ class EmployeeChangeRequest < ApplicationRecord
   def self.supersede_pending_address!(employee:, actor:, changed_fields:)
     return if (changed_fields.map(&:to_s) & ADDRESS_FIELDS).empty?
 
-    request = for_company(employee.company_id).lock.find_by(employee_id: employee.id, status: :pending)
+    request = for_company(employee.company_id).without_w4.lock.find_by(employee_id: employee.id, status: :pending)
     return unless request&.profile_address?
 
     request.update!(status: :superseded, reviewed_by: actor, reviewed_at: Time.current)
@@ -107,6 +115,12 @@ class EmployeeChangeRequest < ApplicationRecord
                   requested_by_link_id: request.requested_by_link_id }
     )
     request
+  end
+
+  def w4? = request_kind == "w4"
+
+  def w4_timing
+    W4ReviewTiming.new(employee: employee, values: proposed_changes, request: self)
   end
 
   def profile_address_origin?
@@ -154,7 +168,14 @@ class EmployeeChangeRequest < ApplicationRecord
     request_kind == "create" ? default : [ PayrollBusinessClock.today, default ].max
   end
 
-  def apply!(actor:, review_notes: nil, effective_on: nil)
+  def apply!(actor:, review_notes: nil, effective_on: nil, target_pay_date: nil, confirmed_election_id: nil)
+    if w4?
+      return with_w4_review_lock(actor) do |reviewer|
+        W4ReviewDecision.new(self).apply!(actor: reviewer, effective_on: effective_on, target_pay_date: target_pay_date,
+          confirmed_election_id: confirmed_election_id)
+      end
+    end
+
     ActiveRecord::Base.transaction do
       Company.lock.find(company_id)
       lock!
@@ -182,7 +203,13 @@ class EmployeeChangeRequest < ApplicationRecord
     end
   end
 
-  def reject!(actor:, review_notes:)
+  def reject!(actor:, review_notes:, invalid_reason: nil)
+    if w4?
+      return with_w4_review_lock(actor) do |reviewer|
+        W4ReviewDecision.new(self).reject!(actor: reviewer, reason: invalid_reason, note: review_notes)
+      end
+    end
+
     self.class.transaction do
       Company.lock.find(company_id) if profile_address_origin?
       lock!
@@ -198,7 +225,33 @@ class EmployeeChangeRequest < ApplicationRecord
     end
   end
 
+  def reviewable_by?(actor)
+    return false if w4? && Current.view_as_grant
+    return false unless actor&.payroll_access_allowed? && actor.can_access_company?(company_id)
+    return false unless StaffRolePolicy.allowed?(actor, :manage_client_configuration, company: company) || client_address_reviewer?(actor)
+    return false if (profile_address_origin? || w4?) && same_person_reviewer?(actor)
+
+    !w4? || employee_w4_signature&.try(:assisted_by_user_id) != actor.id
+  end
+
   private
+
+  def with_w4_review_lock(actor)
+    Current.prevent_view_as_side_effects!
+    self.class.transaction do
+      locked_company = Company.lock.find(company_id)
+      employee.lock!
+      lock!
+      ModuleSwitch.with_open!(locked_company, W4PaperEntryService::KEY) do
+        unless pending?
+          message = superseded? ? "This W-4 was replaced by a newer submission." : "This W-4 was already decided."
+          raise W4ReviewDecision::Conflict, message
+        end
+
+        yield authorized_review_actor!(actor)
+      end
+    end
+  end
 
   def notify_decision!(actor)
     if requested_by_link_id.present?
@@ -211,10 +264,10 @@ class EmployeeChangeRequest < ApplicationRecord
   def authorized_review_actor!(actor)
     actor = User.lock.find_by(id: actor&.id)
     company.company_assignments.where(user_id: actor&.id).lock.load
-    if actor&.payroll_access_allowed? && actor.can_access_company?(company_id) &&
-        (StaffRolePolicy.allowed?(actor, :manage_client_configuration, company: company) || client_address_reviewer?(actor))
-      return actor unless profile_address_origin? && same_person_reviewer?(actor)
+    return actor if reviewable_by?(actor)
+    raise W4ReviewDecision::AccessDenied, "You cannot review this W-4." if w4?
 
+    if actor && profile_address_origin? && same_person_reviewer?(actor)
       errors.add(:base, "Someone else must review a change to your own record or a request you submitted")
     else
       errors.add(:base, "Client configuration access required")
@@ -244,10 +297,7 @@ class EmployeeChangeRequest < ApplicationRecord
           proposed_changes.keys.map(&:to_s).all? { |key| original_values.stringify_keys.key?(key) }
         errors.add(:proposed_changes, "must contain only address fields and their original values")
       end
-      unless requested_by_link && requested_by_link.user_id == requested_by_id &&
-          requested_by_link.employee_id == employee_id && requested_by_link.company_id == company_id
-        errors.add(:requested_by_link, "must match the requester and employee")
-      end
+      validate_requester_link
       return
     end
 
@@ -271,6 +321,43 @@ class EmployeeChangeRequest < ApplicationRecord
     if !requested_by&.client? || employee&.company_id != company_id || !own_identity
       errors.add(:own_record, "must be the client requester’s employee record")
     end
+  end
+
+  def validate_requester_link
+    return unless requested_by_link_id
+    return if requested_by_link && requested_by_link.user_id == requested_by_id &&
+      requested_by_link.employee_id == employee_id && requested_by_link.company_id == company_id
+
+    errors.add(:requested_by_link, "must match the requester and employee")
+  end
+
+  def preserve_w4_submission
+    immutable = %w[company_id employee_id requested_by_id requested_by_link_id request_kind
+      employee_w4_signature_id supersedes_w4_request_id proposed_changes original_values request_notes direct_changes_applied
+      sensitive_payload_encrypted]
+    if (changed & immutable).any?
+      errors.add(:base, "Submitted W-4 entries cannot be edited")
+    end
+  end
+
+  def validate_w4_evidence
+    validate_requester_link
+    errors.add(:employee, "must be a W-2 employee of this company") unless employee&.company_id == company_id && employee.w2_employee?
+    if employee_w4_signature
+      signature = employee_w4_signature
+      unless signature.company_id == company_id && signature.employee_id == employee_id &&
+          signature.employee_account_link_id == requested_by_link_id && signature.user_id == requested_by_id &&
+          signature.election_attributes == proposed_changes
+        errors.add(:employee_w4_signature, "must match the employee, signer and submitted values")
+      end
+    elsif requested_by_link_id.present?
+      errors.add(:employee_w4_signature, "is required for an employee submission")
+    end
+    if supersedes_w4_request && (!supersedes_w4_request.w4? || supersedes_w4_request.employee_id != employee_id ||
+        supersedes_w4_request.company_id != company_id)
+      errors.add(:supersedes_w4_request, "must be a W-4 request for the same employee")
+    end
+    errors.add(:sensitive_payload_encrypted, "must be blank for W-4 requests") if sensitive_payload_encrypted.present?
   end
 
   def prelock_payment_method_periods!

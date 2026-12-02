@@ -93,7 +93,8 @@ module Api
               attempt_lifecycle_activation: false,
               expected_lifecycle_mode: @expected_lifecycle_mode,
               ssn_confirmation: ssn_confirmation_param,
-              enforce_ssn_confirmation: true
+              enforce_ssn_confirmation: true,
+              paper_w4: client_paper_w4_params
             ).create!
           end
 
@@ -102,6 +103,7 @@ module Api
             render json: {
               data: serialize_employee(result.employee, contact_context: contact_context, readiness: result.readiness),
               change_request: nil,
+              **w4_receipt_payload(result),
               readiness: result.readiness&.as_json,
               verification_items: Array(result.verification_items).map { |item| serialize_verification_item(item) },
               applied_direct_fields: result.applied_direct_fields,
@@ -114,11 +116,18 @@ module Api
             render json: {
               data: serialize_employee(result.employee, contact_context: contact_context, readiness: readiness),
               change_request: serialize_change_request(result.change_request),
+              **w4_receipt_payload(result),
               applied_direct_fields: result.applied_direct_fields,
               contact_warnings: result.contact_warnings || [],
               message: "Employee profile created. Payroll-sensitive details were submitted for approval as request ##{result.change_request.id}."
             }, status: :created
           end
+        rescue ModuleSwitch::Off => e
+          render json: { error: e.message, code: "module_switched_off" }, status: :not_found
+        rescue W4ReviewDecision::AccessDenied => e
+          render json: { error: e.message }, status: :forbidden
+        rescue W4PaperEntryService::Error => e
+          render json: { error: e.message, details: { e.field => [ e.message ] } }, status: :unprocessable_entity
         rescue ClientOperatingProfiles::LifecycleModeActivationService::ModeChanged => e
           render_lifecycle_mode_changed!(e.message, mode: e.employee_lifecycle_mode)
         rescue EmployeeContactValidator::ValidationError => e
@@ -132,6 +141,8 @@ module Api
           }, status: :unprocessable_entity
         rescue LegacyRecurringComponentGuard::Error => e
           render json: { error: "Validation failed", details: { payroll_components: [ e.message ] } }, status: :unprocessable_entity
+        rescue EmployeeProfileIdentity::LinkCheckUnavailable => e
+          render json: { error: e.message }, status: :service_unavailable
         rescue AuditWriteFailed
           render json: { error: AUDIT_FAILURE_MESSAGE }, status: :service_unavailable
         end
@@ -152,7 +163,8 @@ module Api
               attempt_lifecycle_activation: false,
               expected_lifecycle_mode: @expected_lifecycle_mode,
               ssn_confirmation: ssn_confirmation_param,
-              enforce_ssn_confirmation: true
+              enforce_ssn_confirmation: true,
+              paper_w4: client_paper_w4_params
             ).update!
           end
 
@@ -161,6 +173,7 @@ module Api
             render json: {
               data: contact_page_or_full(result.employee, contact_context, readiness: result.readiness),
               change_request: serialize_change_request(result.change_request),
+              **w4_receipt_payload(result),
               readiness: result.readiness&.as_json,
               verification_items: Array(result.verification_items).map { |item| serialize_verification_item(item) },
               applied_direct_fields: result.applied_direct_fields,
@@ -173,11 +186,18 @@ module Api
             render json: {
               data: contact_page_or_full(result.employee, contact_context, readiness: readiness),
               change_request: serialize_change_request(result.change_request),
+              **w4_receipt_payload(result),
               applied_direct_fields: result.applied_direct_fields,
               contact_warnings: result.contact_warnings || [],
-              message: update_message(result.change_request)
+              message: result.w4_request ? "Paper W-4 sent to Cornerstone for review. #{update_message(result.change_request)}" : update_message(result.change_request)
             }
           end
+        rescue ModuleSwitch::Off => e
+          render json: { error: e.message, code: "module_switched_off" }, status: :not_found
+        rescue W4ReviewDecision::AccessDenied => e
+          render json: { error: e.message }, status: :forbidden
+        rescue W4PaperEntryService::Error => e
+          render json: { error: e.message, details: { e.field => [ e.message ] } }, status: :unprocessable_entity
         rescue ClientOperatingProfiles::LifecycleModeActivationService::ModeChanged => e
           render_lifecycle_mode_changed!(e.message, mode: e.employee_lifecycle_mode)
         rescue ClientEmployeeUpdateService::PendingAddressRequest => e
@@ -572,6 +592,20 @@ module Api
           render json: { error: "Employee not found" }, status: :not_found
         end
 
+        def client_paper_w4_params
+          params.require(:employee).permit(w4_paper_receipt: W4PaperEntryService::CLIENT_RECEIPT_FIELDS)[:w4_paper_receipt]&.to_h
+        end
+
+        def w4_receipt_payload(result)
+          if result.w4_request
+            { w4_request: result.w4_request.slice(:id, :status, :request_kind) }
+          elsif result.w4_election
+            { w4_election_id: result.w4_election.id }
+          else
+            {}
+          end
+        end
+
         def employee_params
           params.require(:employee).permit(
             :first_name,
@@ -833,11 +867,16 @@ module Api
         end
 
         def update_client_managed_message(result)
+          w4_note = "Your paper W-4 was sent to Cornerstone for review." if result.w4_request
           if result.change_request
-            return "Your address request was sent for review. Your current address stays on file until it’s approved." if result.change_request.profile_address?
-
-            return "Changes to your own employee record were submitted to Cornerstone for review as request ##{result.change_request.id}."
+            message = if result.change_request.profile_address?
+              "Your address request was sent for review. Your current address stays on file until it’s approved."
+            else
+              "Changes to your own employee record were submitted to Cornerstone for review as request ##{result.change_request.id}."
+            end
+            return [ w4_note, message ].compact.join(" ")
           end
+          return w4_note if w4_note
 
           "Saved. Cornerstone has been notified to verify this change."
         end
@@ -921,6 +960,7 @@ module Api
 
         def serialize_change_request(change_request)
           return nil unless change_request
+          return change_request.slice(:id, :status, :request_kind, :employee_id, :created_at) if change_request.w4?
 
           {
             id: change_request.id,

@@ -47,6 +47,7 @@ class PayPeriodLifecycleService
         validate_variable_period_pay!
         validate_employee_readiness!
         validate_paycheck_input_freshness!(stage: :approve)
+        validate_w4_review_deadlines!
         validate_employee_document_readiness!
         validate_annual_fica_context!
         validate_employer_contribution_tracking!
@@ -117,6 +118,7 @@ class PayPeriodLifecycleService
         validate_variable_period_pay!
         validate_employee_readiness!
         validate_paycheck_input_freshness!(stage: :commit)
+        validate_w4_review_deadlines!
         validate_employee_document_readiness!
         validate_annual_fica_context!
         validate_employer_contribution_tracking!
@@ -313,6 +315,13 @@ class PayPeriodLifecycleService
     PayrollReview::RevisionService.new(pay_period: pay_period, actor: actor).verify_required_approval!
   rescue PayrollReview::RevisionService::Error => e
     raise InvalidTransitionError, e.message
+  end
+
+  def validate_w4_review_deadlines!
+    overdue = W4PendingReview.for_run(pay_period).select { |entry| entry.due_on <= pay_period.pay_date }
+    return if overdue.empty?
+
+    raise InvalidTransitionError, overdue.map(&:overdue_message).join(" ")
   end
 
   def validate_employee_document_readiness!

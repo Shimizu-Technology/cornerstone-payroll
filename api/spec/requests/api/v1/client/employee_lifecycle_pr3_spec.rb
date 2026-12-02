@@ -4,6 +4,7 @@ require "rails_helper"
 
 RSpec.describe "Lifecycle PR 3: Client-managed employee lifecycle API & no-self-dealing", type: :request do
   include ActiveSupport::Testing::TimeHelpers
+  include W4ReviewSpecHelpers
 
   let!(:organization) { create(:organization, name: "Harborview Org") }
   let!(:company) { create(:company, organization: organization, name: "Harborview Bistro") }
@@ -360,6 +361,44 @@ RSpec.describe "Lifecycle PR 3: Client-managed employee lifecycle API & no-self-
   describe "client_managed employee creation, direct edits, verification coalescing, terminate, and rehire" do
     before do
       unlock_and_enable_client_managed!
+    end
+
+    it "records the new-hire verification after applying the paper withholding election" do
+      travel_to(Time.utc(2026, 11, 20, 12)) do
+        admin = create(:user, company: company, organization: organization, role: "org_admin", clerk_id: "synthetic_w43_hire_admin")
+        enable_w4_review!(company, admin)
+        post "/api/v1/client/employees", params: {
+          employee: {
+            first_name: "Jordan", last_name: "Synthetic", employment_type: "hourly", hire_date: "2026-11-01",
+            w4_paper_receipt: paper_w4(received_on: "2026-11-01")
+          }
+        }, as: :json
+
+        expect(response).to have_http_status(:created), response.body
+        worker = company.employees.find_by!(first_name: "Jordan", last_name: "Synthetic")
+        verification = worker.employee_verification_items.find_by!(event_kind: "new_hire")
+        expect(worker.employee_w4_elections.sole).to have_attributes(source: "client_direct")
+        expect(verification.metadata.fetch("missing_keys")).to match_array(response.parsed_body.dig("readiness", "missing_keys"))
+        expect(verification.metadata.fetch("missing_keys")).not_to include("withholding")
+      end
+    end
+
+    it "answers 503 when the own-record check is briefly unavailable while hiring with a paper W-4" do
+      travel_to(Time.utc(2026, 11, 20, 12)) do
+        admin = create(:user, company: company, organization: organization, role: "org_admin", clerk_id: "synthetic_w43_hire_503")
+        enable_w4_review!(company, admin)
+        allow(EmployeeProfileIdentity).to receive(:own_record_for_client_managed?)
+          .and_raise(EmployeeProfileIdentity::LinkCheckUnavailable, "Try again in a moment.")
+        post "/api/v1/client/employees", params: {
+          employee: {
+            first_name: "Jordan", last_name: "Synthetic", employment_type: "hourly", hire_date: "2026-11-01",
+            w4_paper_receipt: paper_w4(received_on: "2026-11-01")
+          }
+        }, as: :json
+
+        expect(response).to have_http_status(:service_unavailable), response.body
+        expect(company.employees.where(first_name: "Jordan", last_name: "Synthetic")).not_to exist
+      end
     end
 
     it "creates an Incomplete hire directly with readiness_gate_enforced=true, transitions to Ready on update, and records verification items" do
@@ -1616,6 +1655,23 @@ RSpec.describe "Lifecycle PR 3: Client-managed employee lifecycle API & no-self-
       post "/api/v1/client/verification_items/#{item.id}/respond", params: { note: "Viewer cannot respond" }, as: :json
       expect(response).to have_http_status(:forbidden)
       expect(response.parsed_body["code"]).to eq("client_view_only")
+    end
+
+    it "tells a manager their own paper W-4 went to Cornerstone for review" do
+      travel_to(Time.utc(2026, 11, 20, 12)) do
+        own = create(:employee, :hourly, company: company, first_name: "Different", last_name: "Name",
+          email: "SLOANE.OWNER@example.test")
+        admin = create(:user, company: company, organization: organization, role: "org_admin", clerk_id: "synthetic_w43_own_admin")
+        enable_w4_review!(company, admin)
+
+        patch "/api/v1/client/employees/#{own.id}", params: {
+          employee: { w4_paper_receipt: paper_w4(received_on: "2026-11-01") }
+        }, as: :json
+
+        expect(response).to have_http_status(:ok), response.body
+        expect(response.parsed_body["message"]).to eq("Your paper W-4 was sent to Cornerstone for review.")
+        expect(own.employee_w4_elections.where(source: "client_direct")).to be_empty
+      end
     end
 
     it "routes own-record non-address edits (detected by link, email, or full name even with profile_requests OFF) to Cornerstone staff with sensitive_payload intact" do

@@ -3,6 +3,7 @@
 require "rails_helper"
 
 RSpec.describe "Staff paper W-4 entry and exempt renewal list", type: :request do
+  include W4ReviewSpecHelpers
   include EmployeeLinkHelpers
   include ActiveSupport::Testing::TimeHelpers
 
@@ -127,7 +128,7 @@ RSpec.describe "Staff paper W-4 entry and exempt renewal list", type: :request d
   describe "when hr.w4_digital is on" do
     before { enable_w4_digital! }
 
-    it "exposes w4_digital_enabled to staff only, never to client managers" do
+    it "exposes w4_digital_enabled to payroll staff and client managers for paper entry" do
       get "/api/v1/companies", headers: auth_headers(accountant)
       expect(response).to have_http_status(:ok)
       staff_company = response.parsed_body.fetch("companies").find { |item| item["id"] == company.id }
@@ -136,7 +137,7 @@ RSpec.describe "Staff paper W-4 entry and exempt renewal list", type: :request d
       get "/api/v1/companies", headers: auth_headers(client_manager)
       expect(response).to have_http_status(:ok)
       client_company = response.parsed_body.fetch("companies").find { |item| item["id"] == company.id }
-      expect(client_company).not_to have_key("w4_digital_enabled")
+      expect(client_company["w4_digital_enabled"]).to be(true)
 
       get "/api/v1/admin/w4_exempt_renewals", headers: auth_headers(client_manager)
       expect(response).to have_http_status(:forbidden)
@@ -270,6 +271,7 @@ RSpec.describe "Staff paper W-4 entry and exempt renewal list", type: :request d
           w4_signed_on: Date.new(2026, 6, 10),
           received_on: Date.new(2026, 6, 10),
           receipt_method: "employee_esign",
+          employee_w4_signature: e_signed_w4_evidence!(employee, signed_on: "2026-06-10"),
           source: "employee_esigned",
           reason: "Employee e-signed W-4",
           created_by: admin
