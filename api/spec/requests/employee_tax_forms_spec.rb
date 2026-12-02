@@ -441,6 +441,16 @@ RSpec.describe "Employee tax forms", type: :request do
   end
 
   describe "former employees" do
+    # These examples follow 2026 tax-form copies through fixed 2027 dates (a Mar 1 cutoff,
+    # the Oct 15 retention end). Pin "now" -- setup included -- to just after year end so
+    # they hold on any run date; the nightly time-shift run caught the drift (#758).
+    around do |example|
+      travel_to(Time.zone.parse("2027-01-15T00:00:00Z"))
+      example.run
+    ensure
+      travel_back
+    end
+
     it "keep their copies through October 15 of the next year, even when their access would end sooner" do
       final!
       link.update!(status: "former", former_at: Time.current, former_access_until: Time.zone.parse("2027-03-01T13:59:59Z"))
@@ -458,13 +468,11 @@ RSpec.describe "Employee tax forms", type: :request do
       get "/api/v1/employee/tax_forms/#{copy_of(employee).id}/pdf", headers: employee_headers
       expect(response).to have_http_status(:ok)
 
-      travel_to(Time.zone.parse("2027-10-15T13:00:00Z")) do
-        expect(forms.fetch("tax_forms").size).to eq(1)
-      end
-      travel_to(Time.zone.parse("2027-10-15T14:00:01Z")) do
-        get "/api/v1/employee/tax_forms", headers: employee_headers
-        expect_empty_not_found
-      end
+      travel_to(Time.zone.parse("2027-10-15T13:00:00Z"))
+      expect(forms.fetch("tax_forms").size).to eq(1)
+      travel_to(Time.zone.parse("2027-10-15T14:00:01Z"))
+      get "/api/v1/employee/tax_forms", headers: employee_headers
+      expect_empty_not_found
     end
 
     it "keep that floor when terminated after the copy posts" do
@@ -487,21 +495,19 @@ RSpec.describe "Employee tax forms", type: :request do
       expect(link.reload.former_access_until).to be_within(1.second).of(EmployeeDocuments::TaxFormRetention.available_through(2026))
       expect(link.former_profile_access_until).to eq(cutoff)
 
-      travel_to(Time.zone.parse("2027-02-01T00:00:00Z")) do
-        get "/api/v1/employee/profile", headers: employee_headers
-        expect(response).to have_http_status(:ok), response.body
-        get "/api/v1/employee/context", headers: employee_headers
-        expect(response.parsed_body["features"]).to include("profile_requests" => true, "tax_forms" => true)
-      end
-      travel_to(Time.zone.parse("2027-04-01T00:00:00Z")) do
-        get "/api/v1/employee/profile", headers: employee_headers
-        expect_empty_not_found
-        get "/api/v1/employee/context", headers: employee_headers
-        expect(response.parsed_body["features"]).to include("profile_requests" => false, "tax_forms" => true)
-        expect(forms.fetch("tax_forms").size).to eq(1)
-        get "/api/v1/employee/tax_forms/#{copy_of(employee).id}/pdf", headers: employee_headers
-        expect(response).to have_http_status(:ok)
-      end
+      travel_to(Time.zone.parse("2027-02-01T00:00:00Z"))
+      get "/api/v1/employee/profile", headers: employee_headers
+      expect(response).to have_http_status(:ok), response.body
+      get "/api/v1/employee/context", headers: employee_headers
+      expect(response.parsed_body["features"]).to include("profile_requests" => true, "tax_forms" => true)
+      travel_to(Time.zone.parse("2027-04-01T00:00:00Z"))
+      get "/api/v1/employee/profile", headers: employee_headers
+      expect_empty_not_found
+      get "/api/v1/employee/context", headers: employee_headers
+      expect(response.parsed_body["features"]).to include("profile_requests" => false, "tax_forms" => true)
+      expect(forms.fetch("tax_forms").size).to eq(1)
+      get "/api/v1/employee/tax_forms/#{copy_of(employee).id}/pdf", headers: employee_headers
+      expect(response).to have_http_status(:ok)
     end
   end
 
