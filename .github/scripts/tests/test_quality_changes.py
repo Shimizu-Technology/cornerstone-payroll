@@ -906,6 +906,35 @@ class QualityWorkflowInvariantsTest(unittest.TestCase):
         )
         self.assertIn("--config config/bundler-audit.yml", str(api_audit_steps[0].get("run", "")))
 
+        # Backend RSpec matrix: 2 runners x 3 workers (6 shards), fail-fast disabled,
+        # YJIT enabled, PG16 on tmpfs, pinned timings cache key, exact-once verification.
+        specs_job = jobs["backend-specs"]
+        self.assertEqual(specs_job["strategy"]["fail-fast"], False)
+        self.assertEqual(specs_job["strategy"]["matrix"]["group"], [1, 2])
+        self.assertEqual(specs_job["env"]["RUBY_YJIT_ENABLE"], "1")
+        self.assertEqual(specs_job["env"]["RSPEC_GROUPS"], "2")
+        self.assertEqual(specs_job["env"]["RSPEC_WORKERS"], "3")
+        pg = specs_job["services"]["postgres"]
+        self.assertEqual(pg["image"], "postgres:16")
+        self.assertEqual(pg["env"]["POSTGRES_INITDB_ARGS"], "--nosync")
+        self.assertIn("--mount type=tmpfs,destination=/var/lib/postgresql/data", pg["options"])
+
+        upload_steps = [s for s in specs_job["steps"] if str(s.get("uses", "")).startswith("actions/upload-artifact@")]
+        self.assertEqual(len(upload_steps), 1)
+        self.assertEqual(upload_steps[0]["with"]["name"], "backend-specs-group-${{ matrix.group }}")
+
+        verify_steps = [s for s in jobs["backend"]["steps"] if "quality_rspec.py verify" in str(s.get("run", ""))]
+        self.assertEqual(len(verify_steps), 1)
+        self.assertIn("--count 6", verify_steps[0]["run"])
+        self.assertIn("--groups 2", verify_steps[0]["run"])
+
+        # Timings key is pinned once in `changes` so both shard runners compute identical partitions.
+        self.assertIn("rspec_timings_key", jobs["changes"]["outputs"])
+        restore_steps = [s for s in specs_job["steps"] if str(s.get("uses", "")).startswith("actions/cache/restore@")]
+        self.assertEqual(len(restore_steps), 1)
+        self.assertEqual(restore_steps[0]["with"]["key"], "${{ needs.changes.outputs.rspec_timings_key }}")
+        self.assertNotIn("restore-keys", restore_steps[0]["with"])
+
     def test_frontend_aggregator_script_fail_closed_matrix(self):
         wf = self._load_workflow()
         script = wf["jobs"]["frontend"]["steps"][0]["run"]
