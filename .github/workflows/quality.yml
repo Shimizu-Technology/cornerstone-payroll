@@ -243,6 +243,8 @@ jobs:
     defaults:
       run:
         working-directory: web
+        # Container steps default to sh (dash); the version guard uses bash syntax.
+        shell: bash
     steps:
       - uses: actions/checkout@v4
       - name: Verify Playwright container matches package-lock.json
