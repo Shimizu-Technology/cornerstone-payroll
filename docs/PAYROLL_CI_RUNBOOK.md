@@ -143,3 +143,9 @@ verified PR provenance in `reviewed_base_sha`. The run checks commits after
 that SHA. A successful run records its main SHA as the next checkpoint.
 Both checks run after changes land on `main` and rely on the workflow
 remaining in place.
+
+## Browser shards and the nightly time shift
+
+- `Browser E2E` runs as two parallel shards: `release` (the release lane) and `acceptance` (payroll refresh, then pay-item workflow). Each lane lists its tests, runs them with a JSON report, and the required `browser` aggregator runs `.github/scripts/quality_browser.py verify`. It fails unless every lane ran in exactly one shard and every listed test ran once. Add a new lane to `LANE_PROJECTS` in that script and to one shard's steps; the workflow tests fail if either is missed.
+- `.github/workflows/time-shift.yml` runs nightly at 03:00 Guam (17:00 UTC) and on demand. It runs the backend suite with the Ruby clock moved to the next Jan 6, the next Mar 1, and Jan 1 of next year (`api/spec/support/future_clock.rb`, enabled by `SPEC_FUTURE_CLOCK_AT`), with a 120 s per-example timeout. It is report-only and never a required check. Failures open or update one `time-bomb` issue, comment only when the failing set changes, and close it when every date is clean. Only the Ruby clock moves, so a failure can also be a Ruby/database clock mismatch.
+- CI never filters specs by `:focus`, and loading a focused example (`fit`, `fdescribe`, `focus: true`) fails the suite so the exact-once proofs cannot pass on a reduced suite. The workers script also fails if Postgres durability tuning (`fsync`, `synchronous_commit`, `full_page_writes`) has not read `off` after the reload.

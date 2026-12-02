@@ -25,7 +25,15 @@ export default defineConfig({
   // deliberate lifecycle sequence. Keep it single-worker locally as well as in
   // CI so the standalone owner scenario cannot race the serial workflow suite.
   workers: releaseLane ? 1 : process.env.CI ? 3 : undefined,
-  reporter: process.env.CI ? [['html', { open: 'never' }], ['github']] : 'list',
+  // CI sharding proves exact-once coverage from machine-readable reports; see
+  // .github/scripts/quality_browser.py. E2E_JSON_REPORT names the JSON output file.
+  reporter: process.env.CI
+    ? [
+        ['html', { open: 'never' }],
+        ['github'],
+        ...(process.env.E2E_JSON_REPORT ? [['json', { outputFile: process.env.E2E_JSON_REPORT }] as const] : []),
+      ]
+    : 'list',
   use: {
     baseURL: externalBaseUrl || localBaseUrl,
     trace: 'on-first-retry',

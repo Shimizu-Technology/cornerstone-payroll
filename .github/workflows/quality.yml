@@ -452,12 +452,31 @@ jobs:
           fi
           echo "::error::Browser lane failed: changes=$CHANGES_RESULT event=$EVENT_NAME lane_needed=${LANE_NEEDED:-<empty>} reason=${SKIP_REASON:-<empty>} browser_e2e=$BROWSER_RESULT."
           exit 1
+      - uses: actions/checkout@v4
+        if: needs.changes.outputs.browser != 'false'
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        if: needs.changes.outputs.browser != 'false'
+        with:
+          pattern: browser-reports-*
+          path: tmp/quality-browser
+      - name: Prove every browser lane ran its listed tests exactly once
+        if: needs.changes.outputs.browser != 'false'
+        run: python3 .github/scripts/quality_browser.py verify --directory tmp/quality-browser --lanes release refresh pay-items
 
   # Stateful lanes stay serial within one runner; their fixtures remain isolated.
+  # Two shards run in parallel: the release lane alone, and the refresh and
+  # pay-item acceptance lanes together. Each lane lists its tests and records JSON
+  # results, and the `browser` aggregator proves every lane ran once in one shard.
   browser-e2e:
-    name: Browser E2E
+    name: Browser E2E (${{ matrix.shard }})
     needs: [changes]
     if: ${{ !cancelled() && needs.changes.result == 'success' && needs.changes.outputs.browser != 'false' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [release, acceptance]
     runs-on: ${{ vars.PAYROLL_CI_RUNNER == 'asus' && fromJSON('["self-hosted","linux","x64","payroll"]') || 'ubuntu-24.04' }}
     timeout-minutes: 18
     services:
@@ -480,6 +499,7 @@ jobs:
       E2E_TEST_MODE: "true"
       TEST_DATABASE_URL: postgres://postgres:postgres@127.0.0.1:5432/cornerstone_payroll_test
       E2E_FIXTURE_PATH: ${{ github.workspace }}/web/.e2e-fixtures/release.json
+      BROWSER_REPORT_DIR: ${{ github.workspace }}/tmp/quality-browser
     steps:
       - uses: actions/checkout@v4
       - uses: ruby/setup-ruby@be3c7df29b3349ec6bcfc6b4792f1cf9f5237d18 # v1.343.0
@@ -498,8 +518,10 @@ jobs:
           "$GITHUB_WORKSPACE/.github/scripts/apt-refresh.sh"
           sudo apt-get install -y --no-install-recommends libvips-tools
       - run: bundle exec rails db:schema:load db:seed
+        if: matrix.shard == 'release'
         working-directory: api
       - run: bundle exec rails e2e:seed
+        if: matrix.shard == 'release'
         working-directory: api
       - run: npm ci
         working-directory: web
@@ -518,10 +540,12 @@ jobs:
             npx playwright install chromium
           fi
         working-directory: web
-      - run: npm run test:e2e:release
+      - name: Release lane
+        if: matrix.shard == 'release'
+        run: bash ../.github/scripts/quality-browser-lane.sh release test:e2e:release
         working-directory: web
       - name: Upload browser evidence
-        if: always()
+        if: ${{ always() && matrix.shard == 'release' }}
         uses: actions/upload-artifact@v4
         with:
           name: gate0-browser-evidence-release
@@ -532,7 +556,7 @@ jobs:
           if-no-files-found: warn
           retention-days: 14
       - name: Prepare isolated payroll refresh acceptance fixture
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && matrix.shard == 'acceptance' }}
         working-directory: api
         env:
           PGPASSWORD: postgres
@@ -543,14 +567,14 @@ jobs:
           bundle exec rails db:schema:load db:seed
           bundle exec rails runner 'require Rails.root.join("lib/payroll_refresh_qa_fixture"); PayrollRefreshQaFixture.seed!(output_path: ENV.fetch("E2E_FIXTURE_PATH"))'
       - name: Payroll refresh acceptance
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && matrix.shard == 'acceptance' }}
         working-directory: web
         env:
           TEST_DATABASE_URL: postgres://postgres:postgres@127.0.0.1:5432/cornerstone_payroll_refresh_qa
           E2E_FIXTURE_PATH: ${{ github.workspace }}/web/.e2e-fixtures/payroll-refresh.json
-        run: npm run test:e2e:refresh
+        run: bash ../.github/scripts/quality-browser-lane.sh refresh test:e2e:refresh
       - name: Upload browser evidence
-        if: always()
+        if: ${{ always() && matrix.shard == 'acceptance' }}
         uses: actions/upload-artifact@v4
         with:
           name: gate0-browser-evidence-refresh
@@ -561,7 +585,7 @@ jobs:
           if-no-files-found: warn
           retention-days: 14
       - name: Prepare isolated pay-item workflow fixture
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && matrix.shard == 'acceptance' }}
         working-directory: api
         env:
           PGPASSWORD: postgres
@@ -573,14 +597,14 @@ jobs:
           bundle exec rails db:schema:load
           bundle exec rails runner 'require Rails.root.join("lib/pay_item_workflow_qa_fixture"); PayItemWorkflowQaFixture.seed!(output_path: ENV.fetch("E2E_FIXTURE_PATH"))'
       - name: Pay-item workflow acceptance
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && matrix.shard == 'acceptance' }}
         working-directory: web
         env:
           TEST_DATABASE_URL: postgres://postgres:postgres@127.0.0.1:5432/cornerstone_payroll_pay_items_qa
           E2E_FIXTURE_PATH: ${{ github.workspace }}/web/.e2e-fixtures/pay-items.json
-        run: npm run test:e2e:pay-items
+        run: bash ../.github/scripts/quality-browser-lane.sh pay-items test:e2e:pay-items
       - name: Upload pay-item browser evidence
-        if: always()
+        if: ${{ always() && matrix.shard == 'acceptance' }}
         uses: actions/upload-artifact@v4
         with:
           name: pay-item-browser-evidence
@@ -590,6 +614,13 @@ jobs:
             web/.e2e-fixtures/pay-items.json
           if-no-files-found: warn
           retention-days: 14
+      - name: Upload lane test reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: browser-reports-${{ matrix.shard }}
+          path: tmp/quality-browser
+          if-no-files-found: warn
 
   staging-v2-configuration:
     name: Staging v2 configuration

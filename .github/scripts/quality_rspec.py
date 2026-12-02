@@ -103,6 +103,8 @@ def run(shard, count, directory, timing_path, inventory_path=None):
     subprocess.run(
         ['bundle', 'exec', 'rspec', *groups[shard - 1], '--format', 'progress', '--format', 'json', '--out', str(directory / f'shard-{shard}.json')],
         check=True,
+        # Names this shard's future-clock report so the nightly reporter can tie it to the shard.
+        env={**os.environ, 'SPEC_FUTURE_CLOCK_SHARD': str(shard)},
     )
 
 
