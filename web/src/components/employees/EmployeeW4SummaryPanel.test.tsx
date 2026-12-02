@@ -10,6 +10,7 @@ const mocks = vi.hoisted(() => ({
   getW4Summary: vi.fn(),
   adminDownload: vi.fn(),
   clientDownload: vi.fn(),
+  listSignedUploads: vi.fn(),
 }));
 
 vi.mock('@/services/w4-summary', () => ({
@@ -17,6 +18,17 @@ vi.mock('@/services/w4-summary', () => ({
     get: mocks.getW4Summary,
   },
 }));
+
+vi.mock('@/services/signed-form-uploads', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/services/signed-form-uploads')>();
+  return {
+    ...actual,
+    signedFormUploadsApi: {
+      ...actual.signedFormUploadsApi,
+      list: mocks.listSignedUploads,
+    },
+  };
+});
 
 vi.mock('@/services/api', () => ({
   adminClientDocumentsApi: { download: mocks.adminDownload },
@@ -541,5 +553,44 @@ describe('EmployeeW4SummaryPanel', () => {
     mocks.getW4Summary.mockResolvedValueOnce({ data: baseSummary });
     fireEvent.click(screen.getByRole('button', { name: 'Retry W-4 summary' }));
     expect(await screen.findByText('Signed 2026 Paper W-4')).toBeTruthy();
+  });
+
+  it('hides signed W-4 uploads when signed_form_uploads_enabled is off and renders them when on', async () => {
+    mocks.listSignedUploads.mockResolvedValue({
+      data: [],
+      meta: { can_upload: true, can_download: true, paper_retention_notice: 'Supplemental copy only.' },
+    });
+
+    mocks.getW4Summary.mockResolvedValueOnce({ data: { ...baseSummary, signed_form_uploads_enabled: false } });
+    const { unmount } = render(
+      <MemoryRouter>
+        <EmployeeW4SummaryPanel
+          companyId={1}
+          employeeId={2}
+          audience="admin"
+          documentsHref="/companies/1/employees/2/documents"
+        />
+      </MemoryRouter>,
+    );
+
+    await screen.findByText('Signed 2026 Paper W-4');
+    expect(screen.queryByRole('region', { name: /Uploaded signed paper W-4 copies/i })).toBeNull();
+    expect(mocks.listSignedUploads).not.toHaveBeenCalled();
+    unmount();
+
+    mocks.getW4Summary.mockResolvedValueOnce({ data: { ...baseSummary, signed_form_uploads_enabled: true } });
+    render(
+      <MemoryRouter>
+        <EmployeeW4SummaryPanel
+          companyId={1}
+          employeeId={2}
+          audience="admin"
+          documentsHref="/companies/1/employees/2/documents"
+        />
+      </MemoryRouter>,
+    );
+
+    expect(await screen.findByRole('region', { name: /Uploaded signed paper W-4 copies/i })).toBeTruthy();
+    expect(mocks.listSignedUploads).toHaveBeenCalledTimes(1);
   });
 });

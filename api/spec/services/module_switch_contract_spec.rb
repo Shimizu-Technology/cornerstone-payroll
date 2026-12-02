@@ -5,7 +5,7 @@ RSpec.describe ModuleSwitch do
     expect(described_class::KEYS).to contain_exactly(
       "hr.checklists", "hr.checklists.client_view", "hr.i9_dates",
       "hr.new_hire_report", "hr.policies", "hr.credentials", "hr.final_pay_proof",
-      "hr.w4_summary", "hr.w4_digital", "hr.pto_handoff", "payroll.remittance_estimates",
+      "hr.w4_summary", "hr.w4_digital", "hr.signed_form_uploads", "hr.pto_handoff", "payroll.remittance_estimates",
       "payroll.remittance_recording", "payroll.remittance_tax_dates",
       "payroll.remittance_client_view", "payroll.remittance_queue"
     )

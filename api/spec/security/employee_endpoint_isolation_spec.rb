@@ -68,6 +68,10 @@ RSpec.describe "Employee endpoint isolation matrix", type: :request do
       { kind: :link, access: :read, feature: :tax_forms, resource: :tax_form },
     [ "GET",    "/api/v1/employee/tax_forms/:id/pdf" ] =>
       { kind: :link, access: :read, feature: :tax_forms, resource: :tax_form },
+    [ "GET",    "/api/v1/employee/w4_uploads" ] =>
+      { kind: :link, access: :read, feature: :tax_forms },
+    [ "GET",    "/api/v1/employee/w4_uploads/:id/download" ] =>
+      { kind: :link, access: :read, feature: :tax_forms, resource: :w4_upload },
     [ "GET",    "/api/v1/employee/links" ] =>
       { kind: :account, access: :read, feature: :portal },
     [ "POST",   "/api/v1/employee/links/claim" ] =>
@@ -157,6 +161,7 @@ RSpec.describe "Employee endpoint isolation matrix", type: :request do
 
   let(:stub_pdf_bytes) { "%PDF-1.4 isolation-stub" }
   let(:w2_pdf_bytes) { "%PDF-1.4 isolation-w2gu" }
+  let(:w4_pdf_bytes) { "%PDF-1.4 isolation-w4-upload" }
   let(:storage) { instance_double(R2StorageService) }
 
   around do |example|
@@ -180,6 +185,9 @@ RSpec.describe "Employee endpoint isolation matrix", type: :request do
     allow(storage).to receive(:download) do |key|
       key.include?("w2gu") ? w2_pdf_bytes : stub_pdf_bytes
     end
+    allow(storage).to receive(:download_with_limit) do |key, max_bytes:|
+      key.include?("signed_forms") ? w4_pdf_bytes : stub_pdf_bytes
+    end
     allow(PortalNotifications::Transport).to receive(:configured?).and_return(true)
     allow(PortalNotifications::Transport).to receive(:from_email).and_return("noreply@example.test")
     allow(PortalNotifications::Transport).to receive(:deliver).and_return("id" => "msg_iso_1")
@@ -196,6 +204,15 @@ RSpec.describe "Employee endpoint isolation matrix", type: :request do
     )
     # A profile flag alone opens nothing (M4-9d): turn it on the way the switch does.
     activate_employee_app!(company) if enabled
+    if enabled && defaults.merge(features)["tax_forms"]
+      TenantScope.as_system(reason: "Enable W-4 upload module switches for isolation fixture") do
+        %w[hr.w4_summary hr.w4_digital hr.signed_form_uploads].each do |switch_key|
+          next if CompanyModuleSwitch.open.exists?(company_id: company.id, key: switch_key)
+
+          CompanyModuleSwitch.create!(company: company, key: switch_key, turned_on_at: Time.current, turned_on_by: staff)
+        end
+      end
+    end
     TenantSubdomainRegistry.invalidate!
     profile
   end
@@ -223,7 +240,35 @@ RSpec.describe "Employee endpoint isolation matrix", type: :request do
       proposed_changes: { "address_line1" => "999 Proposed Way", "city" => "Tamuning", "state" => "GU", "zip" => "96913" },
       original_values: employee.slice(*EmployeeChangeRequest::ADDRESS_FIELDS)
     )
-    { statement: statement, tax_form: tax_form, emergency_contact: contact, address_request: address_request }
+    w4_election = employee.employee_w4_elections.create!(
+      company: employee.company,
+      effective_on: Date.new(2026, 2, 1),
+      filing_status: "single",
+      w4_form_version: 2026,
+      w4_signed_on: Date.new(2026, 1, 20),
+      received_on: Date.new(2026, 1, 21),
+      receipt_method: "paper",
+      source: "paper",
+      reason: "Paper W-4 isolation fixture",
+      created_by: staff
+    )
+    w4_upload = EmployeeSignedFormUpload.create!(
+      company: employee.company,
+      employee: employee,
+      uploaded_by: staff,
+      form_kind: "w4",
+      employee_w4_election: w4_election,
+      received_on: Date.new(2026, 1, 21),
+      form_year: 2026,
+      legibility_confirmed_at: Time.current,
+      original_filename: "w4-signed-#{employee.id}.pdf",
+      content_type: "application/pdf",
+      byte_size: w4_pdf_bytes.bytesize,
+      sha256: Digest::SHA256.hexdigest(w4_pdf_bytes),
+      storage_key: "signed_forms/company_#{employee.company_id}/w4/2026/01/iso-#{employee.id}.pdf",
+      scan_status: "not_scanned"
+    )
+    { statement: statement, tax_form: tax_form, w4_upload: w4_upload, emergency_contact: contact, address_request: address_request }
   end
 
   def resolve_path(template, resources)

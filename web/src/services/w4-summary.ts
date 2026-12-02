@@ -129,6 +129,7 @@ export interface EmployeeW4Summary {
   default_pay_date: string;
   default_pay_date_source: 'next_open_pay_period' | 'today';
   default_pay_date_label: string;
+  signed_form_uploads_enabled?: boolean;
   company: {
     id: number;
     name: string;
