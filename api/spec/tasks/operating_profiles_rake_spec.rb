@@ -76,6 +76,109 @@ RSpec.describe "operating_profiles:parity" do
     expect(ClientOperatingProfiles::ParityChecker.call(companies: scope, on: transition)).to be_passed
   end
 
+  { "biweekly" => "semimonthly", "semimonthly" => "biweekly" }.each do |frequency, next_frequency|
+    it "labels stored #{frequency} workbook defaults after the schedule changes to #{next_frequency}" do
+      transition = PayrollBusinessClock.today.beginning_of_month
+      start_date = transition - 14
+      company = create(:company, payroll_intake_source_types: %w[cornerstone_workbook])
+      schedule = create(:company_pay_schedule, company: company, frequency: frequency,
+        period_rule: frequency == "biweekly" ? "manual" : "semimonthly", effective_on: start_date)
+      saved = ClientOperatingProfile.create!(
+        ClientOperatingProfiles::LegacyProfileBuilder.attributes_for(company, effective_on: start_date)
+      )
+      expect(ClientOperatingProfiles::ParityChecker.call(companies: Company.where(id: company.id), on: start_date)).to be_passed
+      original_options = saved.options.deep_dup
+
+      schedule.update!(ends_on: transition - 1)
+      create(:company_pay_schedule, company: company, frequency: next_frequency,
+        period_rule: next_frequency == "biweekly" ? "manual" : "semimonthly", effective_on: transition)
+      saved.update!(options: saved.options.deep_merge("tips" => { "default" => "already_paid_out" }))
+
+      expect {
+        expect { task.invoke }.to raise_error(SystemExit)
+      }.to output(a_string_including(
+        'field=overtime.mode reason="pay schedule changed"',
+        'field=workweek.alignment reason="pay schedule changed"',
+        "field=tips.default\n"
+      )).to_stdout.and output(a_string_including("FAIL  operating_profiles:parity", "differences=3")).to_stderr
+      expect(saved.reload.options.slice("overtime", "workweek")).to eq(original_options.slice("overtime", "workweek"))
+    end
+  end
+
+  it "keeps the schedule label when a later version carries stored workbook defaults forward" do
+    transition = PayrollBusinessClock.today.beginning_of_month
+    start_date = transition - 14
+    company = create(:company, payroll_intake_source_types: %w[cornerstone_workbook])
+    actor = create(:user, company: company, role: "org_admin")
+    schedule = create(:company_pay_schedule, company: company, frequency: "biweekly", period_rule: "manual",
+      effective_on: start_date)
+    v1 = ClientOperatingProfile.create!(
+      ClientOperatingProfiles::LegacyProfileBuilder.attributes_for(company, effective_on: start_date)
+    )
+    schedule.update!(ends_on: transition - 1)
+    create(:company_pay_schedule, company: company, effective_on: transition)
+
+    edited_on = transition + 1
+    v1.update!(ends_on: edited_on - 1)
+    values = OperatingProfileCatalog.values_for(v1).merge("tips.default" => "already_paid_out")
+    v2 = company.client_operating_profiles.create!(
+      **OperatingProfileCatalog.attributes_from(values), version: 2, effective_on: edited_on
+    )
+    AuditLog.record!(
+      user: actor, company_id: company.id, action: ClientOperatingProfiles::UpdateService::AUDIT_ACTION,
+      record_type: "ClientOperatingProfile", record_id: v2.id,
+      metadata: {
+        version: 2, effective_on: edited_on.iso8601, changed_fields: [ "tips.default" ],
+        before_values: { "tips.default" => OperatingProfileCatalog.values_for(v1).fetch("tips.default") },
+        after_values: { "tips.default" => "already_paid_out" }
+      }
+    )
+
+    result = ClientOperatingProfiles::ParityChecker.call(companies: Company.where(id: company.id), on: edited_on)
+    expect(result.differences.map { |difference| [ difference.field, difference.reason ] }).to contain_exactly(
+      [ "overtime.mode", "pay schedule changed" ], [ "workweek.alignment", "pay schedule changed" ]
+    )
+  end
+
+  it "labels schedule drift when a backfill resolved defaults later than the baseline date" do
+    january = PayrollBusinessClock.today.beginning_of_month << 3
+    february = january >> 1
+    march = january >> 2
+    company = create(:company, payroll_intake_source_types: %w[cornerstone_workbook])
+    actor = create(:user, company: company, role: "org_admin")
+    create(:company_pay_schedule, company: company, frequency: "biweekly", period_rule: "manual",
+      effective_on: january, ends_on: february - 1)
+    create(:company_pay_schedule, company: company, effective_on: february, ends_on: march - 1)
+    create(:company_pay_schedule, company: company, frequency: "biweekly", period_rule: "manual", effective_on: march)
+
+    # An older backfill ran in February and stored February's defaults on a January baseline.
+    attributes = ClientOperatingProfiles::LegacyProfileBuilder.attributes_for(company, effective_on: february)
+    v1 = ClientOperatingProfile.create!(attributes.merge(effective_on: january, created_at: february + 9))
+    expect(OperatingProfileCatalog.values_for(v1).slice("overtime.mode", "workweek.alignment"))
+      .to eq("overtime.mode" => "source_reports", "workweek.alignment" => "warn_if_offset")
+
+    edited_on = february + 14
+    v1.update!(ends_on: edited_on - 1)
+    values = OperatingProfileCatalog.values_for(v1).merge("tips.default" => "already_paid_out")
+    v2 = company.client_operating_profiles.create!(
+      **OperatingProfileCatalog.attributes_from(values), version: 2, effective_on: edited_on
+    )
+    AuditLog.record!(
+      user: actor, company_id: company.id, action: ClientOperatingProfiles::UpdateService::AUDIT_ACTION,
+      record_type: "ClientOperatingProfile", record_id: v2.id,
+      metadata: {
+        version: 2, effective_on: edited_on.iso8601, changed_fields: [ "tips.default" ],
+        before_values: { "tips.default" => OperatingProfileCatalog.values_for(v1).fetch("tips.default") },
+        after_values: { "tips.default" => "already_paid_out" }
+      }
+    )
+
+    result = ClientOperatingProfiles::ParityChecker.call(companies: Company.where(id: company.id), on: march + 4)
+    expect(result.differences.map { |difference| [ difference.field, difference.reason ] }).to contain_exactly(
+      [ "overtime.mode", "pay schedule changed" ], [ "workweek.alignment", "pay schedule changed" ]
+    )
+  end
+
   it "prints company id, company name, and field names without personal data and exits nonzero on differences" do
     organization = create(:organization)
     company = create(
