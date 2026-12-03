@@ -1,0 +1,406 @@
+# frozen_string_literal: true
+
+require "rails_helper"
+require "timeout"
+
+RSpec.describe "ModuleSwitch demo activation", type: :request do
+  include EmployeeLinkHelpers
+
+  let(:organization) { create(:organization, client_limit: 5) }
+  let(:live_company) { create(:company, organization: organization, name: "Live Client Co") }
+  let(:admin) { create(:user, company: live_company, organization: organization, role: "admin", clerk_id: "demo_switch_admin") }
+  let(:accountant) { create(:user, company: live_company, organization: organization, role: "accountant") }
+  let(:demo_company) do
+    create(:company,
+      organization: organization,
+      name: "Harbor Finch Kitchen",
+      payroll_environment: "live",
+      demo: true,
+      test_workspace_manifest: { "version" => 1, "purpose" => "demo", "demo_fixture_key" => "harbor-finch-kitchen" })
+  end
+  let(:practice_copy) do
+    create(:company,
+      organization: organization,
+      name: "Live Client Sandbox",
+      payroll_environment: "migration_rehearsal",
+      test_workspace_purpose: "sandbox",
+      migration_rehearsal_status: "ready",
+      migration_source_company: live_company)
+  end
+
+  describe "ModuleSwitch.turn_on_for_demo!" do
+    it "refuses non-demo live companies and writes no switch or audit row" do
+      expect do
+        ModuleSwitch.turn_on_for_demo!(live_company, "hr.checklists", actor: admin, expected_id: nil)
+      end.to raise_error(ModuleSwitch::Forbidden, /only for demo companies/)
+
+      expect(CompanyModuleSwitch.where(company: live_company)).to be_empty
+      expect(AuditLog.where(company_id: live_company.id, action: "module_switch#turned_on")).to be_empty
+    end
+
+    it "rechecks the persisted company under FOR KEY SHARE and refuses a stale in-memory demo object" do
+      stale_live = Company.find(live_company.id)
+      stale_live.demo = true
+
+      expect(stale_live.demo?).to be(true)
+      expect do
+        ModuleSwitch.turn_on_for_demo!(stale_live, "hr.checklists", actor: admin, expected_id: nil)
+      end.to raise_error(ModuleSwitch::Forbidden, /only for demo companies/)
+
+      expect(CompanyModuleSwitch.where(company: live_company)).to be_empty
+      expect(AuditLog.where(company_id: live_company.id, action: "module_switch#turned_on")).to be_empty
+    end
+
+    it "refuses practice copies" do
+      expect do
+        ModuleSwitch.turn_on_for_demo!(practice_copy, "hr.checklists", actor: admin, expected_id: nil)
+      end.to raise_error(ModuleSwitch::Forbidden, /only for demo companies/)
+
+      expect(CompanyModuleSwitch.where(company: practice_copy)).to be_empty
+    end
+
+    it "refuses non-admin operators" do
+      create(:company_assignment, user: accountant, company: demo_company)
+      expect do
+        ModuleSwitch.turn_on_for_demo!(demo_company, "hr.checklists", actor: accountant, expected_id: nil)
+      end.to raise_error(ModuleSwitch::Forbidden, /Staff administrator access required/)
+    end
+
+    it "still enforces parent order, pto block, and readiness checks on demo companies" do
+      expect do
+        ModuleSwitch.turn_on_for_demo!(demo_company, "hr.w4_digital", actor: admin, expected_id: nil,
+          checks: { "staff_script" => "Passed" })
+      end.to raise_error(ModuleSwitch::Invalid, /Turn on Paper W-4 summary first/)
+
+      expect do
+        ModuleSwitch.turn_on_for_demo!(demo_company, "hr.pto_handoff", actor: admin, expected_id: nil)
+      end.to raise_error(ModuleSwitch::Invalid, /payroll PTO/)
+
+      ModuleSwitch.turn_on_for_demo!(demo_company, "hr.w4_summary", actor: admin, expected_id: nil)
+      expect do
+        ModuleSwitch.turn_on_for_demo!(demo_company, "hr.w4_digital", actor: admin, expected_id: nil, checks: {})
+      end.to raise_error(ModuleSwitch::Invalid, /readiness check/)
+    end
+
+    it "activates SECOND_FACTOR_KEYS on demo companies with full audit evidence" do
+      ModuleSwitch.turn_on_for_demo!(demo_company, "hr.w4_summary", actor: admin, expected_id: nil)
+      activation = ModuleSwitch.turn_on_for_demo!(
+        demo_company,
+        "hr.w4_digital",
+        actor: admin,
+        expected_id: nil,
+        checks: { "staff_script" => "Demo walkthrough" },
+        reason: "Demo company setup"
+      )
+
+      expect(activation).to be_open
+      expect(activation.turned_on_by).to eq(admin)
+      expect(activation.checks).to contain_exactly(include(
+        "key" => "staff_script",
+        "result" => "Demo walkthrough"
+      ))
+
+      audit = AuditLog.where(company_id: demo_company.id, action: "module_switch#turned_on", record_id: activation.id).last
+      expect(audit).to be_present
+      expect(audit.user_id).to eq(admin.id)
+      expect(audit.metadata).to include(
+        "key" => "hr.w4_digital",
+        "demo_setup" => true,
+        "reason" => "Demo company setup",
+        "operator_user_id" => admin.id,
+        "second_factor_waived_for_demo" => true
+      )
+    end
+
+    it "enforces W4GoLiveGates on hr.w4_assisted_signing (blocks without proxy secret, records server-computed checks with proxy secret)" do
+      ModuleSwitch.turn_on_for_demo!(demo_company, "hr.w4_summary", actor: admin, expected_id: nil)
+      ModuleSwitch.turn_on_for_demo!(demo_company, "hr.w4_digital", actor: admin, expected_id: nil,
+        checks: { "staff_script" => "Demo walkthrough" })
+
+      allow(ENV).to receive(:[]).and_call_original
+      allow(ENV).to receive(:[]).with(AssistedW4ProxyIp::SECRET_ENV).and_return(nil)
+
+      expect do
+        ModuleSwitch.turn_on_for_demo!(demo_company, W4AssistedSigning::SWITCH_KEY, actor: admin, expected_id: nil, checks: {})
+      end.to raise_error(ModuleSwitch::NotReady) { |err| expect(err.failures.map(&:key)).to eq([ "assisted_proxy" ]) }
+      expect(ModuleSwitch.on?(demo_company, W4AssistedSigning::SWITCH_KEY)).to be(false)
+
+      allow(ENV).to receive(:[]).with(AssistedW4ProxyIp::SECRET_ENV).and_return("test-proxy-secret")
+      expect do
+        ModuleSwitch.turn_on_for_demo!(demo_company, W4AssistedSigning::SWITCH_KEY, actor: admin, expected_id: nil,
+          checks: { "manual" => "disallowed" })
+      end.to raise_error(ModuleSwitch::Invalid, /computed by the server/)
+
+      activation = ModuleSwitch.turn_on_for_demo!(demo_company, W4AssistedSigning::SWITCH_KEY, actor: admin, expected_id: nil, checks: {})
+      expect(activation).to be_open
+      expect(activation.checks.pluck("key")).to eq(%w[w4_digital drt_answer counsel_assisted_text lock_in_guard assisted_proxy])
+    end
+  end
+
+  describe "EmployeeAppSwitch::Update.turn_on_w4_requests_for_demo!" do
+    it "refuses live companies, stale in-memory demo objects, and practice copies" do
+      expect do
+        EmployeeAppSwitch::Update.turn_on_w4_requests_for_demo!(company: live_company, actor: admin, reason: "Demo setup")
+      end.to raise_error(EmployeeAppSwitch::Forbidden, /only for demo companies/)
+
+      stale_live = Company.find(live_company.id)
+      stale_live.demo = true
+      expect do
+        EmployeeAppSwitch::Update.turn_on_w4_requests_for_demo!(company: stale_live, actor: admin, reason: "Demo setup")
+      end.to raise_error(EmployeeAppSwitch::Forbidden, /only for demo companies/)
+
+      expect do
+        EmployeeAppSwitch::Update.turn_on_w4_requests_for_demo!(company: practice_copy, actor: admin, reason: "Demo setup")
+      end.to raise_error(EmployeeAppSwitch::Forbidden, /only for demo companies/)
+    end
+  end
+
+  describe "ModuleSwitch.turn_on! and HTTP controller second-factor gate" do
+    it "keeps second-factor enforcement intact on ModuleSwitch.turn_on! for both live and demo companies" do
+      [ live_company, demo_company ].each do |target|
+        ModuleSwitch.turn_on!(target, "hr.w4_summary", actor: admin, expected_id: nil)
+        expect do
+          ModuleSwitch.turn_on!(target, "hr.w4_digital", actor: admin, expected_id: nil,
+            checks: { "staff_script" => "Walkthrough" }, session_claims: nil)
+        end.to raise_error(ModuleSwitch::StepUpRequired)
+      end
+    end
+
+    it "returns the MFA enrollment 403 payload via HTTP even for a demo company when second factor is not enrolled" do
+      ModuleSwitch.turn_on!(demo_company, "hr.w4_summary", actor: admin, expected_id: nil)
+
+      allow_any_instance_of(ApplicationController).to receive(:auth_disabled?).and_return(true)
+      allow_any_instance_of(ApplicationController).to receive(:current_user).and_return(admin)
+      allow_any_instance_of(ApplicationController).to receive(:current_user_id).and_return(admin.id)
+
+      patch "/api/v1/admin/companies/#{demo_company.id}/module_switches",
+        params: { key: "hr.w4_digital", on: true, expected_id: nil, checks: { staff_script: "Walkthrough" } },
+        headers: { "X-Company-Id" => demo_company.id.to_s },
+        as: :json
+
+      expect(response).to have_http_status(:forbidden)
+      expect(response.parsed_body).to eq(
+        "code" => MfaPolicy::ENROLLMENT_REQUIRED_CODE,
+        "error" => "Set up two-step sign-in on your own account before turning on Digital W-4."
+      )
+      expect(ModuleSwitch.on?(demo_company, "hr.w4_digital")).to be(false)
+    end
+
+    it "returns the second-factor reverification 403 payload via HTTP when second factor is stale on a demo company" do
+      ModuleSwitch.turn_on!(demo_company, "hr.w4_summary", actor: admin, expected_id: nil)
+
+      patch "/api/v1/admin/companies/#{demo_company.id}/module_switches",
+        params: { key: "hr.w4_digital", on: true, expected_id: nil, checks: { staff_script: "Walkthrough" } },
+        headers: bearer(admin.clerk_id, fva: [ 0, 30 ], two_factor_enabled: true).merge("X-Company-Id" => demo_company.id.to_s),
+        as: :json
+
+      expect(response).to have_http_status(:forbidden)
+      expect(response.parsed_body).to eq(
+        "clerk_error" => {
+          "type" => "forbidden",
+          "reason" => "reverification-error",
+          "metadata" => {
+            "reverification" => {
+              "level" => "second_factor",
+              "afterMinutes" => MfaPolicy::STEP_UP_MAX_AGE_MINUTES
+            }
+          }
+        }
+      )
+      expect(ModuleSwitch.on?(demo_company, "hr.w4_digital")).to be(false)
+    end
+  end
+end
+
+RSpec.describe "EmployeeAppSwitch demo activation lock order", :postgres_concurrency do
+  self.use_transactional_tests = false
+
+  let!(:token) { SecureRandom.hex(4) }
+  let!(:organization) { create(:organization, slug: "lock-order-org-#{token}", client_limit: 5) }
+  let!(:live_company) { create(:company, organization: organization, name: "Lock Order Live Co") }
+  let!(:org_admin) { create(:user, company: live_company, organization: organization, role: "org_admin", email: "lock-order-#{token}@example.test", clerk_id: "lock_order_admin_#{token}") }
+  let!(:demo_company) do
+    create(:company,
+      organization: organization,
+      name: "Lock Order Demo Co",
+      payroll_environment: "live",
+      demo: true,
+      subdomain_slug: "lock-order-demo-#{SecureRandom.hex(4)}",
+      test_workspace_manifest: { "version" => 1, "purpose" => "demo", "demo_fixture_key" => "lock-order-demo" })
+  end
+
+  before do
+    TenantScope.with_company(demo_company.id) do
+      ModuleSwitch.turn_on_for_demo!(demo_company, "hr.w4_summary", actor: org_admin, expected_id: nil)
+      ModuleSwitch.turn_on_for_demo!(demo_company, "hr.w4_digital", actor: org_admin, expected_id: nil,
+        checks: { "staff_script" => "Lock order test" })
+      demo_company.client_operating_profiles.create!(
+        effective_on: PayrollBusinessClock.today - 1.day,
+        version: 1,
+        offering: "payroll_service",
+        hours_source: "manual",
+        employee_portal_enabled: true,
+        options: { "employee_portal" => { "features" => { "tax_forms" => true } } }
+      )
+      [ EmployeeAppSwitch::MASTER, EmployeeAppSwitch::TAX_FORMS ].each do |part|
+        EmployeeAppActivation.activate!(company: demo_company, part: part, actor: org_admin, checks: [])
+      end
+    end
+  end
+
+  after do
+    TenantScope.as_system(reason: "Remove lock-order concurrency fixtures") do
+      connection = ActiveRecord::Base.connection
+      connection.transaction do
+        AuditLog.where(organization_id: organization.id).delete_all
+        EmployeeAppClerkRevocation.where(organization_id: organization.id).delete_all
+        connection.execute("ALTER TABLE employee_app_activations DISABLE TRIGGER employee_app_activations_immutable")
+        EmployeeAppActivation.where(company_id: demo_company.id).delete_all
+        connection.execute("ALTER TABLE employee_app_activations ENABLE TRIGGER employee_app_activations_immutable")
+        ClientOperatingProfile.where(company_id: demo_company.id).delete_all
+        connection.execute("ALTER TABLE company_module_switches DISABLE TRIGGER company_module_switches_close_once")
+        CompanyModuleSwitch.where(company_id: demo_company.id).delete_all
+        connection.execute("ALTER TABLE company_module_switches ENABLE TRIGGER company_module_switches_close_once")
+        User.where(id: org_admin.id).delete_all
+        Company.where(id: [ demo_company.id, live_company.id ]).delete_all
+        Organization.where(id: organization.id).delete_all
+      end
+    end
+  end
+
+  it "serializes concurrent demo w4_requests activation and DemoStop on organization -> company without deadlocking" do
+    previous_mfa = ENV["REQUIRE_MFA"]
+    ENV["REQUIRE_MFA"] = "true"
+    allow_any_instance_of(EmployeeAppSwitch::Readiness).to receive(:platform_checks).and_return([])
+
+    holding = Queue.new
+    release = Queue.new
+    stop_ready = Queue.new
+
+    allow(EmployeeAppSwitch::ProfileWriter).to receive(:apply!).and_wrap_original do |original, **kwargs|
+      result = original.call(**kwargs)
+      if kwargs[:values].key?(EmployeeAppSwitch::W4_REQUESTS) && kwargs[:values][EmployeeAppSwitch::W4_REQUESTS] == true
+        holding << true
+        Timeout.timeout(10) { release.pop }
+      end
+      result
+    end
+
+    activator = Thread.new do
+      ActiveRecord::Base.connection_pool.with_connection do
+        TenantScope.with_company(demo_company.id) do
+          EmployeeAppSwitch::Update.turn_on_w4_requests_for_demo!(
+            company: Company.find(demo_company.id),
+            actor: User.find(org_admin.id),
+            reason: "Concurrent demo setup"
+          )
+        end
+      end
+    end
+
+    Timeout.timeout(10) { holding.pop }
+
+    stopper = Thread.new do
+      ActiveRecord::Base.connection_pool.with_connection do |conn|
+        stop_ready << conn.select_value("SELECT pg_backend_pid()")
+        TenantScope.as_system(reason: "Concurrent emergency demo stop") do
+          EmployeeAppSwitch::DemoStop.call(
+            organization: Organization.find(organization.id),
+            actor: User.find(org_admin.id),
+            reason: "Emergency stop during activation"
+          )
+        end
+      end
+    end
+
+    stop_pid = Timeout.timeout(10) { stop_ready.pop }
+    # Wait until DemoStop is blocked waiting on the organization lock held FOR KEY SHARE by the activator.
+    blocked = false
+    100.times do
+      blocked = ActiveRecord::Base.connection.select_value(
+        ActiveRecord::Base.sanitize_sql_array([
+          "SELECT wait_event_type = 'Lock' FROM pg_stat_activity WHERE pid = ?", stop_pid
+        ])
+      )
+      break if blocked
+      sleep 0.02
+    end
+    expect(blocked).to be(true)
+
+    release << true
+    expect { activator.value }.not_to raise_error
+    expect { stopper.value }.not_to raise_error
+
+    TenantScope.with_company(demo_company.id) do
+      expect(EmployeeAppSwitch.switched_on_values(demo_company).values).to all(be(false))
+    end
+  ensure
+    ENV["REQUIRE_MFA"] = previous_mfa
+  end
+
+  it "serializes concurrent ModuleSwitch.turn_on_for_demo! and DemoStop on organization -> company without deadlocking" do
+    holding = Queue.new
+    release = Queue.new
+    stop_ready = Queue.new
+
+    allow(CompanyModuleSwitch).to receive(:create!).and_wrap_original do |original, *args, **kwargs|
+      record = original.call(*args, **kwargs)
+      if record.key == "hr.checklists"
+        holding << true
+        Timeout.timeout(10) { release.pop }
+      end
+      record
+    end
+
+    activator = Thread.new do
+      ActiveRecord::Base.connection_pool.with_connection do
+        TenantScope.with_company(demo_company.id) do
+          ModuleSwitch.turn_on_for_demo!(
+            Company.find(demo_company.id),
+            "hr.checklists",
+            actor: User.find(org_admin.id),
+            expected_id: nil,
+            reason: "Concurrent demo module setup"
+          )
+        end
+      end
+    end
+
+    Timeout.timeout(10) { holding.pop }
+
+    stopper = Thread.new do
+      ActiveRecord::Base.connection_pool.with_connection do |conn|
+        stop_ready << conn.select_value("SELECT pg_backend_pid()")
+        TenantScope.as_system(reason: "Concurrent emergency demo stop during module switch") do
+          EmployeeAppSwitch::DemoStop.call(
+            organization: Organization.find(organization.id),
+            actor: User.find(org_admin.id),
+            reason: "Emergency stop during module switch"
+          )
+        end
+      end
+    end
+
+    stop_pid = Timeout.timeout(10) { stop_ready.pop }
+    blocked = false
+    100.times do
+      blocked = ActiveRecord::Base.connection.select_value(
+        ActiveRecord::Base.sanitize_sql_array([
+          "SELECT wait_event_type = 'Lock' FROM pg_stat_activity WHERE pid = ?", stop_pid
+        ])
+      )
+      break if blocked
+      sleep 0.02
+    end
+    expect(blocked).to be(true)
+
+    release << true
+    expect { activator.value }.not_to raise_error
+    expect { stopper.value }.not_to raise_error
+
+    TenantScope.with_company(demo_company.id) do
+      expect(ModuleSwitch.on?(demo_company, "hr.checklists")).to be(true)
+      expect(EmployeeAppSwitch.switched_on_values(demo_company).values).to all(be(false))
+    end
+  end
+end

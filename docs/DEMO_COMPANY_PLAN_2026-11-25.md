@@ -186,3 +186,127 @@ The M4 recurring estimate is $32/month, or $27/month equivalent with annual Cler
 | D8 — Production rehearsal and pilot sign-off | D5 for Phase A, D6–D7 for Phase B, G4/G9 for formal G8a | Use the written script in production on desktop staff/client and a mobile browser or phone for employees. Record deployed revisions, environment, roles, pass/fail/pending cases, safe evidence and final sign-off privately. Retest after enforcement, retire the early rule, and record real-pilot read-only checks. Risk is treating a synthetic or partial pass as real acceptance. |
 
 Phase B acceptance covers sign-in on both subdomains, new and existing-user claim, the employer picker, stubs and QuickBooks history, a W-2GU sample, consent, contact updates, address approvals and payroll confirmation, staff tools, view-only support and rollback. Check real-client totals, filing queues and integration and outbound logs again after the practice run. The demo remains reusable after pilot acceptance, with its persona custodian and periodic fixture refresh recorded in the private runbook.
+
+## 7. Enabling all new features on Harbor Finch demo companies
+
+Use `DemoCompany::EnableFeatures` (`api/app/services/demo_company/enable_features.rb`) to turn on every shipped, demo-eligible module switch and seed idempotent synthetic feature data for testing and demos. The service refuses any non-demo company or practice copy both before and under the company row lock, never sends email, and never touches any other company.
+
+### Exact operator commands
+
+Run from `api/` (always confirm target DB first per `AGENTS.md`). Both rake tasks are idempotent and safe to rerun.
+
+```bash
+# Single demo company (positional args or COMPANY_ID / ACTOR_ID env vars)
+bundle exec rails "demo_company:enable_features[<company_id>,<operator_user_id>]"
+# or:
+COMPANY_ID=<company_id> ACTOR_ID=<operator_user_id> bundle exec rails demo_company:enable_features
+
+# All Harbor Finch demo companies in an organization (Kitchen, Catering, Market)
+bundle exec rails "demo_company:enable_all_harbor_finch[<organization_id>,<operator_user_id>]"
+# or:
+ORGANIZATION_ID=<organization_id> ACTOR_ID=<operator_user_id> bundle exec rails demo_company:enable_all_harbor_finch
+```
+
+Production example for the three Harbor Finch companies (replace `<operator_user_id>` with the Cornerstone org-admin `users.id` running the setup):
+
+```bash
+ORGANIZATION_ID=<org_id> ACTOR_ID=<operator_user_id> bundle exec rails demo_company:enable_all_harbor_finch
+```
+
+### What turns on
+
+Switches activate in parent-before-child order through the audited demo-only path `ModuleSwitch.turn_on_for_demo!`, recording the named operator (`turned_on_by_id` and `metadata.operator_user_id`), reason `"Demo company setup"`, per-switch readiness `checks` evidence, and an `AuditLog` entry (`module_switch#turned_on`, `demo_setup: true`) for each switch:
+
+1. `hr.checklists` — Staff checklists (with offboarding property-return and support-order options)
+2. `hr.checklists.client_view` — Client checklists
+3. `hr.i9_dates` — Paper I-9 dates
+4. `hr.new_hire_report` — New-hire reporting (submitter: `Client`)
+5. `hr.policies` — Policies
+6. `hr.credentials` — Credentials (pre-seeded with active `DPHSS Ordinary Health Certificate` and `Food Safety Manager Certificate` types)
+7. `hr.w4_summary` — Paper W-4 summary
+8. `hr.w4_digital` — Digital W-4
+9. `hr.w4_assisted_signing` — Assisted in-person W-4 signing (**only** when all `W4GoLiveGates::ASSISTED` checks pass, including `ASSISTED_W4_PROXY_SIGNING_SECRET`; otherwise left off with the `w4_assisted_proxy_unavailable` blocker rather than bypassed)
+10. `hr.w9_digital` — Digital W-9
+11. `hr.signed_form_uploads` — Signed paper form uploads
+12. `payroll.remittance_estimates` — Remittance estimates (verified against the company's confirmed biweekly pay schedule)
+13. `payroll.remittance_recording` — Remittance recording
+
+**Employee app self-service W-4 (`employee_portal.features.w4_requests`):** Turned on for a demo company via `EmployeeAppSwitch::Update.turn_on_w4_requests_for_demo!` **only** when `employee_portal_enabled` and `employee_portal.features.tax_forms` are already enabled in Employee app switch and every `EmployeeAppSwitch::Readiness` + `W4GoLiveGates::SELF_SERVICE` gate passes (including `REQUIRE_MFA=true`). While `REQUIRE_MFA` is off or the employee app prerequisites are not on, `employee_portal.features.w4_requests` stays off and the task prints the exact failing gate.
+
+**Ceremony text:** Uses the single shared `W4CeremonyVersion` implementation (`W4CeremonyVersion.ensure_demo_draft!`, `W4CeremonyVersion.resolve_for`, and read-only `W4CeremonyVersion.readiness_for`, backing `W4GoLiveGates` and both signing services) to create company-scoped `w4_ceremony_versions` rows (`self_service` and `assisted_in_person`) in `status = "draft"` under edition- and revision-scoped immutable keys (`self-service-<year>-demo-draft-v1`, `assisted-in-person-<year>-demo-draft-v1`) using the currently offered `W4FormEdition` jurat followed by `"DEMO — draft wording, not counsel-approved."` and the draft signing notice. Reads never create ceremony rows or change settings. Because `w4_ceremony_approval_check` requires `approved_at IS NULL` and `approval_reference IS NULL` when `status = "draft"`, those columns stay `NULL` rather than falsifying counsel approval. Real companies can never read or use these rows (company-scoped RLS plus `company.demo?` check). When a new form year rolls over or a preexisting built-in draft already exists on a demo company, the resolver selects or creates the current edition's demo-labeled draft without mutating older immutable rows.
+
+### W-4 go-live gate table after `demo_company:enable_features`
+
+At the end of `demo_company:enable_features` (and `demo_company:enable_all_harbor_finch`), the task evaluates `W4GoLiveGates.for(company)` and prints every check for both modes. In an environment where `REQUIRE_MFA` is off (Clerk Free) and `ASSISTED_W4_PROXY_SIGNING_SECRET` is unset, Harbor Finch passes every gate it honestly can and leaves the two environment gates failing:
+
+| Mode | Gate key | Status (default / Clerk Free, no proxy secret) | Refusal code (when failed) | Notes |
+|---|---|---|---|---|
+| `self_service` | `w4_digital` | **PASS** | `module_switched_off` | `hr.w4_digital` enabled by task. |
+| `self_service` | `drt_answer` | **PASS** | `w4_drt_answer_missing` | Demo approval for synthetic workers (`W4_DRT_ANSWER_REFERENCE` still required for real companies). |
+| `self_service` | `counsel_text` | **PASS** | `w4_ceremony_unavailable` | Demo draft `self-service-2026-demo-draft-v1` created by task (`DEMO — draft wording, not counsel-approved`). |
+| `self_service` | `w4_mfa` | **FAIL** | `w4_mfa_not_enforced` | Intentionally left failing until Clerk Pro + `REQUIRE_MFA=true` are enabled on both APIs; not bypassed. |
+| `assisted_in_person` | `w4_digital` | **PASS** | `module_switched_off` | `hr.w4_digital` enabled by task. |
+| `assisted_in_person` | `drt_answer` | **PASS** | `w4_drt_answer_missing` | Demo approval for synthetic workers (`W4_DRT_ANSWER_REFERENCE` still required for real companies). |
+| `assisted_in_person` | `counsel_assisted_text` | **PASS** | `w4_ceremony_unavailable` | Demo draft `assisted-in-person-2026-demo-draft-v1` created by task (`DEMO — draft wording, not counsel-approved`). |
+| `assisted_in_person` | `lock_in_guard` | **PASS** | `w4_lock_in_guard_unavailable` | Deployed W4-5 pre-sign withholding lock-in guard verified. |
+| `assisted_in_person` | `assisted_proxy` | **FAIL** | `w4_assisted_proxy_unavailable` | Intentionally left failing until `ASSISTED_W4_PROXY_SIGNING_SECRET` is configured on Payroll API (`W4GoLiveGates` checks the Payroll API secret; production launch and redemption separately verify the staff site's signed `X-Assisted-W4-Proxy-Assertion` header). `hr.w4_assisted_signing` stays off until it passes. |
+
+Once `ASSISTED_W4_PROXY_SIGNING_SECRET` is configured, rerunning `demo_company:enable_features` turns on `hr.w4_assisted_signing` with all 5 `assisted_in_person` gates passing. Once `REQUIRE_MFA=true` is enabled (and `employee_portal_enabled` + `employee_portal.features.tax_forms` + all `EmployeeAppSwitch::Readiness` checks pass), rerunning turns on `employee_portal.features.w4_requests` with all 4 `self_service` gates passing. Note that reruns preserve already-open switches (so an already-open switch can appear in `already_on` alongside a failing gate if an environment variable was later removed); the printed gate table always reflects live `W4GoLiveGates.for(company)` readiness, which still enforces refusal at runtime.
+
+**Conflict preservation:** Before making writes, the service inspects existing pay schedules, fixture-named credential types, and fixture-named policies. Existing manual or unconfirmed pay schedules, archived credential types, archived policies, already-completed pending W-4 reviews, and periods with existing remittance checks or reservations are preserved and reported in `notes` (with company and record IDs) instead of aborting the run or overwriting UI edits.
+
+**Synthetic data seeded per demo company:**
+- Onboarding checklists (`onboarding_paperwork`, `complete_your_w4`) for a new hire and (where a rehire event exists, e.g. Harbor Finch Kitchen Employee 05 and Harbor Finch Market Quinn Example) a rehire, plus offboarding checklists for a terminated employee where present.
+- Two active policies (`Employee Handbook & Workplace Standards` client-owned; `Confidentiality & Data Handling Policy` Cornerstone-owned) with open sign-off tasks and one recorded acknowledgment.
+- An active `DPHSS Ordinary Health Certificate` expiring in 10 days (with an open `credential_renewal` task) and a current `Food Safety Manager Certificate`.
+- Completed paper I-9 Section 1/2 dates with a 45-day reverification task on the first hire, plus an open I-9 task on a rehire (with prior completed I-9 so Supplement B vs. New Form can be demoed) or second employee.
+- An open Guam CSED new-hire report task with saved draft work/compensated dates and a 20-day due date.
+- A 2026 paper W-4 election with a synthetic uploaded PDF scan (`employee_signed_form_uploads`, masked SSN only).
+- A pending W-4 review (`EmployeeChangeRequest`, `request_kind: "w4"`, `status: :pending`) submitted by an eligible, distinct demo client manager (or another active org staff user with company access, never the operator) so staff can review and approve/reject it in the queue. If no distinct eligible submitter exists on the company, the scenario is skipped with a note; once decided, reruns preserve the completed fixture rather than recreating it.
+- A 2026 exempt W-4 election due for Feb 16, 2027 renewal (`W4ExemptRenewalListService`).
+- An IRS agency lock-in letter (`DEMO-2800C-26`, effective 50 days out) with a computed `comparison_grid` and a 10-business-day employee copy task.
+- A synthetic 1099 business contractor (`Contractor 01`, `Finch Cove Maintenance LLC`, IRS-unissued test EIN `07-2026901`, non-delivering email `contractor-01@harborfinch-demo.example`, `w9_on_file: false`) ready for a W-9 invite.
+- For converted flag-shape demo companies with committed pay periods (Harbor Finch Kitchen and Harbor Finch Catering): backfilled liability postings if missing, a `WageDeliveryAttestation`, a DRT obligation due date, and a recorded `RemittanceSettlement` for Guam DRT income tax withholding.
+
+### What stays off and why
+
+| Item | Status | Why it stays off / in place |
+|---|---|---|
+| `hr.final_pay_proof` | Off | Final-pay proof workflow has not shipped yet; requires counsel confirmation on Guam discharge-pay rules. |
+| `hr.pto_handoff` | Off | Server-blocked in `ModuleSwitch` until an effective payroll PTO setting ships. |
+| `payroll.remittance_tax_dates` | Off | Reserved for upcoming tax deposit due-date slice (R4) pending Guam DRT holiday confirmation. |
+| `payroll.remittance_client_view` | Off | Reserved for future client-facing remittance view (requires a full pay period on `payroll.remittance_recording` first). |
+| `payroll.remittance_queue` | Off | Reserved for upcoming cross-client remittance queue. |
+| `hr.w4_assisted_signing` (when proxy secret unset) | Off until gate passes | Requires `ASSISTED_W4_PROXY_SIGNING_SECRET` on Payroll API and staff site (`W4GoLiveGates::ASSISTED` `assisted_proxy` / `w4_assisted_proxy_unavailable`); never bypassed. |
+| `employee_portal.features.w4_requests` (when MFA or portal prereqs unmet) | Off until gates pass | Requires `employee_portal_enabled`, `employee_portal.features.tax_forms`, all `EmployeeAppSwitch::Readiness` checks, and `W4GoLiveGates::SELF_SERVICE` (including `REQUIRE_MFA=true`); never bypassed. |
+| Global `w9_ceremony_versions` | Not created | `w9_ceremony_versions` is a global table with no `company_id`, so a demo-labeled row cannot be isolated from real companies. Demo companies use `W9CeremonyVersion.ensure_draft!` (`2024-03-draft-1`, `status = "draft"`) on demand; `usable_for_company?` blocks draft use for all real companies. |
+| Admin second-factor gate (`ModuleSwitch.turn_on!`, `EmployeeAppSwitch::Update#call`) | In place | Unchanged for all real companies and all HTTP requests (`CompanyModuleSwitchesController` and `EmployeeAppSwitchesController` never call demo-only helpers). |
+| `W4GoLiveGates` & real-company facilitator second factor | In place | `W4GoLiveGates` stays the single authority for self-service and assisted W-4 readiness; real companies require `W4_DRT_ANSWER_REFERENCE`, counsel-approved ceremony rows, and a facilitator second factor in every deployment. |
+| `DemoOutbound` / `DEMO_EMAIL_ALLOWLIST` | In place | Outbound emails and invites for demo companies only deliver to exact allow-listed addresses. |
+| Legacy demo liability trigger (Harbor Finch Market) | In place | While Harbor Finch Market remains `payroll_environment = "migration_rehearsal"` (`legacy_demo?`), `prevent_demo_company_external_records` blocks liability postings and remittance settlements. Convert Market via `demo:convert_to_flag` and commit a period if remittance recording demos are needed there. |
+
+### Demo walkthrough checklist
+
+#### Staff (Cornerstone Payroll)
+- [ ] **Modules & audit trail:** Open **Settings → How this client runs → Modules** (`/companies/:id/operating-profile`) and confirm the 13 enabled switches are **On** with `"Demo company setup"` readiness checks and change history, and the 5 reserved switches remain **Off**.
+- [ ] **Checklists, I-9, and new-hire report:** Open the new hire and rehire employee workspaces (`/companies/:id/employees/:empId`) → **Pay setup / HR checklists**: confirm onboarding tasks, completed I-9 dates + 45-day reverification task, open rehire I-9 (Supplement B vs. New Form), and open Guam CSED new-hire report draft with 20-day due date.
+- [ ] **Policies:** Open **Policies** (`/companies/:id/policies`): confirm `Employee Handbook & Workplace Standards` (client-owned, open sign-offs) and `Confidentiality & Data Handling Policy` (Cornerstone-owned, 1 acknowledged + remaining open).
+- [ ] **Credentials:** Open **Credentials** (`/companies/:id/credentials`): confirm `DPHSS Ordinary Health Certificate` shows **Expiring soon** (10 days) with an open renewal task and `Food Safety Manager Certificate` shows **Current**.
+- [ ] **Paper W-4 & signed scan upload:** Open the paper-W-4 employee's **Pay setup** tab: confirm the **Paper W-4 summary**, structured paper W-4 receipt fields, and attached synthetic PDF scan (download verifies SHA-256 and private-store headers).
+- [ ] **Pending W-4 review queue:** Open **W-4 Reviews** (`/companies/:id/employees/w4-reviews`): inspect the pending W-4 change comparison, pay-date timing options, and approve or mark invalid.
+- [ ] **Exempt W-4 renewals:** Open **Exempt W-4 Renewals** (`/companies/:id/employees/w4-exempt-renewals`): confirm the 2026 exempt employee appears as **Renewal required** with deadline `2027-02-16`.
+- [ ] **Agency lock-in letter:** Open the lock-in employee's **Withholding** card: confirm `DEMO-2800C-26`, the computed **comparison grid**, and the 10-business-day employee copy task.
+- [ ] **Assisted in-person W-4 signing:** On any active W-2 employee, confirm the **Assisted in-person W-4 signing** section shows eligible (requires a second active Cornerstone reviewer for staff launch, or launch from Client Manager) and opens `/assisted-w4` using the `DEMO — draft wording, not counsel-approved` ceremony.
+- [ ] **Digital W-9 contractor:** Open `Contractor 01` (`Finch Cove Maintenance LLC`): confirm `w9_on_file: false`, Digital W-9 invite form ready, and paper W-9 upload available. Creating an invite returns `invite_url` so `/w9` can be opened directly; however, because the public W-9 flow sends its email OTP verification code via `DemoOutbound` and the seeded `@harborfinch-demo.example` address never delivers mail, completing OTP verification and final e-signing requires updating the contractor's email to a privately configured mailbox listed in `DEMO_EMAIL_ALLOWLIST` (preserving all existing outbound containment checks).
+- [ ] **Remittance estimates & recording:** On Harbor Finch Kitchen or Catering, open **Checks & Payments** (`/checks-payments`) → **Payroll liability center** → **Due-date estimates**: confirm committed period obligations, recorded Guam DRT remittance settlement, and wage-delivery attestation.
+
+#### Client manager (Client Portal — Harbor Finch Kitchen / Market)
+- [ ] **Employee HR cards:** Open an employee overview (`/companies/:id/employees/:empId`): confirm client-owned checklists, paper I-9 Section 2 dates, new-hire report, policies, credentials, and **Paper W-4 summary** render with Cornerstone internal notes stripped.
+- [ ] **Policies & credentials:** Confirm client manager can record sign-off on client-owned `Employee Handbook & Workplace Standards` and renew client-owned `DPHSS Ordinary Health Certificate`, while Cornerstone-owned policies/credentials show status only.
+- [ ] **W-4 & W-9:** Confirm client manager can upload/download W-4 supplemental scans (never I-9 scans), launch assisted in-person W-4 signing, and send a W-9 invite or upload a paper W-9 for `Contractor 01`.
+- [ ] **Remittances hidden:** Confirm client users do not see staff-only remittance estimates or remittance recording screens.
+
+#### Employee app (Harbor Finch Kitchen / Catering subdomains)
+- [ ] **Tax forms & W-4 history:** Sign in as an active linked demo employee (with `employee_portal.features.tax_forms` on) → **Tax forms → Withholding (W-4)**: confirm current W-4 summary, history, and self-download of any uploaded paper W-4 scan.
+- [ ] **Self-service W-4 e-signing gate:** Attempt to start self-service W-4 e-signing while `REQUIRE_MFA=false` (Clerk Free) and confirm the server enforces the MFA gate (`w4_mfa_not_enforced`) rather than bypassing it. Once Clerk Pro + `REQUIRE_MFA=true` are enabled, verify self-service W-4 displays the `DEMO — draft wording, not counsel-approved` ceremony and completes signing.
+- [ ] **HR modules invisible to employees:** Confirm checklists, paper I-9 dates, new-hire reports, paper policy sign-offs, credentials, and remittances do not appear in the employee app.

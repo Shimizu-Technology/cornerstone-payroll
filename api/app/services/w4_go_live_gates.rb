@@ -57,35 +57,23 @@ class W4GoLiveGates
     [ SELF_SERVICE, ASSISTED ].index_with { |mode| checks_for(mode).map(&:as_json) }
   end
 
-  def ceremony_for(mode, create_demo_draft: false)
-    candidate = ceremony_candidate(mode, create_demo_draft: create_demo_draft)
-    candidate if usable_ceremony?(candidate)
+  def ceremony_for(mode, create_demo_draft: false, edition: nil)
+    W4CeremonyVersion.resolve_for(
+      company: @company,
+      kind: ceremony_kind_for(mode),
+      create_demo_draft: create_demo_draft,
+      edition: edition
+    )
   end
 
   private
 
-  def ceremony_candidate(mode, create_demo_draft: false)
-    scope = W4CeremonyVersion.where(company_id: @company.id).for_kind(mode.to_s)
-    approved = scope.where(status: "approved", approved_at: ..Time.current).order(approved_at: :desc, id: :desc).first
-    return approved if approved
-    return unless @company.demo?
-
-    service = signing_service(mode)
-    unless create_demo_draft
-      return scope.find_by(version: service::DRAFT_VERSION, status: "draft")
+  def ceremony_kind_for(mode)
+    case mode
+    when SELF_SERVICE then "self_service"
+    when ASSISTED then "assisted_in_person"
+    else raise ArgumentError, "Unknown W-4 signing mode"
     end
-
-    scope.find_or_create_by!(version: service::DRAFT_VERSION, status: "draft") do |draft|
-      draft.text = service::DRAFT_TEXT
-    end
-  end
-
-  def signing_service(mode)
-    mode == SELF_SERVICE ? W4EmployeeSigning : W4AssistedSigning
-  end
-
-  def usable_ceremony?(candidate)
-    candidate && (candidate.status == "draft" || candidate.approval_reference.present?) && valid_ceremony_text?(candidate.text)
   end
 
   def common_checks
@@ -105,24 +93,17 @@ class W4GoLiveGates
   end
 
   def ceremony_check(mode)
-    service = signing_service(mode)
+    kind = ceremony_kind_for(mode)
     key = mode == SELF_SERVICE ? "counsel_text" : "counsel_assisted_text"
     label = mode == SELF_SERVICE ? "Self-service signing text (counsel item 12a)" : "Assisted signing text (counsel item 12b)"
-    version = ceremony_candidate(mode)
-    # The built-in draft is created under the company lock on first use.
-    demo_draft = @company.demo? && version.nil? && valid_ceremony_text?(service::DRAFT_TEXT)
-    detail = if version&.status == "approved"
-      "Counsel-approved version #{version.version} is available."
+    readiness = W4CeremonyVersion.readiness_for(company: @company, kind: kind)
+    detail = if readiness.status == :approved
+      "Counsel-approved version #{readiness.version} is available."
     else
-      "Demo approval uses draft #{service::DRAFT_VERSION} for synthetic workers only."
+      "Demo approval uses draft #{readiness.version} for synthetic workers only."
     end
-    check(key, label, usable_ceremony?(version) || demo_draft, "w4_ceremony_unavailable",
+    check(key, label, readiness.ready, "w4_ceremony_unavailable",
       "Load counsel-approved signing text for this company and an available Form W-4 edition.", detail)
-  end
-
-  def valid_ceremony_text?(text)
-    jurat, notice = text.to_s.split(/\n\s*\n/, 2)
-    notice.present? && W4FormEdition.offered_on.any? { |edition| edition.jurat == jurat }
   end
 
   def mfa_check

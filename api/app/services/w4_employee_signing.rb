@@ -83,7 +83,7 @@ class W4EmployeeSigning
 
       step_index = STEPS.index(step)
       unvisited! unless step_index && STEPS.take(step_index).all? { |previous| draft.visited_steps.key?(previous) }
-      ensure_ceremony!(company) unless company.demo?
+      ensure_ceremony!(company, edition: edition) unless company.demo?
       ensure_ssn_on_file! if step == "identity"
       previous = new_draft ? suggested_entries : draft.entries
       values = entry_rules.update(step, entries, previous: previous)
@@ -102,7 +102,7 @@ class W4EmployeeSigning
           conflict!("w4_payload_changed", "The W-4 entries changed. Review the form again before signing.")
         end
       end
-      ensure_ceremony!(company, create_demo_draft: true) if company.demo?
+      ensure_ceremony!(company, create_demo_draft: true, edition: edition) if company.demo?
       drafts.delete_all if new_draft
       visits = draft.visited_steps.slice(*STEPS.take(step_index)).merge(step => Time.current.utc.iso8601(6))
       visits = visits.slice("identity") if step == "exempt" && !values["withholding_exempt"] && values["filing_status"].blank?
@@ -125,7 +125,8 @@ class W4EmployeeSigning
       verify_factor!(now)
       draft = require_draft!(drafts.unexpired.lock.first, draft_id)
       validate_review!(draft, payload_sha256)
-      ceremony = ensure_ceremony!(company)
+      edition = edition!(draft.form_year)
+      ceremony = ensure_ceremony!(company, create_demo_draft: company.demo?, edition: edition)
       draft.update!(confirmation_session_sha256: session_hash,
         visited_steps: draft.visited_steps.merge("confirm" => now.utc.iso8601(6)), expires_at: 24.hours.from_now)
       {
@@ -141,10 +142,12 @@ class W4EmployeeSigning
     company = link.company
     verify_signer!
     verify_factor!(Time.current)
-    signing_ceremony!(company, ceremony_id, ceremony_digest)
-    draft = require_draft!(drafts.unexpired.first, draft_id)
     received_on = PayrollBusinessClock.today
-    edition = edition!(draft.form_year, date: received_on)
+    draft = drafts.unexpired.first
+    preflight_edition = edition!(draft.form_year, date: received_on) if draft && same_id?(draft.id, draft_id)
+    signing_ceremony!(company, ceremony_id, ceremony_digest, edition: preflight_edition)
+    draft = require_draft!(draft, draft_id)
+    edition = preflight_edition || edition!(draft.form_year, date: received_on)
     payload = validate_signature!(draft, entries, payload_sha256)
     signer_name = entry_rules.validate_typed_name!(typed_name)
     pdf = W4OfficialPdf.new(form_year: edition.year, entries: payload, signed_on: received_on, typed_name: signer_name).generate
@@ -160,8 +163,8 @@ class W4EmployeeSigning
         verify_locked_link!(company)
         now = Time.current
         second_factor_verified_at = verify_factor!(now)
-        ceremony = signing_ceremony!(company, ceremony_id, ceremony_digest)
         draft = require_draft!(drafts.unexpired.lock.first, draft_id)
+        ceremony = signing_ceremony!(company, ceremony_id, ceremony_digest, edition: edition)
         validate_signature!(draft, entries, payload_sha256)
         entry_rules.validate_typed_name!(typed_name)
         if now.in_time_zone(PayrollBusinessClock::TIME_ZONE).to_date != received_on
@@ -264,8 +267,12 @@ class W4EmployeeSigning
     raise Error.new("w4_edition_unavailable", "This W-4 edition is unavailable. Choose an available form year.")
   end
 
-  def ensure_ceremony!(company, create_demo_draft: false)
-    ceremony = W4GoLiveGates.for(company).ceremony_for(W4GoLiveGates::SELF_SERVICE, create_demo_draft: create_demo_draft)
+  def ensure_ceremony!(company, create_demo_draft: false, edition: nil)
+    ceremony = W4GoLiveGates.for(company).ceremony_for(
+      W4GoLiveGates::SELF_SERVICE,
+      create_demo_draft: create_demo_draft,
+      edition: edition
+    )
     return ceremony if ceremony
 
     raise Error.new("w4_ceremony_unavailable", "The W-4 signing text is unavailable. You can give your employer a paper W-4.", status: :forbidden)
@@ -346,8 +353,8 @@ class W4EmployeeSigning
     submitted_payload!(draft, entries, hash)
   end
 
-  def signing_ceremony!(company, id, digest)
-    ceremony = ensure_ceremony!(company)
+  def signing_ceremony!(company, id, digest, edition: nil)
+    ceremony = ensure_ceremony!(company, edition: edition)
     return ceremony if same_id?(ceremony.id, id) && matches_digest?(ceremony.digest, digest)
 
     conflict!("w4_ceremony_changed", "The signing text changed. Confirm your identity again to see the current text.")
