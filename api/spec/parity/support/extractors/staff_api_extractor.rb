@@ -66,14 +66,83 @@ module Parity
       end
 
       def check_pdf_bytes(payroll_item_id)
+        check_pdf_response(payroll_item_id).fetch(:bytes)
+      end
+
+      def check_pdf_response(payroll_item_id)
         @ctx.get "/api/v1/admin/payroll_items/#{payroll_item_id}/check", headers: @headers
         raise "GET /api/v1/admin/payroll_items/#{payroll_item_id}/check failed: #{@ctx.response.status}" unless @ctx.response.successful?
+
+        disposition = @ctx.response.headers["Content-Disposition"].to_s
+        filename_check_number = disposition[/filename="?(?:fhb_)?check_([^_"]+)_/i, 1]
+        filename_check_number = nil if filename_check_number == "UNASSIGNED"
+        { bytes: @ctx.response.body, filename_check_number: filename_check_number }
+      end
+
+      def checks_batch_pdf_bytes(pay_period_id, starting_slot: nil)
+        params = starting_slot ? { starting_slot: starting_slot } : {}
+        @ctx.post "/api/v1/admin/pay_periods/#{pay_period_id}/checks/batch_pdf", params: params, headers: @headers, as: :json
+        raise "POST /api/v1/admin/pay_periods/#{pay_period_id}/checks/batch_pdf failed: #{@ctx.response.status}" unless @ctx.response.successful?
 
         @ctx.response.body
       end
 
+      def checks_preview_pdf_bytes(pay_period_id, part: nil)
+        params = part ? { part: part } : {}
+        @ctx.get "/api/v1/admin/pay_periods/#{pay_period_id}/checks/preview_pdf", params: params, headers: @headers
+        raise "GET /api/v1/admin/pay_periods/#{pay_period_id}/checks/preview_pdf failed: #{@ctx.response.status} #{@ctx.response.body}" unless @ctx.response.successful?
+
+        @ctx.response.body
+      end
+
+      def payroll_summary_by_employee_pdf_bytes(pay_period_id)
+        @ctx.get "/api/v1/admin/reports/payroll_summary_by_employee_pdf", params: { pay_period_id: pay_period_id }, headers: @headers
+        raise "GET /api/v1/admin/reports/payroll_summary_by_employee_pdf failed: #{@ctx.response.status}" unless @ctx.response.successful?
+
+        @ctx.response.body
+      end
+
+      def tax_summary(params = {})
+        @ctx.get "/api/v1/admin/reports/tax_summary", params: params, headers: @headers
+        raise "GET /api/v1/admin/reports/tax_summary failed: #{@ctx.response.status} #{@ctx.response.body}" unless @ctx.response.successful?
+
+        @ctx.response.parsed_body.fetch("report")
+      end
+
+      def tax_summary_pdf_bytes(params = {})
+        @ctx.get "/api/v1/admin/reports/tax_summary_pdf", params: params, headers: @headers
+        raise "GET /api/v1/admin/reports/tax_summary_pdf failed: #{@ctx.response.status}" unless @ctx.response.successful?
+
+        @ctx.response.body
+      end
+
+      def extract_tax_summary(params = {})
+        report = tax_summary(params)
+        totals = report.fetch("totals")
+        period = report.fetch("period")
+        {
+          period: {
+            start_date: iso_date(period["start_date"]),
+            end_date: iso_date(period["end_date"])
+          },
+          pay_periods_included: report["pay_periods_included"],
+          employee_count: report["employee_count"],
+          totals: {
+            gross_wages: money(totals["gross_wages"]),
+            base_withholding_tax: money(totals["base_withholding_tax"]),
+            additional_withholding: money(totals["additional_withholding"]),
+            withholding_tax: money(totals["withholding_tax"]),
+            social_security_employee: money(totals["social_security_employee"]),
+            social_security_employer: money(totals["social_security_employer"]),
+            medicare_employee: money(totals["medicare_employee"]),
+            medicare_employer: money(totals["medicare_employer"]),
+            total_employment_taxes: money(totals["total_employment_taxes"])
+          }
+        }
+      end
+
       # Returns raw profile fields as serialized by Admin::EmployeesController,
-      # plus ui_display_name matching EmployeeList.tsx:630 (`${first_name} ${last_name}`).
+      # plus ui_display_name matching EmployeeList.tsx:718,791 (`${first_name} ${last_name}`).
       def profile(employee_id)
         @ctx.get "/api/v1/admin/employees/#{employee_id}", headers: @headers
         raise "GET /api/v1/admin/employees/#{employee_id} failed: #{@ctx.response.status} #{@ctx.response.body}" unless @ctx.response.successful?
@@ -151,6 +220,7 @@ module Parity
           employee_name: item["employee_name"],
           gross_pay: money(item["gross_pay"]),
           net_pay: money(item["net_pay"]),
+          total_deductions: money(item["total_deductions"]),
           non_taxable_pay: non_taxable_total,
           taxes: {
             income_tax: income_tax,
@@ -213,6 +283,7 @@ module Parity
           employee_name: report.dig("employee", "name"),
           gross_pay: money(row["gross_pay"]),
           net_pay: money(row["net_pay"]),
+          total_deductions: money(row["total_deductions"]),
           taxes: {
             income_tax: income_tax,
             additional_withholding: addl_wh,

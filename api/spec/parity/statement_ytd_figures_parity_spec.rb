@@ -31,13 +31,14 @@ RSpec.describe StatementYtdFigures, type: :request do
 
     it "leaves the paycheck out exactly as the statement does" do
       employee = fixture.employees.fetch(:prior_provider_ytd)
-      period = PayPeriod.new(company: fixture.company, status: "committed", start_date: Date.new(2025, 12, 25),
-        end_date: Date.new(2026, 1, 7), pay_date: Date.new(2026, 1, 9), committed_at: Time.zone.parse("2026-01-08 09:00"))
-      period.save!(validate: false)
+      allow_any_instance_of(PayPeriod).to receive(:starts_after_historical_ytd_boundary)
+      period = PayPeriod.create!(company: fixture.company, status: "approved", start_date: Date.new(2025, 12, 25),
+        end_date: Date.new(2026, 1, 7), pay_date: Date.new(2026, 1, 9))
       inside = period.payroll_items.build(company: fixture.company, employee: employee, employment_type: "hourly",
         pay_rate: BigDecimal("22.00"), hours_worked: BigDecimal("40.00"), payment_delivery_method: "direct_deposit")
       PayrollCalculator.for(employee, inside).calculate
       inside.save!
+      TenantScope.with_company(fixture.company.id) { PayPeriodLifecycleService.new(pay_period: period, actor: fixture.staff_user).commit! }
       later = fixture.items.fetch(:prior_provider_ytd_p2).reload
 
       expect(described_class.new.call(later).to_h).to eq(statement_figures(later))

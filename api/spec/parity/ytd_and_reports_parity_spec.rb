@@ -511,14 +511,13 @@ RSpec.describe "YTD, historical QuickBooks, reports, and W-2GU parity", type: :r
       # data: the period skips only that check, then commits through the real
       # lifecycle. amounts: saved figures that repeat an imported paycheck.
       def overlap_run!(pay_date:, hours: BigDecimal("40.00"), amounts: nil, check_date: nil, employment_type: "hourly")
-        period = PayPeriod.new(company: fixture.company, status: "approved",
+        allow_any_instance_of(PayPeriod).to receive(:starts_after_historical_ytd_boundary)
+        period = PayPeriod.create!(company: fixture.company, status: "approved",
           start_date: pay_date - 15, end_date: pay_date - 2, pay_date: pay_date)
-        period.save!(validate: false)
         item = period.payroll_items.build(company: fixture.company, employee: employee, employment_type: "hourly",
           pay_rate: BigDecimal("22.00"), hours_worked: hours, payment_delivery_method: "direct_deposit")
         PayrollCalculator.for(employee, item).calculate
         item.save!
-        allow_any_instance_of(PayPeriod).to receive(:starts_after_historical_ytd_boundary)
         TenantScope.with_company(fixture.company.id) do
           PayPeriodLifecycleService.new(pay_period: period, actor: fixture.staff_user).commit!
         end

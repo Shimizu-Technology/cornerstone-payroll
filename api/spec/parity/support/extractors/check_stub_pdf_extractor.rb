@@ -24,7 +24,10 @@ module Parity
 
       def extract(pdf_bytes)
         reader = PDF::Reader.new(StringIO.new(pdf_bytes))
-        page = reader.pages.first
+        extract_page(reader.pages.first)
+      end
+
+      def extract_page(page)
         void_watermark = page.runs(merge: false).select { |run| run.font_size >= 20 }.map(&:text).join.include?("VOID")
 
         top_text = text_in_box(page, TOP_BAND)
@@ -100,7 +103,9 @@ module Parity
       end
 
       def parse_left_column(lines)
-        employee_name = lines.first unless lines.first&.start_with?("PAY ")
+        content_lines = lines.reject { |line| line == "PREVIEW" }
+        first_line = content_lines.first&.sub(/\s+PREVIEW\z/, "")
+        employee_name = first_line unless first_line&.start_with?("PAY ")
         section = nil
         earnings = []
         other_pay = {}

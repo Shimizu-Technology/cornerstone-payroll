@@ -84,14 +84,23 @@ RSpec.describe "Profile, name suffix, voided check, reversal, contractor transit
         w2_row[:employee_name]
       end
 
+      client_overview_src = Rails.root.join("../web/src/pages/employees/ClientEmployeeOverview.tsx").read
+      employee_list_src = Rails.root.join("../web/src/pages/employees/EmployeeList.tsx").read
+      client_ui_uses_legal_name = client_overview_src.include?("legal_name") &&
+        !client_overview_src.include?("title={`${employee.first_name} ${employee.last_name}`}")
+      staff_ui_uses_legal_name = employee_list_src.include?("legal_name") &&
+        !employee_list_src.include?("{employee.first_name} {employee.last_name}")
+
       pending "NEW-1: ClientEmployeeOverview/EmployeeList show first+last ('Mateo Cruz') and pay period/history/YTD/W-2GU JSON use Employee#full_name (dropping 'Jr.') while employee profile and PDFs use Employee#legal_name"
       assert_parity!(
         fixture: :hourly_overtime,
         figure: :employee_name_with_suffix,
         values_by_view: {
           employee_profile: emp_profile[:name],
-          client_profile_ui: cli_profile[:legal_name] || cli_profile[:ui_display_name],
-          staff_profile_ui: stf_profile[:legal_name] || stf_profile[:ui_display_name],
+          client_profile_api: cli_profile[:legal_name],
+          staff_profile_api: stf_profile[:legal_name],
+          client_profile_ui: client_ui_uses_legal_name ? cli_profile[:legal_name] : cli_profile[:ui_display_name],
+          staff_profile_ui: staff_ui_uses_legal_name ? stf_profile[:legal_name] : stf_profile[:ui_display_name],
           employee_stub_pdf: views.dig(:employee_stub_pdf, :employee_name),
           check_stub_pdf: views.dig(:check_stub_pdf, :employee_name),
           client_pay_period: views.dig(:client_pay_period, :employee_name),
@@ -135,7 +144,7 @@ RSpec.describe "Profile, name suffix, voided check, reversal, contractor transit
       stf_history = staff_api.extract_pay_history_item(
         employee_id: employee.id, year: Parity::FixtureBuilder::TAX_YEAR, payroll_item_id: item_p2.id
       )
-      voided_check_pdf = check_stub_pdf_extractor.extract(CheckGenerator.new(item_p2).generate_voided)
+      voided_check_pdf = check_stub_pdf_extractor.extract(staff_api.check_pdf_bytes(item_p2.id))
 
       # Staff, Client pay history, and voided check PDF all agree on voided=true.
       assert_parity!(
