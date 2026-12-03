@@ -22,6 +22,7 @@ export const STAFF_ROUTE_OBJECTS: RouteObject[] = [
   // Protected top-level routes
   { path: '/app' },
   { path: '/app/client-inbox' },
+  { path: '/app/remittance-queue' },
   { path: '/app/sign-in-as' },
   { path: '/support-access' },
   { path: '/messages' },
