@@ -666,6 +666,26 @@ RSpec.describe "Admin activity overview and deploy readiness", type: :request do
       end
     end
 
+    it "counts claimed, ready, and blocked executions in one statement for the deploy verdict" do
+      create_worker_process
+      SolidQueue::Job.create!(queue_name: "default", class_name: "CheckPrintGenerationJob", arguments: "{}", priority: 0)
+      queue_count_statements = []
+      capture_counts = lambda do |*args|
+        sql = args.last.fetch(:sql)
+        queue_count_statements << sql if sql.match?(/COUNT\(/i) && sql.match?(/solid_queue_(claimed|ready|blocked)_executions/)
+      end
+
+      ActiveSupport::Notifications.subscribed(capture_counts, "sql.active_record") do
+        get "/api/v1/admin/activity/deploy_readiness"
+      end
+
+      expect(response).to have_http_status(:ok)
+      expect(json["safe_to_deploy"]).to be(false)
+      expect(json["counts"]).to include("running_jobs" => 0, "queued_jobs" => 1, "blocked_jobs" => 0)
+      expect(queue_count_statements.size).to eq(1)
+      expect(queue_count_statements.first).to include(*%w[solid_queue_claimed_executions solid_queue_ready_executions solid_queue_blocked_executions])
+    end
+
     it "forces not_safe when Solid Queue inspection fails" do
       travel_to Time.zone.parse("2026-11-30 22:30:00 +1000") do
         super_admin.update_columns(last_active_at: Time.current - 5.seconds, last_active_area: "admin_activity")

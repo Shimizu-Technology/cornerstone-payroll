@@ -6,6 +6,8 @@ module Api
       class TimecardsController < BaseController
         include TrigramMatching
 
+        MAX_SCAN_BYTES = 50.megabytes
+
         before_action :set_timecard, only: [ :show, :update, :review, :reprocess, :destroy ]
 
         # GET /api/v1/admin/timecards?pay_period_id=123&status=complete&page=1&per_page=20&search=smith
@@ -59,7 +61,12 @@ module Api
         # POST /api/v1/admin/timecards
         def create
           file = params[:image]
-          return render json: { error: "No image provided" }, status: :unprocessable_entity unless file
+          unless file.is_a?(ActionDispatch::Http::UploadedFile)
+            return render json: { error: "No image provided" }, status: :unprocessable_entity
+          end
+          if file.size > MAX_SCAN_BYTES
+            return render json: { error: "Timecard scans must be 50 MiB or smaller. Compress the scan or split the PDF and try again." }, status: 413
+          end
 
           pay_period_id = params[:pay_period_id].presence
 

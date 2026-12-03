@@ -1,7 +1,6 @@
 require_relative "boot"
 require_relative "../lib/canonical_proxy_headers"
 require_relative "../lib/write_maintenance"
-require_relative "../lib/logo_upload_body_limit"
 
 # Load environment variables from .env. A local production copy
 # (DEPLOYMENT_ENV=local, ops/local-prod) takes its settings only from its own
@@ -28,6 +27,7 @@ require "action_cable/engine"
 # Require the gems listed in Gemfile, including any gems
 # you've limited to :test, :development, or :production.
 Bundler.require(*Rails.groups)
+require_relative "../lib/multipart_upload_body_limit"
 
 module Api
   class Application < Rails::Application
@@ -77,8 +77,8 @@ module Api
 
     # Preserve CORS and the request ID. Gate before the logger can print signed paths.
     config.middleware.insert_after ActionDispatch::RequestId, WriteMaintenance
-    # After CORS, so a refused logo upload is still readable by the browser.
-    config.middleware.insert_after WriteMaintenance, LogoUploadBodyLimit
+    # After CORS, so a refused upload is still readable by the browser.
+    config.middleware.insert_after WriteMaintenance, MultipartUploadBodyLimit
 
     trusted_proxy_cidrs = ENV.fetch("TRUSTED_PROXY_CIDRS", "")
                                .split(",")

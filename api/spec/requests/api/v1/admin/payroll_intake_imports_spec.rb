@@ -44,6 +44,16 @@ RSpec.describe "Api::V1::Admin::PayrollIntakeImports", type: :request do
   end
 
   describe "POST /api/v1/admin/pay_periods/:pay_period_id/payroll_intake_imports/preview" do
+    it "rejects more than ten source files before starting the preview" do
+      upload = Rack::Test::UploadedFile.new(StringIO.new("sample data"), "application/pdf", original_filename: "source.pdf")
+      expect(PayrollIntake::PreviewService).not_to receive(:new)
+
+      post preview_path, params: { source_type: "spike_email", files: Array.new(11, upload) }
+
+      expect(response).to have_http_status(:unprocessable_entity)
+      expect(response.parsed_body.fetch("error")).to eq("Choose no more than 10 source files per payroll intake.")
+    end
+
     it "previews a Spike email table into canonical payroll intake rows" do
       post preview_path, params: { source_type: "spike_email", pasted_text: spike_text }
 
