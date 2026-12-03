@@ -33,11 +33,12 @@ module Api
             :expected_source_digest
           )
           year = parse_year!(input[:tax_year])
+          expected_source_digest = input.require(:expected_source_digest)
           record = YearEnd::Box12Classifications::Recorder.new(
             company: current_company,
             actor: current_user,
             tax_year: year
-          ).upsert!(params: input, expected_source_digest: input[:expected_source_digest]) do
+          ).upsert!(params: input, expected_source_digest: expected_source_digest) do
             revalidate_current_company_write_access!(company: current_company)
           end
           render json: { data: record.payload(stale: false) }, status: :ok

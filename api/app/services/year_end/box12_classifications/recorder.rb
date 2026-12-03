@@ -13,9 +13,10 @@ module YearEnd
         @tax_year = Integer(tax_year)
       end
 
-      def upsert!(params:, expected_source_digest: nil, &revalidate)
+      def upsert!(params:, expected_source_digest:, &revalidate)
         PayrollFilingResponsibilityPolicy.authorize_record!(actor: actor, company: company)
         raise ArgumentError, "Box 12 TP/TT classifications apply from tax year 2026 onward" if tax_year < 2026
+        raise ArgumentError, "expected_source_digest is required. Reload the Box 12 review before saving." if expected_source_digest.blank?
 
         source_scope = params[:source_scope].to_s
         raise ArgumentError, "Unsupported source_scope" unless YearEndBox12Classification::SOURCE_SCOPES.include?(source_scope)
@@ -30,7 +31,7 @@ module YearEnd
           source_record, lookup_key = find_source_record!(source_scope, employee, params)
           current_digest = Box12SourceEvidence.for_source(source_scope, source_record)
 
-          if expected_source_digest.present? && expected_source_digest.to_s != current_digest
+          if expected_source_digest.to_s != current_digest
             raise StaleSource, "The underlying payroll source changed since you loaded this screen. Reload and re-review before saving."
           end
 

@@ -711,7 +711,7 @@ RSpec.describe "YearEndBox12Classification & W-2GU Box 12 TP/TT integration" do
           cash_tips_reported: "1000.00",
           classification_method: "pos_tender_reconciliation",
           evidence_reference: "Attempting raw check review despite adjustment"
-        })
+        }, expected_source_digest: YearEnd::Box12SourceEvidence.for_historical_paycheck(fixture[:paycheck]))
       end.to raise_error(ArgumentError, /ledger adjustment/i)
 
       # Explicitly removing the invalidated raw-check review and reviewing the full current bridge balance ($1,200)
@@ -1191,7 +1191,7 @@ RSpec.describe "YearEndBox12Classification & W-2GU Box 12 TP/TT integration" do
           cash_tips_reported: "800.00",
           classification_method: "source_payroll_review",
           evidence_reference: "Trying to review opening summary as a single paycheck"
-        })
+        }, expected_source_digest: YearEnd::Box12SourceEvidence.for_historical_paycheck(fixture[:paycheck]))
       end.to raise_error(ArgumentError, /opening summary/i)
     end
 
@@ -1281,7 +1281,7 @@ RSpec.describe "YearEndBox12Classification & W-2GU Box 12 TP/TT integration" do
           qualified_overtime_compensation: "60.00",
           classification_method: "flsa_workweek_recalculation",
           evidence_reference: "Trying to review supplemental separately"
-        })
+        }, expected_source_digest: lineage_src[:current_source_digest])
       end.to raise_error(ArgumentError, /combined correction lineage/i)
 
       # Step 4: Re-reviewing the combined lineage on the original item as $60 reconciles to $60 (never $120 or $100).

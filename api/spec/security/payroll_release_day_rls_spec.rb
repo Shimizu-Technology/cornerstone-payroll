@@ -117,9 +117,10 @@ RSpec.describe "FICA release-day runner with forced RLS", :rls do
   end
 
   it "previews both companies and applies only to the selected company" do
-    selected_item, = prepare_fixtures { |company| legacy_paycheck(employee_for(company)) }
+    selected_item, other_item = prepare_fixtures { |company| legacy_paycheck(employee_for(company)) }
     TenantScope.with_company(@company.id) do
       expect(PayrollItem.pluck(:id)).to eq([ selected_item.id ])
+      expect(PayrollItem.find_by(id: other_item.id)).to be_nil
     end
 
     preview = run_release("preview")
@@ -137,6 +138,10 @@ RSpec.describe "FICA release-day runner with forced RLS", :rls do
     expect(applied).to include(a_hash_including("event" => "recover_receipt", "company_id" => @company.id, "applied_proofs" => 1))
     expect(applied).to include(a_hash_including("event" => "finished", "mode" => "apply"))
     expect(proof_item_ids).to eq([ selected_item.id ])
+    TenantScope.with_company(@other_company.id) do
+      expect(PayrollItem.pluck(:id)).to eq([ other_item.id ])
+      expect(PayrollItemFicaBasisProof.all).to be_empty
+    end
   end
 
   it "records a source review only for the selected company's held employee-year" do
