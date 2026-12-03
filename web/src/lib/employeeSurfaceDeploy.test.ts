@@ -296,7 +296,17 @@ describe('employee site deploy files', () => {
       expect(redirects).toContain(`${path}  https://api-staging.example.test${path}`);
       expect(redirects.indexOf(path)).toBeLessThan(redirects.indexOf('/*    /index.html'));
     }
+    const lines = redirects.split('\n').filter(Boolean);
+    expect(lines.filter((line) => line.startsWith('/api/')).map((line) => line.split(/\s+/)[0])).toEqual(handoffPaths);
+    expect(lines.filter((line) => !line.startsWith('/api/'))).toEqual(read('public', '_redirects').split('\n').filter(Boolean));
     expect(redirects).not.toContain('{{API_ORIGIN}}');
+  });
+
+  it('keeps the staff template when no external API origin is configured', () => {
+    const dist = tempDir();
+    writeFileSync(path.join(dist, 'index.html'), 'app shell');
+    main({ VITE_APP_SURFACE: 'staff', VITE_API_URL: '/api/v1' }, { distDir: dist });
+    expect(readFileSync(path.join(dist, '_redirects'), 'utf8')).toBe(read('public', '_redirects'));
   });
 
   it('assembles a real employee build with its headers, redirects and no staff service worker', async () => {

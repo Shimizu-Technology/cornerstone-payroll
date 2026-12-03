@@ -90,13 +90,13 @@ RSpec.describe "Assisted in-person W-4 signing (W4-4b)", type: :request do
     )
   end
 
-  def launch_session(actor: admin, audience: :admin, id_type: "guam_driver_license", attestation: true, form_year: 2026, sid: "sess_#{actor.id}_#{SecureRandom.hex(4)}")
+  def launch_session(actor: admin, audience: :admin, id_type: "guam_driver_license", attestation: true, form_year: 2026, sid: "sess_#{actor.id}_#{SecureRandom.hex(4)}", extra_headers: {})
     path = audience == :admin ?
       "/api/v1/admin/employees/#{employee.id}/w4_assisted_sessions" :
       "/api/v1/client/employees/#{employee.id}/w4_assisted_sessions"
     post path,
       params: { form_year: form_year, assisted_id_type: id_type, attestation_confirmed: attestation },
-      headers: auth_headers(actor, sid: sid),
+      headers: auth_headers(actor, sid: sid).merge(extra_headers),
       as: :json
   end
 
@@ -405,6 +405,78 @@ RSpec.describe "Assisted in-person W-4 signing (W4-4b)", type: :request do
     before do
       second_reviewer
       enable_assisted_w4!(company, admin)
+    end
+
+    describe "the facilitator ID-check IP behind the staff proxy" do
+      let(:proxy_secret) { "synthetic assisted W-4 proxy key" }
+      let(:client_ip) { "2001:db8::42" }
+      let(:edge_ip) { "203.0.113.10" }
+      let(:claims) do
+        {
+          "iss" => "netlify", "exp" => 30.seconds.from_now.to_i, "ip" => client_ip,
+          "deploy_context" => "production", "netlify_id" => "1b8a6258-1c42-4257-aed5-84616b44b504"
+        }
+      end
+      let(:token) { JWT.encode(claims, proxy_secret, "HS256") }
+
+      before do
+        allow(ENV).to receive(:[]).and_call_original
+        allow(ENV).to receive(:[]).with("ASSISTED_W4_PROXY_SIGNING_SECRET").and_return(proxy_secret)
+      end
+
+      def expect_launch_ips(assertion, expected_ip:, audience: :admin)
+        launch_session(actor: audience == :admin ? admin : client_manager, audience: audience, extra_headers: {
+          "REMOTE_ADDR" => edge_ip,
+          "X-Nf-Client-Connection-Ip" => "198.51.100.80",
+          "X-Assisted-W4-Proxy-Assertion" => assertion
+        }.compact)
+        expect(response).to have_http_status(:created)
+        session = EmployeeW4AssistedSession.find_by!(employee: employee)
+        audit_log = AuditLog.find_by!(action: "employee_w4#assisted_launched",
+          record_type: "EmployeeW4AssistedSession", record_id: session.id)
+        expect(session.device_ip_address.to_s).to eq(expected_ip)
+        expect(audit_log.ip_address.to_s).to eq(expected_ip)
+      end
+
+      %i[admin client].each do |audience|
+        it "records the signed IP on the #{audience} launch" do
+          expect_launch_ips(token, expected_ip: client_ip, audience: audience)
+        end
+      end
+
+      it "falls back to the connection IP with an unsigned client-IP header" do
+        expect_launch_ips(nil, expected_ip: edge_ip)
+      end
+
+      it "falls back when the proxy secret is absent" do
+        allow(ENV).to receive(:[]).with("ASSISTED_W4_PROXY_SIGNING_SECRET").and_return(nil)
+        expect_launch_ips(token, expected_ip: edge_ip)
+      end
+
+      it "falls back for a forged signature" do
+        forged = JWT.encode(claims, "synthetic wrong key", "HS256")
+        expect_launch_ips(forged, expected_ip: edge_ip)
+      end
+
+      it "falls back for a malformed assertion header" do
+        expect_launch_ips("invalid, #{token}", expected_ip: edge_ip)
+      end
+
+      {
+        "expired signature" => { "exp" => 0 },
+        "missing expiry" => { "exp" => nil },
+        "unexpected issuer" => { "iss" => "other" },
+        "unexpected site" => { "netlify_id" => "different-site" },
+        "non-production deploy" => { "deploy_context" => "deploy-preview" },
+        "missing IP claim" => { "ip" => nil },
+        "IP list" => { "ip" => "198.51.100.20, 198.51.100.21" },
+        "CIDR" => { "ip" => "198.51.100.20/24" }
+      }.each do |description, overrides|
+        it "falls back for a signed assertion with #{description}" do
+          invalid = JWT.encode(claims.merge(overrides).compact, proxy_secret, "HS256")
+          expect_launch_ips(invalid, expected_ip: edge_ip)
+        end
+      end
     end
 
     it "enforces pre-launch second-reviewer check for Cornerstone staff and allows once a second eligible reviewer exists" do

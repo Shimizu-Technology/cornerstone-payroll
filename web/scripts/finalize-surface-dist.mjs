@@ -5,19 +5,13 @@ import { cpSync, existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs
 import path from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { loadEnv } from 'vite'
+import { config as assistedW4ProxyConfig } from '../netlify/edge-functions/assisted-w4-proxy-ip.js'
 
 const webDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const STAFF_ONLY_FILES = ['sw.js', 'offline.html', 'sitemap.xml', 'manifest.json', 'favicon.svg', 'icon-192.png', 'icon-512.png', 'og-image.png']
 const ROBOTS_TXT = '# Employee app: nothing here is for search engines.\nUser-agent: *\nDisallow: /\n'
 const DEFAULT_STAFF_API_ORIGIN = 'https://cornerstone-payroll.onrender.com'
 const DEFAULT_STAFF_CLERK_ORIGIN = 'https://clerk.shimizu-technology.com'
-const STAFF_W4_HANDOFF_PATHS = [
-  '/api/v1/admin/employees/:employee_id/w4_assisted_sessions',
-  '/api/v1/client/employees/:employee_id/w4_assisted_sessions',
-  '/api/v1/assisted_w4/sessions/redeem',
-  '/api/v1/assisted_w4/sessions/abort',
-  '/api/v1/assisted_w4/sessions/cancel',
-]
 
 export function apiOrigin(apiUrl) {
   let url
@@ -279,7 +273,7 @@ export function finalizeStaffDist({ distDir, env }) {
   const apiUrl = String(env.VITE_API_URL ?? '').trim()
   // Use the configured API only. The default CSP allowlist is not a routing target.
   const handoffProxies = apiUrl && !apiUrl.startsWith('/')
-    ? STAFF_W4_HANDOFF_PATHS.map((route) => `${route}  ${httpOrigin}${route}  200`).join('\n') + '\n\n'
+    ? assistedW4ProxyConfig.path.map((route) => `${route}  ${httpOrigin}${route}  200`).join('\n') + '\n\n'
     : ''
   writeFileSync(path.join(distDir, '_redirects'), staffRedirects.replace('# SPA fallback', `${handoffProxies}# SPA fallback`))
   return origins

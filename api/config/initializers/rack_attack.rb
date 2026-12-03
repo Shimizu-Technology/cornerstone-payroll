@@ -5,6 +5,9 @@ class Rack::Attack
   Rack::Attack.enabled = !Rails.env.test?
 
   def self.throttle_ip(request)
+    proxy_ip = AssistedW4ProxyIp.verified_ip(request)
+    return proxy_ip if proxy_ip
+
     remote_addr = request.get_header("REMOTE_ADDR").to_s
     trusted_proxies = Rails.application.config.action_dispatch.trusted_proxies.presence ||
                       ActionDispatch::RemoteIp::TRUSTED_PROXIES
