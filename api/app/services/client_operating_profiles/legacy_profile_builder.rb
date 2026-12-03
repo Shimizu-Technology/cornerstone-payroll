@@ -18,15 +18,15 @@ module ClientOperatingProfiles
       )
     end
 
-    def self.create_before!(company, date)
-      attributes = attributes_for(company, schedule_on: date)
-      attributes[:effective_on] = [ attributes.fetch(:effective_on), date - 1 ].min
+    def self.baseline_attributes_for(company, before: nil, active_aire_company_ids: nil)
+      attributes = attributes_for(company, active_aire_company_ids: active_aire_company_ids, schedule_on: before)
+      attributes[:effective_on] = [ attributes.fetch(:effective_on), before - 1 ].min if before
       if attributes[:intake_adapter] == "cornerstone_workbook"
         # One legacy profile can cover periods from multiple pay schedules.
         # Let each period keep resolving its own workbook defaults.
-        attributes[:options] = attributes.fetch(:options).except("overtime", "workweek")
+        attributes[:options] = OperatingProfileCatalog.inherited_workbook_options(attributes.fetch(:options))
       end
-      ClientOperatingProfile.create!(attributes)
+      attributes
     end
 
     def initialize(company, effective_on: nil, active_aire_company_ids: nil, schedule_on: nil)

@@ -63,11 +63,13 @@ module EmployeeAppSwitch
     end
 
     def create_baseline!
-      ClientOperatingProfiles::LegacyProfileBuilder.create_before!(@company, @today)
+      ClientOperatingProfile.create!(ClientOperatingProfiles::LegacyProfileBuilder.baseline_attributes_for(@company, before: @today))
     end
 
     def write_today!(current, profiles, later)
-      return nil unless changes?(current)
+      before = OperatingProfileCatalog.values_for(current, on: @today)
+      after = merged_values(before)
+      return if after == before
       return amend!(current) if current.effective_on == @today && current.version > 1
 
       if later.any? && turning_on?
@@ -75,7 +77,6 @@ module EmployeeAppSwitch
           "Turn this on after that date."
       end
 
-      before = OperatingProfileCatalog.values_for(current, on: @today)
       ends_on = current.ends_on
       if current.effective_on == @today
         current.update!(effective_on: @today - 1, ends_on: @today - 1)
@@ -83,7 +84,7 @@ module EmployeeAppSwitch
         current.update!(ends_on: @today - 1)
       end
       profile = @company.client_operating_profiles.create!(
-        **OperatingProfileCatalog.attributes_from(validated(current)),
+        **profile_attributes(current, after),
         effective_on: @today,
         ends_on: ends_on,
         version: profiles.map(&:version).max + 1,
@@ -99,38 +100,33 @@ module EmployeeAppSwitch
         lifecycle_mode_activation_failed_at: current.lifecycle_mode_activation_failed_at,
         lifecycle_mode_activation_blockers: current.lifecycle_mode_activation_blockers
       )
-      audit!(profile, before, amended: false)
+      audit!(profile, before, after, amended: false)
       profile
     end
 
     def amend!(profile)
-      return nil unless changes?(profile)
+      before = OperatingProfileCatalog.values_for(profile, on: @today)
+      after = merged_values(before)
+      return if after == before
 
-      before = OperatingProfileCatalog.values_for(profile)
-      profile.update!(**OperatingProfileCatalog.attributes_from(validated(profile)), changed_by: @actor, reason: @reason)
-      audit!(profile, before, amended: true)
+      profile.update!(**profile_attributes(profile, after), changed_by: @actor, reason: @reason)
+      audit!(profile, before, after, amended: true)
       profile
     end
 
-    def changes?(profile)
-      merged_values(profile) != OperatingProfileCatalog.values_for(profile, on: @today)
-    end
-
-    def merged_values(profile)
+    def merged_values(before)
       locked_defaults = CompanyFeatures::LOCKED_OFF.index_with { |key| OperatingProfileCatalog.locked_default_for(key) }
-      OperatingProfileCatalog.values_for(profile, on: @today).merge(@values).merge(locked_defaults)
+      before.merge(@values).merge(locked_defaults)
     end
 
-    def validated(profile)
-      after = merged_values(profile)
+    def profile_attributes(profile, after)
       errors = OperatingProfileCatalog.change_errors(after)
       raise Invalid, errors.to_sentence if errors.present?
 
-      after
+      OperatingProfileCatalog.attributes_from(after, inherit_workbook_defaults: profile.inherits_legacy_workbook_defaults?)
     end
 
-    def audit!(profile, before, amended:)
-      after = OperatingProfileCatalog.values_for(profile)
+    def audit!(profile, before, after, amended:)
       changed = after.keys.reject { |key| after.fetch(key) == before.fetch(key) }
       who = @actor ? { user: @actor } : { actor: AuditActor.system_job(self.class.name), user: nil }
       AuditLog.record!(

@@ -39,7 +39,7 @@ class W4IntakeCoordinator
     end
   end
 
-  def prepare_update!(employee)
+  def prepare_update!(employee, employee_attributes:)
     if digital_w4_on?
       if employee.w2_employee?
         if paper_entry_requested? || profile_changed?(employee)

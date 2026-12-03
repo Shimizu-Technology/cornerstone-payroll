@@ -88,8 +88,8 @@ module PayrollIntake
       configured_workbook_defaults(company, "source_reports")
     end
 
-    def self.legacy_workbook_defaults(company:, start_date:)
-      period_totals_workbook_defaults(company: company, source_type: "cornerstone_workbook", start_date: start_date) ||
+    def self.legacy_workbook_defaults(company:, start_date:, pay_period: nil)
+      period_totals_workbook_defaults(company: company, source_type: "cornerstone_workbook", start_date: start_date, pay_period: pay_period) ||
         configured_workbook_defaults(company, "weekly_split")
     end
 
@@ -122,13 +122,17 @@ module PayrollIntake
       features = resolved_features
       # Before the first edit, the workbook used its period schedule and
       # company-level overrides. Preserve that resolution for the baseline.
-      features = nil if @source_type == "cornerstone_workbook" && features&.profile&.inherits_legacy_workbook_defaults?
+      features = nil if @source_type == "cornerstone_workbook" && features&.profile&.legacy_workbook_baseline?
 
       if use_operating_profile?(features)
         configured_required = features.option("intake.required_sources")
         required = configured_required.nil? ? @company.payroll_intake_required_sources(@source_type) : Array(configured_required).map(&:to_s)
         profile_options = features.profile.options.to_h
-        workbook_defaults = period_totals_workbook_defaults if profile_options.dig("overtime", "mode").blank?
+        workbook_defaults = if features.profile.inherits_legacy_workbook_defaults?
+          self.class.legacy_workbook_defaults(company: @company, start_date: @period_start || @as_of, pay_period: @pay_period)
+        elsif profile_options.dig("overtime", "mode").blank?
+          period_totals_workbook_defaults
+        end
         alignment = if workbook_defaults
           profile_options.dig("workweek", "alignment").presence || workbook_defaults.fetch(:workweek_alignment)
         else

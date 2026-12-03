@@ -43,7 +43,7 @@ module ClientOperatingProfiles
         next if company.practice_copy? || company.client_operating_profiles.exists?
 
         ClientOperatingProfile.create!(
-          LegacyProfileBuilder.attributes_for(company, active_aire_company_ids: active_aire_company_ids)
+          LegacyProfileBuilder.baseline_attributes_for(company, active_aire_company_ids: active_aire_company_ids)
         )
       end
     end

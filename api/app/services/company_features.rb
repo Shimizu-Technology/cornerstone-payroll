@@ -209,7 +209,7 @@ class CompanyFeatures
   end
 
   def option(key)
-    profile.option_value(key)
+    profile.option_value(key, on: @as_of)
   end
 
   def summary

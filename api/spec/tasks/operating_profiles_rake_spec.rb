@@ -56,6 +56,26 @@ RSpec.describe "operating_profiles:parity" do
     expect(writes).to be_empty
   end
 
+  it "keeps workbook defaults effective-dated when backfilling a client with earlier periods" do
+    transition = PayrollBusinessClock.today.beginning_of_month
+    company = create(:company, pay_frequency: "biweekly", payroll_intake_source_types: %w[cornerstone_workbook])
+    create(:company_pay_schedule, company: company, frequency: "biweekly", period_rule: "manual",
+      effective_on: transition - 14, ends_on: transition - 1)
+    create(:company_pay_schedule, company: company, effective_on: transition)
+    earlier = create(:pay_period, :committed, company: company,
+      start_date: transition - 14, end_date: transition - 1, pay_date: transition + 4)
+    scope = Company.where(id: company.id)
+
+    expect(ClientOperatingProfiles::BackfillService.call(companies: scope)).to eq(created: 1, skipped: 0)
+    expect(PayrollIntake::EffectiveSettings.for(company: company, source_type: "cornerstone_workbook", pay_period: earlier))
+      .to have_attributes(overtime_mode: "weekly_split", workweek_alignment: "aligned")
+    expect(CompanyFeatures.for(company, on: transition))
+      .to have_attributes(overtime_mode: "source_reports", workweek_alignment: "warn_if_offset")
+    expect(CompanyFeatures.for(company, on: earlier.end_date))
+      .to have_attributes(overtime_mode: "weekly_split", workweek_alignment: "aligned")
+    expect(ClientOperatingProfiles::ParityChecker.call(companies: scope, on: transition)).to be_passed
+  end
+
   it "prints company id, company name, and field names without personal data and exits nonzero on differences" do
     organization = create(:organization)
     company = create(

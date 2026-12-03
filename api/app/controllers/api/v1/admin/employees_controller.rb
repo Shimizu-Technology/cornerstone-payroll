@@ -195,7 +195,7 @@ module Api
             requested_pay_rate = attributes.key?(:pay_rate) ? attributes.delete(:pay_rate) : EmployeeCompensationChangeService::UNCHANGED
             basis = attributes.extract!(*EmployeeCompensationChangeService::BASIS_ATTRIBUTES.map(&:to_sym))
             apply_contact_changes!(attributes, creation: false)
-            w4_intake.prepare_update!(@employee)
+            w4_intake.prepare_update!(@employee, employee_attributes: attributes)
             @employee.save!
             EmployeeChangeRequest.supersede_pending_address!(employee: @employee, actor: current_user, changed_fields: @employee.saved_changes.keys)
             EmployeeContactValidator.record_same_person_confirmation_audit!(

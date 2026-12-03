@@ -108,7 +108,7 @@ module ClientOperatingProfiles
     def create_baseline!
       # A company may have opened its first run on the day the change begins.
       # Give its legacy baseline a non-overlapping interval in that case.
-      LegacyProfileBuilder.create_before!(@company, @effective_on)
+      ClientOperatingProfile.create!(LegacyProfileBuilder.baseline_attributes_for(@company, before: @effective_on))
     end
 
     def save_profile!(previous, amend:)
@@ -126,7 +126,9 @@ module ClientOperatingProfiles
       raise Invalid, "Change at least one setting before saving." if changed_fields.empty?
 
       lifecycle_attrs = resolve_lifecycle_activation_attributes!(previous: previous, before: before, after: after)
-      attributes = OperatingProfileCatalog.attributes_from(after)
+      inherit_workbook_defaults = previous.inherits_legacy_workbook_defaults? &&
+        after["intake_adapter"] == "cornerstone_workbook" && (@changes.keys & OperatingProfileCatalog::WORKBOOK_DEFAULT_KEYS).empty?
+      attributes = OperatingProfileCatalog.attributes_from(after, inherit_workbook_defaults: inherit_workbook_defaults)
         .merge(lifecycle_attrs)
         .merge(changed_by: @actor, reason: @reason.strip)
       profile = if amend

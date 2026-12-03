@@ -109,11 +109,16 @@ RSpec.describe "Api::V1::Admin::ClientOperatingProfiles", type: :request do
     org_admin = create(:user, organization: organization, company: other_company, role: "org_admin")
     create(:company_pay_schedule, company: other_company, frequency: "biweekly", period_rule: "manual",
       effective_on: transition - 14, ends_on: transition - 1, confirmed_by: org_admin)
-    create(:company_pay_schedule, company: other_company, effective_on: transition, confirmed_by: org_admin)
+    next_transition = transition.next_month
+    create(:company_pay_schedule, company: other_company, effective_on: transition, ends_on: next_transition - 1, confirmed_by: org_admin)
+    create(:company_pay_schedule, company: other_company, frequency: "biweekly", period_rule: "manual",
+      effective_on: next_transition, confirmed_by: org_admin)
     earlier = create(:pay_period, :committed, company: other_company,
       start_date: transition - 14, end_date: transition - 1, pay_date: transition + 4)
     later = create(:pay_period, company: other_company,
       start_date: transition, end_date: transition + 14, pay_date: transition + 19)
+    future = create(:pay_period, company: other_company,
+      start_date: next_transition, end_date: next_transition + 13, pay_date: next_transition + 18)
     sign_in_as(org_admin)
     path = "/api/v1/admin/companies/#{other_company.id}/operating_profile"
     update = { effective_on: transition.iso8601, lock_version: 0, reason: "Synthetic first profile edit" }
@@ -141,6 +146,18 @@ RSpec.describe "Api::V1::Admin::ClientOperatingProfiles", type: :request do
     scope = Company.where(id: other_company.id)
     expect(ClientOperatingProfiles::ParityChecker.call(companies: scope, on: earlier.end_date)).to be_passed
     expect(ClientOperatingProfiles::ParityChecker.call(companies: scope, on: later.end_date)).to be_passed
+    expect(ClientOperatingProfiles::ParityChecker.call(companies: scope, on: future.end_date)).to be_passed
+    expect(PayrollIntake::EffectiveSettings.for(company: other_company, source_type: "cornerstone_workbook", pay_period: future))
+      .to have_attributes(overtime_mode: "weekly_split", workweek_alignment: "aligned")
+
+    patch path, params: {
+      effective_on: next_transition.iso8601, lock_version: 1, reason: "Synthetic overtime override",
+      changes: { "overtime.mode" => "source_reports" }
+    }, as: :json
+    expect(response).to have_http_status(:ok), response.body
+    expect(PayrollIntake::EffectiveSettings.for(company: other_company, source_type: "cornerstone_workbook", pay_period: future))
+      .to have_attributes(overtime_mode: "source_reports", workweek_alignment: "warn_if_offset")
+    expect(ClientOperatingProfiles::ParityChecker.call(companies: scope, on: future.end_date)).to be_passed
   end
 
   let(:other_company) { create(:company, organization: organization, name: "Spike Coffee") }

@@ -39,7 +39,10 @@ class ClientOperatingProfile < ApplicationRecord
     active_on(date).find_by(company_id: company_id)
   end
 
-  def option_value(key)
+  def option_value(key, on: effective_on)
+    if OperatingProfileCatalog::WORKBOOK_DEFAULT_KEYS.include?(key) && inherits_legacy_workbook_defaults?
+      return OperatingProfileCatalog.option_value(resolved_options(on: on), key)
+    end
     OperatingProfileCatalog.option_value(options, key)
   end
 
@@ -54,9 +57,12 @@ class ClientOperatingProfile < ApplicationRecord
   end
 
   def inherits_legacy_workbook_defaults?
-    version == 1 && changed_by_id.nil? && reason == ClientOperatingProfiles::LegacyProfileBuilder::BACKFILL_REASON &&
-      intake_adapter == "cornerstone_workbook" && options.dig("overtime", "mode").blank? &&
-      options.dig("workweek", "alignment").blank?
+    options.is_a?(Hash) && options[OperatingProfileCatalog::WORKBOOK_DEFAULTS_MARKER] == true
+  end
+
+  def legacy_workbook_baseline?
+    inherits_legacy_workbook_defaults? && version == 1 && changed_by_id.nil? &&
+      reason == ClientOperatingProfiles::LegacyProfileBuilder::BACKFILL_REASON
   end
 
   def serialize_payload(on: effective_on)
