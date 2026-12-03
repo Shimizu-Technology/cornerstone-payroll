@@ -52,6 +52,12 @@ class W4ExemptLapseService
       .sort_by(&:year)
   end
 
+  def self.renewal_needed?(employee, edition, as_of:)
+    !edition.exemption_expired_on?(as_of) &&
+      employee.w4_election_on(edition.exempt_renewal_deadline)&.exempt_tax_year == edition.year &&
+      !pending_exempt_renewal?(employee: employee, exempt_year: edition.year, deadline: edition.exempt_renewal_deadline)
+  end
+
   def self.pending_exempt_renewal?(employee:, exempt_year:, deadline:, checker: nil)
     return checker.call(employee: employee, exempt_year: exempt_year, deadline: deadline) if checker
     return false unless ModuleSwitch.on?(employee.company, KEY)
@@ -132,6 +138,7 @@ class W4ExemptLapseService
           effective_on: lapse_effective_on.iso8601
         }
       )
+      PortalNotifications.w4_lapsed!(employee, election)
       :lapsed
     end
   rescue ActiveRecord::RecordNotUnique

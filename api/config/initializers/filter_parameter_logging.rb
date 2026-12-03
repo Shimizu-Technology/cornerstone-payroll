@@ -125,6 +125,8 @@ Rails.application.config.filter_parameters += [
   SCOPED_SENSITIVE_RATE_QUERY_PATTERN,
   SCOPED_SENSITIVE_AMOUNT_PATH_PATTERN,
   SCOPED_SENSITIVE_AMOUNT_QUERY_PATTERN,
+  /(?:\A|\.)letter\.(?:reference|adjustments)\z/i,
+  /(?:\Aletter|#{PARAM_BRACKET_OPEN}letter#{PARAM_BRACKET_CLOSE})#{PARAM_BRACKET_OPEN}(?:reference|adjustments)#{PARAM_BRACKET_CLOSE}/i,
   # HR checklist and signed form upload requests send note/notes text directly. Let the field filters handle note hashes.
   ->(key, value) { value.replace("[FILTERED]") if (key.to_s.casecmp?("note") || key.to_s.casecmp?("notes")) && value.is_a?(String) },
   /\A(?:reason|confirmation)\z|(?:\A|\.)(?:employee_)?note(?:\.\d+)*\.(?:body|reason|hidden_reason)\z/i,

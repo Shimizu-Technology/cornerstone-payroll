@@ -58,7 +58,7 @@ class EmployeeDocumentReadiness
 
   def self.require_payroll_ready!(pay_period)
     employee_ids = pay_period.payroll_items.financially_reportable.select(:employee_id)
-    items = pay_period.payroll_items.financially_reportable.includes(employee: :employee_w4_elections).to_a
+    items = pay_period.payroll_items.financially_reportable.includes(employee: [ :employee_w4_elections, :employee_withholding_letters ]).to_a
     stale_setup = items.select do |item|
       employee = item.employee
       next false if employee.intake_exception.blank? || employee.intake_payroll_confirmed_at.blank?
@@ -127,7 +127,8 @@ class EmployeeDocumentReadiness
     return false if replays_original_w4?(item, pay_period)
 
     governing = employee.w4_election_on(pay_period.pay_date)
-    return false if w4["election_id"] == governing&.id
+    governing_letter_id = governing&.derived_letter_provenance&.fetch("withholding_letter_id", nil)
+    return false if w4["election_id"] == governing&.id && w4["withholding_letter_id"] == governing_letter_id
 
     !promoted_copy_of_recorded_election?(w4, pay_period, governing)
   end

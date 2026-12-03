@@ -126,6 +126,75 @@ RSpec.describe "Employee W-4 signing", type: :request do
         allow_any_instance_of(CompanyFeatures).to receive(:employee_portal_feature?).with(:w4_requests).and_return(true)
       end
 
+      def record_test_lock_in!(amount: "40.00", filing_status: "single", **changes)
+        attributes = { agency: "drt", letter_type: "lock_in", letter_date: "2026-04-01", received_on: "2026-05-01",
+          begin_on: "2026-06-01", filing_status: filing_status, reference: "TEST-LOCK-A",
+          adjustments: { additional_withholding: amount } }.merge(changes)
+        activation = CompanyModuleSwitch.open.find_by!(company: company, key: W4LockInGuard::KEY)
+        W4WithholdingLetterRecording.new(employee: employee.reload, actor: admin, attributes: attributes).call!(activation: activation)
+      end
+
+      it "refuses crossing and lower withholding at Review while a release is future-dated" do
+        ceremony
+        load Rails.root.join("db/seeds/tax_configs.rb")
+        record_test_lock_in!(amount: "0", filing_status: "head_of_household")
+        record_test_lock_in!(letter_type: "release", begin_on: "2026-06-22", reference: "TEST-LOCK-RELEASE")
+        get "/api/v1/employee/w4", headers: headers
+        expect(response.parsed_body["locked_by_tax_agency"]).to be(true)
+        form = prepare_form(reviewed: false)
+        save_step("review", draft_id: form.fetch("id"), payload_sha256: form.dig("preview", "payload_sha256"))
+        assert_error(:unprocessable_content, "w4_lock_in_decrease")
+        expect(EmployeeW4Signature.count).to eq(0)
+
+        travel 21.hours
+        get "/api/v1/employee/w4", headers: headers
+        expect(response.parsed_body["locked_by_tax_agency"]).to be(false)
+        save_step("review", draft_id: form.fetch("id"), payload_sha256: form.dig("preview", "payload_sha256"))
+        expect(response).to have_http_status(:ok), response.body
+      end
+
+      it "checks again at signing under the lock and permits a strict increase" do
+        ceremony
+        load Rails.root.join("db/seeds/tax_configs.rb")
+        form = prepare_form
+        approved = confirm(form)
+        record_test_lock_in!
+        submit_form(form, approved)
+        assert_error(:unprocessable_content, "w4_lock_in_decrease")
+        expect(EmployeeW4Signature.count).to eq(0)
+        expect(objects).to be_empty
+
+        id = form.fetch("id")
+        save_step("filing", { filing_status: "single" }, draft_id: id)
+        save_step("jobs", { w4_step2_multiple_jobs: false }, draft_id: id)
+        save_step("credits", { w4_dependent_credit: "0" }, draft_id: id)
+        save_step("adjustments", { additional_withholding: "90.00" }, draft_id: id)
+        save_step("exempt", { withholding_exempt: false }, draft_id: id)
+        preview = response.parsed_body.fetch("preview")
+        save_step("review", draft_id: id, payload_sha256: preview.fetch("payload_sha256"))
+        expect(response).to have_http_status(:ok), response.body
+        valid = response.parsed_body
+        submit_form(valid, confirm(valid))
+        expect(response).to have_http_status(:created), response.body
+      end
+
+      it "resolves a valid signature that cannot be applied on the later lock-in payroll" do
+        ceremony
+        load Rails.root.join("db/seeds/tax_configs.rb")
+        create(:pay_period, company: company, start_date: "2026-06-13", end_date: "2026-06-22", pay_date: "2026-06-26")
+        record_test_lock_in!(begin_on: "2026-06-23")
+        form = prepare_form
+        submit_form(form, confirm(form))
+        expect(response).to have_http_status(:created), response.body
+        request = EmployeeChangeRequest.w4.pending.sole
+        target = request.w4_timing.default_target
+        expect(target.pay_date).to eq(Date.new(2026, 6, 26))
+        request.apply!(actor: admin, effective_on: target.effective_on, target_pay_date: target.pay_date.iso8601)
+        expect(request.reload).to be_rejected
+        expect(JSON.parse(request.review_notes)).to include("reason" => "lock_in_decrease")
+        expect(request.employee_w4_signature).to be_present
+      end
+
       it "refuses unenforced MFA even with a fresh verified second factor" do
         allow(MfaPolicy).to receive(:enabled?).and_return(false)
         post "/api/v1/employee/w4/sign", params: {}, headers: headers, as: :json

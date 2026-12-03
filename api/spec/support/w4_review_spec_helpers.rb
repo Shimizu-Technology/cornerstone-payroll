@@ -43,6 +43,17 @@ module W4ReviewSpecHelpers
     synthetic_w4_signature!(employee: employee, user: signer, link: link, ceremony: ceremony, signed_on: signed_on)
   end
 
+  # Agency elections must point at the letter that appended them.
+  def agency_letter_evidence!(employee, source:, effective_on:, recorded_by:)
+    effective_on = effective_on.to_date
+    release = source == "agency_release"
+    letter = EmployeeWithholdingLetter.create!(company: employee.company, employee: employee, recorded_by: recorded_by,
+      agency: "drt", letter_type: release ? "release" : "lock_in", outcome: "election_appended", reference: "TEST-LETTER",
+      filing_status: (release ? nil : "single"), adjustments: (release ? nil : {}),
+      letter_date: effective_on - 10, received_on: effective_on - 7, begin_on: effective_on, effective_on: effective_on)
+    { employee_withholding_letter_id: letter.id, receipt_method: "agency_letter", received_on: letter.received_on }
+  end
+
   def stub_w4_fingerprint_key!
     allow(Rails.application.credentials).to receive(:[]).and_call_original
     allow(Rails.application.credentials).to receive(:[]).with(:W4_SSN_FINGERPRINT_KEY_V1).and_return("synthetic-w4-spec-fingerprint-key")

@@ -79,7 +79,7 @@ class EmployeeW4ElectionChangeService
   end
 
   def validate_default_replacement!(prior: employee.employee_w4_elections.recent_first.first, values: complete_values)
-    return if source == "default_withholding"
+    return if source == "default_withholding" || (source.in?(EmployeeW4Election::AGENCY_SOURCES) && receipt_evidence[:employee_withholding_letter_id].present?)
     return unless changed_from?(prior, values) || election_received
 
     prior = default_election_to_replace(prior, values)

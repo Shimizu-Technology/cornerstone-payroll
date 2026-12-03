@@ -2,7 +2,7 @@
 
 [Build plan, §2.1 and PR M3-7](MILESTONE_3_FOUNDATIONS_BUILD_PLAN_2026-11-22.md#21-postgres-rls-safely-with-rails--neon)
 
-Cornerstone Payroll staff and client users operate on behalf of companies. Employee and AIRE callers use verified links or source credentials. Organization finance, identity and queue infrastructure retain their existing authorization paths. The primary schema has 251 classified tables: 178 directly protected, 10 protected through parent FKs, 40 exempt and 23 global. This includes the 26 tables promoted in #541, the four Milestone 3 tables, employee notes, payroll history review items, signed paper form uploads, W-4 review evidence, drafts and assisted sessions, and digital W-9 signing and review. The classification test checks the live schema against [the registry](../api/lib/rls_tables.rb).
+Cornerstone Payroll staff and client users operate on behalf of companies. Employee and AIRE callers use verified links or source credentials. Organization finance, identity and queue infrastructure retain their existing authorization paths. The primary schema has 252 classified tables: 179 directly protected, 10 protected through parent FKs, 40 exempt and 23 global. This includes the 26 tables promoted in #541, the four Milestone 3 tables, employee notes, payroll history review items, signed paper form uploads, W-4 review evidence, drafts and assisted sessions, digital W-9 signing and review, and employee withholding letters. The classification test checks the live schema against [the registry](../api/lib/rls_tables.rb).
 
 `company` uses a company selected through the existing authorization or trusted job payload. `system` is explicit cross-company access for a listed purpose. Review the application’s existing authorization and query predicates when adding a system caller. `exempt_tables_only` covers identity, organization, finance or infrastructure reads without tenant policies.
 
@@ -10,7 +10,7 @@ Cornerstone Payroll staff and client users operate on behalf of companies. Emplo
 
 1. Confirm direct connection capacity for both web and worker and allow headroom for advisory-lock connections, maintenance and other apps. Set the primary pool budget per process using existing `DB_POOL_MAX` or `RAILS_MAX_THREADS`. The primary pool uses the new direct URL. Queue, cache and cable keep their current URLs.
 2. Use the direct `MIGRATION_DATABASE_URL` as the migration owner. On a fresh environment, run the Rails migrations first: they create `payroll_employee_login_link_decision`, which the script grants. In a lead-controlled `psql` session, run [`db/rls_runtime_role.sql`](../api/db/rls_runtime_role.sql) with `ON_ERROR_STOP` enabled. Set the password at the prompt. Create the role through SQL so it receives only the declared privileges. Keep the owner connection separate and ensure `payroll_app` neither owns the schema/tables nor inherits the owner role.
-3. From `api/`, run `RLS_CONTEXT_GUARD_MODE=off bundle exec rails rls:install` with the direct migration-owner URL available as `MIGRATION_DATABASE_URL`; never run it over the runtime or pooled connection. Run this during low traffic. The installer takes table locks with a three-second lock timeout. The installer commits each table’s policies separately so previously staged tables release their locks promptly. It also creates `rls_admin.rls_kill_switch` with SELECT-only runtime privileges. Existing deployments require this explicit command. Fresh Rails schema loads stage policies automatically. Check `bundle exec rails rls:status` for 188 tables with staged policies and both enforcement flags false.
+3. From `api/`, run `RLS_CONTEXT_GUARD_MODE=off bundle exec rails rls:install` with the direct migration-owner URL available as `MIGRATION_DATABASE_URL`; never run it over the runtime or pooled connection. Run this during low traffic. The installer takes table locks with a three-second lock timeout. The installer commits each table’s policies separately so previously staged tables release their locks promptly. It also creates `rls_admin.rls_kill_switch` with SELECT-only runtime privileges. Existing deployments require this explicit command. Fresh Rails schema loads stage policies automatically. Check `bundle exec rails rls:status` for 189 tables with staged policies and both enforcement flags false.
 4. On **both web and worker**, add `RLS_DATABASE_URL` containing a direct PostgreSQL URL for `payroll_app` on the same primary database. Keep the existing pooled `DATABASE_URL` and owner-only migration credentials. Set `RLS_CONTEXT_GUARD_MODE=log` in production and `raise` in the configured staging rehearsal. Leave `RLS_EXPECT_ENFORCED` unset in step 2. Restart the processes and check the runtime role, guard and policies with `rls:status` and production readiness. Boot verifies the runtime role and kill-switch grants when the guard is enabled.
 5. Process one full pay cycle and collect warnings from both processes. Filter for `rls_missing_context` and `rls_unclassified_sql`. Export the application JSON-lines messages and feed them to `bundle exec rails rls:shadow_report < exported.log` from `api/`. It groups by event, call site and sorted table names. The event contains application stack frames, process role and request ID when available. SQL text and bind values stay out of the event. Step 3 needs a full warning-free cycle and its own enforcement window.
 
@@ -188,6 +188,7 @@ Paths in this table are relative to `api/app/controllers/`. The base callbacks c
 | `api/v1/admin/employee_wage_rates_controller.rb` | `company` via base scope. |
 | `api/v1/admin/employee_work_profiles_controller.rb` | `company` via base scope. |
 | `api/v1/admin/employees_controller.rb` | `company` via base scope. |
+| `api/v1/admin/employee_withholding_letters_controller.rb` | `company` via base scope. Staff with client configuration access read or append same-worker letters. |
 | `api/v1/admin/employee_w4_paper_entries_controller.rb` | `company` via base scope. |
 | `api/v1/admin/employee_w4_assisted_sessions_controller.rb` | `company` via base scope. Enforces `hr.w4_assisted_signing`, facilitator step-up, pre-launch second-reviewer check, and audit-logged in-person masked copy issuance. |
 | `api/v1/admin/employee_signed_form_uploads_controller.rb` | `company` via base scope. Enforces `hr.signed_form_uploads` + matching form switch and 8 CFR §274a.2(b)(4) I-9 verification role restriction. |
@@ -278,6 +279,7 @@ Paths in this table are relative to `api/app/controllers/`. The base callbacks c
 | `api/v1/client/portal_messages_controller.rb` | `company` via base scope. |
 | `api/v1/client/portal_threads_controller.rb` | `company` via base scope. |
 | `api/v1/client/reports_controller.rb` | `company` via base scope. |
+| `api/v1/client/employee_withholding_status_controller.rb` | `company` via base scope. Client managers receive the lock-in flag for their employee on the selected rehire date. |
 | `api/v1/client/w4_exempt_renewals_controller.rb` | `company` via base scope. |
 | `api/v1/client/employee_w4_assisted_sessions_controller.rb` | `company` via base scope. Enforces `hr.w4_assisted_signing`, facilitator step-up, client-manager write access, and refuses in-person masked copy issuance when client-manager W-4 PDF access (`hr.w4_summary` + `hr.checklists.client_view`) is off. |
 | `api/v1/assisted_w4/sessions_controller.rb` | Narrow `system` digest lookup (`launch_grant_digest` or `session_token_digest`) that immediately enters `TenantScope.with_company(session.company_id)`. Rejects client-supplied `session_id`, `employee_id`, `company_id`, and manager `Authorization` headers. |
@@ -331,6 +333,8 @@ Paths are relative to `api/app/jobs/`. The scope covers Active Job deserializati
 | `invoice_recurrence_dispatch_job.rb` | `exempt_tables_only`. |
 | `invoice_send_dispatch_job.rb` | `exempt_tables_only`. |
 | `invoice_send_job.rb` | `exempt_tables_only`. |
+| `seed_w4_hire_task_job.rb` | `company` from the source company and pinned Digital W-4 activation. |
+| `remind_w4_exempt_renewals_job.rb` | `system` to discover open Digital W-4 activations, then `company` for candidates and notification writes. |
 | `delete_expired_w4_drafts_job.rb` | `system` for the expiry cutoff. |
 | `lapse_expired_w4_exemptions_job.rb` | `system` for active `hr.w4_digital` switch discovery, then `company` per active company. |
 | `migration_rehearsal/clone_job.rb` | `system` for batch, clone or dispatch work. |
@@ -359,6 +363,7 @@ Paths are relative to `api/app/jobs/`. The scope covers Active Job deserializati
 | `expire_practice_portal_access` | `ExpirePracticePortalAccessJob` | `system` |
 | `retry_portal_upload_cleanups` | `PortalUploadCleanupJob` | `system` |
 | `sync_effective_compensation` | `SyncEffectiveCompensationJob` | `system` |
+| `remind_w4_exempt_renewals` | `RemindW4ExemptRenewalsJob` | `system` for activation discovery, then `company` per active company |
 | `delete_expired_w4_drafts` | `DeleteExpiredW4DraftsJob` | `system` |
 | `lapse_expired_w4_exemptions` | `LapseExpiredW4ExemptionsJob` | `system` for switch discovery, then `company` per active company |
 | `send_payroll_reminders` | `SendPayrollRemindersJob` | `system` |
@@ -493,3 +498,11 @@ The migration stages the company policy and mirrors the existing enforcement pha
 | `employee_w9_invites` | `company` (plus narrow `system` token lookup in `Public::W9InvitesController` that immediately enters `TenantScope.with_company(invite.company_id)`). Staff and client managers confirm the profile email under company, worker and actor locks. The audited employee email-change flow revokes pending invites. OTP, preview and signing update the access sequence under the invite lock. |
 | `employee_w9_submissions` | `company`. Append-only contractor e-signed and paper-upload Form W-9 evidence. A same-worker foreign key references the immutable TIN version in `employee_tax_id_history`. Submissions contain the masked payload and requester text. |
 | `employee_w9_review_requests` | `company`. Staff review queue, apply, invalidation, and 60-day `"Applied For"` follow-up tracking run in the active company context. |
+
+### Withholding letters and follow-up (W4-5)
+
+| Table | Callers and scope |
+|---|---|
+| `employee_withholding_letters` | `company`. Staff create/read under the active company. Payroll, W-4 paper entry and review, the employee's verified signing link, and rehire status use the same-worker timeline. Corrections append new evidence. |
+| `employee_w4_elections`, `employee_hr_tasks` | `company`. Staff record the letter, any agency election, and the copy task in one transaction. Company-scoped hire and rehire jobs pin the Digital W-4 activation. |
+| `portal_notification_events`, `portal_notification_deliveries` | `company`. W-4 receipt, decision, renewal, and lapse events record dates and IDs. The dispatcher rechecks access and the active switch before sending. |

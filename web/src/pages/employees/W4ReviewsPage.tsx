@@ -1,3 +1,4 @@
+import { W4ComparisonGrid } from '@/components/employees/W4WithholdingLetters';
 import { useEffect, useRef, useState } from 'react';
 import { Link, useParams } from 'react-router';
 import { Header } from '@/components/layout/Header';
@@ -11,7 +12,7 @@ import { formatDate } from '@/lib/display-date';
 import { employeesPath, w4ReviewsPath } from '@/lib/routes';
 import { saveBlob } from '@/lib/save-blob';
 import { formatCurrency } from '@/lib/utils';
-import { formatW4RunSummary } from '@/lib/w4-display';
+import { formatW4RunSummary, w4ReviewFlags } from '@/lib/w4-display';
 import { ApiError } from '@/services/api';
 import { signedFormUploadsApi } from '@/services/signed-form-uploads';
 import { w4ReviewsApi, type W4ReviewDetail, type W4ReviewRow, type W4ReviewTarget } from '@/services/w4-reviews';
@@ -21,7 +22,8 @@ const reasonLabels: Record<string, string> = {
   employee_says_false: 'Employee said the information is false',
   identity_doubt: 'Signer identity could not be verified',
   not_current_edition: 'Form edition is out of date',
-  lock_in_decrease: 'Paper form reduces agency-required withholding',
+  lock_in_decrease: 'Form does not increase agency-required withholding',
+  lock_in_release_requires_new_form: 'Form predates the agency release',
   other: 'Other',
 };
 
@@ -78,9 +80,11 @@ function Queue({ companyId }: { companyId: number }) {
   );
 }
 
-function Flags({ row }: { row: W4ReviewRow }) {
-  if (!row.flags.length) return null;
-  return <div className="mt-2 flex flex-wrap gap-2">{row.flags.map((flag) => <Badge key={flag} variant="warning">{flag}</Badge>)}</div>;
+// `locked` follows the selected payroll so the badge agrees with the lock-in grid.
+function Flags({ row, locked }: { row: W4ReviewRow; locked?: boolean }) {
+  const flags = w4ReviewFlags(row.flags, locked);
+  if (!flags.length) return null;
+  return <div className="mt-2 flex flex-wrap gap-2">{flags.map((flag) => <Badge key={flag} variant="warning">{flag}</Badge>)}</div>;
 }
 
 function Review({ companyId, id }: { companyId: number; id: number }) {
@@ -116,6 +120,7 @@ function Review({ companyId, id }: { companyId: number; id: number }) {
   const target = review?.status === 'pending'
     ? review.timing.targets.find((choice) => targetKey(choice) === selectedKey)
     : undefined;
+  const lockInGrid = target ? target.lock_in_grid : review?.lock_in_grid;
 
   async function decide(action: 'apply' | 'invalid') {
     if (inFlight.current || (action === 'apply' && !target)) return;
@@ -192,7 +197,7 @@ function Review({ companyId, id }: { companyId: number; id: number }) {
               </Alert>
             )}
             {review.original_location && <p className="mt-2 break-words text-sm text-neutral-700">{review.original_location}</p>}
-            <Flags row={review} />
+            <Flags row={review} locked={Boolean(lockInGrid)} />
             {review.rejection && <p className="mt-2 break-words text-sm">{reasonLabels[review.rejection.reason]}{review.rejection.note && ` · ${review.rejection.note}`}</p>}
             <div className="mt-4 flex flex-wrap gap-2">
               <Button variant="outline" disabled={busy} onClick={() => void openCopy('masked')}>View masked W-4</Button>
@@ -210,6 +215,7 @@ function Review({ companyId, id }: { companyId: number; id: number }) {
             <CardHeader><CardTitle>Payroll timing</CardTitle></CardHeader>
             <CardContent className="space-y-4">
               <p className="text-sm text-neutral-700">Apply by {review.apply_by?.pay_date ? formatDate(review.apply_by.pay_date) : `payroll paid on or after ${formatDate(review.due_on)}`}.</p>
+              {lockInGrid && <W4ComparisonGrid grid={lockInGrid} candidate="Submitted W-4" />}
               {review.timing.conflict && <Alert tone="warning">{review.timing.conflict.message}</Alert>}
               {review.timing.targets.length === 0 && !review.timing.conflict && (
                 <Alert tone="warning" role="alert">{review.timing.unavailable_reason || 'There is no eligible payroll for this form. Check the pay dates or ask for a corrected W-4.'}</Alert>
@@ -258,7 +264,6 @@ function Review({ companyId, id }: { companyId: number; id: number }) {
             <form className="space-y-3" onSubmit={(event) => { event.preventDefault(); void decide('invalid'); }}>
               <Select id="w4-invalid-reason" label="Reason" value={reason} onChange={(event) => setReason(event.target.value)} required
                 options={[ { value: '', label: 'Choose a reason' }, ...Object.entries(reasonLabels)
-                  .filter(([key]) => key !== 'lock_in_decrease' || review.signing_mode === 'paper')
                   .map(([value, label]) => ({ value, label })) ]} />
               <label className="block text-sm font-medium" htmlFor="w4-invalid-note">Staff note {reason === 'other' ? '(required)' : '(optional)'}</label>
               <textarea id="w4-invalid-note" className="w-full rounded-lg border border-neutral-300 p-2" value={note} onChange={(event) => setNote(event.target.value)}

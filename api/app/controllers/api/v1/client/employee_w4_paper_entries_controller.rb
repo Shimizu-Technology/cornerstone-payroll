@@ -39,7 +39,7 @@ module Api
           result = W4ReviewSubmission.call!(employee: @employee, actor: current_user,
             attributes: params.require(:w4_paper_entry).permit(*W4PaperEntryService::CLIENT_RECEIPT_FIELDS).to_h)
           kind = result.is_a?(EmployeeChangeRequest) ? "w4_request" : "w4_election"
-          render json: { data: { id: result.id, kind: kind } }, status: :created
+          render json: { data: { id: result.id, kind: kind, status: ("rejected" if result.is_a?(EmployeeChangeRequest) && result.rejected?) }.compact }, status: :created
         end
 
         private

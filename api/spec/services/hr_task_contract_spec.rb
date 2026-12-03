@@ -8,10 +8,10 @@ RSpec.describe "C5 HR task contract" do
       "onboarding_paperwork", "employee_app_access", "client_portal_access", "property_return",
       "credential_cleanup", "support_order_notice", "personal_contact_on_file", "final_pay",
       "i9_section_1", "i9_section_2", "i9_reverification", "csed_new_hire_report",
-      "policy_ack", "credential_renewal"
+      "policy_ack", "credential_renewal", "complete_your_w4", "give_withholding_letter_copy"
     )
     expect(HrTaskCatalog::OWNER_PARTIES).to eq(%w[client cornerstone employee])
-    expect(HrTaskCatalog::SOURCE_TYPES).to eq(%w[employee_created status_event policy_version credential])
+    expect(HrTaskCatalog::SOURCE_TYPES).to eq(%w[employee_created status_event policy_version credential withholding_letter])
     HrTaskCatalog::ENTRIES.each_value do |definition|
       expect(ModuleSwitch::KEYS).to include(definition.switch_key)
       expect(HrTaskCatalog::OWNER_PARTIES).to include(definition.owner_party)

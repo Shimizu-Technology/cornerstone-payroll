@@ -25,7 +25,7 @@ class W4ExemptRenewalListService
     exempt_years = @tax_year ? [ @tax_year ] : W4FormEdition.years
     exempt_elections = EmployeeW4Election
       .where(company_id: company.id, withholding_exempt: true, exempt_tax_year: exempt_years)
-      .includes(employee: [ :department, :employee_w4_elections ])
+      .includes(employee: [ :department, :employee_w4_elections, :employee_withholding_letters ])
       .recent_first
       .to_a
 

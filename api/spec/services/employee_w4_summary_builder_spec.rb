@@ -1386,7 +1386,7 @@ RSpec.describe EmployeeW4SummaryBuilder do
       effective_on: Date.new(2027, 4, 1),
       filing_status: "single",
       w4_form_version: 2026,
-      receipt_method: "agency_letter",
+      **agency_letter_evidence!(employee, source: "agency_lock_in", effective_on: Date.new(2027, 4, 1), recorded_by: staff_user),
       source: "agency_lock_in",
       reason: "DRT lock-in letter",
       created_by: staff_user
@@ -1396,7 +1396,7 @@ RSpec.describe EmployeeW4SummaryBuilder do
       effective_on: Date.new(2027, 5, 1),
       filing_status: "single",
       w4_form_version: 2026,
-      receipt_method: "agency_letter",
+      **agency_letter_evidence!(employee, source: "agency_release", effective_on: Date.new(2027, 5, 1), recorded_by: staff_user),
       source: "agency_release",
       reason: "DRT release letter",
       created_by: staff_user

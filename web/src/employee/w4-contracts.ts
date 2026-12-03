@@ -20,6 +20,7 @@ export interface W4History {
   can_sign: boolean;
   has_draft: boolean;
   paper_copies: boolean;
+  locked_by_tax_agency?: boolean;
   election: (W4Entries & { effective_on: string; default_withholding: boolean }) | null;
   signatures: W4SignatureHistory[];
 }

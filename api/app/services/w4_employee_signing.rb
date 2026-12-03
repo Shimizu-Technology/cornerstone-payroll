@@ -87,6 +87,7 @@ class W4EmployeeSigning
       end
       if step == "review"
         recheck_ssn!(draft)
+        check_lock_in!(values, draft.form_year)
         unless matches_digest?(review(draft).fetch(:payload_sha256), payload_sha256)
           conflict!("w4_payload_changed", "The W-4 entries changed. Review the form again before signing.")
         end
@@ -328,10 +329,16 @@ class W4EmployeeSigning
     unvisited! unless STEPS.all? { |step| draft.visited_steps.key?(step) }
     recheck_ssn!(draft)
     entry_rules.update("review", {}, previous: draft.entries)
-    W4PreSignLockInGuard.check!(employee: employee, entries: draft.entries, as_of: PayrollBusinessClock.today)
+    check_lock_in!(draft.entries, draft.form_year)
     unless matches_digest?(EmployeeW4Signature.digest_for(entry_rules.canonical(draft)), hash)
       conflict!("w4_payload_changed", "The W-4 entries changed. Review the form again before signing.")
     end
+  end
+
+  def check_lock_in!(values, form_year)
+    W4LockInGuard.check!(employee: employee, values: values.merge("w4_form_version" => form_year))
+  rescue W4LockInGuard::Decrease => error
+    raise Error.new(W4LockInGuard::CODE, error.message)
   end
 
   def validate_signature!(draft, entries, hash)

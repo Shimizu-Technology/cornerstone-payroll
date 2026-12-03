@@ -23,6 +23,14 @@ module PortalNotifications
     PAYROLL_REVIEW_EVENTS = %w[payroll_review_published payroll_review_decided].freeze
 
     CATALOG_COPY = {
+      "w4_renewal_reminder" => [ "Renew your Form W-4", "Give your employer a new Form W-4 to renew your exemption." ],
+      "w4_lapsed" => [ "Form W-4 renewal missed", "Withholding started because no new Form W-4 arrived." ],
+      "w4_renewal_client" => [ "Form W-4 renewals due", "Open the renewal list to see which employees need to submit a new form." ],
+      "w4_renewal_staff" => [ "Form W-4 renewals due", "Open the renewal list to see which employees need to submit a new form." ],
+      "w4_lapsed_client" => [ "Form W-4 renewal missed", "Open the renewal list to see the current status." ],
+      "w4_lapsed_staff" => [ "Form W-4 renewal missed", "Open the renewal list to see the current status." ],
+      "w4_paper_applied" => [ "W-4 applied", "Your paper Form W-4 was applied. Open the portal for its effective date." ],
+      "w4_paper_status" => [ "W-4 status updated", "A paper Form W-4 was applied. Open the portal for its status." ],
       "w4_review_due" => [ "W-4 review due", "A Form W-4 needs review before payroll can proceed." ],
       "w4_received" => [ "Form W-4 received", "Open the employee portal to see your W-4 status." ],
       "w4_submitted" => [ "W-4 waiting for review", "A Form W-4 is waiting for Cornerstone review." ],
@@ -193,7 +201,10 @@ module PortalNotifications
       end
 
       return [ :w4_reviews, event.company_id ] if event.event_type.in?(%w[w4_submitted w4_review_due])
-      return [ :w4_status, event.company_id ] if event.event_type == "w4_status_changed"
+      if event.event_type.in?(%w[w4_renewal_client w4_renewal_staff w4_lapsed_client w4_lapsed_staff])
+        return [ :w4_renewals, event.company_id ]
+      end
+      return [ :w4_status, event.company_id ] if event.event_type.in?(%w[w4_status_changed w4_paper_status])
       return [ :w9_reviews, event.company_id ] if event.event_type == "w9_submitted"
       return [ :w9_status, event.company_id ] if event.event_type == "w9_status_changed"
       return :file_requests if FILE_REQUEST_EVENTS.include?(event.event_type)
@@ -248,12 +259,26 @@ module PortalNotifications
         heading = "Payroll rolled back by its own operator"
       end
       details = copies.map(&:last)
-      if events.one? && event.event_type == "w4_applied" && event.metadata["pay_date"]
+      if events.one? && event.event_type.in?(%w[w4_applied w4_paper_applied]) && event.metadata["pay_date"]
         date = Date.iso8601(event.metadata.fetch("pay_date")).strftime("%b %-d, %Y")
         details = [ "Your new W-4 applies starting with the #{date} payroll." ]
+      elsif events.one? && event.event_type.in?(%w[w4_applied w4_paper_applied]) && event.metadata["effective_on"]
+        date = Date.iso8601(event.metadata.fetch("effective_on")).strftime("%b %-d, %Y")
+        details = [ "Your new W-4 is effective #{date}." ]
       elsif events.one? && event.event_type == "w4_received" && event.metadata["received_on"]
         date = Date.iso8601(event.metadata.fetch("received_on")).strftime("%b %-d, %Y")
         details = [ "We received your Form W-4 on #{date}." ]
+      elsif events.one? && event.event_type == "w4_lapsed" && event.metadata["effective_on"]
+        effective_on = Date.iso8601(event.metadata.fetch("effective_on"))
+        verb = effective_on > PayrollBusinessClock.today ? "will start" : "started"
+        details = [ "Withholding #{verb} on #{effective_on.strftime('%b %-d, %Y')} because no new Form W-4 arrived." ]
+      elsif events.one? && event.event_type == "w4_renewal_reminder" && event.metadata["deadline"]
+        date = Date.iso8601(event.metadata.fetch("deadline")).strftime("%b %-d, %Y")
+        details = [ "Give your employer a new Form W-4 by #{date} to renew your exemption." ]
+      elsif events.one? && event.event_type == "w4_status_changed" && event.metadata["status"] == "pending"
+        name = safe_display_text(event.subject.employee.full_name)
+        name = nil if HrTaskEvidence.normalize_for_scan(name)&.match?(HrTaskEvidence::SSN_PATTERN)
+        details = [ "#{name.presence || 'An employee'} signed a new W-4. Cornerstone is reviewing it." ]
       elsif events.one? && event.event_type == "w4_invalid"
         reason = W4ReviewDecision::INVALID_REASONS[event.metadata["invalid_reason"]]
         details = [ "#{reason}. Your withholding hasn't changed. #{details.first}" ] if reason
@@ -312,7 +337,8 @@ module PortalNotifications
       when :payroll then audience == "staff" ? "payroll-submissions" : "payroll-files"
       when :changes then audience == "staff" ? "client-change-requests" : "change-requests"
       when :w4_reviews then "employees/w4-reviews"
-      when :w4_status then "change-requests?request_id=#{event.subject_id}"
+      when :w4_renewals then "employees/w4-exempt-renewals"
+      when :w4_status then "employees"
       when :w9_reviews then "employees/w9-reviews"
       when :w9_status then "employees"
       when :contact_changes then "change-requests?view=contact"
