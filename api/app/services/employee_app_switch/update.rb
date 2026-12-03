@@ -55,6 +55,7 @@ module EmployeeAppSwitch
         company.company_assignments.where(user_id: fresh_actor&.id).lock.load
         authorize!(fresh_actor)
 
+        @readiness&.refresh_w4_checks! if changes[W4_REQUESTS]
         after, turned_on, turned_off = plan(*state)
         ProfileWriter.apply!(company: company, actor: fresh_actor, values: after.slice(*(turned_on + turned_off)),
           reason: "Employee app switch: #{reason}", today: @today)
@@ -85,7 +86,12 @@ module EmployeeAppSwitch
     end
 
     def require_step_up!
-      raise StepUpRequired unless MfaPolicy.recently_step_up_verified?(@session_claims)
+      valid = if changes[W4_REQUESTS]
+        MfaPolicy.recently_verified_second_factor?(@session_claims) && !@session_claims.key?("act")
+      else
+        MfaPolicy.recently_step_up_verified?(@session_claims)
+      end
+      raise StepUpRequired unless valid
     end
 
     def authorize!(user)
@@ -105,10 +111,16 @@ module EmployeeAppSwitch
       if changes.any? { |key, value| value && FEATURES.include?(key) } && !after.fetch(MASTER)
         raise Invalid, "Turn on the employee app before turning on its features."
       end
+      if changes[W4_REQUESTS] && !after.fetch(TAX_FORMS)
+        raise Invalid, "Turn on Tax forms before turning on self-service Form W-4."
+      end
       off = changes.select { |_key, value| value == false }.keys
-      unless after.fetch(MASTER)
+      if !after.fetch(MASTER)
         after = after.merge(FEATURES.index_with(false))
         off |= FEATURES
+      elsif off.include?(TAX_FORMS)
+        after[W4_REQUESTS] = false
+        off |= [ W4_REQUESTS ]
       end
       turned_on = KEYS.select { |key| after[key] && !before[key] }
       turned_off = KEYS.select { |key| off.include?(key) && on_anywhere.include?(key) }

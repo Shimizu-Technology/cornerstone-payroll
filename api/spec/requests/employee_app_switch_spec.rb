@@ -4,6 +4,7 @@ require "rails_helper"
 
 RSpec.describe "Employee app switch (M4-9d)", type: :request do
   include EmployeeLinkHelpers
+  include W4ReviewSpecHelpers
   include ActiveSupport::Testing::TimeHelpers
 
   let(:path) { "/api/v1/admin/employee_app_switch" }
@@ -54,7 +55,7 @@ RSpec.describe "Employee app switch (M4-9d)", type: :request do
     observation = EmployeeAppSwitch::ServiceAttestation::Observation.new(**{
       revision: "abc123", process_role: "employee_web", rls_guard_mode: "raise", rls_runtime_role_verified: true,
       rls_kill_switch_bypass: false, require_mfa: true, mfa_evidence_recorded: true, authorized_parties_valid: true,
-      dependencies_healthy: true, service_checks_passed: true, failed_checks: [], issued_at: Time.current
+      dependencies_healthy: true, service_checks_passed: true, failed_checks: [], issued_at: Time.current, w4_drt_answer_recorded: false
     }.merge(overrides))
     @ping = { configured: true, ok: true, observation: observation, attestation_error: nil }
   end
@@ -293,6 +294,81 @@ RSpec.describe "Employee app switch (M4-9d)", type: :request do
     end
   end
 
+  describe "self-service Form W-4 go-live" do
+    let(:key) { EmployeeAppSwitch::W4_REQUESTS }
+
+    around { |example| travel_to(Time.utc(2026, 12, 3, 5)) { example.run } }
+
+    before do
+      allow(ENV).to receive(:[]).and_call_original
+      allow(ENV).to receive(:[]).with(W4GoLiveGates::DRT_REFERENCE_ENV).and_return(nil)
+      turn_on_directly!(company, %w[employee_portal_enabled employee_portal.features.tax_forms])
+    end
+
+    def blocked_checks
+      expect(response).to have_http_status(:unprocessable_entity), response.body
+      expect(response.parsed_body.fetch("code")).to eq("not_ready")
+      response.parsed_body.fetch("failing_checks").pluck("key")
+    end
+
+    it "computes each real-company failure and accepts a valid approval and recorded DRT answer" do
+      switch!({ key => true })
+      expect(blocked_checks).to contain_exactly("w4_digital", "counsel_text", "drt_answer")
+
+      enable_w4_review!(company, org_admin)
+      W4CeremonyVersion.create!(company: company, version: "approved-12a", text: W4EmployeeSigning::DRAFT_TEXT,
+        status: "approved", approved_at: 1.day.ago, approval_reference: "Synthetic counsel approval")
+      switch!({ key => true })
+      expect(blocked_checks).to eq([ "drt_answer" ])
+
+      allow(ENV).to receive(:[]).with(W4GoLiveGates::DRT_REFERENCE_ENV).and_return("synthetic DRT record")
+      switch!({ key => true })
+      expect(blocked_checks).to eq([ "drt_answer" ])
+
+      observe!(w4_drt_answer_recorded: true)
+      switch!({ key => true })
+      expect(response).to have_http_status(:ok), response.body
+      expect(EmployeeAppActivation.find_by!(company: company, part: key).checks).to include(
+        { "key" => "counsel_text", "status" => "passed" }, { "key" => "drt_answer", "status" => "passed" })
+      expect(EmployeeAppSwitch.effective_values(company).fetch(key)).to be(true)
+    end
+
+    it "revokes self-service when Tax forms turns off and leaves it off when Tax forms comes back" do
+      turn_on_directly!(company, [ key ])
+      activation = EmployeeAppActivation.find_by!(company: company, part: key)
+      switch!({ EmployeeAppSwitch::TAX_FORMS => false }, recent: false)
+      expect(response).to have_http_status(:ok), response.body
+      expect(activation.reload.revoked_at).to be_present
+      expect(response.parsed_body.dig("saved", "turned_off")).to contain_exactly(EmployeeAppSwitch::TAX_FORMS, key)
+
+      switch!({ EmployeeAppSwitch::TAX_FORMS => true })
+      expect(response).to have_http_status(:ok), response.body
+      expect(EmployeeAppSwitch.switched_on_values(company).fetch(key)).to be(false)
+    end
+
+    it "blocks the demo without MFA, enables it with labeled demo approvals, and lets the admin turn it off" do
+      turn_on_directly!(demo, %w[employee_portal_enabled employee_portal.features.tax_forms])
+      enable_w4_review!(demo, org_admin)
+      ENV["REQUIRE_MFA"] = "false"
+      switch!({ key => true }, target: demo)
+      expect(blocked_checks).to eq([ "w4_mfa" ])
+      expect(EmployeeAppActivation.where(company: demo, part: key)).to be_empty
+
+      ENV["REQUIRE_MFA"] = "true"
+      switch!({ key => true }, target: demo)
+      expect(response).to have_http_status(:ok), response.body
+      checks = response.parsed_body.dig("data", "readiness", "w4_checks").index_by { |check| check.fetch("key") }
+      expect(checks.fetch("counsel_text")).to include("status" => "passed", "detail" => /Demo approval uses draft/)
+      expect(checks.fetch("drt_answer")).to include("status" => "passed", "detail" => /Demo approval for synthetic workers/)
+      expect(W4CeremonyVersion.where(company: demo)).to be_empty
+
+      ENV["REQUIRE_MFA"] = "false"
+      switch!({ key => false }, target: demo, recent: false)
+      expect(response).to have_http_status(:ok), response.body
+      expect(EmployeeAppSwitch.switched_on_values(demo).fetch(key)).to be(false)
+    end
+  end
+
   describe "turning off" do
     it "always works, even with every check failing and no fresh second factor, and cascades to features" do
       turn_on_directly!(company, %w[employee_portal_enabled subdomain_enabled employee_portal.features.stubs employee_portal.features.tax_forms])
@@ -424,7 +500,7 @@ RSpec.describe "Employee app switch (M4-9d)", type: :request do
 
     it "keeps bank changes and the M5/M6 switches off in storage and at read time" do
       profile = write_profile_flags!(company, %w[employee_portal_enabled])
-      activate_employee_app!(company)
+      activate_employee_app!(company, EmployeeAppSwitch::KEYS - [ EmployeeAppSwitch::W4_REQUESTS ])
       options = profile.options.deep_merge("employee_portal" => { "features" => { "bank_requests" => true } })
       expect(profile.update(options: options)).to be(false)
       expect(profile.errors.full_messages.join).to include("locked until its milestone launches")

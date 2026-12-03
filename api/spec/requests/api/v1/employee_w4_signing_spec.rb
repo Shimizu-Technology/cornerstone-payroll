@@ -19,6 +19,8 @@ RSpec.describe "Employee W-4 signing", type: :request do
   let(:origin) { "https://w4-signing.shimizu-technology.com" }
   let(:identity) { { first_name: "Ana", last_name: "D’Áñon-Cruz", middle_initial: "M", address_line1: "101 Sample St", city: "Agana", state: "GU", zip: "96910", nonresident_alien: false } }
   let(:year) { 2026 }
+  let(:w4_enabled) { false }
+  let(:drt_reference) { "synthetic DRT answer" }
   let(:storage) { instance_double(R2StorageService) }
   let(:objects) { {} }
   let(:ceremony) do
@@ -31,10 +33,12 @@ RSpec.describe "Employee W-4 signing", type: :request do
   before do
     company.client_operating_profiles.create!(
       effective_on: PayrollBusinessClock.today, version: 1, offering: "payroll_service", hours_source: "manual",
-      employee_portal_enabled: true, options: { "subdomain_enabled" => true, "employee_portal" => { "features" => { "tax_forms" => true } } }
+      employee_portal_enabled: true, options: { "subdomain_enabled" => true, "employee_portal" => { "features" => { "tax_forms" => true, "w4_requests" => w4_enabled } } }
     )
     activate_employee_app!(company)
     stub_w4_fingerprint_key!
+    allow(ENV).to receive(:[]).and_call_original
+    allow(ENV).to receive(:[]).with(W4GoLiveGates::DRT_REFERENCE_ENV).and_return(drt_reference)
     allow(MfaPolicy).to receive(:enabled?).and_return(true)
     allow(R2StorageService).to receive(:new).and_return(storage)
     allow(storage).to receive(:upload_immutable_private) { |key, bytes, **| objects[key] = bytes; key }
@@ -107,7 +111,7 @@ RSpec.describe "Employee W-4 signing", type: :request do
   context "with the module enabled" do
     before { enable_w4_review!(company, admin) }
 
-    it "keeps signing unreachable for real companies with the feature locked, even with an approved ceremony" do
+    it "keeps signing unreachable for real companies with its switch off, even with an approved ceremony" do
       ceremony
       get "/api/v1/employee/w4", headers: headers
       expect(response.parsed_body).to include("can_sign" => false)
@@ -120,10 +124,42 @@ RSpec.describe "Employee W-4 signing", type: :request do
       assert_error(:not_found, "module_switched_off")
     end
 
-    context "exercising the signing path before the real-company feature unlock" do
-      before do
-        allow_any_instance_of(CompanyFeatures).to receive(:employee_portal_feature?).and_call_original
-        allow_any_instance_of(CompanyFeatures).to receive(:employee_portal_feature?).with(:w4_requests).and_return(true)
+    context "with self-service switched on" do
+      let(:w4_enabled) { true }
+
+      def expect_signing_closed(code, status: :forbidden)
+        get "/api/v1/employee/context", headers: headers
+        expect(response).to have_http_status(:ok)
+        expect(response.parsed_body.dig("features", "w4_drafts")).to be_falsey
+        {
+          get: "draft", patch: "draft", delete: "draft", post: "confirm"
+        }.each do |method, action|
+          public_send(method, "/api/v1/employee/w4/#{action}", headers: headers)
+          assert_error(status, code)
+        end
+        post "/api/v1/employee/w4/sign", params: {}, headers: headers, as: :json
+        assert_error(status, code)
+      end
+
+      it "closes the entry point and signing APIs when Digital W-4 is turned off" do
+        ceremony
+        activation = CompanyModuleSwitch.open.find_by!(company: company, key: "hr.w4_digital")
+        ModuleSwitch.turn_off!(company, activation.key, actor: admin, expected_id: activation.id, reason: "Test rollback")
+        expect_signing_closed("module_switched_off", status: :not_found)
+      end
+
+      it "closes the entry point and signing APIs when the DRT answer is missing" do
+        ceremony
+        allow(ENV).to receive(:[]).with(W4GoLiveGates::DRT_REFERENCE_ENV).and_return(nil)
+        expect_signing_closed("w4_drt_answer_missing")
+        get "/api/v1/employee/w4", headers: headers
+        expect(response.parsed_body).to include("can_sign" => false, "has_draft" => false)
+      end
+
+      it "closes the entry point and signing APIs when MFA is disabled even with a fresh second factor" do
+        ceremony
+        allow(MfaPolicy).to receive(:enabled?).and_return(false)
+        expect_signing_closed("w4_mfa_not_enforced")
       end
 
       def record_test_lock_in!(amount: "40.00", filing_status: "single", **changes)
@@ -193,12 +229,6 @@ RSpec.describe "Employee W-4 signing", type: :request do
         expect(request.reload).to be_rejected
         expect(JSON.parse(request.review_notes)).to include("reason" => "lock_in_decrease")
         expect(request.employee_w4_signature).to be_present
-      end
-
-      it "refuses unenforced MFA even with a fresh verified second factor" do
-        allow(MfaPolicy).to receive(:enabled?).and_return(false)
-        post "/api/v1/employee/w4/sign", params: {}, headers: headers, as: :json
-        assert_error(:forbidden, "w4_mfa_not_enforced")
       end
 
       it "limits the link to five mismatches in 24 hours and audits those comparisons without digits" do
@@ -306,6 +336,7 @@ RSpec.describe "Employee W-4 signing", type: :request do
       end
 
       it "prefills an existing election with blanks and two-decimal amounts" do
+        ceremony
         employee.employee_w4_elections.create!(company: company, source: "staff", reason: "Synthetic W-4", created_by: admin,
           effective_on: PayrollBusinessClock.today, filing_status: "married", w4_form_version: 2026,
           w4_signed_on: PayrollBusinessClock.today, w4_dependent_credit: 500, additional_withholding: 3.5)
@@ -315,6 +346,7 @@ RSpec.describe "Employee W-4 signing", type: :request do
       end
 
       it "omits identifier-shaped profile text from identity prefill and keeps valid ZIP+4" do
+        ceremony
         employee.update_columns(address_line1: "101 Sample St", address_line2: "Unit ９００–４３–１０１０",
           city: "EIN 00-1234567", state: "900-71-0001", zip: "96910-0101", name_suffix: "900-43-2222")
 
@@ -339,6 +371,7 @@ RSpec.describe "Employee W-4 signing", type: :request do
       end
 
       it "prefills a current exempt certificate without payroll's filing status" do
+        ceremony
         employee.employee_w4_elections.create!(company: company, source: "staff", reason: "Synthetic W-4", created_by: admin,
           effective_on: PayrollBusinessClock.today, filing_status: "single", w4_form_version: 2026,
           w4_signed_on: PayrollBusinessClock.today, exempt_tax_year: 2026, withholding_exempt: true)
@@ -348,6 +381,7 @@ RSpec.describe "Employee W-4 signing", type: :request do
       end
 
       it "refuses first-factor-only authentication and requires a fresh second factor" do
+        ceremony
         post "/api/v1/employee/w4/sign", params: {}, headers: headers(two_factor_enabled: false), as: :json
         assert_error(:forbidden, "mfa_enrollment_required")
         post "/api/v1/employee/w4/sign", params: {}, headers: headers(fva: [ 0, -1 ]), as: :json
@@ -392,10 +426,7 @@ RSpec.describe "Employee W-4 signing", type: :request do
         W4CeremonyVersion.create!(company: company, version: "draft", text: W4EmployeeSigning::DRAFT_TEXT)
         W4CeremonyVersion.create!(company: company, version: "future", text: W4EmployeeSigning::DRAFT_TEXT,
           status: "approved", approved_at: 1.day.from_now, approval_reference: "Synthetic future approval")
-        save_step("identity", identity, ssn: "900-43-1010")
-        assert_error(:forbidden, "w4_ceremony_unavailable")
-        post "/api/v1/employee/w4/sign", params: {}, headers: headers, as: :json
-        assert_error(:forbidden, "w4_ceremony_unavailable")
+        expect_signing_closed("w4_ceremony_unavailable")
       end
 
       it "rejects malformed inputs, including TINs in form fields" do
@@ -489,12 +520,17 @@ RSpec.describe "Employee W-4 signing", type: :request do
         other_link = EmployeeAccountLink.create!(company: other_company, employee: other_employee, user: worker, status: "active")
         other_company.client_operating_profiles.create!(
           effective_on: PayrollBusinessClock.today, version: 1, offering: "payroll_service", hours_source: "manual",
-          employee_portal_enabled: true, options: { "subdomain_enabled" => true, "employee_portal" => { "features" => { "tax_forms" => true } } }
+          employee_portal_enabled: true, options: { "subdomain_enabled" => true, "employee_portal" => { "features" => { "tax_forms" => true, "w4_requests" => true } } }
         )
         activate_employee_app!(other_company)
         other_admin = create(:user, role: :org_admin, organization: other_company.organization, company: other_company)
         enable_w4_review!(other_company, other_admin)
         other_headers = headers(for_link: other_link, request_origin: "https://w4-other-employer.shimizu-technology.com")
+
+        get "/api/v1/employee/w4/draft", headers: other_headers
+        assert_error(:forbidden, "w4_ceremony_unavailable")
+        W4CeremonyVersion.create!(company: other_company, version: "synthetic-other-approved", text: ceremony.text,
+          status: "approved", approved_at: 1.day.ago, approval_reference: "Synthetic other company approval")
 
         form = prepare_form
         get "/api/v1/employee/w4/draft", headers: other_headers
@@ -667,6 +703,7 @@ RSpec.describe "Employee W-4 signing", type: :request do
     end
   end
   context "in the guarded demo" do
+    let(:w4_enabled) { true }
     let(:company) { create_live_demo_company(organization: create(:organization), subdomain_slug: "w4-signing") }
     let(:worker) do
       create(:user, role: :portal_employee, organization: company.organization, company: company,
@@ -681,12 +718,14 @@ RSpec.describe "Employee W-4 signing", type: :request do
       ENV[DemoOutbound::ENV_KEY] = original
     end
 
-    it "uses the versioned draft ceremony while the real-company toggle remains locked" do
+    it "uses the versioned draft ceremony only after the demo toggle is switched on" do
       allow(EmployeeAppSwitch::Enforcement).to receive(:database_state)
         .and_return({ phase: "enforced", enforced: true, kill_switch_bypass: false, enforced_tables: 184, protected_tables: 184 })
       EmployeeAppSwitch::Enforcement.reset_cache!
       enable_w4_review!(company, admin)
-      expect(CompanyFeatures.for(company).employee_portal_feature?(:w4_requests)).to be(false)
+      expect(CompanyFeatures.for(company).employee_portal_feature?(:w4_requests)).to be(true)
+      get "/api/v1/employee/context", headers: headers
+      expect(response.parsed_body.dig("features", "w4_drafts")).to be(true)
       form = prepare_form
       sign_screen = confirm(form)
       expect(sign_screen.dig("ceremony", "text")).to eq(W4EmployeeSigning::DRAFT_TEXT)

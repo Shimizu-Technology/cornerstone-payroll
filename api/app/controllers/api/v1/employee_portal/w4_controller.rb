@@ -12,7 +12,6 @@ module Api
 
         before_action :require_history_access!
         before_action :require_active_signer!, only: %i[draft save_step discard confirm sign]
-        before_action :require_enforced_mfa!, only: %i[draft save_step confirm sign]
 
         rescue_from ModuleSwitch::Off, with: :module_switched_off
         rescue_from W4EmployeeEntries::Error, with: :w4_error
@@ -28,7 +27,7 @@ module Api
           locked = W4WithholdingLetterTimeline.new(context.employee).active_on(today).present?
           draft_access = !impersonated_session? && W4EmployeeSigning.signing_open?(@employee_link)
           render json: {
-            can_sign: draft_access && MfaPolicy.enabled? && W4FormEdition.offered_on.any?,
+            can_sign: draft_access,
             has_draft: draft_access && W4EmployeeSigning.has_draft?(@employee_link),
             paper_copies: ModuleSwitch.on?(context.company, EmployeeSignedFormUpload::SWITCH_KEY),
             election: election_summary(election),
@@ -101,15 +100,8 @@ module Api
 
         def require_active_signer!
           return head :not_found if impersonated_session? || !@employee_link&.active? || !current_user.portal_employee?
-          return if W4EmployeeSigning.signing_open?(@employee_link)
-
-          render json: { code: "w4_signing_unavailable" }, status: :not_found
-        end
-
-        def require_enforced_mfa!
-          unless MfaPolicy.enabled?
-            render json: { code: "w4_mfa_not_enforced", error: "Online W-4 signing requires two-step sign-in." }, status: :forbidden
-          end
+          blocker = W4EmployeeSigning.signing_blocker(@employee_link)
+          raise blocker if blocker
         end
 
         def own_signatures
@@ -161,6 +153,9 @@ module Api
         end
 
         def w4_error(error)
+          # Keep the unavailable refusal identical to the endpoint isolation contract.
+          return render(json: { code: error.code }, status: error.status) if error.code == "w4_signing_unavailable"
+
           render json: { code: error.code, error: error.message }, status: error.status
         end
 

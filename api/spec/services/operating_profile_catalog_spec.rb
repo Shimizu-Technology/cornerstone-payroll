@@ -58,7 +58,6 @@ RSpec.describe OperatingProfileCatalog do
         employee_portal.features.documents
         employee_portal.features.pto
         employee_portal.features.bank_requests
-        employee_portal.features.w4_requests
         subdomain_enabled
         time_module_enabled
       ]

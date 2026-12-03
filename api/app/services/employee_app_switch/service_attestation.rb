@@ -26,7 +26,7 @@ module EmployeeAppSwitch
     Observation = Data.define(
       :revision, :process_role, :rls_guard_mode, :rls_runtime_role_verified, :rls_kill_switch_bypass, :require_mfa,
       :mfa_evidence_recorded, :authorized_parties_valid, :dependencies_healthy, :service_checks_passed,
-      :failed_checks, :issued_at
+      :failed_checks, :issued_at, :w4_drt_answer_recorded
     ) do
       def rls_guard_raise?
         rls_guard_mode == "raise" && rls_runtime_role_verified == true && rls_kill_switch_bypass == false
@@ -85,6 +85,7 @@ module EmployeeAppSwitch
         rls_kill_switch_bypass: bypass,
         require_mfa: MfaPolicy.enabled?(env: env),
         mfa_evidence_recorded: RolloutEnvironment.mfa_evidence_recorded?(env),
+        w4_drt_answer_recorded: W4GoLiveGates.drt_answer_recorded?(env: env),
         authorized_parties_valid: RolloutEnvironment.clerk_authorized_parties_valid?(env),
         dependencies_healthy: dependencies_healthy == true,
         service_checks_passed: service_checks.all?(&:passed),
@@ -146,7 +147,8 @@ module EmployeeAppSwitch
         require_mfa: data["require_mfa"] == true, mfa_evidence_recorded: data["mfa_evidence_recorded"] == true,
         authorized_parties_valid: data["authorized_parties_valid"] == true,
         dependencies_healthy: data["dependencies_healthy"] == true, service_checks_passed: data["service_checks_passed"] == true,
-        failed_checks: Array(data["failed_checks"]).map(&:to_s).first(10), issued_at: issued_at
+        failed_checks: Array(data["failed_checks"]).map(&:to_s).first(10), issued_at: issued_at,
+        w4_drt_answer_recorded: data["w4_drt_answer_recorded"] == true
       )
     end
 
