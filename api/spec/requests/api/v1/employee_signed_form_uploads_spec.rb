@@ -2,7 +2,7 @@
 
 require "rails_helper"
 require "tempfile"
-require Rails.root.join("db/migrate/20261202160200_add_linked_to_legacy_source_to_employee_signed_form_uploads")
+require Rails.root.join("db/migrate/20261203220300_require_legacy_flag_for_new_w4_uploads")
 
 RSpec.describe "Employee signed form uploads API", type: :request do
   include ActiveSupport::Testing::TimeHelpers
@@ -227,17 +227,16 @@ RSpec.describe "Employee signed form uploads API", type: :request do
       expect(response.parsed_body.fetch("data").map { |row| row["linked_to_legacy_source"] }).to match_array([ true, false ])
     end
 
-    it "reports true for a scan of a legacy-sourced W-4 saved before the flag existed, and false for a paper one" do
+    it "reports true for an unclassified legacy-sourced W-4 scan, and false for a paper one" do
       legacy = employee.employee_w4_elections.create!(
         company: company, effective_on: Date.new(2025, 2, 1), filing_status: "single", w4_form_version: 2025,
         w4_signed_on: Date.new(2025, 1, 20), source: "client_approved", reason: "Approved client change", created_by: org_admin
       )
       paper = paper_election
-      migration = AddLinkedToLegacySourceToEmployeeSignedFormUploads.new
+      migration = RequireLegacyFlagForNewW4Uploads.new
 
       ids = ApplicationRecord.with_connection do
         migration.down
-        EmployeeSignedFormUpload.reset_column_information
         rows = [ legacy, paper ].map.with_index do |election, index|
           {
             company_id: company.id, employee_id: employee.id, uploaded_by_id: org_admin.id,
@@ -251,7 +250,6 @@ RSpec.describe "Employee signed form uploads API", type: :request do
         EmployeeSignedFormUpload.insert_all!(rows, returning: %w[id]).rows.flatten
       ensure
         migration.up
-        EmployeeSignedFormUpload.reset_column_information
       end
 
       get "/api/v1/admin/employees/#{employee.id}/signed_form_uploads", params: { form_kind: "w4" }, headers: auth_headers(accountant)

@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require "rails_helper"
+require Rails.root.join("db/migrate/20261203220200_validate_check_reconciliation_event_inserts")
 
 RSpec.describe "Check-number worksheet", type: :request do
   let(:company) { create(:company, next_check_number: 3002) }
@@ -377,9 +378,13 @@ RSpec.describe "Check-number worksheet", type: :request do
       when "paid"
         non_employee_check.update!(paid_at: Time.current, paid_by: admin_user)
       when "cleared", "replacement_required"
+        # Legacy records can carry reconciliation evidence without payment confirmation.
+        migration = ValidateCheckReconciliationEventInserts.new
+        migration.down
         non_employee_check.check_reconciliation_events.create!(company: company, pay_period: pay_period,
           recorded_by: admin_user, event_type: state, check_number: non_employee_check.check_number,
-          amount: non_employee_check.amount, effective_on: Date.current, idempotency_key: SecureRandom.uuid)
+          amount: non_employee_check.amount, effective_on: PayrollBusinessClock.today, idempotency_key: SecureRandom.uuid)
+        migration.up
       when "voided"
         non_employee_check.void!(reason: "Synthetic voided stock")
       when "electronic"

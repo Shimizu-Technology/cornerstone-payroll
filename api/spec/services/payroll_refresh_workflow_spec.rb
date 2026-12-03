@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require "rails_helper"
+require Rails.root.join("db/migrate/20261203220200_validate_check_reconciliation_event_inserts")
 
 RSpec.describe "Unpaid payroll revisions and named repayments" do
   let(:company) { create(:company, auto_create_fit_check: true) }
@@ -275,9 +276,13 @@ RSpec.describe "Unpaid payroll revisions and named repayments" do
 
   it "blocks cleared checks even if no delivery event has been recorded" do
     commit_original
+    # Simulate legacy evidence written before the insert guard was added.
+    migration = ValidateCheckReconciliationEventInserts.new
+    migration.down
     item.check_reconciliation_events.create!(company: company, pay_period: period, recorded_by: actor, event_type: "cleared",
       check_number: item.check_number, effective_on: period.pay_date, amount: item.net_pay,
       evidence_type: "bank_statement", evidence_reference: "Retained bank evidence", idempotency_key: SecureRandom.uuid)
+    migration.up
     expect { PayPeriodCorrectionService.void!(authorization: AdminOverrideService.const_get(:ROLLBACK_AUTHORIZATION), pay_period: period, actor: actor, reason: "Unsafe reversal rejected") }
       .to raise_error(PayPeriodCorrectionService::InvalidStateError, /clearing evidence/)
     expect(period.reload).not_to be_voided

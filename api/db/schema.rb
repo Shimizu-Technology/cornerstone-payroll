@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_12_03_220100) do
+ActiveRecord::Schema[8.1].define(version: 2026_12_03_220300) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "btree_gist"
   enable_extension "pg_catalog.plpgsql"
@@ -1952,6 +1952,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_03_220100) do
     t.check_constraint "sha256::text ~ '^[0-9a-f]{64}$'::text", name: "signed_form_uploads_sha256_check"
     t.check_constraint "storage_key::text !~ '://'::text", name: "signed_form_uploads_storage_key_not_url_check"
   end
+  add_check_constraint "employee_signed_form_uploads", "form_kind::text <> 'w4'::text OR linked_to_legacy_source IS NOT NULL", name: "signed_form_uploads_w4_legacy_flag_check", validate: false
 
   create_table "employee_status_events", force: :cascade do |t|
     t.bigint "actor_id"
