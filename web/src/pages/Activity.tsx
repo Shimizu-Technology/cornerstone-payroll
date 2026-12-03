@@ -218,6 +218,13 @@ export function Activity() {
   const tone = readiness ? verdictTone(readiness.status) : null;
   const jobs = data?.work_in_progress.background_jobs ?? null;
   const wipCounts = data?.work_in_progress.counts;
+  const payRunActivity = readiness?.pay_run_activity ?? null;
+  const extraDormantPayRuns = useMemo(() => {
+    const dormant = data?.work_in_progress.dormant_pay_runs ?? [];
+    if (dormant.length === 0) return [];
+    const shownIds = new Set((data?.work_in_progress.pay_runs ?? []).map((run) => run.id));
+    return dormant.filter((run) => !shownIds.has(run.id));
+  }, [data]);
   const totalJobsInFlight = jobs?.available ? jobs.running_count + jobs.queued_count + jobs.blocked_count : 0;
   const isPlatformScope = data?.meta.scope === 'platform' && readiness !== null;
   const lastCheckedClock = data ? formatCheckedClock(readiness?.checked_at ?? data.meta.generated_at) : null;
@@ -384,6 +391,19 @@ export function Activity() {
                             </span>
                           ))}
                         </div>
+                      )}
+
+                      {payRunActivity && payRunActivity.dormant_count > 0 && (readiness.blocking_reasons.length > 0 || readiness.advisory_reasons.length > 0) && (
+                        <p className="mt-2.5 text-xs text-neutral-700 dark:text-neutral-300">
+                          Ignored as dormant: {payRunActivity.dormant_count} open{' '}
+                          {payRunActivity.dormant_count === 1 ? 'run' : 'runs'}
+                          {payRunActivity.dormant_company_count > 0
+                            ? ` across ${payRunActivity.dormant_company_count} ${payRunActivity.dormant_company_count === 1 ? 'company' : 'companies'}`
+                            : ''}
+                          {payRunActivity.newest_dormant_activity_at
+                            ? ` (newest touched ${formatRelativeAge(payRunActivity.newest_dormant_activity_at)})`
+                            : ''}.
+                        </p>
                       )}
                     </div>
 
@@ -728,9 +748,13 @@ export function Activity() {
                             <span className={cn('inline-flex rounded-full px-2 py-0.5 text-xs font-semibold capitalize', payRunStatusBadge(run.status))}>
                               {run.status}
                             </span>
-                            {run.blocks_deploy && (
+                            {run.blocks_deploy ? (
                               <span className="rounded-full bg-danger-50 px-2 py-0.5 text-[11px] font-semibold text-danger-800">
                                 In progress
+                              </span>
+                            ) : (
+                              <span className="rounded-full bg-neutral-100 px-2 py-0.5 text-[11px] font-medium text-neutral-600 dark:bg-neutral-800 dark:text-neutral-300">
+                                Dormant
                               </span>
                             )}
                           </div>
@@ -751,6 +775,48 @@ export function Activity() {
                       </li>
                     ))}
                   </ul>
+                )}
+
+                {extraDormantPayRuns.length > 0 && (
+                  <div className="mt-5 border-t border-neutral-200 pt-4 dark:border-neutral-800">
+                    <div className="flex items-center justify-between gap-2">
+                      <h3 className="text-xs font-semibold uppercase tracking-wide text-neutral-500 dark:text-neutral-400">
+                        Dormant open runs (ignored for deploy)
+                      </h3>
+                      <span className="text-xs font-medium tabular-nums text-neutral-500 dark:text-neutral-400">
+                        {wipCounts?.dormant_pay_runs ?? extraDormantPayRuns.length}
+                      </span>
+                    </div>
+                    <ul className="mt-2.5 divide-y divide-neutral-100 dark:divide-neutral-800">
+                      {extraDormantPayRuns.map((run) => (
+                        <li key={run.id} className="flex items-center justify-between gap-2 py-2 first:pt-0 last:pb-0">
+                          <div className="min-w-0">
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <Link
+                                to={`/companies/${run.company_id}/pay-runs/${run.id}`}
+                                className="truncate text-sm font-semibold text-primary-700 hover:underline dark:text-primary-400"
+                              >
+                                {run.company_name}
+                              </Link>
+                              <span className={cn('inline-flex rounded-full px-2 py-0.5 text-[11px] font-semibold capitalize', payRunStatusBadge(run.status))}>
+                                {run.status}
+                              </span>
+                            </div>
+                            <p className="text-xs text-neutral-500 dark:text-neutral-400">
+                              {run.period_label}
+                              {run.last_touched_at ? ` · Updated ${formatRelativeAge(run.last_touched_at)}` : ''}
+                            </p>
+                          </div>
+                          <Link
+                            to={`/companies/${run.company_id}/pay-runs/${run.id}`}
+                            className="inline-flex min-h-8 shrink-0 items-center justify-center rounded-lg border border-neutral-200 bg-white px-2.5 text-xs font-semibold text-neutral-700 hover:bg-neutral-50 dark:border-neutral-700 dark:bg-neutral-800 dark:text-neutral-200"
+                          >
+                            Open run
+                          </Link>
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
                 )}
               </section>
 

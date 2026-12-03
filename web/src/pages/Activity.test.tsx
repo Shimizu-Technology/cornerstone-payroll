@@ -494,6 +494,62 @@ describe('Activity page', () => {
     expect(screen.queryByText(/Looks quiet/)).toBeNull();
   });
 
+  it('surfaces dormant run summary even when blocking reasons exist and lists extra dormant runs for cleanup', async () => {
+    const base = buildSampleResponse();
+    mocks.overview.mockResolvedValue({
+      ...base,
+      deploy_readiness: {
+        ...base.deploy_readiness!,
+        pay_run_activity: {
+          active_window_minutes: 120,
+          draft_window_minutes: 30,
+          blocking_count: 1,
+          blocking_company_count: 1,
+          newest_blocking_activity_at: '2026-11-30T12:22:00Z',
+          dormant_count: 2,
+          dormant_company_count: 2,
+          newest_dormant_activity_at: '2026-11-20T12:00:00Z',
+        },
+      },
+      work_in_progress: {
+        ...base.work_in_progress,
+        dormant_pay_runs: [
+          {
+            id: 901,
+            company_id: 22,
+            company_name: 'Harbor Grill',
+            period_label: 'Sep 1 – Sep 14, 2026',
+            short_period_label: 'Sep 1–14',
+            pay_date: '2026-09-18',
+            status: 'calculated',
+            cycle: 'regular',
+            run_purpose: 'regular',
+            last_touched_at: '2026-09-15T12:00:00Z',
+            last_touched_by: null,
+            recently_touched: false,
+            blocks_deploy: false,
+          },
+        ],
+        counts: {
+          ...base.work_in_progress.counts,
+          dormant_pay_runs: 2,
+        },
+      },
+    });
+
+    render(
+      <MemoryRouter>
+        <Activity />
+      </MemoryRouter>
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText(/Ignored as dormant: 2 open runs across 2 companies/)).toBeTruthy();
+    });
+    expect(screen.getByText('Dormant open runs (ignored for deploy)')).toBeTruthy();
+    expect(screen.getByText('Harbor Grill')).toBeTruthy();
+  });
+
   it('shows an error alert when the initial overview request fails', async () => {
     mocks.overview.mockRejectedValue(new Error('Admin access required'));
 

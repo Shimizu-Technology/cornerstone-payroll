@@ -18,8 +18,10 @@ module ActivityOverview
     ANALYTICS_CACHE_TTL = 10.minutes
     ONLINE_USERS_DISPLAY_LIMIT = 100
     OPEN_PAY_RUNS_DISPLAY_LIMIT = 50
+    DORMANT_PAY_RUNS_DISPLAY_LIMIT = 20
     BLOCKING_PAY_RUNS_DISPLAY_LIMIT = 15
     ACTIVE_PAY_RUN_STATUSES = %w[draft calculated approved].freeze
+    LAST_TOUCHED_PAY_RUN_SQL = "GREATEST(updated_at, COALESCE(calculated_at, updated_at), COALESCE(approved_at, updated_at))"
     PENDING_SUBMISSION_STATUSES = %w[submitted received in_review changes_requested].freeze
     PENDING_INTAKE_STATUSES = %w[draft previewed reviewed].freeze
     ACTIVE_AIRE_OP_STATUSES = %w[queued pending running processing].freeze
@@ -49,12 +51,14 @@ module ActivityOverview
         online_now: build_online_now(data[:active_users_60m], data[:active_user_counts]),
         work_in_progress: {
           pay_runs: data[:open_pay_runs],
+          dormant_pay_runs: data[:dormant_pay_runs],
           pending_reviews: data[:pending_reviews].map { |item| item.except(:updated_at_time) },
           background_jobs: @platform_scope ? data[:background_jobs] : nil,
           mid_flight_tasks: data[:mid_flight_tasks],
           counts: {
             open_pay_runs: data[:open_pay_runs_count],
             in_flight_pay_runs: data[:blocking_pay_runs_count],
+            dormant_pay_runs: data[:dormant_pay_runs_count],
             pending_reviews: data[:pending_reviews_count],
             active_check_prints: data[:active_check_prints_count],
             mid_flight_tasks: data[:mid_flight_tasks_count]
@@ -96,12 +100,83 @@ module ActivityOverview
         .where("correction_status IS NULL OR correction_status <> ?", "voided")
     end
 
+    def active_check_print_pay_period_ids
+      @active_check_print_pay_period_ids ||= if live_company_ids.empty?
+        []
+      else
+        CheckPrintGeneration.active.where(company_id: live_company_ids).distinct.pluck(:pay_period_id).compact
+      end
+    end
+
+    def blocking_pay_runs_sql
+      pay_run_cutoff = @now - DeployReadinessEvaluator::RECENT_PAY_RUN_WINDOW
+      draft_cutoff = @now - DeployReadinessEvaluator::RECENT_DRAFT_WINDOW
+      active_print_ids = active_check_print_pay_period_ids
+
+      clauses = [
+        "(status IN ('calculated', 'approved') AND #{LAST_TOUCHED_PAY_RUN_SQL} >= :pay_run_cutoff)",
+        "(status = 'draft' AND #{LAST_TOUCHED_PAY_RUN_SQL} >= :draft_cutoff)"
+      ]
+      binds = { pay_run_cutoff: pay_run_cutoff, draft_cutoff: draft_cutoff }
+
+      if active_print_ids.any?
+        clauses << "(id IN (:active_print_ids))"
+        binds[:active_print_ids] = active_print_ids
+      end
+
+      PayPeriod.sanitize_sql_array([ clauses.join(" OR "), binds ])
+    end
+
     def blocking_pay_runs_scope
-      draft_recent_cutoff = @now - DeployReadinessEvaluator::RECENT_DRAFT_WINDOW
-      open_pay_runs_scope.where(
-        "status IN ('calculated', 'approved') OR (status = 'draft' AND (updated_at >= :cutoff OR calculated_at >= :cutoff OR approved_at >= :cutoff))",
-        cutoff: draft_recent_cutoff
+      open_pay_runs_scope.where(Arel.sql(blocking_pay_runs_sql))
+    end
+
+    def dormant_pay_runs_scope
+      open_pay_runs_scope.where(Arel.sql("NOT COALESCE((#{blocking_pay_runs_sql}), FALSE)"))
+    end
+
+    def load_pay_run_metrics
+      if live_company_ids.empty?
+        return {
+          open_count: 0,
+          blocking_count: 0,
+          blocking_company_count: 0,
+          newest_blocking_activity_at: nil,
+          dormant_count: 0,
+          dormant_company_count: 0,
+          newest_dormant_activity_at: nil
+        }
+      end
+
+      blocking_sql = blocking_pay_runs_sql
+      row = open_pay_runs_scope.pick(
+        Arel.sql("COUNT(*)"),
+        Arel.sql("COUNT(*) FILTER (WHERE COALESCE((#{blocking_sql}), FALSE))"),
+        Arel.sql("COUNT(DISTINCT company_id) FILTER (WHERE COALESCE((#{blocking_sql}), FALSE))"),
+        Arel.sql("MAX(#{LAST_TOUCHED_PAY_RUN_SQL}) FILTER (WHERE COALESCE((#{blocking_sql}), FALSE))"),
+        Arel.sql("COUNT(*) FILTER (WHERE NOT COALESCE((#{blocking_sql}), FALSE))"),
+        Arel.sql("COUNT(DISTINCT company_id) FILTER (WHERE NOT COALESCE((#{blocking_sql}), FALSE))"),
+        Arel.sql("MAX(#{LAST_TOUCHED_PAY_RUN_SQL}) FILTER (WHERE NOT COALESCE((#{blocking_sql}), FALSE))")
       )
+
+      open_count, blocking_count, blocking_company_count, newest_blocking, dormant_count, dormant_company_count, newest_dormant = row
+
+      {
+        open_count: open_count.to_i,
+        blocking_count: blocking_count.to_i,
+        blocking_company_count: blocking_company_count.to_i,
+        newest_blocking_activity_at: parse_db_timestamp(newest_blocking),
+        dormant_count: dormant_count.to_i,
+        dormant_company_count: dormant_company_count.to_i,
+        newest_dormant_activity_at: parse_db_timestamp(newest_dormant)
+      }
+    end
+
+    def parse_db_timestamp(value)
+      return nil if value.blank?
+      return value if value.is_a?(Time) || value.is_a?(ActiveSupport::TimeWithZone)
+
+      PayPeriod.type_for_attribute("updated_at").deserialize(value)
     end
 
     def collect_operational_snapshot(include_display_lists:)
@@ -109,9 +184,9 @@ module ActivityOverview
       active_users_60m = include_display_lists ? load_active_users(60.minutes) : []
       last_other_activity_at = @platform_scope ? find_last_other_activity_at : nil
 
-      open_pay_runs_count = live_company_ids.empty? ? 0 : open_pay_runs_scope.count
-      blocking_pay_runs_count = live_company_ids.empty? ? 0 : blocking_pay_runs_scope.count
+      pay_run_metrics = load_pay_run_metrics
       open_pay_runs = include_display_lists ? load_open_pay_runs : []
+      dormant_pay_runs = include_display_lists ? load_dormant_pay_runs : []
       blocking_pay_run_examples = @platform_scope ? load_blocking_pay_run_examples : []
 
       pending_reviews_data = load_pending_reviews(include_items: include_display_lists)
@@ -124,9 +199,15 @@ module ActivityOverview
         active_users_60m: active_users_60m,
         last_other_activity_at: last_other_activity_at,
         open_pay_runs: open_pay_runs,
-        open_pay_runs_count: open_pay_runs_count,
+        open_pay_runs_count: pay_run_metrics[:open_count],
+        dormant_pay_runs: dormant_pay_runs,
         blocking_pay_runs: blocking_pay_run_examples,
-        blocking_pay_runs_count: blocking_pay_runs_count,
+        blocking_pay_runs_count: pay_run_metrics[:blocking_count],
+        blocking_pay_run_companies_count: pay_run_metrics[:blocking_company_count],
+        newest_in_flight_activity_at: pay_run_metrics[:newest_blocking_activity_at],
+        dormant_pay_runs_count: pay_run_metrics[:dormant_count],
+        dormant_pay_run_companies_count: pay_run_metrics[:dormant_company_count],
+        newest_dormant_activity_at: pay_run_metrics[:newest_dormant_activity_at],
         pending_reviews: pending_reviews_data[:items],
         pending_reviews_count: pending_reviews_data[:total_count],
         recent_pending_submissions_count: pending_reviews_data[:recent_submissions_count],
@@ -159,6 +240,9 @@ module ActivityOverview
         other_active_users_15m: active_15m_count,
         open_pay_runs: data[:open_pay_runs_count],
         in_flight_pay_runs: data[:blocking_pay_runs_count],
+        in_flight_pay_run_companies: data[:blocking_pay_run_companies_count],
+        dormant_pay_runs: data[:dormant_pay_runs_count],
+        dormant_pay_run_companies: data[:dormant_pay_run_companies_count],
         running_jobs: jobs[:running_count],
         queued_jobs: jobs[:queued_count],
         blocked_jobs: jobs[:blocked_count],
@@ -176,6 +260,11 @@ module ActivityOverview
         only_current_user_active: only_current_user_active,
         in_flight_pay_runs: data[:blocking_pay_runs],
         in_flight_pay_runs_count: data[:blocking_pay_runs_count],
+        in_flight_pay_run_companies_count: data[:blocking_pay_run_companies_count],
+        newest_in_flight_activity_at: data[:newest_in_flight_activity_at],
+        dormant_pay_runs_count: data[:dormant_pay_runs_count],
+        dormant_pay_run_companies_count: data[:dormant_pay_run_companies_count],
+        newest_dormant_activity_at: data[:newest_dormant_activity_at],
         queue_available: jobs[:available],
         running_jobs_count: jobs[:running_count],
         queued_jobs_count: jobs[:queued_count],
@@ -298,10 +387,27 @@ module ActivityOverview
     def load_open_pay_runs
       return [] if live_company_ids.empty?
 
+      blocking_sql = blocking_pay_runs_sql
       periods = open_pay_runs_scope
         .includes(:company, :created_by)
-        .order(Arel.sql("CASE WHEN status IN ('calculated', 'approved') THEN 0 ELSE 1 END ASC"), updated_at: :desc)
+        .order(
+          Arel.sql("CASE WHEN COALESCE((#{blocking_sql}), FALSE) THEN 0 ELSE 1 END ASC"),
+          Arel.sql("CASE WHEN status IN ('calculated', 'approved') THEN 0 ELSE 1 END ASC"),
+          updated_at: :desc
+        )
         .limit(OPEN_PAY_RUNS_DISPLAY_LIMIT)
+        .to_a
+
+      serialize_pay_periods(periods)
+    end
+
+    def load_dormant_pay_runs
+      return [] if live_company_ids.empty?
+
+      periods = dormant_pay_runs_scope
+        .includes(:company, :created_by)
+        .order(Arel.sql("CASE WHEN status IN ('calculated', 'approved') THEN 0 ELSE 1 END ASC"), updated_at: :desc)
+        .limit(DORMANT_PAY_RUNS_DISPLAY_LIMIT)
         .to_a
 
       serialize_pay_periods(periods)
@@ -325,7 +431,9 @@ module ActivityOverview
       actor_ids = periods.flat_map { |p| [ p.approved_by_id, p.calculated_by_id, p.created_by_id ] }.compact.uniq
       actors_by_id = actor_ids.any? ? User.where(id: actor_ids).pluck(:id, :name).to_h : {}
 
+      pay_run_recent_cutoff = @now - DeployReadinessEvaluator::RECENT_PAY_RUN_WINDOW
       draft_recent_cutoff = @now - DeployReadinessEvaluator::RECENT_DRAFT_WINDOW
+      active_print_ids = active_check_print_pay_period_ids.to_set
 
       periods.map do |period|
         last_touched_at = [ period.updated_at, period.approved_at, period.calculated_at ].compact.max
@@ -335,8 +443,10 @@ module ActivityOverview
         else period.created_by_id
         end
         last_touched_by = actors_by_id[actor_id]
-        recently_touched = last_touched_at.present? && last_touched_at >= draft_recent_cutoff
-        blocks_deploy = period.status.in?(%w[calculated approved]) || (period.status == "draft" && recently_touched)
+        recent_cutoff = period.status == "draft" ? draft_recent_cutoff : pay_run_recent_cutoff
+        recently_touched = last_touched_at.present? && last_touched_at >= recent_cutoff
+        active_check_print = active_print_ids.include?(period.id)
+        blocks_deploy = recently_touched || active_check_print
 
         {
           id: period.id,
@@ -351,6 +461,7 @@ module ActivityOverview
           last_touched_at: last_touched_at&.iso8601,
           last_touched_by: last_touched_by,
           recently_touched: recently_touched,
+          active_check_print: active_check_print,
           blocks_deploy: blocks_deploy
         }
       end

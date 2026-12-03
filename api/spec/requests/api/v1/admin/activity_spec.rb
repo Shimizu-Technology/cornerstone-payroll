@@ -307,13 +307,13 @@ RSpec.describe "Admin activity overview and deploy readiness", type: :request do
       end
     end
 
-    it "detects an older approved uncommitted pay run even behind more than 50 newer drafts" do
+    it "detects an active approved uncommitted pay run even behind more than 50 newer drafts" do
       travel_to Time.zone.parse("2026-11-30 22:30:00 +1000") do
         now = Time.current
         super_admin.update_columns(last_active_at: now - 5.seconds, last_active_area: "admin_activity")
         accountant.update_columns(last_active_at: now - 2.hours, last_active_area: "dashboard")
 
-        # One older approved run that would fall behind a 50-row updated_at cap.
+        # One active approved run (within 2h window) that would fall behind a 50-row updated_at cap.
         create(
           :pay_period,
           company: company,
@@ -321,11 +321,11 @@ RSpec.describe "Admin activity overview and deploy readiness", type: :request do
           end_date: Date.new(2026, 10, 14),
           pay_date: Date.new(2026, 10, 18),
           status: "approved",
-          approved_at: now - 5.days,
-          updated_at: now - 5.days
+          approved_at: now - 45.minutes,
+          updated_at: now - 45.minutes
         )
 
-        # 55 newer non-blocking drafts (updated 2 hours ago, outside 30m draft window).
+        # 55 newer non-blocking drafts (updated 40 minutes ago, outside 30m draft window).
         55.times do |i|
           start_d = Date.new(2025, 1, 1) + (i * 14).days
           create(
@@ -335,7 +335,7 @@ RSpec.describe "Admin activity overview and deploy readiness", type: :request do
             end_date: start_d + 13.days,
             pay_date: start_d + 18.days,
             status: "draft",
-            updated_at: now - 2.hours
+            updated_at: now - 40.minutes
           )
         end
 
@@ -345,7 +345,324 @@ RSpec.describe "Admin activity overview and deploy readiness", type: :request do
         expect(json["safe_to_deploy"]).to be(false)
         expect(json["counts"]["open_pay_runs"]).to eq(56)
         expect(json["counts"]["in_flight_pay_runs"]).to eq(1)
+        expect(json["counts"]["in_flight_pay_run_companies"]).to eq(1)
+        expect(json["counts"]["dormant_pay_runs"]).to eq(55)
         expect(json["blocking_reasons"]).to include("Acme Bakery Oct 1–14 is approved (not committed)")
+      end
+    end
+
+    it "returns safe when only dormant calculated or approved pay runs exist" do
+      travel_to Time.zone.parse("2026-11-30 22:30:00 +1000") do
+        now = Time.current
+        super_admin.update_columns(last_active_at: now - 5.seconds, last_active_area: "admin_activity")
+        accountant.update_columns(last_active_at: now - 3.hours, last_active_area: "dashboard")
+
+        dormant_calculated = create(
+          :pay_period,
+          company: company,
+          start_date: Date.new(2026, 9, 1),
+          end_date: Date.new(2026, 9, 14),
+          pay_date: Date.new(2026, 9, 18),
+          status: "calculated",
+          calculated_at: nil,
+          approved_at: nil,
+          updated_at: now - 14.days
+        )
+        dormant_approved = create(
+          :pay_period,
+          company: company,
+          start_date: Date.new(2026, 10, 1),
+          end_date: Date.new(2026, 10, 14),
+          pay_date: Date.new(2026, 10, 18),
+          status: "approved",
+          approved_at: now - 3.hours,
+          updated_at: now - 3.hours
+        )
+
+        get "/api/v1/admin/activity/deploy_readiness"
+        expect(response).to have_http_status(:ok)
+        expect(json["status"]).to eq("safe")
+        expect(json["safe_to_deploy"]).to be(true)
+        expect(json["headline"]).to eq("Looks quiet")
+        expect(json["blocking_reasons"]).to be_empty
+        expect(json["counts"]).to include(
+          "open_pay_runs" => 2,
+          "in_flight_pay_runs" => 0,
+          "in_flight_pay_run_companies" => 0,
+          "dormant_pay_runs" => 2,
+          "dormant_pay_run_companies" => 1
+        )
+        expect(json["pay_run_activity"]).to include(
+          "active_window_minutes" => 120,
+          "blocking_count" => 0,
+          "blocking_company_count" => 0,
+          "newest_blocking_activity_at" => nil,
+          "dormant_count" => 2,
+          "dormant_company_count" => 1
+        )
+        expect(json["quiet_signals"]).to include(a_string_including("2 dormant open runs across 1 company ignored"))
+
+        get "/api/v1/admin/activity"
+        expect(response).to have_http_status(:ok)
+        runs_by_id = json["work_in_progress"]["pay_runs"].index_by { |r| r["id"] }
+        expect(runs_by_id[dormant_calculated.id]["blocks_deploy"]).to be(false)
+        expect(runs_by_id[dormant_approved.id]["blocks_deploy"]).to be(false)
+      end
+    end
+
+    it "blocks deploys when a calculated pay run was touched 5 minutes ago" do
+      travel_to Time.zone.parse("2026-11-30 22:30:00 +1000") do
+        now = Time.current
+        super_admin.update_columns(last_active_at: now - 5.seconds, last_active_area: "admin_activity")
+        accountant.update_columns(last_active_at: now - 3.hours, last_active_area: "dashboard")
+
+        create(
+          :pay_period,
+          company: company,
+          start_date: Date.new(2026, 11, 16),
+          end_date: Date.new(2026, 11, 29),
+          pay_date: Date.new(2026, 12, 4),
+          status: "calculated",
+          calculated_at: now - 5.minutes,
+          updated_at: now - 5.minutes
+        )
+
+        get "/api/v1/admin/activity/deploy_readiness"
+        expect(response).to have_http_status(:ok)
+        expect(json["status"]).to eq("not_safe")
+        expect(json["safe_to_deploy"]).to be(false)
+        expect(json["counts"]).to include("in_flight_pay_runs" => 1, "in_flight_pay_run_companies" => 1, "dormant_pay_runs" => 0)
+        expect(json["pay_run_activity"]["newest_blocking_activity_at"]).to be_present
+        expect(json["blocking_reasons"]).to include("Acme Bakery Nov 16–29 is calculated (not committed)")
+      end
+    end
+
+    it "ignores practice workspaces, demo companies, and inactive companies even with recently touched runs" do
+      travel_to Time.zone.parse("2026-11-30 22:30:00 +1000") do
+        now = Time.current
+        super_admin.update_columns(last_active_at: now - 5.seconds, last_active_area: "admin_activity")
+        accountant.update_columns(last_active_at: now - 3.hours, last_active_area: "dashboard")
+
+        demo_company = create_demo_company(organization: organization, name: "Demo Bistro")
+        practice_company = create(
+          :company,
+          organization: organization,
+          name: "Acme Bakery — Practice",
+          payroll_environment: "migration_rehearsal",
+          test_workspace_purpose: "sandbox",
+          migration_source_company: company,
+          migration_rehearsal_status: "ready"
+        )
+        inactive_company = create(:company, organization: organization, name: "Closed Cafe", active: false)
+
+        [ demo_company, practice_company, inactive_company ].each do |ignored_company|
+          create(
+            :pay_period,
+            company: ignored_company,
+            start_date: Date.new(2026, 11, 16),
+            end_date: Date.new(2026, 11, 29),
+            pay_date: Date.new(2026, 12, 4),
+            status: "calculated",
+            calculated_at: now - 5.minutes,
+            updated_at: now - 5.minutes
+          )
+        end
+
+        get "/api/v1/admin/activity/deploy_readiness"
+        expect(response).to have_http_status(:ok)
+        expect(json["status"]).to eq("safe")
+        expect(json["safe_to_deploy"]).to be(true)
+        expect(json["headline"]).to eq("Looks quiet")
+        expect(json["counts"]).to include(
+          "open_pay_runs" => 0,
+          "in_flight_pay_runs" => 0,
+          "dormant_pay_runs" => 0
+        )
+      end
+    end
+
+    it "forces not_safe when a Solid Queue job is running even if open pay runs are dormant" do
+      travel_to Time.zone.parse("2026-11-30 22:30:00 +1000") do
+        now = Time.current
+        super_admin.update_columns(last_active_at: now - 5.seconds, last_active_area: "admin_activity")
+        accountant.update_columns(last_active_at: now - 3.hours, last_active_area: "dashboard")
+
+        create(
+          :pay_period,
+          company: company,
+          start_date: Date.new(2026, 9, 1),
+          end_date: Date.new(2026, 9, 14),
+          pay_date: Date.new(2026, 9, 18),
+          status: "calculated",
+          calculated_at: now - 10.days,
+          updated_at: now - 10.days
+        )
+
+        worker = create_worker_process(now: now)
+        sq_job = SolidQueue::Job.create!(
+          queue_name: "default",
+          class_name: "CheckPrintGenerationJob",
+          arguments: "{}",
+          priority: 0
+        )
+        SolidQueue::ReadyExecution.where(job_id: sq_job.id).delete_all
+        SolidQueue::ClaimedExecution.create!(job: sq_job, process: worker)
+
+        get "/api/v1/admin/activity/deploy_readiness"
+        expect(response).to have_http_status(:ok)
+        expect(json["status"]).to eq("not_safe")
+        expect(json["safe_to_deploy"]).to be(false)
+        expect(json["counts"]).to include("in_flight_pay_runs" => 0, "dormant_pay_runs" => 1, "running_jobs" => 1)
+        expect(json["blocking_reasons"]).to eq([ "1 background job running" ])
+      end
+    end
+
+    it "enforces exact 30m draft and 120m calculated/approved cutoffs including newer approved_at than updated_at" do
+      travel_to Time.zone.parse("2026-11-30 22:30:00 +1000") do
+        now = Time.current
+        super_admin.update_columns(last_active_at: now - 5.seconds, last_active_area: "admin_activity")
+        accountant.update_columns(last_active_at: now - 3.hours, last_active_area: "dashboard")
+
+        active_draft = create(
+          :pay_period,
+          company: company,
+          start_date: Date.new(2026, 11, 1),
+          end_date: Date.new(2026, 11, 14),
+          pay_date: Date.new(2026, 11, 18),
+          status: "draft",
+          updated_at: now - 29.minutes
+        )
+        dormant_draft = create(
+          :pay_period,
+          company: company,
+          start_date: Date.new(2026, 10, 15),
+          end_date: Date.new(2026, 10, 28),
+          pay_date: Date.new(2026, 11, 1),
+          status: "draft",
+          updated_at: now - 31.minutes
+        )
+        active_calculated = create(
+          :pay_period,
+          company: company,
+          start_date: Date.new(2026, 10, 1),
+          end_date: Date.new(2026, 10, 14),
+          pay_date: Date.new(2026, 10, 18),
+          status: "calculated",
+          calculated_at: now - 119.minutes,
+          updated_at: now - 119.minutes
+        )
+        dormant_calculated = create(
+          :pay_period,
+          company: company,
+          start_date: Date.new(2026, 9, 15),
+          end_date: Date.new(2026, 9, 28),
+          pay_date: Date.new(2026, 10, 2),
+          status: "calculated",
+          calculated_at: now - 121.minutes,
+          updated_at: now - 121.minutes
+        )
+        approved_newer_than_updated = create(
+          :pay_period,
+          company: company,
+          start_date: Date.new(2026, 9, 1),
+          end_date: Date.new(2026, 9, 14),
+          pay_date: Date.new(2026, 9, 18),
+          status: "approved",
+          approved_at: now - 25.minutes,
+          updated_at: now - 3.hours
+        )
+
+        get "/api/v1/admin/activity"
+        expect(response).to have_http_status(:ok)
+
+        readiness = json["deploy_readiness"]
+        expect(readiness["status"]).to eq("not_safe")
+        expect(readiness["counts"]).to include(
+          "open_pay_runs" => 5,
+          "in_flight_pay_runs" => 3,
+          "dormant_pay_runs" => 2
+        )
+        expect(Time.iso8601(readiness["pay_run_activity"]["newest_blocking_activity_at"])).to be_within(1.second).of(now - 25.minutes)
+        expect(Time.iso8601(readiness["pay_run_activity"]["newest_dormant_activity_at"])).to be_within(1.second).of(now - 31.minutes)
+
+        runs_by_id = json["work_in_progress"]["pay_runs"].index_by { |r| r["id"] }
+        expect(runs_by_id[active_draft.id]["blocks_deploy"]).to be(true)
+        expect(runs_by_id[dormant_draft.id]["blocks_deploy"]).to be(false)
+        expect(runs_by_id[active_calculated.id]["blocks_deploy"]).to be(true)
+        expect(runs_by_id[dormant_calculated.id]["blocks_deploy"]).to be(false)
+        expect(runs_by_id[approved_newer_than_updated.id]["blocks_deploy"]).to be(true)
+
+        dormant_ids = json["work_in_progress"]["dormant_pay_runs"].map { |r| r["id"] }
+        expect(dormant_ids).to contain_exactly(dormant_draft.id, dormant_calculated.id)
+      end
+    end
+
+    it "blocks deploys when an active CheckPrintGeneration exists on a dormant or committed pay run with no Solid Queue row" do
+      travel_to Time.zone.parse("2026-11-30 22:30:00 +1000") do
+        now = Time.current
+        super_admin.update_columns(last_active_at: now - 5.seconds, last_active_area: "admin_activity")
+        accountant.update_columns(last_active_at: now - 3.hours, last_active_area: "dashboard")
+
+        printer_profile = PrinterProfile.create!(
+          organization: organization,
+          name: "Office Laser",
+          check_stock_type: "bottom_check",
+          check_offset_x: 0,
+          check_offset_y: 0
+        )
+        dormant_run = create(
+          :pay_period,
+          company: company,
+          start_date: Date.new(2026, 9, 1),
+          end_date: Date.new(2026, 9, 14),
+          pay_date: Date.new(2026, 9, 18),
+          status: "calculated",
+          calculated_at: now - 10.days,
+          updated_at: now - 10.days
+        )
+        generation = CheckPrintGeneration.create!(
+          company: company,
+          pay_period: dormant_run,
+          requested_by: accountant,
+          printer_profile: printer_profile,
+          idempotency_key: SecureRandom.uuid,
+          request_digest: SecureRandom.hex(32),
+          payroll_item_ids: [],
+          non_employee_check_ids: [],
+          printer_profile_lock_version: printer_profile.lock_version,
+          starting_slot: 1,
+          total_items: 1,
+          status: "queued"
+        )
+
+        get "/api/v1/admin/activity/deploy_readiness"
+        expect(response).to have_http_status(:ok)
+        expect(json["status"]).to eq("not_safe")
+        expect(json["safe_to_deploy"]).to be(false)
+        expect(json["counts"]).to include("in_flight_pay_runs" => 1, "active_check_prints" => 1, "running_jobs" => 0, "queued_jobs" => 0)
+        expect(json["blocking_reasons"]).to include(
+          "Acme Bakery Sep 1–14 has a check print batch generating",
+          "1 check print batch is currently generating"
+        )
+
+        # Also verify an active check print generation on a committed run blocks deploys.
+        committed_run = create(
+          :pay_period,
+          company: company,
+          start_date: Date.new(2026, 11, 2),
+          end_date: Date.new(2026, 11, 15),
+          pay_date: Date.new(2026, 11, 20),
+          status: "committed",
+          updated_at: now - 5.days
+        )
+        generation.update!(pay_period: committed_run)
+
+        get "/api/v1/admin/activity/deploy_readiness"
+        expect(response).to have_http_status(:ok)
+        expect(json["status"]).to eq("not_safe")
+        expect(json["safe_to_deploy"]).to be(false)
+        expect(json["counts"]).to include("in_flight_pay_runs" => 0, "dormant_pay_runs" => 1, "active_check_prints" => 1)
+        expect(json["blocking_reasons"]).to eq([ "1 check print batch is currently generating" ])
       end
     end
 

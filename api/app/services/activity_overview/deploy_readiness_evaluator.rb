@@ -14,6 +14,12 @@ module ActivityOverview
     ACTIVE_BLOCKING_WINDOW = 15.minutes
     RECENT_CAUTION_WINDOW = 30.minutes
     RECENT_DRAFT_WINDOW = 30.minutes
+    # Calculated and approved pay runs only block deploys when touched recently
+    # (within 2 hours) or while a check-print generation/job is active.
+    # Review-to-commit work routinely spans 30–90 minutes, whereas runs left
+    # untouched for hours or days (e.g. overnight or historical imports) are
+    # dormant and should not hold deploys indefinitely.
+    RECENT_PAY_RUN_WINDOW = 2.hours
     RECENT_SUBMISSION_WINDOW = 60.minutes
     # AIRE field staff clock-ins occur mostly between 05:00 and 20:00 Guam time.
     AIRE_ACTIVE_START_HOUR = 5
@@ -30,6 +36,11 @@ module ActivityOverview
       only_current_user_active:,
       in_flight_pay_runs: [],
       in_flight_pay_runs_count: nil,
+      in_flight_pay_run_companies_count: nil,
+      newest_in_flight_activity_at: nil,
+      dormant_pay_runs_count: 0,
+      dormant_pay_run_companies_count: 0,
+      newest_dormant_activity_at: nil,
       queue_available: true,
       running_jobs_count:,
       queued_jobs_count:,
@@ -51,6 +62,15 @@ module ActivityOverview
       @only_current_user_active = only_current_user_active
       @in_flight_pay_runs = in_flight_pay_runs
       @in_flight_pay_runs_count = (in_flight_pay_runs_count.nil? ? in_flight_pay_runs.size : in_flight_pay_runs_count).to_i
+      @in_flight_pay_run_companies_count = if in_flight_pay_run_companies_count.nil?
+        in_flight_pay_runs.filter_map { |run| run[:company_id] || run[:company_name] }.uniq.size
+      else
+        in_flight_pay_run_companies_count.to_i
+      end
+      @newest_in_flight_activity_at = newest_in_flight_activity_at
+      @dormant_pay_runs_count = dormant_pay_runs_count.to_i
+      @dormant_pay_run_companies_count = dormant_pay_run_companies_count.to_i
+      @newest_dormant_activity_at = newest_dormant_activity_at
       @queue_available = !!queue_available
       @running_jobs_count = running_jobs_count.to_i
       @queued_jobs_count = queued_jobs_count.to_i
@@ -97,6 +117,7 @@ module ActivityOverview
         blocking_reasons: blocking_reasons,
         advisory_reasons: advisory_reasons,
         quiet_signals: quiet_signals,
+        pay_run_activity: build_pay_run_activity,
         aire: aire,
         counts: @counts
       }
@@ -116,6 +137,11 @@ module ActivityOverview
 
       @in_flight_pay_runs.each do |run|
         label = "#{run[:company_name]} #{run[:short_period_label]}"
+        if run[:active_check_print] && run[:recently_touched] == false
+          reasons << "#{label} has a check print batch generating"
+          next
+        end
+
         case run[:status]
         when "calculated"
           reasons << "#{label} is calculated (not committed)"
@@ -212,6 +238,20 @@ module ActivityOverview
         signals << "no runs mid-calculation"
       end
 
+      if @dormant_pay_runs_count.positive?
+        company_note = if @dormant_pay_run_companies_count.positive?
+          " across #{@dormant_pay_run_companies_count} #{'company'.pluralize(@dormant_pay_run_companies_count)}"
+        else
+          ""
+        end
+        age_note = if (dormant_mins = minutes_since(@newest_dormant_activity_at)).present?
+          " (newest touched #{format_duration(dormant_mins)} ago)"
+        else
+          ""
+        end
+        signals << "#{@dormant_pay_runs_count} dormant open #{'run'.pluralize(@dormant_pay_runs_count)}#{company_note} ignored#{age_note}"
+      end
+
       if @queue_available && @running_jobs_count.zero? && @queued_jobs_count.zero? && @blocked_jobs_count.zero? && @active_check_prints_count.zero?
         signals << "no jobs running"
       end
@@ -231,6 +271,19 @@ module ActivityOverview
       else
         "#{headline}: #{quiet_signals.join(', ')}."
       end
+    end
+
+    def build_pay_run_activity
+      {
+        active_window_minutes: (RECENT_PAY_RUN_WINDOW / 60).to_i,
+        draft_window_minutes: (RECENT_DRAFT_WINDOW / 60).to_i,
+        blocking_count: @in_flight_pay_runs_count,
+        blocking_company_count: @in_flight_pay_run_companies_count,
+        newest_blocking_activity_at: @newest_in_flight_activity_at&.iso8601,
+        dormant_count: @dormant_pay_runs_count,
+        dormant_company_count: @dormant_pay_run_companies_count,
+        newest_dormant_activity_at: @newest_dormant_activity_at&.iso8601
+      }
     end
 
     def build_aire_status(guam_now)
