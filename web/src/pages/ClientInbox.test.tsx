@@ -5,8 +5,8 @@ import { MemoryRouter, useLocation } from 'react-router';
 import { ClientInbox } from './ClientInbox';
 import type { CompanyListItem } from '@/services/api';
 import { mergeInboxRows, type InboxRow } from '@/services/clientInbox';
-const mocks = vi.hoisted(() => ({ list: vi.fn(), counts: vi.fn(), switchCompany: vi.fn(), companies: [] as CompanyListItem[] }));
-vi.mock('@/services/clientInbox', async original => ({ ...await original<object>(), clientInboxApi: { list: mocks.list, counts: mocks.counts } }));
+const mocks = vi.hoisted(() => ({ list: vi.fn(), counts: vi.fn(), hrTasks: vi.fn(), switchCompany: vi.fn(), companies: [] as CompanyListItem[] }));
+vi.mock('@/services/clientInbox', async original => ({ ...await original<object>(), clientInboxApi: { list: mocks.list, counts: mocks.counts, hrTasks: mocks.hrTasks } }));
 vi.mock('@/contexts/AuthContext', () => ({ useAuth: () => ({ user: { id: 1, organization_id: 1 } }) }));
 vi.mock('@/contexts/CompanyContext', () => ({ useCompany: () => ({ companies: mocks.companies, switchCompany: mocks.switchCompany }) }));
 vi.mock('@/components/layout/Header', () => ({ Header: ({ title }: { title: string }) => <h1>{title}</h1> }));
@@ -21,6 +21,7 @@ beforeEach(() => {
   HTMLElement.prototype.scrollTo = vi.fn(function (this: HTMLElement, options?: ScrollToOptions | number, y?: number) { this.scrollTop = typeof options === 'number' ? y || 0 : options?.top || 0; });
   mocks.list.mockResolvedValue({ data: [row('message')], meta: { next_cursor: null } });
   mocks.counts.mockResolvedValue({ data: { unread_count: 310, unread_messages: 210, unread_documents: 100, waiting_count: 320 } });
+  mocks.hrTasks.mockResolvedValue({ data: [], groups: [], counts: { overdue: 0, due_this_week: 0, waiting_on_client: 0 }, meta: { next_cursor: null, per_page: 25, as_of: '2026-12-04' } });
   mocks.switchCompany.mockReturnValue(true);
 });
 afterEach(cleanup);
@@ -274,4 +275,117 @@ it.each([
   const params = new URLSearchParams(query);
   if (itemParameter) expect(params.get(itemParameter)).toBe('45');
   expect(params.get('inbox')).toBe('/app/client-inbox?status=waiting');
+});
+
+it('hides HR tasks and normalizes ?kind=hr_task out of the URL when no live non-demo client has hr.checklists on', async () => {
+  mocks.companies.push({
+    id: 7, organization_id: 1, name: 'Sunset Grill', active: true,
+    payroll_environment: 'live', demo: true, hr_checklists_enabled: true,
+  } as CompanyListItem);
+  render(<MemoryRouter initialEntries={['/app/client-inbox?kind=hr_task&owner=client']}><ClientInbox /><Destination /></MemoryRouter>);
+  await screen.findByText('message item 1');
+  expect(mocks.hrTasks).not.toHaveBeenCalled();
+  expect(mocks.list).not.toHaveBeenCalledWith(expect.objectContaining({ kind: 'hr_task' }));
+  expect(screen.queryByRole('tab', { name: 'HR tasks' })).toBeNull();
+  expect(screen.queryByRole('option', { name: 'HR tasks' })).toBeNull();
+  expect(screen.getByTestId('destination').textContent).toBe('/app/client-inbox');
+});
+
+it('shows the grouped HR task queue with separate counts, filters, pagination merging, and opens employee pay-setup', async () => {
+  mocks.companies = [
+    { id: 2, organization_id: 1, name: 'Alpha Pacific Foods', active: true, payroll_environment: 'live', demo: false, hr_checklists_enabled: true } as CompanyListItem,
+    { id: 3, organization_id: 1, name: 'Bravo Marine Supply', active: true, payroll_environment: 'live', demo: false, hr_checklists_enabled: true } as CompanyListItem,
+    { id: 4, organization_id: 1, name: 'Off Client', active: true, payroll_environment: 'live', demo: false } as CompanyListItem,
+    { id: 7, organization_id: 1, name: 'Sunset Grill', active: true, payroll_environment: 'live', demo: true, hr_checklists_enabled: true } as CompanyListItem,
+  ];
+  const task1 = {
+    id: 101, company_id: 2, company_name: 'Alpha Pacific Foods', employee_id: 55, employee_name: 'Elena Santos',
+    task_key: 'i9_section_2', label: 'Record paper I-9 Section 2', lifecycle_kind: 'onboarding' as const,
+    owner_party: 'client' as const, owner_label: 'Waiting on client', due_on: '2026-12-02',
+    due_basis: 'Paper I-9 Section 2 internal target', due_bucket: 'overdue' as const, due_label: 'Overdue',
+    updated_at: '2026-12-01T10:00:00Z',
+  };
+  const task2 = {
+    id: 102, company_id: 2, company_name: 'Alpha Pacific Foods', employee_id: 56, employee_name: 'David Borja',
+    task_key: 'client_portal_access', label: 'Review client portal access', lifecycle_kind: 'offboarding' as const,
+    owner_party: 'cornerstone' as const, owner_label: 'Cornerstone', due_on: '2026-12-06',
+    due_basis: null, due_bucket: 'due_this_week' as const, due_label: 'Due this week',
+    updated_at: '2026-12-01T12:00:00Z',
+  };
+  mocks.hrTasks.mockImplementation(({ cursor }) => Promise.resolve(cursor ? {
+    data: [task2],
+    groups: [{ company_id: 2, company_name: 'Alpha Pacific Foods', overdue_count: 1, due_this_week_count: 1, waiting_on_client_count: 1, tasks: [task2] }],
+    counts: { overdue: 1, due_this_week: 1, waiting_on_client: 1 },
+    meta: { next_cursor: null, per_page: 1, as_of: '2026-12-04' },
+  } : {
+    data: [task1],
+    groups: [{ company_id: 2, company_name: 'Alpha Pacific Foods', overdue_count: 1, due_this_week_count: 1, waiting_on_client_count: 1, tasks: [task1] }],
+    counts: { overdue: 1, due_this_week: 1, waiting_on_client: 1 },
+    meta: { next_cursor: 'page-2', per_page: 1, as_of: '2026-12-04' },
+  }));
+
+  render(<MemoryRouter initialEntries={['/app/client-inbox?kind=hr_task']}><ClientInbox /><Destination /></MemoryRouter>);
+  await screen.findByText('Record paper I-9 Section 2');
+  expect(screen.getByRole('tab', { name: 'HR tasks', selected: true })).toBeTruthy();
+  expect(screen.getByRole('button', { name: /1 Overdue/i })).toBeTruthy();
+  expect(screen.getByRole('button', { name: /1 Due this week/i })).toBeTruthy();
+  expect(screen.getByRole('button', { name: /1 Waiting on client/i })).toBeTruthy();
+  // Client dropdown in HR queue only lists live non-demo hr_checklists_enabled clients.
+  expect(screen.getByRole('option', { name: 'Alpha Pacific Foods' })).toBeTruthy();
+  expect(screen.getByRole('option', { name: 'Bravo Marine Supply' })).toBeTruthy();
+  expect(screen.queryByRole('option', { name: 'Off Client' })).toBeNull();
+  expect(screen.queryByRole('option', { name: /Sunset Grill/ })).toBeNull();
+
+  // Load more merges into the existing client group without duplicating the client header.
+  fireEvent.click(screen.getByRole('button', { name: 'Load more' }));
+  await screen.findByText('Review client portal access');
+  expect(screen.getAllByRole('heading', { name: 'Alpha Pacific Foods' })).toHaveLength(1);
+
+  // Filter by owner party passes owner_party to the API.
+  fireEvent.change(screen.getByLabelText('Owner'), { target: { value: 'client' } });
+  await waitFor(() => expect(mocks.hrTasks).toHaveBeenLastCalledWith(expect.objectContaining({ owner_party: 'client' })));
+
+  // Clicking a task row switches company and navigates to the employee pay-setup tab.
+  fireEvent.click(screen.getByRole('button', { name: /Record paper I-9 Section 2/ }));
+  expect(mocks.switchCompany).toHaveBeenCalledWith(2);
+  const [destination, query] = screen.getByTestId('destination').textContent!.split('?');
+  expect(destination).toBe('/companies/2/employees/55/pay-setup');
+  expect(new URLSearchParams(query).get('return_to')).toBe('/app/client-inbox?kind=hr_task&owner=client');
+});
+
+it('shows HR counts and opens hr_task rows from the mixed All inbox view', async () => {
+  mocks.companies = [{ id: 2, organization_id: 1, name: 'Alpha Pacific Foods', active: true, payroll_environment: 'live', demo: false, hr_checklists_enabled: true } as CompanyListItem];
+  mocks.list.mockResolvedValue({
+    data: [{
+      ...row('hr_task', 88),
+      company_name: 'Alpha Pacific Foods',
+      title: 'Record paper I-9 Section 2 — Elena Santos',
+      sender_name: null,
+      employee_id: 55,
+      employee_name: 'Elena Santos',
+      owner_party: 'client',
+      due_on: '2026-12-02',
+      due_bucket: 'overdue',
+      state: 'overdue',
+      state_label: 'Overdue · Waiting on client',
+      unread: false,
+    }],
+    meta: { next_cursor: null },
+  });
+  mocks.counts.mockResolvedValue({
+    data: {
+      unread_count: 0, waiting_count: 1, unread_messages: 0, unread_documents: 0, pending_changes: 0,
+      hr_tasks_overdue: 1, hr_tasks_due_this_week: 2, hr_tasks_waiting_on_client: 3,
+    },
+  });
+  render(<MemoryRouter initialEntries={['/app/client-inbox']}><ClientInbox /><Destination /></MemoryRouter>);
+  const button = await screen.findByRole('button', { name: /Record paper I-9 Section 2 — Elena Santos/ });
+  expect(screen.getByText(/1 HR overdue · 2 due this week · 3 waiting on client/)).toBeTruthy();
+  expect(button.textContent).toContain('Alpha Pacific Foods · HR task');
+  expect(button.textContent).toContain('Overdue · Waiting on client · Due Dec 2, 2026');
+  fireEvent.click(button);
+  expect(mocks.switchCompany).toHaveBeenCalledWith(2);
+  const [destination, query] = screen.getByTestId('destination').textContent!.split('?');
+  expect(destination).toBe('/companies/2/employees/55/pay-setup');
+  expect(new URLSearchParams(query).get('return_to')).toBe('/app/client-inbox');
 });

@@ -295,6 +295,7 @@ Rails.application.routes.draw do
         resource :filing_submitter, only: [ :show, :update ]
         get "client_inbox", to: "client_inbox#index"
         get "client_inbox/counts", to: "client_inbox#counts"
+        get "client_inbox/hr_tasks", to: "client_inbox#hr_tasks"
         patch "employees/:id/intake_exception", to: "employees#review_intake_exception"
         resource :employee_intake_settings, only: [ :show, :update ]
         patch "payroll_standing_changes/rule", to: "payroll_standing_changes#rule"

@@ -4,7 +4,7 @@
 # freezes activity at a signed snapshot and seeks by (activity_at, kind, id),
 # so new messages cannot move a row across pages during a traversal.
 class ClientInboxQuery
-  KINDS = %w[message document employee_change employee_verification lifecycle_activation_blocked payroll_submission payroll_review file_request].freeze
+  KINDS = %w[message document employee_change employee_verification lifecycle_activation_blocked payroll_submission payroll_review file_request hr_task].freeze
   STATUSES = %w[all unread waiting handled].freeze
 
   def initialize(user:, params: {})
@@ -12,6 +12,7 @@ class ClientInboxQuery
     @params = params
     raise ArgumentError, "Invalid kind" if params[:kind].present? && !KINDS.include?(params[:kind])
     raise ArgumentError, "Invalid status" if params[:status].present? && !STATUSES.include?(params[:status])
+    raise ArgumentError, "Invalid owner party" if params[:owner_party].present? && !HrTaskCatalog::OWNER_PARTIES.include?(params[:owner_party])
   end
 
   def companies
@@ -27,11 +28,24 @@ class ClientInboxQuery
   def summary
     scoped_companies = inbox_companies
     verification_ids = verification_company_ids(scoped_companies)
+    hr_task_ids = hr_task_company_ids(scoped_companies)
+    now = Time.current
+    today = PayrollBusinessClock.date_for(now)
+    week_end = today + FirmHrTaskQueueQuery::DUE_WINDOW_DAYS
     verification_count = if verification_ids.any?
       ", COUNT(*) FILTER (WHERE kind = 'employee_verification' AND waiting) AS pending_verifications"
     end
-    sql = to_sql(Time.current, scoped_companies: scoped_companies, verification_ids: verification_ids, actionable_reviews_only: true)
-    row = connection.select_one("SELECT COUNT(*) FILTER (WHERE unread) AS unread_count, COUNT(*) FILTER (WHERE waiting) AS waiting_count, COUNT(*) FILTER (WHERE kind = 'message' AND unread) AS unread_messages, COUNT(*) FILTER (WHERE kind = 'document' AND unread) AS unread_documents, COUNT(*) FILTER (WHERE kind = 'employee_change' AND waiting) AS pending_changes, COUNT(*) FILTER (WHERE kind IN ('payroll_submission', 'payroll_review') AND waiting) AS waiting_payroll, COUNT(*) FILTER (WHERE kind = 'file_request' AND waiting) AS waiting_file_requests#{verification_count} FROM (#{sql}) inbox JOIN companies counted_company ON counted_company.id = inbox.company_id WHERE counted_company.payroll_environment = 'live' AND counted_company.demo = FALSE")
+    hr_task_join = hr_task_ids.any? ? " LEFT JOIN employee_hr_tasks hr_t ON inbox.kind = 'hr_task' AND hr_t.id = inbox.id" : ""
+    hr_task_counts = if hr_task_ids.any?
+      sanitize(
+        ", COUNT(*) FILTER (WHERE inbox.kind = 'hr_task' AND hr_t.due_on < ?) AS hr_tasks_overdue" \
+        ", COUNT(*) FILTER (WHERE inbox.kind = 'hr_task' AND hr_t.due_on >= ? AND hr_t.due_on <= ?) AS hr_tasks_due_this_week" \
+        ", COUNT(*) FILTER (WHERE inbox.kind = 'hr_task' AND hr_t.owner_party = 'client') AS hr_tasks_waiting_on_client",
+        today, today, week_end
+      )
+    end
+    sql = to_sql(now, scoped_companies: scoped_companies, verification_ids: verification_ids, hr_task_ids: hr_task_ids, actionable_reviews_only: true)
+    row = connection.select_one("SELECT COUNT(*) FILTER (WHERE unread) AS unread_count, COUNT(*) FILTER (WHERE waiting) AS waiting_count, COUNT(*) FILTER (WHERE kind = 'message' AND unread) AS unread_messages, COUNT(*) FILTER (WHERE kind = 'document' AND unread) AS unread_documents, COUNT(*) FILTER (WHERE kind = 'employee_change' AND waiting) AS pending_changes, COUNT(*) FILTER (WHERE kind IN ('payroll_submission', 'payroll_review') AND waiting) AS waiting_payroll, COUNT(*) FILTER (WHERE kind = 'file_request' AND waiting) AS waiting_file_requests#{verification_count}#{hr_task_counts} FROM (#{sql}) inbox JOIN companies counted_company ON counted_company.id = inbox.company_id#{hr_task_join} WHERE counted_company.payroll_environment = 'live' AND counted_company.demo = FALSE")
     row.transform_values(&:to_i)
   end
 
@@ -40,6 +54,7 @@ class ClientInboxQuery
     per_page = 25 unless @params[:per_page].to_i.positive?
     cursor = decode_cursor
     snapshot = cursor ? Time.iso8601(cursor.fetch("snapshot")) : Time.current
+    today = PayrollBusinessClock.date_for(snapshot)
     sql = "SELECT * FROM (#{to_sql(snapshot)}) inbox"
     if cursor
       sql += sanitize(" WHERE (activity_at, kind, id) < (?, ?, ?)", Time.iso8601(cursor.fetch("at")), cursor.fetch("kind"), cursor.fetch("id"))
@@ -53,7 +68,9 @@ class ClientInboxQuery
     end
     requests = PortalFileRequest.where(id: rows.select { |row| row["kind"] == "file_request" }.map { |row| row["id"] }).index_by(&:id)
     review_packages = PayrollReviewPackage.summary.where(id: rows.select { |row| row["kind"] == "payroll_review" }.map { |row| row["id"] }).index_by(&:id)
-    { data: rows.map { |row| serialize(row, requests, review_packages) }, meta: { next_cursor: next_cursor, per_page: per_page } }
+    hr_task_ids = rows.select { |row| row["kind"] == "hr_task" }.map { |row| row["id"] }
+    hr_tasks = hr_task_ids.any? ? EmployeeHrTask.includes(:employee).where(id: hr_task_ids).index_by(&:id) : {}
+    { data: rows.map { |row| serialize(row, requests, review_packages, hr_tasks, today) }, meta: { next_cursor: next_cursor, per_page: per_page } }
   rescue ActiveSupport::MessageVerifier::InvalidSignature, KeyError, ArgumentError => error
     raise ArgumentError, "Invalid inbox cursor" if @params[:cursor].present?
 
@@ -75,7 +92,7 @@ class ClientInboxQuery
 
   # Values are quoted through sanitize_sql_array; company subqueries are
   # compiled by ActiveRecord rather than assembled from request strings.
-  def to_sql(snapshot, scoped_companies: inbox_companies, verification_ids: nil, actionable_reviews_only: false)
+  def to_sql(snapshot, scoped_companies: inbox_companies, verification_ids: nil, hr_task_ids: nil, actionable_reviews_only: false)
     ids = scoped_companies.select(:id).to_sql
     review_ids = if StaffRolePolicy.allowed?(@user, :manage_client_configuration)
       ids
@@ -172,6 +189,9 @@ class ClientInboxQuery
     if @params[:kind].blank? || @params[:kind] == "lifecycle_activation_blocked"
       sql += lifecycle_activation_sql(ids, snapshot)
     end
+    if @params[:kind].blank? || @params[:kind] == "hr_task"
+      sql += hr_task_sql(hr_task_ids || hr_task_company_ids(scoped_companies), snapshot)
+    end
     conditions = []
     conditions << sanitize("kind = ?", @params[:kind]) if @params[:kind].present?
     case @params[:status]
@@ -219,7 +239,21 @@ class ClientInboxQuery
     SQL
   end
 
-  def serialize(row, requests = {}, review_packages = {})
+  def hr_task_company_ids(scoped_companies)
+    return [] unless StaffRolePolicy.allowed?(@user, :payroll_operations)
+
+    FirmHrTaskQueueQuery.enabled_company_ids(scoped_companies)
+  end
+
+  def hr_task_sql(company_ids, snapshot)
+    FirmHrTaskQueueQuery.inbox_union_sql(
+      company_ids: company_ids,
+      snapshot: snapshot,
+      owner_party: @params[:owner_party]
+    )
+  end
+
+  def serialize(row, requests = {}, review_packages = {}, hr_tasks = {}, today = PayrollBusinessClock.today)
     payload = { id: row["id"].to_i, key: "#{row['kind']}:#{row['id']}", company_id: row["company_id"].to_i,
       company_name: row["company_name"], practice_copy: row["practice_copy"], demo: row["demo"], sender_name: row["sender_name"], kind: row["kind"], title: row["title"],
       activity_at: row["activity_at"], unread: row["unread"], waiting: row["waiting"] }
@@ -233,6 +267,23 @@ class ClientInboxQuery
         state == "approved" ? "Approved · Handled" : "Changes requested · Handled"
       end
       payload.merge!(pay_period_id: package.pay_period_id, state: state, state_label: state_label)
+    elsif (task = hr_tasks[row["id"].to_i]) && row["kind"] == "hr_task"
+      definition = HrTaskCatalog.fetch(task.task_key)
+      employee_name = task.employee.full_name
+      bucket = FirmHrTaskQueueQuery.due_bucket(task.due_on, today)
+      payload.merge!(
+        title: "#{definition.label} — #{employee_name}",
+        employee_id: task.employee_id,
+        employee_name: employee_name,
+        task_key: task.task_key,
+        lifecycle_kind: task.lifecycle_kind,
+        owner_party: task.owner_party,
+        due_on: task.due_on.iso8601,
+        due_basis: task.due_basis,
+        due_bucket: bucket,
+        state: bucket,
+        state_label: FirmHrTaskQueueQuery.state_label(task.due_on, task.owner_party, today)
+      )
     end
     payload
   end
@@ -242,7 +293,9 @@ class ClientInboxQuery
   end
 
   def cursor_purpose
-    [ "client-inbox", @user.id, @params[:company_id], @params[:kind], @params[:status] ].join(":")
+    parts = [ "client-inbox", @user.id, @params[:company_id], @params[:kind], @params[:status] ]
+    parts << @params[:owner_party] if @params[:owner_party].present?
+    parts.join(":")
   end
 
   def verifier

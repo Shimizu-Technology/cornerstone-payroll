@@ -1,17 +1,30 @@
 import { formatGuamDateTime } from '@/lib/utils';
+import { formatDate } from '@/lib/display-date';
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactElement } from 'react';
 import { useLocation, useNavigate, useSearchParams } from 'react-router';
 import { Header } from '@/components/layout/Header';
+import { FirmHrTaskQueuePanel } from '@/components/client-portal/FirmHrTaskQueuePanel';
 import { Button } from '@/components/ui/button';
 import { DemoBadge } from '@/components/ui/demo-badge';
 import { Select } from '@/components/ui/select';
 import { Card, CardContent } from '@/components/ui/card';
 import { useCompany } from '@/contexts/CompanyContext';
 import { useAuth } from '@/contexts/AuthContext';
-import { clientInboxApi, mergeInboxRows, type InboxCounts, type InboxRow } from '@/services/clientInbox';
+import { clientInboxApi, mergeInboxRows, type HrTaskQueueItem, type InboxCounts, type InboxRow } from '@/services/clientInbox';
 
-const labels = { message: 'Message', document: 'Client upload', employee_change: 'Change request', employee_verification: 'To verify', lifecycle_activation_blocked: 'Mode switch blocked', payroll_submission: 'Pay period files', payroll_review: 'Payroll review', file_request: 'File request' };
+const labels = {
+  message: 'Message',
+  document: 'Client upload',
+  employee_change: 'Change request',
+  employee_verification: 'To verify',
+  lifecycle_activation_blocked: 'Mode switch blocked',
+  payroll_submission: 'Pay period files',
+  payroll_review: 'Payroll review',
+  file_request: 'File request',
+  hr_task: 'HR task',
+};
 const scrollPositions = new Map<string, number>();
+
 export function ClientInbox(): ReactElement {
   const [params, setParams] = useSearchParams();
   const location = useLocation();
@@ -31,21 +44,31 @@ export function ClientInbox(): ReactElement {
   const scrollKey = `${user?.id}:${activeOrganizationId}:${location.pathname}${location.search}`;
   const filterKey = params.toString();
   const activeClients = companies.filter(company => company.organization_id === user?.organization_id && company.active);
+  const hrEnabledClients = activeClients.filter(company =>
+    company.hr_checklists_enabled === true && company.payroll_environment === 'live' && !company.demo);
+  const hrTasksAvailable = counts?.hr_tasks_overdue !== undefined || hrEnabledClients.length > 0;
   const lifecycleAvailable = counts?.pending_verifications !== undefined || activeClients.some(company =>
     company.client_managed_employee_lifecycle || company.staff_employee_lifecycle_available || company.has_open_employee_verifications);
   const blockedActivationVisible = lifecycleAvailable || activeClients.some(company => company.has_blocked_lifecycle_activation)
     || rows.some(row => row.kind === 'lifecycle_activation_blocked');
   const rawKind = params.get('kind') || '';
-  const lifecycleKind = rawKind === 'employee_verification' || rawKind === 'lifecycle_activation_blocked';
-  const unavailableLifecycleKind = !companiesLoading && (
+  const gatedKind = rawKind === 'employee_verification' || rawKind === 'lifecycle_activation_blocked' || rawKind === 'hr_task';
+  const unavailableKind = !companiesLoading && (
     (rawKind === 'employee_verification' && !lifecycleAvailable)
     || (rawKind === 'lifecycle_activation_blocked' && !blockedActivationVisible)
+    || (rawKind === 'hr_task' && !hrTasksAvailable)
   );
-  const deferLoad = unavailableLifecycleKind || (companiesLoading && lifecycleKind);
+  const showHrQueue = rawKind === 'hr_task' && hrTasksAvailable && !unavailableKind;
+  const deferLoad = showHrQueue || unavailableKind || (companiesLoading && gatedKind);
   const getScroll = () => container.current?.closest('main');
+
   const load = useCallback(async (next?: string, preserveWindow = false): Promise<void> => {
     const request = ++version.current;
-    const filters = { company_id: Number(new URLSearchParams(filterKey).get('client')) || undefined, kind: new URLSearchParams(filterKey).get('kind') || undefined, status: new URLSearchParams(filterKey).get('status') || 'waiting' };
+    const filters = {
+      company_id: Number(new URLSearchParams(filterKey).get('client')) || undefined,
+      kind: new URLSearchParams(filterKey).get('kind') || undefined,
+      status: new URLSearchParams(filterKey).get('status') || 'waiting',
+    };
     const pageLimit = preserveWindow ? loadedPages.current : 1;
     setBusy(true);
     setError(null);
@@ -77,32 +100,39 @@ export function ClientInbox(): ReactElement {
       }
     } finally { if (version.current === request) setBusy(false); }
   }, [filterKey, scrollKey]);
+
   useEffect(() => {
-    if (!unavailableLifecycleKind) return;
+    if (!unavailableKind) return;
     const next = new URLSearchParams(params);
     next.delete('kind');
+    next.delete('owner');
+    next.delete('due');
     setParams(next, { replace: true });
-  }, [unavailableLifecycleKind, params, setParams]);
+  }, [unavailableKind, params, setParams]);
+
   useEffect(() => {
     if (deferLoad) return;
     setRows([]); setCursor(null); setRestoring(true); loadedPages.current = 1;
     void load();
     return invalidateRequests;
   }, [load, invalidateRequests, deferLoad]);
+
   useLayoutEffect(() => {
-    if (busy || !restoring || !rows.length) return;
+    if (showHrQueue || busy || !restoring || !rows.length) return;
     const top = scrollPositions.get(scrollKey) || 0;
     const main = getScroll();
     if (main && main.scrollHeight - main.clientHeight < top && cursor) { void load(cursor); return; }
     main?.scrollTo({ top, behavior: 'instant' });
     setRestoring(false);
-  }, [rows, busy, cursor, load, restoring, scrollKey]);
+  }, [showHrQueue, rows, busy, cursor, load, restoring, scrollKey]);
+
   useEffect(() => {
     const main = getScroll();
     const save = () => { if (!restoring) scrollPositions.set(scrollKey, main?.scrollTop || 0); };
     main?.addEventListener('scroll', save);
     return () => main?.removeEventListener('scroll', save);
   }, [scrollKey, restoring]);
+
   useEffect(() => {
     if (deferLoad) return;
     let pending: ReturnType<typeof setTimeout> | undefined;
@@ -115,14 +145,54 @@ export function ClientInbox(): ReactElement {
     window.addEventListener('focus', refresh);
     window.addEventListener('portal-work-changed', refresh);
     document.addEventListener('visibilitychange', refresh);
-    return () => { clearInterval(timer); clearTimeout(pending); window.removeEventListener('focus', refresh); window.removeEventListener('portal-work-changed', refresh); document.removeEventListener('visibilitychange', refresh); };
+    return () => {
+      clearInterval(timer);
+      clearTimeout(pending);
+      window.removeEventListener('focus', refresh);
+      window.removeEventListener('portal-work-changed', refresh);
+      document.removeEventListener('visibilitychange', refresh);
+    };
   }, [load, deferLoad]);
+
   const filter = (key: string, value: string): void => {
     const next = new URLSearchParams(params);
     if (value) next.set(key, value); else next.delete(key);
+    if (key === 'kind' && value !== 'hr_task') {
+      next.delete('owner');
+      next.delete('due');
+    }
     setParams(next);
   };
+
+  const selectView = (view: 'inbox' | 'hr_task'): void => {
+    const next = new URLSearchParams(params);
+    if (view === 'hr_task') {
+      next.set('kind', 'hr_task');
+      next.delete('status');
+    } else {
+      if (next.get('kind') === 'hr_task') next.delete('kind');
+      next.delete('owner');
+      next.delete('due');
+    }
+    setParams(next);
+  };
+
+  const openHrTask = (companyId: number, employeeId: number): void => {
+    if (!switchCompany(companyId)) return;
+    scrollPositions.set(scrollKey, getScroll()?.scrollTop || 0);
+    const returnTarget = new URLSearchParams({ return_to: location.pathname + location.search });
+    navigate(`/companies/${companyId}/employees/${employeeId}/pay-setup?${returnTarget}`);
+  };
+
+  const openQueueTask = (task: HrTaskQueueItem): void => {
+    openHrTask(task.company_id, task.employee_id);
+  };
+
   const open = (row: InboxRow): void => {
+    if (row.kind === 'hr_task' && row.employee_id) {
+      openHrTask(row.company_id, row.employee_id);
+      return;
+    }
     if (!switchCompany(row.company_id)) return;
     scrollPositions.set(scrollKey, getScroll()?.scrollTop || 0);
     const target = new URLSearchParams({ inbox: location.pathname + location.search });
@@ -152,21 +222,58 @@ export function ClientInbox(): ReactElement {
     target.set(row.kind === 'document' ? 'document_id' : 'request_id', String(row.id));
     navigate(`/companies/${row.company_id}/${row.kind === 'employee_change' ? 'client-change-requests' : 'client-documents'}?${target}`);
   };
+
   return <div ref={container}>
     <Header contextLabel="Workspace" contextValue="All accessible clients" title="Client Inbox" description="Portal work across your accessible clients. Choose an item to enter that client." />
     <div className="space-y-5 p-4 sm:p-6 lg:p-8">
-      <Card><CardContent className="flex flex-wrap gap-x-8 gap-y-4 pt-6"><p><strong className="tabular-nums">{counts?.unread_count ?? '—'}</strong> unread (live clients) <span className="block text-xs text-neutral-600">{counts ? `${counts.unread_messages} conversations · ${counts.unread_documents} files` : 'Loading counts'}</span></p><p><strong className="tabular-nums">{counts?.waiting_count ?? '—'}</strong> waiting on staff (live clients) <span className="block text-xs text-neutral-600">{counts ? `${counts.waiting_payroll ?? 0} pay periods · ${counts.waiting_file_requests ?? 0} requested files · ${counts.pending_changes} pending employee changes · ` : ''}{counts?.pending_verifications !== undefined ? `${counts.pending_verifications} to verify · ` : ''}Reading does not complete the work</span></p></CardContent></Card>
-      <div className="grid gap-3 sm:grid-cols-3">
-        <label className="text-sm font-medium">Client<Select value={params.get('client') || ''} onChange={e => filter('client', e.target.value)}><option value="">All clients</option>{companies.filter(c => c.organization_id === user?.organization_id && c.active && !c.test_workspace_archived_at && !c.test_workspace_sealed_at && !c.test_workspace_expired && (c.payroll_environment === 'live' || c.demo || (c.test_workspace_purpose === 'sandbox' && c.migration_rehearsal_status === 'ready'))).map(c => <option key={c.id} value={c.id}>{c.name}{c.demo ? ' · Demo' : c.test_workspace ? ' · Practice copy' : ''}</option>)}</Select></label>
-        <label className="text-sm font-medium">Kind<Select value={unavailableLifecycleKind ? '' : rawKind} onChange={e => filter('kind', e.target.value)}><option value="">All kinds</option><option value="message">Messages</option><option value="document">Client uploads</option><option value="employee_change">Change requests</option>{lifecycleAvailable && <option value="employee_verification">Employee updates to verify</option>}{blockedActivationVisible && <option value="lifecycle_activation_blocked">Blocked mode switches</option>}<option value="payroll_submission">Pay period files</option><option value="payroll_review">Payroll reviews</option><option value="file_request">File requests</option></Select></label>
-        <label className="text-sm font-medium">Status<Select value={params.get('status') || 'waiting'} onChange={e => filter('status', e.target.value)}><option value="waiting">Waiting on staff</option><option value="unread">Unread</option><option value="all">All activity</option><option value="handled">Handled</option></Select></label>
-      </div>
-      <div className="flex items-center justify-between gap-3"><p className="text-sm text-neutral-600">Most recent client activity first</p><Button variant="outline" disabled={busy} onClick={() => void load(undefined, true)}>Refresh</Button></div>
-      {error && <div role="alert" className="rounded-lg border border-danger-200 p-4"><p>{error}</p><Button variant="outline" onClick={() => void load(cursor || undefined)}>Retry</Button></div>}
-      {!busy && !error && !rows.length && <p className="rounded-lg border border-neutral-200 bg-white p-6 text-neutral-600">{!params.get('client') && !params.get('kind') && (!params.has('status') || params.get('status') === 'waiting') ? 'All caught up. Nothing is waiting on staff.' : 'No portal work matches these filters.'}</p>}
-      <ul className="divide-y divide-neutral-200 rounded-xl border border-neutral-200 bg-white">{rows.map(row => <li key={row.key}><button type="button" onClick={() => open(row)} className="flex w-full flex-col gap-2 p-4 text-left hover:bg-primary-50 focus-visible:outline-2 focus-visible:outline-offset-2 sm:flex-row sm:items-center sm:justify-between"><span className="min-w-0"><span className="flex flex-wrap items-center gap-1.5 break-words text-xs font-semibold text-primary-800">{row.demo ? <><span>{row.company_name}</span><DemoBadge /><span>{' · '}{labels[row.kind]}</span></> : `${row.company_name}${row.practice_copy ? ' · Practice copy' : ''} · ${labels[row.kind]}`}</span><span className="mt-1 block break-words font-semibold text-neutral-950">{row.title}</span><span className="mt-1 block text-sm text-neutral-600">{row.sender_name ? `From ${row.sender_name} · ` : ''}{row.unread ? 'Unread · ' : ''}{row.state_label || (row.waiting ? 'Waiting on staff' : 'Handled')}</span></span><time className="shrink-0 text-xs text-neutral-600" dateTime={row.activity_at}>{formatGuamDateTime(row.activity_at)}</time></button></li>)}</ul>
-      {busy && <p role="status">Loading portal work…</p>}
-      {cursor && <Button variant="outline" className="w-full sm:w-auto" disabled={busy} onClick={() => void load(cursor)}>Load more</Button>}
+      {hrTasksAvailable && (
+        <div role="tablist" aria-label="Inbox views" className="inline-flex rounded-xl border border-neutral-200 bg-neutral-100 p-1">
+          <button
+            type="button"
+            role="tab"
+            aria-selected={!showHrQueue}
+            onClick={() => selectView('inbox')}
+            className={`min-h-10 rounded-lg px-4 text-sm font-medium transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 ${!showHrQueue ? 'bg-white text-neutral-950 shadow-xs' : 'text-neutral-600 hover:text-neutral-900'}`}
+          >
+            All inbox
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={showHrQueue}
+            onClick={() => selectView('hr_task')}
+            className={`min-h-10 rounded-lg px-4 text-sm font-medium transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 ${showHrQueue ? 'bg-white text-neutral-950 shadow-xs' : 'text-neutral-600 hover:text-neutral-900'}`}
+          >
+            HR tasks
+          </button>
+        </div>
+      )}
+
+      {showHrQueue ? (
+        <FirmHrTaskQueuePanel
+          clients={hrEnabledClients}
+          selectedClientId={params.get('client') || ''}
+          selectedOwner={params.get('owner') || ''}
+          selectedDue={params.get('due') || ''}
+          onFilterChange={filter}
+          onOpenTask={openQueueTask}
+        />
+      ) : (
+        <>
+          <Card><CardContent className="flex flex-wrap gap-x-8 gap-y-4 pt-6"><p><strong className="tabular-nums">{counts?.unread_count ?? '—'}</strong> unread (live clients) <span className="block text-xs text-neutral-600">{counts ? `${counts.unread_messages} conversations · ${counts.unread_documents} files` : 'Loading counts'}</span></p><p><strong className="tabular-nums">{counts?.waiting_count ?? '—'}</strong> waiting on staff (live clients) <span className="block text-xs text-neutral-600">{counts ? `${counts.waiting_payroll ?? 0} pay periods · ${counts.waiting_file_requests ?? 0} requested files · ${counts.pending_changes} pending employee changes · ` : ''}{counts?.pending_verifications !== undefined ? `${counts.pending_verifications} to verify · ` : ''}{counts?.hr_tasks_overdue !== undefined ? `${counts.hr_tasks_overdue} HR overdue · ${counts.hr_tasks_due_this_week ?? 0} due this week · ${counts.hr_tasks_waiting_on_client ?? 0} waiting on client · ` : ''}Reading does not complete the work</span></p></CardContent></Card>
+          <div className="grid gap-3 sm:grid-cols-3">
+            <label className="text-sm font-medium">Client<Select value={params.get('client') || ''} onChange={e => filter('client', e.target.value)}><option value="">All clients</option>{companies.filter(c => c.organization_id === user?.organization_id && c.active && !c.test_workspace_archived_at && !c.test_workspace_sealed_at && !c.test_workspace_expired && (c.payroll_environment === 'live' || c.demo || (c.test_workspace_purpose === 'sandbox' && c.migration_rehearsal_status === 'ready'))).map(c => <option key={c.id} value={c.id}>{c.name}{c.demo ? ' · Demo' : c.test_workspace ? ' · Practice copy' : ''}</option>)}</Select></label>
+            <label className="text-sm font-medium">Kind<Select value={unavailableKind ? '' : rawKind} onChange={e => filter('kind', e.target.value)}><option value="">All kinds</option><option value="message">Messages</option><option value="document">Client uploads</option><option value="employee_change">Change requests</option>{lifecycleAvailable && <option value="employee_verification">Employee updates to verify</option>}{blockedActivationVisible && <option value="lifecycle_activation_blocked">Blocked mode switches</option>}<option value="payroll_submission">Pay period files</option><option value="payroll_review">Payroll reviews</option><option value="file_request">File requests</option>{hrTasksAvailable && <option value="hr_task">HR tasks</option>}</Select></label>
+            <label className="text-sm font-medium">Status<Select value={params.get('status') || 'waiting'} onChange={e => filter('status', e.target.value)}><option value="waiting">Waiting on staff</option><option value="unread">Unread</option><option value="all">All activity</option><option value="handled">Handled</option></Select></label>
+          </div>
+          <div className="flex items-center justify-between gap-3"><p className="text-sm text-neutral-600">Most recent client activity first</p><Button variant="outline" disabled={busy} onClick={() => void load(undefined, true)}>Refresh</Button></div>
+          {error && <div role="alert" className="rounded-lg border border-danger-200 p-4"><p>{error}</p><Button variant="outline" onClick={() => void load(cursor || undefined)}>Retry</Button></div>}
+          {!busy && !error && !rows.length && <p className="rounded-lg border border-neutral-200 bg-white p-6 text-neutral-600">{!params.get('client') && !params.get('kind') && (!params.has('status') || params.get('status') === 'waiting') ? 'All caught up. Nothing is waiting on staff.' : 'No portal work matches these filters.'}</p>}
+          <ul className="divide-y divide-neutral-200 rounded-xl border border-neutral-200 bg-white">{rows.map(row => <li key={row.key}><button type="button" onClick={() => open(row)} className="flex w-full flex-col gap-2 p-4 text-left hover:bg-primary-50 focus-visible:outline-2 focus-visible:outline-offset-2 sm:flex-row sm:items-center sm:justify-between"><span className="min-w-0"><span className="flex flex-wrap items-center gap-1.5 break-words text-xs font-semibold text-primary-800">{row.demo ? <><span>{row.company_name}</span><DemoBadge /><span>{' · '}{labels[row.kind]}</span></> : `${row.company_name}${row.practice_copy ? ' · Practice copy' : ''} · ${labels[row.kind]}`}</span><span className="mt-1 block break-words font-semibold text-neutral-950">{row.title}</span><span className="mt-1 block text-sm text-neutral-600">{row.sender_name ? `From ${row.sender_name} · ` : ''}{row.unread ? 'Unread · ' : ''}{row.state_label || (row.waiting ? 'Waiting on staff' : 'Handled')}{row.kind === 'hr_task' && row.due_on ? ` · Due ${formatDate(row.due_on)}` : ''}</span></span><time className="shrink-0 text-xs text-neutral-600" dateTime={row.activity_at}>{formatGuamDateTime(row.activity_at)}</time></button></li>)}</ul>
+          {busy && <p role="status">Loading portal work…</p>}
+          {cursor && <Button variant="outline" className="w-full sm:w-auto" disabled={busy} onClick={() => void load(cursor)}>Load more</Button>}
+        </>
+      )}
     </div>
   </div>;
 }
