@@ -25,6 +25,10 @@ const catalog: CatalogEntry[] = [
     type: 'nullable_enum', default: null, allowed: ['mosa_revel', 'cornerstone_workbook'] },
   { ...baseEntry, requires: ['hours_source=intake_adapter'], id: 'intake.required_sources', label: 'Required intake sources',
     section: 'intake', storage: 'option', type: 'nullable_string_array', default: null, allowed: null },
+  { ...baseEntry, requires: [], id: 'overtime.mode', label: 'Overtime calculation mode', section: 'intake', storage: 'option',
+    default: 'weekly_split', allowed: ['weekly_split', 'source_reports'] },
+  { ...baseEntry, requires: [], id: 'workweek.alignment', label: 'Workweek alignment policy', section: 'intake', storage: 'option',
+    default: 'aligned', allowed: ['aligned', 'warn_if_offset'] },
   { ...baseEntry, requires: ['client_portal_enabled'], id: 'client_portal.employee_lifecycle_mode',
     label: 'Employee lifecycle mode', section: 'client_portal', storage: 'option', type: 'enum',
     default: 'approval_first', allowed: ['approval_first', 'client_managed'], locked_until_milestone: 4 },
@@ -73,6 +77,61 @@ beforeEach(() => {
 afterEach(cleanup);
 
 describe('Client operating profile editor', () => {
+  it('shows and submits workbook defaults for the selected effective date', async () => {
+    vi.mocked(operatingProfileApi.get).mockResolvedValue({
+      ...fixture,
+      workbook_overtime_defaults: { '2026-11-30': { overtime_mode: 'source_reports', workweek_alignment: 'warn_if_offset' } },
+    });
+    vi.mocked(operatingProfileApi.update).mockResolvedValue({ ...fixture, saved: version });
+    open();
+
+    const user = userEvent.setup();
+    await user.selectOptions(await screen.findByRole('combobox', { name: 'Hours source' }), 'intake_adapter');
+    await user.selectOptions(screen.getByRole('combobox', { name: 'Intake adapter' }), 'cornerstone_workbook');
+    const overtimeMode = screen.getByRole('combobox', { name: 'Overtime calculation mode' });
+    const alignment = screen.getByRole('combobox', { name: 'Workweek alignment policy' });
+    expect(overtimeMode).toHaveProperty('value', 'weekly_split');
+
+    await user.selectOptions(screen.getByLabelText('Effective date'), '2026-11-30');
+    expect(overtimeMode).toHaveProperty('value', 'source_reports');
+    expect(alignment).toHaveProperty('value', 'warn_if_offset');
+    await user.type(screen.getByLabelText('Reason for change'), 'Use the hours workbook');
+    await user.click(screen.getByRole('button', { name: 'Save operating profile' }));
+
+    expect(operatingProfileApi.update).toHaveBeenCalledWith(34, expect.objectContaining({
+      effective_on: '2026-11-30',
+      changes: { hours_source: 'intake_adapter', intake_adapter: 'cornerstone_workbook',
+        'overtime.mode': 'source_reports', 'workweek.alignment': 'warn_if_offset' },
+    }));
+  });
+
+  it('can replace an incompatible workbook override with the same overtime mode as the old hours source in one save', async () => {
+    const connected = { ...version, hours_source: 'connected_app', options: { overtime: { mode: 'source_reports' } } };
+    vi.mocked(operatingProfileApi.get).mockResolvedValue({
+      ...fixture, effective: connected, history: [connected],
+      workbook_overtime_defaults: { '2026-11-16': { overtime_mode: 'weekly_split', workweek_alignment: 'aligned' } },
+    });
+    vi.mocked(operatingProfileApi.update).mockResolvedValue({ ...fixture, saved: version });
+    open();
+
+    const user = userEvent.setup();
+    await user.selectOptions(await screen.findByRole('combobox', { name: 'Hours source' }), 'intake_adapter');
+    await user.selectOptions(screen.getByRole('combobox', { name: 'Intake adapter' }), 'cornerstone_workbook');
+    const overtimeMode = screen.getByRole('combobox', { name: 'Overtime calculation mode' });
+    expect(overtimeMode).toHaveProperty('value', 'weekly_split');
+    expect(screen.getByText(/this pay period’s workbook needs source-reported overtime/i)).toBeTruthy();
+    await user.selectOptions(overtimeMode, 'source_reports');
+    expect(screen.getByRole('combobox', { name: 'Workweek alignment policy' })).toHaveProperty('value', 'warn_if_offset');
+    await user.selectOptions(screen.getByLabelText('Effective date'), '2026-11-16');
+    await user.type(screen.getByLabelText('Reason for change'), 'Use source reports');
+    await user.click(screen.getByRole('button', { name: 'Save operating profile' }));
+
+    expect(operatingProfileApi.update).toHaveBeenCalledWith(34, expect.objectContaining({
+      changes: { hours_source: 'intake_adapter', intake_adapter: 'cornerstone_workbook',
+        'overtime.mode': 'source_reports', 'workweek.alignment': 'warn_if_offset' },
+    }));
+  });
+
   it('warns when the saved rules use a disabled format and clears the warning for an enabled format', async () => {
     const revelVersion = { ...version, hours_source: 'intake_adapter', intake_adapter: 'mosa_revel' };
     vi.mocked(operatingProfileApi.get).mockResolvedValue({

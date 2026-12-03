@@ -32,6 +32,8 @@ const sectionLabels: Record<string, string> = {
   platform: 'Platform features',
 };
 
+const workbookOvertimeFields = ['overtime.mode', 'workweek.alignment'];
+
 const settingValueLabels: Record<string, Record<string, string>> = {
   intake_adapter: {
     mosa_revel: 'Revel hours + change workbook',
@@ -186,6 +188,7 @@ function ProfileForm({ data, companyId, reload }: { data: OperatingProfileRespon
   const { refreshCompanies } = useCompany();
   const baseline = draftFor(profile);
   const [draft, setDraft] = useState(() => draftFor(data));
+  const [workbookOvertimeEdits, setWorkbookOvertimeEdits] = useState<Settings>({});
   const [effectiveOn, setEffectiveOn] = useState('');
   const [reason, setReason] = useState('');
   const reasonId = useId();
@@ -198,12 +201,30 @@ function ProfileForm({ data, companyId, reload }: { data: OperatingProfileRespon
   const visibleCatalog = profile.catalog.filter(field => !field.deprecated && !field.id.startsWith('client_portal.review_first.'));
   const editable = (id: string) => visibleCatalog.some(field => field.id === id) && profile.editable_keys.includes(id) && !profile.locked_keys.includes(id);
   const preflight = profile.employee_lifecycle_preflight;
+  const earliestDate = profile.available_effective_dates[0];
+  const switchingToWorkbook = draft.intake_adapter === 'cornerstone_workbook' && baseline.intake_adapter !== draft.intake_adapter;
+  const workbookDefaults = switchingToWorkbook ? profile.workbook_overtime_defaults?.[effectiveOn || earliestDate] : undefined;
+  const formValues = { ...draft, ...workbookOvertimeEdits };
+  if (workbookDefaults) {
+    const overtimeMode = workbookOvertimeEdits['overtime.mode'] ?? workbookDefaults.overtime_mode;
+    const defaultAlignment = overtimeMode === workbookDefaults.overtime_mode
+      ? workbookDefaults.workweek_alignment
+      : overtimeMode === 'source_reports' ? 'warn_if_offset' : 'aligned';
+    formValues['overtime.mode'] = overtimeMode;
+    formValues['workweek.alignment'] = workbookOvertimeEdits['workweek.alignment'] ?? defaultAlignment;
+  }
   const changes: Settings = {};
   for (const field of visibleCatalog) {
-    const value = readValue(field, draft[field.id]);
-    if (editable(field.id) && settingEdited(field, draft[field.id], baseline[field.id])) changes[field.id] = value;
+    // These settings apply to a new source even when the values match the old profile.
+    const workbookSetting = workbookDefaults && workbookOvertimeFields.includes(field.id);
+    if (editable(field.id) && (workbookSetting || settingEdited(field, formValues[field.id], baseline[field.id]))) {
+      changes[field.id] = readValue(field, formValues[field.id]);
+    }
   }
-  const warnings = readinessWarnings(draft, profile.connected_source_active, profile.payroll_intake_source_types);
+  const warnings = readinessWarnings(formValues, profile.connected_source_active, profile.payroll_intake_source_types);
+  if (workbookDefaults && formValues['overtime.mode'] !== 'source_reports') {
+    warnings.push('This pay period’s workbook needs source-reported overtime. Set Overtime calculation mode to Source reports before importing.');
+  }
   const sectionOrder = [...new Set([...Object.keys(sectionLabels), ...profile.catalog.map((field) => field.section)])];
   const sections = sectionOrder.map((section) => ({
     id: section,
@@ -211,17 +232,27 @@ function ProfileForm({ data, companyId, reload }: { data: OperatingProfileRespon
   })).filter((section) => section.fields.length > 0);
   const hasEdits = visibleCatalog.some((field) => editable(field.id));
   const modeBlocked = changes[LIFECYCLE_MODE_KEY] === 'client_managed' && preflight?.ready !== true;
-  const earliestDate = profile.available_effective_dates[0];
   const latest = profile.history[0];
   const correctionDate = latest?.version > 1 && latest.effective_on > profile.as_of ? latest.effective_on : null;
 
+  function updateDraft(next: Settings) {
+    if (next.intake_adapter !== draft.intake_adapter) {
+      if (editable('intake.required_sources')) next['intake.required_sources'] = null;
+      setWorkbookOvertimeEdits({});
+    }
+    setDraft(next);
+  }
+
   function changeSetting(field: CatalogEntry, value: SettingValue) {
     setSaved('');
+    if (switchingToWorkbook && workbookOvertimeFields.includes(field.id)) {
+      setWorkbookOvertimeEdits(current => ({ ...current, [field.id]: value }));
+      return;
+    }
     if (field.id !== 'offering' || typeof value !== 'string') {
       const next = { ...draft, [field.id]: value };
       if (field.id === 'hours_source' && value !== 'intake_adapter' && editable('intake_adapter')) next.intake_adapter = null;
-      if (next.intake_adapter !== draft.intake_adapter && editable('intake.required_sources')) next['intake.required_sources'] = null;
-      setDraft(next);
+      updateDraft(next);
       return;
     }
 
@@ -232,8 +263,7 @@ function ProfileForm({ data, companyId, reload }: { data: OperatingProfileRespon
       if (editable(key)) next[key] = presetValue;
       else if (draft[key] !== presetValue) skipped.push(profile.catalog.find((item) => item.id === key)?.label ?? key);
     }
-    if (next.intake_adapter !== draft.intake_adapter && editable('intake.required_sources')) next['intake.required_sources'] = null;
-    setDraft(next);
+    updateDraft(next);
     setPresetNote(skipped.length ? `Preset applied. Kept ${skipped.join(', ')} because your access does not allow those changes.` : 'Preset applied to your draft.');
   }
 
@@ -248,6 +278,7 @@ function ProfileForm({ data, companyId, reload }: { data: OperatingProfileRespon
       });
       setProfile(response);
       setDraft(draftFor(response));
+      setWorkbookOvertimeEdits({});
       setSaved(`Version ${response.saved.version} ${effectiveOn === correctionDate ? 'corrected' : 'saved'}, effective ${formatDate(response.saved.effective_on)}.`);
       setEffectiveOn('');
       setReason('');
@@ -309,7 +340,7 @@ function ProfileForm({ data, companyId, reload }: { data: OperatingProfileRespon
                 <CardContent className="grid gap-x-6 gap-y-3 sm:grid-cols-2">
                   {fields.map((field) => (
                     <div key={field.id} className="min-w-0">
-                      <SettingControl field={field} value={draft[field.id]} editable={editable(field.id)}
+                      <SettingControl field={field} value={formValues[field.id]} editable={editable(field.id)}
                         locked={profile.locked_keys.includes(field.id)} onChange={(value) => changeSetting(field, value)} />
                       {field.id === LIFECYCLE_MODE_KEY && preflight && <LifecyclePreflightSummary checks={preflight} companyId={companyId} />}
                       {field.id === 'offering' && presetNote && <p role="status" className="mt-2 text-sm text-neutral-600">{presetNote}</p>}

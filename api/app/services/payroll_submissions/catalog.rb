@@ -21,6 +21,11 @@ module PayrollSubmissions
       end
     end
 
+    WorkbookPeriod = Struct.new(:company, :start_date, :end_date, :pay_date, :company_pay_schedule, keyword_init: true) do
+      def company_id = company.id
+      def resolved_company_workweek = CompanyWorkweek.for_date(company.id, start_date)
+    end
+
     def self.today
       Time.current.in_time_zone(TIME_ZONE).to_date
     end
@@ -136,6 +141,15 @@ module PayrollSubmissions
       return linked.correction_status == "voided" ? nil : linked if linked
 
       matching_pay_period(entry.start_date, entry.end_date)
+    end
+
+    # A live run keeps its pinned schedule. Before a run exists, both the
+    # workbook template and upload check use the portal period's schedule.
+    def workbook_period(entry)
+      live_pay_period(entry) || WorkbookPeriod.new(
+        company: company, start_date: entry.start_date, end_date: entry.end_date,
+        pay_date: entry.record&.pay_date || entry.pay_date, company_pay_schedule: entry.schedule
+      )
     end
 
     def voided_pay_period?(entry)

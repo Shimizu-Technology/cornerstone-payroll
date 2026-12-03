@@ -40,6 +40,7 @@ export interface OperatingProfileResponse {
   client_name: string;
   lock_version: number;
   available_effective_dates: string[];
+  workbook_overtime_defaults?: Record<string, { overtime_mode: string; workweek_alignment: string }>;
   effective: OperatingProfileVersion;
   history: OperatingProfileVersion[];
   catalog: CatalogEntry[];

@@ -115,6 +115,7 @@ module ClientOperatingProfiles
     def save_profile!(previous, amend:)
       before = OperatingProfileCatalog.values_for(previous)
       after = before.merge(@changes)
+      apply_workbook_overtime_defaults(previous, after)
       # A switch the Employee app switch turned on (M4-9d) may stay on through
       # an ordinary profile edit; every other forthcoming switch stays at its locked default.
       if OperatingProfileCatalog::M4_TO_M6_TOGGLE_IDS.any? { |key| after[key] != OperatingProfileCatalog.locked_default_for(key) && !switch_kept_on?(key, before, after) }
@@ -145,6 +146,31 @@ module ClientOperatingProfiles
         }
       )
       profile
+    end
+
+    def apply_workbook_overtime_defaults(previous, after)
+      adapter = after.fetch("intake_adapter")
+      return unless adapter == "cornerstone_workbook"
+
+      # A mode saved for the previous hours source isn't a workbook choice.
+      workbook_options = previous.intake_adapter == adapter ? previous.options : {}
+      return if workbook_options.dig("overtime", "mode").present?
+
+      defaults = PayrollIntake::EffectiveSettings.period_totals_workbook_defaults(
+        company: @company, source_type: adapter, start_date: @effective_on
+      )
+      return unless defaults
+
+      overtime = @changes.fetch("overtime.mode", defaults.fetch(:overtime_mode))
+      default_alignment = if overtime == defaults.fetch(:overtime_mode)
+        defaults.fetch(:workweek_alignment)
+      else
+        PayrollIntake::EffectiveSettings.default_workweek_alignment(overtime)
+      end
+      after["overtime.mode"] = overtime
+      after["workweek.alignment"] = @changes.fetch("workweek.alignment") do
+        workbook_options.dig("workweek", "alignment").presence || default_alignment
+      end
     end
 
     def resolve_lifecycle_activation_attributes!(previous:, before:, after:)
