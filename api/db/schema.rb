@@ -3240,6 +3240,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_04_000000) do
     t.index [ "historical_pay_period_id" ], name: "index_historical_paychecks_on_historical_pay_period_id"
     t.index [ "historical_worker_id", "pay_date" ], name: "idx_on_historical_worker_id_pay_date_085f957883"
     t.index [ "historical_worker_id" ], name: "index_historical_paychecks_on_historical_worker_id"
+    t.index [ "id", "company_id", "employee_id", "historical_import_batch_id" ], name: "idx_historical_paychecks_overlap_identity", unique: true
     t.index [ "id", "company_id" ], name: "idx_historical_paychecks_tenant_key", unique: true
     t.check_constraint "period_end >= period_start AND pay_date >= period_end", name: "historical_paychecks_date_order"
     t.check_constraint "reconciliation_status::text = ANY (ARRAY['matched'::character varying::text, 'opening_summary'::character varying::text, 'unmatched'::character varying::text])", name: "historical_paychecks_reconciliation_status"
@@ -3313,6 +3314,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_04_000000) do
     t.index [ "created_by_id" ], name: "index_historical_ytd_bridges_on_created_by_id"
     t.index [ "historical_client_bootstrap_id" ], name: "idx_historical_ytd_bridges_bootstrap"
     t.index [ "historical_import_batch_id", "revision" ], name: "idx_historical_ytd_bridges_batch_revision", unique: true
+    t.index [ "id", "company_id", "historical_import_batch_id", "revision" ], name: "idx_historical_ytd_bridges_overlap_revision", unique: true
     t.index [ "id", "company_id" ], name: "idx_historical_ytd_bridges_tenant_key", unique: true
     t.index [ "prior_provider_history_onboarding_id" ], name: "idx_historical_bridge_existing_roster"
     t.index [ "supersedes_historical_ytd_bridge_id" ], name: "idx_historical_ytd_bridges_one_successor", unique: true, where: "(supersedes_historical_ytd_bridge_id IS NOT NULL)"
@@ -4077,6 +4079,45 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_04_000000) do
     t.check_constraint "test_workspace_role IS NULL OR (test_workspace_role::text = ANY (ARRAY['baseline'::character varying::text, 'practice'::character varying::text]))", name: "pay_periods_test_workspace_role_check"
   end
 
+  create_table "payroll_bridge_overlap_decisions", force: :cascade do |t|
+    t.bigint "company_id", null: false
+    t.bigint "employee_id", null: false
+    t.bigint "payroll_item_id", null: false
+    t.bigint "historical_import_batch_id", null: false
+    t.bigint "historical_ytd_bridge_id", null: false
+    t.integer "bridge_revision", null: false
+    t.integer "tax_year", null: false
+    t.bigint "historical_paycheck_id"
+    t.bigint "reviewed_paycheck_ids", default: [], null: false, array: true
+    t.bigint "supersedes_id"
+    t.bigint "recorded_by_id", null: false
+    t.string "recorded_by_name", null: false
+    t.string "disposition", null: false
+    t.text "reason", null: false
+    t.string "evidence_digest", null: false
+    t.jsonb "evidence", null: false
+    t.datetime "created_at", null: false
+    t.index [ "company_id", "tax_year", "employee_id" ], name: "idx_bridge_overlap_decisions_company_year"
+    t.index [ "id", "company_id", "payroll_item_id", "historical_import_batch_id" ], name: "idx_bridge_overlap_decisions_chain_key", unique: true
+    t.index [ "id", "company_id", "payroll_item_id", "historical_paycheck_id" ], name: "idx_bridge_overlap_decisions_target_key", unique: true
+    t.index [ "id", "company_id" ], name: "index_payroll_bridge_overlap_decisions_on_id_and_company_id", unique: true
+    t.index [ "payroll_item_id", "historical_import_batch_id" ], name: "idx_bridge_overlap_decisions_chain"
+    t.index [ "payroll_item_id", "historical_import_batch_id" ], name: "idx_bridge_overlap_decisions_root", unique: true, where: "(supersedes_id IS NULL)"
+    t.index [ "recorded_by_id" ], name: "index_payroll_bridge_overlap_decisions_on_recorded_by_id"
+    t.index [ "supersedes_id" ], name: "index_payroll_bridge_overlap_decisions_on_supersedes_id", unique: true
+    t.check_constraint "(disposition::text = ANY (ARRAY['distinct'::character varying, 'duplicate'::character varying, 'pending'::character varying]::text[])) AND (disposition::text = 'duplicate'::text) = (historical_paycheck_id IS NOT NULL) AND (disposition::text = 'distinct'::text OR cardinality(reviewed_paycheck_ids) = 0) AND (supersedes_id IS NULL OR supersedes_id < id) AND evidence_digest::text ~ '^[0-9a-f]{64}$'::text AND jsonb_typeof(evidence) = 'object'::text AND char_length(btrim(reason)) >= 1 AND char_length(btrim(reason)) <= 2000", name: "bridge_overlap_decision_shape"
+  end
+
+  create_table "payroll_bridge_overlap_heads", primary_key: "decision_id", force: :cascade do |t|
+    t.bigint "company_id", null: false
+    t.bigint "payroll_item_id", null: false
+    t.bigint "historical_paycheck_id"
+    t.index [ "company_id" ], name: "index_payroll_bridge_overlap_heads_on_company_id"
+    t.index [ "payroll_item_id" ], name: "index_payroll_bridge_overlap_heads_on_payroll_item_id"
+    t.index [ "historical_paycheck_id" ], name: "idx_bridge_overlap_active_duplicate", unique: true, where: "(historical_paycheck_id IS NOT NULL)"
+    t.index [ "payroll_item_id" ], name: "idx_bridge_overlap_active_native", unique: true, where: "(historical_paycheck_id IS NOT NULL)"
+  end
+
   create_table "payroll_entry_resolutions", force: :cascade do |t|
     t.bigint "pay_period_id", null: false
     t.bigint "employee_id", null: false
@@ -4613,6 +4654,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_04_000000) do
     t.index [ "correction_for_payroll_item_id" ], name: "index_payroll_items_on_correction_for_payroll_item_id"
     t.index [ "employee_id" ], name: "index_payroll_items_on_employee_id"
     t.index [ "financial_correction_origin_item_id" ], name: "index_payroll_items_on_financial_correction_origin_item_id"
+    t.index [ "id", "company_id", "employee_id" ], name: "idx_payroll_items_overlap_identity", unique: true
     t.index [ "id", "company_id" ], name: "index_payroll_items_on_id_and_company_id", unique: true
     t.index [ "pay_period_id", "employee_id" ], name: "index_payroll_items_on_pay_period_id_and_employee_id", unique: true
     t.index [ "pay_period_id" ], name: "index_payroll_items_on_pay_period_id"
@@ -6957,6 +6999,14 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_04_000000) do
   add_foreign_key "pay_periods", "payroll_intake_sessions", column: "intake_stale_session_id", on_delete: :nullify
   add_foreign_key "pay_periods", "users", column: "promoted_payment_prepared_by_id"
   add_foreign_key "pay_periods", "users", column: "voided_by_id", on_delete: :nullify
+  add_foreign_key "payroll_bridge_overlap_decisions", "companies", on_delete: :restrict
+  add_foreign_key "payroll_bridge_overlap_decisions", "historical_paychecks", column: [ "historical_paycheck_id", "company_id", "employee_id", "historical_import_batch_id" ], primary_key: [ "id", "company_id", "employee_id", "historical_import_batch_id" ], name: "fk_bridge_overlap_import_identity", on_delete: :restrict
+  add_foreign_key "payroll_bridge_overlap_decisions", "historical_ytd_bridges", column: [ "historical_ytd_bridge_id", "company_id", "historical_import_batch_id", "bridge_revision" ], primary_key: [ "id", "company_id", "historical_import_batch_id", "revision" ], name: "fk_bridge_overlap_revision", on_delete: :restrict
+  add_foreign_key "payroll_bridge_overlap_decisions", "payroll_bridge_overlap_decisions", column: [ "supersedes_id", "company_id", "payroll_item_id", "historical_import_batch_id" ], primary_key: [ "id", "company_id", "payroll_item_id", "historical_import_batch_id" ], name: "fk_bridge_overlap_supersedes", on_delete: :restrict
+  add_foreign_key "payroll_bridge_overlap_decisions", "payroll_items", column: [ "payroll_item_id", "company_id", "employee_id" ], primary_key: [ "id", "company_id", "employee_id" ], name: "fk_bridge_overlap_native_identity", on_delete: :restrict
+  add_foreign_key "payroll_bridge_overlap_decisions", "users", column: "recorded_by_id", on_delete: :restrict
+  add_foreign_key "payroll_bridge_overlap_heads", "payroll_bridge_overlap_decisions", column: [ "decision_id", "company_id", "payroll_item_id", "historical_paycheck_id" ], primary_key: [ "id", "company_id", "payroll_item_id", "historical_paycheck_id" ], name: "fk_bridge_overlap_head_target", on_delete: :restrict
+  add_foreign_key "payroll_bridge_overlap_heads", "payroll_bridge_overlap_decisions", column: [ "decision_id", "company_id" ], primary_key: [ "id", "company_id" ], name: "fk_bridge_overlap_head_decision", on_delete: :restrict
   add_foreign_key "payroll_entry_resolutions", "employees"
   add_foreign_key "payroll_entry_resolutions", "pay_periods"
   add_foreign_key "payroll_entry_resolutions", "pay_periods", column: [ "pay_period_id", "company_id" ], primary_key: [ "id", "company_id" ], name: "fk_payroll_entry_resolutions_company_parent"

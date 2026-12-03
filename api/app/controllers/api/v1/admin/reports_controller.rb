@@ -2294,6 +2294,9 @@ module Api
             # Local demo EFW2 text downloads run the official generator/validator.
             wage_file = generator.generate unless company.demo? && pdf
             content = pdf ? W3ssPdfGenerator.new(company: company, report: report, draft: !final).generate : wage_file
+            # The W-2GU report still reuses request-cached duplicate IDs inside
+            # `uncached`. The fingerprint reads active decisions directly, and
+            # PayrollBridgeOverlapRecorder takes the same Company lock.
             current = ActiveRecord::Base.uncached { W2FilingInputsFingerprint.new(company: company.reload, year: year).call }
             raise FilingValidationError, "Filing inputs changed during generation; refresh and try again" unless current == fingerprint
 

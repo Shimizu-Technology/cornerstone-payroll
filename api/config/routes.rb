@@ -920,6 +920,7 @@ Rails.application.routes.draw do
         post "year_end/tipped_occupations", to: "employee_tipped_occupations#bulk_set"
         get "year_end/clients", to: "year_end#clients"
         get "year_end/checklist", to: "year_end#checklist"
+        post "year_end/bridge_overlap_decisions", to: "year_end#create_bridge_overlap_decision"
         post "year_end/acknowledgements", to: "year_end#create_acknowledgement"
         get "year_end/box12_classifications", to: "year_end_box12_classifications#index"
         post "year_end/box12_classifications", to: "year_end_box12_classifications#upsert"

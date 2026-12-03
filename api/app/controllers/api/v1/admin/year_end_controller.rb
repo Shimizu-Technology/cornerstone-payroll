@@ -22,6 +22,28 @@ module Api
           render json: { error: e.message }, status: :unprocessable_entity
         end
 
+        # POST /api/v1/admin/year_end/bridge_overlap_decisions
+        def create_bridge_overlap_decision
+          fields = [ :tax_year, :payroll_item_id, :historical_import_batch_id,
+            :historical_ytd_bridge_id, :bridge_revision, :evidence_digest, :supersedes_id, :disposition,
+            :historical_paycheck_id, :reason ]
+          input = params.expect(decision: [ *fields, reviewed_paycheck_ids: [] ])
+          if (fields + [ :reviewed_paycheck_ids ]).any? { |key| !params[:decision][key].nil? && !input.key?(key) }
+            raise ArgumentError, "The decision contains a field in an invalid format."
+          end
+          year = parse_year!(input[:tax_year])
+          record = PayrollBridgeOverlapRecorder.new(company: current_company, year: year, input: input).call do
+            revalidate_current_company_write_access!
+          end
+          render json: { data: record.payload }, status: :created
+        rescue ActionController::ParameterMissing, ArgumentError, ActiveRecord::RecordInvalid, PayrollBridgeOverlapRecorder::InvalidDecision => e
+          render json: { error: e.message }, status: :unprocessable_entity
+        rescue PayrollBridgeOverlapRecorder::StaleReview => e
+          render json: { error: e.message, code: "stale_bridge_overlap" }, status: :conflict
+        rescue PayrollBridgeOverlapRecorder::TargetClaimed => e
+          render json: { error: e.message, code: "imported_paycheck_claimed" }, status: :conflict
+        end
+
         # POST /api/v1/admin/year_end/acknowledgements
         # Records an audited "reviewed" decision on one judgment warning.
         def create_acknowledgement

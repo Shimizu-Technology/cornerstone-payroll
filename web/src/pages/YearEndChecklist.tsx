@@ -12,6 +12,7 @@ import { EmployeeW2Copies } from '@/components/year-end/EmployeeW2Copies';
 import { EmployerStep } from '@/components/year-end/EmployerStep';
 import { FilingDecisionStep } from '@/components/year-end/FilingDecisionStep';
 import { Form1099ReadyStep } from '@/components/year-end/Form1099ReadyStep';
+import { BridgeOverlapReview } from '@/components/year-end/BridgeOverlapReview';
 import { MarkReadyStep } from '@/components/year-end/MarkReadyStep';
 import { PeopleStep } from '@/components/year-end/PeopleStep';
 import { PrintAndFileStep } from '@/components/year-end/PrintAndFileStep';
@@ -66,7 +67,7 @@ function stepBody(checklist: Checklist, step: YearEndStep, onSaved: (message: st
           </p>
         </div>
       ) : null;
-    case 'mark_ready': return <MarkReadyStep checklist={checklist} step={step} onSaved={onSaved} />;
+    case 'mark_ready': return <MarkReadyStep checklist={checklist} step={step} onSaved={onSaved} onRefresh={onRefresh} />;
     case 'print_and_file': return <PrintAndFileStep checklist={checklist} step={step} />;
     default: return null;
   }
@@ -230,6 +231,16 @@ export function YearEndChecklist(): ReactElement {
                 </li>
               ))}
             </ol>
+
+            {!!checklist.bridge_overlaps?.length && !checklist.steps.some((step) =>
+              step.key === 'mark_ready' && 'bridge_overlaps' in step.data && !!step.data.bridge_overlaps?.length) && (
+              <Card>
+                <CardContent className="pt-5">
+                  <BridgeOverlapReview overlaps={checklist.bridge_overlaps} pending={checklist.pending_bridge_overlaps ?? 0} checklist={checklist}
+                    onSaved={onSaved} onRefresh={onRefresh} />
+                </CardContent>
+              </Card>
+            )}
 
             {(checklist.files_w2 || checklist.files_1099) && (
               <Card>

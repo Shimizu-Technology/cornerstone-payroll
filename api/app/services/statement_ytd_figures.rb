@@ -35,19 +35,22 @@ class StatementYtdFigures
     employee_ids = items.map(&:employee_id).uniq
     balances = opening_balances(company.id, employee_ids, pay_date)
     prior = prior_rows(company, employee_ids, period, pay_date)
+    decisions = PayrollBridgeOverlap.new(company_id: company.id, year: pay_date.year, employee_ids: employee_ids)
+      .resolved.group_by { |overlap| overlap.payroll_item.id }
 
     items.each do |item|
       balance = balances[item.employee_id]
-      cutoff = balance&.through_pay_date
-      counted = ->(row_pay_date) { cutoff.nil? || row_pay_date > cutoff }
+      counted = ->(id, row_pay_date) do
+        PayrollStatementYtdSources.counts_item?(pay_date: row_pay_date, balance: balance, decisions: decisions.fetch(id, []))
+      end
       opening = balance&.ytd_aggregate_totals || {}
       sums = FIELDS.to_h { |key, field| [ key, opening.fetch(field, 0).to_d ] }
       prior.fetch(item.employee_id, []).each do |row|
-        next unless counted.call(row[:pay_date])
+        next unless counted.call(row[:id], row[:pay_date])
 
         FIELDS.each_key { |key| sums[key] += row.fetch(key) }
       end
-      if item.payroll_included? && period.correction_status.in?([ nil, "correction" ]) && counted.call(pay_date)
+      if item.payroll_included? && period.correction_status.in?([ nil, "correction" ]) && counted.call(item.id, pay_date)
         FIELDS.each { |key, field| sums[key] += item.public_send(field).to_d }
       end
       sums[:gross] -= balance.non_taxable_pay.to_d if balance

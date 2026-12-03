@@ -4802,6 +4802,8 @@ export const yearEndApi = {
     api.get<{ data: import('@/lib/year-end').YearEndClientsOverview }>('/admin/year_end/clients', { year }),
   checklist: (year: number, companyId: number) =>
     api.get<{ data: import('@/lib/year-end').YearEndChecklist }>('/admin/year_end/checklist', { year }, { companyId }),
+  recordBridgeOverlapDecision: (input: import('@/lib/year-end').BridgeOverlapDecisionInput, companyId: number) =>
+    api.post<{ data: import('@/lib/year-end').BridgeOverlapDecision }>('/admin/year_end/bridge_overlap_decisions', { decision: input }, { companyId }),
   acknowledge: (input: { tax_year: number; warning_code: string; warning_digest: string; note: string }, companyId: number) =>
     api.post<{ data: unknown }>('/admin/year_end/acknowledgements', { acknowledgement: input }, { companyId }),
   /** Links a one-off 1099 payee's checks to an existing contractor. */

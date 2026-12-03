@@ -240,6 +240,7 @@ class StaffRolePolicy
     "api/v1/admin/payroll_history_review_items#resolve" => :review_payroll_history,
     "api/v1/admin/payroll_history_review_items#reopen" => :review_payroll_history,
     "api/v1/admin/year_end#create_acknowledgement" => :manage_filing_review,
+    "api/v1/admin/year_end#create_bridge_overlap_decision" => :manage_filing_review,
     "api/v1/admin/year_end_box12_classifications#upsert" => :manage_filing_review,
     "api/v1/admin/year_end_box12_classifications#destroy" => :manage_filing_review,
     "api/v1/admin/year_end#link_one_off_payee" => :manage_filing_review,

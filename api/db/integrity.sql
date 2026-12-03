@@ -2203,3 +2203,78 @@ DROP TRIGGER IF EXISTS check_reconciliation_events_validate_insert ON check_reco
 CREATE TRIGGER check_reconciliation_events_validate_insert
 BEFORE INSERT ON check_reconciliation_events
 FOR EACH ROW EXECUTE FUNCTION validate_check_reconciliation_event_insert();
+
+-- 20261203230100_create_payroll_bridge_overlap_decisions.rb
+CREATE OR REPLACE FUNCTION validate_payroll_bridge_overlap_decision() RETURNS trigger
+LANGUAGE plpgsql AS $$
+DECLARE
+  cutoff date;
+BEGIN
+  SELECT balance.through_pay_date INTO cutoff
+    FROM historical_employee_ytd_balances balance
+    JOIN historical_ytd_bridges bridge ON bridge.id = balance.historical_ytd_bridge_id
+    JOIN historical_import_batches batch ON batch.id = bridge.historical_import_batch_id
+    JOIN payroll_items item ON item.id = NEW.payroll_item_id
+    JOIN pay_periods period ON period.id = item.pay_period_id
+   WHERE balance.historical_ytd_bridge_id = NEW.historical_ytd_bridge_id
+     AND balance.company_id = NEW.company_id AND balance.employee_id = NEW.employee_id AND balance.tax_year = NEW.tax_year
+     AND bridge.status = 'applied' AND batch.status = 'locked'
+     AND NOT EXISTS (
+       SELECT 1 FROM historical_ytd_bridges later
+        WHERE later.historical_import_batch_id = batch.id AND later.status = 'applied' AND later.revision > bridge.revision
+     )
+     AND EXTRACT(YEAR FROM period.pay_date) = NEW.tax_year
+     AND LEAST(item.check_date, period.pay_date) <= balance.through_pay_date;
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'Paycheck is outside the current opening balance' USING ERRCODE = '23514';
+  END IF;
+
+  IF NEW.historical_paycheck_id IS NOT NULL AND NOT EXISTS (
+    SELECT 1 FROM historical_paychecks check_row
+    JOIN historical_pay_periods period ON period.id = check_row.historical_pay_period_id
+    WHERE check_row.id = NEW.historical_paycheck_id AND period.period_type = 'regular'
+      AND check_row.pay_date BETWEEN make_date(NEW.tax_year, 1, 1) AND cutoff
+  ) THEN
+    RAISE EXCEPTION 'Duplicate target must be a paycheck in the opening balance' USING ERRCODE = '23514';
+  END IF;
+
+  IF NEW.disposition = 'distinct' AND (
+    NEW.reviewed_paycheck_ids IS DISTINCT FROM ARRAY(
+      SELECT id FROM historical_paychecks
+      WHERE company_id = NEW.company_id AND employee_id = NEW.employee_id
+        AND historical_import_batch_id = NEW.historical_import_batch_id
+        AND pay_date BETWEEN make_date(NEW.tax_year, 1, 1) AND make_date(NEW.tax_year, 12, 31)
+      ORDER BY id
+    )
+  ) THEN
+    RAISE EXCEPTION 'Distinct decisions must identify the reviewed imported paychecks' USING ERRCODE = '23514';
+  END IF;
+  RETURN NEW;
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION project_payroll_bridge_overlap_head() RETURNS trigger
+LANGUAGE plpgsql AS $$
+BEGIN
+  DELETE FROM payroll_bridge_overlap_heads WHERE decision_id = NEW.supersedes_id AND company_id = NEW.company_id;
+  INSERT INTO payroll_bridge_overlap_heads (decision_id, company_id, payroll_item_id, historical_paycheck_id)
+    VALUES (NEW.id, NEW.company_id, NEW.payroll_item_id, NEW.historical_paycheck_id);
+  RETURN NEW;
+END;
+$$;
+
+DROP TRIGGER IF EXISTS payroll_bridge_overlap_decisions_validate ON payroll_bridge_overlap_decisions;
+CREATE TRIGGER payroll_bridge_overlap_decisions_validate BEFORE INSERT ON payroll_bridge_overlap_decisions
+  FOR EACH ROW EXECUTE FUNCTION validate_payroll_bridge_overlap_decision();
+
+DROP TRIGGER IF EXISTS payroll_bridge_overlap_decisions_project ON payroll_bridge_overlap_decisions;
+CREATE TRIGGER payroll_bridge_overlap_decisions_project AFTER INSERT ON payroll_bridge_overlap_decisions
+  FOR EACH ROW EXECUTE FUNCTION project_payroll_bridge_overlap_head();
+
+DROP TRIGGER IF EXISTS payroll_bridge_overlap_decisions_append_only ON payroll_bridge_overlap_decisions;
+CREATE TRIGGER payroll_bridge_overlap_decisions_append_only BEFORE UPDATE OR DELETE ON payroll_bridge_overlap_decisions
+  FOR EACH ROW EXECUTE FUNCTION prevent_check_evidence_mutation();
+
+DROP TRIGGER IF EXISTS payroll_bridge_overlap_decisions_no_truncate ON payroll_bridge_overlap_decisions;
+CREATE TRIGGER payroll_bridge_overlap_decisions_no_truncate BEFORE TRUNCATE ON payroll_bridge_overlap_decisions
+  FOR EACH STATEMENT EXECUTE FUNCTION prevent_check_evidence_mutation();

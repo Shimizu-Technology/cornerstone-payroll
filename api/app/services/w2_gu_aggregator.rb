@@ -106,7 +106,7 @@ class W2GuAggregator
   end
 
   def live_items
-    YearEnd::W2PayrollItems.scope(company.id, year)
+    @live_items ||= YearEnd::W2PayrollItems.scope(company.id, year, include_historical: include_historical)
   end
 
   # Pre-aggregate payroll sums by employee to avoid N+1 SUM queries.

@@ -7,7 +7,7 @@ import { YearEndChecklist } from './YearEndChecklist';
 import * as yearEnd from '@/lib/year-end';
 import { ApiError } from '@/services/api';
 import type { EmployeeTaxFormCopy } from '@/services/employee-tax-forms-api';
-import type { ActiveYearEndStep, YearEndChecklist as Checklist, YearEndIssue, YearEndStep } from '@/lib/year-end';
+import type { ActiveYearEndStep, BridgeOverlap, YearEndChecklist as Checklist, YearEndIssue, YearEndStep } from '@/lib/year-end';
 
 const mocks = vi.hoisted(() => ({
   checklist: vi.fn(), acknowledge: vi.fn(), downloadDocument: vi.fn(), updateResponsibility: vi.fn(), preflight: vi.fn(), markReady: vi.fn(),
@@ -68,6 +68,14 @@ const employerData: ActiveYearEndStep<'employer'>['data'] = {
 };
 
 const permissions = { can_record_decision: true, can_acknowledge: true, can_mark_ready: true };
+
+const pendingOverlap: BridgeOverlap = {
+  employee_name: 'Demo Papertrail', historical_import_batch_id: 6, historical_ytd_bridge_id: 70, bridge_revision: 1,
+  through_pay_date: '2026-01-16', evidence_digest: 'pending-digest', current_decision_id: null, blocks_w2: true,
+  payroll_item: { id: 42, pay_period_id: 81, paid_on: '2026-01-16', period_pay_date: '2026-01-16',
+    check_number: null, gross_pay: '1000.00', net_pay: '812.00' },
+  imported_paychecks: [], suggestion: 'distinct', suggested_historical_paycheck_id: null, history: [],
+};
 
 // A step that ran must carry its full data, typed by key.
 function step<K extends YearEndStep['key']>(key: K, number: number, title: string, status: YearEndStep['status'],
@@ -426,6 +434,33 @@ describe('Year-end checklist', () => {
     const ready = screen.getByRole('region', { name: /Mark W-2s ready/ });
     expect(within(ready).getByText('Finish the 1 item above first. This step opens when they are done.')).toBeTruthy();
     expect(within(ready).queryByRole('button', { name: /Mark 2026 W-2s ready/ })).toBeNull();
+  });
+
+  it('shows one decision form when an overlap is present both on the checklist and in mark ready', async () => {
+    const markReady = step('mark_ready', 7, 'Mark W-2s ready', 'action_needed', {
+      data: { filing: null, can_mark_ready: false, remaining_before_ready: 0, bridge_overlaps: [pendingOverlap], pending_bridge_overlaps: 1 },
+    });
+    mocks.checklist.mockResolvedValue(checklist(working({ markReady }), {
+      bridge_overlaps: [pendingOverlap], pending_bridge_overlaps: 1,
+    }));
+
+    renderPage();
+
+    const ready = await screen.findByRole('region', { name: /Mark W-2s ready/ });
+    expect(within(ready).getByRole('button', { name: 'Save decision' })).toBeTruthy();
+    expect(screen.getAllByRole('button', { name: 'Save decision' })).toHaveLength(1);
+    expect(screen.getByText('W-2GU filing is blocked until this paycheck is resolved.')).toBeTruthy();
+  });
+
+  it('shows the pending count with the standalone overlap form before a filer is selected', async () => {
+    mocks.checklist.mockResolvedValue(checklist(undecided, {
+      files_w2: false, bridge_overlaps: [pendingOverlap], pending_bridge_overlaps: 1,
+    }));
+
+    renderPage();
+
+    expect(await screen.findByRole('button', { name: 'Save decision' })).toBeTruthy();
+    expect(screen.getByText('W-2GU filing is blocked until this paycheck is resolved.')).toBeTruthy();
   });
 
   it('links each mismatch to the report for the checklist year and quarter, and W-1 lines to the W-1', async () => {

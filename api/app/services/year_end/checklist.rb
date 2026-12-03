@@ -96,7 +96,8 @@ module YearEnd
         files_1099: files?("form_1099"),
         permissions: permissions,
         steps: steps + [ documents.merge(number: steps.length + 1) ],
-        filing_progress: filing_progress
+        filing_progress: filing_progress,
+        **(files?("w2_gu") ? {} : bridge_overlap_data)
       }
     rescue StandardError
       ReadyCheck.clear(company.id, year)
@@ -117,6 +118,7 @@ module YearEnd
       revision = InputRevision.for(company.id, year)[company.id]
       readiness = EfileCheck.current_readiness_stamp(company.id, year)
       blockers = w2_blockers_from(w2_steps_before_ready)
+      blockers.concat(w2_mark_ready[:issues].select { |entry| entry[:code] == "BRIDGE_OVERLAP_NEEDS_DISPOSITION" })
       EfileCheck.record(company.id, year, revision, efw2_people_issues, sign_off_needed: sign_off_needed?(w2_steps_before_ready + [ w2_mark_ready ]), readiness: readiness) if efile_preflight?
       blockers
     end
@@ -862,7 +864,13 @@ module YearEnd
       current = readiness&.current?(fingerprint)
       earlier_blockers = earlier_steps.sum { |step| step[:issues].count { |issue| !issue[:code].in?(FORM_1099_ONLY_CODES) && !issue[:code].in?(DEMO_EXPECTED_CODES) } }
 
+      overlap_data = bridge_overlap_data
+      pending = overlap_data.fetch(:pending_bridge_overlaps, 0)
       issues = []
+      if pending.positive?
+        issues << issue("BRIDGE_OVERLAP_NEEDS_DISPOSITION",
+          "W-2GU filing is blocked until #{pending} #{'paycheck'.pluralize(pending)} inside an opening balance #{pending == 1 ? 'is' : 'are'} resolved.")
+      end
       unless current
         message = if filing&.dig(:stale)
           "Payroll or filing details changed after the W-2s were marked ready. Mark them ready again."
@@ -877,10 +885,47 @@ module YearEnd
         summary: current ? "Marked ready#{readiness.marked_ready_at ? " on #{readiness.marked_ready_at.in_time_zone('Pacific/Guam').strftime('%b %-d, %Y')}" : ''}." : "This records your sign-off on the current numbers.",
         data: {
           filing: filing,
-          can_mark_ready: earlier_blockers.zero?,
-          remaining_before_ready: earlier_blockers
+          can_mark_ready: earlier_blockers.zero? && pending.zero?,
+          remaining_before_ready: earlier_blockers,
+          **overlap_data
         }
       )
+    end
+
+    def bridge_overlaps
+      @bridge_overlaps ||= PayrollBridgeOverlap.new(company_id: company.id, year: year).call
+    end
+
+    def bridge_overlap_data
+      return {} if bridge_overlaps.empty?
+
+      { bridge_overlaps: bridge_overlap_payload(bridge_overlaps), pending_bridge_overlaps: bridge_overlaps.count(&:blocks_w2?) }
+    end
+
+    def bridge_overlap_payload(overlaps)
+      claimed_ids = overlaps.filter_map { |overlap| overlap.active_decision&.historical_paycheck_id }
+      overlaps.map do |overlap|
+        active = overlap.active_decision
+        {
+          employee_name: overlap.payroll_item.employee.full_name,
+          historical_import_batch_id: overlap.batch_id,
+          historical_ytd_bridge_id: overlap.bridge.id,
+          bridge_revision: overlap.bridge.revision,
+          through_pay_date: overlap.balance.through_pay_date,
+          evidence_digest: overlap.decision_digest,
+          current_decision_id: active&.id,
+          blocks_w2: overlap.blocks_w2?,
+          payroll_item: overlap.evidence.fetch("payroll_item"),
+          imported_paychecks: overlap.evidence.fetch("imported_paychecks").map do |check|
+            id = check.fetch("id")
+            check.merge(eligible_target: overlap.duplicate_candidate_ids.include?(id),
+              already_claimed: claimed_ids.include?(id) && active&.historical_paycheck_id != id)
+          end,
+          suggestion: overlap.proposal,
+          suggested_historical_paycheck_id: overlap.matched_paycheck_id,
+          history: overlap.history.map(&:payload)
+        }
+      end
     end
 
     def w2_readiness
