@@ -1,8 +1,13 @@
 // @vitest-environment jsdom
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
-import copy from '../../../api/lib/assets/irs_form_w4_2026_text.json';
+import type { W4Copy } from './w4-contracts';
 import { W4References } from './w4-worksheets';
+
+// Read at test time: the staging image builds web/ on its own, without api/.
+const copy = JSON.parse(readFileSync(join(import.meta.dirname, '../../../api/lib/assets/irs_form_w4_2026_text.json'), 'utf8')) as W4Copy;
 
 afterEach(cleanup);
 
