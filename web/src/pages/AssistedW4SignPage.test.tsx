@@ -363,9 +363,10 @@ describe('AssistedW4SignPage', () => {
     expect(screen.queryByRole('heading', { name: /Step 1\(c\)/i })).toBeNull();
   });
 
-  it('aborts in-flight grant redemption and cancels any late redeemed token after pagehide', async () => {
+  it('aborts in-flight grant redemption via keepalive grant cancellation and cancels any late redeemed token after pagehide', async () => {
     assistedService.setPendingLaunchGrant('grant_redeem_race');
     vi.spyOn(assistedService, 'verifyManagerSignedOut').mockResolvedValue(true);
+    const abortSpy = vi.spyOn(assistedService.w4AssistedApi, 'abortGrant').mockResolvedValue(undefined);
     const cancelSpy = vi.spyOn(assistedService.w4AssistedApi, 'cancelSession').mockResolvedValue(undefined);
 
     let capturedSignal: AbortSignal | undefined;
@@ -386,13 +387,15 @@ describe('AssistedW4SignPage', () => {
     await waitFor(() => expect(capturedSignal).toBeDefined());
     expect(capturedSignal?.aborted).toBe(false);
 
-    // Fire pagehide while redeemGrant is still pending.
+    // Fire pagehide while redeemGrant is still pending (e.g. Clerk read-back in flight).
+    // Grant-based cancellation must fire immediately even when the aborted fetch never resolves.
     window.dispatchEvent(new Event('pagehide'));
 
     expect(await screen.findByRole('heading', { name: 'Session ended' })).toBeTruthy();
     expect(capturedSignal?.aborted).toBe(true);
+    expect(abortSpy).toHaveBeenCalledWith('grant_redeem_race', 'cancelled');
 
-    // A late redeemGrant resolution must not reopen employee screens and must revoke its token.
+    // A late redeemGrant resolution must not reopen employee screens and must also revoke its token.
     resolveRedeem({
       ...sampleRedeemed,
       session_token: 'late_redeemed_token',

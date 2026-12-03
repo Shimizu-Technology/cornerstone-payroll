@@ -8,8 +8,8 @@ import { useSelectedCompanyCapability, type ClientCapability } from '@/hooks/use
 import { AuthProvider, useAuth } from '@/contexts/AuthContext';
 import { CompanyProvider, useCompany } from '@/contexts/CompanyContext';
 import { FinanceBookGate } from '@/contexts/FinanceBookContext';
-import { PostHogPageView, usePostHog, isPostHogEnabled } from '@/providers/PostHogProvider';
-import { registerAnalyticsContext, resetAnalytics } from '@/lib/analytics';
+import { PostHogPageView, PostHogProvider, usePostHog, isPostHogEnabled } from '@/providers/PostHogProvider';
+import { isAssistedW4Path, registerAnalyticsContext, resetAnalytics } from '@/lib/analytics';
 import { FeedbackProvider } from '@/components/ui/action-feedback';
 import { Layout } from '@/components/layout/Layout';
 import { CompanyScopedRoute } from '@/components/routing/CompanyScopedRoute';
@@ -552,10 +552,9 @@ function StaffWorkspace(): ReactElement {
 
 function AppContents() {
   const { pathname } = useLocation();
-  const normalizedPath = pathname.length > 1 ? pathname.replace(/\/+$/, '') : pathname;
   // Isolate /assisted-w4 completely from Clerk, AuthProvider, CompanyProvider,
   // Layout, and PostHog so zero manager state or telemetry mounts on the shared device.
-  if (normalizedPath === '/assisted-w4') {
+  if (isAssistedW4Path(pathname)) {
     return (
       <RouteErrorBoundary>
         <Suspense fallback={<PageLoader />}>
@@ -571,7 +570,7 @@ function AppContents() {
       <StaffWorkspace />
     </AuthProvider>
   );
-  return (
+  const appShell = (
     <>
       {!supportToken && <PostHogPageView surface="staff" />}
       <AppWithClerk>
@@ -583,6 +582,8 @@ function AppContents() {
       </AppWithClerk>
     </>
   );
+
+  return supportToken ? appShell : <PostHogProvider surface="staff">{appShell}</PostHogProvider>;
 }
 
 const router = createBrowserRouter([{ path: '*', element: <AppContents /> }]);

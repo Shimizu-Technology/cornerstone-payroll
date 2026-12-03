@@ -29,6 +29,7 @@ export interface AnalyticsGateOptions {
   env?: AnalyticsEnv;
   isStagingEnv?: boolean;
   hasSupportToken?: boolean;
+  pathname?: string;
   navigatorObj?: Partial<Navigator & { msDoNotTrack?: string; globalPrivacyControl?: boolean }> | null;
   windowObj?: Partial<Window & { doNotTrack?: string }> | null;
 }
@@ -120,6 +121,88 @@ function isIpHostname(hostname: string): boolean {
   return /^\d{1,3}(?:\.\d{1,3}){3}$/.test(hostname) || hostname.includes(':');
 }
 
+function expireCookie(cookieName: string): void {
+  if (!cookieName || typeof document === 'undefined') return;
+  try {
+    const expired = `${cookieName}=; expires=Thu, 01 Jan 1970 00:00:00 GMT; max-age=0; path=/; SameSite=Lax`;
+    document.cookie = expired;
+    const hostname = typeof window !== 'undefined' ? window.location?.hostname?.trim().toLowerCase() ?? '' : '';
+    if (hostname && hostname !== 'localhost' && !isIpHostname(hostname)) {
+      const parts = hostname.split('.');
+      for (let i = 0; i <= parts.length - 2; i += 1) {
+        const domain = parts.slice(i).join('.');
+        document.cookie = `${expired}; domain=.${domain}`;
+      }
+    }
+  } catch {
+    // Ignore cookie access failures.
+  }
+}
+
+function isPostHogStorageKey(key: string): boolean {
+  return (
+    key === ANALYTICS_PERSISTENCE_NAME ||
+    key === `ph_${ANALYTICS_PERSISTENCE_NAME}` ||
+    key.startsWith('ph_') ||
+    key.startsWith('__ph_opt_in_out_')
+  );
+}
+
+/**
+ * Removes all PostHog persistence keys (current `ph_cp_anon_v2`, legacy
+ * `ph_<token>_posthog`, opt-out keys, and window-id sessionStorage entries)
+ * from localStorage, sessionStorage, and cookies for isolated handoff routes.
+ */
+export function clearAllPostHogPersistence(projectKey?: string): void {
+  if (typeof window === 'undefined') return;
+
+  if (projectKey?.trim()) {
+    clearLegacyPostHogPersistence(projectKey);
+  }
+
+  for (const storage of [window.localStorage, window.sessionStorage]) {
+    if (!storage) continue;
+    try {
+      const keysToRemove: string[] = [];
+      for (let i = 0; i < storage.length; i += 1) {
+        const key = storage.key(i);
+        if (key && isPostHogStorageKey(key)) {
+          keysToRemove.push(key);
+        }
+      }
+      for (const key of keysToRemove) {
+        storage.removeItem(key);
+      }
+    } catch {
+      // Ignore storage access failures.
+    }
+  }
+
+  if (typeof document === 'undefined') return;
+  try {
+    const cookieNames = new Set<string>([
+      ANALYTICS_PERSISTENCE_NAME,
+      `ph_${ANALYTICS_PERSISTENCE_NAME}`,
+    ]);
+    if (projectKey?.trim()) {
+      cookieNames.add(legacyPostHogPersistenceKey(projectKey.trim()));
+      cookieNames.add(`__ph_opt_in_out_${projectKey.trim()}`);
+    }
+    const rawCookies = document.cookie ? document.cookie.split(';') : [];
+    for (const pair of rawCookies) {
+      const name = pair.split('=', 1)[0]?.trim();
+      if (name && isPostHogStorageKey(name)) {
+        cookieNames.add(name);
+      }
+    }
+    for (const name of cookieNames) {
+      expireCookie(name);
+    }
+  } catch {
+    // Ignore cookie access failures.
+  }
+}
+
 /**
  * Safely removes legacy default PostHog persistence keys (`ph_<token>_posthog` in
  * localStorage and cookies, plus legacy window-id sessionStorage entries) that could
@@ -145,21 +228,7 @@ export function clearLegacyPostHogPersistence(projectKey: string): void {
     // Ignore storage access failures.
   }
 
-  if (typeof document === 'undefined') return;
-  try {
-    const expired = `${legacyKey}=; expires=Thu, 01 Jan 1970 00:00:00 GMT; max-age=0; path=/; SameSite=Lax`;
-    document.cookie = expired;
-    const hostname = window.location?.hostname?.trim().toLowerCase() ?? '';
-    if (hostname && hostname !== 'localhost' && !isIpHostname(hostname)) {
-      const parts = hostname.split('.');
-      for (let i = 0; i <= parts.length - 2; i += 1) {
-        const domain = parts.slice(i).join('.');
-        document.cookie = `${expired}; domain=.${domain}`;
-      }
-    }
-  } catch {
-    // Ignore cookie access failures.
-  }
+  expireCookie(legacyKey);
 }
 
 export function currentSurface(env: AnalyticsEnv = import.meta.env): AnalyticsSurface {
@@ -202,10 +271,21 @@ export function shouldEnableAnalytics(options: AnalyticsGateOptions = {}): boole
   // A local production copy never reports to PostHog.
   const local = env.VITE_DEPLOYMENT_ENV === 'local';
   const inSupport = options.hasSupportToken ?? Boolean(supportToken);
+  const currentPath =
+    options.pathname ??
+    (typeof window !== 'undefined' ? window.location?.pathname ?? '' : '');
   const explicitlyEnabled = env.VITE_PUBLIC_POSTHOG_ENABLED === 'true';
   const key = env.VITE_PUBLIC_POSTHOG_KEY?.trim();
 
-  if (staging || local || inSupport || !explicitlyEnabled || !key || key === 'YOUR_POSTHOG_KEY') {
+  if (
+    staging ||
+    local ||
+    inSupport ||
+    isAssistedW4Path(currentPath) ||
+    !explicitlyEnabled ||
+    !key ||
+    key === 'YOUR_POSTHOG_KEY'
+  ) {
     return false;
   }
 
@@ -611,12 +691,19 @@ export function initAnalytics(options: AnalyticsGateOptions & {
   const env = options.env ?? import.meta.env;
   const targetClient = options.client ?? posthog;
   const isCustomCall = Boolean(options.client || options.env);
+  const currentPath =
+    options.pathname ??
+    (typeof window !== 'undefined' ? window.location?.pathname ?? '' : '');
+
+  if (isAssistedW4Path(currentPath)) {
+    return false;
+  }
 
   if (!isCustomCall && initialized) {
     return true;
   }
 
-  if (typeof window === 'undefined' || !shouldEnableAnalytics(options)) {
+  if (typeof window === 'undefined' || !shouldEnableAnalytics({ ...options, pathname: currentPath })) {
     return false;
   }
 
@@ -634,6 +721,58 @@ export function initAnalytics(options: AnalyticsGateOptions & {
     initialized = true;
   }
   return true;
+}
+
+/**
+ * Stops capturing and wipes all PostHog persistence when entering the isolated
+ * `/assisted-w4` handoff route. Safe to call even when PostHog was never
+ * initialized (never triggers `posthog.init`).
+ */
+export function stopAnalyticsForAssistedW4(options: {
+  client?: Partial<
+    Pick<PostHog, 'opt_out_capturing' | 'set_config' | 'unregister' | 'stopSessionRecording'>
+  > & { __loaded?: boolean; persistence?: { clear?: () => void } };
+  env?: AnalyticsEnv;
+} = {}): void {
+  const env = options.env ?? import.meta.env;
+  const isCustomClient = Boolean(options.client);
+  const targetClient = (options.client ?? posthog) as Partial<
+    Pick<PostHog, 'opt_out_capturing' | 'set_config' | 'unregister' | 'stopSessionRecording'>
+  > & { __loaded?: boolean; persistence?: { clear?: () => void } };
+
+  activeRole = null;
+
+  const wasInitialized = isCustomClient || initialized || Boolean(targetClient?.__loaded);
+  if (wasInitialized && targetClient) {
+    try {
+      targetClient.set_config?.({
+        persistence: 'memory',
+        disable_persistence: true,
+        autocapture: false,
+        capture_pageleave: false,
+        capture_pageview: false,
+      });
+    } catch {
+      // Ignore config errors on partially initialized or mocked clients.
+    }
+    try {
+      targetClient.stopSessionRecording?.();
+    } catch {
+      // Ignore.
+    }
+    try {
+      targetClient.opt_out_capturing?.();
+    } catch {
+      // Ignore.
+    }
+    try {
+      targetClient.persistence?.clear?.();
+    } catch {
+      // Ignore.
+    }
+  }
+
+  clearAllPostHogPersistence(env.VITE_PUBLIC_POSTHOG_KEY);
 }
 
 export function resetAnalytics(

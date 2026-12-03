@@ -745,7 +745,7 @@ function PaySetup({ readOnly, companyId, w4SummaryEnabled, w4DigitalEnabled, w4A
         </Card>
         )
       )}
-      {employee.employment_type !== 'contractor' && (w4AssistedSigningEnabled || w4DigitalEnabled) && (
+      {employee.employment_type !== 'contractor' && w4AssistedSigningEnabled && (
         <AssistedW4Section
           key={`assisted-w4:${companyId}:${employee.id}`}
           companyId={companyId}

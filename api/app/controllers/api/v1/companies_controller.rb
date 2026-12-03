@@ -191,7 +191,12 @@ module Api
         digital_ids = @w4_digital_company_ids
         return Set.new if digital_ids.blank?
 
-        CompanyModuleSwitch.open.where(company_id: digital_ids.to_a, key: W4AssistedSigning::SWITCH_KEY).distinct.pluck(:company_id).to_set
+        eligible_ids = companies
+          .select { |company| digital_ids.include?(company.id) && ModuleSwitch.w4_assisted_signing_allowed?(company) }
+          .map(&:id)
+        return Set.new if eligible_ids.empty?
+
+        CompanyModuleSwitch.open.where(company_id: eligible_ids, key: W4AssistedSigning::SWITCH_KEY).distinct.pluck(:company_id).to_set
       end
 
       def signed_form_uploads_enabled_company_ids(companies)

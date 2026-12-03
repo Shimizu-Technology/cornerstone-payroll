@@ -141,7 +141,30 @@ describe('AssistedW4Section', () => {
     expect(takePendingLaunchGrant()).toBeNull();
   });
 
-  it('shows staff-fulfillment notice when client W-4 PDF access is off', async () => {
+  it('hides launch and copy cards and makes no API calls when hr.w4_assisted_signing is off even if hr.w4_digital is on', () => {
+    const eligibilitySpy = vi.spyOn(w4AssistedApi, 'eligibility');
+    const copiesSpy = vi.spyOn(w4AssistedApi, 'copies');
+
+    const { container } = render(
+      <MemoryRouter>
+        <AssistedW4Section
+          companyId={10}
+          employeeId={20}
+          employeeName="Ana Sample"
+          employeeActive
+          audience="client"
+          w4AssistedSigningEnabled={false}
+          w4DigitalEnabled
+        />
+      </MemoryRouter>,
+    );
+
+    expect(container.firstChild).toBeNull();
+    expect(eligibilitySpy).not.toHaveBeenCalled();
+    expect(copiesSpy).not.toHaveBeenCalled();
+  });
+
+  it('shows staff-fulfillment notice when client W-4 PDF access is off and assisted signing is enabled', async () => {
     vi.spyOn(w4AssistedApi, 'copies').mockRejectedValue(
       new ApiError('Client manager W-4 PDF access is disabled.', 403, undefined, { code: 'client_w4_pdf_access_disabled' }),
     );
@@ -154,7 +177,7 @@ describe('AssistedW4Section', () => {
           employeeName="Former Worker"
           employeeActive={false}
           audience="client"
-          w4AssistedSigningEnabled={false}
+          w4AssistedSigningEnabled
           w4DigitalEnabled
         />
       </MemoryRouter>,
@@ -164,6 +187,7 @@ describe('AssistedW4Section', () => {
   });
 
   it('ignores malformed non-object copies responses without crashing the employee workspace', async () => {
+    vi.spyOn(w4AssistedApi, 'eligibility').mockResolvedValue({ data: sampleEligibility });
     vi.spyOn(w4AssistedApi, 'copies').mockResolvedValue({ data: [] as unknown as { copies: []; id_types: [] } });
 
     render(
@@ -172,9 +196,9 @@ describe('AssistedW4Section', () => {
           companyId={10}
           employeeId={20}
           employeeName="Ana Sample"
-          employeeActive
+          employeeActive={false}
           audience="admin"
-          w4AssistedSigningEnabled={false}
+          w4AssistedSigningEnabled
           w4DigitalEnabled
         />
       </MemoryRouter>,

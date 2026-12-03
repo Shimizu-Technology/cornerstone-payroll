@@ -595,3 +595,25 @@ test('no-account masked copy issuance refuses client manager when client W-4 PDF
   const download = await downloadPromise;
   expect(download.suggestedFilename()).toContain('masked.pdf');
 });
+
+test('direct load of /assisted-w4 leaves zero PostHog storage or cookie keys and sends zero telemetry requests', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  let telemetryRequests = 0;
+  await page.route(/^https?:\/\/[^/]*posthog\.com/i, (route) => {
+    telemetryRequests += 1;
+    return route.abort();
+  });
+
+  await page.goto('/assisted-w4');
+  await expect(page.getByRole('heading', { name: 'Session ended' })).toBeVisible();
+
+  const persistence = await page.evaluate(() => ({
+    localKeys: Object.keys(localStorage).filter((k) => k.startsWith('ph_') || k.includes('cp_anon')),
+    sessionKeys: Object.keys(sessionStorage).filter((k) => k.startsWith('ph_') || k.includes('cp_anon')),
+    cookies: document.cookie,
+  }));
+  expect(persistence.localKeys).toEqual([]);
+  expect(persistence.sessionKeys).toEqual([]);
+  expect(persistence.cookies).not.toMatch(/ph_|cp_anon_v2/);
+  expect(telemetryRequests).toBe(0);
+});

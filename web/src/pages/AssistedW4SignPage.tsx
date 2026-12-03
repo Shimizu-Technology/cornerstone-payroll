@@ -5,6 +5,7 @@ import { W4Selections } from '@/employee/withholding';
 import { W4_STEPS, w4AmountInCents, type W4Copy, type W4Entries, type W4Review, type W4Step } from '@/employee/w4-contracts';
 import { IrsText, W4References } from '@/employee/w4-worksheets';
 import { longDate } from '@/employee/format';
+import { stopAnalyticsForAssistedW4 } from '@/lib/analytics';
 import {
   AssistedW4Error,
   takePendingLaunchGrant,
@@ -364,6 +365,7 @@ export function AssistedW4SignPage(): ReactElement {
   // Redeem the one-time in-memory launch grant on mount AFTER confirming
   // manager sign-out in the browser (and letting the server confirm Clerk revocation).
   useEffect(() => {
+    stopAnalyticsForAssistedW4();
     const controller = new AbortController();
     const epoch = sessionEpochRef.current;
     requestAbortRef.current = controller;
@@ -384,28 +386,33 @@ export function AssistedW4SignPage(): ReactElement {
       try {
         const signedOut = await verifyManagerSignedOut();
         if (controller.signal.aborted || sessionEpochRef.current !== epoch) return;
-        pendingGrantRef.current = null;
         if (!signedOut) {
           await w4AssistedApi.abortGrant(grant, 'signout_failed').catch(() => {});
+          if (pendingGrantRef.current === grant) pendingGrantRef.current = null;
           if (controller.signal.aborted || sessionEpochRef.current !== epoch) return;
           setEndedMessage('Manager sign-out could not be confirmed. The handoff was cancelled and no employee screen was opened.');
           setScreen('ended');
           return;
         }
 
+        // Keep pendingGrantRef populated until the browser has acknowledged
+        // the rotated session token so pagehide/reload mid-redemption can still
+        // cancel the in-flight grant on the server.
         const redeemed = await w4AssistedApi.redeemGrant(grant, controller.signal);
         if (controller.signal.aborted || sessionEpochRef.current !== epoch) {
+          if (pendingGrantRef.current === grant) pendingGrantRef.current = null;
           void w4AssistedApi.cancelSession(redeemed.session_token, { keepalive: true }).catch(() => {});
           return;
         }
         sessionTokenRef.current = redeemed.session_token;
+        pendingGrantRef.current = null;
         setDeadlines({ idleExpiresAt: redeemed.idle_expires_at, expiresAt: redeemed.expires_at });
         setSession(redeemed);
         setEntries(redeemed.suggested_entries);
         setScreen('identity');
       } catch (caught) {
-        pendingGrantRef.current = null;
         if (controller.signal.aborted || sessionEpochRef.current !== epoch) return;
+        if (pendingGrantRef.current === grant) pendingGrantRef.current = null;
         const message = caught instanceof Error
           ? caught.message
           : 'This assisted W-4 handoff link is no longer valid. Ask your manager to start a new session.';

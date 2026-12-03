@@ -110,7 +110,8 @@ RSpec.describe "Payroll with the module switches off", :portal_notifications do
             expect(compliance_tasks).to all(be_open)
             expect(policy_ack_task).to be_open
             expect(expired_cred.derived_status(as_of: Date.new(2024, 1, 20))).to eq("expired")
-            expect(ModuleSwitch::KEYS.all? { |key| ModuleSwitch.on?(company, key) }).to be(true)
+            expect(ModuleSwitch::KEYS.excluding("hr.w4_assisted_signing").all? { |key| ModuleSwitch.on?(company, key) }).to be(true)
+            expect(ModuleSwitch.on?(company, "hr.w4_assisted_signing")).to be(demo)
             CompanyModuleSwitch.transaction(requires_new: true) do
               expect(run_payroll).to eq(baseline)
               raise ActiveRecord::Rollback

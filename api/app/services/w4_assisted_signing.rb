@@ -29,7 +29,18 @@ class W4AssistedSigning
 
   class << self
     def enabled_for?(company)
-      ModuleSwitch.on?(company, W4PaperEntryService::KEY) && ModuleSwitch.on?(company, SWITCH_KEY)
+      ModuleSwitch.w4_assisted_signing_allowed?(company) &&
+        ModuleSwitch.on?(company, W4PaperEntryService::KEY) &&
+        ModuleSwitch.on?(company, SWITCH_KEY)
+    end
+
+    def require_assisted_enabled!(company)
+      unless ModuleSwitch.w4_assisted_signing_allowed?(company)
+        raise ModuleSwitch::Off, ModuleSwitch::W4_ASSISTED_REAL_COMPANY_BLOCKER
+      end
+      return if enabled_for?(company)
+
+      raise ModuleSwitch::Off, "Assisted in-person W-4 signing is not enabled for this company"
     end
 
     def client_w4_pdf_access_enabled?(company)
@@ -45,9 +56,14 @@ class W4AssistedSigning
       sid = claims["sid"]
       return false unless sid.is_a?(String) && sid.present?
 
-      digest = Digest::SHA256.hexdigest(sid)
+      facilitator_session_digest_fenced?(user_id: user.id, session_ref_sha256: Digest::SHA256.hexdigest(sid))
+    end
+
+    def facilitator_session_digest_fenced?(user_id:, session_ref_sha256:)
+      return false unless user_id.present? && session_ref_sha256.is_a?(String) && session_ref_sha256.present?
+
       TenantScope.as_system(reason: "Check assisted W-4 facilitator session fence") do
-        EmployeeW4AssistedSession.where(assisted_by_user_id: user.id, manager_session_ref_sha256: digest)
+        EmployeeW4AssistedSession.where(assisted_by_user_id: user_id, manager_session_ref_sha256: session_ref_sha256)
           .where.not(redemption_attempted_at: nil)
           .exists?
       end
@@ -71,9 +87,7 @@ class W4AssistedSigning
 
     def eligibility(company:, employee:, actor:)
       reasons = []
-      unless enabled_for?(company)
-        raise ModuleSwitch::Off, "Assisted in-person W-4 signing is not enabled for this company"
-      end
+      require_assisted_enabled!(company)
 
       authorize_facilitator!(company: company, actor: actor)
 
@@ -118,8 +132,7 @@ class W4AssistedSigning
       EmployeeW4AssistedSession.transaction do
         locked_company = Company.lock.find(company.id)
         employee.lock!
-        ModuleSwitch.with_open_family!(locked_company, parent_key: W4PaperEntryService::KEY,
-          required_keys: [ W4PaperEntryService::KEY, SWITCH_KEY ]) do
+        with_assisted_module_open!(locked_company) do
           fresh_actor = revalidate_locked_actor!(company: locked_company, actor: actor, on_company_locked: on_company_locked)
           role = authorize_facilitator!(company: locked_company, actor: fresh_actor)
           unless eligible_worker?(employee)
@@ -208,8 +221,9 @@ class W4AssistedSigning
     def abort_grant!(session_id:, company_id:, reason: "signout_failed")
       allowed_reason = %w[signout_failed cancelled].include?(reason.to_s) ? reason.to_s : "signout_failed"
       EmployeeW4AssistedSession.transaction do
+        Company.lock.find(company_id)
         session = EmployeeW4AssistedSession.where(company_id: company_id).lock.find_by(id: session_id)
-        return unless session&.pending_handoff?
+        return unless session&.open?
 
         now = Time.current
         session.update!(status: "cancelled", revoked_at: now, ended_at: now, end_reason: allowed_reason, manager_clerk_session_id: nil)
@@ -230,8 +244,8 @@ class W4AssistedSigning
       revocation_confirmed = false
       facilitator_user = nil
       EmployeeW4AssistedSession.transaction do
-        company = Company.find(company_id)
-        raise ModuleSwitch::Off, "Assisted in-person W-4 signing is not enabled for this company" unless enabled_for?(company)
+        company = Company.lock.find(company_id)
+        require_assisted_enabled!(company)
 
         session = EmployeeW4AssistedSession.where(company_id: company_id).lock.find_by(id: session_id)
         if session.nil? || !session.pending_handoff? || session.redemption_attempted_at.present? || session.launch_grant_redeemed_at.present?
@@ -298,8 +312,7 @@ class W4AssistedSigning
 
         employee = session.employee
         employee.lock!
-        ModuleSwitch.with_open_family!(company, parent_key: W4PaperEntryService::KEY,
-          required_keys: [ W4PaperEntryService::KEY, SWITCH_KEY ]) do
+        with_assisted_module_open!(company) do
           now = Time.current
           if session.grant_expired?(now: now)
             session.update!(status: "expired", revoked_at: now, ended_at: now, end_reason: "grant_expired", manager_clerk_session_id: nil)
@@ -382,8 +395,7 @@ class W4AssistedSigning
 
         employee = session.employee
         employee.lock!
-        ModuleSwitch.with_open_family!(company, parent_key: W4PaperEntryService::KEY,
-          required_keys: [ W4PaperEntryService::KEY, SWITCH_KEY ]) do
+        with_assisted_module_open!(company) do
           now = Time.current
           expiry_error = enforce_active_session!(session, now: now)
           if expiry_error
@@ -470,7 +482,7 @@ class W4AssistedSigning
     def sign!(session_id:, company_id:, entries:, payload_sha256:, ceremony_id:, ceremony_digest:, typed_name:, ip_address:, user_agent:)
       # Pre-flight validation before generating and uploading the PDF to R2.
       company = Company.find(company_id)
-      raise ModuleSwitch::Off, "Assisted in-person W-4 signing is not enabled for this company" unless enabled_for?(company)
+      require_assisted_enabled!(company)
 
       session = EmployeeW4AssistedSession.where(company_id: company_id).includes(:employee, :assisted_by_user).find_by(id: session_id)
       raise Error.new("w4_assisted_session_invalid", "This assisted W-4 session has ended.", status: :gone) unless session
@@ -501,80 +513,78 @@ class W4AssistedSigning
       EmployeeW4Signature.transaction(requires_new: true) do
         submission = W4ReviewSubmission.signed!(employee: employee, actor: session.assisted_by_user, link: nil) do
           locked_company = employee.company
-          unless enabled_for?(locked_company)
-            raise ModuleSwitch::Off, "Assisted in-person W-4 signing is not enabled for this company"
-          end
+          with_assisted_module_open!(locked_company) do
+            locked_session = EmployeeW4AssistedSession.where(company_id: locked_company.id).lock.find(session.id)
+            now = Time.current
+            expiry_during_sign = enforce_active_session!(locked_session, now: now)
+            raise ActiveRecord::Rollback if expiry_during_sign
 
-          locked_session = EmployeeW4AssistedSession.where(company_id: locked_company.id).lock.find(session.id)
-          now = Time.current
-          expiry_during_sign = enforce_active_session!(locked_session, now: now)
-          raise ActiveRecord::Rollback if expiry_during_sign
+            unless eligible_worker?(employee)
+              conflict!("w4_employee_ineligible", "This employee is no longer eligible to sign a W-4.")
+            end
+            ceremony = signing_ceremony!(locked_company, ceremony_id, ceremony_digest)
+            validate_signature_inputs!(locked_session, employee, entry_rules, entries, payload_sha256, as_of: received_on)
+            entry_rules.validate_typed_name!(typed_name)
+            if now.in_time_zone(PayrollBusinessClock::TIME_ZONE).to_date != received_on
+              conflict!("w4_draft_changed", "The signing date changed. Start a new assisted W-4 session.")
+            end
 
-          unless eligible_worker?(employee)
-            conflict!("w4_employee_ineligible", "This employee is no longer eligible to sign a W-4.")
-          end
-          ceremony = signing_ceremony!(locked_company, ceremony_id, ceremony_digest)
-          validate_signature_inputs!(locked_session, employee, entry_rules, entries, payload_sha256, as_of: received_on)
-          entry_rules.validate_typed_name!(typed_name)
-          if now.in_time_zone(PayrollBusinessClock::TIME_ZONE).to_date != received_on
-            conflict!("w4_draft_changed", "The signing date changed. Start a new assisted W-4 session.")
-          end
+            locked_session.update!(
+              status: "completed",
+              revoked_at: now,
+              ended_at: now,
+              end_reason: "signed",
+              last_activity_at: now
+            )
+            facilitator_name = locked_session.assisted_by_user.name
 
-          locked_session.update!(
-            status: "completed",
-            revoked_at: now,
-            ended_at: now,
-            end_reason: "signed",
-            last_activity_at: now
-          )
-          facilitator_name = locked_session.assisted_by_user.name
-
-          signature = EmployeeW4Signature.create!(
-            company: locked_company,
-            employee: employee,
-            user: nil,
-            employee_account_link: nil,
-            ceremony_version: ceremony,
-            signing_mode: "assisted_in_person",
-            auth_level: "assisted_in_person_id_check",
-            second_factor_verified_at: nil,
-            assisted_session: locked_session,
-            assisted_by_user: locked_session.assisted_by_user,
-            assisted_by_role: locked_session.assisted_by_role,
-            assisted_id_type: locked_session.assisted_id_type,
-            assisted_id_attested_at: locked_session.assisted_id_attested_at,
-            assisted_handoff_at: locked_session.handoff_locked_at,
-            form_year: edition.year,
-            form_template_sha256: edition.template_sha256,
-            payload: payload,
-            typed_name: signer_name,
-            ssn_matched_record: true,
-            signed_at: now,
-            received_on: received_on,
-            ip_address: ip_address,
-            user_agent: user_agent.to_s.scrub.truncate(1024),
-            session_ref_sha256: locked_session.session_token_digest,
-            visited_steps: locked_session.visited_steps,
-            pdf_storage_key: storage_key,
-            pdf_sha256: pdf_sha256,
-            renderer_version: W4OfficialPdf::VERSION
-          )
-
-          AuditLog.record!(
-            user: locked_session.assisted_by_user, company_id: locked_company.id,
-            action: "employee_w4#signed",
-            record_type: "EmployeeW4Signature", record_id: signature.id,
-            subject_name: employee.full_name, event_category: "compliance",
-            metadata: {
-              employee_id: employee.id,
+            signature = EmployeeW4Signature.create!(
+              company: locked_company,
+              employee: employee,
+              user: nil,
+              employee_account_link: nil,
+              ceremony_version: ceremony,
               signing_mode: "assisted_in_person",
-              assisted_session_id: locked_session.id,
-              assisted_by_user_id: locked_session.assisted_by_user_id,
+              auth_level: "assisted_in_person_id_check",
+              second_factor_verified_at: nil,
+              assisted_session: locked_session,
+              assisted_by_user: locked_session.assisted_by_user,
+              assisted_by_role: locked_session.assisted_by_role,
               assisted_id_type: locked_session.assisted_id_type,
-              payload_sha256: signature.payload_sha256
-            }
-          )
-          signature
+              assisted_id_attested_at: locked_session.assisted_id_attested_at,
+              assisted_handoff_at: locked_session.handoff_locked_at,
+              form_year: edition.year,
+              form_template_sha256: edition.template_sha256,
+              payload: payload,
+              typed_name: signer_name,
+              ssn_matched_record: true,
+              signed_at: now,
+              received_on: received_on,
+              ip_address: ip_address,
+              user_agent: user_agent.to_s.scrub.truncate(1024),
+              session_ref_sha256: locked_session.session_token_digest,
+              visited_steps: locked_session.visited_steps,
+              pdf_storage_key: storage_key,
+              pdf_sha256: pdf_sha256,
+              renderer_version: W4OfficialPdf::VERSION
+            )
+
+            AuditLog.record!(
+              user: locked_session.assisted_by_user, company_id: locked_company.id,
+              action: "employee_w4#signed",
+              record_type: "EmployeeW4Signature", record_id: signature.id,
+              subject_name: employee.full_name, event_category: "compliance",
+              metadata: {
+                employee_id: employee.id,
+                signing_mode: "assisted_in_person",
+                assisted_session_id: locked_session.id,
+                assisted_by_user_id: locked_session.assisted_by_user_id,
+                assisted_id_type: locked_session.assisted_id_type,
+                payload_sha256: signature.payload_sha256
+              }
+            )
+            signature
+          end
         end
       end
 
@@ -598,6 +608,7 @@ class W4AssistedSigning
 
     def cancel!(session_id:, company_id:)
       EmployeeW4AssistedSession.transaction do
+        Company.lock.find(company_id)
         session = EmployeeW4AssistedSession.where(company_id: company_id).lock.find_by(id: session_id)
         return unless session&.open?
 
@@ -662,7 +673,7 @@ class W4AssistedSigning
       EmployeeW4AssistedSession.transaction do
         locked_company = Company.lock.find(company.id)
         employee.lock!
-        ModuleSwitch.with_open!(locked_company, W4PaperEntryService::KEY) do
+        with_assisted_module_open!(locked_company) do
           fresh_actor = revalidate_locked_actor!(company: locked_company, actor: actor, on_company_locked: on_company_locked)
           authorize_copy_issuer!(company: locked_company, actor: fresh_actor)
 
@@ -726,7 +737,7 @@ class W4AssistedSigning
       EmployeeW4AssistedSession.transaction do
         locked_company = Company.lock.find(company.id)
         employee.lock!
-        ModuleSwitch.with_open!(locked_company, W4PaperEntryService::KEY) do
+        with_assisted_module_open!(locked_company) do
           fresh_actor = revalidate_locked_actor!(company: locked_company, actor: actor, on_company_locked: on_company_locked)
           authorize_copy_issuer!(company: locked_company, actor: fresh_actor)
           now = Time.current
@@ -791,6 +802,21 @@ class W4AssistedSigning
 
     private
 
+    def with_assisted_module_open!(locked_company)
+      unless ModuleSwitch.w4_assisted_signing_allowed?(locked_company)
+        raise ModuleSwitch::Off, ModuleSwitch::W4_ASSISTED_REAL_COMPANY_BLOCKER
+      end
+
+      ModuleSwitch.with_open_family!(locked_company, parent_key: W4PaperEntryService::KEY,
+        required_keys: [ W4PaperEntryService::KEY, SWITCH_KEY ]) do |activations|
+        unless ModuleSwitch.w4_assisted_signing_allowed?(locked_company)
+          raise ModuleSwitch::Off, ModuleSwitch::W4_ASSISTED_REAL_COMPANY_BLOCKER
+        end
+
+        yield activations
+      end
+    end
+
     def revalidate_locked_actor!(company:, actor:, on_company_locked:)
       return on_company_locked.call if on_company_locked
       return nil unless actor
@@ -819,7 +845,7 @@ class W4AssistedSigning
     end
 
     def authorize_copy_issuer!(company:, actor:)
-      raise ModuleSwitch::Off, "Digital W-4 is not enabled for this company" unless ModuleSwitch.on?(company, W4PaperEntryService::KEY)
+      require_assisted_enabled!(company)
       raise AccessDenied.new("Exit Sign in as before issuing an in-person W-4 copy.") if Current.view_as_grant
       raise AccessDenied.new("You do not have access to this company.") unless actor&.payroll_access_allowed?(deactivate_closed_practice: false) &&
         actor.can_access_company?(company.id)

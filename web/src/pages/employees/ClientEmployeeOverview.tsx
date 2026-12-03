@@ -211,7 +211,7 @@ export function ClientEmployeeOverview() {
                 documentsHref={documentsHref}
               />
             )}
-            {employee.employment_type !== 'contractor' && (activeCompany?.w4_assisted_signing_enabled === true || activeCompany?.w4_digital_enabled === true) && (
+            {employee.employment_type !== 'contractor' && activeCompany?.w4_assisted_signing_enabled === true && (
               <AssistedW4Section
                 key={`assisted-w4:${companyId}:${employeeId}`}
                 companyId={companyId}

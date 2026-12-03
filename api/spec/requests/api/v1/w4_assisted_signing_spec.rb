@@ -201,12 +201,191 @@ RSpec.describe "Assisted in-person W-4 signing (W4-4b)", type: :request do
       expect(ModuleSwitch.on?(company, "hr.w4_assisted_signing")).to be(false)
     end
 
-    it "returns 404 when hr.w4_assisted_signing is off" do
+    it "returns 404 when hr.w4_assisted_signing is off, including for copy listing and issuance" do
       enable_w4_review!(company, admin)
+      ModuleSwitch.turn_on!(company, "hr.checklists", actor: admin, expected_id: nil, checks: {})
+      ModuleSwitch.turn_on!(company, "hr.checklists.client_view", actor: admin, expected_id: nil, checks: { "staff_script" => "Passed" })
+      paper_election = EmployeeW4Election.create!(
+        company: company,
+        employee: employee,
+        received_on: Date.new(2026, 6, 10),
+        effective_on: Date.new(2026, 6, 15),
+        w4_signed_on: Date.new(2026, 6, 9),
+        filing_status: "single",
+        w4_step2_multiple_jobs: false,
+        w4_dependent_credit: 0,
+        additional_withholding: 0,
+        w4_form_version: "2026",
+        source: "paper",
+        receipt_method: "paper",
+        reason: "Synthetic paper W-4 while assisted signing is off"
+      )
+
       get "/api/v1/admin/employees/#{employee.id}/w4_assisted_sessions/eligibility",
         headers: auth_headers(admin)
       expect(response).to have_http_status(:not_found)
       expect(response.parsed_body.fetch("code")).to eq("module_switched_off")
+
+      get "/api/v1/admin/employees/#{employee.id}/w4_assisted_sessions/copies",
+        headers: auth_headers(admin)
+      expect(response).to have_http_status(:not_found)
+      expect(response.parsed_body.fetch("code")).to eq("module_switched_off")
+
+      post "/api/v1/admin/employees/#{employee.id}/w4_assisted_sessions/in_person_copy",
+        params: { election_id: paper_election.id, assisted_id_type: "us_passport", id_checked_confirmed: true },
+        headers: auth_headers(admin),
+        as: :json
+      expect(response).to have_http_status(:not_found)
+      expect(response.parsed_body.fetch("code")).to eq("module_switched_off")
+
+      get "/api/v1/client/employees/#{employee.id}/w4_assisted_sessions/copies",
+        headers: auth_headers(client_manager)
+      expect(response).to have_http_status(:not_found)
+      expect(response.parsed_body.fetch("code")).to eq("module_switched_off")
+
+      post "/api/v1/client/employees/#{employee.id}/w4_assisted_sessions/in_person_copy",
+        params: { election_id: paper_election.id, assisted_id_type: "guam_driver_license", id_checked_confirmed: true },
+        headers: auth_headers(client_manager),
+        as: :json
+      expect(response).to have_http_status(:not_found)
+      expect(response.parsed_body.fetch("code")).to eq("module_switched_off")
+      expect(AuditLog.where(action: "employee_w4#in_person_copy_issued")).to be_empty
+    end
+
+    it "refuses launch, redeem, step, sign, and copy issuance on a real company even if hr.w4_assisted_signing and an approved ceremony are forced open" do
+      real_admin = create(:user, role: :org_admin, organization: real_company.organization, company: real_company,
+        name: "Real Admin", clerk_id: "user_real_assisted_admin")
+      create(:user, role: :org_admin, organization: real_company.organization, company: real_company,
+        name: "Real Reviewer", clerk_id: "user_real_assisted_reviewer")
+      real_employee = create(:employee, company: real_company, first_name: "Ana", middle_name: "Maria", last_name: "Danon Cruz",
+        email: nil, ssn_encrypted: "900-43-4040", hire_date: Date.new(2026, 5, 1))
+      enable_w4_review!(real_company, real_admin)
+      # Simulate a configuration restore leaving an open switch row + approved ceremony on a real company.
+      CompanyModuleSwitch.create!(
+        company: real_company,
+        key: "hr.w4_assisted_signing",
+        turned_on_at: Time.current,
+        turned_on_by: real_admin,
+        checks: assisted_checks.map { |k, v| { "key" => k, "label" => k, "result" => v } }
+      )
+      real_ceremony = W4CeremonyVersion.create!(
+        company: real_company,
+        ceremony_kind: "assisted_in_person",
+        version: "assisted-approved-restored",
+        text: W4AssistedSigning::DRAFT_TEXT,
+        status: "approved",
+        approved_at: 1.day.ago,
+        approval_reference: "Simulated restored approval"
+      )
+      paper_election = EmployeeW4Election.create!(
+        company: real_company,
+        employee: real_employee,
+        received_on: Date.new(2026, 6, 10),
+        effective_on: Date.new(2026, 6, 15),
+        w4_signed_on: Date.new(2026, 6, 9),
+        filing_status: "single",
+        w4_step2_multiple_jobs: false,
+        w4_dependent_credit: 0,
+        additional_withholding: 0,
+        w4_form_version: "2026",
+        source: "paper",
+        receipt_method: "paper",
+        reason: "Real company paper W-4"
+      )
+
+      expect(ModuleSwitch.on?(real_company, "hr.w4_assisted_signing")).to be(false)
+      expect(W4AssistedSigning.enabled_for?(real_company)).to be(false)
+
+      get "/api/v1/companies", headers: auth_headers(real_admin, company_id: real_company.id)
+      expect(response).to have_http_status(:ok)
+      listed = response.parsed_body.fetch("companies").find { |c| c["id"] == real_company.id }
+      expect(listed["w4_assisted_signing_enabled"]).to be_falsey
+
+      # Eligibility, launch, copies, and in_person_copy are all refused with 404 module_switched_off.
+      get "/api/v1/admin/employees/#{real_employee.id}/w4_assisted_sessions/eligibility",
+        headers: auth_headers(real_admin, company_id: real_company.id)
+      expect(response).to have_http_status(:not_found)
+      expect(response.parsed_body.fetch("code")).to eq("module_switched_off")
+
+      post "/api/v1/admin/employees/#{real_employee.id}/w4_assisted_sessions",
+        params: { form_year: 2026, assisted_id_type: "guam_driver_license", attestation_confirmed: true },
+        headers: auth_headers(real_admin, company_id: real_company.id),
+        as: :json
+      expect(response).to have_http_status(:not_found)
+      expect(response.parsed_body.fetch("code")).to eq("module_switched_off")
+
+      get "/api/v1/admin/employees/#{real_employee.id}/w4_assisted_sessions/copies",
+        headers: auth_headers(real_admin, company_id: real_company.id)
+      expect(response).to have_http_status(:not_found)
+      expect(response.parsed_body.fetch("code")).to eq("module_switched_off")
+
+      post "/api/v1/admin/employees/#{real_employee.id}/w4_assisted_sessions/in_person_copy",
+        params: { election_id: paper_election.id, assisted_id_type: "us_passport", id_checked_confirmed: true },
+        headers: auth_headers(real_admin, company_id: real_company.id),
+        as: :json
+      expect(response).to have_http_status(:not_found)
+      expect(response.parsed_body.fetch("code")).to eq("module_switched_off")
+
+      # Even if pending or active session rows somehow existed on the real company, redeem, step, and sign are refused.
+      now = Time.current
+      raw_grant = SecureRandom.urlsafe_base64(32)
+      pending_session = EmployeeW4AssistedSession.create!(
+        company: real_company,
+        employee: real_employee,
+        form_kind: "w4",
+        form_year: 2026,
+        assisted_by_user: real_admin,
+        assisted_by_role: "cornerstone_staff",
+        launch_grant_digest: Digest::SHA256.hexdigest(raw_grant),
+        launch_grant_expires_at: now + 2.minutes,
+        assisted_id_type: "guam_driver_license",
+        assisted_id_attested_at: now,
+        manager_step_up_at: now,
+        manager_auth_level: "second_factor",
+        manager_clerk_session_id: "sess_real_forced",
+        manager_session_ref_sha256: Digest::SHA256.hexdigest("sess_real_forced"),
+        device_ip_address: "127.0.0.1",
+        device_user_agent: "RSpec",
+        status: "pending_handoff",
+        started_at: now,
+        expires_at: now + 30.minutes,
+        visited_steps: {}
+      )
+      redeem_grant(raw_grant)
+      expect(response).to have_http_status(:not_found)
+      expect(response.parsed_body.fetch("code")).to eq("module_switched_off")
+
+      raw_token = SecureRandom.urlsafe_base64(32)
+      pending_session.update!(
+        status: "active",
+        redemption_attempted_at: now,
+        launch_grant_redeemed_at: now,
+        handoff_locked_at: now,
+        last_activity_at: now,
+        idle_expires_at: now + 15.minutes,
+        session_token_digest: Digest::SHA256.hexdigest(raw_token),
+        manager_clerk_session_id: nil,
+        visited_steps: W4AssistedSigning::STEPS.index_with { now.utc.iso8601(6) },
+        reviewed_payload_sha256: "a" * 64
+      )
+      step_request(raw_token, step: "identity", w4_entries: identity_entries, ssn: "900-43-4040")
+      expect(response).to have_http_status(:not_found)
+      expect(response.parsed_body.fetch("code")).to eq("module_switched_off")
+
+      post "/api/v1/assisted_w4/sessions/sign",
+        params: {
+          w4_entries: identity_entries,
+          payload_sha256: "a" * 64,
+          ceremony_version_id: real_ceremony.id.to_s,
+          ceremony_digest: real_ceremony.digest,
+          typed_name: "Ana M. Danon Cruz"
+        },
+        headers: { "X-Assisted-W4-Session" => raw_token },
+        as: :json
+      expect(response).to have_http_status(:not_found)
+      expect(response.parsed_body.fetch("code")).to eq("module_switched_off")
+      expect(EmployeeW4Signature.where(company: real_company)).to be_empty
+      expect(AuditLog.where(company_id: real_company.id, action: "employee_w4#in_person_copy_issued")).to be_empty
     end
   end
 
@@ -1130,6 +1309,83 @@ RSpec.describe "Assisted in-person W-4 signing (W4-4b)", type: :request do
       expect(EmployeeW4Signature.count).to eq(0)
       expect(EmployeeW4AssistedSession.last.status).to eq("active")
       expect(objects).to be_empty
+    end
+
+    it "prevents an active session from surviving when a grant cancel races with redemption during or right after Phase B" do
+      # Case 1: abort arrives during Phase B (while Clerk revocation read-back is pending).
+      launch_session(actor: admin, audience: :admin, sid: "sess_abort_phase_b")
+      grant1 = response.parsed_body.dig("data", "launch_grant")
+      session1 = EmployeeW4AssistedSession.last
+
+      allow(clerk_client).to receive(:revoke_and_confirm_session) do
+        W4AssistedSigning.abort_grant!(session_id: session1.id, company_id: company.id, reason: "cancelled")
+        { confirmed: true, status: "revoked" }
+      end
+
+      redeem_grant(grant1)
+      expect(response).to have_http_status(:gone)
+      expect(response.parsed_body.fetch("code")).to eq("w4_assisted_grant_invalid")
+      expect(session1.reload.status).to eq("cancelled")
+      expect(session1.end_reason).to eq("cancelled")
+      expect(session1.session_token_digest).to be_nil
+
+      # Case 2: abort arrives immediately AFTER Phase C activated the session (before browser acknowledged rotated token).
+      allow(clerk_client).to receive(:revoke_and_confirm_session).and_return({ confirmed: true, status: "revoked" })
+      launch_session(actor: admin, audience: :admin, sid: "sess_abort_post_phase_c")
+      grant2 = response.parsed_body.dig("data", "launch_grant")
+      session2 = EmployeeW4AssistedSession.last
+
+      redeem_grant(grant2)
+      expect(response).to have_http_status(:ok)
+      rotated_token = response.parsed_body.dig("data", "session_token")
+      expect(session2.reload.status).to eq("active")
+
+      post "/api/v1/assisted_w4/sessions/abort",
+        params: { reason: "cancelled" },
+        headers: { "X-Assisted-W4-Grant" => grant2 },
+        as: :json
+      expect(response).to have_http_status(:no_content)
+      expect(session2.reload.status).to eq("cancelled")
+      expect(session2.end_reason).to eq("cancelled")
+
+      # The rotated token minted before the late abort can no longer be used.
+      step_request(rotated_token, step: "identity", w4_entries: identity_entries, ssn: "900-43-4040")
+      expect(response).to have_http_status(:gone)
+      expect(response.parsed_body.fetch("code")).to eq("w4_assisted_session_invalid")
+    end
+
+    it "re-enforces hr.w4_assisted_signing under lock after PDF generation during in-person copy issuance" do
+      paper_election = EmployeeW4Election.create!(
+        company: company,
+        employee: employee,
+        received_on: Date.new(2026, 6, 10),
+        effective_on: Date.new(2026, 6, 15),
+        w4_signed_on: Date.new(2026, 6, 9),
+        filing_status: "single",
+        w4_step2_multiple_jobs: false,
+        w4_dependent_credit: 0,
+        additional_withholding: 0,
+        w4_form_version: "2026",
+        source: "paper",
+        receipt_method: "paper",
+        reason: "Paper W-4 for switch-off race test"
+      )
+
+      assisted_switch = CompanyModuleSwitch.open.find_by!(company: company, key: "hr.w4_assisted_signing")
+      allow(W4OfficialPdf).to receive(:new).and_wrap_original do |orig, **kwargs|
+        pdf = orig.call(**kwargs)
+        ModuleSwitch.turn_off!(company, "hr.w4_assisted_signing", actor: admin, expected_id: assisted_switch.id,
+          reason: "Turned off during PDF generation")
+        pdf
+      end
+
+      post "/api/v1/admin/employees/#{employee.id}/w4_assisted_sessions/in_person_copy",
+        params: { election_id: paper_election.id, assisted_id_type: "us_passport", id_checked_confirmed: true },
+        headers: auth_headers(admin),
+        as: :json
+      expect(response).to have_http_status(:not_found)
+      expect(response.parsed_body.fetch("code")).to eq("module_switched_off")
+      expect(AuditLog.where(action: "employee_w4#in_person_copy_issued")).to be_empty
     end
   end
 end

@@ -26,6 +26,7 @@ class CreateW4AssistedSigningTables < ActiveRecord::Migration[8.1]
     execute "SET LOCAL lock_timeout = '5s'"
     expand_elections_receipt_method
     extend_w4_ceremony_versions
+    extend_cable_connection_tickets
     create_assisted_sessions
     extend_w4_signatures
     install_assisted_session_protections
@@ -54,6 +55,14 @@ class CreateW4AssistedSigningTables < ActiveRecord::Migration[8.1]
     add_index :w4_ceremony_versions, %i[id company_id digest ceremony_kind],
       unique: true,
       name: :idx_w4_ceremony_versions_kind_key
+  end
+
+  def extend_cable_connection_tickets
+    add_column :cable_connection_tickets, :session_ref_sha256, :string
+    add_check_constraint :cable_connection_tickets,
+      "session_ref_sha256 IS NULL OR session_ref_sha256 ~ '^[0-9a-f]{64}$'",
+      name: :cable_connection_tickets_session_ref_check,
+      validate: false
   end
 
   def create_assisted_sessions
@@ -145,6 +154,7 @@ class CreateW4AssistedSigningTables < ActiveRecord::Migration[8.1]
           status = 'completed'
           AND launch_grant_redeemed_at IS NOT NULL
           AND session_token_digest IS NOT NULL
+          AND reviewed_payload_sha256 IS NOT NULL
           AND handoff_locked_at IS NOT NULL
           AND revoked_at IS NOT NULL
           AND ended_at IS NOT NULL
@@ -297,6 +307,45 @@ class CreateW4AssistedSigningTables < ActiveRecord::Migration[8.1]
       CREATE TRIGGER employee_w4_assisted_sessions_no_truncate
         BEFORE TRUNCATE ON employee_w4_assisted_sessions
         FOR EACH STATEMENT EXECUTE FUNCTION protect_employee_w4_assisted_session_lifecycle();
+
+      CREATE OR REPLACE FUNCTION validate_w4_assisted_signature() RETURNS trigger
+      LANGUAGE plpgsql AS $$
+      DECLARE
+        sess employee_w4_assisted_sessions%ROWTYPE;
+      BEGIN
+        IF NEW.signing_mode <> 'assisted_in_person' THEN
+          RETURN NEW;
+        END IF;
+
+        SELECT * INTO sess FROM employee_w4_assisted_sessions
+        WHERE id = NEW.assisted_session_id
+          AND company_id = NEW.company_id
+          AND employee_id = NEW.employee_id;
+
+        IF FOUND AND (
+          sess.status IS DISTINCT FROM 'completed'
+          OR sess.end_reason IS DISTINCT FROM 'signed'
+          OR sess.form_year IS DISTINCT FROM NEW.form_year
+          OR sess.assisted_by_user_id IS DISTINCT FROM NEW.assisted_by_user_id
+          OR sess.assisted_by_role IS DISTINCT FROM NEW.assisted_by_role
+          OR sess.assisted_id_type IS DISTINCT FROM NEW.assisted_id_type
+          OR sess.assisted_id_attested_at IS DISTINCT FROM NEW.assisted_id_attested_at
+          OR sess.handoff_locked_at IS DISTINCT FROM NEW.assisted_handoff_at
+          OR sess.reviewed_payload_sha256 IS DISTINCT FROM NEW.payload_sha256
+          OR sess.session_token_digest IS DISTINCT FROM NEW.session_ref_sha256
+        ) THEN
+          RAISE EXCEPTION 'Assisted W-4 signature does not match its completed session evidence'
+            USING ERRCODE = '23514';
+        END IF;
+
+        RETURN NEW;
+      END;
+      $$;
+
+      DROP TRIGGER IF EXISTS w4_assisted_signature_matches_session ON employee_w4_signatures;
+      CREATE TRIGGER w4_assisted_signature_matches_session
+        BEFORE INSERT ON employee_w4_signatures
+        FOR EACH ROW EXECUTE FUNCTION validate_w4_assisted_signature();
     SQL
 
     execute File.read(Rails.root.join("db/rls_policies.sql"))

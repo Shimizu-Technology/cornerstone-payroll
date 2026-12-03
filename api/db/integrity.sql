@@ -2007,3 +2007,42 @@ DROP TRIGGER IF EXISTS employee_w4_assisted_sessions_no_truncate ON employee_w4_
 CREATE TRIGGER employee_w4_assisted_sessions_no_truncate
   BEFORE TRUNCATE ON employee_w4_assisted_sessions
   FOR EACH STATEMENT EXECUTE FUNCTION protect_employee_w4_assisted_session_lifecycle();
+
+CREATE OR REPLACE FUNCTION validate_w4_assisted_signature() RETURNS trigger
+LANGUAGE plpgsql AS $$
+DECLARE
+  sess employee_w4_assisted_sessions%ROWTYPE;
+BEGIN
+  IF NEW.signing_mode <> 'assisted_in_person' THEN
+    RETURN NEW;
+  END IF;
+
+  SELECT * INTO sess FROM employee_w4_assisted_sessions
+  WHERE id = NEW.assisted_session_id
+    AND company_id = NEW.company_id
+    AND employee_id = NEW.employee_id;
+
+  IF FOUND AND (
+    sess.status IS DISTINCT FROM 'completed'
+    OR sess.end_reason IS DISTINCT FROM 'signed'
+    OR sess.form_year IS DISTINCT FROM NEW.form_year
+    OR sess.assisted_by_user_id IS DISTINCT FROM NEW.assisted_by_user_id
+    OR sess.assisted_by_role IS DISTINCT FROM NEW.assisted_by_role
+    OR sess.assisted_id_type IS DISTINCT FROM NEW.assisted_id_type
+    OR sess.assisted_id_attested_at IS DISTINCT FROM NEW.assisted_id_attested_at
+    OR sess.handoff_locked_at IS DISTINCT FROM NEW.assisted_handoff_at
+    OR sess.reviewed_payload_sha256 IS DISTINCT FROM NEW.payload_sha256
+    OR sess.session_token_digest IS DISTINCT FROM NEW.session_ref_sha256
+  ) THEN
+    RAISE EXCEPTION 'Assisted W-4 signature does not match its completed session evidence'
+      USING ERRCODE = '23514';
+  END IF;
+
+  RETURN NEW;
+END;
+$$;
+
+DROP TRIGGER IF EXISTS w4_assisted_signature_matches_session ON employee_w4_signatures;
+CREATE TRIGGER w4_assisted_signature_matches_session
+  BEFORE INSERT ON employee_w4_signatures
+  FOR EACH ROW EXECUTE FUNCTION validate_w4_assisted_signature();

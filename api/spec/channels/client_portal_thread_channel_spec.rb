@@ -120,4 +120,72 @@ RSpec.describe ClientPortalThreadChannel, type: :channel do
     expect(subscription).to have_received(:stop_all_streams)
     expect(connection).to have_received(:close).with(reason: "Payroll access revoked", reconnect: false)
   end
+
+  context "when an assisted W-4 handoff fences the connection's Clerk session" do
+    let(:demo_company) { create(:company, organization: organization, demo: true) }
+    let(:employee) { create(:employee, company: demo_company, ssn_encrypted: "900-43-4113") }
+    let(:fenced_sid) { "sess_thread_fenced" }
+    let(:fenced_digest) { Digest::SHA256.hexdigest(fenced_sid) }
+    let(:fresh_digest) { Digest::SHA256.hexdigest("sess_thread_fresh") }
+
+    def fence_session!(digest)
+      now = Time.current
+      EmployeeW4AssistedSession.create!(
+        company: demo_company,
+        employee: employee,
+        form_kind: "w4",
+        form_year: 2026,
+        assisted_by_user: user,
+        assisted_by_role: "cornerstone_staff",
+        launch_grant_digest: Digest::SHA256.hexdigest("grant_thread_#{SecureRandom.hex(8)}"),
+        launch_grant_expires_at: now + 2.minutes,
+        redemption_attempted_at: now,
+        assisted_id_type: "guam_driver_license",
+        assisted_id_attested_at: now,
+        manager_step_up_at: now,
+        manager_auth_level: "second_factor",
+        manager_session_ref_sha256: digest,
+        device_ip_address: "127.0.0.1",
+        device_user_agent: "RSpec",
+        status: "pending_handoff",
+        started_at: now,
+        expires_at: now + 30.minutes,
+        visited_steps: {}
+      )
+    end
+
+    it "rejects a new subscription from a fenced Clerk session" do
+      fence_session!(fenced_digest)
+      stub_connection(current_user: user, current_company: company, current_session_ref_sha256: fenced_digest)
+
+      subscribe
+
+      expect(subscription).to be_rejected
+    end
+
+    it "stops streams and closes a connected socket without transmitting once its Clerk session is fenced, while keeping unfenced sessions working" do
+      stub_connection(current_user: user, current_company: company, current_session_ref_sha256: fenced_digest)
+      subscribe
+      expect(subscription).to be_confirmed
+      allow(subscription).to receive(:transmit)
+      allow(subscription).to receive(:stop_all_streams)
+      connection.define_singleton_method(:close) { |**| }
+      allow(connection).to receive(:close)
+
+      fence_session!(fenced_digest)
+      subscription.send(:transmit_if_authorized, { "event" => "thread_updated" })
+
+      expect(subscription).not_to have_received(:transmit)
+      expect(subscription).to have_received(:stop_all_streams)
+      expect(connection).to have_received(:close).with(reason: "Payroll access revoked", reconnect: false)
+
+      # An unfenced session for the same user still subscribes and receives broadcasts.
+      stub_connection(current_user: user, current_company: company, current_session_ref_sha256: fresh_digest)
+      subscribe
+      expect(subscription).to be_confirmed
+      allow(subscription).to receive(:transmit)
+      subscription.send(:transmit_if_authorized, { "event" => "thread_updated" })
+      expect(subscription).to have_received(:transmit).with("event" => "thread_updated")
+    end
+  end
 end

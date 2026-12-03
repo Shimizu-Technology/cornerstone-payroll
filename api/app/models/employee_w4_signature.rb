@@ -145,6 +145,22 @@ class EmployeeW4Signature < ApplicationRecord
       end
       unless assisted_session && assisted_session.company_id == company_id && assisted_session.employee_id == employee_id
         errors.add(:assisted_session, "must match the worker and company")
+      else
+        unless assisted_session.status == "completed" && assisted_session.end_reason == "signed"
+          errors.add(:assisted_session, "must be a completed signed session")
+        end
+        unless assisted_session.form_year == form_year &&
+            assisted_session.assisted_by_user_id == assisted_by_user_id &&
+            assisted_session.assisted_by_role == assisted_by_role &&
+            assisted_session.assisted_id_type == assisted_id_type &&
+            same_microsecond?(assisted_session.assisted_id_attested_at, assisted_id_attested_at) &&
+            same_microsecond?(assisted_session.handoff_locked_at, assisted_handoff_at) &&
+            assisted_session.reviewed_payload_sha256.present? &&
+            assisted_session.reviewed_payload_sha256 == payload_sha256 &&
+            assisted_session.session_token_digest.present? &&
+            assisted_session.session_token_digest == session_ref_sha256
+          errors.add(:assisted_session, "must match the signature's facilitator, handoff, and reviewed payload evidence")
+        end
       end
       unless assisted_by_user_id.present? && assisted_by_role.in?(EmployeeW4AssistedSession::ROLES) &&
           EmployeeW4AssistedSession::ID_TYPES.key?(assisted_id_type.to_s) &&
@@ -181,5 +197,11 @@ class EmployeeW4Signature < ApplicationRecord
         errors.add(:assisted_handoff_at, "must be on or before signing")
       end
     end
+  end
+
+  def same_microsecond?(left, right)
+    return false unless left && right
+
+    left.change(nsec: (left.nsec / 1000) * 1000) == right.change(nsec: (right.nsec / 1000) * 1000)
   end
 end

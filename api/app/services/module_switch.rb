@@ -92,8 +92,19 @@ module ModuleSwitch
   class StepUpRequired < StandardError; end
 
   class << self
+    def w4_assisted_signing_allowed?(company)
+      company.present? && !company.practice_copy? && company.demo?
+    end
+
+    def key_allowed_for_company?(company, key)
+      return false if company.blank? || company.practice_copy?
+      return w4_assisted_signing_allowed?(company) if key == "hr.w4_assisted_signing"
+
+      true
+    end
+
     def on?(company, key)
-      !company.practice_copy? && switches_for(company, key).open.exists?
+      key_allowed_for_company?(company, key) && switches_for(company, key).open.exists?
     end
 
     def with_open!(company, key)
@@ -117,7 +128,7 @@ module ModuleSwitch
       end
 
       CompanyModuleSwitch.transaction do
-        if company.practice_copy?
+        if company.practice_copy? || Array(required_keys).any? { |key| !key_allowed_for_company?(company, key) }
           raise Off, "This module is off" if raise_if_off
           next nil
         end
@@ -133,6 +144,8 @@ module ModuleSwitch
         if child_keys.any?
           CompanyModuleSwitch.where(company_id: company.id, key: child_keys)
             .open.order(:id).lock("FOR SHARE").each do |child|
+              next unless key_allowed_for_company?(company, child.key)
+
               activations[child.key] = child
             end
         end
@@ -166,7 +179,7 @@ module ModuleSwitch
           raise Invalid, "Turn on #{LABELS.fetch(parent)} first"
         end
         raise Invalid, "PTO handoff requires an effective payroll PTO setting" if key == "hr.pto_handoff"
-        if key == "hr.w4_assisted_signing" && !company.demo?
+        if key == "hr.w4_assisted_signing" && !w4_assisted_signing_allowed?(company)
           # Gate real-company switch-on until counsel-approved assisted ceremony wording (tracker item 12b) is live.
           raise Invalid, W4_ASSISTED_REAL_COMPANY_BLOCKER
         end
@@ -214,7 +227,7 @@ module ModuleSwitch
 
     def with_activation(company, key, required:)
       CompanyModuleSwitch.transaction do
-        activation = switches_for(company, key).open.lock("FOR SHARE").first unless company.practice_copy?
+        activation = switches_for(company, key).open.lock("FOR SHARE").first if key_allowed_for_company?(company, key)
         raise Off, "This module is off" if required && !activation
 
         yield activation if activation

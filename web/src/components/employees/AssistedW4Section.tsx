@@ -7,6 +7,7 @@ import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { useAuth } from '@/contexts/AuthContext';
+import { stopAnalyticsForAssistedW4 } from '@/lib/analytics';
 import { formatDate } from '@/lib/display-date';
 import { saveBlob } from '@/lib/save-blob';
 import { useOptionalStepUpRequest } from '@/lib/useOptionalStepUpRequest';
@@ -87,8 +88,9 @@ export function AssistedW4Section({
   const [copyActionError, setCopyActionError] = useState('');
   const [copyActionNotice, setCopyActionNotice] = useState('');
 
-  const showLaunchCard = w4AssistedSigningEnabled && employeeActive;
-  const showCopiesCard = w4DigitalEnabled || w4AssistedSigningEnabled;
+  const assistedEnabled = w4DigitalEnabled && w4AssistedSigningEnabled;
+  const showLaunchCard = assistedEnabled && employeeActive;
+  const showCopiesCard = assistedEnabled;
 
   const launchWithStepUp = useOptionalStepUpRequest(
     (token: string, payload: AssistedW4LaunchPayload) =>
@@ -197,6 +199,7 @@ export function AssistedW4Section({
         deferAccountClear: true,
         onSignedOut: () => {
           if (issuedGrant) {
+            stopAnalyticsForAssistedW4();
             setPendingLaunchGrant(issuedGrant);
             handedOff = true;
             navigate('/assisted-w4', { replace: true });
@@ -204,6 +207,7 @@ export function AssistedW4Section({
         },
       });
       if (!handedOff && issuedGrant) {
+        stopAnalyticsForAssistedW4();
         setPendingLaunchGrant(issuedGrant);
         navigate('/assisted-w4', { replace: true });
       }

@@ -131,7 +131,7 @@ RSpec.describe "W4 assisted signing database constraints and triggers", type: :m
     end.to raise_error(ActiveRecord::StatementInvalid, /cannot revert to pending_handoff|handoff credentials/)
 
     now = Time.current
-    session.update!(status: "completed", revoked_at: now, ended_at: now, end_reason: "signed")
+    session.update!(status: "completed", reviewed_payload_sha256: "a" * 64, revoked_at: now, ended_at: now, end_reason: "signed")
 
     expect do
       ApplicationRecord.transaction(requires_new: true) do
@@ -140,10 +140,9 @@ RSpec.describe "W4 assisted signing database constraints and triggers", type: :m
     end.to raise_error(ActiveRecord::StatementInvalid, /Completed or ended assisted W-4 sessions/)
   end
 
-  it "enforces ceremony_kind match, same-worker FK, and strict self-service vs assisted split on employee_w4_signatures" do
+  it "enforces ceremony_kind match, same-worker FK, completed-session evidence match, and strict self-service vs assisted split on employee_w4_signatures" do
     session = activate_session!(create_pending_session!)
     now = Time.current
-    session.update!(status: "completed", revoked_at: now, ended_at: now, end_reason: "signed")
 
     payload = EmployeeW4Signature.canonical_payload(
       "first_name" => employee.first_name, "last_name" => employee.last_name,
@@ -152,6 +151,10 @@ RSpec.describe "W4 assisted signing database constraints and triggers", type: :m
       "w4_step2_multiple_jobs" => false, "withholding_exempt" => false,
       "ssn_last4" => "2001", "ssn_fingerprint" => "a" * 64, "ssn_fingerprint_key_version" => 1
     )
+    payload_digest = EmployeeW4Signature.digest_for(payload)
+    session.update!(reviewed_payload_sha256: payload_digest)
+    other_user = create(:user, role: :org_admin, organization: company.organization, company: company)
+
     base_attrs = {
       company_id: company.id,
       employee_id: employee.id,
@@ -168,7 +171,7 @@ RSpec.describe "W4 assisted signing database constraints and triggers", type: :m
       form_year: 2026,
       form_template_sha256: W4FormEdition.fetch(2026).template_sha256,
       payload: payload,
-      payload_sha256: EmployeeW4Signature.digest_for(payload),
+      payload_sha256: payload_digest,
       typed_name: "#{employee.first_name} #{employee.last_name}",
       ssn_matched_record: true,
       signed_at: now,
@@ -182,43 +185,92 @@ RSpec.describe "W4 assisted signing database constraints and triggers", type: :m
       renderer_version: W4OfficialPdf::VERSION
     }
 
+    # Active (non-completed) session is rejected by both the DB trigger and the model.
+    expect do
+      ApplicationRecord.transaction(requires_new: true) do
+        EmployeeW4Signature.insert!(base_attrs)
+      end
+    end.to raise_error(ActiveRecord::StatementInvalid, /does not match its completed session evidence/)
+
+    stub_w4_fingerprint_key!
+    model_payload = payload.merge("ssn_fingerprint" => W4SsnFingerprint.compute("900432001"))
+    model_payload_digest = EmployeeW4Signature.digest_for(model_payload)
+    session.update!(reviewed_payload_sha256: model_payload_digest)
+    model_base = base_attrs.merge(payload: model_payload, payload_sha256: model_payload_digest)
+
+    active_model_sig = EmployeeW4Signature.new(model_base)
+    expect(active_model_sig).not_to be_valid
+    expect(active_model_sig.errors[:assisted_session]).to include("must be a completed signed session")
+
+    # Complete the session cleanly, then verify conflicting facilitator/handoff/payload evidence is rejected.
+    session.update!(status: "completed", revoked_at: now, ended_at: now, end_reason: "signed")
+
+    conflicting_variants = {
+      assisted_by_user_id: other_user.id,
+      assisted_by_role: "client_manager",
+      assisted_id_type: "us_passport",
+      assisted_id_attested_at: session.assisted_id_attested_at - 1.second,
+      assisted_handoff_at: session.handoff_locked_at - 1.second,
+      payload_sha256: "f" * 64,
+      session_ref_sha256: "e" * 64
+    }
+    conflicting_variants.each do |field, bad_value|
+      expect do
+        ApplicationRecord.transaction(requires_new: true) do
+          EmployeeW4Signature.insert!(model_base.merge(field => bad_value))
+        end
+      end.to raise_error(ActiveRecord::StatementInvalid, /does not match its completed session evidence/),
+        "Expected DB trigger to reject conflicting #{field}"
+
+      next if field == :payload_sha256 # before_validation recomputes payload_sha256 from payload
+
+      bad_model_sig = EmployeeW4Signature.new(model_base.merge(field => bad_value))
+      expect(bad_model_sig).not_to be_valid, "Expected model validation to reject conflicting #{field}"
+    end
+
+    # Conflicting payload (different reviewed hash) is also rejected by the model.
+    tampered_payload = model_payload.merge("filing_status" => "married")
+    tampered_model_sig = EmployeeW4Signature.new(model_base.merge(payload: tampered_payload))
+    expect(tampered_model_sig).not_to be_valid
+    expect(tampered_model_sig.errors[:assisted_session]).to include("must match the signature's facilitator, handoff, and reviewed payload evidence")
+
     # Ceremony kind mismatch (assisted signature referencing self_service ceremony) is rejected by composite FK.
     expect do
       ApplicationRecord.transaction(requires_new: true) do
-        EmployeeW4Signature.insert!(base_attrs.merge(ceremony_version_id: self_service_ceremony.id))
+        EmployeeW4Signature.insert!(model_base.merge(ceremony_version_id: self_service_ceremony.id))
       end
     end.to raise_error(ActiveRecord::InvalidForeignKey)
 
     # Same-company wrong-worker assisted_session_id is rejected by composite same-worker FK.
     expect do
       ApplicationRecord.transaction(requires_new: true) do
-        EmployeeW4Signature.insert!(base_attrs.merge(employee_id: other_employee.id))
+        EmployeeW4Signature.insert!(model_base.merge(employee_id: other_employee.id))
       end
     end.to raise_error(ActiveRecord::InvalidForeignKey)
 
     # Mixing assisted_in_person with user_id / second_factor_verified_at is rejected by check constraint.
     expect do
       ApplicationRecord.transaction(requires_new: true) do
-        EmployeeW4Signature.insert!(base_attrs.merge(user_id: admin.id, second_factor_verified_at: now))
+        EmployeeW4Signature.insert!(model_base.merge(user_id: admin.id, second_factor_verified_at: now))
       end
     end.to raise_error(ActiveRecord::StatementInvalid)
 
     # Assisted signatures must explicitly provide non-null assisted_by_role and assisted_id_type.
     expect do
       ApplicationRecord.transaction(requires_new: true) do
-        EmployeeW4Signature.insert!(base_attrs.merge(assisted_by_role: nil))
+        EmployeeW4Signature.insert!(model_base.merge(assisted_by_role: nil))
       end
     end.to raise_error(ActiveRecord::StatementInvalid)
 
     expect do
       ApplicationRecord.transaction(requires_new: true) do
-        EmployeeW4Signature.insert!(base_attrs.merge(assisted_id_type: nil))
+        EmployeeW4Signature.insert!(model_base.merge(assisted_id_type: nil))
       end
     end.to raise_error(ActiveRecord::StatementInvalid)
 
     # Valid assisted signature succeeds.
     expect do
-      EmployeeW4Signature.insert!(base_attrs)
+      EmployeeW4Signature.insert!(model_base)
     end.not_to raise_error
   end
 
@@ -256,13 +308,19 @@ RSpec.describe "W4 assisted signing database constraints and triggers", type: :m
     stub_w4_fingerprint_key!
     session = activate_session!(create_pending_session!)
     now = Time.current
-    session.update!(status: "completed", revoked_at: now, ended_at: now, end_reason: "signed")
     payload = EmployeeW4Signature.canonical_payload(
       "first_name" => employee.first_name, "last_name" => employee.last_name,
       "address_line1" => "101 Sample St", "city" => "Agana", "state" => "GU", "zip" => "96910",
       "filing_status" => "single", "nonresident_alien" => false, "nra_notation" => false,
       "w4_step2_multiple_jobs" => false, "withholding_exempt" => false,
       "ssn_last4" => "2001", "ssn_fingerprint" => W4SsnFingerprint.compute("900432001"), "ssn_fingerprint_key_version" => 1
+    )
+    session.update!(
+      status: "completed",
+      reviewed_payload_sha256: EmployeeW4Signature.digest_for(payload),
+      revoked_at: now,
+      ended_at: now,
+      end_reason: "signed"
     )
     signature = EmployeeW4Signature.create!(
       company: company,

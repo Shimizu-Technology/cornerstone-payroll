@@ -17,6 +17,8 @@ module Api
           ),
           expires_in: CableTicketService::TTL.to_i
         }, status: :created
+      rescue CableTicketService::SessionFenced => error
+        render json: { error: error.message, code: "session_revoked" }, status: :unauthorized
       end
     end
   end

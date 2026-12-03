@@ -85,4 +85,57 @@ RSpec.describe ApplicationCable::Connection, type: :channel do
       expect { connect params: { ticket: ticket } }.to have_rejected_connection
     end
   end
+
+  describe "assisted W-4 facilitator session fence" do
+    let(:demo_company) { create(:company, organization: organization, demo: true) }
+    let(:employee) { create(:employee, company: demo_company, ssn_encrypted: "900-43-4112") }
+
+    def fence_session!(sid)
+      now = Time.current
+      EmployeeW4AssistedSession.create!(
+        company: demo_company,
+        employee: employee,
+        form_kind: "w4",
+        form_year: 2026,
+        assisted_by_user: user,
+        assisted_by_role: "cornerstone_staff",
+        launch_grant_digest: Digest::SHA256.hexdigest("grant_conn_#{SecureRandom.hex(8)}"),
+        launch_grant_expires_at: now + 2.minutes,
+        redemption_attempted_at: now,
+        assisted_id_type: "guam_driver_license",
+        assisted_id_attested_at: now,
+        manager_step_up_at: now,
+        manager_auth_level: "second_factor",
+        manager_session_ref_sha256: Digest::SHA256.hexdigest(sid),
+        device_ip_address: "127.0.0.1",
+        device_user_agent: "RSpec",
+        status: "pending_handoff",
+        started_at: now,
+        expires_at: now + 30.minutes,
+        visited_steps: {}
+      )
+    end
+
+    it "rejects an unused ticket issued before handoff once its Clerk session is fenced, and allows a fresh session" do
+      pre_handoff_ticket = CableTicketService.issue!(
+        user: user,
+        company_id: company.id,
+        clerk_token_payload: { "sid" => "sess_mgr_before_handoff" }
+      )
+      fence_session!("sess_mgr_before_handoff")
+
+      expect { connect params: { ticket: pre_handoff_ticket } }.to have_rejected_connection
+
+      fresh_ticket = CableTicketService.issue!(
+        user: user,
+        company_id: company.id,
+        clerk_token_payload: { "sid" => "sess_mgr_after_signin" }
+      )
+      connect params: { ticket: fresh_ticket }
+
+      expect(connection.current_user).to eq(user)
+      expect(connection.current_company).to eq(company)
+      expect(connection.current_session_ref_sha256).to eq(Digest::SHA256.hexdigest("sess_mgr_after_signin"))
+    end
+  end
 end
