@@ -30,6 +30,8 @@ import { formatCurrency } from '@/lib/utils';
 import { acceptStringForSlot, templateFormatsForSlot } from '@/lib/importSources';
 import { guamBusinessDate } from '@/lib/payrollBusinessDate';
 
+const MAX_INTAKE_FILES = 10;
+
 interface PayrollIntakeImportModalProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
@@ -146,6 +148,8 @@ export function PayrollIntakeImportModal({
   const [step, setStep] = useState<Step>('upload');
   const [pastedText, setPastedText] = useState('');
   const [files, setFiles] = useState<File[]>([]);
+  const tooManyFiles = files.length > MAX_INTAKE_FILES;
+  const hasIntakeInput = Boolean(pastedText.trim() || files.length);
   const [loading, setLoading] = useState(false);
   const [downloadingFormat, setDownloadingFormat] = useState<'xlsx' | 'csv' | null>(null);
   const [error, setError, errorFeedbackAttempt] = useFeedbackState<string | null>(null);
@@ -301,7 +305,7 @@ export function PayrollIntakeImportModal({
   };
 
   const handlePreview = async () => {
-    if (!pastedText.trim() && files.length === 0) return;
+    if (tooManyFiles || !hasIntakeInput) return;
 
     try {
       setLoading(true);
@@ -747,6 +751,9 @@ export function PayrollIntakeImportModal({
                   <FileText className="h-5 w-5 text-neutral-700" aria-hidden="true" />
                   <h3 className="font-semibold text-neutral-950">Attached source files</h3>
                 </div>
+                {tooManyFiles && (
+                  <p role="alert" className="mb-2 text-sm text-danger-700">Remove files until {MAX_INTAKE_FILES} or fewer are attached.</p>
+                )}
                 {files.length === 0 ? (
                   <p className="text-sm text-neutral-500">
                     {primaryFileSlot ? `No ${primaryFileSlot.label.toLowerCase()} selected.` : 'No screenshots or PDFs attached.'}
@@ -1069,7 +1076,7 @@ export function PayrollIntakeImportModal({
           {step === 'upload' && (
             <>
               <Button variant="outline" onClick={handleClose} disabled={loading}>Cancel</Button>
-              <Button onClick={handlePreview} disabled={loading || !replacementReady || (!pastedText.trim() && files.length === 0)}>
+              <Button onClick={handlePreview} disabled={loading || !replacementReady || tooManyFiles || !hasIntakeInput}>
                 {loading ? 'Extracting...' : 'Preview Intake'}
               </Button>
             </>

@@ -26,11 +26,11 @@ RSpec.describe MultipartUploadBodyLimit do
     "/api/v1/client/documents" => 51.megabytes,
     "/api/v1/client/payroll_submission_periods/example/submissions" => 51.megabytes,
     "/api/v1/admin/payroll_submission_periods/example/drafts" => 51.megabytes,
-    "/api/v1/admin/timecards" => 151.megabytes,
-    "/api/v1/admin/pay_periods/123/preview_timecard_import" => 151.megabytes,
+    "/api/v1/admin/timecards" => 51.megabytes,
+    "/api/v1/admin/pay_periods/123/preview_timecard_import" => 11.megabytes,
     "/api/v1/admin/employee_bulk_imports/preview" => 11.megabytes,
     "/api/v1/admin/pay_periods/123/preview_import" => 2 * PayrollIntake::PreviewService::MAX_FILE_BYTES + 1.megabyte,
-    "/api/v1/admin/pay_periods/123/payroll_intake_imports/preview" => Rack::Utils.multipart_file_limit * PayrollIntake::PreviewService::MAX_FILE_BYTES + 17.megabytes,
+    "/api/v1/admin/pay_periods/123/payroll_intake_imports/preview" => 10 * PayrollIntake::PreviewService::MAX_FILE_BYTES + 1.megabyte,
     "/api/v1/admin/historical_imports/preview" => 151.megabytes,
     "/api/v1/admin/prior_provider_histories" => 117.megabytes,
     "/api/v1/admin/quickbooks_stub_upload/preview" => 11.megabytes,
@@ -41,7 +41,7 @@ RSpec.describe MultipartUploadBodyLimit do
     "/api/v1/admin/invoice_billing_profiles/123/sample_pdf" => 2.megabytes,
     "/api/v1/admin/invoices/import" => 16.megabytes,
     "/api/v1/admin/expenses/123/upload_artifact" => 16.megabytes,
-    "/api/v1/admin/invoice_chat_sessions/123/message" => Rack::Utils.multipart_file_limit * InvoiceAiAttachmentContentService::MAX_ATTACHMENT_BYTES + 17.megabytes,
+    "/api/v1/admin/invoice_chat_sessions/123/message" => 4 * InvoiceAiAttachmentContentService::MAX_ATTACHMENT_BYTES + 1.megabyte,
     "/api/v1/other" => 26.megabytes
   }
 
@@ -49,22 +49,26 @@ RSpec.describe MultipartUploadBodyLimit do
     it "caps the body at #{limit} bytes for #{path}" do
       input = StringIO.new
       expect(input).not_to receive(:read)
-      expect(app).to receive(:call).once.and_call_original
+      expect(app).to receive(:call).twice.and_call_original
 
       expect(middleware.call(request_env(path, length: limit - 1, input: input)).first).to eq(200)
+      expect(middleware.call(request_env(path, length: limit, input: input)).first).to eq(200)
       expect(middleware.call(request_env(path, length: limit + 1, input: input)).first).to eq(413)
     end
   end
 
-  it "rejects an oversized body from the Rails stack before Rack parses it" do
+  it "rejects an oversized body before Rack parses it and preserves CORS in the Rails stack" do
     path = "/api/v1/admin/employees/123/signed_form_uploads"
+    origin = "http://localhost:5173"
     input = StringIO.new
     expect(input).not_to receive(:read)
-    status, headers, body = Rails.application.call(request_env(path, length: 12.megabytes, input: input))
+    env = request_env(path, length: 12.megabytes, input: input).merge("HTTP_ORIGIN" => origin)
+    status, headers, body = Rails.application.call(env)
 
     expect(status).to eq(413)
     expect(headers["content-type"]).to eq("application/json")
     expect(headers["cache-control"]).to eq("no-store")
+    expect(headers["access-control-allow-origin"]).to eq(origin)
     expect(JSON.parse(body.each.to_a.join).fetch("error")).to include("upload is too large")
   ensure
     body.close if body.respond_to?(:close)

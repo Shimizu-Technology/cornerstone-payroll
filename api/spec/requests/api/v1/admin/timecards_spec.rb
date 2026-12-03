@@ -58,6 +58,54 @@ RSpec.describe "Api::V1::Admin::Timecards", type: :request do
     )
   end
 
+  it "rejects a scan above its file limit before segmentation" do
+    stub_const("Api::V1::Admin::TimecardsController::MAX_SCAN_BYTES", 8)
+    upload = Rack::Test::UploadedFile.new(StringIO.new("synthetic scan"), "application/pdf", original_filename: "scan.pdf")
+    expect(TimecardOcr::CardSegmentationService).not_to receive(:segment)
+
+    post "/api/v1/admin/timecards", params: { image: upload }
+
+    expect(response).to have_http_status(413)
+    expect(response.parsed_body.fetch("error")).to include("Timecard scans must be 50 MiB or smaller")
+  end
+
+  describe "POST /api/v1/admin/pay_periods/:id/preview_timecard_import" do
+    let(:path) { "/api/v1/admin/pay_periods/#{pay_period.id}/preview_timecard_import" }
+    let(:csv) { "Employee Name,Regular Hours\nMulti Rate,8\n" }
+
+    before do
+      allow_any_instance_of(Api::V1::Admin::TimecardImportsController).to receive(:current_user).and_return(admin_user)
+      allow_any_instance_of(Api::V1::Admin::TimecardImportsController).to receive(:current_company_id).and_return(company.id)
+      stub_const("Api::V1::Admin::TimecardImportsController::MAX_CSV_BYTES", csv.bytesize)
+    end
+
+    it "parses an uploaded CSV at the file limit" do
+      upload = Rack::Test::UploadedFile.new(StringIO.new(csv), "text/csv", original_filename: "hours.csv")
+
+      post path, params: { file: upload }
+
+      expect(response).to have_http_status(:ok)
+      expect(response.parsed_body.fetch("matched")).to eq(1)
+    end
+
+    it "rejects a CSV upload above the file limit before reading it" do
+      upload = Rack::Test::UploadedFile.new(StringIO.new(csv + "\n"), "text/csv", original_filename: "hours.csv")
+      expect_any_instance_of(ActionDispatch::Http::UploadedFile).not_to receive(:read)
+
+      post path, params: { file: upload }
+
+      expect(response).to have_http_status(413)
+      expect(response.parsed_body.fetch("error")).to include("Timecard CSVs must be 10 MiB or smaller")
+    end
+
+    it "also enforces the byte limit on pasted CSV text" do
+      post path, params: { csv_text: csv + "\n" }, as: :json
+
+      expect(response).to have_http_status(413)
+      expect(response.parsed_body.fetch("error")).to include("Timecard CSVs must be 10 MiB or smaller")
+    end
+  end
+
   describe "POST /api/v1/admin/timecards/:id/apply_to_payroll" do
     it "keeps approval and commit blocked when applying hours to a stale payroll item" do
       allow_any_instance_of(PayrollItem).to receive(:calculate!).and_call_original

@@ -15,19 +15,16 @@ class MultipartUploadBodyLimit
   FORM_FIELDS_BYTES = 16.megabytes # Rack's default buffered multipart field budget.
   CHUNK_BYTES = 64.kilobytes
 
-  # These routes did not have a file limit. Use the largest documented import
-  # budget for CSVs and scans rather than applying the smaller generic fallback.
-  TIMECARD_FILE_BYTES = 150.megabytes
-
   # Resolve app constants on demand so Rails can reload them in development.
   ROUTE_FILE_BUDGETS = {
     %r{\A/(?:admin|client)/employees/[^/]+/(?:signed_form_uploads|w9/paper_upload)\z} => -> { EmployeeSignedFormUpload::MAX_FILE_SIZE },
     %r{\A/(?:admin/client_documents|client/documents)\z} => -> { ClientDocumentUploadService::MAX_TOTAL_BYTES },
     %r{\A/(?:client/payroll_submission_periods/[^/]+/submissions|admin/payroll_submission_periods/[^/]+/drafts)\z} => -> { PayrollSubmissions::FileSet::MAX_TOTAL_BYTES },
-    %r{\A/admin/(?:timecards|pay_periods/[^/]+/preview_timecard_import)\z} => -> { TIMECARD_FILE_BYTES },
+    %r{\A/admin/timecards\z} => -> { Api::V1::Admin::TimecardsController::MAX_SCAN_BYTES },
+    %r{\A/admin/pay_periods/[^/]+/preview_timecard_import\z} => -> { Api::V1::Admin::TimecardImportsController::MAX_CSV_BYTES },
     %r{\A/admin/employee_bulk_imports/preview\z} => -> { EmployeeBulkImport::ImportService::MAX_FILE_SIZE },
     %r{\A/admin/pay_periods/[^/]+/preview_import\z} => -> { 2 * PayrollIntake::PreviewService::MAX_FILE_BYTES },
-    %r{\A/admin/pay_periods/[^/]+/payroll_intake_imports/preview\z} => -> { multiple_files_budget(PayrollIntake::PreviewService::MAX_FILE_BYTES) },
+    %r{\A/admin/pay_periods/[^/]+/payroll_intake_imports/preview\z} => -> { Api::V1::Admin::PayrollIntakeImportsController::MAX_FILES * PayrollIntake::PreviewService::MAX_FILE_BYTES },
     %r{\A/admin/historical_imports/preview\z} => -> { QuickbooksHistory::BundleParser::MAX_BUNDLE_BYTES },
     %r{\A/admin/prior_provider_histories\z} => -> { PriorProviderHistory::Conversion::MAX_FILES * PriorProviderHistory::Conversion::MAX_FILE_BYTES + FORM_FIELDS_BYTES },
     %r{\A/admin/quickbooks_stub_upload/(?:preview|view_page|confirm)\z} => -> { EmployeeDocuments::QuickbooksStubPdf::MAX_BYTES },
@@ -35,16 +32,8 @@ class MultipartUploadBodyLimit
     %r{\A/admin/invoice_billing_profiles/[^/]+/(?:logo|sample_pdf)\z} => -> { InvoiceLogoStorageService::MAX_BYTES },
     %r{\A/admin/invoices/import\z} => -> { InvoiceArtifactStorageService::MAX_FILE_SIZE },
     %r{\A/admin/expenses/[^/]+/upload_artifact\z} => -> { ExpenseArtifactStorageService::MAX_FILE_SIZE },
-    %r{\A/admin/invoice_chat_sessions/[^/]+/message\z} => -> { multiple_files_budget(InvoiceAiAttachmentContentService::MAX_ATTACHMENT_BYTES) }
+    %r{\A/admin/invoice_chat_sessions/[^/]+/message\z} => -> { Api::V1::Admin::InvoiceChatSessionsController::MAX_ATTACHMENTS * InvoiceAiAttachmentContentService::MAX_ATTACHMENT_BYTES }
   }.freeze
-
-  def self.multiple_files_budget(file_bytes)
-    # These endpoints validate individual files without a bundle count. Allow
-    # the number of file parts Rack accepts, using its default if disabled.
-    file_count = Rack::Utils.multipart_file_limit
-    (file_count.positive? ? file_count : 128) * file_bytes + FORM_FIELDS_BYTES
-  end
-  private_class_method :multiple_files_budget
 
   def initialize(app)
     @app = app

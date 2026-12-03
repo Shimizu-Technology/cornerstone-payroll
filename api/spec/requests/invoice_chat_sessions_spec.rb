@@ -87,6 +87,31 @@ RSpec.describe "Invoice Chat Sessions Admin API", type: :request do
   end
 
   describe "POST /api/v1/admin/invoice_chat_sessions/:id/message" do
+    it "rejects more than four attachments before uploading any" do
+      session = create(:invoice_chat_session, company: company, created_by: admin_user)
+      upload = Rack::Test::UploadedFile.new(StringIO.new("sample data"), "application/pdf", original_filename: "source.pdf")
+      expect(InvoiceAiAttachmentStorageService).not_to receive(:upload)
+
+      post "/api/v1/admin/invoice_chat_sessions/#{session.id}/message",
+        params: { content: "Use these attachments", images: Array.new(5, upload) }
+
+      expect(response).to have_http_status(:unprocessable_entity)
+      expect(response.parsed_body.fetch("error")).to eq("Attach no more than 4 files per message.")
+    end
+
+    it "rejects an attachment above the size supported by the assistant before uploading it" do
+      session = create(:invoice_chat_session, company: company, created_by: admin_user)
+      stub_const("InvoiceAiAttachmentContentService::MAX_ATTACHMENT_BYTES", 8)
+      upload = Rack::Test::UploadedFile.new(StringIO.new("sample data"), "application/pdf", original_filename: "source.pdf")
+      expect(InvoiceAiAttachmentStorageService).not_to receive(:upload)
+
+      post "/api/v1/admin/invoice_chat_sessions/#{session.id}/message",
+        params: { content: "Use this attachment", images: [ upload ] }
+
+      expect(response).to have_http_status(:unprocessable_entity)
+      expect(response.parsed_body.fetch("error")).to eq("Each invoice attachment must be 8 bytes or smaller.")
+    end
+
     it "stores the user message, AI response, and structured preview" do
       recipient = create(:invoice_recipient, company: company, name: "Shimizu Technology")
       session = create(:invoice_chat_session, company: company, created_by: admin_user, updated_by: admin_user)

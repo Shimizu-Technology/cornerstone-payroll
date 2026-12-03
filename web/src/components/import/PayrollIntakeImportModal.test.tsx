@@ -96,6 +96,27 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
+it('lets staff remove excess source files and preview with ten attached', async () => {
+  apiMocks.preview.mockRejectedValue(new Error('Preview unavailable in this test'));
+  const { container } = render(
+    <PayrollIntakeImportModal open onOpenChange={vi.fn()} payPeriodId={12} employees={employees} onImportComplete={vi.fn()} />,
+  );
+
+  const fileInput = container.ownerDocument.querySelector('input[type="file"]') as HTMLInputElement;
+  const files = Array.from({ length: 11 }, (_, index) => new File(['source'], `scan-${index}.pdf`, { type: 'application/pdf' }));
+  fireEvent.change(fileInput, { target: { files } });
+
+  const preview = screen.getByRole<HTMLButtonElement>('button', { name: 'Preview Intake' });
+  expect(preview.disabled).toBe(true);
+  expect(screen.getByRole('alert').textContent).toBe('Remove files until 10 or fewer are attached.');
+
+  fireEvent.click(screen.getAllByRole('button', { name: 'Remove' })[0]);
+  expect(preview.disabled).toBe(false);
+  expect(screen.queryByRole('alert')).toBeNull();
+  fireEvent.click(preview);
+  await waitFor(() => expect(apiMocks.preview).toHaveBeenCalledWith(12, expect.objectContaining({ files: files.slice(1) })));
+});
+
 it('shows Excel and CSV template download buttons, hides pasted text, and previews + applies universal workbook rows', async () => {
   const onImportComplete = vi.fn();
   apiMocks.preview.mockResolvedValue({

@@ -8,16 +8,26 @@ module Api
       class TimecardImportsController < BaseController
         include TrigramMatching
 
+        MAX_CSV_BYTES = 10.megabytes
+
         before_action :set_pay_period
         around_action :with_financial_pay_period_lock, only: :apply
 
-        # POST /api/v1/admin/pay_periods/:pay_period_id/preview_timecard_import
+        # POST /api/v1/admin/pay_periods/:id/preview_timecard_import
         # Accepts CSV (file upload or raw text) from the Timecard OCR app export.
         # Returns parsed rows with fuzzy-matched employee mappings for review.
         def preview
-          csv_data = extract_csv_data
-          return render json: { error: "No CSV data provided" }, status: :unprocessable_entity unless csv_data
+          file = params[:file].presence
+          text = params[:csv_text].presence
+          return render json: { error: "No CSV data provided" }, status: :unprocessable_entity unless file || text
+          unless file ? file.is_a?(ActionDispatch::Http::UploadedFile) : text.is_a?(String)
+            return render json: { error: "Upload a CSV file or paste CSV text." }, status: :unprocessable_entity
+          end
+          if (file ? file.size : text.bytesize) > MAX_CSV_BYTES
+            return render json: { error: "Timecard CSVs must be 10 MiB or smaller. Split the CSV and try again." }, status: 413
+          end
 
+          csv_data = file ? file.read : text
           rows = parse_csv(csv_data)
           return render json: { error: "CSV is empty or has no data rows" }, status: :unprocessable_entity if rows.empty?
 
@@ -33,7 +43,7 @@ module Api
           }
         end
 
-        # POST /api/v1/admin/pay_periods/:pay_period_id/apply_timecard_import
+        # POST /api/v1/admin/pay_periods/:id/apply_timecard_import
         # Applies confirmed timecard mappings to the pay period's payroll items.
         # Body: { mappings: [{ employee_id: 123, regular_hours: 80, overtime_hours: 4 }, ...] }
         def apply
@@ -109,17 +119,9 @@ module Api
         end
 
         def set_pay_period
-          @pay_period = PayPeriod.find(params[:pay_period_id])
+          @pay_period = PayPeriod.find(params[:id])
           unless @pay_period.company_id == current_company_id
             render json: { error: "Pay period not found" }, status: :not_found
-          end
-        end
-
-        def extract_csv_data
-          if params[:file].present?
-            params[:file].read
-          elsif params[:csv_text].present?
-            params[:csv_text]
           end
         end
 
