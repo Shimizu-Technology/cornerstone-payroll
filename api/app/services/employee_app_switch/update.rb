@@ -115,7 +115,7 @@ module EmployeeAppSwitch
         raise Invalid, "Turn on Tax forms before turning on self-service Form W-4."
       end
       off = changes.select { |_key, value| value == false }.keys
-      unless after.fetch(MASTER)
+      if !after.fetch(MASTER)
         after = after.merge(FEATURES.index_with(false))
         off |= FEATURES
       elsif off.include?(TAX_FORMS)
