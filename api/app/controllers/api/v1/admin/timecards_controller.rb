@@ -6,6 +6,8 @@ module Api
       class TimecardsController < BaseController
         include TrigramMatching
 
+        MAX_SCAN_BYTES = 50.megabytes
+
         before_action :set_timecard, only: [ :show, :update, :review, :reprocess, :destroy ]
 
         # GET /api/v1/admin/timecards?pay_period_id=123&status=complete&page=1&per_page=20&search=smith
@@ -59,7 +61,12 @@ module Api
         # POST /api/v1/admin/timecards
         def create
           file = params[:image]
-          return render json: { error: "No image provided" }, status: :unprocessable_entity unless file
+          unless file.is_a?(ActionDispatch::Http::UploadedFile)
+            return render json: { error: "No image provided" }, status: :unprocessable_entity
+          end
+          if file.size > MAX_SCAN_BYTES
+            return render json: { error: "Timecard scans must be 50 MiB or smaller. Compress the scan or split the PDF and try again." }, status: 413
+          end
 
           pay_period_id = params[:pay_period_id].presence
 
@@ -157,17 +164,18 @@ module Api
             return render json: { error: "Timecard must be reviewed before applying to payroll" }, status: :unprocessable_entity
           end
 
-          employee = find_or_match_employee(timecard)
-          unless employee
-            return render json: { error: "Could not match timecard employee. Please specify employee_id." }, status: :unprocessable_entity
-          end
-
           total_hours = timecard.punch_entries.to_a.sum { |entry| entry.calculated_hours.to_f }
+          employee = nil
           item = nil
           multi_rate_error = nil
 
           begin
-            pay_period.with_lock do
+            pay_period.with_financial_lock do
+              employee = find_or_match_employee(timecard)
+              unless employee
+                return render json: { error: "Could not match timecard employee. Please specify employee_id." }, status: :unprocessable_entity
+              end
+
               unless pay_period.can_edit?
                 return render json: { error: "Cannot apply to a non-draft pay period" }, status: :unprocessable_entity
               end

@@ -13,13 +13,13 @@ class ClientCompensationEffectiveDatesSerializer
       period = periods[option[:id]]
       next unless period && option[:effective_on] <= option[:end_date]
 
-      period.client_visible? ? option.except(:saved_rate) : warning(option)
+      serialize_payroll(period, option)
     end.partition { |option| option[:id].present? }
 
     next_payroll = options[:next_payroll]
     if next_payroll&.fetch(:id)
       period = periods.fetch(next_payroll[:id])
-      next_payroll = period.client_visible? ? next_payroll.except(:saved_rate) : warning(next_payroll)
+      next_payroll = serialize_payroll(period, next_payroll)
     end
 
     visible_lock = EmployeeCompensationChangeService.locking_periods(@employee).where(parallel_run: false)
@@ -35,6 +35,12 @@ class ClientCompensationEffectiveDatesSerializer
   end
 
   private
+
+  def serialize_payroll(period, option)
+    return warning(option) unless period.client_visible?
+
+    option[:recalculation_required] ? option : option.except(:saved_rate, :saved_rate_unit)
+  end
 
   def warning(option)
     option.slice(:start_date, :end_date, :pay_date, :effective_on).merge(

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { Link } from 'react-router';
 import {
   Activity as ActivityIcon,
@@ -34,6 +34,8 @@ type PresenceWindow = 5 | 15 | 60;
 type RoleFilter = 'all' | 'staff' | 'client';
 
 const AUTO_REFRESH_MS = 30_000;
+// Give the scheduled refresh one interval to complete before expiring the verdict.
+const VERDICT_TTL_MS = 2 * AUTO_REFRESH_MS;
 
 function formatCheckedClock(isoTimestamp: string): string {
   const date = new Date(isoTimestamp);
@@ -95,6 +97,7 @@ export function Activity() {
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [refreshFailed, setRefreshFailed] = useState(false);
+  const [verdictDeadline, setVerdictDeadline] = useState<number | null>(null);
   const [windowMinutes, setWindowMinutes] = useState<PresenceWindow>(15);
   const [roleFilter, setRoleFilter] = useState<RoleFilter>('all');
   const [autoRefresh, setAutoRefresh] = useState(true);
@@ -144,6 +147,7 @@ export function Activity() {
         return;
       }
       setData(response);
+      setVerdictDeadline(response.deploy_readiness ? performance.now() + VERDICT_TTL_MS : null);
       setError(null);
       setRefreshFailed(false);
     } catch (loadError: unknown) {
@@ -192,6 +196,33 @@ export function Activity() {
     };
   }, [autoRefresh, load]);
 
+  const subscribeToVerdictExpiry = useCallback((notify: () => void) => {
+    if (verdictDeadline === null) return () => {};
+
+    let timeoutId: number;
+    const checkDeadline = () => {
+      window.clearTimeout(timeoutId);
+      notify();
+      scheduleExpiry();
+    };
+    const scheduleExpiry = () => {
+      const remaining = verdictDeadline - performance.now();
+      if (remaining > 0) timeoutId = window.setTimeout(checkDeadline, remaining);
+    };
+
+    scheduleExpiry();
+    document.addEventListener('visibilitychange', checkDeadline);
+    return () => {
+      window.clearTimeout(timeoutId);
+      document.removeEventListener('visibilitychange', checkDeadline);
+    };
+  }, [verdictDeadline]);
+  const verdictExpired = useSyncExternalStore(
+    subscribeToVerdictExpiry,
+    () => verdictDeadline === null || performance.now() >= verdictDeadline,
+    () => true,
+  );
+
   const filteredOnlineUsers = useMemo(() => {
     if (!data) return [];
     const maxSeconds = windowMinutes * 60;
@@ -228,7 +259,8 @@ export function Activity() {
   const totalJobsInFlight = jobs?.available ? jobs.running_count + jobs.queued_count + jobs.blocked_count : 0;
   const isPlatformScope = data?.meta.scope === 'platform' && readiness !== null;
   const lastCheckedClock = data ? formatCheckedClock(readiness?.checked_at ?? data.meta.generated_at) : null;
-  const staleVerdict = Boolean(refreshFailed && readiness);
+  const staleVerdict = Boolean(readiness && (refreshFailed || verdictExpired));
+  const StaleVerdictIcon = refreshFailed ? WifiOff : Clock;
 
   return (
     <div className="min-h-screen bg-neutral-50 dark:bg-neutral-950">
@@ -308,7 +340,7 @@ export function Activity() {
                   <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
                     <div className="min-w-0 flex-1">
                       <div className="flex flex-wrap items-center gap-2.5">
-                        <WifiOff className="h-5 w-5 shrink-0 text-neutral-600 dark:text-neutral-300" aria-hidden="true" />
+                        <StaleVerdictIcon className="h-5 w-5 shrink-0 text-neutral-600 dark:text-neutral-300" aria-hidden="true" />
                         <h2 id="deploy-verdict-heading" className="font-display text-lg font-extrabold tracking-tight text-neutral-900 dark:text-neutral-100">
                           Safe to deploy? — Unavailable
                         </h2>
@@ -317,7 +349,7 @@ export function Activity() {
                         </span>
                       </div>
                       <p className="mt-2 text-sm font-medium leading-6 text-neutral-800 dark:text-neutral-200">
-                        Couldn&apos;t refresh, last checked {lastCheckedClock}. Do not rely on the previous verdict until a live check succeeds.
+                        {refreshFailed ? "Couldn't refresh" : 'Verdict expired'}, last checked {lastCheckedClock}. Do not rely on the previous verdict until a live check succeeds.
                       </p>
                       {error && (
                         <p className="mt-1 text-xs text-neutral-600 dark:text-neutral-400">{error}</p>

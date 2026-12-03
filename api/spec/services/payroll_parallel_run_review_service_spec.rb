@@ -56,6 +56,20 @@ RSpec.describe PayrollParallelRunReviewService do
     expect(record.cornerstone_deductions).to eq(44.to_d)
   end
 
+  it "locks the company before locking the pay period" do
+    PayrollSubmissionPeriod.create!(company:, pay_period:, source: "pay_period", start_date: pay_period.start_date, end_date: pay_period.end_date)
+    service = described_class.new(
+      review:, pay_period:, actor:, notes: "Compared against final QuickBooks preview",
+      source_totals: { employee_count: 1, gross_pay: 1_000, net_pay: 750, taxes: 176.50, deductions: 73.50 }
+    )
+    locks = []
+    capture = ->(*, payload) { locks << payload[:sql][/FROM "(companies|pay_periods)".*FOR UPDATE/m, 1] }
+
+    ActiveSupport::Notifications.subscribed(capture, "sql.active_record") { service.call! }
+
+    expect(locks.compact.first(2)).to eq(%w[companies pay_periods])
+  end
+
   it "records a failure when the source does not reconcile" do
     record = described_class.new(
       review:, pay_period:, actor:, notes: "Employee count differs",

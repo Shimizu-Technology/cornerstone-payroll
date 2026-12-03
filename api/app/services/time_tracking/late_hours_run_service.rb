@@ -295,7 +295,7 @@ module TimeTracking
         raise Error, "This late-hours operation is closed. Choose current hours for a new adjustment" if run.closed?
         return run if run.applied_at
         begin
-          run.adjustment_pay_period.with_lock do
+          run.adjustment_pay_period.with_financial_lock(lock: "FOR NO KEY UPDATE") do
             validate_unapplied!(run)
             claim!(run) if run.batch_payload.blank?
             next if run.closed?

@@ -4,6 +4,8 @@ module Api
   module V1
     module Admin
       class InvoiceChatSessionsController < BaseController
+        MAX_ATTACHMENTS = 4
+
         before_action :require_admin!
 
         before_action :set_session, only: [ :show, :update, :destroy, :message, :confirm, :restore, :restore_preview ]
@@ -348,7 +350,17 @@ module Api
 
         def upload_message_attachments
           uploaded = []
-          Array(params[:images]).compact.each do |file|
+          files = Array(params[:images]).compact
+          raise ArgumentError, "Attach no more than #{MAX_ATTACHMENTS} files per message." if files.size > MAX_ATTACHMENTS
+          unless files.all? { |file| file.is_a?(ActionDispatch::Http::UploadedFile) }
+            raise ArgumentError, "Choose an image or PDF for each attachment."
+          end
+          max_bytes = InvoiceAiAttachmentContentService::MAX_ATTACHMENT_BYTES
+          if files.any? { |file| file.size > max_bytes }
+            raise ArgumentError, "Each invoice attachment must be #{ActiveSupport::NumberHelper.number_to_human_size(max_bytes)} or smaller."
+          end
+
+          files.each do |file|
             uploaded << InvoiceAiAttachmentStorageService.upload(
               file,
               organization_id: current_organization_id,

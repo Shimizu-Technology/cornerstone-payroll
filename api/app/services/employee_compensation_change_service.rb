@@ -145,9 +145,12 @@ class EmployeeCompensationChangeService
       periods = PayrollCompensationImpact.open_periods(employee, include_parallel: !client_view && employee.company.practice_copy?)
       saved_items = PayrollItem.financially_reportable.where(company_id: employee.company_id, employee_id: employee.id, pay_period_id: periods.map(&:id)).index_by(&:pay_period_id)
       payrolls = periods.map do |period|
-        option = PayrollCompensationImpact.payroll_option(employee, period, earliest: earliest)
+        compensation = employee.payroll_compensation_on(period.end_date)
+        option = PayrollCompensationImpact.payroll_option(employee, period, earliest: earliest, compensation: compensation)
         item = saved_items[period.id]
-        option.merge(saved_rate: item&.pay_rate, recalculation_required: item && PayrollCompensationImpact.recalculation_required?(item))
+        saved_unit = PayrollCompensationImpact.saved_rate_unit(item, fallback: compensation) if item&.pay_rate
+        option.merge(saved_rate: item&.pay_rate, saved_rate_unit: saved_unit,
+          recalculation_required: item && PayrollCompensationImpact.recalculation_required?(item))
       end
       next_payroll = payrolls.find { |period| period[:effective_on] <= period[:end_date] }
       unless next_payroll
@@ -155,12 +158,14 @@ class EmployeeCompensationChangeService
         scheduled = PayrollSubmissions::Catalog.new(company: employee.company, today: today).next_scheduled_entry(on_or_after: reference)
         next_payroll = PayrollCompensationImpact.payroll_option(employee, scheduled, earliest: earliest) if scheduled
       end
+      current_compensation = employee.payroll_compensation_on(today)
       {
         next_uncommitted_period: earliest || baseline_effective_on(employee),
         today: today,
         locked_through: locked,
         earliest_allowed: earliest,
-        current_rate: employee.default_payroll_rate_on(today),
+        current_rate: employee.default_payroll_rate_on(today, compensation: current_compensation),
+        current_rate_unit: PayrollCompensationImpact.compensation_rate_unit(current_compensation),
         open_payrolls: payrolls,
         next_payroll: next_payroll
       }

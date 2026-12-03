@@ -614,8 +614,7 @@ class Employee < ApplicationRecord
     payroll_compensation_on(date).pay_rate
   end
 
-  def default_payroll_rate_on(date)
-    compensation = payroll_compensation_on(date)
+  def default_payroll_rate_on(date, compensation: payroll_compensation_on(date))
     compensation.hourly_pay_basis? ? (primary_wage_rate_on(date)&.rate || compensation.pay_rate) : compensation.pay_rate
   end
 

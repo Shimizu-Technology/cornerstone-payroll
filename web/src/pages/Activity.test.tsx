@@ -208,6 +208,7 @@ function buildSampleResponse(overrides: Partial<ActivityOverviewResponse> = {}):
 describe('Activity page', () => {
   beforeEach(() => {
     mocks.overview.mockReset();
+    vi.spyOn(Date, 'now').mockReturnValue(Date.parse('2026-11-30T12:30:00Z'));
   });
 
   afterEach(() => {
@@ -368,8 +369,67 @@ describe('Activity page', () => {
     expect(liveSection.getAttribute('aria-live')).toBe('assertive');
   });
 
+  it('expires a safe verdict 60 seconds after receipt with auto-refresh off and recovers after retry', async () => {
+    vi.useFakeTimers({ toFake: ['performance', 'setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] });
+
+    const base = buildSampleResponse();
+    const safeReadiness = { ...base.deploy_readiness!, status: 'safe' as const, headline: 'Looks quiet', safe_to_deploy: true };
+    mocks.overview
+      .mockResolvedValueOnce({ ...base, deploy_readiness: safeReadiness })
+      .mockResolvedValueOnce({ ...base, deploy_readiness: { ...safeReadiness, checked_at: '2026-11-30T12:30:30Z' } });
+
+    await act(async () => {
+      render(<MemoryRouter><Activity /></MemoryRouter>);
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Auto-refresh on' }));
+    expect(screen.getByText('Safe window')).toBeTruthy();
+
+    act(() => {
+      vi.advanceTimersByTime(59_999);
+    });
+    expect(screen.getByText('Safe window')).toBeTruthy();
+
+    act(() => {
+      vi.advanceTimersByTime(1);
+    });
+    expect(screen.queryByText('Safe window')).toBeNull();
+    expect(screen.getByText('Stale')).toBeTruthy();
+    expect(screen.getByText(/Verdict expired, last checked 22:30/)).toBeTruthy();
+    expect(mocks.overview).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Retry check' }));
+    });
+    expect(screen.getByText('Safe window')).toBeTruthy();
+    expect(screen.queryByText('Stale')).toBeNull();
+  });
+
+  it('shows fresh verdicts after load and retry when the client clock is one minute ahead', async () => {
+    vi.mocked(Date.now).mockReturnValue(Date.parse('2026-11-30T12:31:00Z'));
+    const response = buildSampleResponse();
+    mocks.overview.mockResolvedValueOnce(response)
+      .mockRejectedValueOnce(new Error('Network timeout'))
+      .mockResolvedValueOnce(response);
+
+    await act(async () => {
+      render(<MemoryRouter><Activity /></MemoryRouter>);
+    });
+    expect(screen.getByText('Hold deploy')).toBeTruthy();
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
+    });
+    expect(screen.getByText('Stale')).toBeTruthy();
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Retry check' }));
+    });
+    expect(screen.getByText('Hold deploy')).toBeTruthy();
+    expect(screen.queryByText('Stale')).toBeNull();
+  });
+
   it('coalesces overlapping timer and visibilitychange refreshes while a request is in flight', async () => {
-    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+    vi.useFakeTimers({ toFake: ['performance', 'setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] });
 
     const base = buildSampleResponse();
     let resolvePending!: (value: ActivityOverviewResponse) => void;
@@ -379,22 +439,19 @@ describe('Activity page', () => {
 
     mocks.overview.mockResolvedValueOnce(base).mockReturnValueOnce(pendingRefresh);
 
-    render(
-      <MemoryRouter>
-        <Activity />
-      </MemoryRouter>
-    );
-
-    await waitFor(() => {
-      expect(screen.getByText(/Safe to deploy\? — Not yet/)).toBeTruthy();
+    await act(async () => {
+      render(<MemoryRouter><Activity /></MemoryRouter>);
     });
+    expect(screen.getByText(/Safe to deploy\? — Not yet/)).toBeTruthy();
     expect(mocks.overview).toHaveBeenCalledTimes(1);
 
     // 30s auto-refresh starts request #2 (still in flight).
     act(() => {
+      vi.mocked(Date.now).mockReturnValue(Date.parse('2026-11-30T12:30:30Z'));
       vi.advanceTimersByTime(30_000);
     });
     expect(mocks.overview).toHaveBeenCalledTimes(2);
+    expect(screen.queryByText('Stale')).toBeNull();
 
     // Overlapping visibilitychange and another 30s tick must coalesce instead of starting new requests.
     act(() => {
@@ -402,11 +459,13 @@ describe('Activity page', () => {
       vi.advanceTimersByTime(30_000);
     });
     expect(mocks.overview).toHaveBeenCalledTimes(2);
+    expect(screen.getByText('Stale')).toBeTruthy();
 
     await act(async () => {
       resolvePending(base);
       await pendingRefresh;
     });
+    expect(screen.queryByText('Stale')).toBeNull();
   });
 
   it('keeps the banner stale when an older safe response arrives after a newer refresh failure', async () => {

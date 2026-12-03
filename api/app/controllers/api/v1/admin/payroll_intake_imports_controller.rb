@@ -5,6 +5,9 @@ module Api
     module Admin
       class PayrollIntakeImportsController < BaseController
         include SheetPreviewResponse
+
+        MAX_FILES = 10
+
         before_action :set_pay_period
         before_action :set_session, only: [ :show, :apply, :download_source_document, :preview_source_document ]
 
@@ -59,11 +62,16 @@ module Api
 
         # POST /api/v1/admin/pay_periods/:pay_period_id/payroll_intake_imports/preview
         def preview
+          files = uploaded_files
+          if files.size > MAX_FILES
+            return render json: { error: "Choose no more than #{MAX_FILES} source files per payroll intake." }, status: :unprocessable_entity
+          end
+
           service = PayrollIntake::PreviewService.new(
             pay_period: @pay_period,
             source_type: params[:source_type].presence || "spike_email",
             pasted_text: params[:pasted_text],
-            files: uploaded_files,
+            files: files,
             actor: current_user,
             supersedes_package_id: params[:supersedes_package_id],
             supersession_reason: params[:supersession_reason]

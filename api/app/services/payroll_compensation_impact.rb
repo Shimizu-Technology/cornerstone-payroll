@@ -3,6 +3,7 @@
 class PayrollCompensationImpact
   OPEN_STATUSES = %w[draft calculated].freeze
   RECALCULATION_KEY = "compensation_recalculation_required".freeze
+  SAVED_RATE_BASIS_KEY = "saved_rate_basis".freeze
   RECALCULATION_REASON = "Pay changed for this period. Recalculate to use the updated pay setup.".freeze
 
   def self.open_periods(employee, include_parallel: employee.company.practice_copy?)
@@ -18,14 +19,17 @@ class PayrollCompensationImpact
       end
   end
 
-  def self.payroll_option(employee, period, earliest:)
-    {
+  def self.payroll_option(employee, period, earliest:, compensation: employee.payroll_compensation_on(period.end_date))
+    option = {
       id: period.try(:id),
       start_date: period.start_date, end_date: period.end_date, pay_date: period.pay_date,
       status: period.try(:status) || "scheduled",
-      effective_on: [ period.start_date, earliest ].compact.max,
-      rate: employee.default_payroll_rate_on(period.end_date)
+      effective_on: [ period.start_date, earliest ].compact.max
     }
+    return option.merge(variable_salary: true) if compensation.variable_salary?
+
+    option.merge(rate: employee.default_payroll_rate_on(period.end_date, compensation: compensation),
+      rate_unit: compensation_rate_unit(compensation))
   end
 
   # Corrections and finalized imports use source pricing instead of employee setup.
@@ -42,61 +46,95 @@ class PayrollCompensationImpact
     return if period.voided? || item.payroll_reversed_at.present? || item.pay_rate.nil?
 
     employee = item.employee
-    saved_basis = item.calculation_context_snapshot.to_h["employee"].to_h
+    end_date = period.end_date
     reviewable = employee && period.status.in?(%w[draft calculated approved])
-    if reviewable && !saved_basis.key?("salary_type") && !saved_basis.key?("contractor_pay_type")
-      compensation = employee.payroll_compensation_on(period.end_date)
-    end
-    return if (saved_basis["salary_type"] || compensation&.salary_type) == "variable"
+    compensation = employee.payroll_compensation_on(end_date) if reviewable
+    stale = recalculation_required?(item) && applies_to?(item)
+    saved_basis = saved_rate_basis(item)
+    return if saved_basis.fetch("salary_type") { compensation&.salary_type unless stale } == "variable"
 
-    employment_type = saved_basis["employment_type"] || item.employment_type
-    contractor_pay_type = saved_basis["contractor_pay_type"] || compensation&.contractor_pay_type
-    salary_type = saved_basis["salary_type"] || compensation&.salary_type
-    rate_unit = if employment_type == "hourly" || (employment_type == "contractor" && contractor_pay_type == "hourly")
+    applied_unit = saved_rate_unit(item, fallback: compensation)
+    if reviewable && !compensation.variable_salary?
+      period_end_unit = compensation_rate_unit(compensation)
+      rate = employee.default_payroll_rate_on(end_date, compensation: compensation)
+    end
+    basis = if stale || !reviewable || item.timekeeping_source == "correction_reference"
+      "saved"
+    elsif item.wage_rate_hours.size > 1
+      "multiple"
+    elsif item.pay_rate == rate && applied_unit == period_end_unit
+      "period_end"
+    else
+      "saved"
+    end
+
+    details = {
+      period_end: end_date, applied_rate: item.pay_rate, basis: basis, rate_unit: applied_unit,
+      recalculation_required: stale,
+      next_change: (next_rate_change(employee, end_date, compensation, rate, period_end_unit) if reviewable)
+    }
+    return details.merge(updated_variable_salary: true) if stale && compensation&.variable_salary?
+
+    details.merge(updated_rate: (rate if stale), updated_rate_unit: (period_end_unit if stale))
+  end
+
+  def self.saved_rate_unit(item, fallback: nil)
+    basis = saved_rate_basis(item)
+    employment_type = basis["employment_type"] || item.employment_type
+    fallback = nil if recalculation_required?(item) || fallback&.employment_type != item.employment_type || employment_type != item.employment_type
+    rate_unit(employment_type,
+      basis.fetch("contractor_pay_type") { fallback&.contractor_pay_type },
+      basis.fetch("salary_type") { item.timekeeping_context_snapshot.to_h["salary_type"] || fallback&.salary_type })
+  end
+
+  def self.saved_rate_basis(item)
+    snapshot = item.calculation_context_snapshot.to_h
+    draft_basis = snapshot[SAVED_RATE_BASIS_KEY] if recalculation_required?(item)
+    snapshot["employee"].presence || draft_basis.to_h
+  end
+  private_class_method :saved_rate_basis
+
+  def self.compensation_rate_unit(compensation)
+    rate_unit(compensation.employment_type, compensation.contractor_pay_type, compensation.salary_type)
+  end
+
+  def self.rate_unit(employment_type, contractor_pay_type, salary_type)
+    if employment_type == "hourly" || (employment_type == "contractor" && contractor_pay_type == "hourly")
       "per hour"
     elsif employment_type == "salary" && salary_type == "annual"
       "annual salary"
     else
       "per pay period"
     end
-
-    end_date = period.end_date
-    stale = recalculation_required?(item) && applies_to?(item)
-    rate = employee.default_payroll_rate_on(end_date) if reviewable
-    basis = if stale || !reviewable || item.timekeeping_source == "correction_reference"
-      "saved"
-    elsif item.wage_rate_hours.size > 1
-      "multiple"
-    elsif item.pay_rate == rate
-      "period_end"
-    else
-      "saved"
-    end
-
-    {
-      period_end: end_date, applied_rate: item.pay_rate, basis: basis, rate_unit: rate_unit,
-      recalculation_required: stale,
-      updated_rate: (rate if stale),
-      next_change: (next_rate_change(employee, end_date, rate) if reviewable)
-    }
   end
+  private_class_method :rate_unit
 
-  def self.next_rate_change(employee, end_date, rate)
+  def self.next_rate_change(employee, end_date, current_compensation, rate, unit)
     changes = employee.employee_compensation_changes.to_a + employee.employee_wage_rate_versions.to_a
-    other_rates = employee.payroll_compensation_on(end_date).hourly_pay_basis? ? employee.wage_rates_on(end_date).index_by(&:id) : {}
+    other_rates = current_compensation.hourly_pay_basis? ? employee.wage_rates_on(end_date).index_by(&:id) : {}
     changes.reject(&:historical_correction?).map(&:effective_on).uniq.sort.each do |date|
       next unless date > end_date
 
-      new_rate = employee.default_payroll_rate_on(date)
-      return { effective_on: date, old_rate: rate, rate: new_rate } if new_rate != rate
-      next unless employee.payroll_compensation_on(date).hourly_pay_basis?
+      compensation = employee.payroll_compensation_on(date)
+      if compensation.variable_salary?
+        next if current_compensation.variable_salary?
+
+        return { effective_on: date, old_rate: rate, old_rate_unit: unit, rate: nil, variable_salary: true }
+      end
+      new_rate = employee.default_payroll_rate_on(date, compensation: compensation)
+      new_unit = compensation_rate_unit(compensation)
+      if new_rate != rate || new_unit != unit
+        return { effective_on: date, old_rate: rate, old_rate_unit: unit, rate: new_rate, rate_unit: new_unit }
+      end
+      next unless compensation.hourly_pay_basis?
 
       changed = employee.wage_rates_on(date).find do |wage_rate|
         old_rate = other_rates[wage_rate.id]
         old_rate && old_rate.rate != wage_rate.rate
       end
       if changed
-        return { effective_on: date, old_rate: other_rates.fetch(changed.id).rate, rate: changed.rate, label: changed.label }
+        return { effective_on: date, old_rate: other_rates.fetch(changed.id).rate, old_rate_unit: unit,
+          rate: changed.rate, rate_unit: new_unit, label: changed.label }
       end
     end
     nil
@@ -118,10 +156,21 @@ class PayrollCompensationImpact
 
   def flag_changed!
     @items.each do |item|
-      next if self.class.recalculation_required?(item) || @before.fetch(item.id) == setup(item.pay_period.end_date)
+      before = @before.fetch(item.id)
+      next if self.class.recalculation_required?(item) || before == setup(item.pay_period.end_date)
 
-      # Approval and calculation take the same company lock as compensation writes.
+      # The compensation writer holds the Company lock. Payroll calculations
+      # and approval take it before locking the PayPeriod.
       snapshot = item.calculation_context_snapshot.to_h.merge(RECALCULATION_KEY => true)
+      compensation = before.first
+      if snapshot["employee"].blank? && compensation["employment_type"] == item.employment_type
+        # Drafts have no calculation basis yet. Preserve the basis for display only.
+        snapshot[SAVED_RATE_BASIS_KEY] = {
+          "employment_type" => item.employment_type,
+          "salary_type" => item.timekeeping_context_snapshot.to_h["salary_type"] || compensation["salary_type"],
+          "contractor_pay_type" => compensation["contractor_pay_type"]
+        }
+      end
       item.update_columns(calculation_context_snapshot: snapshot)
       item.pay_period.supersede_current_review_package!(reason: RECALCULATION_REASON)
     end

@@ -739,9 +739,16 @@ module ActivityOverview
         .limit(25)
         .to_a
 
-      running_count = SolidQueue::ClaimedExecution.count
-      queued_count = SolidQueue::ReadyExecution.count
-      blocked_count = SolidQueue::BlockedExecution.count
+      # Count all execution states in one snapshot so a job moving from ready
+      # to claimed cannot fall between two reads and yield a false safe window.
+      running_count, queued_count, blocked_count = SolidQueue::Record.with_connection do |connection|
+        connection.select_rows(<<~SQL, "Activity queue counts").first
+          SELECT
+            (SELECT COUNT(*) FROM solid_queue_claimed_executions),
+            (SELECT COUNT(*) FROM solid_queue_ready_executions),
+            (SELECT COUNT(*) FROM solid_queue_blocked_executions)
+        SQL
+      end
       failed_24h_count = SolidQueue::FailedExecution.where("created_at >= ?", @now - 24.hours).count
       worker_online = SolidQueue::Process.where(
         kind: "Worker",

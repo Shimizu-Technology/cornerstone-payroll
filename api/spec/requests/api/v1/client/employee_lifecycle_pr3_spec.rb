@@ -1511,6 +1511,24 @@ RSpec.describe "Lifecycle PR 3: Client-managed employee lifecycle API & no-self-
         expect(worker.reload.primary_wage_rate_on(period.end_date)).to have_attributes(id: hourly.id, rate: 10.25)
         expect(worker.primary_wage_rate_on(PayrollBusinessClock.today).id).to eq(other.id)
         expect(PayrollCompensationImpact.recalculation_required?(item.reload)).to be(true)
+
+        get url
+        dates = response.parsed_body.dig("data", "compensation_effective_dates")
+        expect(dates.fetch("open_payrolls")).to be_empty
+        expect(dates.fetch("next_payroll")).to eq(warning)
+
+        # Draft and calculated periods are currently hidden. Exercise the
+        # visible branch without expanding the app's visibility policy.
+        allow_any_instance_of(PayPeriod).to receive(:client_visible?).and_wrap_original do |original|
+          original.receiver.id == period.id || original.call
+        end
+        get url
+        dates = response.parsed_body.dig("data", "compensation_effective_dates")
+        expect(dates.fetch("open_payroll_warnings")).to be_empty
+        visible = dates.fetch("open_payrolls").sole
+        expect(visible).to include("id" => period.id, "saved_rate" => "9.25", "saved_rate_unit" => "per hour",
+          "rate" => "10.25", "rate_unit" => "per hour", "recalculation_required" => true)
+        expect(dates.fetch("next_payroll")).to eq(visible)
       end
     end
 

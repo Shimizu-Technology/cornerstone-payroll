@@ -15,7 +15,7 @@ module TimeTracking
 
     def call
       acknowledgement_ids = { batch: [], entries: [] }
-      results = @pay_period.with_lock { apply_locked!(acknowledgement_ids) }
+      results = @pay_period.with_financial_lock(lock: "FOR NO KEY UPDATE") { apply_locked!(acknowledgement_ids) }
       AirePayrollAcknowledgement.dispatch_pending!(ids: acknowledgement_ids[:batch]) if acknowledgement_ids[:batch].any?
       AirePayrollEntryAcknowledgement.dispatch_pending!(ids: acknowledgement_ids[:entries]) if acknowledgement_ids[:entries].any?
       results
