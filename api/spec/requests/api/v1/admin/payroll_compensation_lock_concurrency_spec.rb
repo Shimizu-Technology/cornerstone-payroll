@@ -17,7 +17,10 @@ RSpec.describe "Payroll writes concurrent with a pay-rate change", :postgres_con
   end
 
   before do
-    [ Api::V1::Admin::PayrollItemsController, Api::V1::Admin::TimecardImportsController ].each do |controller|
+    [
+      Api::V1::Admin::PayrollItemsController, Api::V1::Admin::TimecardImportsController,
+      Api::V1::Admin::TimecardsController, Api::V1::Admin::TimeTrackingImportsController
+    ].each do |controller|
       allow_any_instance_of(controller).to receive(:current_company_id).and_return(company.id)
       allow_any_instance_of(controller).to receive(:current_user).and_return(actor)
       allow_any_instance_of(controller).to receive(:current_user_id).and_return(actor.id)
@@ -25,6 +28,8 @@ RSpec.describe "Payroll writes concurrent with a pay-rate change", :postgres_con
   end
 
   after do
+    Timecard.where(company: company).destroy_all
+    TimeTrackingSource.where(company: company).destroy_all
     item_ids = PayrollItem.where(company: company).select(:id)
     PayrollItemEarning.where(payroll_item_id: item_ids).delete_all
     PayrollItemDeduction.where(payroll_item_id: item_ids).delete_all
@@ -32,6 +37,7 @@ RSpec.describe "Payroll writes concurrent with a pay-rate change", :postgres_con
     EmployeeCompensationChange.where(company: company).delete_all
     AuditLog.where(company: company).delete_all
     period.delete
+    CompanyWorkweek.where(company: company).delete_all
     employee.delete
     department.delete
     actor.delete
@@ -56,6 +62,40 @@ RSpec.describe "Payroll writes concurrent with a pay-rate change", :postgres_con
     post_during_rate_change("/api/v1/admin/pay_periods/#{period.id}/apply_timecard_import",
       pay_period_id: period.id, mappings: [ { employee_id: employee.id, regular_hours: 8 } ])
 
+    expect(period.payroll_items.sole).to have_attributes(pay_rate: 17, hours_worked: 8)
+  end
+
+  it "calculates a new OCR timecard row at the concurrently updated rate" do
+    timecard = Timecard.create!(company: company, pay_period: period, employee_name: employee.full_name,
+      ocr_status: "reviewed", reviewed_by_name: "Admin", reviewed_at: Time.current,
+      period_start: period.start_date, period_end: period.end_date)
+    timecard.punch_entries.create!(card_day: 1, date: period.start_date, clock_in: "08:00", clock_out: "16:00",
+      confidence: 0.95, review_state: "approved", reviewed_by_name: "Admin")
+
+    post_during_rate_change("/api/v1/admin/timecards/#{timecard.id}/apply_to_payroll",
+      pay_period_id: period.id, employee_id: employee.id)
+
+    expect(timecard.reload.applied_payroll_item).to have_attributes(pay_rate: 17, hours_worked: 8, gross_pay: 136)
+  end
+
+  it "uses the concurrently updated rate for a new connected time import row" do
+    workweek = CompanyWorkweek.create!(company: company, starts_on_weekday: 0, starts_at_minutes: 0,
+      timezone: "Pacific/Guam", source: "operator_confirmed", confirmation_status: "confirmed",
+      confirmed_by: actor, confirmed_at: Time.current, effective_on: period.start_date, notes: "Synthetic workweek")
+    period.update!(company_workweek: workweek)
+    source = create(:time_tracking_source, company: company)
+    import = source.time_tracking_imports.create!(pay_period: period, start_date: period.start_date, end_date: period.end_date,
+      fetch_start_date: period.start_date, fetch_end_date: period.end_date, source_payload_hash: Digest::SHA256.hexdigest("synthetic"),
+      processed_payload: {
+        schema_version: TimeTracking::PayloadValidator::CONTRACT_VERSION, validation_version: "time_summary_v1",
+        start_date: period.start_date.iso8601, end_date: period.end_date.iso8601,
+        legal_workweek: { company_workweek_id: workweek.id, starts_on_weekday: 0, starts_at_minutes: 0, timezone: "Pacific/Guam" },
+        rows: [ { source_user_id: "synthetic", employee_id: employee.id, regular_hours: 8, overtime_hours: 0 } ]
+      })
+
+    post_during_rate_change("/api/v1/admin/pay_periods/#{period.id}/apply_time_tracking_import", import_id: import.id)
+
+    expect(import.reload.status).to eq("applied")
     expect(period.payroll_items.sole).to have_attributes(pay_rate: 17, hours_worked: 8)
   end
 

@@ -21,6 +21,25 @@ RSpec.describe PayrollCompensationImpact do
   around { |example| travel_to(Time.zone.parse("2026-11-02 12:00:00 +10:00")) { example.run } }
 
   [
+    [ { employment_type: "salary", salary_type: "annual", pay_rate: 52_000 }, "annual salary" ],
+    [ { employment_type: "contractor", contractor_pay_type: "hourly", pay_rate: 25 }, "per hour" ]
+  ].each do |setup, unit|
+    it "uses #{unit} for an uncalculated #{setup.fetch(:employment_type)} draft" do
+      employee = create(:employee, company: company, **setup)
+      item = create(:payroll_item, company: company, employee: employee, pay_period: covered_period,
+        employment_type: employee.employment_type, pay_rate: employee.pay_rate)
+      expect(item.calculation_context_snapshot).to be_blank
+      expect(item.timekeeping_context_snapshot).to be_blank
+
+      options = EmployeeCompensationChangeService.effective_date_options(employee)
+      expect(options.fetch(:open_payrolls).sole).to include(
+        saved_rate: employee.pay_rate, saved_rate_unit: unit,
+        rate: employee.pay_rate, rate_unit: unit, recalculation_required: false
+      )
+    end
+  end
+
+  [
     { from: :hourly, to: :salary, from_unit: "per hour", to_unit: "annual salary" },
     { from: :salary, to: :hourly, from_unit: "annual salary", to_unit: "per hour" }
   ].each do |transition|
@@ -52,6 +71,41 @@ RSpec.describe PayrollCompensationImpact do
       )
       expect(covered_item).to have_attributes(gross_pay: 144, net_pay: 125)
     end
+  end
+
+  it "describes a change to variable salary without quoting a fixed updated rate" do
+    employee = create(:employee, company: company, **salary)
+    earlier_item = saved_item(employee, previous_period)
+    covered_item = saved_item(employee, covered_period)
+
+    EmployeeCompensationChangeService.new(employee: employee, actor: actor, source: "staff",
+      effective_on: covered_period.start_date, pay_rate: 0,
+      basis: { employment_type: "salary", salary_type: "variable" }).call!
+
+    explanation = described_class.explanation(covered_item.reload)
+    expect(explanation).to include(applied_rate: 52_000, rate_unit: "annual salary",
+      recalculation_required: true, updated_variable_salary: true)
+    expect(explanation.keys).not_to include(:updated_rate, :updated_rate_unit)
+    expect(described_class.explanation(earlier_item.reload).fetch(:next_change))
+      .to include(effective_on: covered_period.start_date, rate: nil, variable_salary: true)
+    options = EmployeeCompensationChangeService.effective_date_options(employee.reload)
+    option = options.fetch(:open_payrolls).find { |payroll| payroll[:id] == covered_period.id }
+    expect(option).to include(saved_rate: 52_000, saved_rate_unit: "annual salary", variable_salary: true)
+    expect(option.keys).not_to include(:rate, :rate_unit)
+    expect(covered_item).to have_attributes(gross_pay: 144, net_pay: 125)
+  end
+
+  it "resolves compensation once per date when explaining a fixed rate change" do
+    employee = create(:employee, company: company, **hourly)
+    earlier_item = saved_item(employee, previous_period)
+    EmployeeCompensationChangeService.new(employee: employee, actor: actor, source: "staff",
+      effective_on: covered_period.start_date, pay_rate: 20).call!
+    allow(employee).to receive(:payroll_compensation_on).and_call_original
+
+    described_class.explanation(earlier_item)
+
+    expect(employee).to have_received(:payroll_compensation_on).with(previous_period.end_date).once
+    expect(employee).to have_received(:payroll_compensation_on).with(covered_period.start_date).once
   end
 
   def saved_item(employee, period)

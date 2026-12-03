@@ -33,3 +33,21 @@ it('does not display a rate for variable salary when payroll returns no explanat
   const { container } = render(<PayrollRateDetails rate={null} />);
   expect(container.textContent).toBe('');
 });
+
+it('explains a switch to variable salary without treating it as a zero-dollar rate', () => {
+  render(<PayrollRateDetails rate={{
+    period_end: '2026-11-29', applied_rate: 52000, rate_unit: 'annual salary', basis: 'saved',
+    recalculation_required: true, updated_variable_salary: true,
+  }} />);
+  expect(screen.getByText('Saved payroll rate: $52,000.00 annual salary')).toBeTruthy();
+  expect(screen.getByText('Pay changed. Recalculate this payroll. Salary is set each pay period.')).toBeTruthy();
+  expect(screen.queryByText(/\$0\.00/)).toBeNull();
+});
+
+it('falls back to the saved unit when an older API only sends the updated amount', () => {
+  render(<PayrollRateDetails rate={{
+    period_end: '2026-11-29', applied_rate: 18, rate_unit: 'per hour', basis: 'saved',
+    recalculation_required: true, updated_rate: 20,
+  }} />);
+  expect(screen.getByText('Pay changed. Recalculate this payroll to apply $20.00 per hour.')).toBeTruthy();
+});

@@ -68,16 +68,19 @@ export function openPayrollRateText(payroll: PayChangePayroll): string {
   const saved = savedPayrollRate(payroll);
   if (payroll.recalculation_required) {
     const savedText = saved ? `Saved ${formatPayRate(saved.value, saved.unit)} — recalculate` : 'Recalculate this payroll';
+    if (payroll.variable_salary) return `${savedText}. Salary is set each pay period`;
     const updated = payroll.rate != null &&
       (!saved || Number(payroll.rate) !== Number(saved.value) || payroll.rate_unit !== saved.unit)
       ? ` for ${formatPayRate(payroll.rate, payroll.rate_unit)}` : '';
     return savedText + updated;
   }
-  return saved ? `This payroll uses ${formatPayRate(saved.value, saved.unit)}` : 'Rate unavailable';
+  if (saved) return `This payroll uses ${formatPayRate(saved.value, saved.unit)}`;
+  return payroll.variable_salary ? 'Salary is set each pay period' : 'Rate unavailable';
 }
 
 export function nextPayrollRateText(change: PayrollRateChange): string {
-  const isRaise = change.rate_unit === change.old_rate_unit && Number(change.rate) > Number(change.old_rate);
+  if (change.variable_salary) return `Salary is set each pay period starting ${shortPayDate(change.effective_on)}`;
+  const isRaise = change.old_rate != null && change.rate_unit === change.old_rate_unit && Number(change.rate) > Number(change.old_rate);
   return `${isRaise ? 'A raise to' : 'A new rate of'} ${formatPayRate(change.rate, change.rate_unit)}${change.label ? ` for ${change.label}` : ''} starts ${shortPayDate(change.effective_on)}`;
 }
 

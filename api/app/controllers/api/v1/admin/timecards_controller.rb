@@ -157,17 +157,18 @@ module Api
             return render json: { error: "Timecard must be reviewed before applying to payroll" }, status: :unprocessable_entity
           end
 
-          employee = find_or_match_employee(timecard)
-          unless employee
-            return render json: { error: "Could not match timecard employee. Please specify employee_id." }, status: :unprocessable_entity
-          end
-
           total_hours = timecard.punch_entries.to_a.sum { |entry| entry.calculated_hours.to_f }
+          employee = nil
           item = nil
           multi_rate_error = nil
 
           begin
-            pay_period.with_lock do
+            pay_period.with_financial_lock do
+              employee = find_or_match_employee(timecard)
+              unless employee
+                return render json: { error: "Could not match timecard employee. Please specify employee_id." }, status: :unprocessable_entity
+              end
+
               unless pay_period.can_edit?
                 return render json: { error: "Cannot apply to a non-draft pay period" }, status: :unprocessable_entity
               end

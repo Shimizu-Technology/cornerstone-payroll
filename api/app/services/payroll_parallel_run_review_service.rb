@@ -29,8 +29,7 @@ class PayrollParallelRunReviewService
       BigDecimal(differences.fetch(field.to_s)).abs <= BigDecimal("0.01")
     end
 
-    PayrollParallelRunReview.transaction do
-      pay_period.lock!
+    pay_period.with_financial_lock do
       pay_period.update!(parallel_run: true)
       record = review.payroll_parallel_run_reviews.find_or_initialize_by(pay_period: pay_period)
       record.update!(

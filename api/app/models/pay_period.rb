@@ -452,11 +452,12 @@ class PayPeriod < ApplicationRecord
   end
 
   # Financial writers lock Company before PayPeriod so compensation changes
-  # cannot race payroll reads or writes. Call before acquiring either row lock.
-  def with_financial_lock(**transaction_options)
+  # cannot race payroll reads or writes. Acquire the two locks in this order.
+  # FOR NO KEY UPDATE also lets foreign-key checks from source previews finish.
+  def with_financial_lock(lock: true, **transaction_options)
     self.class.transaction(**transaction_options) do
-      Company.lock.find(company_id)
-      lock!
+      Company.lock(lock).find(company_id)
+      lock!(lock)
       yield
     end
   end
