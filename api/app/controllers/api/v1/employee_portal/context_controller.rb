@@ -7,6 +7,8 @@ module Api
       # job is current or former, the company's switches, and the next payday
       # when it is known for certain.
       class ContextController < BaseController
+        include RecentVerification
+
         FEATURES = %i[stubs tax_forms profile_requests delivery_consent].freeze
 
         def show
@@ -15,7 +17,7 @@ module Api
           open_features = FEATURES.index_with { |feature| feature_open?(features, feature) }
           if W4EmployeeSigning.history_open?(employee_access_context)
             open_features[:withholding] = true
-            open_features[:w4_drafts] = true if Current.view_as_grant.nil? && W4EmployeeSigning.signing_open?(@employee_link)
+            open_features[:w4_drafts] = true if !impersonated_session? && W4EmployeeSigning.signing_open?(@employee_link)
           end
           task = W4HrTasks.current(@employee_link.employee) if open_features[:w4_drafts] && Current.view_as_grant.nil?
           render json: {

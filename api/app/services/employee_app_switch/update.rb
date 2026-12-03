@@ -111,13 +111,16 @@ module EmployeeAppSwitch
       if changes.any? { |key, value| value && FEATURES.include?(key) } && !after.fetch(MASTER)
         raise Invalid, "Turn on the employee app before turning on its features."
       end
-      if changes[W4_REQUESTS] && !after.fetch("employee_portal.features.tax_forms")
+      if changes[W4_REQUESTS] && !after.fetch(TAX_FORMS)
         raise Invalid, "Turn on Tax forms before turning on self-service Form W-4."
       end
       off = changes.select { |_key, value| value == false }.keys
       unless after.fetch(MASTER)
         after = after.merge(FEATURES.index_with(false))
         off |= FEATURES
+      elsif off.include?(TAX_FORMS)
+        after[W4_REQUESTS] = false
+        off |= [ W4_REQUESTS ]
       end
       turned_on = KEYS.select { |key| after[key] && !before[key] }
       turned_off = KEYS.select { |key| off.include?(key) && on_anywhere.include?(key) }

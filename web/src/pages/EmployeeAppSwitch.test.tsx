@@ -85,6 +85,36 @@ describe('EmployeeAppSwitch', () => {
   });
   afterEach(cleanup);
 
+  it('shows W-4 demo approvals and the MFA refusal to an organization admin', async () => {
+    mocks.isSuperAdmin = false;
+    const fixture = state();
+    fixture.readiness.w4_checks = [
+      { ...passed('counsel_text', 'Self-service signing text'), detail: 'Demo approval uses draft wording.' },
+      { ...passed('drt_answer', 'Guam DRT answer'), detail: 'Demo approval for synthetic workers.' },
+      { key: 'w4_mfa', name: 'W-4 MFA', status: 'failed', detail: 'Online W-4 signing requires two-step sign-in.' },
+    ];
+    mocks.get.mockResolvedValue({ data: fixture });
+    renderPage();
+    expect(await screen.findByText('Demo approval uses draft wording.')).toBeTruthy();
+    expect(screen.getByText('Demo approval for synthetic workers.')).toBeTruthy();
+    expect(screen.getByText('Online W-4 signing requires two-step sign-in.')).toBeTruthy();
+  });
+
+  it('warns that switching off Tax forms also switches off self-service W-4', async () => {
+    const fixture = state();
+    fixture.switches[0].on = true;
+    fixture.switches.push(
+      { key: 'employee_portal.features.tax_forms', label: 'Tax forms', description: 'View tax forms.', on: true, open_today: true, feature: true, blocked_by: [] },
+      { key: 'employee_portal.features.w4_requests', label: 'Self-service Form W-4', description: 'Sign a new W-4.', on: true, open_today: true, feature: true, blocked_by: [] },
+    );
+    mocks.get.mockResolvedValue({ data: fixture });
+    renderPage();
+    const taxForms = (await screen.findByText('Tax forms', { exact: true })).closest('li') as HTMLLIElement;
+    await userEvent.click(within(taxForms).getByRole('button', { name: 'Turn off' }));
+    const dialog = await screen.findByRole('dialog', { name: 'Turn off Tax forms' });
+    expect(within(dialog).getByText(/This also turns off: Self-service Form W-4/)).toBeTruthy();
+  });
+
   it('names each failing check and keeps turn-on disabled while it fails', async () => {
     mocks.get.mockResolvedValue({ data: state() });
     renderPage();

@@ -333,6 +333,19 @@ RSpec.describe "Employee app switch (M4-9d)", type: :request do
       expect(EmployeeAppSwitch.effective_values(company).fetch(key)).to be(true)
     end
 
+    it "revokes self-service when Tax forms turns off and leaves it off when Tax forms comes back" do
+      turn_on_directly!(company, [ key ])
+      activation = EmployeeAppActivation.find_by!(company: company, part: key)
+      switch!({ EmployeeAppSwitch::TAX_FORMS => false }, recent: false)
+      expect(response).to have_http_status(:ok), response.body
+      expect(activation.reload.revoked_at).to be_present
+      expect(response.parsed_body.dig("saved", "turned_off")).to contain_exactly(EmployeeAppSwitch::TAX_FORMS, key)
+
+      switch!({ EmployeeAppSwitch::TAX_FORMS => true })
+      expect(response).to have_http_status(:ok), response.body
+      expect(EmployeeAppSwitch.switched_on_values(company).fetch(key)).to be(false)
+    end
+
     it "blocks the demo without MFA, enables it with labeled demo approvals, and lets the admin turn it off" do
       turn_on_directly!(demo, %w[employee_portal_enabled employee_portal.features.tax_forms])
       enable_w4_review!(demo, org_admin)

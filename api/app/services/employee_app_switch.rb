@@ -28,6 +28,7 @@ module EmployeeAppSwitch
 
   MASTER = "employee_portal_enabled"
   SUBDOMAIN = "subdomain_enabled"
+  TAX_FORMS = "employee_portal.features.tax_forms"
   W4_REQUESTS = "employee_portal.features.w4_requests"
   FEATURES = %w[stubs tax_forms profile_requests delivery_consent w4_requests].map { |key| "employee_portal.features.#{key}" }.freeze
   # The same list the catalog marks as managed here, in screen order.
@@ -49,7 +50,7 @@ module EmployeeAppSwitch
       description: "Employees can view and download their pay stubs.",
       counsel: []
     },
-    "employee_portal.features.tax_forms" => {
+    TAX_FORMS => {
       label: "Tax forms",
       description: "Employees can view and download their posted W-2GU copies.",
       counsel: []

@@ -16,7 +16,7 @@ module AssistedW4ProxyIp
 
   def self.require_verified_ip!(request)
     ip = verified_ip(request)
-    return ip if ip || !Rails.env.production?
+    return ip if ip || ENV["DEPLOYMENT_ENV"] != "production"
 
     raise W4EmployeeEntries::Error.new("w4_assisted_proxy_unverified",
       "Assisted signing requires the verified staff-site connection. Open Payroll on the staff site and try again.",

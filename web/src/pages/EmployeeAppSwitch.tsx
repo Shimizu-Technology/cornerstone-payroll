@@ -211,7 +211,7 @@ type Owner = 'Cornerstone' | 'Shimizu Technology';
 
 // Plain names for the server's checks. The server's own wording, with its
 // setting names, stays under Technical details for whoever fixes it.
-const CHECK_COPY: Record<string, { label: string; owner: Owner }> = {
+const CHECK_COPY: Record<string, { label: string; owner: Owner; showDetail?: boolean }> = {
   company: { label: 'This is an active client or a demo company', owner: 'Cornerstone' },
   mfa: { label: 'Two-step sign-in is turned on', owner: 'Shimizu Technology' },
   rls_guard: { label: "The employee app reads only this company's records", owner: 'Shimizu Technology' },
@@ -221,6 +221,10 @@ const CHECK_COPY: Record<string, { label: string; owner: Owner }> = {
   employee_service: { label: "The employee app's server is running", owner: 'Shimizu Technology' },
   terms: { label: 'The employee app terms and privacy notice are ready', owner: 'Cornerstone' },
   consent: { label: 'The electronic delivery consent wording is ready', owner: 'Cornerstone' },
+  w4_digital: { label: 'Digital W-4 is on', owner: 'Cornerstone' },
+  counsel_text: { label: 'Self-service signing text is ready', owner: 'Cornerstone' },
+  drt_answer: { label: 'Guam DRT answer is recorded', owner: 'Cornerstone' },
+  w4_mfa: { label: 'Self-service W-4 requires two-step sign-in', owner: 'Shimizu Technology', showDetail: true },
 };
 
 function plainName(check: ReadinessCheck): string {
@@ -287,7 +291,8 @@ function waivedLabel(key: string): string {
 }
 
 function hasPlainCheckDetail(check: ReadinessCheck): boolean {
-  return CHECK_COPY[check.key]?.owner === 'Cornerstone' || check.status === 'waived';
+  const copy = CHECK_COPY[check.key];
+  return copy?.owner === 'Cornerstone' || copy?.showDetail === true || check.status === 'waived';
 }
 
 function CheckRow({ check, scope, showDiagnostics }: { check: ReadinessCheck; scope: string | null; showDiagnostics: boolean }) {
@@ -396,8 +401,8 @@ function SwitchItem({ row, names, masterOn, taxFormsOn, onChange }: {
           {row.on && !row.open_today && <Badge variant="warning">Not open to employees yet</Badge>}
         </div>
         <p className="text-sm text-neutral-600">{row.description}</p>
-        {!row.on && needsTaxForms && <p className="mt-1 text-sm text-neutral-700">Turn on Tax forms first.</p>}
-          {!row.on && needsMaster && <p className="mt-1 text-sm text-neutral-600">Turn on the employee app first.</p>}
+        {!row.on && !needsMaster && needsTaxForms && <p className="mt-1 text-sm text-neutral-700">Turn on Tax forms first.</p>}
+        {!row.on && needsMaster && <p className="mt-1 text-sm text-neutral-600">Turn on the employee app first.</p>}
         {!row.on && !needsMaster && blocked && (
           <p className="mt-1 flex gap-1.5 text-sm text-danger-800">
             <CircleAlert className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
@@ -422,7 +427,9 @@ function ChangeDialog({ row, on, state, names, mutate, showDiagnostics, onClose,
   onClose: () => void; onSaved: (message: string) => void;
 }) {
   const [failing, setFailing] = useState<ReadinessCheck[]>([]);
-  const alsoOff = !on && row.key === MASTER ? state.switches.filter((item) => item.feature && item.on).map((item) => item.label) : [];
+  const alsoOff = on ? [] : state.switches
+    .filter((item) => item.on && ((row.key === MASTER && item.feature) || (row.key === TAX_FORMS && item.key === SELF_SERVICE_W4)))
+    .map((item) => item.label);
   return (
     <ReasonDialog
       title={`${on ? 'Turn on' : 'Turn off'} ${row.label}`}

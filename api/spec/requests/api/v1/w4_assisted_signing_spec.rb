@@ -52,6 +52,7 @@ RSpec.describe "Assisted in-person W-4 signing (W4-4b)", type: :request do
     )
     stub_w4_fingerprint_key!
     allow(ENV).to receive(:[]).and_call_original
+    allow(ENV).to receive(:[]).with("DEPLOYMENT_ENV").and_return(nil)
     allow(ENV).to receive(:[]).with(AssistedW4ProxyIp::SECRET_ENV).and_return("synthetic proxy secret")
     allow(ENV).to receive(:[]).with(W4GoLiveGates::DRT_REFERENCE_ENV).and_return(nil)
     allow(DemoOutbound).to receive(:allowed?).and_return(true)
@@ -509,11 +510,36 @@ RSpec.describe "Assisted in-person W-4 signing (W4-4b)", type: :request do
       end
 
       it "refuses an unsigned production handoff" do
-        allow(Rails.env).to receive(:production?).and_return(true)
+        allow(ENV).to receive(:[]).with("DEPLOYMENT_ENV").and_return("production")
         launch_session
         expect(response).to have_http_status(:forbidden)
         expect(response.parsed_body.fetch("code")).to eq("w4_assisted_proxy_unverified")
         expect(EmployeeW4AssistedSession.open_sessions).to be_empty
+      end
+
+      it "keeps the handoff cookie and grant when a production redemption has no verified proxy" do
+        launch_session
+        expect(response).to have_http_status(:created), response.body
+        grant = response.parsed_body.dig("data", "launch_grant")
+        cookie = response.headers.fetch("Set-Cookie").split(";").first
+        allow(ENV).to receive(:[]).with("DEPLOYMENT_ENV").and_return("production")
+
+        redeem_grant(grant, cookie: cookie)
+        expect(response).to have_http_status(:forbidden)
+        expect(response.parsed_body.fetch("code")).to eq("w4_assisted_proxy_unverified")
+        expect(response.headers["Set-Cookie"]).to be_nil
+        expect(EmployeeW4AssistedSession.open_sessions.sole).to be_pending_handoff
+
+        post "/api/v1/assisted_w4/sessions/redeem",
+          headers: { "X-Assisted-W4-Grant" => grant, "Cookie" => cookie, "X-Assisted-W4-Proxy-Assertion" => token }, as: :json
+        expect(response).to have_http_status(:ok), response.body
+      end
+
+      %w[local staging].each do |deployment|
+        it "allows the isolated #{deployment} deployment without the production proxy assertion" do
+          allow(ENV).to receive(:[]).with("DEPLOYMENT_ENV").and_return(deployment)
+          expect_launch_ips(nil, expected_ip: edge_ip)
+        end
       end
 
       it "falls back for a forged signature" do

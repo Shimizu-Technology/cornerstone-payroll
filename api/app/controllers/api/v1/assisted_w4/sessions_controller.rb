@@ -9,6 +9,7 @@ module Api
         before_action :set_private_no_store_headers!
         before_action :reject_manager_authorization_header!
         before_action :reject_client_supplied_identifiers!
+        before_action :require_verified_proxy!, only: :redeem
         around_action :with_grant_scope!, only: %i[redeem abort]
         around_action :with_session_scope!, only: %i[ack step sign cancel]
 
@@ -36,7 +37,6 @@ module Api
         end
 
         def redeem
-          AssistedW4ProxyIp.require_verified_ip!(request)
           result = W4AssistedSigning.redeem!(
             session_id: @assisted_session_id,
             company_id: @assisted_company_id
@@ -99,6 +99,10 @@ module Api
         end
 
         private
+
+        def require_verified_proxy!
+          AssistedW4ProxyIp.require_verified_ip!(request)
+        end
 
         def set_private_no_store_headers!
           response.headers["Cache-Control"] = "private, no-store"
