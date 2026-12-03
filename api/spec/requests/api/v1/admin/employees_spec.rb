@@ -717,6 +717,65 @@ RSpec.describe "Api::V1::Admin::Employees", type: :request do
       expect(data.keys).not_to include("contractor_ein", "ssn", "ssn_encrypted", "bank_account_number_encrypted", "bank_routing_number_encrypted")
     end
 
+    it "returns 409 contact_revision_conflict when a full-form save sends a stale address baseline" do
+      employee.update!(address_line1: "100 Original Way", city: "Hagatna", state: "GU", zip: "96910", job_title: "Clerk")
+      opened_revision = employee.contact_revision
+      employee.update_columns(address_line1: "300 Coworker Way", updated_at: employee.updated_at + 2.seconds)
+
+      patch "/api/v1/admin/employees/#{employee.id}", params: {
+        row_revision: opened_revision,
+        baseline_values: { address_line1: "100 Original Way" },
+        employee: {
+          first_name: employee.first_name,
+          last_name: employee.last_name,
+          job_title: "Lead Clerk",
+          hire_date: employee.hire_date,
+          filing_status: employee.filing_status,
+          w4_effective_on: employee.hire_date,
+          address_line1: "200 Form Way"
+        }
+      }, as: :json
+
+      expect(response).to have_http_status(:conflict), response.body
+      body = response.parsed_body
+      expect(body).to include(
+        "code" => "contact_revision_conflict",
+        "conflicting_fields" => [ "address_line1" ],
+        "contact_revision" => employee.reload.contact_revision
+      )
+      expect(body.dig("data", "address_line1")).to eq("300 Coworker Way")
+      expect(body.fetch("data")).not_to have_key("ssn")
+      expect(employee).to have_attributes(address_line1: "300 Coworker Way", job_title: "Clerk")
+    end
+
+    it "merges a full-form address edit when a coworker changed an unrelated field" do
+      employee.update!(address_line1: "100 Original Way", city: "Hagatna", state: "GU", zip: "96910", phone: "+16715550100", job_title: "Clerk")
+      opened_revision = employee.contact_revision
+      employee.update_columns(phone: "+16715550199", city: "Tamuning", updated_at: employee.updated_at + 2.seconds)
+
+      patch "/api/v1/admin/employees/#{employee.id}", params: {
+        row_revision: opened_revision,
+        baseline_values: { address_line1: "100 Original Way" },
+        employee: {
+          first_name: employee.first_name,
+          last_name: employee.last_name,
+          job_title: "Lead Clerk",
+          hire_date: employee.hire_date,
+          filing_status: employee.filing_status,
+          w4_effective_on: employee.hire_date,
+          address_line1: "200 Form Way"
+        }
+      }, as: :json
+
+      expect(response).to have_http_status(:ok), response.body
+      expect(employee.reload).to have_attributes(
+        address_line1: "200 Form Way",
+        city: "Tamuning",
+        phone: "+16715550199",
+        job_title: "Lead Clerk"
+      )
+    end
+
     it "persists a correction without requiring the missing payroll setup of a gated hire" do
       incomplete = create(:employee, company: company, department: department, first_name: "Synthetic",
         readiness_gate_enforced: true, pay_rate: 0, ssn_encrypted: nil, hire_date: nil, w4_effective_on: nil)

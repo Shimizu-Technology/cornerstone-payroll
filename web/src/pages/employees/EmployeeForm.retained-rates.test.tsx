@@ -364,7 +364,7 @@ it('saves an existing employee wage change with missing personal details and an 
   fireEvent.change(screen.getAllByLabelText(/^Hourly Rate/)[0], { target: { value: '28' } });
   fireEvent.click(screen.getByRole('button', { name: 'Update Employee' }));
   await screen.findByText('Saved employee profile');
-  expect(mocks.updateEmployee.mock.calls[0][1]).toMatchObject({ pay_rate: 28, hire_date: '', address_line1: '' });
+  expect(mocks.updateEmployee.mock.calls[0][1]).toMatchObject({ pay_rate: 28, hire_date: '', address_line1: undefined });
 });
 
 

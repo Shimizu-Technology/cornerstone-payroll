@@ -2,10 +2,13 @@
 
 # Guards row-level concurrent edits to employee contact/profile fields using the
 # employee's updated_at revision token. When the row revision is stale:
-# - If baseline_values are provided for every submitted field, only fields whose
-#   current DB value diverged from the caller's baseline count as conflicts (so
-#   non-overlapping edits by coworkers merge cleanly).
-# - If baseline_values are omitted or incomplete, any stale revision conflicts.
+# - If baseline_values are provided, any submitted field present in
+#   baseline_values conflicts only when its current DB value diverged from the
+#   caller's baseline (so non-overlapping edits merge cleanly, including full
+#   employee form saves that only baseline changed contact fields).
+# - Any submitted contact field missing from baseline_values still conflicts.
+# - If baseline_values are omitted or cover none of the submitted fields (and
+#   no contact fields were submitted), any stale revision conflicts.
 class EmployeeContactRevisionGuard
   class ConflictError < StandardError
     attr_reader :employee, :conflicting_fields, :current_values
@@ -26,11 +29,13 @@ class EmployeeContactRevisionGuard
 
     submitted_keys = submitted_attrs.keys.map(&:to_sym)
     baseline = normalize_baseline(baseline_values)
+    submitted_contact_keys = submitted_keys & EmployeeContactValidator::CONTACT_FIELDS
+    baselined_submitted_keys = submitted_keys & baseline.keys
 
-    conflicting_fields = if baseline.present? && submitted_keys.any? && submitted_keys.all? { |key| baseline.key?(key) }
-      submitted_keys.select do |key|
-        field_diverged?(employee, key, baseline[key])
-      end
+    conflicting_fields = if baseline.present? && (baselined_submitted_keys.any? || submitted_contact_keys.any?)
+      unbaselined_contact_keys = submitted_contact_keys - baseline.keys
+      diverged_keys = baselined_submitted_keys.select { |key| field_diverged?(employee, key, baseline[key]) }
+      unbaselined_contact_keys | diverged_keys
     else
       submitted_keys.presence || [ :updated_at ]
     end

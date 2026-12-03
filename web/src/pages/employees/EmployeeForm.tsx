@@ -18,6 +18,7 @@ import { EmployeeClassificationTransitionDialog } from '@/components/employees/E
 import { EmployeeStatusTransitionDialog } from '@/components/employees/EmployeeStatusTransitionDialog';
 import { EmployeeWorkProfilePanel } from '@/components/employees/EmployeeWorkProfilePanel';
 import { EmployeeNotesPanel } from '@/components/employees/EmployeeNotesPanel';
+import { RowConflictBanner } from '@/components/employees/ContactEditor';
 import { W4ScanFields } from '@/components/employees/W4ScanFields';
 import { ContractorW9Section } from '@/components/employees/ContractorW9Section';
 import { signedFormUploadsApi, validateSignedFormFileClientSide } from '@/services/signed-form-uploads';
@@ -43,6 +44,19 @@ import { useCompany } from '@/contexts/CompanyContext';
 import { useEmployeeIntakeSettings } from '@/hooks/useEmployeeIntakeSettings';
 import { intakeAllowsBlank, intakeFieldLabels } from '@/lib/employee-intake';
 import { contactEmailErrorMessage } from '@/lib/contact-email-errors';
+import { toContactRecord } from '@/lib/employee-contact';
+import {
+  CONTACT_FIELDS,
+  editRowDraft,
+  effectiveDraft,
+  extractConflictPayload,
+  keepMineRow,
+  rowSaveRequest,
+  theirsWinRow,
+  type ContactField,
+  type RowConflictState,
+  type RowFieldDrafts,
+} from '@/lib/employee-contact-editor';
 import { employeeDocumentsPath, employeeEditPath, employeePath, employeesPath, safeInternalReturnPath } from '@/lib/routes';
 import { filingStatusLabels, formatCurrency } from '@/lib/utils';
 import { PayChangeEffectiveDate } from '@/components/employees/PayChangeEffectiveDate';
@@ -56,7 +70,10 @@ import {
 import { PayRateHistory } from '@/components/employees/PayRateHistory';
 import { formatDate } from '@/lib/display-date';
 import { DirectDepositSetupNote, EmployeeReadinessCard } from './EmployeeReadinessCard';
-import type { Department, Employee, EmployeeFormData, FilingStatus, EmploymentType, PayFrequency, PaymentDeliveryMethod, ContractorType, ContractorPayType, EmployeeWageRate, PayrollAdjustmentTreatment, EmployeePayrollField, PayrollFieldDefinition, PayrollFieldKind, PayrollFieldTaxTreatment, PayrollFieldCategory, PayrollFieldReportingGroup, PayrollFieldAmountType } from '@/types';
+import type { ContactEmployee, Department, Employee, EmployeeContactWarning, EmployeeFormData, FilingStatus, EmploymentType, PayFrequency, PaymentDeliveryMethod, ContractorType, ContractorPayType, EmployeeWageRate, PayrollAdjustmentTreatment, EmployeePayrollField, PayrollFieldDefinition, PayrollFieldKind, PayrollFieldTaxTreatment, PayrollFieldCategory, PayrollFieldReportingGroup, PayrollFieldAmountType } from '@/types';
+
+const isContactField = (field: string): field is ContactField =>
+  (CONTACT_FIELDS as readonly string[]).includes(field);
 
 const initialFormData: EmployeeFormData = {
   first_name: '',
@@ -257,6 +274,10 @@ export function EmployeeForm() {
 
   const [form, setForm] = useState<EmployeeFormData>(initialFormData);
   const [loadedEmployee, setLoadedEmployee] = useState<Employee | null>(null);
+  const [contactRecord, setContactRecord] = useState<ContactEmployee | null>(null);
+  const [contactDrafts, setContactDrafts] = useState<RowFieldDrafts | undefined>(undefined);
+  const [contactConflict, setContactConflict] = useState<RowConflictState | null>(null);
+  const contactConflictRef = useRef<HTMLDivElement>(null);
   const lifecycleContext = loadedEmployee?.lifecycle_edit_context;
   const currentW4 = loadedEmployee?.current_w4_election;
   const canManageClientConfiguration = useSelectedCompanyCapability('manage_client_configuration', loadedEmployee?.company_id ?? activeCompanyId) && canWriteCompany(activeCompany, 'manage_client_configuration');
@@ -387,6 +408,9 @@ export function EmployeeForm() {
       if (!isCurrentRequest()) return;
       const employee = response.data;
       setLoadedEmployee(employee);
+      setContactRecord(toContactRecord(employee));
+      setContactDrafts(undefined);
+      setContactConflict(null);
       setPayChangeTiming(emptyPayChangeEffectiveDate());
 
       const loadedSsn = maskTaxIds ? '' : formatSSN(employee.ssn || '');
@@ -525,6 +549,9 @@ export function EmployeeForm() {
   useEffect(() => {
     payFrequencyTouchedRef.current = false;
     setLoadedEmployee(null);
+    setContactRecord(null);
+    setContactDrafts(undefined);
+    setContactConflict(null);
     setForm({
       ...initialFormData,
       ...(!isEditing ? { first_name: aireFirstName, last_name: aireLastName } : {}),
@@ -613,6 +640,10 @@ export function EmployeeForm() {
   const handleChange = (field: keyof typeof form, value: string | number | boolean | null): void => {
     if (field === 'pay_frequency') payFrequencyTouchedRef.current = true;
     setForm((prev) => ({ ...prev, [field]: value }));
+    if (isEditing && contactRecord && isContactField(field)) {
+      setContactDrafts((prev) => editRowDraft(prev, contactRecord, field, String(value ?? '')));
+      setContactConflict(null);
+    }
     if (['pay_rate', 'employment_type', 'salary_type', 'pay_frequency', 'contractor_pay_type'].includes(field)) {
       setPayChangeTiming((previous) => ({ ...previous, historicalCorrection: false, acknowledgedPayrollIds: [] }));
     }
@@ -1152,8 +1183,60 @@ export function EmployeeForm() {
     return !firstInvalidField;
   };
 
-  const handleSubmit = async (e: React.FormEvent): Promise<void> => {
-    e.preventDefault();
+  const syncServerContactState = (server: ContactEmployee, nextDrafts: RowFieldDrafts | undefined): void => {
+    const merged = effectiveDraft(server, nextDrafts);
+    setContactRecord(server);
+    setContactDrafts(nextDrafts && Object.keys(nextDrafts).length > 0 ? nextDrafts : undefined);
+    setContactConflict(null);
+    setForm((prev) => ({
+      ...prev,
+      address_line1: merged.address_line1,
+      address_line2: merged.address_line2,
+      city: merged.city,
+      state: merged.state,
+      zip: merged.zip,
+    }));
+    setLoadedEmployee((current) => current ? {
+      ...current,
+      email: server.email,
+      phone: server.phone,
+      address_line1: server.address_line1,
+      address_line2: server.address_line2,
+      city: server.city,
+      state: server.state,
+      zip: server.zip,
+      contact_revision: server.contact_revision,
+      contact_details_status: server.contact_details_status,
+      updated_at: server.updated_at,
+    } : current);
+  };
+
+  const handleKeepContactMine = (): void => {
+    if (!contactConflict || !contactRecord) return;
+    const server = { ...contactRecord, ...contactConflict.serverEmployee };
+    const nextDrafts = keepMineRow(contactDrafts, contactConflict);
+    syncServerContactState(server, nextDrafts);
+    void saveEmployee({ contactDraftsOverride: nextDrafts, contactRecordOverride: server });
+  };
+
+  const handleUseTheirContact = (): void => {
+    if (!contactConflict || !contactRecord) return;
+    const server = { ...contactRecord, ...contactConflict.serverEmployee };
+    const nextDrafts = theirsWinRow(contactDrafts, contactConflict);
+    syncServerContactState(server, nextDrafts);
+    setErrors((prev) => {
+      const next = { ...prev };
+      for (const field of contactConflict.conflictingFields) {
+        delete next[field];
+      }
+      return next;
+    });
+  };
+
+  const saveEmployee = async (options?: {
+    contactDraftsOverride?: RowFieldDrafts;
+    contactRecordOverride?: ContactEmployee;
+  }): Promise<void> => {
     if (!canSaveFix) return;
     if (payItemPending || showQuickPayrollField || quickPayrollFieldSaving) {
       setGeneralError('Finish saving or cancel the open pay item before saving the employee profile.');
@@ -1167,7 +1250,18 @@ export function EmployeeForm() {
       requestedCompanyId === companyIdRef.current
       && submissionGeneration === submissionGenerationRef.current
     );
+    const activeContactRecord = options?.contactRecordOverride ?? contactRecord;
+    const activeContactDrafts = options && 'contactDraftsOverride' in options
+      ? options.contactDraftsOverride
+      : contactDrafts;
+    const contactRequest = isEditing && activeContactRecord
+      ? rowSaveRequest(activeContactDrafts, activeContactRecord)
+      : null;
+    const changedContactKeys = contactRequest
+      ? (Object.keys(contactRequest.changes) as ContactField[])
+      : [];
     setPendingAddressRequestId(null);
+    setContactConflict(null);
     setIsSaving(true);
     setGeneralError(null);
 
@@ -1290,6 +1384,7 @@ export function EmployeeForm() {
       let aireMappingNotice: string | null = null;
       let createdMissingDocuments: string[] = [];
       let compensationWarnings: string[] = [];
+      let contactWarnings: EmployeeContactWarning[] = [];
       let lifecycleWarnings: string[] = [];
       let initialWageRatesSaved = false;
       let fallbackRates: Awaited<ReturnType<typeof employeeWageRatesApi.list>> | undefined;
@@ -1303,8 +1398,23 @@ export function EmployeeForm() {
         // Don't send SSN if it's empty (user didn't update it)
         // Recurring items save through their own endpoints. A stale profile must
         // not restore a legacy allowance another operator has already converted.
+        // Contact/address fields follow the same rule: only send fields edited
+        // here along with their loaded revision and baselines so a concurrent
+        // contact edit isn't overwritten or falsely conflicted.
+        const omittedContactFields = activeContactRecord
+          ? Object.fromEntries(CONTACT_FIELDS.map((field) => [field, undefined]))
+          : {};
+        const contactGuardPayload = contactRequest && changedContactKeys.length > 0
+          ? {
+              ...contactRequest.changes,
+              ...(contactRequest.rowRevision ? { row_revision: contactRequest.rowRevision } : {}),
+              baseline_values: contactRequest.baselineValues,
+            }
+          : {};
         const updateData = {
           ...employeePayload,
+          ...omittedContactFields,
+          ...contactGuardPayload,
           ...(leavingPayRateBlank ? { pay_rate: undefined, wage_rates: undefined } : {}),
           ...(leavingWithholdingBlank ? {
             filing_status: undefined, allowances: undefined, additional_withholding: undefined,
@@ -1374,6 +1484,7 @@ export function EmployeeForm() {
           w4ElectionId = response.w4_election_id;
           portalChangeRequestId = w4ReviewRequestId || response.change_request?.id || null;
           lifecycleWarnings = response.warnings || [];
+          contactWarnings = response.contact_warnings || [];
         } else {
           const response = await employeesApi.update(parseInt(id, 10), {
             ...updateData,
@@ -1382,6 +1493,7 @@ export function EmployeeForm() {
           savedEmployeeId = response.data.id;
           paperW4Rejected = response.w4_paper_status === 'rejected';
           compensationWarnings = response.compensation_warnings || [];
+          contactWarnings = response.contact_warnings || [];
           fallbackRevision = response.data.compensation_history?.revision || fallbackRevision;
         }
       } else {
@@ -1394,11 +1506,13 @@ export function EmployeeForm() {
           w4ElectionId = response.w4_election_id;
           portalChangeRequestId = w4ReviewRequestId || response.change_request?.id || null;
           lifecycleWarnings = response.warnings || [];
+          contactWarnings = response.contact_warnings || [];
         } else {
           const response = await employeesApi.create({ ...profilePayload, company_id: companyId });
           savedEmployeeId = response.data.id;
           createdMissingDocuments = response.data.document_readiness?.missing || [];
           initialWageRatesSaved = Boolean(response.data.compensation_history);
+          contactWarnings = response.contact_warnings || [];
           if (isCurrentSubmission()) {
             // The employee is already saved. Summary recovery must not block
             // navigation or turn a successful create into a duplicate retry.
@@ -1502,6 +1616,9 @@ export function EmployeeForm() {
         notify({ tone: 'info', message: 'Paper W-4 kept as invalid. Ask the employee for a new W-4.' });
       }
       compensationWarnings.forEach((message) => notify({ tone: 'info', message }));
+      contactWarnings.forEach((warning) => {
+        if (warning.message?.trim()) notify({ tone: 'info', message: warning.message });
+      });
       lifecycleWarnings.forEach((message) => notify({ tone: 'info', message: maskLifecycleNote(message) }));
       const saveDestination = isClient && portalChangeRequestId
         ? '/change-requests'
@@ -1524,6 +1641,23 @@ export function EmployeeForm() {
       });
     } catch (err) {
       if (!isCurrentSubmission()) return;
+      const conflict = extractConflictPayload(err);
+      if (conflict && activeContactRecord && contactRequest) {
+        setContactConflict({
+          message: conflict.error,
+          conflictingFields: conflict.conflicting_fields,
+          serverEmployee: conflict.data,
+          userChanges: contactRequest.changes,
+        });
+        requestAnimationFrame(() => {
+          const target = contactConflictRef.current ?? document.getElementById('employee-address');
+          target?.scrollIntoView?.({
+            behavior: window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth',
+            block: 'center',
+          });
+        });
+        return;
+      }
       if (isClient && lifecycleModeChanged(err)) {
         setActivation({ companyId, previousCompany: activeCompany });
         if (form.employment_type !== 'contractor' && (isEditing ? w4HasChanged : Boolean(form.w4_effective_on || form.w4_signed_on || form.w4_source_reference))) {
@@ -1594,6 +1728,11 @@ export function EmployeeForm() {
     } finally {
       if (isCurrentSubmission()) setIsSaving(false);
     }
+  };
+
+  const handleSubmit = async (e: React.FormEvent): Promise<void> => {
+    e.preventDefault();
+    await saveEmployee();
   };
 
   const getFieldError = (field: string): string | undefined => {
@@ -2893,9 +3032,11 @@ export function EmployeeForm() {
                   Address Line 2
                 </label>
                 <Input id="employee-field-25"
+                  name="address_line2"
                   value={form.address_line2 || ''}
                   onChange={(e) => handleChange('address_line2', e.target.value)}
                   placeholder="Apt, suite, etc."
+                  error={getFieldError('address_line2')}
                 />
               </div>
               <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
@@ -2940,6 +3081,16 @@ export function EmployeeForm() {
                 </div>
               </div>
             </div>
+            {contactConflict && (
+              <div ref={contactConflictRef} className="mt-4">
+                <RowConflictBanner
+                  conflict={contactConflict}
+                  saving={isSaving}
+                  onKeep={handleKeepContactMine}
+                  onDiscard={handleUseTheirContact}
+                />
+              </div>
+            )}
 
           </CardContent>
         </Card>
