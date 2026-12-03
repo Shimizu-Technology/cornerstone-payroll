@@ -29,7 +29,7 @@ class W4AssistedSigning
 
   class << self
     def facilitator_second_factor_required?(company)
-      MfaPolicy.enabled? || (!company.demo? && !StagingOutboundPolicy.staging?)
+      MfaPolicy.enabled? || !company.demo?
     end
 
     def require_assisted_enabled!(company)
