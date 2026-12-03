@@ -111,12 +111,9 @@ class W4CeremonyVersion < ApplicationRecord
     end
     return Readiness.new(ready: false, status: :no_edition, version: nil, ceremony: nil) if plans.empty?
 
-    if (existing_plan = plans.find { |plan| plan[:existing] })
-      return Readiness.new(ready: true, status: :demo_draft, version: existing_plan[:version], ceremony: existing_plan[:existing])
-    end
-
-    if (available_plan = plans.find { |plan| plan[:available] })
-      return Readiness.new(ready: true, status: :demo_draft_pending, version: available_plan[:version], ceremony: nil)
+    plans.each do |plan|
+      return Readiness.new(ready: true, status: :demo_draft, version: plan[:version], ceremony: plan[:existing]) if plan[:existing]
+      return Readiness.new(ready: true, status: :demo_draft_pending, version: plan[:version], ceremony: nil) if plan[:available]
     end
 
     Readiness.new(ready: false, status: :version_conflict, version: plans.first[:version], ceremony: nil)

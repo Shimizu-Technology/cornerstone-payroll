@@ -661,6 +661,7 @@ RSpec.describe DemoCompany::EnableFeatures, :rls do
 
       # 4. Two simultaneously offered editions with different jurats validate and resolve the exact edition.
       overlap_demo = create_minimal_demo_company!(name: "Overlap Edition Demo", fixture_key: "overlap-edition-demo")
+      allow(PayrollBusinessClock).to receive(:today).and_return(Date.new(2026, 12, 15))
       edition_2026 = W4FormEdition.fetch(2026)
       edition_2027 = W4FormEdition::Edition.new(
         year: 2027,
