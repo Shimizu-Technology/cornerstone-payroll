@@ -62,6 +62,15 @@ RSpec.describe "Employee profile address review", :portal_notifications, type: :
     expect(request.proposed_changes).to include("address_line2" => "Unit 7", "zip" => "96910-1234")
   end
 
+  it "allows an unrelated client edit when an existing address contains a legacy identifier" do
+    system_read { @coworker.update_columns(address_line2: "000-00-0781") }
+
+    patch_employee(@coworker, @requester, phone: "6715550100")
+
+    expect(response).to have_http_status(:ok)
+    expect(system_read { @coworker.reload.phone }).to eq("+16715550100")
+  end
+
   it "queues address review only for eligible managers and digests for the account team" do
     system_read do
       link(@requester, @employee)

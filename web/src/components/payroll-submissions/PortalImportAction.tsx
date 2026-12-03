@@ -33,7 +33,7 @@ export function PortalImportAction({ period, companyId, onApplied }: { period: P
     setBusy(true); setError(null);
     try {
       const result = await payPeriodsApi.previewPortalSubmission(runId, selected.id, {
-        offer_replacement: true,
+        offer_replacement: replace ? undefined : true,
         superseded_reason: !selected.current ? supersededReason.trim() : undefined,
         supersedes_package_id: replace ? replacement?.package_id : undefined,
         supersession_reason: replace ? replaceReason.trim() : undefined,
@@ -51,9 +51,9 @@ export function PortalImportAction({ period, companyId, onApplied }: { period: P
       const details = (err as { details?: { replacement_required?: boolean; current_package?: ReplacementPackage } })?.details;
       if (details?.replacement_required && details.current_package?.package_id) {
         resetReplacement(details.current_package);
-      } else {
-        setError(err instanceof Error ? err.message : 'Could not open import review');
+        if (!replace) return;
       }
+      setError(err instanceof Error ? err.message : 'Could not open import review');
     } finally { setBusy(false); }
   };
   const disposition = async () => {

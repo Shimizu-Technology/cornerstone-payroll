@@ -96,6 +96,23 @@ RSpec.describe "Portal-origin MoSa import review", type: :request do
     )
   end
 
+  it "reports stale and incomplete confirmations even when the caller accepts replacement offers" do
+    current = preview(revision)
+    current_id = current.dig("source_package", "package_id")
+    corrected = revision(rev: 2, bytes: corrected_revel_bytes)
+
+    stale = preview(corrected, offer_replacement: true, supersedes_package_id: SecureRandom.uuid,
+      supersession_reason: "Corrected hours")
+    expect(response).to have_http_status(:unprocessable_entity)
+    expect(stale.fetch("error")).to include("is now the current source")
+    expect(stale.dig("details", "current_package", "package_id")).to eq(current_id)
+
+    incomplete = preview(corrected, offer_replacement: true, supersedes_package_id: current_id)
+    expect(response).to have_http_status(:unprocessable_entity)
+    expect(incomplete.fetch("error")).to include("Enter why")
+    expect(PayrollIntakeSession.where(pay_period: run).count).to eq(1)
+  end
+
   it "creates a new review when a client returns to the exact bytes of a superseded package" do
     original_bytes = corrected_revel_bytes
     first = preview(revision(bytes: original_bytes))

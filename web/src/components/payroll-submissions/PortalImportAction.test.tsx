@@ -56,6 +56,31 @@ it('also offers corrected files while the previous API version is still serving 
   expect(screen.queryByRole('alert')).toBeNull();
 });
 
+it('explains a stale confirmation and offers the now-current import version', async () => {
+  mocks.preview
+    .mockResolvedValueOnce({ replacement_required: true, current_package: { package_id: 'package-1', package_revision: 1 } })
+    .mockRejectedValueOnce(Object.assign(new Error('Revision 2 is now the current source.'), {
+      details: { replacement_required: true, current_package: { package_id: 'package-2', package_revision: 2 } },
+    }))
+    .mockResolvedValueOnce({ import_id: 31, portal_source: { selection_id: 2, revision: 2 } });
+  render(<PortalImportAction period={period} companyId={7} onApplied={vi.fn()} />);
+
+  fireEvent.click(screen.getByRole('button', { name: 'Review these submitted files' }));
+  fireEvent.click(await screen.findByLabelText('Use corrected files'));
+  fireEvent.change(screen.getByLabelText('What changed?'), { target: { value: 'Corrected hours' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Use corrected files' }));
+
+  expect((await screen.findByRole('alert')).textContent).toContain('Revision 2 is now the current source');
+  expect(screen.getByText(/already in import review \(import version 2\)/)).toBeTruthy();
+  expect(screen.queryByLabelText('What changed?')).toBeNull();
+  fireEvent.click(screen.getByLabelText('Use corrected files'));
+  fireEvent.change(screen.getByLabelText('What changed?'), { target: { value: 'Reviewed against version 2' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Use corrected files' }));
+
+  expect(await screen.findByRole('dialog')).toBeTruthy();
+  expect(mocks.preview).toHaveBeenLastCalledWith(9, 20, expect.objectContaining({ supersedes_package_id: 'package-2' }));
+});
+
 it('opens a new import when the latest revision returns to previously reviewed files', async () => {
   const withReturn = { ...period, submissions: [
     { id: 40, revision: 3, current: true }, ...period.submissions.map(revision => ({ ...revision, current: false })),

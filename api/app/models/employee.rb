@@ -992,8 +992,14 @@ class Employee < ApplicationRecord
   private
 
   def address_excludes_taxpayer_ids
+    original = intake_original_employee if intake_original_employee&.persisted?
     EmployeeContactValidator::ADDRESS_FIELDS.each do |field|
-      next unless new_record? || will_save_change_to_attribute?(field)
+      changed = if original
+        self[field] != original.attribute_in_database(field)
+      else
+        new_record? || will_save_change_to_attribute?(field)
+      end
+      next unless changed
 
       errors.add(field, EmployeeContactValidator::ADDRESS_TIN_ERROR) if W9Digital.full_tin?(self[field])
     end

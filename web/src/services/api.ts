@@ -1592,7 +1592,7 @@ type PortalReplacementOffer = {
   current_package: { package_id: string; package_revision: number };
 };
 
-function previewPortalSubmission(id: number, submissionId: number, options: PortalPreviewOptions & { offer_replacement: true }): Promise<ImportPreviewResponse | PortalReplacementOffer>;
+function previewPortalSubmission(id: number, submissionId: number, options: PortalPreviewOptions & { offer_replacement: true | undefined }): Promise<ImportPreviewResponse | PortalReplacementOffer>;
 function previewPortalSubmission(id: number, submissionId: number, options?: PortalPreviewOptions): Promise<ImportPreviewResponse>;
 function previewPortalSubmission(id: number, submissionId: number, options: PortalPreviewOptions & { offer_replacement?: true } = {}) {
   const form = new FormData();

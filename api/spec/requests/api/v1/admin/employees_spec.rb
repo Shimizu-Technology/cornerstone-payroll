@@ -73,6 +73,16 @@ RSpec.describe "Api::V1::Admin::Employees", type: :request do
     expect(employee.reload).to have_attributes(address_line2: "Suite 7", zip: "96910-1234")
   end
 
+  it "allows unrelated staff edits when an existing address contains a legacy identifier" do
+    employee = create(:employee, company: company, department: department)
+    employee.update_columns(address_line2: "000-00-0780")
+
+    patch "/api/v1/admin/employees/#{employee.id}", params: { employee: { first_name: "Updated" } }, as: :json
+
+    expect(response).to have_http_status(:ok)
+    expect(employee.reload.first_name).to eq("Updated")
+  end
+
   describe "editing incomplete existing employees" do
     it "saves a name and wage change without requiring missing SSN, hire date or address" do
       employee = create(:employee, company: company, department: department)

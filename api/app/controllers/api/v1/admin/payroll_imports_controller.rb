@@ -513,7 +513,8 @@ module Api
           end
         rescue PayrollIntake::PreviewService::ReplacementRequiredError => e
           details = { replacement_required: true, current_package: replacement_package_json(e.current_session) }
-          if ActiveModel::Type::Boolean.new.cast(params[:offer_replacement])
+          if ActiveModel::Type::Boolean.new.cast(params[:offer_replacement]) &&
+              params[:supersedes_package_id].blank? && params[:supersession_reason].blank?
             render json: details
           else
             render json: { error: e.message, details: details }, status: :unprocessable_entity
