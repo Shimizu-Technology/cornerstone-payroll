@@ -293,9 +293,11 @@ module PayPeriodDetailReadFixture
     delivered = detail_read_item(state)
     delivered.check_events.create!(user: actor, event_type: "delivered", check_number: delivered.check_number, effective_on: PayrollBusinessClock.today)
     cleared = detail_read_item(state)
+    cleared.check_events.create!(user: actor, event_type: "delivered", check_number: cleared.check_number, effective_on: PayrollBusinessClock.today)
     CheckReconciliationEvent.create!(company: company, pay_period: state[:period], payroll_item: cleared, recorded_by: actor,
       event_type: "cleared", check_number: cleared.check_number, idempotency_key: SecureRandom.uuid,
-      amount: 500, effective_on: PayrollBusinessClock.today, evidence_type: CheckReconciliationEvent::EVIDENCE_TYPES.first)
+      amount: cleared.net_pay, effective_on: PayrollBusinessClock.today, evidence_type: "bank_statement",
+      evidence_reference: "Synthetic clearing evidence")
 
     # Voided, reversed and zero-money rows.
     detail_read_item(state, voided: true, voided_at: Time.current, void_reason: "Synthetic void reason", check_number: "void-#{state[:period].id}")

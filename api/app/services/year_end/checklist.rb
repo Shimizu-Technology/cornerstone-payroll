@@ -172,7 +172,8 @@ module YearEnd
       issues = efw2_problems.filter_map do |problem|
         message = problem[:message]
         next unless problem[:scope] == :employee
-        next if problem[:code].in?(Efw2W2GuGenerator::FILING_BLOCKER_CODES)
+        # This cutover finding has no other checklist step. Prior-provider overlap is checked separately.
+        next if problem[:code] != :cutover_overlap_unresolved && problem[:code].in?(Efw2W2GuGenerator::FILING_BLOCKER_CODES)
         fields = missing.fetch(problem[:employee_id], [])
         next if (fields.include?("ssn") && problem[:code] == :ssn_invalid) || (fields.include?("address") && problem[:code].in?(%i[address_missing address_invalid]))
 

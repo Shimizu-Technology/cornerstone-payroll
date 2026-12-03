@@ -71,6 +71,23 @@ RSpec.describe "Api::V1::Admin::YearEndBox12Classifications", type: :request do
     { "X-Company-Id" => company.id.to_s }
   end
 
+  it "rejects a review without a source digest and leaves no review or audit entry" do
+    classification = {
+      tax_year: 2026, employee_id: employee.id, source_scope: "payroll_item", payroll_item_id: payroll_item.id,
+      cash_tips_reported: "200.00", classification_method: "pos_tender_reconciliation",
+      evidence_reference: "Synthetic point-of-sale review"
+    }
+
+    [ classification, classification.merge(expected_source_digest: "  ") ].each do |input|
+      expect do
+        post "/api/v1/admin/year_end/box12_classifications", params: { classification: input }, headers: headers, as: :json
+      end.not_to change(YearEndBox12Classification, :count)
+      expect(response).to have_http_status(:unprocessable_content)
+      expect(response.parsed_body.fetch("error")).to eq("expected_source_digest is required. Reload the Box 12 review before saving.")
+    end
+    expect(AuditLog.where(action: "year_end_box12_classifications#recorded")).to be_empty
+  end
+
   it "lists unresolved sources, records reviewed TP/TT preserving null vs zero, exports CSV preview, and deletes" do
     get "/api/v1/admin/year_end/box12_classifications", params: { year: 2026 }, headers: headers
     expect(response).to have_http_status(:ok), response.body
