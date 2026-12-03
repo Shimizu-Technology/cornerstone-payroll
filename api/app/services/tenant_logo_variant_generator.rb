@@ -62,7 +62,7 @@ class TenantLogoVariantGenerator
   private
 
   def load_vips!
-    require "image_processing/vips"
+    require "vips"
   end
 
   def decode_source!(bytes)
