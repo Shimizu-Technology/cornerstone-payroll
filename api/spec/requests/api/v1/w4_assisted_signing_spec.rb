@@ -298,8 +298,8 @@ RSpec.describe "Assisted in-person W-4 signing (W4-4b)", type: :request do
       expect(response).to have_http_status(:conflict)
       expect(response.parsed_body.fetch("code")).to eq("w4_unvisited_step")
 
-      # Complete steps 1..review and confirm W4PreSignLockInGuard hook is called.
-      expect(W4PreSignLockInGuard).to receive(:check!).at_least(:twice).and_call_original
+      # Complete steps 1..review and confirm W4LockInGuard hook is called.
+      expect(W4LockInGuard).to receive(:check!).at_least(:twice).and_call_original
       review_data = complete_steps_to_sign!(session_token)
       review = review_data.fetch("review")
       ceremony = review_data.fetch("ceremony")
@@ -501,7 +501,7 @@ RSpec.describe "Assisted in-person W-4 signing (W4-4b)", type: :request do
       expect(second_session.end_reason).to eq("signout_failed")
     end
 
-    it "enforces 5-attempt SSN lockout, W4PreSignLockInGuard hook, idle timeout, hard timeout, and cancel" do
+    it "enforces 5-attempt SSN lockout, W4LockInGuard hook, idle timeout, hard timeout, and cancel" do
       launch_session(actor: admin, audience: :admin)
       redeem_grant(response.parsed_body.dig("data", "launch_grant"))
       token = response.parsed_body.dig("data", "session_token")
@@ -516,10 +516,10 @@ RSpec.describe "Assisted in-person W-4 signing (W4-4b)", type: :request do
       expect(response).to have_http_status(:too_many_requests)
       expect(response.parsed_body.fetch("code")).to eq("w4_ssn_attempt_limit")
 
-      # Clear lockout audit logs to test W4PreSignLockInGuard and timeouts.
+      # Clear lockout audit logs to test W4LockInGuard and timeouts.
       AuditLog.where(action: W4AssistedSigning::SSN_MISMATCH_ACTION).delete_all
-      allow(W4PreSignLockInGuard).to receive(:check!)
-        .and_raise(W4PreSignLockInGuard::DecreaseBlocked.new("A lock-in letter prevents reducing withholding."))
+      allow(W4LockInGuard).to receive(:check!)
+        .and_raise(W4LockInGuard::Decrease, W4LockInGuard::DRAFT_MESSAGE)
 
       step_request(token, step: "identity", w4_entries: identity_entries, ssn: "900-43-4040")
       expect(response).to have_http_status(:ok)
@@ -532,7 +532,7 @@ RSpec.describe "Assisted in-person W-4 signing (W4-4b)", type: :request do
       end
       step_request(token, step: "review", w4_entries: response.parsed_body.dig("data", "entries"))
       expect(response).to have_http_status(:unprocessable_content)
-      expect(response.parsed_body.fetch("code")).to eq("w4_lock_in_decrease_blocked")
+      expect(response.parsed_body.fetch("code")).to eq(W4LockInGuard::CODE)
 
       # Cancel revokes session.
       post "/api/v1/assisted_w4/sessions/cancel", headers: { "X-Assisted-W4-Session" => token }, as: :json
@@ -862,6 +862,274 @@ RSpec.describe "Assisted in-person W-4 signing (W4-4b)", type: :request do
       expect(historical_text).to include("***-**-4040")
       expect(historical_text).not_to include("900-43-4040")
       expect(historical_text).to include("Date signed (as recorded): Not recorded")
+    end
+
+    it "enforces W4LockInGuard at Review and under lock at Sign, allowing only strict withholding increases" do
+      load Rails.root.join("db/seeds/tax_configs.rb")
+
+      record_lock_in = lambda do |amount: "40.00", filing_status: "single", reference: "TEST-ASSISTED-LOCK-1"|
+        activation = CompanyModuleSwitch.open.find_by!(company: company, key: W4LockInGuard::KEY)
+        W4WithholdingLetterRecording.new(
+          employee: employee.reload,
+          actor: admin,
+          attributes: {
+            agency: "drt",
+            letter_type: "lock_in",
+            letter_date: "2026-04-01",
+            received_on: "2026-05-01",
+            begin_on: "2026-06-01",
+            filing_status: filing_status,
+            reference: reference,
+            adjustments: { additional_withholding: amount }
+          }
+        ).call!(activation: activation)
+      end
+
+      # 1) Active lock-in letter refuses a W-4 that withholds less at Review.
+      record_lock_in.call(amount: "40.00", filing_status: "single")
+      launch_session(actor: admin, audience: :admin)
+      redeem_grant(response.parsed_body.dig("data", "launch_grant"))
+      token = response.parsed_body.dig("data", "session_token")
+
+      step_request(token, step: "identity", w4_entries: identity_entries, ssn: "900-43-4040")
+      expect(response).to have_http_status(:ok)
+      %w[filing jobs credits adjustments exempt].each do |st|
+        payload = response.parsed_body.dig("data", "entries").merge(
+          "filing_status" => "single",
+          "w4_step2_multiple_jobs" => false,
+          "w4_dependent_credit" => "0",
+          "additional_withholding" => "10.00",
+          "withholding_exempt" => false
+        )
+        step_request(token, step: st, w4_entries: payload)
+        expect(response).to have_http_status(:ok), "#{response.status}: #{response.body}"
+      end
+      step_request(token, step: "review", w4_entries: response.parsed_body.dig("data", "entries"))
+      expect(response).to have_http_status(:unprocessable_content)
+      expect(response.parsed_body.fetch("code")).to eq(W4LockInGuard::CODE)
+      expect(EmployeeW4Signature.count).to eq(0)
+
+      # 2) Same session with strictly higher withholding succeeds at Review and Sign.
+      step_request(token, step: "adjustments", w4_entries: identity_entries.merge(
+        "filing_status" => "single",
+        "w4_step2_multiple_jobs" => false,
+        "w4_dependent_credit" => "0",
+        "additional_withholding" => "90.00"
+      ))
+      expect(response).to have_http_status(:ok), response.body
+      step_request(token, step: "exempt", w4_entries: response.parsed_body.dig("data", "entries").merge("withholding_exempt" => false))
+      expect(response).to have_http_status(:ok), response.body
+      step_request(token, step: "review", w4_entries: response.parsed_body.dig("data", "entries"))
+      expect(response).to have_http_status(:ok), response.body
+      review_data = response.parsed_body.fetch("data")
+
+      post "/api/v1/assisted_w4/sessions/sign",
+        params: {
+          w4_entries: review_data.dig("review", "entries"),
+          payload_sha256: review_data.dig("review", "payload_sha256"),
+          ceremony_version_id: review_data.dig("ceremony", "id"),
+          ceremony_digest: review_data.dig("ceremony", "digest"),
+          typed_name: "Ana M. Danon Cruz"
+        },
+        headers: { "X-Assisted-W4-Session" => token },
+        as: :json
+      expect(response).to have_http_status(:created), response.body
+      expect(EmployeeW4Signature.count).to eq(1)
+
+      # 3) Lock-in letter recorded between Review and Sign is refused under lock at Sign.
+      launch_session(actor: admin, audience: :admin)
+      redeem_grant(response.parsed_body.dig("data", "launch_grant"))
+      second_token = response.parsed_body.dig("data", "session_token")
+      second_review = complete_steps_to_sign!(second_token, overrides: {
+        filing: { "filing_status" => "single" },
+        jobs: { "w4_step2_multiple_jobs" => false },
+        credits: { "step3_children_credit" => nil, "step3_other_dependents_credit" => nil, "w4_dependent_credit" => "0" },
+        adjustments: { "w4_step4a_other_income" => nil, "w4_step4b_deductions" => nil, "additional_withholding" => "90.00" }
+      })
+      # Modify the lock-in upward to $150 extra withholding AFTER review and BEFORE sign.
+      record_lock_in.call(amount: "150.00", filing_status: "single", reference: "TEST-ASSISTED-LOCK-2")
+      objects_before = objects.size
+
+      post "/api/v1/assisted_w4/sessions/sign",
+        params: {
+          w4_entries: second_review.dig("review", "entries"),
+          payload_sha256: second_review.dig("review", "payload_sha256"),
+          ceremony_version_id: second_review.dig("ceremony", "id"),
+          ceremony_digest: second_review.dig("ceremony", "digest"),
+          typed_name: "Ana M. Danon Cruz"
+        },
+        headers: { "X-Assisted-W4-Session" => second_token },
+        as: :json
+      expect(response).to have_http_status(:unprocessable_content)
+      expect(response.parsed_body.fetch("code")).to eq(W4LockInGuard::CODE)
+      expect(EmployeeW4Signature.count).to eq(1)
+      expect(objects.size).to eq(objects_before)
+    end
+
+    it "rejects non-affirmative confirmation strings like 'no' on launch and in-person copy issuance" do
+      paper_election = EmployeeW4Election.create!(
+        company: company,
+        employee: employee,
+        received_on: Date.new(2026, 6, 10),
+        effective_on: Date.new(2026, 6, 15),
+        w4_signed_on: Date.new(2026, 6, 9),
+        filing_status: "single",
+        w4_step2_multiple_jobs: false,
+        w4_dependent_credit: 0,
+        additional_withholding: 0,
+        w4_form_version: "2026",
+        source: "paper",
+        receipt_method: "paper",
+        reason: "Synthetic paper W-4 for confirmation check"
+      )
+
+      [ "no", "false", "0", false, "", "yes" ].each do |bad_value|
+        launch_session(actor: admin, audience: :admin, attestation: bad_value)
+        expect(response).to have_http_status(:unprocessable_content), "Expected 422 for launch attestation=#{bad_value.inspect}, got #{response.status}"
+        expect(response.parsed_body.fetch("code")).to eq("w4_attestation_required")
+      end
+      expect(EmployeeW4AssistedSession.count).to eq(0)
+
+      [ "no", "false", "0", false, "", "yes" ].each do |bad_value|
+        post "/api/v1/admin/employees/#{employee.id}/w4_assisted_sessions/in_person_copy",
+          params: { election_id: paper_election.id, assisted_id_type: "guam_driver_license", id_checked_confirmed: bad_value },
+          headers: auth_headers(admin),
+          as: :json
+        expect(response).to have_http_status(:unprocessable_content), "Expected 422 for copy confirmation=#{bad_value.inspect}, got #{response.status}"
+        expect(response.parsed_body.fetch("code")).to eq("w4_attestation_required")
+      end
+      expect(AuditLog.where(action: "employee_w4#in_person_copy_issued").count).to eq(0)
+    end
+
+    it "revalidates revoked client manager access under lock on launch and in-person copy even when accessible_company_ids was memoized" do
+      ModuleSwitch.turn_on!(company, "hr.checklists", actor: admin, expected_id: nil, checks: {})
+      ModuleSwitch.turn_on!(company, "hr.checklists.client_view", actor: admin, expected_id: nil, checks: { "staff_script" => "Passed" })
+      paper_election = EmployeeW4Election.create!(
+        company: company,
+        employee: employee,
+        received_on: Date.new(2026, 6, 10),
+        effective_on: Date.new(2026, 6, 15),
+        w4_signed_on: Date.new(2026, 6, 9),
+        filing_status: "single",
+        w4_step2_multiple_jobs: false,
+        w4_dependent_credit: 0,
+        additional_withholding: 0,
+        w4_form_version: "2026",
+        source: "paper",
+        receipt_method: "paper",
+        reason: "Synthetic paper W-4 for revocation test"
+      )
+
+      # Populate the memoized accessible_company_ids on the User instance, then revoke the assignment.
+      expect(client_manager.can_access_company?(company.id)).to be(true)
+      CompanyAssignment.where(user_id: client_manager.id, company_id: company.id).delete_all
+      expect(client_manager.can_access_company?(company.id)).to be(true) # stale memo
+
+      expect {
+        W4AssistedSigning.launch!(
+          company: company,
+          employee: employee,
+          actor: client_manager,
+          claims: fresh_claims(client_manager).merge("sid" => "sess_revoked_mgr"),
+          form_year: 2026,
+          assisted_id_type: "guam_driver_license",
+          attestation_confirmed: true,
+          ip_address: "127.0.0.1",
+          user_agent: "RSpec"
+        )
+      }.to raise_error(W4AssistedSigning::AccessDenied)
+      expect(EmployeeW4AssistedSession.count).to eq(0)
+
+      expect {
+        W4AssistedSigning.issue_in_person_copy!(
+          company: company,
+          employee: employee,
+          actor: client_manager,
+          election_id: paper_election.id,
+          assisted_id_type: "guam_driver_license",
+          id_checked_confirmed: true
+        )
+      }.to raise_error(W4AssistedSigning::AccessDenied)
+      expect(AuditLog.where(action: "employee_w4#in_person_copy_issued").count).to eq(0)
+
+      # Also verify HTTP controller path rejects a revocation occurring after pre-check, inside the transaction.
+      CompanyAssignment.create!(user: client_manager, company: company)
+      allow(W4AssistedSigning).to receive(:launch!).and_wrap_original do |orig, **kwargs|
+        CompanyAssignment.where(user_id: client_manager.id, company_id: company.id).delete_all
+        orig.call(**kwargs)
+      end
+      launch_session(actor: client_manager, audience: :client)
+      expect(response).to have_http_status(:forbidden)
+      expect(EmployeeW4AssistedSession.count).to eq(0)
+
+      CompanyAssignment.create!(user: client_manager, company: company)
+      allow(W4AssistedSigning).to receive(:issue_in_person_copy!).and_wrap_original do |orig, **kwargs|
+        CompanyAssignment.where(user_id: client_manager.id, company_id: company.id).delete_all
+        orig.call(**kwargs)
+      end
+      post "/api/v1/client/employees/#{employee.id}/w4_assisted_sessions/in_person_copy",
+        params: { election_id: paper_election.id, assisted_id_type: "guam_driver_license", id_checked_confirmed: true },
+        headers: auth_headers(client_manager),
+        as: :json
+      expect(response).to have_http_status(:forbidden)
+      expect(AuditLog.where(action: "employee_w4#in_person_copy_issued").count).to eq(0)
+    end
+
+    it "rechecks worker eligibility at redemption and ends the handoff without prefill when ineligible" do
+      launch_session(actor: admin, audience: :admin)
+      ineligible_grant = response.parsed_body.dig("data", "launch_grant")
+      employee.update!(status: "terminated", termination_date: Date.new(2026, 6, 19))
+
+      expect(PayrollAccess::SessionRevoker).to receive(:disconnect_user).with(admin).once
+      redeem_grant(ineligible_grant)
+      expect(response).to have_http_status(:conflict)
+      expect(response.parsed_body.fetch("code")).to eq("w4_employee_ineligible")
+      expect(response.parsed_body).not_to have_key("data")
+      expect(EmployeeW4AssistedSession.last.status).to eq("cancelled")
+    end
+
+    it "disconnects facilitator sockets when the grant expires after Clerk confirms sign-out" do
+      launch_session(actor: admin, audience: :admin)
+      expiring_grant = response.parsed_body.dig("data", "launch_grant")
+      allow(clerk_client).to receive(:revoke_and_confirm_session) do
+        travel 3.minutes
+        { confirmed: true, status: "revoked" }
+      end
+      expect(PayrollAccess::SessionRevoker).to receive(:disconnect_user).with(admin).once
+      redeem_grant(expiring_grant)
+      expect(response).to have_http_status(:gone)
+      expect(response.parsed_body.fetch("code")).to eq("w4_assisted_grant_expired")
+      expect(EmployeeW4AssistedSession.last.status).to eq("expired")
+    end
+
+    it "rechecks worker eligibility under lock at sign and refuses writing a signature if ineligible" do
+      launch_session(actor: admin, audience: :admin)
+      redeem_grant(response.parsed_body.dig("data", "launch_grant"))
+      sign_token = response.parsed_body.dig("data", "session_token")
+      review_data = complete_steps_to_sign!(sign_token)
+
+      # Deactivate right after PDF upload so the check inside the locked W4ReviewSubmission.signed! block is exercised.
+      allow(storage).to receive(:upload_immutable_private) do |key, bytes, **|
+        objects[key] = bytes
+        Employee.where(id: employee.id).update_all(status: "terminated", termination_date: Date.new(2026, 6, 19))
+        key
+      end
+
+      post "/api/v1/assisted_w4/sessions/sign",
+        params: {
+          w4_entries: review_data.dig("review", "entries"),
+          payload_sha256: review_data.dig("review", "payload_sha256"),
+          ceremony_version_id: review_data.dig("ceremony", "id"),
+          ceremony_digest: review_data.dig("ceremony", "digest"),
+          typed_name: "Ana M. Danon Cruz"
+        },
+        headers: { "X-Assisted-W4-Session" => sign_token },
+        as: :json
+      expect(response).to have_http_status(:conflict)
+      expect(response.parsed_body.fetch("code")).to eq("w4_employee_ineligible")
+      expect(EmployeeW4Signature.count).to eq(0)
+      expect(EmployeeW4AssistedSession.last.status).to eq("active")
+      expect(objects).to be_empty
     end
   end
 end

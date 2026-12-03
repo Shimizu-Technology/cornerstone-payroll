@@ -8,6 +8,7 @@ const pages = import.meta.glob<string>(['/src/pages/**/*.tsx', '!/src/pages/**/*
 
 // Pages that render outside Layout, so they supply their own main.
 const STANDALONE = new Set([
+  '/src/pages/AssistedW4SignPage.tsx',
   '/src/pages/PublicHome.tsx',
   '/src/pages/PublicW9SignPage.tsx',
   '/src/pages/legal/LegalLayout.tsx',

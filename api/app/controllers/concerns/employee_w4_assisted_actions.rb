@@ -54,9 +54,10 @@ module EmployeeW4AssistedActions
       claims: @clerk_token_payload,
       form_year: params[:form_year].presence || W4FormEdition.offered_on.first&.year,
       assisted_id_type: params[:assisted_id_type],
-      attestation_confirmed: ActiveModel::Type::Boolean.new.cast(params[:attestation_confirmed]) == true,
+      attestation_confirmed: affirmative_confirmation?(params[:attestation_confirmed]),
       ip_address: request.remote_ip,
-      user_agent: request.user_agent
+      user_agent: request.user_agent,
+      on_company_locked: assisted_write_lock_callback
     )
 
     skip_default_audit_log!
@@ -86,7 +87,8 @@ module EmployeeW4AssistedActions
       signature_id: params[:signature_id].presence,
       election_id: params[:election_id].presence,
       assisted_id_type: params[:assisted_id_type],
-      id_checked_confirmed: ActiveModel::Type::Boolean.new.cast(params[:id_checked_confirmed]) == true
+      id_checked_confirmed: affirmative_confirmation?(params[:id_checked_confirmed]),
+      on_company_locked: assisted_write_lock_callback
     )
 
     skip_default_audit_log!
@@ -114,6 +116,14 @@ module EmployeeW4AssistedActions
 
   def require_assisted_write_access!
     false
+  end
+
+  def assisted_write_lock_callback
+    nil
+  end
+
+  def affirmative_confirmation?(value)
+    value == true || (value.is_a?(String) && value.strip.casecmp?("true"))
   end
 
   def require_facilitator_step_up!

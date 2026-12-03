@@ -65,7 +65,9 @@ RSpec.describe "Payroll with the module switches off", :portal_notifications do
             cred_type = EmployeeCredentials::Manager.create_type!(
               company: company, actor: actor, attrs: { name: "Example Health Certificate" }
             )
-            activations = ModuleSwitch::KEYS.excluding("hr.pto_handoff").map do |key|
+            deferred_keys = [ "hr.pto_handoff" ]
+            deferred_keys << "hr.w4_assisted_signing" unless demo
+            activations = ModuleSwitch::KEYS.excluding(*deferred_keys).map do |key|
               checks = ModuleSwitch::CHECKS.fetch(key, {}).transform_values { "Verified fixture" }
               if key == "payroll.remittance_estimates"
                 checks.merge!("pay_schedule" => schedule.id, "earlier_terms" => {})
@@ -73,9 +75,12 @@ RSpec.describe "Payroll with the module switches off", :portal_notifications do
               ModuleSwitch.turn_on!(company, key, actor: actor, expected_id: nil, checks: checks,
                 session_claims: { "iat" => Time.current.to_i, "fva" => [ 0, 0 ], "two_factor_enabled" => true })
             end
-            # PTO support is later. Insert a historical row to include its storage
-            # in the off-state comparison without enabling any payroll PTO behavior.
-            activations << CompanyModuleSwitch.create!(company: company, key: "hr.pto_handoff", turned_on_at: Time.current, turned_on_by: actor)
+            # PTO support is later, and assisted W-4 signing refuses real companies until
+            # counsel-approved wording is live. Insert historical rows to include their
+            # storage in the off-state comparison without activating real-company behavior.
+            deferred_keys.each do |key|
+              activations << CompanyModuleSwitch.create!(company: company, key: key, turned_on_at: Time.current, turned_on_by: actor)
+            end
             checklists = activations.find { |switch| switch.key == "hr.checklists" }
             task = HrTaskWriter.seed!(employee: employee, task_key: "onboarding_paperwork", module_switch_id: checklists.id,
               source_type: "employee_created", source_id: employee.id)

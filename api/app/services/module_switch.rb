@@ -44,7 +44,7 @@ module ModuleSwitch
 
   CREDENTIALS_BLOCKER = "Add at least one active credential type before turning on Credentials."
   W4_ASSISTED_REAL_COMPANY_BLOCKER =
-    "Assisted in-person W-4 signing is available only in the demo company until counsel-approved wording (tracker item 12b) and W4-5 pre-sign lock-in protection are live."
+    "Assisted in-person W-4 signing is available only in the demo company until counsel-approved wording (tracker item 12b) is live."
 
   # Turning these on needs the admin's own second factor verified within
   # MfaPolicy::STEP_UP_MAX_AGE_MINUTES, with no first-factor fallback while
@@ -167,8 +167,7 @@ module ModuleSwitch
         end
         raise Invalid, "PTO handoff requires an effective payroll PTO setting" if key == "hr.pto_handoff"
         if key == "hr.w4_assisted_signing" && !company.demo?
-          # TODO(W4-5): Gate real-company switch-on on counsel-approved assisted ceremony (tracker item 12b)
-          # and the deployed W4-5 pre-sign lock-in decrease guard before lifting this refusal.
+          # Gate real-company switch-on until counsel-approved assisted ceremony wording (tracker item 12b) is live.
           raise Invalid, W4_ASSISTED_REAL_COMPANY_BLOCKER
         end
 

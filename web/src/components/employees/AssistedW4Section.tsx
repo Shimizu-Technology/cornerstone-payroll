@@ -103,6 +103,10 @@ export function AssistedW4Section({
     try {
       const { data } = await w4AssistedApi.eligibility(audience, companyId, employeeId, signal);
       if (signal?.aborted) return;
+      if (!data || !Array.isArray(data.offered_years) || !Array.isArray(data.id_types)) {
+        setEligibility(null);
+        return;
+      }
       setEligibility(data);
       if (data.offered_years.length > 0) {
         setFormYear((current) => (data.offered_years.includes(current) ? current : data.offered_years[0]));
@@ -124,6 +128,10 @@ export function AssistedW4Section({
     try {
       const { data } = await w4AssistedApi.copies(audience, companyId, employeeId, signal);
       if (signal?.aborted) return;
+      if (!data || !Array.isArray(data.copies) || !Array.isArray(data.id_types)) {
+        setCopiesData(null);
+        return;
+      }
       setCopiesData(data);
       setSelectedSignatureId((current) => {
         const keyOf = (item: AssistedW4CopiesResponse['copies'][number]) =>

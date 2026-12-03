@@ -12,6 +12,10 @@ module Api
           revalidate_client_company_write_access!
           performed?
         end
+
+        def assisted_write_lock_callback
+          -> { revalidate_client_company_write_access! }
+        end
       end
     end
   end

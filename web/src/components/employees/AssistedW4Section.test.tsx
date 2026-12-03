@@ -162,4 +162,27 @@ describe('AssistedW4Section', () => {
 
     expect(await screen.findByText(/Ask Cornerstone staff to fulfill this worker/i)).toBeTruthy();
   });
+
+  it('ignores malformed non-object copies responses without crashing the employee workspace', async () => {
+    vi.spyOn(w4AssistedApi, 'copies').mockResolvedValue({ data: [] as unknown as { copies: []; id_types: [] } });
+
+    render(
+      <MemoryRouter>
+        <AssistedW4Section
+          companyId={10}
+          employeeId={20}
+          employeeName="Ana Sample"
+          employeeActive
+          audience="admin"
+          w4AssistedSigningEnabled={false}
+          w4DigitalEnabled
+        />
+      </MemoryRouter>,
+    );
+
+    await waitFor(() => {
+      expect(screen.queryByText(/Loading signed W-4 copies/i)).toBeNull();
+    });
+    expect(screen.queryByRole('alert')).toBeNull();
+  });
 });
