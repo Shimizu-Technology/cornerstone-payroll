@@ -73,9 +73,17 @@ class W2FilingInputsFingerprint
     # Native paychecks inside an opening balance block filing, so a year
     # marked ready before one was detected is stale while it exists. Only
     # added when one exists, so other clients' fingerprints don't move.
-    overlaps = PayrollBridgeOverlap.new(company_id: company.id, year: year).w2_blocking
+    all_overlaps = PayrollBridgeOverlap.new(company_id: company.id, year: year).call.select(&:w2_employee?)
+    overlaps = all_overlaps.select(&:pending?)
     if overlaps.any?
       snapshot[:bridge_window_overlaps] = overlaps.map { |overlap| [ overlap.payroll_item.id, overlap.batch_id, overlap.evidence_digest ] }.sort
+    end
+    decisions = all_overlaps.reject(&:pending?).map(&:active_decision)
+    if decisions.any?
+      snapshot[:bridge_overlap_decisions] = decisions.sort_by(&:id).map do |decision|
+        [ decision.id, decision.payroll_item_id, decision.historical_ytd_bridge_id, decision.bridge_revision,
+          decision.evidence_digest, decision.disposition, decision.historical_paycheck_id ]
+      end
     end
     Digest::SHA256.hexdigest(JSON.generate(QuickbooksHistory::CanonicalJson.normalize(snapshot)))
   end

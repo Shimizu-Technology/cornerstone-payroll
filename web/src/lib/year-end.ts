@@ -236,6 +236,67 @@ export interface YearEndOverlap {
   message: string;
 }
 
+export type BridgeOverlapDisposition = 'distinct' | 'duplicate' | 'pending';
+
+export interface BridgeOverlapDecision {
+  id: number;
+  disposition: BridgeOverlapDisposition;
+  historical_paycheck_id: number | null;
+  reviewed_paycheck_ids: number[];
+  bridge_revision: number;
+  reason: string;
+  recorded_by_name: string;
+  created_at: string;
+  supersedes_id: number | null;
+}
+
+export interface BridgeOverlap {
+  employee_name: string;
+  historical_import_batch_id: number;
+  historical_ytd_bridge_id: number;
+  bridge_revision: number;
+  through_pay_date: string;
+  evidence_digest: string;
+  current_decision_id: number | null;
+  blocks_w2: boolean;
+  payroll_item: {
+    id: number;
+    pay_period_id: number;
+    period_pay_date: string;
+    paid_on: string;
+    check_number: string | null;
+    gross_pay: string;
+    net_pay: string;
+  };
+  imported_paychecks: {
+    id: number;
+    source_row_number: number | null;
+    pay_date: string;
+    check_number: string | null;
+    gross_pay: string;
+    net_pay: string;
+    eligible_target: boolean;
+    already_claimed: boolean;
+  }[];
+  suggestion: 'distinct' | 'duplicate' | 'ambiguous';
+  suggested_historical_paycheck_id: number | null;
+  history: BridgeOverlapDecision[];
+}
+
+export interface BridgeOverlapDecisionInput {
+  tax_year: number;
+  payroll_item_id: number;
+  historical_import_batch_id: number;
+  historical_ytd_bridge_id: number;
+  bridge_revision: number;
+  evidence_digest: string;
+  supersedes_id: number | null;
+  disposition: BridgeOverlapDisposition;
+  historical_paycheck_id?: number;
+  reviewed_paycheck_ids: number[];
+  reason: string;
+}
+
 export interface YearEndReadiness {
   status: 'draft' | 'preflight_passed' | 'filing_ready' | 'stale';
   stale: boolean;
@@ -337,7 +398,7 @@ export type YearEndStep =
   | StepBase<'reconciliation', YearEndReconciliation>
   | StepBase<'review_warnings', { warnings: YearEndWarning[] }>
   | StepBase<'prior_provider', { prior_provider_through: string | null; overlaps: YearEndOverlap[] }>
-  | StepBase<'mark_ready', { filing: YearEndReadiness | null; can_mark_ready: boolean; remaining_before_ready: number }>
+  | StepBase<'mark_ready', { filing: YearEndReadiness | null; can_mark_ready: boolean; remaining_before_ready: number; bridge_overlaps?: BridgeOverlap[]; pending_bridge_overlaps?: number }>
   | StepBase<'print_and_file', {
     final: boolean;
     /** Cornerstone files the 1099s, but no payee gets one or could: nothing to file. */
@@ -359,6 +420,7 @@ export interface YearEndChecklist {
   issue_count: number;
   next_step: YearEndStepKey | null;
   files_w2: boolean;
+  bridge_overlaps?: BridgeOverlap[];
   files_1099: boolean;
   permissions: { can_record_decision: boolean; can_acknowledge: boolean; can_mark_ready: boolean };
   steps: YearEndStep[];

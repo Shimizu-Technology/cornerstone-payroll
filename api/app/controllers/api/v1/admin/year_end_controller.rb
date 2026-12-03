@@ -22,6 +22,24 @@ module Api
           render json: { error: e.message }, status: :unprocessable_entity
         end
 
+        # POST /api/v1/admin/year_end/bridge_overlap_decisions
+        def create_bridge_overlap_decision
+          input = params.require(:decision).permit(:tax_year, :payroll_item_id, :historical_import_batch_id,
+            :historical_ytd_bridge_id, :bridge_revision, :evidence_digest, :supersedes_id, :disposition,
+            :historical_paycheck_id, :reason, reviewed_paycheck_ids: [])
+          year = parse_year!(input[:tax_year])
+          record = PayrollBridgeOverlapRecorder.new(company: current_company, year: year, input: input).call do
+            revalidate_current_company_write_access!
+          end
+          render json: { data: record.payload }, status: :created
+        rescue ActionController::ParameterMissing, ArgumentError, ActiveRecord::RecordInvalid => e
+          render json: { error: e.message }, status: :unprocessable_entity
+        rescue PayrollBridgeOverlapRecorder::StaleReview => e
+          render json: { error: e.message, code: "stale_bridge_overlap" }, status: :conflict
+        rescue PayrollBridgeOverlapRecorder::TargetClaimed => e
+          render json: { error: e.message, code: "imported_paycheck_claimed" }, status: :conflict
+        end
+
         # POST /api/v1/admin/year_end/acknowledgements
         # Records an audited "reviewed" decision on one judgment warning.
         def create_acknowledgement

@@ -69,25 +69,38 @@ class PayrollStatementYtdSources
     @additional_medicare_ytd ||= items.sum(0.to_d) { |item| item.additional_medicare_tax.to_d }
   end
 
-  # A native paycheck dated on or before the opening balance's through date
-  # stays out, as the balance is taken to hold it. Whether it really does is
-  # open: PayrollBridgeOverlap flags it, W-2GU filing is blocked and the
-  # statement says its YTD is under review.
+  # The unresolved cutoff follows the run pay date. A confirmed duplicate
+  # never contributes native wages, and a distinct payment counts inside the
+  # opening balance against which it was reviewed.
+  def self.counts_item?(pay_date:, balance:, decisions:)
+    return false if decisions.any? { |entry| entry.active_decision.disposition == "duplicate" }
+
+    !balance || pay_date > balance.through_pay_date || decisions.any? { |entry| entry.balance.id == balance.id }
+  end
+
+  def counts_item?(item)
+    self.class.counts_item?(pay_date: item.pay_period.pay_date || pay_date, balance: historical_balance,
+      decisions: resolved_overlaps.fetch(item.id, []))
+  end
+
   def items
     @items ||= begin
       prior_periods = PayPeriod.reportable_for_company(@company)
         .where(pay_date: Date.new(pay_date.year, 1, 1)..pay_date)
         .where("pay_date < :pay_date OR (pay_date = :pay_date AND id < :period_id)", pay_date: pay_date, period_id: @pay_period.id)
-      prior_periods = prior_periods.where("pay_date > ?", historical_cutoff) if historical_cutoff
+      if historical_cutoff && resolved_overlaps.empty?
+        prior_periods = prior_periods.where("pay_date > ?", historical_cutoff)
+      end
       items = @employee.payroll_items.financially_reportable.reportable
         .where(company_id: @company.id, pay_period_id: prior_periods.select(:id))
         .eager_load(:pay_period).order("pay_periods.pay_date", "pay_periods.id", :id).to_a
       # Every period here is this company's.
       items.each { |item| item.pay_period.association(:company).target = @company }
+      items.select! { |item| counts_item?(item) } unless resolved_overlaps.empty?
 
       if payroll_item.payroll_included? &&
           @pay_period.correction_status.in?([ nil, "correction" ]) &&
-          (historical_cutoff.nil? || pay_date > historical_cutoff)
+          counts_item?(payroll_item)
         items << payroll_item
       end
       preload_components(items.reject { |item| item.equal?(payroll_item) })
@@ -96,6 +109,11 @@ class PayrollStatementYtdSources
   end
 
   private
+
+  def resolved_overlaps
+    @resolved_overlaps ||= PayrollBridgeOverlap.new(company_id: @company.id, year: pay_date.year, employee_ids: [ @employee.id ])
+      .resolved.group_by { |overlap| overlap.payroll_item.id }
+  end
 
   # The saved paycheck's own components load in the same batch queries. A
   # draft or preview may hold unsaved components in memory; those stay as built.

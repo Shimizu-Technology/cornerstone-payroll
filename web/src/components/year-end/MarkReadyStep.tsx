@@ -6,14 +6,16 @@ import { ApiError, reportsApi } from '@/services/api';
 import { formatGuamDateTimeShort } from '@/lib/utils';
 import type { YearEndChecklist, YearEndIssue, ActiveYearEndStep } from '@/lib/year-end';
 import { useStillMounted } from './useStillMounted';
+import { BridgeOverlapReview } from './BridgeOverlapReview';
 
 type MarkReadyStepData = ActiveYearEndStep<'mark_ready'>;
 
 /** Runs a fresh preflight and then the existing fingerprint-bound "mark ready" on those exact inputs. */
-export function MarkReadyStep({ checklist, step, onSaved }: {
+export function MarkReadyStep({ checklist, step, onSaved, onRefresh }: {
   checklist: YearEndChecklist;
   step: MarkReadyStepData;
   onSaved: (message: string) => Promise<void>;
+  onRefresh: () => Promise<void>;
 }): ReactElement {
   const year = checklist.tax_year;
   const companyId = checklist.company.id;
@@ -25,8 +27,20 @@ export function MarkReadyStep({ checklist, step, onSaved }: {
   const filing = step.data.filing;
   const remaining = step.data.remaining_before_ready ?? 0;
 
-  if (step.status === 'done') {
+  function withOverlapReview(content?: ReactElement) {
+    const overlaps = step.data.bridge_overlaps;
+    if (!overlaps?.length) return content ?? <></>;
     return (
+      <div className="space-y-4">
+        <BridgeOverlapReview overlaps={overlaps} pending={step.data.pending_bridge_overlaps ?? 0}
+          checklist={checklist} onSaved={onSaved} onRefresh={onRefresh} />
+        {content}
+      </div>
+    );
+  }
+
+  if (step.status === 'done') {
+    return withOverlapReview(
       <p className="flex gap-2 text-sm text-success-800">
         <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
         Marked ready{filing?.marked_ready_at ? ` ${formatGuamDateTimeShort(filing.marked_ready_at)}` : ''}{filing?.notes ? `: “${filing.notes}”` : '.'}
@@ -34,10 +48,12 @@ export function MarkReadyStep({ checklist, step, onSaved }: {
     );
   }
   if (!step.data.can_mark_ready) {
-    return <p className="text-sm text-neutral-700">Finish the {remaining} item{remaining === 1 ? '' : 's'} above first. This step opens when they are done.</p>;
+    return withOverlapReview(remaining > 0
+      ? <p className="text-sm text-neutral-700">Finish the {remaining} item{remaining === 1 ? '' : 's'} above first. This step opens when they are done.</p>
+      : undefined);
   }
   if (!checklist.permissions.can_mark_ready) {
-    return <p className="text-sm text-neutral-700">Everything is ready for sign-off. A manager or admin marks the W-2s ready.</p>;
+    return withOverlapReview(<p className="text-sm text-neutral-700">Everything is ready for sign-off. A manager or admin marks the W-2s ready.</p>);
   }
 
   async function markReady() {
@@ -67,7 +83,7 @@ export function MarkReadyStep({ checklist, step, onSaved }: {
     }
   }
 
-  return (
+  return withOverlapReview(
     <div className="space-y-3">
       {filing?.stale && <p className="text-sm text-warning-800">Payroll or filing details changed after the last sign-off, so the W-2s need to be marked ready again.</p>}
       <p className="text-sm text-neutral-700">This runs the W-2 check on the current numbers and records your sign-off. If payroll changes later, the sign-off expires.</p>

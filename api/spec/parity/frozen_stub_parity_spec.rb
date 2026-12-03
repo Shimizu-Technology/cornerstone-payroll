@@ -86,6 +86,43 @@ RSpec.describe "Frozen posted pay stubs posted by the base revision", type: :req
       item.reload
     end
 
+    def resolve!(disposition)
+      overlap = PayrollBridgeOverlap.new(company_id: fixture.company.id, year: 2026).call.sole
+      input = {
+        payroll_item_id: overlap.payroll_item.id, historical_import_batch_id: overlap.batch_id,
+        historical_ytd_bridge_id: overlap.bridge.id, bridge_revision: overlap.bridge.revision,
+        evidence_digest: overlap.decision_digest, disposition: disposition, reason: "Reviewed synthetic bank records.",
+        reviewed_paycheck_ids: disposition == "distinct" ? overlap.reviewed_paycheck_ids : [],
+        historical_paycheck_id: disposition == "duplicate" ? fixture.qb_records.fetch(:paycheck).id : nil
+      }
+      PayrollBridgeOverlapRecorder.new(company: fixture.company, year: 2026, input: input).call { fixture.staff_user }
+    end
+
+    %w[distinct duplicate].each do |disposition|
+      it "rechecks a base-posted stub for a #{disposition} decision and revises only if its figures moved" do
+        item = overlap_run!
+        key = :prior_provider_ytd_p2
+        posted = base.dig("native_run_inside_bridge", key.to_s)
+        document = as_posted_by_base!(key, posted.fetch("payroll_facts_sha256"))
+        document.update_columns(payroll_facts_checked_at: Time.current)
+
+        resolve!(disposition)
+
+        expect(document.reload.payroll_facts_checked_at).to be_nil
+        result = recheck!(key)
+        if disposition == "distinct"
+          expect(result.revision).to eq(2)
+          expect(document.reload).to be_replaced
+          expect(printed(fixture.items.fetch(key)).fetch("ytd_gross").to_d).to eq(posted.dig("printed", "ytd_gross").to_d + item.gross_pay)
+        else
+          expect(result).to be_nil
+          expect(document.reload).to be_posted
+          expect(document.revision).to eq(1)
+          expect(printed(fixture.items.fetch(key))).to eq(posted.fetch("printed"))
+        end
+      end
+    end
+
     it "keeps the stub the base revision posted, since an overlap changes no figure" do
       overlap_run!
       posted = base.dig("native_run_inside_bridge", "prior_provider_ytd_p2")

@@ -55,10 +55,14 @@ module YearEnd
         bridge_balances: stamps(HistoricalEmployeeYtdBalance.where(company_id: company_ids, tax_year: year), "historical_employee_ytd_balances.company_id", "historical_employee_ytd_balances"),
         adjustments: stamps(HistoricalPaycheckAdjustment.where(company_id: company_ids), "historical_paycheck_adjustments.company_id", "historical_paycheck_adjustments")
       }
+      overlap_decisions = stamps(PayrollBridgeOverlapDecision.where(company_id: company_ids, tax_year: year),
+        "payroll_bridge_overlap_decisions.company_id", "payroll_bridge_overlap_decisions", timestamp_column: "created_at")
       tax_config = AnnualTaxConfig.where(tax_year: year).pick(Arel.sql("COUNT(*)"), Arel.sql("EXTRACT(EPOCH FROM MAX(updated_at))")).map(&:to_s)
 
       company_ids.index_with do |company_id|
-        Digest::SHA256.hexdigest([ sources.transform_values { |stamps| stamps[company_id] }, tax_config ].to_json)
+        company_stamps = sources.transform_values { |stamps| stamps[company_id] }
+        company_stamps[:bridge_overlap_decisions] = overlap_decisions[company_id] if overlap_decisions.key?(company_id)
+        Digest::SHA256.hexdigest([ company_stamps, tax_config ].to_json)
       end
     end
 
