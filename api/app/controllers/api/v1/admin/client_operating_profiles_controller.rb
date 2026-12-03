@@ -76,13 +76,15 @@ module Api
         def profile_payload(as_of)
           features = CompanyFeatures.for(@target_company, on: as_of)
           profiles = @target_company.client_operating_profiles.history_order.to_a
+          available_dates = ClientOperatingProfiles::EffectiveDates.new(company: @target_company, latest: profiles.first).available
 
           {
             as_of: as_of.iso8601,
             effective: serialize_profile(features.profile),
             history: profiles.map { |profile| serialize_profile(profile) },
             lock_version: profiles.first&.lock_version || 0,
-            available_effective_dates: ClientOperatingProfiles::EffectiveDates.new(company: @target_company, latest: profiles.first).available.map(&:iso8601),
+            available_effective_dates: available_dates.map(&:iso8601),
+            workbook_overtime_defaults: workbook_overtime_defaults(available_dates),
             catalog: OperatingProfileCatalog.serialize,
             client_name: @target_company.name,
             offering_presets: OperatingProfileCatalog::OFFERING_PRESETS,
@@ -92,6 +94,15 @@ module Api
             editable_keys: OperatingProfileCatalog.editable_keys_for(user: current_user, company: @target_company),
             employee_lifecycle_preflight: lifecycle_mode_locked? ? nil : ClientOperatingProfiles::LifecycleModePreflight.summary_for(@target_company, as_of: as_of)
           }
+        end
+
+        def workbook_overtime_defaults(dates)
+          dates.each_with_object({}) do |date, result|
+            defaults = PayrollIntake::EffectiveSettings.period_totals_workbook_defaults(
+              company: @target_company, source_type: "cornerstone_workbook", start_date: date
+            )
+            result[date.iso8601] = defaults if defaults
+          end
         end
 
         def lifecycle_mode_locked?

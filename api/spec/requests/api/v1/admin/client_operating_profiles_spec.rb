@@ -64,6 +64,37 @@ RSpec.describe "Api::V1::Admin::ClientOperatingProfiles", type: :request do
       expect(options).to include("overtime" => { "mode" => "source_reports" }, "workweek" => { "alignment" => "aligned" })
     end
 
+    it "exposes the workbook defaults by draft date and replaces an incompatible override when staff chooses source reports" do
+      other_company.update!(pay_frequency: "biweekly", payroll_intake_source_types: %w[cornerstone_workbook],
+        payroll_intake_settings: { "cornerstone_workbook" => { "overtime_mode" => "weekly_split" } })
+      profile.update!(hours_source: "connected_app", intake_adapter: nil,
+        options: { "overtime" => { "mode" => "source_reports" }, "workweek" => { "alignment" => "aligned" } })
+      create(:company_pay_schedule, company: other_company, effective_on: effective_on, confirmed_by: org_admin)
+      create(:pay_period, company: other_company, status: "draft", start_date: effective_on - 15,
+        end_date: effective_on - 2, pay_date: effective_on + 2)
+      create(:pay_period, company: other_company, status: "draft", start_date: effective_on,
+        end_date: effective_on.end_of_month, pay_date: effective_on.end_of_month + 5)
+      sign_in_as(org_admin)
+      path = "/api/v1/admin/companies/#{other_company.id}/operating_profile"
+
+      get path
+      expect(response).to have_http_status(:ok), response.body
+      expect(response.parsed_body.fetch("workbook_overtime_defaults")).to eq(
+        effective_on.iso8601 => { "overtime_mode" => "weekly_split", "workweek_alignment" => "aligned" }
+      )
+
+      patch path, params: {
+        effective_on: effective_on.iso8601, lock_version: profile.lock_version, reason: "Use source reports for the workbook",
+        changes: { "hours_source" => "intake_adapter", "intake_adapter" => "cornerstone_workbook",
+          "overtime.mode" => "source_reports", "workweek.alignment" => "warn_if_offset" }
+      }, as: :json
+      expect(response).to have_http_status(:ok), response.body
+      expect(response.parsed_body.dig("saved", "options")).to include(
+        "overtime" => { "mode" => "source_reports" }, "workweek" => { "alignment" => "warn_if_offset" }
+      )
+      expect(other_company.reload.payroll_intake_settings.dig("cornerstone_workbook", "overtime_mode")).to eq("weekly_split")
+    end
+
     { "weekly" => 6, "biweekly" => 13 }.each do |frequency, span|
       it "keeps #{frequency} workbook overtime at weekly split" do
         options = switch_to_workbook(frequency, end_date: effective_on + span.days)
