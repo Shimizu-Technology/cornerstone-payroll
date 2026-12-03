@@ -72,12 +72,12 @@ RSpec.describe "demo_company:enable_features rake tasks", :rls do
       end
     end
 
-    # Non-demo refusal via rake task prints refusal to stderr and exits with code 1.
+    # Non-demo refusal via rake task prints exact refusal to stderr and exits with code 1.
     expect do
       expect do
         Rake::Task["demo_company:enable_features"].invoke(live_company.id.to_s, admin.id.to_s)
       end.to raise_error(SystemExit) { |exit_error| expect(exit_error.status).to eq(1) }
-    end.to output(/FAIL  demo_company:enable_features Refusing to enable demo features.*not a demo company/).to_stderr
+    end.to output("FAIL  demo_company:enable_features Refusing to enable demo features for Live Client: it is not a demo company\n").to_stderr
 
     # Single demo company via positional args.
     Rake::Task["demo_company:enable_features"].reenable

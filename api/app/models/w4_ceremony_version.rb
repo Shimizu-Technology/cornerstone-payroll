@@ -97,22 +97,27 @@ class W4CeremonyVersion < ApplicationRecord
     edition = current_offered_edition(date: date)
     return [ nil, false ] unless edition
 
-    ceremonies = where(company_id: company.id).for_kind(kind)
-    approved = ceremonies.where(status: "approved", approved_at: ..Time.current).order(approved_at: :desc, id: :desc).first
-    return [ approved, false ] if approved
+    transaction do
+      locked_company = Company.lock.find(company.id)
+      raise ArgumentError, "Demo W-4 ceremony drafts are only for demo companies" unless locked_company.demo? && !locked_company.practice_copy?
 
-    version = demo_draft_version(kind: kind, edition_year: edition.year)
-    existing = ceremonies.find_by(version: version, status: "draft")
-    return [ existing, false ] if existing && valid_text?(existing.text, date: date)
+      ceremonies = where(company_id: locked_company.id).for_kind(kind)
+      approved = ceremonies.where(status: "approved", approved_at: ..Time.current).order(approved_at: :desc, id: :desc).first
+      next [ approved, false ] if approved
 
-    created = find_or_create_draft!(
-      company: company,
-      kind: kind,
-      version: version,
-      text: demo_draft_text(edition: edition),
-      date: date
-    )
-    [ created, created.present? ]
+      version = demo_draft_version(kind: kind, edition_year: edition.year)
+      existing = ceremonies.find_by(version: version, status: "draft")
+      next [ existing, false ] if existing && valid_text?(existing.text, date: date)
+
+      created = find_or_create_draft!(
+        company: locked_company,
+        kind: kind,
+        version: version,
+        text: demo_draft_text(edition: edition),
+        date: date
+      )
+      [ created, created.present? ]
+    end
   end
 
   def self.find_or_create_draft!(company:, kind:, version:, text:, date:)
@@ -125,10 +130,19 @@ class W4CeremonyVersion < ApplicationRecord
     )
     valid_text?(created.text, date: date) ? created : nil
   rescue ActiveRecord::RecordNotUnique
+    find_existing_valid_draft(company: company, kind: kind, version: version, date: date)
+  rescue ActiveRecord::RecordInvalid => error
+    raise unless error.record.errors.added?(:version, :taken)
+
+    find_existing_valid_draft(company: company, kind: kind, version: version, date: date)
+  end
+  private_class_method :find_or_create_draft!
+
+  def self.find_existing_valid_draft(company:, kind:, version:, date:)
     existing = where(company_id: company.id).for_kind(kind).find_by(version: version, status: "draft")
     existing && valid_text?(existing.text, date: date) ? existing : nil
   end
-  private_class_method :find_or_create_draft!
+  private_class_method :find_existing_valid_draft
 
   def readonly?
     persisted? || super

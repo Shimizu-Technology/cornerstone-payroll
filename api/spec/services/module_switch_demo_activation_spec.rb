@@ -136,9 +136,9 @@ RSpec.describe "ModuleSwitch demo activation", type: :request do
         as: :json
 
       expect(response).to have_http_status(:forbidden)
-      expect(response.parsed_body).to include(
+      expect(response.parsed_body).to eq(
         "code" => MfaPolicy::ENROLLMENT_REQUIRED_CODE,
-        "error" => a_string_including("two-step sign-in")
+        "error" => "Set up two-step sign-in on your own account before turning on Digital W-4."
       )
       expect(ModuleSwitch.on?(demo_company, "hr.w4_digital")).to be(false)
     end
@@ -152,8 +152,18 @@ RSpec.describe "ModuleSwitch demo activation", type: :request do
         as: :json
 
       expect(response).to have_http_status(:forbidden)
-      expect(response.parsed_body.dig("clerk_error", "reason")).to eq("reverification-error")
-      expect(response.parsed_body.dig("clerk_error", "metadata", "reverification", "level")).to eq("second_factor")
+      expect(response.parsed_body).to eq(
+        "clerk_error" => {
+          "type" => "forbidden",
+          "reason" => "reverification-error",
+          "metadata" => {
+            "reverification" => {
+              "level" => "second_factor",
+              "afterMinutes" => MfaPolicy::STEP_UP_MAX_AGE_MINUTES
+            }
+          }
+        }
+      )
       expect(ModuleSwitch.on?(demo_company, "hr.w4_digital")).to be(false)
     end
   end

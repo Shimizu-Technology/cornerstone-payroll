@@ -210,18 +210,19 @@ module DemoCompany
 
     def inspect_pay_schedule_conflict!
       active_today = CompanyPaySchedule.for_date(company.id, today)
-      current_open = company.company_pay_schedules.find_by(ends_on: nil)
+      latest_schedule = company.company_pay_schedules.order(effective_on: :desc, id: :desc).first
 
       if active_today&.confirmed? && active_today.scheduled_pay_date_for(today).present?
         @pay_schedule_state = :ready
-      elsif current_open.nil? && active_today.nil?
+      elsif latest_schedule.nil?
         @pay_schedule_state = :missing
       else
         @pay_schedule_state = :conflict
-        conflict_record = active_today || current_open
+        conflict_record = active_today || latest_schedule
         @notes << "Conflict on #{company.name} (company ##{company.id}): preserved existing pay schedule " \
           "##{conflict_record.id} (status=#{conflict_record.confirmation_status}, " \
-          "period_rule=#{conflict_record.period_rule}, pay_date_rule=#{conflict_record.pay_date_rule}); " \
+          "period_rule=#{conflict_record.period_rule}, pay_date_rule=#{conflict_record.pay_date_rule}, " \
+          "effective_on=#{conflict_record.effective_on}, ends_on=#{conflict_record.ends_on || 'open'}); " \
           "use CompanyPayScheduleChangeService to replace it with a confirmed automatic schedule."
       end
     end
@@ -264,23 +265,39 @@ module DemoCompany
     def ensure_pay_schedule!
       return unless @pay_schedule_state == :missing
 
-      unless company.company_workweeks.where(ends_on: nil).exists? || CompanyWorkweek.for_date(company.id, today).present?
-        CompanyWorkweek.create!(
-          company: company, starts_on_weekday: 0, starts_at_minutes: 0, timezone: "Pacific/Guam",
-          source: "operator_confirmed", confirmation_status: "confirmed", confirmed_by: actor, confirmed_at: Time.current,
-          notes: "Demo Sunday workweek", effective_on: Roster::CALENDAR_ANCHOR
-        )
-      end
+      Company.transaction(requires_new: true) do
+        locked_company = Company.lock.find(company.id)
+        active_today = CompanyPaySchedule.for_date(locked_company.id, today)
+        next if active_today&.confirmed? && active_today.scheduled_pay_date_for(today).present?
 
-      CompanyPaySchedule.create!(
-        company: company, frequency: company.pay_frequency.presence || "biweekly",
-        period_rule: "biweekly", pay_date_rule: "days_after_period_end",
-        pay_date_offset_days: 6, period_start_weekday: 0, period_anchor_date: Roster::CALENDAR_ANCHOR,
-        timezone: "Pacific/Guam", source: "operator_confirmed", confirmation_status: "confirmed",
-        confirmed_by: actor, confirmed_at: Time.current,
-        notes: "Demo biweekly schedule for remittance estimate readiness",
-        effective_on: Roster::CALENDAR_ANCHOR
-      )
+        existing_schedule = locked_company.company_pay_schedules.order(effective_on: :desc, id: :desc).first
+        if existing_schedule
+          @pay_schedule_state = :conflict
+          @notes << "Conflict on #{locked_company.name} (company ##{locked_company.id}): preserved concurrent pay schedule " \
+            "##{existing_schedule.id} (status=#{existing_schedule.confirmation_status}, " \
+            "effective_on=#{existing_schedule.effective_on}, ends_on=#{existing_schedule.ends_on || 'open'})."
+          next
+        end
+
+        if locked_company.company_workweeks.none?
+          CompanyWorkweek.create!(
+            company: locked_company, starts_on_weekday: 0, starts_at_minutes: 0, timezone: "Pacific/Guam",
+            source: "operator_confirmed", confirmation_status: "confirmed", confirmed_by: actor, confirmed_at: Time.current,
+            notes: "Demo Sunday workweek", effective_on: Roster::CALENDAR_ANCHOR
+          )
+        end
+
+        CompanyPaySchedule.create!(
+          company: locked_company, frequency: locked_company.pay_frequency.presence || "biweekly",
+          period_rule: "biweekly", pay_date_rule: "days_after_period_end",
+          pay_date_offset_days: 6, period_start_weekday: 0, period_anchor_date: Roster::CALENDAR_ANCHOR,
+          timezone: "Pacific/Guam", source: "operator_confirmed", confirmation_status: "confirmed",
+          confirmed_by: actor, confirmed_at: Time.current,
+          notes: "Demo biweekly schedule for remittance estimate readiness",
+          effective_on: Roster::CALENDAR_ANCHOR
+        )
+        @pay_schedule_state = :ready
+      end
     end
 
     def ensure_credential_types!
@@ -480,6 +497,7 @@ module DemoCompany
     end
 
     def assign_demo_personas!
+      locked_in_ids = @active_w2.select { |emp| W4WithholdingLetterTimeline.new(emp).active_on(today).present? }.map(&:id).to_set
       non_exempt_w4 = @active_w2.select do |emp|
         election = emp.w4_election_on(today)
         election.present? && !election.withholding_exempt? &&
@@ -489,6 +507,7 @@ module DemoCompany
         emp.employee_w4_elections.where.not(source: %w[default_withholding system_exempt_lapse]).exists?
       end
       ordered_pool = (non_exempt_w4 + any_w4 + @active_w2).uniq(&:id)
+      unlocked_pool = ordered_pool.reject { |emp| locked_in_ids.include?(emp.id) }
 
       @new_hire = @active_w2.first
       @rehire_event = HrEmploymentSpan.rehire_events.where(company_id: company.id).order(effective_date: :desc, id: :desc).first
@@ -498,22 +517,24 @@ module DemoCompany
 
       if ordered_pool.size >= 4
         @lock_in_employee = ordered_pool[0]
-        others = ordered_pool[1..]
+        others = (unlocked_pool + ordered_pool).uniq(&:id).reject { |emp| emp.id == @lock_in_employee.id }
         @paper_w4_employee = others[0]
         @pending_w4_employee = others[1]
         @exempt_employee = others[2]
         @combined_paper_and_exempt = false
       elsif ordered_pool.size == 3
         @lock_in_employee = ordered_pool[0]
-        @paper_w4_employee = ordered_pool[1]
-        @exempt_employee = ordered_pool[1]
-        @pending_w4_employee = ordered_pool[2]
+        others = (unlocked_pool + ordered_pool).uniq(&:id).reject { |emp| emp.id == @lock_in_employee.id }
+        @paper_w4_employee = others[0]
+        @exempt_employee = others[0]
+        @pending_w4_employee = others[1]
         @combined_paper_and_exempt = true
       elsif ordered_pool.size == 2
         @lock_in_employee = ordered_pool[0]
-        @paper_w4_employee = ordered_pool[1]
-        @exempt_employee = ordered_pool[1]
-        @pending_w4_employee = ordered_pool[1]
+        others = (unlocked_pool + ordered_pool).uniq(&:id).reject { |emp| emp.id == @lock_in_employee.id }
+        @paper_w4_employee = others[0]
+        @exempt_employee = others[0]
+        @pending_w4_employee = others[0]
         @combined_paper_and_exempt = true
       else
         @lock_in_employee = nil
@@ -888,14 +909,25 @@ module DemoCompany
             }
           end
 
-          outcome = W4PaperEntryService.new(
+          service = W4PaperEntryService.new(
             employee: target_employee,
             attributes: attrs,
             actor: actor,
             reason: exempt ? "Demo #{edition.year} exempt paper Form W-4 with supplemental scan" : "Demo paper Form W-4 with supplemental scan",
             today: today
-          ).call!
+          )
+          prepared = service.prepare!
+          values = prepared.election_attrs
+          begin
+            W4LockInGuard.check!(employee: target_employee, values: values, on: values.fetch(:received_on))
+            W4LockInGuard.check_payroll!(employee: target_employee, values: values, on: prepared.target_pay_date || values.fetch(:w4_effective_on))
+          rescue W4LockInGuard::InvalidElection
+            blocked_note = "Skipped paper W-4 scan fixture for #{target_employee.full_name} " \
+              "(employee ##{target_employee.id}): paper W-4 entry is blocked by an active withholding lock-in."
+            next
+          end
 
+          outcome = service.persist!(prepared)
           if outcome.is_a?(EmployeeW4Election)
             election = outcome
           else
@@ -1049,6 +1081,14 @@ module DemoCompany
           }
         ).prepare_for_review!.stringify_keys
 
+        begin
+          W4LockInGuard.check!(employee: employee, values: values, on: received_on)
+        rescue W4LockInGuard::InvalidElection
+          @notes << "Skipped pending W-4 review fixture for #{employee.full_name} (employee ##{employee.id}): " \
+            "proposed W-4 does not satisfy an active withholding lock-in letter."
+          next
+        end
+
         identity_fields = EmployeeW4Signature::SIGNER_FIELDS - [ "middle_initial" ]
         request = EmployeeChangeRequest.new(
           company_id: locked_company.id,
@@ -1066,6 +1106,14 @@ module DemoCompany
           }
         )
         timing = request.w4_timing
+        target_date = timing.default_target&.pay_date || timing.default_target&.effective_on || received_on
+        begin
+          W4LockInGuard.check_payroll!(employee: employee, values: values, on: target_date)
+        rescue W4LockInGuard::InvalidElection
+          @notes << "Skipped pending W-4 review fixture for #{employee.full_name} (employee ##{employee.id}): " \
+            "proposed W-4 would be rejected by an active withholding lock-in on payroll date #{target_date.iso8601}."
+          next
+        end
         request.original_values = request.original_values.merge(
           "first_w4" => timing.timing.first_w4?,
           "due_on" => timing.due_on.iso8601,
@@ -1141,13 +1189,11 @@ module DemoCompany
     def seed_exempt_employee!
       return unless ModuleSwitch.on?(company, W4PaperEntryService::KEY)
 
-      employee = @exempt_employee
+      edition = current_w4_edition
+      existing_fixture = find_company_demo_exempt_w4_election(edition_year: edition.year)
+      employee = existing_fixture&.employee || @exempt_employee
       with_w4_employee_lock(employee) do |locked_company, _activation|
-        edition = current_w4_edition
-        existing = EmployeeW4Election
-          .where(company_id: locked_company.id, withholding_exempt: true, exempt_tax_year: edition.year)
-          .recent_first
-          .first
+        existing = find_company_demo_exempt_w4_election(edition_year: edition.year)
         if existing
           @seeded_items[:exempt_w4_election_id] = existing.id
           next
@@ -1155,6 +1201,12 @@ module DemoCompany
 
         unless employee.w2_employee? && employee.active?
           @notes << "Skipped exempt W-4 fixture: employee ##{employee.id} is no longer an active W-2 employee."
+          next
+        end
+
+        if employee.employee_w4_elections.where(withholding_exempt: true, exempt_tax_year: edition.year).exists?
+          existing_on_employee = employee.employee_w4_elections.where(withholding_exempt: true, exempt_tax_year: edition.year).recent_first.first
+          @seeded_items[:exempt_w4_election_id] = existing_on_employee.id
           next
         end
 
@@ -1170,7 +1222,7 @@ module DemoCompany
           exempt_tax_year: edition.year
         )
 
-        outcome = W4PaperEntryService.new(
+        service = W4PaperEntryService.new(
           employee: employee,
           actor: actor,
           today: today,
@@ -1185,8 +1237,19 @@ module DemoCompany
             w4_original_holder: "cornerstone_file",
             w4_original_location: DEMO_EXEMPT_W4_LOCATION
           }
-        ).call!
+        )
+        prepared = service.prepare!
+        values = prepared.election_attrs
+        begin
+          W4LockInGuard.check!(employee: employee, values: values, on: values.fetch(:received_on))
+          W4LockInGuard.check_payroll!(employee: employee, values: values, on: prepared.target_pay_date || values.fetch(:w4_effective_on))
+        rescue W4LockInGuard::InvalidElection
+          @notes << "Skipped exempt W-4 fixture for #{employee.full_name} (employee ##{employee.id}): " \
+            "exempt entry is blocked by an active withholding lock-in."
+          next
+        end
 
+        outcome = service.persist!(prepared)
         if outcome.is_a?(EmployeeW4Election)
           @seeded_items[:exempt_w4_election_id] = outcome.id
         else
@@ -1198,13 +1261,28 @@ module DemoCompany
       @notes << "Skipped exempt W-4 fixture on #{company.name}: #{error.message}"
     end
 
+    def find_company_demo_exempt_w4_election(edition_year:)
+      EmployeeW4Election
+        .where(
+          company_id: company.id,
+          withholding_exempt: true,
+          exempt_tax_year: edition_year,
+          w4_source_reference: [ DEMO_EXEMPT_W4_SOURCE_REFERENCE, DEMO_PAPER_W4_SOURCE_REFERENCE ]
+        )
+        .includes(:employee)
+        .recent_first
+        .first
+    end
+
     def seed_lock_in_letter!
       return unless ModuleSwitch.on?(company, W4PaperEntryService::KEY)
-      return unless @lock_in_employee
 
-      employee = @lock_in_employee
+      existing_fixture = find_company_demo_lock_in_letter
+      employee = existing_fixture&.employee || @lock_in_employee
+      return unless employee
+
       with_w4_employee_lock(employee) do |locked_company, activation|
-        existing = EmployeeWithholdingLetter.where(company_id: locked_company.id, letter_type: "lock_in").order(:id).first
+        existing = find_company_demo_lock_in_letter
         if existing
           @seeded_items[:lock_in_letter_id] = existing.id
           next
@@ -1212,6 +1290,12 @@ module DemoCompany
 
         unless employee.w2_employee? && employee.active?
           @notes << "Skipped lock-in letter fixture: employee ##{employee.id} is no longer an active W-2 employee."
+          next
+        end
+
+        if employee.w4_election_on(today)&.withholding_exempt?
+          @notes << "Skipped lock-in letter fixture on #{locked_company.name} (company ##{locked_company.id}): " \
+            "selected employee #{employee.full_name} (employee ##{employee.id}) has an exempt W-4."
           next
         end
 
@@ -1241,6 +1325,14 @@ module DemoCompany
       end
     rescue ModuleSwitch::Off => error
       @notes << "Skipped lock-in letter fixture on #{company.name}: #{error.message}"
+    end
+
+    def find_company_demo_lock_in_letter
+      EmployeeWithholdingLetter
+        .where(company_id: company.id, letter_type: "lock_in", reference: DEMO_LOCK_IN_REFERENCE)
+        .includes(:employee)
+        .order(:id)
+        .first
     end
 
     def seed_contractor_for_w9!
@@ -1280,74 +1372,84 @@ module DemoCompany
       return if company.legacy_demo?
       return unless ModuleSwitch.on?(company, RemittanceSettlement::SWITCH_KEY)
 
-      committed_periods = company.pay_periods.reportable_committed.order(pay_date: :desc, id: :desc).limit(12).to_a
-      return if committed_periods.empty?
-
       authority = PayrollLiabilityPostingService::GUAM_DRT
       category = RemittanceSettlements::FitCheckStatus::FIT_CATEGORY
+      rollback_note = nil
 
-      # Fast path: only treat a CURRENT, APPLIED demo fixture settlement as already seeded.
-      existing_applied = find_applied_demo_remittance_settlement
-      if existing_applied
-        attestation_period_id = existing_applied.intended_allocation.first&.fetch("pay_period_id", nil) || committed_periods.first.id
-        attestation_period = committed_periods.find { |period| period.id == attestation_period_id } || committed_periods.first
-        ensure_wage_delivery_attestation!(attestation_period)
-        @seeded_items[:remittance_settlement_id] = existing_applied.id
-        return
+      Company.transaction(requires_new: true) do
+        locked_company = Company.lock.find(company.id)
+        ModuleSwitch.with_open!(locked_company, RemittanceSettlement::SWITCH_KEY) do
+          committed_periods = locked_company.pay_periods.reportable_committed.order(pay_date: :desc, id: :desc).limit(12).to_a
+          next if committed_periods.empty?
+
+          # Fast path: only treat a CURRENT, APPLIED demo fixture settlement as already seeded.
+          existing_applied = find_applied_demo_remittance_settlement
+          if existing_applied
+            attestation_period_id = existing_applied.intended_allocation.first&.fetch("pay_period_id", nil) || committed_periods.first.id
+            attestation_period = committed_periods.find { |period| period.id == attestation_period_id } || committed_periods.first
+            ensure_wage_delivery_attestation!(attestation_period)
+            @seeded_items[:remittance_settlement_id] = existing_applied.id
+            next
+          end
+
+          candidate = select_clean_remittance_candidate(committed_periods, authority: authority, category: category)
+          unless candidate
+            ensure_wage_delivery_attestation!(committed_periods.first)
+            @notes << "Skipped synthetic DRT remittance settlement on #{locked_company.name} (company ##{locked_company.id}): " \
+              "no committed pay period has a clean, unreserved Guam DRT FIT balance without existing payment evidence or prior fixture rows."
+            next
+          end
+
+          period = candidate.fetch(:period)
+          drt_amount = candidate.fetch(:amount)
+          idempotency_key = candidate.fetch(:idempotency_key)
+
+          ensure_wage_delivery_attestation!(period)
+
+          PayrollLiabilityObligationDueDate.find_or_create_by!(
+            company: locked_company,
+            pay_period: period,
+            authority: authority
+          ) do |record|
+            record.due_date = period.pay_date + 15.days
+            record.updated_by = actor
+          end
+
+          settled_on = [ period.pay_date, today ].min
+          result = RemittanceSettlements::RecordRemittanceService.new(
+            company: locked_company,
+            actor: actor,
+            evidence: {
+              authority: authority,
+              payer: "cornerstone",
+              payer_name: "Cornerstone Payroll (Demo)",
+              method: "ach",
+              reference: "DEMO-DRT-#{period.pay_date.strftime('%Y%m%d')}-P#{period.id}",
+              evidence_kind: "electronic_confirmation",
+              settled_on: settled_on.iso8601,
+              amount: drt_amount.to_s("F"),
+              idempotency_key: idempotency_key,
+              note: "Demo Guam DRT remittance settlement recorded for committed payroll walkthrough.",
+              intended_allocation: [
+                { pay_period_id: period.id, category: category, amount: drt_amount.to_s("F") }
+              ]
+            }
+          ).call
+
+          settlement = result.settlement.reload
+          if settlement.applications.active.exists? && settlement.unapplied_amount.zero?
+            @seeded_items[:remittance_settlement_id] = settlement.id
+          else
+            rollback_note = "Rolled back synthetic DRT settlement on #{locked_company.name} (company ##{locked_company.id}): " \
+              "recording did not cleanly apply (#{result.review_message || 'unapplied balance remained'})."
+            @seeded_items.delete(:wage_delivery_attestation_id)
+            raise ActiveRecord::Rollback
+          end
+        end
       end
 
-      candidate = select_clean_remittance_candidate(committed_periods, authority: authority, category: category)
-      unless candidate
-        ensure_wage_delivery_attestation!(committed_periods.first)
-        @notes << "Skipped synthetic DRT remittance settlement on #{company.name} (company ##{company.id}): " \
-          "no committed pay period has a clean, unreserved Guam DRT FIT balance without existing payment evidence or prior fixture rows."
-        return
-      end
-
-      period = candidate.fetch(:period)
-      drt_amount = candidate.fetch(:amount)
-      idempotency_key = candidate.fetch(:idempotency_key)
-
-      ensure_wage_delivery_attestation!(period)
-
-      PayrollLiabilityObligationDueDate.find_or_create_by!(
-        company: company,
-        pay_period: period,
-        authority: authority
-      ) do |record|
-        record.due_date = period.pay_date + 15.days
-        record.updated_by = actor
-      end
-
-      settled_on = [ period.pay_date, today ].min
-      result = RemittanceSettlements::RecordRemittanceService.new(
-        company: company,
-        actor: actor,
-        evidence: {
-          authority: authority,
-          payer: "cornerstone",
-          payer_name: "Cornerstone Payroll (Demo)",
-          method: "ach",
-          reference: "DEMO-DRT-#{period.pay_date.strftime('%Y%m%d')}-P#{period.id}",
-          evidence_kind: "electronic_confirmation",
-          settled_on: settled_on.iso8601,
-          amount: drt_amount.to_s("F"),
-          idempotency_key: idempotency_key,
-          note: "Demo Guam DRT remittance settlement recorded for committed payroll walkthrough.",
-          intended_allocation: [
-            { pay_period_id: period.id, category: category, amount: drt_amount.to_s("F") }
-          ]
-        }
-      ).call
-
-      settlement = result.settlement.reload
-      if settlement.applications.active.exists? && settlement.unapplied_amount.zero?
-        @seeded_items[:remittance_settlement_id] = settlement.id
-      else
-        @notes << "Recorded demo DRT settlement ##{settlement.id} on #{company.name} (company ##{company.id}) " \
-          "was not cleanly applied (#{result.review_message || 'unapplied balance remains'}); review before relying on it."
-      end
-    rescue RemittanceSettlements::RecordRemittanceService::Error => error
+      @notes << rollback_note if rollback_note
+    rescue ModuleSwitch::Off, RemittanceSettlements::RecordRemittanceService::Error => error
       @notes << "Skipped synthetic DRT remittance settlement on #{company.name} (company ##{company.id}): #{error.message}"
     end
 
