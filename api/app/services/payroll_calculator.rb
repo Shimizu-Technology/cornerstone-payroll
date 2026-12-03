@@ -617,7 +617,7 @@ class PayrollCalculator
         "step4c_configured_extra_withholding" => employee_value(:additional_withholding).to_f,
         "step4c_override" => payroll_item.additional_withholding_override&.to_f,
         "legacy_allowances" => employee_value(:allowances)
-      }.merge(w4_engine_flags)
+      }.merge(w4_engine_flags, w4_election_for_calculation&.derived_letter_provenance || {})
     }
   end
 

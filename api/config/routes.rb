@@ -154,6 +154,7 @@ Rails.application.routes.draw do
             post :terminate
             post :rehire
           end
+          resource :withholding_status, only: :show, controller: :employee_withholding_status
           resource :w4_summary, only: :show, controller: :employee_w4_summaries
           resource :w4_paper_entry, only: :create, controller: :employee_w4_paper_entries do
             get :timing
@@ -559,6 +560,9 @@ Rails.application.routes.draw do
             post :resolve_configuration_review_item
           end
           resource :hours_evidence, only: :show, controller: :employee_hours_evidence
+          resources :withholding_letters, only: %i[index create], controller: :employee_withholding_letters do
+            get :rehire_status, on: :collection
+          end
           resource :w4_summary, only: :show, controller: :employee_w4_summaries
           resource :w4_paper_entry, only: :create, controller: :employee_w4_paper_entries do
             get :timing

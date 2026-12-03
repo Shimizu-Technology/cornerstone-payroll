@@ -53,6 +53,7 @@ class EmployeeStatusEvent < ApplicationRecord
     return unless event_type == "terminated" || (event_type == "reactivated" && previous_status == "terminated")
 
     HrTaskSources.enqueue(self, "status_event")
+    W4HrTasks.enqueue(self, "status_event")
   end
 
   def company_matches_employee

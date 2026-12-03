@@ -35,6 +35,7 @@ class W4ReviewDetails
     default = review.default_target
     summary.merge(
       can_review: request.pending? && request.reviewable_by?(actor), can_download_agency_copy: can_download_agency_copy?,
+      lock_in_grid: lock_in_grid,
       comparison: comparison(request.pending? ? default_date : review.timing.today),
       scan_upload_ids: scan_upload_ids, form_year: request.proposed_changes["w4_form_version"],
       signed_on: request.proposed_changes["w4_signed_on"], original_location: request.proposed_changes["w4_source_reference"],
@@ -79,10 +80,18 @@ class W4ReviewDetails
       StaffRolePolicy.allowed?(actor, :manage_client_configuration, company: request.company)
   end
 
+  def lock_in_grid(date = default_date)
+    letter = W4WithholdingLetterTimeline.new(employee).active_on(date)
+    return unless letter
+
+    W4WithholdingComparison.new(employee: employee, as_of: date).call(request.proposed_changes, letter.election_values)
+  end
+
   def flags
     identity = signature&.payload || request.original_values.fetch("paper_identity", {})
     data = request.proposed_changes
     list = []
+    list << "Locked by tax agency" if W4WithholdingLetterTimeline.new(employee).active_on(default_date)
     list << "Nonresident alien" if data["nonresident_alien"] == true
     list << "Exempt" if data["withholding_exempt"] == true
     list << "Multiple jobs or spouse works" if data["w4_step2_multiple_jobs"] == true
@@ -102,6 +111,7 @@ class W4ReviewDetails
       needs_confirmation: original&.id != current&.id,
       changes: comparison(date),
       withholding_preview: withholding_preview(target),
+      lock_in_grid: lock_in_grid(date),
       late: review.late_application?(target.effective_on)
     )
   end

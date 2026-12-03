@@ -5,6 +5,7 @@ require "rails_helper"
 # Digital W-4 slice W4-1: election-only values and receipt evidence pass
 # through the change service without touching the employee cache.
 RSpec.describe EmployeeW4ElectionChangeService, "election-only attributes and evidence" do
+  include W4ReviewSpecHelpers
   let(:company) { create(:company) }
   let(:employee) { create(:employee, company: company, w4_effective_on: Date.new(2026, 1, 5)) }
   let(:actor) { create(:user, company: company, organization: company.organization) }
@@ -84,7 +85,8 @@ RSpec.describe EmployeeW4ElectionChangeService, "election-only attributes and ev
 
   %w[agency_lock_in agency_release system_exempt_lapse].each do |source|
     it "saves a #{source} row without the prior election's signed date or reference" do
-      election = change!(profile(w4_effective_on: "2026-04-01", filing_status: "married_separate"), source: source)
+      evidence = source.start_with?("agency_") ? agency_letter_evidence!(employee, source: source, effective_on: "2026-04-01", recorded_by: actor) : {}
+      election = change!(profile(w4_effective_on: "2026-04-01", filing_status: "married_separate").merge(evidence), source: source)
 
       expect(election).to have_attributes(source: source, w4_signed_on: nil, w4_source_reference: nil)
       expect(initial.w4_signed_on).to be_present

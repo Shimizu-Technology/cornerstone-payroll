@@ -8,6 +8,7 @@ import { Textarea } from '@/components/ui/textarea';
 import { useCompany } from '@/contexts/CompanyContext';
 import { formatDate, parseDay } from '@/lib/display-date';
 import { clientEmployeeLifecycleApi, lifecycleErrorCode, maskLifecycleNote, type LifecycleEditContext } from '@/services/clientEmployeeLifecycle';
+import { withholdingLettersApi } from '@/services/w4-withholding-letters';
 import type { Employee } from '@/types';
 import { EmployeeReadinessCard } from './EmployeeReadinessCard';
 
@@ -83,7 +84,8 @@ function StatusDialog({ employee, context, transition, onClose, onSaved }: {
   onSaved: (employee: Employee, result: { message: string; warnings?: string[] }) => void;
 }) {
   const terminating = transition === 'terminate';
-  const { refreshCompanies } = useCompany();
+  const { activeCompany, refreshCompanies } = useCompany();
+  const digitalW4 = activeCompany?.w4_digital_enabled === true;
   const [lastWorkedDraft, setLastWorkedDraft] = useState<string | null>(null);
   const [effectiveDate, setEffectiveDate] = useState<string | null>(null);
   const [reason, setReason] = useState('');
@@ -93,6 +95,15 @@ function StatusDialog({ employee, context, transition, onClose, onSaved }: {
   const [error, setError] = useState('');
   const minDate = terminating ? employee.hire_date || '' : nextDate(employee.termination_date);
   const date = effectiveDate ?? (terminating ? lastWorkedDraft ?? context.today : context.today);
+  const [lockedOn, setLockedOn] = useState('');
+  useEffect(() => {
+    if (terminating || !digitalW4 || !parseDay(date)) return;
+    const controller = new AbortController();
+    void withholdingLettersApi.rehireStatus(employee.company_id, employee.id, date, controller.signal, true)
+      .then(({ data }) => { if (!controller.signal.aborted) setLockedOn(data.locked ? date : ''); })
+      .catch(() => { if (!controller.signal.aborted) setLockedOn(''); });
+    return () => controller.abort();
+  }, [terminating, digitalW4, employee.company_id, employee.id, date]);
   const lastWorkedOn = lastWorkedDraft ?? date;
   const lastWorkedError = !parseDay(lastWorkedOn)
     ? 'Enter the last day worked.'
@@ -169,6 +180,7 @@ function StatusDialog({ employee, context, transition, onClose, onSaved }: {
           {paidAfterTermination && <Alert>Payroll was already finalized for a period ending after this date. Cornerstone will review the payment for a possible correction.</Alert>}
           {needsReapproval && <Alert>This date falls within an approved payroll. Cornerstone will reopen and recalculate it, then ask you to approve the updated payroll again.</Alert>}
           {needsUnapproval && <Alert>Cornerstone needs to reopen an approved payroll before you can save this termination date.</Alert>}
+          {!terminating && date && lockedOn === date && <Alert>Locked by tax agency. The withholding letter still applies on this rehire date.</Alert>}
           {!terminating && context.rehire_readiness && <EmployeeReadinessCard readiness={context.rehire_readiness} preview />}
           {error && <Alert tone="error">{error}</Alert>}
           <DialogFooter className="gap-2">

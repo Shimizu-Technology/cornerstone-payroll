@@ -114,6 +114,7 @@ class Employee < ApplicationRecord
   has_many :payroll_field_definitions, through: :employee_payroll_fields
   has_many :employee_ytd_totals, dependent: :destroy
   has_many :employee_loans, dependent: :destroy
+  has_many :employee_withholding_letters, dependent: :restrict_with_error
   has_many :employee_w4_elections, dependent: :restrict_with_error
   has_many :employee_w9_invites, dependent: :restrict_with_error
   has_many :employee_w9_submissions, dependent: :restrict_with_error
@@ -159,6 +160,7 @@ class Employee < ApplicationRecord
   # (EmployeeLinks::EmailChange). Inside the UPDATE, so the row is locked.
   after_update :apply_employee_app_email_change, if: :saved_change_to_email?
   after_create_commit -> { HrTaskSources.enqueue(self, "employee_created") }
+  after_create_commit -> { W4HrTasks.enqueue(self, "employee_created") }
   after_create :record_initial_compensation_history, unless: :skip_initial_compensation_history
   before_validation :normalize_w4_source_reference
   before_validation :normalize_intake_blank_details
@@ -735,8 +737,23 @@ class Employee < ApplicationRecord
     employee_work_profiles.effective_on(date).first
   end
 
-  def w4_election_on(date)
+  def w4_election_on(date, excluding_letter_id: nil)
     date = date.to_date
+    timeline = W4WithholdingLetterTimeline.new(self)
+    letter = timeline.governing_on(date, excluding_letter_id: excluding_letter_id)
+    current = raw_w4_election_on(date)
+    return current unless letter || current&.employee_withholding_letter_id
+
+    elections = if association(:employee_w4_elections).loaded?
+      employee_w4_elections.select { |row| row.effective_on <= date && (!row.w4_signed_on || row.w4_signed_on <= date) }
+        .sort_by { |row| [ row.effective_on, row.created_at, row.id ] }.reverse
+    else
+      employee_w4_elections.effective_on(date).where("w4_signed_on IS NULL OR w4_signed_on <= ?", date).to_a
+    end
+    timeline.election_on(date, elections, letter)
+  end
+
+  def raw_w4_election_on(date)
     if association(:employee_w4_elections).loaded?
       employee_w4_elections
         .select { |election| election.effective_on <= date && (election.w4_signed_on.nil? || election.w4_signed_on <= date) }
@@ -745,6 +762,8 @@ class Employee < ApplicationRecord
       employee_w4_elections.effective_on(date).where("w4_signed_on IS NULL OR w4_signed_on <= ?", date).first
     end
   end
+
+  private :raw_w4_election_on
 
   def hourly?
     employment_type == "hourly"

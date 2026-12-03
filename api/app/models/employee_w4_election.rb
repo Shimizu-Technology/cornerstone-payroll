@@ -21,7 +21,7 @@ class EmployeeW4Election < ApplicationRecord
   ELECTION_ONLY_ATTRIBUTES = %i[withholding_exempt exempt_tax_year nonresident_alien].freeze
   ENGINE_FLAGS = %w[withholding_exempt nonresident_alien].freeze
   # Receipt evidence. Never compared, cached, or used by the engine.
-  EVIDENCE_ATTRIBUTES = %i[received_on receipt_method employee_change_request_id employee_w4_signature_id].freeze
+  EVIDENCE_ATTRIBUTES = %i[received_on receipt_method employee_change_request_id employee_w4_signature_id employee_withholding_letter_id].freeze
   RECEIPT_METHODS = %w[employee_esign paper agency_letter system].freeze
   SOURCES = %w[
     default_withholding staff client_approved client_direct employee_creation legacy_profile quickbooks_history
@@ -30,7 +30,8 @@ class EmployeeW4Election < ApplicationRecord
   SIGNED_FORM_SOURCES = %w[staff client_approved client_direct employee_creation employee_esigned paper].freeze
   RECEIPT_REQUIRED_SOURCES = %w[employee_esigned paper].freeze
   # Agency letters and the exempt lapse carry no employee signature.
-  UNSIGNED_SOURCES = %w[agency_lock_in agency_release system_exempt_lapse].freeze
+  AGENCY_SOURCES = %w[agency_lock_in agency_release].freeze
+  UNSIGNED_SOURCES = [ *AGENCY_SOURCES, "system_exempt_lapse" ].freeze
   NONRESIDENT_ALIEN_FILING_STATUSES = %w[single married_separate].freeze
 
   EFFECTIVE_BEFORE_SIGNATURE_MESSAGE = "Set the effective date on or after the date the W-4 was signed.".freeze
@@ -47,12 +48,15 @@ class EmployeeW4Election < ApplicationRecord
   belongs_to :created_by, class_name: "User", optional: true
   belongs_to :employee_change_request, optional: true
   belongs_to :employee_w4_signature, optional: true
+  belongs_to :employee_withholding_letter, optional: true
+  validates :employee_withholding_letter, presence: true, if: -> { source.in?(AGENCY_SOURCES) }
   # The election a paper correction replaces. Same worker, enforced by a composite foreign key.
   belongs_to :corrects_election, class_name: "EmployeeW4Election", optional: true
   has_many :signed_form_uploads, class_name: "EmployeeSignedFormUpload", dependent: :restrict_with_error
 
   validates :employee_w4_signature, presence: true, if: -> { source == "employee_esigned" }
   validate :w4_evidence_matches_employee
+  validate :agency_evidence_matches_election
 
   validates :effective_on, presence: true
   validates :filing_status, inclusion: { in: %w[single married married_separate head_of_household] }
@@ -91,10 +95,10 @@ class EmployeeW4Election < ApplicationRecord
   def setup_copy_attributes
     # Links to other rows point at the source company's records; a copy can't keep them.
     copy = attributes.except("id", "created_at", "updated_at", "employee_change_request_id", "employee_w4_signature_id",
-      "corrects_election_id")
+      "corrects_election_id", "employee_withholding_letter_id")
     # An e-signed source requires the original worker's signature. Keep the
     # imported election values and dates without attributing a signature to the copy.
-    copy["source"] = "staff" if source == "employee_esigned"
+    copy["source"] = "staff" if source == "employee_esigned" || source.in?(AGENCY_SOURCES)
     copy
   end
 
@@ -106,6 +110,14 @@ class EmployeeW4Election < ApplicationRecord
   # so every election that claims neither keeps its existing digests.
   def engine_flags
     ENGINE_FLAGS.select { |flag| public_send(flag) == true }.index_with(true)
+  end
+
+  def derived_letter_provenance
+    if new_record? && employee_withholding_letter_id
+      { "withholding_letter_id" => employee_withholding_letter_id }
+    else
+      {}
+    end
   end
 
   def linked_signed_form_uploads
@@ -122,8 +134,19 @@ class EmployeeW4Election < ApplicationRecord
 
   private
 
+  def agency_evidence_matches_election
+    letter = employee_withholding_letter
+    return unless letter
+
+    matching_source = letter.release? ? "agency_release" : "agency_lock_in"
+    return if source == matching_source && letter.outcome == "election_appended" && receipt_method == "agency_letter" &&
+      received_on == letter.received_on && effective_on == letter.effective_on
+
+    errors.add(:employee_withholding_letter, "must match the agency election")
+  end
+
   def w4_evidence_matches_employee
-    [ employee_change_request, employee_w4_signature ].compact.each do |record|
+    [ employee_change_request, employee_w4_signature, employee_withholding_letter ].compact.each do |record|
       if record.employee_id != employee_id || record.company_id != company_id
         errors.add(:base, "W-4 evidence must belong to the employee")
       end

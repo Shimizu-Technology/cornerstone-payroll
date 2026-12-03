@@ -34,3 +34,13 @@ export function formatW4FilingStatus(status: FilingStatus, exempt?: boolean): st
   const label = filingStatusLabels[status] || status;
   return label.charAt(0) + label.slice(1).toLowerCase();
 }
+
+const LOCKED_BY_AGENCY = 'Locked by tax agency';
+
+// The server flags lock-in on the default payroll; once a reviewer picks
+// another payroll, the badge follows that payroll's lock-in grid instead.
+export function w4ReviewFlags(flags: string[], locked?: boolean): string[] {
+  if (locked === undefined) return flags;
+  const others = flags.filter((flag) => flag !== LOCKED_BY_AGENCY);
+  return locked ? [LOCKED_BY_AGENCY, ...others] : others;
+}

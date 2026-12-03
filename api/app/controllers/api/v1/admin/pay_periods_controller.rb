@@ -404,7 +404,7 @@ module Api
           eligible_scope = Employee.where(id: employee_ids, company_id: current_company_id)
             .eligible_for_payroll_run(@pay_period, explicitly_selected: params[:employee_ids].present?)
           employees_by_id = eligible_scope
-                                     .includes(:company, :employee_deductions, :deduction_types, :employee_loans, :employee_w4_elections, :employee_wage_rates, :employee_ytd_totals, employee_payroll_fields: :payroll_field_definition)
+                                     .includes(:company, :employee_deductions, :deduction_types, :employee_loans, :employee_w4_elections, :employee_withholding_letters, :employee_wage_rates, :employee_ytd_totals, employee_payroll_fields: :payroll_field_definition)
                                      .preload(:employee_compensation_changes, :employee_wage_rate_versions)
                                      .index_by(&:id)
 
@@ -1489,6 +1489,8 @@ module Api
           w4_notices = if include_items && !pay_period.committed?
             W4PendingReview.for_run(pay_period).map { |entry| entry.due_on <= pay_period.pay_date ? entry.overdue_message : entry.notice }
           end
+
+          w4_notices += W4HrTasks.payroll_notices(pay_period) if w4_notices
 
           json = {
             id: pay_period.id,

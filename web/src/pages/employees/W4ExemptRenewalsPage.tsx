@@ -15,6 +15,7 @@ import { employeeEditPath, employeePath, employeesPath } from '@/lib/routes';
 import { ApiError } from '@/services/api';
 import {
   w4ExemptRenewalsApi,
+  type ClientW4ExemptRenewal,
   type W4ExemptRenewalListResponse,
   type W4ExemptRenewalRow,
   type W4ExemptRenewalRowStatus,
@@ -365,5 +366,41 @@ function MetricCard({
       <p className="text-xs font-semibold uppercase tracking-wide opacity-80">{label}</p>
       <p className="mt-1 font-display text-2xl font-extrabold tabular-nums">{value}</p>
     </div>
+  );
+}
+
+export function ClientW4ExemptRenewalsPage(): ReactElement {
+  const { user } = useAuth();
+  const { activeCompanyId } = useCompany();
+  const companyId = activeCompanyId ?? user?.company_id ?? DEV_COMPANY_ID;
+  const [state, setState] = useState<{ rows?: ClientW4ExemptRenewal[]; error?: string }>({});
+  const [attempt, setAttempt] = useState(0);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    void w4ExemptRenewalsApi.clientList(companyId, controller.signal)
+      .then(({ data }) => { if (!controller.signal.aborted) setState({ rows: data.employees }); })
+      .catch(() => { if (!controller.signal.aborted) setState({ error: 'The renewal list could not be loaded.' }); });
+    return () => controller.abort();
+  }, [companyId, attempt]);
+
+  return (
+    <>
+      <Header title="Exempt W-4 Renewals" actions={<Link className="text-sm underline" to={employeesPath(companyId)}>Back to Employees</Link>} />
+      <div className="space-y-3 p-4 sm:p-6 lg:p-8">
+        {state.error && <Alert tone="error">{state.error} <Button type="button" variant="outline" onClick={() => { setState({}); setAttempt(n => n + 1); }}>Retry</Button></Alert>}
+        {!state.rows && !state.error && <p role="status">Loading renewal list…</p>}
+        {state.rows?.length === 0 && <p>No employees are listed for renewal.</p>}
+        {state.rows?.map(row => (
+          <article key={`${row.employee_id}-${row.renewal_due_on}`} className="flex flex-wrap items-center justify-between gap-3 rounded-xl border p-4 text-sm">
+            <div>
+              <Link className="font-semibold underline" to={employeePath(companyId, row.employee_id)}>{row.employee_name}</Link>
+              <p>Renewal due {formatDate(row.renewal_due_on)}</p>
+            </div>
+            <Badge variant={STATUS_META[row.renewal_status].variant}>{row.renewal_status === 'lapsed' ? 'Lapsed' : STATUS_META[row.renewal_status].label}</Badge>
+          </article>
+        ))}
+      </div>
+    </>
   );
 }

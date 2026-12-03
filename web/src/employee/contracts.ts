@@ -89,6 +89,7 @@ export interface EmployeeContextInfo {
   formerAccessUntil: string | null;
   /** Shown only when the API knows it from a real upcoming pay period or a confirmed schedule (§8a). */
   nextPayday: string | null;
+  w4Task?: { state: 'open' | 'submitted'; dueOn: string | null };
   /** Per-company W-2 setting (§8a). Null when the company hasn't set it. */
   w2Delivery: W2Delivery | null;
   /** True only for a demo company (D-3). */
@@ -100,11 +101,14 @@ export interface EmployeeContextInfo {
 export function parseContext(data: unknown): EmployeeContextInfo {
   const body = record(data) ?? {};
   const features = record(body.features) ?? {};
+  const w4Task = record(body.w4_task);
+  const w4State = oneOf(w4Task?.state, ['open', 'submitted'] as const);
   return {
     firstName: text(body.first_name),
     status: body.status === 'former' ? 'former' : 'active',
     formerAccessUntil: accessDay(body.former_access_until),
     nextPayday: isoDate(body.next_payday),
+    ...(w4State ? { w4Task: { state: w4State, dueOn: isoDate(w4Task?.due_on) } } : {}),
     w2Delivery: oneOf(body.w2_delivery, ['mailed', 'handed_out'] as const),
     demo: bool(body.demo),
     features: {

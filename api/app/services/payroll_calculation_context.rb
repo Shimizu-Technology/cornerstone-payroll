@@ -165,7 +165,7 @@ class PayrollCalculationContext
           "effective_on" => election.effective_on&.iso8601,
           "w4_signed_on" => election.w4_signed_on&.iso8601,
           "profile" => resolved_w4_profile
-        }.merge(election.engine_flags)
+        }.merge(election.engine_flags, election.derived_letter_provenance)
       else
         {
           "election_id" => nil,

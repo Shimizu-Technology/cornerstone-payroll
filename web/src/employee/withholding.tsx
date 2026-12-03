@@ -119,6 +119,7 @@ function W4HistoryCards(): ReactElement {
   return <>
     <Card title="Current withholding">
       <div className="space-y-3">
+        {summary.locked_by_tax_agency && <p className="font-semibold">Locked by tax agency</p>}
         {election ? <>
           <p>In effect since {longDate(election.effective_on)}.</p>
           {election.default_withholding && <p>Your employer is using default withholding.</p>}

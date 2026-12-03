@@ -241,7 +241,12 @@ export const w4PaperEntryApi = {
     ),
 };
 
+export type ClientW4ExemptRenewal = Pick<W4ExemptRenewalRow, 'employee_id' | 'employee_name' | 'renewal_due_on' | 'renewal_status'>;
+
 export const w4ExemptRenewalsApi = {
+  clientList: (companyId: number, signal: AbortSignal) =>
+    api.get<{ data: { employees: ClientW4ExemptRenewal[] } }>('/client/w4_exempt_renewals', undefined, { companyId, signal }),
+
   list: ({
     companyId,
     taxYear,

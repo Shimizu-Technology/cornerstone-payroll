@@ -17,6 +17,7 @@ module Api
             open_features[:withholding] = true
             open_features[:w4_drafts] = true if W4EmployeeSigning.signing_open?(@employee_link)
           end
+          task = W4HrTasks.current(@employee_link.employee) if open_features[:w4_drafts] && Current.view_as_grant.nil?
           render json: {
             first_name: employee_access_context.employee.first_name.to_s.squish.presence,
             status: employee_access_context.status,
@@ -25,7 +26,8 @@ module Api
             # How paper W-2s reach employees: "mailed", "handed_out", or nil when not set (M4-5).
             w2_delivery: employee_access_context.company.w2_delivery,
             demo: employee_access_context.company.demo?,
-            features: open_features
+            features: open_features,
+            **(task ? { w4_task: W4HrTasks.portal_status(task) } : {})
           }
         end
 

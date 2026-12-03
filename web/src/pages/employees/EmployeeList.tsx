@@ -356,7 +356,7 @@ export function EmployeeList() {
                 W-9s to review
               </Button>
             )}
-            {!isClient && hasCapability?.('payroll_operations') && activeCompany?.w4_digital_enabled === true && (
+            {(isClient ? !isClientViewer : hasCapability?.('payroll_operations')) && activeCompany?.w4_digital_enabled === true && (
               <Button variant="outline" onClick={() => navigate(w4ExemptRenewalsPath(companyId))}>
                 <FileCheck2 className="w-4 h-4 mr-2" />
                 Exempt W-4 Renewals

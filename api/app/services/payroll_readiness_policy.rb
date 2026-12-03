@@ -69,6 +69,7 @@ class PayrollReadinessPolicy
           :employee_wage_rates,
           :employee_wage_rate_versions,
           :employee_w4_elections,
+          :employee_withholding_letters,
           :employee_status_events,
           :employee_readiness_overrides
         )
@@ -191,6 +192,7 @@ class PayrollReadinessPolicy
           :employee_wage_rates,
           :employee_wage_rate_versions,
           :employee_w4_elections,
+          :employee_withholding_letters,
           { employee_deductions: :deduction_type },
           { employee_payroll_fields: :payroll_field_definition },
           :employee_retirement_elections,
