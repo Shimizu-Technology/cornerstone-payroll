@@ -4,7 +4,6 @@ import userEvent from '@testing-library/user-event';
 import { afterEach, expect, it, vi } from 'vitest';
 import { PortalImportAction } from './PortalImportAction';
 import type { PeriodDetail } from '@/services/payrollSubmissions';
-import { ApiError } from '@/services/api';
 const mocks = vi.hoisted(() => ({ preview: vi.fn(), resolve: vi.fn() }));
 vi.mock('@/services/api', async original => ({ ...await original<typeof import('@/services/api')>(), payPeriodsApi: { previewPortalSubmission: mocks.preview, resolvePortalSource: mocks.resolve } }));
 vi.mock('@/hooks/useSelectedCompanyCapability', () => ({ useSelectedCompanyCapability: () => false, useOptionalSelectedCompanyCapability: () => false, useOptionalWorkerStatusAccess: () => ({ canReactivate: false, canRehire: false }) }));
@@ -31,18 +30,76 @@ it('requires an explicit reason to select a superseded revision', async () => {
   await waitFor(() => expect(mocks.preview).toHaveBeenCalledWith(9, 10, expect.objectContaining({ superseded_reason: 'Client confirmed revision 2 has wrong dates' })));
 });
 
-it('preserves the existing replacement confirmation/reason contract without file transfer', async () => {
-  mocks.preview.mockRejectedValueOnce(new ApiError('Confirm replacement', 422, { replacement_required: true, current_package: { package_id: 'retained-package', package_revision: 3 } } as never))
+it('offers corrected files on the first click without showing an error', async () => {
+  mocks.preview.mockResolvedValueOnce({ replacement_required: true, current_package: { package_id: 'retained-package', package_revision: 3 } })
     .mockResolvedValueOnce({ import_id: 31, portal_source: { selection_id: 2, revision: 2 } });
   render(<PortalImportAction period={period} companyId={7} onApplied={vi.fn()} />);
   fireEvent.click(screen.getByRole('button', { name: 'Review these submitted files' }));
-  expect(await screen.findByRole('alert')).toBeTruthy();
-  expect(screen.getByText(/already in import review \(import version 3\)/)).toBeTruthy();
+  expect(await screen.findByText(/already in import review \(import version 3\)/)).toBeTruthy();
+  expect(screen.queryByRole('alert')).toBeNull();
+  expect(mocks.preview).toHaveBeenCalledWith(9, 20, expect.objectContaining({ offer_replacement: true }));
   fireEvent.click(screen.getByLabelText('Use corrected files'));
   fireEvent.change(screen.getByLabelText('What changed?'), { target: { value: 'Corrected hours' } });
   fireEvent.click(screen.getByRole('button', { name: 'Use corrected files' }));
   expect(await screen.findByRole('dialog')).toBeTruthy();
   expect(mocks.preview).toHaveBeenLastCalledWith(9, 20, expect.objectContaining({ supersedes_package_id: 'retained-package', supersession_reason: 'Corrected hours' }));
+});
+
+it('also offers corrected files while the previous API version is still serving requests', async () => {
+  mocks.preview.mockRejectedValueOnce(Object.assign(new Error('Confirm replacement'), {
+    details: { replacement_required: true, current_package: { package_id: 'retained-package', package_revision: 3 } },
+  }));
+  render(<PortalImportAction period={period} companyId={7} onApplied={vi.fn()} />);
+
+  fireEvent.click(screen.getByRole('button', { name: 'Review these submitted files' }));
+  expect(await screen.findByLabelText('Use corrected files')).toBeTruthy();
+  expect(screen.queryByRole('alert')).toBeNull();
+});
+
+it('explains a stale confirmation and offers the now-current import version', async () => {
+  mocks.preview
+    .mockResolvedValueOnce({ replacement_required: true, current_package: { package_id: 'package-1', package_revision: 1 } })
+    .mockRejectedValueOnce(Object.assign(new Error('Revision 2 is now the current source.'), {
+      details: { replacement_required: true, current_package: { package_id: 'package-2', package_revision: 2 } },
+    }))
+    .mockResolvedValueOnce({ import_id: 31, portal_source: { selection_id: 2, revision: 2 } });
+  render(<PortalImportAction period={period} companyId={7} onApplied={vi.fn()} />);
+
+  fireEvent.click(screen.getByRole('button', { name: 'Review these submitted files' }));
+  fireEvent.click(await screen.findByLabelText('Use corrected files'));
+  fireEvent.change(screen.getByLabelText('What changed?'), { target: { value: 'Corrected hours' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Use corrected files' }));
+
+  expect((await screen.findByRole('alert')).textContent).toContain('Revision 2 is now the current source');
+  expect(screen.getByText(/already in import review \(import version 2\)/)).toBeTruthy();
+  expect(screen.queryByLabelText('What changed?')).toBeNull();
+  fireEvent.click(screen.getByLabelText('Use corrected files'));
+  fireEvent.change(screen.getByLabelText('What changed?'), { target: { value: 'Reviewed against version 2' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Use corrected files' }));
+
+  expect(await screen.findByRole('dialog')).toBeTruthy();
+  expect(mocks.preview).toHaveBeenLastCalledWith(9, 20, expect.objectContaining({ supersedes_package_id: 'package-2' }));
+});
+
+it('opens a new import when the latest revision returns to previously reviewed files', async () => {
+  const withReturn = { ...period, submissions: [
+    { id: 40, revision: 3, current: true }, ...period.submissions.map(revision => ({ ...revision, current: false })),
+  ] } as PeriodDetail;
+  mocks.preview
+    .mockResolvedValueOnce({ replacement_required: true, current_package: { package_id: 'revision-2-package', package_revision: 2 } })
+    .mockResolvedValueOnce({ import_id: 41, portal_source: { selection_id: 3, revision: 3 } });
+  render(<PortalImportAction period={withReturn} companyId={7} onApplied={vi.fn()} />);
+
+  fireEvent.click(screen.getByRole('button', { name: 'Review these submitted files' }));
+  fireEvent.click(await screen.findByLabelText('Use corrected files'));
+  fireEvent.change(screen.getByLabelText('What changed?'), { target: { value: 'Client confirmed the original hours' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Use corrected files' }));
+
+  expect((await screen.findByRole('dialog')).textContent).toBe('Review portal revision 3');
+  expect(mocks.preview).toHaveBeenLastCalledWith(9, 40, expect.objectContaining({
+    supersedes_package_id: 'revision-2-package',
+    supersession_reason: 'Client confirmed the original hours',
+  }));
 });
 
 it('records a reason against the current revision when staff disposition a wrong-period source', async () => {

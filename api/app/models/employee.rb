@@ -200,6 +200,7 @@ class Employee < ApplicationRecord
   validates :salary_type, inclusion: { in: SALARY_TYPES }, if: :salary?
   validates :contractor_type, inclusion: { in: CONTRACTOR_TYPES }, if: :contractor?
   validates :contractor_pay_type, inclusion: { in: CONTRACTOR_PAY_TYPES }, if: :contractor?
+  validate :address_excludes_taxpayer_ids
   validate :required_filing_fields, if: :filing_data_validation_required?
   validate :filing_ssn_format, if: -> { filing_data_validation_required? && filing_ssn_required? }
   validate :business_ein_format, if: -> { filing_data_validation_required? && business_contractor? }
@@ -989,6 +990,20 @@ class Employee < ApplicationRecord
   end
 
   private
+
+  def address_excludes_taxpayer_ids
+    original = intake_original_employee if intake_original_employee&.persisted?
+    EmployeeContactValidator::ADDRESS_FIELDS.each do |field|
+      changed = if original
+        self[field] != original.attribute_in_database(field)
+      else
+        new_record? || will_save_change_to_attribute?(field)
+      end
+      next unless changed
+
+      errors.add(field, EmployeeContactValidator::ADDRESS_TIN_ERROR) if W9Digital.full_tin?(self[field])
+    end
+  end
 
   def apply_employee_app_email_change
     EmployeeLinks::EmailChange.call(employee: self, from: email_before_last_save, to: email)
