@@ -147,7 +147,8 @@ class EmployeeCompensationChangeService
       payrolls = periods.map do |period|
         option = PayrollCompensationImpact.payroll_option(employee, period, earliest: earliest)
         item = saved_items[period.id]
-        option.merge(saved_rate: item&.pay_rate, recalculation_required: item && PayrollCompensationImpact.recalculation_required?(item))
+        option.merge(saved_rate: item&.pay_rate, saved_rate_unit: (PayrollCompensationImpact.saved_rate_unit(item) if item&.pay_rate),
+          recalculation_required: item && PayrollCompensationImpact.recalculation_required?(item))
       end
       next_payroll = payrolls.find { |period| period[:effective_on] <= period[:end_date] }
       unless next_payroll
@@ -161,6 +162,7 @@ class EmployeeCompensationChangeService
         locked_through: locked,
         earliest_allowed: earliest,
         current_rate: employee.default_payroll_rate_on(today),
+        current_rate_unit: PayrollCompensationImpact.compensation_rate_unit(employee.payroll_compensation_on(today)),
         open_payrolls: payrolls,
         next_payroll: next_payroll
       }

@@ -1,12 +1,14 @@
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import {
+  formatPayRate,
   payChangeMissedPayrolls,
   payrollAcknowledgement,
   payrollAcknowledged,
   payChangeTouchesLockedPayroll,
   payrollDateRange,
   resolvePayChangeEffectiveOn,
+  savedPayrollRate,
   shortPayDate,
   type PayChangeEffectiveDateValue,
   type PayChangeTiming,
@@ -29,8 +31,10 @@ export function PayChangeEffectiveDate({ dates, canCorrect, value, onChange, err
   const update = (patch: Partial<PayChangeEffectiveDateValue>) => onChange({ ...value, ...patch });
   const next = dates.next_payroll;
   const todayMisses = payChangeMissedPayrolls(dates, dates.today);
-  const existingRate = (payroll: PayChangePayroll) => primaryRateChanged && payroll.rate != null
-    ? formatCurrency(Number(payroll.saved_rate ?? payroll.rate)) : 'its existing rates';
+  const existingRate = (payroll: PayChangePayroll) => {
+    const saved = primaryRateChanged ? savedPayrollRate(payroll) : undefined;
+    return saved ? formatPayRate(saved.value, saved.unit) : 'its existing rates';
+  };
   const missedSummary = (payrolls: PayChangePayroll[]) => payrolls.length === 1
     ? `the ${payrollDateRange(payrolls[0])} payroll will still use ${existingRate(payrolls[0])}`
     : `${payrolls.length} open payrolls will still use their existing rates`;

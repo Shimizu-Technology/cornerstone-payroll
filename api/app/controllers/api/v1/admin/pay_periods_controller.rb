@@ -1218,11 +1218,7 @@ module Api
         end
 
         def with_financial_pay_period_lock
-          ApplicationRecord.transaction do
-            Company.lock.find(@pay_period.company_id)
-            @pay_period.lock!
-            yield
-          end
+          @pay_period.with_financial_lock { yield }
         end
 
         def lifecycle_service

@@ -20,7 +20,7 @@ import { canWriteClientEmployeeProfile } from '@/lib/company-write-access';
 import { employeePaymentDelivery, paymentMethodMissing } from '@/lib/employee-payment-delivery';
 import { withDocumentReadiness } from '@/lib/employee-profile';
 import { employeeStatusConfig, employmentTypeLabels, formatCurrency, payFrequencyLabels } from '@/lib/utils';
-import { differingOpenPayroll, openPayrollRateText, payrollDateRange, payRateUnit } from '@/lib/pay-change';
+import { differingOpenPayroll, openPayrollRateText, payrollDateRange } from '@/lib/pay-change';
 import { currentAppPath, employeeDocumentsPath, employeeEditPath, employeePath, employeesPath, safeInternalReturnPath } from '@/lib/routes';
 import { parsePositiveRouteId } from '@/lib/route-params';
 import { clientEmployeesApi, type EmployeeDocumentReadinessResponse } from '@/services/api';
@@ -186,7 +186,7 @@ export function ClientEmployeeOverview() {
                 <Detail label="Department" value={employee.department?.name || 'Not assigned'} />
                 <Detail label="Pay frequency" value={payFrequencyLabels[employee.pay_frequency] || employee.pay_frequency} />
                 <Detail label="Current rate" value={payRate} />
-                {openPayroll && <Detail label="Open payroll rate" value={`${openPayrollRateText(openPayroll, payRateUnit(employee))} · ${payrollDateRange(openPayroll)} payroll`} />}
+                {openPayroll && <Detail label="Open payroll rate" value={`${openPayrollRateText(openPayroll)} · ${payrollDateRange(openPayroll)} payroll`} />}
               </CardContent>
             </Card>
             {activeCompany?.w9_digital_enabled === true && employee.employment_type === 'contractor' && (

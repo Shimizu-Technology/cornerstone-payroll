@@ -370,7 +370,7 @@ module Api
         end
 
         def with_financial_pay_period_lock
-          @pay_period.with_lock(requires_new: true) do
+          @pay_period.with_financial_lock(requires_new: true) do
             yield
             # Actions render calculation errors locally. Roll back the input
             # save too, so failed recalculation cannot leave old totals behind.
@@ -379,7 +379,7 @@ module Api
           if @history_calculation_failed
             # Input changes roll back above, but the prior calculation must no
             # longer be approvable after a strict history hold was discovered.
-            @pay_period.reload.with_lock do
+            @pay_period.reload.with_financial_lock do
               invalidate_prior_calculation!("Benefit or retirement history needs administrator or accountant review before calculation.")
             end
           end

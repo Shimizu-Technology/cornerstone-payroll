@@ -497,7 +497,7 @@ function EmployeeOverview({
     <>
       <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
         <Metric icon={BadgeDollarSign} label="Current rate" value={variableSalary ? 'Set each pay period' : formatCurrency(Number(dates?.current_rate ?? employee.pay_rate) || 0)} detail={variableSalary ? 'Variable salary' : employee.employment_type === 'hourly' || (employee.employment_type === 'contractor' && employee.contractor_pay_type === 'hourly') ? 'per hour' : employee.salary_type === 'per_period' || employee.employment_type === 'contractor' ? 'per pay period' : 'annual salary'} />
-        {openPayroll && <Metric icon={BadgeDollarSign} label="Open payroll rate" value={openPayrollRateText(openPayroll, payRateUnit(employee))} detail={`${payrollDateRange(openPayroll)} payroll`} />}
+        {openPayroll && <Metric icon={BadgeDollarSign} label="Open payroll rate" value={openPayrollRateText(openPayroll)} detail={`${payrollDateRange(openPayroll)} payroll`} />}
         <Metric icon={Banknote} label="Recent gross" value={latestPay ? formatCurrency(latestPay.gross_pay) : 'No payroll yet'} detail={latestPay ? `Pay date ${formatDate(latestPay.pay_date)}` : 'No committed payroll records'} />
         <Metric icon={ReceiptText} label="Recorded gross" value={formatCurrency(numericValue(summary, 'gross_pay'))} detail={`${numericValue(summary, 'payroll_count')} payroll record${numericValue(summary, 'payroll_count') === 1 ? '' : 's'}`} />
         <Metric icon={CalendarDays} label="Recorded net" value={formatCurrency(numericValue(summary, 'net_pay'))} detail="Across imported and Cornerstone payroll" />
@@ -992,4 +992,4 @@ interface ContextRowProps {
 function ContextRow({ label, value }: ContextRowProps): ReactElement {
   return <div><p className="text-xs font-bold uppercase tracking-[0.12em] text-neutral-400">{label}</p><p className="mt-2 text-sm font-semibold capitalize text-neutral-800">{value}</p></div>;
 }
-import { differingOpenPayroll, openPayrollRateText, payrollDateRange, payRateUnit } from '@/lib/pay-change';
+import { differingOpenPayroll, openPayrollRateText, payrollDateRange } from '@/lib/pay-change';

@@ -40,16 +40,12 @@ export function payChangeMissedPayrolls(dates: PayChangeEffectiveDates, effectiv
 
 export function differingOpenPayroll(dates?: PayChangeEffectiveDates) {
   if (dates?.current_rate == null) return;
-  return dates.open_payrolls?.find((payroll) =>
-    payroll.recalculation_required || (payroll.rate != null && Number(payroll.saved_rate ?? payroll.rate) !== Number(dates.current_rate))
-  );
-}
-
-export function payRateUnit({ employment_type, contractor_pay_type, salary_type }: {
-  employment_type: string; contractor_pay_type?: string | null; salary_type?: string | null;
-}): string {
-  if (employment_type === 'hourly' || (employment_type === 'contractor' && contractor_pay_type === 'hourly')) return 'per hour';
-  return salary_type === 'annual' && employment_type !== 'contractor' ? 'annual salary' : 'per pay period';
+  return dates.open_payrolls?.find((payroll) => {
+    if (payroll.recalculation_required) return true;
+    const saved = savedPayrollRate(payroll);
+    return saved && (Number(saved.value) !== Number(dates.current_rate) ||
+      (saved.unit != null && dates.current_rate_unit != null && saved.unit !== dates.current_rate_unit));
+  });
 }
 
 export const payrollAcknowledgement = (payroll: PayChangePayroll) => payroll.acknowledgement_key ?? payroll.id;
@@ -59,19 +55,30 @@ export function payrollAcknowledged(payroll: PayChangePayroll, value: PayChangeE
   return key === null || value.acknowledgedPayrollIds.includes(key);
 }
 
-export function openPayrollRateText(payroll: PayChangePayroll, unit: string): string {
-  const rate = (value: string | number | null | undefined) => `${formatCurrency(Number(value))} ${unit}`;
-  const saved = rate(payroll.saved_rate ?? payroll.rate);
-  if (payroll.recalculation_required) {
-    const updated = payroll.rate != null && Number(payroll.rate) !== Number(payroll.saved_rate);
-    return `Saved ${saved} — recalculate${updated ? ` for ${rate(payroll.rate)}` : ''}`;
-  }
-  return `This payroll uses ${saved}`;
+export function formatPayRate(value: string | number, unit?: string | null): string {
+  return [formatCurrency(Number(value)), unit].filter(Boolean).join(' ');
 }
 
-export function nextPayrollRateText(change: PayrollRateChange, unit?: string): string {
-  const description = Number(change.rate) > Number(change.old_rate) ? 'A raise to' : 'A new rate of';
-  return `${description} ${formatCurrency(Number(change.rate))}${unit ? ` ${unit}` : ''}${change.label ? ` for ${change.label}` : ''} starts ${shortPayDate(change.effective_on)}`;
+export function savedPayrollRate(payroll: PayChangePayroll) {
+  if (payroll.saved_rate != null) return { value: payroll.saved_rate, unit: payroll.saved_rate_unit };
+  if (!payroll.recalculation_required && payroll.rate != null) return { value: payroll.rate, unit: payroll.rate_unit };
+}
+
+export function openPayrollRateText(payroll: PayChangePayroll): string {
+  const saved = savedPayrollRate(payroll);
+  if (payroll.recalculation_required) {
+    const savedText = saved ? `Saved ${formatPayRate(saved.value, saved.unit)} — recalculate` : 'Recalculate this payroll';
+    const updated = payroll.rate != null &&
+      (!saved || Number(payroll.rate) !== Number(saved.value) || payroll.rate_unit !== saved.unit)
+      ? ` for ${formatPayRate(payroll.rate, payroll.rate_unit)}` : '';
+    return savedText + updated;
+  }
+  return saved ? `This payroll uses ${formatPayRate(saved.value, saved.unit)}` : 'Rate unavailable';
+}
+
+export function nextPayrollRateText(change: PayrollRateChange): string {
+  const isRaise = change.rate_unit === change.old_rate_unit && Number(change.rate) > Number(change.old_rate);
+  return `${isRaise ? 'A raise to' : 'A new rate of'} ${formatPayRate(change.rate, change.rate_unit)}${change.label ? ` for ${change.label}` : ''} starts ${shortPayDate(change.effective_on)}`;
 }
 
 export function resolvePayChangeEffectiveOn(value: PayChangeEffectiveDateValue, dates: PayChangeEffectiveDates): string | null {

@@ -105,7 +105,7 @@ module Api
         private
 
         def with_financial_pay_period_lock
-          @pay_period.with_lock { yield }
+          @pay_period.with_financial_lock { yield }
         end
 
         def set_pay_period
