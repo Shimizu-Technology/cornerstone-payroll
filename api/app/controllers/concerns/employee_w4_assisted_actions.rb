@@ -131,7 +131,17 @@ module EmployeeW4AssistedActions
   end
 
   def require_facilitator_step_up!
-    require_direct_recent_verification!(impersonation_error: "Exit Sign in as before starting assisted W-4 signing.")
+    if W4AssistedSigning.facilitator_second_factor_required?(current_company)
+      if impersonated_session?
+        render json: { error: "Exit Sign in as before starting assisted W-4 signing." }, status: :forbidden
+      elsif !MfaPolicy.second_factor_enrolled?(@clerk_token_payload)
+        render_enrollment_required
+      elsif !MfaPolicy.recently_verified_second_factor?(@clerk_token_payload)
+        render_reverification_required(level: "second_factor")
+      end
+    else
+      require_direct_recent_verification!(impersonation_error: "Exit Sign in as before starting assisted W-4 signing.")
+    end
     performed?
   end
 end

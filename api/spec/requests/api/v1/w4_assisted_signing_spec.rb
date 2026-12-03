@@ -176,6 +176,26 @@ RSpec.describe "Assisted in-person W-4 signing (W4-4b)", type: :request do
       expect(result.checks.pluck("key")).to contain_exactly("w4_digital", "drt_answer", "counsel_assisted_text", "lock_in_guard", "assisted_proxy")
     end
 
+    it "requires a fresh facilitator second factor for real assisted signing even when global MFA is off" do
+      real_admin = create(:user, role: :org_admin, organization: real_company.organization, company: real_company)
+      real_employee = create(:employee, company: real_company, ssn_encrypted: "900-43-4040")
+      enable_w4_review!(real_company, real_admin)
+      allow(ENV).to receive(:[]).with(W4GoLiveGates::DRT_REFERENCE_ENV).and_return("synthetic DRT record")
+      W4CeremonyVersion.create!(company: real_company, ceremony_kind: "assisted_in_person",
+        version: "assisted-approved-example", text: W4AssistedSigning::DRAFT_TEXT, status: "approved",
+        approved_at: 1.day.ago, approval_reference: "Synthetic counsel approval")
+      ModuleSwitch.turn_on!(real_company, W4AssistedSigning::SWITCH_KEY, actor: real_admin, expected_id: nil,
+        session_claims: fresh_claims(real_admin))
+
+      allow(MfaPolicy).to receive(:enabled?).and_return(false)
+      post "/api/v1/admin/employees/#{real_employee.id}/w4_assisted_sessions",
+        headers: auth_headers(real_admin, company_id: real_company.id, fva: [ 0, -1 ]),
+        params: { form_year: 2026, assisted_id_type: "guam_driver_license", attestation_confirmed: true }, as: :json
+      expect(response).to have_http_status(:forbidden)
+      expect(response.parsed_body.dig("clerk_error", "metadata", "reverification", "level")).to eq("second_factor")
+      expect(EmployeeW4AssistedSession.where(company: real_company)).to be_empty
+    end
+
     it "reports the missing W4-5 lock-in schema before activation or launch" do
       enable_w4_review!(company, admin)
       allow(EmployeeWithholdingLetter).to receive(:table_exists?).and_return(false)

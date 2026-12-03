@@ -28,6 +28,10 @@ class W4AssistedSigning
   class CopyUnavailable < StandardError; end
 
   class << self
+    def facilitator_second_factor_required?(company)
+      MfaPolicy.enabled? || (!company.demo? && !StagingOutboundPolicy.staging?)
+    end
+
     def require_assisted_enabled!(company)
       require_assisted_switches!(company)
       W4GoLiveGates.for(company).require_ready!(W4GoLiveGates::ASSISTED)
@@ -155,7 +159,7 @@ class W4AssistedSigning
 
           now = Time.current
           sid = facilitator_session_id!(claims)
-          auth_level, step_up_at = facilitator_step_up!(claims, now: now)
+          auth_level, step_up_at = facilitator_step_up!(claims, company: locked_company, now: now)
 
           replaced_ids = []
           EmployeeW4AssistedSession.open_sessions
@@ -906,11 +910,11 @@ class W4AssistedSigning
       raise Error.new("w4_session_unavailable", "Sign in again before starting assisted W-4 signing.", status: :forbidden)
     end
 
-    def facilitator_step_up!(claims, now:)
+    def facilitator_step_up!(claims, company:, now:)
       if MfaPolicy.recently_verified_second_factor?(claims, now: now)
         age = MfaPolicy.factor_age_minutes(claims, 1, now: now) || 0
         [ "second_factor", now - (age + 1).minutes ]
-      elsif MfaPolicy.recently_step_up_verified?(claims, now: now)
+      elsif !facilitator_second_factor_required?(company) && MfaPolicy.recently_step_up_verified?(claims, now: now)
         age = MfaPolicy.factor_age_minutes(claims, 0, now: now) || 0
         [ "first_factor", now - (age + 1).minutes ]
       else
