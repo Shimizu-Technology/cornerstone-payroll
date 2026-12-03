@@ -3,9 +3,11 @@
 require "rails_helper"
 
 RSpec.describe "ModuleSwitch demo activation", type: :request do
+  include EmployeeLinkHelpers
+
   let(:organization) { create(:organization, client_limit: 5) }
   let(:live_company) { create(:company, organization: organization, name: "Live Client Co") }
-  let(:admin) { create(:user, company: live_company, organization: organization, role: "admin") }
+  let(:admin) { create(:user, company: live_company, organization: organization, role: "admin", clerk_id: "demo_switch_admin") }
   let(:accountant) { create(:user, company: live_company, organization: organization, role: "accountant") }
   let(:demo_company) do
     create(:company,
@@ -29,6 +31,19 @@ RSpec.describe "ModuleSwitch demo activation", type: :request do
     it "refuses non-demo live companies and writes no switch or audit row" do
       expect do
         ModuleSwitch.turn_on_for_demo!(live_company, "hr.checklists", actor: admin, expected_id: nil)
+      end.to raise_error(ModuleSwitch::Forbidden, /only for demo companies/)
+
+      expect(CompanyModuleSwitch.where(company: live_company)).to be_empty
+      expect(AuditLog.where(company_id: live_company.id, action: "module_switch#turned_on")).to be_empty
+    end
+
+    it "rechecks the persisted company under FOR KEY SHARE and refuses a stale in-memory demo object" do
+      stale_live = Company.find(live_company.id)
+      stale_live.demo = true
+
+      expect(stale_live.demo?).to be(true)
+      expect do
+        ModuleSwitch.turn_on_for_demo!(stale_live, "hr.checklists", actor: admin, expected_id: nil)
       end.to raise_error(ModuleSwitch::Forbidden, /only for demo companies/)
 
       expect(CompanyModuleSwitch.where(company: live_company)).to be_empty
@@ -108,7 +123,7 @@ RSpec.describe "ModuleSwitch demo activation", type: :request do
       end
     end
 
-    it "never bypasses second-factor via the HTTP endpoint even for a demo company" do
+    it "returns the MFA enrollment 403 payload via HTTP even for a demo company when second factor is not enrolled" do
       ModuleSwitch.turn_on!(demo_company, "hr.w4_summary", actor: admin, expected_id: nil)
 
       allow_any_instance_of(ApplicationController).to receive(:auth_disabled?).and_return(true)
@@ -121,6 +136,24 @@ RSpec.describe "ModuleSwitch demo activation", type: :request do
         as: :json
 
       expect(response).to have_http_status(:forbidden)
+      expect(response.parsed_body).to include(
+        "code" => MfaPolicy::ENROLLMENT_REQUIRED_CODE,
+        "error" => a_string_including("two-step sign-in")
+      )
+      expect(ModuleSwitch.on?(demo_company, "hr.w4_digital")).to be(false)
+    end
+
+    it "returns the second-factor reverification 403 payload via HTTP when second factor is stale on a demo company" do
+      ModuleSwitch.turn_on!(demo_company, "hr.w4_summary", actor: admin, expected_id: nil)
+
+      patch "/api/v1/admin/companies/#{demo_company.id}/module_switches",
+        params: { key: "hr.w4_digital", on: true, expected_id: nil, checks: { staff_script: "Walkthrough" } },
+        headers: bearer(admin.clerk_id, fva: [ 0, 30 ], two_factor_enabled: true).merge("X-Company-Id" => demo_company.id.to_s),
+        as: :json
+
+      expect(response).to have_http_status(:forbidden)
+      expect(response.parsed_body.dig("clerk_error", "reason")).to eq("reverification-error")
+      expect(response.parsed_body.dig("clerk_error", "metadata", "reverification", "level")).to eq("second_factor")
       expect(ModuleSwitch.on?(demo_company, "hr.w4_digital")).to be(false)
     end
   end

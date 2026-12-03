@@ -826,15 +826,12 @@ class W4AssistedSigning
     end
 
     def ensure_ceremony!(company, create_demo_draft: false)
-      ceremony = usable_ceremony(company)
+      ceremony = W4CeremonyVersion.resolve_for(
+        company: company,
+        kind: "assisted_in_person",
+        create_demo_draft: create_demo_draft
+      )
       return ceremony if ceremony
-
-      if company.demo? && create_demo_draft
-        ceremonies = W4CeremonyVersion.where(company_id: company.id).for_kind("assisted_in_person")
-        demo_draft = ceremonies.find_by(version: DRAFT_VERSION, status: "draft") ||
-          ceremonies.create!(version: DRAFT_VERSION, ceremony_kind: "assisted_in_person", status: "draft", text: DRAFT_TEXT)
-        return demo_draft if valid_ceremony_text?(demo_draft.text)
-      end
 
       raise Error.new(
         "w4_ceremony_unavailable",
@@ -844,16 +841,7 @@ class W4AssistedSigning
     end
 
     def usable_ceremony(company)
-      ceremonies = W4CeremonyVersion.where(company_id: company.id).for_kind("assisted_in_person")
-      approved = ceremonies.where(status: "approved", approved_at: ..Time.current).order(approved_at: :desc, id: :desc).first
-      return approved if approved && valid_ceremony_text?(approved.text)
-
-      if company.demo? && !approved
-        draft = ceremonies.find_by(version: DRAFT_VERSION, status: "draft")
-        return draft if draft && valid_ceremony_text?(draft.text)
-      end
-
-      nil
+      W4CeremonyVersion.resolve_for(company: company, kind: "assisted_in_person", create_demo_draft: false)
     end
 
     private
@@ -936,8 +924,7 @@ class W4AssistedSigning
     end
 
     def valid_ceremony_text?(text)
-      jurat, notice = text.to_s.split(/\n\s*\n/, 2)
-      notice.present? && W4FormEdition.offered_on.any? { |edition| edition.jurat == jurat }
+      W4CeremonyVersion.valid_text?(text)
     end
 
     def facilitator_session_id!(claims)

@@ -24,6 +24,7 @@ RSpec.describe "demo_company:enable_features rake tasks", :rls do
   let(:organization) { create(:organization, client_limit: 5) }
   let!(:live_company) { create(:company, organization: organization, name: "Live Client") }
   let!(:admin) { create(:user, company: live_company, organization: organization, role: "admin") }
+  let(:uploaded_keys) { [] }
 
   before do
     Rails.application.load_tasks unless Rake::Task.task_defined?("demo_company:enable_features")
@@ -31,14 +32,29 @@ RSpec.describe "demo_company:enable_features rake tasks", :rls do
     Rake::Task["demo_company:enable_all_harbor_finch"].reenable
     allow(Rails).to receive(:cache).and_return(ActiveSupport::Cache::MemoryStore.new)
     allow(Resend::Emails).to receive(:send).and_raise("Demo setup must never send outbound email")
+    original_upload = R2StorageService.instance_method(:upload_immutable_private)
+    keys = uploaded_keys
+    allow_any_instance_of(R2StorageService).to receive(:upload_immutable_private) do |service, key, *args, **kwargs|
+      keys << key
+      original_upload.bind_call(service, key, *args, **kwargs)
+    end
   end
 
   after do
-    FileUtils.rm_rf(R2StorageService::LOCAL_STORAGE_ROOT.join("historical-payroll"))
-    FileUtils.rm_rf(R2StorageService::LOCAL_STORAGE_ROOT.join("signed_forms"))
+    uploaded_keys.uniq.each do |key|
+      FileUtils.rm_f(R2StorageService::LOCAL_STORAGE_ROOT.join(key))
+    end
   end
 
-  it "runs demo_company:enable_features with positional args, refuses non-demo, and runs demo_company:enable_all_harbor_finch under RLS raise" do
+  def with_env(overrides)
+    originals = overrides.keys.index_with { |k| ENV[k] }
+    overrides.each { |k, v| v.nil? ? ENV.delete(k) : ENV[k] = v }
+    yield
+  ensure
+    originals.each { |k, v| v.nil? ? ENV.delete(k) : ENV[k] = v }
+  end
+
+  it "runs demo_company:enable_features (positional and env args), refuses non-demo with stderr and exit 1, and enables all three Harbor Finch companies under RLS raise" do
     expect(RlsContextGuard.mode).to eq("raise")
 
     seed_result = Current.set(user: admin) do
@@ -46,6 +62,7 @@ RSpec.describe "demo_company:enable_features rake tasks", :rls do
     end
     kitchen = seed_result.companies.find { |c| c.test_workspace_manifest["demo_fixture_key"] == DemoCompany::Roster::KITCHEN }
     catering = seed_result.companies.find { |c| c.test_workspace_manifest["demo_fixture_key"] == DemoCompany::Roster::CATERING }
+    market = seed_result.companies.find { |c| c.test_workspace_manifest["demo_fixture_key"] == DemoCompany::Roster::MARKET }
 
     TenantScope.as_system(reason: "Convert seeded Kitchen and Catering to demo flag in test transaction") do
       [ kitchen, catering ].each do |demo|
@@ -55,26 +72,38 @@ RSpec.describe "demo_company:enable_features rake tasks", :rls do
       end
     end
 
-    # Non-demo refusal via rake task
+    # Non-demo refusal via rake task prints refusal to stderr and exits with code 1.
     expect do
-      Rake::Task["demo_company:enable_features"].invoke(live_company.id.to_s, admin.id.to_s)
-    end.to raise_error(SystemExit)
+      expect do
+        Rake::Task["demo_company:enable_features"].invoke(live_company.id.to_s, admin.id.to_s)
+      end.to raise_error(SystemExit) { |exit_error| expect(exit_error.status).to eq(1) }
+    end.to output(/FAIL  demo_company:enable_features Refusing to enable demo features.*not a demo company/).to_stderr
 
-    # Single demo company via positional args
+    # Single demo company via positional args.
     Rake::Task["demo_company:enable_features"].reenable
     expect do
       Rake::Task["demo_company:enable_features"].invoke(kitchen.id.to_s, admin.id.to_s)
     end.to output(/OK    demo_company:enable_features company_id=#{kitchen.id} .*enabled=13 already_on=0 reserved_off=5 w4_ceremonies_created=2/).to_stdout
 
-    # Idempotent rerun via rake task
+    # Idempotent rerun via ENV variables (COMPANY_ID, ACTOR_ID).
     Rake::Task["demo_company:enable_features"].reenable
-    expect do
-      Rake::Task["demo_company:enable_features"].invoke(kitchen.id.to_s, admin.id.to_s)
-    end.to output(/OK    demo_company:enable_features company_id=#{kitchen.id} .*enabled=0 already_on=13 reserved_off=5 w4_ceremonies_created=0/).to_stdout
+    with_env("COMPANY_ID" => kitchen.id.to_s, "ACTOR_ID" => admin.id.to_s) do
+      expect do
+        Rake::Task["demo_company:enable_features"].invoke
+      end.to output(/OK    demo_company:enable_features company_id=#{kitchen.id} .*enabled=0 already_on=13 reserved_off=5 w4_ceremonies_created=0/).to_stdout
+    end
 
-    # Convenience task across all Harbor Finch companies
-    expect do
-      Rake::Task["demo_company:enable_all_harbor_finch"].invoke(organization.id.to_s, admin.id.to_s)
-    end.to output(/OK    demo_company:enable_all_harbor_finch company_id=#{catering.id} .*enabled=13/).to_stdout
+    # Convenience task via ENV variables across all three Harbor Finch companies (Kitchen, Catering, Market).
+    Rake::Task["demo_company:enable_all_harbor_finch"].reenable
+    with_env("ORGANIZATION_ID" => organization.id.to_s, "ACTOR_ID" => admin.id.to_s) do
+      expect do
+        Rake::Task["demo_company:enable_all_harbor_finch"].invoke
+      end.to output(
+        a_string_matching(/OK    demo_company:enable_all_harbor_finch company_id=#{kitchen.id} .*enabled=0 already_on=13/)
+          .and(matching(/OK    demo_company:enable_all_harbor_finch company_id=#{catering.id} .*enabled=13 already_on=0/))
+          .and(matching(/OK    demo_company:enable_all_harbor_finch company_id=#{market.id} .*enabled=13 already_on=0/))
+          .and(matching(/Legacy demo shape/))
+      ).to_stdout
+    end
   end
 end

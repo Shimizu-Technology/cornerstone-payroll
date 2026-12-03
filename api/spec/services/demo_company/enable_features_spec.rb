@@ -3,6 +3,9 @@
 require "rails_helper"
 
 RSpec.describe DemoCompany::EnableFeatures, :rls do
+  include EnforcedRlsHelpers
+
+  let(:connection) { ActiveRecord::Base.connection }
   let!(:tax_tables) do
     %w[single married].map do |status|
       TaxTable.find_by(tax_year: 2026, filing_status: status) ||
@@ -23,15 +26,23 @@ RSpec.describe DemoCompany::EnableFeatures, :rls do
   let(:organization) { create(:organization, client_limit: 5) }
   let!(:live_company) { create(:company, organization: organization, name: "Real Paying Client") }
   let!(:admin) { create(:user, company: live_company, organization: organization, role: "admin") }
+  let(:uploaded_keys) { [] }
 
   before do
     allow(Rails).to receive(:cache).and_return(ActiveSupport::Cache::MemoryStore.new)
     allow(Resend::Emails).to receive(:send).and_raise("Demo setup must never send outbound email")
+    original_upload = R2StorageService.instance_method(:upload_immutable_private)
+    keys = uploaded_keys
+    allow_any_instance_of(R2StorageService).to receive(:upload_immutable_private) do |service, key, *args, **kwargs|
+      keys << key
+      original_upload.bind_call(service, key, *args, **kwargs)
+    end
   end
 
   after do
-    FileUtils.rm_rf(R2StorageService::LOCAL_STORAGE_ROOT.join("historical-payroll"))
-    FileUtils.rm_rf(R2StorageService::LOCAL_STORAGE_ROOT.join("signed_forms"))
+    uploaded_keys.uniq.each do |key|
+      FileUtils.rm_f(R2StorageService::LOCAL_STORAGE_ROOT.join(key))
+    end
   end
 
   def seed_and_convert_harbor_finch!(include_lifecycle: true)
@@ -54,6 +65,25 @@ RSpec.describe DemoCompany::EnableFeatures, :rls do
     [ kitchen.reload, catering.reload, market&.reload ]
   end
 
+  def create_demo_client_manager!(company, email: "manager@harborfinch-demo.example")
+    allow(DemoOutbound).to receive(:allowlist).and_return(Set[email])
+    manager = create(:user, company: company, organization: organization, role: "client", name: "Client Manager", email: email)
+    TenantScope.with_company(company.id) do
+      create(:company_assignment, user: manager, company: company)
+    end
+    manager
+  end
+
+  def create_minimal_demo_company!(name: "Minimal Demo Co", fixture_key: "minimal-demo-co")
+    create(:company,
+      organization: organization,
+      name: name,
+      payroll_environment: "live",
+      demo: true,
+      pay_frequency: "biweekly",
+      test_workspace_manifest: { "version" => 1, "purpose" => "demo", "demo_fixture_key" => fixture_key })
+  end
+
   describe "switch registry coverage and ordering" do
     it "accounts for every key in ModuleSwitch::KEYS and orders parents before children" do
       eligible = described_class.ordered_demo_switch_keys
@@ -71,18 +101,18 @@ RSpec.describe DemoCompany::EnableFeatures, :rls do
     end
   end
 
-  describe "hard guards" do
+  describe "hard guards and tenant scope safety" do
     it "refuses a live company and makes zero writes" do
       expect do
         described_class.new(company: live_company, actor: admin).call
       end.to raise_error(described_class::Refused, /not a demo company/)
 
       TenantScope.with_company(live_company.id) do
-        expect(CompanyModuleSwitch.where(company: live_company)).to be_empty
-        expect(W4CeremonyVersion.where(company: live_company)).to be_empty
-        expect(CompanyPolicy.where(company: live_company)).to be_empty
-        expect(CompanyCredentialType.where(company: live_company)).to be_empty
-        expect(Employee.where(company: live_company, employment_type: "contractor")).to be_empty
+        expect(CompanyModuleSwitch.count).to eq(0)
+        expect(W4CeremonyVersion.count).to eq(0)
+        expect(CompanyPolicy.count).to eq(0)
+        expect(CompanyCredentialType.count).to eq(0)
+        expect(Employee.where(employment_type: "contractor").count).to eq(0)
       end
     end
 
@@ -101,12 +131,7 @@ RSpec.describe DemoCompany::EnableFeatures, :rls do
     end
 
     it "refuses a non-admin operator" do
-      demo = create(:company,
-        organization: organization,
-        name: "Demo Guard Co",
-        payroll_environment: "live",
-        demo: true,
-        test_workspace_manifest: { "version" => 1, "purpose" => "demo", "demo_fixture_key" => "demo-guard-co" })
+      demo = create_minimal_demo_company!(name: "Demo Guard Co", fixture_key: "demo-guard-co")
       accountant = create(:user, company: live_company, organization: organization, role: "accountant")
       TenantScope.with_company(demo.id) { create(:company_assignment, user: accountant, company: demo) }
 
@@ -114,20 +139,33 @@ RSpec.describe DemoCompany::EnableFeatures, :rls do
         described_class.new(company: demo, actor: accountant).call
       end.to raise_error(described_class::Refused, /organization administrator/)
     end
+
+    it "fails fast on conflicting tenant scopes instead of writing under another company or system context" do
+      demo = create_minimal_demo_company!(name: "Scope Guard Demo", fixture_key: "scope-guard-demo")
+
+      expect do
+        TenantScope.with_company(live_company.id) do
+          described_class.new(company: demo, actor: admin).call
+        end
+      end.to raise_error(TenantScope::ConflictingContextError)
+
+      expect do
+        TenantScope.as_system(reason: "Verify conflicting context fails") do
+          described_class.new(company: demo, actor: admin).call
+        end
+      end.to raise_error(TenantScope::ConflictingContextError)
+
+      TenantScope.with_company(demo.id) do
+        expect(CompanyModuleSwitch.count).to eq(0)
+      end
+    end
   end
 
   describe "end-to-end activation, synthetic data, idempotency, isolation, and DB integrity" do
-    it "enables all 13 demo switches, seeds every feature, stays idempotent, isolates other companies, and passes DatabaseIntegrity.verify! under RLS raise" do
+    it "enables all 13 demo switches, seeds every feature, stays idempotent across completed reviews, isolates tenants under RLS, and passes DatabaseIntegrity.verify!" do
       expect(RlsContextGuard.mode).to eq("raise")
       kitchen, catering, market = seed_and_convert_harbor_finch!(include_lifecycle: true)
-
-      # Add a demo client manager to Kitchen so the pending W-4 review is reviewable by admin.
-      allow(DemoOutbound).to receive(:allowlist).and_return(Set["manager@harborfinch-demo.example"])
-      client_manager = create(:user, company: kitchen, organization: organization, role: "client", name: "Client Manager",
-        email: "manager@harborfinch-demo.example")
-      TenantScope.with_company(kitchen.id) do
-        create(:company_assignment, user: client_manager, company: kitchen)
-      end
+      client_manager = create_demo_client_manager!(kitchen)
 
       result = described_class.new(company: kitchen, actor: admin).call
 
@@ -163,7 +201,7 @@ RSpec.describe DemoCompany::EnableFeatures, :rls do
           )
         end
 
-        # 2. Company-scoped W-4 draft ceremonies (no global W-9 row created).
+        # 2. Company-scoped W-4 draft ceremonies pass BOTH self-service and assisted validators (no global W-9 row created).
         ceremonies = W4CeremonyVersion.where(company_id: kitchen.id).index_by(&:ceremony_kind)
         expect(ceremonies.keys).to contain_exactly("self_service", "assisted_in_person")
         ceremonies.each_value do |ceremony|
@@ -174,6 +212,10 @@ RSpec.describe DemoCompany::EnableFeatures, :rls do
           expect(ceremony.text).to start_with(W4FormEdition.fetch(2026).jurat)
         end
         expect(W4AssistedSigning.usable_ceremony(kitchen)).to eq(ceremonies.fetch("assisted_in_person"))
+
+        link = instance_double(EmployeeAccountLink, employee: kitchen.employees.where.not(employment_type: "contractor").first, company: kitchen)
+        self_service = W4EmployeeSigning.new(link: link, user: admin, claims: {})
+        expect(self_service.send(:ensure_ceremony!, kitchen)).to eq(ceremonies.fetch("self_service"))
         expect(W9CeremonyVersion.count).to eq(0)
 
         # 3. Checklists & tasks (new hire, rehire, offboarding).
@@ -209,6 +251,7 @@ RSpec.describe DemoCompany::EnableFeatures, :rls do
         paper_election = EmployeeW4Election.find(result.seeded_items[:paper_w4_election_id])
         upload = EmployeeSignedFormUpload.find(result.seeded_items[:paper_w4_upload_id])
         expect(paper_election.source).to eq("paper")
+        expect(paper_election.w4_source_reference).to eq(described_class::DEMO_PAPER_W4_SOURCE_REFERENCE)
         expect(upload.form_kind).to eq("w4")
         expect(upload.employee_w4_election_id).to eq(paper_election.id)
         downloaded = R2StorageService.new.download(upload.storage_key)
@@ -241,10 +284,12 @@ RSpec.describe DemoCompany::EnableFeatures, :rls do
         expect(contractor.contractor_ein).to eq(described_class::DEMO_CONTRACTOR_EIN)
         expect(DemoOutbound.contact_email_allowed?(kitchen, contractor.email)).to be(true)
 
-        # 13. Remittance estimates + wage delivery attestation + recorded settlement.
+        # 13. Remittance estimates + wage delivery attestation + applied recorded settlement.
         settlement = RemittanceSettlement.find(result.seeded_items[:remittance_settlement_id])
         attestation = WageDeliveryAttestation.find(result.seeded_items[:wage_delivery_attestation_id])
         expect(settlement.authority).to eq(PayrollLiabilityPostingService::GUAM_DRT)
+        expect(settlement.applications.active).to exist
+        expect(settlement.unapplied_amount).to eq(0)
         expect(attestation.delivered_on).to be_present
         center = PayrollLiabilityCenterService.new(company: kitchen).estimate_page(page: 1)
         projection = RemittanceEstimateProjection.new(
@@ -268,7 +313,13 @@ RSpec.describe DemoCompany::EnableFeatures, :rls do
         end
       end
 
-      # 15. Idempotency: rerunning creates nothing duplicate.
+      # 15. Complete the seeded pending W-4 review, then rerun to verify full idempotency (no recreation!).
+      TenantScope.with_company(kitchen.id) do
+        pending_w4 = EmployeeChangeRequest.find(result.seeded_items[:pending_w4_review_id])
+        pending_w4.reject!(actor: admin, invalid_reason: "other", review_notes: "Demo walkthrough completed")
+        expect(pending_w4.reload).to be_rejected
+      end
+
       counts_before = TenantScope.with_company(kitchen.id) do
         {
           switches: CompanyModuleSwitch.where(company: kitchen).count,
@@ -293,6 +344,7 @@ RSpec.describe DemoCompany::EnableFeatures, :rls do
       expect(rerun.switches_enabled).to be_empty
       expect(rerun.switches_already_on).to eq(described_class.ordered_demo_switch_keys)
       expect(rerun.w4_ceremonies_created).to be_empty
+      expect(rerun.notes.join(" ")).to include("Preserved completed pending W-4 review fixture")
 
       counts_after = TenantScope.with_company(kitchen.id) do
         {
@@ -325,6 +377,9 @@ RSpec.describe DemoCompany::EnableFeatures, :rls do
       expect(catering_result.seeded_items[:lock_in_letter_id]).to be_present
       expect(catering_result.seeded_items[:paper_w4_upload_id]).to be_present
       expect(catering_result.seeded_items[:w9_contractor_id]).to be_present
+      # Catering has no distinct second user assigned in this test, so pending review is skipped cleanly (never attributed to admin).
+      expect(catering_result.seeded_items[:pending_w4_review_id]).to be_nil
+      expect(catering_result.notes.join(" ")).to include("no eligible distinct submitter")
 
       market_result = all_results.find { |r| r.company.id == market.id }
       expect(market_result.switches_enabled).to eq(described_class.ordered_demo_switch_keys)
@@ -334,6 +389,260 @@ RSpec.describe DemoCompany::EnableFeatures, :rls do
       # 17. DatabaseIntegrity.verify! passes under RLS raise mode.
       TenantScope.as_system(reason: "Verify database integrity after demo feature enablement") do
         expect(DatabaseIntegrity.verify!).to be(true)
+      end
+
+      # 18. Cross-tenant isolation verified under the enforced NOBYPASSRLS runtime role (`payroll_app`).
+      connection.execute("SET CONSTRAINTS ALL IMMEDIATE")
+      enforce_as_runtime_role!
+      TenantScope.with_company(live_company.id) do
+        expect(CompanyModuleSwitch.count).to eq(0)
+        expect(W4CeremonyVersion.count).to eq(0)
+        expect(CompanyPolicy.count).to eq(0)
+        expect(CompanyCredentialType.count).to eq(0)
+        expect(EmployeeSignedFormUpload.count).to eq(0)
+        expect(EmployeeWithholdingLetter.count).to eq(0)
+        expect(RemittanceSettlement.count).to eq(0)
+      end
+      TenantScope.with_company(kitchen.id) do
+        expect(CompanyModuleSwitch.count).to eq(13)
+        expect(W4CeremonyVersion.count).to eq(2)
+      end
+    end
+  end
+
+  describe "W-4 ceremony rollover and preexisting draft handling" do
+    it "upgrades demos with preexisting built-in drafts to labeled drafts and rolls over cleanly to 2027 on Jan 1, 2027" do
+      demo = create_minimal_demo_company!(name: "Rollover Demo Co", fixture_key: "rollover-demo")
+      employee = TenantScope.with_company(demo.id) { create(:employee, company: demo, status: "active") }
+
+      # Preexisting unlabeled built-in drafts (as if demo signing already ran before EnableFeatures).
+      TenantScope.with_company(demo.id) do
+        W4CeremonyVersion.create!(
+          company: demo, ceremony_kind: "self_service",
+          version: W4EmployeeSigning::DRAFT_VERSION, status: "draft", text: W4EmployeeSigning::DRAFT_TEXT
+        )
+        W4CeremonyVersion.create!(
+          company: demo, ceremony_kind: "assisted_in_person",
+          version: W4AssistedSigning::DRAFT_VERSION, status: "draft", text: W4AssistedSigning::DRAFT_TEXT
+        )
+      end
+
+      result = described_class.new(company: demo, actor: admin).call
+      expect(result.w4_ceremonies_created.map { |entry| entry[:version] }).to contain_exactly(
+        "self-service-2026-demo-draft-v1",
+        "assisted-in-person-2026-demo-draft-v1"
+      )
+
+      TenantScope.with_company(demo.id) do
+        link = instance_double(EmployeeAccountLink, employee: employee, company: demo)
+        self_service = W4EmployeeSigning.new(link: link, user: admin, claims: {})
+
+        # Both signing paths now resolve the demo-labeled 2026 drafts over the older unlabeled built-in drafts.
+        ss_2026 = self_service.send(:ensure_ceremony!, demo)
+        as_2026 = W4AssistedSigning.usable_ceremony(demo)
+        expect(ss_2026.version).to eq("self-service-2026-demo-draft-v1")
+        expect(ss_2026.text).to include(W4CeremonyVersion::DEMO_DRAFT_LABEL)
+        expect(as_2026.version).to eq("assisted-in-person-2026-demo-draft-v1")
+        expect(as_2026.text).to include(W4CeremonyVersion::DEMO_DRAFT_LABEL)
+
+        # Simulate January 1, 2027 rollover: 2026 drops from offered_on and 2027 edition becomes offered with a new jurat.
+        edition_2027 = W4FormEdition::Edition.new(
+          year: 2027,
+          available_on: Date.new(2027, 1, 1),
+          exempt_renewal_deadline: Date.new(2028, 2, 15),
+          step3_child_amount: BigDecimal("2200"),
+          page_count: 5,
+          source_url: "https://www.irs.gov/pub/irs-pdf/fw4.pdf",
+          jurat: "Under penalties of perjury, I declare that this 2027 certificate is true, correct, and complete."
+        )
+        allow(PayrollBusinessClock).to receive(:today).and_return(Date.new(2027, 1, 1))
+        allow(W4FormEdition).to receive(:offered_on).and_return([ edition_2027 ])
+
+        # Both signing paths automatically roll over to immutable 2027 demo-labeled drafts!
+        ss_2027 = self_service.send(:ensure_ceremony!, demo, create_demo_draft: true)
+        as_2027 = W4AssistedSigning.ensure_ceremony!(demo, create_demo_draft: true)
+
+        expect(ss_2027.version).to eq("self-service-2027-demo-draft-v1")
+        expect(ss_2027.text).to start_with(edition_2027.jurat)
+        expect(ss_2027.text).to include(W4CeremonyVersion::DEMO_DRAFT_LABEL)
+
+        expect(as_2027.version).to eq("assisted-in-person-2027-demo-draft-v1")
+        expect(as_2027.text).to start_with(edition_2027.jurat)
+        expect(as_2027.text).to include(W4CeremonyVersion::DEMO_DRAFT_LABEL)
+
+        # Old immutable 2026 rows stay preserved, and rerunning ensure_demo_draft! in 2027 is idempotent.
+        expect(W4CeremonyVersion.where(company_id: demo.id, version: "self-service-2026-demo-draft-v1")).to exist
+        ceremony, created = W4CeremonyVersion.ensure_demo_draft!(company: demo, kind: "self_service", date: Date.new(2027, 1, 1))
+        expect(created).to be(false)
+        expect(ceremony.id).to eq(ss_2027.id)
+      end
+    end
+  end
+
+  describe "partial-state and fixture conflict resilience" do
+    it "preserves an existing manual pay schedule, archived credential type, and archived confidentiality policy without aborting" do
+      demo = create_minimal_demo_company!(name: "Edited Demo Co", fixture_key: "edited-demo")
+      TenantScope.with_company(demo.id) do
+        create(:employee, company: demo, status: "active")
+        create(:employee, company: demo, status: "active")
+
+        CompanyPaySchedule.create!(
+          company: demo,
+          frequency: "biweekly",
+          period_rule: "manual",
+          pay_date_rule: "manual",
+          timezone: "Pacific/Guam",
+          source: "legacy_system_default",
+          confirmation_status: "needs_confirmation",
+          effective_on: Date.new(2026, 1, 1)
+        )
+        CompanyCredentialType.create!(
+          company: demo,
+          name: described_class::DEMO_HEALTH_CERT_NAME,
+          category: "health_certificate",
+          owner_party: "client",
+          applies_to: { "scope" => "all_active" },
+          reminder_days: [ 30 ],
+          status: "archived",
+          archived_at: 1.day.ago,
+          archived_by: admin
+        )
+        policy, = CompanyPolicies::Manager.create_with_initial_version!(
+          company: demo,
+          actor: admin,
+          policy_attrs: { title: described_class::DEMO_CONFIDENTIALITY_TITLE, owner_party: "cornerstone", audience_rule: { "scope" => "all_active" }, ack_due_days: 14 },
+          version_attrs: { version_label: "2026.1", effective_on: Date.new(2026, 1, 1), summary: "Archived policy", master_copy_location: "File" }
+        )
+        policy.update!(status: "archived", archived_at: 1.day.ago, archived_by: admin)
+      end
+
+      result = described_class.new(company: demo, actor: admin).call
+      expect(result.switches_enabled).not_to include(RemittanceEstimateReadiness::KEY)
+      expect(result.switches_left_off).to have_key(RemittanceEstimateReadiness::KEY)
+      expect(result.switches_enabled).to include("hr.checklists", "hr.policies", "hr.credentials", "hr.w4_digital")
+      expect(result.notes.join("\n")).to include("preserved existing pay schedule")
+      expect(result.notes.join("\n")).to include("is archived and was preserved")
+      expect(result.seeded_items[:expiring_credential_id]).to be_nil
+
+      TenantScope.with_company(demo.id) do
+        expect(CompanyPaySchedule.where(company: demo).count).to eq(1)
+        expect(CompanyCredentialType.where(company: demo, name: described_class::DEMO_HEALTH_CERT_NAME).sole.status).to eq("archived")
+        expect(PolicyAcknowledgment.where(company: demo)).to be_empty
+      end
+    end
+
+    it "never attaches synthetic scans to existing non-fixture paper W-4s and handles lock-in rejection gracefully" do
+      demo = create_minimal_demo_company!(name: "LockIn Paper Demo", fixture_key: "lockin-paper-demo")
+      worker = nil
+      prior_paper = nil
+      TenantScope.with_company(demo.id) do
+        worker = create(:employee, company: demo, status: "active", hire_date: Date.new(2026, 1, 5))
+        prior_paper = EmployeeW4Election.create!(
+          company: demo,
+          employee: worker,
+          effective_on: Date.new(2026, 2, 1),
+          received_on: Date.new(2026, 1, 20),
+          w4_signed_on: Date.new(2026, 1, 19),
+          w4_form_version: 2026,
+          filing_status: "single",
+          allowances: 0,
+          additional_withholding: 100,
+          source: "paper",
+          receipt_method: "paper",
+          w4_source_reference: "Client office: Existing real walkthrough binder",
+          reason: "Preexisting non-fixture paper W-4"
+        )
+        # Active IRS lock-in effective before today so new lower-withholding / exempt paper W-4 is rejected.
+        EmployeeWithholdingLetter.create!(
+          company: demo,
+          employee: worker,
+          recorded_by: admin,
+          agency: "irs",
+          letter_type: "lock_in",
+          letter_date: Date.new(2026, 1, 10),
+          received_on: Date.new(2026, 1, 12),
+          begin_on: Date.new(2026, 3, 1),
+          effective_on: Date.new(2026, 3, 1),
+          filing_status: "single",
+          adjustments: { "w4_step2_multiple_jobs" => true, "w4_dependent_credit" => "0.0", "w4_step4a_other_income" => "0.0", "w4_step4b_deductions" => "0.0", "additional_withholding" => "150.0" },
+          reference: "PRIOR-2800C-26",
+          outcome: "election_appended"
+        )
+      end
+
+      result = described_class.new(company: demo, actor: admin).call
+      expect(result.seeded_items[:paper_w4_upload_id]).to be_nil
+      expect(result.notes.join("\n")).to include("rejected under an active withholding lock-in")
+
+      TenantScope.with_company(demo.id) do
+        expect(EmployeeSignedFormUpload.where(employee_w4_election_id: prior_paper.id)).to be_empty
+      end
+    end
+
+    it "separates lock-in and exempt personas on a 2-worker roster even when only 1 worker has a prior W-4" do
+      demo = create_minimal_demo_company!(name: "Sparse Demo Co", fixture_key: "sparse-demo")
+      emp_with_w4 = nil
+      emp_without_w4 = nil
+      TenantScope.with_company(demo.id) do
+        emp_with_w4 = create(:employee, company: demo, status: "active", hire_date: Date.new(2026, 1, 5))
+        emp_without_w4 = create(:employee, company: demo, status: "active", hire_date: Date.new(2026, 1, 5))
+        EmployeeW4Election.create!(
+          company: demo,
+          employee: emp_with_w4,
+          effective_on: Date.new(2026, 1, 5),
+          received_on: Date.new(2026, 1, 5),
+          w4_signed_on: Date.new(2026, 1, 4),
+          w4_form_version: 2026,
+          filing_status: "married",
+          allowances: 0,
+          source: "staff",
+          receipt_method: "paper",
+          reason: "Initial W-4"
+        )
+      end
+
+      result = described_class.new(company: demo, actor: admin).call
+      TenantScope.with_company(demo.id) do
+        letter = EmployeeWithholdingLetter.find(result.seeded_items[:lock_in_letter_id])
+        exempt = EmployeeW4Election.find(result.seeded_items[:exempt_w4_election_id])
+        expect(letter.employee_id).to eq(emp_with_w4.id)
+        expect(exempt.employee_id).to eq(emp_without_w4.id)
+        expect(letter.comparison_grid["points"]).to be_present
+        expect(W4ExemptRenewalListService.new(company: demo).call[:counts][:renewal_required]).to be >= 1
+      end
+    end
+
+    it "skips a committed period with an existing DRT reservation and selects a clean committed period for remittance seeding" do
+      kitchen, = seed_and_convert_harbor_finch!(include_lifecycle: false)
+
+      latest_period = nil
+      TenantScope.with_company(kitchen.id) do
+        latest_period = kitchen.pay_periods.reportable_committed.order(pay_date: :desc, id: :desc).first
+        PayrollLiabilityPostingService.post!(pay_period: latest_period, actor: admin) unless latest_period.payroll_liability_postings.source_postings.exists?
+        entry = kitchen.payroll_liability_entries
+          .joins(:payroll_liability_posting)
+          .merge(PayrollLiabilityPosting.source_postings.where(pay_period_id: latest_period.id))
+          .find_by!(authority: PayrollLiabilityPostingService::GUAM_DRT, category: RemittanceSettlements::FitCheckStatus::FIT_CATEGORY)
+        # Create an unpaid prepared reservation on the latest committed period.
+        check = NonEmployeeCheck.create!(
+          company: kitchen,
+          pay_period: latest_period,
+          created_by: admin,
+          payable_to: "Treasurer of Guam",
+          amount: entry.amount,
+          check_type: "tax_deposit",
+          payment_method: "check"
+        )
+        PayrollLiabilityCheckAllocationService.allocate!(non_employee_check: check, entry_ids: [ entry.id ])
+      end
+
+      result = described_class.new(company: kitchen, actor: admin).call
+      TenantScope.with_company(kitchen.id) do
+        settlement = RemittanceSettlement.find(result.seeded_items[:remittance_settlement_id])
+        allocated_period_ids = settlement.intended_allocation.map { |line| line.fetch("pay_period_id") }
+        expect(allocated_period_ids).not_to include(latest_period.id)
+        expect(settlement.applications.active).to exist
+        expect(settlement.unapplied_amount).to eq(0)
       end
     end
   end
