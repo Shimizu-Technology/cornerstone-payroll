@@ -442,6 +442,45 @@ RSpec.describe "Employee Contact Details API (Staff and Client)", type: :request
       expect(complete_employee.address_line1).to eq("200 Chalan San Antonio")
     end
 
+    it "merges a client full-form address edit when an unrelated field changed, and conflicts when the address diverged" do
+      allow_any_instance_of(ApplicationController).to receive(:current_user).and_return(client_user)
+      stale_revision = complete_employee.contact_revision
+      original_street = complete_employee.address_line1
+      original_job_title = complete_employee.job_title
+
+      complete_employee.update!(phone: "+16715550144", updated_at: complete_employee.updated_at + 5.seconds)
+
+      patch "/api/v1/client/employees/#{complete_employee.id}",
+            headers: { "X-Company-Id" => company.id.to_s },
+            params: {
+              employee: { address_line1: "250 Form Road", job_title: "Shift Lead" },
+              row_revision: stale_revision,
+              baseline_values: { address_line1: original_street, job_title: original_job_title }
+            }
+
+      expect(response).to have_http_status(:ok), response.body
+      expect(complete_employee.reload).to have_attributes(
+        address_line1: "250 Form Road",
+        phone: "+16715550144",
+        job_title: "Shift Lead"
+      )
+
+      next_stale_revision = complete_employee.contact_revision
+      complete_employee.update!(address_line1: "300 Coworker Road", updated_at: complete_employee.updated_at + 5.seconds)
+
+      patch "/api/v1/client/employees/#{complete_employee.id}",
+            headers: { "X-Company-Id" => company.id.to_s },
+            params: {
+              employee: { address_line1: "400 Stale Form Road", job_title: "Supervisor" },
+              row_revision: next_stale_revision,
+              baseline_values: { address_line1: "250 Form Road", job_title: "Shift Lead" }
+            }
+
+      expect(response).to have_http_status(:conflict), response.body
+      expect(response.parsed_body).to include("code" => "contact_revision_conflict", "conflicting_fields" => [ "address_line1" ])
+      expect(complete_employee.reload).to have_attributes(address_line1: "300 Coworker Road", job_title: "Shift Lead")
+    end
+
     it "clears email_verified_at and phone_confirmed_by_employee_at when admin updates email/phone and records history" do
       allow_any_instance_of(ApplicationController).to receive(:current_user).and_return(admin_user)
 

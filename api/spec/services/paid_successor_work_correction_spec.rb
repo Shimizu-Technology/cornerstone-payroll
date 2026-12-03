@@ -158,7 +158,8 @@ RSpec.describe "Exact work correction after accepted financial succession" do
     preview = service.preview
     current.check_reconciliation_events.create!(company: company, pay_period: period, recorded_by: actor,
       event_type: "cleared", check_number: current.check_number, amount: current.net_pay,
-      effective_on: PayrollBusinessClock.today, evidence_type: "bank_statement", idempotency_key: SecureRandom.uuid)
+      effective_on: PayrollBusinessClock.today, evidence_type: "bank_statement",
+      evidence_reference: "Synthetic clearing evidence", idempotency_key: SecureRandom.uuid)
     expect { confirm(preview) }.to raise_error(ArgumentError, /history changed/)
     expect(TimeTrackingCorrectionDisposition.count).to eq(0)
   end
@@ -378,11 +379,13 @@ RSpec.describe "Exact work correction after accepted financial succession" do
     disposition = confirm
     current.check_reconciliation_events.create!(company: company, pay_period: period, recorded_by: actor,
       event_type: "cleared", check_number: current.check_number, amount: current.net_pay,
-      effective_on: PayrollBusinessClock.today, evidence_type: "bank_statement", idempotency_key: SecureRandom.uuid)
+      effective_on: PayrollBusinessClock.today, evidence_type: "bank_statement",
+      evidence_reference: "Synthetic clearing evidence", idempotency_key: SecureRandom.uuid)
     expect(disposition.reload.verified!).to eq(disposition)
     current.check_reconciliation_events.create!(company: company, pay_period: period, recorded_by: actor,
       event_type: "clearing_reversed", check_number: current.check_number, amount: current.net_pay,
-      effective_on: PayrollBusinessClock.today, evidence_type: "accountant_review", idempotency_key: SecureRandom.uuid)
+      effective_on: PayrollBusinessClock.today, evidence_type: "accountant_review",
+      reason: "Synthetic bank correction", idempotency_key: SecureRandom.uuid)
     expect(disposition.reload.verified!).to eq(disposition)
     expect(current.reload.net_pay).to eq(92.35)
     expect(disposition.corrective_payroll_item.net_pay).to eq(-23.09)

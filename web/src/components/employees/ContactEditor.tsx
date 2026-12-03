@@ -142,10 +142,10 @@ export function RowConflictBanner({
         <p className="mt-1 text-warning-900">Keep yours or use theirs?</p>
       )}
       <div className="mt-2 flex flex-wrap gap-2">
-        <Button size="sm" variant="primary" disabled={saving} loading={saving} loadingLabel="Saving..." onClick={onKeep}>
+        <Button type="button" size="sm" variant="primary" disabled={saving} loading={saving} loadingLabel="Saving..." onClick={onKeep}>
           Keep yours
         </Button>
-        <Button size="sm" variant="outline" disabled={saving} onClick={onDiscard}>
+        <Button type="button" size="sm" variant="outline" disabled={saving} onClick={onDiscard}>
           Use theirs
         </Button>
       </div>

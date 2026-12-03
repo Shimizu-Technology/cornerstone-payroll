@@ -7,7 +7,8 @@ namespace :operating_profiles do
   RlsTask.system parity: :environment do
     result = ClientOperatingProfiles::ParityChecker.call
     result.differences.each do |diff|
-      puts "DIFF  company_id=#{diff.company_id} name=#{diff.company_name.inspect} field=#{diff.field}"
+      reason = " reason=#{diff.reason.inspect}" if diff.reason
+      puts "DIFF  company_id=#{diff.company_id} name=#{diff.company_name.inspect} field=#{diff.field}#{reason}"
     end
 
     if result.passed?

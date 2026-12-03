@@ -104,7 +104,8 @@ RSpec.describe TimeTracking::ExactLineCorrectionService do
     preview = service.preview
     original_item.check_reconciliation_events.create!(company: company, pay_period: original_period, recorded_by: actor,
       event_type: "cleared", check_number: original_item.check_number, amount: original_item.net_pay,
-      effective_on: PayrollBusinessClock.today, evidence_type: "bank_statement", idempotency_key: SecureRandom.uuid)
+      effective_on: PayrollBusinessClock.today, evidence_type: "bank_statement",
+      evidence_reference: "Synthetic clearing evidence", idempotency_key: SecureRandom.uuid)
     expect { confirm(preview) }.to raise_error(ArgumentError, /history changed/)
     expect(TimeTrackingCorrectionDisposition.count).to eq(0)
   end
@@ -521,6 +522,16 @@ RSpec.describe TimeTracking::ExactLineCorrectionService do
       idempotency_key: SecureRandom.uuid }
     expect { CheckReconciliationEventService.new(company: company, actor: actor, attributes: attrs).call }
       .to raise_error(CheckReconciliationEventService::Error, /accounting correction/)
+    expect {
+      ApplicationRecord.transaction(requires_new: true) do
+        CheckReconciliationEvent.insert_all!([ {
+          company_id: company.id, pay_period_id: original_period.id, payroll_item_id: original_item.id,
+          recorded_by_id: actor.id, event_type: attrs[:event_type], check_number: original_item.check_number,
+          amount: original_item.net_pay, effective_on: attrs[:effective_on], reason: attrs[:reason],
+          idempotency_key: attrs[:idempotency_key]
+        } ])
+      end
+    }.to raise_error(ActiveRecord::StatementInvalid, /replacement is held.*source accounting correction/)
     expect(CheckReconciliationEvent.count).to eq(original_event_count)
     expect { ReplaceCheckService.preview(payroll_item: original_item, corrected_inputs: { hours_worked: 3 }) }
       .to raise_error(ReplaceCheckService::InvalidStateError, /accounting correction/)

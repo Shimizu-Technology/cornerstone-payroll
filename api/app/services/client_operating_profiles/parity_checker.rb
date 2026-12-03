@@ -3,10 +3,10 @@
 module ClientOperatingProfiles
   # Read-only parity check comparing each live company's persisted current
   # operating profile against legacy configuration plus intentional audited edits.
-  # Makes zero database writes and exposes only company_id, company_name, and
-  # field names (never personal data values).
+  # Makes zero database writes and reports the company, affected fields, and
+  # any identified reason for a difference.
   class ParityChecker
-    Difference = Data.define(:company_id, :company_name, :field)
+    Difference = Data.define(:company_id, :company_name, :field, :reason)
     Result = Data.define(:checked_count, :skipped_test_workspace_count, :differences) do
       def passed?
         differences.empty?
@@ -42,7 +42,7 @@ module ClientOperatingProfiles
         checked_count += 1
         persisted = ClientOperatingProfile.for_date(company.id, as_of)
         if persisted.nil?
-          differences << Difference.new(company_id: company.id, company_name: company.name, field: "profile")
+          differences << Difference.new(company_id: company.id, company_name: company.name, field: "profile", reason: nil)
           next
         end
 
@@ -76,6 +76,8 @@ module ClientOperatingProfiles
       values = OperatingProfileCatalog.values_for(baseline)
       overrides = {}
       effective_overrides = {}
+      stored_chain_start = baseline if stored_workbook_defaults?(baseline)
+      persisted_chain_start = stored_chain_start if baseline.id == persisted.id
       differences << "profile.version" unless baseline.version == 1
 
       profiles.each_cons(2) do |previous, profile|
@@ -102,12 +104,47 @@ module ClientOperatingProfiles
           # only names the intake adapter or an individual setting that changed.
           overrides.merge!(values.slice(*OperatingProfileCatalog::WORKBOOK_DEFAULT_KEYS))
         end
-        effective_overrides = overrides.dup if profile.id == persisted.id
+        # Stored workbook defaults were resolved where the stored chain began,
+        # not at a later version that only carried them forward.
+        stored_chain_start = stored_workbook_defaults?(profile) ? (stored_chain_start || profile) : nil
+        if profile.id == persisted.id
+          effective_overrides = overrides.dup
+          persisted_chain_start = stored_chain_start
+        end
       end
 
       expected = OperatingProfileCatalog.values_for(legacy).merge(effective_overrides)
-      differences.concat(changed_keys(OperatingProfileCatalog.values_for(persisted, on: as_of), expected))
-      differences.uniq.map { |field| Difference.new(company_id: company.id, company_name: company.name, field: field) }
+      actual = OperatingProfileCatalog.values_for(persisted, on: as_of)
+      current_differences = changed_keys(actual, expected)
+      schedule_fields = (current_differences & OperatingProfileCatalog::WORKBOOK_DEFAULT_KEYS) - differences - effective_overrides.keys
+      schedule_fields = changed_schedule_fields(company, persisted, legacy, actual, schedule_fields,
+        chain_start: persisted_chain_start || persisted)
+
+      (differences | current_differences).map do |field|
+        Difference.new(company_id: company.id, company_name: company.name, field: field,
+          reason: schedule_fields.include?(field) ? "pay schedule changed" : nil)
+      end
+    end
+
+    def stored_workbook_defaults?(profile)
+      profile.intake_adapter == "cornerstone_workbook" && !profile.inherits_legacy_workbook_defaults?
+    end
+
+    def changed_schedule_fields(company, persisted, legacy, actual, fields, chain_start:)
+      return [] if fields.empty? || persisted.inherits_legacy_workbook_defaults?
+      return [] unless persisted.intake_adapter == "cornerstone_workbook" && legacy.intake_adapter == persisted.intake_adapter
+
+      # Older profiles stored the workbook defaults as values. The resolution date
+      # wasn't recorded: backfills resolved on the day they ran but dated the
+      # baseline earlier. A match on any candidate date distinguishes schedule
+      # drift from a settings mismatch.
+      dates = [ chain_start.effective_on, chain_start.created_at && PayrollBusinessClock.date_for(chain_start.created_at),
+                persisted.effective_on ].compact.uniq
+      candidates = dates.map do |date|
+        defaults = PayrollIntake::EffectiveSettings.legacy_workbook_defaults(company: company, start_date: date)
+        { "overtime.mode" => defaults.fetch(:overtime_mode), "workweek.alignment" => defaults.fetch(:workweek_alignment) }
+      end
+      fields.select { |field| candidates.any? { |defaults| actual.fetch(field) == defaults.fetch(field) } }
     end
 
     def changed_keys(actual, expected)

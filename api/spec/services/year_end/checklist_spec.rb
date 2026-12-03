@@ -380,6 +380,33 @@ RSpec.describe YearEnd::Checklist do
     expect(step(checklist, "prior_provider")[:issues]).to contain_exactly(a_hash_including(code: "PRIOR_PROVIDER_OVERLAP", source: "cornerstone_payroll"))
   end
 
+  it "shows an unresolved opening-balance cutover once in close-out and blocks marking W-2s ready" do
+    item = pay(Date.new(2026, 3, 6))
+    create_historical_filing_source(
+      company: company, employee: employee, pay_date: Date.new(2026, 3, 20),
+      gross_pay: 2_000, federal_income_tax: 150, social_security_tax: 124, medicare_tax: 29,
+      employer_social_security_tax: 124, employer_medicare_tax: 29
+    )
+    decide
+
+    report = W2GuAggregator.new(company, 2026).generate
+    problems = Efw2W2GuGenerator.new(company: company, year: 2026, submitter: nil, report: report).structured_problems
+    filing_problem = problems.find { |problem| problem[:code] == :cutover_overlap_unresolved }
+    expect(filing_problem).to include(employee_id: employee.id, message: a_string_including("paycheck ##{item.id}"))
+    preflight = W2GuPreflightValidator.new(company: company, year: 2026).run
+    expect(preflight.fetch(:findings)).to include(a_hash_including(code: "BRIDGE_OVERLAP_NEEDS_DISPOSITION"))
+
+    result = checklist
+    matching_issues = result.fetch(:steps).flat_map { |entry| entry.fetch(:issues) }
+      .select { |issue| issue[:message].include?("overlaps an imported historical balance cutover") }
+    expect(matching_issues).to contain_exactly(a_hash_including(code: "EMPLOYEE_EFILE_INVALID", employee_id: employee.id,
+      message: filing_problem.fetch(:message)))
+    expect(step(result, "people").fetch(:issues)).to include(matching_issues.sole)
+    expect(step(result, "prior_provider").fetch(:issues)).to be_empty
+    expect(step(result, "mark_ready").dig(:data, :can_mark_ready)).to be(false)
+    expect(described_class.new(company: company, year: 2026).w2_mark_ready_blockers).to include(matching_issues.sole)
+  end
+
   describe "one-off contractor payees" do
     before { create(:information_return_threshold, tax_year: 2026, threshold_amount: 2_000) }
 

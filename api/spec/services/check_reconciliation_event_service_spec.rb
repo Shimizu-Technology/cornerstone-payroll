@@ -83,6 +83,8 @@ RSpec.describe CheckReconciliationEventService do
     allow(events).to receive(:create!) do
       CheckReconciliationEvent.insert_all!([
         existing.attributes.except("id", "created_at", "updated_at")
+          .merge("payroll_item_id" => payroll_item.id, "non_employee_check_id" => nil,
+            "check_number" => payroll_item.check_number, "amount" => payroll_item.net_pay)
       ])
     end
 
@@ -147,6 +149,18 @@ RSpec.describe CheckReconciliationEventService do
 
     expect(CheckReconciliationStatus.for(payroll_item.reload)).to eq("replacement_required")
     expect(payroll_item).not_to be_voided
+  end
+
+  it "rejects a reason made only of Unicode spaces before the insert trigger sees it" do
+    issue_employee_check!
+
+    expect {
+      perform(
+        source_type: "payroll_item", source_id: payroll_item.id, event_type: "replacement_required",
+        effective_on: "2026-08-22", reason: "\u00a0" * 10, idempotency_key: SecureRandom.uuid
+      )
+    }.to raise_error(described_class::Error, /at least 10 characters/)
+    expect(CheckReconciliationEvent.where(payroll_item: payroll_item, event_type: "replacement_required")).to be_empty
   end
 
   it "does not allow replacement or clearing corrections to predate the state they describe" do

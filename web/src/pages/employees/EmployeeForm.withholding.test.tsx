@@ -101,14 +101,21 @@ describe('Received-election draft preservation and default safeguards', () => {
   });
 
   it('restores evidence metadata and allows an ordinary address-only save after check and uncheck', async () => {
+    mocks.get.mockResolvedValueOnce({ data: { ...employee, contact_revision: 'rev-1' } });
     view(); await screen.findByText('Approved default withholding');
     fireEvent.click(toggle());
     expect(document.querySelector<HTMLInputElement>('[name="w4_effective_on"]')?.value).toBe('');
     fireEvent.click(toggle());
+    expect(document.querySelector<HTMLInputElement>('[name="w4_effective_on"]')?.value).toBe('2026-01-01');
+    expect((screen.getByLabelText('Source document / reference (optional)') as HTMLInputElement).value).toBe('Reviewed default');
+    expect(field(/Filing Status/).value).toBe('single');
     fireEvent.change(document.querySelector('[name="city"]')!, { target: { value: 'Tamuning' } });
     submit(); await waitFor(() => expect(mocks.update).toHaveBeenCalled());
-    expect(mocks.update.mock.calls[0][1]).toMatchObject({ city: 'Tamuning', filing_status: 'single', w4_effective_on: '2026-01-01', w4_source_reference: 'Reviewed default' });
-    expect(mocks.update.mock.calls[0][1].w4_election_received).toBeUndefined();
+    const payload = mocks.update.mock.calls[0][1];
+    expect(payload).toMatchObject({ city: 'Tamuning', row_revision: 'rev-1', baseline_values: { city: 'Hagatna' } });
+    for (const field of ['filing_status', 'w4_effective_on', 'w4_source_reference', 'w4_election_received']) {
+      expect(payload[field]).toBeUndefined();
+    }
     await screen.findByText('Saved employee');
   });
 });
