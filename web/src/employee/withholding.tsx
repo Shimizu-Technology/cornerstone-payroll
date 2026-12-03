@@ -98,6 +98,7 @@ function W4HistoryCards(): ReactElement {
   if (state.status === 'error') return <Card><LoadProblem kind={state.kind} onRetry={reload} what="your W-4 history" /></Card>;
 
   const { summary, uploads } = state.data;
+  const signingOpen = !readOnly && session.info.features.w4Drafts === true;
   const election = summary.election;
   const copies = [
     ...summary.signatures.map((row) => ({ ...row, key: `signed-${row.id}`, paper: undefined, review: row })),
@@ -126,10 +127,10 @@ function W4HistoryCards(): ReactElement {
           {election.nonresident_alien && <p>Cornerstone figures your withholding by hand.</p>}
           <W4Selections entries={election} hideAmounts={hidden} />
         </> : <p>Your current withholding hasn’t been posted here yet.</p>}
-        {!readOnly && summary.can_sign && discard !== 'working' && <EmpButtonLink to={W4_FORM_PATH} onClick={focusHeadingOnNextScreen} block>
+        {signingOpen && summary.can_sign && discard !== 'working' && <EmpButtonLink to={W4_FORM_PATH} onClick={focusHeadingOnNextScreen} block>
           {summary.has_draft ? 'Resume W-4 draft' : election && !election.default_withholding ? 'Change my W-4' : 'Complete my W-4'}
         </EmpButtonLink>}
-        {!readOnly && summary.has_draft && (discard === 'confirm' || discard === 'working' || discard === 'failed'
+        {signingOpen && summary.has_draft && (discard === 'confirm' || discard === 'working' || discard === 'failed'
           ? <div className="space-y-2">
             <p>Discard your saved W-4 draft?</p>
             {discard === 'failed' && <FormMessage tone="bad">Couldn’t discard your draft. Try again.</FormMessage>}

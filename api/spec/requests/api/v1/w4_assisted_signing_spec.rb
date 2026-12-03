@@ -51,6 +51,9 @@ RSpec.describe "Assisted in-person W-4 signing (W4-4b)", type: :request do
       employee_portal_enabled: false
     )
     stub_w4_fingerprint_key!
+    allow(ENV).to receive(:[]).and_call_original
+    allow(ENV).to receive(:[]).with(AssistedW4ProxyIp::SECRET_ENV).and_return("synthetic proxy secret")
+    allow(ENV).to receive(:[]).with(W4GoLiveGates::DRT_REFERENCE_ENV).and_return(nil)
     allow(DemoOutbound).to receive(:allowed?).and_return(true)
     allow(MfaPolicy).to receive(:enabled?).and_return(true)
     allow(R2StorageService).to receive(:new).and_return(storage)
@@ -66,14 +69,6 @@ RSpec.describe "Assisted in-person W-4 signing (W4-4b)", type: :request do
       .merge("X-Company-Id" => company_id.to_s)
   end
 
-  let(:assisted_checks) do
-    {
-      "counsel_assisted_text" => "Draft checked for synthetic demo tests",
-      "drt_answer" => "Recorded for synthetic demo tests",
-      "lock_in_guard" => "Hook verified for synthetic demo tests"
-    }
-  end
-
   def fresh_claims(actor, fva: [ 0, 1 ])
     { "sub" => actor.clerk_id, "iat" => Time.current.to_i, "fva" => fva, "two_factor_enabled" => true }
   end
@@ -85,7 +80,6 @@ RSpec.describe "Assisted in-person W-4 signing (W4-4b)", type: :request do
       "hr.w4_assisted_signing",
       actor: actor,
       expected_id: nil,
-      checks: assisted_checks,
       session_claims: fresh_claims(actor)
     )
   end
@@ -153,7 +147,7 @@ RSpec.describe "Assisted in-person W-4 signing (W4-4b)", type: :request do
   end
 
   describe "module switch gates" do
-    it "refuses turning on hr.w4_assisted_signing for real companies unconditionally" do
+    it "refuses turning on hr.w4_assisted_signing without real approvals" do
       real_admin = create(:user, role: :org_admin, organization: real_company.organization, company: real_company)
       enable_w4_review!(real_company, real_admin)
 
@@ -163,10 +157,53 @@ RSpec.describe "Assisted in-person W-4 signing (W4-4b)", type: :request do
           "hr.w4_assisted_signing",
           actor: real_admin,
           expected_id: nil,
-          checks: assisted_checks,
           session_claims: fresh_claims(real_admin)
         )
       end.to raise_error(ModuleSwitch::Invalid, /counsel-approved|real companies|demo/i)
+    end
+
+    it "activates for a real company with approved text, a recorded DRT answer and a fresh second factor" do
+      real_admin = create(:user, role: :org_admin, organization: real_company.organization, company: real_company)
+      enable_w4_review!(real_company, real_admin)
+      allow(ENV).to receive(:[]).with(W4GoLiveGates::DRT_REFERENCE_ENV).and_return("synthetic DRT record")
+      W4CeremonyVersion.create!(company: real_company, ceremony_kind: "assisted_in_person",
+        version: "assisted-approved-example", text: W4AssistedSigning::DRAFT_TEXT, status: "approved",
+        approved_at: 1.day.ago, approval_reference: "Synthetic counsel approval")
+
+      result = ModuleSwitch.turn_on!(real_company, W4AssistedSigning::SWITCH_KEY, actor: real_admin, expected_id: nil,
+        session_claims: fresh_claims(real_admin))
+      expect(result.checks.pluck("key")).to contain_exactly("w4_digital", "drt_answer", "counsel_assisted_text", "lock_in_guard", "assisted_proxy")
+    end
+
+    it "reports the missing W4-5 lock-in schema before activation or launch" do
+      enable_w4_review!(company, admin)
+      allow(EmployeeWithholdingLetter).to receive(:table_exists?).and_return(false)
+      expect do
+        ModuleSwitch.turn_on!(company, W4AssistedSigning::SWITCH_KEY, actor: admin, expected_id: nil,
+          session_claims: fresh_claims(admin))
+      end.to raise_error(ModuleSwitch::NotReady) { |error| expect(error.failures.map(&:key)).to eq([ "lock_in_guard" ]) }
+
+      CompanyModuleSwitch.create!(company: company, key: W4AssistedSigning::SWITCH_KEY, turned_on_at: Time.current, turned_on_by: admin)
+      launch_session
+      expect(response).to have_http_status(:forbidden)
+      expect(response.parsed_body.fetch("code")).to eq("w4_lock_in_guard_unavailable")
+    end
+
+    it "shows the computed readiness and rejects operator-supplied approval claims" do
+      enable_w4_review!(company, admin)
+      path = "/api/v1/admin/companies/#{company.id}/module_switches"
+      get path, headers: auth_headers(admin)
+      expect(response).to have_http_status(:ok)
+      assisted = response.parsed_body.dig("w4_readiness", "assisted_in_person").index_by { |check| check.fetch("key") }
+      expect(assisted.values.pluck("status")).to all(eq("passed"))
+      expect(assisted.fetch("counsel_assisted_text").fetch("detail")).to include("Demo approval")
+
+      allow(ENV).to receive(:[]).with(AssistedW4ProxyIp::SECRET_ENV).and_return(nil)
+      patch path, params: { key: W4AssistedSigning::SWITCH_KEY, on: true, expected_id: nil,
+        checks: { "assisted_proxy" => "Configured" } }, headers: auth_headers(admin), as: :json
+      expect(response).to have_http_status(:unprocessable_entity)
+      expect(response.parsed_body).to include("code" => "w4_go_live_not_ready",
+        "failing_checks" => [ hash_including("key" => "assisted_proxy", "status" => "failed") ])
     end
 
     it "requires fresh admin second factor and parent hr.w4_digital on demo companies, and cascades close from parent/grandparent" do
@@ -176,7 +213,6 @@ RSpec.describe "Assisted in-person W-4 signing (W4-4b)", type: :request do
           "hr.w4_assisted_signing",
           actor: admin,
           expected_id: nil,
-          checks: assisted_checks,
           session_claims: fresh_claims(admin)
         )
       end.to raise_error(ModuleSwitch::Invalid, /Turn on Digital W-4/)
@@ -188,7 +224,6 @@ RSpec.describe "Assisted in-person W-4 signing (W4-4b)", type: :request do
           "hr.w4_assisted_signing",
           actor: admin,
           expected_id: nil,
-          checks: assisted_checks,
           session_claims: fresh_claims(admin, fva: [ 0, -1 ])
         )
       end.to raise_error(ModuleSwitch::StepUpRequired)
@@ -198,7 +233,6 @@ RSpec.describe "Assisted in-person W-4 signing (W4-4b)", type: :request do
         "hr.w4_assisted_signing",
         actor: admin,
         expected_id: nil,
-        checks: assisted_checks,
         session_claims: fresh_claims(admin)
       )
       expect(ModuleSwitch.on?(company, "hr.w4_assisted_signing")).to be(true)
@@ -261,7 +295,7 @@ RSpec.describe "Assisted in-person W-4 signing (W4-4b)", type: :request do
       expect(AuditLog.where(action: "employee_w4#in_person_copy_issued")).to be_empty
     end
 
-    it "refuses launch, redeem, step, sign, and copy issuance on a real company even if hr.w4_assisted_signing and an approved ceremony are forced open" do
+    it "refuses launch, redeem, step, sign, and copy issuance without a DRT answer even with the switch and approved text" do
       real_admin = create(:user, role: :org_admin, organization: real_company.organization, company: real_company,
         name: "Real Admin", clerk_id: "user_real_assisted_admin")
       create(:user, role: :org_admin, organization: real_company.organization, company: real_company,
@@ -274,8 +308,7 @@ RSpec.describe "Assisted in-person W-4 signing (W4-4b)", type: :request do
         company: real_company,
         key: "hr.w4_assisted_signing",
         turned_on_at: Time.current,
-        turned_on_by: real_admin,
-        checks: assisted_checks.map { |k, v| { "key" => k, "label" => k, "result" => v } }
+        turned_on_by: real_admin
       )
       real_ceremony = W4CeremonyVersion.create!(
         company: real_company,
@@ -302,39 +335,38 @@ RSpec.describe "Assisted in-person W-4 signing (W4-4b)", type: :request do
         reason: "Real company paper W-4"
       )
 
-      expect(ModuleSwitch.on?(real_company, "hr.w4_assisted_signing")).to be(false)
-      expect(W4AssistedSigning.enabled_for?(real_company)).to be(false)
+      expect(ModuleSwitch.on?(real_company, "hr.w4_assisted_signing")).to be(true)
 
       get "/api/v1/companies", headers: auth_headers(real_admin, company_id: real_company.id)
       expect(response).to have_http_status(:ok)
       listed = response.parsed_body.fetch("companies").find { |c| c["id"] == real_company.id }
       expect(listed["w4_assisted_signing_enabled"]).to be_falsey
 
-      # Eligibility, launch, copies, and in_person_copy are all refused with 404 module_switched_off.
+      # Eligibility, launch, copies, and in_person_copy are all refused with the same DRT code.
       get "/api/v1/admin/employees/#{real_employee.id}/w4_assisted_sessions/eligibility",
         headers: auth_headers(real_admin, company_id: real_company.id)
-      expect(response).to have_http_status(:not_found)
-      expect(response.parsed_body.fetch("code")).to eq("module_switched_off")
+      expect(response).to have_http_status(:forbidden)
+      expect(response.parsed_body.fetch("code")).to eq("w4_drt_answer_missing")
 
       post "/api/v1/admin/employees/#{real_employee.id}/w4_assisted_sessions",
         params: { form_year: 2026, assisted_id_type: "guam_driver_license", attestation_confirmed: true },
         headers: auth_headers(real_admin, company_id: real_company.id),
         as: :json
-      expect(response).to have_http_status(:not_found)
-      expect(response.parsed_body.fetch("code")).to eq("module_switched_off")
+      expect(response).to have_http_status(:forbidden)
+      expect(response.parsed_body.fetch("code")).to eq("w4_drt_answer_missing")
       expect(response.headers["Set-Cookie"]).to be_nil
 
       get "/api/v1/admin/employees/#{real_employee.id}/w4_assisted_sessions/copies",
         headers: auth_headers(real_admin, company_id: real_company.id)
-      expect(response).to have_http_status(:not_found)
-      expect(response.parsed_body.fetch("code")).to eq("module_switched_off")
+      expect(response).to have_http_status(:forbidden)
+      expect(response.parsed_body.fetch("code")).to eq("w4_drt_answer_missing")
 
       post "/api/v1/admin/employees/#{real_employee.id}/w4_assisted_sessions/in_person_copy",
         params: { election_id: paper_election.id, assisted_id_type: "us_passport", id_checked_confirmed: true },
         headers: auth_headers(real_admin, company_id: real_company.id),
         as: :json
-      expect(response).to have_http_status(:not_found)
-      expect(response.parsed_body.fetch("code")).to eq("module_switched_off")
+      expect(response).to have_http_status(:forbidden)
+      expect(response.parsed_body.fetch("code")).to eq("w4_drt_answer_missing")
 
       # Even if pending or active session rows somehow existed on the real company, redeem, step, and sign are refused.
       now = Time.current
@@ -364,8 +396,8 @@ RSpec.describe "Assisted in-person W-4 signing (W4-4b)", type: :request do
       cookie_response = ActionDispatch::Response.new
       AssistedW4Handoff.issue_cookie(cookie_response, raw_grant)
       redeem_grant(raw_grant, cookie: cookie_response.headers.fetch("Set-Cookie").split(";").first)
-      expect(response).to have_http_status(:not_found)
-      expect(response.parsed_body.fetch("code")).to eq("module_switched_off")
+      expect(response).to have_http_status(:forbidden)
+      expect(response.parsed_body.fetch("code")).to eq("w4_drt_answer_missing")
 
       raw_token = SecureRandom.urlsafe_base64(32)
       pending_session.update!(
@@ -381,8 +413,8 @@ RSpec.describe "Assisted in-person W-4 signing (W4-4b)", type: :request do
         reviewed_payload_sha256: "a" * 64
       )
       step_request(raw_token, step: "identity", w4_entries: identity_entries, ssn: "900-43-4040")
-      expect(response).to have_http_status(:not_found)
-      expect(response.parsed_body.fetch("code")).to eq("module_switched_off")
+      expect(response).to have_http_status(:forbidden)
+      expect(response.parsed_body.fetch("code")).to eq("w4_drt_answer_missing")
 
       post "/api/v1/assisted_w4/sessions/sign",
         params: {
@@ -394,8 +426,8 @@ RSpec.describe "Assisted in-person W-4 signing (W4-4b)", type: :request do
         },
         headers: { "X-Assisted-W4-Session" => raw_token },
         as: :json
-      expect(response).to have_http_status(:not_found)
-      expect(response.parsed_body.fetch("code")).to eq("module_switched_off")
+      expect(response).to have_http_status(:forbidden)
+      expect(response.parsed_body.fetch("code")).to eq("w4_drt_answer_missing")
       expect(EmployeeW4Signature.where(company: real_company)).to be_empty
       expect(AuditLog.where(company_id: real_company.id, action: "employee_w4#in_person_copy_issued")).to be_empty
     end
@@ -448,9 +480,19 @@ RSpec.describe "Assisted in-person W-4 signing (W4-4b)", type: :request do
         expect_launch_ips(nil, expected_ip: edge_ip)
       end
 
-      it "falls back when the proxy secret is absent" do
+      it "refuses launching when the proxy secret is absent" do
         allow(ENV).to receive(:[]).with("ASSISTED_W4_PROXY_SIGNING_SECRET").and_return(nil)
-        expect_launch_ips(token, expected_ip: edge_ip)
+        launch_session(extra_headers: { "X-Assisted-W4-Proxy-Assertion" => token })
+        expect(response).to have_http_status(:forbidden)
+        expect(response.parsed_body.fetch("code")).to eq("w4_assisted_proxy_unavailable")
+      end
+
+      it "refuses an unsigned production handoff" do
+        allow(Rails.env).to receive(:production?).and_return(true)
+        launch_session
+        expect(response).to have_http_status(:forbidden)
+        expect(response.parsed_body.fetch("code")).to eq("w4_assisted_proxy_unverified")
+        expect(EmployeeW4AssistedSession.open_sessions).to be_empty
       end
 
       it "falls back for a forged signature" do

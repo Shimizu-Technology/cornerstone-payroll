@@ -4,10 +4,24 @@
 # assisted W-4 handoff rewrites. Callers keep their original IP fallback.
 module AssistedW4ProxyIp
   STAFF_SITE_ID = "1b8a6258-1c42-4257-aed5-84616b44b504"
+  SECRET_ENV = "ASSISTED_W4_PROXY_SIGNING_SECRET"
   HEADER = "HTTP_X_ASSISTED_W4_PROXY_ASSERTION"
   PATH = %r{\A/api/v1/(?:(?:admin|client)/employees/[^/]+/w4_assisted_sessions|assisted_w4/sessions/(?:redeem|abort|cancel))/?\z}
   TOKEN = /\A[A-Za-z0-9_-]{1,128}\.[A-Za-z0-9_-]{1,768}\.[A-Za-z0-9_-]{43}\z/
   IP_LITERAL = /\A[0-9a-f:.]{1,45}\z/i
+
+  def self.configured?
+    ENV[SECRET_ENV].present?
+  end
+
+  def self.require_verified_ip!(request)
+    ip = verified_ip(request)
+    return ip if ip || !Rails.env.production?
+
+    raise W4EmployeeEntries::Error.new("w4_assisted_proxy_unverified",
+      "Assisted signing requires the verified staff-site connection. Open Payroll on the staff site and try again.",
+      status: :forbidden)
+  end
 
   def self.verified_ip(request)
     return unless request.post? && PATH.match?(request.path)
@@ -18,7 +32,7 @@ module AssistedW4ProxyIp
   end
 
   def self.verify(token)
-    secret = ENV["ASSISTED_W4_PROXY_SIGNING_SECRET"]
+    secret = ENV[SECRET_ENV]
     return if secret.blank? || !TOKEN.match?(token)
 
     claims = JWT.decode(token, secret, true, algorithm: "HS256", verify_expiration: false).first

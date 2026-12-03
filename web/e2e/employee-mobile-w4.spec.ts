@@ -18,13 +18,13 @@ const cleared = ['filing_status', 'w4_step2_multiple_jobs', 'nra_notation', 'ste
   'w4_dependent_credit', 'w4_step4a_other_income', 'w4_step4b_deductions', 'additional_withholding'];
 
 async function mockWithholding(page: Page, update: boolean, {
-  ssnOnFile = true, nonresident = false, history = [],
-}: { ssnOnFile?: boolean; nonresident?: boolean; history?: W4SignatureHistory[] } = {}) {
+  ssnOnFile = true, nonresident = false, history = [], signingOpen = true,
+}: { ssnOnFile?: boolean; nonresident?: boolean; history?: W4SignatureHistory[]; signingOpen?: boolean } = {}) {
   let draft: W4Draft | null = null;
   let signatures = history;
   const submissions: W4Entries[] = [];
   const suggestedEntries = { ...identity, ...(update ? realElection : {}) };
-  await mockEmployeeApi(page, { context: jurisdiction });
+  await mockEmployeeApi(page, { context: { ...jurisdiction, features: { ...jurisdiction.features, w4_drafts: signingOpen } } });
   await page.route('**/api/v1/employee/w4**', async (route) => {
     const request = route.request();
     const path = new URL(request.url()).pathname.split('/employee/').pop();
@@ -95,6 +95,26 @@ async function checkScreen(page: Page, name: string | RegExp): Promise<void> {
   await expect(heading).toBeFocused();
   await expect(page.locator('main').getByText('Coral Kitchen · 2026 Form W-4')).toBeVisible();
   expect(await page.locator('main').evaluate((main) => main.scrollWidth <= main.clientWidth)).toBe(true);
+}
+
+for (const width of [390, 1280]) {
+  test.describe(`W-4 entry at ${width} px`, () => {
+    test.use({ viewport: { width, height: 844 }, isMobile: width === 390, hasTouch: width === 390 });
+
+    for (const open of [false, true]) {
+      test(`signing ${open ? 'appears when ready' : 'stays closed when a gate fails'}`, async ({ page }) => {
+        await signIn(page);
+        await mockWithholding(page, false, { signingOpen: open });
+        await page.goto(`/taxes?${tenantQuery}`);
+        await page.getByRole('link', { name: 'View withholding and W-4 copies' }).click();
+        await expect(page.getByRole('heading', { name: 'Current withholding' })).toBeVisible();
+        await expect(page.getByRole('link', { name: 'Complete my W-4' })).toHaveCount(open ? 1 : 0);
+        if (open) await page.getByRole('link', { name: 'Complete my W-4' }).click();
+        else await page.goto(`/taxes/withholding/form?${tenantQuery}`);
+        await expect(page).toHaveURL(open ? /\/taxes\/withholding\/form/ : /\/taxes\/withholding(\?|$)/);
+      });
+    }
+  });
 }
 
 for (const scenario of ['new hire', 'update', 'exempt'] as const) {

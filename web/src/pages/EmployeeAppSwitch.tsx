@@ -20,6 +20,8 @@ import {
   type EmployeeAppSwitchState, type ReadinessCheck, type SwitchFailure, type SwitchRow,
 } from '@/services/employee-app-switch-api';
 
+const SELF_SERVICE_W4 = 'employee_portal.features.w4_requests';
+const TAX_FORMS = 'employee_portal.features.tax_forms';
 const MASTER = 'employee_portal_enabled';
 
 function formatDateTime(value: string | null): string {
@@ -107,9 +109,10 @@ function CompanySwitch({ companyId }: { companyId: number }) {
   }
   if (!state) return <WorkspaceLoader label="Checking readiness" />;
 
-  const checks = [...state.readiness.checks, state.readiness.counsel_checks.terms, state.readiness.counsel_checks.consent];
+  const checks = [...state.readiness.checks, state.readiness.counsel_checks.terms, state.readiness.counsel_checks.consent, ...(state.readiness.w4_checks ?? [])];
   const names = Object.fromEntries(checks.map((check) => [check.key, plainName(check)]));
   const master = state.switches.find((item) => item.key === MASTER);
+  const taxFormsOn = state.switches.some((item) => item.key === TAX_FORMS && item.on);
 
   return (
     <>
@@ -137,7 +140,7 @@ function CompanySwitch({ companyId }: { companyId: number }) {
           </CardHeader>
           <CardContent>
             <ul className="divide-y divide-neutral-100">
-              {checks.map((check) => <CheckRow key={check.key} check={check} scope={scopeOf(check.key)} showDiagnostics={isSuperAdmin} />)}
+              {checks.map((check) => <CheckRow key={check.key} check={check} scope={state.readiness.w4_checks?.includes(check) ? 'Needed for self-service Form W-4' : scopeOf(check.key)} showDiagnostics={isSuperAdmin} />)}
             </ul>
           </CardContent>
         </Card>
@@ -153,7 +156,7 @@ function CompanySwitch({ companyId }: { companyId: number }) {
             <ul className="divide-y divide-neutral-100">
               {state.switches.map((row) => (
                 <SwitchItem key={row.key} row={row} names={names}
-                  masterOn={master?.on ?? false}
+                  masterOn={master?.on ?? false} taxFormsOn={taxFormsOn}
                   onChange={(on) => { setNotice(''); setChange({ row, on }); }} />
               ))}
               {state.stays_off.map((row) => (
@@ -378,10 +381,11 @@ function Fact({ term, value, good }: { term: string; value: string; good: boolea
   );
 }
 
-function SwitchItem({ row, names, masterOn, onChange }: {
-  row: SwitchRow; names: Record<string, string>; masterOn: boolean; onChange: (on: boolean) => void;
+function SwitchItem({ row, names, masterOn, taxFormsOn, onChange }: {
+  row: SwitchRow; names: Record<string, string>; masterOn: boolean; taxFormsOn: boolean; onChange: (on: boolean) => void;
 }) {
   const needsMaster = row.feature && !masterOn;
+  const needsTaxForms = row.key === SELF_SERVICE_W4 && !taxFormsOn;
   const blocked = row.blocked_by.length > 0;
   return (
     <li className="flex flex-col gap-3 py-4 sm:flex-row sm:items-center sm:justify-between">
@@ -392,7 +396,8 @@ function SwitchItem({ row, names, masterOn, onChange }: {
           {row.on && !row.open_today && <Badge variant="warning">Not open to employees yet</Badge>}
         </div>
         <p className="text-sm text-neutral-600">{row.description}</p>
-        {!row.on && needsMaster && <p className="mt-1 text-sm text-neutral-600">Turn on the employee app first.</p>}
+        {!row.on && needsTaxForms && <p className="mt-1 text-sm text-neutral-700">Turn on Tax forms first.</p>}
+          {!row.on && needsMaster && <p className="mt-1 text-sm text-neutral-600">Turn on the employee app first.</p>}
         {!row.on && !needsMaster && blocked && (
           <p className="mt-1 flex gap-1.5 text-sm text-danger-800">
             <CircleAlert className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
@@ -405,7 +410,7 @@ function SwitchItem({ row, names, masterOn, onChange }: {
       </div>
       {row.on
         ? <Button variant="outline" className="w-full sm:w-auto" onClick={() => onChange(false)}>Turn off</Button>
-        : <Button className="w-full sm:w-auto" disabled={needsMaster || blocked} onClick={() => onChange(true)}>Turn on</Button>}
+        : <Button className="w-full sm:w-auto" disabled={needsMaster || needsTaxForms || blocked} onClick={() => onChange(true)}>Turn on</Button>}
     </li>
   );
 }

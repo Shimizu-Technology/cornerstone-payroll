@@ -45,6 +45,9 @@ module EmployeeW4AssistedActions
 
   def create
     return if require_assisted_write_access!
+
+    W4AssistedSigning.require_assisted_enabled!(current_company)
+    verified_ip = AssistedW4ProxyIp.require_verified_ip!(request)
     return if require_facilitator_step_up!
 
     result = W4AssistedSigning.launch!(
@@ -55,7 +58,7 @@ module EmployeeW4AssistedActions
       form_year: params[:form_year].presence || W4FormEdition.offered_on.first&.year,
       assisted_id_type: params[:assisted_id_type],
       attestation_confirmed: affirmative_confirmation?(params[:attestation_confirmed]),
-      ip_address: AssistedW4ProxyIp.verified_ip(request) || request.remote_ip,
+      ip_address: verified_ip || request.remote_ip,
       user_agent: request.user_agent,
       on_company_locked: assisted_write_lock_callback
     )

@@ -44,6 +44,9 @@ module Api
             ModuleSwitch.turn_off!(@module_company, params[:key], **options, reason: params[:reason])
           end
           render_status
+        rescue ModuleSwitch::NotReady => error
+          render json: { error: error.message, code: "w4_go_live_not_ready", failing_checks: error.failures.map(&:as_json) },
+            status: :unprocessable_entity
         rescue ModuleSwitch::StepUpRequired
           render_second_factor_required
         rescue ModuleSwitch::Conflict => error
@@ -114,10 +117,12 @@ module Api
           people = histories.values.flatten.flat_map { |row| [ row.turned_on_by_id, row.turned_off_by_id ] }.compact.uniq
           names = User.where(id: people).pluck(:id, :name).to_h
           missed = practice ? {} : missed_notifications
+          w4_readiness = W4GoLiveGates.for(@module_company).as_json unless practice
 
           render json: {
             practice_copy: practice,
             guam_today: PayrollBusinessClock.today.iso8601,
+            w4_readiness: w4_readiness,
             modules: histories.map do |key, rows|
               parent = ModuleSwitch::PARENTS[key]
               readiness = RemittanceEstimateReadiness.new(company: @module_company).status if !practice && key == RemittanceEstimateReadiness::KEY
@@ -126,7 +131,7 @@ module Api
                 key: key, label: ModuleSwitch::LABELS.fetch(key), on: rows.first&.open? == true, latest_id: rows.first&.id,
                 parent_label: ModuleSwitch::LABELS[parent], parent_on: parent.nil? || histories.fetch(parent).first&.open? == true,
                 required_checks: ModuleSwitch::CHECKS.fetch(key, {}),
-                activation_blocker: readiness&.fetch(:activation_blocker) || activation_blocker_for(key, practice: practice),
+                activation_blocker: readiness&.fetch(:activation_blocker) || activation_blocker_for(key, practice: practice, w4_readiness: w4_readiness),
                 note: ModuleSwitch::NOTES[key],
                 second_factor_required: ModuleSwitch::SECOND_FACTOR_KEYS.include?(key),
                 **(readiness ? { remittance_readiness: readiness } : {}),
@@ -155,12 +160,12 @@ module Api
           [ HrTaskSources::KEY, *HrComplianceTasks::KEYS ]
         end
 
-        def activation_blocker_for(key, practice:)
+        def activation_blocker_for(key, practice:, w4_readiness:)
           return "PTO handoff requires an effective payroll PTO setting." if key == "hr.pto_handoff"
           return if practice
 
-          if key == "hr.w4_assisted_signing" && !@module_company.demo?
-            return ModuleSwitch::W4_ASSISTED_REAL_COMPANY_BLOCKER
+          if key == W4AssistedSigning::SWITCH_KEY && w4_readiness.fetch(:assisted_in_person).any? { |check| check[:status] == "failed" }
+            return "Complete the assisted signing checks in W-4 readiness."
           end
 
           if key == "hr.credentials" && !CompanyCredentialType.where(company_id: @module_company.id, status: "active").exists?

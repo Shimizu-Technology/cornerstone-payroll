@@ -51,6 +51,30 @@ describe('CompanyModules', () => {
   });
   afterEach(cleanup);
 
+  it('shows pass and failure reasons for both W-4 signing modes to staff', async () => {
+    vi.mocked(moduleSwitchesApi.get).mockResolvedValue({
+      ...defaultStatus,
+      w4_readiness: {
+        self_service: [
+          { key: 'counsel_text', name: 'Self-service text', status: 'passed', detail: 'Demo approval uses draft wording.' },
+          { key: 'w4_mfa', name: 'Two-step sign-in', status: 'failed', detail: 'Enable REQUIRE_MFA on both services.' },
+        ],
+        assisted_in_person: [
+          { key: 'assisted_proxy', name: 'Assisted signing proxy secret', status: 'failed', detail: 'Configure the proxy secret.' },
+        ],
+      },
+    });
+    render(<CompanyModules companyId={7} canManage={false} />);
+    const panel = within(await screen.findByRole('region', { name: 'W-4 readiness' }));
+    expect(panel.getByRole('heading', { name: 'Employee self-service' })).toBeTruthy();
+    expect(panel.getByRole('heading', { name: 'Assisted in-person signing' })).toBeTruthy();
+    expect(panel.getByText('Passed')).toBeTruthy();
+    expect(panel.getAllByText('Blocked')).toHaveLength(2);
+    expect(panel.getByText('Demo approval uses draft wording.')).toBeTruthy();
+    expect(panel.getByText('Enable REQUIRE_MFA on both services.')).toBeTruthy();
+    expect(panel.getByText('Configure the proxy secret.')).toBeTruthy();
+  });
+
   it('turns on an off module for the selected client and renders the saved Guam history', async () => {
     vi.mocked(moduleSwitchesApi.get).mockResolvedValue(defaultStatus);
     vi.mocked(moduleSwitchesApi.update).mockResolvedValue({ ...defaultStatus, modules: [on] });

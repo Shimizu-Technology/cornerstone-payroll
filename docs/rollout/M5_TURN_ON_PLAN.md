@@ -138,7 +138,7 @@ Eleven switches are ready to pilot per client (Digital W-4 and Signed paper form
 - **Who decides:** Cornerstone principal / org admin.
 - **What clients and employees see:**
   - Strictly staff-only in W4-2b: enables structured staff paper W-4 entry (date received, form edition year, exempt flag with tax year, nonresident alien flag, original storage location, and pay-date timing choices from `W4Timing`), the staff **Exempt W-4 Renewals** list, and the daily 00:15 Guam-time exempt lapse job.
-  - Client managers' W-4 entry stays unchanged until W4-3. Employees see nothing in the employee app until `employee_portal.features.w4_requests` unlocks in W4-6.
+  - Client managers' W-4 entry stays unchanged until W4-3. Employees with Tax forms access can view withholding history. A separate switch controls self-service signing.
 - **How to turn off safely:** Click **Turn off** with a reason. Staff W-4 entry reverts to the standard form and the renewal list hides. Saved W-4 elections stay intact, and the daily exempt lapse job continues to lapse any already-recorded exempt claims after their deadline so payroll is never stranded.
 
 #### Assisted W-4 proxy setup before W4-6
@@ -148,9 +148,49 @@ Set the same dedicated, randomly generated `ASSISTED_W4_PROXY_SIGNING_SECRET` in
 - **Netlify staff site** (`cornerstone-payroll`, `1b8a6258-1c42-4257-aed5-84616b44b504`). Use the **Production** deploy context and **Functions** scope, then redeploy the staff site.
 - **Render Payroll API web service** (`cornerstone-payroll`). Set the runtime environment variable and deploy the service with it.
 
-The production staff Edge Function signs Netlify's connection IP for the five assisted handoff writes. The rewrites stay in `_redirects` to preserve their ordering ahead of the SPA fallback and their host-only cookie handling. If the secret is missing on either host, Rails uses its existing request IP handling and assisted signing remains available wherever the company switches allow it.
+The production staff Edge Function signs Netlify's connection IP for the five assisted handoff writes. The rewrites stay in `_redirects` to preserve their ordering ahead of the SPA fallback and their host-only cookie handling. The Payroll API must have the secret for assisted signing to pass readiness. In production, launch and redemption also require a valid assertion signed by the staff site. A missing or mismatched staff-site secret blocks the handoff.
 
 Before unlock, use a synthetic demo employee on the production staff origin. Verify that an assisted launch records the device's public IP in both the ID-check session and its `employee_w4#assisted_launched` compliance audit entry. Verify that the redemption cookie stays on the staff host.
+
+#### Electronic W-4 go-live (W4-6)
+
+**Modules → W-4 readiness** shows each company's checks for the two signing modes. A blocked check includes its reason. The app rechecks these prerequisites after activation, including at final signature. Paper entry, paper scan uploads, and the exempt lapse job keep their existing switches.
+
+| Check | Self-service | Assisted in person |
+|---|---|---|
+| Digital W-4 | Turn on `hr.w4_summary`, then `hr.w4_digital` with the administrator's fresh second factor. | Same prerequisite. |
+| Approved signing text | Insert a new, company-scoped `self_service` ceremony version with the current jurat, signing notice, approval date, and private counsel reference for item 12a. | Insert a separate `assisted_in_person` version for item 12b. |
+| Guam DRT answer | Keep the agency's answer on the federal Form W-4, exemption date and agency letters in the private rollout record. Set `W4_DRT_ANSWER_REFERENCE` to its opaque reference on both Payroll and the employee API. | Uses the same Guam DRT record. |
+| Two-step sign-in | Complete the [MFA rollout](MFA_ROLLOUT_RUNBOOK.md), including enrolled staff and employees and `REQUIRE_MFA` on both APIs. Turn-on and signing require a second factor verified within 10 minutes. | The administrator and facilitator each need a fresh second factor for their actions. The worker's in-person photo ID check is part of the approved assisted ceremony. |
+| Withholding lock-in | Verify W4-5 against a synthetic locked worker before rollout. | Readiness checks that the W4-5 guard and withholding letter table are deployed. Review and Sign refuse a withholding decrease while a letter is in effect. |
+| Staff-site proxy | Uses the employee API. | Configure and verify the signed launch and redemption requests as described above. |
+
+The readiness panel labels draft wording and the simulated DRT approval for demo companies. They apply only to synthetic workers. Two-step sign-in is required for self-service demo acceptance. Assisted demo acceptance still requires the admin and facilitator second factors, the lock-in guard, and the proxy configuration.
+
+**Self-service turn-on**
+
+1. Verify the W4-1 payroll release and W4-5 guard. Complete the employee wave for the client, confirm the M4 counsel gates and item 12a, record the DRT response, and name the Cornerstone reviewer. Record the synthetic walkthrough and obtain Leon's go before opening a real company.
+2. Turn on Digital W-4 after the staff paper walkthrough. On **Employee app switch**, turn on the employee app and **Tax forms** first.
+3. Check the company's W-4 readiness. On **Employee app switch**, turn on **Self-service Form W-4** with a reason and a fresh second factor. Confirm the saved change and the signing entry on the employee app.
+
+**Assisted turn-on**
+
+1. Complete the Digital W-4 paper walkthrough and turn on Digital W-4. Verify W4-5, item 12b, the DRT record, and the staff-site proxy.
+2. Confirm a second eligible Cornerstone reviewer is available for staff-led sessions. In **Modules**, turn on **Assisted in-person W-4 signing** with the administrator's fresh second factor. Workers can use this flow without an employee app account.
+3. Verify a facilitator can complete the ID check and handoff and that the worker signs in the isolated screen. Record the synthetic walkthrough and obtain Leon's go before opening a real company.
+
+**Rollback**
+
+Turn off **Self-service Form W-4** in **Employee app switch** or **Assisted in-person W-4 signing** in **Modules**, with a reason. Digital W-4 can stay on for paper entry and review. Turning off Digital W-4 blocks both signing paths and closes the assisted module. Turning off the employee app closes self-service and its other employee features. Reload on the employee side and verify signing and direct form requests are refused. Existing signed forms, evidence, reviews, and withholding elections stay in the system. Use paper for new submissions during the pause. Keep the database migration so it can retain the switch history.
+
+**Demo-company acceptance script**
+
+1. Use a local or staging demo company, an active synthetic W-2 worker with an employee login, a second synthetic W-2 worker without a login, and two eligible staff users. Use an isolated database and synthetic identity data. Verify both signing switches start off and the employee sees no signing action after opening **Tax forms → Withholding (W-4)**.
+2. Follow the self-service turn-on order. With MFA off in this isolated environment, confirm W-4 readiness is blocked and the server refuses activation. Restore MFA, complete a fresh second factor, and verify all self-service checks pass. At 390 px and 1280 px, open **Withholding (W-4)** and verify **Complete my W-4** opens the form. Open it directly after switching off and verify it closes. Turn it back on for the signing checks.
+3. Use a dedicated synthetic worker link for the SSN attempt check. Enter five mismatches and verify the next attempt is blocked, the paper option appears, and the audit entries contain no SSN digits. Use the request suite's controlled clock or wait until the oldest mismatch has left the rolling 24-hour window, then verify a fresh comparison is allowed.
+4. Use the matching synthetic SSN and complete the form. Complete the fresh second factor and sign. Verify a pending review, a downloadable masked copy, and the retained election after Cornerstone applies the submission. Turn off self-service and verify the signing action is gone while the existing copy and election remain.
+5. Follow the assisted turn-on order. Use the synthetic worker without a login. Verify the facilitator's fresh second factor and ID attestation, confirmed sign-out, single-use handoff, and worker-only signing screen. Check that a decrease for a locked worker never reaches signing and a permitted increase can proceed. Verify the signed masked copy and its review. Turn off assisted signing and confirm another launch is refused and the existing signed evidence and election remain.
+6. Record the build, demo company, both viewport results, switch states, refusal codes, review result, and proxy evidence in the private rollout record. Keep names, SSNs, IPs, and payroll details out of public evidence.
 
 ### 8b. `hr.signed_form_uploads` — Signed paper form uploads (W4-2c)
 - **Prerequisites before turn-on:**

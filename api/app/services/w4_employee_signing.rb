@@ -20,12 +20,21 @@ class W4EmployeeSigning
   end
 
   def self.signing_open?(link)
-    return false unless link&.active? && link.user&.portal_employee?
+    signing_blocker(link).nil?
+  end
+
+  def self.signing_blocker(link)
+    unavailable = -> { Error.new("w4_signing_unavailable", "Online W-4 signing is unavailable.", status: :not_found) }
+    return unavailable.call unless link&.active? && link.user&.portal_employee?
 
     employee = link.employee
-    employee.w2_employee? && employee.active? &&
+    company = link.company
+    return unavailable.call unless employee.w2_employee? && employee.active? &&
       (employee.termination_date.nil? || employee.termination_date > PayrollBusinessClock.today) &&
-      (link.company.demo? || CompanyFeatures.for(link.company).employee_portal_feature?(:w4_requests))
+      CompanyFeatures.for(company).employee_portal_feature?(:w4_requests)
+
+    failure = W4GoLiveGates.for(company).first_failure(W4GoLiveGates::SELF_SERVICE)
+    Error.new(failure.code, failure.detail, status: :forbidden) if failure
   end
 
   def self.has_draft?(link)
@@ -45,6 +54,7 @@ class W4EmployeeSigning
   end
 
   def draft_state
+    verify_signer!
     current = self.class.offered_drafts(link).first
     {
       legal_name: entry_rules.safe_prefill("legal_name", employee.legal_name).to_s,
@@ -106,10 +116,7 @@ class W4EmployeeSigning
   end
 
   def discard!
-    EmployeeW4Draft.transaction do
-      link.lock!
-      drafts.delete_all if link.user_id == user.id
-    end
+    with_locked_link { drafts.delete_all }
   end
 
   def confirm!(draft_id:, payload_sha256:)
@@ -206,10 +213,11 @@ class W4EmployeeSigning
 
   def verify_signer!
     unless link.user_id == user.id && !link.activation_locked? && link.user&.payroll_access_allowed?(deactivate_closed_practice: false) &&
-        self.class.history_open?(link) && self.class.signing_open?(link)
+        self.class.history_open?(link)
       raise Error.new("w4_signing_unavailable", "Online W-4 signing is unavailable.", status: :not_found)
     end
-    require_enforced_mfa!
+    blocker = self.class.signing_blocker(link)
+    raise blocker if blocker
   end
 
   def require_enforced_mfa!
@@ -257,21 +265,10 @@ class W4EmployeeSigning
   end
 
   def ensure_ceremony!(company, create_demo_draft: false)
-    ceremonies = W4CeremonyVersion.where(company_id: company.id).for_kind("self_service")
-    edition = ceremonies.where(status: "approved", approved_at: ..Time.current).order(approved_at: :desc, id: :desc).first
-    return edition if edition && valid_ceremony_text?(edition.text)
+    ceremony = W4GoLiveGates.for(company).ceremony_for(W4GoLiveGates::SELF_SERVICE, create_demo_draft: create_demo_draft)
+    return ceremony if ceremony
 
-    if company.demo? && !edition
-      demo_draft = ceremonies.find_by(version: DRAFT_VERSION, status: "draft")
-      demo_draft ||= ceremonies.create!(version: DRAFT_VERSION, ceremony_kind: "self_service", status: "draft", text: DRAFT_TEXT) if create_demo_draft
-      return demo_draft if demo_draft && valid_ceremony_text?(demo_draft.text)
-    end
     raise Error.new("w4_ceremony_unavailable", "The W-4 signing text is unavailable. You can give your employer a paper W-4.", status: :forbidden)
-  end
-
-  def valid_ceremony_text?(text)
-    jurat, notice = text.split(/\n\s*\n/, 2)
-    notice.present? && W4FormEdition.offered_on.any? { |edition| edition.jurat == jurat }
   end
 
   def check_ssn!(draft, ssn)

@@ -36,6 +36,7 @@ module Api
         end
 
         def redeem
+          AssistedW4ProxyIp.require_verified_ip!(request)
           result = W4AssistedSigning.redeem!(
             session_id: @assisted_session_id,
             company_id: @assisted_company_id

@@ -11,7 +11,7 @@ import { formatDate } from '@/lib/display-date';
 import { useOptionalStepUpRequest } from '@/lib/useOptionalStepUpRequest';
 import { stepUpErrorMessage } from '@/lib/useStepUpRequest';
 import { ApiError } from '@/services/api';
-import { moduleSwitchesApi, type CompanyModule, type ModuleSwitchStatus, type Transition } from '@/services/module-switches';
+import { moduleSwitchesApi, type CompanyModule, type ModuleSwitchStatus, type Transition, type W4ReadinessCheck } from '@/services/module-switches';
 
 const guamTime = new Intl.DateTimeFormat('en-US', {
   timeZone: 'Pacific/Guam', dateStyle: 'medium', timeStyle: 'short',
@@ -138,6 +138,13 @@ export function CompanyModules({ companyId, canManage }: { companyId: number; ca
             ? <p className="text-sm text-neutral-600">Modules are off in practice copies.</p>
             : <p className="text-sm text-neutral-600">{canManage && 'Changes take effect immediately. '}Times shown are Guam time.</p>}
           {saved && <Alert tone="success" role="status">{saved}</Alert>}
+          {status.w4_readiness && <section aria-labelledby="w4-readiness-heading" className="rounded-md border border-neutral-200 p-4">
+            <h3 id="w4-readiness-heading" className="font-medium">W-4 readiness</h3>
+            <div className="mt-3 grid gap-4 lg:grid-cols-2">
+              <W4ReadinessList title="Employee self-service" checks={status.w4_readiness.self_service} />
+              <W4ReadinessList title="Assisted in-person signing" checks={status.w4_readiness.assisted_in_person} />
+            </div>
+          </section>}
           <ul className="divide-y divide-neutral-200">
             {status.modules.map(item => {
               const readiness = item.remittance_readiness;
@@ -292,4 +299,21 @@ export function CompanyModules({ companyId, canManage }: { companyId: number; ca
       </CardContent>
     </Card>
   );
+}
+
+function W4ReadinessList({ title, checks }: { title: string; checks: W4ReadinessCheck[] }) {
+  return <div>
+    <h4 className="text-sm font-semibold">{title}</h4>
+    <ul className="mt-2 space-y-2">
+      {checks.map(check => <li key={check.key} className="text-sm">
+        <div className="flex flex-wrap items-center gap-2">
+          <Badge variant={check.status === 'passed' ? 'success' : 'outline'}>
+            {check.status === 'passed' ? 'Passed' : 'Blocked'}
+          </Badge>
+          <span className="font-medium">{check.name}</span>
+        </div>
+        <p className="mt-1 break-words text-neutral-600">{check.detail}</p>
+      </li>)}
+    </ul>
+  </div>;
 }
