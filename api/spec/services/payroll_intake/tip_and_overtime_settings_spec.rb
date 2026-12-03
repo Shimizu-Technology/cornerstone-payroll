@@ -151,6 +151,25 @@ RSpec.describe "Track C B7: per-company tip and overtime intake settings" do
       expect(end_view.overtime_mode).to eq("source_reports")
     end
 
+    it "uses period totals when a semimonthly workbook profile has no saved overtime choice" do
+      company.update!(pay_frequency: "semimonthly", payroll_intake_source_types: %w[cornerstone_workbook])
+      profile = create_profile!(intake_adapter: "cornerstone_workbook")
+      profile.update!(options: { "tips" => { "default" => "already_paid_out" } })
+
+      settings = PayrollIntake::EffectiveSettings.for(company: company, source_type: "cornerstone_workbook")
+      expect(settings).to have_attributes(overtime_mode: "source_reports", workweek_alignment: "warn_if_offset",
+        tips_default: "already_paid_out", source: "operating_profile")
+      expect(profile.reload.options).to eq("tips" => { "default" => "already_paid_out" })
+
+      profile.update!(options: { "workweek" => { "alignment" => "aligned" } })
+      expect(PayrollIntake::EffectiveSettings.for(company: company, source_type: "cornerstone_workbook"))
+        .to have_attributes(overtime_mode: "source_reports", workweek_alignment: "aligned")
+
+      company.update!(payroll_intake_settings: { "cornerstone_workbook" => { "overtime_mode" => "weekly_split" } })
+      expect(PayrollIntake::EffectiveSettings.for(company: company, source_type: "cornerstone_workbook"))
+        .to have_attributes(overtime_mode: "weekly_split", workweek_alignment: "aligned")
+    end
+
     it "keeps an explicit workbook overtime setting on a semimonthly schedule, and the workweek check still refuses one that doesn't fit" do
       company.update!(pay_frequency: "semimonthly", payroll_intake_source_types: %w[cornerstone_workbook],
         payroll_intake_settings: { "cornerstone_workbook" => { "overtime_mode" => "weekly_split" } })

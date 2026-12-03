@@ -16,6 +16,61 @@ RSpec.describe "Api::V1::Admin::ClientOperatingProfiles", type: :request do
       payroll_intake_source_types: [ "mosa_revel" ]
     )
   end
+
+  describe "switching the operating profile to the hours workbook" do
+    let(:org_admin) { create(:user, organization: organization, company: other_company, role: "org_admin") }
+    let(:effective_on) { Date.new(2026, 8, 16) }
+    let(:profile) do
+      ClientOperatingProfile.create!(
+        company: other_company, effective_on: Date.new(2026, 1, 1), version: 1, offering: "payroll_service",
+        hours_source: "intake_adapter", intake_adapter: "spike_email", client_portal_enabled: false,
+        employee_portal_enabled: false, options: { "overtime" => { "mode" => "weekly_split" } },
+        reason: "Synthetic previous intake profile"
+      )
+    end
+
+    def switch_to_workbook(frequency, end_date:, changes: {})
+      other_company.update!(pay_frequency: frequency, payroll_intake_source_types: %w[spike_email cornerstone_workbook])
+      create(:pay_period, company: other_company, status: "draft", start_date: effective_on, end_date: end_date,
+        pay_date: end_date + 4.days)
+      sign_in_as(org_admin)
+
+      patch "/api/v1/admin/companies/#{other_company.id}/operating_profile", params: {
+        effective_on: effective_on.iso8601, lock_version: profile.lock_version, reason: "Use the synthetic hours workbook",
+        changes: { "intake_adapter" => "cornerstone_workbook" }.merge(changes)
+      }, as: :json
+      expect(response).to have_http_status(:ok), response.body
+      response.parsed_body.fetch("saved").fetch("options")
+    end
+
+    it "defaults the new semimonthly workbook profile to source reports without changing the previous profile's overtime" do
+      options = switch_to_workbook("semimonthly", end_date: effective_on.end_of_month)
+      expect(options).to include("overtime" => { "mode" => "source_reports" }, "workweek" => { "alignment" => "warn_if_offset" })
+      expect(profile.reload.option_value("overtime.mode")).to eq("weekly_split")
+    end
+
+    it "preserves an explicit workbook overtime choice even when the old source used the same mode" do
+      options = switch_to_workbook("semimonthly", end_date: effective_on.end_of_month,
+        changes: { "overtime.mode" => "weekly_split" })
+      expect(options).to include("overtime" => { "mode" => "weekly_split" }, "workweek" => { "alignment" => "aligned" })
+    end
+
+    it "carries a saved per-format choice into the new workbook profile" do
+      other_company.update!(payroll_intake_settings: {
+        "cornerstone_workbook" => { "overtime_mode" => "source_reports", "workweek_alignment" => "aligned" }
+      })
+
+      options = switch_to_workbook("semimonthly", end_date: effective_on.end_of_month)
+      expect(options).to include("overtime" => { "mode" => "source_reports" }, "workweek" => { "alignment" => "aligned" })
+    end
+
+    { "weekly" => 6, "biweekly" => 13 }.each do |frequency, span|
+      it "keeps #{frequency} workbook overtime at weekly split" do
+        options = switch_to_workbook(frequency, end_date: effective_on + span.days)
+        expect(options).to include("overtime" => { "mode" => "weekly_split" }, "workweek" => { "alignment" => "aligned" })
+      end
+    end
+  end
   let(:other_company) { create(:company, organization: organization, name: "Spike Coffee") }
   let(:foreign_company) { create(:company, name: "Foreign Org Client") }
 

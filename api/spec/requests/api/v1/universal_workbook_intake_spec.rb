@@ -498,8 +498,14 @@ RSpec.describe "Cornerstone universal workbook endpoints (staff + client portal)
       expect(pay_period.payroll_items.find_by!(employee: employee_02).hours_worked).to eq(BigDecimal("60"))
     end
 
-    it "takes a semimonthly client's Regular and Overtime Hours from the workbook through the check, staff review and apply" do
+    it "takes reported overtime through upload, review and apply when a semimonthly client's profile uses a connected app" do
       company.update!(pay_frequency: "semimonthly")
+      ClientOperatingProfile.create!(
+        company: company, effective_on: Date.new(2026, 1, 1), version: 1, offering: "workforce_suite",
+        hours_source: "connected_app", client_portal_enabled: true, employee_portal_enabled: false,
+        options: { "overtime" => { "mode" => "source_reports" }, "workweek" => { "alignment" => "aligned" } },
+        reason: "Synthetic connected hours profile"
+      )
       semi_period = create(:pay_period, company: company, company_workweek: workweek, start_date: Date.new(2026, 7, 1),
         end_date: Date.new(2026, 7, 15), pay_date: Date.new(2026, 7, 20), status: "draft")
       allow(PayrollSubmissions::Catalog).to receive(:today).and_return(Date.new(2026, 7, 14))
@@ -510,6 +516,7 @@ RSpec.describe "Cornerstone universal workbook endpoints (staff + client portal)
       template = Roo::Excelx.new(StringIO.new(response.body))
       start = template.sheet(PayrollIntake::UniversalWorkbook::Template::START_SHEET)
       expect((1..start.last_row).map { |line| start.row(line).first(2) }).to include([ "Overtime mode", "source_reports" ])
+      template.close
 
       filled_csv = CSV.generate do |csv|
         csv << PayrollIntake::UniversalWorkbook::Template::COLUMNS

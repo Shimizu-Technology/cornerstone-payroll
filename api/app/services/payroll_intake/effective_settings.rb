@@ -9,10 +9,11 @@ module PayrollIntake
   # 1. Effective persisted ClientOperatingProfile (on pay_period.end_date or `on`)
   #    when its intake_adapter explicitly matches source_type.
   # 2. Explicit per-source overrides in companies.payroll_intake_settings[source_type].
-  # 3. Registered adapter descriptor defaults (mosa_revel: paid_in_check /
-  #    source_reports / warn_if_offset; spike_email: already_paid_out /
-  #    weekly_split / aligned).
+  # 3. Pay-schedule-specific overtime defaults for the hours workbook, then
+  #    registered adapter descriptor defaults.
   # 4. OperatingProfileCatalog defaults.
+  # A workbook profile without a saved overtime mode also uses the
+  # pay-schedule-specific default, after any per-source override.
   class EffectiveSettings
     UNLOADED = Object.new.freeze
 
@@ -76,6 +77,26 @@ module PayrollIntake
       ).resolve
     end
 
+    # Period totals don't identify the hours in each full legal workweek.
+    # These workbooks ask the source for regular and overtime hours separately.
+    def self.period_totals_workbook_defaults(company:, source_type:, start_date:, pay_period: nil)
+      return unless source_type == "cornerstone_workbook"
+
+      frequency = WorkweekEvidence.pay_frequency_for(pay_period: pay_period, company: company, start_date: start_date)
+      return unless frequency.in?(%w[semimonthly monthly])
+
+      per_source = company.payroll_intake_settings.to_h[source_type].to_h
+      overtime = per_source["overtime_mode"].presence || "source_reports"
+      {
+        overtime_mode: overtime,
+        workweek_alignment: per_source["workweek_alignment"].presence || default_workweek_alignment(overtime)
+      }
+    end
+
+    def self.default_workweek_alignment(overtime_mode)
+      overtime_mode == "source_reports" ? "warn_if_offset" : OperatingProfileCatalog.default_for("workweek.alignment")
+    end
+
     def initialize(company:, source_type:, pay_period: nil, on: nil, period_start: nil, preloaded_profile: UNLOADED)
       @company = company
       @source_type = source_type.to_s
@@ -92,11 +113,18 @@ module PayrollIntake
       if use_operating_profile?(features)
         configured_required = features.option("intake.required_sources")
         required = configured_required.nil? ? @company.payroll_intake_required_sources(@source_type) : Array(configured_required).map(&:to_s)
+        profile_options = features.profile.options.to_h
+        workbook_defaults = period_totals_workbook_defaults if profile_options.dig("overtime", "mode").blank?
+        alignment = if workbook_defaults
+          profile_options.dig("workweek", "alignment").presence || workbook_defaults.fetch(:workweek_alignment)
+        else
+          features.workweek_alignment
+        end
         return Result.new(
           source_type: @source_type,
           tips_default: features.tips_default,
-          overtime_mode: features.overtime_mode,
-          workweek_alignment: features.workweek_alignment,
+          overtime_mode: workbook_defaults&.fetch(:overtime_mode) || features.overtime_mode,
+          workweek_alignment: alignment,
           required_sources: required,
           source: "operating_profile"
         )
@@ -113,11 +141,11 @@ module PayrollIntake
         descriptor&.tips_default ||
         OperatingProfileCatalog.default_for("tips.default")
       overtime = per_source["overtime_mode"].presence ||
-        period_totals_overtime_default ||
+        period_totals_workbook_defaults&.fetch(:overtime_mode) ||
         descriptor&.overtime_mode ||
         OperatingProfileCatalog.default_for("overtime.mode")
       alignment = per_source["workweek_alignment"].presence ||
-        (overtime.to_s == "source_reports" ? "warn_if_offset" : OperatingProfileCatalog.default_for("workweek.alignment"))
+        self.class.default_workweek_alignment(overtime)
       has_company_override = per_source.slice("tips_default", "overtime_mode", "workweek_alignment").values.any?(&:present?)
       profile_tips = per_source["tips_default"].blank? && saved_profile_tips_default(features).present?
 
@@ -153,18 +181,11 @@ module PayrollIntake
       saved if saved == "already_paid_out"
     end
 
-    # Semimonthly and monthly periods don't line up with 7-day workweeks, so
-    # Payroll can't work out overtime from them (29 CFR 778.104). The hours
-    # workbook asks those clients for Regular and Overtime Hours, so with no
-    # saved choice the workbook's overtime is what the client reports. A saved
-    # per-source overtime mode is still used, and still refused if it doesn't fit.
-    def period_totals_overtime_default
-      return nil unless @source_type == "cornerstone_workbook"
-
+    def period_totals_workbook_defaults
       # Same rule as WorkweekEvidence: a period's schedule is the one in effect
       # on its first day, so the template and staff review always agree.
-      frequency = PayrollIntake::WorkweekEvidence.pay_frequency_for(pay_period: @pay_period, company: @company, start_date: @period_start || @as_of)
-      "source_reports" if frequency.in?(%w[semimonthly monthly])
+      self.class.period_totals_workbook_defaults(company: @company, source_type: @source_type,
+        pay_period: @pay_period, start_date: @period_start || @as_of)
     end
 
     def use_operating_profile?(features)

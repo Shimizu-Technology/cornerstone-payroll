@@ -130,13 +130,19 @@ module ClientOperatingProfiles
       end
 
       options["tips"]["default"] = intake_adapter == "spike_email" ? "already_paid_out" : "paid_in_check"
-      period_totals_workbook = period_totals_workbook?(intake_adapter)
-      options["overtime"]["mode"] = if hours_source == "connected_app" || intake_adapter == "mosa_revel" || period_totals_workbook
+      workbook_defaults = PayrollIntake::EffectiveSettings.period_totals_workbook_defaults(
+        company: company, source_type: intake_adapter, start_date: schedule_on
+      )
+      options["overtime"]["mode"] = if workbook_defaults
+        workbook_defaults.fetch(:overtime_mode)
+      elsif hours_source == "connected_app" || intake_adapter == "mosa_revel"
         "source_reports"
       else
         "weekly_split"
       end
-      options["workweek"]["alignment"] = if intake_adapter == "mosa_revel" || period_totals_workbook
+      options["workweek"]["alignment"] = if workbook_defaults
+        workbook_defaults.fetch(:workweek_alignment)
+      elsif intake_adapter == "mosa_revel"
         "warn_if_offset"
       else
         "aligned"
@@ -150,15 +156,6 @@ module ClientOperatingProfiles
       options["subdomain_enabled"] = false
       options["time_module_enabled"] = false
       options
-    end
-
-    # Same schedule rule as EffectiveSettings: semimonthly and monthly hours
-    # workbooks report period totals rather than 7-day workweek splits.
-    def period_totals_workbook?(intake_adapter)
-      return false unless intake_adapter == "cornerstone_workbook"
-
-      frequency = PayrollIntake::WorkweekEvidence.pay_frequency_for(company: company, start_date: schedule_on)
-      frequency.in?(%w[semimonthly monthly])
     end
   end
 end
