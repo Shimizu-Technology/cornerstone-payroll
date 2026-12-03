@@ -366,6 +366,9 @@ RSpec.describe SignedFormUploadService do
         attrs.merge!(received_on: effective_on, receipt_method: "employee_esign",
           employee_w4_signature: e_signed_w4_evidence!(employee, signed_on: effective_on - 10))
       end
+      if source.start_with?("agency_")
+        attrs.merge!(agency_letter_evidence!(employee, source: source, effective_on: effective_on, recorded_by: admin))
+      end
       employee.employee_w4_elections.create!(attrs)
     end
 
