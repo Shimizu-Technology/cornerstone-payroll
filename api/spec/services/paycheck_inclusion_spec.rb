@@ -43,9 +43,11 @@ RSpec.describe "Earned payroll and retired checks" do
   end
 
   it "preserves earned payroll and instrument audit when clearing evidence blocks retirement or reversal" do
+    item.check_events.create!(user: actor, event_type: "delivered", check_number: item.check_number, effective_on: period.pay_date)
     CheckReconciliationEvent.create!(company: company, pay_period: period, payroll_item: item, recorded_by: actor,
       event_type: "cleared", check_number: item.check_number, amount: item.net_pay,
-      effective_on: period.pay_date, evidence_type: "bank_statement", idempotency_key: "cleared-synthetic-check")
+      effective_on: period.pay_date, evidence_type: "bank_statement", evidence_reference: "Synthetic clearing evidence",
+      idempotency_key: "cleared-synthetic-check")
     before = financial_snapshot
     expect { item.void!(user: actor, reason: "Cannot retire a cleared check") }.to raise_error(ArgumentError, /clearing evidence/)
     expect { ReversePaycheckService.call(payroll_item: item, actor: actor, reason: "Cannot reverse a cleared payment") }.to raise_error(ArgumentError, /clearing evidence/)
@@ -74,9 +76,11 @@ RSpec.describe "Earned payroll and retired checks" do
       when "delivered"
         other_item.check_events.create!(user: actor, event_type: "delivered", check_number: other_item.check_number)
       when "cleared"
+        other_item.check_events.create!(user: actor, event_type: "delivered", check_number: other_item.check_number, effective_on: period.pay_date)
         CheckReconciliationEvent.create!(company: company, pay_period: period, payroll_item: other_item, recorded_by: actor,
           event_type: "cleared", check_number: other_item.check_number, amount: other_item.net_pay,
-          effective_on: period.pay_date, evidence_type: "bank_statement", idempotency_key: "other-cleared-check")
+          effective_on: period.pay_date, evidence_type: "bank_statement", evidence_reference: "Synthetic clearing evidence",
+          idempotency_key: "other-cleared-check")
       else
         other_item.update!(payment_delivery_method: "direct_deposit", check_number: nil)
       end

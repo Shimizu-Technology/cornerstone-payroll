@@ -83,6 +83,8 @@ RSpec.describe CheckReconciliationEventService do
     allow(events).to receive(:create!) do
       CheckReconciliationEvent.insert_all!([
         existing.attributes.except("id", "created_at", "updated_at")
+          .merge("payroll_item_id" => payroll_item.id, "non_employee_check_id" => nil,
+            "check_number" => payroll_item.check_number, "amount" => payroll_item.net_pay)
       ])
     end
 

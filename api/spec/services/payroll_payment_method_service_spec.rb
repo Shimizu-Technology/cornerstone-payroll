@@ -168,6 +168,7 @@ RSpec.describe 'Audited payment delivery changes' do
   end
 
   it 'never retires a cleared check even with cancellation attestation' do
+    item.check_events.create!(user: actor, event_type: 'delivered', check_number: item.check_number)
     company.check_reconciliation_events.create!(pay_period: period, payroll_item: item, recorded_by: actor,
       event_type: 'cleared', check_number: item.check_number, amount: item.net_pay,
       effective_on: PayrollBusinessClock.today, evidence_type: 'bank_portal', evidence_reference: 'Bank transaction 88', idempotency_key: SecureRandom.uuid)

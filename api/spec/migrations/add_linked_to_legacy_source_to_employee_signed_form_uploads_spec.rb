@@ -2,8 +2,14 @@
 
 require "rails_helper"
 require Rails.root.join("db/migrate/20261202160200_add_linked_to_legacy_source_to_employee_signed_form_uploads")
+require Rails.root.join("db/migrate/20261203220300_require_legacy_flag_for_new_w4_uploads")
 
 RSpec.describe AddLinkedToLegacySourceToEmployeeSignedFormUploads do
+  before do
+    # These examples exercise the earlier migration before the later constraint.
+    RequireLegacyFlagForNewW4Uploads.new.down
+  end
+
   def create_upload(company:, employee:, actor:, **attrs)
     election = employee.employee_w4_elections.create!(
       company: company, effective_on: Date.new(2026, 2, 1), filing_status: "single", w4_form_version: 2026,
