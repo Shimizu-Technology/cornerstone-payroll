@@ -232,10 +232,11 @@ export function YearEndChecklist(): ReactElement {
               ))}
             </ol>
 
-            {!!checklist.bridge_overlaps?.length && (
+            {!!checklist.bridge_overlaps?.length && !checklist.steps.some((step) =>
+              step.key === 'mark_ready' && 'bridge_overlaps' in step.data && !!step.data.bridge_overlaps?.length) && (
               <Card>
                 <CardContent className="pt-5">
-                  <BridgeOverlapReview overlaps={checklist.bridge_overlaps} pending={0} checklist={checklist}
+                  <BridgeOverlapReview overlaps={checklist.bridge_overlaps} pending={checklist.pending_bridge_overlaps ?? 0} checklist={checklist}
                     onSaved={onSaved} onRefresh={onRefresh} />
                 </CardContent>
               </Card>

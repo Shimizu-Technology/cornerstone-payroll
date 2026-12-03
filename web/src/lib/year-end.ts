@@ -421,6 +421,7 @@ export interface YearEndChecklist {
   next_step: YearEndStepKey | null;
   files_w2: boolean;
   bridge_overlaps?: BridgeOverlap[];
+  pending_bridge_overlaps?: number;
   files_1099: boolean;
   permissions: { can_record_decision: boolean; can_acknowledge: boolean; can_mark_ready: boolean };
   steps: YearEndStep[];

@@ -4113,6 +4113,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_04_000000) do
     t.bigint "payroll_item_id", null: false
     t.bigint "historical_paycheck_id"
     t.index [ "company_id" ], name: "index_payroll_bridge_overlap_heads_on_company_id"
+    t.index [ "payroll_item_id" ], name: "index_payroll_bridge_overlap_heads_on_payroll_item_id"
     t.index [ "historical_paycheck_id" ], name: "idx_bridge_overlap_active_duplicate", unique: true, where: "(historical_paycheck_id IS NOT NULL)"
     t.index [ "payroll_item_id" ], name: "idx_bridge_overlap_active_native", unique: true, where: "(historical_paycheck_id IS NOT NULL)"
   end

@@ -23,6 +23,7 @@ class PayrollBridgeOverlapRecorder
       overlap = overlaps.find { |entry| entry.payroll_item.id == item_id && entry.batch_id == batch_id }
       require_current_review!(overlap)
       target_id, reviewed_ids = validate_decision!(overlap)
+      previously_counted = overlap.counts_in_statement?(overlap.active_decision&.disposition)
       release_stale_claims!(overlaps, target_id) if target_id
 
       decision = PayrollBridgeOverlapDecision.create!(
@@ -32,7 +33,7 @@ class PayrollBridgeOverlapRecorder
         supersedes_id: overlap.latest_decision&.id, evidence_digest: overlap.decision_digest,
         evidence: overlap.evidence, reason: @input[:reason].to_s.strip, recorded_by: actor, recorded_by_name: actor.name
       )
-      mark_stubs_due!(overlap)
+      mark_stubs_due!(overlap) if previously_counted != overlap.counts_in_statement?(decision.disposition)
       decision
     end
   rescue ActiveRecord::RecordNotUnique => e
@@ -55,14 +56,23 @@ class PayrollBridgeOverlapRecorder
 
   private
 
-  def item_id = Integer(@input[:payroll_item_id], exception: false)
-  def batch_id = Integer(@input[:historical_import_batch_id], exception: false)
+  def item_id = parse_id(@input[:payroll_item_id])
+  def batch_id = parse_id(@input[:historical_import_batch_id])
+
+  def parse_id(value)
+    return value if value.is_a?(Integer)
+    return unless value.is_a?(String) && value.match?(/\A[0-9]+\z/)
+
+    Integer(value, 10, exception: false)
+  end
 
   def require_current_review!(overlap)
-    expected_head = @input[:supersedes_id]
-    expected_head = Integer(expected_head, exception: false) unless expected_head.nil?
-    unless overlap && overlap.bridge.id == Integer(@input[:historical_ytd_bridge_id], exception: false) &&
-        overlap.bridge.revision == Integer(@input[:bridge_revision], exception: false) &&
+    raw_head = @input[:supersedes_id]
+    expected_head = parse_id(raw_head)
+    raise StaleReview, STALE_MESSAGE if !raw_head.nil? && expected_head.nil?
+
+    unless overlap && overlap.bridge.id == parse_id(@input[:historical_ytd_bridge_id]) &&
+        overlap.bridge.revision == parse_id(@input[:bridge_revision]) &&
         overlap.decision_digest == @input[:evidence_digest] && overlap.latest_decision&.id == expected_head
       raise StaleReview, STALE_MESSAGE
     end
@@ -74,14 +84,14 @@ class PayrollBridgeOverlapRecorder
     reason = @input[:reason].to_s.strip
     raise ArgumentError, "Enter a reason of 1 to 2,000 characters." unless reason.length.in?(1..2000)
 
-    target_id = Integer(@input[:historical_paycheck_id], exception: false)
+    target_id = parse_id(@input[:historical_paycheck_id])
     if disposition == "duplicate" && !overlap.duplicate_candidate_ids.include?(target_id)
       raise ArgumentError, "Choose a paycheck from this employee's opening balance."
-    elsif disposition != "duplicate" && @input[:historical_paycheck_id].present?
+    elsif disposition != "duplicate" && !@input[:historical_paycheck_id].nil?
       raise ArgumentError, "An imported paycheck can only be selected for a duplicate decision."
     end
 
-    reviewed_ids = Array(@input[:reviewed_paycheck_ids]).map { |id| Integer(id, exception: false) }
+    reviewed_ids = Array(@input[:reviewed_paycheck_ids]).map { |id| parse_id(id) }
     expected_ids = disposition == "distinct" ? overlap.reviewed_paycheck_ids : []
     unless reviewed_ids == expected_ids
       raise ArgumentError, "Confirm which imported paychecks you reviewed before saving."
@@ -90,10 +100,7 @@ class PayrollBridgeOverlapRecorder
     [ target_id, reviewed_ids ]
   end
 
-  # A claim can remain in the projection when the bridge or evidence changes.
-  # Reclaim it only after checking the current evidence under the company
-  # lock. Removing the projection prevents that old claim from reactivating
-  # if a subsequent edit happens to restore the old evidence.
+  # Recheck the projection under the company lock before claiming a target.
   def release_stale_claims!(overlaps, target_id)
     heads = PayrollBridgeOverlapHead.where(company_id: @company.id).where.not(historical_paycheck_id: nil)
     claims = heads.where(historical_paycheck_id: target_id).or(heads.where(payroll_item_id: item_id))

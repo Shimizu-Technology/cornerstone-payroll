@@ -91,7 +91,8 @@ RSpec.describe "Frozen posted pay stubs posted by the base revision", type: :req
       input = {
         payroll_item_id: overlap.payroll_item.id, historical_import_batch_id: overlap.batch_id,
         historical_ytd_bridge_id: overlap.bridge.id, bridge_revision: overlap.bridge.revision,
-        evidence_digest: overlap.decision_digest, disposition: disposition, reason: "Reviewed synthetic bank records.",
+        evidence_digest: overlap.decision_digest, supersedes_id: overlap.latest_decision&.id,
+        disposition: disposition, reason: "Reviewed synthetic bank records.",
         reviewed_paycheck_ids: disposition == "distinct" ? overlap.reviewed_paycheck_ids : [],
         historical_paycheck_id: disposition == "duplicate" ? fixture.qb_records.fetch(:paycheck).id : nil
       }
@@ -99,7 +100,7 @@ RSpec.describe "Frozen posted pay stubs posted by the base revision", type: :req
     end
 
     %w[distinct duplicate].each do |disposition|
-      it "rechecks a base-posted stub for a #{disposition} decision and revises only if its figures moved" do
+      it "marks a base-posted stub for recheck when a #{disposition} decision changes statement counting" do
         item = overlap_run!
         key = :prior_provider_ytd_p2
         posted = base.dig("native_run_inside_bridge", key.to_s)
@@ -108,19 +109,40 @@ RSpec.describe "Frozen posted pay stubs posted by the base revision", type: :req
 
         resolve!(disposition)
 
-        expect(document.reload.payroll_facts_checked_at).to be_nil
-        result = recheck!(key)
         if disposition == "distinct"
+          expect(document.reload.payroll_facts_checked_at).to be_nil
+          result = recheck!(key)
           expect(result.revision).to eq(2)
           expect(document.reload).to be_replaced
           expect(printed(fixture.items.fetch(key)).fetch("ytd_gross").to_d).to eq(posted.dig("printed", "ytd_gross").to_d + item.gross_pay)
         else
-          expect(result).to be_nil
-          expect(document.reload).to be_posted
+          expect(document.reload.payroll_facts_checked_at).to be_present
+          expect(recheck!(key)).to be_nil
+          expect(document).to be_posted
           expect(document.revision).to eq(1)
           expect(printed(fixture.items.fetch(key))).to eq(posted.fetch("printed"))
         end
       end
+    end
+
+    it "keeps a pending review's stub checked and reopens the check when a distinct decision is replaced" do
+      overlap_run!
+      key = :prior_provider_ytd_p2
+      document = fixture.ensure_stub_posted!(key)
+      document.update_columns(payroll_facts_checked_at: Time.current)
+
+      resolve!("pending")
+      expect(document.reload.payroll_facts_checked_at).to be_present
+      resolve!("pending")
+      expect(document.reload.payroll_facts_checked_at).to be_present
+
+      resolve!("distinct")
+      corrected = recheck!(key)
+      expect(corrected.payroll_facts_checked_at).to be_present
+
+      resolve!("pending")
+      expect(corrected.reload.payroll_facts_checked_at).to be_nil
+      expect(recheck!(key, days: 2).revision).to eq(3)
     end
 
     it "keeps the stub the base revision posted, since an overlap changes no figure" do

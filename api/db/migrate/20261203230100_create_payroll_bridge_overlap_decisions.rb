@@ -1,5 +1,7 @@
 # frozen_string_literal: true
 
+require_relative "support/payroll_bridge_overlap_evidence_guards"
+
 class CreatePayrollBridgeOverlapDecisions < ActiveRecord::Migration[8.1]
   DECISIONS = :payroll_bridge_overlap_decisions
   HEADS = :payroll_bridge_overlap_heads
@@ -9,6 +11,7 @@ class CreatePayrollBridgeOverlapDecisions < ActiveRecord::Migration[8.1]
     create_decisions
     create_heads
     install_guards
+    execute PayrollBridgeOverlapEvidenceGuards.schema_sql
 
     execute File.read(Rails.root.join("db/rls_policies.sql"))
     enforced = connection.select_value("SELECT relrowsecurity FROM pg_class WHERE oid = 'non_employee_checks'::regclass")
@@ -83,6 +86,7 @@ class CreatePayrollBridgeOverlapDecisions < ActiveRecord::Migration[8.1]
       t.bigint :payroll_item_id, null: false
       t.bigint :historical_paycheck_id
       t.index :company_id
+      t.index :payroll_item_id
       t.index :historical_paycheck_id, unique: true, where: "historical_paycheck_id IS NOT NULL", name: :idx_bridge_overlap_active_duplicate
       t.index :payroll_item_id, unique: true, where: "historical_paycheck_id IS NOT NULL", name: :idx_bridge_overlap_active_native
     end

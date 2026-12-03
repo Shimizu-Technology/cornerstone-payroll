@@ -97,7 +97,7 @@ module YearEnd
         permissions: permissions,
         steps: steps + [ documents.merge(number: steps.length + 1) ],
         filing_progress: filing_progress,
-        **(bridge_overlaps.any? && !files?("w2_gu") ? { bridge_overlaps: bridge_overlap_payload(bridge_overlaps) } : {})
+        **(files?("w2_gu") ? {} : bridge_overlap_data)
       }
     rescue StandardError
       ReadyCheck.clear(company.id, year)
@@ -118,6 +118,7 @@ module YearEnd
       revision = InputRevision.for(company.id, year)[company.id]
       readiness = EfileCheck.current_readiness_stamp(company.id, year)
       blockers = w2_blockers_from(w2_steps_before_ready)
+      blockers.concat(w2_mark_ready[:issues].select { |entry| entry[:code] == "BRIDGE_OVERLAP_NEEDS_DISPOSITION" })
       EfileCheck.record(company.id, year, revision, efw2_people_issues, sign_off_needed: sign_off_needed?(w2_steps_before_ready + [ w2_mark_ready ]), readiness: readiness) if efile_preflight?
       blockers
     end
@@ -863,8 +864,8 @@ module YearEnd
       current = readiness&.current?(fingerprint)
       earlier_blockers = earlier_steps.sum { |step| step[:issues].count { |issue| !issue[:code].in?(FORM_1099_ONLY_CODES) && !issue[:code].in?(DEMO_EXPECTED_CODES) } }
 
-      overlaps = bridge_overlaps
-      pending = overlaps.count(&:blocks_w2?)
+      overlap_data = bridge_overlap_data
+      pending = overlap_data.fetch(:pending_bridge_overlaps, 0)
       issues = []
       if pending.positive?
         issues << issue("BRIDGE_OVERLAP_NEEDS_DISPOSITION",
@@ -886,13 +887,19 @@ module YearEnd
           filing: filing,
           can_mark_ready: earlier_blockers.zero? && pending.zero?,
           remaining_before_ready: earlier_blockers,
-          **(overlaps.any? ? { bridge_overlaps: bridge_overlap_payload(overlaps), pending_bridge_overlaps: pending } : {})
+          **overlap_data
         }
       )
     end
 
     def bridge_overlaps
       @bridge_overlaps ||= PayrollBridgeOverlap.new(company_id: company.id, year: year).call
+    end
+
+    def bridge_overlap_data
+      return {} if bridge_overlaps.empty?
+
+      { bridge_overlaps: bridge_overlap_payload(bridge_overlaps), pending_bridge_overlaps: bridge_overlaps.count(&:blocks_w2?) }
     end
 
     def bridge_overlap_payload(overlaps)

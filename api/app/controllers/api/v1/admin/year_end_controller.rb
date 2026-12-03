@@ -24,9 +24,13 @@ module Api
 
         # POST /api/v1/admin/year_end/bridge_overlap_decisions
         def create_bridge_overlap_decision
-          input = params.require(:decision).permit(:tax_year, :payroll_item_id, :historical_import_batch_id,
+          fields = [ :tax_year, :payroll_item_id, :historical_import_batch_id,
             :historical_ytd_bridge_id, :bridge_revision, :evidence_digest, :supersedes_id, :disposition,
-            :historical_paycheck_id, :reason, reviewed_paycheck_ids: [])
+            :historical_paycheck_id, :reason ]
+          input = params.expect(decision: [ *fields, reviewed_paycheck_ids: [] ])
+          if (fields + [ :reviewed_paycheck_ids ]).any? { |key| !params[:decision][key].nil? && !input.key?(key) }
+            raise ArgumentError, "The decision contains a field in an invalid format."
+          end
           year = parse_year!(input[:tax_year])
           record = PayrollBridgeOverlapRecorder.new(company: current_company, year: year, input: input).call do
             revalidate_current_company_write_access!

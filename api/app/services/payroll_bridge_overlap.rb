@@ -26,6 +26,14 @@ class PayrollBridgeOverlap
     # The date the detector compared, which can precede the run's pay date.
     def paid_on = [ payroll_item.check_date, payroll_item.pay_period.pay_date ].compact.min
 
+    def counts_in_statement?(disposition)
+      case disposition
+      when "distinct" then true
+      when "duplicate" then false
+      else payroll_item.pay_period.pay_date > balance.through_pay_date
+      end
+    end
+
     # Preserve the detection-only fingerprint for unresolved overlaps.
     def evidence_digest
       Digest::SHA256.hexdigest(JSON.generate(evidence))
@@ -97,12 +105,13 @@ class PayrollBridgeOverlap
         next unless inside?(item, balance)
 
         batch_id = balance.historical_ytd_bridge.historical_import_batch_id
-        evidence, proposal, matched = evaluate(item, batch_id)
-        eligible = imported_paychecks(batch_id).fetch(item.employee_id, []).select do |check|
+        candidates = imported_paychecks(batch_id).fetch(item.employee_id, [])
+        eligible_ids = candidates.select do |check|
           check.historical_pay_period.period_type == "regular" && check.pay_date <= balance.through_pay_date
-        end
+        end.map(&:id)
+        evidence, proposal, matched = evaluate(item, candidates, eligible_ids)
         Overlap.new(payroll_item: item, balance: balance, batch_id: batch_id, evidence: evidence, proposal: proposal,
-          matched_paycheck_id: matched, duplicate_candidate_ids: eligible.map(&:id), history: histories.fetch([ item.id, batch_id ], []))
+          matched_paycheck_id: matched, duplicate_candidate_ids: eligible_ids, history: histories.fetch([ item.id, batch_id ], []))
       end
     end
   end
@@ -150,9 +159,8 @@ class PayrollBridgeOverlap
       .includes(:historical_pay_period).order(:id).to_a.group_by(&:employee_id)
   end
 
-  def evaluate(item, batch_id)
+  def evaluate(item, candidates, eligible_ids)
     paid_on = item.check_date || item.pay_period.pay_date
-    candidates = imported_paychecks(batch_id).fetch(item.employee_id, [])
     rows = candidates.map do |paycheck|
       same_date = paycheck.pay_date == paid_on
       same_amounts = paycheck.gross_pay.to_d == item.gross_pay.to_d && paycheck.net_pay.to_d == item.net_pay.to_d
@@ -166,8 +174,9 @@ class PayrollBridgeOverlap
     end
     matches = rows.select { |row| row[:full_match] }
     shared = rows.select { |row| row[:same_date] || row[:same_amounts] || row[:same_number] }
-    proposal, matched = if matches.one? && shared.one?
-      [ :duplicate, matches.first[:paycheck].id ]
+    match_id = matches.first[:paycheck].id if matches.one? && shared.one?
+    proposal, matched = if eligible_ids.include?(match_id)
+      [ :duplicate, match_id ]
     elsif shared.empty?
       [ :distinct, nil ]
     else

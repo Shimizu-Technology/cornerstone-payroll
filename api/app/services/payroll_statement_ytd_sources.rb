@@ -78,7 +78,7 @@ class PayrollStatementYtdSources
     return true unless balance
 
     reviewed = decisions.find { |entry| entry.balance.id == balance.id }
-    return reviewed.active_decision.disposition == "distinct" if reviewed
+    return reviewed.counts_in_statement?(reviewed.active_decision.disposition) if reviewed
 
     pay_date > balance.through_pay_date
   end
