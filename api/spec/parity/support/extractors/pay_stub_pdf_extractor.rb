@@ -117,7 +117,7 @@ module Parity
             meta[:payment_label] = label
             if label.downcase.include?("direct deposit")
               meta[:payment_method] = "direct_deposit"
-            elsif (chk = label.match(/Check #(\S+)/))
+            elsif (chk = label.match(/\ACheck\s*#\s*(\S.*?)\s*\z/i))
               meta[:payment_method] = "paper_check"
               meta[:check_number] = chk[1]
             end

@@ -84,14 +84,11 @@ RSpec.describe "Profile, name suffix, voided check, reversal, contractor transit
         w2_row[:employee_name]
       end
 
-      client_overview_src = Rails.root.join("../web/src/pages/employees/ClientEmployeeOverview.tsx").read
-      employee_list_src = Rails.root.join("../web/src/pages/employees/EmployeeList.tsx").read
-      client_ui_uses_legal_name = client_overview_src.include?("legal_name") &&
-        !client_overview_src.include?("title={`${employee.first_name} ${employee.last_name}`}")
-      staff_ui_uses_legal_name = employee_list_src.include?("legal_name") &&
-        !employee_list_src.include?("{employee.first_name} {employee.last_name}")
+      # Frontend rendered-DOM parity for ClientEmployeeOverview and EmployeeList
+      # lives in Vitest so NEW-1 UI cannot flip on source-text grep or comments.
+      expect(Rails.root.join("../web/src/pages/employees/EmployeeNameSuffixParity.test.tsx")).to exist
 
-      pending "NEW-1: ClientEmployeeOverview/EmployeeList show first+last ('Mateo Cruz') and pay period/history/YTD/W-2GU JSON use Employee#full_name (dropping 'Jr.') while employee profile and PDFs use Employee#legal_name"
+      pending "NEW-1 (backend): client/staff employee profile APIs omit legal_name and pay period/history/YTD/W-2GU JSON use Employee#full_name (dropping 'Jr.') while employee profile and PDFs use Employee#legal_name; rendered UI parity is enforced in web/src/pages/employees/EmployeeNameSuffixParity.test.tsx"
       assert_parity!(
         fixture: :hourly_overtime,
         figure: :employee_name_with_suffix,
@@ -99,8 +96,6 @@ RSpec.describe "Profile, name suffix, voided check, reversal, contractor transit
           employee_profile: emp_profile[:name],
           client_profile_api: cli_profile[:legal_name],
           staff_profile_api: stf_profile[:legal_name],
-          client_profile_ui: client_ui_uses_legal_name ? cli_profile[:legal_name] : cli_profile[:ui_display_name],
-          staff_profile_ui: staff_ui_uses_legal_name ? stf_profile[:legal_name] : stf_profile[:ui_display_name],
           employee_stub_pdf: views.dig(:employee_stub_pdf, :employee_name),
           check_stub_pdf: views.dig(:check_stub_pdf, :employee_name),
           client_pay_period: views.dig(:client_pay_period, :employee_name),

@@ -24,6 +24,7 @@ module Parity
         checks = []
         four_up_checks = []
         stubs = []
+        page_types = []
         preview_watermarked_pages = []
 
         reader.pages.each do |page|
@@ -35,16 +36,20 @@ module Parity
           joined = rows.join("\n")
 
           if joined.include?("EARNINGS STATEMENT")
+            page_types << :stub
             stubs << @pay_stub_extractor.extract_pages([ page ])
           elsif joined.include?("NET PAY:") && joined.include?("SUMMARY")
+            page_types << :check
             checks << @check_stub_extractor.extract_page(page)
           else
+            page_types << :four_up_check
             four_up_checks.concat(@four_up_extractor.extract_page(page))
           end
         end
 
         {
           page_count: reader.pages.size,
+          page_types: page_types,
           all_pages_preview_watermarked: preview_watermarked_pages.any? && preview_watermarked_pages.all?,
           checks: checks,
           four_up_checks: four_up_checks,

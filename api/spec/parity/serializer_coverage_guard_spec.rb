@@ -90,7 +90,7 @@ module Parity
       "app/controllers/api/v1/admin/reports_controller.rb#w2_gu_mark_ready" => "Parity::Extractors::StaffApiExtractor",
       "app/controllers/api/v1/admin/reports_controller.rb#w2_gu_preflight" => "Parity::Extractors::StaffApiExtractor",
       "app/controllers/api/v1/admin/reports_controller.rb#ytd_summary" => "Parity::Extractors::StaffApiExtractor",
-      "app/controllers/api/v1/admin/reports_controller.rb#ytd_summary_pdf" => "Parity::Extractors::StaffApiExtractor",
+      "app/controllers/api/v1/admin/reports_controller.rb#ytd_summary_pdf" => "Parity::Extractors::YtdSummaryPdfExtractor",
       "app/controllers/api/v1/client/employees_controller.rb#show" => "Parity::Extractors::ClientApiExtractor",
       "app/controllers/api/v1/client/pay_periods_controller.rb#preview_pdf" => "Parity::Extractors::PayrollPreviewPdfExtractor",
       "app/controllers/api/v1/client/pay_periods_controller.rb#show" => "Parity::Extractors::ClientApiExtractor",
@@ -101,6 +101,7 @@ module Parity
       "app/controllers/api/v1/client/reports_controller.rb#tax_summary" => "Parity::Extractors::ClientApiExtractor",
       "app/controllers/api/v1/client/reports_controller.rb#tax_summary_pdf" => "Parity::Extractors::TaxSummaryPdfExtractor",
       "app/controllers/api/v1/client/reports_controller.rb#ytd_summary" => "Parity::Extractors::ClientApiExtractor",
+      "app/controllers/api/v1/client/reports_controller.rb#ytd_summary_pdf" => "Parity::Extractors::YtdSummaryPdfExtractor",
       "app/controllers/api/v1/employee_portal/statements_controller.rb#index" => "Parity::Extractors::EmployeeApiExtractor",
       "app/controllers/api/v1/employee_portal/statements_controller.rb#pdf" => "Parity::Extractors::PayStubPdfExtractor",
       "app/controllers/api/v1/employee_portal/statements_controller.rb#show" => "Parity::Extractors::EmployeeApiExtractor",
@@ -193,7 +194,7 @@ module Parity
         "Client CSV/XLSX/tabular exports of covered JSON/PDF reports" => %w[
           employee_pay_history_csv employee_pay_history_pdf employee_pay_history_xlsx
           payroll_summary_by_employee_xlsx tax_summary_csv tax_summary_xlsx
-          ytd_summary_csv ytd_summary_pdf ytd_summary_xlsx
+          ytd_summary_csv ytd_summary_xlsx
         ],
         "Client annual/employer/deduction/loan/retirement/paycheck-history/quarterly operational reports" => %w[
           annual_payroll_summary annual_payroll_summary_csv annual_payroll_summary_pdf annual_payroll_summary_xlsx

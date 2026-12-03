@@ -96,6 +96,9 @@ module Parity
         employer_taxes = nil
         employer_contributions = {}
         deductions = {}
+        pre_tax_deductions_total = nil
+        employee_taxes_and_deductions_total = nil
+        after_tax_deductions_total = nil
         tax_amounts = {
           income_tax: money(0),
           additional_withholding: money(0),
@@ -118,22 +121,26 @@ module Parity
           when "Gross pay"
             if down == "gross"
               gross_pay = parse_trailing_money(val_text)
+            elsif down.start_with?("pre-tax / retirement deductions")
+              pre_tax_deductions_total = parse_trailing_money(val_text)
             elsif down.include?("401(k)") || down.include?("retirement")
-              unless down.start_with?("pre-tax / retirement deductions")
-                key = canonical_deduction_key(label)
-                deductions[key] = { label: label, amount: parse_trailing_money(val_text)&.abs }
-              end
+              key = canonical_deduction_key(label)
+              deductions[key] = { label: label, amount: parse_trailing_money(val_text) }
             end
           when "Other pay"
             if down == "total"
               non_taxable_pay = parse_trailing_money(val_text) || money(0)
             end
           when "Employee taxes & deductions"
-            amt = parse_trailing_money(val_text)&.abs
+            amt = parse_trailing_money(val_text)
             next unless amt
 
-            if down == "employee taxes"
+            if down == "total"
+              employee_taxes_and_deductions_total = amt
+            elsif down == "employee taxes"
               tax_amounts[:total_taxes] = amt
+            elsif down == "after-tax deductions"
+              after_tax_deductions_total = amt
             elsif down.include?("additional withholding") || down.include?("w-4 4c") || down.include?("extra guam income tax")
               tax_amounts[:additional_withholding] = amt
             elsif down.include?("income tax")
@@ -142,7 +149,7 @@ module Parity
               tax_amounts[:social_security] = amt
             elsif down == "medicare"
               tax_amounts[:medicare_total] = amt
-            elsif down != "total" && down != "after-tax deductions"
+            else
               key = canonical_deduction_key(label)
               deductions[key] = { label: label, amount: amt }
             end
@@ -175,6 +182,9 @@ module Parity
           gross_pay: gross_pay,
           net_pay: net_pay,
           non_taxable_pay: non_taxable_pay,
+          pre_tax_deductions_total: pre_tax_deductions_total,
+          after_tax_deductions_total: after_tax_deductions_total,
+          employee_taxes_and_deductions_total: employee_taxes_and_deductions_total,
           taxes: tax_amounts,
           deductions: deductions,
           employer_taxes: employer_taxes,
@@ -187,8 +197,13 @@ module Parity
       end
 
       def parse_trailing_money(text)
-        match = text.to_s.match(/(-?\$[\d,]+\.\d{2})\z/)
-        match ? money(match[1]) : nil
+        str = text.to_s.strip
+        if (match = str.match(/\(\$([\d,]+\.\d{2})\)\z/))
+          value = money(match[1])
+          value.zero? ? money(0) : -value
+        elsif (match = str.match(/(-?\$[\d,]+\.\d{2})\z/))
+          money(match[1])
+        end
       end
     end
   end

@@ -40,7 +40,8 @@ module Parity
           reg_memo = field_text(page, :register, :memo, slot_bottom)
           reg_amount = field_text(page, :register, :amount, slot_bottom)
 
-          check_number = parse_check_number(face_memo) || parse_check_number(reg_memo)
+          face_check_number = parse_check_number(face_memo)
+          register_check_number = parse_check_number(reg_memo)
           slot_large_text = large_runs.select { |run| run.y >= slot_bottom && run.y <= slot_top }.map(&:text).join
           slot_voided = slot_large_text.include?("VOID")
 
@@ -53,12 +54,13 @@ module Parity
             dates: {
               pay_date: iso_date(face_date)
             },
-            payment: check_number_fields(check_number),
+            payment: check_number_fields(face_check_number),
             register: {
               employee_name: reg_payee,
               net_pay: money(reg_amount),
               pay_date: iso_date(reg_date),
-              memo: reg_memo
+              memo: reg_memo,
+              payment: check_number_fields(register_check_number)
             },
             status: {
               voided: slot_voided,
@@ -80,8 +82,8 @@ module Parity
       end
 
       def parse_check_number(text)
-        match = text.to_s.match(/Check\s*#\s*(\d+)/i)
-        match && match[1]
+        match = text.to_s.match(/Check\s*#\s*(\S.*?)\s*\z/i)
+        match && match[1].presence
       end
     end
   end

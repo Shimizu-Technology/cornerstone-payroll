@@ -23,6 +23,7 @@ module Parity
       let(:payroll_preview_pdf_extractor) { Parity::Extractors::PayrollPreviewPdfExtractor.new }
       let(:payroll_summary_by_employee_pdf_extractor) { Parity::Extractors::PayrollSummaryByEmployeePdfExtractor.new }
       let(:tax_summary_pdf_extractor) { Parity::Extractors::TaxSummaryPdfExtractor.new }
+      let(:ytd_summary_pdf_extractor) { Parity::Extractors::YtdSummaryPdfExtractor.new }
       let(:w2_gu_pdf_extractor) { Parity::Extractors::W2GuPdfExtractor.new }
       let(:include_w2_copies) { false }
       let(:include_future_period) { false }

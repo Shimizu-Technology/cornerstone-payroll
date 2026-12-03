@@ -51,6 +51,13 @@ module Parity
         @ctx.response.parsed_body.fetch("report")
       end
 
+      def ytd_summary_pdf_bytes(params = {})
+        @ctx.get "/api/v1/client/reports/ytd_summary_pdf", params: params, headers: @headers
+        raise "GET /api/v1/client/reports/ytd_summary_pdf failed: #{@ctx.response.status}" unless @ctx.response.successful?
+
+        @ctx.response.body
+      end
+
       def pay_period_preview_pdf_bytes(pay_period_id, revision_id:, part: nil)
         params = { revision_id: revision_id }
         params[:part] = part if part
@@ -106,8 +113,7 @@ module Parity
         }
       end
 
-      # Returns raw profile fields as serialized by Client::EmployeesController,
-      # plus ui_display_name matching ClientEmployeeOverview.tsx:104 (`${first_name} ${last_name}`).
+      # Returns raw profile fields as serialized by Client::EmployeesController.
       def profile(employee_id)
         @ctx.get "/api/v1/client/employees/#{employee_id}", headers: @headers
         raise "GET /api/v1/client/employees/#{employee_id} failed: #{@ctx.response.status} #{@ctx.response.body}" unless @ctx.response.successful?
@@ -119,7 +125,6 @@ module Parity
           last_name: raw["last_name"],
           name_suffix: raw["name_suffix"],
           legal_name: raw["legal_name"],
-          ui_display_name: [ raw["first_name"], raw["last_name"] ].compact_blank.join(" "),
           email: raw["email"],
           phone: normalize_phone(raw["phone"]),
           address_line1: raw["address_line1"],

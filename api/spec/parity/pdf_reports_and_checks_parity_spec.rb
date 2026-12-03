@@ -27,8 +27,8 @@ RSpec.describe "PDF reports, preview PDF, and 4-up check layout parity", type: :
 
         single_response = staff_api.check_pdf_response(item.id)
         single_entry = four_up_check_pdf_extractor.extract(single_response.fetch(:bytes)).sole
-        batch_entry = batch_entries.find { |row| row.dig(:payment, :check_number) == item.check_number.to_s }
-        expect(batch_entry).to be_present, "Missing 4-up batch check entry for #{entry[:employee_key]} (check ##{item.check_number})"
+        batch_entry = batch_entries.find { |row| row[:employee_name] == employee.legal_name }
+        expect(batch_entry).to be_present, "Missing 4-up batch check entry for #{entry[:employee_key]} (#{employee.legal_name})"
 
         stf_run = staff_api.extract_pay_run_item(pay_period_id: fixture.period2.id, employee_id: employee.id)
         emp_api = employee_api(entry[:employee_key]).extract_paycheck(statement_id: doc.id)
@@ -40,23 +40,35 @@ RSpec.describe "PDF reports, preview PDF, and 4-up check layout parity", type: :
             four_up_single_register: {
               employee_name: single_entry.dig(:register, :employee_name),
               net_pay: single_entry.dig(:register, :net_pay),
+              memo: single_entry.dig(:register, :memo),
               dates: { pay_date: single_entry.dig(:register, :pay_date) }
             },
             four_up_batch_face: batch_entry,
             four_up_batch_register: {
               employee_name: batch_entry.dig(:register, :employee_name),
               net_pay: batch_entry.dig(:register, :net_pay),
+              memo: batch_entry.dig(:register, :memo),
               dates: { pay_date: batch_entry.dig(:register, :pay_date) }
             }
           },
-          figures: [ :employee_name, :net_pay, [ :dates, :pay_date ] ]
+          figures: [ :employee_name, :net_pay, :memo, [ :dates, :pay_date ] ]
         )
 
         assert_parity_table!(
           fixture: :"#{entry[:employee_key]}_4up_vs_api",
           views: {
-            four_up_single: single_entry,
-            four_up_batch: batch_entry,
+            four_up_single_face: single_entry,
+            four_up_single_register: {
+              net_pay: single_entry.dig(:register, :net_pay),
+              dates: { pay_date: single_entry.dig(:register, :pay_date) },
+              payment: single_entry.dig(:register, :payment)
+            },
+            four_up_batch_face: batch_entry,
+            four_up_batch_register: {
+              net_pay: batch_entry.dig(:register, :net_pay),
+              dates: { pay_date: batch_entry.dig(:register, :pay_date) },
+              payment: batch_entry.dig(:register, :payment)
+            },
             staff_pay_period: stf_run,
             employee_api: emp_api
           },
@@ -67,8 +79,10 @@ RSpec.describe "PDF reports, preview PDF, and 4-up check layout parity", type: :
           fixture: :"#{entry[:employee_key]}_4up_check_number",
           figure: [ :payment, :check_number ],
           values_by_view: {
-            four_up_single: single_entry.dig(:payment, :check_number),
-            four_up_batch: batch_entry.dig(:payment, :check_number),
+            four_up_single_face: single_entry.dig(:payment, :check_number),
+            four_up_single_register: single_entry.dig(:register, :payment, :check_number),
+            four_up_batch_face: batch_entry.dig(:payment, :check_number),
+            four_up_batch_register: batch_entry.dig(:register, :payment, :check_number),
             four_up_filename: full_check_number(single_response[:filename_check_number]),
             staff_pay_period: stf_run.dig(:payment, :check_number)
           }
@@ -128,21 +142,56 @@ RSpec.describe "PDF reports, preview PDF, and 4-up check layout parity", type: :
       client_combined = payroll_preview_pdf_extractor.extract(
         client_api.pay_period_preview_pdf_bytes(preview_period.id, revision_id: review_package.id)
       )
+      staff_checks_only = payroll_preview_pdf_extractor.extract(
+        staff_api.checks_preview_pdf_bytes(preview_period.id, part: "checks")
+      )
+      staff_stubs_only = payroll_preview_pdf_extractor.extract(
+        staff_api.checks_preview_pdf_bytes(preview_period.id, part: "stubs")
+      )
       staff_all_stubs = payroll_preview_pdf_extractor.extract(
         staff_api.checks_preview_pdf_bytes(preview_period.id, part: "all_stubs")
       )
 
-      expect(staff_combined[:all_pages_preview_watermarked]).to eq(true)
-      expect(client_combined[:all_pages_preview_watermarked]).to eq(true)
-      expect(staff_all_stubs[:all_pages_preview_watermarked]).to eq(true)
+      expected_sorted_names = [ hourly_emp, salaried_emp ]
+        .sort_by { |e| [ e.last_name.downcase, e.first_name.downcase, e.id ] }
+        .map(&:legal_name)
 
-      # Combined preview emits a check page for paper_check (hourly_overtime) and a stub page for direct_deposit (salaried_401k).
-      staff_hourly_chk = staff_combined[:checks].find { |c| c[:employee_name] == hourly_emp.legal_name }
-      client_hourly_chk = client_combined[:checks].find { |c| c[:employee_name] == hourly_emp.legal_name }
-      staff_hourly_stub = staff_all_stubs[:stubs].find { |s| s[:employee_name] == hourly_emp.legal_name }
-      expect(staff_hourly_chk).to be_present
-      expect(client_hourly_chk).to be_present
-      expect(staff_hourly_stub).to be_present
+      # Assert exact page count, page types, and employee roster per variant so duplicate or missing pages fail.
+      {
+        staff_combined: {
+          pdf: staff_combined, page_count: 2, page_types: [ :check, :stub ],
+          checks: [ hourly_emp.legal_name ], stubs: [ salaried_emp.legal_name ]
+        },
+        client_combined: {
+          pdf: client_combined, page_count: 2, page_types: [ :check, :stub ],
+          checks: [ hourly_emp.legal_name ], stubs: [ salaried_emp.legal_name ]
+        },
+        staff_checks_only: {
+          pdf: staff_checks_only, page_count: 1, page_types: [ :check ],
+          checks: [ hourly_emp.legal_name ], stubs: []
+        },
+        staff_stubs_only: {
+          pdf: staff_stubs_only, page_count: 1, page_types: [ :stub ],
+          checks: [], stubs: [ salaried_emp.legal_name ]
+        },
+        staff_all_stubs: {
+          pdf: staff_all_stubs, page_count: 2, page_types: [ :stub, :stub ],
+          checks: [], stubs: expected_sorted_names
+        }
+      }.each do |variant, spec|
+        pdf = spec.fetch(:pdf)
+        expect(pdf[:all_pages_preview_watermarked]).to eq(true), "#{variant}: expected every page watermarked PREVIEW"
+        expect(pdf[:page_count]).to eq(spec.fetch(:page_count)), "#{variant}: unexpected page count"
+        expect(pdf[:page_types]).to eq(spec.fetch(:page_types)), "#{variant}: unexpected page types"
+        expect(pdf[:checks].map { |c| c[:employee_name] }).to eq(spec.fetch(:checks)), "#{variant}: unexpected check roster"
+        expect(pdf[:four_up_checks]).to be_empty, "#{variant}: unexpected 4-up check entries"
+        expect(pdf[:stubs].map { |s| s[:employee_name] }).to eq(spec.fetch(:stubs)), "#{variant}: unexpected stub roster"
+      end
+
+      staff_hourly_chk = staff_combined[:checks].sole
+      client_hourly_chk = client_combined[:checks].sole
+      staff_checks_only_chk = staff_checks_only[:checks].sole
+      staff_hourly_stub = staff_all_stubs[:stubs].select { |s| s[:employee_name] == hourly_emp.legal_name }.sole
       expect(staff_hourly_chk.dig(:payment, :check_number)).to be_nil
 
       stf_hourly_api = staff_api.extract_pay_run_item(pay_period_id: preview_period.id, employee_id: hourly_emp.id)
@@ -151,6 +200,7 @@ RSpec.describe "PDF reports, preview PDF, and 4-up check layout parity", type: :
         views: {
           staff_preview_check: staff_hourly_chk,
           client_preview_check: client_hourly_chk,
+          staff_preview_checks_only: staff_checks_only_chk,
           staff_preview_stub: staff_hourly_stub,
           staff_pay_period: stf_hourly_api
         },
@@ -162,10 +212,28 @@ RSpec.describe "PDF reports, preview PDF, and 4-up check layout parity", type: :
         ]
       )
 
-      staff_salaried_stub = staff_combined[:stubs].find { |s| s[:employee_name] == salaried_emp.legal_name }
-      client_salaried_stub = client_combined[:stubs].find { |s| s[:employee_name] == salaried_emp.legal_name }
-      expect(staff_salaried_stub).to be_present
-      expect(client_salaried_stub).to be_present
+      # Standard check face amount, payee, and date must match independently of stub NET PAY.
+      assert_parity!(
+        fixture: :hourly_overtime_preview_check_face,
+        figure: :net_pay,
+        values_by_view: {
+          staff_preview_check_face: staff_hourly_chk.dig(:check_face, :net_pay),
+          staff_preview_check_stub: staff_hourly_chk[:net_pay],
+          client_preview_check_face: client_hourly_chk.dig(:check_face, :net_pay),
+          client_preview_check_stub: client_hourly_chk[:net_pay],
+          staff_checks_only_face: staff_checks_only_chk.dig(:check_face, :net_pay),
+          staff_preview_stub: staff_hourly_stub[:net_pay],
+          staff_pay_period: stf_hourly_api[:net_pay]
+        }
+      )
+      [ staff_hourly_chk, client_hourly_chk, staff_checks_only_chk ].each do |chk|
+        expect(chk.dig(:check_face, :payee)).to eq(hourly_emp.legal_name)
+        expect(chk.dig(:check_face, :pay_date)).to eq(stf_hourly_api.dig(:dates, :pay_date))
+      end
+
+      staff_salaried_stub = staff_combined[:stubs].sole
+      client_salaried_stub = client_combined[:stubs].sole
+      staff_stubs_only_stub = staff_stubs_only[:stubs].sole
 
       stf_salaried_api = staff_api.extract_pay_run_item(pay_period_id: preview_period.id, employee_id: salaried_emp.id)
       assert_parity_table!(
@@ -173,6 +241,7 @@ RSpec.describe "PDF reports, preview PDF, and 4-up check layout parity", type: :
         views: {
           staff_preview_stub: staff_salaried_stub,
           client_preview_stub: client_salaried_stub,
+          staff_stubs_only: staff_stubs_only_stub,
           staff_pay_period: stf_salaried_api
         },
         figures: [
@@ -208,6 +277,17 @@ RSpec.describe "PDF reports, preview PDF, and 4-up check layout parity", type: :
         "#{emp.last_name}, #{first_middle}"
       end
 
+      # QuickBooks-style summary prints employee taxes and pre/after-tax deductions as negative outflows.
+      signed_outflow = ->(val) { val.nil? ? nil : (val.zero? ? money(0) : -val) }
+      as_signed_outflow_view = lambda do |view|
+        view.merge(
+          taxes: view.fetch(:taxes).transform_values { |val| val.is_a?(BigDecimal) ? signed_outflow.call(val) : val },
+          deductions: view.fetch(:deductions, {}).transform_values do |ded|
+            ded.merge(amount: signed_outflow.call(ded[:amount]))
+          end
+        )
+      end
+
       expected_totals = Hash.new(0.to_d)
 
       fixture_scenarios.each do |key|
@@ -220,18 +300,19 @@ RSpec.describe "PDF reports, preview PDF, and 4-up check layout parity", type: :
         expect(staff_row).to be_present, "Missing #{qb_name} in staff summary PDF (found: #{staff_pdf[:employees].keys.inspect})"
         expect(client_row).to be_present, "Missing #{qb_name} in client summary PDF"
 
-        # Printed Employee taxes total must foot to its printed tax rows.
+        # Printed Employee taxes total must foot to its printed (negative) tax rows.
         expect(staff_row.dig(:taxes, :total_taxes)).to eq(staff_row.dig(:taxes, :total_taxes_from_rows))
         expect(client_row.dig(:taxes, :total_taxes)).to eq(client_row.dig(:taxes, :total_taxes_from_rows))
+        expect(staff_row.dig(:taxes, :total_taxes)).to be < 0
 
         views = extract_all_paycheck_views(employee_key: key, item_key: item_key, period: fixture.period2)
         compared = {
           staff_summary_pdf: staff_row,
           client_summary_pdf: client_row,
-          staff_pay_period: views.fetch(:staff_pay_period),
-          client_pay_period: views.fetch(:client_pay_period),
-          employee_api: views.fetch(:employee_api),
-          employee_stub_pdf: views.fetch(:employee_stub_pdf)
+          staff_pay_period: as_signed_outflow_view.call(views.fetch(:staff_pay_period)),
+          client_pay_period: as_signed_outflow_view.call(views.fetch(:client_pay_period)),
+          employee_api: as_signed_outflow_view.call(views.fetch(:employee_api)),
+          employee_stub_pdf: as_signed_outflow_view.call(views.fetch(:employee_stub_pdf))
         }
 
         assert_parity_table!(
@@ -257,6 +338,9 @@ RSpec.describe "PDF reports, preview PDF, and 4-up check layout parity", type: :
             figure: [ :deductions, :retirement_401k, :amount ],
             values_by_view: compared.transform_values { |v| dig_figure(v, [ :deductions, :retirement_401k, :amount ]) }
           )
+          expect(staff_row.dig(:deductions, :retirement_401k, :amount)).to be < 0
+          expect(staff_row[:pre_tax_deductions_total]).to eq(staff_row.dig(:deductions, :retirement_401k, :amount))
+          expect(client_row[:pre_tax_deductions_total]).to eq(client_row.dig(:deductions, :retirement_401k, :amount))
         end
         if key == :roth_401k
           assert_parity!(
@@ -264,16 +348,30 @@ RSpec.describe "PDF reports, preview PDF, and 4-up check layout parity", type: :
             figure: [ :deductions, :roth_401k, :amount ],
             values_by_view: compared.transform_values { |v| dig_figure(v, [ :deductions, :roth_401k, :amount ]) }
           )
+          expect(staff_row.dig(:deductions, :roth_401k, :amount)).to be < 0
+          expect(staff_row[:after_tax_deductions_total]).to eq(staff_row.dig(:deductions, :roth_401k, :amount))
+          expect(client_row[:after_tax_deductions_total]).to eq(client_row.dig(:deductions, :roth_401k, :amount))
         end
+
+        expected_emp_tax_and_after_tax = (
+          staff_row.dig(:taxes, :total_taxes) + (staff_row[:after_tax_deductions_total] || money(0))
+        ).round(2)
+        expect(staff_row[:employee_taxes_and_deductions_total]).to eq(expected_emp_tax_and_after_tax)
+        expect(client_row[:employee_taxes_and_deductions_total]).to eq(expected_emp_tax_and_after_tax)
 
         expected_totals[:gross_pay] += staff_row[:gross_pay]
         expected_totals[:net_pay] += staff_row[:net_pay]
         expected_totals[:non_taxable_pay] += staff_row[:non_taxable_pay]
         expected_totals[:total_taxes] += staff_row.dig(:taxes, :total_taxes)
+        expected_totals[:pre_tax_deductions] += (staff_row[:pre_tax_deductions_total] || money(0))
+        expected_totals[:after_tax_deductions] += (staff_row[:after_tax_deductions_total] || money(0))
         expected_totals[:combined_hours] += staff_row.dig(:hours, :combined)
       end
 
       expect(staff_pdf[:total].dig(:taxes, :total_taxes)).to eq(staff_pdf[:total].dig(:taxes, :total_taxes_from_rows))
+      expect(staff_pdf[:total].dig(:taxes, :total_taxes)).to be < 0
+      expect(staff_pdf[:total][:pre_tax_deductions_total]).to eq(expected_totals[:pre_tax_deductions].round(2))
+      expect(staff_pdf[:total][:after_tax_deductions_total]).to eq(expected_totals[:after_tax_deductions].round(2))
       assert_parity_table!(
         fixture: :period2_summary_pdf_totals,
         views: {

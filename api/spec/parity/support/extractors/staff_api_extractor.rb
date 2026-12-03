@@ -44,11 +44,15 @@ module Parity
         [ @ctx.response.status, body ]
       end
 
-      def ytd_summary_pdf_text(params)
+      def ytd_summary_pdf_bytes(params = {})
         @ctx.get "/api/v1/admin/reports/ytd_summary_pdf", params: params, headers: @headers
         raise "GET /api/v1/admin/reports/ytd_summary_pdf failed: #{@ctx.response.status}" unless @ctx.response.successful?
 
-        PDF::Reader.new(StringIO.new(@ctx.response.body)).pages.map(&:text).join(" ").squish
+        @ctx.response.body
+      end
+
+      def ytd_summary_pdf_text(params)
+        PDF::Reader.new(StringIO.new(ytd_summary_pdf_bytes(params))).pages.map(&:text).join(" ").squish
       end
 
       def ytd_summary_for(params)
@@ -141,8 +145,7 @@ module Parity
         }
       end
 
-      # Returns raw profile fields as serialized by Admin::EmployeesController,
-      # plus ui_display_name matching EmployeeList.tsx:718,791 (`${first_name} ${last_name}`).
+      # Returns raw profile fields as serialized by Admin::EmployeesController.
       def profile(employee_id)
         @ctx.get "/api/v1/admin/employees/#{employee_id}", headers: @headers
         raise "GET /api/v1/admin/employees/#{employee_id} failed: #{@ctx.response.status} #{@ctx.response.body}" unless @ctx.response.successful?
@@ -154,7 +157,6 @@ module Parity
           last_name: raw["last_name"],
           name_suffix: raw["name_suffix"],
           legal_name: raw["legal_name"],
-          ui_display_name: [ raw["first_name"], raw["last_name"] ].compact_blank.join(" "),
           email: raw["email"],
           phone: normalize_phone(raw["phone"]),
           address_line1: raw["address_line1"],

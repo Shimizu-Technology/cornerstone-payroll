@@ -259,6 +259,19 @@ RSpec.describe "Paycheck figures parity across employee, client, staff, and PDF 
         )
 
         if scenario[:has_check_pdf]
+          # Standard check face amount, payee, and pay date must agree independently of stub NET PAY.
+          assert_parity!(
+            fixture: scenario[:employee_key],
+            figure: :check_face_net_pay,
+            values_by_view: {
+              check_face: views.dig(:check_stub_pdf, :check_face, :net_pay),
+              check_stub: views.dig(:check_stub_pdf, :net_pay),
+              employee_api: views.dig(:employee_api, :net_pay)
+            }
+          )
+          expect(views.dig(:check_stub_pdf, :check_face, :payee)).to eq(views.dig(:check_stub_pdf, :employee_name))
+          expect(views.dig(:check_stub_pdf, :check_face, :pay_date)).to eq(views.dig(:check_stub_pdf, :dates, :pay_date))
+
           # Separate view set includes check_stub_pdf (excluded from method_views since
           # check PDFs carry a printed check number rather than a payment.method field).
           # Every view that prints the full check number compares it in full;
