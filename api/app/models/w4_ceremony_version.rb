@@ -121,18 +121,20 @@ class W4CeremonyVersion < ApplicationRecord
   end
 
   def self.find_or_create_draft!(company:, kind:, version:, text:, date:)
-    created = create!(
-      company: company,
-      ceremony_kind: kind,
-      version: version,
-      status: "draft",
-      text: text
-    )
+    created = transaction(requires_new: true) do
+      create!(
+        company: company,
+        ceremony_kind: kind,
+        version: version,
+        status: "draft",
+        text: text
+      )
+    end
     valid_text?(created.text, date: date) ? created : nil
   rescue ActiveRecord::RecordNotUnique
     find_existing_valid_draft(company: company, kind: kind, version: version, date: date)
   rescue ActiveRecord::RecordInvalid => error
-    raise unless error.record.errors.added?(:version, :taken)
+    raise unless error.record.errors.of_kind?(:version, :taken)
 
     find_existing_valid_draft(company: company, kind: kind, version: version, date: date)
   end

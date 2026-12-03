@@ -482,6 +482,20 @@ RSpec.describe DemoCompany::EnableFeatures, :rls do
         ceremony, created = W4CeremonyVersion.ensure_demo_draft!(company: demo, kind: "self_service", date: Date.new(2027, 1, 1))
         expect(created).to be(false)
         expect(ceremony.id).to eq(ss_2027.id)
+
+        # Duplicate race recovery works for both Rails 8.1 RecordInvalid (value: present) and PG RecordNotUnique inside an open transaction.
+        recovered_invalid = W4CeremonyVersion.send(
+          :find_or_create_draft!,
+          company: demo, kind: "self_service", version: ss_2027.version, text: ss_2027.text, date: Date.new(2027, 1, 1)
+        )
+        expect(recovered_invalid).to eq(ss_2027)
+
+        allow(W4CeremonyVersion).to receive(:create!).and_raise(ActiveRecord::RecordNotUnique, "duplicate key")
+        recovered_unique = W4CeremonyVersion.send(
+          :find_or_create_draft!,
+          company: demo, kind: "self_service", version: ss_2027.version, text: ss_2027.text, date: Date.new(2027, 1, 1)
+        )
+        expect(recovered_unique).to eq(ss_2027)
       end
     end
   end
@@ -687,6 +701,84 @@ RSpec.describe DemoCompany::EnableFeatures, :rls do
         expect(allocated_period_ids).not_to include(latest_period.id)
         expect(settlement.applications.active).to exist
         expect(settlement.unapplied_amount).to eq(0)
+      end
+    end
+
+    it "rolls back an unapplied synthetic remittance receipt across ModuleSwitch.with_open! and outer transaction" do
+      kitchen, = seed_and_convert_harbor_finch!(include_lifecycle: false)
+
+      # Simulate RecordRemittanceService persisting an unapplied settlement (e.g., review hold).
+      allow_any_instance_of(RemittanceSettlements::RecordRemittanceService).to receive(:call) do |svc|
+        company_arg = svc.instance_variable_get(:@company)
+        actor_arg = svc.instance_variable_get(:@actor)
+        evidence_arg = svc.instance_variable_get(:@evidence)
+        switch = CompanyModuleSwitch.open.find_by!(company_id: company_arg.id, key: RemittanceSettlement::SWITCH_KEY)
+        unapplied = RemittanceSettlement.create!(
+          company: company_arg,
+          module_switch: switch,
+          recorded_by: actor_arg,
+          authority: evidence_arg.fetch(:authority),
+          payer: evidence_arg.fetch(:payer),
+          payer_name: evidence_arg.fetch(:payer_name),
+          method: evidence_arg.fetch(:method),
+          reference: evidence_arg.fetch(:reference),
+          evidence_kind: evidence_arg.fetch(:evidence_kind),
+          settled_on: Date.iso8601(evidence_arg.fetch(:settled_on)),
+          amount: BigDecimal(evidence_arg.fetch(:amount)),
+          idempotency_key: evidence_arg.fetch(:idempotency_key),
+          request_fingerprint: Digest::SHA256.hexdigest("unapplied-test"),
+          intended_allocation: evidence_arg.fetch(:intended_allocation),
+          review_message: "Simulated unapplied hold"
+        )
+        RemittanceSettlements::RecordRemittanceService::Result.new(unapplied, unapplied.review_message)
+      end
+
+      result = described_class.new(company: kitchen, actor: admin).call
+      expect(result.seeded_items[:remittance_settlement_id]).to be_nil
+      expect(result.seeded_items[:wage_delivery_attestation_id]).to be_nil
+      expect(result.notes.join("\n")).to include("Rolled back synthetic DRT settlement")
+
+      TenantScope.with_company(kitchen.id) do
+        expect(RemittanceSettlement.where(company: kitchen)).to be_empty
+        expect(PayrollLiabilityObligationDueDate.where(company: kitchen)).to be_empty
+      end
+    end
+
+    it "preserves unrelated exempt elections and unrelated lock-in letters without adopting or stacking fixtures on them" do
+      demo = create_minimal_demo_company!(name: "Unrelated W4 Demo", fixture_key: "unrelated-w4-demo")
+      TenantScope.with_company(demo.id) do
+        worker_a = create(:employee, company: demo, status: "active", hire_date: Date.new(2026, 1, 5))
+        worker_b = create(:employee, company: demo, status: "active", hire_date: Date.new(2026, 1, 5))
+
+        EmployeeW4Election.create!(
+          company: demo, employee: worker_a, effective_on: Date.new(2026, 2, 1), received_on: Date.new(2026, 1, 20),
+          w4_signed_on: Date.new(2026, 1, 19), w4_form_version: 2026, filing_status: "single", allowances: 0,
+          withholding_exempt: true, exempt_tax_year: 2026, source: "paper", receipt_method: "paper",
+          w4_source_reference: "Client office: Unrelated exempt binder", reason: "Unrelated exempt W-4"
+        )
+        EmployeeWithholdingLetter.create!(
+          company: demo, employee: worker_a, recorded_by: admin, agency: "irs", letter_type: "lock_in",
+          letter_date: Date.new(2026, 1, 10), received_on: Date.new(2026, 1, 12),
+          begin_on: Date.new(2026, 3, 1), effective_on: Date.new(2026, 3, 1), filing_status: "single",
+          adjustments: { "w4_step2_multiple_jobs" => true, "w4_dependent_credit" => "0.0", "w4_step4a_other_income" => "0.0", "w4_step4b_deductions" => "0.0", "additional_withholding" => "100.0" },
+          reference: "UNRELATED-2800C-26", outcome: "election_appended"
+        )
+        EmployeeWithholdingLetter.create!(
+          company: demo, employee: worker_b, recorded_by: admin, agency: "irs", letter_type: "lock_in",
+          letter_date: Date.new(2026, 1, 10), received_on: Date.new(2026, 1, 12),
+          begin_on: Date.new(2026, 3, 1), effective_on: Date.new(2026, 3, 1), filing_status: "single",
+          adjustments: { "w4_step2_multiple_jobs" => true, "w4_dependent_credit" => "0.0", "w4_step4a_other_income" => "0.0", "w4_step4b_deductions" => "0.0", "additional_withholding" => "100.0" },
+          reference: "UNRELATED-2800C-27", outcome: "election_appended"
+        )
+      end
+
+      result = described_class.new(company: demo, actor: admin).call
+      expect(result.seeded_items[:lock_in_letter_id]).to be_nil
+      expect(result.seeded_items[:exempt_w4_election_id]).to be_nil
+      expect(result.notes.join("\n")).to include("Preserved existing non-fixture lock-in letter")
+
+      TenantScope.with_company(demo.id) do
+        expect(EmployeeWithholdingLetter.where(company: demo, reference: described_class::DEMO_LOCK_IN_REFERENCE)).to be_empty
       end
     end
   end

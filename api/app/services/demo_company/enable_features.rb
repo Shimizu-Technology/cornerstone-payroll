@@ -10,6 +10,8 @@ module DemoCompany
   # and tested without touching real clients or bypassing real-company gates.
   class EnableFeatures
     class Refused < StandardError; end
+    class UnappliedDemoRemittance < StandardError; end
+    private_constant :UnappliedDemoRemittance
 
     DEMO_CEREMONY_LABEL = W4CeremonyVersion::DEMO_DRAFT_LABEL
 
@@ -497,7 +499,9 @@ module DemoCompany
     end
 
     def assign_demo_personas!
-      locked_in_ids = @active_w2.select { |emp| W4WithholdingLetterTimeline.new(emp).active_on(today).present? }.map(&:id).to_set
+      locked_in_ids = @active_w2.select do |emp|
+        emp.employee_withholding_letters.where(letter_type: "lock_in").exists?
+      end.map(&:id).to_set
       non_exempt_w4 = @active_w2.select do |emp|
         election = emp.w4_election_on(today)
         election.present? && !election.withholding_exempt? &&
@@ -508,6 +512,7 @@ module DemoCompany
       end
       ordered_pool = (non_exempt_w4 + any_w4 + @active_w2).uniq(&:id)
       unlocked_pool = ordered_pool.reject { |emp| locked_in_ids.include?(emp.id) }
+      preferred_pool = (unlocked_pool + ordered_pool).uniq(&:id)
 
       @new_hire = @active_w2.first
       @rehire_event = HrEmploymentSpan.rehire_events.where(company_id: company.id).order(effective_date: :desc, id: :desc).first
@@ -516,22 +521,22 @@ module DemoCompany
         .order(effective_date: :desc, id: :desc).first
 
       if ordered_pool.size >= 4
-        @lock_in_employee = ordered_pool[0]
-        others = (unlocked_pool + ordered_pool).uniq(&:id).reject { |emp| emp.id == @lock_in_employee.id }
+        @lock_in_employee = preferred_pool[0]
+        others = preferred_pool[1..]
         @paper_w4_employee = others[0]
         @pending_w4_employee = others[1]
         @exempt_employee = others[2]
         @combined_paper_and_exempt = false
       elsif ordered_pool.size == 3
-        @lock_in_employee = ordered_pool[0]
-        others = (unlocked_pool + ordered_pool).uniq(&:id).reject { |emp| emp.id == @lock_in_employee.id }
+        @lock_in_employee = preferred_pool[0]
+        others = preferred_pool[1..]
         @paper_w4_employee = others[0]
         @exempt_employee = others[0]
         @pending_w4_employee = others[1]
         @combined_paper_and_exempt = true
       elsif ordered_pool.size == 2
-        @lock_in_employee = ordered_pool[0]
-        others = (unlocked_pool + ordered_pool).uniq(&:id).reject { |emp| emp.id == @lock_in_employee.id }
+        @lock_in_employee = preferred_pool[0]
+        others = preferred_pool[1..]
         @paper_w4_employee = others[0]
         @exempt_employee = others[0]
         @pending_w4_employee = others[0]
@@ -1204,9 +1209,9 @@ module DemoCompany
           next
         end
 
-        if employee.employee_w4_elections.where(withholding_exempt: true, exempt_tax_year: edition.year).exists?
-          existing_on_employee = employee.employee_w4_elections.where(withholding_exempt: true, exempt_tax_year: edition.year).recent_first.first
-          @seeded_items[:exempt_w4_election_id] = existing_on_employee.id
+        if (unrelated_exempt = employee.employee_w4_elections.where(withholding_exempt: true, exempt_tax_year: edition.year).recent_first.first)
+          @notes << "Preserved existing non-fixture exempt W-4 election ##{unrelated_exempt.id} on " \
+            "#{employee.full_name} (employee ##{employee.id}); skipped creating a demo exempt W-4."
           next
         end
 
@@ -1299,6 +1304,12 @@ module DemoCompany
           next
         end
 
+        if (unrelated_lock_in = employee.employee_withholding_letters.where(letter_type: "lock_in").order(:id).first)
+          @notes << "Preserved existing non-fixture lock-in letter ##{unrelated_lock_in.id} on " \
+            "#{employee.full_name} (employee ##{employee.id}); skipped creating demo lock-in #{DEMO_LOCK_IN_REFERENCE}."
+          next
+        end
+
         letter = W4WithholdingLetterRecording.new(
           employee: employee,
           actor: actor,
@@ -1374,7 +1385,6 @@ module DemoCompany
 
       authority = PayrollLiabilityPostingService::GUAM_DRT
       category = RemittanceSettlements::FitCheckStatus::FIT_CATEGORY
-      rollback_note = nil
 
       Company.transaction(requires_new: true) do
         locked_company = Company.lock.find(company.id)
@@ -1440,15 +1450,15 @@ module DemoCompany
           if settlement.applications.active.exists? && settlement.unapplied_amount.zero?
             @seeded_items[:remittance_settlement_id] = settlement.id
           else
-            rollback_note = "Rolled back synthetic DRT settlement on #{locked_company.name} (company ##{locked_company.id}): " \
-              "recording did not cleanly apply (#{result.review_message || 'unapplied balance remained'})."
             @seeded_items.delete(:wage_delivery_attestation_id)
-            raise ActiveRecord::Rollback
+            raise UnappliedDemoRemittance,
+              "Rolled back synthetic DRT settlement on #{locked_company.name} (company ##{locked_company.id}): " \
+              "recording did not cleanly apply (#{result.review_message || 'unapplied balance remained'})."
           end
         end
       end
-
-      @notes << rollback_note if rollback_note
+    rescue UnappliedDemoRemittance => error
+      @notes << error.message
     rescue ModuleSwitch::Off, RemittanceSettlements::RecordRemittanceService::Error => error
       @notes << "Skipped synthetic DRT remittance settlement on #{company.name} (company ##{company.id}): #{error.message}"
     end
