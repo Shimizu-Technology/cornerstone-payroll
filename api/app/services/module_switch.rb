@@ -119,6 +119,7 @@ module ModuleSwitch
     # order, matching #turn_off! so multi-switch readers/writers never deadlock
     # with a concurrent parent switch-off.
     def with_open_family(company, parent_key:, required_keys:, optional_keys: [], raise_if_off: false)
+      raise Invalid, "Unknown module key" unless KEYS.include?(parent_key)
       all_keys = (Array(required_keys) + Array(optional_keys)).uniq
       all_keys.each do |key|
         raise Invalid, "Unknown module key" unless KEYS.include?(key)
@@ -128,7 +129,8 @@ module ModuleSwitch
       end
 
       CompanyModuleSwitch.transaction do
-        if company.practice_copy? || Array(required_keys).any? { |key| !key_allowed_for_company?(company, key) }
+        if company.practice_copy? || !key_allowed_for_company?(company, parent_key) ||
+            Array(required_keys).any? { |key| !key_allowed_for_company?(company, key) }
           raise Off, "This module is off" if raise_if_off
           next nil
         end

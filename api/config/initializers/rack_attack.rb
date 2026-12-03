@@ -209,7 +209,7 @@ class Rack::Attack
   W9_CREDENTIAL = /\A[A-Za-z0-9_-]{43}\z/
   W9_INVITE_OTP_PATH = %r{\A/api/v1/public/w9_invites/(send_otp|verify_otp)/?\z}
   W9_TIN_PATH = %r{\A/api/v1/(public/w9_invites|employee/w9)/(preview|sign)/?\z}
-  ASSISTED_W4_PATH = %r{\A/api/v1/assisted_w4/sessions/(redeem|abort|step|sign|cancel)/?\z}
+  ASSISTED_W4_PATH = %r{\A/api/v1/assisted_w4/sessions/(redeem|ack|abort|step|sign|cancel)/?\z}
 
   throttle("assisted_w4/ip", limit: 60, period: 1.minute) do |request|
     throttle_ip(request) if ASSISTED_W4_PATH.match?(throttle_path(request)) && !request.options?

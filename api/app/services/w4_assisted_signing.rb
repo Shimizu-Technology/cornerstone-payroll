@@ -69,6 +69,17 @@ class W4AssistedSigning
       end
     end
 
+    def facilitator_fenced_since?(user_id:, since:)
+      resolved_user_id = user_id.is_a?(User) ? user_id.id : user_id
+      return false unless resolved_user_id.present? && since.present?
+
+      TenantScope.as_system(reason: "Check assisted W-4 legacy facilitator session fence") do
+        EmployeeW4AssistedSession.where(assisted_by_user_id: resolved_user_id)
+          .where("redemption_attempted_at IS NOT NULL AND redemption_attempted_at >= ?", since)
+          .exists?
+      end
+    end
+
     def eligible_second_reviewer_exists?(company:, employee:, facilitator:)
       client_managed = CompanyFeatures.for(company).client_managed_employee_lifecycle?
       candidates = User.where(active: true)
@@ -223,7 +234,7 @@ class W4AssistedSigning
       EmployeeW4AssistedSession.transaction do
         Company.lock.find(company_id)
         session = EmployeeW4AssistedSession.where(company_id: company_id).lock.find_by(id: session_id)
-        return unless session&.open?
+        return unless session&.open? && !session.acknowledged?
 
         now = Time.current
         session.update!(status: "cancelled", revoked_at: now, ended_at: now, end_reason: allowed_reason, manager_clerk_session_id: nil)
@@ -373,6 +384,7 @@ class W4AssistedSigning
               form_year: edition.year,
               edition: { year: edition.year, source_url: edition.source_url, text: edition.employee_text },
               suggested_entries: suggested_entries(employee, entry_rules),
+              ack_expires_at: session.ack_expires_at.utc.iso8601,
               idle_expires_at: idle_expires_at.utc.iso8601,
               expires_at: session.expires_at.utc.iso8601
             }
@@ -384,6 +396,42 @@ class W4AssistedSigning
       activation[:payload]
     ensure
       disconnect_facilitator_sockets(activation&.dig(:facilitator_user) || facilitator_user) if revocation_confirmed
+    end
+
+    def acknowledge!(session_id:, company_id:)
+      result = nil
+      EmployeeW4AssistedSession.transaction do
+        company = Company.lock.find(company_id)
+        session = EmployeeW4AssistedSession.where(company_id: company_id).lock.find_by(id: session_id)
+        raise Error.new("w4_assisted_session_invalid", "This assisted W-4 session has ended.", status: :gone) unless session
+
+        with_assisted_module_open!(company) do
+          now = Time.current
+          expiry_error = enforce_active_session!(session, now: now)
+          if expiry_error
+            result = expiry_error
+            next
+          end
+
+          if session.acknowledged_at.nil?
+            idle_expires_at = [ now + EmployeeW4AssistedSession::IDLE_TTL, session.expires_at ].min
+            session.update!(
+              acknowledged_at: now,
+              last_activity_at: now,
+              idle_expires_at: idle_expires_at
+            )
+          end
+
+          result = {
+            acknowledged_at: session.acknowledged_at.utc.iso8601,
+            idle_expires_at: session.idle_expires_at.utc.iso8601,
+            expires_at: session.expires_at.utc.iso8601
+          }
+        end
+      end
+      raise result if result.is_a?(Error)
+
+      result
     end
 
     def save_step!(session_id:, company_id:, step:, entries:, ssn:)
@@ -448,6 +496,7 @@ class W4AssistedSigning
           visits = visits.slice("identity") if step == "exempt" && !validated["withholding_exempt"] && validated["filing_status"].blank?
           idle_expires_at = [ now + EmployeeW4AssistedSession::IDLE_TTL, session.expires_at ].min
           session.update!(
+            acknowledged_at: session.acknowledged_at || now,
             visited_steps: visits,
             reviewed_payload_sha256: review_payload ? review_payload.fetch(:payload_sha256) : nil,
             last_activity_at: now,
@@ -607,12 +656,18 @@ class W4AssistedSigning
     end
 
     def cancel!(session_id:, company_id:)
+      expiry_error = nil
       EmployeeW4AssistedSession.transaction do
         Company.lock.find(company_id)
         session = EmployeeW4AssistedSession.where(company_id: company_id).lock.find_by(id: session_id)
         return unless session&.open?
 
         now = Time.current
+        if session.active?
+          expiry_error = enforce_active_session!(session, now: now)
+          next if expiry_error
+        end
+
         session.update!(status: "cancelled", revoked_at: now, ended_at: now, end_reason: "cancelled", manager_clerk_session_id: nil)
         AuditLog.record!(
           user: session.assisted_by_user, company_id: session.company_id,
@@ -622,6 +677,7 @@ class W4AssistedSigning
           metadata: { employee_id: session.employee_id }
         )
       end
+      raise expiry_error if expiry_error
     end
 
     def list_copies(company:, employee:, actor:)
@@ -929,6 +985,11 @@ class W4AssistedSigning
         return Error.new("w4_assisted_session_expired", "This assisted W-4 session timed out. Ask your manager to start a new session.", status: :gone)
       end
 
+      if session.ack_expired?(now: now)
+        session.update!(status: "expired", revoked_at: now, ended_at: now, end_reason: "handoff_unacknowledged")
+        return Error.new("w4_assisted_session_unacknowledged", "This assisted W-4 session expired before the device confirmed handoff. Ask your manager to start a new session.", status: :gone)
+      end
+
       if session.idle_expired?(now: now)
         session.update!(status: "expired", revoked_at: now, ended_at: now, end_reason: "idle_timeout")
         return Error.new("w4_assisted_session_idle", "This assisted W-4 session timed out due to inactivity. Ask your manager to start a new session.", status: :gone)
@@ -939,7 +1000,7 @@ class W4AssistedSigning
 
     def check_and_persist_expiry_outside_sign!(session)
       now = Time.current
-      return nil if session.active? && !session.hard_expired?(now: now) && !session.idle_expired?(now: now)
+      return nil if session.active? && !session.hard_expired?(now: now) && !session.ack_expired?(now: now) && !session.idle_expired?(now: now)
 
       EmployeeW4AssistedSession.transaction do
         locked = EmployeeW4AssistedSession.where(company_id: session.company_id).lock.find(session.id)

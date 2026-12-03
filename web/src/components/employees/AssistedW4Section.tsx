@@ -1,6 +1,5 @@
 import { isReverificationCancelledError } from '@clerk/react/errors';
 import { useCallback, useEffect, useState, type FormEvent, type ReactElement } from 'react';
-import { useNavigate } from 'react-router';
 import { Download, FileCheck2, ShieldAlert, UserCheck } from 'lucide-react';
 import { Alert } from '@/components/ui/alert';
 import { Badge } from '@/components/ui/badge';
@@ -14,6 +13,7 @@ import { useOptionalStepUpRequest } from '@/lib/useOptionalStepUpRequest';
 import { stepUpErrorMessage } from '@/lib/useStepUpRequest';
 import { ApiError } from '@/services/api';
 import {
+  assistedW4Navigation,
   clearPendingLaunchGrant,
   isClientW4PdfAccessDenied,
   setPendingLaunchGrant,
@@ -63,7 +63,6 @@ export function AssistedW4Section({
   w4DigitalEnabled,
   readOnly = false,
 }: AssistedW4SectionProps): ReactElement | null {
-  const navigate = useNavigate();
   const { signOut } = useAuth();
 
   const [eligibility, setEligibility] = useState<AssistedW4Eligibility | null>(null);
@@ -202,14 +201,14 @@ export function AssistedW4Section({
             stopAnalyticsForAssistedW4();
             setPendingLaunchGrant(issuedGrant);
             handedOff = true;
-            navigate('/assisted-w4', { replace: true });
+            assistedW4Navigation.replace('/assisted-w4');
           }
         },
       });
       if (!handedOff && issuedGrant) {
         stopAnalyticsForAssistedW4();
         setPendingLaunchGrant(issuedGrant);
-        navigate('/assisted-w4', { replace: true });
+        assistedW4Navigation.replace('/assisted-w4');
       }
     } catch (error) {
       clearPendingLaunchGrant();

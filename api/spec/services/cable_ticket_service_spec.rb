@@ -151,5 +151,50 @@ RSpec.describe CableTicketService do
         "session_ref_sha256" => Digest::SHA256.hexdigest(fresh_sid)
       )
     end
+
+    it "refuses a legacy digest-less ticket whose user is fenced at or after issuance while preserving unfenced users" do
+      company = create(:company, demo: true)
+      facilitator = create(:user, company: company, organization: company.organization, role: :org_admin)
+      other_user = create(:user, company: company, organization: company.organization, role: :org_admin)
+      employee = create(:employee, company: company, ssn_encrypted: "900-43-4119")
+
+      legacy_ticket = described_class.issue!(user: facilitator, company_id: company.id)
+      unfenced_ticket = described_class.issue!(user: other_user, company_id: company.id)
+      stored_legacy = CableConnectionTicket.find_by!(token_digest: described_class.token_digest(legacy_ticket))
+      expect(stored_legacy.session_ref_sha256).to be_nil
+
+      fence_time = stored_legacy.created_at + 1.second
+      EmployeeW4AssistedSession.create!(
+        company: company,
+        employee: employee,
+        form_kind: "w4",
+        form_year: 2026,
+        assisted_by_user: facilitator,
+        assisted_by_role: "cornerstone_staff",
+        launch_grant_digest: Digest::SHA256.hexdigest("grant_legacy_fence_1"),
+        launch_grant_expires_at: fence_time + 2.minutes,
+        redemption_attempted_at: fence_time,
+        assisted_id_type: "guam_driver_license",
+        assisted_id_attested_at: fence_time,
+        manager_step_up_at: fence_time,
+        manager_auth_level: "second_factor",
+        manager_session_ref_sha256: Digest::SHA256.hexdigest("sess_legacy_fence_1"),
+        device_ip_address: "127.0.0.1",
+        device_user_agent: "RSpec",
+        status: "pending_handoff",
+        started_at: fence_time,
+        expires_at: fence_time + 30.minutes,
+        visited_steps: {}
+      )
+
+      expect(described_class.consume(legacy_ticket)).to be_nil
+      expect(stored_legacy.reload.used_at).to be_present
+
+      # Unfenced users with digest-less tickets continue to work normally.
+      expect(described_class.consume(unfenced_ticket)).to include(
+        "user_id" => other_user.id,
+        "company_id" => company.id
+      )
+    end
   end
 end

@@ -1989,6 +1989,7 @@ BEGIN
     OR NEW.launch_grant_redeemed_at IS DISTINCT FROM OLD.launch_grant_redeemed_at
     OR NEW.handoff_locked_at IS DISTINCT FROM OLD.handoff_locked_at
     OR NEW.session_token_digest IS DISTINCT FROM OLD.session_token_digest
+    OR (OLD.acknowledged_at IS NOT NULL AND NEW.acknowledged_at IS DISTINCT FROM OLD.acknowledged_at)
   ) THEN
     RAISE EXCEPTION 'Active assisted W-4 session handoff credentials cannot revert or change'
       USING ERRCODE = 'check_violation';

@@ -5,18 +5,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ApiError } from '@/services/api';
 import { AssistedW4Section } from './AssistedW4Section';
 import {
+  assistedW4Navigation,
   clearPendingLaunchGrant,
   takePendingLaunchGrant,
   w4AssistedApi,
 } from '@/services/w4-assisted';
 
-const mockNavigate = vi.fn();
 const mockSignOut = vi.fn();
-
-vi.mock('react-router', async () => {
-  const actual = await vi.importActual<typeof import('react-router')>('react-router');
-  return { ...actual, useNavigate: () => mockNavigate };
-});
 
 vi.mock('@/contexts/AuthContext', () => ({
   useAuth: () => ({ signOut: mockSignOut }),
@@ -58,7 +53,8 @@ describe('AssistedW4Section', () => {
     clearPendingLaunchGrant();
   });
 
-  it('launches assisted signing, signs manager out, hands off grant in memory, and navigates to /assisted-w4', async () => {
+  it('launches assisted signing, signs manager out, hands off grant, and performs a full-document transition to /assisted-w4', async () => {
+    const replaceSpy = vi.spyOn(assistedW4Navigation, 'replace').mockImplementation(() => {});
     vi.spyOn(w4AssistedApi, 'eligibility').mockResolvedValue({ data: sampleEligibility });
     vi.spyOn(w4AssistedApi, 'copies').mockResolvedValue({ data: { copies: [], id_types: sampleEligibility.id_types } });
     vi.spyOn(w4AssistedApi, 'launchWithToken').mockResolvedValue(
@@ -98,13 +94,15 @@ describe('AssistedW4Section', () => {
     fireEvent.click(screen.getByRole('checkbox', { name: /verified this person in front of me/i }));
     fireEvent.click(screen.getByRole('button', { name: /Lock device and hand to employee/i }));
 
-    await waitFor(() => expect(mockNavigate).toHaveBeenCalledWith('/assisted-w4', { replace: true }));
+    await waitFor(() => expect(replaceSpy).toHaveBeenCalledWith('/assisted-w4'));
     expect(takePendingLaunchGrant()).toBe('grant_token_abc123');
+    expect(window.name).toBe('');
     expect(localStorage.length).toBe(0);
     expect(sessionStorage.length).toBe(0);
   });
 
   it('aborts and revokes the grant when manager sign-out fails, without navigating', async () => {
+    const replaceSpy = vi.spyOn(assistedW4Navigation, 'replace').mockImplementation(() => {});
     vi.spyOn(w4AssistedApi, 'eligibility').mockResolvedValue({ data: sampleEligibility });
     vi.spyOn(w4AssistedApi, 'copies').mockResolvedValue({ data: { copies: [], id_types: sampleEligibility.id_types } });
     vi.spyOn(w4AssistedApi, 'launchWithToken').mockResolvedValue(
@@ -137,8 +135,9 @@ describe('AssistedW4Section', () => {
 
     await screen.findByRole('alert');
     expect(abortSpy).toHaveBeenCalledWith('grant_fail_signout', 'signout_failed');
-    expect(mockNavigate).not.toHaveBeenCalled();
+    expect(replaceSpy).not.toHaveBeenCalled();
     expect(takePendingLaunchGrant()).toBeNull();
+    expect(window.name).toBe('');
   });
 
   it('hides launch and copy cards and makes no API calls when hr.w4_assisted_signing is off even if hr.w4_digital is on', () => {

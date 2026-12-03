@@ -259,6 +259,19 @@ function mockEmployeeWorkspaceApis(
           return route.fulfill({ status: 204 });
         }
 
+        if (pathname.endsWith('/ack')) {
+          return route.fulfill({
+            headers: { 'Cache-Control': 'private, no-store' },
+            json: {
+              data: {
+                acknowledged_at: new Date().toISOString(),
+                idle_expires_at: new Date(Date.now() + 15 * 60_000).toISOString(),
+                expires_at: new Date(Date.now() + 30 * 60_000).toISOString(),
+              },
+            },
+          });
+        }
+
         if (pathname.endsWith('/redeem')) {
           if (grantRedeemed) {
             return route.fulfill({
@@ -460,10 +473,11 @@ for (const width of [390, 1280]) {
     expect(mainText).not.toContain('25.00');
     expect(mainText).not.toContain('Download');
 
-    // Zero W-4 entries or tokens in localStorage, sessionStorage, URL, or telemetry.
+    // Zero W-4 entries or tokens in localStorage, sessionStorage, window.name, URL, or telemetry.
     const residue = await page.evaluate(() => ({
       localStorageText: JSON.stringify(localStorage),
       sessionStorageText: JSON.stringify(sessionStorage),
+      windowName: window.name,
       url: window.location.href,
     }));
     expect(residue.localStorageText).not.toContain('4040');
@@ -472,6 +486,7 @@ for (const width of [390, 1280]) {
     expect(residue.sessionStorageText).not.toContain('4040');
     expect(residue.sessionStorageText).not.toContain('grant_e2e');
     expect(residue.sessionStorageText).not.toContain('session_e2e');
+    expect(residue.windowName).toBe('');
     expect(residue.url).not.toContain('grant');
     expect(residue.url).not.toContain('token');
     expect(mock.state().telemetryRequests).toBe(0);
@@ -483,6 +498,18 @@ for (const width of [390, 1280]) {
     // Reloading /assisted-w4 stays on the signed-out screen.
     await page.reload();
     await expect(page.getByRole('heading', { name: 'Session ended' })).toBeVisible();
+
+    // Leaving via Sign in to Payroll performs a full-document navigation so
+    // the staff app and analytics start in a fresh document.
+    await page.evaluate(() => {
+      (window as unknown as { __assistedDocMarker?: string }).__assistedDocMarker = 'assisted-doc';
+    });
+    await page.getByRole('link', { name: 'Sign in to Payroll' }).click();
+    await page.waitForURL('**/login');
+    const markerAfterExit = await page.evaluate(
+      () => (window as unknown as { __assistedDocMarker?: string }).__assistedDocMarker,
+    );
+    expect(markerAfterExit).toBeUndefined();
   });
 }
 

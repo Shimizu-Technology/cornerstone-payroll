@@ -1,5 +1,4 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent, type ReactElement } from 'react';
-import { Link } from 'react-router';
 import { Lock, CheckCircle2, ShieldAlert } from 'lucide-react';
 import { W4Selections } from '@/employee/withholding';
 import { W4_STEPS, w4AmountInCents, type W4Copy, type W4Entries, type W4Review, type W4Step } from '@/employee/w4-contracts';
@@ -8,6 +7,8 @@ import { longDate } from '@/employee/format';
 import { stopAnalyticsForAssistedW4 } from '@/lib/analytics';
 import {
   AssistedW4Error,
+  assistedW4Navigation,
+  clearPendingLaunchGrant,
   takePendingLaunchGrant,
   verifyManagerSignedOut,
   w4AssistedApi,
@@ -329,6 +330,7 @@ export function AssistedW4SignPage(): ReactElement {
     requestAbortRef.current = null;
     sessionTokenRef.current = null;
     pendingGrantRef.current = null;
+    clearPendingLaunchGrant();
     if (ssnInputRef.current) ssnInputRef.current.value = '';
     setDeadlines(null);
     setSession(null);
@@ -383,36 +385,75 @@ export function AssistedW4SignPage(): ReactElement {
     }
 
     void (async () => {
+      let redeemStarted = false;
+      let redeemedToken: string | null = null;
       try {
         const signedOut = await verifyManagerSignedOut();
         if (controller.signal.aborted || sessionEpochRef.current !== epoch) return;
         if (!signedOut) {
           await w4AssistedApi.abortGrant(grant, 'signout_failed').catch(() => {});
           if (pendingGrantRef.current === grant) pendingGrantRef.current = null;
+          clearPendingLaunchGrant();
           if (controller.signal.aborted || sessionEpochRef.current !== epoch) return;
           setEndedMessage('Manager sign-out could not be confirmed. The handoff was cancelled and no employee screen was opened.');
           setScreen('ended');
           return;
         }
 
-        // Keep pendingGrantRef populated until the browser has acknowledged
-        // the rotated session token so pagehide/reload mid-redemption can still
-        // cancel the in-flight grant on the server.
+        // Keep pendingGrantRef populated until the browser has received and
+        // acknowledged the rotated session token so pagehide/reload or a lost
+        // redemption response can still cancel the server session via the grant.
+        redeemStarted = true;
         const redeemed = await w4AssistedApi.redeemGrant(grant, controller.signal);
+        if (!redeemed || typeof redeemed.session_token !== 'string' || !redeemed.session_token) {
+          throw new AssistedW4Error('invalid_response', 'Could not open this assisted W-4 session.', 200);
+        }
+        redeemedToken = redeemed.session_token;
         if (controller.signal.aborted || sessionEpochRef.current !== epoch) {
           if (pendingGrantRef.current === grant) pendingGrantRef.current = null;
+          clearPendingLaunchGrant();
           void w4AssistedApi.cancelSession(redeemed.session_token, { keepalive: true }).catch(() => {});
           return;
         }
+
+        const acked = await w4AssistedApi.acknowledgeSession(redeemed.session_token, controller.signal);
+        if (controller.signal.aborted || sessionEpochRef.current !== epoch) {
+          if (pendingGrantRef.current === grant) pendingGrantRef.current = null;
+          clearPendingLaunchGrant();
+          void w4AssistedApi.cancelSession(redeemed.session_token, { keepalive: true }).catch(() => {});
+          return;
+        }
+
         sessionTokenRef.current = redeemed.session_token;
         pendingGrantRef.current = null;
-        setDeadlines({ idleExpiresAt: redeemed.idle_expires_at, expiresAt: redeemed.expires_at });
+        clearPendingLaunchGrant();
+        setDeadlines({
+          idleExpiresAt: acked?.idle_expires_at ?? redeemed.idle_expires_at,
+          expiresAt: acked?.expires_at ?? redeemed.expires_at,
+        });
         setSession(redeemed);
         setEntries(redeemed.suggested_entries);
         setScreen('identity');
       } catch (caught) {
-        if (controller.signal.aborted || sessionEpochRef.current !== epoch) return;
+        const abortedLocally = controller.signal.aborted || sessionEpochRef.current !== epoch;
+        if (redeemedToken) {
+          if (sessionTokenRef.current === redeemedToken) sessionTokenRef.current = null;
+          void w4AssistedApi.cancelSession(redeemedToken, { keepalive: true }).catch(() => {});
+        } else if (redeemStarted && pendingGrantRef.current === grant) {
+          const isAmbiguous =
+            abortedLocally
+            || !(caught instanceof AssistedW4Error)
+            || caught.status >= 500
+            || caught.status < 400
+            || caught.code === 'invalid_response'
+            || caught.code === `http_${caught.status}`;
+          if (isAmbiguous) {
+            void w4AssistedApi.abortGrant(grant, 'cancelled').catch(() => {});
+          }
+        }
         if (pendingGrantRef.current === grant) pendingGrantRef.current = null;
+        clearPendingLaunchGrant();
+        if (abortedLocally) return;
         const message = caught instanceof Error
           ? caught.message
           : 'This assisted W-4 handoff link is no longer valid. Ask your manager to start a new session.';
@@ -674,13 +715,17 @@ export function AssistedW4SignPage(): ReactElement {
               </div>
             </div>
             <div>
-              <Link
-                to="/login"
-                replace
+              <a
+                href="/login"
+                onClick={(event) => {
+                  event.preventDefault();
+                  clearPendingLaunchGrant();
+                  assistedW4Navigation.replace('/login');
+                }}
                 className="inline-flex min-h-11 items-center justify-center rounded-xl bg-primary-700 px-5 text-sm font-semibold text-white hover:bg-primary-800"
               >
                 Sign in to Payroll
-              </Link>
+              </a>
             </div>
           </section>
         )}

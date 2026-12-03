@@ -1259,4 +1259,40 @@ describe('analytics initialization gating and config', () => {
     window.localStorage.removeItem('unrelated_app_setting');
     window.sessionStorage.removeItem('unrelated_session_key');
   });
+
+  it('initializes staff analytics normally when loading /login fresh after leaving /assisted-w4', async () => {
+    vi.resetModules();
+    vi.unstubAllEnvs();
+    vi.stubEnv('VITE_DEPLOYMENT_ENV', 'production');
+    vi.stubEnv('VITE_PUBLIC_POSTHOG_ENABLED', 'true');
+    vi.stubEnv('VITE_PUBLIC_POSTHOG_KEY', 'phc_fresh_login_after_assisted');
+
+    const originalPath = `${window.location.pathname}${window.location.search}${window.location.hash}`;
+    window.history.pushState({}, '', '/login');
+
+    const initMock = vi.fn();
+    vi.doMock('posthog-js', () => ({
+      default: { init: initMock, capture: vi.fn(), reset: vi.fn(), register: vi.fn(), unregister: vi.fn() },
+    }));
+
+    try {
+      const { isPostHogEnabled: freshEnabled } = await import('./analytics');
+      expect(freshEnabled).toBe(true);
+
+      const { PostHogProvider } = await import('../providers/PostHogProvider');
+      render(
+        <PostHogProvider surface="staff">
+          <span>Login screen</span>
+        </PostHogProvider>,
+      );
+
+      expect(initMock).toHaveBeenCalledTimes(1);
+      expect(initMock).toHaveBeenCalledWith('phc_fresh_login_after_assisted', expect.any(Object));
+    } finally {
+      cleanup();
+      window.history.pushState({}, '', originalPath || '/');
+      vi.doUnmock('posthog-js');
+      vi.resetModules();
+    }
+  });
 });

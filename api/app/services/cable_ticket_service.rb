@@ -52,17 +52,24 @@ class CableTicketService
 
     return nil unless consumed_ticket
 
-    if consumed_ticket.session_ref_sha256.present? &&
-        W4AssistedSigning.facilitator_session_digest_fenced?(
+    if consumed_ticket.session_ref_sha256.present?
+      if W4AssistedSigning.facilitator_session_digest_fenced?(
           user_id: consumed_ticket.user_id,
           session_ref_sha256: consumed_ticket.session_ref_sha256
         )
+        return nil
+      end
+    elsif W4AssistedSigning.facilitator_fenced_since?(
+        user_id: consumed_ticket.user_id,
+        since: consumed_ticket.created_at
+      )
       return nil
     end
 
     payload = {
       "user_id" => consumed_ticket.user_id,
-      "company_id" => consumed_ticket.company_id
+      "company_id" => consumed_ticket.company_id,
+      "issued_at" => consumed_ticket.created_at
     }
     payload["mfa_verified"] = true if ticket.start_with?(MFA_VERIFIED_PREFIX)
     payload["session_ref_sha256"] = consumed_ticket.session_ref_sha256 if consumed_ticket.session_ref_sha256.present?

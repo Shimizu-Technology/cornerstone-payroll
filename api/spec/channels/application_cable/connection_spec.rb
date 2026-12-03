@@ -136,6 +136,22 @@ RSpec.describe ApplicationCable::Connection, type: :channel do
       expect(connection.current_user).to eq(user)
       expect(connection.current_company).to eq(company)
       expect(connection.current_session_ref_sha256).to eq(Digest::SHA256.hexdigest("sess_mgr_after_signin"))
+      expect(connection.connected_at).to be_present
+    end
+
+    it "rejects a legacy digest-less ticket issued before a facilitator fence and allows unfenced legacy tickets" do
+      legacy_ticket = CableTicketService.issue!(user: user, company_id: company.id)
+      other_user = create(:user, company: company, organization: organization, role: "admin")
+      other_ticket = CableTicketService.issue!(user: other_user, company_id: company.id)
+
+      fence_session!("sess_mgr_legacy_fence")
+
+      expect { connect params: { ticket: legacy_ticket } }.to have_rejected_connection
+
+      connect params: { ticket: other_ticket }
+      expect(connection.current_user).to eq(other_user)
+      expect(connection.current_session_ref_sha256).to be_nil
+      expect(connection.connected_at).to be_present
     end
   end
 end

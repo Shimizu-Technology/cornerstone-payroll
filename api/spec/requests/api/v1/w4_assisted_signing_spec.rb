@@ -105,6 +105,12 @@ RSpec.describe "Assisted in-person W-4 signing (W4-4b)", type: :request do
       as: :json
   end
 
+  def ack_session(session_token)
+    post "/api/v1/assisted_w4/sessions/ack",
+      headers: { "X-Assisted-W4-Session" => session_token },
+      as: :json
+  end
+
   def step_request(token, step:, w4_entries:, ssn: nil, extra_params: {}, extra_headers: {})
     patch "/api/v1/assisted_w4/sessions/step",
       params: { step: step, w4_entries: w4_entries, ssn: ssn }.compact.merge(extra_params),
@@ -719,10 +725,12 @@ RSpec.describe "Assisted in-person W-4 signing (W4-4b)", type: :request do
       step_request(token, step: "identity", w4_entries: identity_entries)
       expect(response).to have_http_status(:gone)
 
-      # Idle 15-minute expiry.
+      # Idle 15-minute expiry (after client acknowledges handoff).
       launch_session(actor: admin, audience: :admin)
       redeem_grant(response.parsed_body.dig("data", "launch_grant"))
       idle_token = response.parsed_body.dig("data", "session_token")
+      ack_session(idle_token)
+      expect(response).to have_http_status(:ok)
       travel 16.minutes
       step_request(idle_token, step: "identity", w4_entries: identity_entries, ssn: "900-43-4040")
       expect(response).to have_http_status(:gone)
@@ -733,6 +741,8 @@ RSpec.describe "Assisted in-person W-4 signing (W4-4b)", type: :request do
       launch_session(actor: admin, audience: :admin)
       redeem_grant(response.parsed_body.dig("data", "launch_grant"))
       hard_token = response.parsed_body.dig("data", "session_token")
+      ack_session(hard_token)
+      expect(response).to have_http_status(:ok)
       travel 12.minutes
       step_request(hard_token, step: "identity", w4_entries: identity_entries, ssn: "900-43-4040")
       expect(response).to have_http_status(:ok)
@@ -1352,6 +1362,72 @@ RSpec.describe "Assisted in-person W-4 signing (W4-4b)", type: :request do
       step_request(rotated_token, step: "identity", w4_entries: identity_entries, ssn: "900-43-4040")
       expect(response).to have_http_status(:gone)
       expect(response.parsed_body.fetch("code")).to eq("w4_assisted_session_invalid")
+    end
+
+    it "expires an unacknowledged activation after ACK_TTL across every session-token path and preserves acknowledged sessions" do
+      # Each session-token endpoint (ack, step, sign, cancel) expires an unacknowledged activation past ACK_TTL.
+      %i[ack step sign cancel].each_with_index do |endpoint, idx|
+        launch_session(actor: admin, audience: :admin, sid: "sess_unacked_#{idx}")
+        grant = response.parsed_body.dig("data", "launch_grant")
+        redeem_grant(grant)
+        expect(response).to have_http_status(:ok)
+        expect(response.parsed_body.dig("data", "ack_expires_at")).to be_present
+        token = response.parsed_body.dig("data", "session_token")
+        session = EmployeeW4AssistedSession.last
+        expect(session.acknowledged_at).to be_nil
+
+        travel EmployeeW4AssistedSession::ACK_TTL + 1.second
+        case endpoint
+        when :ack
+          ack_session(token)
+        when :step
+          step_request(token, step: "identity", w4_entries: identity_entries, ssn: "900-43-4040")
+        when :sign
+          post "/api/v1/assisted_w4/sessions/sign",
+            params: {
+              w4_entries: identity_entries,
+              payload_sha256: "a" * 64,
+              ceremony_version_id: "1",
+              ceremony_digest: "b" * 64,
+              typed_name: "Ana M. Danon Cruz"
+            },
+            headers: { "X-Assisted-W4-Session" => token },
+            as: :json
+        when :cancel
+          post "/api/v1/assisted_w4/sessions/cancel",
+            headers: { "X-Assisted-W4-Session" => token },
+            as: :json
+        end
+
+        expect(response).to have_http_status(:gone), "Expected 410 on #{endpoint}, got #{response.status}: #{response.body}"
+        expect(response.parsed_body.fetch("code")).to eq("w4_assisted_session_unacknowledged")
+        expect(session.reload).to have_attributes(status: "expired", end_reason: "handoff_unacknowledged")
+        expect(session.revoked_at).to be_present
+        expect(session.ended_at).to be_present
+      end
+
+      # An acknowledged activation survives past ACK_TTL (within IDLE_TTL) and ignores late launch-grant aborts.
+      launch_session(actor: admin, audience: :admin, sid: "sess_acked_ok")
+      acked_grant = response.parsed_body.dig("data", "launch_grant")
+      redeem_grant(acked_grant)
+      acked_token = response.parsed_body.dig("data", "session_token")
+      acked_session = EmployeeW4AssistedSession.last
+
+      ack_session(acked_token)
+      expect(response).to have_http_status(:ok)
+      expect(acked_session.reload.acknowledged_at).to be_present
+
+      # A late abort using the old launch grant cannot cancel an already-acknowledged session.
+      post "/api/v1/assisted_w4/sessions/abort",
+        params: { reason: "cancelled" },
+        headers: { "X-Assisted-W4-Grant" => acked_grant },
+        as: :json
+      expect(response).to have_http_status(:no_content)
+      expect(acked_session.reload.status).to eq("active")
+
+      travel EmployeeW4AssistedSession::ACK_TTL + 3.minutes
+      step_request(acked_token, step: "identity", w4_entries: identity_entries, ssn: "900-43-4040")
+      expect(response).to have_http_status(:ok)
     end
 
     it "re-enforces hr.w4_assisted_signing under lock after PDF generation during in-person copy issuance" do

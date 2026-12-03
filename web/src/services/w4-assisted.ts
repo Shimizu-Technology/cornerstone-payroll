@@ -49,6 +49,13 @@ export interface AssistedW4RedeemedSession {
   form_year: number;
   edition: { year: number; source_url: string; text: W4Copy };
   suggested_entries: W4Entries;
+  ack_expires_at?: string;
+  idle_expires_at: string;
+  expires_at: string;
+}
+
+export interface AssistedW4AckResult {
+  acknowledged_at: string;
   idle_expires_at: string;
   expires_at: string;
 }
@@ -96,25 +103,49 @@ export interface AssistedW4CopiesResponse {
 export type AssistedW4Audience = 'admin' | 'client';
 
 /**
- * One-time in-memory handoff grant held strictly in JS memory (never URL,
- * history.state, localStorage, sessionStorage, or IndexedDB). Consumed once
- * by AssistedW4SignPage on mount and immediately cleared.
+ * One-time handoff grant held in JS memory and (strictly across the
+ * same-origin full-document reload to `/assisted-w4`) in per-tab `window.name`
+ * under a private prefix — never URL, history.state, localStorage,
+ * sessionStorage, cookies, or IndexedDB. Consumed once on mount and
+ * immediately wiped.
  */
+const WINDOW_NAME_GRANT_PREFIX = 'cp_assisted_w4_grant:';
 let pendingLaunchGrant: string | null = null;
 
 export function setPendingLaunchGrant(grant: string): void {
   pendingLaunchGrant = grant;
+  if (typeof window !== 'undefined') {
+    window.name = `${WINDOW_NAME_GRANT_PREFIX}${grant}`;
+  }
 }
 
 export function takePendingLaunchGrant(): string | null {
-  const value = pendingLaunchGrant;
+  const inMemory = pendingLaunchGrant;
   pendingLaunchGrant = null;
-  return value;
+  let fromWindowName: string | null = null;
+  if (typeof window !== 'undefined' && typeof window.name === 'string' && window.name.startsWith(WINDOW_NAME_GRANT_PREFIX)) {
+    fromWindowName = window.name.slice(WINDOW_NAME_GRANT_PREFIX.length) || null;
+    window.name = '';
+  }
+  return inMemory ?? fromWindowName;
 }
 
 export function clearPendingLaunchGrant(): void {
   pendingLaunchGrant = null;
+  if (typeof window !== 'undefined' && typeof window.name === 'string' && window.name.startsWith(WINDOW_NAME_GRANT_PREFIX)) {
+    window.name = '';
+  }
 }
+
+/**
+ * Full-document transition helper used when entering or leaving `/assisted-w4`
+ * so analytics and auth runtime state always start fresh in both directions.
+ */
+export const assistedW4Navigation = {
+  replace: (path: string): void => {
+    window.location.replace(path);
+  },
+};
 
 export class AssistedW4Error extends Error {
   readonly code: string;
@@ -173,6 +204,14 @@ async function assistedRequest<T>(
     throw new AssistedW4Error(
       parsed?.code || `http_${response.status}`,
       parsed?.error || 'Could not complete this step.',
+      response.status,
+    );
+  }
+
+  if (parsed === null) {
+    throw new AssistedW4Error(
+      'invalid_response',
+      'Could not read the server response. Ask your manager to start a new session.',
       response.status,
     );
   }
@@ -261,6 +300,12 @@ export const w4AssistedApi = {
   redeemGrant: (grant: string, signal?: AbortSignal) =>
     assistedRequest<AssistedW4RedeemedSession>('/assisted_w4/sessions/redeem', {
       headers: { 'X-Assisted-W4-Grant': grant },
+      signal,
+    }),
+
+  acknowledgeSession: (sessionToken: string, signal?: AbortSignal) =>
+    assistedRequest<AssistedW4AckResult>('/assisted_w4/sessions/ack', {
+      headers: { 'X-Assisted-W4-Session': sessionToken },
       signal,
     }),
 

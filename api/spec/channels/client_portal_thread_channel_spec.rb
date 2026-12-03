@@ -187,5 +187,27 @@ RSpec.describe ClientPortalThreadChannel, type: :channel do
       subscription.send(:transmit_if_authorized, { "event" => "thread_updated" })
       expect(subscription).to have_received(:transmit).with("event" => "thread_updated")
     end
+
+    it "stops delivery and rejects subscribe on a digest-less socket once the facilitator is fenced after connect" do
+      connected_at = 2.minutes.ago
+      stub_connection(current_user: user, current_company: company, current_session_ref_sha256: nil, connected_at: connected_at)
+      subscribe
+      expect(subscription).to be_confirmed
+      allow(subscription).to receive(:transmit)
+      allow(subscription).to receive(:stop_all_streams)
+      connection.define_singleton_method(:close) { |**| }
+      allow(connection).to receive(:close)
+
+      fence_session!(fenced_digest)
+      subscription.send(:transmit_if_authorized, { "event" => "thread_updated" })
+
+      expect(subscription).not_to have_received(:transmit)
+      expect(subscription).to have_received(:stop_all_streams)
+      expect(connection).to have_received(:close).with(reason: "Payroll access revoked", reconnect: false)
+
+      stub_connection(current_user: user, current_company: company, current_session_ref_sha256: nil, connected_at: connected_at)
+      subscribe
+      expect(subscription).to be_rejected
+    end
   end
 end

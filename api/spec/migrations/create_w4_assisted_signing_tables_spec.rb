@@ -56,13 +56,14 @@ RSpec.describe "W4 assisted signing database constraints and triggers", type: :m
     )
   end
 
-  def activate_session!(session, token: SecureRandom.urlsafe_base64(24))
+  def activate_session!(session, token: SecureRandom.urlsafe_base64(24), acknowledged: true)
     now = Time.current
     session.update!(
       status: "active",
       redemption_attempted_at: now,
       launch_grant_redeemed_at: now,
       handoff_locked_at: now,
+      acknowledged_at: acknowledged ? now : nil,
       last_activity_at: now,
       idle_expires_at: now + 15.minutes,
       session_token_digest: Digest::SHA256.hexdigest(token),
@@ -129,6 +130,12 @@ RSpec.describe "W4 assisted signing database constraints and triggers", type: :m
         EmployeeW4AssistedSession.where(id: session.id).update_all(status: "pending_handoff")
       end
     end.to raise_error(ActiveRecord::StatementInvalid, /cannot revert to pending_handoff|handoff credentials/)
+
+    expect do
+      ApplicationRecord.transaction(requires_new: true) do
+        EmployeeW4AssistedSession.where(id: session.id).update_all(acknowledged_at: nil)
+      end
+    end.to raise_error(ActiveRecord::StatementInvalid, /handoff credentials/)
 
     now = Time.current
     session.update!(status: "completed", reviewed_payload_sha256: "a" * 64, revoked_at: now, ended_at: now, end_reason: "signed")
@@ -302,6 +309,21 @@ RSpec.describe "W4 assisted signing database constraints and triggers", type: :m
         )
       end
     end.to raise_error(ActiveRecord::StatementInvalid)
+
+    # Unacknowledged active session cannot complete, but can expire with handoff_unacknowledged.
+    pending_session.update!(status: "cancelled", revoked_at: now, ended_at: now, end_reason: "cancelled")
+    unacked = activate_session!(create_pending_session!, acknowledged: false)
+    expect do
+      ApplicationRecord.transaction(requires_new: true) do
+        EmployeeW4AssistedSession.where(id: unacked.id).update_all(
+          status: "completed", reviewed_payload_sha256: "a" * 64, revoked_at: now, ended_at: now, end_reason: "signed"
+        )
+      end
+    end.to raise_error(ActiveRecord::StatementInvalid)
+
+    expect do
+      unacked.update!(status: "expired", revoked_at: now, ended_at: now, end_reason: "handoff_unacknowledged")
+    end.not_to raise_error
   end
 
   it "accepts assisted_esign on employee_w4_elections.receipt_method and rejects invalid values" do

@@ -16,6 +16,7 @@ class CreateW4AssistedSigningTables < ActiveRecord::Migration[8.1]
     cancelled
     signout_failed
     facilitator_session_not_revoked
+    handoff_unacknowledged
     idle_timeout
     hard_timeout
     grant_expired
@@ -92,6 +93,7 @@ class CreateW4AssistedSigningTables < ActiveRecord::Migration[8.1]
       t.string :status, null: false, default: "pending_handoff"
       t.datetime :started_at, null: false
       t.datetime :handoff_locked_at
+      t.datetime :acknowledged_at
       t.datetime :last_activity_at
       t.datetime :idle_expires_at
       t.datetime :expires_at, null: false
@@ -117,6 +119,9 @@ class CreateW4AssistedSigningTables < ActiveRecord::Migration[8.1]
       t.index %i[assisted_by_user_id manager_session_ref_sha256],
         where: "redemption_attempted_at IS NOT NULL",
         name: :idx_w4_assisted_sessions_facilitator_fence
+      t.index %i[assisted_by_user_id redemption_attempted_at],
+        where: "redemption_attempted_at IS NOT NULL",
+        name: :idx_w4_assisted_sessions_facilitator_fence_at
 
       t.check_constraint "form_kind = 'w4'", name: :w4_assisted_session_form_kind_check
       t.check_constraint "assisted_by_role IN ('client_manager', 'cornerstone_staff')",
@@ -138,6 +143,7 @@ class CreateW4AssistedSigningTables < ActiveRecord::Migration[8.1]
           AND session_token_digest IS NULL
           AND reviewed_payload_sha256 IS NULL
           AND handoff_locked_at IS NULL
+          AND acknowledged_at IS NULL
           AND revoked_at IS NULL
           AND ended_at IS NULL
           AND end_reason IS NULL
@@ -146,6 +152,7 @@ class CreateW4AssistedSigningTables < ActiveRecord::Migration[8.1]
           AND launch_grant_redeemed_at IS NOT NULL
           AND session_token_digest IS NOT NULL
           AND handoff_locked_at IS NOT NULL
+          AND (acknowledged_at IS NULL OR acknowledged_at >= handoff_locked_at)
           AND idle_expires_at IS NOT NULL
           AND revoked_at IS NULL
           AND ended_at IS NULL
@@ -156,6 +163,7 @@ class CreateW4AssistedSigningTables < ActiveRecord::Migration[8.1]
           AND session_token_digest IS NOT NULL
           AND reviewed_payload_sha256 IS NOT NULL
           AND handoff_locked_at IS NOT NULL
+          AND acknowledged_at IS NOT NULL
           AND revoked_at IS NOT NULL
           AND ended_at IS NOT NULL
           AND end_reason IS NOT NULL
@@ -289,6 +297,7 @@ class CreateW4AssistedSigningTables < ActiveRecord::Migration[8.1]
           OR NEW.launch_grant_redeemed_at IS DISTINCT FROM OLD.launch_grant_redeemed_at
           OR NEW.handoff_locked_at IS DISTINCT FROM OLD.handoff_locked_at
           OR NEW.session_token_digest IS DISTINCT FROM OLD.session_token_digest
+          OR (OLD.acknowledged_at IS NOT NULL AND NEW.acknowledged_at IS DISTINCT FROM OLD.acknowledged_at)
         ) THEN
           RAISE EXCEPTION 'Active assisted W-4 session handoff credentials cannot revert or change'
             USING ERRCODE = 'check_violation';

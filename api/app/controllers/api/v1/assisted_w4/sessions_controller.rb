@@ -10,7 +10,7 @@ module Api
         before_action :reject_manager_authorization_header!
         before_action :reject_client_supplied_identifiers!
         around_action :with_grant_scope!, only: %i[redeem abort]
-        around_action :with_session_scope!, only: %i[step sign cancel]
+        around_action :with_session_scope!, only: %i[ack step sign cancel]
 
         rescue_from ModuleSwitch::Off do |error|
           render json: { error: error.message, code: "module_switched_off" }, status: :not_found
@@ -37,6 +37,14 @@ module Api
 
         def redeem
           result = W4AssistedSigning.redeem!(
+            session_id: @assisted_session_id,
+            company_id: @assisted_company_id
+          )
+          render json: { data: result }, status: :ok
+        end
+
+        def ack
+          result = W4AssistedSigning.acknowledge!(
             session_id: @assisted_session_id,
             company_id: @assisted_company_id
           )

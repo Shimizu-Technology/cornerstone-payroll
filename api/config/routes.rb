@@ -40,6 +40,7 @@ Rails.application.routes.draw do
 
       namespace :assisted_w4, format: false do
         post "sessions/redeem", to: "sessions#redeem"
+        post "sessions/ack", to: "sessions#ack"
         post "sessions/abort", to: "sessions#abort"
         patch "sessions/step", to: "sessions#step"
         post "sessions/sign", to: "sessions#sign"

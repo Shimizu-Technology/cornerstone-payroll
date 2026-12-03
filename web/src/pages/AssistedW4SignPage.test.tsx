@@ -112,6 +112,11 @@ describe('AssistedW4SignPage', () => {
     assistedService.setPendingLaunchGrant('grant_happy_path');
     vi.spyOn(assistedService, 'verifyManagerSignedOut').mockResolvedValue(true);
     vi.spyOn(assistedService.w4AssistedApi, 'redeemGrant').mockResolvedValue(sampleRedeemed);
+    const ackSpy = vi.spyOn(assistedService.w4AssistedApi, 'acknowledgeSession').mockResolvedValue({
+      acknowledged_at: new Date().toISOString(),
+      idle_expires_at: sampleRedeemed.idle_expires_at,
+      expires_at: sampleRedeemed.expires_at,
+    });
 
     const stepResponses: Record<string, assistedService.AssistedW4StepResult> = {
       identity: {
@@ -216,6 +221,7 @@ describe('AssistedW4SignPage', () => {
 
     // Step 1: Identity
     await screen.findByRole('heading', { name: /Step 1\(a\)–\(b\)/i });
+    expect(ackSpy).toHaveBeenCalledWith('rotated_session_token_xyz', expect.any(AbortSignal));
     const ssnInput = screen.getByLabelText('Social Security number');
     expect(ssnInput.getAttribute('autocomplete')).toBe('off');
     fireEvent.change(ssnInput, { target: { value: '900-43-4040' } });
@@ -288,6 +294,11 @@ describe('AssistedW4SignPage', () => {
       idle_expires_at: soon,
       expires_at: later,
     });
+    vi.spyOn(assistedService.w4AssistedApi, 'acknowledgeSession').mockResolvedValue({
+      acknowledged_at: new Date().toISOString(),
+      idle_expires_at: soon,
+      expires_at: later,
+    });
     const cancelSpy = vi.spyOn(assistedService.w4AssistedApi, 'cancelSession').mockResolvedValue(undefined);
 
     render(
@@ -311,6 +322,11 @@ describe('AssistedW4SignPage', () => {
     const farFuture = new Date(Date.now() + 15 * 60_000).toISOString();
     vi.spyOn(assistedService.w4AssistedApi, 'redeemGrant').mockResolvedValue({
       ...sampleRedeemed,
+      idle_expires_at: farFuture,
+      expires_at: farFuture,
+    });
+    vi.spyOn(assistedService.w4AssistedApi, 'acknowledgeSession').mockResolvedValue({
+      acknowledged_at: new Date().toISOString(),
       idle_expires_at: farFuture,
       expires_at: farFuture,
     });
@@ -406,5 +422,57 @@ describe('AssistedW4SignPage', () => {
 
     expect(screen.getByRole('heading', { name: 'Session ended' })).toBeTruthy();
     expect(screen.queryByRole('heading', { name: /Step 1\(a\)–\(b\)/i })).toBeNull();
+  });
+
+  it('sends a keepalive grant abort on ambiguous redeem failures (network error, 5xx, non-JSON) before clearing the grant', async () => {
+    const ambiguousErrors: Array<{ label: string; err: unknown }> = [
+      { label: 'network error', err: new TypeError('Failed to fetch') },
+      { label: '502 proxy error', err: new assistedService.AssistedW4Error('http_502', 'Bad gateway', 502) },
+      { label: 'non-JSON 200', err: new assistedService.AssistedW4Error('invalid_response', 'Could not read response', 200) },
+    ];
+
+    for (const { label, err } of ambiguousErrors) {
+      vi.clearAllMocks();
+      assistedService.clearPendingLaunchGrant();
+      assistedService.setPendingLaunchGrant(`grant_${label.replace(/\s+/g, '_')}`);
+      vi.spyOn(assistedService, 'verifyManagerSignedOut').mockResolvedValue(true);
+      vi.spyOn(assistedService.w4AssistedApi, 'redeemGrant').mockRejectedValue(err);
+      const abortSpy = vi.spyOn(assistedService.w4AssistedApi, 'abortGrant').mockResolvedValue(undefined);
+
+      render(<AssistedW4SignPage />);
+
+      expect(await screen.findByRole('heading', { name: 'Session ended' })).toBeTruthy();
+      expect(abortSpy, `expected abortGrant on ${label}`).toHaveBeenCalledWith(
+        `grant_${label.replace(/\s+/g, '_')}`,
+        'cancelled',
+      );
+      expect(assistedService.takePendingLaunchGrant()).toBeNull();
+      cleanup();
+    }
+  });
+
+  it('cancels the rotated session token if acknowledgement fails after redemption', async () => {
+    assistedService.setPendingLaunchGrant('grant_ack_fail');
+    vi.spyOn(assistedService, 'verifyManagerSignedOut').mockResolvedValue(true);
+    vi.spyOn(assistedService.w4AssistedApi, 'redeemGrant').mockResolvedValue(sampleRedeemed);
+    vi.spyOn(assistedService.w4AssistedApi, 'acknowledgeSession').mockRejectedValue(new TypeError('Failed to fetch'));
+    const cancelSpy = vi.spyOn(assistedService.w4AssistedApi, 'cancelSession').mockResolvedValue(undefined);
+
+    render(<AssistedW4SignPage />);
+
+    expect(await screen.findByRole('heading', { name: 'Session ended' })).toBeTruthy();
+    expect(cancelSpy).toHaveBeenCalledWith('rotated_session_token_xyz', { keepalive: true });
+  });
+
+  it('uses a full-document navigation when leaving via Sign in to Payroll', async () => {
+    const replaceSpy = vi.spyOn(assistedService.assistedW4Navigation, 'replace').mockImplementation(() => {});
+
+    render(<AssistedW4SignPage />);
+
+    expect(await screen.findByRole('heading', { name: 'Session ended' })).toBeTruthy();
+    const exitLink = screen.getByRole('link', { name: 'Sign in to Payroll' });
+    expect(exitLink.getAttribute('href')).toBe('/login');
+    fireEvent.click(exitLink);
+    expect(replaceSpy).toHaveBeenCalledWith('/login');
   });
 });

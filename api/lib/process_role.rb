@@ -24,6 +24,7 @@ module ProcessRole
     /api/v1/public/w9_invites/preview /api/v1/public/w9_invites/sign].freeze
   ASSISTED_W4_ROUTES = %w[
     /api/v1/assisted_w4/sessions/redeem
+    /api/v1/assisted_w4/sessions/ack
     /api/v1/assisted_w4/sessions/abort
     /api/v1/assisted_w4/sessions/step
     /api/v1/assisted_w4/sessions/sign

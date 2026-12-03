@@ -27,6 +27,7 @@ class EmployeeW4AssistedSession < ApplicationRecord
     cancelled
     signout_failed
     facilitator_session_not_revoked
+    handoff_unacknowledged
     idle_timeout
     hard_timeout
     grant_expired
@@ -34,6 +35,7 @@ class EmployeeW4AssistedSession < ApplicationRecord
   ].freeze
 
   LAUNCH_GRANT_TTL = 2.minutes
+  ACK_TTL = 90.seconds
   IDLE_TTL = 15.minutes
   HARD_TTL = 30.minutes
   TOKEN_PATTERN = /\A[A-Za-z0-9_-]{43}\z/
@@ -87,6 +89,20 @@ class EmployeeW4AssistedSession < ApplicationRecord
 
   def grant_expired?(now: Time.current)
     launch_grant_expires_at <= now || expires_at <= now
+  end
+
+  def ack_expires_at
+    return nil unless handoff_locked_at.present?
+
+    [ handoff_locked_at + ACK_TTL, expires_at ].min
+  end
+
+  def acknowledged?
+    acknowledged_at.present?
+  end
+
+  def ack_expired?(now: Time.current)
+    active? && acknowledged_at.nil? && ack_expires_at.present? && ack_expires_at <= now
   end
 
   def idle_expired?(now: Time.current)
