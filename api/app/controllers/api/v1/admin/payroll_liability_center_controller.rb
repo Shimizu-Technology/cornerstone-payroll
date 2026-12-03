@@ -54,6 +54,17 @@ module Api
           render json: { error: e.message }, status: :unprocessable_entity
         end
 
+        def due_date_context
+          response.headers["Cache-Control"] = "private, no-store"
+          return head :not_found if Current.view_as_grant || !ModuleSwitch.on?(current_company, RemittanceQueueQuery::SWITCH_KEY)
+
+          period_id = Integer(params[:pay_period_id].to_s, exception: false)
+          return head :bad_request unless period_id&.between?(1, 2**63 - 1) && params[:authority].is_a?(String)
+
+          estimate = due_date_estimate(period_id, params[:authority])
+          render json: { estimated_latest_on: estimate }
+        end
+
         private
 
         def read_estimates(page)
@@ -84,7 +95,7 @@ module Api
         end
 
         def require_explicit_company_access
-          return super unless action_name == "estimates"
+          return super unless action_name.in?(%w[estimates due_date_context])
 
           requested = request.headers["X-Company-Id"]
           return if Current.view_as_grant || requested.nil? || current_user.nil?
@@ -94,7 +105,7 @@ module Api
         end
 
         def due_date_params
-          params.require(:payroll_liability_obligation).permit(:pay_period_id, :authority, :due_date)
+          params.require(:payroll_liability_obligation).permit(:pay_period_id, :authority, :due_date, :reason)
         end
 
         def center_payload
@@ -110,6 +121,20 @@ module Api
         end
 
         def record_due_date_audit!(record, previous_due_date:)
+          metadata = {
+            changed_fields: [ "due_date" ],
+            before_values: { due_date: previous_due_date&.iso8601 },
+            after_values: { due_date: record.due_date.iso8601 },
+            pay_period_id: record.pay_period_id
+          }
+          ModuleSwitch.with_open_or_skip(current_company, RemittanceQueueQuery::SWITCH_KEY) do |activation|
+            estimate = due_date_estimate(record.pay_period_id, record.authority)
+            next unless estimate && record.due_date > estimate
+
+            reason = due_date_params[:reason]
+            metadata.merge!(estimated_latest_on: estimate.iso8601, module_switch_id: activation.id)
+            metadata[:reason] = reason.strip if reason.is_a?(String) && reason.strip.present?
+          end
           AuditLog.record!(
             user: current_user,
             organization_id: current_company.organization_id,
@@ -118,17 +143,22 @@ module Api
             record_type: "payroll_liability_obligation_due_dates",
             record_id: record.id,
             subject_name: "#{record.authority} due date",
-            metadata: {
-              changed_fields: [ "due_date" ],
-              before_values: { due_date: previous_due_date&.iso8601 },
-              after_values: { due_date: record.due_date.iso8601 },
-              pay_period_id: record.pay_period_id
-            },
+            metadata:,
             ip_address: request.remote_ip,
             user_agent: request.user_agent,
             request_id: request.request_id,
             event_category: "activity"
           )
+        end
+
+        def due_date_estimate(period_id, authority)
+          activation = CompanyModuleSwitch.open.find_by(company: current_company, key: RemittanceEstimateReadiness::KEY)
+          return unless activation
+
+          center = PayrollLiabilityCenterService.new(company: current_company).estimate_obligations([ [ period_id, authority ] ])
+          projection = RemittanceEstimateProjection.new(company: current_company, center:,
+            recipient_reviews: RemittanceEstimateReadiness.recipient_reviews(activation))
+          projection.rows.first&.fetch(:estimated_latest_on)
         end
       end
     end

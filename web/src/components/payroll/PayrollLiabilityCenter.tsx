@@ -2,11 +2,11 @@ import { RemittanceEstimatePanel } from './RemittanceEstimatePanel';
 import { formatDate, formatDateRange } from '@/lib/display-date';
 import { useFeedbackState, ActionFeedback } from '@/components/ui/action-feedback';
 import { useMemo, useState } from 'react';
-import { AlertTriangle, CalendarClock, CheckCircle2, Landmark, Loader2, ReceiptText } from 'lucide-react';
+import { AlertTriangle, CalendarClock, CheckCircle2, Landmark, ReceiptText } from 'lucide-react';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card } from '@/components/ui/card';
-import { Input } from '@/components/ui/input';
+import { LiabilityDueDateEditor } from './LiabilityDueDateEditor';
 import { formatCurrency } from '@/lib/utils';
 import { payrollLiabilityCenterApi } from '@/services/api';
 import type {
@@ -55,7 +55,6 @@ const CATEGORY_LABELS: Record<string, string> = {
 };
 
 export function PayrollLiabilityCenter({ center, selectedCompanyId, loading, error, onPrepare, onUpdated }: Props) {
-  const [dueDrafts, setDueDrafts] = useState<Record<string, string>>({});
   const [savingKey, setSavingKey] = useState<string | null>(null);
   const [actionError, setActionError, actionErrorFeedbackAttempt] = useFeedbackState<string | null>(null);
 
@@ -67,9 +66,7 @@ export function PayrollLiabilityCenter({ center, selectedCompanyId, loading, err
     return Array.from(grouped.entries()).map(([authority, obligations]) => ({ authority, obligations }));
   }, [center]);
 
-  const saveDueDate = async (obligation: PayrollLiabilityCenterObligation) => {
-    const dueDate = dueDrafts[obligation.key] ?? obligation.due_date ?? '';
-    if (!dueDate) return;
+  const saveDueDate = async (obligation: PayrollLiabilityCenterObligation, dueDate: string, reason?: string) => {
     setSavingKey(obligation.key);
     setActionError(null);
     try {
@@ -77,15 +74,13 @@ export function PayrollLiabilityCenter({ center, selectedCompanyId, loading, err
         pay_period_id: obligation.pay_period_id,
         authority: obligation.authority,
         due_date: dueDate,
+        ...(reason ? { reason } : {}),
       });
       onUpdated(response.payroll_liability_center);
-      setDueDrafts((current) => {
-        const next = { ...current };
-        delete next[obligation.key];
-        return next;
-      });
+      return true;
     } catch (caught) {
       setActionError(caught instanceof Error ? caught.message : 'Unable to save the due date');
+      return false;
     } finally {
       setSavingKey(null);
     }
@@ -143,7 +138,6 @@ export function PayrollLiabilityCenter({ center, selectedCompanyId, loading, err
                 <div className="@container mt-4 overflow-hidden rounded-xl border border-neutral-200">
                   {obligations.map((obligation) => {
                     const status = STATUS[obligation.status];
-                    const dueValue = dueDrafts[obligation.key] ?? obligation.due_date ?? '';
                     return (
                       <div key={obligation.key} className="grid grid-cols-3 gap-4 border-t border-neutral-100 bg-white p-4 first:border-t-0 @min-[64rem]:grid-cols-[minmax(12rem,1.2fr)_minmax(13rem,1.3fr)_repeat(3,minmax(5rem,.55fr))_minmax(14rem,.9fr)] @min-[64rem]:items-center">
                         <div className="col-span-full @min-[64rem]:col-span-1"><p className="font-semibold text-neutral-950">{formatDateRange(obligation.period_start, obligation.period_end)}</p><p className="mt-2 text-xs text-neutral-600">Paid {formatDate(obligation.pay_date)} · liability {formatDate(obligation.liability_date)}</p><Badge className={`mt-2 ${status.className}`}>{status.label}</Badge></div>
@@ -152,7 +146,9 @@ export function PayrollLiabilityCenter({ center, selectedCompanyId, loading, err
                         <Amount label="Paid" value={obligation.paid_amount} tone="success" />
                         <Amount label="Still owed" value={obligation.outstanding_amount} tone={obligation.status === 'overdue' ? 'danger' : 'default'} />
                         <div className="col-span-full @min-[64rem]:col-span-1">
-                          <div className="flex flex-wrap items-end gap-2"><Input id={`liability-due-date-${obligation.pay_period_id}-${obligation.authority.toLowerCase().replaceAll(/[^a-z0-9]+/g, '-')}`} aria-label={`Due date for ${authority} ${obligation.period_end}`} label="Due date" type="date" value={dueValue} onChange={(event) => setDueDrafts((current) => ({ ...current, [obligation.key]: event.target.value }))} /><Button type="button" size="sm" variant="ghost" disabled={!dueValue || dueValue === obligation.due_date || savingKey !== null} onClick={() => void saveDueDate(obligation)}>{savingKey === obligation.key ? <Loader2 className="h-4 w-4 animate-spin" /> : 'Save'}</Button></div>
+                          <LiabilityDueDateEditor key={center.company_id} companyId={center.company_id}
+                            obligation={obligation} saving={savingKey === obligation.key} disabled={savingKey !== null}
+                            onSave={(date, reason) => saveDueDate(obligation, date, reason)} />
                           {obligation.unreserved_amount > 0 && <Button type="button" size="sm" variant="outline" className="mt-2 h-auto min-h-8 w-full whitespace-normal" onClick={() => onPrepare([obligation])}><ReceiptText className="mr-2 h-4 w-4 shrink-0" />Prepare {formatCurrency(obligation.unreserved_amount)}</Button>}
                           {obligation.prepared_amount > obligation.paid_amount && obligation.unreserved_amount <= 0 && obligation.outstanding_amount > 0 && <p className="mt-2 text-xs leading-5 text-primary-700">Payment prepared below; confirm it only after it is actually issued.</p>}
                         </div>

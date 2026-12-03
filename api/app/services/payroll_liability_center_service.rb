@@ -11,12 +11,25 @@ class PayrollLiabilityCenterService
 
   def estimate_page(page:)
     as_of = PayrollBusinessClock.today
+    groups = estimate_groups(recent_since: as_of << 6)
+      .order("pay_periods.pay_date DESC, pay_periods.id DESC, payroll_liability_entries.authority ASC")
+      .limit(ESTIMATE_PAGE_SIZE + 1).offset((page - 1) * ESTIMATE_PAGE_SIZE)
+      .pluck("pay_periods.id", "payroll_liability_entries.authority")
+    more = groups.size > ESTIMATE_PAGE_SIZE
+    { **estimate_obligations(groups.first(ESTIMATE_PAGE_SIZE), as_of:),
+      pagination: { page:, next_page: (page + 1 if more) } }
+  end
+
+  def estimate_groups(recent_since:, recent_through: nil, posted_through: nil)
     committed_periods = company.pay_periods.reportable_committed
-    groups = active_entries.joins(payroll_liability_posting: :pay_period)
+    entries = active_entries
+    entries = entries.where(payroll_liability_postings: { created_at: ..posted_through }) if posted_through
+    entries.joins(payroll_liability_posting: :pay_period)
       .where(payroll_liability_postings: { pay_period_id: committed_periods.select(:id) })
       .group("pay_periods.id", "payroll_liability_entries.authority")
-      .having(<<~SQL.squish, as_of << 6)
-        pay_periods.pay_date >= ? OR SUM(payroll_liability_entries.amount - COALESCE((
+      .having(<<~SQL.squish, recent_since, recent_through)
+        (pay_periods.pay_date >= ? AND pay_periods.pay_date <= COALESCE(?::date, pay_periods.pay_date))
+        OR SUM(payroll_liability_entries.amount - COALESCE((
           SELECT SUM(allocations.amount)
           FROM payroll_liability_check_allocations allocations
           JOIN non_employee_checks checks ON checks.id = allocations.non_employee_check_id
@@ -24,13 +37,10 @@ class PayrollLiabilityCenterService
             AND checks.paid_at IS NOT NULL AND NOT checks.voided
         ), 0)) > 0
       SQL
-      .order("pay_periods.pay_date DESC, pay_periods.id DESC, payroll_liability_entries.authority ASC")
-      .limit(ESTIMATE_PAGE_SIZE + 1).offset((page - 1) * ESTIMATE_PAGE_SIZE)
-      .pluck("pay_periods.id", "payroll_liability_entries.authority")
-    more = groups.size > ESTIMATE_PAGE_SIZE
-    pairs = groups.first(ESTIMATE_PAGE_SIZE)
-    { obligations: obligations_for_pairs(pairs), as_of:,
-      pagination: { page:, next_page: (page + 1 if more) } }
+  end
+
+  def estimate_obligations(pairs, as_of: PayrollBusinessClock.today)
+    { obligations: obligations_for_pairs(pairs), as_of: }
   end
 
   def call

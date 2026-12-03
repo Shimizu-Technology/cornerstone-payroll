@@ -6338,7 +6338,7 @@ export const payrollLiabilityCenterApi = {
   get: () => api.get<{ payroll_liability_center: import('@/types').PayrollLiabilityCenter }>(
     '/admin/payroll_liability_center'
   ),
-  updateDueDate: (data: { pay_period_id: number; authority: string; due_date: string }) =>
+  updateDueDate: (data: { pay_period_id: number; authority: string; due_date: string; reason?: string }) =>
     api.post<{ payroll_liability_center: import('@/types').PayrollLiabilityCenter }>(
       '/admin/payroll_liability_center/due_date',
       { payroll_liability_obligation: data }
