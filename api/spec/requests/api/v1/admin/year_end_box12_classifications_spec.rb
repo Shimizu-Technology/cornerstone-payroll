@@ -83,7 +83,7 @@ RSpec.describe "Api::V1::Admin::YearEndBox12Classifications", type: :request do
         post "/api/v1/admin/year_end/box12_classifications", params: { classification: input }, headers: headers, as: :json
       end.not_to change(YearEndBox12Classification, :count)
       expect(response).to have_http_status(:unprocessable_content)
-      expect(response.parsed_body.fetch("error")).to include("expected_source_digest")
+      expect(response.parsed_body.fetch("error")).to eq("expected_source_digest is required. Reload the Box 12 review before saving.")
     end
     expect(AuditLog.where(action: "year_end_box12_classifications#recorded")).to be_empty
   end

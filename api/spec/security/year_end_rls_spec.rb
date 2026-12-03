@@ -13,9 +13,11 @@ RSpec.describe "Year-end requests and jobs with forced RLS", :rls, type: :reques
   let(:other_company) { create(:company, name: "Foreign Synthetic Employer", ein: "12-3456789") }
   let(:staff) { create(:user, company: company, organization: company.organization, role: :admin) }
   let(:headers) { { "X-Company-Id" => company.id.to_s } }
+  let(:other_headers) { { "X-Company-Id" => other_company.id.to_s } }
   let(:year) { 2026 }
 
   before do
+    allow(RlsContextGuard).to receive(:mode).and_return("raise")
     allow(Rails).to receive(:cache).and_return(ActiveSupport::Cache::MemoryStore.new)
     allow_any_instance_of(Api::V1::Admin::BaseController).to receive(:current_user).and_return(staff)
     TenantScope.as_system(reason: "Create synthetic year-end fixtures for two companies") do
@@ -25,6 +27,10 @@ RSpec.describe "Year-end requests and jobs with forced RLS", :rls, type: :reques
       @other_worker, @other_payee = create_filing_rows(other_company, "Neighbor", 3_000)
     end
     enforce_as_runtime_role!
+  end
+
+  after do
+    expect(connection.select_value("SELECT current_user")).to eq("payroll_app")
   end
 
   def create_filing_rows(employer, name, compensation)
@@ -45,9 +51,31 @@ RSpec.describe "Year-end requests and jobs with forced RLS", :rls, type: :reques
     [ worker, payee ]
   end
 
-  def get_report(name)
-    get "/api/v1/admin/reports/#{name}", params: { year: year }, headers: headers
+  def get_report(name, **params)
+    get "/api/v1/admin/reports/#{name}", params: { year: year, **params }, headers: headers
     expect(response).to have_http_status(:ok), response.body
+  end
+
+  def expect_payroll_visibility
+    TenantScope.with_company(company.id) do
+      expect(PayrollItem.pluck(:employee_id)).to contain_exactly(@worker.id, @payee.id)
+    end
+    TenantScope.with_company(other_company.id) do
+      expect(PayrollItem.pluck(:employee_id)).to contain_exactly(@other_worker.id, @other_payee.id)
+    end
+  end
+
+  def expect_audit_isolation(action)
+    audit = TenantScope.with_company(company.id) { AuditLog.where(action: action).sole }
+    expect(audit).to have_attributes(company_id: company.id, user_id: staff.id)
+    TenantScope.with_company(other_company.id) { expect(AuditLog.where(action: action)).to be_empty }
+    audit
+  end
+
+  def create_filing_submitter
+    FilingSubmitter.create!(organization: company.organization, ein: "66-7654321", name: "Synthetic Submitter",
+      address_line1: "1 Main", city: "Hagatna", state: "GU", zip: "96910", contact_name: "Example Contact",
+      contact_phone: "6715551234", contact_email: "filing@example.com", bso_user_id: "ABCDEFGH", tcc: "ABCDE")
   end
 
   def pdf_pages(bytes)
@@ -56,6 +84,27 @@ RSpec.describe "Year-end requests and jobs with forced RLS", :rls, type: :reques
 
   def pdf_text(pages)
     pages.flat_map { |page| [ page.text, *pdf_rows(page) ] }.join("\n")
+  end
+
+  context "with assignment-based access within one organization" do
+    let(:staff) { create(:user, company: company, organization: company.organization, role: :accountant) }
+    let(:other_company) { create(:company, organization: company.organization, name: "Unassigned Synthetic Employer") }
+
+    it "lists only authorized companies in the system-scoped year-end overview" do
+      additional_company = TenantScope.as_system(reason: "Assign a second synthetic employer to the accountant") do
+        create(:company, organization: company.organization).tap do |employer|
+          CompanyAssignment.create!(user: staff, company: employer)
+        end
+      end
+
+      get "/api/v1/admin/year_end/clients", params: { year: year }, headers: headers
+
+      expect(response).to have_http_status(:ok), response.body
+      clients = response.parsed_body.dig("data", "clients")
+      expect(clients.pluck("company_id")).to contain_exactly(company.id, additional_company.id)
+      expect(response.body).not_to include(other_company.name)
+      expect_payroll_visibility
+    end
   end
 
   it "shows the checklist and its W-9 finding for the selected company" do
@@ -68,6 +117,13 @@ RSpec.describe "Year-end requests and jobs with forced RLS", :rls, type: :reques
       a_hash_including("employee_id" => @payee.id)
     )
     expect(response.body).not_to include(@other_worker.full_name, @other_payee.full_name)
+    expect_payroll_visibility
+    TenantScope.with_company(company.id) do
+      expect(PayrollFilingResponsibility.pluck(:company_id, :filing_type)).to contain_exactly([ company.id, "w2_gu" ], [ company.id, "form_1099" ])
+    end
+    TenantScope.with_company(other_company.id) do
+      expect(PayrollFilingResponsibility.pluck(:company_id, :filing_type)).to contain_exactly([ other_company.id, "w2_gu" ], [ other_company.id, "form_1099" ])
+    end
   end
 
   it "previews native and imported W-2GU wages for the selected worker" do
@@ -84,6 +140,13 @@ RSpec.describe "Year-end requests and jobs with forced RLS", :rls, type: :reques
       a_hash_including("employee_id" => @worker.id, "box1_wages_tips_other_comp" => 3_000)
     )
     expect(response.body).not_to include(@other_worker.full_name)
+    TenantScope.with_company(company.id) do
+      expect(HistoricalEmployeeYtdBalance.sole).to have_attributes(employee_id: @worker.id, gross_pay: 1_000)
+    end
+    TenantScope.with_company(other_company.id) do
+      expect(HistoricalEmployeeYtdBalance.sole).to have_attributes(employee_id: @other_worker.id, gross_pay: 4_000)
+    end
+    expect_payroll_visibility
   end
 
   it "downloads W-2GU employee copies containing only the selected worker" do
@@ -94,9 +157,8 @@ RSpec.describe "Year-end requests and jobs with forced RLS", :rls, type: :reques
     expect(pages.size).to eq(2) # One employee's Copy B/C and instructions.
     expect(text_in_box(pages.first, W2GuOfficialCopies::FIELDS.fetch(:first_name))).to eq(@worker.first_name)
     expect(pdf_text(pages)).not_to include(@other_worker.first_name, other_company.name)
-    TenantScope.with_company(company.id) do
-      expect(AuditLog.where(action: "reports#w2_gu_employee_copies").sole.company_id).to eq(company.id)
-    end
+    expect_audit_isolation("reports#w2_gu_employee_copies")
+    expect_payroll_visibility
   end
 
   it "previews and downloads a 1099-NEC for the selected payee only" do
@@ -110,6 +172,135 @@ RSpec.describe "Year-end requests and jobs with forced RLS", :rls, type: :reques
     text = pdf_text(pdf_pages(response.body))
     expect(text).to include(@payee.full_name)
     expect(text).not_to include(@other_payee.full_name, other_company.name)
+    expect_audit_isolation("reports#form_1099_nec_recipient_copies")
+    expect_payroll_visibility
+  end
+
+  it "preflights and marks W-2GU ready, then audits the selected company's final EFW2" do
+    create_filing_submitter
+    preflight_path = "/api/v1/admin/reports/w2_gu_preflight"
+    mark_ready_path = "/api/v1/admin/reports/w2_gu_mark_ready"
+    file_path = "/api/v1/admin/reports/w2_gu_efw2"
+
+    post preflight_path, params: { year: year }, headers: headers
+    expect(response).to have_http_status(:ok), response.body
+    expect(response.parsed_body.fetch("preflight")).to include("company_id" => company.id, "blocking_count" => 0)
+    fingerprint = response.parsed_body.dig("filing", "preflight_fingerprint")
+    expect(fingerprint).to match(/\A[0-9a-f]{64}\z/)
+    TenantScope.with_company(company.id) do
+      expect(W2FilingReadiness.sole).to have_attributes(status: "preflight_passed", preflight_fingerprint: fingerprint)
+    end
+
+    sign_off = { year: year, preflight_fingerprint: fingerprint }
+    post mark_ready_path, params: sign_off, headers: headers
+    expect(response).to have_http_status(:ok), response.body
+    expect(response.parsed_body.dig("filing", "status")).to eq("filing_ready")
+
+    get_report("w2_gu_efw2", mode: "final")
+    expect(response.media_type).to eq("text/plain")
+    worker = response.body.lines.select { |line| line.start_with?("RW") }.sole
+    expect(worker[11, 15].strip).to eq(@worker.first_name.upcase)
+    expect(response.body).not_to include(@other_worker.first_name.upcase, other_company.name.upcase)
+    file = response.body
+
+    post preflight_path, params: { year: year }, headers: other_headers
+    expect(response).to have_http_status(:forbidden)
+    post mark_ready_path, params: sign_off, headers: other_headers
+    expect(response).to have_http_status(:forbidden)
+    get file_path, params: { year: year, mode: "final" }, headers: other_headers
+    expect(response).to have_http_status(:forbidden)
+
+    TenantScope.with_company(company.id) do
+      expect(W2FilingReadiness.sole).to have_attributes(company_id: company.id, status: "filing_ready",
+        ready_fingerprint: fingerprint, marked_ready_by_id: staff.id)
+    end
+    TenantScope.with_company(other_company.id) { expect(W2FilingReadiness.all).to be_empty }
+    audit = expect_audit_isolation("efw2#download")
+    expect(audit.metadata).to include("year" => year, "mode" => "final", "readiness_fingerprint" => fingerprint)
+    expect(FilingFileDigest.matches?(file, audit)).to be(true)
+  end
+
+  it "marks 1099s ready and audits the selected company's final Pub 1220 file" do
+    create_filing_submitter
+    TenantScope.with_company(company.id) { @payee.update!(w9_on_file: true) }
+    TenantScope.with_company(other_company.id) { @other_payee.update!(w9_on_file: true) }
+    get "/api/v1/admin/year_end/checklist", params: { year: year }, headers: headers
+    expect(response).to have_http_status(:ok), response.body
+    ready = response.parsed_body.dig("data", "steps").find { |step| step["key"] == "form_1099_ready" }
+    fingerprint = ready.dig("data", "inputs_fingerprint")
+    expect(fingerprint).to match(/\A[0-9a-f]{64}\z/)
+    sign_off = { form_1099: { tax_year: year, inputs_fingerprint: fingerprint } }
+    mark_ready_path = "/api/v1/admin/year_end/form_1099_mark_ready"
+
+    post mark_ready_path, params: sign_off, headers: headers, as: :json
+    expect(response).to have_http_status(:ok), response.body
+    expect(response.parsed_body.fetch("data")).to include("status" => "filing_ready", "payee_count" => 1, "total_compensation" => 2_100)
+
+    get_report("form_1099_pub1220", mode: "final")
+    expect(response.media_type).to eq("text/plain")
+    payee = response.body.lines.select { |line| line.start_with?("B") }.sole
+    expect(payee[20, 20].strip).to eq(Form1099Pub1220Generator.account_number(@payee))
+    expect(payee[54, 12].to_i).to eq(210_000)
+    expect(response.body).not_to include(@other_payee.first_name.upcase, other_company.name.upcase)
+    file = response.body
+
+    post mark_ready_path, params: sign_off, headers: other_headers, as: :json
+    expect(response).to have_http_status(:forbidden)
+    get "/api/v1/admin/reports/form_1099_pub1220", params: { year: year, mode: "final" }, headers: other_headers
+    expect(response).to have_http_status(:forbidden)
+
+    TenantScope.with_company(company.id) do
+      expect(Form1099FilingReadiness.sole).to have_attributes(company_id: company.id, ready_fingerprint: fingerprint,
+        marked_ready_by_id: staff.id, payee_count: 1, total_compensation: 2_100)
+    end
+    TenantScope.with_company(other_company.id) { expect(Form1099FilingReadiness.all).to be_empty }
+    expect_audit_isolation("year_end#form_1099_mark_ready")
+    audit = expect_audit_isolation("pub1220#download")
+    expect(audit.metadata).to include("year" => year, "mode" => "final", "readiness_fingerprint" => fingerprint)
+    expect(FilingFileDigest.matches?(file, audit)).to be(true)
+  end
+
+  it "lists and records Box 12 classifications only for the selected company" do
+    own_item, other_item = [ @worker, @other_worker ].map do |worker|
+      TenantScope.with_company(worker.company_id) do
+        PayrollItem.find_by!(employee_id: worker.id).tap { |item| item.update_columns(reported_tips: 100, cash_tips_reported: nil) }
+      end
+    end
+    path = "/api/v1/admin/year_end/box12_classifications"
+    get path, params: { year: year }, headers: headers
+    expect(response).to have_http_status(:ok), response.body
+    employee = response.parsed_body.dig("data", "employees").sole
+    expect(employee.fetch("employee_id")).to eq(@worker.id)
+    source = employee.fetch("sources").sole
+    expect(source).to include("source_scope" => "payroll_item", "source_id" => own_item.id)
+
+    review = { tax_year: year, source_scope: "payroll_item", cash_tips_reported: "0.00",
+      classification_method: "pos_tender_reconciliation", evidence_reference: "Synthetic tender reconciliation" }
+    other_digest = TenantScope.with_company(other_company.id) { YearEnd::Box12SourceEvidence.for_payroll_item(other_item) }
+    foreign_review = review.merge(employee_id: @other_worker.id, payroll_item_id: other_item.id,
+      expected_source_digest: other_digest)
+    post path, headers: headers, as: :json, params: { classification: foreign_review }
+    expect(response).to have_http_status(:not_found)
+
+    own_review = review.merge(employee_id: @worker.id, payroll_item_id: own_item.id,
+      expected_source_digest: source.fetch("current_source_digest"))
+    post path, headers: headers, as: :json, params: { classification: own_review }
+    expect(response).to have_http_status(:ok), response.body
+    saved_id = response.parsed_body.dig("data", "id")
+
+    get path, params: { year: year }, headers: other_headers
+    expect(response).to have_http_status(:forbidden)
+    post path, headers: other_headers, as: :json, params: { classification: foreign_review }
+    expect(response).to have_http_status(:forbidden)
+
+    TenantScope.with_company(company.id) do
+      expect(YearEndBox12Classification.sole).to have_attributes(id: saved_id, company_id: company.id,
+        employee_id: @worker.id, payroll_item_id: own_item.id, cash_tips_reported: 0)
+      expect(own_item.reload.cash_tips_reported).to be_nil
+    end
+    TenantScope.with_company(other_company.id) { expect(YearEndBox12Classification.all).to be_empty }
+    expect(expect_audit_isolation("year_end_box12_classifications#recorded").record_id).to eq(saved_id)
+    expect_payroll_visibility
   end
 
   it "imports a worker without using another company's matching worker or department" do
@@ -219,5 +410,12 @@ RSpec.describe "Year-end requests and jobs with forced RLS", :rls, type: :reques
     expect(checks.dig(company.id, :issues)).to contain_exactly(
       a_hash_including(code: "EMPLOYEE_EFILE_INVALID", employee_id: @worker.id, message: a_string_including(@worker.full_name))
     )
+    TenantScope.with_company(company.id) do
+      expect(Employee.pluck(:id)).to contain_exactly(@worker.id, @payee.id)
+    end
+    TenantScope.with_company(other_company.id) do
+      expect(Employee.pluck(:id)).to contain_exactly(@other_worker.id, @other_payee.id)
+    end
+    expect_payroll_visibility
   end
 end
