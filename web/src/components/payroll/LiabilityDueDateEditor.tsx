@@ -45,7 +45,7 @@ export function LiabilityDueDateEditor({ companyId, obligation, saving, disabled
   return <div className="space-y-2">
     <div className="flex flex-wrap items-end gap-2">
       <Input aria-label={`Due date for ${authority} ${periodEnd}`} label="Due date" type="date"
-        value={date} onChange={event => setDraft(event.target.value)} />
+        value={date} disabled={saving} onChange={event => setDraft(event.target.value)} />
       <Button type="button" size="sm" variant="ghost" aria-label={saving ? 'Saving due date' : undefined}
         disabled={!changed || disabled} onClick={() => void save()}>
         {saving ? <Loader2 className="h-4 w-4 animate-spin" /> : 'Save'}
