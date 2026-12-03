@@ -132,7 +132,7 @@ module ActivityOverview
     end
 
     def dormant_pay_runs_scope
-      open_pay_runs_scope.where(Arel.sql("NOT COALESCE((#{blocking_pay_runs_sql}), FALSE)"))
+      open_pay_runs_scope.where.not(id: blocking_pay_runs_scope.select(:id))
     end
 
     def load_pay_run_metrics
@@ -148,18 +148,10 @@ module ActivityOverview
         }
       end
 
-      blocking_sql = blocking_pay_runs_sql
-      row = open_pay_runs_scope.pick(
-        Arel.sql("COUNT(*)"),
-        Arel.sql("COUNT(*) FILTER (WHERE COALESCE((#{blocking_sql}), FALSE))"),
-        Arel.sql("COUNT(DISTINCT company_id) FILTER (WHERE COALESCE((#{blocking_sql}), FALSE))"),
-        Arel.sql("MAX(#{LAST_TOUCHED_PAY_RUN_SQL}) FILTER (WHERE COALESCE((#{blocking_sql}), FALSE))"),
-        Arel.sql("COUNT(*) FILTER (WHERE NOT COALESCE((#{blocking_sql}), FALSE))"),
-        Arel.sql("COUNT(DISTINCT company_id) FILTER (WHERE NOT COALESCE((#{blocking_sql}), FALSE))"),
-        Arel.sql("MAX(#{LAST_TOUCHED_PAY_RUN_SQL}) FILTER (WHERE NOT COALESCE((#{blocking_sql}), FALSE))")
-      )
-
-      open_count, blocking_count, blocking_company_count, newest_blocking, dormant_count, dormant_company_count, newest_dormant = row
+      # Two small reads keep the bound blocking predicate out of string-built SQL.
+      blocking_count, blocking_company_count, newest_blocking = pay_run_summary(blocking_pay_runs_scope)
+      dormant_count, dormant_company_count, newest_dormant = pay_run_summary(dormant_pay_runs_scope)
+      open_count = blocking_count.to_i + dormant_count.to_i
 
       {
         open_count: open_count.to_i,
@@ -170,6 +162,10 @@ module ActivityOverview
         dormant_company_count: dormant_company_count.to_i,
         newest_dormant_activity_at: parse_db_timestamp(newest_dormant)
       }
+    end
+
+    def pay_run_summary(scope)
+      scope.pick(Arel.sql("COUNT(*)"), Arel.sql("COUNT(DISTINCT company_id)"), Arel.sql("MAX(#{LAST_TOUCHED_PAY_RUN_SQL})"))
     end
 
     def parse_db_timestamp(value)
