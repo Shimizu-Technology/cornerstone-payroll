@@ -1008,7 +1008,8 @@ RSpec.describe "YTD, historical QuickBooks, reports, and W-2GU parity", type: :r
 
       it "writes the separate paycheck's wages into EFW2 and excludes them when the same payment is already imported" do
         company = fixture.company
-        company.update!(filing_contact_name: "Synthetic Employer", email: "payroll@example.com")
+        # The parity fixture's EIN is deliberately invalid (00- prefix); EFW2 requires a valid one.
+        company.update!(filing_contact_name: "Synthetic Employer", email: "payroll@example.com", ein: "66-1234567")
         employee.update!(ssn_encrypted: "123-45-6789")
         later_item.update_columns(qualified_overtime_compensation: 55)
         submitter = FilingSubmitter.create!(organization: company.organization, ein: "98-7654321",
