@@ -531,7 +531,7 @@ DEPENDENCIES
   roo
   rspec-rails
   rubocop-rails-omakase
-  ruby-vips
+  ruby-vips (~> 2.3)
   solid_cable
   solid_cache
   solid_queue
