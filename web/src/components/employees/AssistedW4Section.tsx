@@ -13,10 +13,9 @@ import { useOptionalStepUpRequest } from '@/lib/useOptionalStepUpRequest';
 import { stepUpErrorMessage } from '@/lib/useStepUpRequest';
 import { ApiError } from '@/services/api';
 import {
+  assistedW4HandoffPath,
   assistedW4Navigation,
-  clearPendingLaunchGrant,
   isClientW4PdfAccessDenied,
-  setPendingLaunchGrant,
   w4AssistedApi,
   type AssistedW4Audience,
   type AssistedW4CopiesResponse,
@@ -199,19 +198,16 @@ export function AssistedW4Section({
         onSignedOut: () => {
           if (issuedGrant) {
             stopAnalyticsForAssistedW4();
-            setPendingLaunchGrant(issuedGrant);
             handedOff = true;
-            assistedW4Navigation.replace('/assisted-w4');
+            assistedW4Navigation.replace(assistedW4HandoffPath(issuedGrant));
           }
         },
       });
       if (!handedOff && issuedGrant) {
         stopAnalyticsForAssistedW4();
-        setPendingLaunchGrant(issuedGrant);
-        assistedW4Navigation.replace('/assisted-w4');
+        assistedW4Navigation.replace(assistedW4HandoffPath(issuedGrant));
       }
     } catch (error) {
-      clearPendingLaunchGrant();
       if (issuedGrant) {
         await w4AssistedApi.abortGrant(issuedGrant, 'signout_failed').catch(() => {});
         setLaunchError('Could not sign you out of Payroll. Assisted W-4 signing was cancelled and no employee screen was opened.');

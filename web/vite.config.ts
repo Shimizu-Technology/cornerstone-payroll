@@ -1,12 +1,12 @@
 import { assertDeploymentFlags, assertLocalBuild, assertStagingOrigin, stagingBrowserContainment } from './build/staging'
 import { employeeIndexHtml } from './build/employee-html'
-import { defineConfig, loadEnv } from 'vite'
+import { defineConfig, loadEnv, type UserConfig } from 'vite'
 import react from '@vitejs/plugin-react'
 import tailwindcss from '@tailwindcss/vite'
 import path from 'path'
 
 // https://vite.dev/config/
-export default defineConfig(({ mode, command }) => {
+export default defineConfig(({ mode, command }): UserConfig => {
   const env = loadEnv(mode, process.cwd(), '')
   const surface = env.VITE_APP_SURFACE ?? 'staff'
   if (surface !== 'staff' && surface !== 'employee') {
@@ -49,7 +49,16 @@ export default defineConfig(({ mode, command }) => {
           },
         },
       },
-    } : {}),
+    } : {
+      server: {
+        proxy: {
+          '^/api/v1/(?:(?:admin|client)/employees/[0-9]+/w4_assisted_sessions|assisted_w4/sessions/(?:redeem|abort|cancel))(?:$|\\?)': {
+            target: devApiOrigin,
+            changeOrigin: true,
+          },
+        },
+      },
+    }),
     plugins: [
       surface === 'employee' && {
         name: 'employee-entry',

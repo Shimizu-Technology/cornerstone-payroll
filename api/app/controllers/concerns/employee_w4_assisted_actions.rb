@@ -61,6 +61,7 @@ module EmployeeW4AssistedActions
     )
 
     skip_default_audit_log!
+    AssistedW4Handoff.issue_cookie(response, result.fetch(:launch_grant))
     render json: { data: result }, status: :created
   end
 

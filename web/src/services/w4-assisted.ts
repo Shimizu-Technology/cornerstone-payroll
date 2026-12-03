@@ -102,39 +102,23 @@ export interface AssistedW4CopiesResponse {
 
 export type AssistedW4Audience = 'admin' | 'client';
 
-/**
- * One-time handoff grant held in JS memory and (strictly across the
- * same-origin full-document reload to `/assisted-w4`) in per-tab `window.name`
- * under a private prefix — never URL, history.state, localStorage,
- * sessionStorage, cookies, or IndexedDB. Consumed once on mount and
- * immediately wiped.
- */
-const WINDOW_NAME_GRANT_PREFIX = 'cp_assisted_w4_grant:';
-let pendingLaunchGrant: string | null = null;
+const ASSISTED_W4_PATH = '/assisted-w4';
+const HANDOFF_FRAGMENT = '#handoff=';
+const SAME_ORIGIN_API = '/api/v1';
 
-export function setPendingLaunchGrant(grant: string): void {
-  pendingLaunchGrant = grant;
-  if (typeof window !== 'undefined') {
-    window.name = `${WINDOW_NAME_GRANT_PREFIX}${grant}`;
-  }
+export function assistedW4HandoffPath(grant: string): string {
+  return `${ASSISTED_W4_PATH}${HANDOFF_FRAGMENT}${encodeURIComponent(grant)}`;
 }
 
 export function takePendingLaunchGrant(): string | null {
-  const inMemory = pendingLaunchGrant;
-  pendingLaunchGrant = null;
-  let fromWindowName: string | null = null;
-  if (typeof window !== 'undefined' && typeof window.name === 'string' && window.name.startsWith(WINDOW_NAME_GRANT_PREFIX)) {
-    fromWindowName = window.name.slice(WINDOW_NAME_GRANT_PREFIX.length) || null;
-    window.name = '';
-  }
-  return inMemory ?? fromWindowName;
-}
+  const { pathname, hash } = window.location;
+  if (pathname.replace(/\/$/, '') !== ASSISTED_W4_PATH || !hash.startsWith(HANDOFF_FRAGMENT)) return null;
 
-export function clearPendingLaunchGrant(): void {
-  pendingLaunchGrant = null;
-  if (typeof window !== 'undefined' && typeof window.name === 'string' && window.name.startsWith(WINDOW_NAME_GRANT_PREFIX)) {
-    window.name = '';
-  }
+  // Carry only the handle in the fragment. It is never sent on navigation,
+  // and it cannot redeem without the matching host-only HttpOnly cookie.
+  window.history.replaceState(window.history.state, '', ASSISTED_W4_PATH);
+  const grant = hash.slice(HANDOFF_FRAGMENT.length);
+  return /^[A-Za-z0-9_-]{43}$/.test(grant) ? grant : null;
 }
 
 /**
@@ -173,11 +157,16 @@ async function assistedRequest<T>(
     body?: Record<string, unknown>;
     keepalive?: boolean;
     signal?: AbortSignal;
+    sameOrigin?: boolean;
+    credentials?: 'same-origin';
   },
 ): Promise<T> {
-  const response = await fetch(`${getApiBaseUrl()}${path}`, {
+  // The staff origin keeps the handoff cookie first-party and lets exit
+  // cleanup issue keepalive requests without a CORS preflight.
+  const baseUrl = options.sameOrigin ? SAME_ORIGIN_API : getApiBaseUrl();
+  const response = await fetch(`${baseUrl}${path}`, {
     method: options.method ?? 'POST',
-    credentials: 'omit',
+    credentials: options.credentials ?? 'omit',
     cache: 'no-store',
     redirect: 'error',
     keepalive: options.keepalive,
@@ -267,6 +256,7 @@ export const w4AssistedApi = {
     basePath(audience, employeeId),
     'POST',
     payload,
+    SAME_ORIGIN_API,
   ),
 
   copies: (audience: AssistedW4Audience, companyId: number, employeeId: number, signal?: AbortSignal) =>
@@ -295,12 +285,16 @@ export const w4AssistedApi = {
       headers: { 'X-Assisted-W4-Grant': grant },
       body: { reason },
       keepalive: true,
+      sameOrigin: true,
+      credentials: 'same-origin',
     }),
 
   redeemGrant: (grant: string, signal?: AbortSignal) =>
     assistedRequest<AssistedW4RedeemedSession>('/assisted_w4/sessions/redeem', {
       headers: { 'X-Assisted-W4-Grant': grant },
       signal,
+      sameOrigin: true,
+      credentials: 'same-origin',
     }),
 
   acknowledgeSession: (sessionToken: string, signal?: AbortSignal) =>
@@ -340,6 +334,7 @@ export const w4AssistedApi = {
     assistedRequest<void>('/assisted_w4/sessions/cancel', {
       headers: { 'X-Assisted-W4-Session': sessionToken },
       keepalive: options?.keepalive,
+      sameOrigin: true,
     }),
 };
 

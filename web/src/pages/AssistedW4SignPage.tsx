@@ -8,7 +8,6 @@ import { stopAnalyticsForAssistedW4 } from '@/lib/analytics';
 import {
   AssistedW4Error,
   assistedW4Navigation,
-  clearPendingLaunchGrant,
   takePendingLaunchGrant,
   verifyManagerSignedOut,
   w4AssistedApi,
@@ -330,7 +329,6 @@ export function AssistedW4SignPage(): ReactElement {
     requestAbortRef.current = null;
     sessionTokenRef.current = null;
     pendingGrantRef.current = null;
-    clearPendingLaunchGrant();
     if (ssnInputRef.current) ssnInputRef.current.value = '';
     setDeadlines(null);
     setSession(null);
@@ -364,7 +362,7 @@ export function AssistedW4SignPage(): ReactElement {
     window.scrollTo?.(0, 0);
   }, [screen]);
 
-  // Redeem the one-time in-memory launch grant on mount AFTER confirming
+  // Redeem the one-time launch grant on mount AFTER confirming
   // manager sign-out in the browser (and letting the server confirm Clerk revocation).
   useEffect(() => {
     stopAnalyticsForAssistedW4();
@@ -393,16 +391,13 @@ export function AssistedW4SignPage(): ReactElement {
         if (!signedOut) {
           await w4AssistedApi.abortGrant(grant, 'signout_failed').catch(() => {});
           if (pendingGrantRef.current === grant) pendingGrantRef.current = null;
-          clearPendingLaunchGrant();
           if (controller.signal.aborted || sessionEpochRef.current !== epoch) return;
           setEndedMessage('Manager sign-out could not be confirmed. The handoff was cancelled and no employee screen was opened.');
           setScreen('ended');
           return;
         }
 
-        // Keep pendingGrantRef populated until the browser has received and
-        // acknowledged the rotated session token so pagehide/reload or a lost
-        // redemption response can still cancel the server session via the grant.
+        // The launch handle can cancel an in-flight or lost redeem response.
         redeemStarted = true;
         const redeemed = await w4AssistedApi.redeemGrant(grant, controller.signal);
         if (!redeemed || typeof redeemed.session_token !== 'string' || !redeemed.session_token) {
@@ -410,23 +405,23 @@ export function AssistedW4SignPage(): ReactElement {
         }
         redeemedToken = redeemed.session_token;
         if (controller.signal.aborted || sessionEpochRef.current !== epoch) {
-          if (pendingGrantRef.current === grant) pendingGrantRef.current = null;
-          clearPendingLaunchGrant();
           void w4AssistedApi.cancelSession(redeemed.session_token, { keepalive: true }).catch(() => {});
           return;
         }
 
+        // ACK can commit while the page is leaving. From this point on, exit
+        // cleanup must use the rotated token even while the form is still hidden.
+        sessionTokenRef.current = redeemedToken;
+        pendingGrantRef.current = null;
         const acked = await w4AssistedApi.acknowledgeSession(redeemed.session_token, controller.signal);
         if (controller.signal.aborted || sessionEpochRef.current !== epoch) {
-          if (pendingGrantRef.current === grant) pendingGrantRef.current = null;
-          clearPendingLaunchGrant();
-          void w4AssistedApi.cancelSession(redeemed.session_token, { keepalive: true }).catch(() => {});
+          if (sessionTokenRef.current === redeemedToken) {
+            sessionTokenRef.current = null;
+            void w4AssistedApi.cancelSession(redeemedToken, { keepalive: true }).catch(() => {});
+          }
           return;
         }
 
-        sessionTokenRef.current = redeemed.session_token;
-        pendingGrantRef.current = null;
-        clearPendingLaunchGrant();
         setDeadlines({
           idleExpiresAt: acked?.idle_expires_at ?? redeemed.idle_expires_at,
           expiresAt: acked?.expires_at ?? redeemed.expires_at,
@@ -437,8 +432,10 @@ export function AssistedW4SignPage(): ReactElement {
       } catch (caught) {
         const abortedLocally = controller.signal.aborted || sessionEpochRef.current !== epoch;
         if (redeemedToken) {
-          if (sessionTokenRef.current === redeemedToken) sessionTokenRef.current = null;
-          void w4AssistedApi.cancelSession(redeemedToken, { keepalive: true }).catch(() => {});
+          if (sessionTokenRef.current === redeemedToken) {
+            sessionTokenRef.current = null;
+            void w4AssistedApi.cancelSession(redeemedToken, { keepalive: true }).catch(() => {});
+          }
         } else if (redeemStarted && pendingGrantRef.current === grant) {
           const isAmbiguous =
             abortedLocally
@@ -452,7 +449,6 @@ export function AssistedW4SignPage(): ReactElement {
           }
         }
         if (pendingGrantRef.current === grant) pendingGrantRef.current = null;
-        clearPendingLaunchGrant();
         if (abortedLocally) return;
         const message = caught instanceof Error
           ? caught.message
@@ -719,7 +715,6 @@ export function AssistedW4SignPage(): ReactElement {
                 href="/login"
                 onClick={(event) => {
                   event.preventDefault();
-                  clearPendingLaunchGrant();
                   assistedW4Navigation.replace('/login');
                 }}
                 className="inline-flex min-h-11 items-center justify-center rounded-xl bg-primary-700 px-5 text-sm font-semibold text-white hover:bg-primary-800"
