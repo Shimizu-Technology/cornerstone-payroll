@@ -108,7 +108,7 @@ it('lets staff remove excess source files and preview with ten attached', async 
 
   const preview = screen.getByRole<HTMLButtonElement>('button', { name: 'Preview Intake' });
   expect(preview.disabled).toBe(true);
-  expect(screen.getByRole('alert').textContent).toBe('Remove files until 10 or fewer are attached.');
+  expect(screen.getByRole('alert').textContent).toBe('Remove files until 10 or fewer are attached. You can preview the rest afterwards.');
 
   fireEvent.click(screen.getAllByRole('button', { name: 'Remove' })[0]);
   expect(preview.disabled).toBe(false);

@@ -752,7 +752,7 @@ export function PayrollIntakeImportModal({
                   <h3 className="font-semibold text-neutral-950">Attached source files</h3>
                 </div>
                 {tooManyFiles && (
-                  <p role="alert" className="mb-2 text-sm text-danger-700">Remove files until {MAX_INTAKE_FILES} or fewer are attached.</p>
+                  <p role="alert" className="mb-2 text-sm text-danger-700">Remove files until {MAX_INTAKE_FILES} or fewer are attached. You can preview the rest afterwards.</p>
                 )}
                 {files.length === 0 ? (
                   <p className="text-sm text-neutral-500">

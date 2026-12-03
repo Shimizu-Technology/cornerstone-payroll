@@ -13,7 +13,7 @@ module Api
         before_action :set_pay_period
         around_action :with_financial_pay_period_lock, only: :apply
 
-        # POST /api/v1/admin/pay_periods/:id/preview_timecard_import
+        # POST /api/v1/admin/pay_periods/:pay_period_id/preview_timecard_import
         # Accepts CSV (file upload or raw text) from the Timecard OCR app export.
         # Returns parsed rows with fuzzy-matched employee mappings for review.
         def preview
@@ -43,7 +43,7 @@ module Api
           }
         end
 
-        # POST /api/v1/admin/pay_periods/:id/apply_timecard_import
+        # POST /api/v1/admin/pay_periods/:pay_period_id/apply_timecard_import
         # Applies confirmed timecard mappings to the pay period's payroll items.
         # Body: { mappings: [{ employee_id: 123, regular_hours: 80, overtime_hours: 4 }, ...] }
         def apply
@@ -119,7 +119,7 @@ module Api
         end
 
         def set_pay_period
-          @pay_period = PayPeriod.find(params[:id])
+          @pay_period = PayPeriod.find(params[:pay_period_id])
           unless @pay_period.company_id == current_company_id
             render json: { error: "Pay period not found" }, status: :not_found
           end

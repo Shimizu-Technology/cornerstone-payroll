@@ -357,7 +357,7 @@ module Api
           end
           max_bytes = InvoiceAiAttachmentContentService::MAX_ATTACHMENT_BYTES
           if files.any? { |file| file.size > max_bytes }
-            raise ArgumentError, "Each invoice attachment must be #{max_bytes} bytes or smaller."
+            raise ArgumentError, "Each invoice attachment must be #{ActiveSupport::NumberHelper.number_to_human_size(max_bytes)} or smaller."
           end
 
           files.each do |file|

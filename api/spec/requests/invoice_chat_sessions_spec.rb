@@ -109,7 +109,7 @@ RSpec.describe "Invoice Chat Sessions Admin API", type: :request do
         params: { content: "Use this attachment", images: [ upload ] }
 
       expect(response).to have_http_status(:unprocessable_entity)
-      expect(response.parsed_body.fetch("error")).to eq("Each invoice attachment must be 8 bytes or smaller.")
+      expect(response.parsed_body.fetch("error")).to eq("Each invoice attachment must be 8 Bytes or smaller.")
     end
 
     it "stores the user message, AI response, and structured preview" do

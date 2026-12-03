@@ -70,6 +70,7 @@ RSpec.describe "Api::V1::Admin::Timecards", type: :request do
   end
 
   describe "POST /api/v1/admin/pay_periods/:id/preview_timecard_import" do
+    # The controller reads pay_period_id (see pay_periods_lifecycle_pr2_spec H2), so send it explicitly.
     let(:path) { "/api/v1/admin/pay_periods/#{pay_period.id}/preview_timecard_import" }
     let(:csv) { "Employee Name,Regular Hours\nMulti Rate,8\n" }
 
@@ -82,7 +83,7 @@ RSpec.describe "Api::V1::Admin::Timecards", type: :request do
     it "parses an uploaded CSV at the file limit" do
       upload = Rack::Test::UploadedFile.new(StringIO.new(csv), "text/csv", original_filename: "hours.csv")
 
-      post path, params: { file: upload }
+      post path, params: { pay_period_id: pay_period.id, file: upload }
 
       expect(response).to have_http_status(:ok)
       expect(response.parsed_body.fetch("matched")).to eq(1)
@@ -92,14 +93,14 @@ RSpec.describe "Api::V1::Admin::Timecards", type: :request do
       upload = Rack::Test::UploadedFile.new(StringIO.new(csv + "\n"), "text/csv", original_filename: "hours.csv")
       expect_any_instance_of(ActionDispatch::Http::UploadedFile).not_to receive(:read)
 
-      post path, params: { file: upload }
+      post path, params: { pay_period_id: pay_period.id, file: upload }
 
       expect(response).to have_http_status(413)
       expect(response.parsed_body.fetch("error")).to include("Timecard CSVs must be 10 MiB or smaller")
     end
 
     it "also enforces the byte limit on pasted CSV text" do
-      post path, params: { csv_text: csv + "\n" }, as: :json
+      post path, params: { pay_period_id: pay_period.id, csv_text: csv + "\n" }, as: :json
 
       expect(response).to have_http_status(413)
       expect(response.parsed_body.fetch("error")).to include("Timecard CSVs must be 10 MiB or smaller")
