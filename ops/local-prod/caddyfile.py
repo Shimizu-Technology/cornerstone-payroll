@@ -9,6 +9,7 @@ usage: caddyfile.py STATE ROOT_DOMAIN HTTPS_PORT STAFF_PORT EMPLOYEE_PORT ADMIN
 """
 
 import os
+import re
 import sys
 from urllib.parse import urlparse
 
@@ -80,13 +81,18 @@ def site_body(dist, default_cache=None, proxy_upstreams=None):
                 if not upstream:
                     raise SystemExit(f"unmapped proxy rewrite target: {target}")
                 target_path = parsed.path
-                lines.append(f"\t\t@r{index} {{\n\t\t\tpath {source}\n" + ("" if force else "\t\t\tnot file\n") + "\t\t}")
+                if source == target_path and ":employee_id" in source:
+                    pattern = re.escape(source).replace(":employee_id", "[0-9]+")
+                    matcher = f"path_regexp ^{pattern}$"
+                else:
+                    matcher = f"path {source}"
+                lines.append(f"\t\t@r{index} {{\n\t\t\t{matcher}\n" + ("" if force else "\t\t\tnot file\n") + "\t\t}")
                 lines.append(f"\t\thandle @r{index} {{")
                 if source.endswith("/*") and target_path.endswith("/:splat"):
                     source_prefix = source[:-1]
                     target_prefix = target_path[: -len(":splat")]
                     lines.append(f"\t\t\turi replace {source_prefix} {target_prefix} 1")
-                else:
+                elif source != target_path:
                     lines.append(f"\t\t\trewrite * {target_path}")
                 lines.append(f"\t\t\treverse_proxy {upstream} {{\n\t\t\t\theader_up Host {parsed.netloc}\n\t\t\t}}")
                 lines.append("\t\t}")

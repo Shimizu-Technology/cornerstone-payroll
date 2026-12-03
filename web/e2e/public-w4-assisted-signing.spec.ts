@@ -1,6 +1,12 @@
 import AxeBuilder from '@axe-core/playwright';
 import { expect, test, type Page } from '@playwright/test';
 
+const LAUNCH_HANDLE = 'grant_e2e_synthetic'.padEnd(43, '0');
+const ROTATED_TOKEN = 'session_e2e_rotated_00000000000000000000000';
+const HANDOFF_COOKIE = '__Secure-cp-assisted-w4-synthetic';
+const COOKIE_ATTRIBUTES = 'Path=/api/v1/assisted_w4/sessions/redeem; Secure; HttpOnly; SameSite=Strict';
+const CLEAR_HANDOFF_COOKIE = `${HANDOFF_COOKIE}=; Max-Age=0; ${COOKIE_ATTRIBUTES}`;
+
 const SAMPLE_W4_COPY = {
   filing: {
     options: {
@@ -54,12 +60,15 @@ function mockEmployeeWorkspaceApis(
     employeeStatus?: 'active' | 'terminated';
     signedOutAfterLaunch?: boolean;
     clientCopyDenied?: boolean;
+    ackResponseGate?: Promise<void>;
   },
 ) {
   let managerSignedOut = false;
   let grantRedeemed = false;
   let grantAborted = false;
   let sessionCancelled = false;
+  let redeemRequests = 0;
+  let ackStarted = false;
   let telemetryRequests = 0;
 
   const company = {
@@ -226,11 +235,14 @@ function mockEmployeeWorkspaceApis(
         }
         return route.fulfill({
           status: 201,
-          headers: { 'Cache-Control': 'private, no-store' },
+          headers: {
+            'Cache-Control': 'private, no-store',
+            'Set-Cookie': `${HANDOFF_COOKIE}=synthetic-proof; Max-Age=120; ${COOKIE_ATTRIBUTES}`,
+          },
           json: {
             data: {
-              launch_grant: 'grant_e2e_synthetic_00000000000000000000000',
-              launch_grant_expires_at: new Date(Date.now() + 5 * 60_000).toISOString(),
+              launch_grant: LAUNCH_HANDLE,
+              launch_grant_expires_at: new Date(Date.now() + 2 * 60_000).toISOString(),
               form_year: 2026,
               employee_name: 'Ana Danon Cruz',
               company_name: company.name,
@@ -250,16 +262,20 @@ function mockEmployeeWorkspaceApis(
         expect(req.url()).not.toContain('company_id');
 
         if (pathname.endsWith('/abort')) {
+          expect(req.headers()['x-assisted-w4-grant']).toBe(LAUNCH_HANDLE);
           grantAborted = true;
-          return route.fulfill({ status: 204 });
+          return route.fulfill({ status: 204, headers: { 'Set-Cookie': CLEAR_HANDOFF_COOKIE } });
         }
 
         if (pathname.endsWith('/cancel')) {
+          expect(req.headers()['x-assisted-w4-session']).toBe(ROTATED_TOKEN);
           sessionCancelled = true;
           return route.fulfill({ status: 204 });
         }
 
         if (pathname.endsWith('/ack')) {
+          ackStarted = true;
+          await options.ackResponseGate;
           return route.fulfill({
             headers: { 'Cache-Control': 'private, no-store' },
             json: {
@@ -273,6 +289,17 @@ function mockEmployeeWorkspaceApis(
         }
 
         if (pathname.endsWith('/redeem')) {
+          redeemRequests += 1;
+          // WebKit's route interception can run before the network layer adds
+          // HttpOnly cookies. Inspect the browser jar at the exact request URL.
+          const handoffCookies = await page.context().cookies(req.url());
+          if (req.headers()['x-assisted-w4-grant'] !== LAUNCH_HANDLE ||
+              !handoffCookies.some((cookie) => cookie.name === HANDOFF_COOKIE && cookie.value === 'synthetic-proof')) {
+            return route.fulfill({
+              status: 401,
+              json: { code: 'w4_assisted_grant_invalid', error: 'This assisted W-4 handoff link is invalid.' },
+            });
+          }
           if (grantRedeemed) {
             return route.fulfill({
               status: 410,
@@ -281,10 +308,10 @@ function mockEmployeeWorkspaceApis(
           }
           grantRedeemed = true;
           return route.fulfill({
-            headers: { 'Cache-Control': 'private, no-store' },
+            headers: { 'Cache-Control': 'private, no-store', 'Set-Cookie': CLEAR_HANDOFF_COOKIE },
             json: {
               data: {
-                session_token: 'session_e2e_rotated_00000000000000000000000',
+                session_token: ROTATED_TOKEN,
                 company_name: company.name,
                 legal_name: 'Ana M. Danon Cruz',
                 ssn_on_file: true,
@@ -393,7 +420,7 @@ function mockEmployeeWorkspaceApis(
 
   return {
     setup,
-    state: () => ({ managerSignedOut, grantRedeemed, grantAborted, sessionCancelled, telemetryRequests }),
+    state: () => ({ managerSignedOut, grantRedeemed, grantAborted, sessionCancelled, telemetryRequests, redeemRequests, ackStarted }),
   };
 }
 
@@ -489,6 +516,7 @@ for (const width of [390, 1280]) {
     expect(residue.windowName).toBe('');
     expect(residue.url).not.toContain('grant');
     expect(residue.url).not.toContain('token');
+    expect((await page.context().cookies()).filter((cookie) => cookie.name === HANDOFF_COOKIE)).toEqual([]);
     expect(mock.state().telemetryRequests).toBe(0);
 
     await page.getByRole('button', { name: /Finish & close/i }).click();
@@ -510,6 +538,63 @@ for (const width of [390, 1280]) {
       () => (window as unknown as { __assistedDocMarker?: string }).__assistedDocMarker,
     );
     expect(markerAfterExit).toBeUndefined();
+  });
+
+  test(`interrupted handoff cannot be inherited by a later navigation at ${width}px`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 844 });
+    const mock = mockEmployeeWorkspaceApis(page, { role: 'org_admin' });
+    await mock.setup();
+    await page.goto('/companies/10/employees/20/pay-setup');
+    const origin = new URL(page.url()).origin;
+    const handoff = page.waitForRequest((request) => request.isNavigationRequest() && new URL(request.url()).pathname === '/assisted-w4');
+    // A 204 terminates the navigation before any new document can mount.
+    await page.route(`${origin}/assisted-w4`, (route) => route.fulfill({ status: 204 }), { times: 1 });
+
+    await page.getByLabel('Government photo ID checked').first().selectOption('guam_driver_license');
+    await page.getByRole('checkbox', { name: /verified this person in front of me/i }).check();
+    await page.getByRole('button', { name: 'Lock device and hand to employee' }).click();
+    const navigation = await handoff;
+    expect((await navigation.response())?.status()).toBe(204);
+    expect(await page.evaluate(() => window.name)).toBe('');
+
+    // The cookie was issued, but this document never loaded to receive its matching handle.
+    expect(await page.context().cookies(`${origin}/api/v1/assisted_w4/sessions/redeem`))
+      .toContainEqual(expect.objectContaining({ name: HANDOFF_COOKIE, secure: true, httpOnly: true, sameSite: 'Strict' }));
+    for (const next of [`${origin}/interrupted-handoff`, 'https://unrelated.example.test/']) {
+      await page.route(next, async (route) => {
+        expect((await route.request().headerValue('cookie')) ?? '').not.toContain(HANDOFF_COOKIE);
+        await route.fulfill({ contentType: 'text/html', body: '<p>Unrelated document</p>' });
+      }, { times: 1 });
+      await page.goto(next);
+      expect(await page.evaluate(() => [window.name, location.hash, document.cookie])).toEqual(['', '', '']);
+    }
+
+    await page.goto('/assisted-w4');
+    await expect(page.getByRole('heading', { name: 'Session ended' })).toBeVisible();
+    expect(mock.state().redeemRequests).toBe(0);
+  });
+
+  test(`leaving while ACK response is pending revokes by rotated token at ${width}px`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 844 });
+    let releaseAck!: () => void;
+    const ackResponseGate = new Promise<void>((resolve) => { releaseAck = resolve; });
+    const mock = mockEmployeeWorkspaceApis(page, { role: 'org_admin', ackResponseGate });
+    await mock.setup();
+    try {
+      await page.goto('/companies/10/employees/20/pay-setup');
+      await page.getByLabel('Government photo ID checked').first().selectOption('guam_driver_license');
+      await page.getByRole('checkbox', { name: /verified this person in front of me/i }).check();
+      await page.getByRole('button', { name: 'Lock device and hand to employee' }).click();
+      await expect.poll(() => mock.state().ackStarted).toBe(true);
+      await expect(page.getByRole('heading', { name: 'Opening Form W-4' })).toBeVisible();
+
+      await page.reload();
+      await expect(page.getByRole('heading', { name: 'Session ended' })).toBeVisible();
+      await expect.poll(() => mock.state().sessionCancelled).toBe(true);
+      expect(mock.state().grantAborted).toBe(false);
+    } finally {
+      releaseAck();
+    }
   });
 }
 
@@ -561,7 +646,9 @@ test('open manager tab loses manager access after handoff and Back navigation re
       ? route.fulfill({ status: 401, json: { error: 'Signed out' } })
       : route.fulfill({ json: { user: { id: 7, name: 'Facilitator Admin', role: 'org_admin', capabilities: [] } } }),
   );
+  const managerAuthProbe = managerTab.waitForRequest('**/api/v1/auth/me');
   await managerTab.goto('/login');
+  const managerAuthUrl = (await managerAuthProbe).url();
 
   await page.goto('/companies/10/employees/20/pay-setup');
   await page.getByLabel('Government photo ID checked').first().selectOption('guam_driver_license');
@@ -572,14 +659,14 @@ test('open manager tab loses manager access after handoff and Back navigation re
   await expect(page.getByRole('heading', { name: /Step 1\(a\)–\(b\)/i })).toBeVisible();
 
   // Already-open manager tab gets 401 on manager API and sees zero employee session tokens in storage.
-  const managerCheck = await managerTab.evaluate(async () => {
-    const res = await fetch('http://127.0.0.1:4317/api/v1/auth/me');
+  const managerCheck = await managerTab.evaluate(async (url) => {
+    const res = await fetch(url);
     return {
       status: res.status,
       local: JSON.stringify(localStorage),
       session: JSON.stringify(sessionStorage),
     };
-  });
+  }, managerAuthUrl);
   expect(managerCheck.status).toBe(401);
   expect(managerCheck.local).not.toContain('session_e2e');
   expect(managerCheck.session).not.toContain('session_e2e');

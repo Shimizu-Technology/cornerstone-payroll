@@ -45,6 +45,7 @@ RSpec.describe "Assisted in-person W-4 signing (W4-4b)", type: :request do
   around { |example| travel_to(Time.utc(2026, 6, 20, 17, 45)) { example.run } }
 
   before do
+    https!
     company.client_operating_profiles.create!(
       effective_on: PayrollBusinessClock.today, version: 1, offering: "payroll_service", hours_source: "manual",
       employee_portal_enabled: false
@@ -99,9 +100,11 @@ RSpec.describe "Assisted in-person W-4 signing (W4-4b)", type: :request do
       as: :json
   end
 
-  def redeem_grant(grant)
+  def redeem_grant(grant, cookie: nil)
+    headers = { "X-Assisted-W4-Grant" => grant }
+    headers["Cookie"] = cookie if cookie
     post "/api/v1/assisted_w4/sessions/redeem",
-      headers: { "X-Assisted-W4-Grant" => grant },
+      headers: headers,
       as: :json
   end
 
@@ -319,6 +322,7 @@ RSpec.describe "Assisted in-person W-4 signing (W4-4b)", type: :request do
         as: :json
       expect(response).to have_http_status(:not_found)
       expect(response.parsed_body.fetch("code")).to eq("module_switched_off")
+      expect(response.headers["Set-Cookie"]).to be_nil
 
       get "/api/v1/admin/employees/#{real_employee.id}/w4_assisted_sessions/copies",
         headers: auth_headers(real_admin, company_id: real_company.id)
@@ -357,7 +361,9 @@ RSpec.describe "Assisted in-person W-4 signing (W4-4b)", type: :request do
         expires_at: now + 30.minutes,
         visited_steps: {}
       )
-      redeem_grant(raw_grant)
+      cookie_response = ActionDispatch::Response.new
+      AssistedW4Handoff.issue_cookie(cookie_response, raw_grant)
+      redeem_grant(raw_grant, cookie: cookie_response.headers.fetch("Set-Cookie").split(";").first)
       expect(response).to have_http_status(:not_found)
       expect(response.parsed_body.fetch("code")).to eq("module_switched_off")
 
@@ -441,6 +447,7 @@ RSpec.describe "Assisted in-person W-4 signing (W4-4b)", type: :request do
       expect(response.headers.fetch("Cache-Control")).to include("no-store")
       grant = response.parsed_body.dig("data", "launch_grant")
       expect(grant).to be_present
+      handoff_cookie = response.headers.fetch("Set-Cookie").split(";").first
 
       # Manager Authorization header on /assisted_w4/sessions/* is rejected.
       post "/api/v1/assisted_w4/sessions/redeem",
@@ -469,8 +476,8 @@ RSpec.describe "Assisted in-person W-4 signing (W4-4b)", type: :request do
       session_token = redeemed.fetch("session_token")
       expect(redeemed.fetch("identity_note")).to include("Facilitator Admin").and include("Guam Driver's License")
 
-      # Replay of the single-use grant fails with 410.
-      redeem_grant(grant)
+      # Even a replay with the expired cookie alongside the handle fails once redeemed.
+      redeem_grant(grant, cookie: handoff_cookie)
       expect(response).to have_http_status(:gone)
       expect(response.parsed_body.fetch("code")).to eq("w4_assisted_grant_invalid")
 
@@ -1262,6 +1269,40 @@ RSpec.describe "Assisted in-person W-4 signing (W4-4b)", type: :request do
         as: :json
       expect(response).to have_http_status(:forbidden)
       expect(AuditLog.where(action: "employee_w4#in_person_copy_issued").count).to eq(0)
+    end
+
+    it "requires both handoff parts and clears the host-only cookie on redemption" do
+      launch_session(actor: admin, audience: :admin)
+      grant = response.parsed_body.dig("data", "launch_grant")
+      cookie = response.headers.fetch("Set-Cookie")
+      expect(cookie).to start_with("__Secure-cp-assisted-w4-")
+      expect(cookie).to include("path=/api/v1/assisted_w4/sessions/redeem", "max-age=120", "secure", "httponly", "samesite=strict")
+      expect(cookie).not_to match(/;\s*domain=/i)
+      expect(cookie).not_to include(grant)
+      cookie_pair = cookie.split(";").first
+      session = EmployeeW4AssistedSession.last
+
+      # A different browser has the URL fragment and no host-only cookie.
+      other_browser = open_session
+      other_browser.https!
+      other_browser.post "/api/v1/assisted_w4/sessions/redeem",
+        headers: { "X-Assisted-W4-Grant" => grant }, as: :json
+      expect(other_browser.response).to have_http_status(:unauthorized)
+
+      # An interrupted navigation leaves the browser cookie alone.
+      post "/api/v1/assisted_w4/sessions/redeem", as: :json
+      expect(response).to have_http_status(:unauthorized)
+      redeem_grant(SecureRandom.urlsafe_base64(32), cookie: cookie_pair)
+      expect(response).to have_http_status(:unauthorized)
+      expect(session.reload.redemption_attempted_at).to be_nil
+
+      redeem_grant(grant)
+      expect(response).to have_http_status(:ok)
+      expect(response.headers.fetch("Set-Cookie")).to include(
+        "#{cookie_pair.split('=').first}=;", "path=/api/v1/assisted_w4/sessions/redeem", "max-age=0"
+      )
+      redeem_grant(grant)
+      expect(response).to have_http_status(:unauthorized)
     end
 
     it "rechecks worker eligibility at redemption and ends the handoff without prefill when ineligible" do

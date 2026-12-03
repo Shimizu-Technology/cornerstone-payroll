@@ -6,8 +6,6 @@ import { ApiError } from '@/services/api';
 import { AssistedW4Section } from './AssistedW4Section';
 import {
   assistedW4Navigation,
-  clearPendingLaunchGrant,
-  takePendingLaunchGrant,
   w4AssistedApi,
 } from '@/services/w4-assisted';
 
@@ -45,12 +43,10 @@ const sampleEligibility = {
 describe('AssistedW4Section', () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    clearPendingLaunchGrant();
   });
 
   afterEach(() => {
     cleanup();
-    clearPendingLaunchGrant();
   });
 
   it('launches assisted signing, signs manager out, hands off grant, and performs a full-document transition to /assisted-w4', async () => {
@@ -94,8 +90,7 @@ describe('AssistedW4Section', () => {
     fireEvent.click(screen.getByRole('checkbox', { name: /verified this person in front of me/i }));
     fireEvent.click(screen.getByRole('button', { name: /Lock device and hand to employee/i }));
 
-    await waitFor(() => expect(replaceSpy).toHaveBeenCalledWith('/assisted-w4'));
-    expect(takePendingLaunchGrant()).toBe('grant_token_abc123');
+    await waitFor(() => expect(replaceSpy).toHaveBeenCalledWith('/assisted-w4#handoff=grant_token_abc123'));
     expect(window.name).toBe('');
     expect(localStorage.length).toBe(0);
     expect(sessionStorage.length).toBe(0);
@@ -136,7 +131,6 @@ describe('AssistedW4Section', () => {
     await screen.findByRole('alert');
     expect(abortSpy).toHaveBeenCalledWith('grant_fail_signout', 'signout_failed');
     expect(replaceSpy).not.toHaveBeenCalled();
-    expect(takePendingLaunchGrant()).toBeNull();
     expect(window.name).toBe('');
   });
 

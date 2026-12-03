@@ -139,19 +139,24 @@ module Api
 
         def with_grant_scope!
           digest = EmployeeW4AssistedSession.digest_token(request.headers["X-Assisted-W4-Grant"].to_s)
-          if digest.blank?
-            return render json: { code: "w4_assisted_grant_invalid", error: "This assisted W-4 handoff link is invalid." }, status: :unauthorized
+          return render_invalid_grant if digest.blank?
+
+          if action_name == "redeem"
+            return render_invalid_grant unless AssistedW4Handoff.cookie_matches?(request, digest)
           end
 
+          AssistedW4Handoff.clear_cookie(response, digest)
           ref = TenantScope.as_system(reason: "Resolve assisted W-4 launch grant") do
             EmployeeW4AssistedSession.where(launch_grant_digest: digest).pick(:id, :company_id)
           end
-          if ref.nil?
-            return render json: { code: "w4_assisted_grant_invalid", error: "This assisted W-4 handoff link is invalid." }, status: :unauthorized
-          end
+          return render_invalid_grant if ref.nil?
 
           @assisted_session_id, @assisted_company_id = ref
           TenantScope.with_company(@assisted_company_id) { yield }
+        end
+
+        def render_invalid_grant
+          render json: { code: "w4_assisted_grant_invalid", error: "This assisted W-4 handoff link is invalid." }, status: :unauthorized
         end
 
         def with_session_scope!

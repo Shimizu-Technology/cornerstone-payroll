@@ -67,17 +67,23 @@ const sampleRedeemed: assistedService.AssistedW4RedeemedSession = {
   expires_at: new Date(Date.now() + 30 * 60_000).toISOString(),
 };
 
+const grant = 'synthetic_launch_handle'.padEnd(43, '0');
+
+function putHandoffOnRoute() {
+  window.history.replaceState(null, '', assistedService.assistedW4HandoffPath(grant));
+}
+
 describe('AssistedW4SignPage', () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    assistedService.clearPendingLaunchGrant();
+    window.history.replaceState(null, '', '/assisted-w4');
     localStorage.clear();
     sessionStorage.clear();
   });
 
   afterEach(() => {
     cleanup();
-    assistedService.clearPendingLaunchGrant();
+    window.history.replaceState(null, '', '/assisted-w4');
   });
 
   it('lands on clean signed-out screen when reloaded with no in-memory launch grant', async () => {
@@ -91,8 +97,19 @@ describe('AssistedW4SignPage', () => {
     expect(screen.getByText(/This device is signed out/i)).toBeTruthy();
   });
 
+  it('reads the launch handle only on the assisted route and immediately removes the fragment', () => {
+    window.history.replaceState(null, '', `/login#handoff=${grant}`);
+    expect(assistedService.takePendingLaunchGrant()).toBeNull();
+
+    putHandoffOnRoute();
+    expect(assistedService.takePendingLaunchGrant()).toBe(grant);
+    expect(window.location.hash).toBe('');
+    expect(window.history.state).toBeNull();
+    expect(assistedService.takePendingLaunchGrant()).toBeNull();
+  });
+
   it('aborts the grant and never opens employee screens if manager sign-out cannot be verified', async () => {
-    assistedService.setPendingLaunchGrant('grant_unverified_signout');
+    putHandoffOnRoute();
     vi.spyOn(assistedService, 'verifyManagerSignedOut').mockResolvedValue(false);
     const abortSpy = vi.spyOn(assistedService.w4AssistedApi, 'abortGrant').mockResolvedValue(undefined);
     const redeemSpy = vi.spyOn(assistedService.w4AssistedApi, 'redeemGrant');
@@ -103,13 +120,13 @@ describe('AssistedW4SignPage', () => {
       </MemoryRouter>,
     );
 
-    await waitFor(() => expect(abortSpy).toHaveBeenCalledWith('grant_unverified_signout', 'signout_failed'));
+    await waitFor(() => expect(abortSpy).toHaveBeenCalledWith(grant, 'signout_failed'));
     expect(redeemSpy).not.toHaveBeenCalled();
     expect(await screen.findByText(/Manager sign-out could not be confirmed/i)).toBeTruthy();
   });
 
   it('enforces strict §2.1 Sign screen order, zero storage residue, autocomplete=off, and plain receipt', async () => {
-    assistedService.setPendingLaunchGrant('grant_happy_path');
+    putHandoffOnRoute();
     vi.spyOn(assistedService, 'verifyManagerSignedOut').mockResolvedValue(true);
     vi.spyOn(assistedService.w4AssistedApi, 'redeemGrant').mockResolvedValue(sampleRedeemed);
     const ackSpy = vi.spyOn(assistedService.w4AssistedApi, 'acknowledgeSession').mockResolvedValue({
@@ -285,7 +302,7 @@ describe('AssistedW4SignPage', () => {
   });
 
   it('automatically blanks employee inputs and revokes the session when the idle deadline elapses', async () => {
-    assistedService.setPendingLaunchGrant('grant_idle_expiry');
+    putHandoffOnRoute();
     vi.spyOn(assistedService, 'verifyManagerSignedOut').mockResolvedValue(true);
     const soon = new Date(Date.now() + 80).toISOString();
     const later = new Date(Date.now() + 60_000).toISOString();
@@ -317,7 +334,7 @@ describe('AssistedW4SignPage', () => {
   });
 
   it('aborts in-flight step requests and ignores late responses after pagehide', async () => {
-    assistedService.setPendingLaunchGrant('grant_inflight_race');
+    putHandoffOnRoute();
     vi.spyOn(assistedService, 'verifyManagerSignedOut').mockResolvedValue(true);
     const farFuture = new Date(Date.now() + 15 * 60_000).toISOString();
     vi.spyOn(assistedService.w4AssistedApi, 'redeemGrant').mockResolvedValue({
@@ -380,7 +397,7 @@ describe('AssistedW4SignPage', () => {
   });
 
   it('aborts in-flight grant redemption via keepalive grant cancellation and cancels any late redeemed token after pagehide', async () => {
-    assistedService.setPendingLaunchGrant('grant_redeem_race');
+    putHandoffOnRoute();
     vi.spyOn(assistedService, 'verifyManagerSignedOut').mockResolvedValue(true);
     const abortSpy = vi.spyOn(assistedService.w4AssistedApi, 'abortGrant').mockResolvedValue(undefined);
     const cancelSpy = vi.spyOn(assistedService.w4AssistedApi, 'cancelSession').mockResolvedValue(undefined);
@@ -409,7 +426,7 @@ describe('AssistedW4SignPage', () => {
 
     expect(await screen.findByRole('heading', { name: 'Session ended' })).toBeTruthy();
     expect(capturedSignal?.aborted).toBe(true);
-    expect(abortSpy).toHaveBeenCalledWith('grant_redeem_race', 'cancelled');
+    expect(abortSpy).toHaveBeenCalledWith(grant, 'cancelled');
 
     // A late redeemGrant resolution must not reopen employee screens and must also revoke its token.
     resolveRedeem({
@@ -433,8 +450,7 @@ describe('AssistedW4SignPage', () => {
 
     for (const { label, err } of ambiguousErrors) {
       vi.clearAllMocks();
-      assistedService.clearPendingLaunchGrant();
-      assistedService.setPendingLaunchGrant(`grant_${label.replace(/\s+/g, '_')}`);
+      putHandoffOnRoute();
       vi.spyOn(assistedService, 'verifyManagerSignedOut').mockResolvedValue(true);
       vi.spyOn(assistedService.w4AssistedApi, 'redeemGrant').mockRejectedValue(err);
       const abortSpy = vi.spyOn(assistedService.w4AssistedApi, 'abortGrant').mockResolvedValue(undefined);
@@ -443,7 +459,7 @@ describe('AssistedW4SignPage', () => {
 
       expect(await screen.findByRole('heading', { name: 'Session ended' })).toBeTruthy();
       expect(abortSpy, `expected abortGrant on ${label}`).toHaveBeenCalledWith(
-        `grant_${label.replace(/\s+/g, '_')}`,
+        grant,
         'cancelled',
       );
       expect(assistedService.takePendingLaunchGrant()).toBeNull();
@@ -452,7 +468,7 @@ describe('AssistedW4SignPage', () => {
   });
 
   it('cancels the rotated session token if acknowledgement fails after redemption', async () => {
-    assistedService.setPendingLaunchGrant('grant_ack_fail');
+    putHandoffOnRoute();
     vi.spyOn(assistedService, 'verifyManagerSignedOut').mockResolvedValue(true);
     vi.spyOn(assistedService.w4AssistedApi, 'redeemGrant').mockResolvedValue(sampleRedeemed);
     vi.spyOn(assistedService.w4AssistedApi, 'acknowledgeSession').mockRejectedValue(new TypeError('Failed to fetch'));
@@ -462,6 +478,25 @@ describe('AssistedW4SignPage', () => {
 
     expect(await screen.findByRole('heading', { name: 'Session ended' })).toBeTruthy();
     expect(cancelSpy).toHaveBeenCalledWith('rotated_session_token_xyz', { keepalive: true });
+  });
+
+  it.each(['pagehide', 'beforeunload', 'popstate'])('cancels with the rotated token synchronously on %s during ACK', async (event) => {
+    putHandoffOnRoute();
+    vi.spyOn(assistedService, 'verifyManagerSignedOut').mockResolvedValue(true);
+    vi.spyOn(assistedService.w4AssistedApi, 'redeemGrant').mockResolvedValue(sampleRedeemed);
+    const ackSpy = vi.spyOn(assistedService.w4AssistedApi, 'acknowledgeSession')
+      .mockImplementation(() => new Promise(() => {}));
+    const abortSpy = vi.spyOn(assistedService.w4AssistedApi, 'abortGrant').mockResolvedValue(undefined);
+    const cancelSpy = vi.spyOn(assistedService.w4AssistedApi, 'cancelSession').mockResolvedValue(undefined);
+
+    render(<AssistedW4SignPage />);
+    await waitFor(() => expect(ackSpy).toHaveBeenCalled());
+
+    window.dispatchEvent(new Event(event));
+
+    expect(cancelSpy).toHaveBeenCalledWith(sampleRedeemed.session_token, { keepalive: true });
+    expect(abortSpy).not.toHaveBeenCalled();
+    expect(await screen.findByRole('heading', { name: 'Session ended' })).toBeTruthy();
   });
 
   it('uses a full-document navigation when leaving via Sign in to Payroll', async () => {

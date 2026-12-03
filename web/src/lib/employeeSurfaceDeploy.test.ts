@@ -283,6 +283,19 @@ describe('employee site deploy files', () => {
     const imgSrc = reportOnlyLine.split('; ').find((part) => part.startsWith('img-src ')) ?? '';
     expect(imgSrc.split(' ')).toContain('https:');
     for (const file of staffFiles) expect(existsSync(path.join(dist, file))).toBe(true);
+
+    const redirects = readFileSync(path.join(dist, '_redirects'), 'utf8');
+    const cookiePaths = [
+      '/api/v1/admin/employees/:employee_id/w4_assisted_sessions',
+      '/api/v1/client/employees/:employee_id/w4_assisted_sessions',
+      '/api/v1/assisted_w4/sessions/redeem',
+      '/api/v1/assisted_w4/sessions/abort',
+    ];
+    for (const path of cookiePaths) {
+      expect(redirects).toContain(`${path}  https://api-staging.example.test${path}`);
+      expect(redirects.indexOf(path)).toBeLessThan(redirects.indexOf('/*    /index.html'));
+    }
+    expect(redirects).not.toContain('{{API_ORIGIN}}');
   });
 
   it('assembles a real employee build with its headers, redirects and no staff service worker', async () => {

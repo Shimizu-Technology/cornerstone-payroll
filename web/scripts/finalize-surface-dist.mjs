@@ -1,8 +1,6 @@
 #!/usr/bin/env node
-// Runs after `vite build` (npm "postbuild"). A no-op for the staff surface, so
-// the Payroll site's output is unchanged. For VITE_APP_SURFACE=employee it
-// writes the employee site's _headers and _redirects into dist and removes
-// staff-only static files. Pay data never goes through a cache or a crawler.
+// Runs after `vite build` (npm "postbuild") to write each surface's headers and
+// redirects. The employee build also removes staff-only static files.
 import { cpSync, existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
@@ -173,7 +171,7 @@ export function renderHeaders(template, origins) {
 
 export function renderRedirects(template, origins) {
   const rendered = template.replaceAll('{{API_ORIGIN}}', origins.apiOrigin)
-  if (/\{\{[A-Z_]+\}\}/.test(rendered)) throw new Error('Unfilled placeholder in employee _redirects template')
+  if (/\{\{[A-Z_]+\}\}/.test(rendered)) throw new Error('Unfilled placeholder in _redirects template')
   return rendered
 }
 
@@ -270,6 +268,10 @@ export function finalizeStaffDist({ distDir, env }) {
     : { apiOrigin: DEFAULT_POSTHOG_HOST, assetsOrigin: 'https://us-assets.i.posthog.com' })
   const origins = { apiOrigin: httpOrigin, apiWsOrigin: wsOrigin, clerkOrigin, posthog }
   writeFileSync(path.join(distDir, '_headers'), renderStaffHeaders(origins))
+  writeFileSync(
+    path.join(distDir, '_redirects'),
+    renderRedirects(readFileSync(path.join(webDir, 'public', '_redirects'), 'utf8'), origins),
+  )
   return origins
 }
 
@@ -277,7 +279,7 @@ export function main(env = { ...loadEnv('production', webDir, ''), ...process.en
   const surface = env.VITE_APP_SURFACE ?? 'staff'
   if (surface !== 'employee') {
     const origins = finalizeStaffDist({ distDir, env })
-    console.log(`Staff deploy headers written (API ${origins.apiOrigin}, Clerk ${origins.clerkOrigin}).`)
+    console.log(`Staff deploy files written (API ${origins.apiOrigin}, Clerk ${origins.clerkOrigin}).`)
     return
   }
   const origins = finalizeEmployeeDist({

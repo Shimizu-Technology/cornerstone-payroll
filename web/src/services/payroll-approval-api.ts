@@ -7,11 +7,12 @@ export function sendPayrollApprovalRequest(
   path: string,
   method: 'POST' | 'PUT' | 'PATCH',
   body: object,
+  baseUrl = getApiBaseUrl(),
 ): Promise<Response> {
   // A support view is read-only. This raw request skips fetchWithFeedback, so refuse here too.
   if (supportToken) return Promise.reject(new ApiError('This support session is view only.', 403));
 
-  return fetch(`${getApiBaseUrl()}${path}`, {
+  return fetch(`${baseUrl}${path}`, {
     method,
     cache: 'no-store',
     redirect: 'error',

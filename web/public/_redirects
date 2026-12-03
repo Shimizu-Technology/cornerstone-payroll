@@ -11,5 +11,11 @@ https://cornerstone-payroll.netlify.app/*  https://payroll.shimizu-technology.co
 /sw.js            /sw.js            200
 /offline.html     /offline.html     200
 
+# Same-origin assisted W-4 cookie operations, rendered with the staff API origin at build time.
+/api/v1/admin/employees/:employee_id/w4_assisted_sessions  {{API_ORIGIN}}/api/v1/admin/employees/:employee_id/w4_assisted_sessions  200
+/api/v1/client/employees/:employee_id/w4_assisted_sessions  {{API_ORIGIN}}/api/v1/client/employees/:employee_id/w4_assisted_sessions  200
+/api/v1/assisted_w4/sessions/redeem  {{API_ORIGIN}}/api/v1/assisted_w4/sessions/redeem  200
+/api/v1/assisted_w4/sessions/abort  {{API_ORIGIN}}/api/v1/assisted_w4/sessions/abort  200
+
 # SPA fallback
 /*    /index.html   200
