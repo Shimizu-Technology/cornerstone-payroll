@@ -21,7 +21,10 @@ async function fixture(page: Page) {
       await route.fulfill({ status: 403, contentType: 'application/json', body: JSON.stringify({ error: 'Live updates unavailable in this fixture' }) });
       return;
     }
-    if (!['GET', 'OPTIONS'].includes(route.request().method())) writes.push(path);
+    // The activity heartbeat is a presence ping, not payroll data; it can fire
+    // during a slow run.
+    const presencePing = path.endsWith('/activity/heartbeat');
+    if (!presencePing && !['GET', 'OPTIONS'].includes(route.request().method())) writes.push(path);
     let body: unknown = { data: [], meta: { total_pages: 1 } };
     if (path.endsWith('/auth/me')) body = { user: { id: 1, name: 'Review Admin', email: 'review@example.test', role: 'admin', company_id: 1, assigned_company_ids: [1], capabilities: [] } };
     else if (path.endsWith('/companies')) body = { companies: [{ id: 1, name: 'Synthetic Payroll', active: true, payroll_environment: 'live' }], current_company_id: 1, can_switch_company: false };
