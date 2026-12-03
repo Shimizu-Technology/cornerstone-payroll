@@ -103,6 +103,114 @@ RSpec.describe "Api::V1::Admin::ClientOperatingProfiles", type: :request do
     end
   end
 
+  describe "pay schedule changes for the hours workbook" do
+    let(:org_admin) { create(:user, organization: organization, company: other_company, role: "org_admin") }
+    let(:start_date) { Date.new(2026, 8, 16) }
+    let(:transition) { Date.new(2026, 9, 1) }
+    let(:scope) { Company.where(id: other_company.id) }
+
+    before do
+      other_company.update!(payroll_intake_source_types: %w[cornerstone_workbook])
+    end
+
+    def start_schedule(frequency, effective_on:)
+      create(:company_pay_schedule, company: other_company, frequency: frequency,
+        period_rule: frequency == "biweekly" ? "manual" : "semimonthly",
+        effective_on: effective_on, confirmed_by: org_admin)
+    end
+
+    {
+      "biweekly" => [ "semimonthly", %w[weekly_split aligned], %w[source_reports warn_if_offset] ],
+      "semimonthly" => [ "biweekly", %w[source_reports warn_if_offset], %w[weekly_split aligned] ]
+    }.each do |frequency, (next_frequency, original_settings, next_settings)|
+      it "keeps parity when a profile saved under #{frequency} starts using #{next_frequency} defaults" do
+        schedule = start_schedule(frequency, effective_on: start_date - 1)
+        end_date = frequency == "biweekly" ? start_date + 13 : start_date.end_of_month
+        create(:pay_period, company: other_company, start_date: start_date, end_date: end_date, pay_date: end_date + 5)
+        sign_in_as(org_admin)
+
+        patch "/api/v1/admin/companies/#{other_company.id}/operating_profile", params: {
+          effective_on: start_date.iso8601, lock_version: 0, reason: "Synthetic tip change",
+          changes: { "tips.default" => "already_paid_out" }
+        }, as: :json
+
+        expect(response).to have_http_status(:ok), response.body
+        saved = other_company.client_operating_profiles.find_by!(version: 2)
+        expect(saved.inherits_legacy_workbook_defaults?).to be(true)
+        keys = OperatingProfileCatalog::WORKBOOK_DEFAULT_KEYS
+        expect(OperatingProfileCatalog.values_for(saved, on: start_date).values_at(*keys)).to eq(original_settings)
+
+        schedule.update!(ends_on: transition - 1)
+        start_schedule(next_frequency, effective_on: transition)
+
+        expect(OperatingProfileCatalog.values_for(saved.reload, on: transition).values_at(*keys)).to eq(next_settings)
+        expect(ClientOperatingProfiles::ParityChecker.call(companies: scope, on: start_date).differences).to be_empty
+        expect(ClientOperatingProfiles::ParityChecker.call(companies: scope, on: transition).differences).to be_empty
+      end
+    end
+  end
+
+  it "shows the legacy workbook override and lets staff replace it before importing" do
+    effective_on = Date.new(2026, 8, 16)
+    other_company.update!(pay_frequency: "semimonthly", payroll_intake_source_types: %w[cornerstone_workbook],
+      payroll_intake_settings: { "cornerstone_workbook" => { "overtime_mode" => "weekly_split" } })
+    period = create(:pay_period, company: other_company, start_date: effective_on,
+      end_date: effective_on.end_of_month, pay_date: effective_on.end_of_month + 5)
+    org_admin = create(:user, organization: organization, company: other_company, role: "org_admin")
+    sign_in_as(org_admin)
+    path = "/api/v1/admin/companies/#{other_company.id}/operating_profile"
+    adapter = PayrollIntake::Adapters::CornerstoneWorkbook
+
+    get path
+    expect(response).to have_http_status(:ok), response.body
+    expect(response.parsed_body.fetch("history")).to be_empty
+    expect(response.parsed_body.dig("effective", "options")).to include(
+      "overtime" => { "mode" => "weekly_split" }, "workweek" => { "alignment" => "aligned" }
+    )
+    expect { adapter.new(pay_period: period, company: other_company).validate_overtime_setting! }
+      .to raise_error(adapter::IncompatibleOvertimeSettingError, /set Overtime calculation mode to Source reports/)
+
+    patch path, params: {
+      effective_on: effective_on.iso8601, lock_version: 0, reason: "Use source-reported overtime for the synthetic workbook",
+      changes: { "overtime.mode" => "source_reports" }
+    }, as: :json
+
+    expect(response).to have_http_status(:ok), response.body
+    expect(response.parsed_body.dig("saved", "options")).to include(
+      "overtime" => { "mode" => "source_reports" }, "workweek" => { "alignment" => "warn_if_offset" }
+    )
+    expect { adapter.new(pay_period: period, company: other_company.reload).validate_overtime_setting! }.not_to raise_error
+  end
+
+  it "explains how to fix incompatible overtime and workweek settings" do
+    effective_on = Date.new(2026, 8, 16)
+    other_company.update!(pay_frequency: "biweekly", payroll_intake_source_types: %w[cornerstone_workbook])
+    create(:pay_period, company: other_company, start_date: effective_on, end_date: effective_on + 13, pay_date: effective_on + 18)
+    org_admin = create(:user, organization: organization, company: other_company, role: "org_admin")
+    profile = ClientOperatingProfile.create!(
+      company: other_company, effective_on: effective_on - 1, version: 1, offering: "payroll_portals",
+      hours_source: "intake_adapter", intake_adapter: "cornerstone_workbook", client_portal_enabled: true,
+      employee_portal_enabled: false, options: { "overtime" => { "mode" => "source_reports" }, "workweek" => { "alignment" => "warn_if_offset" } },
+      reason: "Synthetic previous workbook profile"
+    )
+    sign_in_as(org_admin)
+    path = "/api/v1/admin/companies/#{other_company.id}/operating_profile"
+    params = { effective_on: effective_on.iso8601, lock_version: profile.lock_version, reason: "Use weekly split" }
+
+    patch path, params: params.merge(changes: { "overtime.mode" => "weekly_split" }), as: :json
+    expect(response).to have_http_status(:unprocessable_content), response.body
+    expect(response.parsed_body.fetch("error")).to eq(
+      "Warn if offset requires Source reports. To save this overtime mode, set Workweek alignment policy to Aligned."
+    )
+    expect(other_company.client_operating_profiles.pluck(:version)).to eq([ 1 ])
+
+    patch path, params: params.merge(changes: { "overtime.mode" => "weekly_split", "workweek.alignment" => "aligned" }), as: :json
+    expect(response).to have_http_status(:ok), response.body
+    expect(response.parsed_body.dig("saved", "options")).to include(
+      "overtime" => { "mode" => "weekly_split" }, "workweek" => { "alignment" => "aligned" }
+    )
+  end
+
   it "keeps each earlier workbook period's schedule defaults when creating the initial profile" do
     transition = Date.new(2026, 8, 1)
     other_company.update!(pay_frequency: "biweekly", payroll_intake_source_types: %w[cornerstone_workbook])

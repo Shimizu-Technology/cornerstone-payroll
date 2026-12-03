@@ -76,6 +76,35 @@ RSpec.describe "operating_profiles:parity" do
     expect(ClientOperatingProfiles::ParityChecker.call(companies: scope, on: transition)).to be_passed
   end
 
+  { "biweekly" => "semimonthly", "semimonthly" => "biweekly" }.each do |frequency, next_frequency|
+    it "labels stored #{frequency} workbook defaults after the schedule changes to #{next_frequency}" do
+      transition = PayrollBusinessClock.today.beginning_of_month
+      start_date = transition - 14
+      company = create(:company, payroll_intake_source_types: %w[cornerstone_workbook])
+      schedule = create(:company_pay_schedule, company: company, frequency: frequency,
+        period_rule: frequency == "biweekly" ? "manual" : "semimonthly", effective_on: start_date)
+      saved = ClientOperatingProfile.create!(
+        ClientOperatingProfiles::LegacyProfileBuilder.attributes_for(company, effective_on: start_date)
+      )
+      expect(ClientOperatingProfiles::ParityChecker.call(companies: Company.where(id: company.id), on: start_date)).to be_passed
+      original_options = saved.options.deep_dup
+
+      schedule.update!(ends_on: transition - 1)
+      create(:company_pay_schedule, company: company, frequency: next_frequency,
+        period_rule: next_frequency == "biweekly" ? "manual" : "semimonthly", effective_on: transition)
+      saved.update!(options: saved.options.deep_merge("tips" => { "default" => "already_paid_out" }))
+
+      expect {
+        expect { task.invoke }.to raise_error(SystemExit)
+      }.to output(a_string_including(
+        'field=overtime.mode reason="pay schedule changed"',
+        'field=workweek.alignment reason="pay schedule changed"',
+        "field=tips.default\n"
+      )).to_stdout.and output(a_string_including("FAIL  operating_profiles:parity", "differences=3")).to_stderr
+      expect(saved.reload.options.slice("overtime", "workweek")).to eq(original_options.slice("overtime", "workweek"))
+    end
+  end
+
   it "prints company id, company name, and field names without personal data and exits nonzero on differences" do
     organization = create(:organization)
     company = create(

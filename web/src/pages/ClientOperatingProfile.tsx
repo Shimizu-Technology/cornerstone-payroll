@@ -232,6 +232,8 @@ function ProfileForm({ data, companyId, reload }: { data: OperatingProfileRespon
   })).filter((section) => section.fields.length > 0);
   const hasEdits = visibleCatalog.some((field) => editable(field.id));
   const modeBlocked = changes[LIFECYCLE_MODE_KEY] === 'client_managed' && preflight?.ready !== true;
+  const overtimeBlocked = formValues['workweek.alignment'] === 'warn_if_offset' && formValues['overtime.mode'] !== 'source_reports';
+  const saveBlocked = modeBlocked || overtimeBlocked;
   const latest = profile.history[0];
   const correctionDate = latest?.version > 1 && latest.effective_on > profile.as_of ? latest.effective_on : null;
 
@@ -269,7 +271,7 @@ function ProfileForm({ data, companyId, reload }: { data: OperatingProfileRespon
 
   async function save(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (saving || modeBlocked || error?.stale || !profile.available_effective_dates.includes(effectiveOn) || !Object.keys(changes).length) return;
+    if (saving || saveBlocked || error?.stale || !profile.available_effective_dates.includes(effectiveOn) || !Object.keys(changes).length) return;
     setSaving(true);
     setError(null);
     try {
@@ -368,10 +370,11 @@ function ProfileForm({ data, companyId, reload }: { data: OperatingProfileRespon
                     <Textarea id={reasonId} className="text-base!" required value={reason} onChange={(event) => setReason(event.target.value)} />
                   </div>
                   {modeBlocked && <Alert tone="warning">Resolve the employee lifecycle preflight checks above before saving this mode change.</Alert>}
+                  {overtimeBlocked && <Alert tone="warning" role="status">Warn if offset requires Source reports. To save this overtime mode, set Workweek alignment policy to Aligned.</Alert>}
                   {error && <Alert tone="error" role="alert">{error.message}</Alert>}
                   {error?.stale
                     ? <Button type="button" variant="outline" onClick={reload}>Reload and discard draft</Button>
-                    : <Button type="submit" className="min-h-11! w-full sm:w-auto" disabled={saving || modeBlocked || !reason.trim() || !effectiveOn || !Object.keys(changes).length}>
+                    : <Button type="submit" className="min-h-11! w-full sm:w-auto" disabled={saving || saveBlocked || !reason.trim() || !effectiveOn || !Object.keys(changes).length}>
                       {saving ? 'Saving…' : 'Save operating profile'}
                     </Button>}
                 </CardContent>

@@ -77,6 +77,38 @@ beforeEach(() => {
 afterEach(cleanup);
 
 describe('Client operating profile editor', () => {
+  it('blocks a weekly split draft with Warn if offset and lets staff correct it before saving', async () => {
+    const workbook = {
+      ...version, hours_source: 'intake_adapter', intake_adapter: 'cornerstone_workbook',
+      options: { overtime: { mode: 'source_reports' }, workweek: { alignment: 'warn_if_offset' } },
+    };
+    const profile = { ...fixture, effective: workbook, history: [workbook], payroll_intake_source_types: ['cornerstone_workbook'] };
+    vi.mocked(operatingProfileApi.get).mockResolvedValue(profile);
+    const saved = { ...workbook, version: 2, options: { overtime: { mode: 'weekly_split' }, workweek: { alignment: 'aligned' } } };
+    vi.mocked(operatingProfileApi.update).mockResolvedValue({ ...profile, effective: saved, history: [saved, workbook], saved });
+    open();
+
+    const user = userEvent.setup();
+    await user.selectOptions(await screen.findByRole('combobox', { name: 'Overtime calculation mode' }), 'weekly_split');
+    await user.selectOptions(screen.getByLabelText('Effective date'), '2026-11-16');
+    await user.type(screen.getByLabelText('Reason for change'), 'Use weekly split');
+
+    const save = screen.getByRole('button', { name: 'Save operating profile' });
+    const guidance = 'Warn if offset requires Source reports. To save this overtime mode, set Workweek alignment policy to Aligned.';
+    expect(save).toHaveProperty('disabled', true);
+    expect(screen.getByText(guidance)).toBeTruthy();
+    await user.click(save);
+    expect(operatingProfileApi.update).not.toHaveBeenCalled();
+
+    await user.selectOptions(screen.getByRole('combobox', { name: 'Workweek alignment policy' }), 'aligned');
+    expect(screen.queryByText(guidance)).toBeNull();
+    await user.click(save);
+    expect(operatingProfileApi.update).toHaveBeenCalledWith(34, expect.objectContaining({
+      changes: { 'overtime.mode': 'weekly_split', 'workweek.alignment': 'aligned' },
+    }));
+    expect(await screen.findByText(/Version 2 saved/)).toBeTruthy();
+  });
+
   it('shows and submits workbook defaults for the selected effective date', async () => {
     vi.mocked(operatingProfileApi.get).mockResolvedValue({
       ...fixture,

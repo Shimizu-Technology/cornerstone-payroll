@@ -666,7 +666,7 @@ class OperatingProfileCatalog
     end
 
     def change_errors(values)
-      ENTRIES.flat_map do |entry|
+      errors = ENTRIES.flat_map do |entry|
         value = values.fetch(entry.id)
 
         if entry.type.in?(%w[boolean enum nullable_enum]) && !entry.allowed.include?(value) &&
@@ -686,6 +686,10 @@ class OperatingProfileCatalog
           "#{entry.label} requires #{[ label, expected ].compact.join(' = ')}."
         end
       end
+      if errors.empty? && incompatible_workweek_alignment?(values.fetch("overtime.mode"), values.fetch("workweek.alignment"))
+        errors << "Warn if offset requires Source reports. To save this overtime mode, set Workweek alignment policy to Aligned."
+      end
+      errors
     end
 
     def validate_options(raw_options, intake_adapter: nil)
@@ -703,13 +707,18 @@ class OperatingProfileCatalog
       if errors.empty?
         resolved_overtime = option_value(raw_options, "overtime.mode")
         resolved_alignment = option_value(raw_options, "workweek.alignment")
-        if resolved_alignment == "warn_if_offset" && resolved_overtime != "source_reports"
+        if incompatible_workweek_alignment?(resolved_overtime, resolved_alignment)
           errors << "option 'workweek.alignment' cannot be 'warn_if_offset' when option 'overtime.mode' is '#{resolved_overtime}' " \
                     "(computed overtime requires aligned 7-day workweeks per 29 CFR 778.104)"
         end
       end
       errors
     end
+
+    def incompatible_workweek_alignment?(overtime, alignment)
+      alignment == "warn_if_offset" && overtime != "source_reports"
+    end
+    private :incompatible_workweek_alignment?
 
     def locked_milestone_for(entry)
       milestones = [ LOCKED_TOGGLE_MILESTONES[entry.id] ]
