@@ -57,11 +57,12 @@ class W4GoLiveGates
     [ SELF_SERVICE, ASSISTED ].index_with { |mode| checks_for(mode).map(&:as_json) }
   end
 
-  def ceremony_for(mode, create_demo_draft: false)
+  def ceremony_for(mode, create_demo_draft: false, edition: nil)
     W4CeremonyVersion.resolve_for(
       company: @company,
       kind: ceremony_kind_for(mode),
-      create_demo_draft: create_demo_draft
+      create_demo_draft: create_demo_draft,
+      edition: edition
     )
   end
 

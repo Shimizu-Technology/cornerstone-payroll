@@ -609,6 +609,95 @@ RSpec.describe DemoCompany::EnableFeatures, :rls do
         expect(third_run.employee_w4_requests_status[:status]).to eq("already_on")
       end
     end
+
+    it "fails closed on occupied draft versions, future-dated approvals, stale in-memory live companies, and mismatched overlapping editions" do
+      # 1. Occupied planned version (wrong kind or invalid text) blocks readiness and creation alike.
+      conflict_demo = create_minimal_demo_company!(name: "Version Conflict Demo", fixture_key: "version-conflict-demo")
+      TenantScope.with_company(conflict_demo.id) do
+        W4CeremonyVersion.create!(
+          company: conflict_demo,
+          ceremony_kind: "assisted_in_person",
+          version: W4EmployeeSigning::DRAFT_VERSION,
+          status: "draft",
+          text: "Wrong-kind row occupying self-service built-in draft version"
+        )
+
+        readiness = W4CeremonyVersion.readiness_for(company: conflict_demo, kind: "self_service")
+        expect(readiness.ready).to be(false)
+        expect(readiness.status).to eq(:version_conflict)
+        expect(W4GoLiveGates.for(conflict_demo).checks_for(W4GoLiveGates::SELF_SERVICE).find { |c| c.key == "counsel_text" }.status).to eq("failed")
+        expect(W4CeremonyVersion.resolve_for(company: conflict_demo, kind: "self_service", create_demo_draft: true)).to be_nil
+      end
+
+      # 2. Future-dated approval on a demo company fails closed (never falls back to draft).
+      future_demo = create_minimal_demo_company!(name: "Future Approval Demo", fixture_key: "future-approval-demo")
+      TenantScope.with_company(future_demo.id) do
+        future_row = W4CeremonyVersion.create!(
+          company: future_demo,
+          ceremony_kind: "self_service",
+          version: "approved-future-v1",
+          status: "approved",
+          approved_at: 2.days.from_now,
+          approval_reference: "Future counsel approval",
+          text: W4EmployeeSigning::DRAFT_TEXT
+        )
+
+        readiness = W4CeremonyVersion.readiness_for(company: future_demo, kind: "self_service")
+        expect(readiness.ready).to be(false)
+        expect(readiness.status).to eq(:future_approved)
+        expect(W4GoLiveGates.for(future_demo).checks_for(W4GoLiveGates::SELF_SERVICE).find { |c| c.key == "counsel_text" }.status).to eq("failed")
+        expect(W4CeremonyVersion.resolve_for(company: future_demo, kind: "self_service", create_demo_draft: true)).to be_nil
+        expect(W4CeremonyVersion.ensure_demo_draft!(company: future_demo, kind: "self_service")).to eq([ future_row, false ])
+        expect(W4CeremonyVersion.where(company_id: future_demo.id, status: "draft")).to be_empty
+      end
+
+      # 3. Stale/mutated in-memory live company is rechecked under lock and cannot create a draft.
+      stale_live = Company.find(live_company.id)
+      stale_live.demo = true
+      TenantScope.with_company(live_company.id) do
+        expect(W4CeremonyVersion.resolve_for(company: stale_live, kind: "self_service", create_demo_draft: true)).to be_nil
+        expect(W4CeremonyVersion.where(company_id: live_company.id)).to be_empty
+      end
+
+      # 4. Two simultaneously offered editions with different jurats validate and resolve the exact edition.
+      overlap_demo = create_minimal_demo_company!(name: "Overlap Edition Demo", fixture_key: "overlap-edition-demo")
+      edition_2026 = W4FormEdition.fetch(2026)
+      edition_2027 = W4FormEdition::Edition.new(
+        year: 2027,
+        available_on: Date.new(2026, 12, 1),
+        exempt_renewal_deadline: Date.new(2028, 2, 15),
+        step3_child_amount: BigDecimal("2200"),
+        page_count: 5,
+        source_url: "https://www.irs.gov/pub/irs-pdf/fw4.pdf",
+        jurat: "Under penalties of perjury, I declare that this 2027 certificate has an updated jurat."
+      )
+      allow(W4FormEdition).to receive(:offered_on).and_return([ edition_2026, edition_2027 ])
+
+      TenantScope.with_company(overlap_demo.id) do
+        ceremony_2026 = W4GoLiveGates.for(overlap_demo).ceremony_for(W4GoLiveGates::SELF_SERVICE, create_demo_draft: true, edition: edition_2026)
+        ceremony_2027 = W4GoLiveGates.for(overlap_demo).ceremony_for(W4GoLiveGates::SELF_SERVICE, create_demo_draft: true, edition: edition_2027)
+        expect(ceremony_2026.version).to eq("self-service-2026-12-draft")
+        expect(ceremony_2026.text).to start_with(edition_2026.jurat)
+        expect(ceremony_2027.version).to eq("self-service-2027-draft-v1")
+        expect(ceremony_2027.text).to start_with(edition_2027.jurat)
+        expect(W4CeremonyVersion.usable?(ceremony_2026, edition: edition_2027)).to be(false)
+        expect(W4CeremonyVersion.usable?(ceremony_2027, edition: edition_2026)).to be(false)
+      end
+
+      TenantScope.with_company(live_company.id) do
+        W4CeremonyVersion.create!(
+          company: live_company,
+          ceremony_kind: "self_service",
+          version: "live-2026-approved",
+          status: "approved",
+          approved_at: 1.day.ago,
+          approval_reference: "Counsel 2026",
+          text: W4EmployeeSigning::DRAFT_TEXT
+        )
+        expect(W4GoLiveGates.for(live_company).ceremony_for(W4GoLiveGates::SELF_SERVICE, edition: edition_2026)).to be_present
+        expect(W4GoLiveGates.for(live_company).ceremony_for(W4GoLiveGates::SELF_SERVICE, edition: edition_2027)).to be_nil
+      end
+    end
   end
 
   describe "partial-state and fixture conflict resilience" do

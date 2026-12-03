@@ -29,9 +29,15 @@ class W4CeremonyVersion < ApplicationRecord
     offered.find { |edition| edition.year == date.to_date.year } || offered.first
   end
 
-  def self.valid_text?(text, date: PayrollBusinessClock.today)
+  def self.valid_text?(text, date: PayrollBusinessClock.today, edition: nil)
     jurat, notice = text.to_s.split(/\n\s*\n/, 2)
-    notice.present? && W4FormEdition.offered_on(date).any? { |edition| edition.jurat == jurat }
+    return false unless notice.present?
+
+    if edition
+      edition.jurat == jurat
+    else
+      W4FormEdition.offered_on(date).any? { |offered| offered.jurat == jurat }
+    end
   end
 
   def self.demo_draft_version(kind:, edition_year:, revision: DEMO_DRAFT_REVISION)
@@ -57,9 +63,9 @@ class W4CeremonyVersion < ApplicationRecord
     company.present? && company.demo? && !company.practice_copy?
   end
 
-  def self.usable?(ceremony, date: PayrollBusinessClock.today)
+  def self.usable?(ceremony, date: PayrollBusinessClock.today, edition: nil)
     return false unless ceremony
-    return false unless valid_text?(ceremony.text, date: date)
+    return false unless valid_text?(ceremony.text, date: date, edition: edition)
 
     case ceremony.status
     when "draft"
@@ -72,115 +78,174 @@ class W4CeremonyVersion < ApplicationRecord
   end
 
   # Pure read-only readiness check used by W4GoLiveGates. Never creates rows
-  # or changes company settings.
-  def self.readiness_for(company:, kind:, date: PayrollBusinessClock.today)
+  # or changes company settings. Uses the same candidate-selection rules as
+  # resolve_for so readiness cannot pass for a draft version that would fail to
+  # insert on the company-wide unique index.
+  def self.readiness_for(company:, kind:, date: PayrollBusinessClock.today, edition: nil)
     kind_str = kind.to_s
     ceremonies = where(company_id: company.id).for_kind(kind_str)
-    approved = latest_approved(ceremonies)
-    if approved
-      is_usable = usable?(approved, date: date)
-      return Readiness.new(
-        ready: is_usable,
-        status: is_usable ? :approved : :invalid_approved,
-        version: approved.version,
-        ceremony: approved
-      )
+    approved = matching_approved(ceremonies, date: date, edition: edition)
+    return Readiness.new(ready: true, status: :approved, version: approved.version, ceremony: approved) if approved
+
+    if ceremonies.where(status: "approved").exists?
+      latest = latest_approved(ceremonies) || ceremonies.where(status: "approved").order(approved_at: :desc, id: :desc).first
+      status = latest&.approved_at&.future? ? :future_approved : :invalid_approved
+      return Readiness.new(ready: false, status: status, version: latest&.version, ceremony: latest)
     end
 
     unless demo_ceremony_eligible?(company)
       return Readiness.new(ready: false, status: :missing, version: nil, ceremony: nil)
     end
 
-    existing = resolve_for(company: company, kind: kind_str, create_demo_draft: false, date: date)
-    if existing
-      return Readiness.new(ready: true, status: :demo_draft, version: existing.version, ceremony: existing)
-    end
+    plan = demo_draft_plan(company: company, ceremonies: ceremonies, kind: kind_str, date: date, edition: edition)
+    return Readiness.new(ready: false, status: :no_edition, version: nil, ceremony: nil) unless plan
+    return Readiness.new(ready: true, status: :demo_draft, version: plan[:version], ceremony: plan[:existing]) if plan[:existing]
+    return Readiness.new(ready: true, status: :demo_draft_pending, version: plan[:version], ceremony: nil) if plan[:available]
 
-    edition = current_offered_edition(date: date)
-    return Readiness.new(ready: false, status: :no_edition, version: nil, ceremony: nil) unless edition
-
-    planned_version, planned_text = next_demo_draft_spec(ceremonies: ceremonies, kind: kind_str, edition: edition)
-    if valid_text?(planned_text, date: date)
-      Readiness.new(ready: true, status: :demo_draft_pending, version: planned_version, ceremony: nil)
-    else
-      Readiness.new(ready: false, status: :no_edition, version: nil, ceremony: nil)
-    end
+    Readiness.new(ready: false, status: :version_conflict, version: plan[:version], ceremony: nil)
   end
 
   # Shared ceremony resolver for W4GoLiveGates, setup, self-service signing, and
   # assisted signing. Real companies only ever receive a valid approved ceremony.
-  # Demo companies prefer an approved ceremony if one exists; otherwise they
-  # resolve the current offered edition's immutable demo-labeled draft (or
-  # built-in draft). Reads pass create_demo_draft: false and never write.
-  def self.resolve_for(company:, kind:, create_demo_draft: false, labeled_demo: false, date: PayrollBusinessClock.today)
+  # Demo companies prefer an approved ceremony if one exists (and fail closed if
+  # any approved row exists — including future-dated or stale — rather than
+  # falling back to draft); otherwise they resolve the target edition's
+  # immutable demo-labeled draft (or built-in draft). Reads pass
+  # create_demo_draft: false and never write.
+  def self.resolve_for(company:, kind:, create_demo_draft: false, labeled_demo: false, date: PayrollBusinessClock.today, edition: nil)
     kind_str = kind.to_s
     ceremonies = where(company_id: company.id).for_kind(kind_str)
-    approved = latest_approved(ceremonies)
-    return approved if approved && usable?(approved, date: date)
-    return nil if approved || !demo_ceremony_eligible?(company)
+    approved = matching_approved(ceremonies, date: date, edition: edition)
+    return approved if approved
+    return nil if ceremonies.where(status: "approved").exists? || !demo_ceremony_eligible?(company)
 
-    edition = current_offered_edition(date: date)
-    return nil unless edition
+    plan = demo_draft_plan(
+      company: company,
+      ceremonies: ceremonies,
+      kind: kind_str,
+      labeled_demo: labeled_demo,
+      date: date,
+      edition: edition
+    )
+    return nil unless plan
+    return plan[:existing] if plan[:existing]
+    return nil unless create_demo_draft && plan[:available]
 
-    demo_version = demo_draft_version(kind: kind_str, edition_year: edition.year)
-    demo_draft = ceremonies.find_by(version: demo_version, status: "draft")
-    return demo_draft if demo_draft && usable?(demo_draft, date: date)
-
-    if labeled_demo
-      return nil unless create_demo_draft
-
-      return find_or_create_draft!(
-        company: company,
-        kind: kind_str,
-        version: demo_version,
-        text: demo_draft_text(edition: edition),
-        date: date
-      )
-    end
-
-    builtin_version = builtin_draft_version(kind: kind_str, edition_year: edition.year)
-    builtin_draft = ceremonies.find_by(version: builtin_version, status: "draft")
-    return builtin_draft if builtin_draft && usable?(builtin_draft, date: date)
-    return nil unless create_demo_draft
-
-    version, text = next_demo_draft_spec(ceremonies: ceremonies, kind: kind_str, edition: edition)
-    find_or_create_draft!(company: company, kind: kind_str, version: version, text: text, date: date)
+    create_demo_draft_locked!(
+      company: company,
+      kind: kind_str,
+      labeled_demo: labeled_demo,
+      date: date,
+      edition: edition
+    ).first
   end
 
-  def self.ensure_demo_draft!(company:, kind:, date: PayrollBusinessClock.today)
+  def self.ensure_demo_draft!(company:, kind:, date: PayrollBusinessClock.today, edition: nil)
     raise ArgumentError, "Demo W-4 ceremony drafts are only for demo companies" unless demo_ceremony_eligible?(company)
 
     kind_str = kind.to_s
-    edition = current_offered_edition(date: date)
-    return [ nil, false ] unless edition
+    target_edition = edition || current_offered_edition(date: date)
+    return [ nil, false ] unless target_edition
 
+    create_demo_draft_locked!(
+      company: company,
+      kind: kind_str,
+      labeled_demo: true,
+      date: date,
+      edition: target_edition,
+      require_demo: true,
+      return_existing_approved: true
+    )
+  end
+
+  def self.create_demo_draft_locked!(company:, kind:, labeled_demo:, date:, edition:, require_demo: false, return_existing_approved: false)
     transaction do
-      locked_company = Company.lock.find(company.id)
-      raise ArgumentError, "Demo W-4 ceremony drafts are only for demo companies" unless demo_ceremony_eligible?(locked_company)
+      locked_company = Company.lock("FOR KEY SHARE").find(company.id)
+      unless demo_ceremony_eligible?(locked_company)
+        raise ArgumentError, "Demo W-4 ceremony drafts are only for demo companies" if require_demo
 
-      ceremonies = where(company_id: locked_company.id).for_kind(kind_str)
-      approved = latest_approved(ceremonies)
+        next [ nil, false ]
+      end
+
+      ceremonies = where(company_id: locked_company.id).for_kind(kind)
+      approved = matching_approved(ceremonies, date: date, edition: edition)
       next [ approved, false ] if approved
 
-      version = demo_draft_version(kind: kind_str, edition_year: edition.year)
-      existing = ceremonies.find_by(version: version, status: "draft")
-      next [ existing, false ] if existing && usable?(existing, date: date)
+      if ceremonies.where(status: "approved").exists?
+        existing_approved = latest_approved(ceremonies) || ceremonies.where(status: "approved").order(approved_at: :desc, id: :desc).first
+        next [ return_existing_approved ? existing_approved : nil, false ]
+      end
+
+      plan = demo_draft_plan(
+        company: locked_company,
+        ceremonies: ceremonies,
+        kind: kind,
+        labeled_demo: labeled_demo,
+        date: date,
+        edition: edition
+      )
+      next [ nil, false ] unless plan
+      next [ plan[:existing], false ] if plan[:existing]
+      next [ nil, false ] unless plan[:available]
 
       created = find_or_create_draft!(
         company: locked_company,
-        kind: kind_str,
-        version: version,
-        text: demo_draft_text(edition: edition),
-        date: date
+        kind: kind,
+        version: plan[:version],
+        text: plan[:text],
+        date: date,
+        edition: edition
       )
       [ created, created.present? ]
     end
   end
+  private_class_method :create_demo_draft_locked!
+
+  def self.matching_approved(ceremonies, date:, edition:)
+    effective = ceremonies.where(status: "approved", approved_at: ..Time.current).order(approved_at: :desc, id: :desc)
+    if edition
+      effective.find { |row| usable?(row, date: date, edition: edition) }
+    else
+      candidate = effective.first
+      candidate if candidate && usable?(candidate, date: date)
+    end
+  end
+  private_class_method :matching_approved
 
   def self.latest_approved(ceremonies)
     ceremonies.where(status: "approved", approved_at: ..Time.current).order(approved_at: :desc, id: :desc).first
   end
   private_class_method :latest_approved
+
+  def self.demo_draft_plan(company:, ceremonies:, kind:, date:, labeled_demo: false, edition: nil)
+    target_edition = edition || current_offered_edition(date: date)
+    return nil unless target_edition
+
+    demo_version = demo_draft_version(kind: kind, edition_year: target_edition.year)
+    demo_draft = ceremonies.find_by(version: demo_version, status: "draft")
+    if demo_draft && usable?(demo_draft, date: date, edition: target_edition)
+      return { existing: demo_draft, version: demo_draft.version, text: demo_draft.text, available: true }
+    end
+
+    unless labeled_demo
+      builtin_version = builtin_draft_version(kind: kind, edition_year: target_edition.year)
+      builtin_draft = ceremonies.find_by(version: builtin_version, status: "draft")
+      if builtin_draft && usable?(builtin_draft, date: date, edition: target_edition)
+        return { existing: builtin_draft, version: builtin_draft.version, text: builtin_draft.text, available: true }
+      end
+    end
+
+    planned_version, planned_text = if labeled_demo
+      [ demo_version, demo_draft_text(edition: target_edition) ]
+    else
+      next_demo_draft_spec(ceremonies: ceremonies, kind: kind, edition: target_edition)
+    end
+
+    occupied = where(company_id: company.id, version: planned_version).exists?
+    available = !occupied && valid_text?(planned_text, date: date, edition: target_edition)
+    { existing: nil, version: planned_version, text: planned_text, available: available }
+  end
+  private_class_method :demo_draft_plan
 
   def self.next_demo_draft_spec(ceremonies:, kind:, edition:)
     use_demo_label = ceremonies.where(status: "draft").where("version LIKE ?", "%-demo-draft-%").exists?
@@ -192,7 +257,7 @@ class W4CeremonyVersion < ApplicationRecord
   end
   private_class_method :next_demo_draft_spec
 
-  def self.find_or_create_draft!(company:, kind:, version:, text:, date:)
+  def self.find_or_create_draft!(company:, kind:, version:, text:, date:, edition: nil)
     created = transaction(requires_new: true) do
       create!(
         company: company,
@@ -202,19 +267,19 @@ class W4CeremonyVersion < ApplicationRecord
         text: text
       )
     end
-    usable?(created, date: date) ? created : nil
+    usable?(created, date: date, edition: edition) ? created : nil
   rescue ActiveRecord::RecordNotUnique
-    find_existing_valid_draft(company: company, kind: kind, version: version, date: date)
+    find_existing_valid_draft(company: company, kind: kind, version: version, date: date, edition: edition)
   rescue ActiveRecord::RecordInvalid => error
     raise unless error.record.errors.of_kind?(:version, :taken)
 
-    find_existing_valid_draft(company: company, kind: kind, version: version, date: date)
+    find_existing_valid_draft(company: company, kind: kind, version: version, date: date, edition: edition)
   end
   private_class_method :find_or_create_draft!
 
-  def self.find_existing_valid_draft(company:, kind:, version:, date:)
+  def self.find_existing_valid_draft(company:, kind:, version:, date:, edition: nil)
     existing = where(company_id: company.id).for_kind(kind).find_by(version: version, status: "draft")
-    existing && usable?(existing, date: date) ? existing : nil
+    existing && usable?(existing, date: date, edition: edition) ? existing : nil
   end
   private_class_method :find_existing_valid_draft
 

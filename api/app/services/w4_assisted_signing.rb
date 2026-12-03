@@ -155,7 +155,7 @@ class W4AssistedSigning
           end
 
           edition = edition!(form_year)
-          ensure_ceremony!(locked_company, create_demo_draft: true)
+          ensure_ceremony!(locked_company, create_demo_draft: true, edition: edition)
 
           now = Time.current
           sid = facilitator_session_id!(claims)
@@ -333,8 +333,8 @@ class W4AssistedSigning
             next
           end
 
-          ensure_ceremony!(company, create_demo_draft: true)
           edition = edition!(session.form_year)
+          ensure_ceremony!(company, create_demo_draft: true, edition: edition)
           session_token = SecureRandom.urlsafe_base64(32)
           idle_expires_at = [ now + EmployeeW4AssistedSession::IDLE_TTL, session.expires_at ].min
 
@@ -448,7 +448,7 @@ class W4AssistedSigning
           step_index = STEPS.index(step.to_s)
           unvisited! unless step_index && STEPS.take(step_index).all? { |previous| session.visited_steps.key?(previous) }
 
-          ensure_ceremony!(company) unless company.demo?
+          ensure_ceremony!(company, edition: edition) unless company.demo?
           ensure_ssn_on_file!(employee) if step == "identity"
 
           entry_rules = W4EmployeeEntries.new(employee)
@@ -477,7 +477,7 @@ class W4AssistedSigning
               ssn_last4: session.ssn_last4,
               payload_sha256: EmployeeW4Signature.digest_for(canonical)
             }
-            ceremony = ensure_ceremony!(company, create_demo_draft: true)
+            ceremony = ensure_ceremony!(company, create_demo_draft: true, edition: edition)
             ceremony_payload = { id: ceremony.id.to_s, digest: ceremony.digest, text: ceremony.text }
           end
 
@@ -535,7 +535,7 @@ class W4AssistedSigning
       entry_rules = W4EmployeeEntries.new(employee)
       received_on = PayrollBusinessClock.today
       edition = edition!(session.form_year, date: received_on)
-      signing_ceremony!(company, ceremony_id, ceremony_digest)
+      signing_ceremony!(company, ceremony_id, ceremony_digest, edition: edition)
       payload = validate_signature_inputs!(session, employee, entry_rules, entries, payload_sha256, as_of: received_on)
       signer_name = entry_rules.validate_typed_name!(typed_name)
 
@@ -560,7 +560,7 @@ class W4AssistedSigning
             unless eligible_worker?(employee)
               conflict!("w4_employee_ineligible", "This employee is no longer eligible to sign a W-4.")
             end
-            ceremony = signing_ceremony!(locked_company, ceremony_id, ceremony_digest)
+            ceremony = signing_ceremony!(locked_company, ceremony_id, ceremony_digest, edition: edition)
             validate_signature_inputs!(locked_session, employee, entry_rules, entries, payload_sha256, as_of: received_on)
             entry_rules.validate_typed_name!(typed_name)
             if now.in_time_zone(PayrollBusinessClock::TIME_ZONE).to_date != received_on
@@ -814,8 +814,12 @@ class W4AssistedSigning
       raise CopyUnavailable, "The signed W-4 copy is unavailable."
     end
 
-    def ensure_ceremony!(company, create_demo_draft: false)
-      ceremony = W4GoLiveGates.for(company).ceremony_for(W4GoLiveGates::ASSISTED, create_demo_draft: create_demo_draft)
+    def ensure_ceremony!(company, create_demo_draft: false, edition: nil)
+      ceremony = W4GoLiveGates.for(company).ceremony_for(
+        W4GoLiveGates::ASSISTED,
+        create_demo_draft: create_demo_draft,
+        edition: edition
+      )
       return ceremony if ceremony
 
       raise Error.new(
@@ -1050,8 +1054,8 @@ class W4AssistedSigning
       raise Error.new("w4_ssn_mismatch", W4EmployeeEntries::SSN_MESSAGE)
     end
 
-    def signing_ceremony!(company, id, digest)
-      ceremony = ensure_ceremony!(company)
+    def signing_ceremony!(company, id, digest, edition: nil)
+      ceremony = ensure_ceremony!(company, edition: edition)
       if id.is_a?(String) && ceremony.id.to_s == id && matches_digest?(ceremony.digest, digest)
         return ceremony
       end

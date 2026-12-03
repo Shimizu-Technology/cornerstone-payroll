@@ -80,6 +80,10 @@ module EmployeeAppSwitch
 
     def apply_locked!(reason:, demo_only:)
       Company.transaction(requires_new: true) do
+        # Lock the organization before the company (matching DemoStop's lock
+        # order) so AuditLog's organization FK FOR KEY SHARE never deadlocks
+        # with DemoStop's organization FOR UPDATE -> company FOR UPDATE.
+        Organization.lock("FOR KEY SHARE").find(company.organization_id)
         locked_company = Company.lock.find(company.id)
         if demo_only && !(locked_company.demo? && !locked_company.practice_copy?)
           raise Forbidden, ModuleSwitch::DEMO_ONLY_ACTIVATION_ERROR

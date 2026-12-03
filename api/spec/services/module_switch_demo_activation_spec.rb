@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require "rails_helper"
+require "timeout"
 
 RSpec.describe "ModuleSwitch demo activation", type: :request do
   include EmployeeLinkHelpers
@@ -208,5 +209,132 @@ RSpec.describe "ModuleSwitch demo activation", type: :request do
       )
       expect(ModuleSwitch.on?(demo_company, "hr.w4_digital")).to be(false)
     end
+  end
+end
+
+RSpec.describe "EmployeeAppSwitch demo activation lock order", :postgres_concurrency do
+  self.use_transactional_tests = false
+
+  let!(:token) { SecureRandom.hex(4) }
+  let!(:organization) { create(:organization, slug: "lock-order-org-#{token}", client_limit: 5) }
+  let!(:live_company) { create(:company, organization: organization, name: "Lock Order Live Co") }
+  let!(:org_admin) { create(:user, company: live_company, organization: organization, role: "org_admin", email: "lock-order-#{token}@example.test", clerk_id: "lock_order_admin_#{token}") }
+  let!(:demo_company) do
+    create(:company,
+      organization: organization,
+      name: "Lock Order Demo Co",
+      payroll_environment: "live",
+      demo: true,
+      subdomain_slug: "lock-order-demo-#{SecureRandom.hex(4)}",
+      test_workspace_manifest: { "version" => 1, "purpose" => "demo", "demo_fixture_key" => "lock-order-demo" })
+  end
+
+  before do
+    TenantScope.with_company(demo_company.id) do
+      ModuleSwitch.turn_on_for_demo!(demo_company, "hr.w4_summary", actor: org_admin, expected_id: nil)
+      ModuleSwitch.turn_on_for_demo!(demo_company, "hr.w4_digital", actor: org_admin, expected_id: nil,
+        checks: { "staff_script" => "Lock order test" })
+      demo_company.client_operating_profiles.create!(
+        effective_on: PayrollBusinessClock.today - 1.day,
+        version: 1,
+        offering: "payroll_service",
+        hours_source: "manual",
+        employee_portal_enabled: true,
+        options: { "employee_portal" => { "features" => { "tax_forms" => true } } }
+      )
+      [ EmployeeAppSwitch::MASTER, EmployeeAppSwitch::TAX_FORMS ].each do |part|
+        EmployeeAppActivation.activate!(company: demo_company, part: part, actor: org_admin, checks: [])
+      end
+    end
+  end
+
+  after do
+    TenantScope.as_system(reason: "Remove lock-order concurrency fixtures") do
+      connection = ActiveRecord::Base.connection
+      connection.transaction do
+        AuditLog.where(organization_id: organization.id).delete_all
+        EmployeeAppClerkRevocation.where(organization_id: organization.id).delete_all
+        connection.execute("ALTER TABLE employee_app_activations DISABLE TRIGGER employee_app_activations_immutable")
+        EmployeeAppActivation.where(company_id: demo_company.id).delete_all
+        connection.execute("ALTER TABLE employee_app_activations ENABLE TRIGGER employee_app_activations_immutable")
+        ClientOperatingProfile.where(company_id: demo_company.id).delete_all
+        connection.execute("ALTER TABLE company_module_switches DISABLE TRIGGER company_module_switches_close_once")
+        CompanyModuleSwitch.where(company_id: demo_company.id).delete_all
+        connection.execute("ALTER TABLE company_module_switches ENABLE TRIGGER company_module_switches_close_once")
+        User.where(id: org_admin.id).delete_all
+        Company.where(id: [ demo_company.id, live_company.id ]).delete_all
+        Organization.where(id: organization.id).delete_all
+      end
+    end
+  end
+
+  it "serializes concurrent demo w4_requests activation and DemoStop on organization -> company without deadlocking" do
+    previous_mfa = ENV["REQUIRE_MFA"]
+    ENV["REQUIRE_MFA"] = "true"
+    allow_any_instance_of(EmployeeAppSwitch::Readiness).to receive(:platform_checks).and_return([])
+
+    holding = Queue.new
+    release = Queue.new
+    stop_ready = Queue.new
+
+    allow(EmployeeAppSwitch::ProfileWriter).to receive(:apply!).and_wrap_original do |original, **kwargs|
+      result = original.call(**kwargs)
+      if kwargs[:values].key?(EmployeeAppSwitch::W4_REQUESTS) && kwargs[:values][EmployeeAppSwitch::W4_REQUESTS] == true
+        holding << true
+        Timeout.timeout(10) { release.pop }
+      end
+      result
+    end
+
+    activator = Thread.new do
+      ActiveRecord::Base.connection_pool.with_connection do
+        TenantScope.with_company(demo_company.id) do
+          EmployeeAppSwitch::Update.turn_on_w4_requests_for_demo!(
+            company: Company.find(demo_company.id),
+            actor: User.find(org_admin.id),
+            reason: "Concurrent demo setup"
+          )
+        end
+      end
+    end
+
+    Timeout.timeout(10) { holding.pop }
+
+    stopper = Thread.new do
+      ActiveRecord::Base.connection_pool.with_connection do |conn|
+        stop_ready << conn.select_value("SELECT pg_backend_pid()")
+        TenantScope.as_system(reason: "Concurrent emergency demo stop") do
+          EmployeeAppSwitch::DemoStop.call(
+            organization: Organization.find(organization.id),
+            actor: User.find(org_admin.id),
+            reason: "Emergency stop during activation"
+          )
+        end
+      end
+    end
+
+    stop_pid = Timeout.timeout(10) { stop_ready.pop }
+    # Wait until DemoStop is blocked waiting on the organization lock held FOR KEY SHARE by the activator.
+    blocked = false
+    100.times do
+      blocked = ActiveRecord::Base.connection.select_value(
+        ActiveRecord::Base.sanitize_sql_array([
+          "SELECT wait_event_type = 'Lock' FROM pg_stat_activity WHERE pid = ?", stop_pid
+        ])
+      )
+      break if blocked
+      sleep 0.02
+    end
+    expect(blocked).to be(true)
+
+    release << true
+    expect { activator.value }.not_to raise_error
+    expect { stopper.value }.not_to raise_error
+
+    TenantScope.with_company(demo_company.id) do
+      expect(EmployeeAppSwitch.switched_on_values(demo_company).values).to all(be(false))
+    end
+  ensure
+    ENV["REQUIRE_MFA"] = previous_mfa
   end
 end
