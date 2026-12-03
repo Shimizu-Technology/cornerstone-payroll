@@ -302,20 +302,19 @@ it('shows the grouped HR task queue with separate counts, filters, pagination me
     id: 101, company_id: 2, company_name: 'Alpha Pacific Foods', employee_id: 55, employee_name: 'Elena Santos',
     task_key: 'i9_section_2', label: 'Record paper I-9 Section 2', lifecycle_kind: 'onboarding' as const,
     owner_party: 'client' as const, owner_label: 'Waiting on client', due_on: '2026-12-02',
-    due_basis: 'Paper I-9 Section 2 internal target', due_bucket: 'overdue' as const, due_label: 'Overdue',
+    due_basis: 'Paper I-9 Section 2 internal target', due_date_label: 'Section 2 internal target', due_bucket: 'overdue' as const, due_label: 'Overdue',
     updated_at: '2026-12-01T10:00:00Z',
   };
   const task2 = {
     id: 102, company_id: 2, company_name: 'Alpha Pacific Foods', employee_id: 56, employee_name: 'David Borja',
     task_key: 'client_portal_access', label: 'Review client portal access', lifecycle_kind: 'offboarding' as const,
     owner_party: 'cornerstone' as const, owner_label: 'Cornerstone', due_on: '2026-12-06',
-    due_basis: null, due_bucket: 'due_this_week' as const, due_label: 'Due this week',
+    due_basis: null, due_date_label: 'Due', due_bucket: 'due_this_week' as const, due_label: 'Due in the next 7 days',
     updated_at: '2026-12-01T12:00:00Z',
   };
   mocks.hrTasks.mockImplementation(({ cursor }) => Promise.resolve(cursor ? {
     data: [task2],
     groups: [{ company_id: 2, company_name: 'Alpha Pacific Foods', overdue_count: 1, due_this_week_count: 1, waiting_on_client_count: 1, tasks: [task2] }],
-    counts: { overdue: 1, due_this_week: 1, waiting_on_client: 1 },
     meta: { next_cursor: null, per_page: 1, as_of: '2026-12-04' },
   } : {
     data: [task1],
@@ -328,7 +327,8 @@ it('shows the grouped HR task queue with separate counts, filters, pagination me
   await screen.findByText('Record paper I-9 Section 2');
   expect(screen.getByRole('tab', { name: 'HR tasks', selected: true })).toBeTruthy();
   expect(screen.getByRole('button', { name: /1 Overdue/i })).toBeTruthy();
-  expect(screen.getByRole('button', { name: /1 Due this week/i })).toBeTruthy();
+  expect.soft(screen.queryByRole('button', { name: /1 Due in the next 7 days/i })).not.toBeNull();
+  expect.soft(screen.queryByText('Section 2 internal target Dec 2, 2026')).not.toBeNull();
   expect(screen.getByRole('button', { name: /1 Waiting on client/i })).toBeTruthy();
   // Client dropdown in HR queue only lists live non-demo hr_checklists_enabled clients.
   expect(screen.getByRole('option', { name: 'Alpha Pacific Foods' })).toBeTruthy();
@@ -340,6 +340,20 @@ it('shows the grouped HR task queue with separate counts, filters, pagination me
   fireEvent.click(screen.getByRole('button', { name: 'Load more' }));
   await screen.findByText('Review client portal access');
   expect(screen.getAllByRole('heading', { name: 'Alpha Pacific Foods' })).toHaveLength(1);
+  expect.soft(screen.queryByRole('button', { name: /1 Overdue/i })).not.toBeNull();
+  expect(mocks.hrTasks).toHaveBeenCalledTimes(2);
+
+  await act(async () => {
+    window.dispatchEvent(new Event('portal-work-changed'));
+    await new Promise(resolve => setTimeout(resolve, 150));
+  });
+  expect(mocks.hrTasks).toHaveBeenCalledTimes(2);
+  expect(screen.getByText('Review client portal access')).toBeTruthy();
+
+  fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
+  await waitFor(() => expect(mocks.hrTasks).toHaveBeenCalledTimes(3));
+  expect(mocks.hrTasks).toHaveBeenLastCalledWith(expect.objectContaining({ cursor: undefined }));
+  await waitFor(() => expect(screen.queryByText('Review client portal access')).toBeNull());
 
   // Filter by owner party passes owner_party to the API.
   fireEvent.change(screen.getByLabelText('Owner'), { target: { value: 'client' } });
@@ -364,7 +378,11 @@ it('shows HR counts and opens hr_task rows from the mixed All inbox view', async
       employee_id: 55,
       employee_name: 'Elena Santos',
       owner_party: 'client',
+      waiting: false,
+      task_key: 'i9_section_2',
       due_on: '2026-12-02',
+      due_basis: 'Paper I-9 Section 2 internal target',
+      due_date_label: 'Section 2 internal target',
       due_bucket: 'overdue',
       state: 'overdue',
       state_label: 'Overdue · Waiting on client',
@@ -374,18 +392,71 @@ it('shows HR counts and opens hr_task rows from the mixed All inbox view', async
   });
   mocks.counts.mockResolvedValue({
     data: {
-      unread_count: 0, waiting_count: 1, unread_messages: 0, unread_documents: 0, pending_changes: 0,
+      unread_count: 0, waiting_count: 0, unread_messages: 0, unread_documents: 0, pending_changes: 0,
       hr_tasks_overdue: 1, hr_tasks_due_this_week: 2, hr_tasks_waiting_on_client: 3,
     },
   });
-  render(<MemoryRouter initialEntries={['/app/client-inbox']}><ClientInbox /><Destination /></MemoryRouter>);
+  render(<MemoryRouter initialEntries={['/app/client-inbox?status=all']}><ClientInbox /><Destination /></MemoryRouter>);
   const button = await screen.findByRole('button', { name: /Record paper I-9 Section 2 — Elena Santos/ });
-  expect(screen.getByText(/1 HR overdue · 2 due this week · 3 waiting on client/)).toBeTruthy();
+  expect.soft(screen.queryByText(/1 HR overdue · 2 due in the next 7 days · 3 waiting on client/)).not.toBeNull();
   expect(button.textContent).toContain('Alpha Pacific Foods · HR task');
-  expect(button.textContent).toContain('Overdue · Waiting on client · Due Dec 2, 2026');
+  expect(button.textContent).toContain('Overdue · Waiting on client · Section 2 internal target Dec 2, 2026');
   fireEvent.click(button);
   expect(mocks.switchCompany).toHaveBeenCalledWith(2);
   const [destination, query] = screen.getByTestId('destination').textContent!.split('?');
   expect(destination).toBe('/companies/2/employees/55/pay-setup');
-  expect(new URLSearchParams(query).get('return_to')).toBe('/app/client-inbox');
+  expect(new URLSearchParams(query).get('return_to')).toBe('/app/client-inbox?status=all');
+});
+
+it.each([
+  { deepLink: false, excludedId: 3 },
+  { deepLink: true, excludedId: 4 },
+])('clears unsupported HR client $excludedId (deep link: $deepLink)', async ({ deepLink, excludedId }) => {
+  mocks.companies[0].hr_checklists_enabled = true;
+  mocks.companies.push(
+    { ...mocks.companies[0], id: 3, name: 'Switched-off Client', hr_checklists_enabled: false },
+    { ...mocks.companies[0], id: 4, name: 'Practice Client', hr_checklists_enabled: false,
+      payroll_environment: 'migration_rehearsal', test_workspace_purpose: 'sandbox', migration_rehearsal_status: 'ready' },
+  );
+  const kind = deepLink ? '&kind=hr_task' : '';
+  render(<MemoryRouter initialEntries={[`/app/client-inbox?client=${excludedId}${kind}`]}><ClientInbox /><Destination /></MemoryRouter>);
+  if (!deepLink) fireEvent.click(screen.getByRole('tab', { name: 'HR tasks' }));
+  await waitFor(() => expect(screen.getByTestId('destination').textContent).toBe('/app/client-inbox?kind=hr_task'));
+  expect((screen.getByLabelText('Client') as HTMLSelectElement).value).toBe('');
+  expect(mocks.hrTasks).toHaveBeenCalledWith(expect.objectContaining({ company_id: undefined }));
+  expect(mocks.hrTasks).not.toHaveBeenCalledWith(expect.objectContaining({ company_id: excludedId }));
+});
+
+it('opens the full count card result set and keeps the selected client', async () => {
+  mocks.companies[0].hr_checklists_enabled = true;
+  const task = {
+    id: 33, company_id: 2, company_name: 'Second client', employee_id: 55, employee_name: 'Sample Worker',
+    task_key: 'onboarding_paperwork', label: 'Review overdue paperwork', lifecycle_kind: 'onboarding',
+    owner_party: 'client', owner_label: 'Waiting on client', due_on: '2026-12-02', due_basis: null,
+    due_date_label: 'Due', due_bucket: 'overdue', due_label: 'Overdue', updated_at: '2026-12-01T10:00:00Z',
+  };
+  mocks.hrTasks.mockImplementation(({ due }) => {
+    const tasks = due === 'due_this_week' ? [] : [task];
+    return Promise.resolve({
+      data: tasks,
+      groups: tasks.length ? [{ company_id: 2, company_name: 'Second client', overdue_count: 1,
+        due_this_week_count: 0, waiting_on_client_count: 1, tasks }] : [],
+      counts: { overdue: 1, due_this_week: 0, waiting_on_client: 1 },
+      meta: { next_cursor: null, per_page: 25, as_of: '2026-12-04' },
+    });
+  });
+  render(<MemoryRouter initialEntries={['/app/client-inbox?kind=hr_task&client=2&due=due_this_week']}><ClientInbox /><Destination /></MemoryRouter>);
+
+  const waitingCard = await screen.findByRole('button', { name: /1 Waiting on client/i });
+  expect(screen.queryByText(task.label)).toBeNull();
+  fireEvent.click(waitingCard);
+  await screen.findByText(task.label);
+  await waitFor(() => expect(mocks.hrTasks).toHaveBeenLastCalledWith(
+    expect.objectContaining({ company_id: 2, due: undefined, owner_party: 'client' }),
+  ));
+
+  fireEvent.click(screen.getByRole('button', { name: /1 Overdue/i }));
+  await waitFor(() => expect(mocks.hrTasks).toHaveBeenLastCalledWith(
+    expect.objectContaining({ company_id: 2, due: 'overdue', owner_party: undefined }),
+  ));
 });

@@ -4,15 +4,20 @@
 # freezes activity at a signed snapshot and seeks by (activity_at, kind, id),
 # so new messages cannot move a row across pages during a traversal.
 class ClientInboxQuery
-  KINDS = %w[message document employee_change employee_verification lifecycle_activation_blocked payroll_submission payroll_review file_request hr_task].freeze
+  KINDS = %w[message document employee_change employee_verification lifecycle_activation_blocked payroll_submission payroll_review file_request].freeze
   STATUSES = %w[all unread waiting handled].freeze
 
   def initialize(user:, params: {})
     @user = User.find(user.id)
     @params = params
-    raise ArgumentError, "Invalid kind" if params[:kind].present? && !KINDS.include?(params[:kind])
+    if params[:kind].present? && !KINDS.include?(params[:kind]) &&
+        !(params[:kind] == "hr_task" && hr_task_company_ids.any?)
+      raise ArgumentError, "Invalid kind"
+    end
     raise ArgumentError, "Invalid status" if params[:status].present? && !STATUSES.include?(params[:status])
-    raise ArgumentError, "Invalid owner party" if params[:owner_party].present? && !HrTaskCatalog::OWNER_PARTIES.include?(params[:owner_party])
+    if (owner_party = hr_owner_party) && !HrTaskCatalog::OWNER_PARTIES.include?(owner_party)
+      raise ArgumentError, "Invalid owner party"
+    end
   end
 
   def companies
@@ -28,7 +33,7 @@ class ClientInboxQuery
   def summary
     scoped_companies = inbox_companies
     verification_ids = verification_company_ids(scoped_companies)
-    hr_task_ids = hr_task_company_ids(scoped_companies)
+    hr_task_ids = hr_task_company_ids
     now = Time.current
     today = PayrollBusinessClock.date_for(now)
     week_end = today + FirmHrTaskQueueQuery::DUE_WINDOW_DAYS
@@ -189,15 +194,17 @@ class ClientInboxQuery
     if @params[:kind].blank? || @params[:kind] == "lifecycle_activation_blocked"
       sql += lifecycle_activation_sql(ids, snapshot)
     end
-    if @params[:kind].blank? || @params[:kind] == "hr_task"
-      sql += hr_task_sql(hr_task_ids || hr_task_company_ids(scoped_companies), snapshot)
+    if includes_hr_kind?
+      sql += hr_task_sql(hr_task_ids || hr_task_company_ids, snapshot)
     end
     conditions = []
     conditions << sanitize("kind = ?", @params[:kind]) if @params[:kind].present?
     case @params[:status]
     when "unread" then conditions << "unread"
     when "waiting" then conditions << "waiting"
-    when "handled" then conditions << "NOT waiting"
+    when "handled"
+      conditions << "NOT waiting"
+      conditions << "kind <> 'hr_task'" if includes_hr_kind? && hr_task_company_ids.any?
     end
     "SELECT inbox.*, c.name AS company_name, (c.payroll_environment = 'migration_rehearsal' AND c.test_workspace_purpose IS DISTINCT FROM 'demo') AS practice_copy, (c.demo = TRUE OR (c.payroll_environment = 'migration_rehearsal' AND c.test_workspace_purpose = 'demo')) AS demo FROM (#{sql}) inbox JOIN companies c ON c.id = inbox.company_id#{conditions.any? ? " WHERE #{conditions.join(' AND ')}" : ''}"
   end
@@ -239,17 +246,26 @@ class ClientInboxQuery
     SQL
   end
 
-  def hr_task_company_ids(scoped_companies)
+  def hr_task_company_ids
     return [] unless StaffRolePolicy.allowed?(@user, :payroll_operations)
 
-    FirmHrTaskQueueQuery.enabled_company_ids(scoped_companies)
+    @hr_task_company_ids ||= FirmHrTaskQueueQuery.enabled_company_ids(inbox_companies)
+  end
+
+  def includes_hr_kind?
+    @params[:kind].blank? || @params[:kind] == "hr_task"
+  end
+
+  def hr_owner_party
+    owner = @params[:owner_party].presence
+    owner if owner && includes_hr_kind? && hr_task_company_ids.any?
   end
 
   def hr_task_sql(company_ids, snapshot)
     FirmHrTaskQueueQuery.inbox_union_sql(
       company_ids: company_ids,
       snapshot: snapshot,
-      owner_party: @params[:owner_party]
+      owner_party: hr_owner_party
     )
   end
 
@@ -280,6 +296,7 @@ class ClientInboxQuery
         owner_party: task.owner_party,
         due_on: task.due_on.iso8601,
         due_basis: task.due_basis,
+        due_date_label: FirmHrTaskQueueQuery.due_date_label(task),
         due_bucket: bucket,
         state: bucket,
         state_label: FirmHrTaskQueueQuery.state_label(task.due_on, task.owner_party, today)
@@ -294,7 +311,7 @@ class ClientInboxQuery
 
   def cursor_purpose
     parts = [ "client-inbox", @user.id, @params[:company_id], @params[:kind], @params[:status] ]
-    parts << @params[:owner_party] if @params[:owner_party].present?
+    parts << owner if (owner = hr_owner_party)
     parts.join(":")
   end
 

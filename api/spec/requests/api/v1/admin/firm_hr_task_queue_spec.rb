@@ -3,6 +3,8 @@
 require "rails_helper"
 
 RSpec.describe "Firm-wide HR Task Queue (M5-09)", type: :request do
+  include ActiveSupport::Testing::TimeHelpers
+
   let(:org) { create(:organization) }
   let(:company_a) { create(:company, organization: org, name: "Alpha Pacific Foods") }
   let(:company_b) { create(:company, organization: org, name: "Bravo Marine Supply") }
@@ -49,54 +51,61 @@ RSpec.describe "Firm-wide HR Task Queue (M5-09)", type: :request do
     task.reload
   end
 
-  def client_message!(target)
-    author = create(:user, company: target, organization: target.organization, role: "client")
-    thread = create(:client_portal_thread, company: target, created_by: author, subject: "Payroll question")
-    create(:client_portal_message, company: target, client_portal_thread: thread, author: author)
-    thread
-  end
-
   it "runs under RLS context guard in raise mode" do
     expect(RlsContextGuard.mode).to eq("raise")
   end
 
-  it "keeps existing inbox responses byte-for-byte identical and the HR queue empty when every company's switch is off" do
-    client_message!(company_a)
-    create(:client_document, company: company_a, uploaded_by: client_user)
+  context "with the origin/main inbox fixture" do
+    # Fixed synthetic IDs keep the captured response and signed cursor portable.
+    let(:company_a) { create(:company, id: 807_001, organization: org, name: "Alpha Pacific Foods") }
+    let(:admin) { create(:user, id: 807_002, company: company_a, organization: org, role: "org_admin", platform_owner: false, created_at: 1.year.ago) }
 
-    get "/api/v1/admin/client_inbox", params: { status: "waiting" }
-    expect(response).to have_http_status(:ok)
-    baseline_inbox_body = response.body
+    it "matches origin/main's inbox contract with every HR switch off, including a legacy cursor" do
+      travel_to(Time.utc(2026, 12, 4, 1)) do
+        baseline = Rails.root.join("spec/fixtures/client_inbox_before_m5_09.json")
+        allow(Rails.application).to receive(:message_verifier).and_call_original
+        allow(Rails.application).to receive(:message_verifier).with("client-inbox")
+          .and_return(ActiveSupport::MessageVerifier.new("public inbox fixture signing key"))
+        author = create(:user, company: company_a, organization: org, role: "client", name: "Sample Reporter")
+        [ [ 807_003, "Payroll question" ], [ 807_004, "Document question" ] ].each do |id, subject|
+          thread = create(:client_portal_thread, id: id, company: company_a, created_by: author, subject: subject)
+          create(:client_portal_message, company: company_a, client_portal_thread: thread, author: author)
+        end
 
-    get "/api/v1/admin/client_inbox/counts"
-    expect(response).to have_http_status(:ok)
-    baseline_counts_body = response.body
-    expect(response.parsed_body.fetch("data").keys).not_to include(
-      "hr_tasks_overdue", "hr_tasks_due_this_week", "hr_tasks_waiting_on_client"
-    )
+        switch = enable_checklists!(company_a)
+        emp = create(:employee, company: company_a)
+        seed_hr_task!(company: company_a, employee: emp, switch: switch, due_on: today - 1.day)
+        ModuleSwitch.turn_off!(company_a, "hr.checklists", actor: admin, expected_id: switch.id, reason: "Keep off before rollout")
 
+        expected = JSON.parse(baseline.read).fetch("responses")
+        inbox = "/api/v1/admin/client_inbox"
+        requests = {
+          "first_page" => [ inbox, { kind: "message", status: "waiting", per_page: 1 } ],
+          "ignored_owner" => [ inbox, { kind: "message", status: "waiting", per_page: 1, owner_party: "unrelated" } ],
+          "legacy_cursor" => [ inbox, { kind: "message", status: "waiting", per_page: 1, owner_party: "unrelated",
+            cursor: expected.dig("first_page", "body", "meta", "next_cursor") } ],
+          "counts" => [ "#{inbox}/counts", {} ],
+          "counts_ignored_owner" => [ "#{inbox}/counts", { kind: "message", owner_party: "unrelated" } ],
+          "invalid_hr_kind" => [ inbox, { kind: "hr_task", status: "all" } ],
+          "invalid_hr_counts_kind" => [ "#{inbox}/counts", { kind: "hr_task" } ],
+          "invalid_status" => [ inbox, { status: "invalid" } ],
+          "invalid_cursor" => [ inbox, { kind: "message", cursor: "invalid", owner_party: "unrelated" } ]
+        }
+        aggregate_failures do
+          requests.each do |name, (path, params)|
+            get path, params: params
+            expect(response.status).to eq(expected.dig(name, "status")), name
+            expect(response.body).to eq(expected.dig(name, "body").to_json), name
+          end
+        end
+      end
+    end
+  end
+
+  it "keeps the HR queue and company feature flag hidden with every switch off" do
     get "/api/v1/companies"
     expect(response).to have_http_status(:ok)
     expect(response.parsed_body.fetch("companies").first).not_to have_key("hr_checklists_enabled")
-
-    # Turn on, seed open due tasks, then turn off again: retained tasks must stay invisible
-    # and existing inbox responses must remain byte-for-byte identical.
-    switch = enable_checklists!(company_a)
-    emp = create(:employee, company: company_a, first_name: "Elena", last_name: "Santos")
-    seed_hr_task!(company: company_a, employee: emp, switch: switch, due_on: today - 1.day, owner_party: "client")
-    ModuleSwitch.turn_off!(company_a, "hr.checklists", actor: admin, expected_id: switch.id, reason: "Keep off before rollout")
-
-    get "/api/v1/admin/client_inbox", params: { status: "waiting" }
-    expect(response).to have_http_status(:ok)
-    expect(response.body).to eq(baseline_inbox_body)
-
-    get "/api/v1/admin/client_inbox/counts"
-    expect(response).to have_http_status(:ok)
-    expect(response.body).to eq(baseline_counts_body)
-
-    get "/api/v1/admin/client_inbox", params: { kind: "hr_task", status: "all" }
-    expect(response).to have_http_status(:ok)
-    expect(response.parsed_body.fetch("data")).to eq([])
 
     get "/api/v1/admin/client_inbox/hr_tasks"
     expect(response).to have_http_status(:ok)
@@ -106,6 +115,22 @@ RSpec.describe "Firm-wide HR Task Queue (M5-09)", type: :request do
       "counts" => { "overdue" => 0, "due_this_week" => 0, "waiting_on_client" => 0 },
       "meta" => { "next_cursor" => nil, "per_page" => 25, "as_of" => today.iso8601 }
     )
+  end
+
+  it "does not instantiate eligible companies for the switch-off inbox lookup" do
+    admin
+    company_b
+    company_c
+    loaded_from_scope = []
+    observe = lambda do |*args|
+      payload = args.last
+      loaded_from_scope << payload[:sql] if payload[:sql].match?(/SELECT "companies"\.\* FROM "companies" INNER JOIN "organizations"/)
+    end
+    ActiveSupport::Notifications.subscribed(observe, "sql.active_record") do
+      get "/api/v1/admin/client_inbox", params: { status: "all" }
+    end
+    expect(response).to have_http_status(:ok)
+    expect(loaded_from_scope).to be_empty
   end
 
   it "scopes the mixed-client queue strictly to live, non-demo, accessible companies with hr.checklists on" do
@@ -147,6 +172,10 @@ RSpec.describe "Firm-wide HR Task Queue (M5-09)", type: :request do
 
     actor_ref[:user] = accountant
 
+    # The remittance queue uses this live-payroll scope independently of HR switches.
+    expect(ClientInboxQuery.new(user: accountant).companies.live_payroll.pluck(:id))
+      .to contain_exactly(company_a.id, company_b.id)
+
     get "/api/v1/admin/client_inbox/hr_tasks"
     expect(response).to have_http_status(:ok)
     expect(response.headers["Cache-Control"]).to eq("private, no-store")
@@ -164,7 +193,7 @@ RSpec.describe "Firm-wide HR Task Queue (M5-09)", type: :request do
     end
 
     # Same isolation in Client Inbox item kind and counts.
-    get "/api/v1/admin/client_inbox", params: { kind: "hr_task", status: "waiting" }
+    get "/api/v1/admin/client_inbox", params: { kind: "hr_task", status: "all" }
     expect(response).to have_http_status(:ok)
     expect(response.parsed_body.fetch("data").map { |row| row.fetch("id") }).to eq([ task_a.id ])
     expect(response.parsed_body.fetch("data").sole).to include(
@@ -180,7 +209,7 @@ RSpec.describe "Firm-wide HR Task Queue (M5-09)", type: :request do
     get "/api/v1/admin/client_inbox/counts"
     expect(response).to have_http_status(:ok)
     expect(response.parsed_body.fetch("data")).to include(
-      "waiting_count" => 1,
+      "waiting_count" => 0,
       "hr_tasks_overdue" => 1,
       "hr_tasks_due_this_week" => 0,
       "hr_tasks_waiting_on_client" => 1
@@ -262,13 +291,20 @@ RSpec.describe "Firm-wide HR Task Queue (M5-09)", type: :request do
 
     get "/api/v1/admin/client_inbox/hr_tasks", params: { due: "due_this_week" }
     expect(response.parsed_body.fetch("data").map { |t| t.fetch("id") }).to eq([
-      due_today_staff.id, due_week_client_b.id, due_end_of_week_employee.id
+      due_today_staff.id, due_end_of_week_employee.id, due_week_client_b.id
     ])
 
     # Owner party filter also works on Client Inbox hr_task kind
-    get "/api/v1/admin/client_inbox", params: { kind: "hr_task", owner_party: "client", status: "waiting" }
+    get "/api/v1/admin/client_inbox", params: { kind: "hr_task", owner_party: "client", status: "all" }
     expect(response).to have_http_status(:ok)
     expect(response.parsed_body.fetch("data").map { |r| r.fetch("id") }).to contain_exactly(overdue_client.id, due_week_client_b.id)
+
+    get "/api/v1/admin/client_inbox", params: { status: "waiting" }
+    expect(response.parsed_body.fetch("data").pluck("id")).to eq([ due_today_staff.id ])
+    get "/api/v1/admin/client_inbox", params: { kind: "hr_task", status: "handled" }
+    expect(response.parsed_body.fetch("data")).to be_empty
+    get "/api/v1/admin/client_inbox/counts"
+    expect(response.parsed_body.fetch("data")).to include("waiting_count" => 1, "hr_tasks_waiting_on_client" => 2)
 
     # Invalid parameters rejected with 422
     get "/api/v1/admin/client_inbox/hr_tasks", params: { owner_party: "invalid" }
@@ -289,13 +325,14 @@ RSpec.describe "Firm-wide HR Task Queue (M5-09)", type: :request do
     emp_b1 = create(:employee, company: company_b, first_name: "Dan", last_name: "Reyes")
     emp_b2 = create(:employee, company: company_b, first_name: "Eva", last_name: "Reyes")
 
-    expected_order = [
+    tasks = [
       seed_hr_task!(company: company_a, employee: emp_a1, switch: switch_a, due_on: today - 3.days),
       seed_hr_task!(company: company_a, employee: emp_a2, switch: switch_a, due_on: today - 1.day),
       seed_hr_task!(company: company_a, employee: emp_a3, switch: switch_a, due_on: today + 1.day),
       seed_hr_task!(company: company_b, employee: emp_b1, switch: switch_b, due_on: today - 2.days),
       seed_hr_task!(company: company_b, employee: emp_b2, switch: switch_b, due_on: today + 2.days)
-    ].map(&:id)
+    ]
+    expected_order = tasks.map(&:id)
 
     get "/api/v1/admin/client_inbox/hr_tasks", params: { per_page: 2 }
     expect(response).to have_http_status(:ok)
@@ -304,15 +341,32 @@ RSpec.describe "Firm-wide HR Task Queue (M5-09)", type: :request do
     cursor1 = page1.dig("meta", "next_cursor")
     expect(cursor1).to be_present
 
+    # Renames and due-date corrections within the window cannot move either side of the seek.
+    company_a.update!(name: "Zulu Pacific Foods")
+    company_b.update!(name: "Aardvark Marine Supply")
+    tasks.first.update!(due_on: today + 3.days)
+    tasks[2].update!(due_on: today - 4.days)
+
     # A task created after the snapshot must not disrupt the current traversal.
     emp_a_new = create(:employee, company: company_a, first_name: "New", last_name: "Hire")
     late_task = seed_hr_task!(company: company_a, employee: emp_a_new, switch: switch_a, due_on: today - 5.days)
     late_task.update_columns(created_at: 2.seconds.from_now)
 
-    get "/api/v1/admin/client_inbox/hr_tasks", params: { per_page: 2, cursor: cursor1 }
+    count_queries = []
+    capture_counts = lambda do |*args|
+      sql = args.last[:sql]
+      count_queries << sql if sql.include?("COUNT(*) FILTER") && !sql.include?("GROUP BY")
+    end
+    ActiveSupport::Notifications.subscribed(capture_counts, "sql.active_record") do
+      get "/api/v1/admin/client_inbox/hr_tasks", params: { per_page: 2, cursor: cursor1 }
+    end
     expect(response).to have_http_status(:ok)
     page2 = response.parsed_body
-    expect(page2.fetch("data").map { |r| r.fetch("id") }).to eq(expected_order[2, 2])
+    aggregate_failures do
+      expect(page2.fetch("data").pluck("id")).to eq(expected_order[2, 2])
+      expect(page2).not_to have_key("counts")
+      expect(count_queries).to be_empty
+    end
     cursor2 = page2.dig("meta", "next_cursor")
     expect(cursor2).to be_present
 

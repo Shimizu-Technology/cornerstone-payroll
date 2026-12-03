@@ -11,6 +11,8 @@ class NewHireReportSubmissionItem < ApplicationRecord
   validates :first_work_day, :first_compensated_on, presence: true
   validates :result, inclusion: { in: RESULTS }, allow_nil: true
 
+  scope :recorded, -> { where.not(result: nil) }
+
   def hire_on
     [ first_work_day, first_compensated_on ].min
   end

@@ -1,5 +1,4 @@
 import { formatGuamDateTime } from '@/lib/utils';
-import { formatDate } from '@/lib/display-date';
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactElement } from 'react';
 import { useLocation, useNavigate, useSearchParams } from 'react-router';
 import { Header } from '@/components/layout/Header';
@@ -10,7 +9,7 @@ import { Select } from '@/components/ui/select';
 import { Card, CardContent } from '@/components/ui/card';
 import { useCompany } from '@/contexts/CompanyContext';
 import { useAuth } from '@/contexts/AuthContext';
-import { clientInboxApi, mergeInboxRows, type HrTaskQueueItem, type InboxCounts, type InboxRow } from '@/services/clientInbox';
+import { clientInboxApi, formatHrTaskDueDate, HR_DUE_WINDOW_LABEL, mergeInboxRows, type HrTaskQueueItem, type InboxCounts, type InboxRow } from '@/services/clientInbox';
 
 const labels = {
   message: 'Message',
@@ -58,7 +57,9 @@ export function ClientInbox(): ReactElement {
     || (rawKind === 'lifecycle_activation_blocked' && !blockedActivationVisible)
     || (rawKind === 'hr_task' && !hrTasksAvailable)
   );
-  const showHrQueue = rawKind === 'hr_task' && hrTasksAvailable && !unavailableKind;
+  const requestedClientId = params.get('client') || '';
+  const hrClientId = hrEnabledClients.some(company => String(company.id) === requestedClientId) ? requestedClientId : '';
+  const showHrQueue = rawKind === 'hr_task' && hrTasksAvailable && !companiesLoading;
   const deferLoad = showHrQueue || unavailableKind || (companiesLoading && gatedKind);
   const getScroll = () => container.current?.closest('main');
 
@@ -102,13 +103,17 @@ export function ClientInbox(): ReactElement {
   }, [filterKey, scrollKey]);
 
   useEffect(() => {
-    if (!unavailableKind) return;
+    if (!unavailableKind && !(showHrQueue && requestedClientId && !hrClientId)) return;
     const next = new URLSearchParams(params);
-    next.delete('kind');
-    next.delete('owner');
-    next.delete('due');
+    if (unavailableKind) {
+      next.delete('kind');
+      next.delete('owner');
+      next.delete('due');
+    } else {
+      next.delete('client');
+    }
     setParams(next, { replace: true });
-  }, [unavailableKind, params, setParams]);
+  }, [unavailableKind, showHrQueue, requestedClientId, hrClientId, params, setParams]);
 
   useEffect(() => {
     if (deferLoad) return;
@@ -154,10 +159,12 @@ export function ClientInbox(): ReactElement {
     };
   }, [load, deferLoad]);
 
-  const filter = (key: string, value: string): void => {
+  const filter = (changes: Record<string, string>): void => {
     const next = new URLSearchParams(params);
-    if (value) next.set(key, value); else next.delete(key);
-    if (key === 'kind' && value !== 'hr_task') {
+    for (const [key, value] of Object.entries(changes)) {
+      if (value) next.set(key, value); else next.delete(key);
+    }
+    if ('kind' in changes && changes.kind !== 'hr_task') {
       next.delete('owner');
       next.delete('due');
     }
@@ -169,6 +176,7 @@ export function ClientInbox(): ReactElement {
     if (view === 'hr_task') {
       next.set('kind', 'hr_task');
       next.delete('status');
+      if (!hrClientId && !companiesLoading) next.delete('client');
     } else {
       if (next.get('kind') === 'hr_task') next.delete('kind');
       next.delete('owner');
@@ -252,7 +260,7 @@ export function ClientInbox(): ReactElement {
       {showHrQueue ? (
         <FirmHrTaskQueuePanel
           clients={hrEnabledClients}
-          selectedClientId={params.get('client') || ''}
+          selectedClientId={hrClientId}
           selectedOwner={params.get('owner') || ''}
           selectedDue={params.get('due') || ''}
           onFilterChange={filter}
@@ -260,16 +268,16 @@ export function ClientInbox(): ReactElement {
         />
       ) : (
         <>
-          <Card><CardContent className="flex flex-wrap gap-x-8 gap-y-4 pt-6"><p><strong className="tabular-nums">{counts?.unread_count ?? '—'}</strong> unread (live clients) <span className="block text-xs text-neutral-600">{counts ? `${counts.unread_messages} conversations · ${counts.unread_documents} files` : 'Loading counts'}</span></p><p><strong className="tabular-nums">{counts?.waiting_count ?? '—'}</strong> waiting on staff (live clients) <span className="block text-xs text-neutral-600">{counts ? `${counts.waiting_payroll ?? 0} pay periods · ${counts.waiting_file_requests ?? 0} requested files · ${counts.pending_changes} pending employee changes · ` : ''}{counts?.pending_verifications !== undefined ? `${counts.pending_verifications} to verify · ` : ''}{counts?.hr_tasks_overdue !== undefined ? `${counts.hr_tasks_overdue} HR overdue · ${counts.hr_tasks_due_this_week ?? 0} due this week · ${counts.hr_tasks_waiting_on_client ?? 0} waiting on client · ` : ''}Reading does not complete the work</span></p></CardContent></Card>
+          <Card><CardContent className="flex flex-wrap gap-x-8 gap-y-4 pt-6"><p><strong className="tabular-nums">{counts?.unread_count ?? '—'}</strong> unread (live clients) <span className="block text-xs text-neutral-600">{counts ? `${counts.unread_messages} conversations · ${counts.unread_documents} files` : 'Loading counts'}</span></p><p><strong className="tabular-nums">{counts?.waiting_count ?? '—'}</strong> waiting on staff (live clients) <span className="block text-xs text-neutral-600">{counts ? `${counts.waiting_payroll ?? 0} pay periods · ${counts.waiting_file_requests ?? 0} requested files · ${counts.pending_changes} pending employee changes · ` : ''}{counts?.pending_verifications !== undefined ? `${counts.pending_verifications} to verify · ` : ''}{counts?.hr_tasks_overdue !== undefined ? `${counts.hr_tasks_overdue} HR overdue · ${counts.hr_tasks_due_this_week ?? 0} ${HR_DUE_WINDOW_LABEL.toLowerCase()} · ${counts.hr_tasks_waiting_on_client ?? 0} waiting on client · ` : ''}Reading does not complete the work</span></p></CardContent></Card>
           <div className="grid gap-3 sm:grid-cols-3">
-            <label className="text-sm font-medium">Client<Select value={params.get('client') || ''} onChange={e => filter('client', e.target.value)}><option value="">All clients</option>{companies.filter(c => c.organization_id === user?.organization_id && c.active && !c.test_workspace_archived_at && !c.test_workspace_sealed_at && !c.test_workspace_expired && (c.payroll_environment === 'live' || c.demo || (c.test_workspace_purpose === 'sandbox' && c.migration_rehearsal_status === 'ready'))).map(c => <option key={c.id} value={c.id}>{c.name}{c.demo ? ' · Demo' : c.test_workspace ? ' · Practice copy' : ''}</option>)}</Select></label>
-            <label className="text-sm font-medium">Kind<Select value={unavailableKind ? '' : rawKind} onChange={e => filter('kind', e.target.value)}><option value="">All kinds</option><option value="message">Messages</option><option value="document">Client uploads</option><option value="employee_change">Change requests</option>{lifecycleAvailable && <option value="employee_verification">Employee updates to verify</option>}{blockedActivationVisible && <option value="lifecycle_activation_blocked">Blocked mode switches</option>}<option value="payroll_submission">Pay period files</option><option value="payroll_review">Payroll reviews</option><option value="file_request">File requests</option>{hrTasksAvailable && <option value="hr_task">HR tasks</option>}</Select></label>
-            <label className="text-sm font-medium">Status<Select value={params.get('status') || 'waiting'} onChange={e => filter('status', e.target.value)}><option value="waiting">Waiting on staff</option><option value="unread">Unread</option><option value="all">All activity</option><option value="handled">Handled</option></Select></label>
+            <label className="text-sm font-medium">Client<Select value={params.get('client') || ''} onChange={e => filter({ client: e.target.value })}><option value="">All clients</option>{companies.filter(c => c.organization_id === user?.organization_id && c.active && !c.test_workspace_archived_at && !c.test_workspace_sealed_at && !c.test_workspace_expired && (c.payroll_environment === 'live' || c.demo || (c.test_workspace_purpose === 'sandbox' && c.migration_rehearsal_status === 'ready'))).map(c => <option key={c.id} value={c.id}>{c.name}{c.demo ? ' · Demo' : c.test_workspace ? ' · Practice copy' : ''}</option>)}</Select></label>
+            <label className="text-sm font-medium">Kind<Select value={unavailableKind ? '' : rawKind} onChange={e => filter({ kind: e.target.value })}><option value="">All kinds</option><option value="message">Messages</option><option value="document">Client uploads</option><option value="employee_change">Change requests</option>{lifecycleAvailable && <option value="employee_verification">Employee updates to verify</option>}{blockedActivationVisible && <option value="lifecycle_activation_blocked">Blocked mode switches</option>}<option value="payroll_submission">Pay period files</option><option value="payroll_review">Payroll reviews</option><option value="file_request">File requests</option>{hrTasksAvailable && <option value="hr_task">HR tasks</option>}</Select></label>
+            <label className="text-sm font-medium">Status<Select value={params.get('status') || 'waiting'} onChange={e => filter({ status: e.target.value })}><option value="waiting">Waiting on staff</option><option value="unread">Unread</option><option value="all">All activity</option><option value="handled">Handled</option></Select></label>
           </div>
           <div className="flex items-center justify-between gap-3"><p className="text-sm text-neutral-600">Most recent client activity first</p><Button variant="outline" disabled={busy} onClick={() => void load(undefined, true)}>Refresh</Button></div>
           {error && <div role="alert" className="rounded-lg border border-danger-200 p-4"><p>{error}</p><Button variant="outline" onClick={() => void load(cursor || undefined)}>Retry</Button></div>}
           {!busy && !error && !rows.length && <p className="rounded-lg border border-neutral-200 bg-white p-6 text-neutral-600">{!params.get('client') && !params.get('kind') && (!params.has('status') || params.get('status') === 'waiting') ? 'All caught up. Nothing is waiting on staff.' : 'No portal work matches these filters.'}</p>}
-          <ul className="divide-y divide-neutral-200 rounded-xl border border-neutral-200 bg-white">{rows.map(row => <li key={row.key}><button type="button" onClick={() => open(row)} className="flex w-full flex-col gap-2 p-4 text-left hover:bg-primary-50 focus-visible:outline-2 focus-visible:outline-offset-2 sm:flex-row sm:items-center sm:justify-between"><span className="min-w-0"><span className="flex flex-wrap items-center gap-1.5 break-words text-xs font-semibold text-primary-800">{row.demo ? <><span>{row.company_name}</span><DemoBadge /><span>{' · '}{labels[row.kind]}</span></> : `${row.company_name}${row.practice_copy ? ' · Practice copy' : ''} · ${labels[row.kind]}`}</span><span className="mt-1 block break-words font-semibold text-neutral-950">{row.title}</span><span className="mt-1 block text-sm text-neutral-600">{row.sender_name ? `From ${row.sender_name} · ` : ''}{row.unread ? 'Unread · ' : ''}{row.state_label || (row.waiting ? 'Waiting on staff' : 'Handled')}{row.kind === 'hr_task' && row.due_on ? ` · Due ${formatDate(row.due_on)}` : ''}</span></span><time className="shrink-0 text-xs text-neutral-600" dateTime={row.activity_at}>{formatGuamDateTime(row.activity_at)}</time></button></li>)}</ul>
+          <ul className="divide-y divide-neutral-200 rounded-xl border border-neutral-200 bg-white">{rows.map(row => <li key={row.key}><button type="button" onClick={() => open(row)} className="flex w-full flex-col gap-2 p-4 text-left hover:bg-primary-50 focus-visible:outline-2 focus-visible:outline-offset-2 sm:flex-row sm:items-center sm:justify-between"><span className="min-w-0"><span className="flex flex-wrap items-center gap-1.5 break-words text-xs font-semibold text-primary-800">{row.demo ? <><span>{row.company_name}</span><DemoBadge /><span>{' · '}{labels[row.kind]}</span></> : `${row.company_name}${row.practice_copy ? ' · Practice copy' : ''} · ${labels[row.kind]}`}</span><span className="mt-1 block break-words font-semibold text-neutral-950">{row.title}</span><span className="mt-1 block text-sm text-neutral-600">{row.sender_name ? `From ${row.sender_name} · ` : ''}{row.unread ? 'Unread · ' : ''}{row.state_label || (row.waiting ? 'Waiting on staff' : 'Handled')}{row.kind === 'hr_task' && row.due_on ? ` · ${formatHrTaskDueDate(row.due_on, row.due_date_label)}` : ''}{row.kind === 'hr_task' && row.due_basis && row.task_key !== 'i9_section_2' ? ` · ${row.due_basis}` : ''}</span></span><time className="shrink-0 text-xs text-neutral-600" dateTime={row.activity_at}>{formatGuamDateTime(row.activity_at)}</time></button></li>)}</ul>
           {busy && <p role="status">Loading portal work…</p>}
           {cursor && <Button variant="outline" className="w-full sm:w-auto" disabled={busy} onClick={() => void load(cursor)}>Load more</Button>}
         </>

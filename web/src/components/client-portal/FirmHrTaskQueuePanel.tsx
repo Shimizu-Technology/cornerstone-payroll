@@ -2,11 +2,12 @@ import { useCallback, useEffect, useRef, useState, type ReactElement } from 'rea
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Select } from '@/components/ui/select';
-import { formatDate } from '@/lib/display-date';
 import { cn } from '@/lib/utils';
 import type { CompanyListItem } from '@/services/api';
 import {
   clientInboxApi,
+  formatHrTaskDueDate,
+  HR_DUE_WINDOW_LABEL,
   mergeHrTaskQueueGroups,
   type HrTaskDueFilter,
   type HrTaskOwnerParty,
@@ -20,7 +21,7 @@ interface FirmHrTaskQueuePanelProps {
   selectedClientId: string;
   selectedOwner: string;
   selectedDue: string;
-  onFilterChange: (key: string, value: string) => void;
+  onFilterChange: (filters: Record<string, string>) => void;
   onOpenTask: (task: HrTaskQueueItem) => void;
 }
 
@@ -30,7 +31,7 @@ const VALID_DUE = new Set<string>(['all', 'overdue', 'due_this_week']);
 function groupSummary(group: HrTaskQueueGroup): string {
   const parts: string[] = [];
   if (group.overdue_count > 0) parts.push(`${group.overdue_count} overdue`);
-  if (group.due_this_week_count > 0) parts.push(`${group.due_this_week_count} due this week`);
+  if (group.due_this_week_count > 0) parts.push(`${group.due_this_week_count} ${HR_DUE_WINDOW_LABEL.toLowerCase()}`);
   if (group.waiting_on_client_count > 0) parts.push(`${group.waiting_on_client_count} waiting on client`);
   return parts.join(' · ');
 }
@@ -49,16 +50,16 @@ export function FirmHrTaskQueuePanel({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const version = useRef(0);
-  const loadedPages = useRef(1);
+  const extended = useRef(false);
   const invalidateRequests = useCallback(() => { ++version.current; }, []);
 
   const ownerFilter = VALID_OWNERS.has(selectedOwner) ? (selectedOwner as HrTaskOwnerParty) : undefined;
   const dueFilter: HrTaskDueFilter = VALID_DUE.has(selectedDue) ? (selectedDue as HrTaskDueFilter) : 'all';
   const companyId = Number(selectedClientId) || undefined;
 
-  const load = useCallback(async (next?: string, preserveWindow = false): Promise<void> => {
+  const load = useCallback(async (next?: string): Promise<void> => {
     const request = ++version.current;
-    const pageLimit = preserveWindow ? loadedPages.current : 1;
+    extended.current = Boolean(next);
     setBusy(true);
     setError(null);
     try {
@@ -67,20 +68,11 @@ export function FirmHrTaskQueuePanel({
         owner_party: ownerFilter,
         due: dueFilter === 'all' ? undefined : dueFilter,
       };
-      let response = await clientInboxApi.hrTasks({ ...filters, cursor: next });
-      let incoming = response.groups;
-      let pages = 1;
-      while (!next && pages < pageLimit && response.meta.next_cursor) {
-        if (version.current !== request) return;
-        response = await clientInboxApi.hrTasks({ ...filters, cursor: response.meta.next_cursor });
-        incoming = mergeHrTaskQueueGroups(incoming, response.groups);
-        pages += 1;
-      }
+      const response = await clientInboxApi.hrTasks({ ...filters, cursor: next });
       if (version.current !== request) return;
-      setGroups(current => mergeHrTaskQueueGroups(next ? current : [], incoming));
-      setCounts(response.counts);
+      setGroups(current => mergeHrTaskQueueGroups(next ? current : [], response.groups));
+      if (!next) setCounts(response.counts ?? null);
       setCursor(response.meta.next_cursor);
-      loadedPages.current = next ? loadedPages.current + 1 : pages;
     } catch (err) {
       if (version.current === request) {
         setError(err instanceof Error ? err.message : 'Could not load HR tasks');
@@ -88,7 +80,6 @@ export function FirmHrTaskQueuePanel({
           setGroups([]);
           setCounts(null);
           setCursor(null);
-          loadedPages.current = 1;
         }
       }
     } finally {
@@ -99,7 +90,6 @@ export function FirmHrTaskQueuePanel({
   useEffect(() => {
     setGroups([]);
     setCursor(null);
-    loadedPages.current = 1;
     void load();
     return invalidateRequests;
   }, [load, invalidateRequests]);
@@ -109,7 +99,10 @@ export function FirmHrTaskQueuePanel({
     const refresh = () => {
       if (document.visibilityState === 'hidden') return;
       clearTimeout(pending);
-      pending = setTimeout(() => void load(undefined, true), 100);
+      pending = setTimeout(() => {
+        // Leave an expanded traversal intact until staff refresh or change filters.
+        if (!extended.current) void load();
+      }, 100);
     };
     const timer = setInterval(refresh, 60_000);
     window.addEventListener('focus', refresh);
@@ -126,10 +119,10 @@ export function FirmHrTaskQueuePanel({
 
   const hasFilters = Boolean(companyId || ownerFilter || dueFilter !== 'all');
   const toggleDue = (target: 'overdue' | 'due_this_week') => {
-    onFilterChange('due', dueFilter === target ? '' : target);
+    onFilterChange({ due: dueFilter === target && !ownerFilter ? '' : target, owner: '' });
   };
   const toggleWaitingOnClient = () => {
-    onFilterChange('owner', ownerFilter === 'client' ? '' : 'client');
+    onFilterChange({ owner: ownerFilter === 'client' && dueFilter === 'all' ? '' : 'client', due: '' });
   };
 
   return (
@@ -138,10 +131,10 @@ export function FirmHrTaskQueuePanel({
         <button
           type="button"
           onClick={() => toggleDue('overdue')}
-          aria-pressed={dueFilter === 'overdue'}
+          aria-pressed={dueFilter === 'overdue' && !ownerFilter}
           className={cn(
             'min-h-11 rounded-xl border bg-white p-4 text-left transition-colors focus-visible:outline-2 focus-visible:outline-offset-2',
-            dueFilter === 'overdue'
+            dueFilter === 'overdue' && !ownerFilter
               ? 'border-danger-400 bg-danger-50/50 ring-1 ring-danger-300'
               : 'border-neutral-200 hover:border-neutral-300 hover:bg-neutral-50'
           )}
@@ -152,24 +145,24 @@ export function FirmHrTaskQueuePanel({
         <button
           type="button"
           onClick={() => toggleDue('due_this_week')}
-          aria-pressed={dueFilter === 'due_this_week'}
+          aria-pressed={dueFilter === 'due_this_week' && !ownerFilter}
           className={cn(
             'min-h-11 rounded-xl border bg-white p-4 text-left transition-colors focus-visible:outline-2 focus-visible:outline-offset-2',
-            dueFilter === 'due_this_week'
+            dueFilter === 'due_this_week' && !ownerFilter
               ? 'border-warning-400 bg-warning-50/50 ring-1 ring-warning-300'
               : 'border-neutral-200 hover:border-neutral-300 hover:bg-neutral-50'
           )}
         >
           <span className="block text-2xl font-bold tabular-nums text-neutral-950">{counts?.due_this_week ?? '—'}</span>{' '}
-          <span className="mt-0.5 block text-sm font-medium text-warning-800">Due this week</span>
+          <span className="mt-0.5 block text-sm font-medium text-warning-800">{HR_DUE_WINDOW_LABEL}</span>
         </button>
         <button
           type="button"
           onClick={toggleWaitingOnClient}
-          aria-pressed={ownerFilter === 'client'}
+          aria-pressed={ownerFilter === 'client' && dueFilter === 'all'}
           className={cn(
             'min-h-11 rounded-xl border bg-white p-4 text-left transition-colors focus-visible:outline-2 focus-visible:outline-offset-2',
-            ownerFilter === 'client'
+            ownerFilter === 'client' && dueFilter === 'all'
               ? 'border-primary-400 bg-primary-50/60 ring-1 ring-primary-300'
               : 'border-neutral-200 hover:border-neutral-300 hover:bg-neutral-50'
           )}
@@ -182,7 +175,7 @@ export function FirmHrTaskQueuePanel({
       <div className="grid gap-3 sm:grid-cols-3">
         <label className="text-sm font-medium">
           Client
-          <Select value={selectedClientId} onChange={e => onFilterChange('client', e.target.value)}>
+          <Select value={selectedClientId} onChange={e => onFilterChange({ client: e.target.value })}>
             <option value="">All clients</option>
             {clients.map(client => (
               <option key={client.id} value={client.id}>{client.name}</option>
@@ -191,7 +184,7 @@ export function FirmHrTaskQueuePanel({
         </label>
         <label className="text-sm font-medium">
           Owner
-          <Select value={ownerFilter ?? ''} onChange={e => onFilterChange('owner', e.target.value)}>
+          <Select value={ownerFilter ?? ''} onChange={e => onFilterChange({ owner: e.target.value })}>
             <option value="">All owners</option>
             <option value="cornerstone">Cornerstone</option>
             <option value="client">Client</option>
@@ -200,17 +193,17 @@ export function FirmHrTaskQueuePanel({
         </label>
         <label className="text-sm font-medium">
           Due
-          <Select value={dueFilter} onChange={e => onFilterChange('due', e.target.value === 'all' ? '' : e.target.value)}>
-            <option value="all">Overdue and due this week</option>
+          <Select value={dueFilter} onChange={e => onFilterChange({ due: e.target.value === 'all' ? '' : e.target.value })}>
+            <option value="all">Overdue or {HR_DUE_WINDOW_LABEL.toLowerCase()}</option>
             <option value="overdue">Overdue</option>
-            <option value="due_this_week">Due this week</option>
+            <option value="due_this_week">{HR_DUE_WINDOW_LABEL}</option>
           </Select>
         </label>
       </div>
 
       <div className="flex items-center justify-between gap-3">
         <p className="text-sm text-neutral-600">Live clients with HR checklists on · Grouped by client</p>
-        <Button variant="outline" disabled={busy} onClick={() => void load(undefined, true)}>Refresh</Button>
+        <Button variant="outline" disabled={busy} onClick={() => void load()}>Refresh</Button>
       </div>
 
       {error && (
@@ -222,7 +215,7 @@ export function FirmHrTaskQueuePanel({
 
       {!busy && !error && !groups.length && (
         <p className="rounded-lg border border-neutral-200 bg-white p-6 text-neutral-600">
-          {hasFilters ? 'No HR tasks match these filters.' : 'No overdue or due-this-week HR tasks.'}
+          {hasFilters ? 'No HR tasks match these filters.' : 'No HR tasks overdue or due in the next 7 days.'}
         </p>
       )}
 
@@ -248,7 +241,7 @@ export function FirmHrTaskQueuePanel({
                     <span className="min-w-0">
                       <span className="block break-words font-semibold text-neutral-950">{task.label}</span>{' '}
                       <span className="mt-0.5 block text-sm text-neutral-700">{task.employee_name}</span>
-                      {task.due_basis && (
+                      {task.due_basis && task.task_key !== 'i9_section_2' && (
                         <>
                           {' '}
                           <span className="mt-0.5 block text-xs text-neutral-600">{task.due_basis}</span>
@@ -259,7 +252,7 @@ export function FirmHrTaskQueuePanel({
                       <Badge variant={task.due_bucket === 'overdue' ? 'danger' : 'warning'}>{task.due_label}</Badge>{' '}
                       <Badge variant={task.owner_party === 'client' ? 'info' : 'outline'}>{task.owner_label}</Badge>{' '}
                       <time className="text-xs font-medium tabular-nums text-neutral-600" dateTime={task.due_on}>
-                        Due {formatDate(task.due_on)}
+                        {formatHrTaskDueDate(task.due_on, task.due_date_label)}
                       </time>
                     </span>
                   </button>

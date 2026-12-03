@@ -1,4 +1,11 @@
 import api from './api';
+import { formatDate } from '@/lib/display-date';
+
+export const HR_DUE_WINDOW_LABEL = 'Due in the next 7 days';
+
+export function formatHrTaskDueDate(date: string, label = 'Due'): string {
+  return `${label} ${formatDate(date)}`;
+}
 
 export type InboxKind = 'message' | 'document' | 'employee_change' | 'employee_verification' | 'lifecycle_activation_blocked' | 'payroll_submission' | 'payroll_review' | 'file_request' | 'hr_task';
 export type HrTaskOwnerParty = 'client' | 'cornerstone' | 'employee';
@@ -27,6 +34,7 @@ export type InboxRow = {
   owner_party?: HrTaskOwnerParty;
   due_on?: string;
   due_basis?: string | null;
+  due_date_label?: string;
   due_bucket?: HrTaskDueBucket;
   state?: string;
   state_label?: string;
@@ -60,6 +68,7 @@ export type HrTaskQueueItem = {
   owner_label: string;
   due_on: string;
   due_basis: string | null;
+  due_date_label: string;
   due_bucket: HrTaskDueBucket;
   due_label: string;
   updated_at: string;
@@ -89,7 +98,7 @@ export type HrTaskQueueFilters = {
 export type HrTaskQueueResponse = {
   data: HrTaskQueueItem[];
   groups: HrTaskQueueGroup[];
-  counts: HrTaskQueueCounts;
+  counts?: HrTaskQueueCounts;
   meta: { next_cursor: string | null; per_page: number; as_of: string };
 };
 
@@ -113,25 +122,15 @@ export function mergeInboxRows(current: InboxRow[], incoming: InboxRow[]): Inbox
 // Merge client groups across seek pages so a client whose tasks span two pages
 // renders as a single client card with deduplicated tasks.
 export function mergeHrTaskQueueGroups(current: HrTaskQueueGroup[], incoming: HrTaskQueueGroup[]): HrTaskQueueGroup[] {
-  const groups = new Map<number, HrTaskQueueGroup>();
-  current.forEach(group => {
-    groups.set(group.company_id, { ...group, tasks: [...group.tasks] });
-  });
+  const groups = new Map(current.map(group => [group.company_id, group]));
   incoming.forEach(group => {
     const existing = groups.get(group.company_id);
-    if (!existing) {
-      groups.set(group.company_id, { ...group, tasks: [...group.tasks] });
-      return;
-    }
-    const tasks = new Map(existing.tasks.map(task => [task.id, task]));
+    const tasks = new Map(existing?.tasks.map(task => [task.id, task]));
     group.tasks.forEach(task => tasks.set(task.id, task));
     groups.set(group.company_id, {
-      ...existing,
-      overdue_count: group.overdue_count,
-      due_this_week_count: group.due_this_week_count,
-      waiting_on_client_count: group.waiting_on_client_count,
-      tasks: [...tasks.values()],
+      ...group,
+      tasks: [...tasks.values()].sort((a, b) => a.due_on.localeCompare(b.due_on) || a.id - b.id),
     });
   });
-  return [...groups.values()];
+  return [...groups.values()].sort((a, b) => a.company_name.localeCompare(b.company_name) || a.company_id - b.company_id);
 }

@@ -1,6 +1,6 @@
 # frozen_string_literal: true
 
-# Cross-client staff queue of open HR tasks that are overdue or due this week
+# Cross-client staff queue of open HR tasks that are overdue or due in the next seven days
 # (Guam calendar dates). Scoped strictly to live, non-demo companies the staff
 # member can access whose `hr.checklists` module switch is currently open.
 class FirmHrTaskQueueQuery
@@ -13,9 +13,9 @@ class FirmHrTaskQueueQuery
   }.freeze
   DUE_LABELS = {
     "overdue" => "Overdue",
-    "due_this_week" => "Due this week"
+    "due_this_week" => "Due in the next 7 days"
   }.freeze
-  OPEN_SWITCH_JOIN = "JOIN company_module_switches ms ON ms.id = employee_hr_tasks.module_switch_id AND ms.company_id = employee_hr_tasks.company_id"
+  OPEN_SWITCH_JOIN = "JOIN company_module_switches original_switch ON original_switch.id = employee_hr_tasks.module_switch_id AND original_switch.company_id = employee_hr_tasks.company_id"
   NON_HIRE_COMPLIANCE_GUARD_SQL = <<~SQL.squish.freeze
     NOT (
       employee_hr_tasks.task_key IN (?)
@@ -30,12 +30,29 @@ class FirmHrTaskQueueQuery
     )
   SQL
 
-  def self.eligible_companies(base_companies)
-    base_companies.live_payroll
+  def self.enabled_company_ids(base_companies)
+    CompanyModuleSwitch.open.where(company_id: base_companies.live_payroll.select(:id), key: HrTaskSources::KEY).pluck(:company_id)
   end
 
-  def self.enabled_company_ids(base_companies)
-    ModuleSwitch.enabled_company_ids(eligible_companies(base_companies).to_a, HrTaskSources::KEY)
+  def self.open_due_tasks(company_ids, week_end)
+    open_switches = CompanyModuleSwitch.open.where("company_module_switches.company_id = employee_hr_tasks.company_id")
+    parent = open_switches.where(key: HrTaskSources::KEY)
+    current_csed = open_switches.where(key: HrComplianceTasks::CSED_KEY)
+    # The checklist's continuation rule for open CSED tasks accepts a recorded
+    # attempt under an earlier activation. A draft alone cannot continue.
+    recorded_attempts = NewHireReportSubmissionItem.recorded
+      .where("new_hire_report_submission_items.company_id = employee_hr_tasks.company_id")
+      .where("new_hire_report_submission_items.employee_hr_task_id = employee_hr_tasks.id")
+    csed_activation = current_csed.where("company_module_switches.id = employee_hr_tasks.module_switch_id")
+      .or(current_csed.where(recorded_attempts.arel.exists))
+    scope = EmployeeHrTask
+      .joins(OPEN_SWITCH_JOIN)
+      .where(company_id: company_ids, status: "open")
+      .where(parent.arel.exists)
+      .where("employee_hr_tasks.due_on <= ?", week_end)
+      .where(NON_HIRE_COMPLIANCE_GUARD_SQL, HrComplianceTasks::TASK_KEYS)
+    scope.where.not(task_key: NewHireReportTracking::TASK_KEY).where("original_switch.turned_off_at IS NULL")
+      .or(scope.where(task_key: NewHireReportTracking::TASK_KEY).where(csed_activation.arel.exists))
   end
 
   def self.due_bucket(due_on, today)
@@ -58,44 +75,18 @@ class FirmHrTaskQueueQuery
     return "" if company_ids.empty?
 
     today = PayrollBusinessClock.date_for(snapshot)
-    week_end = today + DUE_WINDOW_DAYS
-    clauses = [
-      "t.company_id IN (?)",
-      "t.status = 'open'",
-      "ms.turned_off_at IS NULL",
-      "t.due_on IS NOT NULL",
-      "t.due_on <= ?",
-      "t.updated_at <= ?",
-      <<~SQL.squish
-        NOT (
-          t.task_key IN (?)
-          AND t.source_type = 'status_event'
-          AND NOT EXISTS (
-            SELECT 1 FROM employee_status_events ese
-            WHERE ese.id = t.source_id
-              AND ese.company_id = t.company_id
-              AND ese.event_type = 'reactivated'
-              AND ese.previous_status = 'terminated'
-          )
-        )
-      SQL
-    ]
-    values = [ company_ids, week_end, snapshot, HrComplianceTasks::TASK_KEYS ]
-    if owner_party.present?
-      clauses << "t.owner_party = ?"
-      values << owner_party
-    end
+    tasks = open_due_tasks(company_ids, today + DUE_WINDOW_DAYS)
+      .where("employee_hr_tasks.updated_at <= ?", snapshot)
+    tasks = tasks.where(owner_party: owner_party) if owner_party.present?
+    projection = <<~SQL.squish
+      employee_hr_tasks.id, employee_hr_tasks.company_id, 'hr_task', employee_hr_tasks.task_key,
+      employee_hr_tasks.updated_at, NULL::varchar, FALSE, (employee_hr_tasks.owner_party = 'cornerstone')
+    SQL
+    " UNION ALL #{tasks.select(Arel.sql(projection)).to_sql}"
+  end
 
-    ApplicationRecord.sanitize_sql_array([
-      <<~SQL,
-        UNION ALL
-        SELECT t.id, t.company_id, 'hr_task', t.task_key, t.updated_at, NULL::varchar, FALSE, TRUE
-        FROM employee_hr_tasks t
-        JOIN company_module_switches ms ON ms.id = t.module_switch_id AND ms.company_id = t.company_id
-        WHERE #{clauses.join(' AND ')}
-      SQL
-      *values
-    ])
+  def self.due_date_label(task)
+    task.task_key == "i9_section_2" ? "Section 2 internal target" : "Due"
   end
 
   def initialize(user:, params: {})
@@ -119,15 +110,11 @@ class FirmHrTaskQueueQuery
 
     company_ids = scoped_company_ids
     if company_ids.empty?
-      return {
-        data: [],
-        groups: [],
-        counts: { overdue: 0, due_this_week: 0, waiting_on_client: 0 },
-        meta: { next_cursor: nil, per_page: per_page, as_of: today.iso8601 }
-      }
+      empty_page = { data: [], groups: [], meta: { next_cursor: nil, per_page: per_page, as_of: today.iso8601 } }
+      empty_page[:counts] = { overdue: 0, due_this_week: 0, waiting_on_client: 0 } unless cursor
+      return empty_page
     end
 
-    counts = count_summary(company_ids, snapshot: snapshot, today: today, week_end: week_end)
     tasks = fetch_page_tasks(company_ids, snapshot: snapshot, today: today, week_end: week_end, cursor: cursor, per_page: per_page)
     more = tasks.size > per_page
     tasks = tasks.first(per_page)
@@ -136,9 +123,7 @@ class FirmHrTaskQueueQuery
       verifier.generate(
         {
           snapshot: snapshot.iso8601(6),
-          company_name: last.read_attribute("company_name_sort"),
           company_id: last.company_id,
-          due_on: last.due_on.iso8601,
           id: last.id
         },
         purpose: cursor_purpose,
@@ -150,12 +135,13 @@ class FirmHrTaskQueueQuery
     page_company_ids = serialized.map { |item| item[:company_id] }.uniq
     group_counts = group_count_summary(page_company_ids, snapshot: snapshot, today: today, week_end: week_end)
 
-    {
+    result = {
       data: serialized,
       groups: build_groups(serialized, group_counts),
-      counts: counts,
       meta: { next_cursor: next_cursor, per_page: per_page, as_of: today.iso8601 }
     }
+    result[:counts] = count_summary(company_ids, snapshot: snapshot, today: today, week_end: week_end) unless cursor
+    result
   rescue ActiveSupport::MessageVerifier::InvalidSignature, KeyError, ArgumentError, Date::Error => error
     raise ArgumentError, "Invalid queue cursor" if @params[:cursor].present?
 
@@ -179,14 +165,8 @@ class FirmHrTaskQueueQuery
   end
 
   def eligible_scope(company_ids, snapshot:, week_end:, owner_party: nil, due: nil, today: nil)
-    scope = EmployeeHrTask
-      .joins(OPEN_SWITCH_JOIN)
-      .where(company_id: company_ids, status: "open")
-      .where("ms.turned_off_at IS NULL")
-      .where.not(due_on: nil)
-      .where("employee_hr_tasks.due_on <= ?", week_end)
+    scope = self.class.open_due_tasks(company_ids, week_end)
       .where("employee_hr_tasks.created_at <= ?", snapshot)
-      .where(NON_HIRE_COMPLIANCE_GUARD_SQL, HrComplianceTasks::TASK_KEYS)
     scope = scope.where(owner_party: owner_party) if owner_party.present?
     scope = scope.where("employee_hr_tasks.due_on < ?", today) if due == "overdue"
     scope = scope.where(due_on: today..week_end) if due == "due_this_week"
@@ -241,22 +221,20 @@ class FirmHrTaskQueueQuery
       due: @params[:due],
       today: today
     )
-      .joins("JOIN companies c ON c.id = employee_hr_tasks.company_id")
       .includes(:company, :employee)
-      .select("employee_hr_tasks.*, LOWER(c.name) AS company_name_sort")
 
+    # Company names and due dates can change between requests. Use stable
+    # identities for the seek and leave display ordering to the grouped view.
     if cursor
       scope = scope.where(
-        "(LOWER(c.name), c.id, employee_hr_tasks.due_on, employee_hr_tasks.id) > (?, ?, ?, ?)",
-        cursor.fetch("company_name"),
+        "(employee_hr_tasks.company_id, employee_hr_tasks.id) > (?, ?)",
         cursor.fetch("company_id").to_i,
-        Date.iso8601(cursor.fetch("due_on")),
         cursor.fetch("id").to_i
       )
     end
 
     scope
-      .order(Arel.sql("LOWER(c.name) ASC, c.id ASC, employee_hr_tasks.due_on ASC, employee_hr_tasks.id ASC"))
+      .order(:company_id, :id)
       .limit(per_page + 1)
       .to_a
   end
@@ -277,6 +255,7 @@ class FirmHrTaskQueueQuery
       owner_label: self.class.owner_label(task.owner_party),
       due_on: task.due_on.iso8601,
       due_basis: task.due_basis,
+      due_date_label: self.class.due_date_label(task),
       due_bucket: bucket,
       due_label: self.class.due_label(bucket),
       updated_at: task.updated_at
@@ -301,7 +280,7 @@ class FirmHrTaskQueueQuery
       end
       group[:tasks] << item
     end
-    groups
+    groups.each { |group| group[:tasks].sort_by! { |task| [ task[:due_on], task[:id] ] } }
   end
 
   def decode_cursor
@@ -309,7 +288,7 @@ class FirmHrTaskQueueQuery
   end
 
   def cursor_purpose
-    [ "firm-hr-task-queue", @user.id, @params[:company_id], @params[:owner_party], @params[:due] ].join(":")
+    [ "firm-hr-task-queue-v2", @user.id, @params[:company_id], @params[:owner_party], @params[:due] ].join(":")
   end
 
   def verifier
