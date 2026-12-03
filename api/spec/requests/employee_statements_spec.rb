@@ -511,11 +511,37 @@ RSpec.describe "Employee statements", type: :request do
       travel_to(Time.utc(2026, 10, 9, 0)) { PostEmployeePayStubsJob.perform_now }
       posted_prior = EmployeeDocument.where(payroll_item: prior_item).sole
       posted_current = EmployeeDocument.where(payroll_item: current_item).sole
+      prior_before = {
+        fingerprint: posted_prior.payroll_facts_sha256,
+        sha256: posted_prior.sha256,
+        bytes: stored.fetch(posted_prior.storage_key).dup
+      }
+      current_before = {
+        fingerprint: posted_current.payroll_facts_sha256,
+        sha256: posted_current.sha256,
+        bytes: stored.fetch(posted_current.storage_key).dup
+      }
 
       department.update!(name: "Production")
 
-      # No stub re-posts after renaming the live department.
-      expect { travel_to(Time.utc(2026, 10, 9, 1)) { PostEmployeePayStubsJob.perform_now } }.not_to change(EmployeeDocument, :count)
+      # Force a real fingerprint recheck on both posted paychecks after renaming the live department.
+      EmployeeDocument.where(id: [ posted_prior.id, posted_current.id ]).update_all(payroll_facts_checked_at: nil)
+      expect do
+        TenantScope.as_system(reason: "Recheck posted pay stubs after department rename") do
+          EmployeeDocuments::PostPayStub.new(prior_item.reload, now: Time.utc(2026, 10, 9, 1)).call
+          EmployeeDocuments::PostPayStub.new(current_item.reload, now: Time.utc(2026, 10, 9, 1)).call
+        end
+      end.not_to change(EmployeeDocument, :count)
+
+      [ [ posted_prior, prior_before ], [ posted_current, current_before ] ].each do |doc, before|
+        doc.reload
+        expect(doc).to be_posted
+        expect(doc.revision).to eq(1)
+        expect(doc.payroll_facts_checked_at).to be_present
+        expect(doc.payroll_facts_sha256).to eq(before.fetch(:fingerprint))
+        expect(doc.sha256).to eq(before.fetch(:sha256))
+        expect(stored.fetch(doc.storage_key)).to eq(before.fetch(:bytes))
+      end
 
       # Employee app detail on the newer paycheck matches the frozen PDF: Kitchen $800 / YTD $1,600, with no Production row.
       pdf_text = PDF::Reader.new(StringIO.new(stored.fetch(posted_current.storage_key))).pages.map(&:text).join("\n")

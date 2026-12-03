@@ -132,4 +132,84 @@ RSpec.describe ImportedPaycheckHours, type: :request do
   ensure
     file&.unlink
   end
+
+  it "keeps imported register combined hours aligned at each scope for mixed employee and contractor runs" do
+    admin = create(:user, company: company, role: "admin")
+    allow_any_instance_of(Api::V1::Admin::ReportsController).to receive(:current_user).and_return(admin)
+    allow_any_instance_of(Api::V1::Admin::ReportsController).to receive(:current_user_id).and_return(admin.id)
+    allow_any_instance_of(Api::V1::Admin::ReportsController).to receive(:current_company_id).and_return(company.id)
+
+    batch = create(:historical_import_batch, company: company, status: "locked", locked_at: Time.current)
+    period = HistoricalPayPeriod.create!(company: company, historical_import_batch: batch, external_key: "period-mixed-hours",
+      source_label: "Payroll Mixed", period_type: "regular", start_date: Date.new(2026, 4, 1), end_date: Date.new(2026, 4, 14),
+      pay_date: Date.new(2026, 4, 20), paycheck_count: 2, totals: {})
+
+    w2_employee = create(:employee, company: company, first_name: "Alex", last_name: "Employee", employment_type: "hourly")
+    contractor = create(:employee, company: company, first_name: "Casey", last_name: "Contractor", employment_type: "contractor")
+
+    [
+      [ w2_employee, "w2", 1, 45, [
+        { "label" => "Regular", "amount" => "36" }, { "label" => "Overtime", "amount" => "5" },
+        { "label" => "Holiday", "amount" => "2" }, { "label" => "Sick", "amount" => "2" }
+      ] ],
+      [ contractor, "1099", 2, 12, [
+        { "label" => "Regular", "amount" => "10" }, { "label" => "Sick", "amount" => "2" }
+      ] ]
+    ].each do |person, tag, row_num, hours_total, breakdown|
+      hw = HistoricalWorker.create!(company: company, historical_import_batch: batch, employee: person,
+        external_key: "worker-mixed-#{tag}", source_name: person.full_name, normalized_name: person.full_name.downcase,
+        source_status: "active", mapping_status: "exact_match")
+      HistoricalPaycheck.create!(company: company, historical_import_batch: batch, historical_pay_period: period,
+        historical_worker: hw, employee: person, external_key: "check-mixed-#{tag}", source_employee_name: person.full_name,
+        source_row_number: row_num, source_status: "paid", reconciliation_status: "matched", period_start: period.start_date,
+        period_end: period.end_date, pay_date: period.pay_date, gross_pay: 1_000, adjusted_gross: 1_000, net_pay: 850,
+        hours_total: hours_total, hours_breakdown: breakdown)
+    end
+
+    pay_run_key = "imported:#{period.id}"
+
+    # JSON / preview: employee summary reports W-2 combined hours (45); contractor row carries its own 12.
+    get "/api/v1/admin/reports/payroll_register", params: { pay_run_key: pay_run_key }
+    expect(response).to have_http_status(:ok)
+    json = response.parsed_body.fetch("report")
+    expect(json.dig("summary", "combined_hours").to_d).to eq(45)
+    expect(json.dig("summary", "total_hours").to_d).to eq(45)
+    expect(json.fetch("employees").sole.fetch("combined_hours").to_d).to eq(45)
+    expect(json.fetch("contractors").sole.fetch("combined_hours").to_d).to eq(12)
+
+    # PDF: employee summary shows 45.00.
+    get "/api/v1/admin/reports/payroll_register_pdf", params: { pay_run_key: pay_run_key }
+    expect(response).to have_http_status(:ok)
+    pdf_text = PDF::Reader.new(StringIO.new(response.body)).pages.map(&:text).join("\n")
+    expect(pdf_text).to match(/Combined Hours \(Regular \+ OT \+ Holiday \+ PTO\)\s+45\.00/)
+
+    # CSV: worker rows carry 45 and 12; combined worker footer totals 57.
+    get "/api/v1/admin/reports/payroll_register_csv", params: { pay_run_key: pay_run_key }
+    expect(response).to have_http_status(:ok)
+    csv_rows = CSV.parse(response.body, headers: true)
+    expect(csv_rows.find { |row| row["Employee Name"] == w2_employee.full_name }["Combined Hours"].to_d).to eq(45)
+    expect(csv_rows.find { |row| row["Employee Name"] == contractor.full_name }["Combined Hours"].to_d).to eq(12)
+    expect(csv_rows[-1]["Combined Hours"].to_d).to eq(57)
+
+    # XLSX: Employees sheet totals 45; Contractors sheet totals 12.
+    get "/api/v1/admin/reports/payroll_register_xlsx", params: { pay_run_key: pay_run_key }
+    expect(response).to have_http_status(:ok)
+    file = Tempfile.new([ "imported_register_mixed_parity", ".xlsx" ])
+    file.binmode
+    file.write(response.body)
+    file.close
+    workbook = Roo::Excelx.new(file.path)
+
+    emp_sheet = workbook.sheet("Employees")
+    emp_combined_idx = emp_sheet.row(4).index("Combined Hours")
+    expect(emp_sheet.row(5)[emp_combined_idx].to_d).to eq(45)
+    expect(emp_sheet.row(6)[emp_combined_idx].to_d).to eq(45)
+
+    con_sheet = workbook.sheet("Contractors")
+    con_combined_idx = con_sheet.row(4).index("Combined Hours")
+    expect(con_sheet.row(5)[con_combined_idx].to_d).to eq(12)
+    expect(con_sheet.row(6)[con_combined_idx].to_d).to eq(12)
+  ensure
+    file&.unlink
+  end
 end

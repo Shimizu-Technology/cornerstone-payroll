@@ -1,5 +1,7 @@
 # frozen_string_literal: true
 
+require "pdf/reader"
+
 module Api
   module V1
     module Admin
@@ -72,7 +74,12 @@ module Api
               statement.review_warnings.empty? && statement.other_pay.empty?
             storage = R2StorageService.new
             key = existing_storage_key(storage: storage)
-            pdf_data = storage.download(key) if key.present?
+            if key.present?
+              candidate = storage.download(key)
+              if versioned_storage_keys(@payroll_item).include?(key) || archived_pdf_matches_effective_date?(candidate, @payroll_item)
+                pdf_data = candidate
+              end
+            end
           end
 
           # Generate fresh if not in storage
@@ -323,7 +330,13 @@ module Api
         def production_pay_stub_key(item)
           pay_date = effective_pay_date(item)
           year = pay_date.year
-          "paystubs/#{year}/company_#{item.company_id}/employee_#{item.employee_id}/payroll_item_#{item.id}_#{pay_date.strftime('%Y%m%d')}.pdf"
+          "paystubs/#{year}/company_#{item.company_id}/employee_#{item.employee_id}/payroll_item_#{item.id}_pay_date_#{pay_date.strftime('%Y%m%d')}.pdf"
+        end
+
+        def unversioned_pay_stub_key(item)
+          year = item.pay_period.pay_date.year
+          pay_date = item.pay_period.pay_date.strftime("%Y%m%d")
+          "paystubs/#{year}/company_#{item.company_id}/employee_#{item.employee_id}/payroll_item_#{item.id}_#{pay_date}.pdf"
         end
 
         def legacy_pay_stub_key(item)
@@ -332,16 +345,47 @@ module Api
           "paystubs/#{year}/#{item.employee_id}/paystub_#{pay_date}.pdf"
         end
 
+        def versioned_storage_keys(item)
+          [ pay_stub_key(item), production_pay_stub_key(item) ].uniq
+        end
+
+        def unversioned_storage_keys(item)
+          return [] if check_date_overridden?(item)
+
+          unversioned = unversioned_pay_stub_key(item)
+          [ StagingStoragePolicy.new_key(unversioned), unversioned, legacy_pay_stub_key(item) ].uniq
+        end
+
         def existing_storage_key(item = @payroll_item, storage: nil)
           return nil unless r2_configured?
 
           storage ||= R2StorageService.new
-          keys = [ pay_stub_key(item), production_pay_stub_key(item) ]
-          keys << legacy_pay_stub_key(item) unless check_date_overridden?(item)
-          keys.uniq.find do |key|
+          (versioned_storage_keys(item) + unversioned_storage_keys(item)).uniq.find do |key|
             storage.exists?(key)
           end
         rescue StandardError
+          nil
+        end
+
+        # Pre-patch archives used the run-date key even when a check-date override
+        # was active. When reading an unversioned archive, confirm any printed
+        # Pay Date line matches the item's current effective check date.
+        def archived_pdf_matches_effective_date?(pdf_data, item)
+          printed_date = extract_printed_pay_date(pdf_data)
+          printed_date.nil? || printed_date == effective_pay_date(item)
+        end
+
+        def extract_printed_pay_date(pdf_data)
+          return nil if pdf_data.blank?
+
+          reader = PDF::Reader.new(StringIO.new(pdf_data))
+          text = reader.pages.first&.text.to_s
+          match = text.match(/Pay Date:\s*(\d{2}\/\d{2}\/\d{4})/)
+          return nil unless match
+
+          Date.strptime(match[1], "%m/%d/%Y")
+        rescue PDF::Reader::MalformedPDFError, PDF::Reader::UnsupportedFeatureError, PDF::Reader::InvalidPageError,
+               PDF::Reader::Error, ArgumentError, Date::Error
           nil
         end
 

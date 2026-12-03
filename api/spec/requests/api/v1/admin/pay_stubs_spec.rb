@@ -134,9 +134,10 @@ RSpec.describe "Api::V1::Admin::PayStubs", type: :request do
 
     it "does not reuse a run-date archive after a check-date override is saved, while keeping unaffected archives intact" do
       override_date = Date.new(2026, 4, 20)
-      override_key = "paystubs/2026/company_#{company.id}/employee_#{employee.id}/payroll_item_#{payroll_item.id}_20260420.pdf"
-      second_key = "paystubs/2026/company_#{company.id}/employee_#{second_employee.id}/payroll_item_#{second_payroll_item.id}_20260415.pdf"
-      stored_keys = { new_key => "%PDF-stale-run-date", legacy_key => "%PDF-stale-legacy", second_key => "%PDF-second-archive" }
+      override_key = "paystubs/2026/company_#{company.id}/employee_#{employee.id}/payroll_item_#{payroll_item.id}_pay_date_20260420.pdf"
+      second_unversioned_key = "paystubs/2026/company_#{company.id}/employee_#{second_employee.id}/payroll_item_#{second_payroll_item.id}_20260415.pdf"
+      second_valid_pdf = PayStubGenerator.new(second_payroll_item).generate
+      stored_keys = { new_key => "%PDF-stale-run-date", legacy_key => "%PDF-stale-legacy", second_unversioned_key => second_valid_pdf }
 
       allow(storage).to receive(:exists?) { |key| stored_keys.key?(key) }
       allow(storage).to receive(:download) { |key| stored_keys.fetch(key) }
@@ -162,12 +163,13 @@ RSpec.describe "Api::V1::Admin::PayStubs", type: :request do
       expect(text).to include("04/20/2026")
       expect(text).not_to include("04/15/2026")
 
-      # An unaffected item in the same run still reuses its archived run-date PDF.
+      # An unaffected item in the same run still reuses its valid pre-patch run-date archive without rewriting it.
+      expect(storage).not_to receive(:upload).with(second_unversioned_key, anything, anything)
       get "/api/v1/admin/pay_stubs/#{second_payroll_item.id}/download"
       expect(response).to have_http_status(:ok)
-      expect(response.body).to eq("%PDF-second-archive")
+      expect(response.body).to eq(second_valid_pdf)
 
-      # Generating after the override stores under the override-date key, which show and download then reuse.
+      # Generating after the override stores under the distinct override-date key, which show and download then reuse.
       post "/api/v1/admin/pay_stubs/#{payroll_item.id}/generate"
       expect(response).to have_http_status(:ok)
       expect(response.parsed_body.fetch("pay_stub")).to include("generated" => true, "storage_key" => override_key)
@@ -188,6 +190,63 @@ RSpec.describe "Api::V1::Admin::PayStubs", type: :request do
       updated_text = PDF::Reader.new(StringIO.new(response.body)).pages.map(&:text).join("\n")
       expect(updated_text).to include("04/25/2026")
       expect(updated_text).not_to include("04/20/2026")
+    end
+
+    it "rejects a pre-patch unversioned run-date archive printing an old override date after the override is cleared, while reusing valid archives" do
+      payroll_item.update!(check_date: Date.new(2026, 4, 20))
+      stale_override_pdf = PayStubGenerator.new(payroll_item).generate
+      valid_run_date_pdf = PayStubGenerator.new(second_payroll_item).generate
+      second_unversioned_key = "paystubs/2026/company_#{company.id}/employee_#{second_employee.id}/payroll_item_#{second_payroll_item.id}_20260415.pdf"
+
+      # Simulate a pre-patch archive saved under the run-date key while the April 20 override was active,
+      # in both production and staging-prefixed paths.
+      stored_keys = {
+        new_key => stale_override_pdf,
+        second_unversioned_key => valid_run_date_pdf
+      }
+      allow(storage).to receive(:exists?) { |key| stored_keys.key?(key) }
+      allow(storage).to receive(:download) { |key| stored_keys.fetch(key) }
+
+      # Clearing the override back to nil (and resetting to April 15) must not serve the April 20 PDF.
+      [ nil, Date.new(2026, 4, 15) ].each do |reset_date|
+        payroll_item.update!(check_date: reset_date)
+        get "/api/v1/admin/pay_stubs/#{payroll_item.id}/download"
+        expect(response).to have_http_status(:ok)
+        expect(response.headers["Content-Disposition"]).to include("paystub_Stub_2026-04-15.pdf")
+        text = PDF::Reader.new(StringIO.new(response.body)).pages.map(&:text).join("\n")
+        expect(text).to include("04/15/2026")
+        expect(text).not_to include("04/20/2026")
+      end
+
+      # Valid pre-patch archive matching the run date is still reused directly without rewriting.
+      expect(storage).not_to receive(:upload)
+      get "/api/v1/admin/pay_stubs/#{second_payroll_item.id}/download"
+      expect(response).to have_http_status(:ok)
+      expect(response.body).to eq(valid_run_date_pdf)
+
+      # Same protection for a staging-prefixed unversioned archive.
+      old_env = ENV["DEPLOYMENT_ENV"]
+      old_shared_storage = ENV["STAGING_SHARES_PRODUCTION_STORAGE"]
+      old_shared_clerk = ENV["STAGING_SHARES_PRODUCTION_CLERK"]
+      old_prefix = ENV["STAGING_STORAGE_WRITE_PREFIX"]
+      ENV["DEPLOYMENT_ENV"] = "staging"
+      ENV["STAGING_SHARES_PRODUCTION_STORAGE"] = "true"
+      ENV["STAGING_SHARES_PRODUCTION_CLERK"] = "true"
+      ENV["STAGING_STORAGE_WRITE_PREFIX"] = "staging/2026-04-20/"
+      staging_unversioned_key = StagingStoragePolicy.new_key(new_key)
+      stored_keys[staging_unversioned_key] = stale_override_pdf
+
+      payroll_item.update!(check_date: nil)
+      get "/api/v1/admin/pay_stubs/#{payroll_item.id}/download"
+      expect(response).to have_http_status(:ok)
+      staging_text = PDF::Reader.new(StringIO.new(response.body)).pages.map(&:text).join("\n")
+      expect(staging_text).to include("04/15/2026")
+      expect(staging_text).not_to include("04/20/2026")
+    ensure
+      old_env ? ENV["DEPLOYMENT_ENV"] = old_env : ENV.delete("DEPLOYMENT_ENV")
+      old_shared_storage ? ENV["STAGING_SHARES_PRODUCTION_STORAGE"] = old_shared_storage : ENV.delete("STAGING_SHARES_PRODUCTION_STORAGE")
+      old_shared_clerk ? ENV["STAGING_SHARES_PRODUCTION_CLERK"] = old_shared_clerk : ENV.delete("STAGING_SHARES_PRODUCTION_CLERK")
+      old_prefix ? ENV["STAGING_STORAGE_WRITE_PREFIX"] = old_prefix : ENV.delete("STAGING_STORAGE_WRITE_PREFIX")
     end
   end
 
