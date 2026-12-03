@@ -255,7 +255,8 @@ RSpec.describe "Api::V1::Admin::PayStubs", type: :request do
         pdf.text "Header"
         pdf.start_new_page
         pdf.text "Pay Period: #{period_text}"
-        pdf.text "Pay Date: 04/20/2026"
+        pdf.text "Pay Date: 04/15/2026"
+        pdf.text "Page two decoy archive"
       end.render
       dateless_pdf = Prawn::Document.new { |pdf| pdf.text "Unverified archive without pay date row" }.render
       conflicting_dates_pdf = Prawn::Document.new do |pdf|
@@ -276,7 +277,7 @@ RSpec.describe "Api::V1::Admin::PayStubs", type: :request do
         expect(response).to have_http_status(:ok)
         text = PDF::Reader.new(StringIO.new(response.body)).pages.map(&:text).join("\n")
         expect(text).to include("04/15/2026")
-        expect(text).not_to include("04/20/2026", "Unverified archive without pay date row")
+        expect(text).not_to include("04/20/2026", "Unverified archive without pay date row", "Page two decoy archive")
       end
 
       # A company literally named "EARNINGS" before "EARNINGS STATEMENT" must still allow valid archive reuse.
@@ -303,37 +304,114 @@ RSpec.describe "Api::V1::Admin::PayStubs", type: :request do
       old_shared_storage = ENV["STAGING_SHARES_PRODUCTION_STORAGE"]
       old_shared_clerk = ENV["STAGING_SHARES_PRODUCTION_CLERK"]
       old_prefix = ENV["STAGING_STORAGE_WRITE_PREFIX"]
-      ENV["DEPLOYMENT_ENV"] = "staging"
-      ENV["STAGING_SHARES_PRODUCTION_STORAGE"] = "true"
-      ENV["STAGING_SHARES_PRODUCTION_CLERK"] = "true"
-      ENV["STAGING_STORAGE_WRITE_PREFIX"] = "staging/2026-04-20/"
-      staging_unversioned_key = StagingStoragePolicy.new_key(new_key)
+      begin
+        ENV["DEPLOYMENT_ENV"] = "staging"
+        ENV["STAGING_SHARES_PRODUCTION_STORAGE"] = "true"
+        ENV["STAGING_SHARES_PRODUCTION_CLERK"] = "true"
+        ENV["STAGING_STORAGE_WRITE_PREFIX"] = "staging/2026-04-20/"
+        staging_unversioned_key = StagingStoragePolicy.new_key(new_key)
 
-      valid_prod_pdf = Prawn::Document.new do |pdf|
+        valid_prod_pdf = Prawn::Document.new do |pdf|
+          pdf.text "Pay Period: #{period_text}"
+          pdf.text "Pay Date: 04/15/2026"
+          pdf.text "Valid production fallback archive"
+        end.render
+        stored_keys[staging_unversioned_key] = stale_override_pdf
+        stored_keys[new_key] = valid_prod_pdf
+
+        get "/api/v1/admin/pay_stubs/#{payroll_item.id}/download"
+        expect(response).to have_http_status(:ok)
+        fallback_text = PDF::Reader.new(StringIO.new(response.body)).pages.map(&:text).join("\n")
+        expect(fallback_text).to include("Valid production fallback archive", "04/15/2026")
+        expect(fallback_text).not_to include("04/20/2026")
+
+        stored_keys.delete(new_key)
+        get "/api/v1/admin/pay_stubs/#{payroll_item.id}/download"
+        expect(response).to have_http_status(:ok)
+        staging_text = PDF::Reader.new(StringIO.new(response.body)).pages.map(&:text).join("\n")
+        expect(staging_text).to include("04/15/2026")
+        expect(staging_text).not_to include("04/20/2026")
+      ensure
+        old_env.nil? ? ENV.delete("DEPLOYMENT_ENV") : ENV["DEPLOYMENT_ENV"] = old_env
+        old_shared_storage.nil? ? ENV.delete("STAGING_SHARES_PRODUCTION_STORAGE") : ENV["STAGING_SHARES_PRODUCTION_STORAGE"] = old_shared_storage
+        old_shared_clerk.nil? ? ENV.delete("STAGING_SHARES_PRODUCTION_CLERK") : ENV["STAGING_SHARES_PRODUCTION_CLERK"] = old_shared_clerk
+        old_prefix.nil? ? ENV.delete("STAGING_STORAGE_WRITE_PREFIX") : ENV["STAGING_STORAGE_WRITE_PREFIX"] = old_prefix
+      end
+    end
+
+    it "continues to the next archive candidate when a storage download raises a transient error" do
+      # Unversioned lookup: transient read error on new_key falls through to legacy_key.
+      allow(storage).to receive(:exists?) { |key| [ new_key, legacy_key ].include?(key) }
+      allow(storage).to receive(:download).with(new_key).and_raise(R2StorageService::DownloadError, "transient R2 error")
+      allow(storage).to receive(:download).with(legacy_key).and_return(legacy_pdf)
+
+      get "/api/v1/admin/pay_stubs/#{payroll_item.id}"
+      expect(response).to have_http_status(:ok)
+      expect(response.parsed_body.fetch("pay_stub")).to include("generated" => true, "storage_key" => legacy_key)
+
+      get "/api/v1/admin/pay_stubs/#{payroll_item.id}/download"
+      expect(response).to have_http_status(:ok)
+      expect(response.body).to eq(legacy_pdf)
+
+      # Versioned lookup: transient read error on the staging-prefixed key falls through to the production versioned key.
+      old_env = ENV["DEPLOYMENT_ENV"]
+      old_shared_storage = ENV["STAGING_SHARES_PRODUCTION_STORAGE"]
+      old_shared_clerk = ENV["STAGING_SHARES_PRODUCTION_CLERK"]
+      old_prefix = ENV["STAGING_STORAGE_WRITE_PREFIX"]
+      begin
+        ENV["DEPLOYMENT_ENV"] = "staging"
+        ENV["STAGING_SHARES_PRODUCTION_STORAGE"] = "true"
+        ENV["STAGING_SHARES_PRODUCTION_CLERK"] = "true"
+        ENV["STAGING_STORAGE_WRITE_PREFIX"] = "staging/2026-04-20/"
+
+        prod_versioned_key = "paystubs/2026/company_#{company.id}/employee_#{employee.id}/payroll_item_#{payroll_item.id}_pay_date_20260415.pdf"
+        staging_versioned_key = StagingStoragePolicy.new_key(prod_versioned_key)
+        preserved_versioned_pdf = Prawn::Document.new do |pdf|
+          pdf.text "Preserved production versioned statement"
+        end.render
+
+        allow(storage).to receive(:exists?) { |key| [ staging_versioned_key, prod_versioned_key ].include?(key) }
+        allow(storage).to receive(:download).with(staging_versioned_key).and_raise(R2StorageService::DownloadError, "transient R2 error")
+        allow(storage).to receive(:download).with(prod_versioned_key).and_return(preserved_versioned_pdf)
+
+        get "/api/v1/admin/pay_stubs/#{payroll_item.id}/download"
+        expect(response).to have_http_status(:ok)
+        page_text = PDF::Reader.new(StringIO.new(response.body)).pages.first.text
+        expect(page_text).to include(StagingOutboundPolicy::LABEL, "Preserved production versioned statement")
+      ensure
+        old_env.nil? ? ENV.delete("DEPLOYMENT_ENV") : ENV["DEPLOYMENT_ENV"] = old_env
+        old_shared_storage.nil? ? ENV.delete("STAGING_SHARES_PRODUCTION_STORAGE") : ENV["STAGING_SHARES_PRODUCTION_STORAGE"] = old_shared_storage
+        old_shared_clerk.nil? ? ENV.delete("STAGING_SHARES_PRODUCTION_CLERK") : ENV["STAGING_SHARES_PRODUCTION_CLERK"] = old_shared_clerk
+        old_prefix.nil? ? ENV.delete("STAGING_STORAGE_WRITE_PREFIX") : ENV["STAGING_STORAGE_WRITE_PREFIX"] = old_prefix
+      end
+    end
+
+    it "ignores a matching Pay Date row on page two when validating an unversioned archive" do
+      period_text = "#{pay_period.start_date.strftime('%m/%d/%Y')} - #{pay_period.end_date.strftime('%m/%d/%Y')}"
+      versioned_run_date_key = "paystubs/2026/company_#{company.id}/employee_#{employee.id}/payroll_item_#{payroll_item.id}_pay_date_20260415.pdf"
+      page_two_only_pdf = Prawn::Document.new do |pdf|
+        pdf.text "EARNINGS STATEMENT"
+        pdf.start_new_page
         pdf.text "Pay Period: #{period_text}"
         pdf.text "Pay Date: 04/15/2026"
-        pdf.text "Valid production fallback archive"
+        pdf.text "Page two decoy archive"
       end.render
-      stored_keys[staging_unversioned_key] = stale_override_pdf
-      stored_keys[new_key] = valid_prod_pdf
+
+      allow(storage).to receive(:exists?) { |key| key == new_key }
+      allow(storage).to receive(:download).with(new_key).and_return(page_two_only_pdf)
+
+      get "/api/v1/admin/pay_stubs/#{payroll_item.id}"
+      expect(response).to have_http_status(:ok)
+      expect(response.parsed_body.fetch("pay_stub")).to include(
+        "generated" => false,
+        "storage_key" => versioned_run_date_key
+      )
 
       get "/api/v1/admin/pay_stubs/#{payroll_item.id}/download"
       expect(response).to have_http_status(:ok)
-      fallback_text = PDF::Reader.new(StringIO.new(response.body)).pages.map(&:text).join("\n")
-      expect(fallback_text).to include("Valid production fallback archive", "04/15/2026")
-      expect(fallback_text).not_to include("04/20/2026")
-
-      stored_keys.delete(new_key)
-      get "/api/v1/admin/pay_stubs/#{payroll_item.id}/download"
-      expect(response).to have_http_status(:ok)
-      staging_text = PDF::Reader.new(StringIO.new(response.body)).pages.map(&:text).join("\n")
-      expect(staging_text).to include("04/15/2026")
-      expect(staging_text).not_to include("04/20/2026")
-    ensure
-      old_env ? ENV["DEPLOYMENT_ENV"] = old_env : ENV.delete("DEPLOYMENT_ENV")
-      old_shared_storage ? ENV["STAGING_SHARES_PRODUCTION_STORAGE"] = old_shared_storage : ENV.delete("STAGING_SHARES_PRODUCTION_STORAGE")
-      old_shared_clerk ? ENV["STAGING_SHARES_PRODUCTION_CLERK"] = old_shared_clerk : ENV.delete("STAGING_SHARES_PRODUCTION_CLERK")
-      old_prefix ? ENV["STAGING_STORAGE_WRITE_PREFIX"] = old_prefix : ENV.delete("STAGING_STORAGE_WRITE_PREFIX")
+      text = PDF::Reader.new(StringIO.new(response.body)).pages.map(&:text).join("\n")
+      expect(text).to include("04/15/2026")
+      expect(text).not_to include("Page two decoy archive")
     end
   end
 
@@ -650,12 +728,15 @@ RSpec.describe "Api::V1::Admin::PayStubs", type: :request do
     end.render
     allow(storage).to receive(:download).with(legacy_key).and_return(original)
     old = ENV["DEPLOYMENT_ENV"]
-    ENV["DEPLOYMENT_ENV"] = "staging"
-    get "/api/v1/admin/pay_stubs/#{payroll_item.id}/download"
-    expect(response).to have_http_status(:ok)
-    expect(response.headers["Content-Disposition"]).to include("STAGING_")
-    expect(PDF::Reader.new(StringIO.new(response.body)).pages.first.text).to include(StagingOutboundPolicy::LABEL)
-  ensure
-    old ? ENV["DEPLOYMENT_ENV"] = old : ENV.delete("DEPLOYMENT_ENV")
+    begin
+      ENV["DEPLOYMENT_ENV"] = "staging"
+      get "/api/v1/admin/pay_stubs/#{payroll_item.id}/download"
+      expect(response).to have_http_status(:ok)
+      expect(response.headers["Content-Disposition"]).to include("STAGING_")
+      page_text = PDF::Reader.new(StringIO.new(response.body)).pages.first.text
+      expect(page_text).to include(StagingOutboundPolicy::LABEL, "Synthetic preserved statement")
+    ensure
+      old.nil? ? ENV.delete("DEPLOYMENT_ENV") : ENV["DEPLOYMENT_ENV"] = old
+    end
   end
 end

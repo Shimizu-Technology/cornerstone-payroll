@@ -363,6 +363,8 @@ module Api
 
             bytes = include_bytes ? storage.download(key) : nil
             return [ key, bytes ] if !include_bytes || bytes.present?
+          rescue StandardError
+            next
           end
 
           unversioned_storage_keys(item).each do |key|
@@ -370,6 +372,8 @@ module Api
 
             bytes = storage.download(key)
             return [ key, bytes ] if archived_pdf_matches_effective_date?(bytes, item)
+          rescue StandardError
+            next
           end
 
           [ nil, nil ]
@@ -394,7 +398,7 @@ module Api
 
           period_label = "#{item.pay_period.start_date.strftime('%m/%d/%Y')} - #{item.pay_period.end_date.strftime('%m/%d/%Y')}"
           reader = PDF::Reader.new(StringIO.new(pdf_data))
-          lines = reader.pages.flat_map { |page| page.text.to_s.lines }.map(&:rstrip).reject(&:empty?)
+          lines = reader.page(1).text.to_s.lines.map(&:rstrip).reject(&:empty?)
           header_start = lines.index { |line| line.strip == "EARNINGS STATEMENT" }
           body_lines = lines[(header_start ? header_start + 1 : 0)..]
           header_end = body_lines.index("EARNINGS") || body_lines.length
