@@ -82,7 +82,6 @@ class OperatingProfileCatalog
     "employee_portal.features.documents" => 5,
     "employee_portal.features.pto" => 5,
     "employee_portal.features.bank_requests" => 4,
-    "employee_portal.features.w4_requests" => 5,
     "subdomain_enabled" => 4,
     "time_module_enabled" => 6
   }.freeze
@@ -91,7 +90,7 @@ class OperatingProfileCatalog
   # readiness checks; see EmployeeAppSwitch::KEYS.
   EMPLOYEE_APP_SWITCH_IDS = %w[
     employee_portal_enabled subdomain_enabled employee_portal.features.stubs employee_portal.features.tax_forms
-    employee_portal.features.profile_requests employee_portal.features.delivery_consent
+    employee_portal.features.profile_requests employee_portal.features.delivery_consent employee_portal.features.w4_requests
   ].freeze
 
   OFFERING_PRESETS = {
@@ -446,8 +445,8 @@ class OperatingProfileCatalog
       default: false,
       allowed: [ true, false ].freeze,
       capability: :manage_client_administration,
-      what: "Allows employees to submit electronic W-4 withholding elections with jurat and e-signature (Milestone 5).",
-      example: "false during Milestone 3; true once electronic W-4 signing ships.",
+      what: "Allows employees to submit electronic W-4 withholding elections with jurat and e-signature.",
+      example: "false until the W-4 go-live checks pass and an admin turns it on.",
       effect: "Gates employee electronic W-4 submission endpoints.",
       requires: [ "employee_portal_enabled" ].freeze
     ),

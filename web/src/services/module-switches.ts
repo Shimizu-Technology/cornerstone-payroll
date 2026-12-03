@@ -38,8 +38,16 @@ export interface CompanyModule {
   history: ModuleChange[];
 }
 
+export interface W4ReadinessCheck {
+  key: string;
+  name: string;
+  status: 'passed' | 'failed';
+  detail: string;
+}
+
 export interface ModuleSwitchStatus {
   practice_copy: boolean;
+  w4_readiness?: { self_service: W4ReadinessCheck[]; assisted_in_person: W4ReadinessCheck[] } | null;
   guam_today: string;
   modules: CompanyModule[];
 }

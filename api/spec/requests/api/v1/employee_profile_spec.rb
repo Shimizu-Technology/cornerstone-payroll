@@ -1,8 +1,10 @@
 # frozen_string_literal: true
 
 require "rails_helper"
+require "support/log_capture"
 
 RSpec.describe "Employee profile", :portal_notifications, type: :request do
+  include LogCapture
   include EmployeeLinkHelpers
   include W4ReviewSpecHelpers
   include ActiveSupport::Testing::TimeHelpers
@@ -42,6 +44,35 @@ RSpec.describe "Employee profile", :portal_notifications, type: :request do
     )
     expect(response.parsed_body).not_to have_key("ssn_last4")
     expect(response.body).not_to include("999-00-0001")
+  end
+
+  it "screens both new address requests and replacements without logging their rejected values" do
+    path = "#{base}/address_requests"
+    synthetic_ssn = "000-00-0772"
+    synthetic_tin = "000000773"
+    log = capture_rails_log do
+      post path, params: { address: address.merge(address_line2: synthetic_ssn) }, headers: employee_headers, as: :json
+    end
+    expect(response).to have_http_status(:unprocessable_entity)
+    expect(response.parsed_body.dig("details", "address_line2")).to include(/taxpayer ID/)
+    expect(log).not_to include(synthetic_ssn)
+
+    post path, params: { address: address.merge(zip: "96910-1234") }, headers: employee_headers, as: :json
+    expect(response).to have_http_status(:created)
+    request_id = response.parsed_body.dig("address_request", "id")
+
+    log = capture_rails_log do
+      patch "#{path}/#{request_id}", params: { address: address.merge(zip: synthetic_tin) }, headers: employee_headers, as: :json
+    end
+    expect(response).to have_http_status(:unprocessable_entity)
+    expect(response.parsed_body.dig("details", "zip")).to include(/taxpayer ID/)
+    expect(log).not_to include(synthetic_tin)
+
+    get "#{base}/profile", headers: employee_headers
+    expect(response.parsed_body.fetch("address_request")).to include("id" => request_id, "status" => "pending")
+    patch "#{path}/#{request_id}", params: { address: address.merge(address_line2: "Unit 7") }, headers: employee_headers, as: :json
+    expect(response).to have_http_status(:ok)
+    expect(response.parsed_body.dig("address_request", "requested", "address_line2")).to eq("Unit 7")
   end
 
   it "accepts an employee address request even while a paper W-4 is pending" do

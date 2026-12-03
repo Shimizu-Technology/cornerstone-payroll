@@ -23,6 +23,23 @@ namespace :demo do
 end
 
 namespace :demo_company do
+  print_w4_go_live_gates = lambda do |result|
+    if result.employee_w4_requests_status
+      status = result.employee_w4_requests_status[:status]
+      detail = result.employee_w4_requests_status[:reason]
+      puts "      employee_portal.features.w4_requests=#{status} (#{detail})"
+    end
+    puts "      W-4 go-live gates (W4GoLiveGates.for):"
+    result.w4_go_live_gates.each do |mode, checks|
+      puts "        [#{mode}]"
+      checks.each do |check|
+        badge = check[:status] == "passed" ? "PASS" : "FAIL"
+        code_suffix = check[:status] == "passed" ? "" : " [#{check[:code]}]"
+        puts format("          %-4s  %-22s %s%s — %s", badge, check[:key], check[:name], code_suffix, check[:detail])
+      end
+    end
+  end
+
   # Not RlsTask.system: EnableFeatures manages its own company RLS scope so it
   # runs cleanly under RLS_CONTEXT_GUARD_MODE=raise without nested scopes.
   desc "Enable all demo-eligible module switches and seed synthetic feature data for one demo company (company_id, actor_id or COMPANY_ID/ACTOR_ID, optional REASON). Safe to rerun."
@@ -38,11 +55,12 @@ namespace :demo_company do
     result = DemoCompany::EnableFeatures.new(company: company, actor: actor, reason: reason).call
     puts "OK    demo_company:enable_features company_id=#{result.company.id} name=#{result.company.name.inspect} " \
          "enabled=#{result.switches_enabled.size} already_on=#{result.switches_already_on.size} " \
-         "reserved_off=#{result.switches_left_off.size} w4_ceremonies_created=#{result.w4_ceremonies_created.size}"
+         "left_off=#{result.switches_left_off.size} w4_ceremonies_created=#{result.w4_ceremonies_created.size}"
     puts "      enabled_switches=#{result.switches_enabled.join(',')}" if result.switches_enabled.any?
     puts "      already_on_switches=#{result.switches_already_on.join(',')}" if result.switches_already_on.any?
-    puts "      reserved_off_switches=#{result.switches_left_off.keys.join(',')}"
+    puts "      left_off_switches=#{result.switches_left_off.keys.join(',')}"
     puts "      w9_ceremony=#{result.w9_ceremony_skipped_reason}"
+    print_w4_go_live_gates.call(result)
     result.notes.each { |note| puts "      note=#{note}" }
   rescue DemoCompany::EnableFeatures::Refused, ModuleSwitch::Forbidden, ModuleSwitch::Invalid,
          ActiveRecord::RecordNotFound, ActiveRecord::RecordInvalid, ArgumentError, KeyError => e
@@ -67,7 +85,8 @@ namespace :demo_company do
     results.each do |result|
       puts "OK    demo_company:enable_all_harbor_finch company_id=#{result.company.id} name=#{result.company.name.inspect} " \
            "enabled=#{result.switches_enabled.size} already_on=#{result.switches_already_on.size} " \
-           "reserved_off=#{result.switches_left_off.size} w4_ceremonies_created=#{result.w4_ceremonies_created.size}"
+           "left_off=#{result.switches_left_off.size} w4_ceremonies_created=#{result.w4_ceremonies_created.size}"
+      print_w4_go_live_gates.call(result)
       result.notes.each { |note| puts "      note=#{note}" }
     end
   rescue DemoCompany::EnableFeatures::Refused, ModuleSwitch::Forbidden, ModuleSwitch::Invalid,

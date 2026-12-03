@@ -28,7 +28,9 @@ module EmployeeAppSwitch
 
   MASTER = "employee_portal_enabled"
   SUBDOMAIN = "subdomain_enabled"
-  FEATURES = %w[stubs tax_forms profile_requests delivery_consent].map { |key| "employee_portal.features.#{key}" }.freeze
+  TAX_FORMS = "employee_portal.features.tax_forms"
+  W4_REQUESTS = "employee_portal.features.w4_requests"
+  FEATURES = %w[stubs tax_forms profile_requests delivery_consent w4_requests].map { |key| "employee_portal.features.#{key}" }.freeze
   # The same list the catalog marks as managed here, in screen order.
   KEYS = OperatingProfileCatalog::EMPLOYEE_APP_SWITCH_IDS
 
@@ -48,7 +50,7 @@ module EmployeeAppSwitch
       description: "Employees can view and download their pay stubs.",
       counsel: []
     },
-    "employee_portal.features.tax_forms" => {
+    TAX_FORMS => {
       label: "Tax forms",
       description: "Employees can view and download their posted W-2GU copies.",
       counsel: []
@@ -62,6 +64,11 @@ module EmployeeAppSwitch
       label: "Electronic delivery consent",
       description: "Employees can give or withdraw consent to get pay statements and W-2GU electronically.",
       counsel: %i[consent]
+    },
+    W4_REQUESTS => {
+      label: "Self-service Form W-4",
+      description: "Employees can complete and sign a new Form W-4 in the employee app.",
+      counsel: []
     }
   }.freeze
 
@@ -134,6 +141,9 @@ module EmployeeAppSwitch
       case key
       when MASTER then features.employee_portal_enabled?
       when SUBDOMAIN then features.subdomain_enabled?
+      when W4_REQUESTS
+        features.employee_portal_feature?(:w4_requests) && features.employee_portal_feature?(:tax_forms) &&
+          W4GoLiveGates.for(company).ready?(W4GoLiveGates::SELF_SERVICE)
       else features.employee_portal_feature?(key.delete_prefix("employee_portal.features."))
       end
     end

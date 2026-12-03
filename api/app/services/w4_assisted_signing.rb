@@ -28,19 +28,13 @@ class W4AssistedSigning
   class CopyUnavailable < StandardError; end
 
   class << self
-    def enabled_for?(company)
-      ModuleSwitch.w4_assisted_signing_allowed?(company) &&
-        ModuleSwitch.on?(company, W4PaperEntryService::KEY) &&
-        ModuleSwitch.on?(company, SWITCH_KEY)
+    def facilitator_second_factor_required?(company)
+      MfaPolicy.enabled? || !company.demo?
     end
 
     def require_assisted_enabled!(company)
-      unless ModuleSwitch.w4_assisted_signing_allowed?(company)
-        raise ModuleSwitch::Off, ModuleSwitch::W4_ASSISTED_REAL_COMPANY_BLOCKER
-      end
-      return if enabled_for?(company)
-
-      raise ModuleSwitch::Off, "Assisted in-person W-4 signing is not enabled for this company"
+      require_assisted_switches!(company)
+      W4GoLiveGates.for(company).require_ready!(W4GoLiveGates::ASSISTED)
     end
 
     def client_w4_pdf_access_enabled?(company)
@@ -117,11 +111,6 @@ class W4AssistedSigning
         reasons << "Another active Cornerstone reviewer with client configuration access is required before staff can start assisted W-4 signing. Collect a paper Form W-4 or have a client manager facilitate instead."
       end
 
-      ceremony_available = usable_ceremony(company).present? || company.demo?
-      unless ceremony_available
-        reasons << "Assisted W-4 signing wording is not approved for this company yet. Collect a paper Form W-4 instead."
-      end
-
       offered_years = W4FormEdition.offered_on.map(&:year)
       reasons << "No Form W-4 edition is currently available." if offered_years.empty?
 
@@ -130,7 +119,7 @@ class W4AssistedSigning
         reasons: reasons,
         ssn_on_file: ssn_on_file,
         second_reviewer_available: second_reviewer_available,
-        ceremony_available: ceremony_available,
+        ceremony_available: true,
         has_open_session: EmployeeW4AssistedSession.open_sessions.where(company_id: company.id, employee_id: employee.id).exists?,
         offered_years: offered_years,
         id_types: EmployeeW4AssistedSession::ID_TYPES.map { |value, label| { value: value, label: label } },
@@ -170,7 +159,7 @@ class W4AssistedSigning
 
           now = Time.current
           sid = facilitator_session_id!(claims)
-          auth_level, step_up_at = facilitator_step_up!(claims, now: now)
+          auth_level, step_up_at = facilitator_step_up!(claims, company: locked_company, now: now)
 
           replaced_ids = []
           EmployeeW4AssistedSession.open_sessions
@@ -826,11 +815,7 @@ class W4AssistedSigning
     end
 
     def ensure_ceremony!(company, create_demo_draft: false)
-      ceremony = W4CeremonyVersion.resolve_for(
-        company: company,
-        kind: "assisted_in_person",
-        create_demo_draft: create_demo_draft
-      )
+      ceremony = W4GoLiveGates.for(company).ceremony_for(W4GoLiveGates::ASSISTED, create_demo_draft: create_demo_draft)
       return ceremony if ceremony
 
       raise Error.new(
@@ -840,23 +825,18 @@ class W4AssistedSigning
       )
     end
 
-    def usable_ceremony(company)
-      W4CeremonyVersion.resolve_for(company: company, kind: "assisted_in_person", create_demo_draft: false)
-    end
-
     private
 
-    def with_assisted_module_open!(locked_company)
-      unless ModuleSwitch.w4_assisted_signing_allowed?(locked_company)
-        raise ModuleSwitch::Off, ModuleSwitch::W4_ASSISTED_REAL_COMPANY_BLOCKER
-      end
+    def require_assisted_switches!(company)
+      return if ModuleSwitch.on?(company, W4PaperEntryService::KEY) && ModuleSwitch.on?(company, SWITCH_KEY)
 
-      ModuleSwitch.with_open_family!(locked_company, parent_key: W4PaperEntryService::KEY,
+      raise ModuleSwitch::Off, "Assisted in-person W-4 signing is not enabled for this company"
+    end
+
+    def with_assisted_module_open!(company)
+      ModuleSwitch.with_open_family!(company, parent_key: W4PaperEntryService::KEY,
         required_keys: [ W4PaperEntryService::KEY, SWITCH_KEY ]) do |activations|
-        unless ModuleSwitch.w4_assisted_signing_allowed?(locked_company)
-          raise ModuleSwitch::Off, ModuleSwitch::W4_ASSISTED_REAL_COMPANY_BLOCKER
-        end
-
+        W4GoLiveGates.for(company).require_ready!(W4GoLiveGates::ASSISTED)
         yield activations
       end
     end
@@ -923,10 +903,6 @@ class W4AssistedSigning
       raise Error.new("w4_edition_unavailable", "This W-4 edition is unavailable. Choose an available form year.")
     end
 
-    def valid_ceremony_text?(text)
-      W4CeremonyVersion.valid_text?(text)
-    end
-
     def facilitator_session_id!(claims)
       sid = claims.is_a?(Hash) ? claims["sid"] : nil
       return sid if sid.is_a?(String) && ClerkInvitationService::SESSION_PATTERN.match?(sid)
@@ -934,11 +910,11 @@ class W4AssistedSigning
       raise Error.new("w4_session_unavailable", "Sign in again before starting assisted W-4 signing.", status: :forbidden)
     end
 
-    def facilitator_step_up!(claims, now:)
+    def facilitator_step_up!(claims, company:, now:)
       if MfaPolicy.recently_verified_second_factor?(claims, now: now)
         age = MfaPolicy.factor_age_minutes(claims, 1, now: now) || 0
         [ "second_factor", now - (age + 1).minutes ]
-      elsif MfaPolicy.recently_step_up_verified?(claims, now: now)
+      elsif !facilitator_second_factor_required?(company) && MfaPolicy.recently_step_up_verified?(claims, now: now)
         age = MfaPolicy.factor_age_minutes(claims, 0, now: now) || 0
         [ "first_factor", now - (age + 1).minutes ]
       else

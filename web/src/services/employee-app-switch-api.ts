@@ -42,6 +42,7 @@ export interface EmployeeAppSwitchState {
     checked_at: string;
     checks: ReadinessCheck[];
     counsel_checks: Record<'terms' | 'consent', ReadinessCheck>;
+    w4_checks?: ReadinessCheck[];
     switch_checks: Record<string, string[]>;
     observed: {
       reported: boolean;

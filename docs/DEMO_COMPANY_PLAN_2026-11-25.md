@@ -225,13 +225,33 @@ Switches activate in parent-before-child order through the audited demo-only pat
 6. `hr.credentials` — Credentials (pre-seeded with active `DPHSS Ordinary Health Certificate` and `Food Safety Manager Certificate` types)
 7. `hr.w4_summary` — Paper W-4 summary
 8. `hr.w4_digital` — Digital W-4
-9. `hr.w4_assisted_signing` — Assisted in-person W-4 signing (demo companies only; real companies stay server-blocked)
+9. `hr.w4_assisted_signing` — Assisted in-person W-4 signing (**only** when all `W4GoLiveGates::ASSISTED` checks pass, including `ASSISTED_W4_PROXY_SIGNING_SECRET`; otherwise left off with the `w4_assisted_proxy_unavailable` blocker rather than bypassed)
 10. `hr.w9_digital` — Digital W-9
 11. `hr.signed_form_uploads` — Signed paper form uploads
 12. `payroll.remittance_estimates` — Remittance estimates (verified against the company's confirmed biweekly pay schedule)
 13. `payroll.remittance_recording` — Remittance recording
 
-**Ceremony text:** Uses the shared `W4CeremonyVersion.ensure_demo_draft!` / `W4CeremonyVersion.resolve_for` resolver to create company-scoped `w4_ceremony_versions` rows (`self_service` and `assisted_in_person`) in `status = "draft"` under edition- and revision-scoped immutable keys (`self-service-<year>-demo-draft-v1`, `assisted-in-person-<year>-demo-draft-v1`) using the currently offered `W4FormEdition` jurat followed by `"DEMO — draft wording, not counsel-approved."` and the draft signing notice. Because `w4_ceremony_approval_check` requires `approved_at IS NULL` and `approval_reference IS NULL` when `status = "draft"`, those columns stay `NULL` rather than falsifying counsel approval. Real companies can never read or use these rows (company-scoped RLS plus `company.demo?` check). When a new form year rolls over or a preexisting built-in draft already exists on a demo company, the resolver selects or creates the current edition's demo-labeled draft without mutating older immutable rows.
+**Employee app self-service W-4 (`employee_portal.features.w4_requests`):** Turned on for a demo company via `EmployeeAppSwitch::Update.turn_on_w4_requests_for_demo!` **only** when `employee_portal_enabled` and `employee_portal.features.tax_forms` are already enabled in Employee app switch and every `EmployeeAppSwitch::Readiness` + `W4GoLiveGates::SELF_SERVICE` gate passes (including `REQUIRE_MFA=true`). While `REQUIRE_MFA` is off or the employee app prerequisites are not on, `employee_portal.features.w4_requests` stays off and the task prints the exact failing gate.
+
+**Ceremony text:** Uses the single shared `W4CeremonyVersion` implementation (`W4CeremonyVersion.ensure_demo_draft!`, `W4CeremonyVersion.resolve_for`, and read-only `W4CeremonyVersion.readiness_for`, backing `W4GoLiveGates` and both signing services) to create company-scoped `w4_ceremony_versions` rows (`self_service` and `assisted_in_person`) in `status = "draft"` under edition- and revision-scoped immutable keys (`self-service-<year>-demo-draft-v1`, `assisted-in-person-<year>-demo-draft-v1`) using the currently offered `W4FormEdition` jurat followed by `"DEMO — draft wording, not counsel-approved."` and the draft signing notice. Reads never create ceremony rows or change settings. Because `w4_ceremony_approval_check` requires `approved_at IS NULL` and `approval_reference IS NULL` when `status = "draft"`, those columns stay `NULL` rather than falsifying counsel approval. Real companies can never read or use these rows (company-scoped RLS plus `company.demo?` check). When a new form year rolls over or a preexisting built-in draft already exists on a demo company, the resolver selects or creates the current edition's demo-labeled draft without mutating older immutable rows.
+
+### W-4 go-live gate table after `demo_company:enable_features`
+
+At the end of `demo_company:enable_features` (and `demo_company:enable_all_harbor_finch`), the task evaluates `W4GoLiveGates.for(company)` and prints every check for both modes. In an environment where `REQUIRE_MFA` is off (Clerk Free) and `ASSISTED_W4_PROXY_SIGNING_SECRET` is unset, Harbor Finch passes every gate it honestly can and leaves the two environment gates failing:
+
+| Mode | Gate key | Status (default / Clerk Free, no proxy secret) | Refusal code (when failed) | Notes |
+|---|---|---|---|---|
+| `self_service` | `w4_digital` | **PASS** | `module_switched_off` | `hr.w4_digital` enabled by task. |
+| `self_service` | `drt_answer` | **PASS** | `w4_drt_answer_missing` | Demo approval for synthetic workers (`W4_DRT_ANSWER_REFERENCE` still required for real companies). |
+| `self_service` | `counsel_text` | **PASS** | `w4_ceremony_unavailable` | Demo draft `self-service-2026-demo-draft-v1` created by task (`DEMO — draft wording, not counsel-approved`). |
+| `self_service` | `w4_mfa` | **FAIL** | `w4_mfa_not_enforced` | Intentionally left failing until Clerk Pro + `REQUIRE_MFA=true` are enabled on both APIs; not bypassed. |
+| `assisted_in_person` | `w4_digital` | **PASS** | `module_switched_off` | `hr.w4_digital` enabled by task. |
+| `assisted_in_person` | `drt_answer` | **PASS** | `w4_drt_answer_missing` | Demo approval for synthetic workers (`W4_DRT_ANSWER_REFERENCE` still required for real companies). |
+| `assisted_in_person` | `counsel_assisted_text` | **PASS** | `w4_ceremony_unavailable` | Demo draft `assisted-in-person-2026-demo-draft-v1` created by task (`DEMO — draft wording, not counsel-approved`). |
+| `assisted_in_person` | `lock_in_guard` | **PASS** | `w4_lock_in_guard_unavailable` | Deployed W4-5 pre-sign withholding lock-in guard verified. |
+| `assisted_in_person` | `assisted_proxy` | **FAIL** | `w4_assisted_proxy_unavailable` | Intentionally left failing until `ASSISTED_W4_PROXY_SIGNING_SECRET` is configured on Payroll API and staff site; `hr.w4_assisted_signing` stays off until it passes. |
+
+Once `ASSISTED_W4_PROXY_SIGNING_SECRET` is configured, rerunning `demo_company:enable_features` turns on `hr.w4_assisted_signing` with all 5 `assisted_in_person` gates passing. Once `REQUIRE_MFA=true` is enabled (and `employee_portal_enabled` + `employee_portal.features.tax_forms` + all `EmployeeAppSwitch::Readiness` checks pass), rerunning turns on `employee_portal.features.w4_requests` with all 4 `self_service` gates passing.
 
 **Conflict preservation:** Before making writes, the service inspects existing pay schedules, fixture-named credential types, and fixture-named policies. Existing manual or unconfirmed pay schedules, archived credential types, archived policies, already-completed pending W-4 reviews, and periods with existing remittance checks or reservations are preserved and reported in `notes` (with company and record IDs) instead of aborting the run or overwriting UI edits.
 
@@ -257,10 +277,11 @@ Switches activate in parent-before-child order through the audited demo-only pat
 | `payroll.remittance_tax_dates` | Off | Reserved for upcoming tax deposit due-date slice (R4) pending Guam DRT holiday confirmation. |
 | `payroll.remittance_client_view` | Off | Reserved for future client-facing remittance view (requires a full pay period on `payroll.remittance_recording` first). |
 | `payroll.remittance_queue` | Off | Reserved for upcoming cross-client remittance queue. |
+| `hr.w4_assisted_signing` (when proxy secret unset) | Off until gate passes | Requires `ASSISTED_W4_PROXY_SIGNING_SECRET` on Payroll API and staff site (`W4GoLiveGates::ASSISTED` `assisted_proxy` / `w4_assisted_proxy_unavailable`); never bypassed. |
+| `employee_portal.features.w4_requests` (when MFA or portal prereqs unmet) | Off until gates pass | Requires `employee_portal_enabled`, `employee_portal.features.tax_forms`, all `EmployeeAppSwitch::Readiness` checks, and `W4GoLiveGates::SELF_SERVICE` (including `REQUIRE_MFA=true`); never bypassed. |
 | Global `w9_ceremony_versions` | Not created | `w9_ceremony_versions` is a global table with no `company_id`, so a demo-labeled row cannot be isolated from real companies. Demo companies use `W9CeremonyVersion.ensure_draft!` (`2024-03-draft-1`, `status = "draft"`) on demand; `usable_for_company?` blocks draft use for all real companies. |
-| Admin second-factor gate (`ModuleSwitch.turn_on!`) | In place | Unchanged for all real companies and all HTTP requests (`CompanyModuleSwitchesController` never calls `turn_on_for_demo!`). |
-| Employee self-service W-4 MFA gate (`W4EmployeeSigning`) | In place | Self-service e-signing requires `REQUIRE_MFA=true` and a fresh second factor within 10 minutes (`w4_mfa_not_enforced` while Clerk Free / `REQUIRE_MFA` is off). |
-| `employee_portal.features.w4_requests` lock | In place | Stays locked in `OperatingProfileCatalog::LOCKED_TOGGLE_MILESTONES` for real companies. |
+| Admin second-factor gate (`ModuleSwitch.turn_on!`, `EmployeeAppSwitch::Update#call`) | In place | Unchanged for all real companies and all HTTP requests (`CompanyModuleSwitchesController` and `EmployeeAppSwitchesController` never call demo-only helpers). |
+| `W4GoLiveGates` & real-company facilitator second factor | In place | `W4GoLiveGates` stays the single authority for self-service and assisted W-4 readiness; real companies require `W4_DRT_ANSWER_REFERENCE`, counsel-approved ceremony rows, and a facilitator second factor in every deployment. |
 | `DemoOutbound` / `DEMO_EMAIL_ALLOWLIST` | In place | Outbound emails and invites for demo companies only deliver to exact allow-listed addresses. |
 | Legacy demo liability trigger (Harbor Finch Market) | In place | While Harbor Finch Market remains `payroll_environment = "migration_rehearsal"` (`legacy_demo?`), `prevent_demo_company_external_records` blocks liability postings and remittance settlements. Convert Market via `demo:convert_to_flag` and commit a period if remittance recording demos are needed there. |
 

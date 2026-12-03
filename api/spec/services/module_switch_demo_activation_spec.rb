@@ -110,6 +110,48 @@ RSpec.describe "ModuleSwitch demo activation", type: :request do
         "second_factor_waived_for_demo" => true
       )
     end
+
+    it "enforces W4GoLiveGates on hr.w4_assisted_signing (blocks without proxy secret, records server-computed checks with proxy secret)" do
+      ModuleSwitch.turn_on_for_demo!(demo_company, "hr.w4_summary", actor: admin, expected_id: nil)
+      ModuleSwitch.turn_on_for_demo!(demo_company, "hr.w4_digital", actor: admin, expected_id: nil,
+        checks: { "staff_script" => "Demo walkthrough" })
+
+      allow(ENV).to receive(:[]).and_call_original
+      allow(ENV).to receive(:[]).with(AssistedW4ProxyIp::SECRET_ENV).and_return(nil)
+
+      expect do
+        ModuleSwitch.turn_on_for_demo!(demo_company, W4AssistedSigning::SWITCH_KEY, actor: admin, expected_id: nil, checks: {})
+      end.to raise_error(ModuleSwitch::NotReady) { |err| expect(err.failures.map(&:key)).to eq([ "assisted_proxy" ]) }
+      expect(ModuleSwitch.on?(demo_company, W4AssistedSigning::SWITCH_KEY)).to be(false)
+
+      allow(ENV).to receive(:[]).with(AssistedW4ProxyIp::SECRET_ENV).and_return("test-proxy-secret")
+      expect do
+        ModuleSwitch.turn_on_for_demo!(demo_company, W4AssistedSigning::SWITCH_KEY, actor: admin, expected_id: nil,
+          checks: { "manual" => "disallowed" })
+      end.to raise_error(ModuleSwitch::Invalid, /computed by the server/)
+
+      activation = ModuleSwitch.turn_on_for_demo!(demo_company, W4AssistedSigning::SWITCH_KEY, actor: admin, expected_id: nil, checks: {})
+      expect(activation).to be_open
+      expect(activation.checks.pluck("key")).to eq(%w[w4_digital drt_answer counsel_assisted_text lock_in_guard assisted_proxy])
+    end
+  end
+
+  describe "EmployeeAppSwitch::Update.turn_on_w4_requests_for_demo!" do
+    it "refuses live companies, stale in-memory demo objects, and practice copies" do
+      expect do
+        EmployeeAppSwitch::Update.turn_on_w4_requests_for_demo!(company: live_company, actor: admin, reason: "Demo setup")
+      end.to raise_error(EmployeeAppSwitch::Forbidden, /only for demo companies/)
+
+      stale_live = Company.find(live_company.id)
+      stale_live.demo = true
+      expect do
+        EmployeeAppSwitch::Update.turn_on_w4_requests_for_demo!(company: stale_live, actor: admin, reason: "Demo setup")
+      end.to raise_error(EmployeeAppSwitch::Forbidden, /only for demo companies/)
+
+      expect do
+        EmployeeAppSwitch::Update.turn_on_w4_requests_for_demo!(company: practice_copy, actor: admin, reason: "Demo setup")
+      end.to raise_error(EmployeeAppSwitch::Forbidden, /only for demo companies/)
+    end
   end
 
   describe "ModuleSwitch.turn_on! and HTTP controller second-factor gate" do

@@ -43,8 +43,6 @@ module ModuleSwitch
   ]).to_h.freeze
 
   CREDENTIALS_BLOCKER = "Add at least one active credential type before turning on Credentials."
-  W4_ASSISTED_REAL_COMPANY_BLOCKER =
-    "Assisted in-person W-4 signing is available only in the demo company until counsel-approved wording (tracker item 12b) is live."
   DEMO_SETUP_REASON = "Demo company setup"
   DEMO_ONLY_ACTIVATION_ERROR = "Demo activation is allowed only for demo companies"
 
@@ -62,11 +60,6 @@ module ModuleSwitch
     "hr.checklists.client_view" => { "staff_script" => "Staff checklist walkthrough passed for this client" },
     "hr.new_hire_report" => { "submitter" => "Who submits new-hire reports for this employer?" },
     "hr.w4_digital" => { "staff_script" => "Staff paper W-4 and exempt walkthrough passed for this client" },
-    "hr.w4_assisted_signing" => {
-      "counsel_assisted_text" => "Counsel-approved assisted in-person W-4 signing ceremony, ID-check attestation and SSN reproduction process (tracker item 12b)",
-      "drt_answer" => "DRT's answer on the federal W-4, the exempt date and agency letters is recorded",
-      "lock_in_guard" => "W4-5 pre-sign lock-in decrease guard is deployed and verified"
-    },
     "hr.w9_digital" => { "w9_walkthrough" => "Digital W-9 invite, paper upload, and review walkthrough passed for this client" },
     "hr.signed_form_uploads" => {
       "upload_walkthrough" => "Signed paper form upload, download, private-bucket and role-restriction walkthrough passed for this client",
@@ -93,16 +86,18 @@ module ModuleSwitch
   class Invalid < StandardError; end
   class StepUpRequired < StandardError; end
 
-  class << self
-    def w4_assisted_signing_allowed?(company)
-      company.present? && !company.practice_copy? && company.demo?
+  class NotReady < Invalid
+    attr_reader :failures
+
+    def initialize(failures)
+      @failures = failures
+      super(failures.map(&:detail).join(" "))
     end
+  end
 
-    def key_allowed_for_company?(company, key)
-      return false if company.blank? || company.practice_copy?
-      return w4_assisted_signing_allowed?(company) if key == "hr.w4_assisted_signing"
-
-      true
+  class << self
+    def key_allowed_for_company?(company, _key)
+      company.present? && !company.practice_copy?
     end
 
     def on?(company, key)
@@ -178,10 +173,11 @@ module ModuleSwitch
     # SECOND_FACTOR_KEYS read it; every other key ignores it.
     def turn_on!(company, key, actor:, expected_id:, checks: {}, catch_up_from: nil, session_claims: nil)
       transition(company, key, actor, expected_id, currently_on: false) do |_latest, locked_company|
+        recorded = assisted_signing_checks!(locked_company, checks) if key == W4AssistedSigning::SWITCH_KEY
         validate_turn_on_prerequisites!(locked_company, key)
 
         now = Time.current
-        recorded = recorded_checks(locked_company, key, checks)
+        recorded ||= recorded_checks(locked_company, key, checks)
         catch_up = catch_up_date(catch_up_from, now)
         # After every other check, so the admin isn't asked to verify for a
         # change that would be refused anyway.
@@ -207,10 +203,12 @@ module ModuleSwitch
 
       transition(company, key, actor, expected_id, currently_on: false) do |_latest, locked_company|
         raise Forbidden, DEMO_ONLY_ACTIVATION_ERROR unless locked_company.demo? && !locked_company.practice_copy?
+
+        recorded = assisted_signing_checks!(locked_company, checks) if key == W4AssistedSigning::SWITCH_KEY
         validate_turn_on_prerequisites!(locked_company, key)
 
         now = Time.current
-        recorded = recorded_checks(locked_company, key, checks)
+        recorded ||= recorded_checks(locked_company, key, checks)
         catch_up = catch_up_date(catch_up_from, now)
         activation = CompanyModuleSwitch.create!(company: locked_company, key: key, turned_on_at: now, turned_on_by: actor,
           checks: recorded, catch_up_from: catch_up)
@@ -318,10 +316,6 @@ module ModuleSwitch
         raise Invalid, "Turn on #{LABELS.fetch(parent)} first"
       end
       raise Invalid, "PTO handoff requires an effective payroll PTO setting" if key == "hr.pto_handoff"
-      if key == "hr.w4_assisted_signing" && !w4_assisted_signing_allowed?(company)
-        # Gate real-company switch-on until counsel-approved assisted ceremony wording (tracker item 12b) is live.
-        raise Invalid, W4_ASSISTED_REAL_COMPANY_BLOCKER
-      end
     end
 
     # A Clerk impersonation token ("act") carries the impersonator's session,
@@ -332,6 +326,15 @@ module ModuleSwitch
         MfaPolicy.recently_verified_second_factor?(session_claims)
 
       raise StepUpRequired, "Confirm it's you with your second sign-in step to turn on #{LABELS.fetch(key)}."
+    end
+
+    def assisted_signing_checks!(company, input)
+      checks = W4GoLiveGates.for(company).checks_for(W4GoLiveGates::ASSISTED)
+      failures = checks.select(&:blocking?)
+      raise NotReady, failures if failures.any?
+      raise Invalid, "Assisted signing checks are computed by the server" unless input == {}
+
+      checks.map { |check| { "key" => check.key, "label" => check.name, "result" => check.detail } }
     end
 
     def recorded_checks(company, key, values)

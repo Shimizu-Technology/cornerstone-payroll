@@ -137,33 +137,6 @@ RSpec.describe ModuleSwitch do
     expect { described_class.with_open!(practice, key) { raise "unexpected write" } }.to raise_error(described_class::Off)
   end
 
-  it "refuses a forbidden hr.w4_assisted_signing parent_key in with_open_family even when omitted from required_keys" do
-    CompanyModuleSwitch.create!(
-      company: company,
-      key: "hr.w4_assisted_signing",
-      turned_on_at: Time.current,
-      turned_on_by: actor
-    )
-
-    expect(
-      described_class.with_open_family(
-        company,
-        parent_key: "hr.w4_assisted_signing",
-        required_keys: [],
-        optional_keys: [ "hr.w4_assisted_signing" ]
-      ) { raise "unexpected yield" }
-    ).to be_nil
-
-    expect do
-      described_class.with_open_family!(
-        company,
-        parent_key: "hr.w4_assisted_signing",
-        required_keys: [],
-        optional_keys: [ "hr.w4_assisted_signing" ]
-      ) { raise "unexpected yield" }
-    end.to raise_error(described_class::Off)
-  end
-
   describe "Digital W-4 second-factor step-up" do
     let(:checks) { { "staff_script" => "Walkthrough passed" } }
     let(:now) { Time.zone.parse("2026-12-02 01:00:00 UTC") }

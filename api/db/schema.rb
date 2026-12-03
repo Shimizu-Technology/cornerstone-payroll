@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_12_03_210000) do
+ActiveRecord::Schema[8.1].define(version: 2026_12_03_220100) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "btree_gist"
   enable_extension "pg_catalog.plpgsql"
@@ -1261,7 +1261,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_03_210000) do
     t.index [ "early_access_window_id" ], name: "index_employee_app_activations_on_early_access_window_id"
     t.index [ "revoked_by_id" ], name: "index_employee_app_activations_on_revoked_by_id"
     t.check_constraint "jsonb_typeof(checks) = 'array'::text", name: "employee_app_activations_checks_check"
-    t.check_constraint "part::text = ANY (ARRAY['employee_portal_enabled'::character varying::text, 'subdomain_enabled'::character varying::text, 'employee_portal.features.stubs'::character varying::text, 'employee_portal.features.tax_forms'::character varying::text, 'employee_portal.features.profile_requests'::character varying::text, 'employee_portal.features.delivery_consent'::character varying::text])", name: "employee_app_activations_part_check"
+    t.check_constraint "part::text = ANY (ARRAY['employee_portal_enabled'::character varying, 'subdomain_enabled'::character varying, 'employee_portal.features.stubs'::character varying, 'employee_portal.features.tax_forms'::character varying, 'employee_portal.features.profile_requests'::character varying, 'employee_portal.features.delivery_consent'::character varying, 'employee_portal.features.w4_requests'::character varying]::text[])", name: "employee_app_activations_part_check"
     t.check_constraint "revoked_at IS NULL AND revoked_by_id IS NULL AND revoke_reason IS NULL OR revoked_at IS NOT NULL AND length(btrim(revoke_reason::text)) > 0", name: "employee_app_activations_revoke_shape_check"
   end
 

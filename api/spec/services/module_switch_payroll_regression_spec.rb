@@ -65,8 +65,7 @@ RSpec.describe "Payroll with the module switches off", :portal_notifications do
             cred_type = EmployeeCredentials::Manager.create_type!(
               company: company, actor: actor, attrs: { name: "Example Health Certificate" }
             )
-            deferred_keys = [ "hr.pto_handoff" ]
-            deferred_keys << "hr.w4_assisted_signing" unless demo
+            deferred_keys = [ "hr.pto_handoff", "hr.w4_assisted_signing" ]
             activations = ModuleSwitch::KEYS.excluding(*deferred_keys).map do |key|
               checks = ModuleSwitch::CHECKS.fetch(key, {}).transform_values { "Verified fixture" }
               if key == "payroll.remittance_estimates"
@@ -75,9 +74,7 @@ RSpec.describe "Payroll with the module switches off", :portal_notifications do
               ModuleSwitch.turn_on!(company, key, actor: actor, expected_id: nil, checks: checks,
                 session_claims: { "iat" => Time.current.to_i, "fva" => [ 0, 0 ], "two_factor_enabled" => true })
             end
-            # PTO support is later, and assisted W-4 signing refuses real companies until
-            # counsel-approved wording is live. Insert historical rows to include their
-            # storage in the off-state comparison without activating real-company behavior.
+            # Include historical rows for future features in the off-state comparison.
             deferred_keys.each do |key|
               activations << CompanyModuleSwitch.create!(company: company, key: key, turned_on_at: Time.current, turned_on_by: actor)
             end
@@ -111,7 +108,7 @@ RSpec.describe "Payroll with the module switches off", :portal_notifications do
             expect(policy_ack_task).to be_open
             expect(expired_cred.derived_status(as_of: Date.new(2024, 1, 20))).to eq("expired")
             expect(ModuleSwitch::KEYS.excluding("hr.w4_assisted_signing").all? { |key| ModuleSwitch.on?(company, key) }).to be(true)
-            expect(ModuleSwitch.on?(company, "hr.w4_assisted_signing")).to be(demo)
+            expect(W4GoLiveGates.for(company).ready?(W4GoLiveGates::ASSISTED)).to be(false)
             CompanyModuleSwitch.transaction(requires_new: true) do
               expect(run_payroll).to eq(baseline)
               raise ActiveRecord::Rollback

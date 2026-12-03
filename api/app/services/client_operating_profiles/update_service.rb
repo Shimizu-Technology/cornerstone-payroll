@@ -7,6 +7,7 @@ module ClientOperatingProfiles
     class Conflict < StandardError; end
 
     AUDIT_ACTION = "client_operating_profile.update"
+    PROFILE_SWITCH_IDS = (OperatingProfileCatalog::M4_TO_M6_TOGGLE_IDS | EmployeeAppSwitch::KEYS).freeze
 
     def initialize(company:, actor:, effective_on:, changes:, reason:, lock_version:)
       @company = company
@@ -94,7 +95,7 @@ module ClientOperatingProfiles
 
         if OperatingProfileCatalog.locked_milestone_for(entry)
           locked_default = OperatingProfileCatalog.locked_default_for(entry.id)
-          if !OperatingProfileCatalog::M4_TO_M6_TOGGLE_IDS.include?(entry.id) || @changes.fetch(entry.id) != locked_default
+          if !PROFILE_SWITCH_IDS.include?(entry.id) || @changes.fetch(entry.id) != locked_default
             if EmployeeAppSwitch::KEYS.include?(entry.id)
               raise Invalid, "#{entry.label} is locked here. Turn it on from the Employee app switch screen."
             end
@@ -118,7 +119,7 @@ module ClientOperatingProfiles
       apply_workbook_overtime_defaults(previous, after)
       # A switch the Employee app switch turned on (M4-9d) may stay on through
       # an ordinary profile edit; every other forthcoming switch stays at its locked default.
-      if OperatingProfileCatalog::M4_TO_M6_TOGGLE_IDS.any? { |key| after[key] != OperatingProfileCatalog.locked_default_for(key) && !switch_kept_on?(key, before, after) }
+      if PROFILE_SWITCH_IDS.any? { |key| after[key] != OperatingProfileCatalog.locked_default_for(key) && !switch_kept_on?(key, before, after) }
         raise Invalid, "All forthcoming feature switches must be off."
       end
       errors = OperatingProfileCatalog.change_errors(after)

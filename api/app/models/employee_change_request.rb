@@ -6,7 +6,7 @@ class EmployeeChangeRequest < ApplicationRecord
   class Cancelled < StandardError; end
 
   PENDING_PROFILE_REQUEST_MESSAGE = "A change is already being reviewed"
-  ADDRESS_FIELDS = %w[address_line1 address_line2 city state zip].freeze
+  ADDRESS_FIELDS = EmployeeContactValidator::ADDRESS_FIELDS.map(&:to_s).freeze
   IDENTIFIER_KEYS = %i[ssn ssn_encrypted contractor_ein].freeze
   PERMITTED_EMPLOYEE_UPDATE_KEYS = %i[
     first_name
@@ -73,6 +73,7 @@ class EmployeeChangeRequest < ApplicationRecord
   enum :status, { pending: 0, approved: 1, rejected: 2, cancelled: 3, superseded: 4 }
 
   validates :proposed_changes, presence: true
+  validate :proposed_address_excludes_taxpayer_ids, if: :will_save_change_to_proposed_changes?
   validates :requested_by, presence: true, on: :create
   validates :request_kind, inclusion: { in: %w[create update w4] }
   validates :own_record_signal, inclusion: { in: EmployeeProfileIdentity::OWN_RECORD_SIGNALS }, allow_nil: true
@@ -235,6 +236,14 @@ class EmployeeChangeRequest < ApplicationRecord
   end
 
   private
+
+  def proposed_address_excludes_taxpayer_ids
+    return unless proposed_changes.is_a?(Hash)
+
+    proposed_changes.stringify_keys.slice(*ADDRESS_FIELDS).each do |field, value|
+      errors.add(field, EmployeeContactValidator::ADDRESS_TIN_ERROR) if W9Digital.full_tin?(value)
+    end
+  end
 
   def with_w4_review_lock(actor)
     Current.prevent_view_as_side_effects!

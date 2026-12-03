@@ -58,6 +58,8 @@ module DemoCompany
       :w4_ceremonies_created,
       :w9_ceremony_skipped_reason,
       :seeded_items,
+      :employee_w4_requests_status,
+      :w4_go_live_gates,
       :gates_left_in_place,
       :notes
     )
@@ -116,6 +118,8 @@ module DemoCompany
       @switches_left_off = RESERVED_SWITCH_REASONS.dup
       @w4_ceremonies_created = []
       @seeded_items = {}
+      @employee_w4_requests_status = nil
+      @w4_go_live_gates = {}
       @notes = []
       @archived_credential_names = Set.new
       @pay_schedule_state = nil
@@ -142,7 +146,9 @@ module DemoCompany
             inspect_preflight_conflicts!
             prepare_prerequisites!
             enable_demo_switches!
+            enable_employee_portal_w4_requests!
             seed_demo_data!
+            @w4_go_live_gates = W4GoLiveGates.for(company.reload).as_json
           end
         end
       end
@@ -155,6 +161,8 @@ module DemoCompany
         w4_ceremonies_created: @w4_ceremonies_created,
         w9_ceremony_skipped_reason: W9_CEREMONY_SKIPPED_REASON,
         seeded_items: @seeded_items,
+        employee_w4_requests_status: @employee_w4_requests_status,
+        w4_go_live_gates: @w4_go_live_gates,
         gates_left_in_place: gates_left_in_place,
         notes: @notes
       )
@@ -407,16 +415,77 @@ module DemoCompany
         end
 
         checks = build_checks_for(key)
-        ModuleSwitch.turn_on_for_demo!(
-          company,
-          key,
-          actor: actor,
-          expected_id: latest&.id,
-          checks: checks,
-          reason: reason
-        )
-        @switches_enabled << key
+        begin
+          ModuleSwitch.turn_on_for_demo!(
+            company,
+            key,
+            actor: actor,
+            expected_id: latest&.id,
+            checks: checks,
+            reason: reason
+          )
+          @switches_enabled << key
+        rescue ModuleSwitch::NotReady => error
+          detail = format_w4_gate_failures(error.failures)
+          @switches_left_off[key] = detail
+          @notes << "Skipped enabling #{key} on #{company.name} (company ##{company.id}): #{detail}"
+        end
       end
+    end
+
+    def enable_employee_portal_w4_requests!
+      switched_on = EmployeeAppSwitch.switched_on_values(company, today: today)
+      if switched_on[EmployeeAppSwitch::W4_REQUESTS]
+        @employee_w4_requests_status = {
+          status: "already_on",
+          reason: "Self-service Form W-4 is already enabled in Employee app switch."
+        }
+        return
+      end
+
+      missing_prereqs = [ EmployeeAppSwitch::MASTER, EmployeeAppSwitch::TAX_FORMS ].reject { |key| switched_on[key] }
+      if missing_prereqs.any?
+        detail = "Requires #{missing_prereqs.join(' and ')} to be enabled in Employee app switch first."
+        @employee_w4_requests_status = { status: "left_off", reason: detail }
+        return
+      end
+
+      w4_failures = W4GoLiveGates.for(company).checks_for(W4GoLiveGates::SELF_SERVICE).select(&:blocking?)
+      if w4_failures.any?
+        detail = format_w4_gate_failures(w4_failures)
+        @employee_w4_requests_status = { status: "left_off", reason: detail }
+        @notes << "Left #{EmployeeAppSwitch::W4_REQUESTS} off on #{company.name} (company ##{company.id}): #{detail}"
+        return
+      end
+
+      unless EmployeeAppSwitch.allowed?(actor, company)
+        detail = "Only organization admins (org_admin/super_admin) can change Employee app switch."
+        @employee_w4_requests_status = { status: "left_off", reason: detail }
+        @notes << "Left #{EmployeeAppSwitch::W4_REQUESTS} off on #{company.name} (company ##{company.id}): #{detail}"
+        return
+      end
+
+      EmployeeAppSwitch::Update.turn_on_w4_requests_for_demo!(
+        company: company,
+        actor: actor,
+        reason: reason,
+        today: today
+      )
+      @employee_w4_requests_status = {
+        status: "enabled",
+        reason: "Enabled after all Employee app switch and W-4 self-service go-live gates passed."
+      }
+    rescue EmployeeAppSwitch::NotReady => error
+      detail = error.failures.map { |failure| "#{failure.key}: #{failure.detail}" }.join("; ")
+      @employee_w4_requests_status = { status: "left_off", reason: detail }
+      @notes << "Left #{EmployeeAppSwitch::W4_REQUESTS} off on #{company.name} (company ##{company.id}): #{detail}"
+    rescue EmployeeAppSwitch::Forbidden, EmployeeAppSwitch::Invalid => error
+      @employee_w4_requests_status = { status: "left_off", reason: error.message }
+      @notes << "Left #{EmployeeAppSwitch::W4_REQUESTS} off on #{company.name} (company ##{company.id}): #{error.message}"
+    end
+
+    def format_w4_gate_failures(failures)
+      failures.map { |failure| "#{failure.key} (#{failure.code}): #{failure.detail}" }.join("; ")
     end
 
     def switch_conflict_blocker(key)
@@ -432,6 +501,9 @@ module DemoCompany
         unless CompanyCredentialType.where(company_id: company.id, status: "active").exists?
           ModuleSwitch::CREDENTIALS_BLOCKER
         end
+      when W4AssistedSigning::SWITCH_KEY
+        failures = W4GoLiveGates.for(company).checks_for(W4GoLiveGates::ASSISTED).select(&:blocking?)
+        format_w4_gate_failures(failures) if failures.any?
       end
     end
 
@@ -446,7 +518,7 @@ module DemoCompany
           "counting_rule" => "#{reason} — calendar-day counting enabled for demo walkthrough",
           "earlier_terms" => status.fetch(:recipients).index_with("no_earlier_term")
         }
-      when "hr.credentials"
+      when "hr.credentials", W4AssistedSigning::SWITCH_KEY
         {}
       when "hr.checklists.client_view"
         { "staff_script" => "#{reason} — staff checklist walkthrough enabled for demo company" }
@@ -454,12 +526,6 @@ module DemoCompany
         { "submitter" => "Client" }
       when "hr.w4_digital"
         { "staff_script" => "#{reason} — staff paper W-4 and exempt walkthrough enabled" }
-      when "hr.w4_assisted_signing"
-        {
-          "counsel_assisted_text" => "#{DEMO_CEREMONY_LABEL} (demo company only; real companies stay server-blocked)",
-          "drt_answer" => "#{reason} — DRT confirmation not required for demo-only rehearsal",
-          "lock_in_guard" => "W4-5 pre-sign lock-in guard verified in code and demo rehearsal"
-        }
       when "hr.w9_digital"
         { "w9_walkthrough" => "#{reason} — Digital W-9 invite, paper upload, and review walkthrough enabled" }
       when "hr.signed_form_uploads"
@@ -1555,10 +1621,9 @@ module DemoCompany
 
     def gates_left_in_place
       gates = [
-        "Admin second-factor verification on ModuleSwitch.turn_on! and HTTP module-switch endpoints (unchanged for real companies and browser requests).",
-        "Enforced employee MFA (REQUIRE_MFA=true + second factor within 10 minutes) on W4EmployeeSigning self-service W-4 e-signing.",
-        "OperatingProfileCatalog::LOCKED_TOGGLE_MILESTONES lock on employee_portal.features.w4_requests for real companies.",
-        "Real-company counsel/DRT blockers on hr.w4_assisted_signing, W4CeremonyVersion (draft rejected for non-demo), and W9CeremonyVersion (draft rejected for non-demo).",
+        "Admin second-factor verification on ModuleSwitch.turn_on!, EmployeeAppSwitch::Update#call, and HTTP switch endpoints (unchanged for real companies and browser requests).",
+        "W4GoLiveGates as the single authority for self-service and assisted W-4 signing (enforced employee MFA via REQUIRE_MFA=true + second factor within 10 minutes, ASSISTED_W4_PROXY_SIGNING_SECRET, real-company W4_DRT_ANSWER_REFERENCE, counsel-approved W4CeremonyVersion rows, and facilitator second factor for every non-demo company in every deployment).",
+        "Global W9CeremonyVersion draft rejection for all non-demo companies.",
         "DemoOutbound / DEMO_EMAIL_ALLOWLIST containment on all outbound emails and invitations."
       ]
       if company.legacy_demo?

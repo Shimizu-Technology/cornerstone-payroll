@@ -261,6 +261,13 @@ module EmployeeBulkImport
 
       contact_result = validate_contact_for_row(data, flagged_emails: flagged_emails)
       row_errors = validate_row_data(data, contact_result: contact_result)
+      EmployeeContactValidator::ADDRESS_FIELDS.each do |attribute|
+        field = attribute.to_s
+        next unless W9Digital.full_tin?(data[field])
+
+        row_errors << "#{field.humanize} #{EmployeeContactValidator::ADDRESS_TIN_ERROR}"
+        data.delete(field)
+      end
       row_warnings = contact_result.warnings.dup
       if contact_result.normalized_email.present? && seen_emails_in_file && seen_emails_in_file[contact_result.normalized_email] >= 1 &&
           row_warnings.none? { |warning| warning[:code] == "shared_company_email" }

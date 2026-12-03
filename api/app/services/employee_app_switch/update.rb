@@ -47,14 +47,50 @@ module EmployeeAppSwitch
       reason
     end
 
+    # Narrowly scoped, audited operator activation path for turning on
+    # employee_portal.features.w4_requests on a demo company only when every
+    # EmployeeAppSwitch and W4GoLiveGates self-service gate passes. Never called
+    # by HTTP controllers; real companies always use #call with step-up intact.
+    def self.turn_on_w4_requests_for_demo!(company:, actor:, reason:, today: PayrollBusinessClock.today)
+      raise Forbidden, ModuleSwitch::DEMO_ONLY_ACTIVATION_ERROR unless company&.demo? && !company.practice_copy?
+
+      Current.prevent_view_as_side_effects!
+      new(
+        company: company,
+        actor: actor,
+        changes: { W4_REQUESTS => true },
+        reason: reason,
+        session_claims: nil,
+        today: today
+      ).send(:call_for_demo!)
+    end
+
     def call
       reason = EmployeeAppSwitch.reason!(@raw_reason)
       require_step_up! if turning_on?
-      company.with_lock(requires_new: true) do
+      apply_locked!(reason: reason, demo_only: false)
+    end
+
+    private
+
+    def call_for_demo!
+      reason = EmployeeAppSwitch.reason!(@raw_reason)
+      apply_locked!(reason: reason, demo_only: true)
+    end
+
+    def apply_locked!(reason:, demo_only:)
+      Company.transaction(requires_new: true) do
+        locked_company = Company.lock.find(company.id)
+        if demo_only && !(locked_company.demo? && !locked_company.practice_copy?)
+          raise Forbidden, ModuleSwitch::DEMO_ONLY_ACTIVATION_ERROR
+        end
+
+        @company = locked_company
         fresh_actor = User.lock.find_by(id: actor&.id)
         company.company_assignments.where(user_id: fresh_actor&.id).lock.load
         authorize!(fresh_actor)
 
+        @readiness&.refresh_w4_checks! if changes[W4_REQUESTS]
         after, turned_on, turned_off = plan(*state)
         ProfileWriter.apply!(company: company, actor: fresh_actor, values: after.slice(*(turned_on + turned_off)),
           reason: "Employee app switch: #{reason}", today: @today)
@@ -63,12 +99,10 @@ module EmployeeAppSwitch
           EmployeeAppActivation.activate!(company: company, part: key, actor: fresh_actor, early_access_window: window,
             checks: readiness.checks_for(key).map { |check| check.as_json.slice(:key, :status) })
         end
-        audit!(fresh_actor, reason, turned_on, turned_off, window)
+        audit!(fresh_actor, reason, turned_on, turned_off, window, demo_only: demo_only)
         { turned_on: turned_on, turned_off: turned_off, values: after }
       end
     end
-
-    private
 
     def parse_changes
       raise Invalid, "Choose at least one switch to change." unless @raw_changes.is_a?(Hash) && @raw_changes.present?
@@ -85,7 +119,12 @@ module EmployeeAppSwitch
     end
 
     def require_step_up!
-      raise StepUpRequired unless MfaPolicy.recently_step_up_verified?(@session_claims)
+      valid = if changes[W4_REQUESTS]
+        MfaPolicy.recently_verified_second_factor?(@session_claims) && !@session_claims.key?("act")
+      else
+        MfaPolicy.recently_step_up_verified?(@session_claims)
+      end
+      raise StepUpRequired unless valid
     end
 
     def authorize!(user)
@@ -105,10 +144,16 @@ module EmployeeAppSwitch
       if changes.any? { |key, value| value && FEATURES.include?(key) } && !after.fetch(MASTER)
         raise Invalid, "Turn on the employee app before turning on its features."
       end
+      if changes[W4_REQUESTS] && !after.fetch(TAX_FORMS)
+        raise Invalid, "Turn on Tax forms before turning on self-service Form W-4."
+      end
       off = changes.select { |_key, value| value == false }.keys
-      unless after.fetch(MASTER)
+      if !after.fetch(MASTER)
         after = after.merge(FEATURES.index_with(false))
         off |= FEATURES
+      elsif off.include?(TAX_FORMS)
+        after[W4_REQUESTS] = false
+        off |= [ W4_REQUESTS ]
       end
       turned_on = KEYS.select { |key| after[key] && !before[key] }
       turned_off = KEYS.select { |key| off.include?(key) && on_anywhere.include?(key) }
@@ -125,17 +170,25 @@ module EmployeeAppSwitch
       turned_on.any? && readiness.exception_applied? ? EmployeeAppEarlyAccessWindow.current_for(company.organization_id) : nil
     end
 
-    def audit!(user, reason, turned_on, turned_off, window)
+    def audit!(user, reason, turned_on, turned_off, window, demo_only: false)
       checks = turned_on.any? ? turned_on.flat_map { |key| readiness.checks_for(key) }.uniq(&:key) : []
+      metadata = {
+        reason: reason, turned_on: turned_on, turned_off: turned_off,
+        readiness: checks.map { |check| check.as_json.slice(:key, :status) },
+        early_access_window_id: window&.id
+      }
+      if demo_only
+        metadata.merge!(
+          demo_setup: true,
+          operator_user_id: user.id,
+          second_factor_waived_for_demo: true
+        )
+      end
       AuditLog.record!(
         user: user, company_id: company.id, organization_id: company.organization_id,
         action: AUDIT_ACTION, record_type: "Company", record_id: company.id, subject_name: company.name,
         event_category: "security",
-        metadata: {
-          reason: reason, turned_on: turned_on, turned_off: turned_off,
-          readiness: checks.map { |check| check.as_json.slice(:key, :status) },
-          early_access_window_id: window&.id
-        }.compact
+        metadata: metadata.compact
       )
     end
   end

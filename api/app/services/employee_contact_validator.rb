@@ -4,7 +4,9 @@ require "set"
 
 class EmployeeContactValidator
   CONTACT_FIELDS = %i[email phone address_line1 address_line2 city state zip].freeze
+  ADDRESS_FIELDS = %i[address_line1 address_line2 city state zip].freeze
   ADDRESS_REQUIRED_FIELDS = %i[address_line1 city state zip].freeze
+  ADDRESS_TIN_ERROR = "must not contain a Social Security number or taxpayer ID"
   MAX_EMAIL_LENGTH = 254
   CLIENT_GENERIC_LOGIN_EMAIL_ERROR = "This email can't be used here. Ask Cornerstone to set it."
   EMPLOYEE_PERSONAL_EMAIL_ERROR = "Use a personal email address that only you can access."

@@ -49,11 +49,26 @@ module EmployeeAppSwitch
 
     def checks_for(key)
       counsel = SWITCHES.fetch(key).fetch(:counsel)
-      platform_checks + counsel.map { |kind| counsel_check(kind) }
+      checks = platform_checks + counsel.map { |kind| counsel_check(kind) }
+      key == W4_REQUESTS ? checks + w4_checks : checks
     end
 
     def failures_for(key)
       checks_for(key).select(&:blocking?)
+    end
+
+    def w4_checks
+      @w4_checks ||= W4GoLiveGates.for(company, env: env).checks_for(W4GoLiveGates::SELF_SERVICE).map do |check|
+        next check unless check.key == "drt_answer" && !demo? && !check.blocking?
+
+        recorded = fresh_observation&.w4_drt_answer_recorded == true
+        check.with(status: recorded ? "passed" : "failed", detail: recorded ?
+          "Both APIs have a reference to the Guam DRT answer." : "The employee API has not confirmed a recorded Guam DRT answer.")
+      end
+    end
+
+    def refresh_w4_checks!
+      @w4_checks = nil
     end
 
     def platform_checks
@@ -73,6 +88,7 @@ module EmployeeAppSwitch
         checked_at: @now.utc.iso8601,
         checks: platform_checks.map(&:as_json),
         counsel_checks: counsel_checks.transform_values(&:as_json),
+        w4_checks: w4_checks.map(&:as_json),
         switch_checks: SWITCHES.keys.index_with { |key| failures_for(key).map(&:key) },
         observed: observed_payload,
         database: database_state,

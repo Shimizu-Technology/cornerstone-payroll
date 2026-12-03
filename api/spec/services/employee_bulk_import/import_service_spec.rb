@@ -1,8 +1,11 @@
 # frozen_string_literal: true
 
 require "rails_helper"
+require "csv"
+require "support/log_capture"
 
 RSpec.describe EmployeeBulkImport::ImportService, type: :service do
+  include LogCapture
   subject(:service) { described_class.new(create(:company)) }
 
   let(:complete_row) do
@@ -37,6 +40,37 @@ RSpec.describe EmployeeBulkImport::ImportService, type: :service do
     row = import_service.send(:parse_row, headers.map { |key| complete_row[key] }, headers, 2, {}, Set.new, Set.new, Set.new, Hash.new(0))
 
     expect(row[:errors]).to be_empty
+  end
+
+  it "redacts identifier-shaped address cells in preview and refuses a direct apply with the same cells" do
+    values = {
+      "address_line1" => "000-00-0775",
+      "address_line2" => "00-0000776",
+      "city" => "000000777",
+      "state" => "900-00-0778",
+      "zip" => "000000779"
+    }
+    data = complete_row.merge(values)
+    csv = CSV.generate do |rows|
+      rows << data.keys
+      rows << data.values
+    end
+    preview = service.parse(portal_upload("employees.csv", csv, "text/csv"))[:rows].sole
+    expect(preview).to include(valid: false)
+    expect(preview[:errors].count).to eq(values.length)
+    expect(preview[:raw].keys).not_to include(*values.keys)
+
+    attrs = service.send(:build_attributes, data, {})
+    result = nil
+    log = capture_rails_log { result = service.create_employees!([ { row_number: 2, attributes: attrs } ]) }
+    expect(result).to include(created: 0, failed: 1)
+    expect(result[:errors].sole[:messages].count).to eq(values.length)
+    expect(log).not_to include(*values.values)
+    expect(service.company.employees).to be_empty
+
+    valid = service.send(:build_attributes, complete_row.merge("address_line2" => "Unit 7", "zip" => "96910-1234"), {})
+    expect(service.create_employees!([ { row_number: 2, attributes: valid } ])).to include(created: 1, failed: 0)
+    expect(service.company.employees.sole).to have_attributes(address_line2: "Unit 7", zip: "96910-1234")
   end
 
   it "accepts complete W-2 filing data" do

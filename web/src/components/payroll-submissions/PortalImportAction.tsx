@@ -5,6 +5,8 @@ import { useOptionalWorkerStatusAccess } from '@/hooks/useSelectedCompanyCapabil
 import { payPeriodsApi, type ImportPreviewResponse } from '@/services/api';
 import type { PeriodDetail } from '@/services/payrollSubmissions';
 
+type ReplacementPackage = { package_id: string; package_revision?: number };
+
 export function PortalImportAction({ period, companyId, onApplied }: { period: PeriodDetail; companyId: number; onApplied: () => void }) {
   const workerStatusAccess = useOptionalWorkerStatusAccess(companyId);
   const [selectedId, setSelectedId] = useState(period.submissions.find(row => row.current)?.id);
@@ -12,8 +14,7 @@ export function PortalImportAction({ period, companyId, onApplied }: { period: P
   const [dispositionReason, setDispositionReason] = useState('');
   const [replace, setReplace] = useState(false);
   const [replaceReason, setReplaceReason] = useState('');
-  const [replacementId, setReplacementId] = useState<string | null>(null);
-  const [replacementVersion, setReplacementVersion] = useState<number | null>(null);
+  const [replacement, setReplacement] = useState<ReplacementPackage | null>(null);
   const [preview, setPreview] = useState<ImportPreviewResponse | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -23,21 +24,34 @@ export function PortalImportAction({ period, companyId, onApplied }: { period: P
   const selected = period.submissions.find(row => row.id === selectedId);
   if (!period.pay_period_id || !selected) return <p className="text-sm text-neutral-700">Create a matching pay run before opening these files in import review.</p>;
   const runId = period.pay_period_id;
+  const resetReplacement = (offer: ReplacementPackage | null = null) => {
+    setReplacement(offer);
+    setReplace(false);
+    setReplaceReason('');
+  };
   const open = async () => {
     setBusy(true); setError(null);
     try {
-      setPreview(await payPeriodsApi.previewPortalSubmission(runId, selected.id, {
+      const result = await payPeriodsApi.previewPortalSubmission(runId, selected.id, {
+        offer_replacement: replace ? undefined : true,
         superseded_reason: !selected.current ? supersededReason.trim() : undefined,
-        supersedes_package_id: replace && replacementId ? replacementId : undefined,
+        supersedes_package_id: replace ? replacement?.package_id : undefined,
         supersession_reason: replace ? replaceReason.trim() : undefined,
         tips_paid_out_from_tips: tipsPaid,
         staff_workbook: staffWorkbook || undefined,
-      }));
+      });
+      if ('replacement_required' in result) {
+        resetReplacement(result.current_package);
+      } else {
+        resetReplacement();
+        setPreview(result);
+      }
     } catch (err) {
-      const details = (err as { details?: { replacement_required?: boolean; current_package?: { package_id: string; package_revision?: number } } }).details;
-      if (details?.replacement_required) {
-        setReplacementId(details.current_package?.package_id || null);
-        setReplacementVersion(details.current_package?.package_revision ?? null);
+      // Keep review usable when the staff UI deploys ahead of the API.
+      const details = (err as { details?: { replacement_required?: boolean; current_package?: ReplacementPackage } })?.details;
+      if (details?.replacement_required && details.current_package?.package_id) {
+        resetReplacement(details.current_package);
+        if (!replace) return;
       }
       setError(err instanceof Error ? err.message : 'Could not open import review');
     } finally { setBusy(false); }
@@ -53,7 +67,7 @@ export function PortalImportAction({ period, companyId, onApplied }: { period: P
   return <section aria-label="Portal import" className="space-y-3">
     <h3 className="font-semibold">Review the client’s payroll files</h3>
     <p className="text-sm text-neutral-700">The client’s revision number counts each time they sent files. The import version is separate: it counts the sets of files loaded into import review.</p>
-    {period.submissions.length > 1 && <label className="block text-sm">Client’s revision<select className="mt-1 block min-h-11 w-full rounded-md border border-neutral-300 bg-white px-3" value={selectedId} onChange={e => { setSelectedId(Number(e.target.value)); setStaffWorkbook(null); setSupersededReason(''); setReplacementId(null); setReplacementVersion(null); setReplace(false); }}>
+    {period.submissions.length > 1 && <label className="block text-sm">Client’s revision<select className="mt-1 block min-h-11 w-full rounded-md border border-neutral-300 bg-white px-3" value={selectedId} disabled={busy} onChange={e => { setSelectedId(Number(e.target.value)); setStaffWorkbook(null); setSupersededReason(''); resetReplacement(); setError(null); }}>
       {period.submissions.map(row => <option key={row.id} value={row.id}>Revision {row.revision}{row.current ? ' (latest)' : ' (older, replaced by a newer one)'}</option>)}
     </select></label>}
     {!selected.current && <label className="block text-sm">Why use an older revision instead of the latest?<textarea className="mt-1 block min-h-20 w-full rounded-md border border-neutral-300 p-2" maxLength={2000} value={supersededReason} onChange={e => setSupersededReason(e.target.value)} /></label>}
@@ -67,8 +81,8 @@ export function PortalImportAction({ period, companyId, onApplied }: { period: P
     {period.intake_descriptor?.key === 'cornerstone_workbook'
       ? <p className="text-sm text-neutral-700">Tips: {tipsPaid ? 'already paid out (reported, not added to checks)' : 'paid in this paycheck'}, from the client’s setting. Change it in How this client runs.</p>
       : <label className="flex min-h-11 items-center gap-2 text-sm"><input type="checkbox" checked={tipsPaid} onChange={e => setTipsPaid(e.target.checked)} />Imported tips were already paid out</label>}
-    {replacementId && <div className="space-y-2 rounded-lg border border-warning-200 p-3">
-      <p className="text-sm">Files from this period are already in import review{replacementVersion ? ` (import version ${replacementVersion})` : ''}. Choose “Use corrected files” to replace them with this submission’s files.</p>
+    {replacement && <div className="space-y-2 rounded-lg border border-warning-200 p-3">
+      <p className="text-sm">Files from this period are already in import review{replacement.package_revision ? ` (import version ${replacement.package_revision})` : ''}. Choose “Use corrected files” to replace them with this submission’s files.</p>
       <label className="flex min-h-11 items-center gap-2 text-sm"><input type="checkbox" checked={replace} onChange={e => setReplace(e.target.checked)} />Use corrected files</label>
       {replace && <label className="block text-sm">What changed?<textarea className="mt-1 block w-full rounded-md border border-neutral-300 p-2" value={replaceReason} onChange={e => setReplaceReason(e.target.value)} /></label>}
     </div>}

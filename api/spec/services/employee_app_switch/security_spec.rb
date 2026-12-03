@@ -71,7 +71,7 @@ RSpec.describe "Employee app switch security" do
       allow(attestation).to receive(:process_database_facts).and_return([ true, false ])
       body = { attestation: attestation.sign(nonce: nonce, dependencies_healthy: true, env: service_env, readiness: -> { readiness }) }.to_json
       observation, = attestation.verify(body, nonce: nonce, env: env)
-      expect(observation).to have_attributes(service_checks_passed: true, failed_checks: [], require_mfa: false, mfa_evidence_recorded: false)
+      expect(observation).to have_attributes(service_checks_passed: true, failed_checks: [], require_mfa: false, mfa_evidence_recorded: false, w4_drt_answer_recorded: false)
     end
 
     it "answers only a caller that proves it holds the secret" do

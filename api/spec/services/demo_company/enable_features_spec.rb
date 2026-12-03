@@ -15,10 +15,12 @@ RSpec.describe DemoCompany::EnableFeatures, :rls do
   let!(:annual_config) do
     AnnualTaxConfig.find_by(tax_year: 2026) ||
       create(:annual_tax_config, tax_year: 2026, ss_wage_base: 184_500, ss_rate: 0.062, medicare_rate: 0.0145,
-        additional_medicare_rate: 0.009, additional_medicare_threshold: 200_000, is_active: false).tap do |config|
-        %w[single married].each do |status|
-          filing = create(:filing_status_config, annual_tax_config: config, filing_status: status, standard_deduction: 0)
-          create(:tax_bracket, filing_status_config: filing, bracket_order: 1, min_income: 0, max_income: nil, rate: 0.10)
+        additional_medicare_rate: 0.009, additional_medicare_threshold: 200_000, is_active: true).tap do |config|
+        AnnualTaxConfig::OFFICIAL_2026_WITHHOLDING.each do |status, data|
+          filing = create(:filing_status_config, annual_tax_config: config, filing_status: status, standard_deduction: data.fetch(:adjustment))
+          data.fetch(:standard).each_with_index do |(min_inc, max_inc, rate), idx|
+            create(:tax_bracket, filing_status_config: filing, bracket_order: idx + 1, min_income: min_inc, max_income: max_inc, rate: rate)
+          end
         end
       end
   end
@@ -72,6 +74,14 @@ RSpec.describe DemoCompany::EnableFeatures, :rls do
       create(:company_assignment, user: manager, company: company)
     end
     manager
+  end
+
+  def with_env(overrides)
+    originals = overrides.keys.index_with { |k| ENV[k] }
+    overrides.each { |k, v| v.nil? ? ENV.delete(k) : ENV[k] = v }
+    yield
+  ensure
+    originals.each { |k, v| v.nil? ? ENV.delete(k) : ENV[k] = v }
   end
 
   def create_minimal_demo_company!(name: "Minimal Demo Co", fixture_key: "minimal-demo-co")
@@ -162,31 +172,60 @@ RSpec.describe DemoCompany::EnableFeatures, :rls do
   end
 
   describe "end-to-end activation, synthetic data, idempotency, isolation, and DB integrity" do
-    it "enables all 13 demo switches, seeds every feature, stays idempotent across completed reviews, isolates tenants under RLS, and passes DatabaseIntegrity.verify!" do
+    it "enables every ready demo switch, respects W4GoLiveGates, seeds every feature, stays idempotent across completed reviews, isolates tenants under RLS, and passes DatabaseIntegrity.verify!" do
       expect(RlsContextGuard.mode).to eq("raise")
       kitchen, catering, market = seed_and_convert_harbor_finch!(include_lifecycle: true)
       client_manager = create_demo_client_manager!(kitchen)
 
+      allow(ENV).to receive(:[]).and_call_original
+      allow(ENV).to receive(:[]).with(AssistedW4ProxyIp::SECRET_ENV).and_return(nil)
+      allow(ENV).to receive(:[]).with("REQUIRE_MFA").and_return("false")
+
+      expected_without_proxy = described_class.ordered_demo_switch_keys - [ W4AssistedSigning::SWITCH_KEY ]
       result = described_class.new(company: kitchen, actor: admin).call
 
-      expect(result.switches_enabled).to eq(described_class.ordered_demo_switch_keys)
+      expect(result.switches_enabled).to eq(expected_without_proxy)
       expect(result.switches_already_on).to be_empty
       expect(result.switches_left_off.keys).to match_array(%w[
         hr.final_pay_proof
         hr.pto_handoff
+        hr.w4_assisted_signing
         payroll.remittance_tax_dates
         payroll.remittance_client_view
         payroll.remittance_queue
       ])
+      expect(result.switches_left_off.fetch("hr.w4_assisted_signing")).to include("assisted_proxy", "w4_assisted_proxy_unavailable")
       expect(result.w4_ceremonies_created.map { |entry| entry[:kind] }).to contain_exactly("self_service", "assisted_in_person")
       expect(result.w9_ceremony_skipped_reason).to include("global")
+      expect(result.employee_w4_requests_status).to include(status: "left_off")
+
+      self_service_gates = result.w4_go_live_gates.fetch(W4GoLiveGates::SELF_SERVICE).index_by { |c| c[:key] }
+      expect(self_service_gates.transform_values { |c| c[:status] }).to eq(
+        "w4_digital" => "passed",
+        "drt_answer" => "passed",
+        "counsel_text" => "passed",
+        "w4_mfa" => "failed"
+      )
+      expect(self_service_gates.fetch("counsel_text")[:detail]).to include("self-service-2026-demo-draft-v1")
+      expect(self_service_gates.fetch("w4_mfa")[:code]).to eq("w4_mfa_not_enforced")
+
+      assisted_gates = result.w4_go_live_gates.fetch(W4GoLiveGates::ASSISTED).index_by { |c| c[:key] }
+      expect(assisted_gates.transform_values { |c| c[:status] }).to eq(
+        "w4_digital" => "passed",
+        "drt_answer" => "passed",
+        "counsel_assisted_text" => "passed",
+        "lock_in_guard" => "passed",
+        "assisted_proxy" => "failed"
+      )
+      expect(assisted_gates.fetch("counsel_assisted_text")[:detail]).to include("assisted-in-person-2026-demo-draft-v1")
+      expect(assisted_gates.fetch("assisted_proxy")[:code]).to eq("w4_assisted_proxy_unavailable")
 
       TenantScope.with_company(kitchen.id) do
         # 1. Switches on/off, parent-before-child ID order, and per-switch audit evidence.
         switches = CompanyModuleSwitch.where(company: kitchen).open.order(:id).to_a
-        expect(switches.map(&:key)).to eq(described_class.ordered_demo_switch_keys)
-        described_class::RESERVED_SWITCH_REASONS.each_key do |reserved_key|
-          expect(ModuleSwitch.on?(kitchen, reserved_key)).to be(false)
+        expect(switches.map(&:key)).to eq(expected_without_proxy)
+        (described_class::RESERVED_SWITCH_REASONS.keys + [ W4AssistedSigning::SWITCH_KEY ]).each do |off_key|
+          expect(ModuleSwitch.on?(kitchen, off_key)).to be(false)
         end
 
         switches.each do |switch|
@@ -211,7 +250,7 @@ RSpec.describe DemoCompany::EnableFeatures, :rls do
           expect(ceremony.text).to include("DEMO — draft wording, not counsel-approved")
           expect(ceremony.text).to start_with(W4FormEdition.fetch(2026).jurat)
         end
-        expect(W4AssistedSigning.usable_ceremony(kitchen)).to eq(ceremonies.fetch("assisted_in_person"))
+        expect(W4GoLiveGates.for(kitchen).ceremony_for(W4GoLiveGates::ASSISTED)).to eq(ceremonies.fetch("assisted_in_person"))
 
         link = instance_double(EmployeeAccountLink, employee: kitchen.employees.where.not(employment_type: "contractor").first, company: kitchen)
         self_service = W4EmployeeSigning.new(link: link, user: admin, claims: {})
@@ -342,7 +381,7 @@ RSpec.describe DemoCompany::EnableFeatures, :rls do
 
       rerun = described_class.new(company: kitchen, actor: admin).call
       expect(rerun.switches_enabled).to be_empty
-      expect(rerun.switches_already_on).to eq(described_class.ordered_demo_switch_keys)
+      expect(rerun.switches_already_on).to eq(expected_without_proxy)
       expect(rerun.w4_ceremonies_created).to be_empty
       expect(rerun.notes.join(" ")).to include("Preserved completed pending W-4 review fixture")
 
@@ -367,9 +406,15 @@ RSpec.describe DemoCompany::EnableFeatures, :rls do
       end
       expect(counts_after).to eq(counts_before)
 
-      # 16. Also verify Catering (2-employee roster) and Market (legacy_demo, no committed periods).
+      # 16. Once ASSISTED_W4_PROXY_SIGNING_SECRET is configured, all 13 switches activate across Kitchen, Catering, and Market.
+      allow(ENV).to receive(:[]).with(AssistedW4ProxyIp::SECRET_ENV).and_return("test-proxy-secret")
       all_results = described_class.enable_all_harbor_finch!(organization: organization, actor: admin)
       expect(all_results.map { |r| r.company.id }).to contain_exactly(kitchen.id, catering.id, market.id)
+
+      kitchen_with_proxy = all_results.find { |r| r.company.id == kitchen.id }
+      expect(kitchen_with_proxy.switches_enabled).to eq([ W4AssistedSigning::SWITCH_KEY ])
+      expect(kitchen_with_proxy.switches_already_on).to eq(expected_without_proxy)
+      expect(kitchen_with_proxy.w4_go_live_gates.fetch(W4GoLiveGates::ASSISTED).all? { |c| c[:status] == "passed" }).to be(true)
 
       catering_result = all_results.find { |r| r.company.id == catering.id }
       expect(catering_result.switches_enabled).to eq(described_class.ordered_demo_switch_keys)
@@ -439,7 +484,7 @@ RSpec.describe DemoCompany::EnableFeatures, :rls do
 
         # Both signing paths now resolve the demo-labeled 2026 drafts over the older unlabeled built-in drafts.
         ss_2026 = self_service.send(:ensure_ceremony!, demo)
-        as_2026 = W4AssistedSigning.usable_ceremony(demo)
+        as_2026 = W4GoLiveGates.for(demo).ceremony_for(W4GoLiveGates::ASSISTED)
         expect(ss_2026.version).to eq("self-service-2026-demo-draft-v1")
         expect(ss_2026.text).to include(W4CeremonyVersion::DEMO_DRAFT_LABEL)
         expect(as_2026.version).to eq("assisted-in-person-2026-demo-draft-v1")
@@ -501,6 +546,67 @@ RSpec.describe DemoCompany::EnableFeatures, :rls do
           )
         end
         expect(recovered_unique).to eq(ss_2027)
+      end
+    end
+
+    it "never creates ceremony rows on W4GoLiveGates reads and turns on employee_portal.features.w4_requests only when all gates pass" do
+      demo = create_minimal_demo_company!(name: "W4 Portal Gate Demo", fixture_key: "w4-portal-gate-demo")
+      TenantScope.with_company(demo.id) do
+        demo.update!(subdomain_slug: "w4-portal-demo")
+        create(:employee, company: demo, status: "active")
+        # Pure read via W4GoLiveGates must never create a ceremony row.
+        expect do
+          gates = W4GoLiveGates.for(demo).as_json
+          expect(gates.fetch(W4GoLiveGates::SELF_SERVICE).find { |c| c[:key] == "counsel_text" }[:status]).to eq("passed")
+          expect(gates.fetch(W4GoLiveGates::ASSISTED).find { |c| c[:key] == "counsel_assisted_text" }[:status]).to eq("passed")
+        end.not_to change(W4CeremonyVersion, :count)
+
+        # Turn on employee_portal_enabled + tax_forms so only W-4 self-service gates decide w4_requests.
+        demo.client_operating_profiles.create!(
+          effective_on: PayrollBusinessClock.today - 1.day,
+          version: 1,
+          offering: "payroll_service",
+          hours_source: "manual",
+          employee_portal_enabled: true,
+          options: { "employee_portal" => { "features" => { "tax_forms" => true } } }
+        )
+        [ EmployeeAppSwitch::MASTER, EmployeeAppSwitch::TAX_FORMS ].each do |part|
+          EmployeeAppActivation.activate!(company: demo, part: part, actor: admin, checks: [])
+        end
+      end
+
+      with_env("REQUIRE_MFA" => "false") do
+        first_run = described_class.new(company: demo, actor: admin).call
+        expect(first_run.employee_w4_requests_status[:status]).to eq("left_off")
+        expect(first_run.employee_w4_requests_status[:reason]).to include("w4_mfa_not_enforced")
+        TenantScope.with_company(demo.id) do
+          expect(EmployeeAppSwitch.switched_on_values(demo).fetch(EmployeeAppSwitch::W4_REQUESTS)).to be(false)
+        end
+      end
+
+      # When REQUIRE_MFA=true and EmployeeAppSwitch::Readiness platform checks pass,
+      # an org_admin activates w4_requests (while a legacy admin stays refused without bypassing EmployeeAppSwitch.allowed?).
+      allow_any_instance_of(EmployeeAppSwitch::Readiness).to receive(:platform_checks).and_return([])
+      org_admin = create(:user, company: live_company, organization: organization, role: "org_admin")
+
+      with_env("REQUIRE_MFA" => "true") do
+        non_org_admin_run = described_class.new(company: demo, actor: admin).call
+        expect(non_org_admin_run.employee_w4_requests_status[:status]).to eq("left_off")
+        expect(non_org_admin_run.employee_w4_requests_status[:reason]).to include("org_admin")
+
+        second_run = described_class.new(company: demo, actor: org_admin).call
+        expect(second_run.employee_w4_requests_status[:status]).to eq("enabled"), second_run.employee_w4_requests_status.inspect
+        expect(second_run.w4_go_live_gates.fetch(W4GoLiveGates::SELF_SERVICE).all? { |c| c[:status] == "passed" }).to be(true)
+        TenantScope.with_company(demo.id) do
+          expect(EmployeeAppSwitch.switched_on_values(demo).fetch(EmployeeAppSwitch::W4_REQUESTS)).to be(true)
+          activation = EmployeeAppActivation.open.find_by!(company: demo, part: EmployeeAppSwitch::W4_REQUESTS)
+          expect(activation.checks).to include({ "key" => "w4_mfa", "status" => "passed" })
+          audit = AuditLog.where(company_id: demo.id, action: EmployeeAppSwitch::AUDIT_ACTION).order(:id).last
+          expect(audit.metadata).to include("demo_setup" => true, "second_factor_waived_for_demo" => true)
+        end
+
+        third_run = described_class.new(company: demo, actor: org_admin).call
+        expect(third_run.employee_w4_requests_status[:status]).to eq("already_on")
       end
     end
   end
