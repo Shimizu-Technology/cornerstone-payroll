@@ -542,6 +542,38 @@ RSpec.describe "Cornerstone universal workbook endpoints (staff + client portal)
       )
     end
 
+    it "uses the saved portal period's schedule for template and upload until a pay run is linked" do
+      original_schedule = create(:company_pay_schedule, company: company, effective_on: Date.new(2026, 1, 1), confirmed_by: staff)
+      portal_period = PayrollSubmissionPeriod.create!(company: company, company_pay_schedule: original_schedule, source: "schedule",
+        start_date: Date.new(2026, 7, 1), end_date: Date.new(2026, 7, 15), pay_date: Date.new(2026, 7, 20))
+      original_schedule.update!(ends_on: portal_period.start_date - 1)
+      create(:company_pay_schedule, company: company, effective_on: portal_period.start_date, confirmed_by: staff,
+        frequency: "biweekly", period_rule: "manual")
+      expect(portal_period.reload.pay_period).to be_nil
+      allow(PayrollSubmissions::Catalog).to receive(:today).and_return(Date.new(2026, 7, 15))
+
+      get "/api/v1/client/payroll_submission_periods/#{portal_period.ref}/template", params: { file_format: "xlsx" }
+      expect(response).to have_http_status(:ok)
+      template = Roo::Excelx.new(StringIO.new(response.body))
+      begin
+        start = template.sheet(PayrollIntake::UniversalWorkbook::Template::START_SHEET)
+        expect((1..start.last_row).map { |line| start.row(line).first(2) }).to include([ "Overtime mode", "source_reports" ])
+      ensure
+        template.close
+      end
+
+      filled_csv = CSV.generate do |csv|
+        csv << PayrollIntake::UniversalWorkbook::Template::COLUMNS
+        csv << [ employee_01.id, "Employee 01", "", "", "80.00", "4.50", "", "", "", "", "", "", "", "", "", "" ]
+      end
+      post "/api/v1/client/payroll_submission_periods/#{portal_period.ref}/submissions", params: {
+        payroll_workbook: portal_hours_upload(filled_csv, period: portal_period, name: "retained-schedule.xlsx"),
+        no_changes: "true", changes: "[]"
+      }
+      expect(response).to have_http_status(:created), response.body
+      expect(response.parsed_body["notices"]).to eq([])
+    end
+
     it "catches a saved weekly_split setting on semimonthly and monthly clients before row validation for both portal uploads and staff preview" do
       schedules = [
         [ "semimonthly", Date.new(2026, 7, 1), Date.new(2026, 7, 15), Date.new(2026, 7, 20), Date.new(2026, 7, 14) ],

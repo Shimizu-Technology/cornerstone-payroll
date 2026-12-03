@@ -182,8 +182,8 @@ module PayrollIntake
     end
 
     def period_totals_workbook_defaults
-      # Same rule as WorkweekEvidence: a period's schedule is the one in effect
-      # on its first day, so the template and staff review always agree.
+      # Prefer the period's retained schedule. A caller with dates alone uses
+      # the schedule in effect on the first day.
       self.class.period_totals_workbook_defaults(company: @company, source_type: @source_type,
         pay_period: @pay_period, start_date: @period_start || @as_of)
     end

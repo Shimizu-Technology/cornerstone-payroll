@@ -20,10 +20,9 @@ module Api
 
             generator = PayrollIntake::UniversalWorkbook::Template.new(
               company: payroll_catalog_company,
-              pay_period: payroll_catalog.live_pay_period(@entry),
+              pay_period: payroll_catalog.workbook_period(@entry),
               start_date: @entry.start_date,
-              end_date: @entry.end_date,
-              pay_date: payroll_catalog.pay_date_for(@entry)
+              end_date: @entry.end_date
             )
             payload = file_format == "csv" ? generator.generate_csv : generator.generate_xlsx
             send_data payload,

@@ -18,10 +18,6 @@ module PayrollSubmissions
     WORKWEEK_NOT_SET_UP = "Cornerstone is still setting up your workweek, which it needs to work out overtime, so it will check these hours by hand. You don't need to do anything."
     WORKWEEK_MISMATCH = "This pay period doesn't line up with the workweek Cornerstone has on file, so Cornerstone will check the weekly hours by hand. You don't need to do anything."
     Result = Struct.new(:problems, :notices, keyword_init: true)
-    PeriodStub = Struct.new(:company, :start_date, :end_date, :pay_date, :company_pay_schedule, keyword_init: true) do
-      def company_id = company.id
-      def resolved_company_workweek = CompanyWorkweek.for_date(company.id, start_date)
-    end
 
     FRIENDLY = {
       "missing_employee_id" => ->(row) {
@@ -112,10 +108,7 @@ module PayrollSubmissions
     end
 
     def pay_period
-      @pay_period ||= @catalog.live_pay_period(@entry) || PeriodStub.new(
-        company: @company, start_date: @entry.start_date, end_date: @entry.end_date,
-        pay_date: @catalog.pay_date_for(@entry), company_pay_schedule: @entry.schedule
-      )
+      @pay_period ||= @catalog.workbook_period(@entry)
     end
 
     def row_messages(row, raw)
