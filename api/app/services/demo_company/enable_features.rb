@@ -1,0 +1,1137 @@
+# frozen_string_literal: true
+
+require "tempfile"
+
+module DemoCompany
+  # Enables every demo-eligible Cornerstone Payroll module switch on a demo
+  # company through the audited demo-only activation path, creates demo-labeled
+  # company-scoped W-4 ceremony drafts, and seeds idempotent synthetic data so
+  # every shipped HR, W-4, W-9, upload, and remittance feature can be demoed
+  # and tested without touching real clients or bypassing real-company gates.
+  class EnableFeatures
+    class Refused < StandardError; end
+
+    DEMO_CEREMONY_LABEL = "DEMO — draft wording, not counsel-approved"
+    SELF_SERVICE_DEMO_CEREMONY_TEXT = [
+      W4FormEdition.fetch(2026).jurat,
+      "#{DEMO_CEREMONY_LABEL}.",
+      W4EmployeeSigning::DRAFT_NOTICE
+    ].join("\n\n").freeze
+    ASSISTED_DEMO_CEREMONY_TEXT = [
+      W4FormEdition.fetch(2026).jurat,
+      "#{DEMO_CEREMONY_LABEL}.",
+      W4AssistedSigning::DRAFT_NOTICE
+    ].join("\n\n").freeze
+
+    W9_CEREMONY_SKIPPED_REASON =
+      "w9_ceremony_versions is global (no company_id), so no demo-only row was created. " \
+      "Demo companies use W9CeremonyVersion.ensure_draft! (2024-03-draft-1, status=draft) on demand; " \
+      "W9CeremonyVersion#usable_for_company? keeps draft wording blocked for all real companies."
+
+    RESERVED_SWITCH_REASONS = {
+      "hr.final_pay_proof" => "Final-pay proof workflow has not shipped yet and requires counsel confirmation on Guam discharge-pay rules.",
+      "hr.pto_handoff" => "Server-blocked in ModuleSwitch until an effective payroll PTO setting ships.",
+      "payroll.remittance_tax_dates" => "Reserved for upcoming tax deposit due-date slice (R4) pending Guam DRT holiday confirmation.",
+      "payroll.remittance_client_view" => "Reserved for future client-facing remittance view (requires a full pay period on payroll.remittance_recording first).",
+      "payroll.remittance_queue" => "Reserved for upcoming cross-client remittance queue."
+    }.freeze
+
+    HARBOR_FINCH_FIXTURE_KEYS = [ Roster::KITCHEN, Roster::CATERING, Roster::MARKET ].freeze
+
+    # Synthetic IRS-style test identifiers (07 EIN prefix is never issued; RFC 2606 .example domain never delivers).
+    DEMO_CONTRACTOR_EIN = "07-2026901"
+    DEMO_CONTRACTOR_EMAIL = "contractor-01@harborfinch-demo.example"
+    DEMO_HANDBOOK_TITLE = "Employee Handbook & Workplace Standards"
+    DEMO_CONFIDENTIALITY_TITLE = "Confidentiality & Data Handling Policy"
+    DEMO_HEALTH_CERT_NAME = "DPHSS Ordinary Health Certificate"
+    DEMO_FOOD_SAFETY_NAME = "Food Safety Manager Certificate"
+    DEMO_LOCK_IN_REFERENCE = "DEMO-2800C-26"
+    DEMO_PAPER_W4_LOCATION = "Client office HR binder, Section W-4 (demo)"
+    DEMO_EXEMPT_W4_LOCATION = "Cornerstone W-4 exempt binder (demo)"
+    DEMO_PENDING_W4_LOCATION = "Client office intake tray (demo pending review)"
+
+    # Distinct 64-bit advisory lock base (separate from DemoCompany::Seed::LOCK_KEY_BASE).
+    LOCK_KEY_BASE = 4_200_000_100_000_000_000
+
+    Result = Data.define(
+      :company,
+      :switches_enabled,
+      :switches_already_on,
+      :switches_left_off,
+      :w4_ceremonies_created,
+      :w9_ceremony_skipped_reason,
+      :seeded_items,
+      :gates_left_in_place,
+      :notes
+    )
+
+    def self.ordered_demo_switch_keys
+      eligible = ModuleSwitch::KEYS - RESERVED_SWITCH_REASONS.keys
+      ordered = []
+      visiting = {}
+
+      visit = lambda do |key|
+        return if ordered.include?(key)
+        raise Refused, "Circular module switch dependency on #{key}" if visiting[key]
+
+        visiting[key] = true
+        parent = ModuleSwitch::PARENTS[key]
+        visit.call(parent) if parent && eligible.include?(parent)
+        visiting.delete(key)
+        ordered << key
+      end
+
+      eligible.each { |key| visit.call(key) }
+      ordered.freeze
+    end
+
+    def self.enable_all_harbor_finch!(organization:, actor:, reason: ModuleSwitch::DEMO_SETUP_REASON)
+      companies = TenantScope.as_system(reason: "Find Harbor Finch demo companies to enable features") do
+        authorize_org_admin!(organization: organization, actor: actor)
+        Company.demo
+          .where(organization_id: organization.id)
+          .where("test_workspace_manifest ->> 'demo_fixture_key' IN (?)", HARBOR_FINCH_FIXTURE_KEYS)
+          .order(:id)
+          .to_a
+      end
+
+      raise Refused, "No Harbor Finch demo companies found in organization ##{organization.id}" if companies.empty?
+
+      companies.map do |company|
+        new(company: company, actor: actor, reason: reason).call
+      end
+    end
+
+    def self.authorize_org_admin!(organization:, actor:)
+      allowed = organization.present? && actor&.organization_admin? &&
+        actor.payroll_access_allowed?(deactivate_closed_practice: false) &&
+        actor.organization_id == organization.id &&
+        StaffRolePolicy.allowed?(actor, :manage_organization)
+      raise Refused, "An organization administrator is required" unless allowed
+    end
+
+    def initialize(company:, actor:, reason: ModuleSwitch::DEMO_SETUP_REASON)
+      @company = company
+      @actor = actor
+      @reason = reason.to_s.strip.presence || ModuleSwitch::DEMO_SETUP_REASON
+      @switches_enabled = []
+      @switches_already_on = []
+      @w4_ceremonies_created = []
+      @seeded_items = {}
+      @notes = []
+    end
+
+    def call
+      raise Refused, "A demo company is required" if company.nil?
+      raise Refused, "Refusing to enable demo features for #{company.name}: it is not a demo company" unless demo_eligible?(company)
+      # Load a fresh User record outside any single-company RLS scope so memoized
+      # accessible_company_ids from earlier calls on the same object are never stale.
+      @actor = @actor ? User.find_by(id: @actor.id) : nil
+      raise Refused, "An organization administrator with access to this demo company is required" unless authorized_actor?
+
+      with_company_lock do
+        company_scope(company) do
+          recheck_demo!(company)
+          Current.set(user: actor) do
+            prepare_prerequisites!
+            enable_demo_switches!
+            seed_demo_data!
+          end
+        end
+      end
+
+      Result.new(
+        company: company.reload,
+        switches_enabled: @switches_enabled,
+        switches_already_on: @switches_already_on,
+        switches_left_off: RESERVED_SWITCH_REASONS.dup,
+        w4_ceremonies_created: @w4_ceremonies_created,
+        w9_ceremony_skipped_reason: W9_CEREMONY_SKIPPED_REASON,
+        seeded_items: @seeded_items,
+        gates_left_in_place: gates_left_in_place,
+        notes: @notes
+      )
+    end
+
+    private
+
+    attr_reader :company, :actor, :reason
+
+    def demo_eligible?(target)
+      target.present? && target.demo? && !target.practice_copy?
+    end
+
+    def recheck_demo!(target)
+      return if demo_eligible?(target.reload)
+
+      raise Refused, "Refusing to enable demo features for #{target.name}: it is not a demo company"
+    end
+
+    def authorized_actor?
+      actor.present? && ModuleSwitch.allowed?(actor, company)
+    end
+
+    def with_company_lock(&)
+      DedicatedAdvisoryLock.with_lock(LOCK_KEY_BASE + Integer(company.id), wait_seconds: 0, &)
+    rescue DedicatedAdvisoryLock::Unavailable
+      raise Refused, "Another demo feature setup run is already in progress for #{company.name}"
+    end
+
+    def company_scope(target, &)
+      TenantScope.current ? yield : TenantScope.with_company(target.id, &)
+    end
+
+    def today
+      @today ||= PayrollBusinessClock.today
+    end
+
+    # -- Prerequisites before switch activation --------------------------------
+
+    def prepare_prerequisites!
+      ensure_pay_schedule!
+      ensure_credential_types!
+      ensure_hr_task_options!
+      ensure_w4_ceremonies!
+      ensure_posted_liabilities!
+    end
+
+    def ensure_pay_schedule!
+      existing = CompanyPaySchedule.for_date(company.id, today)
+      return existing if existing&.confirmed? && existing.scheduled_pay_date_for(today).present?
+
+      CompanyWorkweek.create!(
+        company: company, starts_on_weekday: 0, starts_at_minutes: 0, timezone: "Pacific/Guam",
+        source: "operator_confirmed", confirmation_status: "confirmed", confirmed_by: actor, confirmed_at: Time.current,
+        notes: "Demo Sunday workweek", effective_on: Roster::CALENDAR_ANCHOR
+      ) unless company.company_workweeks.exists?
+
+      CompanyPaySchedule.create!(
+        company: company, frequency: company.pay_frequency.presence || "biweekly",
+        period_rule: "biweekly", pay_date_rule: "days_after_period_end",
+        pay_date_offset_days: 6, period_start_weekday: 0, period_anchor_date: Roster::CALENDAR_ANCHOR,
+        timezone: "Pacific/Guam", source: "operator_confirmed", confirmation_status: "confirmed",
+        confirmed_by: actor, confirmed_at: Time.current,
+        notes: "Demo biweekly schedule for remittance estimate readiness",
+        effective_on: Roster::CALENDAR_ANCHOR
+      )
+    end
+
+    def ensure_credential_types!
+      @health_cert_type = find_or_create_credential_type!(
+        name: DEMO_HEALTH_CERT_NAME,
+        category: "health_certificate",
+        owner_party: "client",
+        applies_to: { "scope" => "all_active" },
+        reminder_days: [ 30, 7, 0 ],
+        renewal_note: "Renew at Guam DPHSS Environmental Health before expiry and record the new certificate dates."
+      )
+      @food_safety_type = find_or_create_credential_type!(
+        name: DEMO_FOOD_SAFETY_NAME,
+        category: "license",
+        owner_party: "cornerstone",
+        applies_to: { "scope" => "assigned_only" },
+        reminder_days: [ 60, 30, 7, 0 ],
+        renewal_note: "Submit renewed Food Safety Manager certificate details to Cornerstone payroll staff."
+      )
+    end
+
+    def find_or_create_credential_type!(attrs)
+      existing = CompanyCredentialType.where(company_id: company.id)
+        .where("lower(btrim(name)) = ?", attrs[:name].downcase)
+        .first
+      return existing if existing&.active?
+
+      EmployeeCredentials::Manager.create_type!(company: company, actor: actor, attrs: attrs)
+    end
+
+    def ensure_hr_task_options!
+      CompanyHrTaskOption.find_or_create_by!(company: company, task_key: "property_return") do |option|
+        option.owner_party = "client"
+        option.items = [ "Keys / access badge", "Apron or uniform", "POS login card" ]
+      end
+      CompanyHrTaskOption.find_or_create_by!(company: company, task_key: "support_order_notice") do |option|
+        option.owner_party = "client"
+        option.items = []
+      end
+      CompanyHrTaskOption.find_or_create_by!(company: company, task_key: "csed_new_hire_report") do |option|
+        option.owner_party = "client"
+        option.items = []
+      end
+    end
+
+    def ensure_w4_ceremonies!
+      [
+        [ "self_service", W4EmployeeSigning::DRAFT_VERSION, SELF_SERVICE_DEMO_CEREMONY_TEXT ],
+        [ "assisted_in_person", W4AssistedSigning::DRAFT_VERSION, ASSISTED_DEMO_CEREMONY_TEXT ]
+      ].each do |kind, version, text|
+        existing = W4CeremonyVersion.where(company_id: company.id, ceremony_kind: kind)
+          .find_by(version: version, status: "draft")
+        next if existing
+
+        # w4_ceremony_approval_check enforces approved_at IS NULL and
+        # approval_reference IS NULL for status='draft'. Demo draft wording is
+        # clearly labeled in the ceremony text and stays draft (never approved).
+        created = W4CeremonyVersion.create!(
+          company: company,
+          ceremony_kind: kind,
+          version: version,
+          status: "draft",
+          text: text
+        )
+        @w4_ceremonies_created << { kind: kind, version: created.version, id: created.id }
+      end
+    end
+
+    def ensure_posted_liabilities!
+      if company.legacy_demo?
+        @notes << "Legacy demo shape (payroll_environment=migration_rehearsal): liability postings and remittance settlements require Track B flag conversion (demo:convert_to_flag)."
+        return
+      end
+
+      committed_periods = company.pay_periods.reportable_committed.order(pay_date: :desc, id: :desc).limit(3).to_a
+      if committed_periods.empty?
+        @notes << "No committed pay periods exist yet; remittance estimate and recording rows were skipped."
+        return
+      end
+
+      posted_count = 0
+      committed_periods.each do |period|
+        next if period.payroll_liability_postings.source_postings.exists?
+        next unless period.payroll_items.exists?
+
+        PayrollLiabilityPostingService.post!(pay_period: period, actor: actor)
+        posted_count += 1
+      end
+      @seeded_items[:liability_postings_backfilled] = posted_count if posted_count.positive?
+    end
+
+    # -- Switch activation -----------------------------------------------------
+
+    def enable_demo_switches!
+      self.class.ordered_demo_switch_keys.each do |key|
+        latest = CompanyModuleSwitch.where(company_id: company.id, key: key).order(id: :desc).first
+        if latest&.open?
+          @switches_already_on << key
+          next
+        end
+
+        checks = build_checks_for(key)
+        ModuleSwitch.turn_on_for_demo!(
+          company,
+          key,
+          actor: actor,
+          expected_id: latest&.id,
+          checks: checks,
+          reason: reason
+        )
+        @switches_enabled << key
+      end
+    end
+
+    def build_checks_for(key)
+      case key
+      when RemittanceEstimateReadiness::KEY
+        status = RemittanceEstimateReadiness.new(company: company).status
+        raise Refused, status[:activation_blocker] if status[:activation_blocker].present?
+
+        {
+          "pay_schedule" => status.fetch(:schedule_id),
+          "counting_rule" => "#{reason} — calendar-day counting enabled for demo walkthrough",
+          "earlier_terms" => status.fetch(:recipients).index_with("no_earlier_term")
+        }
+      when "hr.credentials"
+        {}
+      when "hr.checklists.client_view"
+        { "staff_script" => "#{reason} — staff checklist walkthrough enabled for demo company" }
+      when "hr.new_hire_report"
+        { "submitter" => "Client" }
+      when "hr.w4_digital"
+        { "staff_script" => "#{reason} — staff paper W-4 and exempt walkthrough enabled" }
+      when "hr.w4_assisted_signing"
+        {
+          "counsel_assisted_text" => "#{DEMO_CEREMONY_LABEL} (demo company only; real companies stay server-blocked)",
+          "drt_answer" => "#{reason} — DRT confirmation not required for demo-only rehearsal",
+          "lock_in_guard" => "W4-5 pre-sign lock-in guard verified in code and demo rehearsal"
+        }
+      when "hr.w9_digital"
+        { "w9_walkthrough" => "#{reason} — Digital W-9 invite, paper upload, and review walkthrough enabled" }
+      when "hr.signed_form_uploads"
+        {
+          "upload_walkthrough" => "#{reason} — signed paper form upload walkthrough enabled",
+          "r2_private_bucket" => "#{reason} — private storage enforced (R2_PUBLIC_URL unset)",
+          "r2_no_overwrite_412" => "#{reason} — immutable write enforcement (If-None-Match: *) verified"
+        }
+      when "payroll.remittance_recording"
+        { "payer" => "#{reason} — Cornerstone/Client payer assignments recorded for demo walkthrough" }
+      else
+        ModuleSwitch::CHECKS.fetch(key, {}).transform_values { |label| "#{reason} — #{label}" }
+      end
+    end
+
+    # -- Synthetic demo data ---------------------------------------------------
+
+    def seed_demo_data!
+      @active_w2 = company.employees.where.not(employment_type: "contractor").where(status: "active").order(:id).to_a
+      if @active_w2.empty?
+        @notes << "No active W-2 employees found; W-2 HR/W-4 sample scenarios skipped."
+      else
+        assign_demo_personas!
+        seed_checklists_and_tasks!
+        seed_policies!
+        seed_credentials!
+        seed_i9_dates!
+        seed_new_hire_report!
+        seed_paper_w4_and_upload!
+        seed_pending_w4_review!
+        seed_exempt_employee!
+        seed_lock_in_letter!
+      end
+
+      seed_contractor_for_w9!
+      seed_remittance_data!
+    end
+
+    def assign_demo_personas!
+      with_w4 = @active_w2.select do |emp|
+        emp.employee_w4_elections.where.not(source: %w[default_withholding system_exempt_lapse]).exists?
+      end
+      pool = with_w4.any? ? with_w4 : @active_w2
+
+      @new_hire = @active_w2.first
+      @rehire_event = HrEmploymentSpan.rehire_events.where(company_id: company.id).order(effective_date: :desc, id: :desc).first
+      @termination_event = EmployeeStatusEvent.where(company_id: company.id, event_type: "terminated")
+        .joins(:employee).where(employees: { status: "terminated" })
+        .order(effective_date: :desc, id: :desc).first
+
+      if pool.size >= 4
+        @paper_w4_employee = pool[1]
+        @pending_w4_employee = pool[2]
+        @exempt_employee = pool[3]
+        @lock_in_employee = pool[4] || pool[0]
+        @combined_paper_and_exempt = false
+      elsif pool.size == 3
+        @paper_w4_employee = pool[1]
+        @pending_w4_employee = pool[2]
+        @exempt_employee = pool[1]
+        @lock_in_employee = pool[0]
+        @combined_paper_and_exempt = true
+      else
+        @paper_w4_employee = pool[1] || pool[0]
+        @pending_w4_employee = pool[0]
+        @exempt_employee = pool[1] || pool[0]
+        @lock_in_employee = pool[0]
+        @combined_paper_and_exempt = true
+      end
+    end
+
+    def open_switch!(key)
+      CompanyModuleSwitch.open.find_by!(company_id: company.id, key: key)
+    end
+
+    def seed_checklists_and_tasks!
+      checklists_switch = open_switch!("hr.checklists")
+      w4_switch = open_switch!("hr.w4_digital")
+
+      HrTaskWriter.seed!(
+        employee: @new_hire,
+        task_key: "onboarding_paperwork",
+        source_type: "employee_created",
+        source_id: @new_hire.id,
+        module_switch_id: checklists_switch.id
+      )
+      HrTaskWriter.seed!(
+        employee: @new_hire,
+        task_key: W4HrTasks::COMPLETE,
+        source_type: "employee_created",
+        source_id: @new_hire.id,
+        module_switch_id: w4_switch.id,
+        due_on: next_open_pay_date(@new_hire) || (today + 14.days),
+        due_basis: "Before first payday"
+      )
+      @seeded_items[:new_hire_checklist_employee_id] = @new_hire.id
+
+      if @rehire_event
+        HrTaskWriter.seed!(
+          employee: @rehire_event.employee,
+          task_key: "onboarding_paperwork",
+          source_type: "status_event",
+          source_id: @rehire_event.id,
+          module_switch_id: checklists_switch.id
+        )
+        HrTaskWriter.seed!(
+          employee: @rehire_event.employee,
+          task_key: W4HrTasks::COMPLETE,
+          source_type: "status_event",
+          source_id: @rehire_event.id,
+          module_switch_id: w4_switch.id,
+          due_on: next_open_pay_date(@rehire_event.employee) || (today + 14.days),
+          due_basis: "Before first payday"
+        )
+        @seeded_items[:rehire_checklist_employee_id] = @rehire_event.employee_id
+      end
+
+      if @termination_event
+        HrOffboarding.seed!(@termination_event.employee, @termination_event, checklists_switch)
+        @seeded_items[:offboarding_checklist_employee_id] = @termination_event.employee_id
+      end
+    end
+
+    def seed_policies!
+      handbook = find_or_create_policy!(
+        policy_attrs: {
+          title: DEMO_HANDBOOK_TITLE,
+          owner_party: "client",
+          audience_rule: { "scope" => "all_active" },
+          ack_due_days: 14
+        },
+        version_attrs: {
+          version_label: "2026.1",
+          effective_on: [ today - 3.days, Date.new(2026, 1, 1) ].max,
+          summary: "Core workplace conduct, attendance, tip-handling, and safety standards for demo walkthroughs.",
+          master_copy_location: "Client office binder, front desk"
+        }
+      )
+
+      confidentiality = find_or_create_policy!(
+        policy_attrs: {
+          title: DEMO_CONFIDENTIALITY_TITLE,
+          owner_party: "cornerstone",
+          audience_rule: { "scope" => "all_active" },
+          ack_due_days: 14
+        },
+        version_attrs: {
+          version_label: "2026.1",
+          effective_on: [ today - 3.days, Date.new(2026, 1, 1) ].max,
+          summary: "Payroll confidentiality and employee record handling standards for demo walkthroughs.",
+          master_copy_location: "Cornerstone compliance file"
+        }
+      )
+
+      version = confidentiality.latest_version
+      if version && !PolicyAcknowledgment.exists?(company_id: company.id, company_policy_version_id: version.id, employee_id: @new_hire.id)
+        CompanyPolicies::Manager.record_acknowledgment!(
+          employee: @new_hire,
+          actor: actor,
+          version_id: version.id,
+          acknowledged_on: [ today - 1.day, version.effective_on ].max,
+          paper_location: "Cornerstone compliance file (demo)",
+          note: "Recorded paper sign-off for demo walkthrough."
+        )
+      end
+
+      @seeded_items[:policy_ids] = [ handbook.id, confidentiality.id ]
+    end
+
+    def find_or_create_policy!(policy_attrs:, version_attrs:)
+      existing = CompanyPolicy.where(company_id: company.id)
+        .where("lower(btrim(title)) = ?", policy_attrs[:title].downcase)
+        .first
+      return existing if existing
+
+      policy, = CompanyPolicies::Manager.create_with_initial_version!(
+        company: company,
+        actor: actor,
+        policy_attrs: policy_attrs,
+        version_attrs: version_attrs
+      )
+      policy
+    end
+
+    def seed_credentials!
+      credentials_switch = open_switch!("hr.credentials")
+      expiring_employee = @active_w2.first
+
+      expiring_cred = EmployeeCredential.find_by(
+        company_id: company.id,
+        employee_id: expiring_employee.id,
+        company_credential_type_id: @health_cert_type.id,
+        state: "active"
+      )
+      expiring_cred ||= EmployeeCredentials::Manager.record!(
+        employee: expiring_employee,
+        actor: actor,
+        attrs: {
+          company_credential_type_id: @health_cert_type.id,
+          issued_on: today - 350.days,
+          expires_on: today + 10.days,
+          identifier_last4: "4821",
+          paper_location: "Client office compliance binder",
+          verify: true,
+          note: "Demo health certificate expiring soon for renewal walkthrough."
+        }
+      )
+
+      if (second_employee = @active_w2[1])
+        unless EmployeeCredential.exists?(
+          company_id: company.id,
+          employee_id: second_employee.id,
+          company_credential_type_id: @food_safety_type.id,
+          state: "active"
+        )
+          EmployeeCredentials::Manager.record!(
+            employee: second_employee,
+            actor: actor,
+            attrs: {
+              company_credential_type_id: @food_safety_type.id,
+              issued_on: today - 120.days,
+              expires_on: today + 245.days,
+              identifier_last4: "7319",
+              paper_location: "Cornerstone compliance file",
+              verify: true,
+              note: "Demo current certificate for contrast against expiring credentials."
+            }
+          )
+        end
+      end
+
+      # Seed open renewal tasks immediately without dispatching email digests.
+      EmployeeCredentials::ReminderRunner.seed_due_tasks!(
+        company: company,
+        module_switch_id: credentials_switch.id,
+        today: today
+      )
+      @seeded_items[:expiring_credential_id] = expiring_cred.id
+    end
+
+    def seed_i9_dates!
+      i9_switch = open_switch!("hr.i9_dates")
+      span = HrEmploymentSpan.new(@new_hire, nil)
+      PaperI9Tracking.seed(span, i9_switch)
+
+      record = EmployeeI9Record.find_by!(company_id: company.id, employee_id: @new_hire.id, employment_event_id: nil)
+      first_work = [ record.first_work_day || @new_hire.hire_date || (today - 10.days), today - 2.days ].min
+      tasks = EmployeeHrTask.where(
+        company_id: company.id,
+        employee_id: @new_hire.id,
+        source_type: "employee_created",
+        source_id: @new_hire.id,
+        module_switch_id: i9_switch.id
+      ).index_by(&:task_key)
+
+      if record.section1_completed_on.nil? && tasks["i9_section_1"]&.open?
+        PaperI9Tracking.save!(
+          tasks["i9_section_1"],
+          { completed_on: first_work.iso8601, completed_by_name: @new_hire.full_name },
+          actor,
+          i9_switch,
+          staff: true
+        )
+      end
+
+      record.reload
+      if record.section2_completed_on.nil? && tasks["i9_section_2"]&.open?
+        PaperI9Tracking.save!(
+          tasks["i9_section_2"],
+          {
+            first_work_day: first_work.iso8601,
+            completed_on: [ first_work + 2.days, today ].min.iso8601,
+            completed_by_name: Roster::CLIENT_MANAGER_LABEL,
+            paper_location: "Client office locked HR cabinet, Drawer A",
+            reverification_due_on: (today + 45.days).iso8601,
+            note: "Demo paper I-9 Section 2 dates and reverification reminder."
+          },
+          actor,
+          i9_switch,
+          staff: true
+        )
+      end
+
+      if @rehire_event
+        # Seed prior hire I-9 and open rehire I-9 so staff can demo Supplement B vs New Form.
+        prior_span = HrEmploymentSpan.new(@rehire_event.employee, nil)
+        PaperI9Tracking.seed(prior_span, i9_switch)
+        prior_record = EmployeeI9Record.find_by(company_id: company.id, employee_id: @rehire_event.employee_id, employment_event_id: nil)
+        if prior_record && prior_record.section2_completed_on.nil?
+          prior_first = [ prior_record.first_work_day || @rehire_event.employee.hire_date || (today - 90.days), today - 10.days ].min
+          prior_tasks = EmployeeHrTask.where(
+            company_id: company.id, employee_id: @rehire_event.employee_id,
+            source_type: "employee_created", source_id: @rehire_event.employee_id,
+            module_switch_id: i9_switch.id
+          ).index_by(&:task_key)
+          if prior_record.section1_completed_on.nil? && prior_tasks["i9_section_1"]&.open?
+            PaperI9Tracking.save!(
+              prior_tasks["i9_section_1"],
+              { completed_on: prior_first.iso8601, completed_by_name: @rehire_event.employee.full_name },
+              actor,
+              i9_switch,
+              staff: true
+            )
+          end
+          if prior_tasks["i9_section_2"]&.open?
+            PaperI9Tracking.save!(
+              prior_tasks["i9_section_2"],
+              {
+                first_work_day: prior_first.iso8601,
+                completed_on: [ prior_first + 2.days, today ].min.iso8601,
+                completed_by_name: Roster::CLIENT_MANAGER_LABEL,
+                paper_location: "Client office locked HR cabinet, Drawer A"
+              },
+              actor,
+              i9_switch,
+              staff: true
+            )
+          end
+        end
+
+        PaperI9Tracking.seed(HrEmploymentSpan.new(@rehire_event.employee, @rehire_event), i9_switch)
+      elsif (second_employee = @active_w2[1])
+        PaperI9Tracking.seed(HrEmploymentSpan.new(second_employee, nil), i9_switch)
+      end
+
+      @seeded_items[:i9_record_id] = record.id
+    end
+
+    def seed_new_hire_report!
+      nh_switch = open_switch!("hr.new_hire_report")
+      span = HrEmploymentSpan.new(@new_hire, nil)
+      NewHireReportTracking.seed(span, nh_switch)
+
+      task = EmployeeHrTask.find_by(
+        company_id: company.id,
+        employee_id: @new_hire.id,
+        task_key: NewHireReportTracking::TASK_KEY,
+        source_type: "employee_created",
+        source_id: @new_hire.id,
+        module_switch_id: nh_switch.id
+      )
+
+      if task&.open? && NewHireReportTracking.items_for(task).none?
+        start_on = [ @new_hire.hire_date || (today - 5.days), today - 2.days ].min
+        NewHireReportTracking.save_dates!(task, {
+          first_work_day: start_on.iso8601,
+          first_compensated_on: start_on.iso8601
+        })
+      end
+
+      if @rehire_event
+        NewHireReportTracking.seed(HrEmploymentSpan.new(@rehire_event.employee, @rehire_event), nh_switch)
+      end
+
+      @seeded_items[:new_hire_report_task_id] = task&.id
+    end
+
+    def seed_paper_w4_and_upload!
+      employee = @paper_w4_employee
+      election = employee.employee_w4_elections.where(source: "paper").recent_first.first
+
+      unless election
+        received_on = [ today - 1.day, Date.new(2026, 1, 2) ].max
+        signed_on = [ today - 2.days, Date.new(2026, 1, 1) ].max
+        exempt = @combined_paper_and_exempt == true
+        target_effective_on = pick_w4_effective_on!(
+          employee: employee,
+          received_on: received_on,
+          signed_on: signed_on,
+          withholding_exempt: exempt,
+          exempt_tax_year: exempt ? 2026 : nil
+        )
+
+        attrs = if exempt
+          {
+            withholding_exempt: true,
+            exempt_tax_year: 2026,
+            w4_form_version: 2026,
+            w4_signed_on: signed_on.iso8601,
+            received_on: received_on.iso8601,
+            w4_effective_on: target_effective_on,
+            w4_original_holder: "client_office",
+            w4_original_location: DEMO_PAPER_W4_LOCATION
+          }
+        else
+          {
+            filing_status: "married",
+            w4_step2_multiple_jobs: false,
+            w4_dependent_credit: "2200.00",
+            w4_step4a_other_income: "0",
+            w4_step4b_deductions: "0",
+            additional_withholding: "25.00",
+            withholding_exempt: false,
+            nonresident_alien: false,
+            w4_form_version: 2026,
+            w4_signed_on: signed_on.iso8601,
+            received_on: received_on.iso8601,
+            w4_effective_on: target_effective_on,
+            w4_original_holder: "client_office",
+            w4_original_location: DEMO_PAPER_W4_LOCATION
+          }
+        end
+
+        election = W4PaperEntryService.new(
+          employee: employee,
+          attributes: attrs,
+          actor: actor,
+          reason: exempt ? "Demo 2026 exempt paper Form W-4 with supplemental scan" : "Demo paper Form W-4 with supplemental scan",
+          today: today
+        ).call!
+      end
+
+      upload = EmployeeSignedFormUpload.find_by(
+        company_id: company.id,
+        employee_id: employee.id,
+        form_kind: "w4",
+        employee_w4_election_id: election.id
+      )
+
+      unless upload
+        upload = upload_synthetic_paper_w4_scan!(employee: employee, election: election)
+      end
+
+      @seeded_items[:paper_w4_election_id] = election.id
+      @seeded_items[:paper_w4_upload_id] = upload.id
+    end
+
+    def upload_synthetic_paper_w4_scan!(employee:, election:)
+      pdf_bytes = render_synthetic_w4_scan_pdf(employee: employee, election: election)
+      tempfile = Tempfile.new([ "demo-paper-w4-", ".pdf" ], binmode: true)
+      tempfile.write(pdf_bytes)
+      tempfile.rewind
+
+      uploaded = ActionDispatch::Http::UploadedFile.new(
+        tempfile: tempfile,
+        filename: "demo-w4-2026-#{employee.last_name.parameterize}.pdf",
+        type: "application/pdf"
+      )
+
+      SignedFormUploadService.new(
+        company: company,
+        employee: employee,
+        actor: actor,
+        form_kind: "w4",
+        file: uploaded,
+        received_on: election.received_on || today,
+        legibility_confirmed: true,
+        employee_w4_election_id: election.id,
+        form_year: election.w4_form_version || 2026,
+        notes: "Synthetic demo supplemental paper W-4 scan (no real SSN)."
+      ).call!
+    ensure
+      tempfile&.close!
+    end
+
+    def render_synthetic_w4_scan_pdf(employee:, election:)
+      pdf = PdfUnicodeFont.document(cjk: false, page_size: "LETTER", margin: 48)
+      pdf.text "DEMO — SYNTHETIC PAPER FORM W-4 SUPPLEMENTAL SCAN", size: 13, style: :bold
+      pdf.move_down 6
+      pdf.text "Not a real tax document. Generated for Cornerstone Payroll demo walkthroughs.", size: 9
+      pdf.move_down 14
+
+      masked_ssn = employee.ssn_last_four.present? ? "***-**-#{employee.ssn_last_four}" : "Not on file"
+      lines = [
+        [ "Employer", company.name ],
+        [ "Employee", employee.full_name ],
+        [ "SSN (masked)", masked_ssn ],
+        [ "Form year", (election.w4_form_version || 2026).to_s ],
+        [ "Filing status", election.withholding_exempt? ? "Exempt (2026)" : election.filing_status.humanize ],
+        [ "Signed date", election.w4_signed_on&.iso8601 || today.iso8601 ],
+        [ "Date received", election.received_on&.iso8601 || today.iso8601 ],
+        [ "Original storage", election.w4_source_reference.to_s ]
+      ]
+      lines.each do |label, value|
+        pdf.text "#{label}: #{value}", size: 10
+        pdf.move_down 4
+      end
+      pdf.render
+    end
+
+    def seed_pending_w4_review!
+      existing = EmployeeChangeRequest.w4.pending.where(company_id: company.id).first
+      if existing
+        @seeded_items[:pending_w4_review_id] = existing.id
+        return
+      end
+
+      employee = @pending_w4_employee
+      submitter = find_w4_review_submitter
+      received_on = today
+      signed_on = [ today - 1.day, Date.new(2026, 1, 1) ].max
+      values = W4PaperEntryService.new(
+        employee: employee,
+        actor: submitter,
+        today: today,
+        attributes: {
+          filing_status: "single",
+          w4_step2_multiple_jobs: true,
+          w4_dependent_credit: "0",
+          w4_step4a_other_income: "0",
+          w4_step4b_deductions: "0",
+          additional_withholding: "75.00",
+          withholding_exempt: false,
+          nonresident_alien: false,
+          w4_form_version: 2026,
+          w4_signed_on: signed_on.iso8601,
+          received_on: received_on.iso8601,
+          w4_original_holder: "client_office",
+          w4_original_location: DEMO_PENDING_W4_LOCATION
+        }
+      ).prepare_for_review!.stringify_keys
+
+      identity_fields = EmployeeW4Signature::SIGNER_FIELDS - [ "middle_initial" ]
+      request = EmployeeChangeRequest.new(
+        company_id: company.id,
+        employee: employee,
+        requested_by: submitter,
+        request_kind: "w4",
+        status: :pending,
+        proposed_changes: values,
+        original_values: {
+          "election_id" => employee.w4_election_on(received_on)&.id,
+          "election_history_through_id" => employee.employee_w4_elections.maximum(:id),
+          "paper_identity" => employee.slice(*identity_fields)
+            .merge("middle_initial" => employee.middle_name.to_s.first, "ssn_last4" => employee.ssn_last_four)
+        }
+      )
+      timing = request.w4_timing
+      request.original_values = request.original_values.merge(
+        "first_w4" => timing.timing.first_w4?,
+        "due_on" => timing.due_on.iso8601,
+        "exempt_renewal_deadline" => timing.renewal_deadline&.iso8601
+      )
+      request.save!
+
+      AuditLog.record!(
+        user: actor,
+        company_id: company.id,
+        organization_id: company.organization_id,
+        action: "employee_w4#submitted",
+        record_type: "EmployeeChangeRequest",
+        record_id: request.id,
+        subject_name: employee.full_name,
+        event_category: "compliance",
+        metadata: { employee_id: employee.id, demo_setup: true }
+      )
+      @seeded_items[:pending_w4_review_id] = request.id
+    end
+
+    # Prefer an active client manager (or another org user) as requested_by so
+    # the staff operator who runs the setup task can review and approve the
+    # pending W-4 in the UI without hitting same-person review prevention.
+    def find_w4_review_submitter
+      client_manager = User.active
+        .where(role: "client", organization_id: company.organization_id)
+        .where.not(client_access_level: "viewer")
+        .where(id: CompanyAssignment.active_access.where(company_id: company.id).select(:user_id))
+        .order(:id)
+        .first
+      return client_manager if client_manager
+
+      other_user = User.active
+        .where(organization_id: company.organization_id)
+        .where.not(id: actor.id)
+        .order(:id)
+        .first
+      other_user || actor
+    end
+
+    def seed_exempt_employee!
+      existing = EmployeeW4Election.where(company_id: company.id, withholding_exempt: true, exempt_tax_year: 2026).recent_first.first
+      if existing
+        @seeded_items[:exempt_w4_election_id] = existing.id
+        return
+      end
+
+      employee = @exempt_employee
+      received_on = [ today - 1.day, Date.new(2026, 1, 2) ].max
+      signed_on = [ today - 2.days, Date.new(2026, 1, 1) ].max
+      target_effective_on = pick_w4_effective_on!(
+        employee: employee,
+        received_on: received_on,
+        signed_on: signed_on,
+        withholding_exempt: true,
+        exempt_tax_year: 2026
+      )
+
+      election = W4PaperEntryService.new(
+        employee: employee,
+        actor: actor,
+        today: today,
+        reason: "Demo 2026 exempt Form W-4 due for Feb 16, 2027 renewal",
+        attributes: {
+          withholding_exempt: true,
+          exempt_tax_year: 2026,
+          w4_form_version: 2026,
+          w4_signed_on: signed_on.iso8601,
+          received_on: received_on.iso8601,
+          w4_effective_on: target_effective_on,
+          w4_original_holder: "cornerstone_file",
+          w4_original_location: DEMO_EXEMPT_W4_LOCATION
+        }
+      ).call!
+
+      @seeded_items[:exempt_w4_election_id] = election.id
+    end
+
+    def seed_lock_in_letter!
+      existing = EmployeeWithholdingLetter.where(company_id: company.id, letter_type: "lock_in").order(:id).first
+      if existing
+        @seeded_items[:lock_in_letter_id] = existing.id
+        return
+      end
+
+      employee = @lock_in_employee
+      w4_switch = open_switch!("hr.w4_digital")
+      letter = W4WithholdingLetterRecording.new(
+        employee: employee,
+        actor: actor,
+        attributes: {
+          agency: "irs",
+          letter_type: "lock_in",
+          letter_date: (today - 10.days).iso8601,
+          received_on: (today - 5.days).iso8601,
+          begin_on: (today + 50.days).iso8601,
+          filing_status: "single",
+          adjustments: {
+            w4_step2_multiple_jobs: true,
+            w4_dependent_credit: "0",
+            w4_step4a_other_income: "0",
+            w4_step4b_deductions: "0",
+            additional_withholding: "50.00"
+          },
+          reference: DEMO_LOCK_IN_REFERENCE,
+          copy_owner: "cornerstone"
+        }
+      ).call!(activation: w4_switch)
+
+      @seeded_items[:lock_in_letter_id] = letter.id
+    end
+
+    def seed_contractor_for_w9!
+      contractor = Employee.where(company_id: company.id, employment_type: "contractor")
+        .find_by(contractor_ein: DEMO_CONTRACTOR_EIN) ||
+        Employee.where(company_id: company.id, employment_type: "contractor").order(:id).first
+
+      unless contractor
+        contractor = Employee.create!(
+          company: company,
+          first_name: "Contractor",
+          last_name: "01",
+          business_name: "Finch Cove Maintenance LLC",
+          employment_type: "contractor",
+          contractor_type: "business",
+          contractor_pay_type: "flat_fee",
+          contractor_ein: DEMO_CONTRACTOR_EIN,
+          w9_on_file: false,
+          email: DEMO_CONTRACTOR_EMAIL,
+          phone: "(671) 555-0195",
+          pay_rate: BigDecimal("450.00"),
+          pay_frequency: company.pay_frequency.presence || "biweekly",
+          status: "active",
+          hire_date: [ today - 14.days, Date.new(2026, 7, 13) ].max,
+          payment_delivery_method: "paper_check",
+          address_line1: "401 #{Roster::EMPLOYEE_STREET}",
+          city: Roster::EMPLOYEE_CITY,
+          state: Roster::EMPLOYEE_STATE,
+          zip: Roster::EMPLOYEE_ZIP
+        )
+      end
+
+      @seeded_items[:w9_contractor_id] = contractor.id
+    end
+
+    def seed_remittance_data!
+      return if company.legacy_demo?
+
+      committed_period = company.pay_periods.reportable_committed.order(pay_date: :desc, id: :desc).first
+      return unless committed_period
+
+      unless WageDeliveryAttestation.where(company_id: company.id, pay_period_id: committed_period.id).current.exists?
+        delivered_on = [ committed_period.pay_date, today ].min
+        delivered_on = committed_period.start_date if delivered_on < committed_period.start_date
+        attestation = RemittanceSettlements::AttestWageDelivery.call(
+          company: company,
+          actor: actor,
+          pay_period_id: committed_period.id,
+          delivered_on: delivered_on.iso8601,
+          basis: "bank_statement",
+          note: "Demo wage delivery attestation for committed payroll walkthrough."
+        )
+        @seeded_items[:wage_delivery_attestation_id] = attestation.id
+      else
+        @seeded_items[:wage_delivery_attestation_id] = WageDeliveryAttestation
+          .where(company_id: company.id, pay_period_id: committed_period.id).current.pick(:id)
+      end
+
+      authority = PayrollLiabilityPostingService::GUAM_DRT
+      category = RemittanceSettlements::FitCheckStatus::FIT_CATEGORY
+      reversed = PayrollLiabilityPosting.reversals.select(:source_posting_id)
+      drt_amount = company.payroll_liability_entries
+        .joins(:payroll_liability_posting)
+        .merge(PayrollLiabilityPosting.source_postings.where(pay_period_id: committed_period.id).where.not(id: reversed))
+        .where(authority: authority, category: category)
+        .sum(:amount).to_d.round(2)
+
+      return unless drt_amount.positive?
+
+      PayrollLiabilityObligationDueDate.find_or_create_by!(
+        company: company,
+        pay_period: committed_period,
+        authority: authority
+      ) do |record|
+        record.due_date = committed_period.pay_date + 15.days
+        record.updated_by = actor
+      end
+
+      idempotency_key = "demo-enable-features:company-#{company.id}:period-#{committed_period.id}:drt-fit"
+      existing = RemittanceSettlement.find_by(company_id: company.id, idempotency_key: idempotency_key)
+      if existing
+        @seeded_items[:remittance_settlement_id] = existing.id
+        return
+      end
+
+      settled_on = [ committed_period.pay_date, today ].min
+      result = RemittanceSettlements::RecordRemittanceService.new(
+        company: company,
+        actor: actor,
+        evidence: {
+          authority: authority,
+          payer: "cornerstone",
+          payer_name: "Cornerstone Payroll (Demo)",
+          method: "ach",
+          reference: "DEMO-DRT-#{committed_period.pay_date.strftime('%Y%m%d')}",
+          evidence_kind: "electronic_confirmation",
+          settled_on: settled_on.iso8601,
+          amount: drt_amount.to_s("F"),
+          idempotency_key: idempotency_key,
+          note: "Demo Guam DRT remittance settlement recorded for committed payroll walkthrough.",
+          intended_allocation: [
+            { pay_period_id: committed_period.id, category: category, amount: drt_amount.to_s("F") }
+          ]
+        }
+      ).call
+      @seeded_items[:remittance_settlement_id] = result.settlement.id
+    end
+
+    def pick_w4_effective_on!(employee:, received_on:, signed_on:, withholding_exempt:, exempt_tax_year:)
+      payload = W4PaperEntryService.timing_payload(
+        company: company,
+        employee: employee,
+        received_on: received_on.iso8601,
+        signed_on: signed_on.iso8601,
+        form_year: 2026,
+        withholding_exempt: withholding_exempt,
+        exempt_tax_year: exempt_tax_year,
+        today: today
+      )
+      payload[:default_effective_on] || payload[:targets]&.first&.fetch(:effective_on) ||
+        raise(Refused, "No eligible Form W-4 effective date available for #{employee.full_name}")
+    end
+
+    def next_open_pay_date(employee)
+      W4Timing.new(employee: employee, received_on: today, signed_on: today, first_w4: false, today: today)
+        .apply_by&.pay_date
+    end
+
+    def gates_left_in_place
+      gates = [
+        "Admin second-factor verification on ModuleSwitch.turn_on! and HTTP module-switch endpoints (unchanged for real companies and browser requests).",
+        "Enforced employee MFA (REQUIRE_MFA=true + second factor within 10 minutes) on W4EmployeeSigning self-service W-4 e-signing.",
+        "OperatingProfileCatalog::LOCKED_TOGGLE_MILESTONES lock on employee_portal.features.w4_requests for real companies.",
+        "Real-company counsel/DRT blockers on hr.w4_assisted_signing, W4CeremonyVersion (draft rejected for non-demo), and W9CeremonyVersion (draft rejected for non-demo).",
+        "DemoOutbound / DEMO_EMAIL_ALLOWLIST containment on all outbound emails and invitations."
+      ]
+      if company.legacy_demo?
+        gates << "Legacy demo DB trigger (prevent_demo_company_external_records) prevents liability postings and remittance settlements until converted via demo:convert_to_flag."
+      end
+      gates
+    end
+  end
+end

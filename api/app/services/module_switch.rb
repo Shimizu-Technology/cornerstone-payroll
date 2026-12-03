@@ -45,6 +45,8 @@ module ModuleSwitch
   CREDENTIALS_BLOCKER = "Add at least one active credential type before turning on Credentials."
   W4_ASSISTED_REAL_COMPANY_BLOCKER =
     "Assisted in-person W-4 signing is available only in the demo company until counsel-approved wording (tracker item 12b) is live."
+  DEMO_SETUP_REASON = "Demo company setup"
+  DEMO_ONLY_ACTIVATION_ERROR = "Demo activation is allowed only for demo companies"
 
   # Turning these on needs the admin's own second factor verified within
   # MfaPolicy::STEP_UP_MAX_AGE_MINUTES, with no first-factor fallback while
@@ -175,26 +177,51 @@ module ModuleSwitch
     # session_claims: the actor's verified Clerk session token payload. Only
     # SECOND_FACTOR_KEYS read it; every other key ignores it.
     def turn_on!(company, key, actor:, expected_id:, checks: {}, catch_up_from: nil, session_claims: nil)
-      transition(company, key, actor, expected_id, currently_on: false) do
-        parent = PARENTS[key]
-        if parent && switches_for(company, parent).open.lock("FOR SHARE").first.nil?
-          raise Invalid, "Turn on #{LABELS.fetch(parent)} first"
-        end
-        raise Invalid, "PTO handoff requires an effective payroll PTO setting" if key == "hr.pto_handoff"
-        if key == "hr.w4_assisted_signing" && !w4_assisted_signing_allowed?(company)
-          # Gate real-company switch-on until counsel-approved assisted ceremony wording (tracker item 12b) is live.
-          raise Invalid, W4_ASSISTED_REAL_COMPANY_BLOCKER
-        end
+      transition(company, key, actor, expected_id, currently_on: false) do |_latest, locked_company|
+        validate_turn_on_prerequisites!(locked_company, key)
 
         now = Time.current
-        recorded = recorded_checks(company, key, checks)
+        recorded = recorded_checks(locked_company, key, checks)
         catch_up = catch_up_date(catch_up_from, now)
         # After every other check, so the admin isn't asked to verify for a
         # change that would be refused anyway.
         require_second_factor!(key, session_claims)
-        activation = CompanyModuleSwitch.create!(company: company, key: key, turned_on_at: now, turned_on_by: actor,
+        activation = CompanyModuleSwitch.create!(company: locked_company, key: key, turned_on_at: now, turned_on_by: actor,
           checks: recorded, catch_up_from: catch_up)
         audit!(activation, actor, "turned_on", { checks: activation.checks, catch_up_from: activation.catch_up_from })
+        activation
+      end
+    end
+
+    # Narrowly scoped, audited operator activation path for demo companies only.
+    # Refuses non-demo companies and practice copies both before and under the
+    # company row lock; never called by HTTP controllers. Real companies always
+    # go through #turn_on! with admin second-factor verification intact.
+    def turn_on_for_demo!(company, key, actor:, expected_id:, checks: {}, catch_up_from: nil, reason: DEMO_SETUP_REASON)
+      raise Forbidden, DEMO_ONLY_ACTIVATION_ERROR unless company&.demo? && !company.practice_copy?
+
+      normalized_reason = reason.is_a?(String) ? reason.strip : nil
+      unless normalized_reason.present? && normalized_reason.length <= 500
+        raise Invalid, "Enter a reason of up to 500 characters"
+      end
+
+      transition(company, key, actor, expected_id, currently_on: false) do |_latest, locked_company|
+        raise Forbidden, DEMO_ONLY_ACTIVATION_ERROR unless locked_company.demo? && !locked_company.practice_copy?
+        validate_turn_on_prerequisites!(locked_company, key)
+
+        now = Time.current
+        recorded = recorded_checks(locked_company, key, checks)
+        catch_up = catch_up_date(catch_up_from, now)
+        activation = CompanyModuleSwitch.create!(company: locked_company, key: key, turned_on_at: now, turned_on_by: actor,
+          checks: recorded, catch_up_from: catch_up)
+        audit!(activation, actor, "turned_on", {
+          checks: activation.checks,
+          catch_up_from: activation.catch_up_from,
+          demo_setup: true,
+          reason: normalized_reason,
+          operator_user_id: actor.id,
+          second_factor_waived_for_demo: SECOND_FACTOR_KEYS.include?(key)
+        })
         activation
       end
     end
@@ -203,7 +230,7 @@ module ModuleSwitch
       reason = reason.strip if reason.is_a?(String)
       raise Invalid, "Enter a reason of up to 500 characters" unless reason.is_a?(String) && reason.present? && reason.length <= 500
 
-      transition(company, key, actor, expected_id, currently_on: true) do |activation|
+      transition(company, key, actor, expected_id, currently_on: true) do |activation, _locked_company|
         children = CompanyModuleSwitch.where(company_id: company.id, key: descendant_keys(key))
           .open.order(:id).lock.to_a
         now = Time.current
@@ -275,13 +302,25 @@ module ModuleSwitch
         end
         # Acquire the company FK lock before the activation, in the same
         # order as business writers that lock the company before with_open!.
-        Company.lock("FOR KEY SHARE").find(company.id)
+        locked_company = Company.lock("FOR KEY SHARE").find(company.id)
         latest = history.order(id: :desc).lock.first
         unless latest&.id == expected_id && (latest&.open? || false) == currently_on
           raise Conflict, "This module changed. Reload its status and try again."
         end
 
-        yield latest
+        yield latest, locked_company
+      end
+    end
+
+    def validate_turn_on_prerequisites!(company, key)
+      parent = PARENTS[key]
+      if parent && switches_for(company, parent).open.lock("FOR SHARE").first.nil?
+        raise Invalid, "Turn on #{LABELS.fetch(parent)} first"
+      end
+      raise Invalid, "PTO handoff requires an effective payroll PTO setting" if key == "hr.pto_handoff"
+      if key == "hr.w4_assisted_signing" && !w4_assisted_signing_allowed?(company)
+        # Gate real-company switch-on until counsel-approved assisted ceremony wording (tracker item 12b) is live.
+        raise Invalid, W4_ASSISTED_REAL_COMPANY_BLOCKER
       end
     end
 
