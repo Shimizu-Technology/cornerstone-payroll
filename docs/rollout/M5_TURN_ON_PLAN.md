@@ -181,7 +181,7 @@ The readiness panel labels draft wording and the simulated DRT approval for demo
 
 **Rollback**
 
-Turn off **Self-service Form W-4** in **Employee app switch** or **Assisted in-person W-4 signing** in **Modules**, with a reason. Digital W-4 can stay on for paper entry and review. Turning off Digital W-4 blocks both signing paths and closes the assisted module. Turning off the employee app closes self-service and its other employee features. Reload on the employee side and verify signing and direct form requests are refused. Existing signed forms, evidence, reviews, and withholding elections stay in the system. Use paper for new submissions during the pause. Keep the database migration so it can retain the switch history.
+Turn off **Self-service Form W-4** in **Employee app switch** or **Assisted in-person W-4 signing** in **Modules**, with a reason. Digital W-4 can stay on for paper entry and review. Turning off Digital W-4 blocks both signing paths and closes the assisted module. Use the dedicated self-service switch to require a fresh activation before employee signing resumes. Turning off the employee app closes self-service and its other employee features. Reload on the employee side and verify signing and direct form requests are refused. Existing signed forms, evidence, reviews, and withholding elections stay in the system. Use paper for new submissions during the pause. Keep the database migration so it can retain the switch history.
 
 **Demo-company acceptance script**
 

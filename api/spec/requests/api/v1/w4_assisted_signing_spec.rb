@@ -177,7 +177,7 @@ RSpec.describe "Assisted in-person W-4 signing (W4-4b)", type: :request do
     end
 
     it "requires a fresh facilitator second factor for real assisted signing even when global MFA is off" do
-      real_admin = create(:user, role: :org_admin, organization: real_company.organization, company: real_company)
+      real_admin = create(:user, role: :org_admin, organization: real_company.organization, company: real_company, clerk_id: "user_real_w4_facilitator")
       real_employee = create(:employee, company: real_company, ssn_encrypted: "900-43-4040")
       enable_w4_review!(real_company, real_admin)
       allow(ENV).to receive(:[]).with(W4GoLiveGates::DRT_REFERENCE_ENV).and_return("synthetic DRT record")
@@ -191,7 +191,7 @@ RSpec.describe "Assisted in-person W-4 signing (W4-4b)", type: :request do
       post "/api/v1/admin/employees/#{real_employee.id}/w4_assisted_sessions",
         headers: auth_headers(real_admin, company_id: real_company.id, fva: [ 0, -1 ]),
         params: { form_year: 2026, assisted_id_type: "guam_driver_license", attestation_confirmed: true }, as: :json
-      expect(response).to have_http_status(:forbidden)
+      expect(response).to have_http_status(:forbidden), response.body
       expect(response.parsed_body.dig("clerk_error", "metadata", "reverification", "level")).to eq("second_factor")
       expect(EmployeeW4AssistedSession.where(company: real_company)).to be_empty
     end
