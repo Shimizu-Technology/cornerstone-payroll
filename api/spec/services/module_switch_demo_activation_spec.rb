@@ -337,4 +337,70 @@ RSpec.describe "EmployeeAppSwitch demo activation lock order", :postgres_concurr
   ensure
     ENV["REQUIRE_MFA"] = previous_mfa
   end
+
+  it "serializes concurrent ModuleSwitch.turn_on_for_demo! and DemoStop on organization -> company without deadlocking" do
+    holding = Queue.new
+    release = Queue.new
+    stop_ready = Queue.new
+
+    allow(CompanyModuleSwitch).to receive(:create!).and_wrap_original do |original, *args, **kwargs|
+      record = original.call(*args, **kwargs)
+      if record.key == "hr.checklists"
+        holding << true
+        Timeout.timeout(10) { release.pop }
+      end
+      record
+    end
+
+    activator = Thread.new do
+      ActiveRecord::Base.connection_pool.with_connection do
+        TenantScope.with_company(demo_company.id) do
+          ModuleSwitch.turn_on_for_demo!(
+            Company.find(demo_company.id),
+            "hr.checklists",
+            actor: User.find(org_admin.id),
+            expected_id: nil,
+            reason: "Concurrent demo module setup"
+          )
+        end
+      end
+    end
+
+    Timeout.timeout(10) { holding.pop }
+
+    stopper = Thread.new do
+      ActiveRecord::Base.connection_pool.with_connection do |conn|
+        stop_ready << conn.select_value("SELECT pg_backend_pid()")
+        TenantScope.as_system(reason: "Concurrent emergency demo stop during module switch") do
+          EmployeeAppSwitch::DemoStop.call(
+            organization: Organization.find(organization.id),
+            actor: User.find(org_admin.id),
+            reason: "Emergency stop during module switch"
+          )
+        end
+      end
+    end
+
+    stop_pid = Timeout.timeout(10) { stop_ready.pop }
+    blocked = false
+    100.times do
+      blocked = ActiveRecord::Base.connection.select_value(
+        ActiveRecord::Base.sanitize_sql_array([
+          "SELECT wait_event_type = 'Lock' FROM pg_stat_activity WHERE pid = ?", stop_pid
+        ])
+      )
+      break if blocked
+      sleep 0.02
+    end
+    expect(blocked).to be(true)
+
+    release << true
+    expect { activator.value }.not_to raise_error
+    expect { stopper.value }.not_to raise_error
+
+    TenantScope.with_company(demo_company.id) do
+      expect(ModuleSwitch.on?(demo_company, "hr.checklists")).to be(true)
+      expect(EmployeeAppSwitch.switched_on_values(demo_company).values).to all(be(false))
+    end
+  end
 end

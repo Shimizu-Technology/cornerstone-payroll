@@ -298,6 +298,10 @@ module ModuleSwitch
           lock_name = connection.quote("module-switch:#{company.id}:#{root_key(key)}")
           connection.execute("SELECT pg_advisory_xact_lock(hashtextextended(#{lock_name}, 0))")
         end
+        # Acquire the organization FK lock before the company lock (matching
+        # DemoStop's organization -> company order) so AuditLog's organization
+        # FK never deadlocks with DemoStop's organization FOR UPDATE.
+        Organization.lock("FOR KEY SHARE").find(company.organization_id)
         # Acquire the company FK lock before the activation, in the same
         # order as business writers that lock the company before with_open!.
         locked_company = Company.lock("FOR KEY SHARE").find(company.id)

@@ -97,12 +97,29 @@ class W4CeremonyVersion < ApplicationRecord
       return Readiness.new(ready: false, status: :missing, version: nil, ceremony: nil)
     end
 
-    plan = demo_draft_plan(company: company, ceremonies: ceremonies, kind: kind_str, date: date, edition: edition)
-    return Readiness.new(ready: false, status: :no_edition, version: nil, ceremony: nil) unless plan
-    return Readiness.new(ready: true, status: :demo_draft, version: plan[:version], ceremony: plan[:existing]) if plan[:existing]
-    return Readiness.new(ready: true, status: :demo_draft_pending, version: plan[:version], ceremony: nil) if plan[:available]
+    candidate_editions = if edition
+      [ edition ]
+    else
+      offered = W4FormEdition.offered_on(date)
+      preferred = current_offered_edition(date: date)
+      preferred ? [ preferred, *(offered - [ preferred ]) ] : offered
+    end
+    return Readiness.new(ready: false, status: :no_edition, version: nil, ceremony: nil) if candidate_editions.empty?
 
-    Readiness.new(ready: false, status: :version_conflict, version: plan[:version], ceremony: nil)
+    plans = candidate_editions.filter_map do |candidate_edition|
+      demo_draft_plan(company: company, ceremonies: ceremonies, kind: kind_str, date: date, edition: candidate_edition)
+    end
+    return Readiness.new(ready: false, status: :no_edition, version: nil, ceremony: nil) if plans.empty?
+
+    if (existing_plan = plans.find { |plan| plan[:existing] })
+      return Readiness.new(ready: true, status: :demo_draft, version: existing_plan[:version], ceremony: existing_plan[:existing])
+    end
+
+    if (available_plan = plans.find { |plan| plan[:available] })
+      return Readiness.new(ready: true, status: :demo_draft_pending, version: available_plan[:version], ceremony: nil)
+    end
+
+    Readiness.new(ready: false, status: :version_conflict, version: plans.first[:version], ceremony: nil)
   end
 
   # Shared ceremony resolver for W4GoLiveGates, setup, self-service signing, and

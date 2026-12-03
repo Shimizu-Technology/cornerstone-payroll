@@ -684,6 +684,25 @@ RSpec.describe DemoCompany::EnableFeatures, :rls do
         expect(W4CeremonyVersion.usable?(ceremony_2027, edition: edition_2026)).to be(false)
       end
 
+      # When 2026's planned draft version is occupied by a conflicting row during an overlap,
+      # the edition-agnostic runtime gate still passes for the usable 2027 edition.
+      overlap_conflict_demo = create_minimal_demo_company!(name: "Overlap Conflict Demo", fixture_key: "overlap-conflict-demo")
+      TenantScope.with_company(overlap_conflict_demo.id) do
+        W4CeremonyVersion.create!(
+          company: overlap_conflict_demo,
+          ceremony_kind: "assisted_in_person",
+          version: W4EmployeeSigning::DRAFT_VERSION,
+          status: "draft",
+          text: "Conflicting row occupying 2026 self-service version"
+        )
+        gate_check = W4GoLiveGates.for(overlap_conflict_demo).checks_for(W4GoLiveGates::SELF_SERVICE).find { |c| c.key == "counsel_text" }
+        expect(gate_check.status).to eq("passed")
+        expect(gate_check.detail).to include("self-service-2027-draft-v1")
+        ceremony_2027 = W4GoLiveGates.for(overlap_conflict_demo).ceremony_for(W4GoLiveGates::SELF_SERVICE, create_demo_draft: true, edition: edition_2027)
+        expect(ceremony_2027.version).to eq("self-service-2027-draft-v1")
+        expect(ceremony_2027.text).to start_with(edition_2027.jurat)
+      end
+
       TenantScope.with_company(live_company.id) do
         W4CeremonyVersion.create!(
           company: live_company,
