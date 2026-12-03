@@ -112,6 +112,14 @@ class EmployeeW4Election < ApplicationRecord
     ENGINE_FLAGS.select { |flag| public_send(flag) == true }.index_with(true)
   end
 
+  def derived_letter_provenance
+    if new_record? && employee_withholding_letter_id
+      { "withholding_letter_id" => employee_withholding_letter_id }
+    else
+      {}
+    end
+  end
+
   def linked_signed_form_uploads
     direct = EmployeeSignedFormUpload.where(company_id: company_id, employee_id: employee_id, employee_w4_election_id: id)
     return direct unless employee_change_request_id

@@ -269,8 +269,9 @@ module PortalNotifications
         date = Date.iso8601(event.metadata.fetch("received_on")).strftime("%b %-d, %Y")
         details = [ "We received your Form W-4 on #{date}." ]
       elsif events.one? && event.event_type == "w4_lapsed" && event.metadata["effective_on"]
-        date = Date.iso8601(event.metadata.fetch("effective_on")).strftime("%b %-d, %Y")
-        details = [ "Withholding started on #{date} because no new Form W-4 arrived." ]
+        effective_on = Date.iso8601(event.metadata.fetch("effective_on"))
+        verb = effective_on > PayrollBusinessClock.today ? "will start" : "started"
+        details = [ "Withholding #{verb} on #{effective_on.strftime('%b %-d, %Y')} because no new Form W-4 arrived." ]
       elsif events.one? && event.event_type == "w4_renewal_reminder" && event.metadata["deadline"]
         date = Date.iso8601(event.metadata.fetch("deadline")).strftime("%b %-d, %Y")
         details = [ "Give your employer a new Form W-4 by #{date} to renew your exemption." ]

@@ -43,7 +43,7 @@ module W4HrTasks
           separation = HrEmploymentSpan.new(employee, source).previous_separation&.effective_date
           accepted = accepted.where("w4_signed_on >= ?", separation&.next_day || hire_date)
         end
-        complete!(employee, on: hire_date) if accepted.exists?
+        complete_task!(task, on: hire_date) if accepted.exists?
         task
       end
     end
@@ -72,7 +72,11 @@ module W4HrTasks
 
   def complete!(employee, on:)
     task = current(employee)
-    return unless task
+    complete_task!(task, on: on) if task
+  end
+
+  def complete_task!(task, on:)
+    return unless task&.open?
 
     span = HrEmploymentSpan.for_task(task)
     separation = span.previous_separation&.effective_date
@@ -87,18 +91,28 @@ module W4HrTasks
   end
 
   def payroll_notices(pay_period)
-    return [] unless pay_period.pay_date && ModuleSwitch.on?(pay_period.company, KEY)
+    return [] unless pay_period.pay_date && !pay_period.company.practice_copy?
     return [] if pay_period.training_baseline? || pay_period.retired_history? || pay_period.parallel_run?
 
-    pay_period.payroll_items.financially_reportable.includes(:employee, :correction_for_payroll_item).filter_map do |item|
-      next if item.employment_type == "contractor" || EmployeeDocumentReadiness.replays_original_w4?(item, pay_period)
-      employee = item.employee
-      task = current(employee)
-      next unless task
+    switch = CompanyModuleSwitch.open.find_by(company_id: pay_period.company_id, key: KEY)
+    return [] unless switch
 
-      start_on = HrEmploymentSpan.for_task(task).start_on
+    items = pay_period.payroll_items.financially_reportable.includes(:correction_for_payroll_item,
+      employee: [ :employee_w4_elections, :employee_withholding_letters ]).to_a
+    employee_ids = items.map(&:employee_id)
+    tasks = current_tasks(switch, employee_ids).index_by(&:employee_id)
+    pending_ids = EmployeeChangeRequest.w4.pending.where(company_id: pay_period.company_id, employee_id: employee_ids)
+      .pluck(:employee_id).to_set
+    items.filter_map do |item|
+      next if item.employment_type == "contractor" || pending_ids.include?(item.employee_id) ||
+        EmployeeDocumentReadiness.replays_original_w4?(item, pay_period)
+
+      employee = item.employee
+      task = tasks[employee.id]
+      next unless task&.open?
+
+      start_on = task["w4_rehire_on"] || employee.hire_date
       next if start_on && pay_period.pay_date < start_on
-      next if EmployeeChangeRequest.w4.pending.exists?(company_id: task.company_id, employee_id: task.employee_id)
 
       election = employee.w4_election_on(pay_period.pay_date)
       next if election && election.source != "default_withholding"
@@ -111,7 +125,18 @@ module W4HrTasks
     switch = CompanyModuleSwitch.open.find_by(company_id: employee.company_id, key: KEY)
     return unless switch
 
-    EmployeeHrTask.where(company_id: employee.company_id, employee_id: employee.id, task_key: COMPLETE, module_switch: switch)
-      .order(created_at: :desc, id: :desc).first&.then { |task| task if task.open? }
+    task = current_tasks(switch, [ employee.id ]).first
+    task if task&.open?
+  end
+
+  def current_tasks(switch, employee_ids)
+    EmployeeHrTask.where(company_id: switch.company_id, employee_id: employee_ids, task_key: COMPLETE, module_switch: switch)
+      .joins(<<~SQL.squish)
+        LEFT JOIN employee_status_events AS w4_rehire
+          ON employee_hr_tasks.source_type = 'status_event' AND employee_hr_tasks.source_id = w4_rehire.id
+          AND employee_hr_tasks.company_id = w4_rehire.company_id AND employee_hr_tasks.employee_id = w4_rehire.employee_id
+      SQL
+      .select("DISTINCT ON (employee_hr_tasks.employee_id) employee_hr_tasks.*, w4_rehire.effective_date AS w4_rehire_on")
+      .order(Arel.sql("employee_hr_tasks.employee_id, w4_rehire.effective_date DESC NULLS LAST, w4_rehire.id DESC NULLS LAST, employee_hr_tasks.id DESC"))
   end
 end

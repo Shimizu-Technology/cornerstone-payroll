@@ -311,7 +311,7 @@ export function HomeTab(): ReactElement {
       <JobLine />
       <FormerNotice />
       <NextPayday />
-      {session.info.w4Task && <W4HomeTask key={session.link.id} initial={session.info.w4Task} />}
+      {session.info.features.w4Drafts && <W4HomeTask key={session.link.id} initial={session.info.w4Task} />}
       <DeliveryHomeCards />
       {stubsOn ? <HomeWithPay /> : (
         <div className="emp-home-grid">
@@ -341,7 +341,7 @@ export function HomeTab(): ReactElement {
   );
 }
 
-function W4HomeTask({ initial }: { initial: NonNullable<EmployeeContextInfo['w4Task']> }): ReactElement | null {
+function W4HomeTask({ initial }: { initial: EmployeeContextInfo['w4Task'] }): ReactElement | null {
   const { api, state: session, reportError } = useReadySession();
   const linkId = session.link.id;
   const [task, setTask] = useState<EmployeeContextInfo['w4Task']>(initial);

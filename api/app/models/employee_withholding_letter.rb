@@ -25,8 +25,24 @@ class EmployeeWithholdingLetter < ApplicationRecord
   before_update { throw :abort }
   before_destroy { throw :abort }
 
+  def self.parse_date!(value)
+    raise Date::Error unless value.is_a?(String) && value.match?(/\A[0-9]{4}-[0-9]{2}-[0-9]{2}\z/)
+
+    Date.iso8601(value)
+  end
+
   def release?
     letter_type == "release"
+  end
+
+  # A kept letter has no stored election. If a subsequent payroll comparison
+  # no longer qualifies, calculate from the immutable letter's own terms.
+  def payroll_floor
+    EmployeeW4Election.new(election_values.except(:w4_effective_on).merge(
+      company_id: company_id, employee_id: employee_id, employee_withholding_letter: self,
+      source: "agency_lock_in", reason: "Withholding agency letter", effective_on: effective_on,
+      receipt_method: "agency_letter", received_on: received_on, created_at: created_at
+    )).tap(&:readonly!)
   end
 
   def election_values

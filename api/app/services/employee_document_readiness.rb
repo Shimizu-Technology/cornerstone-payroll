@@ -127,7 +127,8 @@ class EmployeeDocumentReadiness
     return false if replays_original_w4?(item, pay_period)
 
     governing = employee.w4_election_on(pay_period.pay_date)
-    return false if w4["election_id"] == governing&.id
+    governing_letter_id = governing&.derived_letter_provenance&.fetch("withholding_letter_id", nil)
+    return false if w4["election_id"] == governing&.id && w4["withholding_letter_id"] == governing_letter_id
 
     !promoted_copy_of_recorded_election?(w4, pay_period, governing)
   end

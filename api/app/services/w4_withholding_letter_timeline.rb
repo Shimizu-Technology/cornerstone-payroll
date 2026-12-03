@@ -75,10 +75,7 @@ class W4WithholdingLetterTimeline
     end
     candidates = forms.take_while { |row| row.effective_on >= letter.effective_on }
     candidates << at_start if at_start && !candidates.include?(at_start)
-    candidates.find do |row|
-      row.id == letter.comparison_grid&.fetch("retained_election_id", nil) ||
-        more?(row, letter, comparison)
-    end || agency || retained_floor(letter)
+    candidates.find { |row| more?(row, letter, comparison) } || agency || letter.payroll_floor
   end
 
   private
@@ -87,13 +84,6 @@ class W4WithholdingLetterTimeline
     return false if row.withholding_exempt || row.source.in?(%w[default_withholding system_exempt_lapse])
 
     comparison.call(row.profile_attributes.merge(row.election_only_attributes), letter.election_values)["result"] == "more"
-  end
-
-  def retained_floor(letter)
-    # A kept letter has no agency election. If a later ordinary W-4 no longer
-    # qualifies, retain the verified higher election on file.
-    id = letter.comparison_grid&.fetch("retained_election_id", nil)
-    @employee.employee_w4_elections.find_by(id: id) if id
   end
 
   def furnished_after_release?(row, letter)

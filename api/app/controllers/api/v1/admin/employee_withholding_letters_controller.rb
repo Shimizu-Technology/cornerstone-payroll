@@ -15,16 +15,16 @@ module Api
         end
 
         def index
+          date = params.key?(:on) ? EmployeeWithholdingLetter.parse_date!(params[:on]) : PayrollBusinessClock.today
+          letters = @employee.employee_withholding_letters.to_a.sort_by { |letter| [ letter.effective_on, letter.id ] }.reverse
           timeline = W4WithholdingLetterTimeline.new(@employee)
-          date = params[:on].present? ? Date.iso8601(params[:on]) : PayrollBusinessClock.today
-          letters = @employee.employee_withholding_letters.order(effective_on: :desc, id: :desc)
           render json: { data: { locked: timeline.active_on(date).present?, letters: letters.map { |letter| serialize_letter(letter) } } }
         rescue Date::Error
           render json: { error: "Enter a valid date" }, status: :unprocessable_entity
         end
 
         def rehire_status
-          date = Date.iso8601(params.require(:on))
+          date = EmployeeWithholdingLetter.parse_date!(params.require(:on))
           locked = W4WithholdingLetterTimeline.new(@employee).active_on(date, prospective_rehire: true).present?
           render json: { data: { locked: locked } }
         rescue Date::Error

@@ -114,7 +114,11 @@ export function W4WithholdingLetters({ companyId, employeeId }: { companyId: num
       {!history && !loadError && <p role="status" className="text-sm">Loading withholding letters…</p>}
       <div role="status" className="text-sm">{status}</div>
       {draft && (
-        <fieldset disabled={busy} className="min-w-0 space-y-3 border-t pt-3">
+        <fieldset disabled={busy} className="min-w-0 space-y-3 border-t pt-3"
+          onKeyDown={event => {
+            if (event.key === 'Enter' && event.target instanceof HTMLInputElement) event.preventDefault();
+          }}
+        >
           <legend className="sr-only">{draft.corrects_letter_id ? 'Correct withholding letter' : 'Record withholding letter'}</legend>
           <div className="grid gap-3 sm:grid-cols-2">
             <label className="grid gap-1 text-sm">Agency

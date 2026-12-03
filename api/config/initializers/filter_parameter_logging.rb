@@ -41,7 +41,6 @@ SENSITIVE_EXACT_PARAM_NAMES = %w[
   non_taxable_pay qualified_overtime_compensation
   reimbursement deduction_amount original_amount default_amount default_percentage payment_amount
   loan_payment loan_payments loan_deduction loan_deductions named_loan_payments current_balance amount_applied
-  letter.reference letter.adjustments
   additional_withholding additional_withholding_override withholding
   withholding_tax_adjustment withholding_tax_override
   income_tax_withholding_on_wages tax_withholding_30_percent corporate_estimated_tax
@@ -126,6 +125,8 @@ Rails.application.config.filter_parameters += [
   SCOPED_SENSITIVE_RATE_QUERY_PATTERN,
   SCOPED_SENSITIVE_AMOUNT_PATH_PATTERN,
   SCOPED_SENSITIVE_AMOUNT_QUERY_PATTERN,
+  /(?:\A|\.)letter\.(?:reference|adjustments)\z/i,
+  /(?:\Aletter|#{PARAM_BRACKET_OPEN}letter#{PARAM_BRACKET_CLOSE})#{PARAM_BRACKET_OPEN}(?:reference|adjustments)#{PARAM_BRACKET_CLOSE}/i,
   # HR checklist and signed form upload requests send note/notes text directly. Let the field filters handle note hashes.
   ->(key, value) { value.replace("[FILTERED]") if (key.to_s.casecmp?("note") || key.to_s.casecmp?("notes")) && value.is_a?(String) },
   /\A(?:reason|confirmation)\z|(?:\A|\.)(?:employee_)?note(?:\.\d+)*\.(?:body|reason|hidden_reason)\z/i,

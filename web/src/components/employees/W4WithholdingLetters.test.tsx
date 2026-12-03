@@ -42,4 +42,16 @@ describe('W4WithholdingLetters', () => {
     expect((screen.getByRole('textbox', { name: 'Letter reference (omit SSN)' }) as HTMLInputElement).value).toBe('W45-NEW');
     expect(withholdingLettersApi.create).toHaveBeenCalledWith(3, 8, expect.objectContaining({ reference: 'W45-NEW' }));
   });
+  it('keeps Enter inside the letter draft from saving the employee profile', async () => {
+    vi.mocked(withholdingLettersApi.get).mockResolvedValue({ data: { locked: false, letters: [] } });
+    const saveProfile = vi.fn((event: React.FormEvent) => event.preventDefault());
+    render(<form onSubmit={saveProfile}>
+      <W4WithholdingLetters companyId={3} employeeId={8} />
+      <button type="submit">Save employee</button>
+    </form>);
+    await userEvent.click(await screen.findByRole('button', { name: 'Record withholding letter' }));
+    await userEvent.type(screen.getByRole('textbox', { name: 'Letter reference (omit SSN)' }), 'W45-NEW{Enter}');
+    expect(saveProfile).not.toHaveBeenCalled();
+    expect(withholdingLettersApi.create).not.toHaveBeenCalled();
+  });
 });

@@ -207,6 +207,33 @@ RSpec.describe "Employee withholding letters", type: :request do
     expect(employee.reload.w4_election_on(Date.new(2026, 12, 2)).source).to eq("agency_release")
   end
 
+  it "uses the recorded agency terms if a retained W-4 falls below the floor at a later pay frequency" do
+    enable_w4_review!(company, actor)
+    retained = employee.employee_w4_elections.create!(company: company, source: "staff", reason: "Synthetic current form",
+      effective_on: "2026-03-01", w4_signed_on: "2026-03-01", filing_status: "single", additional_withholding: 110)
+    letter = record(adjustments: { w4_step4a_other_income: "7000.00" })
+    expect(letter["outcome"]).to eq("current_w4_kept")
+    expect(employee.reload.w4_election_on(Date.new(2026, 11, 2))).to eq(retained)
+
+    pay_date = Date.new(2026, 12, 1)
+    allow(employee).to receive(:payroll_compensation_on).with(pay_date).and_return(double(pay_frequency: "monthly"))
+    floor = employee.w4_election_on(pay_date)
+    expect(floor).to be_readonly
+    expect(floor).to have_attributes(source: "agency_lock_in", w4_step4a_other_income: 7000, additional_withholding: 0)
+    expect(floor.derived_letter_provenance).to eq("withholding_letter_id" => letter["id"])
+    expect(employee.employee_w4_elections.where.not(employee_withholding_letter_id: nil)).to be_empty
+  end
+
+  it "refuses malformed dates and adjustment types at the letter endpoints" do
+    enable_w4_review!(company, actor)
+    get endpoint, params: { on: [ "2026-11-01" ] }, headers: headers
+    expect(response).to have_http_status(:unprocessable_entity)
+
+    post endpoint, params: { letter: attributes(adjustments: { additional_withholding: false }) }, headers: headers, as: :json
+    expect(response).to have_http_status(:unprocessable_content)
+    expect(EmployeeWithholdingLetter.count).to eq(0)
+  end
+
   it "refuses an SSN-shaped reference and does not create a task" do
     enable_w4_review!(company, actor)
     post endpoint, params: { letter: attributes(reference: "900-70-0001") }, headers: headers, as: :json

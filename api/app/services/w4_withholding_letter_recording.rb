@@ -113,7 +113,8 @@ class W4WithholdingLetterRecording
     end
 
     EmployeeWithholdingLetter::MONEY_FIELDS.index_with do |field|
-      value = values[field].presence || "0"
+      value = values.fetch(field, nil)
+      value = "0" if value.nil? || value == ""
       unless value.to_s.match?(/\A[0-9]{1,8}(?:\.[0-9]{1,2})?\z/)
         raise Invalid, "Enter nonnegative adjustment amounts with up to two decimal places"
       end
