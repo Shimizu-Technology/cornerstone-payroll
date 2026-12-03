@@ -687,7 +687,7 @@ class OperatingProfileCatalog
         end
       end
       if errors.empty? && incompatible_workweek_alignment?(values.fetch("overtime.mode"), values.fetch("workweek.alignment"))
-        errors << "Warn if offset requires Source reports. To save this overtime mode, set Workweek alignment policy to Aligned."
+        errors << "Warn if offset requires Source reports. Set Overtime calculation mode to Source reports, or set Workweek alignment policy to Aligned."
       end
       errors
     end
@@ -714,11 +714,6 @@ class OperatingProfileCatalog
       end
       errors
     end
-
-    def incompatible_workweek_alignment?(overtime, alignment)
-      alignment == "warn_if_offset" && overtime != "source_reports"
-    end
-    private :incompatible_workweek_alignment?
 
     def locked_milestone_for(entry)
       milestones = [ LOCKED_TOGGLE_MILESTONES[entry.id] ]
@@ -754,6 +749,10 @@ class OperatingProfileCatalog
     end
 
     private
+
+    def incompatible_workweek_alignment?(overtime, alignment)
+      alignment == "warn_if_offset" && overtime != "source_reports"
+    end
 
     def validate_node(node, schema, prefix, errors, intake_adapter:)
       node.each do |raw_key, value|

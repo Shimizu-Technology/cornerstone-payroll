@@ -370,7 +370,7 @@ function ProfileForm({ data, companyId, reload }: { data: OperatingProfileRespon
                     <Textarea id={reasonId} className="text-base!" required value={reason} onChange={(event) => setReason(event.target.value)} />
                   </div>
                   {modeBlocked && <Alert tone="warning">Resolve the employee lifecycle preflight checks above before saving this mode change.</Alert>}
-                  {overtimeBlocked && <Alert tone="warning" role="status">Warn if offset requires Source reports. To save this overtime mode, set Workweek alignment policy to Aligned.</Alert>}
+                  {overtimeBlocked && <Alert tone="warning" role="status">Warn if offset requires Source reports. Set Overtime calculation mode to Source reports, or set Workweek alignment policy to Aligned.</Alert>}
                   {error && <Alert tone="error" role="alert">{error.message}</Alert>}
                   {error?.stale
                     ? <Button type="button" variant="outline" onClick={reload}>Reload and discard draft</Button>

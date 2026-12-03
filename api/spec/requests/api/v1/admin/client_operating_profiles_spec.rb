@@ -200,7 +200,7 @@ RSpec.describe "Api::V1::Admin::ClientOperatingProfiles", type: :request do
     patch path, params: params.merge(changes: { "overtime.mode" => "weekly_split" }), as: :json
     expect(response).to have_http_status(:unprocessable_content), response.body
     expect(response.parsed_body.fetch("error")).to eq(
-      "Warn if offset requires Source reports. To save this overtime mode, set Workweek alignment policy to Aligned."
+      "Warn if offset requires Source reports. Set Overtime calculation mode to Source reports, or set Workweek alignment policy to Aligned."
     )
     expect(other_company.client_operating_profiles.pluck(:version)).to eq([ 1 ])
 

@@ -76,6 +76,8 @@ module ClientOperatingProfiles
       values = OperatingProfileCatalog.values_for(baseline)
       overrides = {}
       effective_overrides = {}
+      stored_defaults_since = stored_workbook_defaults?(baseline) ? baseline.effective_on : nil
+      persisted_defaults_since = stored_defaults_since if baseline.id == persisted.id
       differences << "profile.version" unless baseline.version == 1
 
       profiles.each_cons(2) do |previous, profile|
@@ -102,14 +104,25 @@ module ClientOperatingProfiles
           # only names the intake adapter or an individual setting that changed.
           overrides.merge!(values.slice(*OperatingProfileCatalog::WORKBOOK_DEFAULT_KEYS))
         end
-        effective_overrides = overrides.dup if profile.id == persisted.id
+        # Stored workbook defaults are resolved where the stored chain began, not
+        # at a later version that only carried them forward.
+        stored_defaults_since = if !stored_workbook_defaults?(profile)
+          nil
+        else
+          stored_defaults_since || profile.effective_on
+        end
+        if profile.id == persisted.id
+          effective_overrides = overrides.dup
+          persisted_defaults_since = stored_defaults_since
+        end
       end
 
       expected = OperatingProfileCatalog.values_for(legacy).merge(effective_overrides)
       actual = OperatingProfileCatalog.values_for(persisted, on: as_of)
       current_differences = changed_keys(actual, expected)
       schedule_fields = (current_differences & OperatingProfileCatalog::WORKBOOK_DEFAULT_KEYS) - differences - effective_overrides.keys
-      schedule_fields = changed_schedule_fields(persisted, legacy, actual, schedule_fields)
+      schedule_fields = changed_schedule_fields(company, persisted, legacy, actual, schedule_fields,
+        since: persisted_defaults_since || persisted.effective_on)
 
       (differences | current_differences).map do |field|
         Difference.new(company_id: company.id, company_name: company.name, field: field,
@@ -117,13 +130,17 @@ module ClientOperatingProfiles
       end
     end
 
-    def changed_schedule_fields(persisted, legacy, actual, fields)
+    def stored_workbook_defaults?(profile)
+      profile.intake_adapter == "cornerstone_workbook" && !profile.inherits_legacy_workbook_defaults?
+    end
+
+    def changed_schedule_fields(company, persisted, legacy, actual, fields, since:)
       return [] if fields.empty? || persisted.inherits_legacy_workbook_defaults?
       return [] unless persisted.intake_adapter == "cornerstone_workbook" && legacy.intake_adapter == persisted.intake_adapter
 
       # Older profiles stored the workbook defaults as values. A match at the
-      # profile's start date distinguishes schedule drift from a settings mismatch.
-      defaults = PayrollIntake::EffectiveSettings.legacy_workbook_defaults(company: persisted.company, start_date: persisted.effective_on)
+      # date they were stored distinguishes schedule drift from a settings mismatch.
+      defaults = PayrollIntake::EffectiveSettings.legacy_workbook_defaults(company: company, start_date: since)
       previous_defaults = {
         "overtime.mode" => defaults.fetch(:overtime_mode),
         "workweek.alignment" => defaults.fetch(:workweek_alignment)

@@ -94,7 +94,7 @@ describe('Client operating profile editor', () => {
     await user.type(screen.getByLabelText('Reason for change'), 'Use weekly split');
 
     const save = screen.getByRole('button', { name: 'Save operating profile' });
-    const guidance = 'Warn if offset requires Source reports. To save this overtime mode, set Workweek alignment policy to Aligned.';
+    const guidance = 'Warn if offset requires Source reports. Set Overtime calculation mode to Source reports, or set Workweek alignment policy to Aligned.';
     expect(save).toHaveProperty('disabled', true);
     expect(screen.getByText(guidance)).toBeTruthy();
     await user.click(save);
