@@ -23,6 +23,9 @@ class PayrollBridgeOverlapRecorder
       overlap = overlaps.find { |entry| entry.payroll_item.id == item_id && entry.batch_id == batch_id }
       require_current_review!(overlap)
       target_id, reviewed_ids = validate_decision!(overlap)
+      # Stubs posted under a decision that an edit later retired may still print it,
+      # so a re-decision after retirement always rechecks them.
+      retired = overlap.latest_decision.present? && overlap.latest_decision != overlap.active_decision
       previously_counted = overlap.counts_in_statement?(overlap.active_decision&.disposition)
       release_stale_claims!(overlaps, target_id) if target_id
 
@@ -33,7 +36,7 @@ class PayrollBridgeOverlapRecorder
         supersedes_id: overlap.latest_decision&.id, evidence_digest: overlap.decision_digest,
         evidence: overlap.evidence, reason: @input[:reason].to_s.strip, recorded_by: actor, recorded_by_name: actor.name
       )
-      mark_stubs_due!(overlap) if previously_counted != overlap.counts_in_statement?(decision.disposition)
+      mark_stubs_due!(overlap) if retired || previously_counted != overlap.counts_in_statement?(decision.disposition)
       decision
     end
   rescue ActiveRecord::RecordNotUnique => e
