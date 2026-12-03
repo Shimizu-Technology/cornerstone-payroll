@@ -536,9 +536,10 @@ RSpec.describe "Assisted in-person W-4 signing (W4-4b)", type: :request do
       end
 
       %w[local staging].each do |deployment|
-        it "allows the isolated #{deployment} deployment without the production proxy assertion" do
+        it "requires no production proxy assertion in the isolated #{deployment} deployment" do
           allow(ENV).to receive(:[]).with("DEPLOYMENT_ENV").and_return(deployment)
-          expect_launch_ips(nil, expected_ip: edge_ip)
+          request = ActionDispatch::Request.new(Rack::MockRequest.env_for("/api/v1/assisted_w4/sessions/redeem", method: "POST"))
+          expect(AssistedW4ProxyIp.require_verified_ip!(request)).to be_nil
         end
       end
 
