@@ -281,8 +281,17 @@ RSpec.describe "Api::V1::Admin::PayStubs", type: :request do
 
       # A company literally named "EARNINGS" before "EARNINGS STATEMENT" must still allow valid archive reuse.
       company.update!(name: "EARNINGS")
-      earnings_company_pdf = PayStubGenerator.new(payroll_item.reload).generate
+      earnings_company_pdf = Prawn::Document.new do |pdf|
+        pdf.text "EARNINGS"
+        pdf.text "EARNINGS STATEMENT"
+        pdf.text "Pay Period: #{period_text}"
+        pdf.text "Pay Date: 04/15/2026"
+        pdf.text "EARNINGS"
+        pdf.text "Archived EARNINGS company stub"
+      end.render
       stored_keys[new_key] = earnings_company_pdf
+      get "/api/v1/admin/pay_stubs/#{payroll_item.id}"
+      expect(response.parsed_body.fetch("pay_stub")).to include("generated" => true, "storage_key" => new_key)
       get "/api/v1/admin/pay_stubs/#{payroll_item.id}/download"
       expect(response).to have_http_status(:ok)
       expect(response.body).to eq(earnings_company_pdf)
