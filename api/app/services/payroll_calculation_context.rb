@@ -123,7 +123,35 @@ class PayrollCalculationContext
     # Deliberately excludes employee_loans (which mutate on commit of other runs
     # and enforce their own balance/schedule check on commit) and separates
     # payment_delivery_method into state-aware snapshot keys (§6.3B).
+    PROMOTION_REMAPPED_ID_KEYS = %w[
+      id company_id employee_id deduction_type_id payroll_field_definition_id
+      created_by_id
+    ].freeze
+    PROMOTION_PRESENCE_ID_KEYS = %w[
+      election_id withholding_letter_id employee_loan_id
+    ].freeze
+
     def paycheck_input_fingerprint(employee:, pay_period:, w4_election: UNSPECIFIED, w4_profile: UNSPECIFIED, retirement_election: UNSPECIFIED)
+      payload = paycheck_input_payload(
+        employee: employee,
+        pay_period: pay_period,
+        w4_election: w4_election,
+        w4_profile: w4_profile,
+        retirement_election: retirement_election
+      )
+      Digest::SHA256.hexdigest(JSON.generate(canonicalize(payload)))
+    end
+
+    # True when a promoted live employee and pay period have equivalent
+    # calculation inputs to their rehearsal counterparts apart from remapped
+    # record IDs, so a fresh rehearsal fingerprint can be safely translated.
+    def equivalent_promoted_inputs?(source_employee:, source_pay_period:, target_employee:, target_pay_period:)
+      source_payload = promotion_comparable_payload(employee: source_employee, pay_period: source_pay_period)
+      target_payload = promotion_comparable_payload(employee: target_employee, pay_period: target_pay_period)
+      source_payload == target_payload
+    end
+
+    def paycheck_input_payload(employee:, pay_period:, w4_election: UNSPECIFIED, w4_profile: UNSPECIFIED, retirement_election: UNSPECIFIED)
       rates_on = pay_period.end_date
       w4_on = pay_period.pay_date
       dated_employee = dated_employee_attributes(employee, rates_on)
@@ -185,7 +213,7 @@ class PayrollCalculationContext
       end
       selected_retirement_year_input = is_contractor ? nil : employee.retirement_year_input_for(w4_on.year)
 
-      payload = {
+      {
         "compensation" => dated_employee.slice(*compensation_fields),
         "wage_rates" => dated_wage_rate_attributes(employee, rates_on).map { |row| row.except("created_at", "updated_at") },
         "w4" => w4_payload,
@@ -202,8 +230,6 @@ class PayrollCalculationContext
         "retirement_election" => selected_retirement_election&.attributes&.except("created_at", "updated_at", "company_id"),
         "retirement_year_input" => selected_retirement_year_input&.attributes&.except("created_at", "updated_at", "company_id")
       }
-
-      Digest::SHA256.hexdigest(JSON.generate(canonicalize(payload)))
     end
 
     # For new intake exceptions only. This guards a calculation against later
@@ -329,6 +355,24 @@ class PayrollCalculationContext
       OpenSSL::HMAC.hexdigest("SHA256", tax_id_hmac_key, "#{employee.company_id}:#{employee.id}:#{ssn_digits}:#{ein_digits}")
     end
 
+    def tax_id_value_digest(employee)
+      ssn_digits = employee.ssn_encrypted.to_s.gsub(/\D/, "")
+      ein_digits = employee.contractor_ein.to_s.gsub(/\D/, "")
+      OpenSSL::HMAC.hexdigest("SHA256", tax_id_hmac_key, "#{ssn_digits}:#{ein_digits}")
+    end
+
+    def promotion_comparable_payload(employee:, pay_period:)
+      payload = paycheck_input_payload(employee: employee, pay_period: pay_period)
+      payload["tax_id_digest"] = tax_id_value_digest(employee)
+      canonical = canonicalize(strip_promotion_ids(payload))
+      canonical["wage_rates"] = Array(canonical["wage_rates"]).sort_by { |entry| JSON.generate(entry) }
+      canonical["deductions"] = Array(canonical["deductions"]).zip(Array(canonical.delete("deduction_assignments")))
+        .sort_by { |pair| JSON.generate(pair) }
+      canonical["payroll_fields"] = Array(canonical["payroll_fields"]).zip(Array(canonical.delete("payroll_field_assignments")))
+        .sort_by { |pair| JSON.generate(pair) }
+      canonical
+    end
+
     def canonicalize(value)
       case value
       when Hash
@@ -372,6 +416,26 @@ class PayrollCalculationContext
             "generates_check" => deduction_type.generates_check
           }
         }
+      end
+    end
+
+    def strip_promotion_ids(value)
+      case value
+      when Hash
+        value.each_with_object({}) do |(key, entry), normalized|
+          key_name = key.to_s
+          next if PROMOTION_REMAPPED_ID_KEYS.include?(key_name)
+
+          normalized[key] = if PROMOTION_PRESENCE_ID_KEYS.include?(key_name)
+            entry.present?
+          else
+            strip_promotion_ids(entry)
+          end
+        end
+      when Array
+        value.map { |entry| strip_promotion_ids(entry) }
+      else
+        value
       end
     end
 

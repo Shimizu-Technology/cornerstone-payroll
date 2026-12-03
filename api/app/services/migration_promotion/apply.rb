@@ -21,16 +21,19 @@ module MigrationPromotion
       "correction_reason" => nil
     }.freeze
 
-    def initialize(rehearsal:, actor:, acknowledgement:, payment_dispositions:, replace_contact_employee_ids: [])
+    def initialize(rehearsal:, actor:, acknowledgement:, payment_dispositions:, replace_contact_employee_ids: [],
+      storage: nil)
       @rehearsal = rehearsal
       @target_company = rehearsal.migration_source_company
       @actor = actor
       @acknowledgement = acknowledgement
       @payment_dispositions = payment_dispositions.to_h.stringify_keys
       @replace_contact_employee_ids = Array(replace_contact_employee_ids)
+      @storage = storage
     end
 
     def call
+      uploaded_keys = []
       authorize!
       raise ArgumentError, "Confirm application of the rehearsal to the live client" unless acknowledgement == ACKNOWLEDGEMENT
 
@@ -52,7 +55,10 @@ module MigrationPromotion
           actor: actor,
           mapping: mapping,
           replace_contact_employee_ids: replace_contact_employee_ids,
-          w4_governs_from: preview.source_periods.map(&:pay_date).min
+          w4_governs_from: preview.source_periods.map(&:pay_date).min,
+          w4_pay_dates: preview.source_periods.map(&:pay_date),
+          storage: storage,
+          uploaded_keys: uploaded_keys
         ).call
         promoted_periods = preview.source_periods.map do |source|
           copy_period!(source, maps, payment_disposition: payment_disposition_for(source))
@@ -74,15 +80,25 @@ module MigrationPromotion
           )
         )
         target_company.touch
-        audit_completed!(backup, preview.source_periods, promoted_periods)
+        audit_completed!(backup, preview.source_periods, promoted_periods, maps)
       end
 
       promoted_periods
+    rescue StandardError
+      if uploaded_keys.any? && target_company
+        W4EvidencePromoter.cleanup_uncommitted_uploads!(
+          company_id: target_company.id,
+          keys: uploaded_keys,
+          storage: storage
+        )
+      end
+      raise
     end
 
     private
 
-    attr_reader :rehearsal, :target_company, :actor, :acknowledgement, :payment_dispositions, :replace_contact_employee_ids
+    attr_reader :rehearsal, :target_company, :actor, :acknowledgement, :payment_dispositions,
+      :replace_contact_employee_ids, :storage
 
     def authorize!
       allowed = actor&.organization_admin? && actor.can_access_company?(rehearsal.id) &&
@@ -154,18 +170,25 @@ module MigrationPromotion
         intake_stale_session_id: nil
       ))
 
-      source.payroll_items.financially_reportable.order(:id).each do |source_item|
+      source.payroll_items.financially_reportable.includes(:employee).order(:id).each do |source_item|
+        target_employee = maps.fetch(:employees).fetch(source_item.employee_id)
         target_item = copy_record!(
           source_item,
           PAYROLL_ITEM_CLEAR_COLUMNS.merge(
             company: target_company,
             pay_period: target,
-            employee: maps.fetch(:employees).fetch(source_item.employee_id),
+            employee: target_employee,
             # Committed payroll must retain the choice that applied when the
             # rehearsal was calculated. A nil committed value means paper
             # check, even when the employee is configured for direct deposit.
             payment_delivery_method: source_item.effective_payment_delivery_method,
-            tax_rule_snapshot: promoted_tax_rule_snapshot(source_item, maps)
+            tax_rule_snapshot: promoted_tax_rule_snapshot(source_item, maps),
+            calculation_context_snapshot: promoted_calculation_context_snapshot(
+              source_item,
+              source_period: source,
+              target_period: target,
+              target_employee: target_employee
+            )
           )
         )
         source_item.payroll_item_earnings.order(:id).each do |earning|
@@ -194,17 +217,61 @@ module MigrationPromotion
       target
     end
 
-    # The recorded W-4 election is the clean client's copy of the rehearsal
-    # election, so the approval stale-election check compares like with like.
+    # The recorded W-4 election and/or derived withholding-letter floor are
+    # remapped to the clean client's copies so stale-election checks compare
+    # like with like.
     def promoted_tax_rule_snapshot(source_item, maps)
       snapshot = source_item.tax_rule_snapshot.deep_dup
       w4 = snapshot["w4"]
-      return snapshot unless w4.is_a?(Hash) && w4["election_id"].present?
+      return snapshot unless w4.is_a?(Hash)
 
-      copy = maps.fetch(:w4_elections)[w4["election_id"]]
-      raise ArgumentError, "Rehearsal payroll records a W-4 election that wasn't copied" unless copy
+      updated_w4 = w4.dup
+      if updated_w4["election_id"].present?
+        copy = maps.fetch(:w4_elections)[updated_w4["election_id"]]
+        raise ArgumentError, "Rehearsal payroll records a W-4 election that wasn't copied" unless copy
 
-      snapshot.merge("w4" => w4.merge("election_id" => copy.id))
+        updated_w4["election_id"] = copy.id
+      end
+      if updated_w4["withholding_letter_id"].present?
+        letter_copy = maps.fetch(:w4_withholding_letters)[updated_w4["withholding_letter_id"]]
+        raise ArgumentError, "Rehearsal payroll records a withholding letter that wasn't copied" unless letter_copy
+
+        updated_w4["withholding_letter_id"] = letter_copy.id
+      end
+
+      snapshot.merge("w4" => updated_w4)
+    end
+
+    # Translate a paycheck_input_fingerprint ONLY when the rehearsal item was
+    # still current against the rehearsal employee's inputs AND the promoted
+    # live employee's inputs are equivalent apart from remapped record IDs, so
+    # stale rehearsal items and live-only input differences (e.g. retirement
+    # year inputs) still require recalculation.
+    def promoted_calculation_context_snapshot(source_item, source_period:, target_period:, target_employee:)
+      snapshot = source_item.calculation_context_snapshot.deep_dup
+      return snapshot unless snapshot.is_a?(Hash) && snapshot["paycheck_input_fingerprint"].present?
+
+      source_current = PayrollCalculationContext.paycheck_input_fingerprint(
+        employee: source_item.employee,
+        pay_period: source_period
+      )
+      return snapshot unless snapshot["paycheck_input_fingerprint"] == source_current
+      fresh_target_employee = Employee.find(target_employee.id)
+      unless PayrollCalculationContext.equivalent_promoted_inputs?(
+        source_employee: source_item.employee,
+        source_pay_period: source_period,
+        target_employee: fresh_target_employee,
+        target_pay_period: target_period
+      )
+        return snapshot
+      end
+
+      snapshot.merge(
+        "paycheck_input_fingerprint" => PayrollCalculationContext.paycheck_input_fingerprint(
+          employee: fresh_target_employee,
+          pay_period: target_period
+        )
+      )
     end
 
     def apply_financial_effects!(periods)
@@ -250,7 +317,7 @@ module MigrationPromotion
       periods.to_h { |period| [ period.id.to_s, period.promotion_payment_disposition ] }
     end
 
-    def audit_completed!(backup, sources, targets)
+    def audit_completed!(backup, sources, targets, maps)
       AuditLog.record!(
         user: actor,
         organization_id: target_company.organization_id,
@@ -267,7 +334,13 @@ module MigrationPromotion
           promoted_payment_dispositions: payment_disposition_manifest(targets),
           employee_count: target_company.employees.count,
           promoted_gross_pay: targets.sum { |period| period.payroll_items.sum(:gross_pay).to_d },
-          promoted_net_pay: targets.sum { |period| period.payroll_items.sum(:net_pay).to_d }
+          promoted_net_pay: targets.sum { |period| period.payroll_items.sum(:net_pay).to_d },
+          promoted_w4_signatures_count: maps.fetch(:w4_signatures, {}).size,
+          promoted_w4_assisted_sessions_count: maps.fetch(:w4_assisted_sessions, {}).size,
+          promoted_w4_tax_id_history_count: maps.fetch(:w4_tax_id_history_count, 0),
+          promoted_w4_withholding_letters_count: maps.fetch(:w4_withholding_letters, {}).size,
+          promoted_w4_change_requests_count: maps.fetch(:w4_change_requests, {}).size,
+          promoted_w4_signed_form_uploads_count: maps.fetch(:w4_signed_form_uploads, {}).size
         }
       )
     end

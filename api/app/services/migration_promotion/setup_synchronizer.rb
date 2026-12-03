@@ -12,13 +12,18 @@ module MigrationPromotion
 
     # w4_governs_from: the first promoted pay date. The rehearsal's W-4
     # elections must govern from then on; earlier dates pay nothing here.
-    def initialize(rehearsal:, target_company:, actor:, mapping:, replace_contact_employee_ids: [], w4_governs_from: nil)
+    def initialize(rehearsal:, target_company:, actor:, mapping:, replace_contact_employee_ids: [],
+      w4_governs_from: nil, w4_pay_dates: [], storage: nil, uploaded_keys: nil)
       @rehearsal = rehearsal
       @w4_governs_from = w4_governs_from&.to_date
+      @w4_pay_dates = Array(w4_pay_dates).compact.map(&:to_date)
       @target_company = target_company
       @actor = actor
       @mapping = mapping
       @replace_contact_employee_ids = Array(replace_contact_employee_ids).filter_map { |id| Integer(id, exception: false) }.to_set
+      @storage = storage
+      @owns_uploaded_keys = uploaded_keys.nil?
+      @uploaded_keys = uploaded_keys || []
     end
 
     def call
@@ -31,7 +36,7 @@ module MigrationPromotion
       workweek_map = copy_collection(rehearsal.company_workweeks, CompanyWorkweek, company: target_company)
       copy_collection(rehearsal.pay_component_tax_rules, PayComponentTaxRule, company: target_company)
       field_definition_map = copy_field_definitions!(employee_map)
-      w4_election_map = copy_employee_setup!(employee_map, deduction_type_map)
+      w4_maps = copy_employee_setup!(employee_map, deduction_type_map)
       loan_map = copy_loans!(employee_map, deduction_type_map)
       copy_payroll_fields!(employee_map, field_definition_map, loan_map)
 
@@ -42,14 +47,23 @@ module MigrationPromotion
         pay_schedules: pay_schedule_map,
         workweeks: workweek_map,
         payroll_field_definitions: field_definition_map,
-        loans: loan_map,
-        w4_elections: w4_election_map
-      }
+        loans: loan_map
+      }.merge(w4_maps)
+    rescue StandardError
+      if @owns_uploaded_keys && uploaded_keys.any? && !ApplicationRecord.connection.transaction_open?
+        W4EvidencePromoter.cleanup_uncommitted_uploads!(
+          company_id: target_company.id,
+          keys: uploaded_keys,
+          storage: storage
+        )
+      end
+      raise
     end
 
     private
 
-    attr_reader :rehearsal, :target_company, :actor, :mapping, :replace_contact_employee_ids, :w4_governs_from
+    attr_reader :rehearsal, :target_company, :actor, :mapping, :replace_contact_employee_ids, :w4_governs_from,
+      :w4_pay_dates, :storage, :uploaded_keys
 
     def clear_replaceable_setup!
       # Company-scoped payroll fields, deductions, and loans must be replaced
@@ -206,20 +220,17 @@ module MigrationPromotion
       (normalized_current || current_phone.to_s.strip) == normalized_incoming
     end
 
-    # W-4 election history is append-only, so the rehearsal's elections are
-    # appended after the clean client's. From the first promoted pay date on,
-    # the newer copies must govern every date the rehearsal's own elections
-    # do; verify that before anything is paid.
-    # Returns { rehearsal election id => clean-client copy }.
+    # W-4 election history and compliance evidence are append-only, so the
+    # rehearsal's evidence trail and elections are copied with remapped IDs
+    # after the clean client's. From the first promoted pay date on, the newer
+    # copies must govern every date the rehearsal's own elections do; verify
+    # that before anything is paid.
     def copy_employee_setup!(employee_map, deduction_type_map)
-      rehearsal.employees.order(:id).each_with_object({}) do |source, w4_election_map|
+      rehearsal.employees.order(:id).each do |source|
         target = employee_map.fetch(source.id)
         EmployeeCompensationChangeService.copy_history!(source: source, target: target, actor: actor) do
           copy_collection(source.employee_wage_rates, EmployeeWageRate, employee: target)
         end
-        copies = copy_collection(source.employee_w4_elections, EmployeeW4Election, company: target_company, employee: target)
-        verify_w4_elections_govern!(source, target, copies)
-        w4_election_map.merge!(copies)
         copy_collection(source.employee_work_profiles, EmployeeWorkProfile, company: target_company, employee: target)
         copy_collection(source.employee_status_events, EmployeeStatusEvent, company: target_company, employee: target)
         copy_collection(source.employee_tipped_occupations, EmployeeTippedOccupation, employee: target)
@@ -239,21 +250,64 @@ module MigrationPromotion
           )
         end
       end
+
+      w4_maps = W4EvidencePromoter.new(
+        rehearsal: rehearsal,
+        target_company: target_company,
+        employee_map: employee_map,
+        storage: storage
+      ).promote!(uploaded_keys: uploaded_keys)
+
+      rehearsal.employees.order(:id).each do |source|
+        target = employee_map.fetch(source.id)
+        verify_w4_elections_govern!(
+          source,
+          target,
+          w4_maps.fetch(:w4_elections),
+          w4_maps.fetch(:w4_withholding_letters)
+        )
+      end
+
+      w4_maps
     end
 
-    def verify_w4_elections_govern!(source, target, copies)
+    def verify_w4_elections_govern!(source, target, election_map, letter_map)
       source_elections = source.employee_w4_elections.to_a
       target_elections = target.employee_w4_elections.reload.to_a
-      dates = (source_elections + target_elections).flat_map { |election| [ election.effective_on, election.w4_signed_on ] }.compact
-      # The governing election changes only at these boundaries.
-      dates = (dates.select { |date| date >= w4_governs_from } + [ w4_governs_from ]) if w4_governs_from
+      source_letters = source.employee_withholding_letters.to_a
+      target_letters = target.employee_withholding_letters.reload.to_a
+      rehire_dates = source.employee_status_events.where(HrEmploymentSpan::REHIRE_EVENT).pluck(:effective_date) +
+        target.employee_status_events.reload.where(HrEmploymentSpan::REHIRE_EVENT).pluck(:effective_date)
+      dates = (source_elections + target_elections).flat_map { |election| [ election.effective_on, election.w4_signed_on ] } +
+        (source_letters + target_letters).map(&:effective_on) +
+        rehire_dates +
+        w4_pay_dates
+      dates = dates.compact
+      # The governing election changes only at election, letter, and >12-month
+      # rehire lock-in expiration boundaries; include every promoted pay date too.
+      if w4_governs_from
+        dates = dates.select { |date| date >= w4_governs_from } + [ w4_governs_from ] + w4_pay_dates
+      end
       dates = dates.uniq.sort
       dates.each do |date|
-        expected = source.w4_election_on(date)&.then { |election| copies.fetch(election.id) }
-        next if target.w4_election_on(date) == expected
+        source_governing = source.w4_election_on(date)
+        target_governing = target.w4_election_on(date)
+        next if governing_election_matches?(source_governing, target_governing, election_map, letter_map)
 
         raise ArgumentError, "#{target.full_name}'s clean-client W-4 election would still govern payroll paid on #{date.iso8601}. " \
           "Record the same W-4 in the rehearsal, then apply again."
+      end
+    end
+
+    def governing_election_matches?(source_governing, target_governing, election_map, letter_map)
+      return target_governing.nil? if source_governing.nil?
+      return false if target_governing.nil?
+
+      if source_governing.new_record? && source_governing.employee_withholding_letter_id.present?
+        expected_letter = letter_map.fetch(source_governing.employee_withholding_letter_id)
+        target_governing.new_record? && target_governing.employee_withholding_letter_id == expected_letter.id
+      else
+        target_governing == election_map.fetch(source_governing.id)
       end
     end
 

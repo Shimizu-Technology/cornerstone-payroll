@@ -146,10 +146,20 @@ module Api
           end
 
           AssistedW4Handoff.clear_cookie(response, digest)
-          ref = TenantScope.as_system(reason: "Resolve assisted W-4 launch grant") do
-            EmployeeW4AssistedSession.where(launch_grant_digest: digest).pick(:id, :company_id)
+          ref, ended = TenantScope.as_system(reason: "Resolve assisted W-4 launch grant") do
+            open_ref = EmployeeW4AssistedSession.open_sessions.where(launch_grant_digest: digest).pick(:id, :company_id)
+            if open_ref
+              [ open_ref, false ]
+            else
+              [ nil, EmployeeW4AssistedSession.where(launch_grant_digest: digest).exists? ]
+            end
           end
-          return render_invalid_grant if ref.nil?
+          if ref.nil?
+            return head(:no_content) if ended && action_name == "abort"
+            return render_ended_grant if ended
+
+            return render_invalid_grant
+          end
 
           @assisted_session_id, @assisted_company_id = ref
           TenantScope.with_company(@assisted_company_id) { yield }
@@ -159,21 +169,37 @@ module Api
           render json: { code: "w4_assisted_grant_invalid", error: "This assisted W-4 handoff link is invalid." }, status: :unauthorized
         end
 
+        def render_ended_grant
+          render json: { code: "w4_assisted_grant_invalid", error: "This assisted W-4 handoff link is no longer valid." }, status: :gone
+        end
+
         def with_session_scope!
           digest = EmployeeW4AssistedSession.digest_token(request.headers["X-Assisted-W4-Session"].to_s)
           if digest.blank?
             return render json: { code: "w4_assisted_session_invalid", error: "This assisted W-4 session has ended." }, status: :unauthorized
           end
 
-          ref = TenantScope.as_system(reason: "Resolve assisted W-4 session credential") do
-            EmployeeW4AssistedSession.where(session_token_digest: digest).pick(:id, :company_id)
+          ref, ended = TenantScope.as_system(reason: "Resolve assisted W-4 session credential") do
+            active_ref = EmployeeW4AssistedSession.where(status: "active", session_token_digest: digest).pick(:id, :company_id)
+            if active_ref
+              [ active_ref, false ]
+            else
+              [ nil, EmployeeW4AssistedSession.where(session_token_digest: digest).exists? ]
+            end
           end
           if ref.nil?
+            return head(:no_content) if ended && action_name == "cancel"
+            return render_ended_session if ended
+
             return render json: { code: "w4_assisted_session_invalid", error: "This assisted W-4 session has ended." }, status: :unauthorized
           end
 
           @assisted_session_id, @assisted_company_id = ref
           TenantScope.with_company(@assisted_company_id) { yield }
+        end
+
+        def render_ended_session
+          render json: { code: "w4_assisted_session_invalid", error: "This assisted W-4 session has ended." }, status: :gone
         end
       end
     end

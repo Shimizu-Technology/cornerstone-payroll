@@ -102,6 +102,12 @@ class EmployeeW4Election < ApplicationRecord
     copy
   end
 
+  # Used only when promoting a migration rehearsal to live alongside remapped
+  # W-4 evidence rows (signatures, requests, letters, and corrections).
+  def promotion_copy_attributes
+    attributes.except("id", "created_at", "updated_at")
+  end
+
   def election_only_attributes
     ELECTION_ONLY_ATTRIBUTES.index_with { |attribute| public_send(attribute) }
   end

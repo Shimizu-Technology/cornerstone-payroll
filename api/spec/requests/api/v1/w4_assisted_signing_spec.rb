@@ -1592,5 +1592,72 @@ RSpec.describe "Assisted in-person W-4 signing (W4-4b)", type: :request do
       expect(response.parsed_body.fetch("code")).to eq("module_switched_off")
       expect(AuditLog.where(action: "employee_w4#in_person_copy_issued")).to be_empty
     end
+
+    it "rejects replayed terminal grant and session tokens with 410 without entering a promoted tenant's module gate" do
+      raw_grant = SecureRandom.urlsafe_base64(32)
+      raw_token = SecureRandom.urlsafe_base64(32)
+      grant_digest = EmployeeW4AssistedSession.digest_token(raw_grant)
+      token_digest = EmployeeW4AssistedSession.digest_token(raw_token)
+      live_company = create(:company, organization: company.organization, name: "Synthetic Promoted Live")
+      live_employee = create(:employee, company: live_company, first_name: "Ana", last_name: "Cruz")
+      now = Time.current
+
+      [ [ company, employee ], [ live_company, live_employee ] ].each do |target_company, target_employee|
+        EmployeeW4AssistedSession.create!(
+          company: target_company,
+          employee: target_employee,
+          form_kind: "w4",
+          form_year: 2026,
+          assisted_by_user: admin,
+          assisted_by_role: "cornerstone_staff",
+          launch_grant_digest: grant_digest,
+          launch_grant_expires_at: now - 10.minutes,
+          redemption_attempted_at: now - 11.minutes,
+          launch_grant_redeemed_at: now - 11.minutes,
+          session_token_digest: token_digest,
+          assisted_id_type: "guam_driver_license",
+          assisted_id_attested_at: now - 12.minutes,
+          manager_step_up_at: now - 13.minutes,
+          manager_auth_level: "second_factor",
+          manager_session_ref_sha256: Digest::SHA256.hexdigest("sess_dup_term"),
+          device_ip_address: "192.0.2.70",
+          device_user_agent: "Synthetic Browser",
+          status: "completed",
+          started_at: now - 12.minutes,
+          handoff_locked_at: now - 11.minutes,
+          acknowledged_at: now - 11.minutes + 5.seconds,
+          last_activity_at: now - 10.minutes,
+          idle_expires_at: now + 5.minutes,
+          expires_at: now + 18.minutes,
+          revoked_at: now - 10.minutes,
+          ended_at: now - 10.minutes,
+          end_reason: "signed",
+          visited_steps: { "review" => (now - 10.minutes).iso8601 },
+          reviewed_payload_sha256: Digest::SHA256.hexdigest("synthetic-dup-payload")
+        )
+      end
+
+      cookie_response = ActionDispatch::TestResponse.new
+      AssistedW4Handoff.issue_cookie(cookie_response, raw_grant)
+      handoff_cookie = Array(cookie_response.headers["Set-Cookie"]).first.split(";").first
+      redeem_grant(raw_grant, cookie: handoff_cookie)
+      expect(response).to have_http_status(:gone)
+      expect(response.parsed_body.fetch("code")).to eq("w4_assisted_grant_invalid")
+
+      post "/api/v1/assisted_w4/sessions/abort",
+        params: { reason: "cancelled" },
+        headers: { "X-Assisted-W4-Grant" => raw_grant },
+        as: :json
+      expect(response).to have_http_status(:no_content)
+
+      ack_session(raw_token)
+      expect(response).to have_http_status(:gone)
+      expect(response.parsed_body.fetch("code")).to eq("w4_assisted_session_invalid")
+
+      post "/api/v1/assisted_w4/sessions/cancel",
+        headers: { "X-Assisted-W4-Session" => raw_token },
+        as: :json
+      expect(response).to have_http_status(:no_content)
+    end
   end
 end

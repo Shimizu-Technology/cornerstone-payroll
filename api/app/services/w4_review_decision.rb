@@ -58,6 +58,17 @@ class W4ReviewDecision
   end
 
   def original_election_on(date)
+    if request.original_values.key?("election_history_ids")
+      ids = Array(request.original_values["election_history_ids"]).filter_map { |id| Integer(id, exception: false) }
+      return nil if ids.empty?
+
+      candidates = request.employee.employee_w4_elections.where(id: ids)
+        .where("effective_on <= ?", date)
+        .where("w4_signed_on IS NULL OR w4_signed_on <= ?", date)
+        .index_by(&:id)
+      return ids.lazy.filter_map { |id| candidates[id] }.first
+    end
+
     history_through = request.original_values["election_history_through_id"]
     if request.original_values.key?("election_history_through_id")
       return nil unless history_through

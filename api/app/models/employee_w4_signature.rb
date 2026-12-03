@@ -20,6 +20,10 @@ class EmployeeW4Signature < ApplicationRecord
   SIGNING_MODES = %w[self_service assisted_in_person].freeze
   AUTH_LEVELS = %w[second_factor assisted_in_person_id_check].freeze
 
+  # Set only when promoting a historical rehearsal signature whose employee SSN
+  # was subsequently corrected and preserved in employee_tax_id_history.
+  attr_accessor :allow_historical_ssn_match
+
   belongs_to :company
   belongs_to :employee
   belongs_to :user, optional: true
@@ -123,9 +127,17 @@ class EmployeeW4Signature < ApplicationRecord
         MONEY_FIELDS.any? { |field| payload[field].present? && !payload[field].to_s.match?(/\A[0-9]+(?:\.[0-9]{1,2})?\z/) }
       errors.add(:payload, "contains an invalid checkbox or dollar amount")
     end
-    if payload["ssn_last4"] != employee.ssn_last_four ||
-        !W4SsnFingerprint.matches?(employee.ssn_encrypted, fingerprint: payload["ssn_fingerprint"].to_s,
-          version: Integer(payload["ssn_fingerprint_key_version"], exception: false) || W4SsnFingerprint::CURRENT_VERSION)
+    ssn_version = Integer(payload["ssn_fingerprint_key_version"], exception: false) || W4SsnFingerprint::CURRENT_VERSION
+    matches_current = payload["ssn_last4"] == employee.ssn_last_four &&
+      W4SsnFingerprint.matches?(employee.ssn_encrypted, fingerprint: payload["ssn_fingerprint"].to_s, version: ssn_version)
+    matches_history = !matches_current && allow_historical_ssn_match == true &&
+      EmployeeTaxIdHistory.w4_ssn_matches_history?(
+        employee: employee,
+        ssn_last4: payload["ssn_last4"],
+        fingerprint: payload["ssn_fingerprint"].to_s,
+        version: ssn_version
+      )
+    unless matches_current || matches_history
       errors.add(:payload, "must match the signer's verified SSN")
     end
   end
