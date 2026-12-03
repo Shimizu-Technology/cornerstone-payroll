@@ -55,7 +55,7 @@ module EmployeeW4AssistedActions
       form_year: params[:form_year].presence || W4FormEdition.offered_on.first&.year,
       assisted_id_type: params[:assisted_id_type],
       attestation_confirmed: affirmative_confirmation?(params[:attestation_confirmed]),
-      ip_address: request.remote_ip,
+      ip_address: AssistedW4ProxyIp.verified_ip(request) || request.remote_ip,
       user_agent: request.user_agent,
       on_company_locked: assisted_write_lock_callback
     )

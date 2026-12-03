@@ -36,7 +36,8 @@ RSpec.describe Rack::Attack do
       instance_double(
         ActionDispatch::Request,
         get_header: remote_addr,
-        ip: forwarded_ip
+        ip: forwarded_ip,
+        post?: false
       )
     end
     let(:forwarded_ip) { "198.51.100.25" }
@@ -61,6 +62,50 @@ RSpec.describe Rack::Attack do
       it "uses the client address resolved by ActionDispatch::RemoteIp" do
         expect(described_class.throttle_ip(request)).to eq(forwarded_ip)
       end
+    end
+  end
+
+  describe "the assisted W-4 throttle IP" do
+    let(:edge_ip) { "203.0.113.10" }
+    let(:client_ip) { "198.51.100.25" }
+    let(:secret) { "synthetic assisted W-4 proxy key" }
+    let(:claims) do
+      {
+        "iss" => "netlify", "exp" => 30.seconds.from_now.to_i, "ip" => client_ip,
+        "deploy_context" => "production", "netlify_id" => "1b8a6258-1c42-4257-aed5-84616b44b504"
+      }
+    end
+
+    before do
+      allow(ENV).to receive(:[]).and_call_original
+      allow(ENV).to receive(:[]).with("ASSISTED_W4_PROXY_SIGNING_SECRET").and_return(secret)
+    end
+
+    def throttle_ip(path, assertion:, method: "POST")
+      request = Rack::Attack::Request.new(Rack::MockRequest.env_for(path, method: method,
+        "REMOTE_ADDR" => edge_ip, "HTTP_X_ASSISTED_W4_PROXY_ASSERTION" => assertion,
+        "HTTP_X_NF_CLIENT_CONNECTION_IP" => client_ip))
+      described_class.throttle_ip(request)
+    end
+
+    it "uses the verified client IP only on the five proxied writes" do
+      assertion = JWT.encode(claims, secret, "HS256")
+      %w[
+        /api/v1/admin/employees/42/w4_assisted_sessions
+        /api/v1/client/employees/42/w4_assisted_sessions
+        /api/v1/assisted_w4/sessions/redeem
+        /api/v1/assisted_w4/sessions/abort
+        /api/v1/assisted_w4/sessions/cancel
+      ].each do |path|
+        expect(throttle_ip(path, assertion: assertion)).to eq(client_ip)
+      end
+      expect(throttle_ip("/api/v1/assisted_w4/sessions/sign", assertion: assertion)).to eq(edge_ip)
+      expect(throttle_ip("/api/v1/assisted_w4/sessions/redeem", assertion: assertion, method: "OPTIONS")).to eq(edge_ip)
+    end
+
+    it "preserves the IP key when a direct client sends an unverified assertion" do
+      assertion = JWT.encode(claims, "synthetic wrong key", "HS256")
+      expect(throttle_ip("/api/v1/assisted_w4/sessions/redeem", assertion: assertion)).to eq(edge_ip)
     end
   end
 

@@ -141,6 +141,17 @@ Eleven switches are ready to pilot per client (Digital W-4 and Signed paper form
   - Client managers' W-4 entry stays unchanged until W4-3. Employees see nothing in the employee app until `employee_portal.features.w4_requests` unlocks in W4-6.
 - **How to turn off safely:** Click **Turn off** with a reason. Staff W-4 entry reverts to the standard form and the renewal list hides. Saved W-4 elections stay intact, and the daily exempt lapse job continues to lapse any already-recorded exempt claims after their deadline so payroll is never stranded.
 
+#### Assisted W-4 proxy setup before W4-6
+
+Set the same dedicated, randomly generated `ASSISTED_W4_PROXY_SIGNING_SECRET` in the Netlify and Render dashboards.
+
+- **Netlify staff site** (`cornerstone-payroll`, `1b8a6258-1c42-4257-aed5-84616b44b504`). Use the **Production** deploy context and **Functions** scope, then redeploy the staff site.
+- **Render Payroll API web service** (`cornerstone-payroll`). Set the runtime environment variable and deploy the service with it.
+
+The production staff Edge Function signs Netlify's connection IP for the five assisted handoff writes. The rewrites stay in `_redirects` to preserve their ordering ahead of the SPA fallback and their host-only cookie handling. If the secret is missing on either host, Rails uses its existing request IP handling and assisted signing remains available wherever the company switches allow it.
+
+Before unlock, use a synthetic demo employee on the production staff origin to verify that an assisted launch records the device's public IP in the ID-check session record and that the redemption cookie stays on the staff host.
+
 ### 8b. `hr.signed_form_uploads` — Signed paper form uploads (W4-2c)
 - **Prerequisites before turn-on:**
   - Matching form module switch is **On** (`hr.w4_digital` for paper W-4 scans, `hr.i9_dates` for paper I-9 scans). Client portal W-4 scan access also requires both `hr.w4_summary` and `hr.checklists.client_view` to be **On**.
