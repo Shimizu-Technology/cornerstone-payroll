@@ -492,10 +492,14 @@ RSpec.describe DemoCompany::EnableFeatures, :rls do
         expect(recovered_invalid).to eq(ss_2027)
 
         allow_any_instance_of(ActiveRecord::Validations::UniquenessValidator).to receive(:validate_each)
-        recovered_unique = W4CeremonyVersion.send(
-          :find_or_create_draft!,
-          company: demo, kind: "self_service", version: ss_2027.version, text: ss_2027.text, date: Date.new(2027, 1, 1)
-        )
+        # Wrap in an explicit joinable transaction (requires_new: true, joinable: true) so removing
+        # requires_new: true inside find_or_create_draft! would abort this transaction with PG::InFailedSqlTransaction.
+        recovered_unique = W4CeremonyVersion.transaction(requires_new: true, joinable: true) do
+          W4CeremonyVersion.send(
+            :find_or_create_draft!,
+            company: demo, kind: "self_service", version: ss_2027.version, text: ss_2027.text, date: Date.new(2027, 1, 1)
+          )
+        end
         expect(recovered_unique).to eq(ss_2027)
       end
     end
@@ -770,6 +774,8 @@ RSpec.describe DemoCompany::EnableFeatures, :rls do
       # Case 2: Multi-worker demo where every worker has an unrelated lock-in letter preserves them without stacking DEMO_LOCK_IN_REFERENCE,
       # and an exempt worker assigned to @exempt_employee preserves their unrelated exempt election without adopting it.
       demo = create_minimal_demo_company!(name: "Unrelated W4 Demo", fixture_key: "unrelated-w4-demo")
+      worker_b = nil
+      worker_b_exempt = nil
       TenantScope.with_company(demo.id) do
         worker_a = create(:employee, company: demo, status: "active", hire_date: Date.new(2026, 1, 5))
         worker_b = create(:employee, company: demo, status: "active", hire_date: Date.new(2026, 1, 5))
@@ -779,7 +785,7 @@ RSpec.describe DemoCompany::EnableFeatures, :rls do
           w4_signed_on: Date.new(2026, 1, 4), w4_form_version: 2026, filing_status: "married", allowances: 0,
           source: "staff", receipt_method: "paper", reason: "Non-exempt W-4 on worker A"
         )
-        EmployeeW4Election.create!(
+        worker_b_exempt = EmployeeW4Election.create!(
           company: demo, employee: worker_b, effective_on: Date.new(2026, 2, 1), received_on: Date.new(2026, 1, 20),
           w4_signed_on: Date.new(2026, 1, 19), w4_form_version: 2026, filing_status: "single", allowances: 0,
           withholding_exempt: true, exempt_tax_year: 2026, source: "paper", receipt_method: "paper",
@@ -805,7 +811,10 @@ RSpec.describe DemoCompany::EnableFeatures, :rls do
       expect(result.seeded_items[:lock_in_letter_id]).to be_nil
       expect(result.seeded_items[:exempt_w4_election_id]).to be_nil
       expect(result.notes.join("\n")).to include("Preserved existing non-fixture lock-in letter")
-      expect(result.notes.join("\n")).to include("Preserved existing non-fixture exempt W-4 election")
+      expect(result.notes).to include(
+        "Preserved existing non-fixture exempt W-4 election ##{worker_b_exempt.id} on " \
+        "#{worker_b.full_name} (employee ##{worker_b.id}); skipped creating a demo exempt W-4."
+      )
 
       TenantScope.with_company(demo.id) do
         expect(EmployeeWithholdingLetter.where(company: demo, reference: described_class::DEMO_LOCK_IN_REFERENCE)).to be_empty
