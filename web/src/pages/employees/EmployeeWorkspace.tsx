@@ -77,6 +77,7 @@ import { EmployeePaymentMethodPanel } from '@/components/employees/EmployeePayme
 import { EmployeeRetirementElectionPanel } from '@/components/employees/EmployeeRetirementElectionPanel';
 import { EmployeeRetirementYearPanel } from '@/components/employees/EmployeeRetirementYearPanel';
 import { EmployeeW4SummaryPanel } from '@/components/employees/EmployeeW4SummaryPanel';
+import { AssistedW4Section } from '@/components/employees/AssistedW4Section';
 import { ContractorW9Section } from '@/components/employees/ContractorW9Section';
 
 type PayHistoryReport = Awaited<ReturnType<typeof reportsApi.employeePayHistory>>['report'];
@@ -442,6 +443,8 @@ export function EmployeeWorkspace(): ReactElement {
             readOnly={readOnly}
             companyId={companyId}
             w4SummaryEnabled={activeCompany?.w4_summary_enabled === true}
+            w4DigitalEnabled={activeCompany?.w4_digital_enabled === true}
+            w4AssistedSigningEnabled={activeCompany?.w4_assisted_signing_enabled === true}
             w9DigitalEnabled={activeCompany?.w9_digital_enabled === true}
             documentsHref={employeeDocumentsPath(companyId, employee.id, { returnTo })}
             employee={employee}
@@ -548,6 +551,8 @@ interface PaySetupProps {
   readOnly: boolean;
   companyId: number;
   w4SummaryEnabled: boolean;
+  w4DigitalEnabled: boolean;
+  w4AssistedSigningEnabled: boolean;
   w9DigitalEnabled: boolean;
   documentsHref: string;
   employee: Employee;
@@ -564,7 +569,7 @@ interface PaySetupProps {
   retirementYear?: number;
 }
 
-function PaySetup({ readOnly, companyId, w4SummaryEnabled, w9DigitalEnabled, documentsHref, employee, editHref, reviewNotes, reviewSourceReferences, reviewEffectiveDates, reviewBusyCode, onReviewNoteChange, onReviewSourceReferenceChange, onReviewEffectiveDateChange, onResolveReview, onEmployeeReload, retirementYear }: PaySetupProps): ReactElement {
+function PaySetup({ readOnly, companyId, w4SummaryEnabled, w4DigitalEnabled, w4AssistedSigningEnabled, w9DigitalEnabled, documentsHref, employee, editHref, reviewNotes, reviewSourceReferences, reviewEffectiveDates, reviewBusyCode, onReviewNoteChange, onReviewSourceReferenceChange, onReviewEffectiveDateChange, onResolveReview, onEmployeeReload, retirementYear }: PaySetupProps): ReactElement {
   const adjustmentCount = (employee.default_payroll_adjustments || []).filter((item) => item.active !== false).length;
   const wageRateCount = (employee.wage_rates || []).filter((item) => item.active !== false).length;
   const currentW4 = employee.current_w4_election;
@@ -739,6 +744,19 @@ function PaySetup({ readOnly, companyId, w4SummaryEnabled, w9DigitalEnabled, doc
           </CardContent>
         </Card>
         )
+      )}
+      {employee.employment_type !== 'contractor' && (w4AssistedSigningEnabled || w4DigitalEnabled) && (
+        <AssistedW4Section
+          key={`assisted-w4:${companyId}:${employee.id}`}
+          companyId={companyId}
+          employeeId={employee.id}
+          employeeName={`${employee.first_name} ${employee.last_name}`.trim()}
+          employeeActive={employee.status === 'active'}
+          audience="admin"
+          w4AssistedSigningEnabled={w4AssistedSigningEnabled}
+          w4DigitalEnabled={w4DigitalEnabled}
+          readOnly={readOnly}
+        />
       )}
     </div>
   );

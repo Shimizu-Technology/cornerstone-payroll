@@ -25,7 +25,7 @@ class W4ReviewDetails
       id: request.id, employee_id: employee.id, employee_name: employee.full_name, company_name: request.company.name,
       status: request.status, received_on: review.received_on, due_on: review.due_on,
       apply_by: W4PaperEntryService.serialize_target(review.timing.apply_by), attention: review.attention_needed?,
-      signing_mode: signature ? signature.try(:signing_mode) || "self_service" : "paper",
+      signing_mode: signature ? signature.signing_mode : "paper",
       changes: comparison(default_date).select { |entry| entry[:before] != entry[:after] },
       flags: flags
     }
@@ -35,6 +35,7 @@ class W4ReviewDetails
     default = review.default_target
     summary.merge(
       can_review: request.pending? && request.reviewable_by?(actor), can_download_agency_copy: can_download_agency_copy?,
+      assisted_details: assisted_details,
       comparison: comparison(request.pending? ? default_date : review.timing.today),
       scan_upload_ids: scan_upload_ids, form_year: request.proposed_changes["w4_form_version"],
       signed_on: request.proposed_changes["w4_signed_on"], original_location: request.proposed_changes["w4_source_reference"],
@@ -77,6 +78,19 @@ class W4ReviewDetails
   def can_download_agency_copy?
     signature.present? && Current.view_as_grant.nil? &&
       StaffRolePolicy.allowed?(actor, :manage_client_configuration, company: request.company)
+  end
+
+  def assisted_details
+    return unless signature&.assisted_in_person?
+
+    {
+      facilitator_name: signature.assisted_by_user&.name,
+      facilitator_role: signature.assisted_by_role,
+      assisted_id_type: signature.assisted_id_type,
+      assisted_id_type_label: EmployeeW4AssistedSession.id_type_label(signature.assisted_id_type),
+      assisted_id_attested_at: signature.assisted_id_attested_at&.utc&.iso8601,
+      assisted_handoff_at: signature.assisted_handoff_at&.utc&.iso8601
+    }
   end
 
   def flags

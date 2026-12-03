@@ -28,6 +28,7 @@ module Api
         descriptor_audience = current_user.staff_member? ? :staff : :client
         @w4_summary_company_ids = w4_summary_enabled_company_ids(companies)
         @w4_digital_company_ids = w4_digital_enabled_company_ids(companies)
+        @w4_assisted_signing_company_ids = w4_assisted_signing_enabled_company_ids(companies)
         @w9_digital_company_ids = w9_digital_enabled_company_ids(companies)
         @signed_form_uploads_company_ids = signed_form_uploads_enabled_company_ids(companies)
         @w4_signed_form_uploads_company_ids = w4_signed_form_uploads_enabled_company_ids(companies)
@@ -112,6 +113,7 @@ module Api
         summary[:staff_employee_lifecycle_available] = true if @staff_employee_lifecycle_company_ids&.include?(company.id)
         summary[:w4_summary_enabled] = true if @w4_summary_company_ids&.include?(company.id)
         summary[:w4_digital_enabled] = true if @w4_digital_company_ids&.include?(company.id)
+        summary[:w4_assisted_signing_enabled] = true if @w4_assisted_signing_company_ids&.include?(company.id)
         summary[:w9_digital_enabled] = true if @w9_digital_company_ids&.include?(company.id)
         summary[:signed_form_uploads_enabled] = true if @signed_form_uploads_company_ids&.include?(company.id)
         summary[:w4_signed_form_uploads_enabled] = true if @w4_signed_form_uploads_company_ids&.include?(company.id)
@@ -183,6 +185,13 @@ module Api
         return Set.new if eligible_ids.empty?
 
         CompanyModuleSwitch.open.where(company_id: eligible_ids, key: W4PaperEntryService::KEY).distinct.pluck(:company_id).to_set
+      end
+
+      def w4_assisted_signing_enabled_company_ids(companies)
+        digital_ids = @w4_digital_company_ids
+        return Set.new if digital_ids.blank?
+
+        CompanyModuleSwitch.open.where(company_id: digital_ids.to_a, key: W4AssistedSigning::SWITCH_KEY).distinct.pluck(:company_id).to_set
       end
 
       def signed_form_uploads_enabled_company_ids(companies)

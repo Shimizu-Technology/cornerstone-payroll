@@ -231,7 +231,7 @@ class EmployeeChangeRequest < ApplicationRecord
     return false unless StaffRolePolicy.allowed?(actor, :manage_client_configuration, company: company) || client_address_reviewer?(actor)
     return false if (profile_address_origin? || w4?) && same_person_reviewer?(actor)
 
-    !w4? || employee_w4_signature&.try(:assisted_by_user_id) != actor.id
+    !w4? || employee_w4_signature&.assisted_by_user_id != actor.id
   end
 
   private
@@ -345,9 +345,14 @@ class EmployeeChangeRequest < ApplicationRecord
     errors.add(:employee, "must be a W-2 employee of this company") unless employee&.company_id == company_id && employee.w2_employee?
     if employee_w4_signature
       signature = employee_w4_signature
+      signer_matches = if signature.assisted_in_person?
+        signature.employee_account_link_id.nil? && requested_by_link_id.nil? &&
+          signature.user_id.nil? && signature.assisted_by_user_id == requested_by_id
+      else
+        signature.employee_account_link_id == requested_by_link_id && signature.user_id == requested_by_id
+      end
       unless signature.company_id == company_id && signature.employee_id == employee_id &&
-          signature.employee_account_link_id == requested_by_link_id && signature.user_id == requested_by_id &&
-          signature.election_attributes == proposed_changes
+          signer_matches && signature.election_attributes == proposed_changes
         errors.add(:employee_w4_signature, "must match the employee, signer and submitted values")
       end
     elsif requested_by_link_id.present?

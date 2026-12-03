@@ -1,0 +1,75 @@
+/* Scoped styles for reused W-4 worksheet/reference components inside the isolated /assisted-w4 screen. */
+.assisted-w4-scope .emp-link-inline {
+  color: #1d4ed8;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  font-weight: 500;
+}
+
+.assisted-w4-scope .emp-input {
+  display: block;
+  width: 100%;
+  min-height: 2.75rem;
+  border-radius: 0.75rem;
+  border: 1px solid #cbd5e1;
+  background-color: #ffffff;
+  padding: 0.5rem 0.75rem;
+  font-size: 1rem;
+  color: #0f172a;
+}
+
+.assisted-w4-scope .emp-input:focus {
+  outline: 2px solid #2563eb;
+  outline-offset: 1px;
+  border-color: #2563eb;
+}
+
+.assisted-w4-scope .emp-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.5rem;
+  min-height: 2.75rem;
+  border-radius: 0.75rem;
+  padding: 0.5rem 1rem;
+  font-size: 0.9375rem;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background-color 150ms ease, border-color 150ms ease;
+}
+
+.assisted-w4-scope .emp-btn:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.assisted-w4-scope .emp-btn-secondary {
+  border: 1px solid #cbd5e1;
+  background-color: #f8fafc;
+  color: #0f172a;
+}
+
+.assisted-w4-scope .emp-btn-secondary:hover:not(:disabled) {
+  background-color: #f1f5f9;
+}
+
+.assisted-w4-scope .w4-reference {
+  border-radius: 1rem;
+  border: 1px solid #e2e8f0;
+  background-color: #ffffff;
+  padding: 1rem 1.25rem;
+  font-size: 0.9375rem;
+  line-height: 1.55;
+  color: #334155;
+}
+
+.assisted-w4-scope .w4-reference > summary {
+  cursor: pointer;
+  font-weight: 600;
+  color: #0f172a;
+  padding-block: 0.25rem;
+}
+
+.assisted-w4-scope .w4-reference[open] > summary {
+  margin-bottom: 0.75rem;
+}

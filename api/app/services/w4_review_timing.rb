@@ -67,7 +67,7 @@ class W4ReviewTiming
     effective_on = target.effective_on
     reason = "Apply received Form W-4"
     reason += " after a committed payroll paid on or after the review deadline" if late_application?(effective_on)
-    election_values = values.fetch(:receipt_method, nil) == "employee_esign" ? electronic_election_values : values
+    election_values = %w[employee_esign assisted_esign].include?(values.fetch(:receipt_method, nil)) ? electronic_election_values : values
     election = EmployeeW4ElectionChangeService.new(
       employee: employee, actor: actor, source: source, reason: reason, election_received: true, force_append: true,
       attributes: election_values.merge(w4_effective_on: effective_on, employee_change_request_id: request&.id,

@@ -13,6 +13,12 @@ describe('isPublicPath', () => {
     expect(isPublicPath('/w9/')).toBe(true);
   });
 
+  it('allows the isolated assisted W-4 path and no subpaths', () => {
+    expect(isPublicPath('/assisted-w4')).toBe(true);
+    expect(isPublicPath('/assisted-w4/')).toBe(true);
+    expect(isPublicPath('/assisted-w4/extra')).toBe(false);
+  });
+
   it('keeps the existing public pages and nothing else', () => {
     expect(['/', '/login', '/invite'].every(isPublicPath)).toBe(true);
     expect(isPublicPath('/app')).toBe(false);

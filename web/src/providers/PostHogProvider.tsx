@@ -7,6 +7,7 @@ import {
   capturePageView,
   currentSurface,
   initAnalytics,
+  isAssistedW4Path,
   isPostHogEnabled,
   type AnalyticsSurface,
 } from '@/lib/analytics';
@@ -20,7 +21,7 @@ export function PostHogPageView({ surface = currentSurface() }: PostHogPageViewP
   const ph = usePostHog();
 
   useEffect(() => {
-    if (ph && isPostHogEnabled) {
+    if (ph && isPostHogEnabled && !isAssistedW4Path(location.pathname)) {
       capturePageView(ph, location.pathname, surface);
     }
   }, [location.pathname, ph, surface]);

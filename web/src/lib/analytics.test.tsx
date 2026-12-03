@@ -1149,4 +1149,19 @@ describe('analytics initialization gating and config', () => {
       vi.resetModules();
     }
   });
+
+  it('drops all analytics events on the isolated /assisted-w4 route', async () => {
+    const { createBeforeSend } = await import('./analytics');
+    const beforeSend = createBeforeSend({ surface: 'staff' });
+    const event = {
+      uuid: 'evt-assisted',
+      event: '$pageview',
+      timestamp: new Date('2026-12-03T00:00:00Z'),
+      properties: {
+        $pathname: '/assisted-w4',
+        $current_url: 'https://payroll.shimizu-technology.com/assisted-w4',
+      },
+    };
+    expect(beforeSend(event as never)).toBeNull();
+  });
 });

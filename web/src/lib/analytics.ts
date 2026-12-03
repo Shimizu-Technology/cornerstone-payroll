@@ -191,6 +191,11 @@ export function hasPrivacyOptOutSignal(
   );
 }
 
+export function isAssistedW4Path(pathname: string): boolean {
+  const normalized = pathname.split(/[?#]/, 1)[0]?.trim().replace(/\/+$/, '') ?? '';
+  return normalized === '/assisted-w4' || normalized.startsWith('/assisted-w4/');
+}
+
 export function shouldEnableAnalytics(options: AnalyticsGateOptions = {}): boolean {
   const env = options.env ?? import.meta.env;
   const staging = options.isStagingEnv ?? (env.VITE_DEPLOYMENT_ENV === 'staging' || isStaging);
@@ -346,6 +351,13 @@ export function createBeforeSend(options: {
     }
 
     const rawProps = (event.properties ?? {}) as Record<string, unknown>;
+    if (
+      (typeof rawProps.$pathname === 'string' && isAssistedW4Path(rawProps.$pathname)) ||
+      (typeof rawProps.$current_url === 'string' && isAssistedW4Path(rawProps.$current_url.replace(/^https?:\/\/[^/]+/i, ''))) ||
+      (typeof window !== 'undefined' && isAssistedW4Path(window.location.pathname))
+    ) {
+      return null;
+    }
     const distinctId = rawProps.distinct_id;
     if (!isAnonymousDistinctId(distinctId)) {
       if (!resettingInvalidDistinctId) {
@@ -661,7 +673,7 @@ export function capturePageView(
   pathname: string,
   surface: AnalyticsSurface,
 ): void {
-  if (!client || typeof window === 'undefined') return;
+  if (!client || typeof window === 'undefined' || isAssistedW4Path(pathname)) return;
   const routeTemplate = resolveRouteTemplate(pathname, surface);
   const scrubbedCurrentUrl = scrubUrl(`${window.location.origin}${routeTemplate}`, { surface });
   client.capture('$pageview', {

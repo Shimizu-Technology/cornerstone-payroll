@@ -159,6 +159,10 @@ module Api
           return "PTO handoff requires an effective payroll PTO setting." if key == "hr.pto_handoff"
           return if practice
 
+          if key == "hr.w4_assisted_signing" && !@module_company.demo?
+            return ModuleSwitch::W4_ASSISTED_REAL_COMPANY_BLOCKER
+          end
+
           if key == "hr.credentials" && !CompanyCredentialType.where(company_id: @module_company.id, status: "active").exists?
             ModuleSwitch::CREDENTIALS_BLOCKER
           end

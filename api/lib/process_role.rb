@@ -22,6 +22,13 @@ module ProcessRole
   PUBLIC_W9_ROUTES = %w[/api/v1/public/w9_invites /api/v1/public/w9_invites/send_otp
     /api/v1/public/w9_invites/verify_otp /api/v1/public/w9_invites/step
     /api/v1/public/w9_invites/preview /api/v1/public/w9_invites/sign].freeze
+  ASSISTED_W4_ROUTES = %w[
+    /api/v1/assisted_w4/sessions/redeem
+    /api/v1/assisted_w4/sessions/abort
+    /api/v1/assisted_w4/sessions/step
+    /api/v1/assisted_w4/sessions/sign
+    /api/v1/assisted_w4/sessions/cancel
+  ].freeze
 
   # Primary-pool ceiling for the employee service (M4-10, Neon budget).
   EMPLOYEE_WEB_DB_POOL_MAX = 3

@@ -30,10 +30,20 @@ export interface W4ReviewRow {
   flags: string[];
 }
 
+export interface W4AssistedDetails {
+  facilitator_name: string | null;
+  facilitator_role: 'client_manager' | 'cornerstone_staff';
+  assisted_id_type: string;
+  assisted_id_type_label: string;
+  assisted_id_attested_at: string | null;
+  assisted_handoff_at: string | null;
+}
+
 export interface W4ReviewDetail extends W4ReviewRow {
   comparison: Change[];
   can_review: boolean;
   can_download_agency_copy: boolean;
+  assisted_details?: W4AssistedDetails | null;
   scan_upload_ids: number[];
   form_year: number;
   signed_on: string;

@@ -111,8 +111,11 @@ module Api
 
         def own_signatures
           context = employee_access_context
-          EmployeeW4Signature.where(company_id: context.company_id, employee_id: context.employee_id,
-            employee_account_link_id: context.id, user_id: context.user&.id)
+          EmployeeW4Signature.where(company_id: context.company_id, employee_id: context.employee_id)
+            .where(
+              "(signing_mode = 'self_service' AND employee_account_link_id = :link_id AND user_id = :user_id) OR signing_mode = 'assisted_in_person'",
+              link_id: context.id, user_id: context.user&.id
+            )
         end
 
         def signature_history

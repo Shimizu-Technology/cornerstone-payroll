@@ -17,18 +17,24 @@ class EmployeeW4Signature < ApplicationRecord
   ].freeze
   BOOLEAN_FIELDS = %w[withholding_exempt nonresident_alien w4_step2_multiple_jobs nra_notation].freeze
 
+  SIGNING_MODES = %w[self_service assisted_in_person].freeze
+  AUTH_LEVELS = %w[second_factor assisted_in_person_id_check].freeze
+
   belongs_to :company
   belongs_to :employee
-  belongs_to :user
-  belongs_to :employee_account_link
+  belongs_to :user, optional: true
+  belongs_to :employee_account_link, optional: true
   belongs_to :ceremony_version, class_name: "W4CeremonyVersion"
+  belongs_to :assisted_session, class_name: "EmployeeW4AssistedSession", optional: true
+  belongs_to :assisted_by_user, class_name: "User", optional: true
 
   before_validation :set_digests, on: :create
+  validates :signing_mode, inclusion: { in: SIGNING_MODES }
   validates :form_template_sha256, :ceremony_digest, :payload_sha256, :session_ref_sha256, :pdf_sha256,
     format: { with: HEX_DIGEST }
-  validates :typed_name, :signed_at, :received_on, :ip_address, :second_factor_verified_at, :visited_steps,
+  validates :typed_name, :signed_at, :received_on, :ip_address, :visited_steps,
     :pdf_storage_key, :renderer_version, presence: true
-  validates :auth_level, inclusion: { in: [ "second_factor" ] }
+  validates :auth_level, inclusion: { in: AUTH_LEVELS }
   validates :ssn_matched_record, inclusion: { in: [ true ] }
   validate :masked_payload
   validate :has_valid_form_entries
@@ -37,6 +43,14 @@ class EmployeeW4Signature < ApplicationRecord
 
   def readonly?
     persisted? || super
+  end
+
+  def self_service?
+    signing_mode == "self_service"
+  end
+
+  def assisted_in_person?
+    signing_mode == "assisted_in_person"
   end
 
   def ssn_last4 = payload.fetch("ssn_last4")
@@ -48,7 +62,8 @@ class EmployeeW4Signature < ApplicationRecord
       (EmployeeW4Election::PROFILE_ATTRIBUTES + EmployeeW4Election::ELECTION_ONLY_ATTRIBUTES).map(&:to_s)
     )).merge(
       "w4_form_version" => form_year, "w4_signed_on" => received_on.iso8601, "received_on" => received_on.iso8601,
-      "receipt_method" => "employee_esign", "allowances" => 0, "w4_source_reference" => nil
+      "receipt_method" => assisted_in_person? ? "assisted_esign" : "employee_esign",
+      "allowances" => 0, "w4_source_reference" => nil
     )
   end
 
@@ -116,11 +131,31 @@ class EmployeeW4Signature < ApplicationRecord
   end
 
   def matches_signer_and_ceremony
-    unless employee_account_link && employee_account_link.employee_id == employee_id &&
-        employee_account_link.company_id == company_id && employee_account_link.user_id == user_id
-      errors.add(:employee_account_link, "must match the worker and signer")
+    if self_service?
+      unless employee_account_link && employee_account_link.employee_id == employee_id &&
+          employee_account_link.company_id == company_id && employee_account_link.user_id == user_id
+        errors.add(:employee_account_link, "must match the worker and signer")
+      end
+      if [ assisted_session_id, assisted_by_user_id, assisted_by_role, assisted_id_type, assisted_id_attested_at, assisted_handoff_at ].any?(&:present?)
+        errors.add(:signing_mode, "cannot include assisted signing fields on a self-service signature")
+      end
+    elsif assisted_in_person?
+      if employee_account_link_id.present? || user_id.present?
+        errors.add(:signing_mode, "cannot include an employee account link or signer user on an assisted signature")
+      end
+      unless assisted_session && assisted_session.company_id == company_id && assisted_session.employee_id == employee_id
+        errors.add(:assisted_session, "must match the worker and company")
+      end
+      unless assisted_by_user_id.present? && assisted_by_role.in?(EmployeeW4AssistedSession::ROLES) &&
+          EmployeeW4AssistedSession::ID_TYPES.key?(assisted_id_type.to_s) &&
+          assisted_id_attested_at.present? && assisted_handoff_at.present?
+        errors.add(:assisted_session, "must record the facilitator, ID type, attestation, and handoff timestamps")
+      end
     end
     errors.add(:ceremony_version, "must belong to the worker's company") unless ceremony_version&.company_id == company_id
+    if ceremony_version && ceremony_version.ceremony_kind != signing_mode
+      errors.add(:ceremony_version, "must match the signing mode")
+    end
   end
 
   def matches_edition_and_authentication
@@ -129,8 +164,22 @@ class EmployeeW4Signature < ApplicationRecord
     if signed_at && received_on != signed_at.in_time_zone("Guam").to_date
       errors.add(:received_on, "must be the Guam signing date")
     end
-    if second_factor_verified_at && signed_at && !second_factor_verified_at.between?(signed_at - 10.minutes, signed_at)
-      errors.add(:second_factor_verified_at, "must be within ten minutes before signing")
+    if self_service?
+      errors.add(:auth_level, "must be second_factor for self-service signing") unless auth_level == "second_factor"
+      if second_factor_verified_at.blank?
+        errors.add(:second_factor_verified_at, "can't be blank")
+      elsif signed_at && !second_factor_verified_at.between?(signed_at - 10.minutes, signed_at)
+        errors.add(:second_factor_verified_at, "must be within ten minutes before signing")
+      end
+    elsif assisted_in_person?
+      errors.add(:auth_level, "must be assisted_in_person_id_check for assisted signing") unless auth_level == "assisted_in_person_id_check"
+      errors.add(:second_factor_verified_at, "must be blank for assisted signing") if second_factor_verified_at.present?
+      if assisted_id_attested_at && assisted_handoff_at && assisted_id_attested_at > assisted_handoff_at
+        errors.add(:assisted_id_attested_at, "must be on or before handoff")
+      end
+      if assisted_handoff_at && signed_at && assisted_handoff_at > signed_at
+        errors.add(:assisted_handoff_at, "must be on or before signing")
+      end
     end
   end
 end

@@ -5,6 +5,7 @@ import { EmployeeContactCard } from '@/components/employees/EmployeeContactCard'
 import { EmployeeDocumentReadinessNotice } from '@/components/employees/EmployeeDocumentReadinessNotice';
 import { EmployeeDocumentsPanel } from '@/components/employees/EmployeeDocumentsPanel';
 import { EmployeeW4SummaryPanel } from '@/components/employees/EmployeeW4SummaryPanel';
+import { AssistedW4Section } from '@/components/employees/AssistedW4Section';
 import { ContractorW9Section } from '@/components/employees/ContractorW9Section';
 import { useCallback, useEffect, useState } from 'react';
 import { Link, Navigate, useLocation, useParams, useSearchParams } from 'react-router';
@@ -208,6 +209,19 @@ export function ClientEmployeeOverview() {
                 employeeId={employeeId}
                 audience="client"
                 documentsHref={documentsHref}
+              />
+            )}
+            {employee.employment_type !== 'contractor' && (activeCompany?.w4_assisted_signing_enabled === true || activeCompany?.w4_digital_enabled === true) && (
+              <AssistedW4Section
+                key={`assisted-w4:${companyId}:${employeeId}`}
+                companyId={companyId}
+                employeeId={employeeId}
+                employeeName={`${employee.first_name} ${employee.last_name}`.trim()}
+                employeeActive={employee.status === 'active'}
+                audience="client"
+                w4AssistedSigningEnabled={activeCompany?.w4_assisted_signing_enabled === true}
+                w4DigitalEnabled={activeCompany?.w4_digital_enabled === true}
+                readOnly={viewOnly}
               />
             )}
             <ClientPayStubHistory key={employeeId} employeeId={employeeId} />

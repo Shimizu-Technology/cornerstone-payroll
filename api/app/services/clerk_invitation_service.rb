@@ -178,6 +178,51 @@ class ClerkInvitationService
     data if data.is_a?(Hash) && data["id"] == session_id
   end
 
+  # Revokes a single Clerk session and reads it back to confirm it is no longer
+  # active. Fails closed on any API error, unexpected status, or mismatched sid.
+  TERMINAL_SESSION_STATUSES = %w[revoked ended expired removed abandoned].freeze
+
+  def revoke_and_confirm_session(session_id, expected_user_id: nil)
+    unless session_id.is_a?(String) && SESSION_PATTERN.match?(session_id)
+      return { confirmed: false, error: "Invalid Clerk session ID" }
+    end
+    return { confirmed: false, error: "CLERK_SECRET_KEY not configured" } unless configured?
+
+    previous_target = Thread.current[:staging_clerk_session_target]
+    begin
+      if expected_user_id.present?
+        Thread.current[:staging_clerk_session_target] = { session_id: session_id, clerk_user_id: expected_user_id }
+      end
+
+      revoke_response = post_json("/sessions/#{session_id}/revoke", {})
+      unless revoke_response.is_a?(Net::HTTPSuccess) || revoke_response.code.to_i == 400
+        return { confirmed: false, error: "Clerk session revoke failed (#{revoke_response.code})" }
+      end
+
+      readback_response = request_json("/sessions/#{session_id}", Net::HTTP::Get)
+      unless readback_response.is_a?(Net::HTTPSuccess)
+        return { confirmed: false, error: "Clerk session read-back failed (#{readback_response.code})" }
+      end
+
+      session = parse_body(readback_response)
+      unless session["id"] == session_id
+        return { confirmed: false, error: "Clerk session read-back returned a different session ID" }
+      end
+      if expected_user_id.present? && session["user_id"] != expected_user_id
+        return { confirmed: false, error: "Clerk session read-back returned a different user ID" }
+      end
+      unless TERMINAL_SESSION_STATUSES.include?(session["status"].to_s)
+        return { confirmed: false, error: "Clerk session is still #{session['status'].presence || 'active'}" }
+      end
+
+      { confirmed: true, status: session["status"] }
+    ensure
+      Thread.current[:staging_clerk_session_target] = previous_target
+    end
+  rescue *REQUEST_ERRORS => e
+    { confirmed: false, error: e.class.name }
+  end
+
   # The Clerk users that have this address, or nil when Clerk can't be asked.
   def users_with_email(email)
     return unless configured? && email.is_a?(String) && email.present?

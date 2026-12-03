@@ -4489,6 +4489,7 @@ export interface CompanyListItem {
   staff_employee_lifecycle_available?: boolean;
   w4_summary_enabled?: boolean;
   w4_digital_enabled?: boolean;
+  w4_assisted_signing_enabled?: boolean;
   w9_digital_enabled?: boolean;
   signed_form_uploads_enabled?: boolean;
   w4_signed_form_uploads_enabled?: boolean;

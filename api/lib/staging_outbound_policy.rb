@@ -321,6 +321,13 @@ class StagingOutboundPolicy
         email = user&.email
         email = target.fetch(:email) if user.nil? && target&.fetch(:invitation_id) == match[1]
         clerk_target!(email: email, env: env)
+      elsif (request.method == "POST" && (match = path.match(%r{\A/v1/sessions/(sess_[a-zA-Z0-9_-]+)/revoke\z}))) ||
+            (request.method == "GET" && (match = path.match(%r{\A/v1/sessions/(sess_[a-zA-Z0-9_-]+)\z})))
+        target = Thread.current[:staging_clerk_session_target]
+        unless target.is_a?(Hash) && target[:session_id] == match[1] && target[:clerk_user_id].present?
+          raise Blocked, "Only an explicitly bound tester session may be revoked or verified in staging"
+        end
+        clerk_target!(id: target[:clerk_user_id], env: env)
       else
         raise Blocked, "Clerk operation blocked in staging"
       end

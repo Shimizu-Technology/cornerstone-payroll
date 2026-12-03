@@ -22,7 +22,7 @@ class EmployeeW4Election < ApplicationRecord
   ENGINE_FLAGS = %w[withholding_exempt nonresident_alien].freeze
   # Receipt evidence. Never compared, cached, or used by the engine.
   EVIDENCE_ATTRIBUTES = %i[received_on receipt_method employee_change_request_id employee_w4_signature_id].freeze
-  RECEIPT_METHODS = %w[employee_esign paper agency_letter system].freeze
+  RECEIPT_METHODS = %w[employee_esign assisted_esign paper agency_letter system].freeze
   SOURCES = %w[
     default_withholding staff client_approved client_direct employee_creation legacy_profile quickbooks_history
     employee_esigned paper agency_lock_in agency_release system_exempt_lapse
