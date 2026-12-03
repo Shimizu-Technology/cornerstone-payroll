@@ -113,7 +113,8 @@ RSpec.describe "W-2GU official copies", type: :request do
       expect(log.metadata).to include("file_digest" => FilingFileDigest.call(response.body), "digest_alg" => "hmac-sha256-v1")
       expect(log.metadata).not_to have_key("sha256")
       expect(log.metadata.values.map(&:to_s)).not_to include(Digest::SHA256.hexdigest(response.body))
-      expect(log.to_json).not_to include("6789")
+      # Fingerprints and timestamps can contain any four digits, so check the full SSN forms.
+      expect(log.to_json).not_to include("123-45-6789", "123456789")
       # The request's own generic audit entry is not written as well.
       expect(AuditLog.where(action: "reports#w2_gu_copy_1_drt").count).to eq(1)
     end
