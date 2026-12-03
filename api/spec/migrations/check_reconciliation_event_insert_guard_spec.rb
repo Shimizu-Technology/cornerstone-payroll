@@ -91,6 +91,24 @@ RSpec.describe "Check reconciliation event insert guard" do
     expect_rejection(/reason must be at least 10 characters/, event_type: "replacement_required", reason: " \tToo short\n ")
   end
 
+  it "rejects reasons made entirely of Unicode whitespace" do
+    deliver_check
+    reason = "\u00a0" * 10
+    expect_rejection(/reason must be at least 10 characters/, event_type: "replacement_required", reason:)
+
+    insert_event
+    expect_rejection(/reason must be at least 10 characters/, event_type: "clearing_reversed", reason:)
+  end
+
+  it "counts Unicode whitespace toward the stripped length of a nonblank reason" do
+    deliver_check
+    reason = "Lost" + "\u00a0" * 6
+
+    expect {
+      insert_event(event_type: "replacement_required", reason:)
+    }.to change(CheckReconciliationEvent, :count).by(1)
+  end
+
   it "rejects future or nonfinite dates and clearing before issue" do
     deliver_check
     expect_rejection(/effective date cannot be in the future/, effective_on: today + 1)
@@ -137,17 +155,31 @@ RSpec.describe "Check reconciliation event insert guard" do
   end
 
   it "accepts the service writer under the enforced runtime role", :rls do
-    TenantScope.with_company(company.id) { deliver_check }
+    payment = TenantScope.with_company(company.id) do
+      deliver_check
+      create(:non_employee_check, :with_check_number, company:, payment_date: issued_on).tap do |check|
+        check.mark_printed!
+        check.mark_paid!(actor:, payment_date: issued_on.iso8601)
+      end
+    end
     connection.execute("SET CONSTRAINTS ALL IMMEDIATE")
     enforce_as_runtime_role!
 
     TenantScope.with_company(company.id) do
-      expect {
+      record = lambda do |**attributes|
         CheckReconciliationEventService.new(company:, actor:, attributes: {
-          source_type: "payroll_item", source_id: item.id, event_type: "cleared", effective_on: today.iso8601,
-          evidence_type: "bank_portal", evidence_reference: "Synthetic bank evidence", idempotency_key: SecureRandom.uuid
+          effective_on: today.iso8601, idempotency_key: SecureRandom.uuid, **attributes
         }).call
-      }.to change(CheckReconciliationEvent, :count).by(1)
+      end
+      payroll_source = { source_type: "payroll_item", source_id: item.id }
+      clearing_evidence = { evidence_type: "bank_portal", evidence_reference: "Synthetic bank evidence" }
+
+      expect {
+        record.call(**payroll_source, event_type: "cleared", **clearing_evidence)
+        record.call(**payroll_source, event_type: "clearing_reversed", reason: "Bank corrected the statement")
+        record.call(**payroll_source, event_type: "replacement_required", reason: "Check was lost in transit")
+        record.call(source_type: "non_employee_check", source_id: payment.id, event_type: "cleared", **clearing_evidence)
+      }.to change(CheckReconciliationEvent, :count).by(4)
     end
   end
 end

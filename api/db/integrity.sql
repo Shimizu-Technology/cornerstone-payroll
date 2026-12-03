@@ -2131,14 +2131,19 @@ BEGIN
     WHERE e.payroll_item_id = NEW.payroll_item_id
       AND e.check_number = source_number AND e.event_type = 'delivered';
     source_issued := issued_on IS NOT NULL;
-  END IF;
 
-  SELECT e.event_type, e.effective_on INTO latest_event_type, latest_effective_on
-  FROM check_reconciliation_events e
-  WHERE e.check_number = source_number
-    AND (e.payroll_item_id = NEW.payroll_item_id OR e.non_employee_check_id = NEW.non_employee_check_id)
-  ORDER BY e.created_at DESC, e.id DESC
-  LIMIT 1;
+    SELECT e.event_type, e.effective_on INTO latest_event_type, latest_effective_on
+    FROM check_reconciliation_events e
+    WHERE e.payroll_item_id = NEW.payroll_item_id AND e.check_number = source_number
+    ORDER BY e.created_at DESC, e.id DESC
+    LIMIT 1;
+  ELSE
+    SELECT e.event_type, e.effective_on INTO latest_event_type, latest_effective_on
+    FROM check_reconciliation_events e
+    WHERE e.non_employee_check_id = NEW.non_employee_check_id AND e.check_number = source_number
+    ORDER BY e.created_at DESC, e.id DESC
+    LIMIT 1;
+  END IF;
 
   IF NEW.event_type = 'clearing_reversed' THEN
     IF source_voided OR latest_event_type IS DISTINCT FROM 'cleared' THEN
@@ -2148,15 +2153,20 @@ BEGIN
       RAISE EXCEPTION 'correction date cannot be before the cleared date' USING ERRCODE = 'check_violation';
     END IF;
   ELSIF NEW.event_type IN ('cleared', 'replacement_required') THEN
-    IF NEW.event_type = 'replacement_required' AND NEW.payroll_item_id IS NOT NULL AND EXISTS (
-      SELECT 1 FROM time_tracking_correction_dispositions d
-      WHERE d.corrective_payroll_item_id = NEW.payroll_item_id
-        OR d.corrective_payroll_item_id IN (
-          SELECT p.id FROM payroll_items p WHERE p.correction_for_payroll_item_id = NEW.payroll_item_id
-        )
-        OR d.original_allocation_id IN (
-          SELECT a.id FROM time_tracking_entry_allocations a WHERE a.payroll_item_id = NEW.payroll_item_id
-        )
+    -- Match PayrollItem#source_accounting_correction_linked?.
+    IF NEW.event_type = 'replacement_required' AND NEW.payroll_item_id IS NOT NULL AND (
+      EXISTS (
+        SELECT 1 FROM time_tracking_correction_dispositions d
+        WHERE d.corrective_payroll_item_id = NEW.payroll_item_id
+      ) OR EXISTS (
+        SELECT 1 FROM payroll_items p
+        JOIN time_tracking_correction_dispositions d ON d.corrective_payroll_item_id = p.id
+        WHERE p.correction_for_payroll_item_id = NEW.payroll_item_id
+      ) OR EXISTS (
+        SELECT 1 FROM time_tracking_entry_allocations a
+        JOIN time_tracking_correction_dispositions d ON d.original_allocation_id = a.id
+        WHERE a.payroll_item_id = NEW.payroll_item_id
+      )
     ) THEN
       RAISE EXCEPTION 'replacement is held for a check with an exact source accounting correction'
         USING ERRCODE = 'check_violation';
@@ -2182,7 +2192,7 @@ BEGIN
       RAISE EXCEPTION 'clearing evidence reference is required' USING ERRCODE = 'check_violation';
     END IF;
   ELSIF NEW.event_type IN ('clearing_reversed', 'replacement_required')
-    AND char_length(coalesce(btrim(NEW.reason, ascii_space), '')) < 10 THEN
+    AND (coalesce(btrim(NEW.reason, blank_space), '') = '' OR char_length(btrim(NEW.reason, ascii_space)) < 10) THEN
     RAISE EXCEPTION 'reason must be at least 10 characters' USING ERRCODE = 'check_violation';
   END IF;
   RETURN NEW;
