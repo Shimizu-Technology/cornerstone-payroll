@@ -166,6 +166,109 @@ RSpec.describe ActivityOverview::DeployReadinessEvaluator do
     expect(verdict[:advisory_reasons]).to include("AIRE clock-in hours are active (5:00 AM – 8:00 PM Guam (ChST))")
   end
 
+  it "returns safe when only dormant open pay runs exist and explains what was ignored" do
+    now = Time.zone.parse("2026-11-30 22:30:00 +1000")
+    newest_dormant = now - 6.days
+
+    verdict = evaluate(
+      now: now,
+      in_flight_pay_runs: [],
+      in_flight_pay_runs_count: 0,
+      dormant_pay_runs_count: 3,
+      dormant_pay_run_companies_count: 2,
+      newest_dormant_activity_at: newest_dormant
+    )
+
+    expect(verdict[:status]).to eq("safe")
+    expect(verdict[:safe_to_deploy]).to be(true)
+    expect(verdict[:headline]).to eq("Looks quiet")
+    expect(verdict[:blocking_reasons]).to be_empty
+    expect(verdict[:advisory_reasons]).to be_empty
+    expect(verdict[:quiet_signals]).to include(
+      "no runs mid-calculation",
+      "3 dormant open runs across 2 companies ignored (newest touched 6 days ago)"
+    )
+    expect(verdict[:pay_run_activity]).to eq(
+      active_window_minutes: 120,
+      draft_window_minutes: 30,
+      blocking_count: 0,
+      blocking_company_count: 0,
+      newest_blocking_activity_at: nil,
+      dormant_count: 3,
+      dormant_company_count: 2,
+      newest_dormant_activity_at: newest_dormant.iso8601
+    )
+  end
+
+  it "returns not_safe when a recent pay run is active and reports company count and newest activity time" do
+    now = Time.zone.parse("2026-11-30 22:30:00 +1000")
+    newest_active = now - 5.minutes
+
+    verdict = evaluate(
+      now: now,
+      in_flight_pay_runs: [
+        { company_id: 1, company_name: "Acme Bakery", short_period_label: "Nov 16–29", status: "calculated" }
+      ],
+      in_flight_pay_runs_count: 1,
+      in_flight_pay_run_companies_count: 1,
+      newest_in_flight_activity_at: newest_active,
+      dormant_pay_runs_count: 2,
+      dormant_pay_run_companies_count: 2,
+      newest_dormant_activity_at: now - 10.days
+    )
+
+    expect(verdict[:status]).to eq("not_safe")
+    expect(verdict[:safe_to_deploy]).to be(false)
+    expect(verdict[:headline]).to eq("Not yet")
+    expect(verdict[:blocking_reasons]).to include("Acme Bakery Nov 16–29 is calculated (not committed)")
+    expect(verdict[:pay_run_activity]).to include(
+      blocking_count: 1,
+      blocking_company_count: 1,
+      newest_blocking_activity_at: newest_active.iso8601,
+      dormant_count: 2,
+      dormant_company_count: 2
+    )
+  end
+
+  it "returns not_safe when a background job is running even if all open pay runs are dormant" do
+    now = Time.zone.parse("2026-11-30 22:30:00 +1000")
+
+    verdict = evaluate(
+      now: now,
+      in_flight_pay_runs: [],
+      in_flight_pay_runs_count: 0,
+      dormant_pay_runs_count: 2,
+      dormant_pay_run_companies_count: 1,
+      newest_dormant_activity_at: now - 14.days,
+      running_jobs_count: 1
+    )
+
+    expect(verdict[:status]).to eq("not_safe")
+    expect(verdict[:safe_to_deploy]).to be(false)
+    expect(verdict[:blocking_reasons]).to eq([ "1 background job running" ])
+  end
+
+  it "uses check-print wording when a dormant run blocks solely due to an active check print generation" do
+    verdict = evaluate(
+      in_flight_pay_runs: [
+        {
+          company_id: 1,
+          company_name: "Acme Bakery",
+          short_period_label: "Oct 1–14",
+          status: "draft",
+          recently_touched: false,
+          active_check_print: true
+        }
+      ],
+      in_flight_pay_runs_count: 1,
+      active_check_prints_count: 1
+    )
+
+    expect(verdict[:status]).to eq("not_safe")
+    expect(verdict[:blocking_reasons]).to include("Acme Bakery Oct 1–14 has a check print batch generating")
+    expect(verdict[:blocking_reasons]).not_to include("Acme Bakery Oct 1–14 draft was edited in the last 30 minutes")
+  end
+
   it "treats 04:59 Guam and 20:00 Guam as AIRE quiet hours and 05:00 / 19:59 as active" do
     aire = [ { id: 1, company_id: 1, name: "AIRE", last_synced_at: nil } ]
 

@@ -23,12 +23,26 @@ export interface DeployReadinessCounts {
   other_active_users_15m: number;
   open_pay_runs: number;
   in_flight_pay_runs: number;
+  in_flight_pay_run_companies?: number;
+  dormant_pay_runs?: number;
+  dormant_pay_run_companies?: number;
   running_jobs: number;
   queued_jobs: number;
   blocked_jobs: number;
   failed_jobs_24h: number;
   active_check_prints: number;
   pending_reviews: number;
+}
+
+export interface PayRunActivitySummary {
+  active_window_minutes: number;
+  draft_window_minutes: number;
+  blocking_count: number;
+  blocking_company_count: number;
+  newest_blocking_activity_at: string | null;
+  dormant_count: number;
+  dormant_company_count: number;
+  newest_dormant_activity_at: string | null;
 }
 
 export interface DeployReadinessVerdict {
@@ -46,6 +60,7 @@ export interface DeployReadinessVerdict {
   blocking_reasons: string[];
   advisory_reasons: string[];
   quiet_signals: string[];
+  pay_run_activity?: PayRunActivitySummary;
   aire: AireQuietHoursStatus;
   counts: DeployReadinessCounts;
 }
@@ -79,6 +94,7 @@ export interface OpenPayRunEntry {
   last_touched_at: string | null;
   last_touched_by: string | null;
   recently_touched: boolean;
+  active_check_print?: boolean;
   blocks_deploy: boolean;
 }
 
@@ -118,6 +134,7 @@ export interface MidFlightTaskEntry {
 export interface WorkInProgressCounts {
   open_pay_runs: number;
   in_flight_pay_runs: number;
+  dormant_pay_runs?: number;
   pending_reviews: number;
   active_check_prints: number;
   mid_flight_tasks: number;
@@ -154,6 +171,7 @@ export interface ActivityOverviewResponse {
   };
   work_in_progress: {
     pay_runs: OpenPayRunEntry[];
+    dormant_pay_runs?: OpenPayRunEntry[];
     pending_reviews: PendingReviewEntry[];
     background_jobs: {
       available: boolean;
