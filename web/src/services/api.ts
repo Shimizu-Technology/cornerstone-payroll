@@ -1579,6 +1579,30 @@ export interface CorrectedHoursPreview {
     corrected_pay_period_id: number; work_start: string; work_end: string; regular_hours: number; overtime_hours: number }>;
 }
 
+type PortalPreviewOptions = {
+  superseded_reason?: string;
+  supersedes_package_id?: string;
+  supersession_reason?: string;
+  tips_paid_out_from_tips?: boolean;
+  staff_workbook?: File;
+};
+
+type PortalReplacementOffer = {
+  replacement_required: true;
+  current_package: { package_id: string; package_revision: number };
+};
+
+function previewPortalSubmission(id: number, submissionId: number, options: PortalPreviewOptions & { offer_replacement: true }): Promise<ImportPreviewResponse | PortalReplacementOffer>;
+function previewPortalSubmission(id: number, submissionId: number, options?: PortalPreviewOptions): Promise<ImportPreviewResponse>;
+function previewPortalSubmission(id: number, submissionId: number, options: PortalPreviewOptions & { offer_replacement?: true } = {}) {
+  const form = new FormData();
+  form.append('submission_id', String(submissionId));
+  Object.entries(options).forEach(([key, value]) => {
+    if (value !== undefined) form.append(key, value instanceof File ? value : String(value));
+  });
+  return api.postForm<ImportPreviewResponse | PortalReplacementOffer>(`/admin/pay_periods/${id}/preview_import`, form);
+}
+
 export const payPeriodsApi = {
   list: (params?: { status?: string; year?: number }, companyId?: number): Promise<PayPeriodListResponse> =>
     api.get<PayPeriodListResponse>('/admin/pay_periods', params, { companyId }),
@@ -1802,12 +1826,7 @@ export const payPeriodsApi = {
     if (sourceType) formData.append('source_type', sourceType);
     return api.postForm<ImportPreviewResponse>(`/admin/pay_periods/${id}/preview_import`, formData);
   },
-  previewPortalSubmission: (id: number, submissionId: number, options: { superseded_reason?: string; supersedes_package_id?: string; supersession_reason?: string; tips_paid_out_from_tips?: boolean; staff_workbook?: File } = {}): Promise<ImportPreviewResponse> => {
-    const form = new FormData();
-    form.append('submission_id', String(submissionId));
-    Object.entries(options).forEach(([key, value]) => { if (value !== undefined) form.append(key, value instanceof File ? value : String(value)); });
-    return api.postForm<ImportPreviewResponse>(`/admin/pay_periods/${id}/preview_import`, form);
-  },
+  previewPortalSubmission,
   resolvePortalSource: (id: number, submissionId: number, reason: string): Promise<{ resolved_submission_id: number }> =>
     api.post<{ resolved_submission_id: number }>(`/admin/pay_periods/${id}/resolve_portal_source`, { submission_id: submissionId, reason }),
   // Match the current review's files again, e.g. after reactivating a worker or setting up a loan.

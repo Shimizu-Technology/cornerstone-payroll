@@ -1,8 +1,10 @@
 # frozen_string_literal: true
 
 require "rails_helper"
+require "support/log_capture"
 
 RSpec.describe "Employee profile address review", :portal_notifications, type: :request do
+  include LogCapture
   let(:requests_path) { "/api/v1/client/employee_change_requests" }
   let(:confirm_path) { "/api/v1/admin/employee_contact_changes_to_confirm" }
   let(:old_address) { "100 Example Lane" }
@@ -40,6 +42,24 @@ RSpec.describe "Employee profile address review", :portal_notifications, type: :
         { "sub" => user.clerk_id, "fva" => [ 0, 0 ], "two_factor_enabled" => true }
       )
     end
+  end
+
+  it "refuses an identifier in a client self-address request and queues a normal address" do
+    system_read { link(@requester, @employee) }
+    synthetic_ssn = "000-00-0774"
+
+    log = capture_rails_log { patch_employee(@employee, @requester, address_line2: synthetic_ssn) }
+    expect(response).to have_http_status(:unprocessable_entity)
+    expect(response.parsed_body.dig("details", "address_line2")).to include(/taxpayer ID/)
+    expect(log).not_to include(synthetic_ssn)
+    expect(system_read { EmployeeChangeRequest.where(employee: @employee).count }).to eq(0)
+
+    with_portal_email(enabled: false) do
+      patch_employee(@employee, @requester, address_line2: "Unit 7", zip: "96910-1234")
+    end
+    expect(response).to have_http_status(:ok)
+    request = system_read { EmployeeChangeRequest.where(employee: @employee).sole }
+    expect(request.proposed_changes).to include("address_line2" => "Unit 7", "zip" => "96910-1234")
   end
 
   it "queues address review only for eligible managers and digests for the account team" do

@@ -26,19 +26,27 @@ export function PortalImportAction({ period, companyId, onApplied }: { period: P
   const open = async () => {
     setBusy(true); setError(null);
     try {
-      setPreview(await payPeriodsApi.previewPortalSubmission(runId, selected.id, {
+      const result = await payPeriodsApi.previewPortalSubmission(runId, selected.id, {
+        offer_replacement: true,
         superseded_reason: !selected.current ? supersededReason.trim() : undefined,
         supersedes_package_id: replace && replacementId ? replacementId : undefined,
         supersession_reason: replace ? replaceReason.trim() : undefined,
         tips_paid_out_from_tips: tipsPaid,
         staff_workbook: staffWorkbook || undefined,
-      }));
-    } catch (err) {
-      const details = (err as { details?: { replacement_required?: boolean; current_package?: { package_id: string; package_revision?: number } } }).details;
-      if (details?.replacement_required) {
-        setReplacementId(details.current_package?.package_id || null);
-        setReplacementVersion(details.current_package?.package_revision ?? null);
+      });
+      if ('replacement_required' in result) {
+        setReplacementId(result.current_package.package_id);
+        setReplacementVersion(result.current_package.package_revision);
+        setReplace(false);
+        setReplaceReason('');
+      } else {
+        setReplacementId(null);
+        setReplacementVersion(null);
+        setReplace(false);
+        setReplaceReason('');
+        setPreview(result);
       }
+    } catch (err) {
       setError(err instanceof Error ? err.message : 'Could not open import review');
     } finally { setBusy(false); }
   };
@@ -53,7 +61,7 @@ export function PortalImportAction({ period, companyId, onApplied }: { period: P
   return <section aria-label="Portal import" className="space-y-3">
     <h3 className="font-semibold">Review the client’s payroll files</h3>
     <p className="text-sm text-neutral-700">The client’s revision number counts each time they sent files. The import version is separate: it counts the sets of files loaded into import review.</p>
-    {period.submissions.length > 1 && <label className="block text-sm">Client’s revision<select className="mt-1 block min-h-11 w-full rounded-md border border-neutral-300 bg-white px-3" value={selectedId} onChange={e => { setSelectedId(Number(e.target.value)); setStaffWorkbook(null); setSupersededReason(''); setReplacementId(null); setReplacementVersion(null); setReplace(false); }}>
+    {period.submissions.length > 1 && <label className="block text-sm">Client’s revision<select className="mt-1 block min-h-11 w-full rounded-md border border-neutral-300 bg-white px-3" value={selectedId} disabled={busy} onChange={e => { setSelectedId(Number(e.target.value)); setStaffWorkbook(null); setSupersededReason(''); setReplacementId(null); setReplacementVersion(null); setReplace(false); setReplaceReason(''); setError(null); }}>
       {period.submissions.map(row => <option key={row.id} value={row.id}>Revision {row.revision}{row.current ? ' (latest)' : ' (older, replaced by a newer one)'}</option>)}
     </select></label>}
     {!selected.current && <label className="block text-sm">Why use an older revision instead of the latest?<textarea className="mt-1 block min-h-20 w-full rounded-md border border-neutral-300 p-2" maxLength={2000} value={supersededReason} onChange={e => setSupersededReason(e.target.value)} /></label>}

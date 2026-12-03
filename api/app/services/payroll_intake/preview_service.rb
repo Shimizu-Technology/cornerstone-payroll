@@ -81,6 +81,10 @@ module PayrollIntake
       raise ArgumentError, "Upload at least one source file" if pasted_text.blank? && file_snapshots.empty?
       prepare_portal_revision!
       duplicate = existing_duplicate_session
+      if @portal_submission && duplicate&.superseded? && (current = latest_current_package)
+        follow_current_package!(current, earlier: duplicate)
+        duplicate = existing_duplicate_session
+      end
       return duplicate_session_result(duplicate) if duplicate
 
       replacement_predecessor!
@@ -443,16 +447,14 @@ module PayrollIntake
         added.any? ? "Added: #{completeness.labels_for(added).to_sentence}" : "Matched the same files again after the employee list changed",
         unverified_labels.any? ? "Not kept (saved before files were verified): #{unverified_labels.to_sentence}" : nil
       ].compact.join(". ")
-      follow_current_package!(current)
+      follow_current_package!(current) unless @portal_submission
     end
 
     # Adding or removing a file can return to the exact files of a superseded
     # version, which can no longer be applied. Those files then become a new
     # version after the current one instead of matching the old version.
-    def follow_current_package!(current)
-      return if @portal_submission
-
-      earlier = PayrollIntakeSession.find_by(pay_period: pay_period, source_type: source_type, import_hash: import_hash)
+    def follow_current_package!(current, earlier: nil)
+      earlier ||= PayrollIntakeSession.find_by(pay_period: pay_period, source_type: source_type, import_hash: import_hash)
       return unless earlier&.superseded?
 
       # The current version may already be these same files following its

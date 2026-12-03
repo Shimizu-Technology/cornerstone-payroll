@@ -1,8 +1,10 @@
 # frozen_string_literal: true
 
 require "rails_helper"
+require "support/log_capture"
 
 RSpec.describe "Api::V1::Admin::Employees", type: :request do
+  include LogCapture
   before { ensure_verified_test_tax_years(2024, 2025, 2026) }
   let!(:company) { create(:company) }
   let!(:department) { create(:department, company: company) }
@@ -51,6 +53,24 @@ RSpec.describe "Api::V1::Admin::Employees", type: :request do
     expect(response.parsed_body.dig("data", "open_pay_runs").pluck("action")).to eq(%w[remove remove remove])
     get "/api/v1/admin/employees/#{worker.id}", params: { status_effective_date: "2026-11-20" }
     expect(response.parsed_body.dig("data", "open_pay_runs").pluck("action")).to eq(%w[check check check])
+  end
+
+  it "refuses a taxpayer ID in a direct staff address edit and saves a real address" do
+    employee = create(:employee, company: company, department: department)
+    path = "/api/v1/admin/employees/#{employee.id}"
+    synthetic_tin = "00-0000771"
+
+    log = capture_rails_log do
+      patch path, params: { employee: { address_line2: synthetic_tin } }, as: :json
+    end
+    expect(response).to have_http_status(:unprocessable_entity)
+    expect(response.parsed_body.dig("details", "address_line2")).to include(/taxpayer ID/)
+    expect(employee.reload.address_line2).to be_nil
+    expect(log).not_to include(synthetic_tin)
+
+    patch path, params: { employee: { address_line2: "Suite 7", zip: "96910-1234" } }, as: :json
+    expect(response).to have_http_status(:ok)
+    expect(employee.reload).to have_attributes(address_line2: "Suite 7", zip: "96910-1234")
   end
 
   describe "editing incomplete existing employees" do

@@ -512,7 +512,12 @@ module Api
             render json: preview_response(record, result, selection: selection)
           end
         rescue PayrollIntake::PreviewService::ReplacementRequiredError => e
-          render json: { error: e.message, details: { replacement_required: true, current_package: replacement_package_json(e.current_session) } }, status: :unprocessable_entity
+          details = { replacement_required: true, current_package: replacement_package_json(e.current_session) }
+          if ActiveModel::Type::Boolean.new.cast(params[:offer_replacement])
+            render json: details
+          else
+            render json: { error: e.message, details: details }, status: :unprocessable_entity
+          end
         rescue ActiveRecord::RecordNotFound
           render json: { error: "Portal submission not found for this company and period" }, status: :not_found
         rescue ArgumentError, PayrollIntake::SourcePackageVerifier::VerificationError => e

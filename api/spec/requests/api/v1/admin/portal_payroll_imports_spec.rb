@@ -83,6 +83,45 @@ RSpec.describe "Portal-origin MoSa import review", type: :request do
     response.parsed_body
   end
 
+  it "offers replacement confirmation on the first review click without creating an import" do
+    first = preview(revision)
+    expect(response).to have_http_status(:ok)
+    corrected = revision(rev: 2, bytes: corrected_revel_bytes)
+
+    expect { preview(corrected, offer_replacement: true) }.not_to change(PayrollIntakeSession, :count)
+    expect(response).to have_http_status(:ok)
+    expect(response.parsed_body).to include(
+      "replacement_required" => true,
+      "current_package" => include("package_id" => first.dig("source_package", "package_id"))
+    )
+  end
+
+  it "creates a new review when a client returns to the exact bytes of a superseded package" do
+    original_bytes = corrected_revel_bytes
+    first = preview(revision(bytes: original_bytes))
+    second = preview(revision(rev: 2), supersedes_package_id: first.dig("source_package", "package_id"),
+      supersession_reason: "Review revised hours")
+    expect(response).to have_http_status(:ok)
+    third = revision(rev: 3, bytes: original_bytes)
+    confirmation = { supersedes_package_id: second.dig("source_package", "package_id"), supersession_reason: "Client confirmed original hours" }
+
+    offer = preview(third, offer_replacement: true)
+    expect(response).to have_http_status(:ok)
+    expect(offer.dig("current_package", "package_id")).to eq(confirmation[:supersedes_package_id])
+
+    restored = preview(third, **confirmation, offer_replacement: true)
+    expect(response).to have_http_status(:ok)
+    expect(restored.dig("portal_source", "submission_id")).to eq(third.id)
+    expect(restored.dig("source_package", "package_revision")).to eq(3)
+    expect(restored["import_id"]).not_to eq(first["import_id"])
+    expect(preview(third)["import_id"]).to eq(restored["import_id"])
+  end
+
+  def corrected_revel_bytes
+    File.binread(build_revel_pdf([ { name: "Example, Avery", regular_hours: 41, overtime_hours: 2, regular_pay: 410 } ],
+      period_start: run.start_date, period_end: run.end_date))
+  end
+
   it "shows stale None before apply and retains the warning in the response and import note" do
     field = PayrollStandingChange.create!(company: company, employee: employee, kind: "extra_hours",
       employee_wage_rate: create(:employee_wage_rate, employee: employee), label: "Jordan's hours", required: false)

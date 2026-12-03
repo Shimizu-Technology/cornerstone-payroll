@@ -61,6 +61,7 @@ module Api
           EmployeeChangeRequest::ADDRESS_FIELDS.each do |field|
             value = input[field]
             invalid!(:address, "contains an invalid field") unless value.nil? || (value.is_a?(String) && value.size <= 255 && !value.include?("\0"))
+            invalid!(field, EmployeeContactValidator::ADDRESS_TIN_ERROR) if W9Digital.full_tin?(value)
           end
 
           address = normalize_address(input)
