@@ -79,6 +79,9 @@ module ClientOperatingProfiles
       differences << "profile.version" unless baseline.version == 1
 
       profiles.each_cons(2) do |previous, profile|
+        if previous.inherits_legacy_workbook_defaults?
+          values = OperatingProfileCatalog.values_for(previous, on: profile.effective_on)
+        end
         differences << "profile.version" unless profile.version == previous.version + 1
         rows = audits.fetch(profile.id, [])
         differences << "profile.audit.v#{profile.version}" if rows.empty?
@@ -92,11 +95,18 @@ module ClientOperatingProfiles
           end
         end
         differences.concat(changed_keys(OperatingProfileCatalog.values_for(profile), values))
+        if profile.inherits_legacy_workbook_defaults?
+          overrides.except!(*OperatingProfileCatalog::WORKBOOK_DEFAULT_KEYS)
+        elsif previous.inherits_legacy_workbook_defaults?
+          # Leaving inheritance stores the resolved values even if the audit
+          # only names the intake adapter or an individual setting that changed.
+          overrides.merge!(values.slice(*OperatingProfileCatalog::WORKBOOK_DEFAULT_KEYS))
+        end
         effective_overrides = overrides.dup if profile.id == persisted.id
       end
 
       expected = OperatingProfileCatalog.values_for(legacy).merge(effective_overrides)
-      differences.concat(changed_keys(OperatingProfileCatalog.values_for(persisted), expected))
+      differences.concat(changed_keys(OperatingProfileCatalog.values_for(persisted, on: as_of), expected))
       differences.uniq.map { |field| Difference.new(company_id: company.id, company_name: company.name, field: field) }
     end
 

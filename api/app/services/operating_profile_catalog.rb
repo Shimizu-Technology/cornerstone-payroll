@@ -554,6 +554,8 @@ class OperatingProfileCatalog
   COLUMN_ENTRIES = ENTRIES.select(&:column?).freeze
   OPTION_ENTRIES = ENTRIES.select(&:option?).freeze
   OPTION_BY_ID = OPTION_ENTRIES.index_by(&:id).freeze
+  WORKBOOK_DEFAULT_KEYS = %w[overtime.mode workweek.alignment].freeze
+  WORKBOOK_DEFAULTS_MARKER = "inherit_workbook_schedule_defaults"
 
   # Precomputed nested tree of valid option groups and leaf entries so validation
   # rejects both unknown top-level/nested keys and structural mismatches.
@@ -644,17 +646,23 @@ class OperatingProfileCatalog
       deep_dup_value(entry.default)
     end
 
-    def values_for(profile)
+    def values_for(profile, on: profile.effective_on)
+      options = profile.inherits_legacy_workbook_defaults? ? profile.resolved_options(on: on) : profile.options
       ENTRIES.to_h do |entry|
-        [ entry.id, entry.column? ? profile.public_send(entry.id) : profile.option_value(entry.id) ]
+        [ entry.id, entry.column? ? profile.public_send(entry.id) : option_value(options, entry.id) ]
       end
     end
 
-    def attributes_from(values)
+    def attributes_from(values, inherit_workbook_defaults: false)
       columns = values.slice(*column_ids)
       options = {}
       OPTION_ENTRIES.each { |entry| write_nested_value(options, entry.path, values.fetch(entry.id)) }
+      options = inherited_workbook_options(options) if inherit_workbook_defaults
       columns.merge("options" => options).symbolize_keys
+    end
+
+    def inherited_workbook_options(options)
+      options.except("overtime", "workweek").merge(WORKBOOK_DEFAULTS_MARKER => true)
     end
 
     def change_errors(values)
@@ -683,6 +691,13 @@ class OperatingProfileCatalog
     def validate_options(raw_options, intake_adapter: nil)
       return [ "must be a JSON object" ] unless raw_options.is_a?(Hash)
 
+      if raw_options.key?(WORKBOOK_DEFAULTS_MARKER)
+        if intake_adapter != "cornerstone_workbook" || raw_options[WORKBOOK_DEFAULTS_MARKER] != true ||
+            raw_options.key?("overtime") || raw_options.key?("workweek")
+          return [ "workbook schedule defaults require a workbook profile without saved overtime or workweek settings" ]
+        end
+        raw_options = raw_options.except(WORKBOOK_DEFAULTS_MARKER)
+      end
       errors = []
       validate_node(raw_options, OPTION_TREE, [], errors, intake_adapter: intake_adapter)
       if errors.empty?

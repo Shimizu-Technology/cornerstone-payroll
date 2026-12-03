@@ -445,6 +445,63 @@ RSpec.describe "Staff paper W-4 entry and exempt renewal list", type: :request d
       end
     end
 
+    it "keeps an exempt election in force across February 16 when staff record a timely paper renewal" do
+      edition = W4FormEdition.for(2027)
+      if edition.nil?
+        edition = W4FormEdition.fetch(2026).with(
+          year: 2027, available_on: Date.new(2027, 1, 1), exempt_renewal_deadline: Date.new(2028, 2, 15)
+        )
+        stub_const("W4FormEdition::EDITIONS", W4FormEdition::EDITIONS.merge(2027 => edition))
+      end
+      deadline = Date.new(2027, 2, 16)
+      prior = employee.employee_w4_elections.create!(
+        company: company, source: "paper", receipt_method: "paper", received_on: Date.new(2026, 2, 1),
+        effective_on: Date.new(2026, 2, 1), w4_signed_on: Date.new(2026, 2, 1), w4_form_version: 2026,
+        filing_status: "single", withholding_exempt: true, exempt_tax_year: 2026,
+        w4_source_reference: "Client office: HR folder", reason: "Prior exempt form", created_by: admin
+      )
+      create(:pay_period, :committed, company: company, start_date: deadline - 17, end_date: deadline - 4, pay_date: deadline)
+      next_period = create(:pay_period, company: company, start_date: deadline - 3, end_date: deadline + 10, pay_date: deadline + 15)
+
+      travel_to(Time.utc(2027, 2, 16, 2)) do
+        post "/api/v1/admin/employees/#{employee.id}/w4_paper_entry",
+          params: {
+            w4_paper_entry: {
+              received_on: deadline.iso8601, w4_signed_on: deadline.iso8601, w4_form_version: 2027,
+              withholding_exempt: true, exempt_tax_year: 2027, w4_effective_on: deadline.next_day.iso8601,
+              w4_original_holder: "client_office", w4_original_location: "HR folder", w4_change_reason: "Synthetic renewal"
+            }
+          }, headers: auth_headers(admin)
+
+        expect(response).to have_http_status(:created), response.body
+      end
+
+      renewal = employee.employee_w4_elections.find(response.parsed_body.dig("data", "id"))
+      expect(renewal).to have_attributes(received_on: deadline, exempt_tax_year: 2027, effective_on: deadline.next_day)
+      expect(employee.w4_election_on(deadline)).to eq(prior)
+      expect(W4ExemptLapseService.run_for_company!(company.id, as_of: deadline.next_day).lapsed_employee_ids).to be_empty
+      expect(employee.w4_election_on(next_period.pay_date)).to eq(renewal)
+    end
+
+    it "updates ordinary employee fields with echoed W-4 values, then rolls back an explicit paper entry with missing evidence" do
+      path = "/api/v1/admin/employees/#{employee.id}"
+      echoed_profile = { filing_status: "single", w4_effective_on: "2026-01-05", w4_paper_entry: false }
+
+      expect {
+        patch path, params: { employee: echoed_profile.merge(first_name: "Casey") }, headers: auth_headers(admin), as: :json
+      }.not_to change { employee.employee_w4_elections.count }
+      expect(response).to have_http_status(:ok), response.body
+      expect(employee.reload.first_name).to eq("Casey")
+
+      expect {
+        patch path, params: { employee: echoed_profile.merge(first_name: "Jordan", w4_paper_entry: true) },
+          headers: auth_headers(admin), as: :json
+      }.not_to change { employee.employee_w4_elections.count }
+      expect(response).to have_http_status(:unprocessable_entity)
+      expect(response.parsed_body.dig("details", "received_on")).to be_present
+      expect(employee.reload.first_name).to eq("Casey")
+    end
+
     it "produces a $0 income-tax paycheck while FICA continues and Box 1 wages stay unchanged after staff paper exempt entry" do
       allow($stdout).to receive(:puts)
       load Rails.root.join("db/seeds/tax_configs.rb")
