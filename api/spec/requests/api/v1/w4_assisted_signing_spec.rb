@@ -1318,6 +1318,22 @@ RSpec.describe "Assisted in-person W-4 signing (W4-4b)", type: :request do
       expect(EmployeeW4AssistedSession.last.status).to eq("cancelled")
     end
 
+    it "clears the redemption cookie on abort even though its path excludes the abort request" do
+      launch_session(actor: admin, audience: :admin)
+      grant = response.parsed_body.dig("data", "launch_grant")
+      cookie_name = response.headers.fetch("Set-Cookie").split("=").first
+
+      post "/api/v1/assisted_w4/sessions/abort",
+        params: { reason: "signout_failed" },
+        headers: { "X-Assisted-W4-Grant" => grant }, as: :json
+      expect(request.cookies).not_to have_key(cookie_name)
+      expect(response).to have_http_status(:no_content)
+      expect(response.headers.fetch("Set-Cookie")).to include(
+        "#{cookie_name}=;", "path=/api/v1/assisted_w4/sessions/redeem", "max-age=0"
+      )
+      expect(EmployeeW4AssistedSession.last.status).to eq("cancelled")
+    end
+
     it "disconnects facilitator sockets when the grant expires after Clerk confirms sign-out" do
       launch_session(actor: admin, audience: :admin)
       expiring_grant = response.parsed_body.dig("data", "launch_grant")

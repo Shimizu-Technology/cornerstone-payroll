@@ -157,15 +157,16 @@ async function assistedRequest<T>(
     body?: Record<string, unknown>;
     keepalive?: boolean;
     signal?: AbortSignal;
-    handoff?: boolean;
+    sameOrigin?: boolean;
+    credentials?: 'same-origin';
   },
 ): Promise<T> {
-  // Staff and API deployments can be cross-site. Keep cookie operations on
-  // the staff origin so WebKit's third-party cookie policy does not block them.
-  const baseUrl = options.handoff ? SAME_ORIGIN_API : getApiBaseUrl();
+  // The staff origin keeps the handoff cookie first-party and lets exit
+  // cleanup issue keepalive requests without a CORS preflight.
+  const baseUrl = options.sameOrigin ? SAME_ORIGIN_API : getApiBaseUrl();
   const response = await fetch(`${baseUrl}${path}`, {
     method: options.method ?? 'POST',
-    credentials: options.handoff ? 'same-origin' : 'omit',
+    credentials: options.credentials ?? 'omit',
     cache: 'no-store',
     redirect: 'error',
     keepalive: options.keepalive,
@@ -284,14 +285,16 @@ export const w4AssistedApi = {
       headers: { 'X-Assisted-W4-Grant': grant },
       body: { reason },
       keepalive: true,
-      handoff: true,
+      sameOrigin: true,
+      credentials: 'same-origin',
     }),
 
   redeemGrant: (grant: string, signal?: AbortSignal) =>
     assistedRequest<AssistedW4RedeemedSession>('/assisted_w4/sessions/redeem', {
       headers: { 'X-Assisted-W4-Grant': grant },
       signal,
-      handoff: true,
+      sameOrigin: true,
+      credentials: 'same-origin',
     }),
 
   acknowledgeSession: (sessionToken: string, signal?: AbortSignal) =>
@@ -331,6 +334,7 @@ export const w4AssistedApi = {
     assistedRequest<void>('/assisted_w4/sessions/cancel', {
       headers: { 'X-Assisted-W4-Session': sessionToken },
       keepalive: options?.keepalive,
+      sameOrigin: true,
     }),
 };
 

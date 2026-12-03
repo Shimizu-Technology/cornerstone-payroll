@@ -11,11 +11,12 @@ const STAFF_ONLY_FILES = ['sw.js', 'offline.html', 'sitemap.xml', 'manifest.json
 const ROBOTS_TXT = '# Employee app: nothing here is for search engines.\nUser-agent: *\nDisallow: /\n'
 const DEFAULT_STAFF_API_ORIGIN = 'https://cornerstone-payroll.onrender.com'
 const DEFAULT_STAFF_CLERK_ORIGIN = 'https://clerk.shimizu-technology.com'
-const STAFF_W4_COOKIE_PATHS = [
+const STAFF_W4_HANDOFF_PATHS = [
   '/api/v1/admin/employees/:employee_id/w4_assisted_sessions',
   '/api/v1/client/employees/:employee_id/w4_assisted_sessions',
   '/api/v1/assisted_w4/sessions/redeem',
   '/api/v1/assisted_w4/sessions/abort',
+  '/api/v1/assisted_w4/sessions/cancel',
 ]
 
 export function apiOrigin(apiUrl) {
@@ -277,10 +278,10 @@ export function finalizeStaffDist({ distDir, env }) {
   const staffRedirects = readFileSync(path.join(webDir, 'public', '_redirects'), 'utf8')
   const apiUrl = String(env.VITE_API_URL ?? '').trim()
   // Use the configured API only. The default CSP allowlist is not a routing target.
-  const cookieProxies = apiUrl && !apiUrl.startsWith('/')
-    ? STAFF_W4_COOKIE_PATHS.map((route) => `${route}  ${httpOrigin}${route}  200`).join('\n') + '\n\n'
+  const handoffProxies = apiUrl && !apiUrl.startsWith('/')
+    ? STAFF_W4_HANDOFF_PATHS.map((route) => `${route}  ${httpOrigin}${route}  200`).join('\n') + '\n\n'
     : ''
-  writeFileSync(path.join(distDir, '_redirects'), staffRedirects.replace('# SPA fallback', `${cookieProxies}# SPA fallback`))
+  writeFileSync(path.join(distDir, '_redirects'), staffRedirects.replace('# SPA fallback', `${handoffProxies}# SPA fallback`))
   return origins
 }
 

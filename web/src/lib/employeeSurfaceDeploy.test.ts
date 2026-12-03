@@ -285,13 +285,14 @@ describe('employee site deploy files', () => {
     for (const file of staffFiles) expect(existsSync(path.join(dist, file))).toBe(true);
 
     const redirects = readFileSync(path.join(dist, '_redirects'), 'utf8');
-    const cookiePaths = [
+    const handoffPaths = [
       '/api/v1/admin/employees/:employee_id/w4_assisted_sessions',
       '/api/v1/client/employees/:employee_id/w4_assisted_sessions',
       '/api/v1/assisted_w4/sessions/redeem',
       '/api/v1/assisted_w4/sessions/abort',
+      '/api/v1/assisted_w4/sessions/cancel',
     ];
-    for (const path of cookiePaths) {
+    for (const path of handoffPaths) {
       expect(redirects).toContain(`${path}  https://api-staging.example.test${path}`);
       expect(redirects.indexOf(path)).toBeLessThan(redirects.indexOf('/*    /index.html'));
     }

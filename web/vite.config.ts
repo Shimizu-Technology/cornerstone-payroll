@@ -52,7 +52,7 @@ export default defineConfig(({ mode, command }): UserConfig => {
     } : {
       server: {
         proxy: {
-          '^/api/v1/(?:(?:admin|client)/employees/[0-9]+/w4_assisted_sessions|assisted_w4/sessions/(?:redeem|abort))(?:$|\\?)': {
+          '^/api/v1/(?:(?:admin|client)/employees/[0-9]+/w4_assisted_sessions|assisted_w4/sessions/(?:redeem|abort|cancel))(?:$|\\?)': {
             target: devApiOrigin,
             changeOrigin: true,
           },

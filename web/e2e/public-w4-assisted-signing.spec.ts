@@ -232,6 +232,7 @@ function mockEmployeeWorkspaceApis(
       }
 
       if (pathname.endsWith('/w4_assisted_sessions') && req.method() === 'POST') {
+        expect(url.origin).toBe(new URL(page.url()).origin);
         if (options.signedOutAfterLaunch !== false) {
           managerSignedOut = true;
         }
@@ -264,12 +265,15 @@ function mockEmployeeWorkspaceApis(
         expect(req.url()).not.toContain('company_id');
 
         if (pathname.endsWith('/abort')) {
+          expect(url.origin).toBe(new URL(page.url()).origin);
+          expect((await req.headerValue('cookie')) ?? '').not.toContain(HANDOFF_COOKIE);
           expect(req.headers()['x-assisted-w4-grant']).toBe(LAUNCH_HANDLE);
           grantAborted = true;
           return route.fulfill({ status: 204, headers: { 'Set-Cookie': clearHandoffCookie } });
         }
 
         if (pathname.endsWith('/cancel')) {
+          expect(url.origin).toBe(new URL(page.url()).origin);
           expect(req.headers()['x-assisted-w4-session']).toBe(ROTATED_TOKEN);
           sessionCancelled = true;
           return route.fulfill({ status: 204 });
@@ -291,6 +295,7 @@ function mockEmployeeWorkspaceApis(
         }
 
         if (pathname.endsWith('/redeem')) {
+          expect(url.origin).toBe(new URL(page.url()).origin);
           redeemRequests += 1;
           // WebKit's route interception can run before the network layer adds
           // HttpOnly cookies. Inspect the browser jar at the exact request URL.
@@ -617,6 +622,7 @@ test('failed manager sign-out aborts and revokes grant without rendering employe
   await expect(page.getByText(/Manager sign-out could not be confirmed/i)).toBeVisible();
   expect(mock.state().grantAborted).toBe(true);
   expect(mock.state().grantRedeemed).toBe(false);
+  expect((await page.context().cookies()).filter((cookie) => cookie.name === HANDOFF_COOKIE)).toEqual([]);
 });
 
 test('reloading mid-session revokes the active assisted session and lands on signed-out screen', async ({ page }) => {

@@ -107,6 +107,10 @@ describe('AssistedW4SignPage', () => {
     expect(window.location.hash).toBe('');
     expect(window.history.state).toBeNull();
     expect(assistedService.takePendingLaunchGrant()).toBeNull();
+
+    window.history.replaceState(null, '', '/assisted-w4#handoff=malformed');
+    expect(assistedService.takePendingLaunchGrant()).toBeNull();
+    expect(window.location.hash).toBe('');
   });
 
   it('aborts the grant and never opens employee screens if manager sign-out cannot be verified', async () => {
