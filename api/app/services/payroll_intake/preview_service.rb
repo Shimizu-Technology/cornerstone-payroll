@@ -450,9 +450,9 @@ module PayrollIntake
       follow_current_package!(current) unless @portal_submission
     end
 
-    # Adding or removing a file can return to the exact files of a superseded
-    # version, which can no longer be applied. Those files then become a new
-    # version after the current one instead of matching the old version.
+    # A correction can return to files from a superseded version. Give those
+    # files an identity tied to the package they now replace, so both reviews
+    # retain their own evidence.
     def follow_current_package!(current, earlier: nil)
       earlier ||= PayrollIntakeSession.find_by(pay_period: pay_period, source_type: source_type, import_hash: import_hash)
       return unless earlier&.superseded?

@@ -45,6 +45,17 @@ it('offers corrected files on the first click without showing an error', async (
   expect(mocks.preview).toHaveBeenLastCalledWith(9, 20, expect.objectContaining({ supersedes_package_id: 'retained-package', supersession_reason: 'Corrected hours' }));
 });
 
+it('also offers corrected files while the previous API version is still serving requests', async () => {
+  mocks.preview.mockRejectedValueOnce(Object.assign(new Error('Confirm replacement'), {
+    details: { replacement_required: true, current_package: { package_id: 'retained-package', package_revision: 3 } },
+  }));
+  render(<PortalImportAction period={period} companyId={7} onApplied={vi.fn()} />);
+
+  fireEvent.click(screen.getByRole('button', { name: 'Review these submitted files' }));
+  expect(await screen.findByLabelText('Use corrected files')).toBeTruthy();
+  expect(screen.queryByRole('alert')).toBeNull();
+});
+
 it('opens a new import when the latest revision returns to previously reviewed files', async () => {
   const withReturn = { ...period, submissions: [
     { id: 40, revision: 3, current: true }, ...period.submissions.map(revision => ({ ...revision, current: false })),

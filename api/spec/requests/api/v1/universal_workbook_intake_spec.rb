@@ -830,6 +830,49 @@ RSpec.describe "Cornerstone universal workbook endpoints (staff + client portal)
       expect(item.custom_columns_data.dig("client_change_evidence", "applied_overtime_hours")).to eq("6.5")
     end
 
+    it "reviews and applies a client revision with the exact bytes of a superseded workbook" do
+      submit_path = "/api/v1/client/payroll_submission_periods/#{pay_period.start_date}_#{pay_period.end_date}/submissions"
+      review_path = "/api/v1/admin/pay_periods/#{pay_period.id}"
+      staff_controller = Api::V1::Admin::PayrollImportsController
+      stub_portal_user(staff_controller, staff, company)
+
+      original, corrected = [ 40, 39 ].map do |hours|
+        csv = CSV.generate do |rows|
+          rows << PayrollIntake::UniversalWorkbook::Template::COLUMNS
+          rows << [ employee_01.id, "Employee 01", hours, 35, *Array.new(12) ]
+        end
+        portal_hours_workbook(csv, company: company, start_date: pay_period.start_date,
+          end_date: pay_period.end_date, pay_date: pay_period.pay_date)
+      end
+
+      previous_id = nil
+      review = nil
+      [ original, corrected, original ].each_with_index do |bytes, index|
+        post submit_path, params: {
+          payroll_workbook: portal_upload("hours.xlsx", bytes, xlsx_mime),
+          no_changes: "true", changes: "[]", based_on_revision: index.positive? ? index : nil
+        }.compact
+        expect(response).to have_http_status(:created), response.body
+        submission_id = response.parsed_body.dig("data", "submissions", 0, "id")
+
+        post "#{review_path}/preview_import", params: {
+          submission_id: submission_id, offer_replacement: true,
+          supersedes_package_id: previous_id, supersession_reason: previous_id && "Confirmed hours with client"
+        }.compact, as: :json
+        expect(response).to have_http_status(:ok), response.body
+        review = response.parsed_body
+        expect(review.dig("portal_source", "submission_id")).to eq(submission_id)
+        expect(review.dig("source_package", "package_revision")).to eq(index + 1)
+        previous_id = review.dig("source_package", "package_id")
+      end
+
+      post "#{review_path}/apply_import", params: {
+        import_id: review.fetch("import_id"), portal_source_id: review.dig("portal_source", "selection_id")
+      }, as: :json
+      expect(response).to have_http_status(:ok), response.body
+      expect(pay_period.payroll_items.find_by!(employee: employee_01).hours_worked).to eq(75)
+    end
+
     it "clears withdrawn extra_hours client_change_evidence across rev 1 -> rev 2 -> rev 3 so omitting the employee in rev 3 succeeds" do
       employee_02 = create(:employee, company: company, first_name: "Employee", last_name: "02", pay_rate: 25.00)
       primary_rate = employee_01.employee_wage_rates.find_by(is_primary: true) ||
