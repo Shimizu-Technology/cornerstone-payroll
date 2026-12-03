@@ -97,7 +97,9 @@ module ClientOperatingProfiles
         differences.concat(changed_keys(OperatingProfileCatalog.values_for(profile), values))
         if profile.inherits_legacy_workbook_defaults?
           overrides.except!(*OperatingProfileCatalog::WORKBOOK_DEFAULT_KEYS)
-        elsif previous.inherits_legacy_workbook_defaults? && profile.intake_adapter == "cornerstone_workbook"
+        elsif previous.inherits_legacy_workbook_defaults?
+          # Leaving inheritance stores the resolved values even if the audit
+          # only names the intake adapter or an individual setting that changed.
           overrides.merge!(values.slice(*OperatingProfileCatalog::WORKBOOK_DEFAULT_KEYS))
         end
         effective_overrides = overrides.dup if profile.id == persisted.id

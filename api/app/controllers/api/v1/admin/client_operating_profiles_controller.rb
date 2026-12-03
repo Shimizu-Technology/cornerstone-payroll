@@ -75,13 +75,14 @@ module Api
 
         def profile_payload(as_of)
           features = CompanyFeatures.for(@target_company, on: as_of)
+          effective = serialize_profile(features.profile, on: as_of)
           profiles = @target_company.client_operating_profiles.history_order.to_a
           available_dates = ClientOperatingProfiles::EffectiveDates.new(company: @target_company, latest: profiles.first).available
 
           {
             as_of: as_of.iso8601,
-            effective: serialize_profile(features.profile, on: as_of),
-            history: profiles.map { |profile| serialize_profile(profile) },
+            effective: effective,
+            history: profiles.map { |profile| profile.id == features.profile.id ? effective : serialize_profile(profile) },
             lock_version: profiles.first&.lock_version || 0,
             available_effective_dates: available_dates.map(&:iso8601),
             workbook_overtime_defaults: workbook_overtime_defaults(available_dates),

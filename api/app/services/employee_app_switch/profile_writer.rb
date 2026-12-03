@@ -105,7 +105,7 @@ module EmployeeAppSwitch
     end
 
     def amend!(profile)
-      before = OperatingProfileCatalog.values_for(profile, on: @today)
+      before = OperatingProfileCatalog.values_for(profile)
       after = merged_values(before)
       return if after == before
 
