@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_12_03_200200) do
+ActiveRecord::Schema[8.1].define(version: 2026_12_03_210000) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "btree_gist"
   enable_extension "pg_catalog.plpgsql"
@@ -2106,10 +2106,12 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_03_200200) do
     t.index [ "assisted_by_user_id" ], name: "index_employee_w4_assisted_sessions_on_assisted_by_user_id"
     t.index [ "company_id", "employee_id" ], name: "idx_on_company_id_employee_id_8a7690efd0"
     t.index [ "company_id", "employee_id" ], name: "idx_w4_assisted_sessions_one_open", unique: true, where: "((status)::text = ANY ((ARRAY['pending_handoff'::character varying, 'active'::character varying])::text[]))"
+    t.index [ "company_id", "launch_grant_digest" ], name: "idx_w4_assisted_sessions_company_launch_grant", unique: true
+    t.index [ "company_id", "session_token_digest" ], name: "idx_w4_assisted_sessions_company_session_token", unique: true, where: "(session_token_digest IS NOT NULL)"
     t.index [ "id", "company_id", "employee_id" ], name: "idx_w4_assisted_sessions_same_worker_key", unique: true
     t.index [ "id", "company_id" ], name: "index_employee_w4_assisted_sessions_on_id_and_company_id", unique: true
-    t.index [ "launch_grant_digest" ], name: "index_employee_w4_assisted_sessions_on_launch_grant_digest", unique: true
-    t.index [ "session_token_digest" ], name: "index_employee_w4_assisted_sessions_on_session_token_digest", unique: true, where: "(session_token_digest IS NOT NULL)"
+    t.index [ "launch_grant_digest" ], name: "idx_w4_assisted_sessions_open_launch_grant", unique: true, where: "((status)::text = ANY ((ARRAY['pending_handoff'::character varying, 'active'::character varying])::text[]))"
+    t.index [ "session_token_digest" ], name: "idx_w4_assisted_sessions_open_session_token", unique: true, where: "((session_token_digest IS NOT NULL) AND ((status)::text = 'active'::text))"
     t.check_constraint "assisted_by_role::text = ANY (ARRAY['client_manager'::character varying, 'cornerstone_staff'::character varying]::text[])", name: "w4_assisted_session_role_check"
     t.check_constraint "assisted_id_type::text = ANY (ARRAY['guam_driver_license'::character varying, 'guam_id'::character varying, 'us_passport'::character varying, 'passport_card'::character varying, 'military_id'::character varying, 'permanent_resident_card'::character varying, 'employment_authorization_card'::character varying, 'compact_passport_fsm_rmi_palau'::character varying, 'other_government_photo_id'::character varying]::text[])", name: "w4_assisted_session_id_type_check"
     t.check_constraint "form_kind::text = 'w4'::text", name: "w4_assisted_session_form_kind_check"

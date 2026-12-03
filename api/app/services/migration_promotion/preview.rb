@@ -11,7 +11,8 @@ module MigrationPromotion
 
     def call
       mapping = employee_mapping
-      blockers = base_blockers + mapping.blockers
+      w4_blockers = target_company ? W4EvidencePromoter.new(rehearsal: rehearsal, target_company: target_company, employee_map: mapping.map).blockers : []
+      blockers = base_blockers + mapping.blockers + w4_blockers
       backup = promotion_backup
       backup_status = backup&.migration_rehearsal_status
       backup_current = backup_ready_and_current?(backup)
@@ -24,7 +25,7 @@ module MigrationPromotion
       {
         rehearsal: company_summary(rehearsal),
         target_company: target_company && company_summary(target_company),
-        ready_to_back_up: base_blockers.empty? && mapping.ready? && backup_replaceable?(backup, backup_current),
+        ready_to_back_up: base_blockers.empty? && mapping.ready? && w4_blockers.empty? && backup_replaceable?(backup, backup_current),
         ready_to_apply: blockers.empty? && backup_current,
         blockers: blockers.uniq,
         warnings: warnings,

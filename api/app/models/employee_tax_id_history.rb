@@ -42,6 +42,68 @@ class EmployeeTaxIdHistory < ApplicationRecord
     Rails.logger.silence { with_access("replace") { insert_all!(rows, returning: false) } }
   end
 
+  # Copies W-4 SSN replacement history (w9_tin_key IS NULL) when promoting a
+  # rehearsal employee to live so agency copies can still reproduce earlier
+  # e-signed W-4s whose SSN was later corrected.
+  def self.copy_w4_history_for_promotion!(source_employee:, target_employee:)
+    Rails.logger.silence do
+      source_rows = with_access("agency_copy") do
+        where(company_id: source_employee.company_id, employee_id: source_employee.id, tin_type: "ssn", w9_tin_key: nil)
+          .order(:recorded_at, :id)
+          .to_a
+      end
+      return 0 if source_rows.empty?
+
+      existing_keys = with_access("agency_copy") do
+        where(company_id: target_employee.company_id, employee_id: target_employee.id, tin_type: "ssn", w9_tin_key: nil)
+          .pluck(:tin_type, :tin_fingerprint_key_version, :tin_fingerprint)
+          .to_set
+      end
+
+      rows = source_rows.each_with_object([]) do |row, pending|
+        key = [ row.tin_type, row.tin_fingerprint_key_version, row.tin_fingerprint ]
+        next if existing_keys.include?(key)
+
+        existing_keys << key
+        pending << {
+          company_id: target_employee.company_id,
+          employee_id: target_employee.id,
+          tin_type: row.tin_type,
+          tin_fingerprint: row.tin_fingerprint,
+          tin_fingerprint_key_version: row.tin_fingerprint_key_version,
+          tin_encrypted: row.tin_encrypted,
+          recorded_at: row.recorded_at
+        }
+      end
+      return 0 if rows.empty?
+
+      with_access("replace") { insert_all!(rows, returning: false) }
+      rows.length
+    end
+  end
+
+  # Verifies a promoted historical W-4 signature whose SSN was replaced after
+  # signing against the employee's copied W-4 tax ID history.
+  def self.w4_ssn_matches_history?(employee:, ssn_last4:, fingerprint:, version:)
+    return false if employee.blank? || ssn_last4.blank? || fingerprint.blank?
+
+    Rails.logger.silence do
+      with_access("agency_copy") do
+        where(
+          company_id: employee.company_id,
+          employee_id: employee.id,
+          tin_type: "ssn",
+          tin_fingerprint: fingerprint,
+          tin_fingerprint_key_version: version,
+          w9_tin_key: nil
+        ).order(recorded_at: :desc).pluck(:tin_encrypted).any? do |value|
+          W4SsnFingerprint.digits(value)&.last(4) == ssn_last4 &&
+            W4SsnFingerprint.matches?(value, fingerprint: fingerprint, version: version)
+        end
+      end
+    end
+  end
+
   def self.with_access(purpose)
     transaction(requires_new: true) do
       connection = self.connection
