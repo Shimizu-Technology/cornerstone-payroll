@@ -394,16 +394,20 @@ module Api
 
           period_label = "#{item.pay_period.start_date.strftime('%m/%d/%Y')} - #{item.pay_period.end_date.strftime('%m/%d/%Y')}"
           reader = PDF::Reader.new(StringIO.new(pdf_data))
-          lines = reader.pages.flat_map { |page| page.text.to_s.lines }.map(&:strip).reject(&:empty?)
+          lines = reader.pages.flat_map { |page| page.text.to_s.lines }.map(&:rstrip).reject(&:empty?)
+          header_start = lines.index { |line| line.strip == "EARNINGS STATEMENT" }
           header_end = lines.index("EARNINGS") || lines.length
-          header_lines = lines[0...header_end]
-          period_index = header_lines.rindex { |line| line.match?(/\APay Period:\s+#{Regexp.escape(period_label)}\z/) }
-          return nil unless period_index
+          header_lines = lines[(header_start ? header_start + 1 : 0)...header_end]
 
-          date_line = header_lines[(period_index + 1)..].find { |line| line.match?(/\APay Date:\s+\d{2}\/\d{2}\/\d{4}\z/) }
-          return nil unless date_line
+          # Column-0 labels start at the left margin; wrapped values in column 1
+          # (e.g. multiline department or check number) are indented and ignored.
+          dates = header_lines.each_index.filter_map do |idx|
+            next unless header_lines[idx].match?(/\APay Period:\s+#{Regexp.escape(period_label)}\z/)
 
-          Date.strptime(date_line[/\d{2}\/\d{2}\/\d{4}/], "%m/%d/%Y")
+            date_line = header_lines[(idx + 1)..].find { |line| line.match?(/\APay Date:\s+\d{2}\/\d{2}\/\d{4}\z/) }
+            Date.strptime(date_line[/\d{2}\/\d{2}\/\d{4}/], "%m/%d/%Y") if date_line
+          end.uniq
+          dates.first if dates.one?
         rescue PDF::Reader::MalformedPDFError, PDF::Reader::UnsupportedFeatureError, PDF::Reader::InvalidPageError,
                PDF::Reader::Error, ArgumentError, Date::Error
           nil

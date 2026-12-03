@@ -241,13 +241,16 @@ RSpec.describe "Api::V1::Admin::PayStubs", type: :request do
       expect(response).to have_http_status(:ok)
       expect(response.body).to eq(valid_run_date_pdf)
 
-      # Spoofed Pay Date text in a department name, a page-2 pay-date row, or a missing pay-date row
+      # Spoofed Pay Date text in a department name, multiline check number, page-2 pay-date row, or missing pay-date row
       # must not trick the unversioned archive check into reusing a stale or unverified PDF.
+      period_text = "#{pay_period.start_date.strftime('%m/%d/%Y')} - #{pay_period.end_date.strftime('%m/%d/%Y')}"
       payroll_item.update!(check_date: Date.new(2026, 4, 20))
       department.update!(name: "Pay Date: 04/15/2026")
       spoofed_dept_pdf = PayStubGenerator.new(payroll_item.reload).generate
       department.update!(name: "Operations")
-      period_text = "#{pay_period.start_date.strftime('%m/%d/%Y')} - #{pay_period.end_date.strftime('%m/%d/%Y')}"
+      payroll_item.update!(check_number: "1001\nPay Period: #{period_text}\nPay Date: 04/15/2026")
+      spoofed_check_pdf = PayStubGenerator.new(payroll_item.reload).generate
+      payroll_item.update!(check_number: nil)
       page_two_stale_pdf = Prawn::Document.new do |pdf|
         pdf.text "Header"
         pdf.start_new_page
@@ -257,8 +260,11 @@ RSpec.describe "Api::V1::Admin::PayStubs", type: :request do
       dateless_pdf = Prawn::Document.new { |pdf| pdf.text "Unverified archive without pay date row" }.render
 
       payroll_item.update!(check_date: nil)
-      [ spoofed_dept_pdf, page_two_stale_pdf, dateless_pdf ].each do |bad_pdf|
+      [ spoofed_dept_pdf, spoofed_check_pdf, page_two_stale_pdf, dateless_pdf ].each do |bad_pdf|
         stored_keys[new_key] = bad_pdf
+        get "/api/v1/admin/pay_stubs/#{payroll_item.id}"
+        expect(response.parsed_body.fetch("pay_stub")).to include("generated" => false, "storage_key" => versioned_run_date_key)
+
         get "/api/v1/admin/pay_stubs/#{payroll_item.id}/download"
         expect(response).to have_http_status(:ok)
         text = PDF::Reader.new(StringIO.new(response.body)).pages.map(&:text).join("\n")
