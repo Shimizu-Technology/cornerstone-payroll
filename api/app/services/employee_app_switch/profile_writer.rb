@@ -63,9 +63,7 @@ module EmployeeAppSwitch
     end
 
     def create_baseline!
-      attributes = ClientOperatingProfiles::LegacyProfileBuilder.attributes_for(@company, schedule_on: @today)
-      attributes[:effective_on] = [ attributes.fetch(:effective_on), @today - 1 ].min
-      ClientOperatingProfile.create!(attributes)
+      ClientOperatingProfiles::LegacyProfileBuilder.create_before!(@company, @today)
     end
 
     def write_today!(current, profiles, later)
@@ -77,7 +75,7 @@ module EmployeeAppSwitch
           "Turn this on after that date."
       end
 
-      before = OperatingProfileCatalog.values_for(current)
+      before = OperatingProfileCatalog.values_for(current, on: @today)
       ends_on = current.ends_on
       if current.effective_on == @today
         current.update!(effective_on: @today - 1, ends_on: @today - 1)
@@ -115,12 +113,12 @@ module EmployeeAppSwitch
     end
 
     def changes?(profile)
-      merged_values(profile) != OperatingProfileCatalog.values_for(profile)
+      merged_values(profile) != OperatingProfileCatalog.values_for(profile, on: @today)
     end
 
     def merged_values(profile)
       locked_defaults = CompanyFeatures::LOCKED_OFF.index_with { |key| OperatingProfileCatalog.locked_default_for(key) }
-      OperatingProfileCatalog.values_for(profile).merge(@values).merge(locked_defaults)
+      OperatingProfileCatalog.values_for(profile, on: @today).merge(@values).merge(locked_defaults)
     end
 
     def validated(profile)

@@ -85,13 +85,24 @@ module PayrollIntake
       frequency = WorkweekEvidence.pay_frequency_for(pay_period: pay_period, company: company, start_date: start_date)
       return unless frequency.in?(%w[semimonthly monthly])
 
+      configured_workbook_defaults(company, "source_reports")
+    end
+
+    def self.legacy_workbook_defaults(company:, start_date:)
+      period_totals_workbook_defaults(company: company, source_type: "cornerstone_workbook", start_date: start_date) ||
+        configured_workbook_defaults(company, "weekly_split")
+    end
+
+    def self.configured_workbook_defaults(company, default_mode)
+      source_type = "cornerstone_workbook"
       per_source = company.payroll_intake_settings.to_h[source_type].to_h
-      overtime = per_source["overtime_mode"].presence || "source_reports"
+      overtime = per_source["overtime_mode"].presence || default_mode
       {
         overtime_mode: overtime,
         workweek_alignment: per_source["workweek_alignment"].presence || default_workweek_alignment(overtime)
       }
     end
+    private_class_method :configured_workbook_defaults
 
     def self.default_workweek_alignment(overtime_mode)
       overtime_mode == "source_reports" ? "warn_if_offset" : OperatingProfileCatalog.default_for("workweek.alignment")
@@ -109,6 +120,9 @@ module PayrollIntake
     def resolve
       descriptor = PayrollIntake::Registry.find(@source_type)
       features = resolved_features
+      # Before the first edit, the workbook used its period schedule and
+      # company-level overrides. Preserve that resolution for the baseline.
+      features = nil if @source_type == "cornerstone_workbook" && features&.profile&.inherits_legacy_workbook_defaults?
 
       if use_operating_profile?(features)
         configured_required = features.option("intake.required_sources")

@@ -644,9 +644,14 @@ class OperatingProfileCatalog
       deep_dup_value(entry.default)
     end
 
-    def values_for(profile)
+    def values_for(profile, on: nil)
+      options = if on && profile.inherits_legacy_workbook_defaults?
+        profile.resolved_options(on: on)
+      else
+        profile.options
+      end
       ENTRIES.to_h do |entry|
-        [ entry.id, entry.column? ? profile.public_send(entry.id) : profile.option_value(entry.id) ]
+        [ entry.id, entry.column? ? profile.public_send(entry.id) : option_value(options, entry.id) ]
       end
     end
 

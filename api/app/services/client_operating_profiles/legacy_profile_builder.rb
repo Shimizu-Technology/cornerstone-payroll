@@ -18,6 +18,17 @@ module ClientOperatingProfiles
       )
     end
 
+    def self.create_before!(company, date)
+      attributes = attributes_for(company, schedule_on: date)
+      attributes[:effective_on] = [ attributes.fetch(:effective_on), date - 1 ].min
+      if attributes[:intake_adapter] == "cornerstone_workbook"
+        # One legacy profile can cover periods from multiple pay schedules.
+        # Let each period keep resolving its own workbook defaults.
+        attributes[:options] = attributes.fetch(:options).except("overtime", "workweek")
+      end
+      ClientOperatingProfile.create!(attributes)
+    end
+
     def initialize(company, effective_on: nil, active_aire_company_ids: nil, schedule_on: nil)
       @company = company
       @requested_effective_on = effective_on&.to_date
@@ -130,9 +141,9 @@ module ClientOperatingProfiles
       end
 
       options["tips"]["default"] = intake_adapter == "spike_email" ? "already_paid_out" : "paid_in_check"
-      workbook_defaults = PayrollIntake::EffectiveSettings.period_totals_workbook_defaults(
-        company: company, source_type: intake_adapter, start_date: schedule_on
-      )
+      if intake_adapter == "cornerstone_workbook"
+        workbook_defaults = PayrollIntake::EffectiveSettings.legacy_workbook_defaults(company: company, start_date: schedule_on)
+      end
       options["overtime"]["mode"] = if workbook_defaults
         workbook_defaults.fetch(:overtime_mode)
       elsif hours_source == "connected_app" || intake_adapter == "mosa_revel"

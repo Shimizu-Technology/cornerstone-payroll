@@ -80,7 +80,7 @@ module Api
 
           {
             as_of: as_of.iso8601,
-            effective: serialize_profile(features.profile),
+            effective: serialize_profile(features.profile, on: as_of),
             history: profiles.map { |profile| serialize_profile(profile) },
             lock_version: profiles.first&.lock_version || 0,
             available_effective_dates: available_dates.map(&:iso8601),
@@ -170,8 +170,8 @@ module Api
 
         # A practice copy never opens the employee app; a demo company reports
         # its real switches, like a live client (CompanyFeatures).
-        def serialize_profile(profile)
-          payload = profile.serialize_payload
+        def serialize_profile(profile, on: profile.effective_on)
+          payload = profile.serialize_payload(on: on)
           return payload unless @target_company.practice_copy?
 
           payload.merge(

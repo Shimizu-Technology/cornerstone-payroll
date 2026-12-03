@@ -106,15 +106,13 @@ module ClientOperatingProfiles
     end
 
     def create_baseline!
-      attributes = LegacyProfileBuilder.attributes_for(@company, schedule_on: @effective_on)
       # A company may have opened its first run on the day the change begins.
       # Give its legacy baseline a non-overlapping interval in that case.
-      attributes[:effective_on] = [ attributes.fetch(:effective_on), @effective_on - 1 ].min
-      ClientOperatingProfile.create!(attributes)
+      LegacyProfileBuilder.create_before!(@company, @effective_on)
     end
 
     def save_profile!(previous, amend:)
-      before = OperatingProfileCatalog.values_for(previous)
+      before = OperatingProfileCatalog.values_for(previous, on: @effective_on)
       after = before.merge(@changes)
       apply_workbook_overtime_defaults(previous, after)
       # A switch the Employee app switch turned on (M4-9d) may stay on through
@@ -157,9 +155,11 @@ module ClientOperatingProfiles
       workbook_options = previous.intake_adapter == adapter ? previous.options : {}
       return if workbook_options.dig("overtime", "mode").present?
 
-      defaults = PayrollIntake::EffectiveSettings.period_totals_workbook_defaults(
-        company: @company, source_type: adapter, start_date: @effective_on
-      )
+      defaults = if previous.inherits_legacy_workbook_defaults?
+        PayrollIntake::EffectiveSettings.legacy_workbook_defaults(company: @company, start_date: @effective_on)
+      else
+        PayrollIntake::EffectiveSettings.period_totals_workbook_defaults(company: @company, source_type: adapter, start_date: @effective_on)
+      end
       return unless defaults
 
       overtime = @changes.fetch("overtime.mode", defaults.fetch(:overtime_mode))

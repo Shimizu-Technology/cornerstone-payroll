@@ -29,6 +29,7 @@ module PayrollIntake
         )
       end
 
+      options = features.profile.resolved_options(on: @as_of)
       {
         "company_id" => @company.id,
         "as_of" => @as_of.iso8601,
@@ -36,8 +37,8 @@ module PayrollIntake
         "intake_adapter" => features.intake_adapter,
         "settings" => {
           "tips_default" => features.tips_default,
-          "overtime_mode" => features.overtime_mode,
-          "workweek_alignment" => features.workweek_alignment
+          "overtime_mode" => options.dig("overtime", "mode"),
+          "workweek_alignment" => options.dig("workweek", "alignment")
         },
         "adapters" => adapters
       }

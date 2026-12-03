@@ -43,11 +43,23 @@ class ClientOperatingProfile < ApplicationRecord
     OperatingProfileCatalog.option_value(options, key)
   end
 
-  def resolved_options
-    OperatingProfileCatalog.resolve_options(options)
+  def resolved_options(on: effective_on)
+    resolved = OperatingProfileCatalog.resolve_options(options)
+    return resolved unless inherits_legacy_workbook_defaults?
+
+    defaults = PayrollIntake::EffectiveSettings.legacy_workbook_defaults(company: company, start_date: on)
+    resolved["overtime"]["mode"] = defaults.fetch(:overtime_mode)
+    resolved["workweek"]["alignment"] = defaults.fetch(:workweek_alignment)
+    resolved
   end
 
-  def serialize_payload
+  def inherits_legacy_workbook_defaults?
+    version == 1 && changed_by_id.nil? && reason == ClientOperatingProfiles::LegacyProfileBuilder::BACKFILL_REASON &&
+      intake_adapter == "cornerstone_workbook" && options.dig("overtime", "mode").blank? &&
+      options.dig("workweek", "alignment").blank?
+  end
+
+  def serialize_payload(on: effective_on)
     {
       id: id,
       company_id: company_id,
@@ -60,7 +72,7 @@ class ClientOperatingProfile < ApplicationRecord
       intake_adapter: intake_adapter,
       client_portal_enabled: client_portal_enabled,
       employee_portal_enabled: employee_portal_enabled,
-      options: resolved_options,
+      options: resolved_options(on: on),
       changed_by_id: changed_by_id,
       reason: reason,
       confirmed_at: confirmed_at&.utc&.iso8601,
