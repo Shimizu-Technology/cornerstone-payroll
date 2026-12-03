@@ -90,7 +90,9 @@ class CheckReconciliationEventService
   end
 
   def validate_reason!
-    raise Error, "Reason must be at least 10 characters" if attributes[:reason].to_s.strip.length < 10
+    reason = attributes[:reason].to_s
+    # blank? also treats Unicode spaces as blank, matching the insert trigger.
+    raise Error, "Reason must be at least 10 characters" if reason.blank? || reason.strip.length < 10
   end
 
   def validate_not_before_issue!(source)
