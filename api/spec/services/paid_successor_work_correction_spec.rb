@@ -39,7 +39,7 @@ RSpec.describe "Exact work correction after accepted financial succession" do
   def issue_successor(item)
     item.mark_package_prepared!(user: actor)
     allow(CheckPackagePreparation).to receive(:current_for?).with(item).and_return(true)
-    item.mark_delivered!(user: actor, delivered_on: PayrollBusinessClock.today, delivery_method: "hand_delivery",
+    item.mark_delivered!(user: actor, delivered_on: database_guam_today, delivery_method: "hand_delivery",
       attestation: true, evidence_reference: "Synthetic paid successor")
     item.reload
   end
@@ -158,7 +158,7 @@ RSpec.describe "Exact work correction after accepted financial succession" do
     preview = service.preview
     current.check_reconciliation_events.create!(company: company, pay_period: period, recorded_by: actor,
       event_type: "cleared", check_number: current.check_number, amount: current.net_pay,
-      effective_on: PayrollBusinessClock.today, evidence_type: "bank_statement",
+      effective_on: database_guam_today, evidence_type: "bank_statement",
       evidence_reference: "Synthetic clearing evidence", idempotency_key: SecureRandom.uuid)
     expect { confirm(preview) }.to raise_error(ArgumentError, /history changed/)
     expect(TimeTrackingCorrectionDisposition.count).to eq(0)
@@ -379,12 +379,12 @@ RSpec.describe "Exact work correction after accepted financial succession" do
     disposition = confirm
     current.check_reconciliation_events.create!(company: company, pay_period: period, recorded_by: actor,
       event_type: "cleared", check_number: current.check_number, amount: current.net_pay,
-      effective_on: PayrollBusinessClock.today, evidence_type: "bank_statement",
+      effective_on: database_guam_today, evidence_type: "bank_statement",
       evidence_reference: "Synthetic clearing evidence", idempotency_key: SecureRandom.uuid)
     expect(disposition.reload.verified!).to eq(disposition)
     current.check_reconciliation_events.create!(company: company, pay_period: period, recorded_by: actor,
       event_type: "clearing_reversed", check_number: current.check_number, amount: current.net_pay,
-      effective_on: PayrollBusinessClock.today, evidence_type: "accountant_review",
+      effective_on: database_guam_today, evidence_type: "accountant_review",
       reason: "Synthetic bank correction", idempotency_key: SecureRandom.uuid)
     expect(disposition.reload.verified!).to eq(disposition)
     expect(current.reload.net_pay).to eq(92.35)

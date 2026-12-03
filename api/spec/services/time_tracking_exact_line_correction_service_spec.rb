@@ -104,7 +104,7 @@ RSpec.describe TimeTracking::ExactLineCorrectionService do
     preview = service.preview
     original_item.check_reconciliation_events.create!(company: company, pay_period: original_period, recorded_by: actor,
       event_type: "cleared", check_number: original_item.check_number, amount: original_item.net_pay,
-      effective_on: PayrollBusinessClock.today, evidence_type: "bank_statement",
+      effective_on: database_guam_today, evidence_type: "bank_statement",
       evidence_reference: "Synthetic clearing evidence", idempotency_key: SecureRandom.uuid)
     expect { confirm(preview) }.to raise_error(ArgumentError, /history changed/)
     expect(TimeTrackingCorrectionDisposition.count).to eq(0)
@@ -518,7 +518,7 @@ RSpec.describe TimeTracking::ExactLineCorrectionService do
     old_checks = original_item.check_events.order(:id).map(&:attributes)
     original_event_count = CheckReconciliationEvent.count
     attrs = { source_type: "payroll_item", source_id: original_item.id, event_type: "replacement_required",
-      effective_on: PayrollBusinessClock.today.iso8601, reason: "Synthetic requested replacement",
+      effective_on: database_guam_today.iso8601, reason: "Synthetic requested replacement",
       idempotency_key: SecureRandom.uuid }
     expect { CheckReconciliationEventService.new(company: company, actor: actor, attributes: attrs).call }
       .to raise_error(CheckReconciliationEventService::Error, /accounting correction/)
