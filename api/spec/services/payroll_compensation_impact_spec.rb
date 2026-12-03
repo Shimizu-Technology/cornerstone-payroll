@@ -40,6 +40,45 @@ RSpec.describe PayrollCompensationImpact do
   end
 
   [
+    [ "annual to per-period salary", { employment_type: "salary", salary_type: "annual", pay_rate: 52_000 },
+      "annual salary", { salary_type: "per_period", pay_rate: 2_000 }, "per pay period" ],
+    [ "annual to variable salary", { employment_type: "salary", salary_type: "annual", pay_rate: 52_000 },
+      "annual salary", { salary_type: "variable", pay_rate: 0 }, nil ],
+    [ "hourly to flat-fee contractor", { employment_type: "contractor", contractor_pay_type: "hourly", pay_rate: 25 },
+      "per hour", { contractor_pay_type: "flat_fee", pay_rate: 1_500 }, "per pay period" ],
+    [ "annual salary to hourly", { employment_type: "salary", salary_type: "annual", pay_rate: 52_000 },
+      "annual salary", { employment_type: "hourly", pay_rate: 18 }, "per hour" ]
+  ].each do |name, before, saved_unit, after, updated_unit|
+    it "preserves the uncalculated draft's saved rate and unit after changing from #{name}", :aggregate_failures do
+      employee = create(:employee, company: company, **before)
+      item = create(:payroll_item, company: company, employee: employee, pay_period: covered_period,
+        employment_type: employee.employment_type, pay_rate: employee.pay_rate)
+      expect(item.calculation_context_snapshot).to be_blank
+      expect(item.timekeeping_context_snapshot).to be_blank
+
+      EmployeeCompensationChangeService.new(employee: employee, actor: actor, source: "staff",
+        effective_on: covered_period.start_date, pay_rate: after.fetch(:pay_rate),
+        basis: after.except(:pay_rate)).call!
+
+      explanation = described_class.explanation(item.reload)
+      expect(explanation).to include(applied_rate: before.fetch(:pay_rate), rate_unit: saved_unit,
+        basis: "saved", recalculation_required: true)
+      option = EmployeeCompensationChangeService.effective_date_options(employee.reload).fetch(:open_payrolls).sole
+      expect(option).to include(saved_rate: before.fetch(:pay_rate), saved_rate_unit: saved_unit, recalculation_required: true)
+      if updated_unit
+        expect(explanation).to include(updated_rate: after.fetch(:pay_rate), updated_rate_unit: updated_unit)
+        expect(option).to include(rate: after.fetch(:pay_rate), rate_unit: updated_unit)
+      else
+        expect(explanation).to include(updated_variable_salary: true)
+        expect(explanation.keys).not_to include(:updated_rate, :updated_rate_unit)
+        expect(option).to include(variable_salary: true)
+        expect(option.keys).not_to include(:rate, :rate_unit)
+      end
+      expect(item).to have_attributes(pay_rate: before.fetch(:pay_rate), gross_pay: 0, net_pay: 0)
+    end
+  end
+
+  [
     { from: :hourly, to: :salary, from_unit: "per hour", to_unit: "annual salary" },
     { from: :salary, to: :hourly, from_unit: "annual salary", to_unit: "per hour" }
   ].each do |transition|

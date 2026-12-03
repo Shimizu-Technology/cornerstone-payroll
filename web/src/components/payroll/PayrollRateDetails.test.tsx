@@ -40,7 +40,7 @@ it('explains a switch to variable salary without treating it as a zero-dollar ra
     recalculation_required: true, updated_variable_salary: true,
   }} />);
   expect(screen.getByText('Saved payroll rate: $52,000.00 annual salary')).toBeTruthy();
-  expect(screen.getByText('Pay changed. Recalculate this payroll. Salary is set each pay period.')).toBeTruthy();
+  expect(screen.getByText("Pay changed to a variable salary. Enter this period's salary, then recalculate.")).toBeTruthy();
   expect(screen.queryByText(/\$0\.00/)).toBeNull();
 });
 

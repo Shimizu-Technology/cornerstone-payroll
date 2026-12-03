@@ -3,6 +3,7 @@
 class PayrollCompensationImpact
   OPEN_STATUSES = %w[draft calculated].freeze
   RECALCULATION_KEY = "compensation_recalculation_required".freeze
+  SAVED_RATE_BASIS_KEY = "saved_rate_basis".freeze
   RECALCULATION_REASON = "Pay changed for this period. Recalculate to use the updated pay setup.".freeze
 
   def self.open_periods(employee, include_parallel: employee.company.practice_copy?)
@@ -49,7 +50,7 @@ class PayrollCompensationImpact
     reviewable = employee && period.status.in?(%w[draft calculated approved])
     compensation = employee.payroll_compensation_on(end_date) if reviewable
     stale = recalculation_required?(item) && applies_to?(item)
-    saved_basis = item.calculation_context_snapshot.to_h["employee"].to_h
+    saved_basis = saved_rate_basis(item)
     return if saved_basis.fetch("salary_type") { compensation&.salary_type unless stale } == "variable"
 
     applied_unit = saved_rate_unit(item, fallback: compensation)
@@ -78,13 +79,20 @@ class PayrollCompensationImpact
   end
 
   def self.saved_rate_unit(item, fallback: nil)
-    basis = item.calculation_context_snapshot.to_h["employee"].to_h
+    basis = saved_rate_basis(item)
     employment_type = basis["employment_type"] || item.employment_type
-    fallback = nil unless fallback&.employment_type == item.employment_type && employment_type == item.employment_type
+    fallback = nil if recalculation_required?(item) || fallback&.employment_type != item.employment_type || employment_type != item.employment_type
     rate_unit(employment_type,
       basis.fetch("contractor_pay_type") { fallback&.contractor_pay_type },
       basis.fetch("salary_type") { item.timekeeping_context_snapshot.to_h["salary_type"] || fallback&.salary_type })
   end
+
+  def self.saved_rate_basis(item)
+    snapshot = item.calculation_context_snapshot.to_h
+    draft_basis = snapshot[SAVED_RATE_BASIS_KEY] if recalculation_required?(item)
+    snapshot["employee"].presence || draft_basis.to_h
+  end
+  private_class_method :saved_rate_basis
 
   def self.compensation_rate_unit(compensation)
     rate_unit(compensation.employment_type, compensation.contractor_pay_type, compensation.salary_type)
@@ -148,11 +156,21 @@ class PayrollCompensationImpact
 
   def flag_changed!
     @items.each do |item|
-      next if self.class.recalculation_required?(item) || @before.fetch(item.id) == setup(item.pay_period.end_date)
+      before = @before.fetch(item.id)
+      next if self.class.recalculation_required?(item) || before == setup(item.pay_period.end_date)
 
       # The compensation writer holds the Company lock. Payroll calculations
       # and approval take it before locking the PayPeriod.
       snapshot = item.calculation_context_snapshot.to_h.merge(RECALCULATION_KEY => true)
+      compensation = before.first
+      if snapshot["employee"].blank? && compensation["employment_type"] == item.employment_type
+        # Drafts have no calculation basis yet. Preserve the basis for display only.
+        snapshot[SAVED_RATE_BASIS_KEY] = {
+          "employment_type" => item.employment_type,
+          "salary_type" => item.timekeeping_context_snapshot.to_h["salary_type"] || compensation["salary_type"],
+          "contractor_pay_type" => compensation["contractor_pay_type"]
+        }
+      end
       item.update_columns(calculation_context_snapshot: snapshot)
       item.pay_period.supersede_current_review_package!(reason: RECALCULATION_REASON)
     end
