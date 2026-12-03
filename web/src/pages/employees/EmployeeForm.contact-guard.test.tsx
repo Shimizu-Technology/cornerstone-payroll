@@ -152,7 +152,7 @@ describe('EmployeeForm contact stale-edit guard and warnings', () => {
 
     await waitFor(() => expect(mocks.update).toHaveBeenCalledTimes(1));
     const payload = mocks.update.mock.calls[0][1];
-    expect(payload).toMatchObject({
+    expect(Object.fromEntries(Object.entries(payload).filter(([, value]) => value !== undefined))).toEqual({
       address_line1: '200 Updated Way',
       row_revision: 'rev-1',
       baseline_values: { address_line1: '100 Original Way' },
@@ -161,6 +161,26 @@ describe('EmployeeForm contact stale-edit guard and warnings', () => {
     expect(payload.city).toBeUndefined();
     expect(payload.state).toBeUndefined();
     expect(payload.zip).toBeUndefined();
+    await screen.findByText('Saved employee');
+  });
+
+  it.each([false, true])('includes a changed job title with its baseline (client: %s)', async (client) => {
+    mocks.isClient = client;
+    renderEditForm();
+    await waitFor(() => expect(inputByName('address_line1').value).toBe('100 Original Way'));
+
+    fireEvent.change(inputByName('job_title'), { target: { value: 'Shift Lead' } });
+    fireEvent.change(inputByName('address_line1'), { target: { value: '200 Updated Way' } });
+    submitForm();
+
+    const update = client ? mocks.clientUpdate : mocks.update;
+    await waitFor(() => expect(update).toHaveBeenCalledTimes(1));
+    expect(Object.fromEntries(Object.entries(update.mock.calls[0][1]).filter(([, value]) => value !== undefined))).toEqual({
+      job_title: 'Shift Lead',
+      address_line1: '200 Updated Way',
+      row_revision: 'rev-1',
+      baseline_values: { address_line1: '100 Original Way', job_title: baseEmployee.job_title ?? '' },
+    });
     await screen.findByText('Saved employee');
   });
 
@@ -274,6 +294,39 @@ describe('EmployeeForm contact stale-edit guard and warnings', () => {
       baseline_values: { city: 'Hagatna' },
     });
     expect(secondPayload.address_line1).toBeUndefined();
+    await screen.findByText('Saved employee');
+  });
+
+  it.each(['Keep yours', 'Use theirs'])('preserves an address edit made during the pending save on %s', async (choice) => {
+    const serverEmployee = { ...baseEmployee, address_line1: '300 Coworker Way', contact_revision: 'rev-2' };
+    let rejectSave!: (error: ApiError) => void;
+    mocks.update.mockReturnValueOnce(new Promise((_, reject) => { rejectSave = reject; }));
+
+    renderEditForm();
+    await waitFor(() => expect(inputByName('address_line1').value).toBe('100 Original Way'));
+    fireEvent.change(inputByName('address_line1'), { target: { value: '200 My Way' } });
+    submitForm();
+    await waitFor(() => expect(mocks.update).toHaveBeenCalledTimes(1));
+    expect(mocks.update.mock.calls[0][1].city).toBeUndefined();
+
+    fireEvent.change(inputByName('city'), { target: { value: 'Dededo' } });
+    rejectSave(new ApiError('Someone else updated this employee while you were editing.', 409, undefined, {
+      code: 'contact_revision_conflict',
+      conflicting_fields: ['address_line1'],
+      data: serverEmployee,
+    }));
+
+    fireEvent.click(await screen.findByRole('button', { name: choice }));
+    expect(inputByName('city').value).toBe('Dededo');
+    if (choice === 'Use theirs') {
+      expect(inputByName('address_line1').value).toBe('300 Coworker Way');
+      submitForm();
+    }
+    await waitFor(() => expect(mocks.update).toHaveBeenCalledTimes(2));
+    const secondPayload = mocks.update.mock.calls[1][1];
+    expect(secondPayload.city).toBe('Dededo');
+    expect(secondPayload.baseline_values.city).toBe('Hagatna');
+    expect(secondPayload.address_line1).toBe(choice === 'Keep yours' ? '200 My Way' : undefined);
     await screen.findByText('Saved employee');
   });
 

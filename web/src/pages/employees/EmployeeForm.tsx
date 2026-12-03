@@ -51,6 +51,7 @@ import {
   effectiveDraft,
   extractConflictPayload,
   keepMineRow,
+  revisionOf,
   rowSaveRequest,
   theirsWinRow,
   type ContactField,
@@ -74,6 +75,18 @@ import type { ContactEmployee, Department, Employee, EmployeeContactWarning, Emp
 
 const isContactField = (field: string): field is ContactField =>
   (CONTACT_FIELDS as readonly string[]).includes(field);
+
+// Both the staff and client update endpoints accept baselines for these fields.
+const PROFILE_BASELINE_FIELDS = ['first_name', 'middle_name', 'name_suffix', 'last_name', 'job_title'] as const;
+
+function unsubmittedContactDrafts(drafts: RowFieldDrafts | undefined, conflict: RowConflictState): RowFieldDrafts {
+  const unsubmitted: RowFieldDrafts = {};
+  for (const field of CONTACT_FIELDS) {
+    const draft = drafts?.[field];
+    if (draft && conflict.userChanges[field] === undefined) unsubmitted[field] = draft;
+  }
+  return unsubmitted;
+}
 
 const initialFormData: EmployeeFormData = {
   first_name: '',
@@ -274,6 +287,7 @@ export function EmployeeForm() {
 
   const [form, setForm] = useState<EmployeeFormData>(initialFormData);
   const [loadedEmployee, setLoadedEmployee] = useState<Employee | null>(null);
+  const loadedProfileRef = useRef<{ form: EmployeeFormData; revision: string } | null>(null);
   const [contactRecord, setContactRecord] = useState<ContactEmployee | null>(null);
   const [contactDrafts, setContactDrafts] = useState<RowFieldDrafts | undefined>(undefined);
   const [contactConflict, setContactConflict] = useState<RowConflictState | null>(null);
@@ -408,7 +422,8 @@ export function EmployeeForm() {
       if (!isCurrentRequest()) return;
       const employee = response.data;
       setLoadedEmployee(employee);
-      setContactRecord(toContactRecord(employee));
+      const loadedContact = toContactRecord(employee);
+      setContactRecord(loadedContact);
       setContactDrafts(undefined);
       setContactConflict(null);
       setPayChangeTiming(emptyPayChangeEffectiveDate());
@@ -458,7 +473,9 @@ export function EmployeeForm() {
         zip: employee.zip || '',
         default_payroll_adjustments: employee.default_payroll_adjustments || [],
       };
-      setForm(normalizeEmployeeMonetaryFields(nextForm));
+      const loadedForm = normalizeEmployeeMonetaryFields(nextForm);
+      loadedProfileRef.current = { form: loadedForm, revision: revisionOf(loadedContact) };
+      setForm(loadedForm);
       setInitialSsn(loadedSsn);
       setStoredSsnLastFour(employee.ssn_last_four || null);
       setStoredEinLastFour(maskTaxIds ? (employee.contractor_ein_last_four || null) : null);
@@ -549,6 +566,7 @@ export function EmployeeForm() {
   useEffect(() => {
     payFrequencyTouchedRef.current = false;
     setLoadedEmployee(null);
+    loadedProfileRef.current = null;
     setContactRecord(null);
     setContactDrafts(undefined);
     setContactConflict(null);
@@ -1214,7 +1232,10 @@ export function EmployeeForm() {
   const handleKeepContactMine = (): void => {
     if (!contactConflict || !contactRecord) return;
     const server = { ...contactRecord, ...contactConflict.serverEmployee };
-    const nextDrafts = keepMineRow(contactDrafts, contactConflict);
+    const nextDrafts = {
+      ...unsubmittedContactDrafts(contactDrafts, contactConflict),
+      ...keepMineRow(contactDrafts, contactConflict),
+    };
     syncServerContactState(server, nextDrafts);
     void saveEmployee({ contactDraftsOverride: nextDrafts, contactRecordOverride: server });
   };
@@ -1222,7 +1243,10 @@ export function EmployeeForm() {
   const handleUseTheirContact = (): void => {
     if (!contactConflict || !contactRecord) return;
     const server = { ...contactRecord, ...contactConflict.serverEmployee };
-    const nextDrafts = theirsWinRow(contactDrafts, contactConflict);
+    const nextDrafts = {
+      ...unsubmittedContactDrafts(contactDrafts, contactConflict),
+      ...theirsWinRow(contactDrafts, contactConflict),
+    };
     syncServerContactState(server, nextDrafts);
     setErrors((prev) => {
       const next = { ...prev };
@@ -1257,9 +1281,22 @@ export function EmployeeForm() {
     const contactRequest = isEditing && activeContactRecord
       ? rowSaveRequest(activeContactDrafts, activeContactRecord)
       : null;
-    const changedContactKeys = contactRequest
-      ? (Object.keys(contactRequest.changes) as ContactField[])
-      : [];
+    const contactChanges = { ...contactRequest?.changes };
+    const baselineValues = { ...contactRequest?.baselineValues };
+    // Partial completion of an approved incomplete profile still submits
+    // explicit blanks for missing address fields. Guard them like any write.
+    if (activeContactRecord && contactRequest) {
+      for (const field of CONTACT_FIELDS) {
+        if (intakeAllowsBlank(loadedEmployee, field, false)
+          && !activeContactRecord[field]?.trim() && contactChanges[field] === undefined) {
+          contactChanges[field] = '';
+          baselineValues[field] = '';
+        }
+      }
+    }
+    const hasContactChanges = Object.keys(contactChanges).length > 0;
+    const payEdited = payBasisChanged || scalarPayChanged || wageRateEdits.length > 0;
+    const saveWageRates = !hasContactChanges || payEdited;
     setPendingAddressRequestId(null);
     setContactConflict(null);
     setIsSaving(true);
@@ -1275,8 +1312,9 @@ export function EmployeeForm() {
         w4_step4a_other_income: roundCurrencyValue(parseFloat(w4CurrencyDrafts.w4_step4a_other_income) || 0),
         w4_step4b_deductions: roundCurrencyValue(parseFloat(w4CurrencyDrafts.w4_step4b_deductions) || 0),
       };
+      const profileForm = normalizeEmployeeMonetaryFields({ ...form, ...normalizedW4Values });
       const profilePayload = {
-        ...normalizeEmployeeMonetaryFields({ ...form, ...normalizedW4Values }),
+        ...profileForm,
         ...(form.employment_type === 'contractor'
           ? {
               retirement_rate: 0,
@@ -1390,7 +1428,7 @@ export function EmployeeForm() {
       let fallbackRates: Awaited<ReturnType<typeof employeeWageRatesApi.list>> | undefined;
       let fallbackRevision: string | undefined;
       if (isEditing && id) {
-        if (!isClient && !compensationHistory && supportsMultipleHourlyRates && !leavingPayRateBlank) {
+        if (!isClient && !compensationHistory && supportsMultipleHourlyRates && !leavingPayRateBlank && saveWageRates) {
           fallbackRates = await employeeWageRatesApi.list(Number(id), requestedCompanyId);
           if (!isCurrentSubmission()) return;
           fallbackRevision = fallbackRates.compensation_revision;
@@ -1404,17 +1442,9 @@ export function EmployeeForm() {
         const omittedContactFields = activeContactRecord
           ? Object.fromEntries(CONTACT_FIELDS.map((field) => [field, undefined]))
           : {};
-        const contactGuardPayload = contactRequest && changedContactKeys.length > 0
-          ? {
-              ...contactRequest.changes,
-              ...(contactRequest.rowRevision ? { row_revision: contactRequest.rowRevision } : {}),
-              baseline_values: contactRequest.baselineValues,
-            }
-          : {};
-        const updateData = {
+        const updateData: Partial<EmployeeFormData> = {
           ...employeePayload,
           ...omittedContactFields,
-          ...contactGuardPayload,
           ...(leavingPayRateBlank ? { pay_rate: undefined, wage_rates: undefined } : {}),
           ...(leavingWithholdingBlank ? {
             filing_status: undefined, allowances: undefined, additional_withholding: undefined,
@@ -1475,6 +1505,35 @@ export function EmployeeForm() {
           delete updateData.ssn;
           delete updateData.ssn_confirmation;
         }
+        if (contactRequest && hasContactChanges) {
+          const loadedProfile = loadedProfileRef.current;
+          let hasProfileEdits = false;
+          if (loadedProfile) {
+            const submitsElection = w4HasChanged || w4ElectionReceived || paperEntryActive;
+            for (const field of Object.keys(loadedProfile.form) as Array<keyof EmployeeFormData>) {
+              if (updateData[field] === undefined) continue;
+              const electionField = field.startsWith('w4_') || field === 'filing_status'
+                || field === 'allowances' || field === 'additional_withholding';
+              const changed = field === 'pay_rate' ? scalarPayChanged
+                : (profileForm[field] ?? '') !== (loadedProfile.form[field] ?? '');
+              if (!changed && !(electionField && submitsElection)
+                && !(payBasisChanged && Object.hasOwn(basisEdits, field))) {
+                delete updateData[field];
+              } else {
+                hasProfileEdits = true;
+              }
+            }
+            for (const field of PROFILE_BASELINE_FIELDS) {
+              if (updateData[field] !== undefined) baselineValues[field] = loadedProfile.form[field] ?? '';
+            }
+          }
+          if (!saveWageRates) delete updateData.wage_rates;
+          Object.assign(updateData, contactChanges, {
+            // Contact conflict resolution never rebases an outstanding profile edit.
+            row_revision: (hasProfileEdits && loadedProfile?.revision) || contactRequest.rowRevision || undefined,
+            baseline_values: baselineValues,
+          });
+        }
         if (isClient) {
           const response = await clientEmployeesApi.update(parseInt(id, 10), updateData);
           savedEmployeeId = response.data.id;
@@ -1525,7 +1584,7 @@ export function EmployeeForm() {
       // A new employee's hourly rates are added after the profile exists. An
       // edit with pay history saved them with the profile above, together with
       // their effective date; without it the per-rate endpoints still apply.
-      if (!isClient && (!isEditing || !compensationHistory) && !initialWageRatesSaved && supportsMultipleHourlyRates && !leavingPayRateBlank) {
+      if (!isClient && (!isEditing || !compensationHistory) && !initialWageRatesSaved && supportsMultipleHourlyRates && !leavingPayRateBlank && saveWageRates) {
         const existingRatesResponse = fallbackRates || await employeeWageRatesApi.list(savedEmployeeId, requestedCompanyId);
         if (!isCurrentSubmission()) return;
         const existingRates = existingRatesResponse.wage_rates;
@@ -1643,11 +1702,15 @@ export function EmployeeForm() {
       if (!isCurrentSubmission()) return;
       const conflict = extractConflictPayload(err);
       if (conflict && activeContactRecord && contactRequest) {
+        if (conflict.conflicting_fields.some((field) => !isContactField(field))) {
+          setGeneralError('Someone else updated this employee while you were editing. Reopen the form to review the latest profile details before saving.');
+          return;
+        }
         setContactConflict({
           message: conflict.error,
           conflictingFields: conflict.conflicting_fields,
           serverEmployee: conflict.data,
-          userChanges: contactRequest.changes,
+          userChanges: contactChanges,
         });
         requestAnimationFrame(() => {
           const target = contactConflictRef.current ?? document.getElementById('employee-address');

@@ -446,20 +446,16 @@ RSpec.describe "Employee Contact Details API (Staff and Client)", type: :request
       allow_any_instance_of(ApplicationController).to receive(:current_user).and_return(client_user)
       stale_revision = complete_employee.contact_revision
       original_street = complete_employee.address_line1
+      original_job_title = complete_employee.job_title
 
       complete_employee.update!(phone: "+16715550144", updated_at: complete_employee.updated_at + 5.seconds)
 
       patch "/api/v1/client/employees/#{complete_employee.id}",
             headers: { "X-Company-Id" => company.id.to_s },
             params: {
-              employee: {
-                first_name: complete_employee.first_name,
-                last_name: complete_employee.last_name,
-                job_title: "Shift Lead",
-                address_line1: "250 Form Road"
-              },
+              employee: { address_line1: "250 Form Road", job_title: "Shift Lead" },
               row_revision: stale_revision,
-              baseline_values: { address_line1: original_street }
+              baseline_values: { address_line1: original_street, job_title: original_job_title }
             }
 
       expect(response).to have_http_status(:ok), response.body
@@ -475,14 +471,9 @@ RSpec.describe "Employee Contact Details API (Staff and Client)", type: :request
       patch "/api/v1/client/employees/#{complete_employee.id}",
             headers: { "X-Company-Id" => company.id.to_s },
             params: {
-              employee: {
-                first_name: complete_employee.first_name,
-                last_name: complete_employee.last_name,
-                job_title: "Supervisor",
-                address_line1: "400 Stale Form Road"
-              },
+              employee: { address_line1: "400 Stale Form Road", job_title: "Supervisor" },
               row_revision: next_stale_revision,
-              baseline_values: { address_line1: "250 Form Road" }
+              baseline_values: { address_line1: "250 Form Road", job_title: "Shift Lead" }
             }
 
       expect(response).to have_http_status(:conflict), response.body

@@ -717,6 +717,25 @@ RSpec.describe "Api::V1::Admin::Employees", type: :request do
       expect(data.keys).not_to include("contractor_ein", "ssn", "ssn_encrypted", "bank_account_number_encrypted", "bank_routing_number_encrypted")
     end
 
+    it "rejects a stale unbaselined job title even when the address baseline matches" do
+      employee.update!(address_line1: "100 Original Way", city: "Hagatna", state: "GU", zip: "96910", job_title: "Clerk")
+      opened_revision = employee.contact_revision
+      employee.update_columns(job_title: "Supervisor", updated_at: employee.updated_at + 2.seconds)
+
+      patch "/api/v1/admin/employees/#{employee.id}", params: {
+        row_revision: opened_revision,
+        baseline_values: { address_line1: "100 Original Way" },
+        employee: { address_line1: "200 Form Way", job_title: "Clerk" }
+      }, as: :json
+
+      expect(response).to have_http_status(:conflict)
+      expect(response.parsed_body).to include(
+        "code" => "contact_revision_conflict",
+        "conflicting_fields" => contain_exactly("address_line1", "job_title")
+      )
+      expect(employee.reload).to have_attributes(address_line1: "100 Original Way", job_title: "Supervisor")
+    end
+
     it "returns 409 contact_revision_conflict when a full-form save sends a stale address baseline" do
       employee.update!(address_line1: "100 Original Way", city: "Hagatna", state: "GU", zip: "96910", job_title: "Clerk")
       opened_revision = employee.contact_revision
@@ -724,16 +743,8 @@ RSpec.describe "Api::V1::Admin::Employees", type: :request do
 
       patch "/api/v1/admin/employees/#{employee.id}", params: {
         row_revision: opened_revision,
-        baseline_values: { address_line1: "100 Original Way" },
-        employee: {
-          first_name: employee.first_name,
-          last_name: employee.last_name,
-          job_title: "Lead Clerk",
-          hire_date: employee.hire_date,
-          filing_status: employee.filing_status,
-          w4_effective_on: employee.hire_date,
-          address_line1: "200 Form Way"
-        }
+        baseline_values: { address_line1: "100 Original Way", job_title: "Clerk" },
+        employee: { address_line1: "200 Form Way", job_title: "Lead Clerk" }
       }, as: :json
 
       expect(response).to have_http_status(:conflict), response.body
@@ -755,16 +766,8 @@ RSpec.describe "Api::V1::Admin::Employees", type: :request do
 
       patch "/api/v1/admin/employees/#{employee.id}", params: {
         row_revision: opened_revision,
-        baseline_values: { address_line1: "100 Original Way" },
-        employee: {
-          first_name: employee.first_name,
-          last_name: employee.last_name,
-          job_title: "Lead Clerk",
-          hire_date: employee.hire_date,
-          filing_status: employee.filing_status,
-          w4_effective_on: employee.hire_date,
-          address_line1: "200 Form Way"
-        }
+        baseline_values: { address_line1: "100 Original Way", job_title: "Clerk" },
+        employee: { address_line1: "200 Form Way", job_title: "Lead Clerk" }
       }, as: :json
 
       expect(response).to have_http_status(:ok), response.body

@@ -36,8 +36,8 @@ RSpec.describe EmployeeContactRevisionGuard do
 
   it "merges a full-form save with contact baselines when an unrelated field changed" do
     error = stale_conflict(
-      { first_name: employee.first_name, job_title: "Lead", address_line1: "200 New Way" },
-      { address_line1: employee.address_line1 }
+      { job_title: "Lead", address_line1: "200 New Way" },
+      { address_line1: employee.address_line1, job_title: employee.job_title }
     ) do
       employee.update!(phone: "+16715550199", updated_at: employee.updated_at + 5.seconds)
     end
@@ -47,8 +47,8 @@ RSpec.describe EmployeeContactRevisionGuard do
 
   it "conflicts on a full-form save when a baselined address field diverged" do
     error = stale_conflict(
-      { first_name: employee.first_name, job_title: "Lead", address_line1: "200 Form Way" },
-      { address_line1: employee.address_line1 }
+      { job_title: "Lead", address_line1: "200 Form Way" },
+      { address_line1: employee.address_line1, job_title: employee.job_title }
     ) do
       employee.update!(address_line1: "300 Coworker Way", updated_at: employee.updated_at + 5.seconds)
     end
@@ -59,12 +59,12 @@ RSpec.describe EmployeeContactRevisionGuard do
 
   it "still conflicts when a submitted contact field is missing from baseline_values" do
     error = stale_conflict(
-      { first_name: employee.first_name, address_line1: "200 Form Way", city: "Tamuning" },
+      { address_line1: "200 Form Way", city: "Tamuning" },
       { address_line1: employee.address_line1 }
     ) do
       employee.update!(phone: "+16715550199", updated_at: employee.updated_at + 5.seconds)
     end
 
-    expect(error.conflicting_fields).to eq([ "city" ])
+    expect(error.conflicting_fields).to contain_exactly("address_line1", "city")
   end
 end
