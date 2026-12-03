@@ -87,10 +87,8 @@ RSpec.describe TenantLogoVariantGenerator do
 
     script = <<~RUBY
       require "tmpdir"
-      require "fileutils"
       Dir.mktmpdir do |dir|
-        FileUtils.mkdir_p(File.join(dir, "image_processing"))
-        File.write(File.join(dir, "image_processing", "vips.rb"), 'raise LoadError, "Could not open library libvips.so.42"')
+        File.write(File.join(dir, "vips.rb"), 'raise LoadError, "Could not open library libvips.so.42"')
         $LOAD_PATH.unshift(dir)
         require_relative "config/environment"
         raise "variant mismatch" unless Company::BRAND_LOGO_VARIANTS == TenantLogoVariantGenerator::VARIANT_NAMES
