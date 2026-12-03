@@ -994,7 +994,11 @@ Rails.application.routes.draw do
         end
         resource :payroll_liability_center, only: :show, controller: "payroll_liability_center" do
           get :estimates
+          get :due_date_context
           post :due_date, action: :update_due_date
+        end
+        resource :remittance_queue, only: :show, controller: "remittance_queue" do
+          get :availability
         end
 
         # General Transmittals (standalone, non-pay-period delivery packets)

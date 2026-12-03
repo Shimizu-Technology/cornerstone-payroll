@@ -70,6 +70,17 @@ RSpec.describe PayrollLiabilityCenterService do
     expect(result.dig(:totals, :overdue_count)).to eq(1)
   end
 
+  it "judges overdue on the snapshot date passed to estimate_obligations" do
+    drt = PayrollLiabilityPostingService::GUAM_DRT
+    today = PayrollBusinessClock.today
+    PayrollLiabilityObligationDueDate.create!(company:, pay_period: period, authority: drt, due_date: today - 1, updated_by: actor)
+
+    service = described_class.new(company:)
+    status_on = ->(as_of) { service.estimate_obligations([ [ period.id, drt ] ], as_of:)[:obligations].sole[:status] }
+    expect(status_on.call(today)).to eq("overdue")
+    expect(status_on.call(today - 1)).not_to eq("overdue")
+  end
+
   it "can return one pay period without loading company-wide payment history" do
     other_period = create(:pay_period, :committed, company:, start_date: Date.new(2026, 8, 16),
       end_date: Date.new(2026, 8, 31), pay_date: Date.new(2026, 9, 5))

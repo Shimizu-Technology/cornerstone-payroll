@@ -9,6 +9,7 @@ import { Card, CardContent } from '@/components/ui/card';
 import { useCompany } from '@/contexts/CompanyContext';
 import { useAuth } from '@/contexts/AuthContext';
 import { clientInboxApi, mergeInboxRows, type InboxCounts, type InboxRow } from '@/services/clientInbox';
+import { RemittanceQueueLink } from '@/components/payroll/RemittanceQueueLink';
 
 const labels = { message: 'Message', document: 'Client upload', employee_change: 'Change request', employee_verification: 'To verify', lifecycle_activation_blocked: 'Mode switch blocked', payroll_submission: 'Pay period files', payroll_review: 'Payroll review', file_request: 'File request' };
 const scrollPositions = new Map<string, number>();
@@ -153,7 +154,7 @@ export function ClientInbox(): ReactElement {
     navigate(`/companies/${row.company_id}/${row.kind === 'employee_change' ? 'client-change-requests' : 'client-documents'}?${target}`);
   };
   return <div ref={container}>
-    <Header contextLabel="Workspace" contextValue="All accessible clients" title="Client Inbox" description="Portal work across your accessible clients. Choose an item to enter that client." />
+    <Header contextLabel="Workspace" contextValue="All accessible clients" title="Client Inbox" description="Portal work across your accessible clients. Choose an item to enter that client." actions={<RemittanceQueueLink />} />
     <div className="space-y-5 p-4 sm:p-6 lg:p-8">
       <Card><CardContent className="flex flex-wrap gap-x-8 gap-y-4 pt-6"><p><strong className="tabular-nums">{counts?.unread_count ?? '—'}</strong> unread (live clients) <span className="block text-xs text-neutral-600">{counts ? `${counts.unread_messages} conversations · ${counts.unread_documents} files` : 'Loading counts'}</span></p><p><strong className="tabular-nums">{counts?.waiting_count ?? '—'}</strong> waiting on staff (live clients) <span className="block text-xs text-neutral-600">{counts ? `${counts.waiting_payroll ?? 0} pay periods · ${counts.waiting_file_requests ?? 0} requested files · ${counts.pending_changes} pending employee changes · ` : ''}{counts?.pending_verifications !== undefined ? `${counts.pending_verifications} to verify · ` : ''}Reading does not complete the work</span></p></CardContent></Card>
       <div className="grid gap-3 sm:grid-cols-3">

@@ -7,6 +7,7 @@ import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { PayrollLiabilityCenter as PayrollLiabilityCenterData } from '@/types';
 import { getRemittanceEstimates, type RemittanceEstimates } from '@/services/remittance-estimates';
+import { getDueDateEstimate } from '@/services/remittance-queue';
 import { PayrollLiabilityCenter } from './PayrollLiabilityCenter';
 
 // Read at run time: the staging image builds web/ on its own, where docs/ isn't present to import.
@@ -15,6 +16,7 @@ const fixture = JSON.parse(
 ) as { remittance_estimates: RemittanceEstimates };
 
 vi.mock('@/services/remittance-estimates', () => ({ getRemittanceEstimates: vi.fn() }));
+vi.mock('@/services/remittance-queue', () => ({ getDueDateEstimate: vi.fn(async () => null) }));
 
 const apiMocks = vi.hoisted(() => ({ updateDueDate: vi.fn() }));
 
@@ -172,6 +174,8 @@ describe('PayrollLiabilityCenter', () => {
 
     const input = screen.getByLabelText('Due date for United States Treasury 2026-08-31');
     fireEvent.change(input, { target: { value: '2026-09-20' } });
+    await waitFor(() => expect(screen.getAllByRole('button', { name: 'Save' }).some(button => !(button as HTMLButtonElement).disabled)).toBe(true));
+    expect(screen.queryByLabelText('Reason (optional)')).toBeNull();
     const saveButtons = screen.getAllByRole('button', { name: 'Save' });
     await user.click(saveButtons.find((button) => !(button as HTMLButtonElement).disabled)!);
 
@@ -181,5 +185,24 @@ describe('PayrollLiabilityCenter', () => {
       due_date: '2026-09-20',
     }));
     expect(onUpdated).toHaveBeenCalledWith(updated);
+  });
+
+  it('shows the optional reason for a later date and submits it with the reviewed date', async () => {
+    const user = userEvent.setup();
+    vi.mocked(getDueDateEstimate).mockResolvedValueOnce('2026-09-18');
+    apiMocks.updateDueDate.mockResolvedValue({ payroll_liability_center: center });
+    render(<PayrollLiabilityCenter center={center} selectedCompanyId={7} loading={false} error={null} onPrepare={vi.fn()} onUpdated={vi.fn()} />);
+
+    const input = screen.getByLabelText('Due date for United States Treasury 2026-08-31');
+    fireEvent.change(input, { target: { value: '2026-09-20' } });
+    await user.type(await screen.findByLabelText('Reason (optional)'), 'Synthetic review');
+    await user.click(screen.getAllByRole('button', { name: 'Save' }).find(button => !(button as HTMLButtonElement).disabled)!);
+    expect(apiMocks.updateDueDate).toHaveBeenCalledWith({
+      pay_period_id: 18,
+      authority: 'United States Treasury',
+      due_date: '2026-09-20',
+      reason: 'Synthetic review',
+      estimate_shown_on: '2026-09-18',
+    });
   });
 });

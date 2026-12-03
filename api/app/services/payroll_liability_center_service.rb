@@ -11,12 +11,25 @@ class PayrollLiabilityCenterService
 
   def estimate_page(page:)
     as_of = PayrollBusinessClock.today
+    groups = estimate_groups(recent_since: as_of << 6)
+      .order("pay_periods.pay_date DESC, pay_periods.id DESC, payroll_liability_entries.authority ASC")
+      .limit(ESTIMATE_PAGE_SIZE + 1).offset((page - 1) * ESTIMATE_PAGE_SIZE)
+      .pluck("pay_periods.id", "payroll_liability_entries.authority")
+    more = groups.size > ESTIMATE_PAGE_SIZE
+    { **estimate_obligations(groups.first(ESTIMATE_PAGE_SIZE), as_of:),
+      pagination: { page:, next_page: (page + 1 if more) } }
+  end
+
+  def estimate_groups(recent_since:, recent_through: nil, posted_through: nil)
     committed_periods = company.pay_periods.reportable_committed
-    groups = active_entries.joins(payroll_liability_posting: :pay_period)
+    entries = active_entries
+    entries = entries.where(payroll_liability_postings: { created_at: ..posted_through }) if posted_through
+    entries.joins(payroll_liability_posting: :pay_period)
       .where(payroll_liability_postings: { pay_period_id: committed_periods.select(:id) })
       .group("pay_periods.id", "payroll_liability_entries.authority")
-      .having(<<~SQL.squish, as_of << 6)
-        pay_periods.pay_date >= ? OR SUM(payroll_liability_entries.amount - COALESCE((
+      .having(<<~SQL.squish, recent_since, recent_through)
+        (pay_periods.pay_date >= ? AND pay_periods.pay_date <= COALESCE(?::date, pay_periods.pay_date))
+        OR SUM(payroll_liability_entries.amount - COALESCE((
           SELECT SUM(allocations.amount)
           FROM payroll_liability_check_allocations allocations
           JOIN non_employee_checks checks ON checks.id = allocations.non_employee_check_id
@@ -24,13 +37,10 @@ class PayrollLiabilityCenterService
             AND checks.paid_at IS NOT NULL AND NOT checks.voided
         ), 0)) > 0
       SQL
-      .order("pay_periods.pay_date DESC, pay_periods.id DESC, payroll_liability_entries.authority ASC")
-      .limit(ESTIMATE_PAGE_SIZE + 1).offset((page - 1) * ESTIMATE_PAGE_SIZE)
-      .pluck("pay_periods.id", "payroll_liability_entries.authority")
-    more = groups.size > ESTIMATE_PAGE_SIZE
-    pairs = groups.first(ESTIMATE_PAGE_SIZE)
-    { obligations: obligations_for_pairs(pairs), as_of:,
-      pagination: { page:, next_page: (page + 1 if more) } }
+  end
+
+  def estimate_obligations(pairs, as_of: PayrollBusinessClock.today)
+    { obligations: obligations_for_pairs(pairs, as_of:), as_of: }
   end
 
   def call
@@ -60,16 +70,16 @@ class PayrollLiabilityCenterService
 
   attr_reader :company, :pay_period_id, :include_payments
 
-  def obligations_for_pairs(pairs)
+  def obligations_for_pairs(pairs, as_of: PayrollBusinessClock.today)
     return [] if pairs.empty?
 
     entries = active_entries.where([ "payroll_liability_postings.pay_period_id", :authority ] => pairs)
-    rows = obligations_for(entries, company.payroll_liability_obligation_due_dates.where([ :pay_period_id, :authority ] => pairs))
+    rows = obligations_for(entries, company.payroll_liability_obligation_due_dates.where([ :pay_period_id, :authority ] => pairs), as_of:)
     by_pair = rows.index_by { |row| row.values_at(:pay_period_id, :authority) }
     pairs.filter_map { |pair| by_pair[pair] }
   end
 
-  def obligations_for(scope, due_date_scope)
+  def obligations_for(scope, due_date_scope, as_of: PayrollBusinessClock.today)
     entries = scope.includes(
       payroll_liability_check_allocations: :non_employee_check,
       payroll_liability_posting: :pay_period
@@ -80,7 +90,7 @@ class PayrollLiabilityCenterService
     entries.group_by do |entry|
       [ entry.payroll_liability_posting.pay_period_id, entry.authority ]
     end.filter_map do |(pay_period_id, authority), group|
-      obligation_json(pay_period_id, authority, group, due_dates[[ pay_period_id, authority ]])
+      obligation_json(pay_period_id, authority, group, due_dates[[ pay_period_id, authority ]], as_of:)
     end
   end
 
@@ -96,7 +106,7 @@ class PayrollLiabilityCenterService
       .where(id: PayrollLiabilityCheckAllocation.select(:non_employee_check_id))
   end
 
-  def obligation_json(pay_period_id, authority, entries, due_date_record)
+  def obligation_json(pay_period_id, authority, entries, due_date_record, as_of: PayrollBusinessClock.today)
     period = entries.first.payroll_liability_posting.pay_period
     calculated = money(entries.sum { |entry| entry.amount.to_d })
     allocations = entries.flat_map(&:payroll_liability_check_allocations)
@@ -125,7 +135,7 @@ class PayrollLiabilityCenterService
       paid_amount: paid.to_f,
       outstanding_amount: outstanding.to_f,
       unreserved_amount: unreserved.to_f,
-      status: status_for(outstanding:, unreserved:, paid:, prepared:, due_date:),
+      status: status_for(outstanding:, unreserved:, paid:, prepared:, due_date:, as_of:),
       entry_ids: entries.map(&:id),
       categories: entries.group_by(&:category).map do |category, category_entries|
         category_allocations = category_entries.flat_map { |entry| allocations_by_entry.fetch(entry.id, []) }
@@ -139,10 +149,10 @@ class PayrollLiabilityCenterService
     }
   end
 
-  def status_for(outstanding:, unreserved:, paid:, prepared:, due_date:)
+  def status_for(outstanding:, unreserved:, paid:, prepared:, due_date:, as_of: PayrollBusinessClock.today)
     return "credit" if outstanding.negative?
     return "paid" if outstanding.zero?
-    return "overdue" if due_date.present? && due_date < PayrollBusinessClock.today
+    return "overdue" if due_date.present? && due_date < as_of
     return "partially_paid" if paid.positive?
     return "prepared" if unreserved <= 0
     return "partially_prepared" if prepared.positive?
