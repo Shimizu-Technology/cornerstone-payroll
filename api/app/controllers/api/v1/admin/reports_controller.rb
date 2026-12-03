@@ -4273,7 +4273,7 @@ module Api
             emp[:insurance_payment], emp[:custom_deductions_total], emp[:total_deductions],
             emp[:net_pay], emp[:check_number], emp[:check_date],
             payroll_rate_basis(emp), money(emp[:withholding_tax].to_d + emp[:additional_withholding].to_d),
-            %i[hours_worked overtime_hours holiday_hours pto_hours].sum(0.to_d) { |key| emp[key].to_d },
+            emp[:combined_hours].present? ? emp[:combined_hours].to_d : %i[hours_worked overtime_hours holiday_hours pto_hours].sum(0.to_d) { |key| emp[key].to_d },
             PayrollRegisterReconciliation.non_taxable_additions(emp)
           ]
         end

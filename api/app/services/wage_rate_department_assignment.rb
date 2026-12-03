@@ -68,12 +68,15 @@ class WageRateDepartmentAssignment
     primary = rates.find(&:is_primary?)
     return @label_map[primary.label] if primary && @label_map.key?(primary.label)
 
-    candidates = rates.filter_map do |rate|
-      count = usages.fetch([ employee.id, rate.label ], 0)
-      [ count, @label_map.fetch(rate.label) ] if count.positive? && @label_map.key?(rate.label)
+    totals = Hash.new(0)
+    rates.map(&:label).uniq.each do |label|
+      next unless @label_map.key?(label)
+
+      count = usages.fetch([ employee.id, label ], 0)
+      totals[@label_map.fetch(label)] += count if count.positive?
     end
-    max_usage = candidates.map(&:first).max
-    winners = candidates.select { |count, _name| count == max_usage }.map(&:last).uniq
+    max_usage = totals.values.max
+    winners = totals.select { |_name, count| count == max_usage }.keys
     winners.first if winners.one?
   end
 end

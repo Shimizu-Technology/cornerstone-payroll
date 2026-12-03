@@ -1,10 +1,13 @@
 # frozen_string_literal: true
 
 require "rails_helper"
+require "csv"
+require "pdf/reader"
+require "roo"
 
 # The imported payroll register and the combined reports read an imported
 # paycheck's regular hours from ImportedPaycheckHours, so they always agree.
-RSpec.describe ImportedPaycheckHours do
+RSpec.describe ImportedPaycheckHours, type: :request do
   let(:company) { create(:company) }
 
   def imported_paycheck(key, hours_total:, hours_breakdown:)
@@ -65,5 +68,68 @@ RSpec.describe ImportedPaycheckHours do
     paycheck = imported_paycheck("over", hours_total: 4, hours_breakdown: [ { "label" => "Overtime", "amount" => "5" } ])
 
     expect(views(paycheck).except(:combined_hours).values).to all(eq(0))
+  end
+
+  it "subtracts a line matching multiple non-regular patterns only once when no regular line exists" do
+    paycheck = imported_paycheck("combined-label", hours_total: 40, hours_breakdown: [
+      { "label" => "Holiday Overtime", "amount" => "4" }
+    ])
+
+    figures = views(paycheck)
+
+    expect(figures.except(:combined_hours).values).to all(eq(36))
+    expect(figures.fetch(:combined_hours)).to eq([ 40, 40 ])
+  end
+
+  it "keeps imported register combined hours identical across JSON, preview payload, PDF, CSV and XLSX" do
+    admin = create(:user, company: company, role: "admin")
+    allow_any_instance_of(Api::V1::Admin::ReportsController).to receive(:current_user).and_return(admin)
+    allow_any_instance_of(Api::V1::Admin::ReportsController).to receive(:current_user_id).and_return(admin.id)
+    allow_any_instance_of(Api::V1::Admin::ReportsController).to receive(:current_company_id).and_return(company.id)
+
+    paycheck = imported_paycheck("export-parity", hours_total: 45, hours_breakdown: [
+      { "label" => "Regular", "amount" => "36" },
+      { "label" => "Overtime", "amount" => "5" },
+      { "label" => "Holiday", "amount" => "2" },
+      { "label" => "Sick", "amount" => "2" }
+    ])
+    pay_run_key = "imported:#{paycheck.historical_pay_period_id}"
+
+    # JSON (also powers the web register preview)
+    get "/api/v1/admin/reports/payroll_register", params: { pay_run_key: pay_run_key }
+    expect(response).to have_http_status(:ok)
+    json = response.parsed_body.fetch("report")
+    expect(json.dig("summary", "combined_hours").to_d).to eq(45)
+    expect(json.dig("summary", "total_hours").to_d).to eq(45)
+    expect(json.dig("summary", "worked_hours").to_d).to eq(36)
+    expect(json.fetch("employees").sole.fetch("combined_hours").to_d).to eq(45)
+
+    # PDF
+    get "/api/v1/admin/reports/payroll_register_pdf", params: { pay_run_key: pay_run_key }
+    expect(response).to have_http_status(:ok)
+    pdf_text = PDF::Reader.new(StringIO.new(response.body)).pages.map(&:text).join("\n")
+    expect(pdf_text).to match(/Combined Hours \(Regular \+ OT \+ Holiday \+ PTO\)\s+45\.00/)
+
+    # CSV
+    get "/api/v1/admin/reports/payroll_register_csv", params: { pay_run_key: pay_run_key }
+    expect(response).to have_http_status(:ok)
+    csv_rows = CSV.parse(response.body, headers: true)
+    expect(csv_rows.first["Combined Hours"].to_d).to eq(45)
+    expect(csv_rows[-1]["Combined Hours"].to_d).to eq(45)
+
+    # XLSX
+    get "/api/v1/admin/reports/payroll_register_xlsx", params: { pay_run_key: pay_run_key }
+    expect(response).to have_http_status(:ok)
+    file = Tempfile.new([ "imported_register_parity", ".xlsx" ])
+    file.binmode
+    file.write(response.body)
+    file.close
+    sheet = Roo::Excelx.new(file.path).sheet("Employees")
+    headers = sheet.row(4)
+    combined_idx = headers.index("Combined Hours")
+    expect(sheet.row(5)[combined_idx].to_d).to eq(45)
+    expect(sheet.row(6)[combined_idx].to_d).to eq(45)
+  ensure
+    file&.unlink
   end
 end

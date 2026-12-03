@@ -23,7 +23,7 @@ module Api
               employee_name: @payroll_item.employee.full_name,
               pay_period: @payroll_item.pay_period.period_description,
               # The date the stub prints (the check's own date, else the run's).
-              pay_date: @payroll_item.check_date || @payroll_item.pay_period.pay_date,
+              pay_date: effective_pay_date(@payroll_item),
               net_pay: @payroll_item.net_pay,
               corrected: document&.correction_label? || false,
               generated: existing_key.present?,
@@ -82,7 +82,7 @@ module Api
           end
 
           send_data pdf_data,
-                    filename: "paystub_#{@payroll_item.employee.last_name}_#{@payroll_item.pay_period.pay_date}.pdf",
+                    filename: "paystub_#{@payroll_item.employee.last_name}_#{effective_pay_date(@payroll_item)}.pdf",
                     type: "application/pdf",
                     disposition: "attachment"
         end
@@ -277,7 +277,7 @@ module Api
               {
                 payroll_item_id: item.id,
                 pay_period: item.pay_period.period_description,
-                pay_date: item.check_date || item.pay_period.pay_date,
+                pay_date: effective_pay_date(item),
                 net_pay: item.net_pay,
                 corrected: documents[item.id]&.correction_label? || false,
                 storage_key: pay_stub_key(item)
@@ -304,6 +304,14 @@ module Api
           }, status: :unprocessable_entity
         end
 
+        def effective_pay_date(item)
+          item.check_date || item.pay_period.pay_date
+        end
+
+        def check_date_overridden?(item)
+          item.check_date.present? && item.check_date != item.pay_period.pay_date
+        end
+
         def storage_key
           pay_stub_key(@payroll_item)
         end
@@ -313,9 +321,9 @@ module Api
         end
 
         def production_pay_stub_key(item)
-          year = item.pay_period.pay_date.year
-          pay_date = item.pay_period.pay_date.strftime("%Y%m%d")
-          "paystubs/#{year}/company_#{item.company_id}/employee_#{item.employee_id}/payroll_item_#{item.id}_#{pay_date}.pdf"
+          pay_date = effective_pay_date(item)
+          year = pay_date.year
+          "paystubs/#{year}/company_#{item.company_id}/employee_#{item.employee_id}/payroll_item_#{item.id}_#{pay_date.strftime('%Y%m%d')}.pdf"
         end
 
         def legacy_pay_stub_key(item)
@@ -328,7 +336,9 @@ module Api
           return nil unless r2_configured?
 
           storage ||= R2StorageService.new
-          [ pay_stub_key(item), production_pay_stub_key(item), legacy_pay_stub_key(item) ].uniq.find do |key|
+          keys = [ pay_stub_key(item), production_pay_stub_key(item) ]
+          keys << legacy_pay_stub_key(item) unless check_date_overridden?(item)
+          keys.uniq.find do |key|
             storage.exists?(key)
           end
         rescue StandardError

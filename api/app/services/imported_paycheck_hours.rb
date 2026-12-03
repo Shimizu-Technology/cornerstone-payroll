@@ -23,7 +23,7 @@ module ImportedPaycheckHours
     recorded = component(paycheck, UnifiedPayrollReporting::REGULAR_HOURS)
     return recorded if recorded
 
-    other = [ UnifiedPayrollReporting::OVERTIME_HOURS, HOLIDAY, PTO ].sum(0.to_d) { |pattern| component(paycheck, pattern).to_d }
+    other = component(paycheck, Regexp.union(UnifiedPayrollReporting::OVERTIME_HOURS, HOLIDAY, PTO)).to_d
     [ paycheck.hours_total.to_d - other, 0.to_d ].max
   end
 end

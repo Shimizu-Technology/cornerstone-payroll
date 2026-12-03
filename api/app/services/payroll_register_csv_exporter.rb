@@ -210,7 +210,7 @@ class PayrollRegisterCsvExporter
       sanitize_csv_field(emp[:check_number]),
       rate_basis(emp),
       format_currency(emp[:withholding_tax].to_d + emp[:additional_withholding].to_d),
-      %i[hours_worked overtime_hours holiday_hours pto_hours].sum(0.to_d) { |key| emp[key].to_d }.to_s("F"),
+      combined_hours(emp).to_s("F"),
       format_currency(PayrollRegisterReconciliation.non_taxable_additions(emp))
     ]
     (provisional? ? [ sanitize_csv_field(report.dig(:meta, :payroll_status_note)) ] : []) + base_row + (historical_loans_column? ? [ format_currency(emp[:historical_loan_deductions_unclassified]) ] : []) + payroll_adjustment_export.values_for(emp).map do |amount|
@@ -261,7 +261,7 @@ class PayrollRegisterCsvExporter
       format_currency(total_for(:net_pay)),
       "", "",
       format_currency(total_for(:withholding_tax) + total_for(:additional_withholding)),
-      %i[hours_worked overtime_hours holiday_hours pto_hours].sum(0.to_d) { |key| total_for(key) }.to_s("F"),
+      payroll_rows.sum(0.to_d) { |row| combined_hours(row) }.to_s("F"),
       format_currency(payroll_rows.sum(0.to_d) { |worker| PayrollRegisterReconciliation.non_taxable_additions(worker) })
     ] + (historical_loans_column? ? [ format_currency(total_for(:historical_loan_deductions_unclassified)) ] : []) + payroll_adjustment_export.column_totals.map { |total| format_currency(total) } +
       payroll_field_columns.map { |column| format_currency(payroll_rows.sum(0.to_d) { |emp| payroll_field_amount(emp, column).to_d }) }
@@ -281,6 +281,10 @@ class PayrollRegisterCsvExporter
 
   def total_for(key)
     payroll_rows.sum(0.to_d) { |row| row[key].to_d }
+  end
+
+  def combined_hours(emp)
+    emp[:combined_hours].present? ? emp[:combined_hours].to_d : %i[hours_worked overtime_hours holiday_hours pto_hours].sum(0.to_d) { |key| emp[key].to_d }
   end
 
   def format_currency(value)

@@ -131,6 +131,64 @@ RSpec.describe "Api::V1::Admin::PayStubs", type: :request do
       expect(response.body).to eq("%PDF-legacy")
       expect(response.headers["Content-Type"]).to include("application/pdf")
     end
+
+    it "does not reuse a run-date archive after a check-date override is saved, while keeping unaffected archives intact" do
+      override_date = Date.new(2026, 4, 20)
+      override_key = "paystubs/2026/company_#{company.id}/employee_#{employee.id}/payroll_item_#{payroll_item.id}_20260420.pdf"
+      second_key = "paystubs/2026/company_#{company.id}/employee_#{second_employee.id}/payroll_item_#{second_payroll_item.id}_20260415.pdf"
+      stored_keys = { new_key => "%PDF-stale-run-date", legacy_key => "%PDF-stale-legacy", second_key => "%PDF-second-archive" }
+
+      allow(storage).to receive(:exists?) { |key| stored_keys.key?(key) }
+      allow(storage).to receive(:download) { |key| stored_keys.fetch(key) }
+      allow(storage).to receive(:upload) { |key, bytes, **| stored_keys[key] = bytes }
+
+      payroll_item.update!(check_date: override_date)
+
+      # Metadata reports the override date and does not claim the stale run-date archive is current.
+      get "/api/v1/admin/pay_stubs/#{payroll_item.id}"
+      expect(response).to have_http_status(:ok)
+      expect(response.parsed_body.fetch("pay_stub")).to include(
+        "pay_date" => "2026-04-20",
+        "generated" => false,
+        "storage_key" => override_key
+      )
+
+      # Download generates a fresh PDF with the override check date instead of serving the stale archive.
+      expect(storage).not_to receive(:download).with(new_key)
+      expect(storage).not_to receive(:download).with(legacy_key)
+      get "/api/v1/admin/pay_stubs/#{payroll_item.id}/download"
+      expect(response).to have_http_status(:ok)
+      text = PDF::Reader.new(StringIO.new(response.body)).pages.map(&:text).join("\n")
+      expect(text).to include("04/20/2026")
+      expect(text).not_to include("04/15/2026")
+
+      # An unaffected item in the same run still reuses its archived run-date PDF.
+      get "/api/v1/admin/pay_stubs/#{second_payroll_item.id}/download"
+      expect(response).to have_http_status(:ok)
+      expect(response.body).to eq("%PDF-second-archive")
+
+      # Generating after the override stores under the override-date key, which show and download then reuse.
+      post "/api/v1/admin/pay_stubs/#{payroll_item.id}/generate"
+      expect(response).to have_http_status(:ok)
+      expect(response.parsed_body.fetch("pay_stub")).to include("generated" => true, "storage_key" => override_key)
+      expect(stored_keys[override_key]).to be_present
+
+      get "/api/v1/admin/pay_stubs/#{payroll_item.id}"
+      expect(response.parsed_body.fetch("pay_stub")).to include("generated" => true, "storage_key" => override_key)
+
+      get "/api/v1/admin/pay_stubs/#{payroll_item.id}/download"
+      expect(response).to have_http_status(:ok)
+      expect(response.body).to eq(stored_keys[override_key])
+      expect(response.headers["Content-Disposition"]).to include("paystub_Stub_2026-04-20.pdf")
+
+      # Updating check_date again invalidates reuse of the earlier override archive.
+      payroll_item.update!(check_date: Date.new(2026, 4, 25))
+      get "/api/v1/admin/pay_stubs/#{payroll_item.id}/download"
+      expect(response).to have_http_status(:ok)
+      updated_text = PDF::Reader.new(StringIO.new(response.body)).pages.map(&:text).join("\n")
+      expect(updated_text).to include("04/25/2026")
+      expect(updated_text).not_to include("04/20/2026")
+    end
   end
 
   describe "current statement eligibility for individual downloads" do

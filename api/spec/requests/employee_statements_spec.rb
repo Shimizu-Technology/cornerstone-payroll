@@ -493,6 +493,48 @@ RSpec.describe "Employee statements", type: :request do
       expect(response.parsed_body.fetch("deductions").size).to be >= 2
       expect(queries.size).to eq(1)
     end
+
+    it "keeps the pinned historical department label for old unitemized paychecks after a department rename, matching the posted PDF" do
+      department = create(:department, company: company, name: "Kitchen")
+      employee.update!(department: department, legacy_stub_regular_wage_label: "Kitchen")
+      prior = period_on(Date.new(2026, 9, 24))
+      current = period_on(Date.new(2026, 10, 8))
+      # Older paycheck with no stored PayrollItemEarning rows (unitemized).
+      prior_item = create(:payroll_item, pay_period: prior, employee: employee, pay_rate: 20, hours_worked: 40,
+        gross_pay: 800, net_pay: 640, payment_delivery_method: "direct_deposit")
+      # Newer paycheck with a stored earning row under the original department name.
+      current_item = create(:payroll_item, pay_period: current, employee: employee, pay_rate: 20, hours_worked: 40,
+        gross_pay: 800, net_pay: 640, payment_delivery_method: "direct_deposit")
+      PayrollItemEarning.create!(payroll_item: current_item, category: "regular", label: "Kitchen", hours: 40, rate: 20, amount: 800)
+
+      company.client_operating_profiles.update_all(effective_on: Date.new(2026, 9, 1))
+      travel_to(Time.utc(2026, 10, 9, 0)) { PostEmployeePayStubsJob.perform_now }
+      posted_prior = EmployeeDocument.where(payroll_item: prior_item).sole
+      posted_current = EmployeeDocument.where(payroll_item: current_item).sole
+
+      department.update!(name: "Production")
+
+      # No stub re-posts after renaming the live department.
+      expect { travel_to(Time.utc(2026, 10, 9, 1)) { PostEmployeePayStubsJob.perform_now } }.not_to change(EmployeeDocument, :count)
+
+      # Employee app detail on the newer paycheck matches the frozen PDF: Kitchen $800 / YTD $1,600, with no Production row.
+      pdf_text = PDF::Reader.new(StringIO.new(stored.fetch(posted_current.storage_key))).pages.map(&:text).join("\n")
+      expect(pdf_text).to include("Kitchen", "$800.00", "$1,600.00")
+      expect(pdf_text).not_to include("Production")
+
+      get "/api/v1/employee/statements/#{posted_current.id}", headers: headers_for
+      expect(response).to have_http_status(:ok)
+      expect(response.parsed_body.fetch("earnings")).to eq([
+        { "label" => "Kitchen", "hours" => "40.00", "rate" => "20.00", "pay_basis" => nil, "amount" => "800.00", "ytd" => "1600.00", "kind" => "regular" }
+      ])
+
+      # Employee app detail on the older unitemized paycheck also matches the frozen PDF's pinned label.
+      get "/api/v1/employee/statements/#{posted_prior.id}", headers: headers_for
+      expect(response).to have_http_status(:ok)
+      expect(response.parsed_body.fetch("earnings").map { |row| row.slice("label", "amount", "ytd") }).to eq([
+        { "label" => "Regular", "amount" => "800.00", "ytd" => "800.00" }
+      ])
+    end
   end
 
   describe "earlier 2026 QuickBooks checks" do
