@@ -51,10 +51,6 @@ module Parity
         @ctx.response.body
       end
 
-      def ytd_summary_pdf_text(params)
-        PDF::Reader.new(StringIO.new(ytd_summary_pdf_bytes(params))).pages.map(&:text).join(" ").squish
-      end
-
       def ytd_summary_for(params)
         @ctx.get "/api/v1/admin/reports/ytd_summary", params: params, headers: @headers
         raise "GET /api/v1/admin/reports/ytd_summary failed: #{@ctx.response.status} #{@ctx.response.body}" unless @ctx.response.successful?
@@ -334,9 +330,12 @@ module Parity
             medicare_total: money(row["medicare_tax"]),
             retirement_401k: money(row["retirement"]),
             roth_401k: money(row["roth_retirement"]),
-            net: money(row["net_pay"])
+            total_deductions: money(row["total_deductions"]),
+            net: money(row["net_pay"]),
+            non_taxable_additions_total: money(row["non_taxable_additions_total"])
           },
           hours: {
+            regular: hours(row["worked_hours"]),
             total_hours_field: hours(row["total_hours"]),
             overtime: hours(row["total_overtime_hours"]),
             combined: hours(row["combined_hours"])

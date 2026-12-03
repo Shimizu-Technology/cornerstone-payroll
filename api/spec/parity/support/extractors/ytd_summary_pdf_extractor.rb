@@ -12,6 +12,10 @@ module Parity
       FOOTER_MAX_Y = 40.0
       COL_GAP_MIN = 4.5
       HEADER_COL0_WORDS = [ "Last", "Last Name", "Name" ].freeze
+      CURRENCY_PARENS_REGEX = /\A\(\$(\d{1,3}(?:,\d{3})*\.\d{2})\)\z/
+      CURRENCY_SIGNED_REGEX = /\A([+-]?)\$(\d{1,3}(?:,\d{3})*\.\d{2})\z/
+      DELIMITED_HOURS_REGEX = /\A([+-]?)(\d{1,3}(?:,\d{3})*\.\d{2})\z/
+      PLAIN_NUMBER_REGEX = /\A[+-]?(?:\d{1,3}(?:,\d{3})*|\d+)(?:\.\d{1,2})?\z/
 
       def extract(pdf_bytes)
         reader = PDF::Reader.new(StringIO.new(pdf_bytes))
@@ -201,42 +205,94 @@ module Parity
         {
           employee_name: fields["employeename"],
           ytd: {
-            gross: money(fields["grosspay"]),
-            total_income_tax: money(fields[normalize_header_key(PayrollLabels::INCOME_TAX_WITHHELD)]),
-            social_security: money(fields["sstax"]),
-            medicare_total: money(fields["medicaretax"]),
-            retirement_401k: money(fields["401k"]),
-            roth_401k: money(fields["roth401k"]),
-            total_deductions: money(fields["totaldeductions"]),
-            net: money(fields["netpay"]),
-            non_taxable_additions_total: money(fields["nontaxableadditionstotal"])
+            gross: parse_table_amount(fields["grosspay"]),
+            total_income_tax: parse_table_amount(fields[normalize_header_key(PayrollLabels::INCOME_TAX_WITHHELD)]),
+            social_security: parse_table_amount(fields["sstax"]),
+            medicare_total: parse_table_amount(fields["medicaretax"]),
+            retirement_401k: parse_table_amount(fields["401k"]),
+            roth_401k: parse_table_amount(fields["roth401k"]),
+            total_deductions: parse_table_amount(fields["totaldeductions"]),
+            net: parse_table_amount(fields["netpay"]),
+            non_taxable_additions_total: parse_table_amount(fields["nontaxableadditionstotal"])
           },
           hours: {
-            regular: hours(fields["regularhours"]),
-            overtime: hours(fields["totalothours"]),
-            combined: hours(fields["combinedhours"])
+            regular: parse_plain_number(fields["regularhours"]),
+            overtime: parse_plain_number(fields["totalothours"]),
+            combined: parse_plain_number(fields["combinedhours"])
           }
         }
       end
 
       def build_company_totals(raw)
         {
-          gross_pay: money(raw["Gross pay"]),
-          base_withholding_tax: money(raw[PayrollLabels::INCOME_TAX]),
-          additional_withholding: money(raw[PayrollLabels::ADDITIONAL_WITHHOLDING]),
-          withholding_tax: money(raw[PayrollLabels::INCOME_TAX_WITHHELD]),
-          social_security_tax: money(raw["Social Security tax"]),
-          medicare_tax: money(raw["Medicare tax"]),
-          retirement: money(raw["Traditional 401(k)"]),
-          roth_retirement: money(raw["Roth 401(k)"]),
-          total_deductions: money(raw["Total deductions"]),
-          net_pay: money(raw["Net pay"]),
-          non_taxable_additions_total: money(raw["Non taxable additions total"] || raw["Non-taxable additions total"]),
-          worked_hours: hours(raw["Regular hours"]),
-          total_overtime_hours: hours(raw["Total overtime hours"]),
-          combined_hours: hours(raw["Combined hours"]),
+          gross_pay: parse_currency(raw["Gross pay"]),
+          base_withholding_tax: parse_currency(raw[PayrollLabels::INCOME_TAX]),
+          additional_withholding: parse_currency(raw[PayrollLabels::ADDITIONAL_WITHHOLDING]),
+          withholding_tax: parse_currency(raw[PayrollLabels::INCOME_TAX_WITHHELD]),
+          social_security_tax: parse_currency(raw["Social Security tax"]),
+          medicare_tax: parse_currency(raw["Medicare tax"]),
+          retirement: parse_currency(raw["Traditional 401(k)"]),
+          roth_retirement: parse_currency(raw["Roth 401(k)"]),
+          total_deductions: parse_currency(raw["Total deductions"]),
+          net_pay: parse_currency(raw["Net pay"]),
+          non_taxable_additions_total: parse_currency(raw["Non taxable additions total"] || raw["Non-taxable additions total"]),
+          worked_hours: parse_delimited_hours(raw["Regular hours"]),
+          total_overtime_hours: parse_delimited_hours(raw["Total overtime hours"]),
+          combined_hours: parse_delimited_hours(raw["Combined hours"]),
           imported_figures_note: raw["Imported figures"]
         }
+      end
+
+      def parse_currency(value)
+        return nil if value.nil?
+
+        text = value.to_s.strip
+        return nil if text.empty?
+
+        if (match = text.match(CURRENCY_PARENS_REGEX))
+          amount = BigDecimal(match[1].delete(",")).round(2)
+          return amount.zero? ? money(0) : -amount
+        end
+
+        if (match = text.match(CURRENCY_SIGNED_REGEX))
+          return BigDecimal("#{match[1]}#{match[2].delete(',')}").round(2)
+        end
+
+        raise ArgumentError, "Malformed currency token in YTD summary PDF: #{text.inspect}"
+      end
+
+      def parse_delimited_hours(value)
+        return nil if value.nil?
+
+        text = value.to_s.strip
+        return nil if text.empty?
+
+        match = text.match(DELIMITED_HOURS_REGEX)
+        raise ArgumentError, "Malformed hours token in YTD summary PDF: #{text.inspect}" unless match
+
+        BigDecimal("#{match[1]}#{match[2].delete(',')}").round(2)
+      end
+
+      def parse_table_amount(value)
+        return nil if value.nil?
+
+        text = value.to_s.strip
+        return nil if text.empty?
+
+        return parse_currency(text) if text.include?("$") || text.start_with?("(")
+
+        parse_plain_number(text)
+      end
+
+      def parse_plain_number(value)
+        return nil if value.nil?
+
+        text = value.to_s.strip
+        return nil if text.empty?
+
+        raise ArgumentError, "Malformed numeric token in YTD summary PDF: #{text.inspect}" unless text.match?(PLAIN_NUMBER_REGEX)
+
+        BigDecimal(text.delete(",")).round(2)
       end
     end
   end

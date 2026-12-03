@@ -259,7 +259,10 @@ RSpec.describe "YTD, historical QuickBooks, reports, and W-2GU parity", type: :r
             [ :ytd, :medicare_total ],
             [ :ytd, :retirement_401k ],
             [ :ytd, :roth_401k ],
+            [ :ytd, :total_deductions ],
             [ :ytd, :net ],
+            [ :ytd, :non_taxable_additions_total ],
+            [ :hours, :regular ],
             [ :hours, :total_hours_field ],
             [ :hours, :overtime ],
             [ :hours, :combined ]
@@ -305,7 +308,10 @@ RSpec.describe "YTD, historical QuickBooks, reports, and W-2GU parity", type: :r
               [ :ytd, :medicare_total ],
               [ :ytd, :retirement_401k ],
               [ :ytd, :roth_401k ],
+              [ :ytd, :total_deductions ],
               [ :ytd, :net ],
+              [ :ytd, :non_taxable_additions_total ],
+              [ :hours, :regular ],
               [ :hours, :overtime ],
               [ :hours, :combined ]
             ]
@@ -435,20 +441,24 @@ RSpec.describe "YTD, historical QuickBooks, reports, and W-2GU parity", type: :r
               withholding_tax: money(full_row["withholding_tax"]),
               social_security_tax: money(full_row["social_security_tax"]),
               medicare_tax: money(full_row["medicare_tax"]),
+              total_deductions: money(full_row["total_deductions"]),
               net_pay: money(full_row["net_pay"]),
-              non_taxable_additions_total: money(full_row["non_taxable_additions_total"])
+              non_taxable_additions_total: money(full_row["non_taxable_additions_total"]),
+              worked_hours: hours(full_row["worked_hours"])
             },
             staff_ytd_pdf_employee: {
               gross_pay: pdf_emp.dig(:ytd, :gross),
               withholding_tax: pdf_emp.dig(:ytd, :total_income_tax),
               social_security_tax: pdf_emp.dig(:ytd, :social_security),
               medicare_tax: pdf_emp.dig(:ytd, :medicare_total),
+              total_deductions: pdf_emp.dig(:ytd, :total_deductions),
               net_pay: pdf_emp.dig(:ytd, :net),
-              non_taxable_additions_total: pdf_emp.dig(:ytd, :non_taxable_additions_total)
+              non_taxable_additions_total: pdf_emp.dig(:ytd, :non_taxable_additions_total),
+              worked_hours: pdf_emp.dig(:hours, :regular)
             },
             staff_ytd_pdf_company_totals: full_pdf[:company_totals]
           },
-          figures: %i[gross_pay withholding_tax social_security_tax medicare_tax net_pay non_taxable_additions_total]
+          figures: %i[gross_pay withholding_tax social_security_tax medicare_tax total_deductions net_pay non_taxable_additions_total worked_hours]
         )
         expect(full_pdf.dig(:company_totals, :gross_pay)).to eq(BigDecimal("3735.00"))
 

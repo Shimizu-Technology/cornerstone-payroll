@@ -294,9 +294,12 @@ module Parity
             medicare_total: money(row["medicare_tax"]),
             retirement_401k: money(row["retirement"]),
             roth_401k: money(row["roth_retirement"]),
-            net: money(row["net_pay"])
+            total_deductions: money(row["total_deductions"]),
+            net: money(row["net_pay"]),
+            non_taxable_additions_total: money(row["non_taxable_additions_total"])
           },
           hours: {
+            regular: hours(row["worked_hours"]),
             total_hours_field: hours(row["total_hours"]),
             overtime: hours(row["total_overtime_hours"]),
             combined: hours(row["combined_hours"])

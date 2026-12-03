@@ -368,10 +368,18 @@ RSpec.describe "PDF reports, preview PDF, and 4-up check layout parity", type: :
         expected_totals[:combined_hours] += staff_row.dig(:hours, :combined)
       end
 
-      expect(staff_pdf[:total].dig(:taxes, :total_taxes)).to eq(staff_pdf[:total].dig(:taxes, :total_taxes_from_rows))
-      expect(staff_pdf[:total].dig(:taxes, :total_taxes)).to be < 0
-      expect(staff_pdf[:total][:pre_tax_deductions_total]).to eq(expected_totals[:pre_tax_deductions].round(2))
-      expect(staff_pdf[:total][:after_tax_deductions_total]).to eq(expected_totals[:after_tax_deductions].round(2))
+      expected_totals[:employee_taxes_and_deductions] = (
+        expected_totals[:total_taxes] + expected_totals[:after_tax_deductions]
+      ).round(2)
+
+      [ staff_pdf[:total], client_pdf[:total] ].each do |company_total|
+        expect(company_total.dig(:taxes, :total_taxes)).to eq(company_total.dig(:taxes, :total_taxes_from_rows))
+        expect(company_total.dig(:taxes, :total_taxes)).to be < 0
+        expect(company_total[:pre_tax_deductions_total]).to be < 0
+        expect(company_total[:after_tax_deductions_total]).to be < 0
+        expect(company_total[:employee_taxes_and_deductions_total]).to be < 0
+      end
+
       assert_parity_table!(
         fixture: :period2_summary_pdf_totals,
         views: {
@@ -379,13 +387,25 @@ RSpec.describe "PDF reports, preview PDF, and 4-up check layout parity", type: :
             gross_pay: expected_totals[:gross_pay].round(2),
             net_pay: expected_totals[:net_pay].round(2),
             non_taxable_pay: expected_totals[:non_taxable_pay].round(2),
+            pre_tax_deductions_total: expected_totals[:pre_tax_deductions].round(2),
+            after_tax_deductions_total: expected_totals[:after_tax_deductions].round(2),
+            employee_taxes_and_deductions_total: expected_totals[:employee_taxes_and_deductions],
             taxes: { total_taxes: expected_totals[:total_taxes].round(2) },
             hours: { combined: expected_totals[:combined_hours].round(2) }
           },
           staff_summary_pdf_total: staff_pdf[:total],
           client_summary_pdf_total: client_pdf[:total]
         },
-        figures: [ :gross_pay, :net_pay, :non_taxable_pay, [ :taxes, :total_taxes ], [ :hours, :combined ] ]
+        figures: [
+          :gross_pay,
+          :net_pay,
+          :non_taxable_pay,
+          :pre_tax_deductions_total,
+          :after_tax_deductions_total,
+          :employee_taxes_and_deductions_total,
+          [ :taxes, :total_taxes ],
+          [ :hours, :combined ]
+        ]
       )
     end
   end

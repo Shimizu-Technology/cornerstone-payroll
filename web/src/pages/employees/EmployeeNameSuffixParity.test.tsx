@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import { cleanup, render, screen } from '@testing-library/react';
+import { cleanup, render, screen, within } from '@testing-library/react';
 import { MemoryRouter, Route, Routes } from 'react-router';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { FeedbackProvider } from '@/components/ui/action-feedback';
@@ -100,6 +100,7 @@ function renderClientOverview() {
 
 function renderEmployeeList(isClient: boolean) {
   authState.isClient = isClient;
+  authState.user = { id: 41, company_id: 1, role: isClient ? 'client' : 'admin' };
   return render(
     <MemoryRouter initialEntries={['/companies/1/employees']}>
       <Routes>
@@ -109,10 +110,36 @@ function renderEmployeeList(isClient: boolean) {
   );
 }
 
+type DirectoryLayout = 'mobile' | 'desktop';
+
+// Locate the employee name button structurally from the employee's email row
+// (inside <tbody><tr> for desktop, outside <table> for mobile) rather than by
+// matching /Mateo/i, so a dropped or placeholder button label is never skipped.
+async function findDirectoryNameButton(layout: DirectoryLayout): Promise<HTMLButtonElement> {
+  const emailMatches = await screen.findAllByText(mateoWithSuffix.email);
+  const matchingEmails = emailMatches.filter((el) =>
+    layout === 'desktop' ? el.closest('tbody tr') !== null : el.closest('table') === null,
+  );
+  expect(matchingEmails).toHaveLength(1);
+
+  const nameContainer = matchingEmails[0].parentElement;
+  expect(nameContainer).not.toBeNull();
+
+  return within(nameContainer!).getByRole('button') as HTMLButtonElement;
+}
+
+const DIRECTORY_CASES: ReadonlyArray<{ role: 'staff' | 'client'; isClient: boolean; layout: DirectoryLayout }> = [
+  { role: 'staff', isClient: false, layout: 'mobile' },
+  { role: 'staff', isClient: false, layout: 'desktop' },
+  { role: 'client', isClient: true, layout: 'mobile' },
+  { role: 'client', isClient: true, layout: 'desktop' },
+];
+
 describe('NEW-1 rendered employee name suffix parity', () => {
   beforeEach(() => {
     authState.isClient = true;
     authState.isClientViewer = false;
+    authState.user = { id: 41, company_id: 1, role: 'client' };
     apiMocks.refresh.mockResolvedValue(undefined);
     apiMocks.appGet.mockResolvedValue({ data: { enabled: false, status: 'not_invited' } });
     apiMocks.get.mockResolvedValue({ data: mateoWithSuffix });
@@ -128,37 +155,41 @@ describe('NEW-1 rendered employee name suffix parity', () => {
     vi.clearAllMocks();
   });
 
-  it('mounts ClientEmployeeOverview and EmployeeList for the suffixed parity fixture', async () => {
+  // Independent render assertions (normal passing tests): any render error,
+  // missing row/layout, or corrupted button label fails loudly instead of being
+  // swallowed by an expected failure below.
+  it('renders ClientEmployeeOverview without errors and shows Mateo Cruz in the heading', async () => {
     renderClientOverview();
-    expect(await screen.findByRole('heading', { level: 1 })).toBeTruthy();
+    const heading = await screen.findByRole('heading', { level: 1 });
+    expect(screen.queryByRole('alert')).toBeNull();
+    expect(heading.textContent?.trim()).toMatch(/^Mateo\b.*\bCruz\b/);
     expect(screen.getByText('Hourly · Operations')).toBeTruthy();
-    cleanup();
-
-    renderEmployeeList(false);
-    expect((await screen.findAllByText('mateo.cruz@parity.example.test')).length).toBeGreaterThan(0);
   });
 
-  // Flip condition for NEW-1 (client overview): only turns green (causing it.fails
-  // to fail and notify the developer) once ClientEmployeeOverview actually renders
-  // "Mateo A Cruz Jr." in the DOM heading instead of "Mateo Cruz".
+  for (const { role, isClient, layout } of DIRECTORY_CASES) {
+    it(`renders the ${role} EmployeeList ${layout} row without errors and shows Mateo Cruz`, async () => {
+      renderEmployeeList(isClient);
+      const nameButton = await findDirectoryNameButton(layout);
+      expect(screen.queryByRole('alert')).toBeNull();
+      expect(nameButton.textContent?.trim()).toMatch(/^Mateo\b.*\bCruz\b/);
+    });
+  }
+
+  // Flip condition for NEW-1 (client overview): limited to the known missing
+  // middle initial / suffix mismatch on the rendered heading.
   it.fails('renders legal_name with suffix in ClientEmployeeOverview heading', async () => {
     renderClientOverview();
     const heading = await screen.findByRole('heading', { level: 1 });
     expect(heading.textContent?.trim()).toBe('Mateo A Cruz Jr.');
   });
 
-  // Flip condition for NEW-1 (staff/client directory): only flips once EmployeeList
-  // actually renders "Mateo A Cruz Jr." in every displayed employee row/card button.
-  it.fails('renders legal_name with suffix in EmployeeList rows for staff and client views', async () => {
-    for (const isClient of [false, true]) {
+  // Flip conditions for NEW-1 (staff/client directory, mobile/desktop): each
+  // role and layout is checked independently via structural row lookup.
+  for (const { role, isClient, layout } of DIRECTORY_CASES) {
+    it.fails(`renders legal_name with suffix in ${role} EmployeeList ${layout} row`, async () => {
       renderEmployeeList(isClient);
-      await screen.findAllByText('mateo.cruz@parity.example.test');
-      const nameButtons = screen.getAllByRole('button', { name: /Mateo/i });
-      expect(nameButtons.length).toBeGreaterThan(0);
-      for (const button of nameButtons) {
-        expect(button.textContent?.trim()).toBe('Mateo A Cruz Jr.');
-      }
-      cleanup();
-    }
-  });
+      const nameButton = await findDirectoryNameButton(layout);
+      expect(nameButton.textContent?.trim()).toBe('Mateo A Cruz Jr.');
+    });
+  }
 });
