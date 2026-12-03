@@ -76,8 +76,8 @@ module ClientOperatingProfiles
       values = OperatingProfileCatalog.values_for(baseline)
       overrides = {}
       effective_overrides = {}
-      stored_defaults_since = stored_workbook_defaults?(baseline) ? baseline.effective_on : nil
-      persisted_defaults_since = stored_defaults_since if baseline.id == persisted.id
+      stored_chain_start = baseline if stored_workbook_defaults?(baseline)
+      persisted_chain_start = stored_chain_start if baseline.id == persisted.id
       differences << "profile.version" unless baseline.version == 1
 
       profiles.each_cons(2) do |previous, profile|
@@ -104,16 +104,12 @@ module ClientOperatingProfiles
           # only names the intake adapter or an individual setting that changed.
           overrides.merge!(values.slice(*OperatingProfileCatalog::WORKBOOK_DEFAULT_KEYS))
         end
-        # Stored workbook defaults are resolved where the stored chain began, not
-        # at a later version that only carried them forward.
-        stored_defaults_since = if !stored_workbook_defaults?(profile)
-          nil
-        else
-          stored_defaults_since || profile.effective_on
-        end
+        # Stored workbook defaults were resolved where the stored chain began,
+        # not at a later version that only carried them forward.
+        stored_chain_start = stored_workbook_defaults?(profile) ? (stored_chain_start || profile) : nil
         if profile.id == persisted.id
           effective_overrides = overrides.dup
-          persisted_defaults_since = stored_defaults_since
+          persisted_chain_start = stored_chain_start
         end
       end
 
@@ -122,7 +118,7 @@ module ClientOperatingProfiles
       current_differences = changed_keys(actual, expected)
       schedule_fields = (current_differences & OperatingProfileCatalog::WORKBOOK_DEFAULT_KEYS) - differences - effective_overrides.keys
       schedule_fields = changed_schedule_fields(company, persisted, legacy, actual, schedule_fields,
-        since: persisted_defaults_since || persisted.effective_on)
+        chain_start: persisted_chain_start || persisted)
 
       (differences | current_differences).map do |field|
         Difference.new(company_id: company.id, company_name: company.name, field: field,
@@ -134,18 +130,21 @@ module ClientOperatingProfiles
       profile.intake_adapter == "cornerstone_workbook" && !profile.inherits_legacy_workbook_defaults?
     end
 
-    def changed_schedule_fields(company, persisted, legacy, actual, fields, since:)
+    def changed_schedule_fields(company, persisted, legacy, actual, fields, chain_start:)
       return [] if fields.empty? || persisted.inherits_legacy_workbook_defaults?
       return [] unless persisted.intake_adapter == "cornerstone_workbook" && legacy.intake_adapter == persisted.intake_adapter
 
-      # Older profiles stored the workbook defaults as values. A match at the
-      # date they were stored distinguishes schedule drift from a settings mismatch.
-      defaults = PayrollIntake::EffectiveSettings.legacy_workbook_defaults(company: company, start_date: since)
-      previous_defaults = {
-        "overtime.mode" => defaults.fetch(:overtime_mode),
-        "workweek.alignment" => defaults.fetch(:workweek_alignment)
-      }
-      fields.select { |field| actual.fetch(field) == previous_defaults.fetch(field) }
+      # Older profiles stored the workbook defaults as values. The resolution date
+      # wasn't recorded: backfills resolved on the day they ran but dated the
+      # baseline earlier. A match on any candidate date distinguishes schedule
+      # drift from a settings mismatch.
+      dates = [ chain_start.effective_on, chain_start.created_at && PayrollBusinessClock.date_for(chain_start.created_at),
+                persisted.effective_on ].compact.uniq
+      candidates = dates.map do |date|
+        defaults = PayrollIntake::EffectiveSettings.legacy_workbook_defaults(company: company, start_date: date)
+        { "overtime.mode" => defaults.fetch(:overtime_mode), "workweek.alignment" => defaults.fetch(:workweek_alignment) }
+      end
+      fields.select { |field| candidates.any? { |defaults| actual.fetch(field) == defaults.fetch(field) } }
     end
 
     def changed_keys(actual, expected)
