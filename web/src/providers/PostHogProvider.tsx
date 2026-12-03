@@ -7,6 +7,7 @@ import {
   capturePageView,
   currentSurface,
   initAnalytics,
+  isAssistedW4Path,
   isPostHogEnabled,
   type AnalyticsSurface,
 } from '@/lib/analytics';
@@ -20,7 +21,7 @@ export function PostHogPageView({ surface = currentSurface() }: PostHogPageViewP
   const ph = usePostHog();
 
   useEffect(() => {
-    if (ph && isPostHogEnabled) {
+    if (ph && isPostHogEnabled && !isAssistedW4Path(location.pathname)) {
       capturePageView(ph, location.pathname, surface);
     }
   }, [location.pathname, ph, surface]);
@@ -34,14 +35,15 @@ interface PostHogProviderProps {
 }
 
 export function PostHogProvider({ children, surface = currentSurface() }: PostHogProviderProps): ReactElement {
-  if (!isPostHogEnabled) {
-    if (import.meta.env.DEV) {
+  const pathname = typeof window !== 'undefined' ? window.location?.pathname ?? '' : '';
+  if (!isPostHogEnabled || isAssistedW4Path(pathname)) {
+    if (import.meta.env.DEV && !isPostHogEnabled) {
       console.info('PostHog not configured — analytics disabled');
     }
     return <>{children}</>;
   }
 
-  initAnalytics({ surface });
+  initAnalytics({ surface, pathname });
 
   return <PHProvider client={posthog}>{children}</PHProvider>;
 }

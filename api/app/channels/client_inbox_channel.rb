@@ -5,6 +5,7 @@
 class ClientInboxChannel < ApplicationCable::Channel
   def subscribed
     return reject unless allowed?(current_user)
+    return reject if session_fenced?(current_user.id)
 
     stream_for current_user.organization, coder: ActiveSupport::JSON do |_message|
       transmit_if_authorized
@@ -15,7 +16,7 @@ class ClientInboxChannel < ApplicationCable::Channel
 
   def transmit_if_authorized
     user = User.find_by(id: current_user.id)
-    if allowed?(user) && user.organization_id == current_user.organization_id
+    if allowed?(user) && user.organization_id == current_user.organization_id && !session_fenced?(user.id)
       transmit({ event: "work_changed" })
     else
       stop_all_streams

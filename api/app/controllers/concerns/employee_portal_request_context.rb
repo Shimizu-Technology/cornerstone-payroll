@@ -41,8 +41,10 @@ module EmployeePortalRequestContext
     # An inactive login this route refuses anyway never costs a Clerk call.
     return unless user.payroll_access_allowed? || reactivating_login?(user)
 
-    # A session from before the login was deactivated never works again.
-    if EmployeeLinks::SessionFence.fenced?(user, @clerk_token_payload)
+    # A session from before the login was deactivated or revoked for an assisted
+    # W-4 handoff never works again.
+    if EmployeeLinks::SessionFence.fenced?(user, @clerk_token_payload) ||
+        W4AssistedSigning.facilitator_session_fenced?(user: user, claims: @clerk_token_payload)
       @employee_session_fenced = true
       return
     end

@@ -22,6 +22,16 @@ self.addEventListener('activate', (event) => {
 });
 
 self.addEventListener('fetch', (event) => {
+  const url = new URL(event.request.url);
+  // Never intercept or cache isolated in-person assisted W-4 signing routes or API calls.
+  if (
+    url.pathname === '/assisted-w4' ||
+    url.pathname.startsWith('/assisted-w4/') ||
+    url.pathname.startsWith('/api/v1/assisted_w4')
+  ) {
+    return;
+  }
+
   if (event.request.mode === 'navigate') {
     event.respondWith(
       fetch(event.request).catch(() => caches.match(OFFLINE_URL))

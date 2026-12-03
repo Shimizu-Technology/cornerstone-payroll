@@ -43,7 +43,7 @@ interface AuthContextType {
   /** A read-only client login: the API refuses every write (CLIENT_VIEW_ONLY_MESSAGE). */
   isClientViewer: boolean;
   hasCapability: (capability: string) => boolean;
-  signOut: (options?: { redirectUrl: string }) => Promise<void>;
+  signOut: (options?: { redirectUrl?: string; deferAccountClear?: boolean; onSignedOut?: () => void }) => Promise<void>;
   refreshUser: (options?: { skipTokenCache?: boolean }) => Promise<void>;
 }
 
@@ -144,11 +144,12 @@ function DevAuthProvider({ children }: { children: React.ReactNode }) {
         isClient: user?.role === 'client',
         isClientViewer: user?.role === 'client' && user.client_access_level === 'viewer',
         hasCapability: (capability) => user?.capabilities.includes(capability) === true,
-        signOut: async () => {
-          updateUser(null);
+        signOut: async (options) => {
           clearAllDrafts();
           clearClientBrandLogoCache();
           authApi.logout();
+          options?.onSignedOut?.();
+          updateUser(null);
         },
         refreshUser: async () => {
           const res = await authApi.me();
@@ -323,18 +324,20 @@ function ClerkAuthProvider({ children }: { children: React.ReactNode }) {
             updateUser(null);
             setAuthProblem(null);
           };
-          // Keeping the user until Clerk confirms sign-out keeps the invitation
-          // screen mounted so it can report a failed attempt and offer a retry.
-          if (!options) clearAccount();
+          const deferClear = Boolean(options?.redirectUrl || options?.deferAccountClear);
+          // Keeping the user until Clerk confirms sign-out keeps the screen
+          // mounted so it can report a failed attempt or complete an isolated handoff.
+          if (!deferClear) clearAccount();
           clearAllDrafts();
           clearClientBrandLogoCache();
           resetAnalytics();
           authApi.logout();
           try {
-            await clerkSignOut(options);
-            if (options) clearAccount();
+            await clerkSignOut(options?.redirectUrl ? { redirectUrl: options.redirectUrl } : undefined);
+            options?.onSignedOut?.();
+            if (deferClear) clearAccount();
           } catch (error) {
-            if (!options && authProblem?.status === 403 && isMfaRequiredCode(authProblem.code)) {
+            if (!deferClear && authProblem?.status === 403 && isMfaRequiredCode(authProblem.code)) {
               updateUser(null);
               setAuthProblem({ ...authProblem, signOutFailed: true });
             }

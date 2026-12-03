@@ -8,8 +8,8 @@ import { useSelectedCompanyCapability, type ClientCapability } from '@/hooks/use
 import { AuthProvider, useAuth } from '@/contexts/AuthContext';
 import { CompanyProvider, useCompany } from '@/contexts/CompanyContext';
 import { FinanceBookGate } from '@/contexts/FinanceBookContext';
-import { PostHogPageView, usePostHog, isPostHogEnabled } from '@/providers/PostHogProvider';
-import { registerAnalyticsContext, resetAnalytics } from '@/lib/analytics';
+import { PostHogPageView, PostHogProvider, usePostHog, isPostHogEnabled } from '@/providers/PostHogProvider';
+import { isAssistedW4Path, registerAnalyticsContext, resetAnalytics } from '@/lib/analytics';
 import { FeedbackProvider } from '@/components/ui/action-feedback';
 import { Layout } from '@/components/layout/Layout';
 import { CompanyScopedRoute } from '@/components/routing/CompanyScopedRoute';
@@ -101,6 +101,7 @@ const PayrollGoLive = lazy(() => import('@/pages/PayrollGoLive').then((module) =
 const Login = lazy(() => import('@/pages/Login').then((module) => ({ default: module.Login })));
 const Invite = lazy(() => import('@/pages/Invite').then((module) => ({ default: module.Invite })));
 const PublicW9SignPage = lazy(() => import('@/pages/PublicW9SignPage').then((module) => ({ default: module.PublicW9SignPage })));
+const AssistedW4SignPage = lazy(() => import('@/pages/AssistedW4SignPage').then((module) => ({ default: module.AssistedW4SignPage })));
 const PublicHome = lazy(() => import('@/pages/PublicHome').then((module) => ({ default: module.PublicHome })));
 const PrivacyPolicy = lazy(() => import('@/pages/legal/PrivacyPolicy').then((module) => ({ default: module.PrivacyPolicy })));
 const TermsOfService = lazy(() => import('@/pages/legal/TermsOfService').then((module) => ({ default: module.TermsOfService })));
@@ -392,6 +393,7 @@ function AppRoutes() {
       <Route path="/login" element={<Login />} />
       <Route path="/invite" element={<Invite />} />
       <Route path="/w9" element={<PublicW9SignPage />} />
+      <Route path="/assisted-w4" element={<AssistedW4SignPage />} />
       <Route path="/privacy" element={<PrivacyPolicy />} />
       <Route path="/terms" element={<TermsOfService />} />
       <Route path="/callback" element={<CallbackRedirect />} />
@@ -549,13 +551,26 @@ function StaffWorkspace(): ReactElement {
 }
 
 function AppContents() {
+  const { pathname } = useLocation();
+  // Isolate /assisted-w4 completely from Clerk, AuthProvider, CompanyProvider,
+  // Layout, and PostHog so zero manager state or telemetry mounts on the shared device.
+  if (isAssistedW4Path(pathname)) {
+    return (
+      <RouteErrorBoundary>
+        <Suspense fallback={<PageLoader />}>
+          <AssistedW4SignPage />
+        </Suspense>
+      </RouteErrorBoundary>
+    );
+  }
+
   const workspace = (
     <AuthProvider>
       {!supportToken && <PostHogSessionSync />}
       <StaffWorkspace />
     </AuthProvider>
   );
-  return (
+  const appShell = (
     <>
       {!supportToken && <PostHogPageView surface="staff" />}
       <AppWithClerk>
@@ -567,6 +582,8 @@ function AppContents() {
       </AppWithClerk>
     </>
   );
+
+  return supportToken ? appShell : <PostHogProvider surface="staff">{appShell}</PostHogProvider>;
 }
 
 const router = createBrowserRouter([{ path: '*', element: <AppContents /> }]);

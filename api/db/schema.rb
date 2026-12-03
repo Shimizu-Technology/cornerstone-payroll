@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_12_03_100100) do
+ActiveRecord::Schema[8.1].define(version: 2026_12_03_200200) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "btree_gist"
   enable_extension "pg_catalog.plpgsql"
@@ -345,10 +345,12 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_03_100100) do
     t.datetime "updated_at", null: false
     t.datetime "used_at"
     t.bigint "user_id", null: false
+    t.string "session_ref_sha256"
     t.index [ "company_id" ], name: "index_cable_connection_tickets_on_company_id"
     t.index [ "expires_at", "used_at" ], name: "index_cable_connection_tickets_on_expires_at_and_used_at"
     t.index [ "token_digest" ], name: "index_cable_connection_tickets_on_token_digest", unique: true
     t.index [ "user_id" ], name: "index_cable_connection_tickets_on_user_id"
+    t.check_constraint "session_ref_sha256 IS NULL OR session_ref_sha256::text ~ '^[0-9a-f]{64}$'::text", name: "cable_connection_tickets_session_ref_check"
   end
 
   create_table "check_events", force: :cascade do |t|
@@ -841,7 +843,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_03_100100) do
     t.index [ "turned_off_by_id" ], name: "index_company_module_switches_on_turned_off_by_id"
     t.index [ "turned_on_by_id" ], name: "index_company_module_switches_on_turned_on_by_id"
     t.check_constraint "jsonb_typeof(checks) = 'array'::text", name: "company_module_switches_checks_array"
-    t.check_constraint "key::text = ANY (ARRAY['hr.checklists'::character varying, 'hr.checklists.client_view'::character varying, 'hr.i9_dates'::character varying, 'hr.new_hire_report'::character varying, 'hr.policies'::character varying, 'hr.credentials'::character varying, 'hr.final_pay_proof'::character varying, 'hr.w4_summary'::character varying, 'hr.w4_digital'::character varying, 'hr.pto_handoff'::character varying, 'payroll.remittance_estimates'::character varying, 'payroll.remittance_recording'::character varying, 'payroll.remittance_tax_dates'::character varying, 'payroll.remittance_client_view'::character varying, 'payroll.remittance_queue'::character varying, 'hr.signed_form_uploads'::character varying, 'hr.w9_digital'::character varying]::text[])", name: "company_module_switches_key_check"
+    t.check_constraint "key::text = ANY (ARRAY['hr.checklists'::character varying, 'hr.checklists.client_view'::character varying, 'hr.i9_dates'::character varying, 'hr.new_hire_report'::character varying, 'hr.policies'::character varying, 'hr.credentials'::character varying, 'hr.final_pay_proof'::character varying, 'hr.w4_summary'::character varying, 'hr.w4_digital'::character varying, 'hr.pto_handoff'::character varying, 'payroll.remittance_estimates'::character varying, 'payroll.remittance_recording'::character varying, 'payroll.remittance_tax_dates'::character varying, 'payroll.remittance_client_view'::character varying, 'payroll.remittance_queue'::character varying, 'hr.signed_form_uploads'::character varying, 'hr.w9_digital'::character varying, 'hr.w4_assisted_signing'::character varying]::text[])", name: "company_module_switches_key_check"
     t.check_constraint "turned_off_at IS NULL AND turned_off_by_id IS NULL AND off_reason IS NULL OR turned_off_at IS NOT NULL AND turned_off_at >= turned_on_at AND turned_off_by_id IS NOT NULL AND off_reason IS NOT NULL AND btrim(off_reason) <> ''::text", name: "company_module_switches_close_fields"
   end
 
@@ -1672,7 +1674,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_03_100100) do
     t.check_constraint "lifecycle_kind::text = ANY (ARRAY['onboarding'::character varying::text, 'offboarding'::character varying::text, 'standing'::character varying::text])", name: "employee_hr_tasks_lifecycle"
     t.check_constraint "owner_party::text = ANY (ARRAY['client'::character varying::text, 'cornerstone'::character varying::text, 'employee'::character varying::text])", name: "employee_hr_tasks_owner"
     t.check_constraint "source_id > 0 AND (source_version IS NULL OR source_version > 0)", name: "employee_hr_tasks_source_ids"
-    t.check_constraint "source_type::text = ANY (ARRAY['employee_created'::character varying, 'status_event'::character varying, 'policy_version'::character varying, 'credential'::character varying, 'withholding_letter'::character varying]::text[])", name: "employee_hr_tasks_source_type"
+    t.check_constraint "source_type::text = ANY (ARRAY['employee_created'::character varying::text, 'status_event'::character varying::text, 'policy_version'::character varying::text, 'credential'::character varying::text, 'withholding_letter'::character varying::text])", name: "employee_hr_tasks_source_type"
     t.check_constraint "status::text = ANY (ARRAY['open'::character varying::text, 'done'::character varying::text, 'waived'::character varying::text, 'not_applicable'::character varying::text, 'cancelled'::character varying::text])", name: "employee_hr_tasks_status"
   end
 
@@ -1989,7 +1991,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_03_100100) do
     t.string "w9_tin_key"
     t.index [ "company_id", "employee_id", "tin_type", "tin_fingerprint_key_version", "tin_fingerprint" ], name: "idx_employee_tax_id_history_lookup"
     t.index [ "employee_id", "company_id", "w9_tin_key" ], name: "idx_w9_tin_version", unique: true
-    t.check_constraint "(w9_tin_key IS NULL AND tin_type::text = 'ssn'::text OR w9_tin_key IS NOT NULL AND (tin_type::text = ANY (ARRAY['ssn'::character varying, 'ein'::character varying, 'itin'::character varying]::text[])) AND w9_tin_key::text = ((((tin_type::text || ':'::text) || tin_fingerprint_key_version) || ':'::text) || tin_fingerprint::text)) AND tin_fingerprint::text ~ '^[0-9a-f]{64}$'::text AND tin_fingerprint_key_version > 0", name: "employee_tax_id_history_fingerprint_check"
+    t.check_constraint "(w9_tin_key IS NULL AND tin_type::text = 'ssn'::text OR w9_tin_key IS NOT NULL AND (tin_type::text = ANY (ARRAY['ssn'::character varying::text, 'ein'::character varying::text, 'itin'::character varying::text])) AND w9_tin_key::text = ((((tin_type::text || ':'::text) || tin_fingerprint_key_version) || ':'::text) || tin_fingerprint::text)) AND tin_fingerprint::text ~ '^[0-9a-f]{64}$'::text AND tin_fingerprint_key_version > 0", name: "employee_tax_id_history_fingerprint_check"
   end
 
   create_table "employee_terms_versions", force: :cascade do |t|
@@ -2061,6 +2063,62 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_03_100100) do
     t.check_constraint "superseded_by_id IS NULL OR superseded_by_id <> id", name: "employee_verification_items_not_self_superseded_check"
   end
 
+  create_table "employee_w4_assisted_sessions", force: :cascade do |t|
+    t.bigint "company_id", null: false
+    t.bigint "employee_id", null: false
+    t.string "form_kind", default: "w4", null: false
+    t.integer "form_year", null: false
+    t.bigint "assisted_by_user_id", null: false
+    t.string "assisted_by_role", null: false
+    t.string "launch_grant_digest", null: false
+    t.datetime "launch_grant_expires_at", null: false
+    t.datetime "redemption_attempted_at"
+    t.datetime "launch_grant_redeemed_at"
+    t.string "session_token_digest"
+    t.string "assisted_id_type", null: false
+    t.datetime "assisted_id_attested_at", null: false
+    t.datetime "manager_step_up_at", null: false
+    t.string "manager_auth_level", null: false
+    t.text "manager_clerk_session_id"
+    t.string "manager_session_ref_sha256", null: false
+    t.inet "device_ip_address", null: false
+    t.text "device_user_agent", null: false
+    t.string "status", default: "pending_handoff", null: false
+    t.datetime "started_at", null: false
+    t.datetime "handoff_locked_at"
+    t.datetime "acknowledged_at"
+    t.datetime "last_activity_at"
+    t.datetime "idle_expires_at"
+    t.datetime "expires_at", null: false
+    t.datetime "revoked_at"
+    t.datetime "ended_at"
+    t.string "end_reason"
+    t.jsonb "visited_steps", default: {}, null: false
+    t.string "reviewed_payload_sha256"
+    t.string "ssn_last4"
+    t.string "ssn_fingerprint"
+    t.integer "ssn_fingerprint_key_version"
+    t.datetime "ssn_checked_at"
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index [ "assisted_by_user_id", "manager_session_ref_sha256" ], name: "idx_w4_assisted_sessions_facilitator_fence", where: "(redemption_attempted_at IS NOT NULL)"
+    t.index [ "assisted_by_user_id", "redemption_attempted_at" ], name: "idx_w4_assisted_sessions_facilitator_fence_at", where: "(redemption_attempted_at IS NOT NULL)"
+    t.index [ "assisted_by_user_id" ], name: "index_employee_w4_assisted_sessions_on_assisted_by_user_id"
+    t.index [ "company_id", "employee_id" ], name: "idx_on_company_id_employee_id_8a7690efd0"
+    t.index [ "company_id", "employee_id" ], name: "idx_w4_assisted_sessions_one_open", unique: true, where: "((status)::text = ANY ((ARRAY['pending_handoff'::character varying, 'active'::character varying])::text[]))"
+    t.index [ "id", "company_id", "employee_id" ], name: "idx_w4_assisted_sessions_same_worker_key", unique: true
+    t.index [ "id", "company_id" ], name: "index_employee_w4_assisted_sessions_on_id_and_company_id", unique: true
+    t.index [ "launch_grant_digest" ], name: "index_employee_w4_assisted_sessions_on_launch_grant_digest", unique: true
+    t.index [ "session_token_digest" ], name: "index_employee_w4_assisted_sessions_on_session_token_digest", unique: true, where: "(session_token_digest IS NOT NULL)"
+    t.check_constraint "assisted_by_role::text = ANY (ARRAY['client_manager'::character varying, 'cornerstone_staff'::character varying]::text[])", name: "w4_assisted_session_role_check"
+    t.check_constraint "assisted_id_type::text = ANY (ARRAY['guam_driver_license'::character varying, 'guam_id'::character varying, 'us_passport'::character varying, 'passport_card'::character varying, 'military_id'::character varying, 'permanent_resident_card'::character varying, 'employment_authorization_card'::character varying, 'compact_passport_fsm_rmi_palau'::character varying, 'other_government_photo_id'::character varying]::text[])", name: "w4_assisted_session_id_type_check"
+    t.check_constraint "form_kind::text = 'w4'::text", name: "w4_assisted_session_form_kind_check"
+    t.check_constraint "jsonb_typeof(visited_steps) = 'object'::text AND (num_nonnulls(ssn_last4, ssn_fingerprint, ssn_fingerprint_key_version, ssn_checked_at) = 0 OR num_nonnulls(ssn_last4, ssn_fingerprint, ssn_fingerprint_key_version, ssn_checked_at) = 4 AND ssn_last4::text ~ '^[0-9]{4}$'::text AND ssn_fingerprint::text ~ '^[0-9a-f]{64}$'::text AND ssn_fingerprint_key_version > 0)", name: "w4_assisted_session_ssn_check"
+    t.check_constraint "launch_grant_digest::text ~ '^[0-9a-f]{64}$'::text AND manager_session_ref_sha256::text ~ '^[0-9a-f]{64}$'::text AND (session_token_digest IS NULL OR session_token_digest::text ~ '^[0-9a-f]{64}$'::text) AND (reviewed_payload_sha256 IS NULL OR reviewed_payload_sha256::text ~ '^[0-9a-f]{64}$'::text)", name: "w4_assisted_session_digests_check"
+    t.check_constraint "manager_auth_level::text = ANY (ARRAY['second_factor'::character varying, 'first_factor'::character varying]::text[])", name: "w4_assisted_session_auth_level_check"
+    t.check_constraint "status::text = 'pending_handoff'::text AND launch_grant_redeemed_at IS NULL AND session_token_digest IS NULL AND reviewed_payload_sha256 IS NULL AND handoff_locked_at IS NULL AND acknowledged_at IS NULL AND revoked_at IS NULL AND ended_at IS NULL AND end_reason IS NULL OR status::text = 'active'::text AND launch_grant_redeemed_at IS NOT NULL AND session_token_digest IS NOT NULL AND handoff_locked_at IS NOT NULL AND (acknowledged_at IS NULL OR acknowledged_at >= handoff_locked_at) AND idle_expires_at IS NOT NULL AND revoked_at IS NULL AND ended_at IS NULL AND end_reason IS NULL OR status::text = 'completed'::text AND launch_grant_redeemed_at IS NOT NULL AND session_token_digest IS NOT NULL AND reviewed_payload_sha256 IS NOT NULL AND handoff_locked_at IS NOT NULL AND acknowledged_at IS NOT NULL AND revoked_at IS NOT NULL AND ended_at IS NOT NULL AND end_reason IS NOT NULL AND end_reason::text = 'signed'::text OR (status::text = ANY (ARRAY['cancelled'::character varying, 'expired'::character varying, 'replaced'::character varying]::text[])) AND revoked_at IS NOT NULL AND ended_at IS NOT NULL AND end_reason IS NOT NULL AND (end_reason::text = ANY (ARRAY['cancelled'::character varying, 'signout_failed'::character varying, 'facilitator_session_not_revoked'::character varying, 'handoff_unacknowledged'::character varying, 'idle_timeout'::character varying, 'hard_timeout'::character varying, 'grant_expired'::character varying, 'replaced'::character varying]::text[]))", name: "w4_assisted_session_status_check"
+  end
+
   create_table "employee_w4_drafts", force: :cascade do |t|
     t.bigint "company_id", null: false
     t.bigint "employee_id", null: false
@@ -2113,7 +2171,6 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_03_100100) do
     t.bigint "employee_change_request_id"
     t.bigint "corrects_election_id"
     t.bigint "employee_withholding_letter_id"
-    t.index [ "employee_withholding_letter_id" ], name: "idx_w4_elections_once_per_withholding_letter", unique: true, where: "(employee_withholding_letter_id IS NOT NULL)"
     t.index "employee_id, date_part('year'::text, effective_on)", name: "idx_employee_w4_elections_one_lapse_per_year", unique: true, where: "((source)::text = 'system_exempt_lapse'::text)"
     t.index [ "company_id", "effective_on" ], name: "idx_employee_w4_elections_company_effective"
     t.index [ "company_id", "employee_id", "corrects_election_id" ], name: "idx_employee_w4_elections_corrects_election", where: "(corrects_election_id IS NOT NULL)"
@@ -2122,17 +2179,18 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_03_100100) do
     t.index [ "employee_change_request_id" ], name: "idx_w4_elections_once_per_request", unique: true, where: "(employee_change_request_id IS NOT NULL)"
     t.index [ "employee_id", "effective_on", "created_at" ], name: "idx_employee_w4_elections_effective"
     t.index [ "employee_id" ], name: "index_employee_w4_elections_on_employee_id"
+    t.index [ "employee_withholding_letter_id" ], name: "idx_w4_elections_once_per_withholding_letter", unique: true, where: "(employee_withholding_letter_id IS NOT NULL)"
     t.index [ "id", "company_id", "employee_id" ], name: "idx_employee_w4_elections_same_worker_key", unique: true
     t.index [ "id", "company_id" ], name: "idx_employee_w4_elections_tenant_key", unique: true
-    t.check_constraint "(source::text = ANY (ARRAY['agency_lock_in'::character varying, 'agency_release'::character varying]::text[])) = (employee_withholding_letter_id IS NOT NULL)", name: "w4_elections_agency_evidence"
     t.check_constraint "((source::text <> ALL (ARRAY['employee_esigned'::character varying::text, 'paper'::character varying::text])) OR received_on IS NOT NULL AND effective_on >= received_on) AND (received_on IS NULL OR w4_signed_on IS NULL OR received_on >= w4_signed_on)", name: "employee_w4_elections_received_on_check"
     t.check_constraint "(source::text <> ALL (ARRAY['agency_lock_in'::character varying::text, 'agency_release'::character varying::text, 'system_exempt_lapse'::character varying::text])) OR w4_signed_on IS NULL", name: "employee_w4_elections_unsigned_sources_check"
+    t.check_constraint "(source::text = ANY (ARRAY['agency_lock_in'::character varying::text, 'agency_release'::character varying::text])) = (employee_withholding_letter_id IS NOT NULL)", name: "w4_elections_agency_evidence"
     t.check_constraint "NOT nonresident_alien OR NOT withholding_exempt AND (filing_status::text = ANY (ARRAY['single'::character varying::text, 'married_separate'::character varying::text]))", name: "employee_w4_elections_nonresident_alien_check"
     t.check_constraint "NOT withholding_exempt OR filing_status::text = 'single'::text AND NOT w4_step2_multiple_jobs AND w4_dependent_credit = 0::numeric AND w4_step4a_other_income = 0::numeric AND w4_step4b_deductions = 0::numeric AND additional_withholding = 0::numeric AND exempt_tax_year IS NOT NULL AND NOT nonresident_alien", name: "employee_w4_elections_exempt_check"
     t.check_constraint "corrects_election_id IS NULL OR corrects_election_id <> id", name: "employee_w4_elections_corrects_distinct_check"
     t.check_constraint "exempt_tax_year IS NULL OR withholding_exempt AND exempt_tax_year >= 2020", name: "employee_w4_elections_exempt_year_check"
     t.check_constraint "filing_status::text = ANY (ARRAY['single'::character varying::text, 'married'::character varying::text, 'married_separate'::character varying::text, 'head_of_household'::character varying::text])", name: "employee_w4_elections_filing_status_check"
-    t.check_constraint "receipt_method IS NULL OR (receipt_method::text = ANY (ARRAY['employee_esign'::character varying::text, 'paper'::character varying::text, 'agency_letter'::character varying::text, 'system'::character varying::text]))", name: "employee_w4_elections_receipt_method_check"
+    t.check_constraint "receipt_method IS NULL OR (receipt_method::text = ANY (ARRAY['employee_esign'::character varying, 'assisted_esign'::character varying, 'paper'::character varying, 'agency_letter'::character varying, 'system'::character varying]::text[]))", name: "employee_w4_elections_receipt_method_check"
     t.check_constraint "source::text <> 'employee_esigned'::text OR employee_w4_signature_id IS NOT NULL", name: "w4_elections_signature_required"
     t.check_constraint "source::text = ANY (ARRAY['staff'::character varying::text, 'client_approved'::character varying::text, 'client_direct'::character varying::text, 'employee_creation'::character varying::text, 'legacy_profile'::character varying::text, 'quickbooks_history'::character varying::text, 'default_withholding'::character varying::text, 'employee_esigned'::character varying::text, 'paper'::character varying::text, 'agency_lock_in'::character varying::text, 'agency_release'::character varying::text, 'system_exempt_lapse'::character varying::text])", name: "employee_w4_elections_source_check"
   end
@@ -2140,8 +2198,8 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_03_100100) do
   create_table "employee_w4_signatures", force: :cascade do |t|
     t.bigint "company_id", null: false
     t.bigint "employee_id", null: false
-    t.bigint "employee_account_link_id", null: false
-    t.bigint "user_id", null: false
+    t.bigint "employee_account_link_id"
+    t.bigint "user_id"
     t.integer "form_year", null: false
     t.string "form_template_sha256", null: false
     t.bigint "ceremony_version_id", null: false
@@ -2155,23 +2213,32 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_03_100100) do
     t.inet "ip_address", null: false
     t.text "user_agent", null: false
     t.string "session_ref_sha256", null: false
-    t.datetime "second_factor_verified_at", null: false
+    t.datetime "second_factor_verified_at"
     t.string "auth_level", default: "second_factor", null: false
     t.jsonb "visited_steps", null: false
     t.string "pdf_storage_key", null: false
     t.string "pdf_sha256", null: false
     t.string "renderer_version", null: false
     t.datetime "created_at", null: false
+    t.string "signing_mode", default: "self_service", null: false
+    t.bigint "assisted_session_id"
+    t.bigint "assisted_by_user_id"
+    t.string "assisted_by_role"
+    t.string "assisted_id_type"
+    t.datetime "assisted_id_attested_at"
+    t.datetime "assisted_handoff_at"
+    t.index [ "assisted_by_user_id" ], name: "index_employee_w4_signatures_on_assisted_by_user_id"
+    t.index [ "assisted_session_id" ], name: "idx_w4_signatures_assisted_session", unique: true, where: "(assisted_session_id IS NOT NULL)"
     t.index [ "company_id", "employee_id" ], name: "index_employee_w4_signatures_on_company_id_and_employee_id"
     t.index [ "employee_account_link_id" ], name: "index_employee_w4_signatures_on_employee_account_link_id"
     t.index [ "id", "company_id", "employee_id" ], name: "idx_w4_signatures_same_worker_key", unique: true
     t.index [ "id", "company_id" ], name: "index_employee_w4_signatures_on_id_and_company_id", unique: true
     t.index [ "pdf_storage_key" ], name: "index_employee_w4_signatures_on_pdf_storage_key", unique: true
     t.index [ "user_id" ], name: "index_employee_w4_signatures_on_user_id"
-    t.check_constraint "auth_level::text = 'second_factor'::text AND second_factor_verified_at <= signed_at", name: "w4_signature_auth_check"
     t.check_constraint "form_template_sha256::text ~ '^[0-9a-f]{64}$'::text AND payload_sha256::text ~ '^[0-9a-f]{64}$'::text AND pdf_sha256::text ~ '^[0-9a-f]{64}$'::text AND session_ref_sha256::text ~ '^[0-9a-f]{64}$'::text", name: "w4_signature_digests_check"
     t.check_constraint "jsonb_typeof(payload) = 'object'::text AND payload ?& ARRAY['ssn_last4'::text, 'ssn_fingerprint'::text, 'ssn_fingerprint_key_version'::text] AND COALESCE(payload ->> 'ssn_last4'::text, ''::text) ~ '^[0-9]{4}$'::text AND COALESCE(payload ->> 'ssn_fingerprint'::text, ''::text) ~ '^[0-9a-f]{64}$'::text AND COALESCE(payload ->> 'ssn_fingerprint_key_version'::text, ''::text) ~ '^[1-9][0-9]*$'::text AND NOT payload ?| ARRAY['ssn'::text, 'ssn_encrypted'::text, 'tin'::text, 'tin_encrypted'::text]", name: "w4_signature_masked_payload_check"
     t.check_constraint "pdf_storage_key::text !~ '://'::text", name: "w4_signature_pdf_key_check"
+    t.check_constraint "signing_mode::text = 'self_service'::text AND auth_level::text = 'second_factor'::text AND employee_account_link_id IS NOT NULL AND user_id IS NOT NULL AND second_factor_verified_at IS NOT NULL AND second_factor_verified_at <= signed_at AND assisted_session_id IS NULL AND assisted_by_user_id IS NULL AND assisted_by_role IS NULL AND assisted_id_type IS NULL AND assisted_id_attested_at IS NULL AND assisted_handoff_at IS NULL OR signing_mode::text = 'assisted_in_person'::text AND auth_level::text = 'assisted_in_person_id_check'::text AND employee_account_link_id IS NULL AND user_id IS NULL AND second_factor_verified_at IS NULL AND assisted_session_id IS NOT NULL AND assisted_by_user_id IS NOT NULL AND assisted_by_role IS NOT NULL AND (assisted_by_role::text = ANY (ARRAY['client_manager'::character varying, 'cornerstone_staff'::character varying]::text[])) AND assisted_id_type IS NOT NULL AND (assisted_id_type::text = ANY (ARRAY['guam_driver_license'::character varying, 'guam_id'::character varying, 'us_passport'::character varying, 'passport_card'::character varying, 'military_id'::character varying, 'permanent_resident_card'::character varying, 'employment_authorization_card'::character varying, 'compact_passport_fsm_rmi_palau'::character varying, 'other_government_photo_id'::character varying]::text[])) AND assisted_id_attested_at IS NOT NULL AND assisted_handoff_at IS NOT NULL AND assisted_id_attested_at <= assisted_handoff_at AND assisted_handoff_at <= signed_at", name: "w4_signature_auth_check"
     t.check_constraint "ssn_matched_record", name: "w4_signature_ssn_matched_check"
   end
 
@@ -2208,7 +2275,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_03_100100) do
     t.check_constraint "otp_attempts >= 0 AND otp_attempts <= 5", name: "w9_invites_otp_attempts_check"
     t.check_constraint "otp_digest IS NULL OR otp_digest::text ~ '^[0-9a-f]{64}$'::text", name: "w9_invites_otp_digest_check"
     t.check_constraint "otp_session_digest IS NULL OR otp_session_digest::text ~ '^[0-9a-f]{64}$'::text", name: "w9_invites_session_digest_check"
-    t.check_constraint "status::text = ANY (ARRAY['pending'::character varying, 'completed'::character varying, 'revoked'::character varying, 'expired'::character varying]::text[])", name: "w9_invites_status_check"
+    t.check_constraint "status::text = ANY (ARRAY['pending'::character varying::text, 'completed'::character varying::text, 'revoked'::character varying::text, 'expired'::character varying::text])", name: "w9_invites_status_check"
     t.check_constraint "token_digest::text ~ '^[0-9a-f]{64}$'::text", name: "w9_invites_token_digest_check"
   end
 
@@ -2231,8 +2298,8 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_03_100100) do
     t.index [ "id", "company_id" ], name: "idx_w9_review_requests_tenant_key", unique: true
     t.index [ "reviewed_by_id" ], name: "index_employee_w9_review_requests_on_reviewed_by_id"
     t.check_constraint "review_notes IS NULL OR char_length(review_notes) <= 500", name: "w9_review_requests_notes_length_check"
-    t.check_constraint "review_reason_code IS NULL OR (review_reason_code::text = ANY (ARRAY['tin_mismatch'::character varying, 'incomplete_or_illegible'::character varying, 'foreign_payee_w8_required'::character varying, 'identity_doubt'::character varying, 'payee_says_false'::character varying, 'other'::character varying]::text[]))", name: "w9_review_requests_reason_check"
-    t.check_constraint "status::text = ANY (ARRAY['pending'::character varying, 'applied'::character varying, 'applied_for_pending_tin'::character varying, 'rejected'::character varying, 'superseded'::character varying]::text[])", name: "w9_review_requests_status_check"
+    t.check_constraint "review_reason_code IS NULL OR (review_reason_code::text = ANY (ARRAY['tin_mismatch'::character varying::text, 'incomplete_or_illegible'::character varying::text, 'foreign_payee_w8_required'::character varying::text, 'identity_doubt'::character varying::text, 'payee_says_false'::character varying::text, 'other'::character varying::text]))", name: "w9_review_requests_reason_check"
+    t.check_constraint "status::text = ANY (ARRAY['pending'::character varying::text, 'applied'::character varying::text, 'applied_for_pending_tin'::character varying::text, 'rejected'::character varying::text, 'superseded'::character varying::text])", name: "w9_review_requests_status_check"
   end
 
   create_table "employee_w9_submissions", force: :cascade do |t|
@@ -2270,7 +2337,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_03_100100) do
     t.index [ "invite_id" ], name: "idx_w9_submissions_once_per_invite", unique: true, where: "(invite_id IS NOT NULL)"
     t.index [ "pdf_storage_key" ], name: "index_employee_w9_submissions_on_pdf_storage_key", unique: true, where: "(pdf_storage_key IS NOT NULL)"
     t.index [ "signed_form_upload_id" ], name: "idx_w9_submissions_once_per_upload", unique: true, where: "(signed_form_upload_id IS NOT NULL)"
-    t.check_constraint "auth_method IS NULL OR (auth_method::text = ANY (ARRAY['invite_email_otp'::character varying, 'portal_step_up'::character varying]::text[]))", name: "w9_submissions_auth_method_check"
+    t.check_constraint "auth_method IS NULL OR (auth_method::text = ANY (ARRAY['invite_email_otp'::character varying::text, 'portal_step_up'::character varying::text]))", name: "w9_submissions_auth_method_check"
     t.check_constraint "jsonb_typeof(access_events) = 'array'::text", name: "w9_submissions_access_events_check"
     t.check_constraint "jsonb_typeof(payload) = 'object'::text AND NOT payload ?| ARRAY['ssn'::text, 'ssn_encrypted'::text, 'ein'::text, 'itin'::text, 'tin'::text, 'tin_encrypted'::text, 'raw_tin'::text]", name: "w9_submissions_masked_payload_check"
     t.check_constraint "payload_sha256::text ~ '^[0-9a-f]{64}$'::text", name: "w9_submissions_payload_sha256_check"
@@ -2279,7 +2346,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_03_100100) do
     t.check_constraint "session_ref_sha256 IS NULL OR session_ref_sha256::text ~ '^[0-9a-f]{64}$'::text", name: "w9_submissions_session_ref_check"
     t.check_constraint "signed_form_upload_id IS NULL AND upload_form_kind IS NULL OR signed_form_upload_id IS NOT NULL AND upload_form_kind IS NOT NULL AND upload_form_kind::text = 'w9'::text", name: "w9_submissions_upload_kind_check"
     t.check_constraint "source::text = 'paper_upload'::text AND signed_form_upload_id IS NOT NULL AND upload_form_kind IS NOT NULL AND upload_form_kind::text = 'w9'::text AND ceremony_version_id IS NULL AND ceremony_digest IS NULL AND invite_id IS NULL AND employee_account_link_id IS NULL AND w9_tin_key IS NULL AND pdf_storage_key IS NULL AND pdf_sha256 IS NULL OR source::text = 'contractor_esigned'::text AND signed_form_upload_id IS NULL AND upload_form_kind IS NULL AND ceremony_version_id IS NOT NULL AND ceremony_digest IS NOT NULL AND num_nonnulls(invite_id, employee_account_link_id) = 1 AND typed_name IS NOT NULL AND signed_at IS NOT NULL AND ip_address IS NOT NULL AND user_agent IS NOT NULL AND session_ref_sha256 IS NOT NULL AND auth_method IS NOT NULL AND verified_at IS NOT NULL AND verified_at <= signed_at AND pdf_storage_key IS NOT NULL AND pdf_sha256 IS NOT NULL AND renderer_version IS NOT NULL AND requester_text IS NOT NULL AND (payload ->> 'tin_type'::text) IS NOT NULL AND ((payload ->> 'tin_type'::text) = ANY (ARRAY['ssn'::text, 'ein'::text, 'itin'::text, 'applied_for'::text])) AND ((payload ->> 'tin_type'::text) = 'applied_for'::text AND w9_tin_key IS NULL AND (payload ->> 'tin_last4'::text) IS NULL AND (payload ->> 'tin_fingerprint'::text) IS NULL OR ((payload ->> 'tin_type'::text) = ANY (ARRAY['ssn'::text, 'ein'::text, 'itin'::text])) AND w9_tin_key IS NOT NULL AND w9_tin_key::text = concat_ws(':'::text, payload ->> 'tin_type'::text, payload ->> 'tin_fingerprint_key_version'::text, payload ->> 'tin_fingerprint'::text) AND COALESCE(payload ->> 'tin_last4'::text, ''::text) ~ '^[0-9]{4}$'::text AND COALESCE(payload ->> 'tin_fingerprint'::text, ''::text) ~ '^[0-9a-f]{64}$'::text AND COALESCE(payload ->> 'tin_fingerprint_key_version'::text, ''::text) ~ '^[1-9][0-9]*$'::text)", name: "w9_submissions_source_fields_check"
-    t.check_constraint "source::text = ANY (ARRAY['contractor_esigned'::character varying, 'paper_upload'::character varying]::text[])", name: "w9_submissions_source_check"
+    t.check_constraint "source::text = ANY (ARRAY['contractor_esigned'::character varying::text, 'paper_upload'::character varying::text])", name: "w9_submissions_source_check"
   end
 
   create_table "employee_wage_rate_versions", force: :cascade do |t|
@@ -2342,12 +2409,12 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_03_100100) do
     t.datetime "created_at", null: false
     t.index [ "company_id", "employee_id", "effective_on" ], name: "idx_withholding_letters_timeline"
     t.index [ "corrects_letter_id" ], name: "index_employee_withholding_letters_on_corrects_letter_id", unique: true
-    t.index [ "id", "company_id", "employee_id" ], name: "idx_withholding_letters_same_worker", unique: true
     t.index [ "id", "company_id", "employee_id", "letter_type" ], name: "idx_withholding_letters_same_kind", unique: true
+    t.index [ "id", "company_id", "employee_id" ], name: "idx_withholding_letters_same_worker", unique: true
     t.index [ "id", "company_id" ], name: "index_employee_withholding_letters_on_id_and_company_id", unique: true
     t.index [ "recorded_by_id" ], name: "index_employee_withholding_letters_on_recorded_by_id"
-    t.check_constraint "(agency::text = ANY (ARRAY['irs'::character varying, 'drt'::character varying]::text[])) AND (letter_type::text = ANY (ARRAY['lock_in'::character varying, 'modification'::character varying, 'release'::character varying]::text[]))", name: "withholding_letter_kind"
-    t.check_constraint "(letter_type::text = 'release'::text AND filing_status IS NULL AND adjustments IS NULL OR letter_type::text <> 'release'::text AND filing_status IS NOT NULL AND (filing_status::text = ANY (ARRAY['single'::character varying, 'married'::character varying, 'married_separate'::character varying, 'head_of_household'::character varying]::text[])) AND adjustments IS NOT NULL AND jsonb_typeof(adjustments) = 'object'::text) AND (outcome::text = 'election_appended'::text OR outcome::text = 'current_w4_kept'::text AND letter_type::text = 'lock_in'::text) AND corrects_letter_id IS DISTINCT FROM id", name: "withholding_letter_election_shape"
+    t.check_constraint "(agency::text = ANY (ARRAY['irs'::character varying::text, 'drt'::character varying::text])) AND (letter_type::text = ANY (ARRAY['lock_in'::character varying::text, 'modification'::character varying::text, 'release'::character varying::text]))", name: "withholding_letter_kind"
+    t.check_constraint "(letter_type::text = 'release'::text AND filing_status IS NULL AND adjustments IS NULL OR letter_type::text <> 'release'::text AND filing_status IS NOT NULL AND (filing_status::text = ANY (ARRAY['single'::character varying::text, 'married'::character varying::text, 'married_separate'::character varying::text, 'head_of_household'::character varying::text])) AND adjustments IS NOT NULL AND jsonb_typeof(adjustments) = 'object'::text) AND (outcome::text = 'election_appended'::text OR outcome::text = 'current_w4_kept'::text AND letter_type::text = 'lock_in'::text) AND corrects_letter_id IS DISTINCT FROM id", name: "withholding_letter_election_shape"
     t.check_constraint "received_on >= letter_date AND effective_on >= letter_date AND (begin_on IS NULL AND letter_type::text = 'modification'::text OR begin_on IS NOT NULL AND begin_on = effective_on)", name: "withholding_letter_dates"
     t.check_constraint "reference::text ~ '^[A-Za-z0-9][A-Za-z0-9 ./_-]{0,59}$'::text AND regexp_replace(reference::text, '[^0-9]'::text, ''::text, 'g'::text) !~ '[0-9]{9}'::text", name: "withholding_letter_reference"
   end
@@ -6137,8 +6204,11 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_03_100100) do
     t.datetime "approved_at"
     t.string "approval_reference"
     t.datetime "created_at", null: false
+    t.string "ceremony_kind", default: "self_service", null: false
     t.index [ "company_id", "version" ], name: "index_w4_ceremony_versions_on_company_id_and_version", unique: true
+    t.index [ "id", "company_id", "digest", "ceremony_kind" ], name: "idx_w4_ceremony_versions_kind_key", unique: true
     t.index [ "id", "company_id", "digest" ], name: "index_w4_ceremony_versions_on_id_and_company_id_and_digest", unique: true
+    t.check_constraint "ceremony_kind::text = ANY (ARRAY['self_service'::character varying, 'assisted_in_person'::character varying]::text[])", name: "w4_ceremony_kind_check"
     t.check_constraint "digest::text ~ '^[0-9a-f]{64}$'::text", name: "w4_ceremony_digest_check"
     t.check_constraint "status::text = 'draft'::text AND approved_at IS NULL AND approval_reference IS NULL OR status::text = 'approved'::text AND approved_at IS NOT NULL AND length(btrim(approval_reference::text)) > 0 AND approval_reference IS NOT NULL", name: "w4_ceremony_approval_check"
   end
@@ -6523,6 +6593,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_03_100100) do
   add_foreign_key "employee_document_requirement_events", "users", column: "actor_id", on_delete: :nullify
   add_foreign_key "employee_document_requirements", "client_documents", column: [ "client_document_id", "company_id" ], primary_key: [ "id", "company_id" ], name: "fk_employee_document_requirements_document_tenant"
   add_foreign_key "employee_document_requirements", "companies"
+  add_foreign_key "employee_document_requirements", "employee_w9_submissions", column: [ "employee_w9_submission_id", "company_id", "employee_id" ], primary_key: [ "id", "company_id", "employee_id" ], name: "fk_document_requirements_w9_submission", on_delete: :restrict
   add_foreign_key "employee_document_requirements", "employees", column: [ "employee_id", "company_id" ], primary_key: [ "id", "company_id" ], name: "fk_employee_document_requirements_employee_tenant"
   add_foreign_key "employee_document_requirements", "users", column: "created_by_id", on_delete: :nullify
   add_foreign_key "employee_document_requirements", "users", column: "reviewed_by_id", on_delete: :nullify
@@ -6532,7 +6603,6 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_03_100100) do
   add_foreign_key "employee_documents", "historical_paychecks", column: [ "historical_paycheck_id", "company_id" ], primary_key: [ "id", "company_id" ], name: "fk_employee_documents_historical_paycheck_id"
   add_foreign_key "employee_documents", "payroll_items", column: [ "payroll_item_id", "company_id" ], primary_key: [ "id", "company_id" ], name: "fk_employee_documents_payroll_item_id"
   add_foreign_key "employee_documents", "users", column: "withdrawn_by_id"
-  add_foreign_key "employee_document_requirements", "employee_w9_submissions", column: [ "employee_w9_submission_id", "company_id", "employee_id" ], primary_key: [ "id", "company_id", "employee_id" ], name: "fk_document_requirements_w9_submission", on_delete: :restrict
   add_foreign_key "employee_email_change_notices", "companies", on_delete: :restrict
   add_foreign_key "employee_email_change_notices", "employees", on_delete: :restrict
   add_foreign_key "employee_emergency_contacts", "companies"
@@ -6596,19 +6666,25 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_03_100100) do
   add_foreign_key "employee_verification_items", "users", column: "returned_by_id", on_delete: :nullify
   add_foreign_key "employee_verification_items", "users", column: "source_actor_id", on_delete: :nullify
   add_foreign_key "employee_verification_items", "users", column: "verified_by_id", on_delete: :nullify
+  add_foreign_key "employee_w4_assisted_sessions", "companies", on_delete: :restrict
+  add_foreign_key "employee_w4_assisted_sessions", "employees", column: [ "employee_id", "company_id" ], primary_key: [ "id", "company_id" ], name: "fk_w4_assisted_sessions_employee", on_delete: :restrict
+  add_foreign_key "employee_w4_assisted_sessions", "users", column: "assisted_by_user_id", on_delete: :restrict
   add_foreign_key "employee_w4_drafts", "employee_account_links", column: [ "employee_account_link_id", "employee_id", "company_id" ], primary_key: [ "id", "employee_id", "company_id" ], name: "fk_w4_drafts_employee_link", on_delete: :cascade
   add_foreign_key "employee_w4_drafts", "users", name: "fk_w4_drafts_user", on_delete: :cascade
   add_foreign_key "employee_w4_elections", "companies", on_delete: :restrict
   add_foreign_key "employee_w4_elections", "employee_change_requests", column: [ "employee_change_request_id", "company_id", "employee_id" ], primary_key: [ "id", "company_id", "employee_id" ], name: "fk_w4_elections_request", on_delete: :restrict
   add_foreign_key "employee_w4_elections", "employee_w4_elections", column: [ "corrects_election_id", "company_id", "employee_id" ], primary_key: [ "id", "company_id", "employee_id" ], name: "fk_employee_w4_elections_corrects_same_worker", on_delete: :restrict
   add_foreign_key "employee_w4_elections", "employee_w4_signatures", column: [ "employee_w4_signature_id", "company_id", "employee_id" ], primary_key: [ "id", "company_id", "employee_id" ], name: "fk_w4_elections_signature", on_delete: :restrict
+  add_foreign_key "employee_w4_elections", "employee_withholding_letters", column: [ "employee_withholding_letter_id", "company_id", "employee_id" ], primary_key: [ "id", "company_id", "employee_id" ], name: "fk_w4_elections_withholding_letter", on_delete: :restrict
   add_foreign_key "employee_w4_elections", "employees", on_delete: :restrict
   add_foreign_key "employee_w4_elections", "users", column: "created_by_id", on_delete: :restrict
-  add_foreign_key "employee_w4_elections", "employee_withholding_letters", column: [ "employee_withholding_letter_id", "company_id", "employee_id" ], primary_key: [ "id", "company_id", "employee_id" ], name: "fk_w4_elections_withholding_letter", on_delete: :restrict
   add_foreign_key "employee_w4_signatures", "companies", on_delete: :restrict
   add_foreign_key "employee_w4_signatures", "employee_account_links", column: [ "employee_account_link_id", "employee_id", "company_id" ], primary_key: [ "id", "employee_id", "company_id" ], name: "fk_w4_signatures_employee_account_link", on_delete: :restrict
+  add_foreign_key "employee_w4_signatures", "employee_w4_assisted_sessions", column: [ "assisted_session_id", "company_id", "employee_id" ], primary_key: [ "id", "company_id", "employee_id" ], name: "fk_w4_signatures_assisted_session", on_delete: :restrict
   add_foreign_key "employee_w4_signatures", "employees", column: [ "employee_id", "company_id" ], primary_key: [ "id", "company_id" ], on_delete: :restrict
+  add_foreign_key "employee_w4_signatures", "users", column: "assisted_by_user_id", name: "fk_w4_signatures_assisted_by_user", on_delete: :restrict
   add_foreign_key "employee_w4_signatures", "users", on_delete: :restrict
+  add_foreign_key "employee_w4_signatures", "w4_ceremony_versions", column: [ "ceremony_version_id", "company_id", "ceremony_digest", "signing_mode" ], primary_key: [ "id", "company_id", "digest", "ceremony_kind" ], name: "fk_w4_signatures_ceremony_kind", on_delete: :restrict
   add_foreign_key "employee_w4_signatures", "w4_ceremony_versions", column: [ "ceremony_version_id", "company_id", "ceremony_digest" ], primary_key: [ "id", "company_id", "digest" ], on_delete: :restrict
   add_foreign_key "employee_w9_invites", "companies", on_delete: :restrict
   add_foreign_key "employee_w9_invites", "employees", column: [ "employee_id", "company_id" ], primary_key: [ "id", "company_id" ], name: "fk_w9_invites_employee", on_delete: :restrict

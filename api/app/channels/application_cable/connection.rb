@@ -5,10 +5,12 @@ module ApplicationCable
     # Revocation identity is stable when a user changes clients or loses access.
     # Company scope remains separately authenticated by the one-time ticket.
     identified_by :current_user
-    attr_accessor :current_company
+    attr_accessor :current_company, :current_session_ref_sha256, :connected_at
 
     def connect
+      self.connected_at = Time.current
       self.current_user = find_verified_user
+      self.current_session_ref_sha256 = auth_disabled? ? nil : cable_ticket_payload&.dig("session_ref_sha256")
       self.current_company = resolve_company
     end
 
@@ -24,6 +26,18 @@ module ApplicationCable
       user = User.find_by(id: payload&.dig("user_id"))
       reject_unauthorized_connection unless user&.payroll_access_allowed?
       reject_unauthorized_connection unless StagingOutboundPolicy.tester?(user_id: user.id, email: user.email, id: user.clerk_id)
+
+      session_ref_sha256 = payload&.dig("session_ref_sha256")
+      if session_ref_sha256.present?
+        if W4AssistedSigning.facilitator_session_digest_fenced?(user_id: user.id, session_ref_sha256: session_ref_sha256)
+          reject_unauthorized_connection
+        end
+      elsif W4AssistedSigning.facilitator_fenced_since?(
+          user_id: user.id,
+          since: payload&.dig("issued_at") || connected_at
+        )
+        reject_unauthorized_connection
+      end
 
       if MfaPolicy.required_for?(user: user) && !payload["mfa_verified"]
         MfaPolicy.record_denial!(

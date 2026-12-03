@@ -14,6 +14,7 @@ export const STAFF_ROUTE_OBJECTS: RouteObject[] = [
   { path: '/login' },
   { path: '/invite' },
   { path: '/w9' },
+  { path: '/assisted-w4' },
   { path: '/privacy' },
   { path: '/terms' },
   { path: '/callback' },

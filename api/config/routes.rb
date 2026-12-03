@@ -38,6 +38,15 @@ Rails.application.routes.draw do
         end if payroll_routes
       end
 
+      namespace :assisted_w4, format: false do
+        post "sessions/redeem", to: "sessions#redeem"
+        post "sessions/ack", to: "sessions#ack"
+        post "sessions/abort", to: "sessions#abort"
+        patch "sessions/step", to: "sessions#step"
+        post "sessions/sign", to: "sessions#sign"
+        post "sessions/cancel", to: "sessions#cancel"
+      end if payroll_routes
+
       namespace :finance do
         get :context, to: "access#context"
         get :overview, to: "access#overview"
@@ -158,6 +167,13 @@ Rails.application.routes.draw do
           resource :w4_summary, only: :show, controller: :employee_w4_summaries
           resource :w4_paper_entry, only: :create, controller: :employee_w4_paper_entries do
             get :timing
+          end
+          resources :w4_assisted_sessions, only: :create, controller: :employee_w4_assisted_sessions do
+            collection do
+              get :eligibility
+              get :copies
+              post :in_person_copy
+            end
           end
           resources :signed_form_uploads, only: %i[index create], controller: :employee_signed_form_uploads do
             get :download, on: :member
@@ -566,6 +582,13 @@ Rails.application.routes.draw do
           resource :w4_summary, only: :show, controller: :employee_w4_summaries
           resource :w4_paper_entry, only: :create, controller: :employee_w4_paper_entries do
             get :timing
+          end
+          resources :w4_assisted_sessions, only: :create, controller: :employee_w4_assisted_sessions do
+            collection do
+              get :eligibility
+              get :copies
+              post :in_person_copy
+            end
           end
           resources :signed_form_uploads, only: %i[index create], controller: :employee_signed_form_uploads do
             get :download, on: :member

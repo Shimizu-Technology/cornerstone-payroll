@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, render } from '@testing-library/react';
+import { cleanup, render, screen, waitFor } from '@testing-library/react';
 import { MemoryRouter } from 'react-router';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { PostHog, type CaptureResult } from 'posthog-js';
@@ -1146,6 +1146,152 @@ describe('analytics initialization gating and config', () => {
       cleanup();
       vi.doUnmock('@/contexts/AuthContext');
       vi.doUnmock('posthog-js/react');
+      vi.resetModules();
+    }
+  });
+
+  it('drops all analytics events on the isolated /assisted-w4 route', async () => {
+    const { createBeforeSend } = await import('./analytics');
+    const beforeSend = createBeforeSend({ surface: 'staff' });
+    const event = {
+      uuid: 'evt-assisted',
+      event: '$pageview',
+      timestamp: new Date('2026-12-03T00:00:00Z'),
+      properties: {
+        $pathname: '/assisted-w4',
+        $current_url: 'https://payroll.shimizu-technology.com/assisted-w4',
+      },
+    };
+    expect(beforeSend(event as never)).toBeNull();
+  });
+
+  it('never initializes PostHog and leaves zero PostHog persistence when loading /assisted-w4 directly with analytics enabled', async () => {
+    vi.resetModules();
+    vi.unstubAllEnvs();
+    vi.stubEnv('VITE_DEPLOYMENT_ENV', 'production');
+    vi.stubEnv('VITE_PUBLIC_POSTHOG_ENABLED', 'true');
+    vi.stubEnv('VITE_PUBLIC_POSTHOG_KEY', 'phc_assisted_direct_test_key');
+
+    window.localStorage.clear();
+    window.sessionStorage.clear();
+    const originalPath = `${window.location.pathname}${window.location.search}${window.location.hash}`;
+    window.history.pushState({}, '', '/assisted-w4');
+
+    const initMock = vi.fn();
+    vi.doMock('posthog-js', () => ({
+      default: { init: initMock, capture: vi.fn(), reset: vi.fn(), opt_out_capturing: vi.fn(), set_config: vi.fn() },
+    }));
+
+    try {
+      const { initAnalytics: freshInit, shouldEnableAnalytics: freshShouldEnable } = await import('./analytics');
+      expect(freshShouldEnable({ env: enabledEnv, pathname: '/assisted-w4' })).toBe(false);
+      expect(freshInit({ env: enabledEnv, pathname: '/assisted-w4', client: { init: initMock } })).toBe(false);
+
+      const { PostHogProvider } = await import('../providers/PostHogProvider');
+      render(
+        <PostHogProvider surface="staff">
+          <span>Assisted route probe</span>
+        </PostHogProvider>,
+      );
+
+      const { default: App } = await import('../App');
+      render(<App />);
+      await waitFor(() => {
+        expect(screen.getByRole('heading', { name: 'Session ended' })).toBeTruthy();
+      });
+
+      expect(initMock).not.toHaveBeenCalled();
+      expect(Object.keys(window.localStorage).filter((k) => k.startsWith('ph_') || k.includes('cp_anon'))).toEqual([]);
+      expect(Object.keys(window.sessionStorage).filter((k) => k.startsWith('ph_') || k.includes('cp_anon'))).toEqual([]);
+      expect(document.cookie).not.toMatch(/ph_|cp_anon_v2/);
+    } finally {
+      cleanup();
+      window.history.pushState({}, '', originalPath || '/');
+      vi.doUnmock('posthog-js');
+      vi.resetModules();
+    }
+  });
+
+  it('opts out and wipes all PostHog localStorage, sessionStorage, and cookie persistence when handing off from an initialized app session', async () => {
+    const key = 'phc_handoff_wipe_test_key';
+    const legacyKey = `ph_${key}_posthog`;
+    window.localStorage.setItem(`ph_${ANALYTICS_PERSISTENCE_NAME}`, JSON.stringify({ distinct_id: '0195f76e-1234-7abc-8def-0123456789ab' }));
+    window.localStorage.setItem(legacyKey, JSON.stringify({ distinct_id: 'legacy_staff' }));
+    window.localStorage.setItem('unrelated_app_setting', 'keep_me');
+    window.sessionStorage.setItem(`ph_${key}_window_id`, 'win-123');
+    window.sessionStorage.setItem('unrelated_session_key', 'keep_session');
+    document.cookie = `ph_${ANALYTICS_PERSISTENCE_NAME}=abc; path=/`;
+    document.cookie = `${legacyKey}=def; path=/`;
+
+    const setConfig = vi.fn();
+    const optOut = vi.fn();
+    const clear = vi.fn();
+    const stopRecording = vi.fn();
+    const { stopAnalyticsForAssistedW4 } = await import('./analytics');
+
+    stopAnalyticsForAssistedW4({
+      env: { ...enabledEnv, VITE_PUBLIC_POSTHOG_KEY: key },
+      client: {
+        __loaded: true,
+        set_config: setConfig,
+        opt_out_capturing: optOut,
+        stopSessionRecording: stopRecording,
+        persistence: { clear },
+      },
+    });
+
+    expect(setConfig).toHaveBeenCalledWith(expect.objectContaining({
+      persistence: 'memory',
+      disable_persistence: true,
+      autocapture: false,
+      capture_pageleave: false,
+    }));
+    expect(stopRecording).toHaveBeenCalledTimes(1);
+    expect(optOut).toHaveBeenCalledTimes(1);
+    expect(clear).toHaveBeenCalledTimes(1);
+    expect(window.localStorage.getItem(`ph_${ANALYTICS_PERSISTENCE_NAME}`)).toBeNull();
+    expect(window.localStorage.getItem(legacyKey)).toBeNull();
+    expect(window.localStorage.getItem('unrelated_app_setting')).toBe('keep_me');
+    expect(window.sessionStorage.getItem(`ph_${key}_window_id`)).toBeNull();
+    expect(window.sessionStorage.getItem('unrelated_session_key')).toBe('keep_session');
+    expect(document.cookie).not.toContain(`ph_${ANALYTICS_PERSISTENCE_NAME}`);
+    expect(document.cookie).not.toContain(legacyKey);
+    window.localStorage.removeItem('unrelated_app_setting');
+    window.sessionStorage.removeItem('unrelated_session_key');
+  });
+
+  it('initializes staff analytics normally when loading /login fresh after leaving /assisted-w4', async () => {
+    vi.resetModules();
+    vi.unstubAllEnvs();
+    vi.stubEnv('VITE_DEPLOYMENT_ENV', 'production');
+    vi.stubEnv('VITE_PUBLIC_POSTHOG_ENABLED', 'true');
+    vi.stubEnv('VITE_PUBLIC_POSTHOG_KEY', 'phc_fresh_login_after_assisted');
+
+    const originalPath = `${window.location.pathname}${window.location.search}${window.location.hash}`;
+    window.history.pushState({}, '', '/login');
+
+    const initMock = vi.fn();
+    vi.doMock('posthog-js', () => ({
+      default: { init: initMock, capture: vi.fn(), reset: vi.fn(), register: vi.fn(), unregister: vi.fn() },
+    }));
+
+    try {
+      const { isPostHogEnabled: freshEnabled } = await import('./analytics');
+      expect(freshEnabled).toBe(true);
+
+      const { PostHogProvider } = await import('../providers/PostHogProvider');
+      render(
+        <PostHogProvider surface="staff">
+          <span>Login screen</span>
+        </PostHogProvider>,
+      );
+
+      expect(initMock).toHaveBeenCalledTimes(1);
+      expect(initMock).toHaveBeenCalledWith('phc_fresh_login_after_assisted', expect.any(Object));
+    } finally {
+      cleanup();
+      window.history.pushState({}, '', originalPath || '/');
+      vi.doUnmock('posthog-js');
       vi.resetModules();
     }
   });

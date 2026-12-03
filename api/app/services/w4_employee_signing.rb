@@ -257,13 +257,13 @@ class W4EmployeeSigning
   end
 
   def ensure_ceremony!(company, create_demo_draft: false)
-    ceremonies = W4CeremonyVersion.where(company_id: company.id)
+    ceremonies = W4CeremonyVersion.where(company_id: company.id).for_kind("self_service")
     edition = ceremonies.where(status: "approved", approved_at: ..Time.current).order(approved_at: :desc, id: :desc).first
     return edition if edition && valid_ceremony_text?(edition.text)
 
     if company.demo? && !edition
       demo_draft = ceremonies.find_by(version: DRAFT_VERSION, status: "draft")
-      demo_draft ||= ceremonies.create!(version: DRAFT_VERSION, status: "draft", text: DRAFT_TEXT) if create_demo_draft
+      demo_draft ||= ceremonies.create!(version: DRAFT_VERSION, ceremony_kind: "self_service", status: "draft", text: DRAFT_TEXT) if create_demo_draft
       return demo_draft if demo_draft && valid_ceremony_text?(demo_draft.text)
     end
     raise Error.new("w4_ceremony_unavailable", "The W-4 signing text is unavailable. You can give your employer a paper W-4.", status: :forbidden)

@@ -1954,3 +1954,96 @@ DROP TRIGGER IF EXISTS w4_agency_election_matches_letter ON employee_w4_election
 CREATE TRIGGER w4_agency_election_matches_letter BEFORE INSERT ON employee_w4_elections
   FOR EACH ROW
   EXECUTE FUNCTION validate_w4_agency_election();
+
+-- 20261203200100_create_w4_assisted_signing_tables.rb
+CREATE OR REPLACE FUNCTION protect_employee_w4_assisted_session_lifecycle() RETURNS trigger
+LANGUAGE plpgsql AS $$
+BEGIN
+  IF TG_OP IN ('DELETE', 'TRUNCATE') THEN
+    RAISE EXCEPTION 'Assisted W-4 sessions are retained for audit history and cannot be deleted'
+      USING ERRCODE = 'check_violation';
+  END IF;
+
+  IF (NEW.id, NEW.company_id, NEW.employee_id, NEW.form_kind, NEW.form_year,
+      NEW.assisted_by_user_id, NEW.assisted_by_role, NEW.launch_grant_digest,
+      NEW.launch_grant_expires_at, NEW.assisted_id_type, NEW.assisted_id_attested_at,
+      NEW.manager_step_up_at, NEW.manager_auth_level, NEW.manager_session_ref_sha256,
+      NEW.device_ip_address, NEW.device_user_agent, NEW.started_at, NEW.expires_at, NEW.created_at)
+     IS DISTINCT FROM
+     (OLD.id, OLD.company_id, OLD.employee_id, OLD.form_kind, OLD.form_year,
+      OLD.assisted_by_user_id, OLD.assisted_by_role, OLD.launch_grant_digest,
+      OLD.launch_grant_expires_at, OLD.assisted_id_type, OLD.assisted_id_attested_at,
+      OLD.manager_step_up_at, OLD.manager_auth_level, OLD.manager_session_ref_sha256,
+      OLD.device_ip_address, OLD.device_user_agent, OLD.started_at, OLD.expires_at, OLD.created_at) THEN
+    RAISE EXCEPTION 'Assisted W-4 session launch and attestation facts are immutable'
+      USING ERRCODE = 'check_violation';
+  END IF;
+
+  IF OLD.status IN ('completed', 'cancelled', 'expired', 'replaced') THEN
+    RAISE EXCEPTION 'Completed or ended assisted W-4 sessions are immutable'
+      USING ERRCODE = 'check_violation';
+  END IF;
+
+  IF OLD.status = 'active' AND (
+    NEW.status = 'pending_handoff'
+    OR NEW.launch_grant_redeemed_at IS DISTINCT FROM OLD.launch_grant_redeemed_at
+    OR NEW.handoff_locked_at IS DISTINCT FROM OLD.handoff_locked_at
+    OR NEW.session_token_digest IS DISTINCT FROM OLD.session_token_digest
+    OR (OLD.acknowledged_at IS NOT NULL AND NEW.acknowledged_at IS DISTINCT FROM OLD.acknowledged_at)
+  ) THEN
+    RAISE EXCEPTION 'Active assisted W-4 session handoff credentials cannot revert or change'
+      USING ERRCODE = 'check_violation';
+  END IF;
+
+  RETURN NEW;
+END;
+$$;
+
+DROP TRIGGER IF EXISTS employee_w4_assisted_sessions_lifecycle ON employee_w4_assisted_sessions;
+CREATE TRIGGER employee_w4_assisted_sessions_lifecycle
+  BEFORE UPDATE OR DELETE ON employee_w4_assisted_sessions
+  FOR EACH ROW EXECUTE FUNCTION protect_employee_w4_assisted_session_lifecycle();
+
+DROP TRIGGER IF EXISTS employee_w4_assisted_sessions_no_truncate ON employee_w4_assisted_sessions;
+CREATE TRIGGER employee_w4_assisted_sessions_no_truncate
+  BEFORE TRUNCATE ON employee_w4_assisted_sessions
+  FOR EACH STATEMENT EXECUTE FUNCTION protect_employee_w4_assisted_session_lifecycle();
+
+CREATE OR REPLACE FUNCTION validate_w4_assisted_signature() RETURNS trigger
+LANGUAGE plpgsql AS $$
+DECLARE
+  sess employee_w4_assisted_sessions%ROWTYPE;
+BEGIN
+  IF NEW.signing_mode <> 'assisted_in_person' THEN
+    RETURN NEW;
+  END IF;
+
+  SELECT * INTO sess FROM employee_w4_assisted_sessions
+  WHERE id = NEW.assisted_session_id
+    AND company_id = NEW.company_id
+    AND employee_id = NEW.employee_id;
+
+  IF FOUND AND (
+    sess.status IS DISTINCT FROM 'completed'
+    OR sess.end_reason IS DISTINCT FROM 'signed'
+    OR sess.form_year IS DISTINCT FROM NEW.form_year
+    OR sess.assisted_by_user_id IS DISTINCT FROM NEW.assisted_by_user_id
+    OR sess.assisted_by_role IS DISTINCT FROM NEW.assisted_by_role
+    OR sess.assisted_id_type IS DISTINCT FROM NEW.assisted_id_type
+    OR sess.assisted_id_attested_at IS DISTINCT FROM NEW.assisted_id_attested_at
+    OR sess.handoff_locked_at IS DISTINCT FROM NEW.assisted_handoff_at
+    OR sess.reviewed_payload_sha256 IS DISTINCT FROM NEW.payload_sha256
+    OR sess.session_token_digest IS DISTINCT FROM NEW.session_ref_sha256
+  ) THEN
+    RAISE EXCEPTION 'Assisted W-4 signature does not match its completed session evidence'
+      USING ERRCODE = '23514';
+  END IF;
+
+  RETURN NEW;
+END;
+$$;
+
+DROP TRIGGER IF EXISTS w4_assisted_signature_matches_session ON employee_w4_signatures;
+CREATE TRIGGER w4_assisted_signature_matches_session
+  BEFORE INSERT ON employee_w4_signatures
+  FOR EACH ROW EXECUTE FUNCTION validate_w4_assisted_signature();

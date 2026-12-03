@@ -182,6 +182,20 @@ function Review({ companyId, id }: { companyId: number; id: number }) {
           <CardHeader><CardTitle>Form W-4 ({review.form_year})</CardTitle></CardHeader>
           <CardContent>
             <p className="text-sm text-neutral-700">{modeLabels[review.signing_mode]} · Signed {formatDate(review.signed_on)} · Received {formatDate(review.received_on)}</p>
+            {review.assisted_details && (
+              <div className="mt-3 rounded-xl border border-neutral-200 bg-neutral-50 p-3 text-sm text-neutral-800">
+                <p className="font-semibold text-neutral-900">Assisted in-person verification</p>
+                <p className="mt-1">
+                  Facilitated by {review.assisted_details.facilitator_name || 'Unknown'} ({review.assisted_details.facilitator_role === 'cornerstone_staff' ? 'Cornerstone staff' : 'Client manager'})
+                  {' · '}ID checked: {review.assisted_details.assisted_id_type_label || review.assisted_details.assisted_id_type}
+                </p>
+              </div>
+            )}
+            {review.status === 'pending' && !review.can_review && review.assisted_details && (
+              <Alert tone="info" className="mt-3">
+                You facilitated this assisted W-4 signing, so a different Cornerstone reviewer must review and apply it.
+              </Alert>
+            )}
             {review.original_location && <p className="mt-2 break-words text-sm text-neutral-700">{review.original_location}</p>}
             <Flags row={review} locked={Boolean(lockInGrid)} />
             {review.rejection && <p className="mt-2 break-words text-sm">{reasonLabels[review.rejection.reason]}{review.rejection.note && ` · ${review.rejection.note}`}</p>}

@@ -4,6 +4,7 @@ class ClientPortalThreadChannel < ApplicationCable::Channel
   def subscribed
     return reject unless current_user&.payroll_access_allowed?
     return reject unless current_user.can_access_company?(current_company.id)
+    return reject if session_fenced?(current_user.id)
 
     stream_for current_company, coder: ActiveSupport::JSON do |message|
       transmit_if_authorized(message)
@@ -41,7 +42,7 @@ class ClientPortalThreadChannel < ApplicationCable::Channel
   def transmit_if_authorized(message)
     # Reloading the connection's user retains its memoized company access.
     user = User.find(current_user.id)
-    if user.payroll_access_allowed? && user.can_access_company?(current_company.id)
+    if user.payroll_access_allowed? && user.can_access_company?(current_company.id) && !session_fenced?(user.id)
       transmit(message)
     else
       revoke_subscription

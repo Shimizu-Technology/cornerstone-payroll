@@ -209,6 +209,19 @@ class Rack::Attack
   W9_CREDENTIAL = /\A[A-Za-z0-9_-]{43}\z/
   W9_INVITE_OTP_PATH = %r{\A/api/v1/public/w9_invites/(send_otp|verify_otp)/?\z}
   W9_TIN_PATH = %r{\A/api/v1/(public/w9_invites|employee/w9)/(preview|sign)/?\z}
+  ASSISTED_W4_PATH = %r{\A/api/v1/assisted_w4/sessions/(redeem|ack|abort|step|sign|cancel)/?\z}
+
+  throttle("assisted_w4/ip", limit: 60, period: 1.minute) do |request|
+    throttle_ip(request) if ASSISTED_W4_PATH.match?(throttle_path(request)) && !request.options?
+  end
+
+  throttle("assisted_w4/credential", limit: 30, period: 1.minute) do |request|
+    if ASSISTED_W4_PATH.match?(throttle_path(request)) && !request.options?
+      token = (request.get_header("HTTP_X_ASSISTED_W4_SESSION").presence ||
+        request.get_header("HTTP_X_ASSISTED_W4_GRANT")).to_s[W9_CREDENTIAL]
+      Digest::SHA256.hexdigest(token) if token
+    end
+  end
 
   %w[send_otp verify_otp].each do |action|
     throttle("w9/#{action}_ip", limit: action == "send_otp" ? 25 : 40, period: 15.minutes) do |request|

@@ -849,6 +849,7 @@ class EmployeeW4SummaryBuilder
 
   def signed_by_label_for(record)
     return nil if record.w4_signed_on.blank?
+    return "Employee (assisted in person)" if record.receipt_method == "assisted_esign"
     return "Employee (electronic)" if record.source == "employee_esigned" || record.receipt_method == "employee_esign"
 
     "Employee (on paper)"

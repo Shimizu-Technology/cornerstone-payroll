@@ -104,14 +104,25 @@ class W4OfficialPdf < OfficialPdfOverlay
     pdf.move_down 18
     pdf.text "#{employer.name} certifies that #{signature.typed_name} furnished this Form W-4 electronically.", size: 11
     pdf.move_down 18
-    {
+    fields = {
+      "Signing mode" => signature.assisted_in_person? ? "In-person assisted" : "Self-service",
       "Signed at (UTC)" => signature.signed_at.utc.iso8601,
-      "Received on (Guam)" => signature.received_on.iso8601,
-      "Second factor verified at (UTC)" => signature.second_factor_verified_at.utc.iso8601,
+      "Received on (Guam)" => signature.received_on.iso8601
+    }
+    if signature.assisted_in_person?
+      fields["Facilitator role"] = signature.assisted_by_role.to_s.humanize
+      fields["Photo ID checked"] = EmployeeW4AssistedSession.id_type_label(signature.assisted_id_type)
+      fields["ID check attested at (UTC)"] = signature.assisted_id_attested_at.utc.iso8601
+      fields["Device handoff locked at (UTC)"] = signature.assisted_handoff_at.utc.iso8601
+    else
+      fields["Second factor verified at (UTC)"] = signature.second_factor_verified_at.utc.iso8601
+    end
+    fields.merge!(
       "Authentication level" => signature.auth_level,
       "Ceremony digest" => signature.ceremony_digest,
       "Payload SHA-256" => signature.payload_sha256
-    }.each do |label, value|
+    )
+    fields.each do |label, value|
       pdf.text label, size: 11, style: :bold
       pdf.text value, size: 11
       pdf.move_down 10

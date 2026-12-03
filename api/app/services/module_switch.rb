@@ -11,6 +11,7 @@ module ModuleSwitch
     hr.final_pay_proof
     hr.w4_summary
     hr.w4_digital
+    hr.w4_assisted_signing
     hr.w9_digital
     hr.signed_form_uploads
     hr.pto_handoff
@@ -29,6 +30,7 @@ module ModuleSwitch
     "hr.credentials" => "hr.checklists",
     "hr.final_pay_proof" => "hr.checklists",
     "hr.w4_digital" => "hr.w4_summary",
+    "hr.w4_assisted_signing" => "hr.w4_digital",
     "payroll.remittance_tax_dates" => "payroll.remittance_estimates",
     "payroll.remittance_client_view" => "payroll.remittance_recording",
     "payroll.remittance_queue" => "payroll.remittance_estimates"
@@ -36,17 +38,19 @@ module ModuleSwitch
 
   LABELS = KEYS.zip([
     "Staff checklists", "Client checklists", "Paper I-9 dates", "New-hire reporting", "Policies",
-    "Credentials", "Final-pay proof", "Paper W-4 summary", "Digital W-4", "Digital W-9", "Signed paper form uploads", "PTO handoff", "Remittance estimates",
+    "Credentials", "Final-pay proof", "Paper W-4 summary", "Digital W-4", "Assisted in-person W-4 signing", "Digital W-9", "Signed paper form uploads", "PTO handoff", "Remittance estimates",
     "Remittance recording", "Tax deposit dates", "Client remittance view", "Remittance queue"
   ]).to_h.freeze
 
   CREDENTIALS_BLOCKER = "Add at least one active credential type before turning on Credentials."
+  W4_ASSISTED_REAL_COMPANY_BLOCKER =
+    "Assisted in-person W-4 signing is available only in the demo company until counsel-approved wording (tracker item 12b) is live."
 
   # Turning these on needs the admin's own second factor verified within
   # MfaPolicy::STEP_UP_MAX_AGE_MINUTES, with no first-factor fallback while
   # REQUIRE_MFA is off. Not an activation blocker: the admin can verify and
   # retry (CompanyModuleSwitchesController answers with Clerk's prompt).
-  SECOND_FACTOR_KEYS = %w[hr.w4_digital hr.w9_digital hr.signed_form_uploads].freeze
+  SECOND_FACTOR_KEYS = %w[hr.w4_digital hr.w4_assisted_signing hr.w9_digital hr.signed_form_uploads].freeze
 
   # Keys whose behaviour ships in a later update. They can be turned on, and
   # the status shows this note until the behaviour arrives.
@@ -56,6 +60,11 @@ module ModuleSwitch
     "hr.checklists.client_view" => { "staff_script" => "Staff checklist walkthrough passed for this client" },
     "hr.new_hire_report" => { "submitter" => "Who submits new-hire reports for this employer?" },
     "hr.w4_digital" => { "staff_script" => "Staff paper W-4 and exempt walkthrough passed for this client" },
+    "hr.w4_assisted_signing" => {
+      "counsel_assisted_text" => "Counsel-approved assisted in-person W-4 signing ceremony, ID-check attestation and SSN reproduction process (tracker item 12b)",
+      "drt_answer" => "DRT's answer on the federal W-4, the exempt date and agency letters is recorded",
+      "lock_in_guard" => "W4-5 pre-sign lock-in decrease guard is deployed and verified"
+    },
     "hr.w9_digital" => { "w9_walkthrough" => "Digital W-9 invite, paper upload, and review walkthrough passed for this client" },
     "hr.signed_form_uploads" => {
       "upload_walkthrough" => "Signed paper form upload, download, private-bucket and role-restriction walkthrough passed for this client",
@@ -83,8 +92,19 @@ module ModuleSwitch
   class StepUpRequired < StandardError; end
 
   class << self
+    def w4_assisted_signing_allowed?(company)
+      company.present? && !company.practice_copy? && company.demo?
+    end
+
+    def key_allowed_for_company?(company, key)
+      return false if company.blank? || company.practice_copy?
+      return w4_assisted_signing_allowed?(company) if key == "hr.w4_assisted_signing"
+
+      true
+    end
+
     def on?(company, key)
-      !company.practice_copy? && switches_for(company, key).open.exists?
+      key_allowed_for_company?(company, key) && switches_for(company, key).open.exists?
     end
 
     def with_open!(company, key)
@@ -99,16 +119,18 @@ module ModuleSwitch
     # order, matching #turn_off! so multi-switch readers/writers never deadlock
     # with a concurrent parent switch-off.
     def with_open_family(company, parent_key:, required_keys:, optional_keys: [], raise_if_off: false)
+      raise Invalid, "Unknown module key" unless KEYS.include?(parent_key)
       all_keys = (Array(required_keys) + Array(optional_keys)).uniq
       all_keys.each do |key|
         raise Invalid, "Unknown module key" unless KEYS.include?(key)
-        unless key == parent_key || PARENTS[key] == parent_key
+        unless key == parent_key || ancestor_keys(key).include?(parent_key)
           raise Invalid, "#{key} does not belong to #{parent_key}"
         end
       end
 
       CompanyModuleSwitch.transaction do
-        if company.practice_copy?
+        if company.practice_copy? || !key_allowed_for_company?(company, parent_key) ||
+            Array(required_keys).any? { |key| !key_allowed_for_company?(company, key) }
           raise Off, "This module is off" if raise_if_off
           next nil
         end
@@ -124,6 +146,8 @@ module ModuleSwitch
         if child_keys.any?
           CompanyModuleSwitch.where(company_id: company.id, key: child_keys)
             .open.order(:id).lock("FOR SHARE").each do |child|
+              next unless key_allowed_for_company?(company, child.key)
+
               activations[child.key] = child
             end
         end
@@ -157,6 +181,10 @@ module ModuleSwitch
           raise Invalid, "Turn on #{LABELS.fetch(parent)} first"
         end
         raise Invalid, "PTO handoff requires an effective payroll PTO setting" if key == "hr.pto_handoff"
+        if key == "hr.w4_assisted_signing" && !w4_assisted_signing_allowed?(company)
+          # Gate real-company switch-on until counsel-approved assisted ceremony wording (tracker item 12b) is live.
+          raise Invalid, W4_ASSISTED_REAL_COMPANY_BLOCKER
+        end
 
         now = Time.current
         recorded = recorded_checks(company, key, checks)
@@ -176,7 +204,7 @@ module ModuleSwitch
       raise Invalid, "Enter a reason of up to 500 characters" unless reason.is_a?(String) && reason.present? && reason.length <= 500
 
       transition(company, key, actor, expected_id, currently_on: true) do |activation|
-        children = CompanyModuleSwitch.where(company_id: company.id, key: PARENTS.select { |_, parent| parent == key }.keys)
+        children = CompanyModuleSwitch.where(company_id: company.id, key: descendant_keys(key))
           .open.order(:id).lock.to_a
         now = Time.current
         close!(activation, actor, now, reason)
@@ -201,7 +229,7 @@ module ModuleSwitch
 
     def with_activation(company, key, required:)
       CompanyModuleSwitch.transaction do
-        activation = switches_for(company, key).open.lock("FOR SHARE").first unless company.practice_copy?
+        activation = switches_for(company, key).open.lock("FOR SHARE").first if key_allowed_for_company?(company, key)
         raise Off, "This module is off" if required && !activation
 
         yield activation if activation
@@ -214,6 +242,24 @@ module ModuleSwitch
       CompanyModuleSwitch.where(company_id: company.id, key: key)
     end
 
+    def ancestor_keys(key)
+      ancestors = []
+      current = PARENTS[key]
+      while current
+        ancestors << current
+        current = PARENTS[current]
+      end
+      ancestors
+    end
+
+    def root_key(key)
+      ancestor_keys(key).last || key
+    end
+
+    def descendant_keys(key)
+      KEYS.select { |candidate| ancestor_keys(candidate).include?(key) }
+    end
+
     # One lock for the key's family keeps a parent close and a child open
     # mutually exclusive. Business writers only need the activation row lock.
     def transition(company, key, actor, expected_id, currently_on:)
@@ -224,7 +270,7 @@ module ModuleSwitch
       history = switches_for(company, key)
       CompanyModuleSwitch.transaction do
         CompanyModuleSwitch.with_connection do |connection|
-          lock_name = connection.quote("module-switch:#{company.id}:#{PARENTS.fetch(key, key)}")
+          lock_name = connection.quote("module-switch:#{company.id}:#{root_key(key)}")
           connection.execute("SELECT pg_advisory_xact_lock(hashtextextended(#{lock_name}, 0))")
         end
         # Acquire the company FK lock before the activation, in the same

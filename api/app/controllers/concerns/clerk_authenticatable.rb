@@ -83,7 +83,15 @@ module ClerkAuthenticatable
     # refused after it is reactivated (M4-2).
     if EmployeeLinks::SessionFence.fenced?(@current_user, @clerk_token_payload)
       @current_user = nil
-      render json: EmployeeLinks::SessionFence::SIGN_IN_AGAIN, status: :unauthorized
+      return render json: EmployeeLinks::SessionFence::SIGN_IN_AGAIN, status: :unauthorized
+    end
+
+    # A facilitator's bound Clerk session is fenced immediately once an
+    # assisted in-person W-4 handoff begins redemption, so any already-issued
+    # manager JWT in an open tab is refused before token expiry (W4-4b).
+    if W4AssistedSigning.facilitator_session_fenced?(user: @current_user, claims: @clerk_token_payload)
+      @current_user = nil
+      render json: { error: "Your Payroll session ended for an assisted W-4 handoff. Sign in again.", code: "session_revoked" }, status: :unauthorized
     end
   end
 
