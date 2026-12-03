@@ -150,7 +150,7 @@ Set the same dedicated, randomly generated `ASSISTED_W4_PROXY_SIGNING_SECRET` in
 
 The production staff Edge Function signs Netlify's connection IP for the five assisted handoff writes. The rewrites stay in `_redirects` to preserve their ordering ahead of the SPA fallback and their host-only cookie handling. If the secret is missing on either host, Rails uses its existing request IP handling and assisted signing remains available wherever the company switches allow it.
 
-Before unlock, use a synthetic demo employee on the production staff origin to verify that an assisted launch records the device's public IP in the ID-check session record and that the redemption cookie stays on the staff host.
+Before unlock, use a synthetic demo employee on the production staff origin. Verify that an assisted launch records the device's public IP in both the ID-check session and its `employee_w4#assisted_launched` compliance audit entry. Verify that the redemption cookie stays on the staff host.
 
 ### 8b. `hr.signed_form_uploads` — Signed paper form uploads (W4-2c)
 - **Prerequisites before turn-on:**

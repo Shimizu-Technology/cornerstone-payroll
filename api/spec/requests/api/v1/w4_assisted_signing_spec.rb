@@ -424,38 +424,42 @@ RSpec.describe "Assisted in-person W-4 signing (W4-4b)", type: :request do
         allow(ENV).to receive(:[]).with("ASSISTED_W4_PROXY_SIGNING_SECRET").and_return(proxy_secret)
       end
 
-      def launch_with_proxy_headers(assertion, audience: :admin)
+      def expect_launch_ips(assertion, expected_ip:, audience: :admin)
         launch_session(actor: audience == :admin ? admin : client_manager, audience: audience, extra_headers: {
           "REMOTE_ADDR" => edge_ip,
           "X-Nf-Client-Connection-Ip" => "198.51.100.80",
           "X-Assisted-W4-Proxy-Assertion" => assertion
         }.compact)
         expect(response).to have_http_status(:created)
-        EmployeeW4AssistedSession.find_by!(employee: employee).device_ip_address.to_s
+        session = EmployeeW4AssistedSession.find_by!(employee: employee)
+        audit_log = AuditLog.find_by!(action: "employee_w4#assisted_launched",
+          record_type: "EmployeeW4AssistedSession", record_id: session.id)
+        expect(session.device_ip_address.to_s).to eq(expected_ip)
+        expect(audit_log.ip_address.to_s).to eq(expected_ip)
       end
 
       %i[admin client].each do |audience|
         it "records the signed IP on the #{audience} launch" do
-          expect(launch_with_proxy_headers(token, audience: audience)).to eq(client_ip)
+          expect_launch_ips(token, expected_ip: client_ip, audience: audience)
         end
       end
 
       it "falls back to the connection IP with an unsigned client-IP header" do
-        expect(launch_with_proxy_headers(nil)).to eq(edge_ip)
+        expect_launch_ips(nil, expected_ip: edge_ip)
       end
 
       it "falls back when the proxy secret is absent" do
         allow(ENV).to receive(:[]).with("ASSISTED_W4_PROXY_SIGNING_SECRET").and_return(nil)
-        expect(launch_with_proxy_headers(token)).to eq(edge_ip)
+        expect_launch_ips(token, expected_ip: edge_ip)
       end
 
       it "falls back for a forged signature" do
         forged = JWT.encode(claims, "synthetic wrong key", "HS256")
-        expect(launch_with_proxy_headers(forged)).to eq(edge_ip)
+        expect_launch_ips(forged, expected_ip: edge_ip)
       end
 
       it "falls back for a malformed assertion header" do
-        expect(launch_with_proxy_headers("invalid, #{token}")).to eq(edge_ip)
+        expect_launch_ips("invalid, #{token}", expected_ip: edge_ip)
       end
 
       {
@@ -470,7 +474,7 @@ RSpec.describe "Assisted in-person W-4 signing (W4-4b)", type: :request do
       }.each do |description, overrides|
         it "falls back for a signed assertion with #{description}" do
           invalid = JWT.encode(claims.merge(overrides).compact, proxy_secret, "HS256")
-          expect(launch_with_proxy_headers(invalid)).to eq(edge_ip)
+          expect_launch_ips(invalid, expected_ip: edge_ip)
         end
       end
     end

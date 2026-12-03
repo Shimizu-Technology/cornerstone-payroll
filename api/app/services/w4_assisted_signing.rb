@@ -207,7 +207,7 @@ class W4AssistedSigning
           AuditLog.record!(
             user: fresh_actor, company_id: locked_company.id, action: "employee_w4#assisted_launched",
             record_type: "EmployeeW4AssistedSession", record_id: session.id,
-            subject_name: employee.full_name, event_category: "compliance",
+            subject_name: employee.full_name, event_category: "compliance", ip_address: ip_address,
             metadata: {
               employee_id: employee.id, form_year: edition.year,
               assisted_by_role: role, assisted_id_type: assisted_id_type.to_s,
