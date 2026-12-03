@@ -299,6 +299,23 @@ RSpec.describe PayrollRegisterCsvExporter do
       expect(rows[-1]["Combined Hours"]).to eq("85.0")
     end
 
+    it "prefers row combined_hours when present for both worker rows and summary totals" do
+      report_data[:employees].first.merge!(
+        hours_worked: 36.0,
+        overtime_hours: 5.0,
+        holiday_hours: 2.0,
+        pto_hours: 0.0,
+        combined_hours: 45.0
+      )
+      report_data[:employees].last[:combined_hours] = 0.0
+
+      rows = CSV.parse(exporter.generate, headers: true)
+
+      expect(rows.first["Combined Hours"]).to eq("45.0")
+      expect(rows[1]["Combined Hours"]).to eq("0.0")
+      expect(rows[-1]["Combined Hours"]).to eq("45.0")
+    end
+
     it "handles nil hours gracefully (salary employee)" do
       csv = exporter.generate
       expect { exporter.generate }.not_to raise_error

@@ -493,6 +493,74 @@ RSpec.describe "Employee statements", type: :request do
       expect(response.parsed_body.fetch("deductions").size).to be >= 2
       expect(queries.size).to eq(1)
     end
+
+    it "keeps the pinned historical department label for old unitemized paychecks after a department rename, matching the posted PDF" do
+      department = create(:department, company: company, name: "Kitchen")
+      employee.update!(department: department, legacy_stub_regular_wage_label: "Kitchen")
+      prior = period_on(Date.new(2026, 9, 24))
+      current = period_on(Date.new(2026, 10, 8))
+      # Older paycheck with no stored PayrollItemEarning rows (unitemized).
+      prior_item = create(:payroll_item, pay_period: prior, employee: employee, pay_rate: 20, hours_worked: 40,
+        gross_pay: 800, net_pay: 640, payment_delivery_method: "direct_deposit")
+      # Newer paycheck with a stored earning row under the original department name.
+      current_item = create(:payroll_item, pay_period: current, employee: employee, pay_rate: 20, hours_worked: 40,
+        gross_pay: 800, net_pay: 640, payment_delivery_method: "direct_deposit")
+      PayrollItemEarning.create!(payroll_item: current_item, category: "regular", label: "Kitchen", hours: 40, rate: 20, amount: 800)
+
+      company.client_operating_profiles.update_all(effective_on: Date.new(2026, 9, 1))
+      travel_to(Time.utc(2026, 10, 9, 0)) { PostEmployeePayStubsJob.perform_now }
+      posted_prior = EmployeeDocument.where(payroll_item: prior_item).sole
+      posted_current = EmployeeDocument.where(payroll_item: current_item).sole
+      prior_before = {
+        fingerprint: posted_prior.payroll_facts_sha256,
+        sha256: posted_prior.sha256,
+        bytes: stored.fetch(posted_prior.storage_key).dup
+      }
+      current_before = {
+        fingerprint: posted_current.payroll_facts_sha256,
+        sha256: posted_current.sha256,
+        bytes: stored.fetch(posted_current.storage_key).dup
+      }
+
+      department.update!(name: "Production")
+
+      # Force a real fingerprint recheck on both posted paychecks after renaming the live department.
+      EmployeeDocument.where(id: [ posted_prior.id, posted_current.id ]).update_all(payroll_facts_checked_at: nil)
+      expect do
+        TenantScope.as_system(reason: "Recheck posted pay stubs after department rename") do
+          EmployeeDocuments::PostPayStub.new(prior_item.reload, now: Time.utc(2026, 10, 9, 1)).call
+          EmployeeDocuments::PostPayStub.new(current_item.reload, now: Time.utc(2026, 10, 9, 1)).call
+        end
+      end.not_to change(EmployeeDocument, :count)
+
+      [ [ posted_prior, prior_before ], [ posted_current, current_before ] ].each do |doc, before|
+        doc.reload
+        expect(doc).to be_posted
+        expect(doc.revision).to eq(1)
+        expect(doc.payroll_facts_checked_at).to be_present
+        expect(doc.payroll_facts_sha256).to eq(before.fetch(:fingerprint))
+        expect(doc.sha256).to eq(before.fetch(:sha256))
+        expect(stored.fetch(doc.storage_key)).to eq(before.fetch(:bytes))
+      end
+
+      # Employee app detail on the newer paycheck matches the frozen PDF: Kitchen $800 / YTD $1,600, with no Production row.
+      pdf_text = PDF::Reader.new(StringIO.new(stored.fetch(posted_current.storage_key))).pages.map(&:text).join("\n")
+      expect(pdf_text).to include("Kitchen", "$800.00", "$1,600.00")
+      expect(pdf_text).not_to include("Production")
+
+      get "/api/v1/employee/statements/#{posted_current.id}", headers: headers_for
+      expect(response).to have_http_status(:ok)
+      expect(response.parsed_body.fetch("earnings")).to eq([
+        { "label" => "Kitchen", "hours" => "40.00", "rate" => "20.00", "pay_basis" => nil, "amount" => "800.00", "ytd" => "1600.00", "kind" => "regular" }
+      ])
+
+      # Employee app detail on the older unitemized paycheck also matches the frozen PDF's pinned label.
+      get "/api/v1/employee/statements/#{posted_prior.id}", headers: headers_for
+      expect(response).to have_http_status(:ok)
+      expect(response.parsed_body.fetch("earnings").map { |row| row.slice("label", "amount", "ytd") }).to eq([
+        { "label" => "Regular", "amount" => "800.00", "ytd" => "800.00" }
+      ])
+    end
   end
 
   describe "earlier 2026 QuickBooks checks" do

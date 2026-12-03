@@ -1,5 +1,7 @@
 # frozen_string_literal: true
 
+require "pdf/reader"
+
 module Api
   module V1
     module Admin
@@ -14,7 +16,7 @@ module Api
         # GET /api/v1/admin/pay_stubs/:payroll_item_id
         # Get pay stub info (not the PDF itself)
         def show
-          existing_key = existing_storage_key
+          existing_key, = find_current_archive
           document = EmployeeDocument.posted_by_payroll_item(@payroll_item.company_id, [ @payroll_item.id ])[@payroll_item.id]
 
           render json: {
@@ -23,7 +25,7 @@ module Api
               employee_name: @payroll_item.employee.full_name,
               pay_period: @payroll_item.pay_period.period_description,
               # The date the stub prints (the check's own date, else the run's).
-              pay_date: @payroll_item.check_date || @payroll_item.pay_period.pay_date,
+              pay_date: effective_pay_date(@payroll_item),
               net_pay: @payroll_item.net_pay,
               corrected: document&.correction_label? || false,
               generated: existing_key.present?,
@@ -70,9 +72,7 @@ module Api
           statement = PayrollStatementYtdBreakdown.new(@payroll_item)
           if r2_configured? && @payroll_item.payment_delivery_method.blank? && @payroll_item.net_pay.to_d.positive? &&
               statement.review_warnings.empty? && statement.other_pay.empty?
-            storage = R2StorageService.new
-            key = existing_storage_key(storage: storage)
-            pdf_data = storage.download(key) if key.present?
+            _key, pdf_data = find_current_archive(include_bytes: true)
           end
 
           # Generate fresh if not in storage
@@ -82,7 +82,7 @@ module Api
           end
 
           send_data pdf_data,
-                    filename: "paystub_#{@payroll_item.employee.last_name}_#{@payroll_item.pay_period.pay_date}.pdf",
+                    filename: "paystub_#{@payroll_item.employee.last_name}_#{effective_pay_date(@payroll_item)}.pdf",
                     type: "application/pdf",
                     disposition: "attachment"
         end
@@ -277,7 +277,7 @@ module Api
               {
                 payroll_item_id: item.id,
                 pay_period: item.pay_period.period_description,
-                pay_date: item.check_date || item.pay_period.pay_date,
+                pay_date: effective_pay_date(item),
                 net_pay: item.net_pay,
                 corrected: documents[item.id]&.correction_label? || false,
                 storage_key: pay_stub_key(item)
@@ -304,6 +304,14 @@ module Api
           }, status: :unprocessable_entity
         end
 
+        def effective_pay_date(item)
+          item.check_date || item.pay_period.pay_date
+        end
+
+        def check_date_overridden?(item)
+          item.check_date.present? && item.check_date != item.pay_period.pay_date
+        end
+
         def storage_key
           pay_stub_key(@payroll_item)
         end
@@ -313,6 +321,12 @@ module Api
         end
 
         def production_pay_stub_key(item)
+          pay_date = effective_pay_date(item)
+          year = pay_date.year
+          "paystubs/#{year}/company_#{item.company_id}/employee_#{item.employee_id}/payroll_item_#{item.id}_pay_date_#{pay_date.strftime('%Y%m%d')}.pdf"
+        end
+
+        def unversioned_pay_stub_key(item)
           year = item.pay_period.pay_date.year
           pay_date = item.pay_period.pay_date.strftime("%Y%m%d")
           "paystubs/#{year}/company_#{item.company_id}/employee_#{item.employee_id}/payroll_item_#{item.id}_#{pay_date}.pdf"
@@ -324,14 +338,87 @@ module Api
           "paystubs/#{year}/#{item.employee_id}/paystub_#{pay_date}.pdf"
         end
 
-        def existing_storage_key(item = @payroll_item, storage: nil)
-          return nil unless r2_configured?
+        def versioned_storage_keys(item)
+          [ pay_stub_key(item), production_pay_stub_key(item) ].uniq
+        end
+
+        def unversioned_storage_keys(item)
+          return [] if check_date_overridden?(item)
+
+          unversioned = unversioned_pay_stub_key(item)
+          [ StagingStoragePolicy.new_key(unversioned), unversioned, legacy_pay_stub_key(item) ].uniq
+        end
+
+        # Returns [key, bytes] for the first current archived PDF, or [nil, nil].
+        # Versioned keys encode the effective pay date in the key itself; unversioned
+        # pre-patch keys must positively confirm their printed Pay Date row before
+        # reuse so a stale archive cannot leak past a check-date reset or mask a
+        # valid archive at a later fallback key.
+        def find_current_archive(item = @payroll_item, storage: nil, include_bytes: false)
+          return [ nil, nil ] unless r2_configured?
 
           storage ||= R2StorageService.new
-          [ pay_stub_key(item), production_pay_stub_key(item), legacy_pay_stub_key(item) ].uniq.find do |key|
-            storage.exists?(key)
+          versioned_storage_keys(item).each do |key|
+            next unless storage.exists?(key)
+
+            bytes = include_bytes ? storage.download(key) : nil
+            return [ key, bytes ] if !include_bytes || bytes.present?
+          rescue StandardError
+            next
           end
+
+          unversioned_storage_keys(item).each do |key|
+            next unless storage.exists?(key)
+
+            bytes = storage.download(key)
+            return [ key, bytes ] if archived_pdf_matches_effective_date?(bytes, item)
+          rescue StandardError
+            next
+          end
+
+          [ nil, nil ]
         rescue StandardError
+          [ nil, nil ]
+        end
+
+        def existing_storage_key(item = @payroll_item, storage: nil)
+          find_current_archive(item, storage: storage).first
+        end
+
+        # Pre-patch archives used the run-date key even when a check-date override
+        # was active. Require a positive match on the pay-date row before reusing
+        # any unversioned archive.
+        def archived_pdf_matches_effective_date?(pdf_data, item)
+          printed_date = extract_printed_pay_date(pdf_data, item)
+          printed_date.present? && printed_date == effective_pay_date(item)
+        end
+
+        def extract_printed_pay_date(pdf_data, item)
+          return nil if pdf_data.blank?
+
+          period_label = "#{item.pay_period.start_date.strftime('%m/%d/%Y')} - #{item.pay_period.end_date.strftime('%m/%d/%Y')}"
+          reader = PDF::Reader.new(StringIO.new(pdf_data))
+          lines = reader.page(1).text.to_s.lines.map(&:rstrip).reject(&:empty?)
+          header_start = lines.index { |line| line.strip == "EARNINGS STATEMENT" }
+          body_lines = lines[(header_start ? header_start + 1 : 0)..]
+          header_end = body_lines.index("EARNINGS") || body_lines.length
+          header_lines = body_lines[0...header_end]
+
+          # Column-0 labels start at the left margin; wrapped values in column 1
+          # (e.g. multiline department or check number) are indented and ignored.
+          period_index = header_lines.index { |line| line.match?(/\APay Period:\s+#{Regexp.escape(period_label)}\z/) }
+          return nil unless period_index
+
+          dates = header_lines.each_index.filter_map do |idx|
+            line = header_lines[idx]
+            [ idx, Date.strptime(line[/\d{2}\/\d{2}\/\d{4}/], "%m/%d/%Y") ] if line.match?(/\APay Date:\s+\d{2}\/\d{2}\/\d{4}\z/)
+          end
+          return nil unless dates.any? { |idx, _| idx > period_index }
+
+          unique_dates = dates.map(&:last).uniq
+          unique_dates.first if unique_dates.one?
+        rescue PDF::Reader::MalformedPDFError, PDF::Reader::UnsupportedFeatureError, PDF::Reader::InvalidPageError,
+               PDF::Reader::Error, ArgumentError, Date::Error
           nil
         end
 

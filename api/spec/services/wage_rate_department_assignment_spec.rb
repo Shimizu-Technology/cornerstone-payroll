@@ -64,4 +64,39 @@ RSpec.describe WageRateDepartmentAssignment do
     expect(service.call(apply: true)).to include(employees_to_assign: 1, no_mapped_label: 0)
     expect(employee.reload.department.name).to eq("Kitchen")
   end
+
+  it "ranks destination departments by summed usage across rates mapping to the same department and leaves summed ties unassigned" do
+    company = create(:company)
+    kitchen_winner = create(:employee, company: company, department: nil)
+    tied_employee = create(:employee, company: company, department: nil)
+
+    [ kitchen_winner, tied_employee ].each do |worker|
+      [ "Primary", "Prep Cook", "Line Cook", "Server" ].each do |label|
+        worker.employee_wage_rates.create!(label: label, rate: 20, is_primary: label == "Primary", active: true)
+      end
+    end
+
+    # Kitchen gets 2 + 2 = 4 vs Dining's 3 -> Kitchen wins.
+    [ "Prep Cook", "Prep Cook", "Line Cook", "Line Cook", "Server", "Server", "Server" ].each do |label|
+      pay_period = create(:pay_period, :committed, company: company)
+      item = create(:payroll_item, pay_period: pay_period, employee: kitchen_winner)
+      PayrollItemEarning.create!(payroll_item: item, label: label, category: "regular", amount: 800)
+    end
+
+    # Kitchen gets 2 + 1 = 3 vs Dining's 3 -> tie stays unassigned.
+    [ "Prep Cook", "Prep Cook", "Line Cook", "Server", "Server", "Server" ].each do |label|
+      pay_period = create(:pay_period, :committed, company: company)
+      item = create(:payroll_item, pay_period: pay_period, employee: tied_employee)
+      PayrollItemEarning.create!(payroll_item: item, label: label, category: "regular", amount: 800)
+    end
+
+    service = described_class.new(company: company, label_map: {
+      "Prep Cook" => "Kitchen",
+      "Line Cook" => "Kitchen",
+      "Server" => "Dining"
+    })
+    expect(service.call(apply: true)).to include(employees_to_assign: 1, no_mapped_label: 1)
+    expect(kitchen_winner.reload.department.name).to eq("Kitchen")
+    expect(tied_employee.reload.department_id).to be_nil
+  end
 end

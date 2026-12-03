@@ -62,6 +62,16 @@ RSpec.describe "Api::V1::Admin::PayStubs", type: :request do
     "paystubs/2026/#{employee.id}/paystub_20260415.pdf"
   end
 
+  let(:legacy_pdf) do
+    period_text = "#{pay_period.start_date.strftime('%m/%d/%Y')} - #{pay_period.end_date.strftime('%m/%d/%Y')}"
+    date_text = pay_period.pay_date.strftime("%m/%d/%Y")
+    Prawn::Document.new do |pdf|
+      pdf.text "Pay Period: #{period_text}"
+      pdf.text "Pay Date: #{date_text}"
+      pdf.text "Legacy archived statement"
+    end.render
+  end
+
   before do
     allow_any_instance_of(Api::V1::Admin::PayStubsController).to receive(:current_user).and_return(admin_user)
     allow_any_instance_of(Api::V1::Admin::PayStubsController).to receive(:current_user_id).and_return(admin_user.id)
@@ -71,6 +81,7 @@ RSpec.describe "Api::V1::Admin::PayStubs", type: :request do
     allow(storage).to receive(:exists?) do |key|
       key == legacy_key
     end
+    allow(storage).to receive(:download).with(legacy_key).and_return(legacy_pdf)
   end
 
   it "reconciles the plain-paper single and batch stub summaries with non-taxable pay" do
@@ -123,13 +134,284 @@ RSpec.describe "Api::V1::Admin::PayStubs", type: :request do
 
   describe "GET /api/v1/admin/pay_stubs/:id/download" do
     it "downloads the legacy R2 object when the new key is absent" do
-      allow(storage).to receive(:download).with(legacy_key).and_return("%PDF-legacy")
-
       get "/api/v1/admin/pay_stubs/#{payroll_item.id}/download"
 
       expect(response).to have_http_status(:ok)
-      expect(response.body).to eq("%PDF-legacy")
+      expect(response.body).to eq(legacy_pdf)
       expect(response.headers["Content-Type"]).to include("application/pdf")
+    end
+
+    it "does not reuse a run-date archive after a check-date override is saved, while keeping unaffected archives intact" do
+      override_date = Date.new(2026, 4, 20)
+      override_key = "paystubs/2026/company_#{company.id}/employee_#{employee.id}/payroll_item_#{payroll_item.id}_pay_date_20260420.pdf"
+      second_unversioned_key = "paystubs/2026/company_#{company.id}/employee_#{second_employee.id}/payroll_item_#{second_payroll_item.id}_20260415.pdf"
+      second_valid_pdf = PayStubGenerator.new(second_payroll_item).generate
+      stored_keys = { new_key => "%PDF-stale-run-date", legacy_key => "%PDF-stale-legacy", second_unversioned_key => second_valid_pdf }
+
+      allow(storage).to receive(:exists?) { |key| stored_keys.key?(key) }
+      allow(storage).to receive(:download) { |key| stored_keys.fetch(key) }
+      allow(storage).to receive(:upload) { |key, bytes, **| stored_keys[key] = bytes }
+
+      payroll_item.update!(check_date: override_date)
+
+      # Metadata reports the override date and does not claim the stale run-date archive is current.
+      get "/api/v1/admin/pay_stubs/#{payroll_item.id}"
+      expect(response).to have_http_status(:ok)
+      expect(response.parsed_body.fetch("pay_stub")).to include(
+        "pay_date" => "2026-04-20",
+        "generated" => false,
+        "storage_key" => override_key
+      )
+
+      # Download generates a fresh PDF with the override check date instead of serving the stale archive.
+      expect(storage).not_to receive(:download).with(new_key)
+      expect(storage).not_to receive(:download).with(legacy_key)
+      get "/api/v1/admin/pay_stubs/#{payroll_item.id}/download"
+      expect(response).to have_http_status(:ok)
+      text = PDF::Reader.new(StringIO.new(response.body)).pages.map(&:text).join("\n")
+      expect(text).to include("04/20/2026")
+      expect(text).not_to include("04/15/2026")
+
+      # An unaffected item in the same run still reuses its valid pre-patch run-date archive without rewriting it.
+      expect(storage).not_to receive(:upload).with(second_unversioned_key, anything, anything)
+      get "/api/v1/admin/pay_stubs/#{second_payroll_item.id}/download"
+      expect(response).to have_http_status(:ok)
+      expect(response.body).to eq(second_valid_pdf)
+
+      # Generating after the override stores under the distinct override-date key, which show and download then reuse.
+      post "/api/v1/admin/pay_stubs/#{payroll_item.id}/generate"
+      expect(response).to have_http_status(:ok)
+      expect(response.parsed_body.fetch("pay_stub")).to include("generated" => true, "storage_key" => override_key)
+      expect(stored_keys[override_key]).to be_present
+
+      get "/api/v1/admin/pay_stubs/#{payroll_item.id}"
+      expect(response.parsed_body.fetch("pay_stub")).to include("generated" => true, "storage_key" => override_key)
+
+      get "/api/v1/admin/pay_stubs/#{payroll_item.id}/download"
+      expect(response).to have_http_status(:ok)
+      expect(response.body).to eq(stored_keys[override_key])
+      expect(response.headers["Content-Disposition"]).to include("paystub_Stub_2026-04-20.pdf")
+
+      # Updating check_date again invalidates reuse of the earlier override archive.
+      payroll_item.update!(check_date: Date.new(2026, 4, 25))
+      get "/api/v1/admin/pay_stubs/#{payroll_item.id}/download"
+      expect(response).to have_http_status(:ok)
+      updated_text = PDF::Reader.new(StringIO.new(response.body)).pages.map(&:text).join("\n")
+      expect(updated_text).to include("04/25/2026")
+      expect(updated_text).not_to include("04/20/2026")
+    end
+
+    it "rejects a pre-patch unversioned run-date archive printing an old override date after the override is cleared, while reusing valid archives" do
+      payroll_item.update!(check_date: Date.new(2026, 4, 20))
+      stale_override_pdf = PayStubGenerator.new(payroll_item).generate
+      valid_run_date_pdf = PayStubGenerator.new(second_payroll_item).generate
+      second_unversioned_key = "paystubs/2026/company_#{company.id}/employee_#{second_employee.id}/payroll_item_#{second_payroll_item.id}_20260415.pdf"
+      versioned_run_date_key = "paystubs/2026/company_#{company.id}/employee_#{employee.id}/payroll_item_#{payroll_item.id}_pay_date_20260415.pdf"
+
+      stored_keys = {
+        new_key => stale_override_pdf,
+        second_unversioned_key => valid_run_date_pdf
+      }
+      allow(storage).to receive(:exists?) { |key| stored_keys.key?(key) }
+      allow(storage).to receive(:download) { |key| stored_keys.fetch(key) }
+
+      # Clearing the override back to nil (and resetting to April 15) must reject the April 20 PDF in both show and download.
+      [ nil, Date.new(2026, 4, 15) ].each do |reset_date|
+        payroll_item.update!(check_date: reset_date)
+
+        get "/api/v1/admin/pay_stubs/#{payroll_item.id}"
+        expect(response).to have_http_status(:ok)
+        expect(response.parsed_body.fetch("pay_stub")).to include(
+          "pay_date" => "2026-04-15",
+          "generated" => false,
+          "storage_key" => versioned_run_date_key
+        )
+
+        get "/api/v1/admin/pay_stubs/#{payroll_item.id}/download"
+        expect(response).to have_http_status(:ok)
+        expect(response.headers["Content-Disposition"]).to include("paystub_Stub_2026-04-15.pdf")
+        text = PDF::Reader.new(StringIO.new(response.body)).pages.map(&:text).join("\n")
+        expect(text).to include("04/15/2026")
+        expect(text).not_to include("04/20/2026")
+      end
+
+      # Valid pre-patch archive matching the run date is still reused directly without rewriting.
+      expect(storage).not_to receive(:upload)
+      get "/api/v1/admin/pay_stubs/#{second_payroll_item.id}/download"
+      expect(response).to have_http_status(:ok)
+      expect(response.body).to eq(valid_run_date_pdf)
+
+      # Spoofed Pay Date text in a department name, multiline check number, page-2 pay-date row, or missing pay-date row
+      # must not trick the unversioned archive check into reusing a stale or unverified PDF.
+      period_text = "#{pay_period.start_date.strftime('%m/%d/%Y')} - #{pay_period.end_date.strftime('%m/%d/%Y')}"
+      payroll_item.update!(check_date: Date.new(2026, 4, 20))
+      department.update!(name: "Pay Date: 04/15/2026")
+      spoofed_dept_pdf = PayStubGenerator.new(payroll_item.reload).generate
+      department.update!(name: "Operations")
+      payroll_item.update!(check_number: "1001\nPay Period: #{period_text}\nPay Date: 04/15/2026")
+      spoofed_check_pdf = PayStubGenerator.new(payroll_item.reload).generate
+      payroll_item.update!(check_number: nil)
+      page_two_stale_pdf = Prawn::Document.new do |pdf|
+        pdf.text "Header"
+        pdf.start_new_page
+        pdf.text "Pay Period: #{period_text}"
+        pdf.text "Pay Date: 04/15/2026"
+        pdf.text "Page two decoy archive"
+      end.render
+      dateless_pdf = Prawn::Document.new { |pdf| pdf.text "Unverified archive without pay date row" }.render
+      conflicting_dates_pdf = Prawn::Document.new do |pdf|
+        pdf.text "EARNINGS STATEMENT"
+        pdf.text "Pay Period: #{period_text}"
+        pdf.text "Pay Date: 04/15/2026"
+        pdf.text "Pay Date: 04/20/2026"
+        pdf.text "EARNINGS"
+      end.render
+
+      payroll_item.update!(check_date: nil)
+      [ spoofed_dept_pdf, spoofed_check_pdf, page_two_stale_pdf, dateless_pdf, conflicting_dates_pdf ].each do |bad_pdf|
+        stored_keys[new_key] = bad_pdf
+        get "/api/v1/admin/pay_stubs/#{payroll_item.id}"
+        expect(response.parsed_body.fetch("pay_stub")).to include("generated" => false, "storage_key" => versioned_run_date_key)
+
+        get "/api/v1/admin/pay_stubs/#{payroll_item.id}/download"
+        expect(response).to have_http_status(:ok)
+        text = PDF::Reader.new(StringIO.new(response.body)).pages.map(&:text).join("\n")
+        expect(text).to include("04/15/2026")
+        expect(text).not_to include("04/20/2026", "Unverified archive without pay date row", "Page two decoy archive")
+      end
+
+      # A company literally named "EARNINGS" before "EARNINGS STATEMENT" must still allow valid archive reuse.
+      company.update!(name: "EARNINGS")
+      earnings_company_pdf = Prawn::Document.new do |pdf|
+        pdf.text "EARNINGS"
+        pdf.text "EARNINGS STATEMENT"
+        pdf.text "Pay Period: #{period_text}"
+        pdf.text "Pay Date: 04/15/2026"
+        pdf.text "EARNINGS"
+        pdf.text "Archived EARNINGS company stub"
+      end.render
+      stored_keys[new_key] = earnings_company_pdf
+      get "/api/v1/admin/pay_stubs/#{payroll_item.id}"
+      expect(response.parsed_body.fetch("pay_stub")).to include("generated" => true, "storage_key" => new_key)
+      get "/api/v1/admin/pay_stubs/#{payroll_item.id}/download"
+      expect(response).to have_http_status(:ok)
+      expect(response.body).to eq(earnings_company_pdf)
+      company.update!(name: "Staff HQ")
+
+      # Stale staging-prefixed unversioned archive must not block reuse of a valid production unversioned archive,
+      # and when only the stale staging-prefixed archive exists, download regenerates with April 15.
+      old_env = ENV["DEPLOYMENT_ENV"]
+      old_shared_storage = ENV["STAGING_SHARES_PRODUCTION_STORAGE"]
+      old_shared_clerk = ENV["STAGING_SHARES_PRODUCTION_CLERK"]
+      old_prefix = ENV["STAGING_STORAGE_WRITE_PREFIX"]
+      begin
+        ENV["DEPLOYMENT_ENV"] = "staging"
+        ENV["STAGING_SHARES_PRODUCTION_STORAGE"] = "true"
+        ENV["STAGING_SHARES_PRODUCTION_CLERK"] = "true"
+        ENV["STAGING_STORAGE_WRITE_PREFIX"] = "staging/2026-04-20/"
+        staging_unversioned_key = StagingStoragePolicy.new_key(new_key)
+
+        valid_prod_pdf = Prawn::Document.new do |pdf|
+          pdf.text "Pay Period: #{period_text}"
+          pdf.text "Pay Date: 04/15/2026"
+          pdf.text "Valid production fallback archive"
+        end.render
+        stored_keys[staging_unversioned_key] = stale_override_pdf
+        stored_keys[new_key] = valid_prod_pdf
+
+        get "/api/v1/admin/pay_stubs/#{payroll_item.id}/download"
+        expect(response).to have_http_status(:ok)
+        fallback_text = PDF::Reader.new(StringIO.new(response.body)).pages.map(&:text).join("\n")
+        expect(fallback_text).to include("Valid production fallback archive", "04/15/2026")
+        expect(fallback_text).not_to include("04/20/2026")
+
+        stored_keys.delete(new_key)
+        get "/api/v1/admin/pay_stubs/#{payroll_item.id}/download"
+        expect(response).to have_http_status(:ok)
+        staging_text = PDF::Reader.new(StringIO.new(response.body)).pages.map(&:text).join("\n")
+        expect(staging_text).to include("04/15/2026")
+        expect(staging_text).not_to include("04/20/2026")
+      ensure
+        old_env.nil? ? ENV.delete("DEPLOYMENT_ENV") : ENV["DEPLOYMENT_ENV"] = old_env
+        old_shared_storage.nil? ? ENV.delete("STAGING_SHARES_PRODUCTION_STORAGE") : ENV["STAGING_SHARES_PRODUCTION_STORAGE"] = old_shared_storage
+        old_shared_clerk.nil? ? ENV.delete("STAGING_SHARES_PRODUCTION_CLERK") : ENV["STAGING_SHARES_PRODUCTION_CLERK"] = old_shared_clerk
+        old_prefix.nil? ? ENV.delete("STAGING_STORAGE_WRITE_PREFIX") : ENV["STAGING_STORAGE_WRITE_PREFIX"] = old_prefix
+      end
+    end
+
+    it "continues to the next archive candidate when a storage download raises a transient error" do
+      # Unversioned lookup: transient read error on new_key falls through to legacy_key.
+      allow(storage).to receive(:exists?) { |key| [ new_key, legacy_key ].include?(key) }
+      allow(storage).to receive(:download).with(new_key).and_raise(R2StorageService::DownloadError, "transient R2 error")
+      allow(storage).to receive(:download).with(legacy_key).and_return(legacy_pdf)
+
+      get "/api/v1/admin/pay_stubs/#{payroll_item.id}"
+      expect(response).to have_http_status(:ok)
+      expect(response.parsed_body.fetch("pay_stub")).to include("generated" => true, "storage_key" => legacy_key)
+
+      get "/api/v1/admin/pay_stubs/#{payroll_item.id}/download"
+      expect(response).to have_http_status(:ok)
+      expect(response.body).to eq(legacy_pdf)
+
+      # Versioned lookup: transient read error on the staging-prefixed key falls through to the production versioned key.
+      old_env = ENV["DEPLOYMENT_ENV"]
+      old_shared_storage = ENV["STAGING_SHARES_PRODUCTION_STORAGE"]
+      old_shared_clerk = ENV["STAGING_SHARES_PRODUCTION_CLERK"]
+      old_prefix = ENV["STAGING_STORAGE_WRITE_PREFIX"]
+      begin
+        ENV["DEPLOYMENT_ENV"] = "staging"
+        ENV["STAGING_SHARES_PRODUCTION_STORAGE"] = "true"
+        ENV["STAGING_SHARES_PRODUCTION_CLERK"] = "true"
+        ENV["STAGING_STORAGE_WRITE_PREFIX"] = "staging/2026-04-20/"
+
+        prod_versioned_key = "paystubs/2026/company_#{company.id}/employee_#{employee.id}/payroll_item_#{payroll_item.id}_pay_date_20260415.pdf"
+        staging_versioned_key = StagingStoragePolicy.new_key(prod_versioned_key)
+        preserved_versioned_pdf = Prawn::Document.new do |pdf|
+          pdf.text "Preserved production versioned statement"
+        end.render
+
+        allow(storage).to receive(:exists?) { |key| [ staging_versioned_key, prod_versioned_key ].include?(key) }
+        allow(storage).to receive(:download).with(staging_versioned_key).and_raise(R2StorageService::DownloadError, "transient R2 error")
+        allow(storage).to receive(:download).with(prod_versioned_key).and_return(preserved_versioned_pdf)
+
+        get "/api/v1/admin/pay_stubs/#{payroll_item.id}/download"
+        expect(response).to have_http_status(:ok)
+        page_text = PDF::Reader.new(StringIO.new(response.body)).pages.first.text
+        expect(page_text).to include(StagingOutboundPolicy::LABEL, "Preserved production versioned statement")
+      ensure
+        old_env.nil? ? ENV.delete("DEPLOYMENT_ENV") : ENV["DEPLOYMENT_ENV"] = old_env
+        old_shared_storage.nil? ? ENV.delete("STAGING_SHARES_PRODUCTION_STORAGE") : ENV["STAGING_SHARES_PRODUCTION_STORAGE"] = old_shared_storage
+        old_shared_clerk.nil? ? ENV.delete("STAGING_SHARES_PRODUCTION_CLERK") : ENV["STAGING_SHARES_PRODUCTION_CLERK"] = old_shared_clerk
+        old_prefix.nil? ? ENV.delete("STAGING_STORAGE_WRITE_PREFIX") : ENV["STAGING_STORAGE_WRITE_PREFIX"] = old_prefix
+      end
+    end
+
+    it "ignores a matching Pay Date row on page two when validating an unversioned archive" do
+      period_text = "#{pay_period.start_date.strftime('%m/%d/%Y')} - #{pay_period.end_date.strftime('%m/%d/%Y')}"
+      versioned_run_date_key = "paystubs/2026/company_#{company.id}/employee_#{employee.id}/payroll_item_#{payroll_item.id}_pay_date_20260415.pdf"
+      page_two_only_pdf = Prawn::Document.new do |pdf|
+        pdf.text "EARNINGS STATEMENT"
+        pdf.start_new_page
+        pdf.text "Pay Period: #{period_text}"
+        pdf.text "Pay Date: 04/15/2026"
+        pdf.text "Page two decoy archive"
+      end.render
+
+      allow(storage).to receive(:exists?) { |key| key == new_key }
+      allow(storage).to receive(:download).with(new_key).and_return(page_two_only_pdf)
+
+      get "/api/v1/admin/pay_stubs/#{payroll_item.id}"
+      expect(response).to have_http_status(:ok)
+      expect(response.parsed_body.fetch("pay_stub")).to include(
+        "generated" => false,
+        "storage_key" => versioned_run_date_key
+      )
+
+      get "/api/v1/admin/pay_stubs/#{payroll_item.id}/download"
+      expect(response).to have_http_status(:ok)
+      text = PDF::Reader.new(StringIO.new(response.body)).pages.map(&:text).join("\n")
+      expect(text).to include("04/15/2026")
+      expect(text).not_to include("Page two decoy archive")
     end
   end
 
@@ -437,15 +719,24 @@ RSpec.describe "Api::V1::Admin::PayStubs", type: :request do
     end
   end
   it "marks a stored staging PDF through the real pay-stub route" do
-    original = Prawn::Document.new { text "Synthetic preserved statement" }.render
+    period_text = "#{pay_period.start_date.strftime('%m/%d/%Y')} - #{pay_period.end_date.strftime('%m/%d/%Y')}"
+    date_text = pay_period.pay_date.strftime("%m/%d/%Y")
+    original = Prawn::Document.new do |pdf|
+      pdf.text "Pay Period: #{period_text}"
+      pdf.text "Pay Date: #{date_text}"
+      pdf.text "Synthetic preserved statement"
+    end.render
     allow(storage).to receive(:download).with(legacy_key).and_return(original)
     old = ENV["DEPLOYMENT_ENV"]
-    ENV["DEPLOYMENT_ENV"] = "staging"
-    get "/api/v1/admin/pay_stubs/#{payroll_item.id}/download"
-    expect(response).to have_http_status(:ok)
-    expect(response.headers["Content-Disposition"]).to include("STAGING_")
-    expect(PDF::Reader.new(StringIO.new(response.body)).pages.first.text).to include(StagingOutboundPolicy::LABEL)
-  ensure
-    old ? ENV["DEPLOYMENT_ENV"] = old : ENV.delete("DEPLOYMENT_ENV")
+    begin
+      ENV["DEPLOYMENT_ENV"] = "staging"
+      get "/api/v1/admin/pay_stubs/#{payroll_item.id}/download"
+      expect(response).to have_http_status(:ok)
+      expect(response.headers["Content-Disposition"]).to include("STAGING_")
+      page_text = PDF::Reader.new(StringIO.new(response.body)).pages.first.text
+      expect(page_text).to include(StagingOutboundPolicy::LABEL, "Synthetic preserved statement")
+    ensure
+      old.nil? ? ENV.delete("DEPLOYMENT_ENV") : ENV["DEPLOYMENT_ENV"] = old
+    end
   end
 end
