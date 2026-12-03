@@ -14,8 +14,12 @@ module Parity
 
       def extract(pdf_bytes)
         reader = PDF::Reader.new(StringIO.new(pdf_bytes))
-        lines = reader.pages.flat_map { |page| pdf_rows(page) }.map(&:strip).reject(&:empty?)
-        header_lines = reader.pages.first.text.lines(chomp: true).map(&:squish).reject(&:empty?)
+        extract_pages(reader.pages)
+      end
+
+      def extract_pages(pages)
+        lines = pages.flat_map { |page| pdf_rows(page) }.map(&:strip).reject(&:empty?)
+        header_lines = clustered_header_rows(pages.first).map(&:squish).reject(&:empty?)
 
         meta = parse_header_metadata(header_lines)
         sections = split_sections(lines)
@@ -31,6 +35,7 @@ module Parity
           employee_name: meta[:employee_name],
           gross_pay: earnings[:gross_current] || summary["Gross Pay"],
           net_pay: summary["NET PAY"],
+          total_deductions: deductions_and_taxes[:printed_total_deductions],
           non_taxable_pay: non_taxable_current,
           # The SUMMARY box's printed Taxes, not a sum of the rows (issue #637).
           taxes: deductions_and_taxes[:tax_amounts].merge(
@@ -75,6 +80,28 @@ module Parity
 
       private
 
+      def clustered_header_rows(page)
+        runs = page.runs(merge: false).select { |run| run.font_size < MAX_FONT_SIZE }
+        clusters = []
+        runs.sort_by { |run| -run.y }.each do |run|
+          if clusters.any? && (clusters.last.first.y - run.y).abs <= 2.0
+            clusters.last << run
+          else
+            clusters << [ run ]
+          end
+        end
+        clusters.map do |row|
+          line = +""
+          previous = nil
+          row.sort_by(&:x).each do |run|
+            line << " " if previous && run.x - (previous.x + previous.width) > run.font_size * 0.2
+            line << run.text
+            previous = run
+          end
+          line
+        end
+      end
+
       def parse_header_metadata(lines)
         meta = {}
         lines.each do |line|
@@ -90,7 +117,7 @@ module Parity
             meta[:payment_label] = label
             if label.downcase.include?("direct deposit")
               meta[:payment_method] = "direct_deposit"
-            elsif (chk = label.match(/Check #(\S+)/))
+            elsif (chk = label.match(/\ACheck\s*#\s*(\S.*?)\s*\z/i))
               meta[:payment_method] = "paper_check"
               meta[:check_number] = chk[1]
             end
@@ -198,17 +225,22 @@ module Parity
         }
         tax_labels = {}
         deductions = {}
+        printed_total_deductions = nil
         medicare_row_amount = nil
         medicare_row_ytd = nil
         addl_med_ytd = nil
 
         lines.each do |line|
-          next if line.start_with?("Description ") || line.start_with?("TOTAL DEDUCTIONS")
+          next if line.start_with?("Description ")
           next unless (match = line.match(TWO_AMOUNT_ROW))
 
           label = match[1].strip
           current = money(match[2])
           ytd = money(match[3])
+          if label == "TOTAL DEDUCTIONS"
+            printed_total_deductions = current
+            next
+          end
           down = label.downcase
 
           if down.start_with?("additional medicare")
@@ -253,7 +285,8 @@ module Parity
           tax_amounts: tax_amounts,
           tax_ytd: tax_ytd,
           tax_labels: tax_labels,
-          deductions: deductions
+          deductions: deductions,
+          printed_total_deductions: printed_total_deductions
         }
       end
 

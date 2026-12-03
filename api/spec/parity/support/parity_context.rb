@@ -19,6 +19,11 @@ module Parity
       let(:r2_storage) { instance_double(R2StorageService) }
       let(:pay_stub_pdf_extractor) { Parity::Extractors::PayStubPdfExtractor.new }
       let(:check_stub_pdf_extractor) { Parity::Extractors::CheckStubPdfExtractor.new }
+      let(:four_up_check_pdf_extractor) { Parity::Extractors::FourUpCheckPdfExtractor.new }
+      let(:payroll_preview_pdf_extractor) { Parity::Extractors::PayrollPreviewPdfExtractor.new }
+      let(:payroll_summary_by_employee_pdf_extractor) { Parity::Extractors::PayrollSummaryByEmployeePdfExtractor.new }
+      let(:tax_summary_pdf_extractor) { Parity::Extractors::TaxSummaryPdfExtractor.new }
+      let(:ytd_summary_pdf_extractor) { Parity::Extractors::YtdSummaryPdfExtractor.new }
       let(:w2_gu_pdf_extractor) { Parity::Extractors::W2GuPdfExtractor.new }
       let(:include_w2_copies) { false }
       let(:include_future_period) { false }
@@ -130,10 +135,13 @@ module Parity
         views[:client_stub_pdf] = cli_pdf if cli_pdf
 
         if item.effective_payment_delivery_method == "paper_check" && item.net_pay.to_d.positive?
-          bytes = item.voided? ? CheckGenerator.new(item).generate_voided : staff_api.check_pdf_bytes(item.id)
+          check_response = staff_api.check_pdf_response(item.id)
+          bytes = check_response.fetch(:bytes)
           raise "Expected non-empty check stub PDF bytes for #{item_key}" if bytes.blank?
 
-          views[:check_stub_pdf] = check_stub_pdf_extractor.extract(bytes)
+          extracted = check_stub_pdf_extractor.extract(bytes)
+          extracted[:payment][:filename_check_number] = full_check_number(check_response[:filename_check_number])
+          views[:check_stub_pdf] = extracted
         end
 
         views

@@ -221,6 +221,18 @@ RSpec.describe "Paycheck figures parity across employee, client, staff, and PDF 
           figures: [ [ :hours, :pto ], [ :hours, :holiday ] ]
         )
 
+        # Views that directly emit or print total_deductions (taxes + pre/post-tax deductions)
+        # must agree without the extractor recomputing the total.
+        total_deductions_views = views.slice(
+          :employee_stub_pdf, :client_pay_period, :client_pay_history, :client_stub_pdf,
+          :staff_pay_period, :staff_pay_history
+        )
+        assert_parity!(
+          fixture: scenario[:employee_key],
+          figure: :total_deductions,
+          values_by_view: total_deductions_views.transform_values { |v| dig_figure(v, :total_deductions) }
+        )
+
         # Printed tax TOTAL row on check stub PDF must match the sum of printed tax components.
         if scenario[:has_check_pdf] && !scenario[:is_contractor]
           assert_parity!(
@@ -247,6 +259,19 @@ RSpec.describe "Paycheck figures parity across employee, client, staff, and PDF 
         )
 
         if scenario[:has_check_pdf]
+          # Standard check face amount, payee, and pay date must agree independently of stub NET PAY.
+          assert_parity!(
+            fixture: scenario[:employee_key],
+            figure: :check_face_net_pay,
+            values_by_view: {
+              check_face: views.dig(:check_stub_pdf, :check_face, :net_pay),
+              check_stub: views.dig(:check_stub_pdf, :net_pay),
+              employee_api: views.dig(:employee_api, :net_pay)
+            }
+          )
+          expect(views.dig(:check_stub_pdf, :check_face, :payee)).to eq(views.dig(:check_stub_pdf, :employee_name))
+          expect(views.dig(:check_stub_pdf, :check_face, :pay_date)).to eq(views.dig(:check_stub_pdf, :dates, :pay_date))
+
           # Separate view set includes check_stub_pdf (excluded from method_views since
           # check PDFs carry a printed check number rather than a payment.method field).
           # Every view that prints the full check number compares it in full;
@@ -258,7 +283,9 @@ RSpec.describe "Paycheck figures parity across employee, client, staff, and PDF 
           assert_parity!(
             fixture: scenario[:employee_key],
             figure: [ :payment, :check_number ],
-            values_by_view: full_number_views.transform_values { |v| dig_figure(v, [ :payment, :check_number ]) }
+            values_by_view: full_number_views.transform_values { |v| dig_figure(v, [ :payment, :check_number ]) }.merge(
+              check_pdf_filename: views.dig(:check_stub_pdf, :payment, :filename_check_number)
+            )
           )
           expect(full_number_views.values.first.dig(:payment, :check_number).length).to be > 4
           assert_parity!(
@@ -408,15 +435,16 @@ RSpec.describe "Paycheck figures parity across employee, client, staff, and PDF 
     end
   end
 
-  describe "AIRE worker statements parity (EmployeePayStatements::Presenter)" do
-    let(:fixture_scenarios) { %i[hourly_overtime roth_401k native_non_taxable] }
+  describe "AIRE worker statements parity (EmployeePayStatements::Presenter & PDF)" do
+    let(:fixture_scenarios) { %i[hourly_overtime salaried_401k roth_401k native_non_taxable] }
     let(:include_aire) { true }
 
-    it "matches gross, net, non-taxable pay, taxes, deductions, combined hours, dates, check number, and YTD between AIRE worker statements and Employee/Client/Staff APIs" do
+    it "matches gross, net, non-taxable pay, taxes, deductions, combined hours, dates, check number, and YTD across AIRE JSON, AIRE PDF, and Employee/Client/Staff views" do
       [
-        { employee_key: :hourly_overtime, item_key: :hourly_overtime_p2, period: fixture.period2 },
-        { employee_key: :roth_401k, item_key: :roth_401k_p2, period: fixture.period2 },
-        { employee_key: :native_non_taxable, item_key: :native_non_taxable_p2, period: fixture.period2 }
+        { employee_key: :hourly_overtime, item_key: :hourly_overtime_p2, period: fixture.period2, has_check_number: true },
+        { employee_key: :salaried_401k, item_key: :salaried_401k_p2, period: fixture.period2, has_401k: true, has_check_number: false },
+        { employee_key: :roth_401k, item_key: :roth_401k_p2, period: fixture.period2, has_roth_401k: true, has_check_number: true },
+        { employee_key: :native_non_taxable, item_key: :native_non_taxable_p2, period: fixture.period2, has_check_number: true }
       ].each do |entry|
         item = fixture.items.fetch(entry[:item_key])
         views = extract_all_paycheck_views(
@@ -424,11 +452,18 @@ RSpec.describe "Paycheck figures parity across employee, client, staff, and PDF 
           item_key: entry[:item_key],
           period: entry[:period]
         )
-        aire_view = aire_api(entry[:employee_key]).extract_paycheck(payroll_item_id: item.id)
+        aire_client = aire_api(entry[:employee_key])
+        aire_view = aire_client.extract_paycheck(payroll_item_id: item.id)
         expect(aire_view.dig(:status, :visible)).to eq(true)
+
+        aire_pdf_bytes = aire_client.statement_pdf_bytes(item.id)
+        expect(aire_pdf_bytes).to be_present
+        aire_stub_pdf = pay_stub_pdf_extractor.extract(aire_pdf_bytes)
+        expect(aire_stub_pdf.dig(:taxes, :total_taxes)).to eq(aire_stub_pdf.dig(:taxes, :total_taxes_from_rows))
 
         compared = {
           aire_api: aire_view,
+          aire_stub_pdf: aire_stub_pdf,
           employee_api: views.fetch(:employee_api),
           employee_stub_pdf: views.fetch(:employee_stub_pdf),
           staff_pay_period: views.fetch(:staff_pay_period)
@@ -448,21 +483,60 @@ RSpec.describe "Paycheck figures parity across employee, client, staff, and PDF 
             [ :dates, :period_start ],
             [ :dates, :period_end ],
             [ :dates, :pay_date ],
-            [ :payment, :method ],
-            [ :payment, :check_number_last4 ]
+            [ :payment, :method ]
           ]
         )
-        assert_parity!(
-          fixture: :"#{entry[:employee_key]}_aire",
-          figure: [ :payment, :check_number ],
-          values_by_view: compared.slice(:employee_stub_pdf, :staff_pay_period).transform_values { |v| dig_figure(v, [ :payment, :check_number ]) },
-          allow_nil: true
-        )
 
-        # AIRE and Employee API share the same as-of-check YTD totals.
+        # Deductions parity: every view reports the same deduction keys and exact current/YTD amounts.
+        expect(aire_view[:deductions].keys).to match_array(views.dig(:employee_api, :deductions).keys)
+        expect(aire_stub_pdf[:deductions].keys).to match_array(views.dig(:employee_api, :deductions).keys)
+        if entry[:has_401k]
+          assert_parity!(
+            fixture: :"#{entry[:employee_key]}_aire",
+            figure: [ :deductions, :retirement_401k, :amount ],
+            values_by_view: compared.transform_values { |v| dig_figure(v, [ :deductions, :retirement_401k, :amount ]) }
+          )
+          assert_parity!(
+            fixture: :"#{entry[:employee_key]}_aire",
+            figure: [ :deductions, :retirement_401k, :ytd ],
+            values_by_view: compared.slice(:aire_api, :aire_stub_pdf, :employee_api, :employee_stub_pdf)
+              .transform_values { |v| dig_figure(v, [ :deductions, :retirement_401k, :ytd ]) }
+          )
+          expect(aire_view.dig(:deductions, :retirement_401k, :amount)).to be > 0
+        end
+        if entry[:has_roth_401k]
+          assert_parity!(
+            fixture: :"#{entry[:employee_key]}_aire",
+            figure: [ :deductions, :roth_401k, :amount ],
+            values_by_view: compared.transform_values { |v| dig_figure(v, [ :deductions, :roth_401k, :amount ]) }
+          )
+          assert_parity!(
+            fixture: :"#{entry[:employee_key]}_aire",
+            figure: [ :deductions, :roth_401k, :ytd ],
+            values_by_view: compared.slice(:aire_api, :aire_stub_pdf, :employee_api, :employee_stub_pdf)
+              .transform_values { |v| dig_figure(v, [ :deductions, :roth_401k, :ytd ]) }
+          )
+          expect(aire_view.dig(:deductions, :roth_401k, :amount)).to be > 0
+        end
+
+        if entry[:has_check_number]
+          assert_parity!(
+            fixture: :"#{entry[:employee_key]}_aire",
+            figure: [ :payment, :check_number ],
+            values_by_view: compared.slice(:aire_stub_pdf, :employee_stub_pdf, :staff_pay_period)
+              .transform_values { |v| dig_figure(v, [ :payment, :check_number ]) }
+          )
+          assert_parity!(
+            fixture: :"#{entry[:employee_key]}_aire",
+            figure: [ :payment, :check_number_last4 ],
+            values_by_view: compared.transform_values { |v| dig_figure(v, [ :payment, :check_number_last4 ]) }
+          )
+        end
+
+        # AIRE JSON, AIRE PDF, Employee API, and Employee PDF share the same as-of-check YTD totals.
         assert_parity_table!(
           fixture: :"#{entry[:employee_key]}_aire_ytd",
-          views: { aire_api: aire_view, employee_api: views.fetch(:employee_api) },
+          views: compared.slice(:aire_api, :aire_stub_pdf, :employee_api, :employee_stub_pdf),
           figures: [
             [ :ytd, :gross ],
             [ :ytd, :total_income_tax ],

@@ -78,13 +78,37 @@ RSpec.describe "Parity harness unit guards" do
     end
   end
 
-  describe "CanonicalSchema.normalize_check_number" do
+  describe "CanonicalSchema check number comparison" do
     it "normalizes 6-digit check numbers and last-4 strings to the same 4-character token" do
       expect(normalize_check_number("105001")).to eq("5001")
       expect(normalize_check_number("5001")).to eq("5001")
       expect(normalize_check_number(" 105001 ")).to eq("5001")
       expect(normalize_check_number(nil)).to be_nil
       expect(normalize_check_number("")).to be_nil
+    end
+
+    it "preserves full check numbers so 105001 and 995001 fail full-number parity while matching on last-4" do
+      first = check_number_fields("105001")
+      second = check_number_fields("995001")
+
+      expect(first).to eq(check_number: "105001", check_number_last4: "5001")
+      expect(second).to eq(check_number: "995001", check_number_last4: "5001")
+
+      expect do
+        assert_parity!(
+          fixture: :sample,
+          figure: :check_number,
+          values_by_view: { staff_pay_period: first[:check_number], check_stub_pdf: second[:check_number] }
+        )
+      end.to raise_error(RSpec::Expectations::ExpectationNotMetError, /Data parity mismatch.*check_number/)
+
+      expect do
+        assert_parity!(
+          fixture: :sample,
+          figure: :check_number_last4,
+          values_by_view: { employee_api: first[:check_number_last4], check_stub_pdf: second[:check_number_last4] }
+        )
+      end.not_to raise_error
     end
   end
 
