@@ -5,6 +5,7 @@ require "timeout"
 
 RSpec.describe "ModuleSwitch demo activation", type: :request do
   include EmployeeLinkHelpers
+  include ActiveSupport::Testing::TimeHelpers
 
   let(:organization) { create(:organization, client_limit: 5) }
   let(:live_company) { create(:company, organization: organization, name: "Live Client Co") }
@@ -113,6 +114,7 @@ RSpec.describe "ModuleSwitch demo activation", type: :request do
     end
 
     it "enforces W4GoLiveGates on hr.w4_assisted_signing (blocks without proxy secret, records server-computed checks with proxy secret)" do
+      allow(W4FormEdition).to receive(:offered_on).and_return([ W4FormEdition.fetch(2026) ])
       ModuleSwitch.turn_on_for_demo!(demo_company, "hr.w4_summary", actor: admin, expected_id: nil)
       ModuleSwitch.turn_on_for_demo!(demo_company, "hr.w4_digital", actor: admin, expected_id: nil,
         checks: { "staff_script" => "Demo walkthrough" })
@@ -134,6 +136,28 @@ RSpec.describe "ModuleSwitch demo activation", type: :request do
       activation = ModuleSwitch.turn_on_for_demo!(demo_company, W4AssistedSigning::SWITCH_KEY, actor: admin, expected_id: nil, checks: {})
       expect(activation).to be_open
       expect(activation.checks.pluck("key")).to eq(%w[w4_digital drt_answer counsel_assisted_text lock_in_guard assisted_proxy])
+    end
+
+    it "explains why assisted signing is unavailable after the Guam rollover without a final edition" do
+      edition = W4FormEdition.fetch(2026)
+      stub_const("W4FormEdition::EDITIONS", { edition.year => edition }.freeze)
+      allow(ENV).to receive(:[]).and_call_original
+      allow(ENV).to receive(:[]).with(AssistedW4ProxyIp::SECRET_ENV).and_return("test-proxy-secret")
+
+      travel_to Time.utc(2026, 12, 31, 13, 59) do
+        ModuleSwitch.turn_on_for_demo!(demo_company, "hr.w4_summary", actor: admin, expected_id: nil)
+        ModuleSwitch.turn_on_for_demo!(demo_company, "hr.w4_digital", actor: admin, expected_id: nil,
+          checks: { "staff_script" => "Demo walkthrough" })
+        ModuleSwitch.turn_on_for_demo!(demo_company, W4AssistedSigning::SWITCH_KEY, actor: admin, expected_id: nil)
+        expect(W4GoLiveGates.for(demo_company).ready?(W4GoLiveGates::ASSISTED)).to be(true)
+      end
+
+      travel_to Time.utc(2026, 12, 31, 14) do
+        expect(ModuleSwitch.on?(demo_company, W4AssistedSigning::SWITCH_KEY)).to be(true)
+        failure = W4GoLiveGates.for(demo_company).first_failure(W4GoLiveGates::ASSISTED)
+        expect(failure).to have_attributes(key: "counsel_assisted_text", code: "w4_ceremony_unavailable",
+          detail: "No final Form W-4 edition is available for 2027. Electronic signing is unavailable until Payroll adds a final edition.")
+      end
     end
   end
 
@@ -272,6 +296,7 @@ RSpec.describe "EmployeeAppSwitch demo activation lock order", :postgres_concurr
     previous_mfa = ENV["REQUIRE_MFA"]
     ENV["REQUIRE_MFA"] = "true"
     allow_any_instance_of(EmployeeAppSwitch::Readiness).to receive(:platform_checks).and_return([])
+    allow(W4FormEdition).to receive(:offered_on).and_return([ W4FormEdition.fetch(2026) ])
 
     holding = Queue.new
     release = Queue.new
@@ -296,9 +321,13 @@ RSpec.describe "EmployeeAppSwitch demo activation lock order", :postgres_concurr
           )
         end
       end
+    rescue StandardError => error
+      holding << error
+      raise
     end
 
-    Timeout.timeout(10) { holding.pop }
+    activation_signal = Timeout.timeout(10) { holding.pop }
+    raise activation_signal if activation_signal.is_a?(Exception)
 
     stopper = Thread.new do
       ActiveRecord::Base.connection_pool.with_connection do |conn|
@@ -335,6 +364,7 @@ RSpec.describe "EmployeeAppSwitch demo activation lock order", :postgres_concurr
       expect(EmployeeAppSwitch.switched_on_values(demo_company).values).to all(be(false))
     end
   ensure
+    release << true if activator&.alive?
     ENV["REQUIRE_MFA"] = previous_mfa
   end
 

@@ -82,6 +82,9 @@ class W4CeremonyVersion < ApplicationRecord
   # resolve_for so readiness cannot pass for a draft version that would fail to
   # insert on the company-wide unique index.
   def self.readiness_for(company:, kind:, date: PayrollBusinessClock.today, edition: nil)
+    offered = W4FormEdition.offered_on(date) unless edition
+    return Readiness.new(ready: false, status: :no_edition, version: nil, ceremony: nil) if offered&.empty?
+
     kind_str = kind.to_s
     ceremonies = where(company_id: company.id).for_kind(kind_str)
     approved = matching_approved(ceremonies, date: date, edition: edition)
@@ -100,11 +103,9 @@ class W4CeremonyVersion < ApplicationRecord
     candidate_editions = if edition
       [ edition ]
     else
-      offered = W4FormEdition.offered_on(date)
-      preferred = current_offered_edition(date: date)
-      preferred ? [ preferred, *(offered - [ preferred ]) ] : offered
+      preferred = offered.find { |candidate| candidate.year == date.to_date.year } || offered.first
+      [ preferred, *(offered - [ preferred ]) ]
     end
-    return Readiness.new(ready: false, status: :no_edition, version: nil, ceremony: nil) if candidate_editions.empty?
 
     plans = candidate_editions.filter_map do |candidate_edition|
       demo_draft_plan(company: company, ceremonies: ceremonies, kind: kind_str, date: date, edition: candidate_edition)

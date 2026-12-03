@@ -168,10 +168,10 @@ RSpec.describe 'Audited payment delivery changes' do
   end
 
   it 'never retires a cleared check even with cancellation attestation' do
-    item.check_events.create!(user: actor, event_type: 'delivered', check_number: item.check_number)
+    item.check_events.create!(user: actor, event_type: 'delivered', check_number: item.check_number, effective_on: database_guam_today)
     company.check_reconciliation_events.create!(pay_period: period, payroll_item: item, recorded_by: actor,
       event_type: 'cleared', check_number: item.check_number, amount: item.net_pay,
-      effective_on: PayrollBusinessClock.today, evidence_type: 'bank_portal', evidence_reference: 'Bank transaction 88', idempotency_key: SecureRandom.uuid)
+      effective_on: database_guam_today, evidence_type: 'bank_portal', evidence_reference: 'Bank transaction 88', idempotency_key: SecureRandom.uuid)
     expect(PayrollPaymentMethodEligibility.new(item).call).to include(eligible: false, mode: 'blocked')
     expect { perform_change(**cancellation) }.to raise_error(PayrollPaymentMethodService::Error, /cleared/)
   end
