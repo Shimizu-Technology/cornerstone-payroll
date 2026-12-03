@@ -875,6 +875,11 @@ module DemoCompany
           received_on = today if received_on > today
           signed_on = [ received_on - 1.day, edition.available_on ].max
           exempt = @combined_paper_and_exempt == true
+          if exempt && (unrelated_exempt = target_employee.employee_w4_elections.where(withholding_exempt: true, exempt_tax_year: edition.year).recent_first.first)
+            blocked_note = "Preserved existing non-fixture exempt W-4 election ##{unrelated_exempt.id} on " \
+              "#{target_employee.full_name} (employee ##{target_employee.id}); skipped appending a synthetic combined exempt paper W-4."
+            next
+          end
           target_effective_on = pick_w4_effective_on!(
             employee: target_employee,
             received_on: received_on,
