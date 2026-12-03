@@ -42,8 +42,8 @@ class PayrollBridgeOverlap
 
   EMPLOYEE_NOTE = "Your year-to-date totals are being reviewed: an earlier paycheck may already be in your opening balance. " \
     "If a total changes, a corrected stub will follow."
-  STAFF_NOTE = "A native paycheck is dated inside the imported opening balance, so year-to-date may leave it out or W-2GU may " \
-    "count it twice. W-2GU filing is blocked until it is resolved."
+  STAFF_NOTE = "A Cornerstone paycheck is dated inside the imported opening balance, so year-to-date may leave it out or " \
+    "W-2GU may count it twice. W-2GU filing is blocked until it is resolved."
   CONTRACTOR_STAFF_NOTE = "A contractor paycheck is dated inside the imported opening balance, so year-to-date may leave it " \
     "out. Contractors aren't on a W-2GU, so W-2GU filing isn't blocked by it."
   # The 422 final W-2GU files give while any overlap blocks filing.

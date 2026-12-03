@@ -28,6 +28,9 @@ class PayrollStatementYtdSources
   def historical_balance
     return @historical_balance if defined?(@historical_balance)
 
+    # Statements have always preferred the latest eligible through-date, and
+    # older revisions stay applied. A stub using an older balance ignores
+    # newer decisions and excludes pay runs on or before its cutoff.
     @historical_balance = HistoricalEmployeeYtdBalance
       .joins(:historical_ytd_bridge)
       .where(

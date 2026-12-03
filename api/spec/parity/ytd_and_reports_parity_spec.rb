@@ -649,11 +649,12 @@ RSpec.describe "YTD, historical QuickBooks, reports, and W-2GU parity", type: :r
         W2FilingInputsFingerprint.new(company: fixture.company, year: year).call
       end
 
-      def replace_bridge!
+      def replace_bridge!(through_pay_date: balance.through_pay_date)
         old_bridge = fixture.qb_records.fetch(:bridge)
         bridge = old_bridge.dup
-        bridge.update!(revision: old_bridge.revision + 1, supersedes_historical_ytd_bridge: old_bridge, applied_at: old_bridge.applied_at + 1.day)
-        balance.dup.tap { |row| row.historical_ytd_bridge = bridge }.save!
+        bridge.update!(revision: old_bridge.revision + 1, supersedes_historical_ytd_bridge: old_bridge, applied_at: old_bridge.applied_at + 1.day,
+          preview_summary: old_bridge.preview_summary.merge("through_pay_date" => through_pay_date.iso8601))
+        balance.dup.update!(historical_ytd_bridge: bridge, through_pay_date: through_pay_date)
         bridge
       end
 
@@ -710,6 +711,35 @@ RSpec.describe "YTD, historical QuickBooks, reports, and W-2GU parity", type: :r
         expect(save_review(input.merge(supersedes_id: body.dig("data", "id"))).first).to eq(409)
         expect(save_review(decision_input(overlaps.sole, "duplicate", historical_paycheck_id: check.id)).first).to eq(201)
         expect(w2_boxes).to eq(baseline_boxes)
+      end
+
+      {
+        PayrollStatementYtdSources => ->(item) { PayrollStatementYtdSources.new(item).totals.fetch(:gross) },
+        StatementYtdFigures => ->(item) { StatementYtdFigures.new.call(item).gross }
+      }.each do |reader, gross_for|
+        it "binds #{reader} overlap decisions to the opening balance used by each stub" do
+          check = fixture.qb_records.fetch(:paycheck)
+          item = overlap_run!(pay_date: balance.through_pay_date)
+          stub_gross = -> { [ item, later_item ].map(&gross_for) }
+          # The staff reader prints imported non-taxable reimbursements as other pay.
+          opening_gross = reader == StatementYtdFigures ? balance.statement_gross_pay : balance.gross_pay
+          pending = [ opening_gross, opening_gross + later_item.gross_pay ]
+          expect(stub_gross.call).to eq(pending)
+
+          expect(save_review(decision_input(overlaps.sole, "distinct")).first).to eq(201)
+          expect(stub_gross.call).to eq(pending.map { |gross| gross + item.gross_pay })
+
+          bridge = replace_bridge!(through_pay_date: balance.through_pay_date + 1.day)
+          expect(overlaps.sole.bridge).to eq(bridge)
+          expect(stub_gross.call).to eq(pending)
+
+          # Only the later stub can use the new opening balance.
+          expect(save_review(decision_input(overlaps.sole, "distinct")).first).to eq(201)
+          expect(stub_gross.call).to eq([ pending.first, pending.last + item.gross_pay ])
+
+          expect(save_review(decision_input(overlaps.sole, "duplicate", historical_paycheck_id: check.id)).first).to eq(201)
+          expect(stub_gross.call).to eq(pending)
+        end
       end
 
       context "when staff match an earlier paycheck to an imported payment" do
@@ -989,7 +1019,8 @@ RSpec.describe "YTD, historical QuickBooks, reports, and W-2GU parity", type: :r
         expect(staff_api.ytd_summary(year: year).dig("source_summary", "source_overlap"))
           .to include("bridge_window_paycheck_count" => 1, "bridge_window_w2_blocking_count" => 1)
         expect(staff_api.get("/api/v1/admin/pay_periods/#{by_check_date.pay_period_id}/payroll_items/#{by_check_date.id}").last.dig("payroll_item", "ytd_review", "message"))
-          .to eq(PayrollBridgeOverlap::STAFF_NOTE)
+          .to eq("A Cornerstone paycheck is dated inside the imported opening balance, so year-to-date may leave it out or " \
+            "W-2GU may count it twice. W-2GU filing is blocked until it is resolved.")
 
         by_check_date.update_columns(employment_type: "contractor")
         expect(overlaps.sole.blocks_w2?).to eq(false)
