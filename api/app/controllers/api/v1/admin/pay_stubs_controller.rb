@@ -396,18 +396,23 @@ module Api
           reader = PDF::Reader.new(StringIO.new(pdf_data))
           lines = reader.pages.flat_map { |page| page.text.to_s.lines }.map(&:rstrip).reject(&:empty?)
           header_start = lines.index { |line| line.strip == "EARNINGS STATEMENT" }
-          header_end = lines.index("EARNINGS") || lines.length
-          header_lines = lines[(header_start ? header_start + 1 : 0)...header_end]
+          body_lines = lines[(header_start ? header_start + 1 : 0)..]
+          header_end = body_lines.index("EARNINGS") || body_lines.length
+          header_lines = body_lines[0...header_end]
 
           # Column-0 labels start at the left margin; wrapped values in column 1
           # (e.g. multiline department or check number) are indented and ignored.
-          dates = header_lines.each_index.filter_map do |idx|
-            next unless header_lines[idx].match?(/\APay Period:\s+#{Regexp.escape(period_label)}\z/)
+          period_index = header_lines.index { |line| line.match?(/\APay Period:\s+#{Regexp.escape(period_label)}\z/) }
+          return nil unless period_index
 
-            date_line = header_lines[(idx + 1)..].find { |line| line.match?(/\APay Date:\s+\d{2}\/\d{2}\/\d{4}\z/) }
-            Date.strptime(date_line[/\d{2}\/\d{2}\/\d{4}/], "%m/%d/%Y") if date_line
-          end.uniq
-          dates.first if dates.one?
+          dates = header_lines.each_index.filter_map do |idx|
+            line = header_lines[idx]
+            [ idx, Date.strptime(line[/\d{2}\/\d{2}\/\d{4}/], "%m/%d/%Y") ] if line.match?(/\APay Date:\s+\d{2}\/\d{2}\/\d{4}\z/)
+          end
+          return nil unless dates.any? { |idx, _| idx > period_index }
+
+          unique_dates = dates.map(&:last).uniq
+          unique_dates.first if unique_dates.one?
         rescue PDF::Reader::MalformedPDFError, PDF::Reader::UnsupportedFeatureError, PDF::Reader::InvalidPageError,
                PDF::Reader::Error, ArgumentError, Date::Error
           nil

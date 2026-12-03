@@ -258,9 +258,16 @@ RSpec.describe "Api::V1::Admin::PayStubs", type: :request do
         pdf.text "Pay Date: 04/20/2026"
       end.render
       dateless_pdf = Prawn::Document.new { |pdf| pdf.text "Unverified archive without pay date row" }.render
+      conflicting_dates_pdf = Prawn::Document.new do |pdf|
+        pdf.text "EARNINGS STATEMENT"
+        pdf.text "Pay Period: #{period_text}"
+        pdf.text "Pay Date: 04/15/2026"
+        pdf.text "Pay Date: 04/20/2026"
+        pdf.text "EARNINGS"
+      end.render
 
       payroll_item.update!(check_date: nil)
-      [ spoofed_dept_pdf, spoofed_check_pdf, page_two_stale_pdf, dateless_pdf ].each do |bad_pdf|
+      [ spoofed_dept_pdf, spoofed_check_pdf, page_two_stale_pdf, dateless_pdf, conflicting_dates_pdf ].each do |bad_pdf|
         stored_keys[new_key] = bad_pdf
         get "/api/v1/admin/pay_stubs/#{payroll_item.id}"
         expect(response.parsed_body.fetch("pay_stub")).to include("generated" => false, "storage_key" => versioned_run_date_key)
@@ -271,6 +278,15 @@ RSpec.describe "Api::V1::Admin::PayStubs", type: :request do
         expect(text).to include("04/15/2026")
         expect(text).not_to include("04/20/2026", "Unverified archive without pay date row")
       end
+
+      # A company literally named "EARNINGS" before "EARNINGS STATEMENT" must still allow valid archive reuse.
+      company.update!(name: "EARNINGS")
+      earnings_company_pdf = PayStubGenerator.new(payroll_item.reload).generate
+      stored_keys[new_key] = earnings_company_pdf
+      get "/api/v1/admin/pay_stubs/#{payroll_item.id}/download"
+      expect(response).to have_http_status(:ok)
+      expect(response.body).to eq(earnings_company_pdf)
+      company.update!(name: "Staff HQ")
 
       # Stale staging-prefixed unversioned archive must not block reuse of a valid production unversioned archive,
       # and when only the stale staging-prefixed archive exists, download regenerates with April 15.
