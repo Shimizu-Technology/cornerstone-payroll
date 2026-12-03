@@ -50,6 +50,7 @@ for (const width of [390, 1280]) {
 
     await page.goto('/companies/7/year-end?year=2026');
     await expect(page.getByText('W-2GU filing is blocked', { exact: false })).toBeVisible();
+    await expect(page.getByText('Cornerstone paycheck #42')).toBeVisible();
     await expect(page.getByLabel('Decision', { exact: true })).toHaveValue('90');
     await expect(page.getByRole('button', { name: 'Save decision', exact: true })).toBeDisabled();
     await page.getByLabel('Reason').fill('Synthetic check register confirmed a match.');
@@ -65,7 +66,7 @@ for (const width of [390, 1280]) {
     await expect(page.getByText('W-2GU filing is blocked', { exact: false })).toBeVisible();
     const historyToggle = page.getByText('Decision history (2)');
     await historyToggle.click();
-    await expect(page.getByText('Supersedes decision #1')).toBeVisible();
+    await expect(page.getByText('Replaces decision #1')).toBeVisible();
     await expect(page.getByText(/Demo Reviewer ·/)).toHaveCount(2);
     expect(posted).toMatchObject({ disposition: 'pending', supersedes_id: 1 });
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);

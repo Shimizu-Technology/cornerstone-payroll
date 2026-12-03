@@ -589,6 +589,7 @@ RSpec.describe "YTD, historical QuickBooks, reports, and W-2GU parity", type: :r
         expect(staff_api.post("/api/v1/admin/reports/w2_gu_preflight", year: year).first).to eq(200)
         status, body = staff_api.post("/api/v1/admin/reports/w2_gu_mark_ready", year: year)
         expect([ status, body["error"] ]).to eq([ 422, "Cannot mark filing ready with blocking findings" ])
+        expect(body.dig("revalidation", "findings")).to include(a_hash_including("code" => "BRIDGE_OVERLAP_NEEDS_DISPOSITION"))
         snapshot = TenantScope.with_company(fixture.company.id) { W2GuOfficialCopies.snapshot(fixture.company, year) }
         expect(snapshot[:fingerprint]).not_to eq(ready_before[:fingerprint])
         expect(snapshot[:final]).to eq(false)
@@ -636,6 +637,12 @@ RSpec.describe "YTD, historical QuickBooks, reports, and W-2GU parity", type: :r
 
       def save_review(input)
         staff_api.post("/api/v1/admin/year_end/bridge_overlap_decisions", decision: input)
+      end
+
+      def checklist
+        status, body = staff_api.get("/api/v1/admin/year_end/checklist", year: year)
+        expect(status).to eq(200)
+        body.fetch("data")
       end
 
       def fingerprint
@@ -705,17 +712,118 @@ RSpec.describe "YTD, historical QuickBooks, reports, and W-2GU parity", type: :r
         expect(w2_boxes).to eq(baseline_boxes)
       end
 
+      context "when staff match an earlier paycheck to an imported payment" do
+        let(:earlier_item) { overlap_run!(pay_date: Date.new(2026, 1, 9)) }
+
+        before do
+          earlier_item
+          imported = fixture.qb_records.fetch(:paycheck)
+          expect(save_review(decision_input(overlaps.sole, "duplicate", historical_paycheck_id: imported.id)).first).to eq(201)
+        end
+
+        it "keeps the paycheck in its own stub YTD before the opening balance applies" do
+          expect(PayrollStatementYtdSources.new(earlier_item).totals[:gross]).to eq(880.to_d)
+        end
+
+        it "keeps the paycheck in its own staff statement figures before the opening balance applies" do
+          expect(StatementYtdFigures.new.call(earlier_item).gross).to eq(880.to_d)
+        end
+
+        it "counts the imported payment once on a later stub that uses the opening balance" do
+          expected = balance.statement_gross_pay + later_item.gross_pay
+          expect(statement_ytd.dig(:ytd, :gross)).to eq(expected)
+          expect(StatementYtdFigures.new.call(later_item).gross).to eq(expected)
+        end
+
+        it "leaves the duplicate out of W-2GU when the full-year opening balance is included" do
+          expect(YearEnd::W2PayrollItems.scope(fixture.company.id, year).where(id: earlier_item.id)).not_to exist
+          expect(YearEnd::W2PayrollItems.scope(fixture.company.id, year, include_historical: false).where(id: earlier_item.id)).to exist
+        end
+      end
+
+      it "blocks checklist sign-off and distinguishes eligible, ineligible, and claimed imported checks" do
+        create(:payroll_filing_responsibility, :annual, company: fixture.company, tax_year: year,
+          filing_type: "w2_gu", responsible_party: "cornerstone", imported_payroll_inclusion: "included", reviewed_by: fixture.staff_user)
+        check = fixture.qb_records.fetch(:paycheck)
+        outside_id = HistoricalPaycheck.insert_all!([ check.attributes.except("id").merge(
+          "pay_date" => balance.through_pay_date + 1, "external_key" => "synthetic-after-balance"
+        ) ]).rows.sole.sole
+        first = overlap_run!(pay_date: Date.new(2026, 1, 9))
+        second = overlap_run!(pay_date: check.pay_date)
+        first_overlap = overlaps.find { |overlap| overlap.payroll_item.id == first.id }
+        expect(save_review(decision_input(first_overlap, "duplicate", historical_paycheck_id: check.id)).first).to eq(201)
+
+        # Clear unrelated checks in this fixture so the pending overlap alone blocks sign-off.
+        allow_any_instance_of(YearEnd::Checklist).to receive(:w2_steps_before_ready).and_return([])
+        ready = checklist.fetch("steps").find { |step| step["key"] == "mark_ready" }
+        expect(ready.fetch("issues")).to include(a_hash_including("code" => "BRIDGE_OVERLAP_NEEDS_DISPOSITION"))
+        expect(ready.fetch("data")).to include("can_mark_ready" => false, "pending_bridge_overlaps" => 1, "remaining_before_ready" => 0)
+        cards = ready.dig("data", "bridge_overlaps").index_by { |card| card.dig("payroll_item", "id") }
+        expect(cards.fetch(first.id).fetch("imported_paychecks")).to include(
+          a_hash_including("id" => check.id, "eligible_target" => true, "already_claimed" => false))
+        expect(cards.fetch(second.id).fetch("imported_paychecks")).to contain_exactly(
+          a_hash_including("id" => check.id, "eligible_target" => true, "already_claimed" => true),
+          a_hash_including("id" => outside_id, "eligible_target" => false, "already_claimed" => false))
+      end
+
+      it "returns a top-level review card when the client files its own W-2GU" do
+        create(:payroll_filing_responsibility, :annual, company: fixture.company, tax_year: year,
+          filing_type: "w2_gu", responsible_party: "client", imported_payroll_inclusion: "included", reviewed_by: fixture.staff_user)
+        item = overlap_run!(pay_date: Date.new(2026, 1, 9))
+
+        result = checklist
+        expect(result).to include("files_w2" => false)
+        expect(result.fetch("bridge_overlaps")).to contain_exactly(a_hash_including("payroll_item" => a_hash_including("id" => item.id)))
+        expect(result.fetch("steps").find { |step| step["key"] == "mark_ready" }).to include("status" => "not_needed")
+      end
+
+      it "reuses the W-2GU duplicate lookup within a checklist request and runs it again on the next request" do
+        create(:payroll_filing_responsibility, :annual, company: fixture.company, tax_year: year,
+          filing_type: "w2_gu", responsible_party: "cornerstone", imported_payroll_inclusion: "included", reviewed_by: fixture.staff_user)
+        lookups = 0
+        allow_any_instance_of(PayrollBridgeOverlap).to receive(:resolved).and_wrap_original do |resolve|
+          lookups += 1
+          resolve.call
+        end
+
+        2.times do |request_index|
+          checklist
+          expect(lookups).to eq(request_index + 1)
+        end
+      end
+
+      it "writes the separate paycheck's wages into EFW2 and excludes them when the same payment is already imported" do
+        company = fixture.company
+        company.update!(filing_contact_name: "Synthetic Employer", email: "payroll@example.com")
+        employee.update!(ssn_encrypted: "123-45-6789")
+        later_item.update_columns(qualified_overtime_compensation: 55)
+        submitter = FilingSubmitter.create!(organization: company.organization, ein: "98-7654321",
+          name: "Synthetic Practice", address_line1: "1 Main St", city: "Hagatna", state: "GU", zip: "96910",
+          contact_name: "Synthetic Reviewer", contact_phone: "6715550100", contact_email: "filing@example.com", bso_user_id: "ABCDEFGH")
+        generate = -> { Efw2W2GuGenerator.new(company: company, year: year, submitter: submitter).generate }
+        box1_cents = ->(file) { file.split("\r\n").find { |record| record.start_with?("RO") }.byteslice(362, 11).to_i }
+        baseline = generate.call
+
+        check = fixture.qb_records.fetch(:paycheck)
+        item = overlap_run!(pay_date: Date.new(2026, 1, 9))
+        expect(save_review(decision_input(overlaps.sole, "distinct")).first).to eq(201)
+        expect(box1_cents.call(generate.call)).to eq(box1_cents.call(baseline) + (item.fit_taxable_wages * 100).to_i)
+
+        expect(save_review(decision_input(overlaps.sole, "duplicate", historical_paycheck_id: check.id)).first).to eq(201)
+        expect(generate.call).to eq(baseline)
+      end
+
       it "allows two identical deposits to claim the imported check only once and releases the claim when evidence changes" do
         check = fixture.qb_records.fetch(:paycheck)
         amounts = { gross_pay: check.gross_pay, net_pay: check.net_pay }
         first = overlap_run!(pay_date: check.pay_date, amounts: amounts)
-        second = overlap_run!(pay_date: check.pay_date + 1, check_date: check.pay_date, amounts: amounts)
+        second = overlap_run!(pay_date: check.pay_date, amounts: amounts)
         first_overlap, second_overlap = overlaps
         expect([ first_overlap.payroll_item.id, second_overlap.payroll_item.id ]).to eq([ first.id, second.id ])
         expect(overlaps.map(&:proposal)).to eq([ :duplicate, :duplicate ])
         expect(save_review(decision_input(first_overlap, "duplicate", historical_paycheck_id: check.id)).first).to eq(201)
         input = decision_input(second_overlap, "duplicate", historical_paycheck_id: check.id)
-        expect(save_review(input)).to eq([ 409, { "error" => "That imported paycheck is already linked to another native paycheck.", "code" => "imported_paycheck_claimed" } ])
+        expect(save_review(input)).to eq([ 409, { "error" => "That imported paycheck is already linked to another Cornerstone paycheck.", "code" => "imported_paycheck_claimed" } ])
 
         first.update_columns(net_pay: check.net_pay + 1)
         expect(overlaps.first.active_decision).to be_nil
@@ -733,6 +841,86 @@ RSpec.describe "YTD, historical QuickBooks, reports, and W-2GU parity", type: :r
         expect(save_review(decision_input(overlaps.sole, "duplicate", historical_paycheck_id: imported.id)).first).to eq(201)
         expect(pending_ytd.dig(:ytd, :gross) - statement_ytd.dig(:ytd, :gross)).to eq(native.gross_pay.to_d)
         expect(StatementYtdFigures.new.call(later_item.reload).gross).to eq(statement_ytd.dig(:ytd, :gross))
+      end
+
+      it "rejects incorrect reviewed paychecks and multiple successors in PostgreSQL" do
+        overlap_run!(pay_date: Date.new(2026, 1, 9))
+        expect(save_review(decision_input(overlaps.sole, "pending")).first).to eq(201)
+        root = overlaps.sole.latest_decision
+        successor = root.attributes.except("id").merge("supersedes_id" => root.id)
+        unrelated_id = HistoricalPaycheck.maximum(:id) + 1
+
+        expect do
+          PayrollBridgeOverlapDecision.transaction(requires_new: true) do
+            PayrollBridgeOverlapDecision.insert_all!([ successor.merge("disposition" => "distinct", "reviewed_paycheck_ids" => [ unrelated_id ]) ])
+          end
+        end.to raise_error(ActiveRecord::StatementInvalid, /Distinct decisions must identify the reviewed imported paychecks/) { |error|
+          expect(error.cause).to be_a(PG::CheckViolation)
+        }
+        successor_id = PayrollBridgeOverlapDecision.insert_all!([ successor ]).rows.sole.sole
+        expect do
+          PayrollBridgeOverlapDecision.transaction(requires_new: true) do
+            PayrollBridgeOverlapDecision.insert_all!([ successor ])
+          end
+        end.to raise_error(ActiveRecord::RecordNotUnique, /index_payroll_bridge_overlap_decisions_on_supersedes_id/)
+        expect(PayrollBridgeOverlapHead.ids).to eq([ successor_id ])
+      end
+
+      it "rejects a different company even when the other paycheck identity fields match" do
+        check = fixture.qb_records.fetch(:paycheck)
+        item = overlap_run!(pay_date: check.pay_date)
+        expect(save_review(decision_input(overlaps.sole, "duplicate", historical_paycheck_id: check.id)).first).to eq(201)
+        decision = overlaps.sole.active_decision
+        other_company = create(:company)
+        wrong_check_id = HistoricalPaycheck.insert_all!([ check.attributes.except("id").merge(
+          "company_id" => other_company.id, "external_key" => "synthetic-other-company"
+        ) ]).rows.sole.sole
+        wrong_period = create(:pay_period, :committed, company: other_company,
+          start_date: item.pay_period.start_date, end_date: item.pay_period.end_date, pay_date: item.pay_period.pay_date)
+        wrong_item_id = PayrollItem.insert_all!([ item.attributes.except("id").merge(
+          "company_id" => other_company.id, "pay_period_id" => wrong_period.id
+        ) ]).rows.sole.sole
+        attrs = decision.attributes.except("id").merge("supersedes_id" => decision.id)
+
+        expect do
+          PayrollBridgeOverlapDecision.transaction(requires_new: true) do
+            PayrollBridgeOverlapDecision.insert_all!([ attrs.merge("historical_paycheck_id" => wrong_check_id) ])
+          end
+        end.to raise_error(ActiveRecord::InvalidForeignKey, /fk_bridge_overlap_import_identity/)
+        expect do
+          PayrollBridgeOverlapDecision.transaction(requires_new: true) do
+            PayrollBridgeOverlapDecision.insert_all!([ attrs.merge(
+              "payroll_item_id" => wrong_item_id, "supersedes_id" => nil, "disposition" => "pending", "historical_paycheck_id" => nil
+            ) ])
+          end
+        end.to raise_error(ActiveRecord::InvalidForeignKey, /fk_bridge_overlap_native_identity/)
+      end
+
+      it "returns a 422 if PostgreSQL rejects stale evidence during the save" do
+        check = fixture.qb_records.fetch(:paycheck)
+        wrong_worker = create(:employee, company: fixture.company)
+        wrong_check_id = HistoricalPaycheck.insert_all!([ check.attributes.except("id").merge(
+          "employee_id" => wrong_worker.id, "external_key" => "synthetic-unrelated-worker"
+        ) ]).rows.sole.sole
+        overlap_run!(pay_date: check.pay_date)
+        distinct = decision_input(overlaps.sole, "distinct")
+        duplicate = decision_input(overlaps.sole, "duplicate", historical_paycheck_id: check.id)
+
+        # Simulate a change between validation and the insert while exercising
+        # the actual PostgreSQL checks and the recorder's transaction.
+        allow(PayrollBridgeOverlapDecision).to receive(:create!).and_wrap_original do |insert, **attrs|
+          if attrs[:disposition] == "distinct"
+            insert.call(**attrs.merge(reviewed_paycheck_ids: []))
+          else
+            insert.call(**attrs.merge(historical_paycheck_id: wrong_check_id))
+          end
+        end
+
+        [ distinct, duplicate ].each do |input|
+          expect(save_review(input)).to eq([ 422, { "error" => PayrollBridgeOverlapRecorder::INVALID_MESSAGE } ])
+        end
+        expect(PayrollBridgeOverlapDecision.count).to eq(0)
+        expect(PayrollBridgeOverlapHead.count).to eq(0)
       end
 
       it "enforces tenant and employee identity and protects append-only history in PostgreSQL" do

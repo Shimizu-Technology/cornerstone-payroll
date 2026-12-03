@@ -69,13 +69,15 @@ class PayrollStatementYtdSources
     @additional_medicare_ytd ||= items.sum(0.to_d) { |item| item.additional_medicare_tax.to_d }
   end
 
-  # The unresolved cutoff follows the run pay date. A confirmed duplicate
-  # never contributes native wages, and a distinct payment counts inside the
-  # opening balance against which it was reviewed.
+  # Decisions affect a statement only when it uses the reviewed balance.
+  # Before that balance applies, its payments are absent from statement YTD.
   def self.counts_item?(pay_date:, balance:, decisions:)
-    return false if decisions.any? { |entry| entry.active_decision.disposition == "duplicate" }
+    return true unless balance
 
-    !balance || pay_date > balance.through_pay_date || decisions.any? { |entry| entry.balance.id == balance.id }
+    reviewed = decisions.find { |entry| entry.balance.id == balance.id }
+    return reviewed.active_decision.disposition == "distinct" if reviewed
+
+    pay_date > balance.through_pay_date
   end
 
   def counts_item?(item)
@@ -111,6 +113,9 @@ class PayrollStatementYtdSources
   private
 
   def resolved_overlaps
+    # A sample check can have an unsaved employee with no review history.
+    return {} unless @employee.id
+
     @resolved_overlaps ||= PayrollBridgeOverlap.new(company_id: @company.id, year: pay_date.year, employee_ids: [ @employee.id ])
       .resolved.group_by { |overlap| overlap.payroll_item.id }
   end

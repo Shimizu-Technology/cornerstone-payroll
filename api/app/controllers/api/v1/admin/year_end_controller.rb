@@ -32,7 +32,7 @@ module Api
             revalidate_current_company_write_access!
           end
           render json: { data: record.payload }, status: :created
-        rescue ActionController::ParameterMissing, ArgumentError, ActiveRecord::RecordInvalid => e
+        rescue ActionController::ParameterMissing, ArgumentError, ActiveRecord::RecordInvalid, PayrollBridgeOverlapRecorder::InvalidDecision => e
           render json: { error: e.message }, status: :unprocessable_entity
         rescue PayrollBridgeOverlapRecorder::StaleReview => e
           render json: { error: e.message, code: "stale_bridge_overlap" }, status: :conflict

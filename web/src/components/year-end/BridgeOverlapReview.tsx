@@ -29,15 +29,15 @@ function Evidence({ overlap }: { overlap: BridgeOverlap }): ReactElement {
   return (
     <div className="space-y-3 text-sm">
       <div className="rounded-lg bg-neutral-50 p-3">
-        <p className="font-semibold">Native paycheck #{native.id}</p>
+        <p className="font-semibold">Cornerstone paycheck #{native.id}</p>
         <p className="mt-1 [overflow-wrap:anywhere]">
           {formatDate(native.paid_on)} · {native.check_number ? `Check #${native.check_number}` : 'No check number'} · {formatCurrency(native.gross_pay)} gross · {formatCurrency(native.net_pay)} net
         </p>
-        {native.paid_on !== native.period_pay_date && <p className="mt-1 text-neutral-600">Run pay date {formatDate(native.period_pay_date)}</p>}
+        {native.paid_on !== native.period_pay_date && <p className="mt-1 text-neutral-600">Pay run date {formatDate(native.period_pay_date)}</p>}
       </div>
       <div>
         <h4 className="font-semibold">Imported paychecks</h4>
-        {checks.length === 0 ? <p className="mt-1 text-neutral-600">No imported paycheck rows for this employee in this import.</p> : (
+        {checks.length === 0 ? <p className="mt-1 text-neutral-600">This import has no paychecks for this employee.</p> : (
           <ul className="mt-1 divide-y divide-neutral-200">
             {checks.map((check) => {
               const diffs = [
@@ -52,8 +52,8 @@ function Evidence({ overlap }: { overlap: BridgeOverlap }): ReactElement {
                   <p>{formatDate(check.pay_date)} · {formatCurrency(check.gross_pay)} gross · {formatCurrency(check.net_pay)} net</p>
                   <p className="text-neutral-600">
                     {diffs.length > 0 ? `Differs in ${diffs.join(', ')}.` : 'The displayed payment details match.'}
-                    {check.already_claimed && ' Linked to another native paycheck.'}
-                    {!check.eligible_target && ' This row cannot be used as a duplicate target.'}
+                    {check.already_claimed && ' Already matched to another Cornerstone paycheck.'}
+                    {!check.eligible_target && " This imported paycheck can't be selected for a match."}
                   </p>
                 </li>
               );
@@ -198,7 +198,7 @@ export function BridgeOverlapReview({ overlaps, pending, checklist, onSaved, onR
                       <li key={decision.id} className="rounded-lg bg-neutral-50 p-3 [overflow-wrap:anywhere]">
                         <p className="font-semibold">#{decision.id} · {historyLabel(decision, overlap.imported_paychecks)}</p>
                         <p className="text-neutral-600">{decision.recorded_by_name} · {formatGuamDateTimeShort(decision.created_at)} · Revision {decision.bridge_revision}</p>
-                        {decision.supersedes_id && <p>Supersedes decision #{decision.supersedes_id}</p>}
+                        {decision.supersedes_id && <p>Replaces decision #{decision.supersedes_id}</p>}
                         {decision.reviewed_paycheck_ids.length > 0 && <p>Reviewed imported paycheck IDs {decision.reviewed_paycheck_ids.join(', ')}</p>}
                         <p className="mt-1">{decision.reason}</p>
                       </li>

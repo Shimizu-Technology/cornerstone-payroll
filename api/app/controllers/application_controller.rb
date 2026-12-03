@@ -40,6 +40,8 @@ class ApplicationController < ActionController::API
     Current.request_id = request.request_id
     Current.ip_address = request.remote_ip
     Current.user_agent = request.user_agent
+    # Write actions re-read filing inputs after taking locks or changing evidence.
+    Current.w2_duplicate_paycheck_cache = {} if request.get? || request.head?
   end
 
   def track_authenticated_user_activity

@@ -22,12 +22,23 @@ module YearEnd
 
       return items unless include_historical
 
-      duplicate_ids = Array(company_ids).flat_map do |id|
-        PayrollBridgeOverlap.new(company_id: id, year: year).resolved.filter_map do |overlap|
-          overlap.payroll_item.id if overlap.w2_employee? && overlap.active_decision.disposition == "duplicate"
-        end
-      end
+      duplicate_ids = Array(company_ids).flat_map { |id| duplicate_paycheck_ids(id, year) }
       duplicate_ids.empty? ? items : items.where.not(id: duplicate_ids)
     end
+
+    def self.duplicate_paycheck_ids(company_id, year)
+      # Current is reset after each request. The tenant context can vary even
+      # within a request that reads several companies.
+      cache = Current.w2_duplicate_paycheck_cache
+      key = [ Integer(company_id), year, TenantScope.current ]
+      return cache[key] if cache&.key?(key)
+
+      ids = PayrollBridgeOverlap.new(company_id: company_id, year: year).resolved.filter_map do |overlap|
+        overlap.payroll_item.id if overlap.w2_employee? && overlap.active_decision.disposition == "duplicate"
+      end
+      cache[key] = ids if cache
+      ids
+    end
+    private_class_method :duplicate_paycheck_ids
   end
 end

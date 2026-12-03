@@ -3,8 +3,10 @@
 class PayrollBridgeOverlapRecorder
   class StaleReview < StandardError; end
   class TargetClaimed < StandardError; end
+  class InvalidDecision < StandardError; end
 
   STALE_MESSAGE = "This paycheck or its review changed. Refresh the evidence before saving a decision."
+  INVALID_MESSAGE = "This decision no longer matches the paycheck or opening balance. Refresh the paycheck details and try again."
 
   def initialize(company:, year:, input:)
     @company = company
@@ -37,12 +39,18 @@ class PayrollBridgeOverlapRecorder
     constraint = e.cause&.result&.error_field(PG::Result::PG_DIAG_CONSTRAINT_NAME)
     case constraint
     when "idx_bridge_overlap_active_duplicate"
-      raise TargetClaimed, "That imported paycheck is already linked to another native paycheck."
+      raise TargetClaimed, "That imported paycheck is already linked to another Cornerstone paycheck."
     when "idx_bridge_overlap_active_native"
-      raise TargetClaimed, "This native paycheck is already linked to another imported paycheck."
+      raise TargetClaimed, "This Cornerstone paycheck is already linked to another imported paycheck."
     end
 
     raise StaleReview, STALE_MESSAGE
+  rescue ActiveRecord::InvalidForeignKey
+    raise InvalidDecision, INVALID_MESSAGE
+  rescue ActiveRecord::StatementInvalid => e
+    raise unless e.cause.is_a?(PG::CheckViolation)
+
+    raise InvalidDecision, INVALID_MESSAGE
   end
 
   private
