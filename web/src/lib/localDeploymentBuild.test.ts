@@ -96,6 +96,10 @@ describe('local build wiring', () => {
     const productionDir = dist()
     finalizeStaffDist({ distDir: productionDir, env: { VITE_DEPLOYMENT_ENV: 'production', VITE_API_URL: 'https://cornerstone-payroll.onrender.com/api/v1' } })
     expect(readFileSync(path.join(productionDir, '_headers'), 'utf8')).toMatch(/us\.i\.posthog\.com/)
+
+    const noApiDir = dist()
+    finalizeStaffDist({ distDir: noApiDir, env: {} })
+    expect(readFileSync(path.join(noApiDir, '_redirects'), 'utf8')).not.toMatch(/onrender\.com|assisted_w4/)
   })
 
   it('allows the development Clerk key for a local employee build only', () => {

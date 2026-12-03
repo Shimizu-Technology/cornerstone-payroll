@@ -112,7 +112,7 @@ export function assistedW4HandoffPath(grant: string): string {
 
 export function takePendingLaunchGrant(): string | null {
   const { pathname, hash } = window.location;
-  if (pathname !== ASSISTED_W4_PATH || !hash.startsWith(HANDOFF_FRAGMENT)) return null;
+  if (pathname.replace(/\/$/, '') !== ASSISTED_W4_PATH || !hash.startsWith(HANDOFF_FRAGMENT)) return null;
 
   // Carry only the handle in the fragment. It is never sent on navigation,
   // and it cannot redeem without the matching host-only HttpOnly cookie.

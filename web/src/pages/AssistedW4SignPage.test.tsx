@@ -101,8 +101,9 @@ describe('AssistedW4SignPage', () => {
     window.history.replaceState(null, '', `/login#handoff=${grant}`);
     expect(assistedService.takePendingLaunchGrant()).toBeNull();
 
-    putHandoffOnRoute();
+    window.history.replaceState(null, '', `/assisted-w4/#handoff=${grant}`);
     expect(assistedService.takePendingLaunchGrant()).toBe(grant);
+    expect(window.location.pathname).toBe('/assisted-w4');
     expect(window.location.hash).toBe('');
     expect(window.history.state).toBeNull();
     expect(assistedService.takePendingLaunchGrant()).toBeNull();

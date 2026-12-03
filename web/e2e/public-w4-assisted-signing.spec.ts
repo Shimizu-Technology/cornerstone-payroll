@@ -3,9 +3,7 @@ import { expect, test, type Page } from '@playwright/test';
 
 const LAUNCH_HANDLE = 'grant_e2e_synthetic'.padEnd(43, '0');
 const ROTATED_TOKEN = 'session_e2e_rotated_00000000000000000000000';
-const HANDOFF_COOKIE = '__Secure-cp-assisted-w4-synthetic';
-const COOKIE_ATTRIBUTES = 'Path=/api/v1/assisted_w4/sessions/redeem; Secure; HttpOnly; SameSite=Strict';
-const CLEAR_HANDOFF_COOKIE = `${HANDOFF_COOKIE}=; Max-Age=0; ${COOKIE_ATTRIBUTES}`;
+const HANDOFF_COOKIE = 'cp-assisted-w4-synthetic';
 
 const SAMPLE_W4_COPY = {
   filing: {
@@ -137,6 +135,10 @@ function mockEmployeeWorkspaceApis(
       const req = route.request();
       const url = new URL(req.url());
       const pathname = url.pathname;
+      // The default public fixture runs over plain HTTP. The Rails request
+      // spec checks the production cookie always carries the Secure flag.
+      const cookieAttributes = `Path=/api/v1/assisted_w4/sessions/redeem; HttpOnly; SameSite=Strict${url.protocol === 'https:' ? '; Secure' : ''}`;
+      const clearHandoffCookie = `${HANDOFF_COOKIE}=; Max-Age=0; ${cookieAttributes}`;
 
       if (pathname.endsWith('/auth/me')) {
         if (managerSignedOut) {
@@ -237,7 +239,7 @@ function mockEmployeeWorkspaceApis(
           status: 201,
           headers: {
             'Cache-Control': 'private, no-store',
-            'Set-Cookie': `${HANDOFF_COOKIE}=synthetic-proof; Max-Age=120; ${COOKIE_ATTRIBUTES}`,
+            'Set-Cookie': `${HANDOFF_COOKIE}=synthetic-proof; Max-Age=120; ${cookieAttributes}`,
           },
           json: {
             data: {
@@ -264,7 +266,7 @@ function mockEmployeeWorkspaceApis(
         if (pathname.endsWith('/abort')) {
           expect(req.headers()['x-assisted-w4-grant']).toBe(LAUNCH_HANDLE);
           grantAborted = true;
-          return route.fulfill({ status: 204, headers: { 'Set-Cookie': CLEAR_HANDOFF_COOKIE } });
+          return route.fulfill({ status: 204, headers: { 'Set-Cookie': clearHandoffCookie } });
         }
 
         if (pathname.endsWith('/cancel')) {
@@ -308,7 +310,7 @@ function mockEmployeeWorkspaceApis(
           }
           grantRedeemed = true;
           return route.fulfill({
-            headers: { 'Cache-Control': 'private, no-store', 'Set-Cookie': CLEAR_HANDOFF_COOKIE },
+            headers: { 'Cache-Control': 'private, no-store', 'Set-Cookie': clearHandoffCookie },
             json: {
               data: {
                 session_token: ROTATED_TOKEN,
@@ -559,7 +561,9 @@ for (const width of [390, 1280]) {
 
     // The cookie was issued, but this document never loaded to receive its matching handle.
     expect(await page.context().cookies(`${origin}/api/v1/assisted_w4/sessions/redeem`))
-      .toContainEqual(expect.objectContaining({ name: HANDOFF_COOKIE, secure: true, httpOnly: true, sameSite: 'Strict' }));
+      .toContainEqual(expect.objectContaining({
+        name: HANDOFF_COOKIE, secure: origin.startsWith('https:'), httpOnly: true, sameSite: 'Strict',
+      }));
     for (const next of [`${origin}/interrupted-handoff`, 'https://unrelated.example.test/']) {
       await page.route(next, async (route) => {
         expect((await route.request().headerValue('cookie')) ?? '').not.toContain(HANDOFF_COOKIE);
