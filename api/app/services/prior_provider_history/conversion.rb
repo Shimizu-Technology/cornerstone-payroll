@@ -5,6 +5,7 @@ require "tempfile"
 module PriorProviderHistory
   class Conversion
     ACKNOWLEDGEMENT = "RECORD ALREADY PAID HISTORY"
+    MAX_FILES = 10
     MAX_FILE_BYTES = 10.megabytes
     REVERSED_REPLAY_ERROR = "This history was recorded and then undone. Preview it again to record it as a new request"
 
@@ -85,7 +86,7 @@ module PriorProviderHistory
     end
 
     def retain_sources!(storage, plan)
-      raise ArgumentError, "Attach the previous provider's paid registers before conversion" unless files.size.in?(1..10)
+      raise ArgumentError, "Attach the previous provider's paid registers before conversion" unless files.size.in?(1..MAX_FILES)
       files.each do |file|
         unless file.respond_to?(:tempfile) && File.size(file.tempfile.path).in?(1..MAX_FILE_BYTES)
           raise ArgumentError, "Each register must be a nonempty file no larger than 10 MB"

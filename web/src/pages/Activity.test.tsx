@@ -208,6 +208,7 @@ function buildSampleResponse(overrides: Partial<ActivityOverviewResponse> = {}):
 describe('Activity page', () => {
   beforeEach(() => {
     mocks.overview.mockReset();
+    vi.spyOn(Date, 'now').mockReturnValue(Date.parse('2026-11-30T12:30:00Z'));
   });
 
   afterEach(() => {
@@ -366,6 +367,46 @@ describe('Activity page', () => {
 
     const liveSection = screen.getByRole('status');
     expect(liveSection.getAttribute('aria-live')).toBe('assertive');
+  });
+
+  it('expires a safe verdict from its checked_at even with auto-refresh off and recovers after a fresh check', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] });
+    const checkedAt = Date.parse('2026-11-30T12:30:00Z');
+    const now = vi.mocked(Date.now);
+    now.mockReturnValue(checkedAt + 20_000);
+
+    const base = buildSampleResponse();
+    const safeReadiness = { ...base.deploy_readiness!, status: 'safe' as const, headline: 'Looks quiet', safe_to_deploy: true };
+    mocks.overview
+      .mockResolvedValueOnce({ ...base, deploy_readiness: safeReadiness })
+      .mockResolvedValueOnce({ ...base, deploy_readiness: { ...safeReadiness, checked_at: '2026-11-30T12:30:30Z' } });
+
+    await act(async () => {
+      render(<MemoryRouter><Activity /></MemoryRouter>);
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Auto-refresh on' }));
+    expect(screen.getByText('Safe window')).toBeTruthy();
+
+    act(() => {
+      now.mockReturnValue(checkedAt + 29_999);
+      vi.advanceTimersByTime(9_999);
+    });
+    expect(screen.getByText('Safe window')).toBeTruthy();
+
+    act(() => {
+      now.mockReturnValue(checkedAt + 30_000);
+      vi.advanceTimersByTime(1);
+    });
+    expect(screen.queryByText('Safe window')).toBeNull();
+    expect(screen.getByText('Stale')).toBeTruthy();
+    expect(screen.getByText(/Verdict expired, last checked 22:30/)).toBeTruthy();
+    expect(mocks.overview).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Retry check' }));
+    });
+    expect(screen.getByText('Safe window')).toBeTruthy();
+    expect(screen.queryByText('Stale')).toBeNull();
   });
 
   it('coalesces overlapping timer and visibilitychange refreshes while a request is in flight', async () => {

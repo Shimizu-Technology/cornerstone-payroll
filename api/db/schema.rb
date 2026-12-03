@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_12_03_220100) do
+ActiveRecord::Schema[8.1].define(version: 2026_12_04_000000) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "btree_gist"
   enable_extension "pg_catalog.plpgsql"
@@ -2457,7 +2457,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_03_220100) do
     t.check_constraint "timekeeping_mode::text = ANY (ARRAY['imported'::character varying::text, 'manual'::character varying::text, 'schedule_with_exceptions'::character varying::text])", name: "employee_work_profiles_mode_check"
   end
 
-  add_check_constraint "employee_work_profiles", "pay_basis::text <> 'salary'::text OR overtime_status::text <> 'nonexempt'::text OR salary_covers_weekly_hours IS NOT NULL AND salary_coverage_reason IS NOT NULL", name: "employee_work_profiles_nonexempt_basis_check", validate: false
+  add_check_constraint "employee_work_profiles", "pay_basis::text <> 'salary'::text OR overtime_status::text <> 'nonexempt'::text OR salary_covers_weekly_hours IS NOT NULL AND salary_coverage_reason IS NOT NULL", name: "employee_work_profiles_nonexempt_basis_check"
 
   create_table "employee_year_fica_source_reviews", force: :cascade do |t|
     t.bigint "company_id", null: false

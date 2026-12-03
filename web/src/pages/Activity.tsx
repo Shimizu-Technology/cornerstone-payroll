@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { Link } from 'react-router';
 import {
   Activity as ActivityIcon,
@@ -95,6 +95,7 @@ export function Activity() {
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [refreshFailed, setRefreshFailed] = useState(false);
+  const [verdictDeadline, setVerdictDeadline] = useState<number | null>(null);
   const [windowMinutes, setWindowMinutes] = useState<PresenceWindow>(15);
   const [roleFilter, setRoleFilter] = useState<RoleFilter>('all');
   const [autoRefresh, setAutoRefresh] = useState(true);
@@ -144,6 +145,9 @@ export function Activity() {
         return;
       }
       setData(response);
+      const checkedAt = response.deploy_readiness?.checked_at;
+      // A verdict lasts at most one refresh interval, even with client clock skew.
+      setVerdictDeadline(checkedAt ? Math.min(Date.parse(checkedAt), Date.now()) + AUTO_REFRESH_MS : null);
       setError(null);
       setRefreshFailed(false);
     } catch (loadError: unknown) {
@@ -192,6 +196,33 @@ export function Activity() {
     };
   }, [autoRefresh, load]);
 
+  const subscribeToVerdictExpiry = useCallback((notify: () => void) => {
+    if (verdictDeadline === null || !Number.isFinite(verdictDeadline)) return () => {};
+
+    let timeoutId: number;
+    const checkDeadline = () => {
+      window.clearTimeout(timeoutId);
+      notify();
+      scheduleExpiry();
+    };
+    const scheduleExpiry = () => {
+      const remaining = verdictDeadline - Date.now();
+      if (remaining > 0) timeoutId = window.setTimeout(checkDeadline, remaining);
+    };
+
+    scheduleExpiry();
+    document.addEventListener('visibilitychange', checkDeadline);
+    return () => {
+      window.clearTimeout(timeoutId);
+      document.removeEventListener('visibilitychange', checkDeadline);
+    };
+  }, [verdictDeadline]);
+  const verdictExpired = useSyncExternalStore(
+    subscribeToVerdictExpiry,
+    () => verdictDeadline === null || !Number.isFinite(verdictDeadline) || Date.now() >= verdictDeadline,
+    () => true,
+  );
+
   const filteredOnlineUsers = useMemo(() => {
     if (!data) return [];
     const maxSeconds = windowMinutes * 60;
@@ -228,7 +259,7 @@ export function Activity() {
   const totalJobsInFlight = jobs?.available ? jobs.running_count + jobs.queued_count + jobs.blocked_count : 0;
   const isPlatformScope = data?.meta.scope === 'platform' && readiness !== null;
   const lastCheckedClock = data ? formatCheckedClock(readiness?.checked_at ?? data.meta.generated_at) : null;
-  const staleVerdict = Boolean(refreshFailed && readiness);
+  const staleVerdict = Boolean(readiness && (refreshFailed || verdictExpired));
 
   return (
     <div className="min-h-screen bg-neutral-50 dark:bg-neutral-950">
@@ -317,7 +348,7 @@ export function Activity() {
                         </span>
                       </div>
                       <p className="mt-2 text-sm font-medium leading-6 text-neutral-800 dark:text-neutral-200">
-                        Couldn&apos;t refresh, last checked {lastCheckedClock}. Do not rely on the previous verdict until a live check succeeds.
+                        {refreshFailed ? "Couldn't refresh" : 'Verdict expired'}, last checked {lastCheckedClock}. Do not rely on the previous verdict until a live check succeeds.
                       </p>
                       {error && (
                         <p className="mt-1 text-xs text-neutral-600 dark:text-neutral-400">{error}</p>
