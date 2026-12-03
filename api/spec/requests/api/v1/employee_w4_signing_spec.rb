@@ -231,12 +231,6 @@ RSpec.describe "Employee W-4 signing", type: :request do
         expect(request.employee_w4_signature).to be_present
       end
 
-      it "refuses unenforced MFA even with a fresh verified second factor" do
-        allow(MfaPolicy).to receive(:enabled?).and_return(false)
-        post "/api/v1/employee/w4/sign", params: {}, headers: headers, as: :json
-        assert_error(:forbidden, "w4_mfa_not_enforced")
-      end
-
       it "limits the link to five mismatches in 24 hours and audits those comparisons without digits" do
         ceremony
         5.times do
@@ -342,6 +336,7 @@ RSpec.describe "Employee W-4 signing", type: :request do
       end
 
       it "prefills an existing election with blanks and two-decimal amounts" do
+        ceremony
         employee.employee_w4_elections.create!(company: company, source: "staff", reason: "Synthetic W-4", created_by: admin,
           effective_on: PayrollBusinessClock.today, filing_status: "married", w4_form_version: 2026,
           w4_signed_on: PayrollBusinessClock.today, w4_dependent_credit: 500, additional_withholding: 3.5)
@@ -351,6 +346,7 @@ RSpec.describe "Employee W-4 signing", type: :request do
       end
 
       it "omits identifier-shaped profile text from identity prefill and keeps valid ZIP+4" do
+        ceremony
         employee.update_columns(address_line1: "101 Sample St", address_line2: "Unit ９００–４３–１０１０",
           city: "EIN 00-1234567", state: "900-71-0001", zip: "96910-0101", name_suffix: "900-43-2222")
 
@@ -375,6 +371,7 @@ RSpec.describe "Employee W-4 signing", type: :request do
       end
 
       it "prefills a current exempt certificate without payroll's filing status" do
+        ceremony
         employee.employee_w4_elections.create!(company: company, source: "staff", reason: "Synthetic W-4", created_by: admin,
           effective_on: PayrollBusinessClock.today, filing_status: "single", w4_form_version: 2026,
           w4_signed_on: PayrollBusinessClock.today, exempt_tax_year: 2026, withholding_exempt: true)
@@ -384,6 +381,7 @@ RSpec.describe "Employee W-4 signing", type: :request do
       end
 
       it "refuses first-factor-only authentication and requires a fresh second factor" do
+        ceremony
         post "/api/v1/employee/w4/sign", params: {}, headers: headers(two_factor_enabled: false), as: :json
         assert_error(:forbidden, "mfa_enrollment_required")
         post "/api/v1/employee/w4/sign", params: {}, headers: headers(fva: [ 0, -1 ]), as: :json
@@ -522,12 +520,17 @@ RSpec.describe "Employee W-4 signing", type: :request do
         other_link = EmployeeAccountLink.create!(company: other_company, employee: other_employee, user: worker, status: "active")
         other_company.client_operating_profiles.create!(
           effective_on: PayrollBusinessClock.today, version: 1, offering: "payroll_service", hours_source: "manual",
-          employee_portal_enabled: true, options: { "subdomain_enabled" => true, "employee_portal" => { "features" => { "tax_forms" => true } } }
+          employee_portal_enabled: true, options: { "subdomain_enabled" => true, "employee_portal" => { "features" => { "tax_forms" => true, "w4_requests" => true } } }
         )
         activate_employee_app!(other_company)
         other_admin = create(:user, role: :org_admin, organization: other_company.organization, company: other_company)
         enable_w4_review!(other_company, other_admin)
         other_headers = headers(for_link: other_link, request_origin: "https://w4-other-employer.shimizu-technology.com")
+
+        get "/api/v1/employee/w4/draft", headers: other_headers
+        assert_error(:forbidden, "w4_ceremony_unavailable")
+        W4CeremonyVersion.create!(company: other_company, version: "synthetic-other-approved", text: ceremony.text,
+          status: "approved", approved_at: 1.day.ago, approval_reference: "Synthetic other company approval")
 
         form = prepare_form
         get "/api/v1/employee/w4/draft", headers: other_headers

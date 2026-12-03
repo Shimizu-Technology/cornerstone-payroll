@@ -55,7 +55,7 @@ RSpec.describe "Employee app switch (M4-9d)", type: :request do
     observation = EmployeeAppSwitch::ServiceAttestation::Observation.new(**{
       revision: "abc123", process_role: "employee_web", rls_guard_mode: "raise", rls_runtime_role_verified: true,
       rls_kill_switch_bypass: false, require_mfa: true, mfa_evidence_recorded: true, authorized_parties_valid: true,
-      dependencies_healthy: true, service_checks_passed: true, failed_checks: [], issued_at: Time.current
+      dependencies_healthy: true, service_checks_passed: true, failed_checks: [], issued_at: Time.current, w4_drt_answer_recorded: false
     }.merge(overrides))
     @ping = { configured: true, ok: true, observation: observation, attestation_error: nil }
   end
@@ -322,6 +322,10 @@ RSpec.describe "Employee app switch (M4-9d)", type: :request do
       expect(blocked_checks).to eq([ "drt_answer" ])
 
       allow(ENV).to receive(:[]).with(W4GoLiveGates::DRT_REFERENCE_ENV).and_return("synthetic DRT record")
+      switch!({ key => true })
+      expect(blocked_checks).to eq([ "drt_answer" ])
+
+      observe!(w4_drt_answer_recorded: true)
       switch!({ key => true })
       expect(response).to have_http_status(:ok), response.body
       expect(EmployeeAppActivation.find_by!(company: company, part: key).checks).to include(

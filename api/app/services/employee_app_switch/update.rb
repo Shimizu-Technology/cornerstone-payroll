@@ -87,11 +87,11 @@ module EmployeeAppSwitch
 
     def require_step_up!
       valid = if changes[W4_REQUESTS]
-        MfaPolicy.recently_verified_second_factor?(@session_claims)
+        MfaPolicy.recently_verified_second_factor?(@session_claims) && !@session_claims.key?("act")
       else
         MfaPolicy.recently_step_up_verified?(@session_claims)
       end
-      raise StepUpRequired unless valid && !@session_claims.key?("act")
+      raise StepUpRequired unless valid
     end
 
     def authorize!(user)

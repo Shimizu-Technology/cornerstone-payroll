@@ -147,9 +147,10 @@ RSpec.describe "Assisted in-person W-4 signing (W4-4b)", type: :request do
   end
 
   describe "module switch gates" do
-    it "refuses turning on hr.w4_assisted_signing without real approvals" do
+    it "refuses turning on assisted signing without company-specific counsel approval" do
       real_admin = create(:user, role: :org_admin, organization: real_company.organization, company: real_company)
       enable_w4_review!(real_company, real_admin)
+      allow(ENV).to receive(:[]).with(W4GoLiveGates::DRT_REFERENCE_ENV).and_return("synthetic DRT record")
 
       expect do
         ModuleSwitch.turn_on!(
@@ -159,7 +160,7 @@ RSpec.describe "Assisted in-person W-4 signing (W4-4b)", type: :request do
           expected_id: nil,
           session_claims: fresh_claims(real_admin)
         )
-      end.to raise_error(ModuleSwitch::Invalid, /counsel-approved|real companies|demo/i)
+      end.to raise_error(ModuleSwitch::NotReady) { |error| expect(error.failures.map(&:key)).to eq([ "counsel_assisted_text" ]) }
     end
 
     it "activates for a real company with approved text, a recorded DRT answer and a fresh second factor" do

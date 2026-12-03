@@ -17,12 +17,17 @@ class W4GoLiveGates
     end
   end
 
-  def self.for(company)
-    new(company)
+  def self.for(company, env: ENV)
+    new(company, env: env)
   end
 
-  def initialize(company)
+  def self.drt_answer_recorded?(env: ENV)
+    env[DRT_REFERENCE_ENV].present?
+  end
+
+  def initialize(company, env:)
     @company = company
+    @env = env
   end
 
   def checks_for(mode)
@@ -93,10 +98,10 @@ class W4GoLiveGates
 
   def drt_check
     demo = @company.demo?
-    check("drt_answer", "Guam DRT answer", demo || ENV[DRT_REFERENCE_ENV].present?, "w4_drt_answer_missing",
+    check("drt_answer", "Guam DRT answer", demo || self.class.drt_answer_recorded?(env: @env), "w4_drt_answer_missing",
       "Record the Guam DRT answer on Form W-4, the exempt date, and agency letters before enabling electronic signing.",
       demo ? "Demo approval for synthetic workers. Guam DRT confirmation is required for real companies." :
-        "A reference to the Guam DRT answer is recorded.")
+        "The API has a reference to the Guam DRT answer.")
   end
 
   def ceremony_check(mode)
@@ -121,9 +126,9 @@ class W4GoLiveGates
   end
 
   def mfa_check
-    check("w4_mfa", "Two-step sign-in for self-service W-4", MfaPolicy.enabled?, "w4_mfa_not_enforced",
+    check("w4_mfa", "Two-step sign-in for self-service W-4", MfaPolicy.enabled?(env: @env), "w4_mfa_not_enforced",
       "Online W-4 signing requires two-step sign-in. Enable REQUIRE_MFA on both services.",
-      "Two-step sign-in is required. Signing also requires a recent second factor.")
+      "This API requires two-step sign-in. Signing also requires a recent second factor.")
   end
 
   def lock_in_check

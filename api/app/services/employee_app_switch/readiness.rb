@@ -58,7 +58,13 @@ module EmployeeAppSwitch
     end
 
     def w4_checks
-      @w4_checks ||= W4GoLiveGates.for(company).checks_for(W4GoLiveGates::SELF_SERVICE)
+      @w4_checks ||= W4GoLiveGates.for(company, env: env).checks_for(W4GoLiveGates::SELF_SERVICE).map do |check|
+        next check unless check.key == "drt_answer" && !demo? && !check.blocking?
+
+        recorded = fresh_observation&.w4_drt_answer_recorded == true
+        check.with(status: recorded ? "passed" : "failed", detail: recorded ?
+          "Both APIs have a reference to the Guam DRT answer." : "The employee API has not confirmed a recorded Guam DRT answer.")
+      end
     end
 
     def refresh_w4_checks!
