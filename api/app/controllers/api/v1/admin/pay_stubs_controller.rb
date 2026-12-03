@@ -16,7 +16,7 @@ module Api
         # GET /api/v1/admin/pay_stubs/:payroll_item_id
         # Get pay stub info (not the PDF itself)
         def show
-          existing_key = existing_storage_key
+          existing_key, = find_current_archive
           document = EmployeeDocument.posted_by_payroll_item(@payroll_item.company_id, [ @payroll_item.id ])[@payroll_item.id]
 
           render json: {
@@ -72,14 +72,7 @@ module Api
           statement = PayrollStatementYtdBreakdown.new(@payroll_item)
           if r2_configured? && @payroll_item.payment_delivery_method.blank? && @payroll_item.net_pay.to_d.positive? &&
               statement.review_warnings.empty? && statement.other_pay.empty?
-            storage = R2StorageService.new
-            key = existing_storage_key(storage: storage)
-            if key.present?
-              candidate = storage.download(key)
-              if versioned_storage_keys(@payroll_item).include?(key) || archived_pdf_matches_effective_date?(candidate, @payroll_item)
-                pdf_data = candidate
-              end
-            end
+            _key, pdf_data = find_current_archive(include_bytes: true)
           end
 
           # Generate fresh if not in storage
@@ -356,34 +349,61 @@ module Api
           [ StagingStoragePolicy.new_key(unversioned), unversioned, legacy_pay_stub_key(item) ].uniq
         end
 
-        def existing_storage_key(item = @payroll_item, storage: nil)
-          return nil unless r2_configured?
+        # Returns [key, bytes] for the first current archived PDF, or [nil, nil].
+        # Versioned keys encode the effective pay date in the key itself; unversioned
+        # pre-patch keys must positively confirm their printed Pay Date row before
+        # reuse so a stale archive cannot leak past a check-date reset or mask a
+        # valid archive at a later fallback key.
+        def find_current_archive(item = @payroll_item, storage: nil, include_bytes: false)
+          return [ nil, nil ] unless r2_configured?
 
           storage ||= R2StorageService.new
-          (versioned_storage_keys(item) + unversioned_storage_keys(item)).uniq.find do |key|
-            storage.exists?(key)
+          versioned_storage_keys(item).each do |key|
+            next unless storage.exists?(key)
+
+            bytes = include_bytes ? storage.download(key) : nil
+            return [ key, bytes ] if !include_bytes || bytes.present?
           end
+
+          unversioned_storage_keys(item).each do |key|
+            next unless storage.exists?(key)
+
+            bytes = storage.download(key)
+            return [ key, bytes ] if archived_pdf_matches_effective_date?(bytes, item)
+          end
+
+          [ nil, nil ]
         rescue StandardError
-          nil
+          [ nil, nil ]
+        end
+
+        def existing_storage_key(item = @payroll_item, storage: nil)
+          find_current_archive(item, storage: storage).first
         end
 
         # Pre-patch archives used the run-date key even when a check-date override
-        # was active. When reading an unversioned archive, confirm any printed
-        # Pay Date line matches the item's current effective check date.
+        # was active. Require a positive match on the pay-date row before reusing
+        # any unversioned archive.
         def archived_pdf_matches_effective_date?(pdf_data, item)
-          printed_date = extract_printed_pay_date(pdf_data)
-          printed_date.nil? || printed_date == effective_pay_date(item)
+          printed_date = extract_printed_pay_date(pdf_data, item)
+          printed_date.present? && printed_date == effective_pay_date(item)
         end
 
-        def extract_printed_pay_date(pdf_data)
+        def extract_printed_pay_date(pdf_data, item)
           return nil if pdf_data.blank?
 
+          period_label = "#{item.pay_period.start_date.strftime('%m/%d/%Y')} - #{item.pay_period.end_date.strftime('%m/%d/%Y')}"
           reader = PDF::Reader.new(StringIO.new(pdf_data))
-          text = reader.pages.first&.text.to_s
-          match = text.match(/Pay Date:\s*(\d{2}\/\d{2}\/\d{4})/)
-          return nil unless match
+          lines = reader.pages.flat_map { |page| page.text.to_s.lines }.map(&:strip).reject(&:empty?)
+          header_end = lines.index("EARNINGS") || lines.length
+          header_lines = lines[0...header_end]
+          period_index = header_lines.rindex { |line| line.match?(/\APay Period:\s+#{Regexp.escape(period_label)}\z/) }
+          return nil unless period_index
 
-          Date.strptime(match[1], "%m/%d/%Y")
+          date_line = header_lines[(period_index + 1)..].find { |line| line.match?(/\APay Date:\s+\d{2}\/\d{2}\/\d{4}\z/) }
+          return nil unless date_line
+
+          Date.strptime(date_line[/\d{2}\/\d{2}\/\d{4}/], "%m/%d/%Y")
         rescue PDF::Reader::MalformedPDFError, PDF::Reader::UnsupportedFeatureError, PDF::Reader::InvalidPageError,
                PDF::Reader::Error, ArgumentError, Date::Error
           nil
