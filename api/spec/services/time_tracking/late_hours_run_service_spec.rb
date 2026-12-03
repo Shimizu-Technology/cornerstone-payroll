@@ -79,6 +79,18 @@ RSpec.describe TimeTracking::LateHoursRunService do
     expect { item.update!(hours_worked: 8) }.to raise_error(ActiveRecord::RecordInvalid, /captured earning/)
   end
 
+  it "locks the company before locking the adjustment period on resume" do
+    allow(client).to receive(:create_payroll_late_hours).and_raise(TimeTracking::Client::Error, "Connection timed out")
+    expect { create_run }.to raise_error(TimeTracking::Client::Error, /timed out/)
+    run = TimeTrackingLateHoursRun.sole
+    locks = []
+    capture = ->(*, payload) { locks << payload[:sql][/FROM "(companies|pay_periods)".*FOR (?:NO KEY )?UPDATE/m, 1] }
+
+    ActiveSupport::Notifications.subscribed(capture, "sql.active_record") { service.retry!(run.id) }
+
+    expect(locks.compact.first(2)).to eq(%w[companies pay_periods])
+  end
+
   context "when the company maps the source category to a differently named earning" do
     let(:reviewer) { create(:user, company: company, organization: company.organization, role: "admin") }
     let!(:category_rule) do

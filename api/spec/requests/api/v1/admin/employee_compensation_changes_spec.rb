@@ -33,7 +33,8 @@ RSpec.describe "Effective-dated pay changes through the admin employee API", typ
     history = response.parsed_body.dig("data", "compensation_history")
     expect(history.fetch("effective_dates")).to eq(
       "next_uncommitted_period" => "2026-11-16", "today" => "2026-11-20", "locked_through" => "2026-11-15",
-      "earliest_allowed" => "2026-11-16", "current_rate" => "15.0", "open_payrolls" => [], "next_payroll" => nil
+      "earliest_allowed" => "2026-11-16", "current_rate" => "15.0", "current_rate_unit" => "per hour",
+      "open_payrolls" => [], "next_payroll" => nil
     )
     expect(history.fetch("pay_rate_changes").sole).to include("effective_on" => "2026-01-01", "status" => "current", "source" => "employee_creation")
     expect(history.fetch("wage_rate_versions").sole).to include("label" => "Regular", "employee_wage_rate_id" => rate.id, "status" => "current")
@@ -250,7 +251,8 @@ RSpec.describe "Effective-dated pay changes through the admin employee API", typ
 
     it "requires confirmation to keep today and explains the unchanged check on the run, item and profile" do
       options = { "id" => period.id, "start_date" => "2026-11-16", "end_date" => "2026-11-29",
-        "pay_date" => "2026-12-03", "status" => "calculated", "effective_on" => "2026-11-16", "rate" => "15.0", "saved_rate" => "15.0", "recalculation_required" => false }
+        "pay_date" => "2026-12-03", "status" => "calculated", "effective_on" => "2026-11-16",
+        "rate" => "15.0", "rate_unit" => "per hour", "saved_rate" => "15.0", "saved_rate_unit" => "per hour", "recalculation_required" => false }
       get "/api/v1/admin/employees/#{employee.id}"
       expect(response.parsed_body.dig("data", "compensation_history", "effective_dates", "next_payroll")).to eq(options)
 
@@ -270,7 +272,8 @@ RSpec.describe "Effective-dated pay changes through the admin employee API", typ
       expect(item.attributes.values_at("pay_rate", "gross_pay", "net_pay")).to eq(original)
       expect(item.gross_pay).to eq(120)
       explanation = { "period_end" => "2026-11-29", "applied_rate" => "15.0", "basis" => "period_end",
-        "recalculation_required" => false, "updated_rate" => nil, "rate_unit" => "per hour", "next_change" => { "effective_on" => "2026-11-30", "old_rate" => "15.0", "rate" => "16.0" } }
+        "recalculation_required" => false, "updated_rate" => nil, "updated_rate_unit" => nil, "rate_unit" => "per hour",
+        "next_change" => { "effective_on" => "2026-11-30", "old_rate" => "15.0", "old_rate_unit" => "per hour", "rate" => "16.0", "rate_unit" => "per hour" } }
       payload = response.parsed_body.fetch("pay_period")
       expect(payload.fetch("stale_calculation_employees")).to be_empty
       expect(payload.fetch("payroll_items").sole.fetch("pay_rate_explanation")).to eq(explanation)

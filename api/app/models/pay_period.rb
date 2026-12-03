@@ -451,6 +451,17 @@ class PayPeriod < ApplicationRecord
     pay_date.present? && PriorProviderHistoryOnboarding.unresolved_reversed_for(company_id, tax_year: pay_date.year).exists?
   end
 
+  # Financial writers lock Company before PayPeriod so compensation changes
+  # cannot race payroll reads or writes. Acquire the two locks in this order.
+  # FOR NO KEY UPDATE also lets foreign-key checks from source previews finish.
+  def with_financial_lock(lock: true, **transaction_options)
+    self.class.transaction(**transaction_options) do
+      Company.lock(lock).find(company_id)
+      lock!(lock)
+      yield
+    end
+  end
+
   def can_edit?
     !committed? && !voided? && !training_baseline? && !retired_history?
   end

@@ -31,3 +31,9 @@ it('summarizes multiple missed open payrolls', () => {
   expect(screen.getByLabelText(/Today .* 2 open payrolls will still use their existing rates/)).toBeTruthy();
   expect(screen.getByRole('status').textContent).toContain('Nov 1–15, Nov 16–29');
 });
+
+it('shows the saved dollar amount and unit when the updated rate has a different basis', () => {
+  const stale = { ...run, saved_rate: 52000, saved_rate_unit: 'annual salary', rate_unit: 'per hour', recalculation_required: true };
+  render(<PayChangeEffectiveDate {...props} dates={{ ...dates, open_payrolls: [stale] }} />);
+  expect(screen.getByRole('status').textContent).toContain('will still use $52,000.00 annual salary');
+});

@@ -187,8 +187,11 @@ export interface PayChangePayroll {
   acknowledgement_key?: string;
   effective_on: string;
   rate?: string | number;
+  rate_unit?: string;
+  variable_salary?: boolean;
   recalculation_required?: boolean | null;
   saved_rate?: string | number | null;
+  saved_rate_unit?: string | null;
 }
 
 export interface PayChangeEffectiveDates {
@@ -197,6 +200,7 @@ export interface PayChangeEffectiveDates {
   locked_through: string | null;
   earliest_allowed?: string | null;
   current_rate?: string | number;
+  current_rate_unit?: string;
   open_payrolls?: PayChangePayroll[];
   open_payroll_warnings?: PayChangePayroll[];
   next_payroll?: PayChangePayroll | null;
@@ -1870,17 +1874,22 @@ export interface PayPeriodComparisonResponse {
 // Payroll Item (one per employee per pay period)
 // ----------------
 
-export interface PayrollRateChange {
+export type PayrollRateChange = {
   effective_on: string;
-  old_rate: string | number;
-  rate: string | number;
+  old_rate: string | number | null;
+  old_rate_unit?: string;
   label?: string;
-}
+} & (
+  | { variable_salary: true; rate: null }
+  | { variable_salary?: false; rate: string | number; rate_unit?: string }
+);
 
 export interface PayrollRateExplanation {
   period_end: string;
   applied_rate: string | number;
   updated_rate?: string | number | null;
+  updated_rate_unit?: string | null;
+  updated_variable_salary?: boolean;
   rate_unit?: string;
   basis: 'period_end' | 'saved' | 'multiple';
   recalculation_required: boolean;
