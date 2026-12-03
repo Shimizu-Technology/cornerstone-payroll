@@ -45,6 +45,22 @@ RSpec.describe "W-4 renewal and lapse notifications" do
       expect(email(event)).not_to include("900-70-0421", "Single", "$")
     end
   end
+  it "catches up missed reminder runs without repeating the employee reminder" do
+    travel_to(Time.iso8601("2027-01-04T07:00:00+10:00")) do
+      enable_w4_review!(company, actor)
+      employee.employee_w4_elections.create!(company: company, source: "paper",
+        effective_on: "2026-02-01", w4_signed_on: "2026-01-31", received_on: "2026-01-31",
+        withholding_exempt: true, exempt_tax_year: 2026, filing_status: "single", reason: "Synthetic exemption")
+    end
+
+    travel_to(Time.iso8601("2027-02-10T07:00:00+10:00")) do
+      2.times { RemindW4ExemptRenewalsJob.perform_now }
+      events = PortalNotificationEvent.where(subject: employee)
+      expect(events.pluck(:event_type)).to contain_exactly("w4_renewal_reminder", "w4_renewal_client", "w4_renewal_staff")
+      expect(events.find_by!(event_type: "w4_renewal_reminder").dedupe_key).to end_with(":2026:week_before")
+    end
+  end
+
   it "allows a verified accountless recipient and suppresses delivery after employee app access is revoked" do
     enable_w4_review!(company, actor)
     allow(PortalNotifications::Email).to receive(:employee_portal_url).and_return("https://form-renewal.example.test")

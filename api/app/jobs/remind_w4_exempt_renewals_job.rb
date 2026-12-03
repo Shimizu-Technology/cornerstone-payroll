@@ -9,10 +9,13 @@ class RemindW4ExemptRenewalsJob < ApplicationJob
     edition = W4FormEdition.for(date.year - 1)
     return unless edition
 
-    phase = if date == january_business_day(date.year)
-      "january"
-    elsif date == edition.exempt_renewal_deadline - 7
+    # Each phase stays due until the next one starts, so a missed daily run
+    # catches up later; the per-year, per-phase dedupe keys stop repeats.
+    week_before = edition.exempt_renewal_deadline - 7
+    phase = if date >= week_before && date <= edition.exempt_renewal_deadline
       "week_before"
+    elsif date >= january_business_day(date.year) && date < week_before
+      "january"
     end
     return unless phase
 
@@ -31,6 +34,8 @@ class RemindW4ExemptRenewalsJob < ApplicationJob
               .select(:employee_id)
             company.employees.active.where(id: candidate_ids).find_each do |employee|
               if W4ExemptLapseService.renewal_needed?(employee, edition, as_of: date)
+                # A January run missed entirely still owes the client and staff notices.
+                PortalNotifications.w4_renewal!(employee, edition: edition, phase: "january", employee_reminder: false) if phase == "week_before"
                 PortalNotifications.w4_renewal!(employee, edition: edition, phase: phase)
               end
             end

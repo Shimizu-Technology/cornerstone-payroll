@@ -237,9 +237,10 @@ module PortalNotifications
         subject: entry, dedupe_key: "employee_contact_confirmation_requested:#{entry.id}")
     end
 
-    def w4_renewal!(employee, edition:, phase:)
+    def w4_renewal!(employee, edition:, phase:, employee_reminder: true)
       metadata = { deadline: edition.exempt_renewal_deadline.iso8601, exempt_year: edition.year }
       types = phase == "january" ? %w[w4_renewal_reminder w4_renewal_client w4_renewal_staff] : %w[w4_renewal_reminder]
+      types -= %w[w4_renewal_reminder] unless employee_reminder
       types.each { |type| record_w4_employee_event!(type, employee, "#{edition.year}:#{phase}", metadata) }
     end
 
