@@ -19,6 +19,8 @@ module Parity
   #  12. true_contractor               — multi-period: true 1099 contractor from day 1 (zero taxes, excluded from W-2GU)
   #  13. same_period_bonus             — two checks in the same period (regular + same-date bonus run) + Period 2
   class FixtureBuilder
+    include ActiveSupport::Testing::TimeHelpers
+
     TAX_YEAR = 2026
     PERIOD1_START = Date.new(2026, 1, 19)
     PERIOD1_END   = Date.new(2026, 2, 1)
@@ -190,7 +192,7 @@ module Parity
         :company,
         organization: organization,
         name: "Harbor Parity Foods LLC",
-        ein: "98-7000100",
+        ein: "00-0000100",
         address_line1: "100 Parity Loop",
         city: "Tamuning",
         state: "GU",
@@ -456,7 +458,22 @@ module Parity
         importer_version: "quickbooks-online-payroll-v5",
         status: "locked",
         locked_at: Time.zone.parse("2026-01-17 09:00"),
-        locked_by: staff_user
+        locked_by: staff_user,
+        tax_wage_reconciliation: {
+          "passed" => true,
+          "checks" => [
+            { "year" => TAX_YEAR, "key" => "fit_total_wages", "label" => "FIT taxable wages", "source_amount" => "1760.00" },
+            { "year" => TAX_YEAR, "key" => "fit_tax", "label" => "FIT tax", "source_amount" => "161.57" },
+            { "year" => TAX_YEAR, "key" => "ss_total_wages", "label" => "Social Security total wages", "source_amount" => "1760.00" },
+            { "year" => TAX_YEAR, "key" => "ss_excess_wages", "label" => "Social Security excess wages", "source_amount" => "0.00" },
+            { "year" => TAX_YEAR, "key" => "ss_taxable_wages", "label" => "Social Security taxable wages", "source_amount" => "1760.00" },
+            { "year" => TAX_YEAR, "key" => "ss_tax", "label" => "Social Security employee tax", "source_amount" => "109.12" },
+            { "year" => TAX_YEAR, "key" => "employer_ss_tax", "label" => "Social Security employer tax", "source_amount" => "109.12" },
+            { "year" => TAX_YEAR, "key" => "medicare_wages", "label" => "Medicare wages", "source_amount" => "1760.00" },
+            { "year" => TAX_YEAR, "key" => "medicare_tax", "label" => "Medicare employee tax", "source_amount" => "25.52" },
+            { "year" => TAX_YEAR, "key" => "employer_medicare_tax", "label" => "Medicare employer tax", "source_amount" => "25.52" }
+          ]
+        }
       )
       hist_period = HistoricalPayPeriod.create!(
         historical_import_batch: batch,
@@ -516,8 +533,8 @@ module Parity
         net_pay: BigDecimal("1613.79"),
         employer_taxes: BigDecimal("134.64"),
         employer_tax_breakdown: [
-          { "label" => "Employer Social Security", "amount" => "109.12" },
-          { "label" => "Employer Medicare", "amount" => "25.52" }
+          { "label" => "Social Security Employer", "amount" => "109.12" },
+          { "label" => "Medicare Employer", "amount" => "25.52" }
         ],
         employer_contributions: BigDecimal("0.00"),
         total_payroll_cost: BigDecimal("2044.64")
@@ -553,40 +570,53 @@ module Parity
           { "label" => "Medicare", "amount" => "0.73" }
         ],
         employer_tax_breakdown: [
-          { "label" => "Employer Social Security", "amount" => "3.10" },
-          { "label" => "Employer Medicare", "amount" => "0.73" }
+          { "label" => "Social Security Employer", "amount" => "3.10" },
+          { "label" => "Medicare Employer", "amount" => "0.73" }
         ]
       )
-      bootstrap = FactoryBot.create(
+      FactoryBot.create(
         :historical_client_bootstrap,
         company: company,
         historical_import_batch: batch,
         status: "applied"
       )
-      bridge = HistoricalYtdBridge.create!(
+      HistoricalImportCutoverReview.create!(
         company: company,
         historical_import_batch: batch,
-        historical_client_bootstrap: bootstrap,
-        status: "applied",
-        plan_digest: SecureRandom.hex(16),
-        applied_at: Time.zone.parse("2026-01-17 10:00"),
-        applied_by: staff_user,
-        apply_acknowledgement: QuickbooksHistory::YtdBridgeApplyService::ACKNOWLEDGEMENT,
-        preview_summary: {
-          "through_period_end" => QB_PERIOD_END.iso8601,
-          "through_pay_date" => QB_PERIOD_PAY.iso8601,
-          "adjustment_digest" => HistoricalPayroll::Ledger.new(batch: batch).adjustment_digest
-        }
+        status: "approved",
+        evidence: { "passed" => true, "exceptions" => [] },
+        evidence_digest: Digest::SHA256.hexdigest("parity-cutover-#{batch.id}"),
+        verified_by: staff_user,
+        verified_at: Time.zone.parse("2026-01-17 08:30"),
+        attestations: HistoricalImportCutoverReview::ATTESTATIONS.keys.index_with(true),
+        approved_by: staff_user,
+        approved_at: Time.zone.parse("2026-01-17 08:45"),
+        approval_notes: "Parity fixture QuickBooks cutover verified.",
+        approval_acknowledgement: HistoricalImportCutoverReview::APPROVAL_ACKNOWLEDGEMENT
       )
-      # The balance production's YtdBridgePlan builds from the QB check and its
-      # adjustment: gross_pay 1960.00 (including 150.00 non_taxable_pay, so
-      # taxable 1810.00), FIT 167.74, SS 112.22, Medicare 26.25, Net 1653.79.
-      plan = QuickbooksHistory::YtdBridgePlan.new(batch: batch)
-      planned = plan.send(:build_balances, rows: HistoricalPayroll::Ledger.new(batch: batch).entries).sole
-      ytd_balance = HistoricalEmployeeYtdBalance.create!(
-        historical_ytd_bridge: bridge,
-        **planned.slice(*(HistoricalEmployeeYtdBalance.column_names - %w[id historical_ytd_bridge_id created_at updated_at])).symbolize_keys
-      )
+      # Build and activate the YTD bridge through the real production preview
+      # (YtdBridgePlan) and apply (YtdBridgeApplyService) pipeline.
+      # Resulting balance: gross_pay 1960.00 (including 150.00 non_taxable_pay,
+      # so taxable 1810.00), FIT 167.74, SS 112.22, Medicare 26.25, Net 1653.79.
+      bridge, ytd_balance = travel_to(Time.zone.parse("2026-01-17 10:00")) do
+        TenantScope.with_company(company.id) do
+          HistoricalPayroll::AdjustmentEventService.new(
+            adjustment: hist_adjustment,
+            actor: staff_user,
+            event_type: "filing_reviewed_no_amendment"
+          ).call
+          previewed = QuickbooksHistory::YtdBridgePreviewService.new(
+            batch: batch,
+            actor: staff_user
+          ).call
+          applied = QuickbooksHistory::YtdBridgeApplyService.new(
+            bridge: previewed,
+            actor: staff_user,
+            acknowledgement: QuickbooksHistory::YtdBridgeApplyService::ACKNOWLEDGEMENT
+          ).call
+          [ applied.reload, applied.historical_employee_ytd_balances.sole ]
+        end
+      end
 
       @qb_records = {
         batch: batch,
@@ -683,22 +713,23 @@ module Parity
 
     def setup_corrective_paycheck!
       employee = employees[:corrective_paycheck]
-      preview = IssueCorrectivePaycheckService.preview(
-        original_pay_period: period1,
-        employee: employee,
-        corrected_inputs: { hours_worked: BigDecimal("80.00") }
-      )
-      supplemental, corrective_item = IssueCorrectivePaycheckService.issue!(
-        original_pay_period: period1,
-        employee: employee,
-        corrected_inputs: { hours_worked: BigDecimal("80.00") },
-        expected_review_digest: preview.fetch(:meta).fetch(:review_digest),
-        pay_date: CORRECTIVE_PAY_DATE,
-        reason: "Missed 20 regular hours on initial timesheet",
-        actor: staff_user
-      )
+      supplemental, corrective_item = travel_to(CORRECTIVE_PAY_DATE.to_time - 1.day) do
+        preview = IssueCorrectivePaycheckService.preview(
+          original_pay_period: period1,
+          employee: employee,
+          corrected_inputs: { hours_worked: BigDecimal("80.00") }
+        )
+        IssueCorrectivePaycheckService.issue!(
+          original_pay_period: period1,
+          employee: employee,
+          corrected_inputs: { hours_worked: BigDecimal("80.00") },
+          expected_review_digest: preview.fetch(:meta).fetch(:review_digest),
+          pay_date: CORRECTIVE_PAY_DATE,
+          reason: "Missed 20 regular hours on initial timesheet",
+          actor: staff_user
+        )
+      end
       @corrective_period = supplemental.reload
-      @corrective_period.update_columns(committed_at: CORRECTIVE_PAY_DATE.to_time - 1.day)
       @items[:corrective_delta] = corrective_item.reload
     end
 
@@ -853,14 +884,17 @@ module Parity
       @items[key] = item
     end
 
-    # Commits through the real PayPeriodLifecycleService#commit! pipeline so
-    # YTD snapshots (including historical bridges), check numbers, check events,
-    # and liability postings match production behavior exactly.
+    # Commits through the real PayPeriodLifecycleService#commit! pipeline at
+    # the intended commit time so committed_at, YTD snapshots (including
+    # historical bridges), check numbers, check events, and liability postings
+    # match production behavior without post-commit timestamp rewrites.
     def commit_period!(period, committed_at: nil)
-      TenantScope.with_company(company.id) do
-        PayPeriodLifecycleService.new(pay_period: period, actor: staff_user).commit!
+      travel_to(committed_at || period.pay_date.to_time - 2.days) do
+        TenantScope.with_company(company.id) do
+          PayPeriodLifecycleService.new(pay_period: period, actor: staff_user).commit!
+        end
       end
-      period.update_columns(committed_at: committed_at || period.pay_date.to_time - 2.days)
+      period.reload
       period.payroll_items.each(&:reload)
       @items.each_value { |item| item.reload if item.pay_period_id == period.id }
     end

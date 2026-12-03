@@ -259,12 +259,102 @@ RSpec.describe "YTD, historical QuickBooks, reports, and W-2GU parity", type: :r
             [ :ytd, :medicare_total ],
             [ :ytd, :retirement_401k ],
             [ :ytd, :roth_401k ],
+            [ :ytd, :total_deductions ],
             [ :ytd, :net ],
+            [ :ytd, :non_taxable_additions_total ],
+            [ :hours, :regular ],
             [ :hours, :total_hours_field ],
             [ :hours, :overtime ],
             [ :hours, :combined ]
           ]
         )
+      end
+    end
+
+    context "YTD summary PDF parity (ytd_summary_pdf)" do
+      let(:fixture_scenarios) { %i[hourly_overtime salaried_401k additional_withholding_med roth_401k native_non_taxable] }
+
+      it "matches printed per-employee figures and company totals across staff/client YTD summary PDFs and JSON" do
+        year = Parity::FixtureBuilder::TAX_YEAR
+        staff_json = staff_api.ytd_summary(year: year)
+        client_json = client_api.ytd_summary(year: year)
+        staff_pdf = ytd_summary_pdf_extractor.extract(staff_api.ytd_summary_pdf_bytes(year: year))
+        client_pdf = ytd_summary_pdf_extractor.extract(client_api.ytd_summary_pdf_bytes(year: year))
+
+        expect(staff_pdf[:employees].keys).to match_array(staff_json.fetch("employees").map { |e| e["name"] })
+        expect(client_pdf[:employees].keys).to match_array(client_json.fetch("employees").map { |e| e["name"] })
+
+        fixture_scenarios.each do |key|
+          employee = fixture.employees.fetch(key)
+          stf_row = staff_api.extract_ytd_summary_row(employee_id: employee.id, year: year)
+          cli_row = client_api.extract_ytd_summary_row(employee_id: employee.id, year: year)
+          pdf_stf_row = staff_pdf[:employees][stf_row[:employee_name]]
+          pdf_cli_row = client_pdf[:employees][cli_row[:employee_name]]
+          expect(pdf_stf_row).to be_present, "Missing #{stf_row[:employee_name]} in staff ytd_summary_pdf"
+          expect(pdf_cli_row).to be_present, "Missing #{cli_row[:employee_name]} in client ytd_summary_pdf"
+
+          assert_parity_table!(
+            fixture: :"#{key}_ytd_pdf",
+            views: {
+              staff_ytd_json: stf_row,
+              client_ytd_json: cli_row,
+              staff_ytd_pdf: pdf_stf_row,
+              client_ytd_pdf: pdf_cli_row
+            },
+            figures: [
+              [ :ytd, :gross ],
+              [ :ytd, :total_income_tax ],
+              [ :ytd, :social_security ],
+              [ :ytd, :medicare_total ],
+              [ :ytd, :retirement_401k ],
+              [ :ytd, :roth_401k ],
+              [ :ytd, :total_deductions ],
+              [ :ytd, :net ],
+              [ :ytd, :non_taxable_additions_total ],
+              [ :hours, :regular ],
+              [ :hours, :overtime ],
+              [ :hours, :combined ]
+            ]
+          )
+        end
+
+        json_company_totals = lambda do |report|
+          totals = report.fetch("company_totals")
+          {
+            gross_pay: money(totals["gross_pay"]),
+            base_withholding_tax: money(totals["base_withholding_tax"]),
+            additional_withholding: money(totals["additional_withholding"]),
+            withholding_tax: money(totals["withholding_tax"]),
+            social_security_tax: money(totals["social_security_tax"]),
+            medicare_tax: money(totals["medicare_tax"]),
+            retirement: money(totals["retirement"]),
+            roth_retirement: money(totals["roth_retirement"]),
+            total_deductions: money(totals["total_deductions"]),
+            net_pay: money(totals["net_pay"]),
+            non_taxable_additions_total: money(totals["non_taxable_additions_total"]),
+            worked_hours: hours(totals["worked_hours"]),
+            total_overtime_hours: hours(totals["total_overtime_hours"]),
+            combined_hours: hours(totals["combined_hours"])
+          }
+        end
+
+        assert_parity_table!(
+          fixture: :ytd_pdf_company_totals,
+          views: {
+            staff_ytd_json: json_company_totals.call(staff_json),
+            client_ytd_json: json_company_totals.call(client_json),
+            staff_ytd_pdf: staff_pdf[:company_totals],
+            client_ytd_pdf: client_pdf[:company_totals]
+          },
+          figures: %i[
+            gross_pay base_withholding_tax additional_withholding withholding_tax
+            social_security_tax medicare_tax retirement roth_retirement
+            total_deductions net_pay non_taxable_additions_total
+            worked_hours total_overtime_hours combined_hours
+          ]
+        )
+        expect(staff_pdf.dig(:company_totals, :gross_pay)).to be > 0
+        expect(staff_pdf.dig(:company_totals, :net_pay)).to be > 0
       end
     end
 
@@ -338,8 +428,39 @@ RSpec.describe "YTD, historical QuickBooks, reports, and W-2GU parity", type: :r
         expect(full_row["imported_basis"]).to eq(UnifiedPayrollReporting::BRIDGED)
         expect(money(full_row["withholding_tax"])).to eq((balance.federal_income_tax + fixture.items.fetch(:prior_provider_ytd_p2).total_income_tax_withheld).round(2))
         expect(full_report.dig("source_summary", "historical_ytd_bridge", "totals_basis")).to eq(UnifiedPayrollReporting::BRIDGED)
-        expect(staff_api.ytd_summary_pdf_text(year: Parity::FixtureBuilder::TAX_YEAR))
-          .to include("Imported figures Gross, non-taxable pay, income tax, Social Security, Medicare, deductions and net pay from the applied opening YTD balance; other figures as imported")
+        full_pdf = ytd_summary_pdf_extractor.extract(staff_api.ytd_summary_pdf_bytes(year: Parity::FixtureBuilder::TAX_YEAR))
+        expect(full_pdf.dig(:company_totals, :imported_figures_note))
+          .to eq("Gross, non-taxable pay, income tax, Social Security, Medicare, deductions and net pay from the applied opening YTD balance; other figures as imported")
+        pdf_emp = full_pdf[:employees][full_row["name"]]
+        expect(pdf_emp).to be_present, "Missing #{full_row['name']} in staff ytd_summary_pdf"
+        assert_parity_table!(
+          fixture: :prior_provider_ytd_pdf_full_year,
+          views: {
+            staff_ytd_json: {
+              gross_pay: money(full_row["gross_pay"]),
+              withholding_tax: money(full_row["withholding_tax"]),
+              social_security_tax: money(full_row["social_security_tax"]),
+              medicare_tax: money(full_row["medicare_tax"]),
+              total_deductions: money(full_row["total_deductions"]),
+              net_pay: money(full_row["net_pay"]),
+              non_taxable_additions_total: money(full_row["non_taxable_additions_total"]),
+              worked_hours: hours(full_row["worked_hours"])
+            },
+            staff_ytd_pdf_employee: {
+              gross_pay: pdf_emp.dig(:ytd, :gross),
+              withholding_tax: pdf_emp.dig(:ytd, :total_income_tax),
+              social_security_tax: pdf_emp.dig(:ytd, :social_security),
+              medicare_tax: pdf_emp.dig(:ytd, :medicare_total),
+              total_deductions: pdf_emp.dig(:ytd, :total_deductions),
+              net_pay: pdf_emp.dig(:ytd, :net),
+              non_taxable_additions_total: pdf_emp.dig(:ytd, :non_taxable_additions_total),
+              worked_hours: pdf_emp.dig(:hours, :regular)
+            },
+            staff_ytd_pdf_company_totals: full_pdf[:company_totals]
+          },
+          figures: %i[gross_pay withholding_tax social_security_tax medicare_tax total_deductions net_pay non_taxable_additions_total worked_hours]
+        )
+        expect(full_pdf.dig(:company_totals, :gross_pay)).to eq(BigDecimal("3735.00"))
 
         # A range that starts after January 1 cannot use a year-to-date balance.
         part_row, part_report = row_for.call(start_date: "2026-01-10", end_date: "2026-12-31")
@@ -511,14 +632,13 @@ RSpec.describe "YTD, historical QuickBooks, reports, and W-2GU parity", type: :r
       # data: the period skips only that check, then commits through the real
       # lifecycle. amounts: saved figures that repeat an imported paycheck.
       def overlap_run!(pay_date:, hours: BigDecimal("40.00"), amounts: nil, check_date: nil, employment_type: "hourly")
-        period = PayPeriod.new(company: fixture.company, status: "approved",
+        allow_any_instance_of(PayPeriod).to receive(:starts_after_historical_ytd_boundary)
+        period = PayPeriod.create!(company: fixture.company, status: "approved",
           start_date: pay_date - 15, end_date: pay_date - 2, pay_date: pay_date)
-        period.save!(validate: false)
         item = period.payroll_items.build(company: fixture.company, employee: employee, employment_type: "hourly",
           pay_rate: BigDecimal("22.00"), hours_worked: hours, payment_delivery_method: "direct_deposit")
         PayrollCalculator.for(employee, item).calculate
         item.save!
-        allow_any_instance_of(PayPeriod).to receive(:starts_after_historical_ytd_boundary)
         TenantScope.with_company(fixture.company.id) do
           PayPeriodLifecycleService.new(pay_period: period, actor: fixture.staff_user).commit!
         end

@@ -19,17 +19,24 @@ module Parity
       TOP_LEFT_BOX = [ 0, 528, 338, 792 ].freeze
       TOP_RIGHT_BOX = [ 338, 528, 612, 792 ].freeze
 
+      FACE_LAYOUT = CheckGenerator::DEFAULT_LAYOUT.fetch(:check_face)
+      SECTION_HEIGHT = CheckGenerator::SECTION_HEIGHT
+
       TWO_NUM_ROW = /\A(.+?)\s+(-?\$?[\d,]+\.\d{2})\s+(-?\$?[\d,]+\.\d{2})\z/
       PAY_ROW = /\A(.+?)\s+(-|-?[\d,]+\.\d{2})\s+(-|-?[\d,]+\.\d{2})\s+(-?[\d,]+\.\d{2})\s+(-|-?[\d,]+\.\d{2})\z/
 
       def extract(pdf_bytes)
         reader = PDF::Reader.new(StringIO.new(pdf_bytes))
-        page = reader.pages.first
+        extract_page(reader.pages.first)
+      end
+
+      def extract_page(page)
         void_watermark = page.runs(merge: false).select { |run| run.font_size >= 20 }.map(&:text).join.include?("VOID")
 
         top_text = text_in_box(page, TOP_BAND)
         bottom_check = top_text.include?("TAXES") && top_text.include?("SUMMARY")
         face_box = bottom_check ? BOTTOM_BAND : TOP_BAND
+        face_bottom = bottom_check ? 0.0 : (SECTION_HEIGHT * 2)
         left_box = bottom_check ? TOP_LEFT_BOX : MID_LEFT_BOX
         right_box = bottom_check ? TOP_RIGHT_BOX : MID_RIGHT_BOX
 
@@ -37,12 +44,15 @@ module Parity
         left_lines = text_in_box(page, left_box).lines(chomp: true).map(&:strip).reject(&:empty?)
         right_lines = text_in_box(page, right_box).lines(chomp: true).map(&:strip).reject(&:empty?)
 
-        check_number = parse_printed_check_number(face_lines + left_lines)
+        check_face = extract_check_face(page, face_bottom)
+        check_number = parse_printed_check_number([ check_face[:memo] ].compact) ||
+          parse_printed_check_number(face_lines)
         left = parse_left_column(left_lines)
         right = parse_right_column(right_lines)
 
         {
           employee_name: left[:employee_name],
+          check_face: check_face,
           check_face_lines: face_lines,
           gross_pay: left[:gross_current] || right[:summary_current]["Total Pay"],
           net_pay: right[:net_pay],
@@ -90,17 +100,44 @@ module Parity
 
       private
 
+      def extract_check_face(page, face_bottom)
+        face_date = face_field_text(page, :date, face_bottom)
+        face_payee = face_field_text(page, :payee, face_bottom)
+        face_amount = face_field_text(page, :amount, face_bottom)
+        face_words = face_field_text(page, :amount_words, face_bottom)
+        face_memo = face_field_text(page, :memo, face_bottom)
+
+        {
+          payee: face_payee.presence,
+          net_pay: money(face_amount),
+          amount_words: face_words.presence,
+          pay_date: face_date.present? ? iso_date(face_date) : nil,
+          memo: face_memo.presence
+        }
+      end
+
+      def face_field_text(page, field, face_bottom)
+        cfg = FACE_LAYOUT.fetch(field)
+        left = cfg.fetch(:x) - 2.0
+        right = cfg.fetch(:x) + cfg.fetch(:width) + 4.0
+        top = face_bottom + cfg.fetch(:y) + 4.0
+        bottom = top - 20.0
+        text_in_box(page, [ left, bottom, right, top ]).squish
+      end
+
       def parse_printed_check_number(lines)
         lines.each do |line|
-          if (match = line.match(/Check\s*#\s*(\d+)/i))
-            return match[1]
+          if (match = line.to_s.match(/Check\s*#\s*(\S.*?)\s*\z/i))
+            return match[1].presence
           end
         end
         nil
       end
 
       def parse_left_column(lines)
-        employee_name = lines.first unless lines.first&.start_with?("PAY ")
+        content_lines = lines.reject { |line| line == "PREVIEW" }
+        first_line = content_lines.first&.sub(/\s+PREVIEW\z/, "")
+        employee_name = first_line unless first_line&.start_with?("PAY ")
         section = nil
         earnings = []
         other_pay = {}

@@ -29,6 +29,14 @@ module Parity
         @ctx.response.parsed_body
       end
 
+      def statement_pdf_bytes(payroll_item_id)
+        @ctx.get "/api/v1/integrations/time_payroll/workers/#{@worker_uuid}/statements/#{payroll_item_id}/pdf", headers: @headers
+        return nil if @ctx.response.status == 404
+        raise "GET AIRE statement PDF #{payroll_item_id} failed: #{@ctx.response.status}" unless @ctx.response.successful?
+
+        @ctx.response.body
+      end
+
       def extract_paycheck(payroll_item_id:)
         detail = statement_detail(payroll_item_id)
         return { status: { visible: false } } if detail.nil?
