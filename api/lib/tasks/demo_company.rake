@@ -62,7 +62,7 @@ namespace :demo_company do
     puts "      w9_ceremony=#{result.w9_ceremony_skipped_reason}"
     print_w4_go_live_gates.call(result)
     result.notes.each { |note| puts "      note=#{note}" }
-  rescue DemoCompany::EnableFeatures::Refused, ModuleSwitch::Forbidden, ModuleSwitch::Invalid,
+  rescue DemoCompany::EnableFeatures::Refused, ModuleSwitch::Forbidden, ModuleSwitch::Invalid, ModuleSwitch::Conflict,
          ActiveRecord::RecordNotFound, ActiveRecord::RecordInvalid, ArgumentError, KeyError => e
     abort "FAIL  demo_company:enable_features #{e.message}"
   end
@@ -89,7 +89,7 @@ namespace :demo_company do
       print_w4_go_live_gates.call(result)
       result.notes.each { |note| puts "      note=#{note}" }
     end
-  rescue DemoCompany::EnableFeatures::Refused, ModuleSwitch::Forbidden, ModuleSwitch::Invalid,
+  rescue DemoCompany::EnableFeatures::Refused, ModuleSwitch::Forbidden, ModuleSwitch::Invalid, ModuleSwitch::Conflict,
          ActiveRecord::RecordNotFound, ActiveRecord::RecordInvalid, ArgumentError, KeyError => e
     abort "FAIL  demo_company:enable_all_harbor_finch #{e.message}"
   end

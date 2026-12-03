@@ -31,6 +31,7 @@ RSpec.describe DemoCompany::EnableFeatures, :rls do
   let(:uploaded_keys) { [] }
 
   before do
+    allow(PayrollBusinessClock).to receive(:today).and_return(Date.new(2026, 12, 3))
     allow(Rails).to receive(:cache).and_return(ActiveSupport::Cache::MemoryStore.new)
     allow(Resend::Emails).to receive(:send).and_raise("Demo setup must never send outbound email")
     original_upload = R2StorageService.instance_method(:upload_immutable_private)
@@ -169,11 +170,74 @@ RSpec.describe DemoCompany::EnableFeatures, :rls do
         expect(CompanyModuleSwitch.count).to eq(0)
       end
     end
+    it "rejects an over-limit audit reason before writing any prerequisites and keeps the default for blank reasons" do
+      demo = create_minimal_demo_company!(name: "Reason Guard Demo", fixture_key: "reason-guard-demo")
+      TenantScope.with_company(demo.id) do
+        create(:employee, company: demo, status: "active")
+      end
+
+      expect do
+        described_class.new(company: demo, actor: admin, reason: "x" * 501).call
+      end.to raise_error(ModuleSwitch::Invalid, /500 characters/)
+
+      TenantScope.with_company(demo.id) do
+        expect(CompanyPaySchedule.where(company: demo)).to be_empty
+        expect(CompanyWorkweek.where(company: demo)).to be_empty
+        expect(CompanyCredentialType.where(company: demo)).to be_empty
+        expect(CompanyHrTaskOption.where(company: demo)).to be_empty
+        expect(W4CeremonyVersion.where(company: demo)).to be_empty
+        expect(CompanyModuleSwitch.where(company: demo)).to be_empty
+      end
+
+      result = described_class.new(company: demo, actor: admin, reason: "   ").call
+      expect(result.switches_enabled).to include("hr.checklists")
+      TenantScope.with_company(demo.id) do
+        switch = CompanyModuleSwitch.where(company: demo, key: "hr.checklists").open.sole
+        audit = AuditLog.where(company_id: demo.id, action: "module_switch#turned_on", record_id: switch.id).last
+        expect(audit.metadata["reason"]).to eq(ModuleSwitch::DEMO_SETUP_REASON)
+      end
+    end
+
+    it "accepts a 500-character audit reason without overflowing readiness results and records truthful demo-only storage overrides" do
+      demo = create_minimal_demo_company!(name: "Long Reason Demo", fixture_key: "long-reason-demo")
+      TenantScope.with_company(demo.id) do
+        create(:employee, company: demo, status: "active")
+      end
+
+      long_reason = "R" * 500
+      result = described_class.new(company: demo, actor: admin, reason: long_reason).call
+      expect(result.switches_enabled).to include(
+        "hr.checklists",
+        "hr.checklists.client_view",
+        "hr.w4_digital",
+        "hr.w9_digital",
+        "hr.signed_form_uploads",
+        "payroll.remittance_estimates",
+        "payroll.remittance_recording"
+      )
+
+      TenantScope.with_company(demo.id) do
+        client_view = CompanyModuleSwitch.where(company: demo, key: "hr.checklists.client_view").open.sole
+        client_view_audit = AuditLog.where(company_id: demo.id, action: "module_switch#turned_on", record_id: client_view.id).last
+        expect(client_view_audit.metadata["reason"]).to eq(long_reason)
+        expect(client_view.checks.first.fetch("result")).not_to include(long_reason)
+
+        uploads = CompanyModuleSwitch.where(company: demo, key: "hr.signed_form_uploads").open.sole
+        uploads_checks = uploads.checks.index_by { |c| c.fetch("key") }
+        expect(uploads_checks.fetch("r2_private_bucket").fetch("result")).to include("Demo-only readiness override")
+        expect(uploads_checks.fetch("r2_private_bucket").fetch("result")).to include("not verified")
+        expect(uploads_checks.fetch("r2_private_bucket").fetch("result")).not_to match(/enforced/i)
+        expect(uploads_checks.fetch("r2_no_overwrite_412").fetch("result")).to include("Demo-only readiness override")
+        expect(uploads_checks.fetch("r2_no_overwrite_412").fetch("result")).to include("not performed")
+        expect(uploads_checks.fetch("r2_no_overwrite_412").fetch("result")).not_to match(/verified/i)
+      end
+    end
   end
 
   describe "end-to-end activation, synthetic data, idempotency, isolation, and DB integrity" do
     it "enables every ready demo switch, respects W4GoLiveGates, seeds every feature, stays idempotent across completed reviews, isolates tenants under RLS, and passes DatabaseIntegrity.verify!" do
       expect(RlsContextGuard.mode).to eq("raise")
+      allow(PayrollBusinessClock).to receive(:today).and_return(Date.new(2026, 12, 3))
       kitchen, catering, market = seed_and_convert_harbor_finch!(include_lifecycle: true)
       client_manager = create_demo_client_manager!(kitchen)
 
@@ -457,6 +521,7 @@ RSpec.describe DemoCompany::EnableFeatures, :rls do
 
   describe "W-4 ceremony rollover and preexisting draft handling" do
     it "upgrades demos with preexisting built-in drafts to labeled drafts and rolls over cleanly to 2027 on Jan 1, 2027" do
+      allow(PayrollBusinessClock).to receive(:today).and_return(Date.new(2026, 12, 15))
       demo = create_minimal_demo_company!(name: "Rollover Demo Co", fixture_key: "rollover-demo")
       employee = TenantScope.with_company(demo.id) { create(:employee, company: demo, status: "active") }
 
@@ -1033,6 +1098,192 @@ RSpec.describe DemoCompany::EnableFeatures, :rls do
 
       TenantScope.with_company(demo.id) do
         expect(EmployeeWithholdingLetter.where(company: demo, reference: described_class::DEMO_LOCK_IN_REFERENCE)).to be_empty
+      end
+    end
+
+    it "preserves an already-recorded I-9 first work day across new-hire, future-date, and prior-rehire paths" do
+      demo = create_minimal_demo_company!(name: "I9 Preserve Demo", fixture_key: "i9-preserve-demo")
+      business_today = Date.new(2026, 12, 3)
+      future_first_work_day = Date.new(2026, 12, 8)
+      prior_rehire_first_work_day = Date.new(2026, 12, 1)
+      future_worker = nil
+      rehired_worker = nil
+
+      TenantScope.with_company(demo.id) do
+        future_worker = create(:employee, company: demo, status: "active", hire_date: future_first_work_day)
+        EmployeeI9Record.create!(
+          company: demo,
+          employee: future_worker,
+          employment_span_start: future_first_work_day,
+          first_work_day: future_first_work_day,
+          form_choice: "new_form"
+        )
+
+        rehired_worker = create(:employee, company: demo, status: "active", hire_date: prior_rehire_first_work_day)
+        EmployeeI9Record.create!(
+          company: demo,
+          employee: rehired_worker,
+          employment_span_start: prior_rehire_first_work_day,
+          first_work_day: prior_rehire_first_work_day,
+          form_choice: "new_form"
+        )
+        EmployeeStatusEvent.create!(
+          company: demo,
+          employee: rehired_worker,
+          actor: admin,
+          event_type: "terminated",
+          previous_status: "active",
+          resulting_status: "terminated",
+          source: "operator",
+          effective_date: business_today - 1.day
+        )
+        EmployeeStatusEvent.create!(
+          company: demo,
+          employee: rehired_worker,
+          actor: admin,
+          event_type: "reactivated",
+          previous_status: "terminated",
+          resulting_status: "active",
+          source: "operator",
+          effective_date: business_today
+        )
+      end
+
+      result = described_class.new(company: demo, actor: admin).call
+
+      TenantScope.with_company(demo.id) do
+        record = EmployeeI9Record.find(result.seeded_items[:i9_record_id])
+        expect(record.first_work_day).to eq(future_first_work_day)
+        expect(record.section1_completed_on).to eq(business_today)
+        expect(record.section2_completed_on).to eq(business_today)
+        section1_task = EmployeeHrTask.find_by!(company: demo, employee: future_worker, task_key: "i9_section_1")
+        expect(section1_task.due_on).to eq(future_first_work_day)
+
+        prior_record = EmployeeI9Record.find_by!(company: demo, employee: rehired_worker, employment_event_id: nil)
+        expect(prior_record.first_work_day).to eq(prior_rehire_first_work_day)
+        expect(prior_record.section1_completed_on).to eq(prior_rehire_first_work_day)
+        expect(prior_record.section2_completed_on).to eq(business_today)
+        prior_section1 = EmployeeHrTask.find_by!(
+          company: demo,
+          employee: rehired_worker,
+          source_type: "employee_created",
+          task_key: "i9_section_1"
+        )
+        expect(prior_section1.due_on).to eq(prior_rehire_first_work_day)
+      end
+    end
+
+    it "only reuses an active contractor missing a W-9, creates the synthetic fixture otherwise, and never resets an existing contractor's W-9 status" do
+      # Case 1: Only existing contractor already has w9_on_file=true -> leave untouched and create synthetic contractor.
+      completed_demo = create_minimal_demo_company!(name: "W9 Complete Demo", fixture_key: "w9-complete-demo")
+      completed_contractor = nil
+      TenantScope.with_company(completed_demo.id) do
+        create(:employee, company: completed_demo, status: "active")
+        completed_contractor = create(:employee,
+          company: completed_demo,
+          employment_type: "contractor",
+          contractor_type: "business",
+          contractor_pay_type: "flat_fee",
+          business_name: "Existing W9 Complete LLC",
+          contractor_ein: "07-2026999",
+          w9_on_file: true,
+          status: "active")
+      end
+
+      result = described_class.new(company: completed_demo, actor: admin).call
+      TenantScope.with_company(completed_demo.id) do
+        expect(completed_contractor.reload.w9_on_file).to be(true)
+        seeded = Employee.find(result.seeded_items[:w9_contractor_id])
+        expect(seeded.id).not_to eq(completed_contractor.id)
+        expect(seeded.contractor_ein).to eq(described_class::DEMO_CONTRACTOR_EIN)
+        expect(seeded.w9_on_file).to be(false)
+
+        # Completing the synthetic contractor's W-9 and rerunning still reuses it without resetting w9_on_file.
+        seeded.update!(w9_on_file: true)
+      end
+
+      rerun = described_class.new(company: completed_demo, actor: admin).call
+      TenantScope.with_company(completed_demo.id) do
+        expect(rerun.seeded_items[:w9_contractor_id]).to eq(result.seeded_items[:w9_contractor_id])
+        expect(Employee.find(rerun.seeded_items[:w9_contractor_id]).w9_on_file).to be(true)
+        expect(Employee.where(company: completed_demo, employment_type: "contractor").count).to eq(2)
+      end
+
+      # Case 2: Active contractor with w9_on_file=false is reused without creating a synthetic duplicate.
+      outstanding_demo = create_minimal_demo_company!(name: "W9 Outstanding Demo", fixture_key: "w9-outstanding-demo")
+      outstanding_contractor = nil
+      TenantScope.with_company(outstanding_demo.id) do
+        create(:employee, company: outstanding_demo, status: "active")
+        outstanding_contractor = create(:employee,
+          company: outstanding_demo,
+          employment_type: "contractor",
+          contractor_type: "business",
+          contractor_pay_type: "flat_fee",
+          business_name: "Existing Needs W9 LLC",
+          contractor_ein: "07-2026998",
+          w9_on_file: false,
+          status: "active")
+      end
+
+      outstanding_result = described_class.new(company: outstanding_demo, actor: admin).call
+      TenantScope.with_company(outstanding_demo.id) do
+        expect(outstanding_result.seeded_items[:w9_contractor_id]).to eq(outstanding_contractor.id)
+        expect(Employee.where(company: outstanding_demo, employment_type: "contractor").count).to eq(1)
+      end
+    end
+
+    it "attests the allocated pay period when reusing an older demo settlement outside the 12 newest committed periods" do
+      kitchen, = seed_and_convert_harbor_finch!(include_lifecycle: false)
+
+      first_run = described_class.new(company: kitchen, actor: admin).call
+      allocated_period_id = nil
+      newest_period = nil
+
+      TenantScope.with_company(kitchen.id) do
+        settlement = RemittanceSettlement.find(first_run.seeded_items[:remittance_settlement_id])
+        allocated_period_id = settlement.intended_allocation.first.fetch("pay_period_id")
+
+        # Add 13 newer committed periods after the settlement was seeded so the allocated period
+        # falls outside the .limit(12) recent committed window on rerun.
+        last_end = kitchen.pay_periods.maximum(:end_date)
+        13.times do |idx|
+          start_date = last_end + 1.day + (idx * 14).days
+          end_date = start_date + 13.days
+          newest_period = create(:pay_period,
+            company: kitchen,
+            start_date: start_date,
+            end_date: end_date,
+            pay_date: end_date + 6.days,
+            status: "committed")
+        end
+      end
+
+      rerun = described_class.new(company: kitchen, actor: admin).call
+      TenantScope.with_company(kitchen.id) do
+        expect(rerun.seeded_items[:remittance_settlement_id]).to eq(first_run.seeded_items[:remittance_settlement_id])
+        expect(rerun.seeded_items[:wage_delivery_attestation_id]).to eq(first_run.seeded_items[:wage_delivery_attestation_id])
+        attestation = WageDeliveryAttestation.find(rerun.seeded_items[:wage_delivery_attestation_id])
+        expect(attestation.pay_period_id).to eq(allocated_period_id)
+        expect(WageDeliveryAttestation.where(company: kitchen, pay_period_id: newest_period.id)).to be_empty
+        expect(WageDeliveryAttestation.where(company: kitchen).count).to eq(1)
+      end
+    end
+
+    it "clears wage_delivery_attestation_id when RecordRemittanceService raises Error and rolls back the savepoint" do
+      kitchen, = seed_and_convert_harbor_finch!(include_lifecycle: false)
+
+      allow_any_instance_of(RemittanceSettlements::RecordRemittanceService)
+        .to receive(:call)
+        .and_raise(RemittanceSettlements::RecordRemittanceService::Error, "Simulated remittance recording failure")
+
+      result = described_class.new(company: kitchen, actor: admin).call
+      expect(result.seeded_items[:remittance_settlement_id]).to be_nil
+      expect(result.seeded_items[:wage_delivery_attestation_id]).to be_nil
+      expect(result.notes.join("\n")).to include("Simulated remittance recording failure")
+
+      TenantScope.with_company(kitchen.id) do
+        expect(WageDeliveryAttestation.where(company: kitchen)).to be_empty
+        expect(RemittanceSettlement.where(company: kitchen)).to be_empty
       end
     end
   end

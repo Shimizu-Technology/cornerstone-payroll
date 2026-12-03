@@ -49,6 +49,7 @@ module DemoCompany
 
     # Distinct 64-bit advisory lock base (separate from DemoCompany::Seed::LOCK_KEY_BASE).
     LOCK_KEY_BASE = 4_200_000_100_000_000_000
+    MAX_REASON_LENGTH = 500
 
     Result = Data.define(
       :company,
@@ -138,6 +139,7 @@ module DemoCompany
       # accessible_company_ids from earlier calls on the same object are never stale.
       @actor = @actor ? User.find_by(id: @actor.id) : nil
       raise Refused, "An organization administrator with access to this demo company is required" unless authorized_actor?
+      validate_reason!
 
       with_company_lock do
         TenantScope.with_company(company.id) do
@@ -184,6 +186,12 @@ module DemoCompany
 
     def authorized_actor?
       actor.present? && ModuleSwitch.allowed?(actor, company)
+    end
+
+    def validate_reason!
+      return if reason.present? && reason.length <= MAX_REASON_LENGTH
+
+      raise ModuleSwitch::Invalid, "Enter a reason of up to #{MAX_REASON_LENGTH} characters"
     end
 
     def with_company_lock(&)
@@ -515,29 +523,29 @@ module DemoCompany
 
         {
           "pay_schedule" => status.fetch(:schedule_id),
-          "counting_rule" => "#{reason} — calendar-day counting enabled for demo walkthrough",
+          "counting_rule" => "Demo-only readiness override — calendar-day counting enabled for demo walkthrough",
           "earlier_terms" => status.fetch(:recipients).index_with("no_earlier_term")
         }
       when "hr.credentials", W4AssistedSigning::SWITCH_KEY
         {}
       when "hr.checklists.client_view"
-        { "staff_script" => "#{reason} — staff checklist walkthrough enabled for demo company" }
+        { "staff_script" => "Demo-only readiness override — staff checklist walkthrough enabled for demo company" }
       when "hr.new_hire_report"
         { "submitter" => "Client" }
       when "hr.w4_digital"
-        { "staff_script" => "#{reason} — staff paper W-4 and exempt walkthrough enabled" }
+        { "staff_script" => "Demo-only readiness override — staff paper W-4 and exempt walkthrough enabled" }
       when "hr.w9_digital"
-        { "w9_walkthrough" => "#{reason} — Digital W-9 invite, paper upload, and review walkthrough enabled" }
+        { "w9_walkthrough" => "Demo-only readiness override — Digital W-9 invite, paper upload, and review walkthrough enabled" }
       when "hr.signed_form_uploads"
         {
-          "upload_walkthrough" => "#{reason} — signed paper form upload walkthrough enabled",
-          "r2_private_bucket" => "#{reason} — private storage enforced (R2_PUBLIC_URL unset)",
-          "r2_no_overwrite_412" => "#{reason} — immutable write enforcement (If-None-Match: *) verified"
+          "upload_walkthrough" => "Demo-only readiness override — signed paper form upload walkthrough enabled",
+          "r2_private_bucket" => "Demo-only readiness override — private bucket configuration not verified by demo setup",
+          "r2_no_overwrite_412" => "Demo-only readiness override — staging overwrite 412 check not performed by demo setup"
         }
       when "payroll.remittance_recording"
-        { "payer" => "#{reason} — Cornerstone/Client payer assignments recorded for demo walkthrough" }
+        { "payer" => "Demo-only readiness override — Cornerstone/Client payer assignments recorded for demo walkthrough" }
       else
-        ModuleSwitch::CHECKS.fetch(key, {}).transform_values { |label| "#{reason} — #{label}" }
+        ModuleSwitch::CHECKS.fetch(key, {}).transform_values { |label| "Demo-only readiness override — #{label}" }
       end
     end
 
@@ -807,78 +815,27 @@ module DemoCompany
       PaperI9Tracking.seed(span, i9_switch)
 
       record = EmployeeI9Record.find_by!(company_id: company.id, employee_id: @new_hire.id, employment_event_id: nil)
-      first_work = [ record.first_work_day || @new_hire.hire_date || (today - 10.days), today - 2.days ].min
-      tasks = EmployeeHrTask.where(
-        company_id: company.id,
-        employee_id: @new_hire.id,
-        source_type: "employee_created",
-        source_id: @new_hire.id,
-        module_switch_id: i9_switch.id
-      ).index_by(&:task_key)
-
-      if record.section1_completed_on.nil? && tasks["i9_section_1"]&.open?
-        PaperI9Tracking.save!(
-          tasks["i9_section_1"],
-          { completed_on: first_work.iso8601, completed_by_name: @new_hire.full_name },
-          actor,
-          i9_switch,
-          staff: true
-        )
-      end
-
-      record.reload
-      if record.section2_completed_on.nil? && tasks["i9_section_2"]&.open?
-        PaperI9Tracking.save!(
-          tasks["i9_section_2"],
-          {
-            first_work_day: first_work.iso8601,
-            completed_on: [ first_work + 2.days, today ].min.iso8601,
-            completed_by_name: Roster::CLIENT_MANAGER_LABEL,
-            paper_location: "Client office locked HR cabinet, Drawer A",
-            reverification_due_on: (today + 45.days).iso8601,
-            note: "Demo paper I-9 Section 2 dates and reverification reminder."
-          },
-          actor,
-          i9_switch,
-          staff: true
-        )
-      end
+      complete_demo_i9_record!(
+        record: record,
+        employee: @new_hire,
+        i9_switch: i9_switch,
+        default_first_work: today - 10.days,
+        reverification_due_on: today + 45.days,
+        note: "Demo paper I-9 Section 2 dates and reverification reminder."
+      )
 
       if @rehire_event
         # Seed prior hire I-9 and open rehire I-9 so staff can demo Supplement B vs New Form.
         prior_span = HrEmploymentSpan.new(@rehire_event.employee, nil)
         PaperI9Tracking.seed(prior_span, i9_switch)
         prior_record = EmployeeI9Record.find_by(company_id: company.id, employee_id: @rehire_event.employee_id, employment_event_id: nil)
-        if prior_record && prior_record.section2_completed_on.nil?
-          prior_first = [ prior_record.first_work_day || @rehire_event.employee.hire_date || (today - 90.days), today - 10.days ].min
-          prior_tasks = EmployeeHrTask.where(
-            company_id: company.id, employee_id: @rehire_event.employee_id,
-            source_type: "employee_created", source_id: @rehire_event.employee_id,
-            module_switch_id: i9_switch.id
-          ).index_by(&:task_key)
-          if prior_record.section1_completed_on.nil? && prior_tasks["i9_section_1"]&.open?
-            PaperI9Tracking.save!(
-              prior_tasks["i9_section_1"],
-              { completed_on: prior_first.iso8601, completed_by_name: @rehire_event.employee.full_name },
-              actor,
-              i9_switch,
-              staff: true
-            )
-          end
-          if prior_tasks["i9_section_2"]&.open?
-            PaperI9Tracking.save!(
-              prior_tasks["i9_section_2"],
-              {
-                first_work_day: prior_first.iso8601,
-                completed_on: [ prior_first + 2.days, today ].min.iso8601,
-                completed_by_name: Roster::CLIENT_MANAGER_LABEL,
-                paper_location: "Client office locked HR cabinet, Drawer A"
-              },
-              actor,
-              i9_switch,
-              staff: true
-            )
-          end
+        if prior_record
+          complete_demo_i9_record!(
+            record: prior_record,
+            employee: @rehire_event.employee,
+            i9_switch: i9_switch,
+            default_first_work: today - 90.days
+          )
         end
 
         PaperI9Tracking.seed(HrEmploymentSpan.new(@rehire_event.employee, @rehire_event), i9_switch)
@@ -887,6 +844,58 @@ module DemoCompany
       end
 
       @seeded_items[:i9_record_id] = record.id
+    end
+
+    def complete_demo_i9_record!(record:, employee:, i9_switch:, default_first_work:, reverification_due_on: nil, note: nil)
+      tasks = EmployeeHrTask.where(
+        company_id: company.id,
+        employee_id: employee.id,
+        source_type: "employee_created",
+        source_id: employee.id,
+        module_switch_id: i9_switch.id
+      ).index_by(&:task_key)
+
+      if (section1_task = tasks["i9_section_1"])
+        ModuleSwitch.with_open!(company, "hr.i9_dates") do |switch|
+          next unless switch.id == i9_switch.id
+
+          section1_task.lock!
+          locked_record = EmployeeI9Record.where(company_id: company.id).lock.find(record.id)
+          if locked_record.section1_completed_on.nil? && section1_task.open?
+            first_work = locked_record.first_work_day || employee.hire_date || default_first_work
+            PaperI9Tracking.save!(
+              section1_task,
+              { completed_on: [ first_work, today ].min.iso8601, completed_by_name: employee.full_name },
+              actor,
+              switch,
+              staff: true
+            )
+          end
+        end
+      end
+
+      if (section2_task = tasks["i9_section_2"])
+        ModuleSwitch.with_open!(company, "hr.i9_dates") do |switch|
+          next unless switch.id == i9_switch.id
+
+          section2_task.lock!
+          locked_record = EmployeeI9Record.where(company_id: company.id).lock.find(record.id)
+          if locked_record.section2_completed_on.nil? && section2_task.open?
+            first_work = locked_record.first_work_day || employee.hire_date || default_first_work
+            attrs = {
+              first_work_day: first_work.iso8601,
+              completed_on: [ first_work + 2.days, today ].min.iso8601,
+              completed_by_name: Roster::CLIENT_MANAGER_LABEL,
+              paper_location: "Client office locked HR cabinet, Drawer A"
+            }
+            attrs[:reverification_due_on] = reverification_due_on.iso8601 if reverification_due_on
+            attrs[:note] = note if note
+            PaperI9Tracking.save!(section2_task, attrs, actor, switch, staff: true)
+          end
+        end
+      end
+    rescue ModuleSwitch::Off => error
+      @notes << "Skipped paper I-9 fixture dates on #{company.name}: #{error.message}"
     end
 
     def seed_new_hire_report!
@@ -1420,7 +1429,8 @@ module DemoCompany
     def seed_contractor_for_w9!
       contractor = Employee.where(company_id: company.id, employment_type: "contractor")
         .find_by(contractor_ein: DEMO_CONTRACTOR_EIN) ||
-        Employee.where(company_id: company.id, employment_type: "contractor").order(:id).first
+        Employee.where(company_id: company.id, employment_type: "contractor", status: "active", w9_on_file: false)
+          .order(:id).first
 
       unless contractor
         contractor = Employee.create!(
@@ -1467,8 +1477,13 @@ module DemoCompany
           existing_applied = find_applied_demo_remittance_settlement
           if existing_applied
             attestation_period_id = existing_applied.intended_allocation.first&.fetch("pay_period_id", nil) || committed_periods.first.id
-            attestation_period = committed_periods.find { |period| period.id == attestation_period_id } || committed_periods.first
-            ensure_wage_delivery_attestation!(attestation_period)
+            attestation_period = locked_company.pay_periods.find_by(id: attestation_period_id)
+            if attestation_period
+              ensure_wage_delivery_attestation!(attestation_period)
+            else
+              @notes << "Skipped wage delivery attestation on #{locked_company.name} (company ##{locked_company.id}): " \
+                "allocated pay period ##{attestation_period_id} for settlement ##{existing_applied.id} was not found."
+            end
             @seeded_items[:remittance_settlement_id] = existing_applied.id
             next
           end
@@ -1531,6 +1546,7 @@ module DemoCompany
     rescue UnappliedDemoRemittance => error
       @notes << error.message
     rescue ModuleSwitch::Off, RemittanceSettlements::RecordRemittanceService::Error => error
+      @seeded_items.delete(:wage_delivery_attestation_id)
       @notes << "Skipped synthetic DRT remittance settlement on #{company.name} (company ##{company.id}): #{error.message}"
     end
 
