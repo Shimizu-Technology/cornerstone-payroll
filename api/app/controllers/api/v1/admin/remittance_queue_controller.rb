@@ -21,7 +21,7 @@ module Api
           render json: payload
         rescue RemittanceQueueQuery::InvalidCursor => error
           render json: { error: error.message }, status: :unprocessable_entity
-        rescue ActiveRecord::QueryCanceled
+        rescue ActiveRecord::QueryCanceled, RemittanceQueueQuery::TimeBudgetExceeded
           render json: { error: "The remittance queue took too long to load. Try again." }, status: :service_unavailable
         end
 

@@ -4,8 +4,11 @@ class RemittanceQueueQuery
   SWITCH_KEY = "payroll.remittance_queue"
   FLAG_COUNTS = %w[paid_after_estimate estimate_passed_no_record delivery_date_unverified payment_date_unverified].freeze
   BATCH_SIZE = 100
+  # statement_timeout bounds each query; this bounds the whole firm-wide pass.
+  TIME_BUDGET_SECONDS = 15
 
   class InvalidCursor < ArgumentError; end
+  class TimeBudgetExceeded < StandardError; end
 
   def initialize(user:, cursor: nil, per_page: nil)
     @user = user
@@ -26,8 +29,10 @@ class RemittanceQueueQuery
     rows = []
     counts = (%w[confirmed_overdue posting_missing] + FLAG_COUNTS).index_with(0)
     coverage = []
+    deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + TIME_BUDGET_SECONDS
 
     companies.find_each do |company|
+      check_budget!(deadline)
       activation = CompanyModuleSwitch.open.find_by(company: company, key: RemittanceEstimateReadiness::KEY)
       next unless activation
 
@@ -37,6 +42,7 @@ class RemittanceQueueQuery
       counts["posting_missing"] += company_coverage.fetch(:missing)
       unknown_payers = Set.new
       each_batch(company, activation, as_of:, recent_since:, snapshot:) do |batch|
+        check_budget!(deadline)
         batch.each do |row|
           counts["confirmed_overdue"] += 1 if row[:status] == "overdue"
           (row.fetch(:flags) & FLAG_COUNTS).each { |flag| counts[flag] += 1 }
@@ -59,6 +65,10 @@ class RemittanceQueueQuery
   end
 
   private
+
+  def check_budget!(deadline)
+    raise TimeBudgetExceeded if Process.clock_gettime(Process::CLOCK_MONOTONIC) > deadline
+  end
 
   def companies
     open_switches = CompanyModuleSwitch.open

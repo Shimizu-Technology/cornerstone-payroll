@@ -168,4 +168,14 @@ RSpec.describe "Staff remittance queue", type: :request do
     expect(rows.find { |row| row["authority"] == authority }).not_to have_key("form_500_comparison")
     expect([ filings.map { |filing| filing.reload.attributes }, NonEmployeeCheck.order(:id).map(&:attributes) ]).to eq(before)
   end
+
+  it "returns a retryable 503 when the firm-wide pass runs past its time budget" do
+    activate(company)
+    post_run(retirement_payment: 100)
+    stub_const("RemittanceQueueQuery::TIME_BUDGET_SECONDS", -1)
+
+    get path, headers: { "X-Company-Id" => "999999" }
+    expect(response).to have_http_status(:service_unavailable)
+    expect(response.parsed_body).to eq("error" => "The remittance queue took too long to load. Try again.")
+  end
 end

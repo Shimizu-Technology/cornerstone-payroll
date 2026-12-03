@@ -66,7 +66,9 @@ export function PayrollLiabilityCenter({ center, selectedCompanyId, loading, err
     return Array.from(grouped.entries()).map(([authority, obligations]) => ({ authority, obligations }));
   }, [center]);
 
-  const saveDueDate = async (obligation: PayrollLiabilityCenterObligation, dueDate: string, reason?: string) => {
+  const saveDueDate = async (
+    obligation: PayrollLiabilityCenterObligation, dueDate: string, reason?: string, estimateShown?: string,
+  ) => {
     setSavingKey(obligation.key);
     setActionError(null);
     try {
@@ -75,6 +77,7 @@ export function PayrollLiabilityCenter({ center, selectedCompanyId, loading, err
         authority: obligation.authority,
         due_date: dueDate,
         ...(reason ? { reason } : {}),
+        ...(estimateShown ? { estimate_shown_on: estimateShown } : {}),
       });
       onUpdated(response.payroll_liability_center);
       return true;
@@ -148,7 +151,7 @@ export function PayrollLiabilityCenter({ center, selectedCompanyId, loading, err
                         <div className="col-span-full @min-[64rem]:col-span-1">
                           <LiabilityDueDateEditor key={center.company_id} companyId={center.company_id}
                             obligation={obligation} saving={savingKey === obligation.key} disabled={savingKey !== null}
-                            onSave={(date, reason) => saveDueDate(obligation, date, reason)} />
+                            onSave={(date, reason, estimateShown) => saveDueDate(obligation, date, reason, estimateShown)} />
                           {obligation.unreserved_amount > 0 && <Button type="button" size="sm" variant="outline" className="mt-2 h-auto min-h-8 w-full whitespace-normal" onClick={() => onPrepare([obligation])}><ReceiptText className="mr-2 h-4 w-4 shrink-0" />Prepare {formatCurrency(obligation.unreserved_amount)}</Button>}
                           {obligation.prepared_amount > obligation.paid_amount && obligation.unreserved_amount <= 0 && obligation.outstanding_amount > 0 && <p className="mt-2 text-xs leading-5 text-primary-700">Payment prepared below; confirm it only after it is actually issued.</p>}
                         </div>

@@ -11,7 +11,7 @@ interface Props {
   obligation: PayrollLiabilityCenterObligation;
   saving: boolean;
   disabled: boolean;
-  onSave: (date: string, reason?: string) => Promise<boolean>;
+  onSave: (date: string, reason?: string, estimateShown?: string) => Promise<boolean>;
 }
 
 export function LiabilityDueDateEditor({ companyId, obligation, saving, disabled, onSave }: Props) {
@@ -34,7 +34,8 @@ export function LiabilityDueDateEditor({ companyId, obligation, saving, disabled
   }, [changed, companyId, periodId, authority]);
 
   const save = async () => {
-    if (await onSave(date, canExplain ? reason.trim() || undefined : undefined)) {
+    const explained = canExplain ? reason.trim() || undefined : undefined;
+    if (await onSave(date, explained, canExplain && estimate ? estimate : undefined)) {
       setDraft(null);
       setEstimate(undefined);
       setReason('');
@@ -46,11 +47,11 @@ export function LiabilityDueDateEditor({ companyId, obligation, saving, disabled
       <Input aria-label={`Due date for ${authority} ${periodEnd}`} label="Due date" type="date"
         value={date} onChange={event => setDraft(event.target.value)} />
       <Button type="button" size="sm" variant="ghost" aria-label={saving ? 'Saving due date' : undefined}
-        disabled={!changed || estimate === undefined || disabled} onClick={() => void save()}>
+        disabled={!changed || disabled} onClick={() => void save()}>
         {saving ? <Loader2 className="h-4 w-4 animate-spin" /> : 'Save'}
       </Button>
     </div>
-    {canExplain && <Input label="Reason (optional)" value={reason} disabled={saving}
+    {canExplain && <Input label="Reason (optional)" value={reason} disabled={saving} maxLength={500}
       onChange={event => setReason(event.target.value)}
       helperText={`This date is later than the ${formatDate(estimate)} estimate. The reason is saved in the audit history.`} />}
   </div>;

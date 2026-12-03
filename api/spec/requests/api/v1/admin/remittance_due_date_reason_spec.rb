@@ -75,4 +75,37 @@ RSpec.describe "Remittance due-date reason", type: :request do
 
     expect { update_due_date("2026-12-28", reason: "No change to audit") }.not_to change(audit_scope, :count)
   end
+
+  it "records the estimate the user was shown next to the one computed at save" do
+    ModuleSwitch.turn_on!(company, RemittanceQueueQuery::SWITCH_KEY, actor:, expected_id: nil)
+    update_due_date("2026-12-27", reason: "Synthetic explanation", estimate_shown_on: "2026-12-24")
+    expect(audit_scope.last.metadata).to include("estimated_latest_on" => "2026-12-25", "estimate_shown_on" => "2026-12-24")
+
+    update_due_date("2026-12-28", estimate_shown_on: "not-a-date")
+    expect(audit_scope.last.metadata).not_to have_key("estimate_shown_on")
+  end
+
+  it "rejects an over-long reason with the queue on and ignores it with the queue off" do
+    long_reason = "x" * 501
+    update_due_date("2026-12-27", reason: long_reason)
+    expect(audit_scope.sole.metadata).not_to have_key("reason")
+
+    ModuleSwitch.turn_on!(company, RemittanceQueueQuery::SWITCH_KEY, actor:, expected_id: nil)
+    post "#{path}/due_date", headers:, as: :json, params: {
+      payroll_liability_obligation: { pay_period_id: period.id, authority:, due_date: "2026-12-28", reason: long_reason }
+    }
+    expect(response).to have_http_status(:unprocessable_entity)
+    expect(PayrollLiabilityObligationDueDate.sole.due_date).to eq(Date.new(2026, 12, 27))
+    expect(audit_scope.count).to eq(1)
+  end
+
+  it "still saves the due date when the estimate fails, and says the estimate was unavailable" do
+    activation = ModuleSwitch.turn_on!(company, RemittanceQueueQuery::SWITCH_KEY, actor:, expected_id: nil)
+    allow_any_instance_of(RemittanceEstimateProjection).to receive(:rows).and_raise(ActiveRecord::QueryCanceled, "synthetic timeout")
+
+    update_due_date("2026-12-27", reason: "Synthetic explanation")
+    expect(PayrollLiabilityObligationDueDate.sole.due_date).to eq(Date.new(2026, 12, 27))
+    expect(audit_scope.sole.metadata).to include("estimate_unavailable" => true, "module_switch_id" => activation.id)
+    expect(audit_scope.sole.metadata).not_to have_key("reason")
+  end
 end

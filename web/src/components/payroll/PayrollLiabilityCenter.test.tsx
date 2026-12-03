@@ -202,6 +202,7 @@ describe('PayrollLiabilityCenter', () => {
       authority: 'United States Treasury',
       due_date: '2026-09-20',
       reason: 'Synthetic review',
+      estimate_shown_on: '2026-09-18',
     });
   });
 });
