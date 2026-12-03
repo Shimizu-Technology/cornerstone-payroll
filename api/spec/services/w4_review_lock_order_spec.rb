@@ -14,6 +14,14 @@ RSpec.describe "W-4 submission and review lock order", :postgres_concurrency do
   let!(:link) { EmployeeAccountLink.create!(company: company, employee: employee, user: signer, status: "active") }
   let!(:ceremony) { W4CeremonyVersion.create!(company: company, version: "synthetic", text: "Synthetic ceremony") }
 
+  around do |example|
+    previous = ENV[W4GoLiveGates::DRT_REFERENCE_ENV]
+    ENV[W4GoLiveGates::DRT_REFERENCE_ENV] = "TEST-DRT-ANSWER"
+    example.run
+  ensure
+    ENV[W4GoLiveGates::DRT_REFERENCE_ENV] = previous
+  end
+
   before do
     stub_w4_fingerprint_key!
     enable_w4_review!(company, admin)

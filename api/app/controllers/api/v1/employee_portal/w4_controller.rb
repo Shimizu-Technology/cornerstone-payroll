@@ -153,6 +153,9 @@ module Api
         end
 
         def w4_error(error)
+          # Keep the unavailable refusal identical to the endpoint isolation contract.
+          return render(json: { code: error.code }, status: error.status) if error.code == "w4_signing_unavailable"
+
           render json: { code: error.code, error: error.message }, status: error.status
         end
 
