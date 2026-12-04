@@ -294,10 +294,16 @@ function ProfileForm({ data, companyId, reload }: { data: OperatingProfileRespon
   const [saved, setSaved] = useState('');
   const [error, setError] = useState<{ message: string; stale: boolean } | null>(null);
   const [saving, setSaving] = useState(false);
+  const rulesFormatKey = 'intake_rules_format';
+  const rulesFormat = (settings: Settings) => {
+    const format = settings[rulesFormatKey];
+    return format === 'inherit' || format === undefined ? settings.intake_adapter : format;
+  };
   const visibleCatalog = profile.catalog
     .filter(field => !field.deprecated && !field.id.startsWith('client_portal.review_first.'))
-    .map(field => profile.hours_sources && field.id === 'intake_adapter'
-      ? { ...field, section: 'intake', label: 'File format for intake rules' }
+    .filter(field => profile.hours_sources ? !['hours_source', 'intake_adapter'].includes(field.id) : field.id !== rulesFormatKey)
+    .map(field => field.id === rulesFormatKey && Array.isArray(field.allowed)
+      ? { ...field, allowed: field.allowed.filter((value): value is string => typeof value === 'string' && value !== 'inherit') }
       : field);
   const editable = (id: string) => visibleCatalog.some(field => field.id === id) && profile.editable_keys.includes(id) && !profile.locked_keys.includes(id);
   const preflight = profile.employee_lifecycle_preflight;
@@ -305,7 +311,7 @@ function ProfileForm({ data, companyId, reload }: { data: OperatingProfileRespon
   const adapterField = visibleCatalog.find((field) => field.id === 'intake_adapter');
   const adapters = Array.isArray(adapterField?.allowed) ? adapterField.allowed.map(String) : [];
   const hoursSourceSelection = draft.hours_source === 'intake_adapter' ? draft.intake_adapter : draft.hours_source;
-  const switchingToWorkbook = draft.intake_adapter === 'cornerstone_workbook' && baseline.intake_adapter !== draft.intake_adapter;
+  const switchingToWorkbook = rulesFormat(draft) === 'cornerstone_workbook' && rulesFormat(baseline) !== rulesFormat(draft);
   const workbookDefaults = switchingToWorkbook ? profile.workbook_overtime_defaults?.[effectiveOn || earliestDate] : undefined;
   const formValues = { ...draft, ...workbookOvertimeEdits };
   if (workbookDefaults) {
@@ -331,7 +337,7 @@ function ProfileForm({ data, companyId, reload }: { data: OperatingProfileRespon
   const sectionOrder = [...new Set([...Object.keys(sectionLabels), ...profile.catalog.map((field) => field.section)])];
   const sections = sectionOrder.map((section) => ({
     id: section,
-    fields: visibleCatalog.filter((field) => field.section === section && (profile.hours_sources ? field.id !== 'hours_source' : !(adapters.length && field.id === 'intake_adapter'))),
+    fields: visibleCatalog.filter((field) => field.section === section && (!(adapters.length && field.id === 'intake_adapter'))),
   })).filter((section) => section.fields.length > 0);
   const hasEdits = visibleCatalog.some((field) => editable(field.id));
   const modeBlocked = changes[LIFECYCLE_MODE_KEY] === 'client_managed' && preflight?.ready !== true;
@@ -341,7 +347,7 @@ function ProfileForm({ data, companyId, reload }: { data: OperatingProfileRespon
   const correctionDate = latest?.version > 1 && latest.effective_on > profile.as_of ? latest.effective_on : null;
 
   function updateDraft(next: Settings) {
-    if (next.intake_adapter !== draft.intake_adapter) {
+    if (rulesFormat(next) !== rulesFormat(draft)) {
       if (editable('intake.required_sources')) next['intake.required_sources'] = null;
       setWorkbookOvertimeEdits({});
     }
@@ -350,10 +356,6 @@ function ProfileForm({ data, companyId, reload }: { data: OperatingProfileRespon
 
   function changeSetting(field: CatalogEntry, value: SettingValue) {
     setSaved('');
-    if (field.id === 'intake_adapter' && profile.hours_sources) {
-      updateDraft({ ...draft, intake_adapter: value, hours_source: value ? 'intake_adapter' : 'manual' });
-      return;
-    }
     if (field.id === 'hours_source' && adapters.length) {
       const adapter = typeof value === 'string' && adapters.includes(value) ? value : null;
       updateDraft({ ...draft, hours_source: adapter ? 'intake_adapter' : value, intake_adapter: adapter });
@@ -471,7 +473,7 @@ function ProfileForm({ data, companyId, reload }: { data: OperatingProfileRespon
                             locked={profile.locked_keys.includes(field.id)}
                             onChange={(value) => changeSetting(field, value)}
                           />
-                        ) : <SettingControl field={field} value={formValues[field.id]} editable={editable(field.id)}
+                        ) : <SettingControl field={field} value={field.id === rulesFormatKey ? rulesFormat(draft) : formValues[field.id]} editable={editable(field.id)}
                           locked={profile.locked_keys.includes(field.id)} onChange={(value) => changeSetting(field, value)} />}
                         {field.id === LIFECYCLE_MODE_KEY && preflight && <LifecyclePreflightSummary checks={preflight} companyId={companyId} />}
                         {field.id === 'offering' && presetNote && <p role="status" className="mt-2 text-sm text-neutral-600">{presetNote}</p>}
@@ -479,7 +481,7 @@ function ProfileForm({ data, companyId, reload }: { data: OperatingProfileRespon
                     ))}
                   </CardContent>
                 </Card>
-                {id === 'core' && (profile.hours_sources?.primary.key === 'cornerstone_workbook' || draft.intake_adapter === 'cornerstone_workbook' || profile.workbook_setup?.portal_selected) &&
+                {id === 'core' && (profile.hours_sources?.primary.key === 'cornerstone_workbook' || rulesFormat(draft) === 'cornerstone_workbook' || profile.workbook_setup?.portal_selected) &&
                   <WorkbookSetup profile={profile} companyId={companyId} date={effectiveOn || profile.workbook_setup?.earliest_draft_date || undefined} />}
               </Fragment>
             ))}

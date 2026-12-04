@@ -564,6 +564,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_04_001000) do
     t.datetime "lifecycle_mode_activated_at"
     t.datetime "lifecycle_mode_activation_failed_at"
     t.jsonb "lifecycle_mode_activation_blockers", default: {}, null: false
+    t.string "intake_rules_format", default: "inherit"
     t.index [ "changed_by_id" ], name: "index_client_operating_profiles_on_changed_by_id"
     t.index [ "company_id", "effective_on" ], name: "idx_client_operating_profiles_company_effective_on", unique: true
     t.index [ "company_id", "version" ], name: "idx_client_operating_profiles_company_version", unique: true

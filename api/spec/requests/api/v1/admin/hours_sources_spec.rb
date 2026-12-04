@@ -29,6 +29,9 @@ RSpec.describe "Hours source cutover", type: :request do
 
     expect(response).to have_http_status(:ok), response.body
     expect(response.parsed_body.dig("hours_sources", "primary", "key")).to eq("manual")
+    event = AuditLog.find_by!(action: "company.primary_hours_source", record_id: company.id)
+    expect(event.user_id).to eq(actor.id)
+    expect(event.metadata).to include("before" => "mosa_revel", "after" => "manual", "reason" => "Synthetic payroll routing")
     expect(create(:pay_period, company: company).resolved_primary_hours_source).to eq("manual")
     expect(period.reload.resolved_primary_hours_source).to eq("mosa_revel")
     expect(records.map { |record| record.reload.attributes }).to eq(before)
@@ -38,6 +41,7 @@ RSpec.describe "Hours source cutover", type: :request do
   %w[manager accountant client].each do |role|
     it "refuses a primary change from a #{role}" do
       actor.update!(role: role)
+      company.update_column(:primary_hours_source, nil)
       patch "/api/v1/admin/companies/#{company.id}/operating_profile", params: {
         primary_hours_source: "manual", expected_primary_hours_source: "mosa_revel", reason: "Synthetic permission test"
       }, as: :json
@@ -111,7 +115,7 @@ RSpec.describe "Hours source cutover", type: :request do
     item = create(:payroll_item, pay_period: period, company: company, employee: employee,
       hours_worked: 22, overtime_hours: 4, import_source: "mosa_revel")
     path = "/api/v1/admin/pay_periods/#{period.id}/payroll_items/#{item.id}"
-    payload = { payroll_item: { hours_worked: 7 } }
+    payload = { payroll_item: { hours_worked: 7, overtime_hours: 0 } }
 
     patch path, params: payload, as: :json
     expect(response).to have_http_status(:conflict), response.body
@@ -128,5 +132,46 @@ RSpec.describe "Hours source cutover", type: :request do
     expect(item.reload).to have_attributes(hours_worked: 7, overtime_hours: 0, hours_source_key: "manual")
     expect(response.parsed_body.dig("payroll_item", "hours_source_label")).to eq("Manual entry")
     expect(AuditLog.where(action: "payroll_hours.choose_source", record_id: item.id).sole.metadata).to include("choice" => "replace")
+  end
+
+  it "keeps omitted regular hours when staff explicitly replace only overtime" do
+    item = create(:payroll_item, pay_period: period, company: company, employee: employee,
+      hours_worked: 22, overtime_hours: 4, import_source: "mosa_revel")
+    path = "/api/v1/admin/pay_periods/#{period.id}/payroll_items/#{item.id}"
+    payload = { payroll_item: { overtime_hours: 3 } }
+    patch path, params: payload, as: :json
+    expect(response).to have_http_status(:conflict), response.body
+    token = response.parsed_body.dig("hours_source_conflict", "token")
+    patch path, params: payload.merge(hours_source_choices: { employee.id.to_s => { token: token, choice: "replace" } }), as: :json
+    expect(response).to have_http_status(:ok), response.body
+    expect(item.reload).to have_attributes(hours_worked: 22, overtime_hours: 3, hours_source_key: "manual")
+  end
+
+  it "requires an explanation before changing the next run's primary" do
+    path = "/api/v1/admin/companies/#{company.id}/operating_profile"
+    patch path, params: { primary_hours_source: "manual", expected_primary_hours_source: "mosa_revel", reason: "  " }, as: :json
+    expect(response).to have_http_status(:unprocessable_content), response.body
+    expect(company.reload.primary_hours_source).to eq("mosa_revel")
+    expect(AuditLog.where(action: "company.primary_hours_source", record_id: company.id)).to be_empty
+  end
+
+  it "sets and clears file rules independently of the saved primary and the salaried-only profile" do
+    company.update!(primary_hours_source: "connected_app")
+    today = PayrollBusinessClock.today
+    profile = company.client_operating_profiles.create!(version: 1, effective_on: today - 1.day,
+      offering: "payroll_service", hours_source: "salaried_only", reason: "Synthetic salary profile")
+    path = "/api/v1/admin/companies/#{company.id}/operating_profile"
+    previous = profile
+    [ "mosa_revel", nil ].each_with_index do |format, index|
+      date = today + (index * 14).days
+      create(:pay_period, company: company, start_date: date, end_date: date + 13.days, pay_date: date + 18.days)
+      patch path, params: { changes: { "intake_rules_format" => format }, effective_on: date.iso8601,
+        lock_version: previous.lock_version, reason: "Synthetic file review rules" }, as: :json
+      expect(response).to have_http_status(:ok), response.body
+      saved = ClientOperatingProfile.for_date(company.id, date)
+      expect(saved).to have_attributes(hours_source: "salaried_only", intake_rules_format: format)
+      expect(company.reload.primary_hours_source).to eq("connected_app")
+      previous = saved
+    end
   end
 end

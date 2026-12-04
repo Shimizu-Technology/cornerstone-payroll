@@ -14,7 +14,22 @@ module PayrollIntake
     # as a POS import, or a manual entry). Apply refuses to replace it until
     # staff confirm, and import review uses the same rule to ask first.
     def self.replaces_other_source?(payroll_item, source_type)
-      payroll_item.present? && payroll_item.persisted? && !payroll_item.imported_by?(source_type)
+      return false unless payroll_item&.persisted?
+      return false if payroll_item.imported_by?(source_type)
+
+      !legacy_workbook_adjustment?(payroll_item, source_type)
+    end
+
+    def self.legacy_workbook_adjustment?(item, source_type)
+      return false unless source_type == "cornerstone_workbook" && item.imported_by?("mosa_revel")
+
+      # Client-only workbook rows went through the MoSa changes writer on main.
+      # The original submission document identifies the adjustment's adapter.
+      submission_id = item.custom_columns_data.to_h.dig("client_change_evidence", "submission_id") ||
+        item.custom_columns_data.to_h.dig("period_pay_evidence", "submission_id")
+      submission_id.present? && PayrollSubmissionDocument.exists?(
+        company_id: item.company_id, payroll_submission_id: submission_id, role: "payroll_workbook"
+      )
     end
 
     # `overwrite_employee_ids` names the people staff confirmed in review.
@@ -148,7 +163,8 @@ module PayrollIntake
                 next
               end
 
-              unless @hours_write.accept?(payroll_item, source: session.source_type)
+              unless @hours_write.accept?(payroll_item, source: session.source_type,
+                  reviewed_replace: reviewed_replace?(payroll_item))
                 disposition_plan.apply!(decision, status: "skipped")
                 results[:skipped] << { row_id: row.id, employee_id: employee.id, name: employee.full_name,
                   reason: HoursSources::Write::KEPT_SAVED_HOURS }
@@ -641,6 +657,11 @@ module PayrollIntake
       "Payroll item already exists from another source or manual entry. Use force overwrite only after review."
     end
 
+    def reviewed_replace?(payroll_item)
+      overwrite_employee_ids.present? && overwrite_confirmed?(payroll_item) &&
+        self.class.replaces_other_source?(payroll_item, session.source_type)
+    end
+
     def overwrite_confirmed?(payroll_item)
       force_overwrite && (overwrite_employee_ids.nil? || overwrite_employee_ids.include?(payroll_item.employee_id))
     end
@@ -874,7 +895,8 @@ module PayrollIntake
           next
         end
 
-        unless @hours_write.accept?(payroll_item, source: session.source_type)
+        unless @hours_write.accept?(payroll_item, source: session.source_type,
+            reviewed_replace: reviewed_replace?(payroll_item))
           disposition_plan.apply!(decision, status: "skipped")
           results[:skipped] << { row_id: row.id, employee_id: employee.id, name: employee.full_name,
             reason: HoursSources::Write::KEPT_SAVED_HOURS }

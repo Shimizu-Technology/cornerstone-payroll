@@ -23,6 +23,8 @@ const catalog: CatalogEntry[] = [
   { ...baseEntry, requires: [], id: 'hours_source', label: 'Hours source', default: 'manual', allowed: ['manual', 'connected_app', 'intake_adapter', 'salaried_only'] },
   { ...baseEntry, requires: ['hours_source=intake_adapter'], id: 'intake_adapter', label: 'Intake adapter',
     type: 'nullable_enum', default: null, allowed: ['mosa_revel', 'spike_email', 'cornerstone_workbook'] },
+  { ...baseEntry, requires: [], id: 'intake_rules_format', label: 'File format for intake rules', section: 'intake', storage: 'column',
+    type: 'nullable_enum', default: 'inherit', allowed: ['inherit', 'mosa_revel', 'spike_email', 'cornerstone_workbook'] },
   { ...baseEntry, requires: ['hours_source=intake_adapter'], id: 'intake.required_sources', label: 'Required intake sources',
     section: 'intake', storage: 'option', type: 'nullable_string_array', default: null, allowed: null },
   { ...baseEntry, requires: [], id: 'overtime.mode', label: 'Overtime calculation mode', section: 'intake', storage: 'option',
@@ -141,6 +143,31 @@ describe('Client operating profile editor', () => {
     });
     expect(operatingProfileApi.update).not.toHaveBeenCalled();
     expect(await screen.findByText('Primary hours source saved for new pay runs.')).toBeTruthy();
+  });
+
+  it('clears a file rules format without submitting a primary or legacy hours source change', async () => {
+    const effective = { ...version, hours_source: 'salaried_only', intake_rules_format: 'mosa_revel' };
+    const profile = { ...fixture, effective, history: [effective], hours_sources: {
+      primary: { key: 'connected_app', label: 'Connected time tracking (AIRE)' },
+      secondary: [{ key: 'mosa_revel', label: 'Revel hours + change workbook' }],
+      portal_format: { key: 'mosa_revel', label: 'Revel hours + change workbook' },
+      available_primary_keys: ['connected_app', 'mosa_revel'],
+    } };
+    vi.mocked(operatingProfileApi.get).mockResolvedValue(profile);
+    vi.mocked(operatingProfileApi.update).mockResolvedValue({ ...profile, saved: effective });
+    open();
+
+    const user = userEvent.setup();
+    const format = await screen.findByRole('combobox', { name: 'File format for intake rules' });
+    expect(format).toHaveProperty('value', 'mosa_revel');
+    await user.selectOptions(format, '');
+    await user.selectOptions(screen.getByLabelText('Effective date'), '2026-11-16');
+    await user.type(screen.getByLabelText('Reason for change'), 'Use default intake rules');
+    await user.click(screen.getByRole('button', { name: 'Save operating profile' }));
+    expect(operatingProfileApi.update).toHaveBeenCalledWith(34, expect.objectContaining({
+      changes: { 'intake_rules_format': null },
+    }));
+    expect(operatingProfileApi.updatePrimaryHoursSource).not.toHaveBeenCalled();
   });
 
   it('allows staff to select Salaried only', async () => {

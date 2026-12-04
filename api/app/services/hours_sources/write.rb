@@ -21,8 +21,12 @@ module HoursSources
         item.wage_rate_hours.any? { |entry| !entry["regular_hours"].to_d.zero? || !entry["overtime_hours"].to_d.zero? }
 
       source = item.import_source
+      if source == "mosa_revel" && item.imported_hours_snapshot&.values_at("regular_hours", "overtime_hours")&.all? { |hours| hours.to_d.zero? }
+        return "manual"
+      end
       return source.split(":").first(3).join(":") if source.to_s.start_with?("time_tracking:")
       return source if source == "timecard_ocr" || PayrollIntake::Registry.registered?(source)
+      return "schedule_allocation" if item.timekeeping_source == "schedule"
 
       "manual"
     end
@@ -66,27 +70,37 @@ module HoursSources
 
     # Draft hours must have a single owner. A rejected choice raises outside
     # the transaction so an earlier employee write can never survive a retry.
-    def accept?(item, source:, can_keep: true, can_replace: true)
+    def accept?(item, source:, can_keep: true, reviewed_replace: false, remember_keep: false)
       saved = item.persisted? ? self.class.source_for(item) : nil
       if saved.nil? || saved == source
         item.hours_source_key = source
         return true
       end
 
-      replacement_hold = if !can_replace
-        "The incoming row contains extra hours only. Provide a complete set of hours to replace the saved hours."
-      elsif item.time_tracking_entry_allocations.exists? || item.time_tracking_manual_allocations.exists? ||
+      if remember_keep && item.custom_columns_data.to_h["kept_hours_instead_of_schedule"] == saved
+        return false
+      end
+
+      replacement_hold = if item.time_tracking_entry_allocations.exists? || item.time_tracking_manual_allocations.exists? ||
           item.pay_period.correction_run? || item.timekeeping_source == "correction_reference"
         "The saved hours have retained source evidence. Use payroll corrections to change those hours."
       end
       can_replace = replacement_hold.nil?
+      # An earlier calculation can project hours from a schedule. Incoming
+      # actual hours take precedence over that estimate without a choice.
+      if saved == "schedule_allocation" && can_replace
+        item.hours_source_key = source
+        return true
+      end
 
       token_data = [ item.company_id, item.pay_period_id, item.id, item.employee_id, item.updated_at.iso8601(6),
         saved, source, @actor&.id, @operation ]
       decision = @choices[item.employee_id.to_s]
       choice = decision&.fetch("choice", nil)
       allowed = (choice == "keep" && can_keep) || (choice == "replace" && can_replace)
-      unless allowed && @actor && verifier.verified(decision["token"]) == token_data
+      if reviewed_replace && can_replace
+        choice = "replace"
+      elsif !(allowed && @actor && verifier.verified(decision["token"]) == token_data)
         raise Conflict.new(
           employee_id: item.employee_id,
           employee_name: item.employee.full_name,
@@ -95,7 +109,7 @@ module HoursSources
           saved_regular_hours: item.hours_worked,
           saved_overtime_hours: item.overtime_hours,
           can_keep: can_keep,
-          keep_skips_row: source != "manual",
+          keep_skips_row: !source.in?(%w[manual schedule_allocation]),
           can_replace: can_replace,
           replacement_hold: replacement_hold,
           token: verifier.generate(token_data, expires_in: 30.minutes)
@@ -109,12 +123,22 @@ module HoursSources
         metadata: { pay_period_id: item.pay_period_id, employee_id: item.employee_id,
           saved_source: saved, incoming_source: source, choice: choice,
           saved_regular_hours: item.hours_worked.to_d.to_s("F"), saved_overtime_hours: item.overtime_hours.to_d.to_s("F") }
-      )
-      return false if choice == "keep"
+      ) if @actor
+      if choice == "keep"
+        if remember_keep
+          item.custom_columns_data = item.custom_columns_data.to_h.merge("kept_hours_instead_of_schedule" => saved)
+        end
+        return false
+      end
 
-      WORKED_FIELDS.each { |field| item.public_send("#{field}=", 0) }
-      item.clear_wage_rate_hours!
-      item.custom_columns_data = item.custom_columns_data.to_h.except("client_change_evidence", "imported_hours", "mosa_imported_hours")
+      item.custom_columns_data = item.custom_columns_data.to_h.except("kept_hours_instead_of_schedule")
+      unless source == "manual"
+        WORKED_FIELDS.each { |field| item.public_send("#{field}=", 0) }
+        item.clear_wage_rate_hours!
+        item.custom_columns_data = item.custom_columns_data.except(
+          "client_change_evidence", "imported_hours", "mosa_imported_hours"
+        )
+      end
       item.hours_source_key = source
       true
     end

@@ -127,7 +127,7 @@ module ClientOperatingProfiles
 
       lifecycle_attrs = resolve_lifecycle_activation_attributes!(previous: previous, before: before, after: after)
       inherit_workbook_defaults = previous.inherits_legacy_workbook_defaults? &&
-        after["intake_adapter"] == "cornerstone_workbook" && (@changes.keys & OperatingProfileCatalog::WORKBOOK_DEFAULT_KEYS).empty?
+        intake_rules_format(after) == "cornerstone_workbook" && (@changes.keys & OperatingProfileCatalog::WORKBOOK_DEFAULT_KEYS).empty?
       attributes = OperatingProfileCatalog.attributes_from(after, inherit_workbook_defaults: inherit_workbook_defaults)
         .merge(lifecycle_attrs)
         .merge(changed_by: @actor, reason: @reason.strip)
@@ -149,12 +149,17 @@ module ClientOperatingProfiles
       profile
     end
 
+    def intake_rules_format(values)
+      format = values.fetch(OperatingProfileCatalog::INTAKE_RULES_FORMAT)
+      format == "inherit" ? values.fetch("intake_adapter") : format
+    end
+
     def apply_workbook_overtime_defaults(previous, after)
-      adapter = after.fetch("intake_adapter")
+      adapter = intake_rules_format(after)
       return unless adapter == "cornerstone_workbook"
 
       # A mode saved for the previous hours source isn't a workbook choice.
-      workbook_options = previous.intake_adapter == adapter ? previous.options : {}
+      workbook_options = previous.effective_intake_rules_format == adapter ? previous.options : {}
       return if workbook_options.dig("overtime", "mode").present?
 
       defaults = if previous.inherits_legacy_workbook_defaults?

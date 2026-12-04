@@ -414,16 +414,17 @@ RSpec.describe "Payroll intake golden files", type: :request do
   it "makes a portal Revel revision wait for a source choice before changing payroll or submission status" do
     set_up_payroll_tax
     client = create(:user, company: company, role: "client")
+    # An earlier tips/loans workbook saved the MoSa import marker without
+    # replacing the worked hours from the timecard.
     item = create(:payroll_item, company: company, pay_period: run, employee: worker,
-      hours_worked: 24, overtime_hours: 4, gross_pay: 465, import_source: "timecard_ocr")
+      hours_worked: 24, overtime_hours: 4, gross_pay: 465, import_source: "mosa_revel", hours_source_key: "timecard_ocr")
     catalog = PayrollSubmissions::Catalog.new(company: company, today: run.end_date + 1)
     entry = catalog.resolve("#{run.start_date}_#{run.end_date}")
     submission = PayrollSubmissions::CreateRevision.new(company: company, actor: client, catalog: catalog,
       entry: entry, params: { revel_payroll: pdf_upload(revel_row_for(worker, regular: 16, overtime: 2)),
         changes_workbook: workbook_upload("normal"), workbook_choice: "attach", no_changes: true }).call.submission
     data = preview(submission_id: submission.id)
-    options = { portal_source_id: data.dig("portal_source", "selection_id"),
-      force_overwrite: true, overwrite_employee_ids: [ worker.id ], confirm_hours_overwrite: true }
+    options = { portal_source_id: data.dig("portal_source", "selection_id"), confirm_hours_overwrite: true }
     before = item.attributes
 
     apply_import(data, **options)

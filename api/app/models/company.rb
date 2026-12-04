@@ -138,6 +138,7 @@ class Company < ApplicationRecord
   # Printer profiles are organization-scoped so every operator in the same
   # accounting firm can share the same physical printer calibration.
 
+  before_create :set_initial_primary_hours_source
   before_validation :normalize_blanks
   before_validation :default_test_workspace_purpose
 
@@ -450,6 +451,10 @@ class Company < ApplicationRecord
   end
 
   private
+
+  def set_initial_primary_hours_source
+    self.primary_hours_source ||= HoursSources::Configuration.new(self).primary
+  end
 
   def normalize_blanks
     self.ein = nil if ein.blank?

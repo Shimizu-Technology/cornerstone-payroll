@@ -65,6 +65,56 @@ RSpec.describe PayrollTimeAllocationService do
     expect(employee.daily_time_records.current.count).to eq(20) # full intersecting workweeks, excluding the pre-hire boundary day
   end
 
+  it "uses schedule provenance and calculates again without a source prompt" do
+    create(:employee_work_profile, employee: employee)
+    2.times do
+      described_class.call!(payroll_item: payroll_item, hours_write: HoursSources::Write.new(actor: actor))
+    end
+
+    expect(payroll_item.reload).to have_attributes(hours_worked: 80, hours_source_key: "schedule_allocation")
+    expect(HoursSources::Write.label_for(payroll_item.hours_source_key)).to eq("Schedule allocation")
+    expect(AuditLog.where(action: "payroll_hours.choose_source", record_id: payroll_item.id)).to be_empty
+  end
+
+  it "takes actual imported hours over an earlier schedule allocation without asking staff to choose" do
+    create(:employee_work_profile, employee: employee)
+    described_class.call!(payroll_item: payroll_item)
+    writer = HoursSources::Write.new(actor: actor)
+
+    expect(writer.accept?(payroll_item.reload, source: "time_tracking:aire_services:1")).to be(true)
+    expect(payroll_item.hours_source_key).to eq("time_tracking:aire_services:1")
+    expect(AuditLog.where(action: "payroll_hours.choose_source", record_id: payroll_item.id)).to be_empty
+  end
+
+  it "keeps source provenance without prompting when scheduled worked hours match saved AIRE" do
+    create(:employee_work_profile, employee: employee)
+    payroll_item.update!(hours_worked: 80, import_source: "time_tracking:aire_services:1:example")
+
+    described_class.call!(payroll_item: payroll_item, hours_write: HoursSources::Write.new(actor: actor))
+
+    expect(payroll_item.reload).to have_attributes(hours_worked: 80, hours_source_key: "time_tracking:aire_services:1")
+    expect(AuditLog.where(action: "payroll_hours.choose_source", record_id: payroll_item.id)).to be_empty
+  end
+
+  it "remembers an audited Keep on a run with different scheduled hours" do
+    create(:employee_work_profile, employee: employee)
+    payroll_item.update!(hours_worked: 19, import_source: "time_tracking:aire_services:1:example")
+    writer = HoursSources::Write.new(actor: actor)
+    token = nil
+    expect { described_class.call!(payroll_item: payroll_item, hours_write: writer) }
+      .to raise_error(HoursSources::Write::Conflict) do |error|
+        expect(error.details).to include(incoming_source: "Schedule allocation")
+        token = error.details.fetch(:token)
+      end
+    choices = { employee.id.to_s => { "token" => token, "choice" => "keep" } }
+    described_class.call!(payroll_item: payroll_item, hours_write: HoursSources::Write.new(actor: actor, choices: choices))
+    payroll_item.save!
+    described_class.call!(payroll_item: payroll_item.reload, hours_write: HoursSources::Write.new(actor: actor))
+
+    expect(payroll_item.reload.hours_worked).to eq(19)
+    expect(AuditLog.where(action: "payroll_hours.choose_source", record_id: payroll_item.id).sole.metadata).to include("choice" => "keep")
+  end
+
   it "blocks salary time calculation until the legal workweek is confirmed" do
     create(:employee_work_profile, employee: employee)
     workweek.update_columns(

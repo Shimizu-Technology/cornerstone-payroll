@@ -37,12 +37,17 @@ class PayrollTimeAllocationService
       records = current_records_for_period
       return preserve_existing_hours!(profile) if records.empty?
 
-      if @hours_write && !@hours_write.accept?(@payroll_item, source: "manual")
-        return @payroll_item
-      end
-
       allocations = build_allocations(records, profile)
       unresolved_overtime = allocations.sum { |row| row[:overtime_hours] }
+      regular = allocations.sum { |row| row[:regular_hours] }
+      overtime = profile.nonexempt? ? unresolved_overtime : 0
+      saved_source = HoursSources::Write.source_for(@payroll_item)
+      changed = HoursSources::Write.manual_change?(@payroll_item, regular: regular, overtime: overtime)
+      if changed && @hours_write && !@hours_write.accept?(@payroll_item, source: "schedule_allocation", remember_keep: true)
+        return @payroll_item
+      end
+      @payroll_item.hours_source_key ||= saved_source || "schedule_allocation"
+
       if profile.overtime_status == "needs_review" && unresolved_overtime.positive?
         profile.errors.add(:overtime_status, "must be confirmed before paying salary hours above 40 in a legal workweek")
         raise ActiveRecord::RecordInvalid.new(profile)
@@ -55,8 +60,8 @@ class PayrollTimeAllocationService
       end
 
       @payroll_item.scheduled_hours = allocations.sum { |row| row[:scheduled_hours] }
-      @payroll_item.hours_worked = allocations.sum { |row| row[:regular_hours] }
-      @payroll_item.overtime_hours = profile.nonexempt? ? allocations.sum { |row| row[:overtime_hours] } : 0
+      @payroll_item.hours_worked = regular
+      @payroll_item.overtime_hours = overtime
       @payroll_item.pto_hours = allocations.sum { |row| row[:pto_hours] }
       @payroll_item.holiday_hours = allocations.sum { |row| row[:holiday_hours] }
       @payroll_item.timekeeping_source = source_for(records)

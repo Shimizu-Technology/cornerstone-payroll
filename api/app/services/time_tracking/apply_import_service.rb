@@ -6,7 +6,9 @@ module TimeTracking
       @import = import
       @mappings = Array(mappings)
       @applied_by = applied_by
-      @hours_write = hours_write || HoursSources::Write.new(actor: applied_by)
+      # Interactive finalized imports supply a writer. The late-hours service
+      # applies a verified batch to its own supplemental run without a prompt.
+      @hours_write = hours_write || (HoursSources::Write.new(actor: applied_by) unless import.finalized_batch?)
       @pay_period = import.pay_period
       @company = @pay_period.company
       @source = import.time_tracking_source
@@ -161,13 +163,6 @@ module TimeTracking
             next
           end
 
-          unless @hours_write.accept?(item, source: source_key, can_keep: !finalized_batch?)
-            results[:skipped] << { employee_id: employee.id, name: employee.full_name, reason: HoursSources::Write::KEPT_SAVED_HOURS }
-            next
-          end
-
-          persist_mapping!(row, employee)
-
           if item.new_record?
             item.company_id = @company.id
             item.employment_type = employee.payroll_compensation_on(@pay_period.end_date).employment_type
@@ -184,12 +179,23 @@ module TimeTracking
             override,
             preserved_holiday_hours: preserved_holiday_hours,
             preserved_pto_hours: preserved_pto_hours
-          )
+          ) do
+            if @hours_write
+              @hours_write.accept?(item, source: source_key, can_keep: !finalized_batch?)
+            else
+              item.hours_source_key = source_key
+            end
+          end
+          if hours_error == :kept_saved_hours
+            results[:skipped] << { employee_id: employee.id, name: employee.full_name, reason: HoursSources::Write::KEPT_SAVED_HOURS }
+            next
+          end
           if hours_error.present?
             results[:errors] << { source_user_id: source_user_id, employee_id: employee.id, error: hours_error }
             next
           end
 
+          persist_mapping!(row, employee)
           item.import_source = current_import_source
           item.import_origin = "time_tracking"
           item.save!
@@ -389,6 +395,8 @@ module TimeTracking
       end
 
       unless uses_multi_rate
+        return :kept_saved_hours unless yield
+
         item.clear_wage_rate_hours!
         item.hours_worked = row["regular_hours"].to_f
         item.overtime_hours = row["overtime_hours"].to_f
@@ -417,6 +425,7 @@ module TimeTracking
         )
       end
       return entries_or_error if entries_or_error.is_a?(String)
+      return :kept_saved_hours unless yield
 
       item.wage_rate_hours = entries_or_error
       item.hours_worked = entries_or_error.sum { |entry| entry[:regular_hours].to_f }

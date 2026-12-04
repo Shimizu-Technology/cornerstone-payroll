@@ -8,6 +8,7 @@ module HoursSources
       "custom_time_tracking" => "Connected time tracking",
       "cornerstone_tax_time_tracking" => "Cornerstone Tax time tracking",
       "manual" => "Manual entry",
+      "schedule_allocation" => "Schedule allocation",
       "salaried_only" => "Salaried only",
       "timecard_ocr" => "Timecard import"
     }.freeze
@@ -32,16 +33,15 @@ module HoursSources
     end
 
     def primary
-      configured = @company.primary_hours_source
-      available_primary_keys.include?(configured) ? configured : legacy_primary
+      @company.primary_hours_source || legacy_default
     end
 
     def legacy_primary
-      saved = saved_primary
-      return saved if saved
-      return "connected_app" if active_connections.include?("connected_app")
+      saved_primary || legacy_default
+    end
 
-      @company.portal_submittable_intake_descriptor&.key || "manual"
+    def legacy_default
+      ClientOperatingProfiles::LegacyProfileBuilder.hours_source_for(@company)
     end
 
     def available_primary_keys

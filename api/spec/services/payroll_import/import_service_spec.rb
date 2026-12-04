@@ -717,17 +717,14 @@ RSpec.describe PayrollImport::ImportService do
 
       actor = create(:user, company: company)
       review = described_class.new(pay_period, actor: actor)
-      token = nil
-      expect { review.apply!(matched: rows, force_overwrite: true, overwrite_employee_ids: [ confirmed.id ]) }
-        .to raise_error(HoursSources::Write::Conflict) { |error| token = error.details.fetch(:token) }
-      choices = { confirmed.id.to_s => { "token" => token, "choice" => "replace" } }
-      confirmed_review = described_class.new(pay_period, actor: actor, hours_write: HoursSources::Write.new(actor: actor, choices: choices))
-
-      result = confirmed_review.apply!(matched: rows, force_overwrite: true, overwrite_employee_ids: [ confirmed.id ])
+      result = review.apply!(matched: rows, force_overwrite: true, overwrite_employee_ids: [ confirmed.id ])
 
       expect(result[:errors].map { |error| error[:employee_id] }).to eq([ other.id ])
       expect(pay_period.payroll_items.find_by!(employee: confirmed).hours_worked).to eq(30)
       expect(pay_period.payroll_items.find_by!(employee: other).hours_worked).to eq(12)
+      event = AuditLog.find_by!(action: "payroll_hours.choose_source")
+      expect(event.user_id).to eq(actor.id)
+      expect(event.metadata).to include("saved_source" => "manual", "incoming_source" => "mosa_revel", "choice" => "replace")
     end
 
     it "clears stale paid-out tip offsets when a re-import no longer marks tips as paid out" do

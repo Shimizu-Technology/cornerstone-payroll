@@ -194,7 +194,7 @@ module PayrollIntake
       return nil unless @source_type == "cornerstone_workbook" && features&.persisted?
 
       saved = features.profile.options.to_h.dig("tips", "default").presence
-      return saved if features.intake_adapter.present?
+      return saved if features.profile.effective_intake_rules_format.present?
 
       saved if saved == "already_paid_out"
     end
@@ -209,7 +209,7 @@ module PayrollIntake
     def use_operating_profile?(features)
       return false unless features&.persisted?
 
-      features.intake_adapter == @source_type
+      features.profile.effective_intake_rules_format == @source_type
     end
   end
 end

@@ -59,6 +59,7 @@ class OperatingProfileCatalog
   OFFERINGS = %w[payroll_service payroll_portals workforce_suite].freeze
   HOURS_SOURCES = %w[connected_app intake_adapter manual salaried_only].freeze
   REGISTERED_INTAKE_ADAPTERS = Company::PAYROLL_INTAKE_SOURCE_TYPES
+  INTAKE_RULES_FORMAT = "intake_rules_format"
   TIPS_DEFAULTS = %w[paid_in_check already_paid_out].freeze
   OVERTIME_MODES = %w[source_reports weekly_split total_as_regular_warn_over_80 daily_records].freeze
   WORKWEEK_ALIGNMENTS = %w[aligned warn_if_offset].freeze
@@ -168,6 +169,20 @@ class OperatingProfileCatalog
       what: "Master switch for employee self-service sign-in and employee API access for this company (Milestone 4).",
       example: "false for all clients during Milestone 3; true for MoSa's when the Milestone 4 pilot starts.",
       effect: "When false, all /api/v1/employee/* endpoints reject access for this company's workers. Never enabled on test workspaces.",
+      requires: [].freeze
+    ),
+    Entry.new(
+      id: INTAKE_RULES_FORMAT,
+      label: "File format for intake rules",
+      section: "intake",
+      storage: :column,
+      type: "nullable_enum",
+      default: "inherit",
+      allowed: [ "inherit", *REGISTERED_INTAKE_ADAPTERS ].freeze,
+      capability: :manage_organization,
+      what: "The file format governed by these review rules.",
+      example: "Select the hours workbook to configure the rules staff use to review it.",
+      effect: "Applies these effective-dated intake rules to the selected file format.",
       requires: [].freeze
     ),
     Entry.new(
@@ -681,6 +696,7 @@ class OperatingProfileCatalog
         entry.requires.filter_map do |requirement|
           prerequisite, expected = requirement.split("=", 2)
           next if values[prerequisite] == (expected || true)
+          next if entry.id == "intake.required_sources" && values[INTAKE_RULES_FORMAT].in?(REGISTERED_INTAKE_ADAPTERS)
 
           label = find(prerequisite)&.label || prerequisite
           "#{entry.label} requires #{[ label, expected ].compact.join(' = ')}."

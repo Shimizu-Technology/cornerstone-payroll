@@ -94,7 +94,7 @@ module Api
             unless current.primary == key
               @target_company.update!(
                 primary_hours_source: key,
-                legacy_run_hours_source: @target_company.legacy_run_hours_source || current.legacy_primary
+                legacy_run_hours_source: @target_company.legacy_run_hours_source || current.primary
               )
               AuditLog.record!(
                 user: actor, company_id: @target_company.id, organization_id: @target_company.organization_id,

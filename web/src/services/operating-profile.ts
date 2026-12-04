@@ -30,6 +30,7 @@ export interface OperatingProfileVersion {
   offering: string;
   hours_source: string;
   intake_adapter: string | null;
+  intake_rules_format?: string | null;
   client_portal_enabled: boolean;
   employee_portal_enabled: boolean;
   persisted: boolean;
