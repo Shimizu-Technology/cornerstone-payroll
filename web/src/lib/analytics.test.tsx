@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { MemoryRouter } from 'react-router';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { PostHog, type CaptureResult } from 'posthog-js';
@@ -15,6 +15,7 @@ import {
   createBeforeSend,
   hasPrivacyOptOutSignal,
   initAnalytics,
+  isAssistedW4Path,
   isAnonymousDistinctId,
   legacyPostHogPersistenceKey,
   registerAnalyticsContext,
@@ -1243,52 +1244,125 @@ describe('analytics initialization gating and config', () => {
     }
   }, COLD_APP_IMPORT_TIMEOUT_MS);
 
-  it('opts out and wipes all PostHog localStorage, sessionStorage, and cookie persistence when handing off from an initialized app session', async () => {
-    const key = 'phc_handoff_wipe_test_key';
+  it.each([
+    '/assisted-w4',
+    '/ASSISTED-W4/',
+    '//assisted-w4/',
+    '/assisted%2Dw4',
+    '/%61ssisted-w4/?step=1#handoff=test',
+  ])('isolates assisted route spelling %s', (pathname) => {
+    expect(isAssistedW4Path(pathname)).toBe(true);
+    expect(shouldEnableAnalytics({ env: enabledEnv, pathname })).toBe(false);
+  });
+
+  it.each([
+    '/assisted-w4-help',
+    '/app/assisted-w4s',
+    '/assisted-w4%2F',
+    '/assisted%2Dw4%ZZ',
+  ])('keeps analytics enabled for other route %s', (pathname) => {
+    expect(isAssistedW4Path(pathname)).toBe(false);
+    expect(shouldEnableAnalytics({ env: enabledEnv, pathname })).toBe(true);
+  });
+
+  it.each(['0', '1'])('keeps saved PostHog consent %s through teardown and a fresh client', async (savedConsent) => {
+    vi.resetModules();
+    const key = 'phc_handoff_consent_test_key';
+    const consentKey = `__ph_opt_in_out_${key}`;
     const legacyKey = `ph_${key}_posthog`;
-    window.localStorage.setItem(`ph_${ANALYTICS_PERSISTENCE_NAME}`, JSON.stringify({ distinct_id: '0195f76e-1234-7abc-8def-0123456789ab' }));
-    window.localStorage.setItem(legacyKey, JSON.stringify({ distinct_id: 'legacy_staff' }));
-    window.localStorage.setItem('unrelated_app_setting', 'keep_me');
-    window.sessionStorage.setItem(`ph_${key}_window_id`, 'win-123');
-    window.sessionStorage.setItem('unrelated_session_key', 'keep_session');
-    document.cookie = `ph_${ANALYTICS_PERSISTENCE_NAME}=abc; path=/`;
-    document.cookie = `${legacyKey}=def; path=/`;
+    const instance = new PostHog();
+    vi.doMock('posthog-js', () => ({ default: instance }));
 
-    const setConfig = vi.fn();
-    const optOut = vi.fn();
-    const clear = vi.fn();
-    const stopRecording = vi.fn();
-    const { stopAnalyticsForAssistedW4 } = await import('./analytics');
+    try {
+      const { initAnalytics, stopAnalyticsForAssistedW4 } = await import('./analytics');
+      const env = { ...enabledEnv, VITE_PUBLIC_POSTHOG_KEY: key, DEV: false };
+      window.localStorage.setItem(consentKey, savedConsent);
+      window.history.replaceState({}, '', '/privacy');
+      expect(initAnalytics({ env })).toBe(true);
+      expect(instance.get_explicit_consent_status()).toBe(savedConsent === '0' ? 'denied' : 'granted');
 
-    stopAnalyticsForAssistedW4({
-      env: { ...enabledEnv, VITE_PUBLIC_POSTHOG_KEY: key },
-      client: {
-        __loaded: true,
-        set_config: setConfig,
-        opt_out_capturing: optOut,
-        stopSessionRecording: stopRecording,
-        persistence: { clear },
-      },
-    });
+      window.localStorage.setItem(legacyKey, 'old_staff_state');
+      window.localStorage.setItem('unrelated_app_setting', 'keep_me');
+      window.sessionStorage.setItem(`ph_${key}_window_id`, 'staff_window');
+      window.sessionStorage.setItem('unrelated_session_key', 'keep_session');
+      document.cookie = `${legacyKey}=staff; path=/`;
+      // Each backend's consent value is preserved even if another project owns it.
+      document.cookie = '__ph_opt_in_out_phc_other_project=0; path=/';
+      const setItem = vi.spyOn(Storage.prototype, 'setItem');
+      const removeItem = vi.spyOn(Storage.prototype, 'removeItem');
+      const setCookie = vi.spyOn(Document.prototype, 'cookie', 'set');
+      const optOut = vi.spyOn(instance, 'opt_out_capturing');
+      const optIn = vi.spyOn(instance, 'opt_in_capturing');
 
-    expect(setConfig).toHaveBeenCalledWith(expect.objectContaining({
-      persistence: 'memory',
-      disable_persistence: true,
-      autocapture: false,
-      capture_pageleave: false,
-    }));
-    expect(stopRecording).toHaveBeenCalledTimes(1);
-    expect(optOut).toHaveBeenCalledTimes(1);
-    expect(clear).toHaveBeenCalledTimes(1);
-    expect(window.localStorage.getItem(`ph_${ANALYTICS_PERSISTENCE_NAME}`)).toBeNull();
-    expect(window.localStorage.getItem(legacyKey)).toBeNull();
-    expect(window.localStorage.getItem('unrelated_app_setting')).toBe('keep_me');
-    expect(window.sessionStorage.getItem(`ph_${key}_window_id`)).toBeNull();
-    expect(window.sessionStorage.getItem('unrelated_session_key')).toBe('keep_session');
-    expect(document.cookie).not.toContain(`ph_${ANALYTICS_PERSISTENCE_NAME}`);
-    expect(document.cookie).not.toContain(legacyKey);
-    window.localStorage.removeItem('unrelated_app_setting');
-    window.sessionStorage.removeItem('unrelated_session_key');
+      window.history.replaceState({}, '', '/assisted-w4');
+      stopAnalyticsForAssistedW4();
+      expect(window.localStorage.getItem(consentKey)).toBe(savedConsent);
+      expect(document.cookie).toContain('__ph_opt_in_out_phc_other_project=0');
+      expect(setItem.mock.calls.some(([name]) => name.startsWith('__ph_opt_in_out_'))).toBe(false);
+      expect(removeItem.mock.calls.some(([name]) => name.startsWith('__ph_opt_in_out_'))).toBe(false);
+      expect(setCookie.mock.calls.some(([assignment]) => assignment.startsWith('__ph_opt_in_out_'))).toBe(false);
+      expect(optOut).not.toHaveBeenCalled();
+      expect(optIn).not.toHaveBeenCalled();
+      expect(instance.is_capturing()).toBe(false);
+      expect(window.localStorage.getItem(`ph_${ANALYTICS_PERSISTENCE_NAME}`)).toBeNull();
+      expect(window.localStorage.getItem(legacyKey)).toBeNull();
+      expect(window.localStorage.getItem('unrelated_app_setting')).toBe('keep_me');
+      expect(window.sessionStorage.getItem(`ph_${key}_window_id`)).toBeNull();
+      expect(window.sessionStorage.getItem('unrelated_session_key')).toBe('keep_session');
+      expect(document.cookie).not.toContain(`ph_${ANALYTICS_PERSISTENCE_NAME}`);
+      expect(document.cookie).not.toContain(legacyKey);
+
+      window.history.replaceState({}, '', '/privacy');
+      const reloadedClient = new PostHog();
+      reloadedClient.init(key, buildPostHogConfig({ env }));
+      expect(reloadedClient.has_opted_out_capturing()).toBe(savedConsent === '0');
+      expect(reloadedClient.get_explicit_consent_status()).toBe(savedConsent === '0' ? 'denied' : 'granted');
+      reloadedClient.set_config({ autocapture: false, capture_pageleave: false });
+      await reloadedClient.shutdown();
+    } finally {
+      instance.set_config({ autocapture: false, capture_pageleave: false });
+      vi.doUnmock('posthog-js');
+      vi.resetModules();
+    }
+  });
+
+  it.each(['timer', 'unload'])('discards queued staff capture and retry on %s', async (flush) => {
+    vi.resetModules();
+    const instance = new PostHog();
+    vi.doMock('posthog-js', () => ({ default: instance }));
+
+    try {
+      const { initAnalytics, stopAnalyticsForAssistedW4 } = await import('./analytics');
+      window.history.replaceState({}, '', '/privacy');
+      vi.useFakeTimers();
+      // Fail one immediate event so the real SDK puts it in its retry queue.
+      const send = vi.spyOn(instance, '_send_request').mockImplementation(({ callback }) => {
+        callback?.({ statusCode: 503 });
+      });
+      expect(initAnalytics({ env: { ...enabledEnv, DEV: false } })).toBe(true);
+      expect(instance.capture('payroll_approved', undefined, { send_instantly: true })).toBeDefined();
+      expect(send).toHaveBeenCalledOnce();
+      send.mockClear();
+      expect(instance.capture('payroll_calculated')).toBeDefined();
+      expect(send).not.toHaveBeenCalled();
+
+      window.history.replaceState({}, '', '/assisted-w4');
+      stopAnalyticsForAssistedW4();
+      const blockedTransport = vi.spyOn(instance, '_send_request');
+      if (flush === 'timer') {
+        await vi.advanceTimersByTimeAsync(10_000);
+      } else {
+        window.dispatchEvent(new Event('onpagehide' in window ? 'pagehide' : 'unload'));
+      }
+      expect(send).not.toHaveBeenCalled();
+      expect(blockedTransport).not.toHaveBeenCalled();
+    } finally {
+      instance.set_config({ autocapture: false, capture_pageleave: false });
+      await instance.shutdown();
+      vi.useRealTimers();
+      vi.doUnmock('posthog-js');
+      vi.resetModules();
+    }
   });
 
   it('initializes staff analytics normally when loading /login fresh after leaving /assisted-w4', async () => {
@@ -1327,7 +1401,7 @@ describe('analytics initialization gating and config', () => {
     }
   });
 
-  it('stops analytics and wipes PostHog storage/cookies synchronously on same-document navigation to /assisted-w4 before the lazy page mounts', async () => {
+  it('keeps a blocked staff tab instrumented and stops analytics before the lazy assisted page mounts', async () => {
     vi.resetModules();
     vi.unstubAllEnvs();
     vi.stubEnv('VITE_DEPLOYMENT_ENV', 'production');
@@ -1399,10 +1473,34 @@ describe('analytics initialization gating and config', () => {
     const freshPostHog = new PostHog();
     vi.doMock('posthog-js', () => ({ default: freshPostHog }));
     vi.doMock('@/pages/AssistedW4SignPage', () => assistedPageDeferred);
+    vi.doMock('@/pages/legal/PrivacyPolicy', async () => {
+      const { Link } = await import('react-router');
+      const { useState } = await import('react');
+      const { UnsavedPayrollChangesGuard } = await import('@/components/routing/UnsavedPayrollChangesGuard');
+      return {
+        PrivacyPolicy: () => {
+          const [dirty, setDirty] = useState(false);
+          return (
+            <>
+              <h1>Privacy Policy</h1>
+              <UnsavedPayrollChangesGuard dirty={dirty} />
+              <button type="button" onClick={() => setDirty(true)}>Edit hours</button>
+              <Link to="/AsSiStEd%2DW4/">Start assisted W-4</Link>
+            </>
+          );
+        },
+      };
+    });
 
     try {
       const posthog = freshPostHog;
-      const { analytics: freshAnalytics } = await import('./analytics');
+      const {
+        analytics: freshAnalytics,
+        capturePageView: freshCapturePageView,
+        createBeforeSend: freshBeforeSend,
+        initAnalytics: freshInit,
+        registerAnalyticsContext: freshRegister,
+      } = await import('./analytics');
       const { default: App } = await import('../App');
       await import('../pages/legal/PrivacyPolicy');
 
@@ -1416,23 +1514,44 @@ describe('analytics initialization gating and config', () => {
       expect(document.cookie).toContain(`ph_${ANALYTICS_PERSISTENCE_NAME}=`);
       expect(posthog.has_opted_out_capturing()).toBe(false);
 
+      const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false);
+      await act(async () => {
+        fireEvent.click(screen.getByRole('button', { name: 'Edit hours' }));
+      });
+      await act(async () => {
+        fireEvent.click(screen.getByRole('link', { name: 'Start assisted W-4' }));
+      });
+      expect(confirm).toHaveBeenCalledOnce();
+      expect(window.location.pathname).toBe('/privacy');
+      expect(posthog.capture('payroll_calculated')).toBeDefined();
+
       networkUrls.length = 0;
-
-      // Trigger a same-document route transition into /assisted-w4 (e.g. history popstate),
-      // while the lazy AssistedW4SignPage chunk is still pending.
-      window.history.pushState({}, '', '/assisted-w4');
-      window.dispatchEvent(new PopStateEvent('popstate'));
-
-      await waitFor(() => {
-        expect(screen.getByText('Loading workspace')).toBeTruthy();
+      window.localStorage.setItem('ph_debug', 'true');
+      const storageWritePaths: string[] = [];
+      const cookieWritePaths: string[] = [];
+      const setItem = Storage.prototype.setItem;
+      const setCookie = Object.getOwnPropertyDescriptor(Document.prototype, 'cookie')!.set!;
+      const setItemSpy = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(function (this: Storage, key, value) {
+        storageWritePaths.push(window.location.pathname);
+        setItem.call(this, key, value);
+      });
+      const setCookieSpy = vi.spyOn(Document.prototype, 'cookie', 'set').mockImplementation(function (
+        this: Document, assignment,
+      ) {
+        cookieWritePaths.push(window.location.pathname);
+        setCookie.call(this, assignment);
+      });
+      vi.spyOn(window, 'scrollTo').mockImplementation(() => {});
+      const initSpy = vi.spyOn(posthog, 'init');
+      confirm.mockReturnValue(true);
+      await act(async () => {
+        fireEvent.click(screen.getByRole('link', { name: 'Start assisted W-4' }));
       });
 
-      // Even before AssistedW4SignPage mounts, PostHog must already be opted out and wiped,
-      // and any capture or DOM click in this window must NOT write to storage/cookies or send events.
-      const setItemSpy = vi.spyOn(Storage.prototype, 'setItem');
-      const initSpy = vi.spyOn(posthog, 'init');
+      expect(window.location.pathname).toBe('/AsSiStEd%2DW4/');
+      expect(await screen.findByText('Loading workspace')).toBeTruthy();
 
-      posthog.capture('payroll_calculated');
+      expect(posthog.capture('payroll_calculated')).toBeUndefined();
       freshAnalytics.payrollCalculated();
       const probeButton = document.createElement('button');
       probeButton.textContent = 'Sensitive W-4 action';
@@ -1441,11 +1560,19 @@ describe('analytics initialization gating and config', () => {
       probeButton.remove();
 
       const posthogStorageWrites = setItemSpy.mock.calls
-        .map(([key]) => String(key))
+        .filter((_, index) => isAssistedW4Path(storageWritePaths[index]))
+        .map(([key]) => key)
         .filter((k) => k.startsWith('ph_') || k.includes('cp_anon') || k.startsWith('__ph_opt_in_out_'));
       expect(posthogStorageWrites).toEqual([]);
+      const posthogCookieWrites = setCookieSpy.mock.calls.filter(([assignment], index) => {
+        const expires = /;\s*expires=([^;]+)/i.exec(assignment)?.[1];
+        const isDeletion = expires !== undefined && Date.parse(expires) <= Date.now();
+        return isAssistedW4Path(cookieWritePaths[index]) &&
+          /^(?:ph_|__ph_opt_in_out_)/.test(assignment) && !isDeletion;
+      });
+      expect(posthogCookieWrites).toEqual([]);
       expect(initSpy).not.toHaveBeenCalled();
-      expect(posthog.has_opted_out_capturing()).toBe(true);
+      expect(posthog.is_capturing()).toBe(false);
       expect(
         Object.keys(window.localStorage).filter((k) => k.startsWith('ph_') || k.includes('cp_anon') || k.startsWith('__ph_opt_in_out_')),
       ).toEqual([]);
@@ -1465,187 +1592,33 @@ describe('analytics initialization gating and config', () => {
       ).toEqual([]);
       expect(document.cookie).not.toMatch(/ph_|cp_anon_v2|__ph_opt_in_out_/);
       expect(networkUrls).toEqual([]);
+
+      // Even if the same document returns to staff, all app capture paths
+      // and the SDK hook still see the isolation flag.
+      window.history.replaceState({}, '', '/privacy');
+      const client = { capture: vi.fn(), register: vi.fn(), unregister: vi.fn(), init: vi.fn() };
+      freshCapturePageView(client, '/privacy', 'staff');
+      freshRegister(client, { surface: 'staff', role: 'admin' });
+      expect(freshInit({ env: enabledEnv, client })).toBe(false);
+      expect(client.capture).not.toHaveBeenCalled();
+      expect(client.register).not.toHaveBeenCalled();
+      expect(client.init).not.toHaveBeenCalled();
+      expect(freshBeforeSend()({
+        uuid: 'staff-event',
+        event: 'payroll_calculated',
+        timestamp: new Date(),
+        properties: { distinct_id: VALID_UUID_V7, $pathname: '/privacy' },
+      })).toBeNull();
     } finally {
       cleanup();
-      freshPostHog.set_config({
-        persistence: 'memory',
-        disable_persistence: true,
-        opt_out_capturing_by_default: true,
-        autocapture: false,
-        capture_pageleave: false,
-      });
-      freshPostHog.opt_out_capturing();
+      freshPostHog.is_capturing = () => false;
+      freshPostHog.set_config({ autocapture: false, capture_pageleave: false });
+      await freshPostHog.shutdown();
       window.history.pushState({}, '', originalPath || '/');
       vi.doUnmock('posthog-js');
       vi.doUnmock('@/contexts/AuthContext');
       vi.doUnmock('@/contexts/CompanyContext');
       vi.doUnmock('@/pages/AssistedW4SignPage');
-      if (originalSendBeaconDescriptor) {
-        Object.defineProperty(navigator, 'sendBeacon', originalSendBeaconDescriptor);
-      } else {
-        delete (navigator as unknown as Record<string, unknown>).sendBeacon;
-      }
-      vi.resetModules();
-    }
-  }, COLD_APP_IMPORT_TIMEOUT_MS);
-
-  it('forces full-document navigation and stops analytics if in-app Link or navigate() targets /assisted-w4', async () => {
-    vi.resetModules();
-    vi.unstubAllEnvs();
-    vi.stubEnv('VITE_DEPLOYMENT_ENV', 'production');
-    vi.stubEnv('VITE_PUBLIC_POSTHOG_ENABLED', 'true');
-    vi.stubEnv('VITE_PUBLIC_POSTHOG_KEY', 'phc_forced_doc_nav_key');
-    vi.stubEnv('DEV', false);
-
-    window.localStorage.clear();
-    window.sessionStorage.clear();
-    clearDocumentCookies();
-    const originalPath = `${window.location.pathname}${window.location.search}${window.location.hash}`;
-    window.history.pushState({}, '', '/privacy');
-
-    const networkUrls: string[] = [];
-    vi.stubGlobal('fetch', vi.fn<typeof fetch>(async (input) => {
-      networkUrls.push(String(input));
-      return new Response(JSON.stringify({ status: 1 }), { status: 200 });
-    }));
-    const originalXhrOpen = XMLHttpRequest.prototype.open;
-    vi.spyOn(XMLHttpRequest.prototype, 'open').mockImplementation(function (
-      this: XMLHttpRequest,
-      method: string,
-      url: string | URL,
-      ...rest: unknown[]
-    ) {
-      networkUrls.push(String(url));
-      return originalXhrOpen.call(this, method, url, ...(rest as [boolean, string?, string?]));
-    });
-    vi.spyOn(XMLHttpRequest.prototype, 'send').mockImplementation(() => undefined);
-    const originalSendBeaconDescriptor = Object.getOwnPropertyDescriptor(navigator, 'sendBeacon');
-    Object.defineProperty(navigator, 'sendBeacon', {
-      configurable: true,
-      value: vi.fn((url: string) => {
-        networkUrls.push(url);
-        return true;
-      }),
-    });
-
-    vi.doMock('@/contexts/AuthContext', () => ({
-      AuthProvider: ({ children }: { children: unknown }) => children,
-      useAuth: () => ({
-        user: { id: 7, role: 'admin' },
-        isAuthenticated: true,
-        isLoading: false,
-        isAdmin: true,
-        isAccountant: false,
-        isSuperAdmin: false,
-        isClient: false,
-        isClientViewer: false,
-        authProblem: null,
-        hasCapability: () => true,
-        signOut: vi.fn(),
-      }),
-    }));
-    vi.doMock('@/contexts/CompanyContext', () => ({
-      CompanyProvider: ({ children }: { children: unknown }) => children,
-      useCompany: () => ({
-        activeCompanyId: 1,
-        activeOrganizationId: 1,
-        activeCompany: null,
-        loading: false,
-      }),
-    }));
-    const freshPostHog = new PostHog();
-    vi.doMock('posthog-js', () => ({ default: freshPostHog }));
-    vi.doMock('@/pages/legal/PrivacyPolicy', async () => {
-      const { Link, useNavigate } = await import('react-router');
-      return {
-        PrivacyPolicy: () => {
-          const navigate = useNavigate();
-          return (
-            <div>
-              <h1>Nav Guard Harness</h1>
-              <Link to="/assisted-w4">Link push</Link>
-              <Link to="/assisted-w4#handoff=from_link" replace>Link replace</Link>
-              <button type="button" onClick={() => void navigate('/assisted-w4?mode=push')}>Nav push</button>
-              <button type="button" onClick={() => void navigate('/assisted-w4#handoff=from_nav', { replace: true })}>Nav replace</button>
-              <button type="button" onClick={() => void navigate('../assisted-w4')}>Nav relative</button>
-            </div>
-          );
-        },
-      };
-    });
-
-    try {
-      const posthog = freshPostHog;
-      const { assistedW4Navigation } = await import('../services/w4-assisted');
-      const assignSpy = vi.spyOn(assistedW4Navigation, 'assign').mockImplementation(() => undefined);
-      const replaceSpy = vi.spyOn(assistedW4Navigation, 'replace').mockImplementation(() => undefined);
-
-      const { default: App } = await import('../App');
-      render(<App />);
-      await waitFor(() => {
-        expect(screen.getByRole('heading', { name: 'Nav Guard Harness' })).toBeTruthy();
-      });
-
-      // Confirm PostHog started on the instrumented staff tab.
-      expect(window.localStorage.getItem(`ph_${ANALYTICS_PERSISTENCE_NAME}`)).not.toBeNull();
-      expect(posthog.has_opted_out_capturing()).toBe(false);
-      networkUrls.length = 0;
-
-      // 1. In-app <Link to="/assisted-w4"> -> window.location.assign('/assisted-w4')
-      screen.getByRole('link', { name: 'Link push' }).click();
-      await waitFor(() => {
-        expect(assignSpy).toHaveBeenCalledWith('/assisted-w4');
-      });
-      expect(posthog.has_opted_out_capturing()).toBe(true);
-      expect(window.location.pathname).toBe('/privacy');
-      expect(
-        Object.keys(window.localStorage).filter((k) => k.startsWith('ph_') || k.includes('cp_anon') || k.startsWith('__ph_opt_in_out_')),
-      ).toEqual([]);
-      expect(document.cookie).not.toMatch(/ph_|cp_anon_v2|__ph_opt_in_out_/);
-      expect(networkUrls).toEqual([]);
-
-      // 2. In-app <Link to="/assisted-w4#handoff=from_link" replace> -> window.location.replace(...)
-      screen.getByRole('link', { name: 'Link replace' }).click();
-      await waitFor(() => {
-        expect(replaceSpy).toHaveBeenCalledWith('/assisted-w4#handoff=from_link');
-      });
-
-      // 3. Programmatic navigate('/assisted-w4?mode=push') -> window.location.assign(...)
-      screen.getByRole('button', { name: 'Nav push' }).click();
-      await waitFor(() => {
-        expect(assignSpy).toHaveBeenCalledWith('/assisted-w4?mode=push');
-      });
-
-      // 4. Programmatic navigate('/assisted-w4#handoff=from_nav', { replace: true }) -> window.location.replace(...)
-      screen.getByRole('button', { name: 'Nav replace' }).click();
-      await waitFor(() => {
-        expect(replaceSpy).toHaveBeenCalledWith('/assisted-w4#handoff=from_nav');
-      });
-
-      // 5. Relative navigate('assisted-w4') -> window.location.assign('/assisted-w4')
-      assignSpy.mockClear();
-      screen.getByRole('button', { name: 'Nav relative' }).click();
-      await waitFor(() => {
-        expect(assignSpy).toHaveBeenCalledWith('/assisted-w4');
-      });
-
-      // Router never performed an in-app transition to /assisted-w4, and no PostHog events fired.
-      expect(window.location.pathname).toBe('/privacy');
-      expect(networkUrls).toEqual([]);
-    } finally {
-      cleanup();
-      freshPostHog.set_config({
-        persistence: 'memory',
-        disable_persistence: true,
-        opt_out_capturing_by_default: true,
-        autocapture: false,
-        capture_pageleave: false,
-      });
-      freshPostHog.opt_out_capturing();
-      window.history.pushState({}, '', originalPath || '/');
-      vi.doUnmock('posthog-js');
-      vi.doUnmock('@/contexts/AuthContext');
-      vi.doUnmock('@/contexts/CompanyContext');
       vi.doUnmock('@/pages/legal/PrivacyPolicy');
       if (originalSendBeaconDescriptor) {
         Object.defineProperty(navigator, 'sendBeacon', originalSendBeaconDescriptor);

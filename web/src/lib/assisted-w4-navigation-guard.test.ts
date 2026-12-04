@@ -1,213 +1,229 @@
-// @vitest-environment jsdom
-import { readdirSync, readFileSync, statSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import ts from 'typescript';
 import { describe, expect, it } from 'vitest';
 import { isAssistedW4Path } from './analytics';
-import { resolveAssistedW4Href } from './assisted-w4-navigation-guard';
 
-const srcDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const SOURCE_EXT_PATTERN = /\.(?:[cm]?[jt]sx?)$/;
-const TEST_FILE_PATTERN = /\.(?:test|spec)\.[cm]?[jt]sx?$/;
+const srcDir = fileURLToPath(new URL('../', import.meta.url));
+const supportedLinks = new Set(['Link', 'NavLink', 'Navigate']);
+const handoffFile = 'components/employees/AssistedW4Section.tsx';
 
-function collectProductionSourceFiles(dir: string): string[] {
-  const results: string[] = [];
-  for (const entry of readdirSync(dir)) {
-    const fullPath = path.join(dir, entry);
-    const stat = statSync(fullPath);
-    if (stat.isDirectory()) {
-      results.push(...collectProductionSourceFiles(fullPath));
-    } else if (SOURCE_EXT_PATTERN.test(entry) && !TEST_FILE_PATTERN.test(entry)) {
-      results.push(fullPath);
+function importedNames(file: ts.SourceFile): Map<string, string> {
+  const aliases = new Map<string, string>();
+  for (const statement of file.statements) {
+    if (!ts.isImportDeclaration(statement)) continue;
+    const bindings = statement.importClause?.namedBindings;
+    if (!bindings || !ts.isNamedImports(bindings)) continue;
+    for (const { name, propertyName } of bindings.elements) {
+      if (propertyName) aliases.set(name.text, propertyName.text);
     }
   }
-  return results;
+  return aliases;
 }
 
-function stripComments(source: string): string {
-  // Strip block comments and line comments outside string/template literals.
-  return source.replace(
-    /\/\*[\s\S]*?\*\/|(^|[^:\\])\/\/[^\n]*|'(?:\\.|[^'\\])*'|"(?:\\.|[^"\\])*"|`(?:\\.|[^`\\])*`/g,
-    (match, prefix) => {
-      if (match.startsWith('/*')) return ' ';
-      if (match.startsWith("'") || match.startsWith('"') || match.startsWith('`')) return match;
-      return `${prefix ?? ''} `;
-    },
-  );
+function constInitializer(node: ts.Identifier, checker: ts.TypeChecker): ts.Expression | undefined {
+  const declaration = checker.getSymbolAtLocation(node)?.valueDeclaration;
+  if (declaration && ts.isVariableDeclaration(declaration) && ts.isVariableDeclarationList(declaration.parent)
+    && (declaration.parent.flags & ts.NodeFlags.Const)) {
+    return declaration.initializer;
+  }
+  return undefined;
 }
 
-const ASSISTED_W4_TARGET_PATTERN =
-  /['"`]\/assisted-w4(?:[/?#"'`\s]|$)|\bassistedW4HandoffPath\b|\bASSISTED_W4_PATH\b/i;
+function callName(node: ts.Node, aliases: Map<string, string>): string | undefined {
+  if (ts.isIdentifier(node)) return aliases.get(node.text) ?? node.text;
+  if (ts.isPropertyAccessExpression(node)) return node.name.text;
+  return undefined;
+}
 
-/**
- * Finds forbidden in-app React Router navigations targeting `/assisted-w4`:
- * - `<Link ... to=...>`, `<NavLink ... to=...>`, `<Navigate ... to=...>`
- * - `navigate(...)` / `router.navigate(...)`
- *
- * Full-document transitions (`window.location.assign`, `window.location.replace`,
- * `assistedW4Navigation.assign/replace`) and `<Route path="/assisted-w4">` are allowed.
- */
-function findForbiddenAssistedW4Navigations(source: string): string[] {
-  const cleaned = stripComments(source);
+function isHandoffPathCall(node: ts.Expression, aliases: Map<string, string>): boolean {
+  return ts.isCallExpression(node) && callName(node.expression, aliases) === 'assistedW4HandoffPath';
+}
+
+// Statically known pathname candidates. Unknown interpolations can be empty
+// (for example an optional query or fragment); runtime data stays unresolved.
+function pathValues(
+  node: ts.Expression,
+  checker: ts.TypeChecker,
+  aliases: Map<string, string>,
+  evaluating = new Set<ts.Node>(),
+): string[] {
+  if (ts.isStringLiteralLike(node)) return [node.text];
+  if (ts.isParenthesizedExpression(node) || ts.isAsExpression(node) || ts.isSatisfiesExpression(node)
+    || ts.isNonNullExpression(node)) {
+    return pathValues(node.expression, checker, aliases, evaluating);
+  }
+  if (ts.isIdentifier(node)) {
+    const initializer = constInitializer(node, checker);
+    if (!initializer || evaluating.has(initializer)) return [];
+    evaluating.add(initializer);
+    const values = pathValues(initializer, checker, aliases, evaluating);
+    evaluating.delete(initializer);
+    return values;
+  }
+  if (ts.isTemplateExpression(node)) {
+    return node.templateSpans.reduce((prefixes, { expression, literal }) => {
+      const values = pathValues(expression, checker, aliases, evaluating);
+      return prefixes.flatMap((prefix) => (values.length ? values : ['']).map((value) => prefix + value + literal.text));
+    }, [node.head.text]);
+  }
+  if (ts.isConditionalExpression(node)) {
+    return [...pathValues(node.whenTrue, checker, aliases, evaluating), ...pathValues(node.whenFalse, checker, aliases, evaluating)];
+  }
+  if (ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.PlusToken) {
+    const left = pathValues(node.left, checker, aliases, evaluating);
+    const right = pathValues(node.right, checker, aliases, evaluating);
+    return (left.length ? left : ['']).flatMap((prefix) => (right.length ? right : ['']).map((suffix) => prefix + suffix));
+  }
+  if (ts.isObjectLiteralExpression(node)) {
+    const pathname = node.properties.find((prop) => prop.name &&
+      (ts.isIdentifier(prop.name) || ts.isStringLiteral(prop.name)) && prop.name.text === 'pathname');
+    if (pathname && ts.isPropertyAssignment(pathname)) return pathValues(pathname.initializer, checker, aliases, evaluating);
+    if (pathname && ts.isShorthandPropertyAssignment(pathname)) {
+      const value = checker.getShorthandAssignmentValueSymbol(pathname)?.valueDeclaration;
+      if (value && ts.isVariableDeclaration(value) && value.initializer && !evaluating.has(value.initializer)) {
+        evaluating.add(value.initializer);
+        const values = pathValues(value.initializer, checker, aliases, evaluating);
+        evaluating.delete(value.initializer);
+        return values;
+      }
+    }
+  }
+  if (isHandoffPathCall(node, aliases)) return ['/assisted-w4'];
+  if (ts.isCallExpression(node) && node.arguments[0]
+    && ['generatePath', 'createPath'].includes(callName(node.expression, aliases) ?? '')) {
+    return pathValues(node.arguments[0], checker, aliases, evaluating);
+  }
+  return [];
+}
+
+function resolvesToAssistedPath(value: string): boolean {
+  try {
+    // Resolving from the root also catches route-relative targets that could
+    // reach the handoff from a root route.
+    return isAssistedW4Path(new URL(value, 'https://payroll.example/').pathname);
+  } catch {
+    return false;
+  }
+}
+
+
+function documentNavigationReceiver(node: ts.Expression): string | undefined {
+  if (ts.isPropertyAccessExpression(node) && ['assign', 'replace'].includes(node.name.text)) {
+    const receiver = node.expression.getText();
+    if (['assistedW4Navigation', 'window.location', 'location'].includes(receiver)) return receiver;
+  }
+  return undefined;
+}
+
+function findForbiddenNavigations(file: ts.SourceFile, checker: ts.TypeChecker, relativePath: string): string[] {
+  const aliases = importedNames(file);
+  const navigateNames = new Set<string>();
+  const collectNavigateNames = (node: ts.Node): void => {
+    if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && node.initializer &&
+      ts.isCallExpression(node.initializer) && callName(node.initializer.expression, aliases) === 'useNavigate') {
+      navigateNames.add(node.name.text);
+    }
+    ts.forEachChild(node, collectNavigateNames);
+  };
+  collectNavigateNames(file);
+
   const violations: string[] = [];
-
-  // 1. Scan JSX tags: <Link ...>, <NavLink ...>, <Navigate ...>
-  const jsxTagPattern = /<(Link|NavLink|Navigate)\b/g;
-  let tagMatch: RegExpExecArray | null;
-  while ((tagMatch = jsxTagPattern.exec(cleaned)) !== null) {
-    let i = tagMatch.index + tagMatch[0].length;
-    let braceDepth = 0;
-    let quote: '"' | "'" | '`' | null = null;
-    while (i < cleaned.length) {
-      const ch = cleaned[i];
-      if (quote) {
-        if (ch === '\\') {
-          i += 2;
-          continue;
-        }
-        if (ch === quote) quote = null;
-      } else if (ch === '"' || ch === "'" || ch === '`') {
-        quote = ch;
-      } else if (ch === '{') {
-        braceDepth += 1;
-      } else if (ch === '}') {
-        braceDepth = Math.max(0, braceDepth - 1);
-      } else if (ch === '>' && braceDepth === 0) {
-        break;
+  const visit = (node: ts.Node): void => {
+    let destination: ts.Expression | undefined;
+    if (ts.isCallExpression(node) && node.arguments[0]) {
+      const receiver = documentNavigationReceiver(node.expression);
+      const name = callName(node.expression, aliases);
+      const allowedHandoff = relativePath === handoffFile && receiver === 'assistedW4Navigation'
+        && name === 'replace' && isHandoffPathCall(node.arguments[0], aliases);
+      const isNavigateCall = name === 'navigate' || (ts.isIdentifier(node.expression) && navigateNames.has(node.expression.text));
+      if (!allowedHandoff && (receiver || isNavigateCall)) destination = node.arguments[0];
+    } else if (ts.isJsxOpeningElement(node) || ts.isJsxSelfClosingElement(node)) {
+      if (supportedLinks.has(callName(node.tagName, aliases) ?? '')) {
+        const to = node.attributes.properties.find(
+          (attr): attr is ts.JsxAttribute => ts.isJsxAttribute(attr) && ts.isIdentifier(attr.name) && attr.name.text === 'to',
+        )?.initializer;
+        if (to && ts.isStringLiteral(to)) destination = to;
+        if (to && ts.isJsxExpression(to)) destination = to.expression;
       }
-      i += 1;
     }
 
-    const fullTag = cleaned.slice(tagMatch.index, i + 1);
-    if (/\bto\s*=/.test(fullTag) && ASSISTED_W4_TARGET_PATTERN.test(fullTag)) {
-      violations.push(fullTag.replace(/\s+/g, ' ').trim());
+    if (destination && pathValues(destination, checker, aliases).some(resolvesToAssistedPath)) {
+      const { line } = file.getLineAndCharacterOfPosition(destination.getStart(file));
+      violations.push(`${relativePath}:${line + 1} ${destination.getText(file)}`);
     }
-  }
-
-  // 2. Scan function calls: navigate(...) and router.navigate(...)
-  const navCallPattern = /(?:\brouter\s*\.\s*|\b)navigate\s*\(/g;
-  let navMatch: RegExpExecArray | null;
-  while ((navMatch = navCallPattern.exec(cleaned)) !== null) {
-    // Ignore method definitions like `function navigate(`
-    const before = cleaned.slice(Math.max(0, navMatch.index - 20), navMatch.index);
-    if (/\bfunction\s+$/.test(before)) continue;
-
-    let i = navMatch.index + navMatch[0].length;
-    let parenDepth = 1;
-    let quote: '"' | "'" | '`' | null = null;
-    while (i < cleaned.length && parenDepth > 0) {
-      const ch = cleaned[i];
-      if (quote) {
-        if (ch === '\\') {
-          i += 2;
-          continue;
-        }
-        if (ch === quote) quote = null;
-      } else if (ch === '"' || ch === "'" || ch === '`') {
-        quote = ch;
-      } else if (ch === '(') {
-        parenDepth += 1;
-      } else if (ch === ')') {
-        parenDepth -= 1;
-      }
-      i += 1;
-    }
-
-    const fullCall = cleaned.slice(navMatch.index, i);
-    if (ASSISTED_W4_TARGET_PATTERN.test(fullCall)) {
-      violations.push(fullCall.replace(/\s+/g, ' ').trim());
-    }
-  }
-
+    ts.forEachChild(node, visit);
+  };
+  visit(file);
   return violations;
 }
 
-describe('assisted W-4 full-document navigation guard', () => {
-  it('detects all forbidden in-app navigate() and <Link>/<NavLink>/<Navigate> patterns and ignores full-document transitions', () => {
-    const forbiddenSamples = [
-      `navigate('/assisted-w4')`,
-      `navigate("/assisted-w4#handoff=abc", { replace: true })`,
-      'navigate(`/assisted-w4?step=${step}`)',
-      `navigate({ pathname: '/assisted-w4', hash: '#handoff=1' })`,
-      `navigate(assistedW4HandoffPath(grant))`,
-      `navigate(ASSISTED_W4_PATH)`,
-      `router.navigate('/assisted-w4')`,
-      `navigate('/ASSISTED-W4/')`,
-      `<Link to="/assisted-w4">Open</Link>`,
-      `<Link className="btn" to={'/assisted-w4/step'}>Open</Link>`,
-      '<Link to={`/assisted-w4#handoff=${grant}`}>Open</Link>',
-      `<Link to={{ pathname: '/assisted-w4' }}>Open</Link>`,
-      `<Link to={assistedW4HandoffPath(grant)}>Open</Link>`,
-      `<NavLink to="/assisted-w4">Open</NavLink>`,
-      `<Navigate to="/assisted-w4" replace />`,
-    ];
+const options: ts.CompilerOptions = { allowJs: true, jsx: ts.JsxEmit.Preserve, noLib: true, noResolve: true, types: [] };
 
-    for (const sample of forbiddenSamples) {
-      expect(
-        findForbiddenAssistedW4Navigations(sample),
-        `expected scanner to reject: ${sample}`,
-      ).toHaveLength(1);
-    }
+function sourceOnlyHost(): ts.CompilerHost {
+  const host = ts.createCompilerHost(options);
+  // Local binding information is enough for this check. Skip dependency lookup.
+  host.resolveModuleNameLiterals = (imports) => imports.map(() => ({ resolvedModule: undefined }));
+  return host;
+}
 
-    const allowedSamples = [
-      `assistedW4Navigation.replace('/assisted-w4#handoff=abc')`,
-      `assistedW4Navigation.assign('/assisted-w4')`,
-      `window.location.replace('/assisted-w4#handoff=abc')`,
-      `window.location.assign('/assisted-w4')`,
-      `<Route path="/assisted-w4" element={<AssistedW4SignPage />} />`,
-      `<Link to="/app">Dashboard</Link>`,
-      `navigate('/login')`,
-      `// Never call navigate('/assisted-w4') or <Link to="/assisted-w4">`,
-      `/* <Navigate to="/assisted-w4" /> */`,
-    ];
+function scanSnippet(source: string, filename = 'fixture.tsx'): string[] {
+  const host = sourceOnlyHost();
+  const file = ts.createSourceFile(filename, source, ts.ScriptTarget.Latest, true);
+  host.getSourceFile = (name) => name === filename ? file : undefined;
+  const program = ts.createProgram([filename], options, host);
+  return findForbiddenNavigations(file, program.getTypeChecker(), filename);
+}
 
-    for (const sample of allowedSamples) {
-      expect(
-        findForbiddenAssistedW4Navigations(sample),
-        `expected scanner to allow: ${sample}`,
-      ).toEqual([]);
-    }
+describe('assisted W-4 navigation source guard', () => {
+  it.each([
+    "navigate('/assisted-w4')",
+    "<Link to='https://payroll.example//assisted-w4/' />",
+    "const handoff = '/assisted-w4#handoff=safe'; navigate(handoff)",
+    "const slug = 'assisted-w4'; const handoff = `/${slug}?step=${step}`; router.navigate(handoff)",
+    "const pathname = '/assisted-w4'; navigate({ pathname })",
+    "const handoff = { pathname: '/assisted-w4' }; router.navigate(handoff)",
+    "navigate(ok ? '/assisted-w4' : '/login')",
+    "navigate(assistedW4HandoffPath(grant))",
+    "import { assistedW4HandoffPath as handoff } from './services/w4-assisted'; navigate(handoff(grant))",
+    "navigate(generatePath('/assisted-w4/:step', { step }))",
+    "<Link to='/ASSISTED%2DW4/' />",
+    "<NavLink to={`/assisted-w4#handoff=${grant}`} />",
+    "<Navigate to={createPath({ pathname: '/assisted-w4' })} replace />",
+    "import { Link as RouteLink } from 'react-router'; <RouteLink to='/assisted-w4' />",
+    "const go = useNavigate(); go('/assisted-w4')",
+    "window.location.replace('/assisted-w4')",
+  ])('flags a destination in %s', (source) => {
+    expect(scanSnippet(source)).toHaveLength(1);
   });
 
-  it('contains zero in-app React Router links or navigate() calls to /assisted-w4 anywhere in web/src', () => {
-    const files = collectProductionSourceFiles(srcDir);
-    expect(files.length).toBeGreaterThan(50);
-
-    const violations: Array<{ file: string; match: string }> = [];
-    for (const file of files) {
-      const source = readFileSync(file, 'utf8');
-      for (const match of findForbiddenAssistedW4Navigations(source)) {
-        violations.push({
-          file: path.relative(srcDir, file),
-          match,
-        });
-      }
-    }
-
-    expect(
-      violations,
-      'Use assistedW4Navigation.replace/assign (full-document navigation) instead of React Router links or navigate() for /assisted-w4.',
-    ).toEqual([]);
+  it.each([
+    "<Link data-help='/assisted-w4' to='/help' />",
+    "<Route path='/assisted-w4' element={<AssistedW4SignPage />} />",
+    "const helperText = 'navigate(\"/assisted-w4\")'; // <Link to='/assisted-w4' />",
+    "navigate('/help', { state: { tooltip: '/assisted-w4' } })",
+    "navigate('/assisted-w4-help'); <Link to='/app/assisted-w4s' />",
+    "const handoff = '/assisted-w4'; function go() { const handoff = '/help'; navigate(handoff); }",
+  ])('ignores non-handoff code in %s', (source) => {
+    expect(scanSnippet(source)).toEqual([]);
   });
 
-  it('resolves assisted W-4 targets across absolute, relative, case-variant, and object To values', () => {
-    expect(isAssistedW4Path('/assisted-w4')).toBe(true);
-    expect(isAssistedW4Path('/assisted-w4/')).toBe(true);
-    expect(isAssistedW4Path('/assisted-w4/step')).toBe(true);
-    expect(isAssistedW4Path('/Assisted-W4?foo=1#handoff=abc')).toBe(true);
-    expect(isAssistedW4Path('//assisted-w4')).toBe(true);
-    expect(isAssistedW4Path('/assisted-w4-other')).toBe(false);
-
-    expect(resolveAssistedW4Href('/assisted-w4', '/app')).toBe('/assisted-w4');
-    expect(resolveAssistedW4Href('/assisted-w4#handoff=abc', '/companies/42/employees/7')).toBe('/assisted-w4#handoff=abc');
-    expect(resolveAssistedW4Href('/ASSISTED-W4/?x=1', '/app')).toBe('/ASSISTED-W4/?x=1');
-    expect(resolveAssistedW4Href({ pathname: '/assisted-w4', search: '?a=1', hash: '#b' }, '/app')).toBe('/assisted-w4?a=1#b');
-    expect(resolveAssistedW4Href('assisted-w4', '/companies/42', { routePathnameBase: '/' })).toBe('/assisted-w4');
-    expect(resolveAssistedW4Href('../assisted-w4', '/app', { relative: 'path' })).toBe('/assisted-w4');
-    expect(resolveAssistedW4Href('assisted-w4', '/companies/42', { relative: 'path' })).toBeNull();
-    expect(resolveAssistedW4Href('?refresh=1', '/assisted-w4')).toBe('/assisted-w4?refresh=1');
-    expect(resolveAssistedW4Href({ search: '?refresh=1' }, '/assisted-w4')).toBe('/assisted-w4?refresh=1');
-    expect(resolveAssistedW4Href('/app', '/login')).toBeNull();
-    expect(resolveAssistedW4Href('https://evil.example/assisted-w4', '/app')).toBeNull();
+  it('allows only the manager handoff to use the full-document helper for assisted W-4', () => {
+    const handoff = 'assistedW4Navigation.replace(assistedW4HandoffPath(grant))';
+    expect(scanSnippet(handoff, handoffFile)).toEqual([]);
+    expect(scanSnippet(handoff)).toHaveLength(1);
+    expect(scanSnippet("assistedW4Navigation.replace('/assisted-w4')", handoffFile)).toHaveLength(1);
+    expect(scanSnippet("navigate('/assisted-w4')", handoffFile)).toHaveLength(1);
   });
+
+  it('keeps assisted W-4 destinations out of same-document navigation in web/src', () => {
+    const files = ts.sys.readDirectory(srcDir, ['.ts', '.tsx', '.js', '.jsx', '.mts', '.cts', '.mjs', '.cjs'])
+      .filter((file) => !/\.(?:test|spec)\.[cm]?[jt]sx?$/.test(file) && !/\.d\.[cm]?ts$/.test(file));
+    const program = ts.createProgram(files, options, sourceOnlyHost());
+    const checker = program.getTypeChecker();
+    const violations = program.getSourceFiles().flatMap(
+      (file) => findForbiddenNavigations(file, checker, path.relative(srcDir, file.fileName)),
+    );
+    expect(violations, 'Assisted W-4 must use the manager’s full-document handoff.').toEqual([]);
+  }, 30_000);
 });

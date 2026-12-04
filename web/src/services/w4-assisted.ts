@@ -126,9 +126,6 @@ export function takePendingLaunchGrant(): string | null {
  * so analytics and auth runtime state always start fresh in both directions.
  */
 export const assistedW4Navigation = {
-  assign: (path: string): void => {
-    window.location.assign(path);
-  },
   replace: (path: string): void => {
     window.location.replace(path);
   },
