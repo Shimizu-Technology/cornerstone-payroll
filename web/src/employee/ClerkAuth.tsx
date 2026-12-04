@@ -1,5 +1,6 @@
+import { AccountSecurityProfile } from '@/components/account/AccountSecurityProfile';
 import { useCallback, useEffect, useMemo, useState, useSyncExternalStore, type ComponentProps, type ReactNode, type ReactElement } from 'react';
-import { ClerkProvider, SignIn, SignUp, useAuth, useClerk, useUser, UserProfile, useReverification } from '@clerk/react';
+import { ClerkProvider, SignIn, SignUp, useAuth, useClerk, useUser, useReverification } from '@clerk/react';
 import { isReverificationCancelledError } from '@clerk/react/errors';
 import { beginStepUpOverlay } from '@/components/ui/dialog-overlay';
 // Pinned so a Clerk CDN update can't change the sign-in markup our styles target.
@@ -68,17 +69,6 @@ function ClerkSignInForm({ redirectTo }: { redirectTo: string }): ReactElement {
 // ticket from the address, so the email can't be changed here.
 function ClerkSignUpForm({ redirectTo }: { redirectTo: string }): ReactElement {
   return <SignUp routing="hash" forceRedirectUrl={redirectTo} fallbackRedirectUrl={redirectTo} signInUrl="/sign-in" />;
-}
-
-// Clerk's account settings, where two-step sign-in is set up (Security →
-// Two-step verification), embedded on the Sign-in & security page.
-function ClerkAccountSecurityPanel(): ReactElement {
-  return (
-    <UserProfile
-      routing="hash"
-      appearance={{ elements: { rootBox: 'w-full max-w-full', cardBox: 'w-full max-w-full shadow-none border border-neutral-200 rounded-2xl' } }}
-    />
-  );
 }
 
 type Attempt = () => Promise<unknown>;
@@ -162,7 +152,7 @@ export function ClerkAuthBridge({ children }: { children: ReactNode }): ReactEle
     SignUpForm: ClerkSignUpForm,
     stepUp,
     openAccountSettings: () => openUserProfile(),
-    AccountSecurityPanel: ClerkAccountSecurityPanel,
+    AccountSecurityPanel: AccountSecurityProfile,
   }), [isSignedIn, email, getToken, signOut, stepUp, openUserProfile]);
   return <EmployeeAuthContext.Provider value={value}>{children}</EmployeeAuthContext.Provider>;
 }

@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, render, screen } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 const userProfileProps = vi.hoisted(() => ({ last: null as Record<string, unknown> | null }));
@@ -38,6 +38,11 @@ describe('AccountSecurity', () => {
     expect(screen.getAllByText(/text-message codes|text codes/i).length).toBeGreaterThan(0);
     expect(screen.getAllByText(/passkey/i).length).toBeGreaterThan(0);
     expect(screen.getAllByText(/backup codes/i).length).toBeGreaterThan(0);
+    const disclosure = screen.getByText('How to set up two-step sign-in', { selector: 'summary' });
+    expect(disclosure.closest('details')?.open).toBe(false);
+    fireEvent.click(disclosure);
+    expect(disclosure.closest('details')?.open).toBe(true);
+    expect(screen.getByText(/save your backup codes somewhere other than your phone/i)).toBeTruthy();
     expect(screen.getByText(/Ask your Cornerstone administrator/i)).toBeTruthy();
   });
 
