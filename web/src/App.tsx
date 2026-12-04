@@ -9,7 +9,8 @@ import { AuthProvider, useAuth } from '@/contexts/AuthContext';
 import { CompanyProvider, useCompany } from '@/contexts/CompanyContext';
 import { FinanceBookGate } from '@/contexts/FinanceBookContext';
 import { PostHogPageView, PostHogProvider, usePostHog, isPostHogEnabled } from '@/providers/PostHogProvider';
-import { isAssistedW4Path, registerAnalyticsContext, resetAnalytics } from '@/lib/analytics';
+import { isAssistedW4Path, registerAnalyticsContext, resetAnalytics, stopAnalyticsForAssistedW4 } from '@/lib/analytics';
+import { guardAssistedW4Router } from '@/lib/assisted-w4-navigation-guard';
 import { FeedbackProvider } from '@/components/ui/action-feedback';
 import { Layout } from '@/components/layout/Layout';
 import { CompanyScopedRoute } from '@/components/routing/CompanyScopedRoute';
@@ -309,6 +310,11 @@ export function PostHogSessionSync(): null {
   const lastUserId = useRef<number | null>(null);
 
   useEffect(() => {
+    if (typeof window !== 'undefined' && isAssistedW4Path(window.location.pathname)) {
+      stopAnalyticsForAssistedW4();
+      lastUserId.current = null;
+      return;
+    }
     if (!isPostHogEnabled || !posthog) return;
     if (user) {
       if (lastUserId.current !== null && lastUserId.current !== user.id) {
@@ -557,6 +563,7 @@ function AppContents() {
   // Isolate /assisted-w4 completely from Clerk, AuthProvider, CompanyProvider,
   // Layout, and PostHog so zero manager state or telemetry mounts on the shared device.
   if (isAssistedW4Path(pathname)) {
+    stopAnalyticsForAssistedW4();
     return (
       <RouteErrorBoundary>
         <Suspense fallback={<PageLoader />}>
@@ -588,7 +595,7 @@ function AppContents() {
   return supportToken ? appShell : <PostHogProvider surface="staff">{appShell}</PostHogProvider>;
 }
 
-const router = createBrowserRouter([{ path: '*', element: <AppContents /> }]);
+const router = guardAssistedW4Router(createBrowserRouter([{ path: '*', element: <AppContents /> }]));
 
 function App() {
   return <RouterProvider router={router} />;

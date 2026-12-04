@@ -47,6 +47,10 @@ describe('auth-return-url same-site guard', () => {
     ['dot-segment login loop', '/companies/../login'],
     ['invite path', '/invite?token=abc'],
     ['callback path', '/callback'],
+    ['assisted-w4 path', '/assisted-w4'],
+    ['assisted-w4 handoff hash', '/assisted-w4#handoff=abc'],
+    ['uppercase assisted-w4 subpath', '/ASSISTED-W4/step'],
+    ['dot-segment assisted-w4 path', '/companies/../assisted-w4'],
     ['oversized URL', `/companies/1/${'a'.repeat(2100)}`],
   ])('rejects hostile or disallowed return URL: %s', (_label, candidate) => {
     expect(sanitizeAuthReturnPath(candidate)).toBeNull();

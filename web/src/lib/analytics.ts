@@ -261,7 +261,13 @@ export function hasPrivacyOptOutSignal(
 }
 
 export function isAssistedW4Path(pathname: string): boolean {
-  const normalized = pathname.split(/[?#]/, 1)[0]?.trim().replace(/\/+$/, '') ?? '';
+  const normalized =
+    pathname
+      .split(/[?#]/, 1)[0]
+      ?.trim()
+      .replace(/\/{2,}/g, '/')
+      .replace(/\/+$/, '')
+      .toLowerCase() ?? '';
   return normalized === '/assisted-w4' || normalized.startsWith('/assisted-w4/');
 }
 
@@ -557,11 +563,19 @@ export function createBeforeSend(options: {
 
 let activeSurface: AnalyticsSurface = currentSurface();
 let activeRole: string | null = null;
+let stoppedForAssistedW4 = false;
 
 export function registerAnalyticsContext(
   client: Pick<PostHog, 'register' | 'unregister'> | null | undefined,
   params: { surface: AnalyticsSurface; role?: string | null },
 ): void {
+  const onAssistedPath =
+    typeof window !== 'undefined' && isAssistedW4Path(window.location?.pathname ?? '');
+  if (onAssistedPath || (client === posthog && stoppedForAssistedW4)) {
+    activeRole = null;
+    return;
+  }
+
   activeSurface = params.surface;
   activeRole = params.surface === 'staff' && params.role ? params.role : null;
 
@@ -695,7 +709,7 @@ export function initAnalytics(options: AnalyticsGateOptions & {
     options.pathname ??
     (typeof window !== 'undefined' ? window.location?.pathname ?? '' : '');
 
-  if (isAssistedW4Path(currentPath)) {
+  if (isAssistedW4Path(currentPath) || (!isCustomCall && stoppedForAssistedW4)) {
     return false;
   }
 
@@ -731,23 +745,37 @@ export function initAnalytics(options: AnalyticsGateOptions & {
 export function stopAnalyticsForAssistedW4(options: {
   client?: Partial<
     Pick<PostHog, 'opt_out_capturing' | 'set_config' | 'unregister' | 'stopSessionRecording'>
-  > & { __loaded?: boolean; persistence?: { clear?: () => void } };
+  > & {
+    __loaded?: boolean;
+    persistence?: { clear?: () => void };
+    sessionPersistence?: { clear?: () => void };
+  };
   env?: AnalyticsEnv;
 } = {}): void {
   const env = options.env ?? import.meta.env;
   const isCustomClient = Boolean(options.client);
   const targetClient = (options.client ?? posthog) as Partial<
     Pick<PostHog, 'opt_out_capturing' | 'set_config' | 'unregister' | 'stopSessionRecording'>
-  > & { __loaded?: boolean; persistence?: { clear?: () => void } };
+  > & {
+    __loaded?: boolean;
+    persistence?: { clear?: () => void };
+    sessionPersistence?: { clear?: () => void };
+  };
 
   activeRole = null;
+  if (!isCustomClient) {
+    stoppedForAssistedW4 = true;
+  }
 
   const wasInitialized = isCustomClient || initialized || Boolean(targetClient?.__loaded);
   if (wasInitialized && targetClient) {
     try {
+      // Setting opt_out_capturing_by_default keeps has_opted_out_capturing() true
+      // even after clearAllPostHogPersistence wipes the __ph_opt_in_out_* key.
       targetClient.set_config?.({
         persistence: 'memory',
         disable_persistence: true,
+        opt_out_capturing_by_default: true,
         autocapture: false,
         capture_pageleave: false,
         capture_pageview: false,
@@ -770,6 +798,11 @@ export function stopAnalyticsForAssistedW4(options: {
     } catch {
       // Ignore.
     }
+    try {
+      targetClient.sessionPersistence?.clear?.();
+    } catch {
+      // Ignore.
+    }
   }
 
   clearAllPostHogPersistence(env.VITE_PUBLIC_POSTHOG_KEY);
@@ -782,7 +815,11 @@ export function resetAnalytics(
   options: { surface?: AnalyticsSurface; keepRole?: boolean; isDev?: boolean } = {},
 ): void {
   const isCustomClient = client !== posthog;
-  if ((!isCustomClient && !isPostHogEnabled) || !client) return;
+  const onAssistedPath =
+    typeof window !== 'undefined' && isAssistedW4Path(window.location?.pathname ?? '');
+  if (onAssistedPath || (!isCustomClient && (stoppedForAssistedW4 || !isPostHogEnabled)) || !client) {
+    return;
+  }
 
   const wasOptedOut =
     typeof client.has_opted_out_capturing === 'function' && client.has_opted_out_capturing();
@@ -812,7 +849,15 @@ export function capturePageView(
   pathname: string,
   surface: AnalyticsSurface,
 ): void {
-  if (!client || typeof window === 'undefined' || isAssistedW4Path(pathname)) return;
+  if (
+    !client ||
+    typeof window === 'undefined' ||
+    isAssistedW4Path(pathname) ||
+    isAssistedW4Path(window.location?.pathname ?? '') ||
+    (client === posthog && stoppedForAssistedW4)
+  ) {
+    return;
+  }
   const routeTemplate = resolveRouteTemplate(pathname, surface);
   const scrubbedCurrentUrl = scrubUrl(`${window.location.origin}${routeTemplate}`, { surface });
   client.capture('$pageview', {
@@ -823,7 +868,12 @@ export function capturePageView(
 }
 
 function capture(event: string): void {
-  if (isPostHogEnabled && !import.meta.env.DEV) {
+  if (
+    isPostHogEnabled &&
+    !import.meta.env.DEV &&
+    !stoppedForAssistedW4 &&
+    !(typeof window !== 'undefined' && isAssistedW4Path(window.location?.pathname ?? ''))
+  ) {
     posthog.capture(event);
   }
 }
