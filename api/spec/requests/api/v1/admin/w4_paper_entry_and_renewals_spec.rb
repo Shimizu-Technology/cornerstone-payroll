@@ -445,6 +445,102 @@ RSpec.describe "Staff paper W-4 entry and exempt renewal list", type: :request d
       end
     end
 
+    context "with a 2027 paper form received in December" do
+      let(:received_on) { Date.new(2026, 12, 18) }
+      let(:effective_on) { Date.new(2027, 1, 1) }
+      let(:entry) do
+        {
+          received_on: received_on.iso8601, w4_signed_on: received_on.iso8601, w4_form_version: 2027,
+          filing_status: "married", w4_dependent_credit: 2_300, w4_effective_on: effective_on.iso8601,
+          w4_original_holder: "client_office", w4_original_location: "HR folder", w4_change_reason: "Synthetic replacement"
+        }
+      end
+      let(:entry_path) { "/api/v1/admin/employees/#{employee.id}/w4_paper_entry" }
+      let(:december_payroll) do
+        create(:pay_period, company: company, start_date: Date.new(2026, 12, 1),
+          end_date: Date.new(2026, 12, 14), pay_date: Date.new(2026, 12, 22))
+      end
+      let(:january_payroll) do
+        create(:pay_period, company: company, start_date: Date.new(2026, 12, 15),
+          end_date: Date.new(2026, 12, 28), pay_date: Date.new(2027, 1, 5))
+      end
+
+      around do |example|
+        travel_to(Time.utc(2026, 12, 18, 2)) { example.run }
+      end
+
+      it "offers the 2027 amount and applies the election from the first 2027 paycheck" do
+        register_2027_w4_edition!
+        prior = employee.w4_election_on(december_payroll.pay_date)
+        january_pay_date = january_payroll.pay_date
+
+        get "#{entry_path}/timing", params: {
+          received_on: received_on.iso8601, signed_on: received_on.iso8601, form_year: 2027
+        }, headers: auth_headers(admin)
+        expect(response).to have_http_status(:ok), response.body
+        timing = response.parsed_body.fetch("data")
+        expect(timing.fetch("editions")).to include(a_hash_including("year" => 2027, "step3_child_amount" => 2_300.0))
+        expect(timing.fetch("targets")).to contain_exactly(
+          a_hash_including("pay_date" => january_pay_date.iso8601, "effective_on" => effective_on.iso8601)
+        )
+
+        post entry_path, params: { w4_paper_entry: entry.merge(w4_effective_on: december_payroll.pay_date.iso8601) },
+          headers: auth_headers(admin)
+        expect(response).to have_http_status(:unprocessable_content), response.body
+        expect(response.parsed_body.dig("details", "w4_effective_on").first).to include("January 1")
+
+        post entry_path, params: { w4_paper_entry: entry }, headers: auth_headers(admin)
+        expect(response).to have_http_status(:created), response.body
+        election = employee.employee_w4_elections.find(response.parsed_body.dig("data", "id"))
+        expect(election).to have_attributes(effective_on: effective_on, received_on: received_on, w4_form_version: 2027)
+        expect(employee.w4_election_on(december_payroll.pay_date)).to eq(prior)
+        expect(employee.w4_election_on(january_pay_date)).to eq(election)
+        summary = EmployeeW4SummaryBuilder.new(employee: employee, as_of_pay_date: december_payroll.pay_date).call
+        expect(summary[:effective_election]).to include(id: prior.id)
+        expect(summary[:upcoming_election]).to include(id: election.id)
+      end
+
+      it "refuses the form while the 2027 edition is absent from the registry" do
+        stub_const("W4FormEdition::EDITIONS", W4FormEdition::EDITIONS.except(2027).freeze)
+
+        expect {
+          post entry_path, params: { w4_paper_entry: entry }, headers: auth_headers(admin)
+        }.not_to change { employee.employee_w4_elections.count }
+        expect(response).to have_http_status(:unprocessable_content), response.body
+        expect(response.parsed_body.dig("details", "w4_form_version")).to eq(
+          [ "Form W-4 (2027) is not available for paper entry" ]
+        )
+      end
+
+      it "counts a December exempt claim as a timely renewal in February" do
+        register_2027_w4_edition!
+        prior = employee.employee_w4_elections.create!(
+          company: company, source: "paper", receipt_method: "paper", received_on: Date.new(2026, 2, 1),
+          effective_on: Date.new(2026, 2, 1), w4_signed_on: Date.new(2026, 2, 1), w4_form_version: 2026,
+          filing_status: "single", withholding_exempt: true, exempt_tax_year: 2026,
+          w4_source_reference: "Client office: HR folder", reason: "Prior exempt form", created_by: admin
+        )
+
+        post entry_path, params: { w4_paper_entry: entry.merge(
+          filing_status: "single", w4_dependent_credit: 0, withholding_exempt: true, exempt_tax_year: 2027
+        ) }, headers: auth_headers(admin)
+        expect(response).to have_http_status(:created), response.body
+        renewal = employee.employee_w4_elections.find(response.parsed_body.dig("data", "id"))
+        expect(renewal).to have_attributes(received_on: received_on, effective_on: effective_on, exempt_tax_year: 2027)
+        expect(employee.w4_election_on(received_on)).to eq(prior)
+
+        after_deadline = Date.new(2027, 2, 17)
+        expect(W4ExemptLapseService.run_for_company!(company.id, as_of: after_deadline).lapsed_employee_ids).to be_empty
+        expect(employee.w4_election_on(after_deadline)).to eq(renewal)
+        get "/api/v1/admin/w4_exempt_renewals", params: { tax_year: 2026, as_of: after_deadline.iso8601 },
+          headers: auth_headers(admin)
+        expect(response).to have_http_status(:ok), response.body
+        expect(response.parsed_body.dig("data", "employees")).to contain_exactly(
+          a_hash_including("exempt_election_id" => prior.id, "renewal_status" => "renewed", "replacement_election_id" => renewal.id)
+        )
+      end
+    end
+
     it "keeps an exempt election in force across February 16 when staff record a timely paper renewal" do
       register_2027_w4_edition!
       deadline = Date.new(2027, 2, 16)

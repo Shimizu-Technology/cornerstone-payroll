@@ -56,9 +56,10 @@ class W4FormEdition
     ein: [ 469, 35.968, 576, 47.969 ]
   }.transform_values(&:freeze).freeze
 
-  Edition = Data.define(:year, :available_on, :exempt_renewal_deadline, :step3_child_amount, :page_count, :source_url, :template_sha256, :field_map, :jurat, :employee_text) do
+  Edition = Data.define(:year, :available_on, :paper_available_on, :exempt_renewal_deadline, :step3_child_amount,
+    :page_count, :source_url, :template_sha256, :field_map, :jurat, :employee_text) do
     def initialize(year:, available_on:, exempt_renewal_deadline:, step3_child_amount:, page_count:, source_url:,
-                   template_sha256: nil, field_map: nil, jurat: nil, employee_text: nil)
+                   paper_available_on: available_on, template_sha256: nil, field_map: nil, jurat: nil, employee_text: nil)
       super
     end
 
@@ -77,6 +78,7 @@ class W4FormEdition
   EDITION_2027 = Edition.new(
     year: 2027,
     available_on: Date.new(2027, 1, 1),
+    paper_available_on: Date.new(2026, 12, 1),
     exempt_renewal_deadline: Date.new(2028, 2, 15),
     step3_child_amount: BigDecimal("2300"), # Rev. Proc. 2026-35 § 3.05; the draft prints $X,XXX.
     page_count: 5,

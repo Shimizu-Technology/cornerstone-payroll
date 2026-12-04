@@ -74,9 +74,14 @@ RSpec.describe W4FormEdition do
     expect(W4PaperEntryService.editions_payload(as_of: Date.new(2027, 1, 4)).pluck(:year)).to eq([ 2026 ])
   end
 
-  it "keeps prior editions selectable for paper entry after the electronic rollover" do
+  it "offers the registered 2027 edition on paper in December and electronically from January 1" do
     register_2027_w4_edition!
-    expect(W4PaperEntryService.editions_payload(as_of: Date.new(2026, 12, 31)).pluck(:year)).to eq([ 2026 ])
+    expect(W4PaperEntryService.editions_payload(as_of: Date.new(2026, 11, 30)).pluck(:year)).to eq([ 2026 ])
+    december_editions = W4PaperEntryService.editions_payload(as_of: Date.new(2026, 12, 1))
+    expect(december_editions.pluck(:year)).to eq([ 2026, 2027 ])
+    expect(december_editions.last).to include(available_on: "2026-12-01", step3_child_amount: 2_300)
+    expect(described_class.offered_on(Date.new(2026, 12, 31)).map(&:year)).to eq([ 2026 ])
+    expect(described_class.offered_on(Date.new(2027, 1, 1)).map(&:year)).to eq([ 2027 ])
     editions = W4PaperEntryService.editions_payload(as_of: Date.new(2027, 1, 1))
     expect(editions.pluck(:year)).to eq([ 2026, 2027 ])
     expect(editions.last).to include(step3_child_amount: 2_300, exempt_renewal_deadline: "2028-02-15")

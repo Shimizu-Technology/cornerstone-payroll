@@ -507,6 +507,94 @@ RSpec.describe EmployeeW4SummaryBuilder do
     expect(false_alarm_election.id).to be_present
   end
 
+  describe "zero withholding on federal taxable wages" do
+    def add_zero_fit_paycheck(pay_date)
+      period = create(:pay_period, :calculated, company: company,
+        start_date: pay_date - 17, end_date: pay_date - 4, pay_date: pay_date)
+      create(:payroll_item, company: company, pay_period: period, employee: employee, employment_type: "hourly",
+        gross_pay: 2_000, fit_taxable_wages: 2_000, withholding_tax: 0, additional_withholding: 0)
+    end
+
+    def add_exempt_paper_election(year:, effective_on:)
+      signed_on = effective_on - 1
+      employee.employee_w4_elections.create!(
+        company: company, effective_on: effective_on, filing_status: "single", w4_form_version: year,
+        w4_signed_on: signed_on, received_on: signed_on, receipt_method: "paper", withholding_exempt: true,
+        exempt_tax_year: year, w4_source_reference: "Client office: HR folder",
+        source: "paper", reason: "Synthetic exempt W-4", created_by: staff_user
+      )
+    end
+
+    def summary_at(pay_date)
+      described_class.new(employee: employee, as_of_pay_date: pay_date).call
+    end
+
+    it "keeps the 2026 summary identical after registering the 2027 edition" do
+      pay_date = Date.new(2026, 12, 23)
+      travel_to(Time.utc(2026, 12, 23, 2)) do
+        add_zero_fit_paycheck(pay_date)
+        before_registration = summary_at(pay_date)
+        expect(before_registration[:exempt_renewal]).to include(possible_exempt: true, exempt_year: 2026)
+
+        register_2027_w4_edition!
+
+        expect(summary_at(pay_date).to_json).to eq(before_registration.to_json)
+      end
+    end
+
+    it "flags a 2027 paycheck without an exemption only when the 2027 edition is registered" do
+      stub_const("W4FormEdition::EDITIONS", W4FormEdition::EDITIONS.except(2027).freeze)
+      pay_date = Date.new(2027, 2, 19)
+      add_zero_fit_paycheck(pay_date)
+      expect(summary_at(pay_date)[:exempt_renewal]).to include(possible_exempt: false, status: "none")
+      add_zero_fit_paycheck(Date.new(2026, 12, 23)).update!(withholding_tax_override: 0)
+
+      register_2027_w4_edition!
+
+      renewal = summary_at(pay_date).fetch(:exempt_renewal)
+      expect(renewal).to include(possible_exempt: true, status: "possible_exempt",
+        exempt_year: 2027, renewal_year: 2028, renewal_due_on: "2028-02-15")
+      expect(renewal[:notice]).to include("2027 W-2 paycheck has federal taxable wages")
+    end
+
+    it "keeps a recorded 2025 claim ahead of the 2026 paycheck signal" do
+      register_2027_w4_edition!
+      election = add_exempt_paper_election(year: 2025, effective_on: Date.new(2025, 7, 1))
+      pay_date = Date.new(2026, 12, 23)
+      add_zero_fit_paycheck(pay_date)
+
+      expect(summary_at(pay_date)[:exempt_renewal]).to include(possible_exempt: false, status: "overdue",
+        election_id: election.id, exempt_year: 2025)
+    end
+
+    it "does not flag a 2027 paycheck covered by a valid 2027 exemption" do
+      register_2027_w4_edition!
+      election = add_exempt_paper_election(year: 2027, effective_on: Date.new(2027, 1, 1))
+      pay_date = Date.new(2027, 2, 19)
+      add_zero_fit_paycheck(pay_date)
+
+      expect(summary_at(pay_date)[:exempt_renewal]).to include(possible_exempt: false, status: "renewal_required",
+        election_id: election.id, exempt_year: 2027)
+    end
+
+    it "flags zero 2027 withholding after the prior exemption lapses" do
+      register_2027_w4_edition!
+      prior = add_exempt_paper_election(year: 2026, effective_on: Date.new(2026, 2, 1))
+      deadline = Date.new(2027, 2, 16)
+      add_zero_fit_paycheck(deadline)
+      expect(summary_at(deadline)[:exempt_renewal]).to include(possible_exempt: false, status: "renewal_required")
+
+      expect(W4ExemptLapseService.run_for_company!(company.id, as_of: deadline.next_day).lapsed_employee_ids).to eq([ employee.id ])
+      post_lapse_pay_date = Date.new(2027, 3, 5)
+      add_zero_fit_paycheck(post_lapse_pay_date)
+
+      summary = summary_at(post_lapse_pay_date)
+      expect(summary[:exempt_renewal]).to include(possible_exempt: true, status: "possible_exempt", exempt_year: 2027)
+      expect(summary[:effective_election]).to include(source: "system_exempt_lapse")
+      expect(summary[:elections].find { |row| row[:id] == prior.id }.dig(:exempt_claim, :renewal_status)).to eq("lapsed")
+    end
+  end
+
   it "treats a December 15, 2026 signing on the 2027 form as a 2027 renewal and marks edition_after_signed_year as info" do
     exempt_2026 = employee.employee_w4_elections.create!(
       company: company,

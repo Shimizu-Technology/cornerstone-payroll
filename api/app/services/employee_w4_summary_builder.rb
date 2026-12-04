@@ -971,12 +971,12 @@ class EmployeeW4SummaryBuilder
   end
 
   def detect_possible_exempt_signal(elections:, exempt_election_ids:)
-    years = [ 2026, as_of_pay_date.year ].uniq.select { |year| year >= 2026 }.sort
-    pay_date_scope = if years.size == 1 || (years.size == 2 && years.last == years.first + 1)
-      PayPeriod.where(pay_date: Date.new(years.first, 1, 1)..Date.new(years.last, 12, 31))
-    else
-      years.map { |year| PayPeriod.where(pay_date: Date.new(year, 1, 1)..Date.new(year, 12, 31)) }.reduce(&:or)
-    end
+    override_years = [ 2026, as_of_pay_date.year ].select { |year| year >= 2026 }.uniq
+    other_registered_years = W4FormEdition.years.select { |year| year != 2026 && year <= as_of_pay_date.year }
+    years = override_years | other_registered_years
+    pay_date_scope = years.map do |year|
+      PayPeriod.where(pay_date: Date.new(year, 1, 1)..Date.new(year, 12, 31))
+    end.reduce(&:or)
 
     rows = PayrollItem
       .financially_reportable
@@ -1000,15 +1000,25 @@ class EmployeeW4SummaryBuilder
         PayPeriod.arel_table[:pay_date]
       )
 
+    valid_exemptions = {}
     flagged_rows = rows.filter_map do |id, override, fit_wages, gross_pay, non_taxable_pay, withholding_tax, additional_withholding, raw_pay_date|
       pay_date = raw_pay_date.to_date
-      zero_override = override.present? && override.to_d.zero?
+      year = pay_date.year
+      other_registered_year = other_registered_years.include?(year)
+      zero_override = override_years.include?(year) && override.present? && override.to_d.zero?
       taxable_wages = fit_wages.nil? ? (gross_pay.to_d - non_taxable_pay.to_d) : fit_wages.to_d
-      zero_fit_2026 = pay_date.year == 2026 &&
+      zero_fit = (year == 2026 || (other_registered_year && pay_date <= as_of_pay_date)) &&
         taxable_wages.positive? &&
         withholding_tax.to_d.zero? &&
         additional_withholding.to_d.zero?
-      next unless zero_override || zero_fit_2026
+      next unless zero_override || zero_fit
+
+      if other_registered_year
+        valid_exemption = valid_exemptions.fetch(pay_date) do
+          valid_exemptions[pay_date] = valid_exemption_on?(pay_date, exempt_election_ids: exempt_election_ids)
+        end
+        next if valid_exemption
+      end
 
       {
         id: id,
@@ -1033,7 +1043,7 @@ class EmployeeW4SummaryBuilder
     end
     return { detected: false } if cleared_by_later_election
 
-    has_zero_override = flagged_rows.any? { |row| row[:zero_override] }
+    has_zero_override = flagged_rows.any? { |row| row[:pay_date].year == signal_year && row[:zero_override] }
     {
       detected: true,
       year: signal_year,
@@ -1042,6 +1052,15 @@ class EmployeeW4SummaryBuilder
       zero_override: has_zero_override,
       pay_date: signal_pay_date.iso8601
     }
+  end
+
+  def valid_exemption_on?(pay_date, exempt_election_ids:)
+    election = employee.w4_election_on(pay_date)
+    return false unless election && exempt_election_ids.include?(election.id)
+
+    # A prior year's claim can still cover January and February paychecks.
+    exempt_year = election.exempt_tax_year || election_tax_year(election)
+    exempt_year <= pay_date.year && pay_date <= exempt_renewal_due_on(exempt_year)
   end
 
   def build_possible_exempt_notice(signal)
@@ -1227,7 +1246,12 @@ class EmployeeW4SummaryBuilder
       end)
     end
 
-    if candidate
+    # A newer year's signal can coexist with an older lapsed claim in the election history.
+    newer_signal = candidate && possible_exempt_signal[:detected] &&
+      possible_exempt_signal[:year] != 2026 &&
+      possible_exempt_signal[:year] > candidate.dig(:exempt_claim, :exempt_year) &&
+      W4FormEdition.for(possible_exempt_signal[:year])
+    if candidate && !newer_signal
       claim = candidate[:exempt_claim]
       return {
         flagged: true,
