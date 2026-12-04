@@ -296,7 +296,7 @@ describe('CompanyModules', () => {
       expect(await screen.findByText(digital.note!)).toBeTruthy();
       await user.click(screen.getByRole('button', { name: 'Turn on Digital W-4' }));
       const form = within(screen.getByRole('form', { name: 'Turn on Digital W-4' }));
-      expect(form.getByText(/confirm it’s you with your second sign-in step/)).toBeTruthy();
+      expect(form.getByText(/confirm it’s you with your second sign-in step, such as a text-message code or passkey/)).toBeTruthy();
       await user.type(form.getByLabelText(digital.required_checks.staff_script), 'Walkthrough passed');
       await user.click(form.getByRole('button', { name: 'Confirm turn on' }));
       return form;

@@ -283,6 +283,9 @@ describe('employee app shell', () => {
     expect(window.location.pathname).toBe('/security');
     expect(document.title).toBe('Sign-in & security · Cornerstone Payroll');
     expect(screen.getByText('Two-step verification', { exact: false })).toBeTruthy();
+    expect(screen.getByText(/mobile number for text codes/i)).toBeTruthy();
+    expect(screen.getByText(/optionally add a passkey/i)).toBeTruthy();
+    expect(screen.getByText(/Lost your phone\? Use a backup code, or ask your manager\./i)).toBeTruthy();
     expect(screen.getByTestId('dev-preview-account-settings')).toBeTruthy();
     // The page opens without the employee session the API is refusing.
     expect(screen.queryByRole('navigation', { name: 'Main' })).toBeNull();

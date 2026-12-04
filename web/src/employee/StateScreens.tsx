@@ -223,12 +223,12 @@ export function TwoStepScreen({ kind, onRetry, onSignOut }: { kind: 'setup' | 'v
         <EmpButton block variant="secondary" onClick={onRetry}>I've set it up, try again</EmpButton>
         <EmpButton block variant="quiet" onClick={onSignOut}>Sign out</EmpButton>
       </>}>
-        <p className="emp-lead">Your account needs a second sign-in step, like a code from an app, before it can show pay.</p>
+        <p className="emp-lead">Your account needs a second sign-in step, like a text-message code, before it can show pay.</p>
         <p className="text-neutral-700">
           Set it up on the next screen. When you're done, come back and try again. You may be asked to sign out and sign
-          in once more with your new code.
+          in once more with your text code or passkey.
         </p>
-        <p className="text-neutral-600">{askManager(brand, 'Need help? Ask your manager')}</p>
+        <p className="text-neutral-600">{askManager(brand, 'Lost your phone? Use a backup code, or ask your manager')}</p>
       </FullScreenState>
     );
   }
@@ -238,7 +238,7 @@ export function TwoStepScreen({ kind, onRetry, onSignOut }: { kind: 'setup' | 'v
       <EmpButton block variant="quiet" onClick={onRetry}>Try again</EmpButton>
     </>}>
       <p className="emp-lead">This account uses two-step sign-in. Sign in again and finish the second step to see your pay.</p>
-      <p className="text-neutral-600">{askManager(brand, 'Need help? Ask your manager')}</p>
+      <p className="text-neutral-600">{askManager(brand, 'Lost your phone? Use a backup code, or ask your manager')}</p>
     </FullScreenState>
   );
 }

@@ -26,7 +26,7 @@ afterEach(() => {
 });
 
 describe('AccountSecurity', () => {
-  it('mounts Clerk UserProfile inside the app with authenticator and backup-code guidance', async () => {
+  it('mounts Clerk UserProfile inside the app with text-code, passkey, and backup-code guidance', async () => {
     vi.stubEnv('VITE_CLERK_PUBLISHABLE_KEY', 'pk_test_synthetic');
     const { AccountSecurity } = await import('./AccountSecurity');
 
@@ -35,7 +35,8 @@ describe('AccountSecurity', () => {
     expect(screen.getByRole('heading', { name: 'Account & security' })).toBeTruthy();
     expect(screen.getByTestId('clerk-user-profile')).toBeTruthy();
     expect(userProfileProps.last?.routing).toBe('hash');
-    expect(screen.getAllByText(/authenticator app/i).length).toBeGreaterThan(0);
+    expect(screen.getAllByText(/text-message codes|text codes/i).length).toBeGreaterThan(0);
+    expect(screen.getAllByText(/passkey/i).length).toBeGreaterThan(0);
     expect(screen.getAllByText(/backup codes/i).length).toBeGreaterThan(0);
     expect(screen.getByText(/Ask your Cornerstone administrator/i)).toBeTruthy();
   });
