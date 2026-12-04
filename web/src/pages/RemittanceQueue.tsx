@@ -108,7 +108,7 @@ function RemittanceQueueView() {
                 context={<button type="button" className="mb-1 block break-words text-left font-semibold text-primary-800 underline underline-offset-2"
                   onClick={() => { if (switchCompany(row.company_id)) navigate('/checks-payments'); }}>{row.company_name}</button>}>
                 {row.status === 'overdue' && <Badge className="bg-danger-100 text-danger-800">Confirmed overdue</Badge>}
-                {row.typed_due_on && <p>Staff-entered due date {formatDate(row.typed_due_on)}</p>}
+                {row.typed_due_on && !row.tax_deposit_date && <p>Staff-entered due date {formatDate(row.typed_due_on)}</p>}
                 <p>{formatCurrency(row.paid_amount)} recorded paid · {formatCurrency(row.outstanding_amount)} balance in Payroll</p>
                 {row.form_500_comparison && <Form500Details comparison={row.form_500_comparison} />}
               </EstimateRow>

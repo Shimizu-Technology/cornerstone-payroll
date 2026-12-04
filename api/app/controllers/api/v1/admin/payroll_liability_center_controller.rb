@@ -39,19 +39,21 @@ module Api
               pay_period: period,
               authority:
             )
-            previous_due_date = record.due_date
-            record.assign_attributes(
-              company: current_company,
-              due_date: Date.iso8601(due_date_params.fetch(:due_date)),
-              updated_by: current_user
-            )
-            record.save!
-            record_due_date_audit!(record, previous_due_date:) if record.saved_change_to_due_date?
+            due_date = Date.iso8601(due_date_params.fetch(:due_date))
+            if due_date_params.key?(:tax_date_activation_id)
+              accept_tax_due_date!(record, due_date)
+            else
+              save_due_date!(record, due_date)
+            end
           end
 
           render json: { payroll_liability_center: center_payload }
         rescue Date::Error
           render json: { error: "Due date is invalid" }, status: :unprocessable_entity
+        rescue ModuleSwitch::Off, RemittanceTaxDepositDates::StaleProposal => e
+          render json: { error: e.message }, status: :conflict
+        rescue RemittanceTaxDepositDates::ProposalUnavailable => e
+          render json: { error: e.message }, status: :service_unavailable
         rescue ArgumentError, ActiveRecord::RecordInvalid => e
           render json: { error: e.message }, status: :unprocessable_entity
         end
@@ -99,7 +101,13 @@ module Api
           center = PayrollLiabilityCenterService.new(company: company).estimate_page(page: page)
           projection = RemittanceEstimateProjection.new(company: company, center: center,
             recipient_reviews: RemittanceEstimateReadiness.recipient_reviews(activation))
-          projection.call.merge(center.slice(:pagination))
+          payload = projection.call.merge(center.slice(:pagination))
+          tax_activation = RemittanceTaxDepositDates.activation_for(company)
+          if tax_activation
+            dates = RemittanceTaxDepositDates.new(company:, activation: tax_activation, as_of: center.fetch(:as_of))
+            payload[:rows] = dates.enrich(payload.fetch(:rows), obligations: center.fetch(:obligations))
+          end
+          payload
         end
 
         def require_explicit_company_access
@@ -113,7 +121,9 @@ module Api
         end
 
         def due_date_params
-          params.require(:payroll_liability_obligation).permit(:pay_period_id, :authority, :due_date, :reason, :estimate_shown_on)
+          params.require(:payroll_liability_obligation).permit(
+            :pay_period_id, :authority, :due_date, :reason, :estimate_shown_on, :tax_date_activation_id
+          )
         end
 
         def center_payload
@@ -128,13 +138,50 @@ module Api
             .exists?
         end
 
-        def record_due_date_audit!(record, previous_due_date:)
+        def accept_tax_due_date!(record, due_date)
+          company = current_company
+          raise ModuleSwitch::Off, "Tax deposit dates are unavailable for this company." unless company.live_payroll? && !Current.view_as_grant
+
+          key = RemittanceTaxDepositDates::SWITCH_KEY
+          ModuleSwitch.with_open_family!(company, parent_key: RemittanceEstimateReadiness::KEY, required_keys: [ key ]) do |family|
+            activation = family.fetch(key)
+            if activation.id.to_s != due_date_params[:tax_date_activation_id].to_s
+              raise RemittanceTaxDepositDates::StaleProposal, "Reload due-date estimates before accepting this date."
+            end
+            if record.due_date && record.due_date != due_date
+              raise RemittanceTaxDepositDates::StaleProposal, "A staff-entered due date already exists. Review it before making changes."
+            end
+            next if record.due_date == due_date
+
+            proposal = bounded_read(read_only: false) do
+              center = PayrollLiabilityCenterService.new(company:).estimate_obligations([ [ record.pay_period_id, record.authority ] ])
+              obligation = center.fetch(:obligations).first
+              RemittanceTaxDepositDates.new(company:, activation:).proposal_for(obligation) if obligation
+            end
+            unless proposal&.fetch(:due_on, nil) == due_date
+              raise RemittanceTaxDepositDates::StaleProposal, "The proposed deposit date changed. Reload due-date estimates."
+            end
+
+            save_due_date!(record, due_date, tax_proposal: proposal)
+          end
+        rescue ActiveRecord::QueryCanceled
+          raise RemittanceTaxDepositDates::ProposalUnavailable, "The tax deposit date took too long to verify. Reload and try again."
+        end
+
+        def save_due_date!(record, due_date, tax_proposal: nil)
+          previous_due_date = record.due_date
+          record.update!(company: current_company, due_date:, updated_by: current_user)
+          record_due_date_audit!(record, previous_due_date:, tax_proposal:) if record.saved_change_to_due_date?
+        end
+
+        def record_due_date_audit!(record, previous_due_date:, tax_proposal:)
           metadata = {
             changed_fields: [ "due_date" ],
             before_values: { due_date: previous_due_date&.iso8601 },
             after_values: { due_date: record.due_date.iso8601 },
             pay_period_id: record.pay_period_id
           }
+          metadata[:accepted_tax_deposit_date] = tax_proposal if tax_proposal
           ModuleSwitch.with_open_or_skip(current_company, RemittanceQueueQuery::SWITCH_KEY) do |activation|
             add_estimate_metadata!(metadata, record, activation)
           end

@@ -29,6 +29,21 @@ returns HTTP 503 with code `remittance_estimates_timeout`.
 
 See the [shared fixture](fixtures/remittance_estimate.v1.json) for the shape.
 
+## Tax deposit dates
+
+For an eligible live company with `payroll.remittance_tax_dates` on, a tax
+obligation can include `tax_deposit_date` in the estimate panel and the firm
+queue. The object includes `draft`, `activation_id` and `status`. Only
+`deposit_due` has `due_on` and `rule`. The staff-entered date still comes
+from `typed_due_on`. Guam W-1 / Form 500 proposals always have `draft: true`.
+
+To accept a proposal when the firm date is blank, POST the usual due-date
+fields with `tax_date_activation_id` set to the proposal's `activation_id`.
+The server rechecks the proposal under the switch and period locks. A closed
+activation, changed date or conflicting firm date returns 409. The acceptance
+appears in the existing due-date audit entry. Requests that supply only the
+manual fields keep the existing behavior.
+
 ## Review reasons
 
 The projection checks the scope reasons first, in this order. It returns the

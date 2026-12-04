@@ -61,7 +61,7 @@ class RemittanceQueueQuery
 
     result = rows.first(@per_page)
     next_cursor = encode_cursor(snapshot, result.last) if rows.size > @per_page
-    { data: serialize(result), counts:, coverage:, meta: { next_cursor:, per_page: @per_page } }
+    { data: serialize(with_tax_dates(result, as_of:, deadline:)), counts:, coverage:, meta: { next_cursor:, per_page: @per_page } }
   end
 
   private
@@ -109,6 +109,25 @@ class RemittanceQueueQuery
       .joins(:settlement).merge(RemittanceSettlement.current.where(company_id: company.id))
       .select(:non_employee_check_id)
     paid_checks.where.not(id: known_payers).pluck(:id)
+  end
+
+  def with_tax_dates(rows, as_of:, deadline:)
+    company_ids = rows.filter_map { |row| row[:company_id] if row[:authority].in?(RemittanceTaxDepositDates::AUTHORITIES) }
+    return rows if company_ids.empty?
+
+    by_company = rows.group_by { |row| row.fetch(:company_id) }
+    activation_by_company = CompanyModuleSwitch.open.where(company_id: company_ids, key: RemittanceTaxDepositDates::SWITCH_KEY)
+      .index_by(&:company_id)
+    proposals = companies.where(id: activation_by_company.keys).each_with_object({}) do |company, by_row|
+      check_budget!(deadline)
+      displayed = by_company.fetch(company.id)
+      projector = RemittanceTaxDepositDates.new(company:, activation: activation_by_company.fetch(company.id), as_of:)
+      projector.enrich(displayed, obligations: displayed).each do |row|
+        by_row[row.values_at(:company_id, :pay_period_id, :authority)] = row
+      end
+    end
+
+    rows.map { |row| proposals.fetch(row.values_at(:company_id, :pay_period_id, :authority), row) }
   end
 
   def serialize(rows)
