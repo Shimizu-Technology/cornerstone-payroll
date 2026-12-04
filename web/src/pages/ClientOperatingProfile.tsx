@@ -43,6 +43,7 @@ const settingValueLabels: Record<string, Record<string, string>> = {
   hours_source: {
     manual: 'Manual entry',
     connected_app: 'Connected time tracking (AIRE)',
+    salaried_only: 'Salaried only',
   },
   [LIFECYCLE_MODE_KEY]: {
     approval_first: 'Cornerstone approves first',
@@ -190,13 +191,19 @@ function WorkbookSetup({ profile, companyId, date }: { profile: OperatingProfile
   const fileFormats = `/settings/clients?edit=${companyId}`;
   const draft = date ? setup?.drafts[date] : undefined;
   const enabled = profile.payroll_intake_source_types?.includes('cornerstone_workbook');
+  let portalStatus = <><Link className="underline" to={fileFormats}>Choose the hours workbook as the portal format</Link> if clients will upload it.</>;
+  if (!profile.effective.client_portal_enabled) {
+    portalStatus = <>The client portal is off.</>;
+  } else if (setup?.portal_selected) {
+    portalStatus = <>Ready: clients see the hours workbook in Pay period files.</>;
+  }
   return (
     <Card>
       <CardHeader><CardTitle>Hours workbook setup</CardTitle></CardHeader>
       <CardContent>
         <ul className="space-y-2 text-sm text-neutral-700">
           <li>{enabled ? 'Ready: staff can import the hours workbook.' : <><Link className="underline" to={fileFormats}>Enable the hours workbook in Edit Client</Link> for staff import.</>}</li>
-          <li>{setup?.portal_selected ? 'Ready: clients see the hours workbook in Pay period files.' : <><Link className="underline" to={fileFormats}>Choose the hours workbook as the portal format</Link> if clients will upload it.</>}</li>
+          <li>{portalStatus}</li>
           <li>{!draft ? 'Select an eligible draft pay period to check its workweek and overtime settings.' : draft.workweek_problem ? <><Link className="underline" to={`/companies/${companyId}/pay-schedule-settings`}>Review the workweek setup</Link> for {formatDate(date)}. {draft.workweek_problem}.</> : `Ready: the saved workweek and overtime settings cover the draft starting ${formatDate(date)}.`}</li>
         </ul>
       </CardContent>
@@ -378,7 +385,10 @@ function ProfileForm({ data, companyId, reload }: { data: OperatingProfileRespon
                           <SettingControl
                             field={{
                               ...field,
-                              allowed: ['manual', 'connected_app', ...adapters],
+                              allowed: [
+                                ...(Array.isArray(field.allowed) ? field.allowed.map(String).filter((source) => source !== 'intake_adapter') : []),
+                                ...adapters,
+                              ],
                             }}
                             value={hoursSourceSelection}
                             editable={editable(field.id) && editable('intake_adapter')}
@@ -394,7 +404,7 @@ function ProfileForm({ data, companyId, reload }: { data: OperatingProfileRespon
                   </CardContent>
                 </Card>
                 {id === 'core' && (draft.intake_adapter === 'cornerstone_workbook' || profile.workbook_setup?.portal_selected) &&
-                  <WorkbookSetup profile={profile} companyId={companyId} date={effectiveOn || profile.workbook_setup?.latest_draft_date || undefined} />}
+                  <WorkbookSetup profile={profile} companyId={companyId} date={effectiveOn || profile.workbook_setup?.earliest_draft_date || undefined} />}
               </Fragment>
             ))}
             {hasEdits && (

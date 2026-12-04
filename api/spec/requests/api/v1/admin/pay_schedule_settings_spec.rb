@@ -152,6 +152,59 @@ RSpec.describe "Api::V1::Admin::PayScheduleSettings", type: :request do
     end
   end
 
+  describe "confirming a workweek without an overlapping pay period" do
+    let(:today) { Date.new(2026, 8, 30) }
+    let!(:legacy_workweek) do
+      company.company_workweeks.create!(starts_on_weekday: 0, effective_on: today - 60)
+    end
+
+    before { allow(PayrollBusinessClock).to receive(:today).and_return(today) }
+
+    def confirm_workweek(effective_on, workweek: {}, **settings)
+      put "/api/v1/admin/pay_schedule_settings", params: {
+        pay_schedule_settings: {
+          effective_on: effective_on.iso8601, workweek_only: true,
+          workweek: { starts_on_weekday: 0, starts_at_minutes: 0, timezone: "Pacific/Guam",
+                      notes: "Confirmed by employer" }.merge(workweek),
+          **settings
+        }
+      }
+    end
+
+    it "refuses a future confirmation even when the boundary matches" do
+      expect { confirm_workweek(today + 30) }.not_to change(CompanyWorkweek, :count)
+
+      expect(response).to have_http_status(:unprocessable_entity)
+      expect(response.parsed_body.fetch("error")).to eq("Choose today or an earlier date to confirm the workweek only.")
+      expect(legacy_workweek.reload.ends_on).to be_nil
+    end
+
+    { starts_on_weekday: 3, starts_at_minutes: 60, timezone: "Pacific/Saipan" }.each do |field, value|
+      it "requires a full schedule change to backdate a different #{field}" do
+        confirm_workweek(today - 7, workweek: { field => value })
+
+        expect(response).to have_http_status(:unprocessable_entity)
+        expect(response.parsed_body.fetch("error")).to eq("Use the full schedule change to update the workweek weekday, start time, or timezone.")
+        expect(company.company_workweeks.count).to eq(1)
+        expect(legacy_workweek.reload.ends_on).to be_nil
+      end
+    end
+
+    it "allows a same-boundary confirmation effective today" do
+      expect { confirm_workweek(today) }.to change(CompanyWorkweek, :count).by(1)
+
+      expect(response).to have_http_status(:ok)
+      expect(legacy_workweek.reload.ends_on).to eq(today - 1)
+    end
+
+    it "reports conflicting schedule parameters separately from invalid dates" do
+      confirm_workweek(today, pay_schedule: { frequency: "weekly" })
+
+      expect(response).to have_http_status(:unprocessable_entity)
+      expect(response.parsed_body.fetch("error")).to eq("A workweek-only confirmation cannot include payroll schedule changes.")
+    end
+  end
+
   it "rejects a cutoff that is not exactly seven calendar days" do
     put "/api/v1/admin/pay_schedule_settings", params: {
       pay_schedule_settings: {

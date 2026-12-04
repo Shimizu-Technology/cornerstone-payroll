@@ -45,7 +45,9 @@ module Api
 
         def schedule_params
           if ActiveModel::Type::Boolean.new.cast(settings_params[:workweek_only])
-            raise ArgumentError, "A workweek-only confirmation cannot include payroll schedule changes." if settings_params.key?(:pay_schedule)
+            if settings_params.key?(:pay_schedule)
+              raise CompanyPayScheduleChangeService::ChangeError, "A workweek-only confirmation cannot include payroll schedule changes."
+            end
 
             return nil
           end

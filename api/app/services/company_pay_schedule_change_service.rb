@@ -78,6 +78,10 @@ class CompanyPayScheduleChangeService
   private
 
   def confirm_workweek_only!
+    if @effective_on > configuration_date
+      raise ChangeError, "Choose today or an earlier date to confirm the workweek only."
+    end
+
     following = @company.company_workweeks.where(effective_on: @effective_on..).order(:effective_on).first
     if following&.effective_on == @effective_on
       raise ChangeError, "A workweek already starts on this date. Choose a different effective date."
@@ -85,7 +89,12 @@ class CompanyPayScheduleChangeService
 
     previous = CompanyWorkweek.for_date(@company.id, @effective_on)
     ends_on = following&.effective_on&.prev_day
-    validate_workweek_periods!(ends_on: ends_on)
+    requested = CompanyWorkweek.new(@workweek_attributes)
+    validate_workweek_periods!(ends_on: ends_on, requested: requested)
+    if previous && !requested.same_boundary_as?(previous)
+      raise ChangeError, "Use the full schedule change to update the workweek weekday, start time, or timezone."
+    end
+
     # Ending a version leaves its boundary and prior intake fingerprints intact.
     previous&.update_columns(ends_on: @effective_on.prev_day)
     workweek = @company.company_workweeks.create!(
@@ -111,10 +120,9 @@ class CompanyPayScheduleChangeService
     workweek
   end
 
-  def validate_workweek_periods!(ends_on:)
+  def validate_workweek_periods!(ends_on:, requested: CompanyWorkweek.new(@workweek_attributes))
     periods = @company.pay_periods.where(end_date: @effective_on..)
     periods = periods.where(start_date: ..ends_on) if ends_on
-    requested = CompanyWorkweek.new(@workweek_attributes)
     periods.includes(:company_workweek).order(:id).lock.each do |period|
       published = period.aire_payroll_calendar_period&.publications&.exists?
       if !period.draft? || period.training_baseline? || published

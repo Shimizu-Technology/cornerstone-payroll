@@ -43,7 +43,7 @@ export interface OperatingProfileResponse {
   workbook_overtime_defaults?: Record<string, { overtime_mode: string; workweek_alignment: string }>;
   workbook_setup?: {
     portal_selected: boolean;
-    latest_draft_date: string | null;
+    earliest_draft_date: string | null;
     drafts: Record<string, { workweek_problem: string | null }>;
   };
   effective: OperatingProfileVersion;
