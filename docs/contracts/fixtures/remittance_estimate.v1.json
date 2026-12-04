@@ -19,6 +19,74 @@
         "wage_delivery": { "state": "verified", "date": "2026-12-20", "basis": "direct_deposit_confirmations" },
         "remittance": { "state": "unverified", "date": null, "settlement_id": null },
         "flags": ["payment_date_unverified", "no_payment_recorded", "estimate_passed_no_record"]
+      },
+      {
+        "pay_period_id": 42,
+        "period_start": "2026-12-01",
+        "period_end": "2026-12-15",
+        "pay_date": "2026-12-20",
+        "withheld_amount": 3000,
+        "employer_amount": 0,
+        "scheduled_payday": null,
+        "wage_due_on": null,
+        "estimated_latest_on": null,
+        "typed_due_on": null,
+        "basis_label": null,
+        "review_reasons": [],
+        "wage_delivery": {
+          "state": "unverified",
+          "date": null,
+          "basis": null
+        },
+        "remittance": {
+          "state": "unverified",
+          "date": null,
+          "settlement_id": null
+        },
+        "flags": [],
+        "authority": "Guam Department of Revenue and Taxation",
+        "tax_deposit_date": {
+          "status": "deposit_due",
+          "due_on": "2027-01-15",
+          "rule": "monthly",
+          "draft": true,
+          "activation_id": 92
+        }
+      },
+      {
+        "pay_period_id": 42,
+        "period_start": "2026-12-01",
+        "period_end": "2026-12-15",
+        "pay_date": "2026-12-20",
+        "withheld_amount": 3000,
+        "employer_amount": 0,
+        "scheduled_payday": null,
+        "wage_due_on": null,
+        "estimated_latest_on": null,
+        "typed_due_on": null,
+        "basis_label": null,
+        "review_reasons": [],
+        "wage_delivery": {
+          "state": "unverified",
+          "date": null,
+          "basis": null
+        },
+        "remittance": {
+          "state": "unverified",
+          "date": null,
+          "settlement_id": null
+        },
+        "flags": [],
+        "authority": "United States Treasury",
+        "tax_deposit_date": {
+          "status": "deposit_due",
+          "due_on": "2027-01-15",
+          "rule": "monthly",
+          "draft": false,
+          "activation_id": 92,
+          "firm_target_on": "2027-01-14",
+          "eftps_cutoff_chst": "2027-01-15T11:00:00+10:00"
+        }
       }
     ],
     "coverage": { "total": 1, "covered": 1, "reversed_only": 0, "no_liability_expected": 0, "missing": 0 },

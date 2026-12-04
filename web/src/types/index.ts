@@ -2999,6 +2999,7 @@ export interface PayrollLiabilityCenterObligation {
   period_end: string;
   pay_date: string;
   due_date?: string | null;
+  firm_date_from_draft_drt?: boolean;
   calculated_amount: number;
   prepared_amount: number;
   paid_amount: number;

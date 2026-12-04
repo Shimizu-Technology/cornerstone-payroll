@@ -6342,10 +6342,12 @@ export const payrollLiabilityCenterApi = {
   ),
   updateDueDate: (data: {
     pay_period_id: number; authority: string; due_date: string; reason?: string; estimate_shown_on?: string;
-  }) =>
+    tax_date_activation_id?: number;
+  }, companyId?: number) =>
     api.post<{ payroll_liability_center: import('@/types').PayrollLiabilityCenter }>(
       '/admin/payroll_liability_center/due_date',
-      { payroll_liability_obligation: data }
+      { payroll_liability_obligation: data },
+      { companyId }
     ),
 };
 

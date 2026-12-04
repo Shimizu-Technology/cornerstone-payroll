@@ -118,7 +118,7 @@ export function PayrollLiabilityCenter({ center, selectedCompanyId, loading, err
       </div>
 
       {(selectedCompanyId === null || selectedCompanyId === center.company_id) && (
-        <RemittanceEstimatePanel key={center.company_id} companyId={center.company_id} revision={center} />
+        <RemittanceEstimatePanel key={center.company_id} companyId={center.company_id} revision={center} onUpdated={onUpdated} />
       )}
 
       {actionError && <ActionFeedback retryKey={actionErrorFeedbackAttempt} tone="error" message={actionError} />}

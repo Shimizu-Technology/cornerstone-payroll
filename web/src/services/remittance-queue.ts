@@ -43,7 +43,7 @@ export interface RemittanceQueuePage {
   data: RemittanceQueueRow[];
   counts: Partial<Record<keyof typeof remittanceCountLabels, number>>;
   coverage: Coverage[];
-  meta: { next_cursor: string | null; per_page: number };
+  meta: { next_cursor: string | null; per_page: number; tax_dates_timed_out?: boolean };
 }
 
 export const remittanceQueueApi = {

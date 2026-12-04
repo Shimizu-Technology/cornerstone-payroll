@@ -3,9 +3,10 @@ import { CalendarClock, ChevronDown } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { formatDate, formatDateRange, shortDate } from '@/lib/display-date';
 import { formatCurrency } from '@/lib/utils';
-import { ApiError } from '@/services/api';
+import { ApiError, payrollLiabilityCenterApi } from '@/services/api';
+import type { PayrollLiabilityCenter } from '@/types';
 import { getRemittanceEstimates, type RemittanceEstimateFlag, type RemittanceEstimateReviewReason,
-  type RemittanceEstimateRow, type RemittanceEstimates } from '@/services/remittance-estimates';
+  type RemittanceEstimateRow, type RemittanceEstimates, type TaxDepositDate } from '@/services/remittance-estimates';
 
 const REVIEW_TEXT: Record<RemittanceEstimateReviewReason, string> = {
   tax_deposits_out_of_scope: 'Tax deposit dates come later.',
@@ -18,12 +19,18 @@ const REVIEW_TEXT: Record<RemittanceEstimateReviewReason, string> = {
   recipient_terms_unreviewed: 'Deadline needs review because earlier plan, carrier or order terms have not been checked.',
 };
 
-export function RemittanceEstimatePanel({ companyId, revision }: { companyId: number; revision: object }) {
+export function RemittanceEstimatePanel({ companyId, revision, onUpdated }: {
+  companyId: number;
+  revision: PayrollLiabilityCenter;
+  onUpdated: (center: PayrollLiabilityCenter) => void;
+}) {
   const [data, setData] = useState<RemittanceEstimates | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [open, setOpen] = useState(false);
   const [page, setPage] = useState(1);
   const [attempt, setAttempt] = useState(0);
+  const [saving, setSaving] = useState(false);
+  const [saveError, setSaveError] = useState<string | null>(null);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -41,6 +48,35 @@ export function RemittanceEstimatePanel({ companyId, revision }: { companyId: nu
     return () => controller.abort();
   }, [companyId, revision, attempt, page]);
 
+  const acceptDate = async (row: RemittanceEstimateRow, dueDate: string) => {
+    const proposal = row.tax_deposit_date;
+    if (proposal?.status !== 'deposit_due') return;
+    setSaving(true);
+    setSaveError(null);
+    try {
+      const { payroll_liability_center } = await payrollLiabilityCenterApi.updateDueDate({
+        pay_period_id: row.pay_period_id,
+        authority: row.authority,
+        due_date: dueDate,
+        tax_date_activation_id: proposal.activation_id,
+      }, companyId);
+      if (payroll_liability_center.company_id !== companyId) return;
+      const saved = payroll_liability_center.obligations.find(obligation =>
+        obligation.pay_period_id === row.pay_period_id && obligation.authority === row.authority);
+      setData(current => current && ({
+        ...current,
+        rows: current.rows.map(item => item.pay_period_id === row.pay_period_id && item.authority === row.authority
+          ? { ...item, typed_due_on: saved?.due_date ?? null, firm_date_from_draft_drt: saved?.firm_date_from_draft_drt } : item),
+      }));
+      onUpdated(payroll_liability_center);
+    } catch (failure) {
+      setSaveError(failure instanceof Error ? failure.message : 'Could not save the proposed deposit date.');
+      setAttempt(value => value + 1);
+    } finally {
+      setSaving(false);
+    }
+  };
+
   if (!data && !error) return null;
 
   return (
@@ -55,15 +91,19 @@ export function RemittanceEstimatePanel({ companyId, revision }: { companyId: nu
           <p role="status" className="text-sm text-neutral-700">{error}</p>
           <Button variant="outline" size="sm" onClick={() => setAttempt(value => value + 1)}>Retry estimates</Button>
         </div>
-      ) : data && <EstimateResults data={data} loading={data.pagination.page !== page} onPage={setPage} />}
+      ) : data && <EstimateResults data={data} loading={data.pagination.page !== page} onPage={setPage}
+        saving={saving} saveError={saveError} onAcceptDate={acceptDate} />}
     </details>
   );
 }
 
-function EstimateResults({ data, loading, onPage }: {
+function EstimateResults({ data, loading, onPage, saving, saveError, onAcceptDate }: {
   data: RemittanceEstimates;
   loading: boolean;
   onPage: (page: number) => void;
+  saving: boolean;
+  saveError: string | null;
+  onAcceptDate: (row: RemittanceEstimateRow, dueDate: string) => Promise<void>;
 }) {
   const { coverage, rows, uncovered_deductions, pagination } = data;
   return (
@@ -85,9 +125,32 @@ function EstimateResults({ data, loading, onPage }: {
       )}
       {rows.length === 0 ? <p>No liability rows to review on this page.</p> : (
         <ul className="divide-y divide-neutral-200 rounded-lg border border-neutral-200 bg-white">
-          {rows.map(row => <EstimateRow key={JSON.stringify([row.pay_period_id, row.authority])} row={row} />)}
+          {rows.map(row => {
+            const proposal = row.tax_deposit_date;
+            const canAccept = proposal?.status === 'deposit_due' && !row.typed_due_on;
+            const target = canAccept ? proposal.firm_target_on : undefined;
+            return (
+              <EstimateRow key={JSON.stringify([row.pay_period_id, row.authority])} row={row}>
+                {canAccept && (
+                  <div className="mt-1 flex flex-wrap gap-2">
+                    {target && (
+                      <Button type="button" size="sm" className="min-h-11" disabled={saving || loading}
+                        onClick={() => void onAcceptDate(row, target)}>
+                        Use firm target
+                      </Button>
+                    )}
+                    <Button type="button" size="sm" variant="outline" className="min-h-11"
+                      disabled={saving || loading} onClick={() => void onAcceptDate(row, proposal.due_on)}>
+                      {proposal.draft ? 'Use draft as firm date' : 'Use statutory date'}
+                    </Button>
+                  </div>
+                )}
+              </EstimateRow>
+            );
+          })}
         </ul>
       )}
+      {saveError && <p role="alert" className="text-danger-800">{saveError}</p>}
       {(pagination.page > 1 || pagination.next_page !== null) && (
         <nav className="flex flex-wrap items-center gap-2" aria-label="Estimate pages">
           <Button variant="outline" size="sm" disabled={loading || pagination.page === 1}
@@ -101,7 +164,9 @@ function EstimateResults({ data, loading, onPage }: {
   );
 }
 
-export function EstimateRow({ row, context, children }: { row: RemittanceEstimateRow; context?: ReactNode; children?: ReactNode }) {
+export function EstimateRow({ row, context, children, showTypedDate = false }: {
+  row: RemittanceEstimateRow; context?: ReactNode; children?: ReactNode; showTypedDate?: boolean;
+}) {
   const hasFlag = (flag: RemittanceEstimateFlag) => row.flags.includes(flag);
   const wageEvidence = row.wage_delivery;
   const payment = row.remittance;
@@ -116,6 +181,14 @@ export function EstimateRow({ row, context, children }: { row: RemittanceEstimat
         {row.employer_amount !== 0 && <p>{formatCurrency(row.employer_amount)} employer contribution</p>}
       </div>
       <div className="space-y-1">
+        {row.tax_deposit_date && <TaxDepositDetails proposal={row.tax_deposit_date} />}
+        {(row.tax_deposit_date || row.firm_date_from_draft_drt || (showTypedDate && row.typed_due_on)) && (
+          <p aria-live="polite">
+            {row.tax_deposit_date || row.firm_date_from_draft_drt ? 'Firm due date' : 'Staff-entered due date'}{' '}
+            {row.typed_due_on ? formatDate(row.typed_due_on) : 'not set'}
+            {row.firm_date_from_draft_drt && <> · <span>From draft DRT rule</span></>}
+          </p>
+        )}
         {estimate && <>
           <p className="font-semibold text-neutral-950">Estimated latest date {formatDate(estimate)}</p>
           <p>{row.basis_label} ({shortDate(row.wage_due_on)}). Applies to regular wages under Guam §3217(b).</p>
@@ -146,4 +219,32 @@ export function EstimateRow({ row, context, children }: { row: RemittanceEstimat
       </div>
     </li>
   );
+}
+
+const TAX_DATE_STATUS: Record<Exclude<TaxDepositDate['status'], 'deposit_due' | 'needs_lookback_review'>, string> = {
+  needs_determination: 'Needs a confirmed federal deposit schedule determination for this tax year.',
+  may_pay_with_return: 'May pay with the timely filed return.',
+  needs_calendar: 'Deposit date needs review. The holiday calendar does not cover this date.',
+  needs_quarter_total: 'Review the quarter’s withholding before using a deposit date.',
+  needs_split_review: 'Review this obligation manually. It contains checks with different deadlines.',
+  needs_liability_review: 'Review the recorded tax liability before using a deposit date.',
+};
+
+const chstHour = new Intl.DateTimeFormat('en-US', { timeZone: 'Pacific/Guam', hour: 'numeric' });
+
+function TaxDepositDetails({ proposal }: { proposal: TaxDepositDate }) {
+  const cutoff = proposal.status === 'deposit_due' ? proposal.eftps_cutoff_chst : undefined;
+  const target = proposal.status === 'deposit_due' ? proposal.firm_target_on : undefined;
+  return <>
+    {proposal.draft && <p className="font-semibold text-warning-900">Draft rule — DRT confirmation pending</p>}
+    {proposal.status === 'deposit_due' ? (
+      <p className="font-semibold text-neutral-950">
+        {proposal.draft ? 'Draft Form 500 deposit date' : 'Statutory deposit date'} {formatDate(proposal.due_on)}
+      </p>
+    ) : <p>{proposal.status === 'needs_lookback_review' ? proposal.reason : TAX_DATE_STATUS[proposal.status]}</p>}
+    {target && <p>Firm target {formatDate(target)}</p>}
+    {target && cutoff && (
+      <p>Submit in EFTPS by 8 p.m. ET {formatDate(target)} ({chstHour.format(new Date(cutoff)).replace(' AM', ' a.m.')} ChST {formatDate(cutoff.slice(0, 10))})</p>
+    )}
+  </>;
 }

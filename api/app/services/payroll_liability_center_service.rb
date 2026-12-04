@@ -3,10 +3,11 @@
 class PayrollLiabilityCenterService
   ESTIMATE_PAGE_SIZE = 50
 
-  def initialize(company:, pay_period_id: nil, include_payments: true)
+  def initialize(company:, pay_period_id: nil, include_payments: true, include_due_date_provenance: false)
     @company = company
     @pay_period_id = pay_period_id
     @include_payments = include_payments
+    @include_due_date_provenance = include_due_date_provenance
   end
 
   def estimate_page(page:)
@@ -87,10 +88,18 @@ class PayrollLiabilityCenterService
     due_dates = due_date_scope.index_by do |record|
       [ record.pay_period_id, record.authority ]
     end
+    draft_drt_ids = if @include_due_date_provenance
+      PayrollLiabilityObligationDueDate.draft_drt_ids(company:, records: due_dates.values)
+    else
+      Set.new
+    end
     entries.group_by do |entry|
       [ entry.payroll_liability_posting.pay_period_id, entry.authority ]
     end.filter_map do |(pay_period_id, authority), group|
-      obligation_json(pay_period_id, authority, group, due_dates[[ pay_period_id, authority ]], as_of:)
+      due_date = due_dates[[ pay_period_id, authority ]]
+      row = obligation_json(pay_period_id, authority, group, due_date, as_of:)
+      row[:firm_date_from_draft_drt] = true if row && draft_drt_ids.include?(due_date&.id)
+      row
     end
   end
 

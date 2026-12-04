@@ -165,6 +165,18 @@ describe('PayrollLiabilityCenter', () => {
     expect(onPrepare).toHaveBeenCalledWith([center.obligations[1]]);
   });
 
+  it('marks a firm date from a draft DRT rule in the date editor', () => {
+    const [first, second, drt] = center.obligations;
+    const withDraft = { ...center, obligations: [
+      first, second, { ...drt, due_date: '2026-10-15', firm_date_from_draft_drt: true },
+    ] };
+    render(<PayrollLiabilityCenter center={withDraft} selectedCompanyId={7} loading={false} error={null}
+      onPrepare={vi.fn()} onUpdated={vi.fn()} />);
+    const input = screen.getByLabelText('Due date for Guam Department of Revenue and Taxation 2026-08-31') as HTMLInputElement;
+    expect(input.value).toBe('2026-10-15');
+    expect(screen.getByText('From draft DRT rule')).toBeTruthy();
+  });
+
   it('saves an operator-reviewed due date and applies the returned worksheet', async () => {
     const user = userEvent.setup();
     const updated = { ...center, as_of: '2026-09-15' };

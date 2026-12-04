@@ -69,7 +69,9 @@ RSpec.describe RemittanceEstimateProjection do
       .fetch("remittance_estimates")
     actual = JSON.parse(projection.to_json)
     contract.delete("pagination")
-    contract.fetch("rows").first.merge!("pay_period_id" => period.id, "authority" => authority)
+    # The base R1 projection does not run the optional R4 calculation.
+    contract.fetch("rows").reject! { |row| row.key?("tax_deposit_date") }
+    contract.fetch("rows").sole.merge!("pay_period_id" => period.id, "authority" => authority)
 
     expect(actual).to eq(contract)
   end

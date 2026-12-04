@@ -67,6 +67,7 @@ class RemittanceEstimateProjection
       scheduled_payday: payday, wage_due_on:, estimated_latest_on: estimate, typed_due_on: typed_date,
       basis_label: basis_label(estimate, payday, wage_due_on),
       review_reasons: reasons, wage_delivery: delivery.slice(:state, :date, :basis), remittance: payment,
+      **row.slice(:firm_date_from_draft_drt),
       flags: flags(delivery:, payment:, fully_recorded:, any_recorded:, payday:, wage_due_on:,
         pay_date: period.pay_date, estimate:, typed_date:, withheld_amount:)
     }
