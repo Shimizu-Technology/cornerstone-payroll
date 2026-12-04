@@ -29,13 +29,16 @@ module YearEnd
         by_check = classifications.select { |c| c.source_scope == "historical_paycheck" }.index_by(&:historical_paycheck_id)
 
         can_review = can_review?
-        show_proposals = @include_proposals && year == NativeProposal::YEAR && can_review &&
-          CompanyFeatures.for(company).option(OperatingProfileCatalog::BOX12_PROPOSALS_OPTION) == true
         native_items = YearEnd::W2PayrollItems.scope(company.id, year)
           .includes(:pay_period, { payroll_item_field_entries: :payroll_field_definition }, payroll_item_deductions: :deduction_type)
           .order("pay_periods.pay_date ASC, payroll_items.id ASC")
-        native_items = native_items.includes(:payroll_item_earnings) if show_proposals
-        native_items_by_emp = native_items.to_a.group_by(&:employee_id)
+          .to_a
+        native_items_by_emp = native_items.group_by(&:employee_id)
+        proposal_inputs = if @include_proposals && year == NativeProposal::YEAR && can_review
+          NativeProposalInputs.new(company: company, items: native_items).call
+        else
+          {}
+        end
 
         balances_by_emp, bridge_batch_ids, checks_by_emp_batch, adjustments_by_emp_batch = load_historical_data(employee_ids)
 
@@ -53,8 +56,8 @@ module YearEnd
 
             stale_count += 1 if lineage.stale
             entry = build_native_source(lineage)
-            if show_proposals
-              proposal = NativeProposal.new(lineage).call
+            if (evidence = proposal_inputs[lineage.original_item.id])
+              proposal = NativeProposal.new(lineage, evidence: evidence).call
               entry[:proposal] = proposal if proposal.present?
             end
             sources << entry

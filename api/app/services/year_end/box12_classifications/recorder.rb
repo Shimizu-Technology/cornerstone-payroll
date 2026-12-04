@@ -29,6 +29,14 @@ module YearEnd
 
           employee = company.employees.find(params[:employee_id])
           source_record, lookup_key = find_source_record!(source_scope, employee, params)
+          expected_proposal_digest = params[:expected_proposal_digest]
+          unless expected_proposal_digest.nil?
+            current_proposal_digest = proposal_digest(source_record)
+            unless current_proposal_digest && expected_proposal_digest == current_proposal_digest
+              raise StaleSource, "This draft changed; reload and review it before saving."
+            end
+          end
+
           current_digest = Box12SourceEvidence.for_source(source_scope, source_record)
 
           if expected_source_digest.to_s != current_digest
@@ -104,6 +112,23 @@ module YearEnd
       private
 
       attr_reader :company, :actor, :tax_year
+
+      def proposal_digest(source)
+        return unless source.is_a?(PayrollItem) && tax_year == NativeProposal::YEAR
+
+        items = YearEnd::W2PayrollItems.scope(company.id, tax_year)
+          .where(employee_id: source.employee_id).includes(:pay_period).to_a
+        item = items.find { |candidate| candidate.id == source.id }
+        return unless item
+
+        evidence = NativeProposalInputs.new(company: company, items: items, candidates: [ item ]).call[item.id]
+        return unless evidence
+
+        classification = company.year_end_box12_classifications.find_by(tax_year: tax_year, payroll_item_id: item.id)
+        supplementals = items.select { |candidate| candidate.correction_for_payroll_item_id == item.id }
+        lineage = NativeLineage.new(original: item, supplementals: supplementals, classifications_by_item_id: { item.id => classification }).call
+        NativeProposal.new(lineage, evidence: evidence).call&.dig(:digest)
+      end
 
       def find_source_record!(source_scope, employee, params)
         case source_scope

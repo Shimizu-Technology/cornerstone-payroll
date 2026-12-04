@@ -74,7 +74,7 @@ export interface Box12SourceEntry {
   status: 'resolved' | 'unresolved' | 'stale';
   current_source_digest: string;
   classification: Box12ClassificationRecord | null;
-  proposal?: { tp?: Box12ProposedAmount; tt?: Box12ProposedAmount };
+  proposal?: { tp?: Box12ProposedAmount; tt?: Box12ProposedAmount; tt_review_basis?: string; digest?: string };
   paychecks?: Box12SourceEntry[];
 }
 
@@ -146,6 +146,7 @@ export interface Box12ClassificationInput {
   classification_method: Box12ClassificationMethod;
   evidence_reference: string;
   expected_source_digest: string;
+  expected_proposal_digest?: string;
 }
 
 const basePath = '/admin/year_end/box12_classifications';

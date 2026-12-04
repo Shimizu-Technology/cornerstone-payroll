@@ -85,12 +85,24 @@ RSpec.describe "Native Box 12 proposals", type: :request do
     workspace(year).fetch("employees").flat_map { |row| row.fetch("sources") }.index_by { |row| row.fetch("source_id") }
   end
 
-  def save_review(item, source, tp: nil, tt: nil)
+  def save_review(item, source, tp: nil, tt: nil, proposal_digest: nil)
     post path, params: { classification: { tax_year: item.pay_period.pay_date.year, employee_id: item.employee_id, source_scope: "payroll_item",
       payroll_item_id: item.id, cash_tips_reported: tp, qualified_overtime_compensation: tt,
       classification_method: "source_payroll_review", evidence_reference: "Synthetic payroll sources reviewed",
-      expected_source_digest: source.fetch("current_source_digest") } }, headers: headers, as: :json
-    expect(response).to have_http_status(:ok), response.body
+      expected_source_digest: source.fetch("current_source_digest"), expected_proposal_digest: proposal_digest }.compact }, headers: headers, as: :json
+  end
+
+  def proposal_query_overhead
+    [ true, false ].map do |include_proposals|
+      count = 0
+      callback = ->(_name, _start, _finish, _id, payload) do
+        count += 1 unless payload[:cached] || payload[:name].in?(%w[SCHEMA TRANSACTION])
+      end
+      ActiveSupport::Notifications.subscribed(callback, "sql.active_record") do
+        YearEnd::Box12Classifications::Workspace.new(company: company, year: 2027, user: admin, include_proposals: include_proposals).call
+      end
+      count
+    end.reduce(:-)
   end
 
   def filing_snapshot(year)
@@ -108,7 +120,13 @@ RSpec.describe "Native Box 12 proposals", type: :request do
     baseline = workspace
     baseline_builder = YearEnd::Box12Classifications::Workspace.new(company: company, year: 2027, user: admin).call
     expect(baseline).to eq(JSON.parse(baseline_builder.to_json))
-    expect(baseline.dig("employees", 0, "sources", 0)).not_to have_key("proposal")
+    # Native source keys from main's Workspace before proposals were added.
+    expect(baseline.dig("employees", 0, "sources", 0).keys).to contain_exactly(*%w[
+      source_scope source_id label pay_date gross_pay reported_tips social_security_taxable_tips overtime_hours overtime_info
+      native_cash_tips_reported native_qualified_overtime_compensation effective_cash_tips_reported
+      effective_qualified_overtime_compensation uses_unresolved_tip_fallback needs_tip_review needs_overtime_review
+      tip_wage_misclassification correction_count lineage_baseline_conflict coverage_note status current_source_digest classification
+    ])
 
     get "#{path}/csv_preview", params: { year: 2027 }, headers: headers
     csv_baseline = response.body
@@ -120,7 +138,7 @@ RSpec.describe "Native Box 12 proposals", type: :request do
     expect { enabled = workspace }.not_to change(YearEndBox12Classification, :count)
     source = enabled.dig("employees", 0, "sources", 0)
     proposal = source.delete("proposal")
-    expect(proposal).to match("tt" => { "amount" => 50.0, "basis" => a_string_including("5.00 overtime hours", "$20.00", "× 0.5") })
+    expect(proposal).to include("tt" => { "amount" => 50.0, "basis" => a_string_including("5.00 overtime hours", "$20.00", "× 0.5") })
     expect(enabled).to eq(baseline)
     get "#{path}/csv_preview", params: { year: 2027 }, headers: headers
     expect(response).to have_http_status(:ok)
@@ -130,6 +148,7 @@ RSpec.describe "Native Box 12 proposals", type: :request do
     operating_profile(enabled: false)
     expect(workspace).to eq(baseline)
     save_review(item, source, tt: "45.00")
+    expect(response).to have_http_status(:ok), response.body
     off_filing = filing_snapshot(2027)
     expect(off_filing.dig(:report, :employees, 0, :box12)).to include(a_hash_including(code: "TT", amount: 45.0))
 
@@ -137,6 +156,108 @@ RSpec.describe "Native Box 12 proposals", type: :request do
     expect(sources.fetch(item.id)).not_to have_key("proposal")
     expect(filing_snapshot(2027)).to eq(off_filing)
     expect(item.reload.attributes).to eq(original)
+  end
+
+  it "keeps TT in manual review when another check has non-regular earnings for the same workweeks" do
+    create(:employee_work_profile, employee: employee)
+    occupation
+    item = paycheck(tips: 80)
+    applied_hours(item)
+    separate = paycheck(start: item.pay_period.end_date, pay_date: Date.new(2027, 2, 1), overtime: 0)
+    other_worker = create(:employee, company: company)
+    paycheck(start: Date.new(2027, 1, 10), overtime: 0, bonus: 200)
+    paycheck(start: item.pay_period.start_date, pay_date: Date.new(2027, 2, 4), worker: other_worker, overtime: 0, bonus: 100)
+
+    operating_profile(enabled: true)
+    expect(sources.fetch(item.id).dig("proposal", "tt", "amount")).to eq(50.0)
+
+    separate.payroll_item_earnings.create!(category: "other", label: "Sales commission", amount: 100)
+    source = sources.fetch(item.id)
+    expect(source.fetch("proposal")).not_to have_key("tt")
+    expect(source.dig("proposal", "tt_review_basis")).to match(/another paycheck.*same workweeks/i)
+    expect(source.dig("proposal", "tp", "amount")).to eq(80.0)
+    expect(source.fetch("needs_overtime_review")).to be(true)
+  end
+
+  %w[work_profile occupation intake_row intake_evidence earnings overlapping_check opt_in].each do |changed_input|
+    it "rejects a copied draft after a change to #{changed_input}" do
+      profile = create(:employee_work_profile, employee: employee)
+      tipped_occupation = occupation
+      item = paycheck(tips: 80)
+      row = applied_hours(item)
+      operating_profile(enabled: true)
+      old_source = sources.fetch(item.id)
+      expect(old_source.dig("proposal", "tp", "amount")).to eq(80.0)
+      expect(old_source.dig("proposal", "tt", "amount")).to eq(50.0)
+
+      case changed_input
+      when "work_profile" then profile.update!(overtime_status: "needs_review")
+      when "occupation" then tipped_occupation.update!(occupation_code: "000")
+      when "intake_row" then row.update_columns(week1_hours: 46)
+      when "intake_evidence"
+        session = row.payroll_intake_session
+        session.update_columns(evidence_snapshot: session.evidence_snapshot.deep_merge("workweek" => { "aligned_with_pay_period" => false }))
+      when "earnings" then item.payroll_item_earnings.find_by!(category: "tips").update!(label: "Corrected tip earning label")
+      when "overlapping_check" then paycheck(start: item.pay_period.end_date, overtime: 0, bonus: 100)
+      when "opt_in" then operating_profile(enabled: false)
+      end
+
+      expect(sources.fetch(item.id).fetch("current_source_digest")).to eq(old_source.fetch("current_source_digest"))
+      expect do
+        save_review(item, old_source, tp: "80.00", tt: "50.00", proposal_digest: old_source.fetch("proposal").fetch("digest"))
+      end.not_to change(YearEndBox12Classification, :count)
+      expect(response).to have_http_status(:conflict), response.body
+      expect(response.parsed_body.fetch("error")).to include("This draft changed; reload")
+    end
+  end
+
+  it "accepts a current proposal digest with staff-edited amounts" do
+    create(:employee_work_profile, employee: employee)
+    occupation
+    item = paycheck(tips: 80)
+    applied_hours(item)
+    operating_profile(enabled: true)
+    source = sources.fetch(item.id)
+
+    save_review(item, source, tp: "75.00", tt: "45.00", proposal_digest: source.fetch("proposal").fetch("digest"))
+    expect(response).to have_http_status(:ok), response.body
+    expect(response.parsed_body.fetch("data")).to include("cash_tips_reported" => 75.0, "qualified_overtime_compensation" => 45.0)
+  end
+
+  it "adds a fixed number of proposal queries as eligible checks increase" do
+    operating_profile(enabled: true)
+    add_checks = lambda do |weeks|
+      weeks.each do |week|
+        worker = create(:employee, company: company)
+        create(:employee_work_profile, employee: worker)
+        occupation(worker: worker)
+        item = paycheck(start: Date.new(2027, 1, 3) + 7 * week, worker: worker, tips: 80, source_type: "spike_email")
+        days = (0..4).map { |offset| { "date" => (item.pay_period.start_date + offset).iso8601, "hours" => 9 } }
+        applied_hours(item, mode: "daily_records", source_payload: { "daily_hours" => days })
+        item.pay_period.update_columns(company_workweek_id: nil) if week.even?
+      end
+    end
+
+    add_checks.call(0...2)
+    expect(sources.values).to all(include("proposal" => a_hash_including("tp", "tt")))
+    overhead = proposal_query_overhead
+    add_checks.call(2...10)
+    expect(sources.values).to all(include("proposal" => a_hash_including("tp", "tt")))
+    expect(proposal_query_overhead).to eq(overhead)
+  end
+
+  it "uses the opt-in version covering the pay date for each check" do
+    occupation
+    before_switch = paycheck(start: Date.new(2027, 1, 3), pay_date: Date.new(2027, 1, 12), tips: 80, overtime: 0)
+    paid_during = paycheck(start: Date.new(2027, 1, 10), pay_date: Date.new(2027, 1, 20), tips: 80, overtime: 0)
+    after_switch = paycheck(start: Date.new(2027, 1, 24), pay_date: Date.new(2027, 2, 3), tips: 80, overtime: 0)
+    enabled = ClientOperatingProfiles::LegacyProfileBuilder.build(company, effective_on: Date.new(2027, 1, 15))
+    enabled.update!(ends_on: Date.new(2027, 1, 31), options: enabled.options.deep_merge("year_end" => { "native_box12_proposals" => true }))
+
+    result = sources
+    expect(result.fetch(before_switch.id)).not_to have_key("proposal")
+    expect(result.fetch(paid_during.id).dig("proposal", "tp", "amount")).to eq(80.0)
+    expect(result.fetch(after_switch.id)).not_to have_key("proposal")
   end
 
   it "leaves exempt, contract-only, bonus, and unreconciled overtime with manual review" do
@@ -177,7 +298,7 @@ RSpec.describe "Native Box 12 proposals", type: :request do
 
     operating_profile(enabled: true)
     result = sources
-    expect(result.fetch(tipped.id).fetch("proposal")).to match("tp" => { "amount" => 26_000.0, "basis" => a_string_including("occupation 101") })
+    expect(result.fetch(tipped.id).fetch("proposal")).to include("tp" => { "amount" => 26_000.0, "basis" => a_string_including("occupation 101") })
     expect(result.fetch(mixed_occupation.id)).not_to have_key("proposal")
     expect(result).not_to have_key(charges_only.id)
   end
@@ -200,6 +321,7 @@ RSpec.describe "Native Box 12 proposals", type: :request do
     new_year = paycheck(tips: 140)
     [ old_year, crossover, new_year ].each { |item| applied_hours(item) }
     save_review(old_year, sources(2026).fetch(old_year.id), tp: "100.00", tt: "50.00")
+    expect(response).to have_http_status(:ok), response.body
     prior_workspace = workspace(2026)
     prior_filing = filing_snapshot(2026)
     expect(prior_filing.fetch(:efw2)).to start_with("RA")
