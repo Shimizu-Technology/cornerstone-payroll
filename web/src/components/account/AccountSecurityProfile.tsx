@@ -6,14 +6,24 @@ export function AccountSecurityProfile() {
       routing="hash"
       appearance={{
         elements: {
-          rootBox: 'w-full max-w-full',
+          rootBox: { width: '100%', minWidth: 0 },
           // Clerk's fixed-height card normally scrolls its page pane. Let the app page scroll instead.
           cardBox: {
-            className: 'w-full max-w-full shadow-none border border-neutral-200 rounded-2xl',
+            width: '100%',
+            maxWidth: '100%',
+            minWidth: 0,
             height: 'auto',
+            borderWidth: '1px',
+            borderRadius: '1rem',
+            boxShadow: 'none',
           },
-          scrollBox: { flex: '1 1 auto', minWidth: 0 },
-          pageScrollBox: { height: 'auto', flex: '1 1 auto', overflow: 'visible' },
+          scrollBox: { flex: '1 1 auto', minWidth: 0, margin: 0 },
+          pageScrollBox: {
+            height: 'auto',
+            flex: '1 1 auto',
+            overflow: 'visible',
+            scrollbarGutter: 'auto',
+          },
         },
       }}
     />
