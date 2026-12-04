@@ -477,6 +477,25 @@ RSpec.describe "Staff paper W-4 entry and exempt renewal list", type: :request d
       expect(employee.w4_election_on(next_period.pay_date)).to eq(renewal)
     end
 
+    it "lapses an unrenewed 2026 exempt claim at Guam midnight after February 16, not at UTC midnight" do
+      register_2027_w4_edition!
+      employee.employee_w4_elections.create!(
+        company: company, source: "paper", receipt_method: "paper", received_on: Date.new(2026, 2, 1),
+        effective_on: Date.new(2026, 2, 1), w4_signed_on: Date.new(2026, 2, 1), w4_form_version: 2026,
+        filing_status: "single", withholding_exempt: true, exempt_tax_year: 2026,
+        w4_source_reference: "Client office: HR folder", reason: "Prior exempt form", created_by: admin
+      )
+
+      # 13:59 UTC on Feb 16 is 23:59 on Feb 16 in Guam: still in time.
+      travel_to(Time.utc(2027, 2, 16, 13, 59)) do
+        expect(W4ExemptLapseService.run_for_company!(company.id).lapsed_employee_ids).to be_empty
+      end
+      # 14:30 UTC on Feb 16 is Feb 17 in Guam: the claim has lapsed.
+      travel_to(Time.utc(2027, 2, 16, 14, 30)) do
+        expect(W4ExemptLapseService.run_for_company!(company.id).lapsed_employee_ids).to eq([ employee.id ])
+      end
+    end
+
     it "updates ordinary employee fields with echoed W-4 values, then rolls back an explicit paper entry with missing evidence" do
       path = "/api/v1/admin/employees/#{employee.id}"
       echoed_profile = { filing_status: "single", w4_effective_on: "2026-01-05", w4_paper_entry: false }

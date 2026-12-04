@@ -86,8 +86,16 @@ RSpec.describe W4FormEdition do
     described_class.years.each do |year|
       edition = described_class.fetch(year)
       pdf = PDF::Reader.new(edition.template_path.to_s)
-      expect(pdf.pages.first.text).not_to match(/USE ONLY DRAFT|DO NOT FILE/)
-      expect(edition.employee_text.to_json).not_to match(/\$X+,X+/)
+      pdf.pages.each do |page|
+        # Final IRS forms also carry a "Created" date stamp, so it doesn't mark a draft.
+        expect(page.text).not_to match(/USE ONLY DRAFT|DO NOT FILE/)
+        expect(page.text).not_to match(/\$X[X,]*/)
+      end
+      expect(edition.employee_text.to_json).not_to match(/\$X[X,]*/)
+      # Step 3(a) in the form's own text must match the amount the app validates against.
+      child_amount = "$#{edition.step3_child_amount.to_i.to_fs(:delimited)}"
+      expect(edition.employee_text.dig("credits", "step3_children_credit")).to end_with(child_amount)
+      expect(pdf.pages.first.text.squish).to include(child_amount)
       expect(edition.employee_text.fetch("tables").flat_map { |table| table.fetch("rows") }
         .flat_map { |row| row.fetch("values") }).to all(be_a(Integer))
     end
