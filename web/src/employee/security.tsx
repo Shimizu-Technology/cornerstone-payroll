@@ -33,7 +33,7 @@ export function SecurityScreen(): ReactElement {
           </p>
           <p className="text-neutral-700">
             When you're done, select <span className="font-semibold">Done</span>. If the app asks you to sign in
-            again, sign out and sign back in with your text code or passkey.
+            again, sign out and sign back in with your text code, passkey or authenticator app.
           </p>
           <p className="text-neutral-600">{askManager(brand, 'Lost your phone? Use a backup code, or ask your manager')}</p>
         </div>

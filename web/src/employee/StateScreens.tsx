@@ -226,7 +226,7 @@ export function TwoStepScreen({ kind, onRetry, onSignOut }: { kind: 'setup' | 'v
         <p className="emp-lead">Your account needs a second sign-in step, like a text-message code, before it can show pay.</p>
         <p className="text-neutral-700">
           Set it up on the next screen. When you're done, come back and try again. You may be asked to sign out and sign
-          in once more with your text code or passkey.
+          in once more with your text code, passkey or authenticator app.
         </p>
         <p className="text-neutral-600">{askManager(brand, 'Lost your phone? Use a backup code, or ask your manager')}</p>
       </FullScreenState>

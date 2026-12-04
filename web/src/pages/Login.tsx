@@ -131,13 +131,13 @@ function MfaSignInPrompt() {
           Select <span className="font-semibold text-neutral-900">Sign out and sign back in</span>.
         </li>
         <li>
-          When asked, enter the text-message code sent to your phone, use your passkey, or enter one of your backup codes.
+          When asked, enter the text-message code sent to your phone, use your passkey, or enter one of your backup codes. If you set up an authenticator app instead, enter its code.
         </li>
       </ol>
 
       {stillUnverified && (
         <p role="status" className="rounded-xl border border-amber-300 bg-amber-50 px-3.5 py-2.5 text-sm text-amber-950">
-          This session still hasn&rsquo;t finished two-step sign-in. Sign out and sign back in with your text code or passkey.
+          This session still hasn&rsquo;t finished two-step sign-in. Sign out and sign back in with your text code, passkey or authenticator app.
         </p>
       )}
 
