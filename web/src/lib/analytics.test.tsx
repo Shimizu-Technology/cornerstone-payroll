@@ -1326,6 +1326,46 @@ describe('analytics initialization gating and config', () => {
     }
   });
 
+  it('relies only on posthog-js internals the installed version still has', () => {
+    // stopAnalyticsForAssistedW4 overrides these to drop queued events. If a
+    // posthog-js upgrade renames them, this fails in CI instead of silently
+    // letting queued staff events through.
+    const client = new PostHog();
+    client.init('phc_internals_canary_key', { api_host: 'https://example.invalid', autocapture: false, capture_pageview: false, capture_pageleave: false });
+    try {
+      expect(typeof client.is_capturing).toBe('function');
+      expect(typeof (client as unknown as { _send_request: unknown })._send_request).toBe('function');
+      expect(Array.isArray((client as unknown as { __request_queue: unknown }).__request_queue)).toBe(true);
+      expect(typeof client.shutdown).toBe('function');
+    } finally {
+      void client.shutdown();
+    }
+  });
+
+  it('never throws from the teardown when posthog-js internals are missing', async () => {
+    vi.resetModules();
+    const shutdown = vi.fn(() => Promise.reject(new Error('synthetic shutdown failure')));
+    const client = {
+      __loaded: true,
+      set_config: vi.fn(() => { throw new Error('synthetic config failure'); }),
+      shutdown,
+    };
+    vi.doMock('posthog-js', () => ({ default: client }));
+    try {
+      const { stopAnalyticsForAssistedW4 } = await import('./analytics');
+      window.localStorage.setItem(`ph_${ANALYTICS_PERSISTENCE_NAME}`, 'staff_state');
+      window.history.replaceState({}, '', '/assisted-w4');
+      expect(() => stopAnalyticsForAssistedW4()).not.toThrow();
+      expect(window.localStorage.getItem(`ph_${ANALYTICS_PERSISTENCE_NAME}`)).toBeNull();
+      expect(shutdown).toHaveBeenCalled();
+      await Promise.resolve();
+    } finally {
+      vi.doUnmock('posthog-js');
+      vi.resetModules();
+      window.history.replaceState({}, '', '/');
+    }
+  });
+
   it.each(['timer', 'unload'])('discards queued staff capture and retry on %s', async (flush) => {
     vi.resetModules();
     const instance = new PostHog();

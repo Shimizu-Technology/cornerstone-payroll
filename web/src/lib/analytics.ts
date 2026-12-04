@@ -713,15 +713,25 @@ export function stopAnalyticsForAssistedW4(): void {
   stoppedForAssistedW4 = true;
   activeRole = null;
 
-  try {
-    if (posthog.__loaded) {
-      // Capture checks is_capturing before touching persistence. The consent
-      // APIs write shared preferences, and a saved opt-in overrides opt-out defaults.
-      posthog.is_capturing = () => false;
-      // posthog-js 1.399.2 shutdown drains its batch and retry queues through
-      // _send_request. Close that transport first, including for late retries.
-      posthog._send_request = () => {};
-      posthog.__request_queue.length = 0;
+  // Each step touches posthog-js internals that can change between versions, so a
+  // missing internal must never break the signing page. Storage is cleared regardless.
+  const attempt = (step: () => void): void => {
+    try {
+      step();
+    } catch {
+      // Keep going: the remaining steps still stop capture.
+    }
+  };
+
+  if (posthog.__loaded) {
+    // Capture checks is_capturing before touching persistence. The consent
+    // APIs write shared preferences, and a saved opt-in overrides opt-out defaults.
+    attempt(() => { posthog.is_capturing = () => false; });
+    // posthog-js 1.399.2 shutdown drains its batch and retry queues through
+    // _send_request. Close that transport first, including for late retries.
+    attempt(() => { posthog._send_request = () => {}; });
+    attempt(() => { posthog.__request_queue.length = 0; });
+    attempt(() => {
       posthog.set_config({
         debug: false,
         persistence: 'memory',
@@ -731,12 +741,11 @@ export function stopAnalyticsForAssistedW4(): void {
         capture_pageleave: false,
         capture_pageview: false,
       });
-      posthog.persistence?.clear();
-      void posthog.shutdown();
-    }
-  } finally {
-    clearPostHogTrackingPersistence();
+    });
+    attempt(() => posthog.persistence?.clear());
+    attempt(() => { void Promise.resolve(posthog.shutdown()).catch(() => {}); });
   }
+  clearPostHogTrackingPersistence();
 }
 
 export function resetAnalytics(
