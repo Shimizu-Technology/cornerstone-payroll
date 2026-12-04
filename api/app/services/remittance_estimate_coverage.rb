@@ -1,19 +1,20 @@
 # frozen_string_literal: true
 
 class RemittanceEstimateCoverage
-  def initialize(company:, recent_since:)
+  def initialize(company:, recent_since:, recent_through: nil)
     @company = company
-    @recent_since = recent_since
+    @window = recent_since..recent_through
   end
 
   def call
-    periods = @company.pay_periods.reportable_committed.where(pay_date: @recent_since..)
+    { coverage: counts, uncovered_deductions: uncovered_deductions(period_items) }
+  end
+
+  def counts
     postings = PayrollLiabilityPosting.where(company: @company, pay_period_id: periods.select(:id))
     sources = postings.source_postings.pluck(:pay_period_id, :id).group_by(&:first)
     reversed = postings.reversals.pluck(:source_posting_id).to_set
-    items = PayrollItem.where(company: @company, pay_period_id: periods.select(:id)).financially_reportable
-      .includes(:payroll_item_field_entries, payroll_item_deductions: :deduction_type)
-    items_by_period = items.group_by(&:pay_period_id)
+    items_by_period = period_items.group_by(&:pay_period_id)
     counts = { total: 0, covered: 0, reversed_only: 0, no_liability_expected: 0, missing: 0 }
 
     periods.ids.each do |period_id|
@@ -31,10 +32,20 @@ class RemittanceEstimateCoverage
       counts[bucket] += 1
     end
 
-    { coverage: counts, uncovered_deductions: uncovered_deductions(items) }
+    counts
   end
 
   private
+
+  def period_items
+    @period_items ||= PayrollItem.where(company: @company,
+      pay_period_id: periods.select(:id))
+      .financially_reportable.includes(:payroll_item_field_entries, payroll_item_deductions: :deduction_type)
+  end
+
+  def periods
+    @company.pay_periods.reportable_committed.where(pay_date: @window)
+  end
 
   def liability_expected?(item)
     PayrollLiabilityPostingService::CORE_COMPONENTS.values.any? { |field, _, _| item.public_send(field).to_d.nonzero? } ||

@@ -10,6 +10,7 @@ import { Card, CardContent } from '@/components/ui/card';
 import { useCompany } from '@/contexts/CompanyContext';
 import { useAuth } from '@/contexts/AuthContext';
 import { clientInboxApi, formatHrTaskDueDate, HR_DUE_WINDOW_LABEL, mergeInboxRows, type HrTaskQueueItem, type InboxCounts, type InboxRow } from '@/services/clientInbox';
+import { RemittanceQueueLink } from '@/components/payroll/RemittanceQueueLink';
 
 const labels = {
   message: 'Message',
@@ -232,7 +233,7 @@ export function ClientInbox(): ReactElement {
   };
 
   return <div ref={container}>
-    <Header contextLabel="Workspace" contextValue="All accessible clients" title="Client Inbox" description="Portal work across your accessible clients. Choose an item to enter that client." />
+    <Header contextLabel="Workspace" contextValue="All accessible clients" title="Client Inbox" description="Portal work across your accessible clients. Choose an item to enter that client." actions={<RemittanceQueueLink />} />
     <div className="space-y-5 p-4 sm:p-6 lg:p-8">
       {hrTasksAvailable && (
         <div role="tablist" aria-label="Inbox views" className="inline-flex rounded-xl border border-neutral-200 bg-neutral-100 p-1">

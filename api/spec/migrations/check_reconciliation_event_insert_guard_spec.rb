@@ -11,7 +11,7 @@ RSpec.describe "Check reconciliation event insert guard" do
   let(:period) { create(:pay_period, :committed, company:) }
   let(:employee) { create(:employee, company:) }
   let(:item) { create(:payroll_item, :with_check, company:, pay_period: period, employee:, check_number: "8100", net_pay: 925) }
-  let(:today) { PayrollBusinessClock.today }
+  let(:today) { database_guam_today }
   let(:issued_on) { today - 2 }
 
   def deliver_check

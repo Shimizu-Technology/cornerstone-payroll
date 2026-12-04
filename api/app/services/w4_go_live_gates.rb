@@ -96,7 +96,13 @@ class W4GoLiveGates
     kind = ceremony_kind_for(mode)
     key = mode == SELF_SERVICE ? "counsel_text" : "counsel_assisted_text"
     label = mode == SELF_SERVICE ? "Self-service signing text (counsel item 12a)" : "Assisted signing text (counsel item 12b)"
-    readiness = W4CeremonyVersion.readiness_for(company: @company, kind: kind)
+    date = PayrollBusinessClock.today
+    readiness = W4CeremonyVersion.readiness_for(company: @company, kind: kind, date: date)
+    if readiness.status == :no_edition
+      return check(key, label, false, "w4_ceremony_unavailable",
+        "No final Form W-4 edition is available for #{date.year}. Electronic signing is unavailable until Payroll adds a final edition.", nil)
+    end
+
     detail = if readiness.status == :approved
       "Counsel-approved version #{readiness.version} is available."
     else

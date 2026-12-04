@@ -131,6 +131,8 @@ Rails.application.config.filter_parameters += [
   ->(key, value) { value.replace("[FILTERED]") if (key.to_s.casecmp?("note") || key.to_s.casecmp?("notes")) && value.is_a?(String) },
   /\A(?:reason|confirmation)\z|(?:\A|\.)(?:employee_)?note(?:\.\d+)*\.(?:body|reason|hidden_reason)\z/i,
   /(?:(?:\A(?:employee_)?note|#{PARAM_BRACKET_OPEN}(?:employee_)?note#{PARAM_BRACKET_CLOSE})#{PARAM_ARRAY_SEGMENTS}#{PARAM_BRACKET_OPEN}(?:body|reason|hidden_reason)#{PARAM_BRACKET_CLOSE})/i,
+  /\Apayroll_liability_obligation\.reason\z/i,
+  /\Apayroll_liability_obligation#{PARAM_BRACKET_OPEN}reason#{PARAM_BRACKET_CLOSE}/i,
   /\A(?:cc|bcc|recipients|reply_to)\z/i,
   /(?:\A|\.)data\.(?:to|from|cc|bcc|recipients|reply_to)\z/i
 ]

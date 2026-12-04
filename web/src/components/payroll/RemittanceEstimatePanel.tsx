@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useState, type ReactNode } from 'react';
 import { CalendarClock, ChevronDown } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { formatDate, formatDateRange, shortDate } from '@/lib/display-date';
@@ -101,7 +101,7 @@ function EstimateResults({ data, loading, onPage }: {
   );
 }
 
-function EstimateRow({ row }: { row: RemittanceEstimateRow }) {
+export function EstimateRow({ row, context, children }: { row: RemittanceEstimateRow; context?: ReactNode; children?: ReactNode }) {
   const hasFlag = (flag: RemittanceEstimateFlag) => row.flags.includes(flag);
   const wageEvidence = row.wage_delivery;
   const payment = row.remittance;
@@ -109,6 +109,7 @@ function EstimateRow({ row }: { row: RemittanceEstimateRow }) {
   return (
     <li className="grid gap-2 p-4 lg:grid-cols-[minmax(0,1fr)_minmax(0,2fr)] lg:gap-6">
       <div className="min-w-0">
+        {context}
         <h3 className="break-words font-semibold text-neutral-950">{row.authority}</h3>
         <p>{formatDateRange(row.period_start, row.period_end)}</p>
         {row.withheld_amount !== 0 && <p>{formatCurrency(row.withheld_amount)} employee withheld</p>}
@@ -141,6 +142,7 @@ function EstimateRow({ row }: { row: RemittanceEstimateRow }) {
           <p>Estimated date passed. Payroll has no payment record for some or all of the withheld amount. Money may have gone out outside Payroll.</p>
         )}
         {hasFlag('typed_date_later') && <p>Your typed due date ({shortDate(row.typed_due_on)}) is later than the estimate.</p>}
+        {children}
       </div>
     </li>
   );

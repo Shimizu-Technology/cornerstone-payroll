@@ -20,6 +20,10 @@ class RemittanceEstimateProjection
   end
 
   def call
+    { schema_version: SCHEMA_VERSION, rows: }.merge(RemittanceEstimateCoverage.new(company: @company, recent_since: @center.fetch(:as_of) << 6).call)
+  end
+
+  def rows
     obligations = @center.fetch(:obligations)
     periods = @company.pay_periods.reportable_committed.where(id: obligations.pluck(:pay_period_id))
       .includes(:company_pay_schedule).index_by(&:id)
@@ -32,7 +36,7 @@ class RemittanceEstimateProjection
     fallback_schedules = periods.values.reject(&:company_pay_schedule).map(&:start_date).uniq
       .index_with { |date| CompanyPaySchedule.for_date(@company.id, date) }
 
-    rows = obligations.filter_map do |row|
+    obligations.filter_map do |row|
       period = periods[row.fetch(:pay_period_id)]
       next unless period
 
@@ -40,8 +44,6 @@ class RemittanceEstimateProjection
       payday = schedule.scheduled_pay_date_for(period.end_date) if schedule&.confirmed?
       project_row(row, period, row.fetch(:entry_ids).filter_map { |id| entries[id] }, payday)
     end
-
-    { schema_version: SCHEMA_VERSION, rows: }.merge(RemittanceEstimateCoverage.new(company: @company, recent_since: @center.fetch(:as_of) << 6).call)
   end
 
   private

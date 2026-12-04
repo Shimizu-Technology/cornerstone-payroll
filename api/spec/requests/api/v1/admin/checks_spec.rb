@@ -67,7 +67,7 @@ RSpec.describe "Api::V1::Admin::Checks", type: :request do
     item.mark_printed!(user: admin_user)
     item.mark_delivered!(
       user: admin_user,
-      delivered_on: Date.current,
+      delivered_on: database_guam_today,
       delivery_method: "hand_delivery",
       attestation: true
     )
@@ -75,7 +75,7 @@ RSpec.describe "Api::V1::Admin::Checks", type: :request do
       source_type: "payroll_item",
       source_id: item.id,
       event_type: status,
-      effective_on: Date.current,
+      effective_on: database_guam_today,
       idempotency_key: SecureRandom.uuid
     }
     if status == "cleared"
