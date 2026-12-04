@@ -3,7 +3,6 @@
 // without the employee session, because once REQUIRE_MFA is on the API refuses
 // pay screens (mfa_enrollment_required) until the second step is set up here.
 import type { ReactElement } from 'react';
-import { TwoStepSignInGuide } from '@/components/account/TwoStepSignInGuide';
 import { askManager } from './brand';
 import { useBrand, useEmployeeAuth } from './contexts';
 import { useDocumentTitle } from './hooks';
@@ -18,15 +17,12 @@ export function SecurityScreen(): ReactElement {
   return (
     <main className="emp-auth emp-auth-top emp-auth-wide space-y-4">
       <h1 className="emp-h1">Sign-in &amp; security</h1>
-      <TwoStepSignInGuide recovery={askManager(brand, 'Lost your phone? Use a backup code, or ask your manager')}>
-        <p>
-          When you're done, select <strong>Done</strong>. If the app asks you to sign in again, sign out and sign
-          back in with your text code, passkey or authenticator app.
-        </p>
-      </TwoStepSignInGuide>
       <div className="emp-security-profile min-w-0">
-        <AccountSecurityPanel />
+        <AccountSecurityPanel recovery={askManager(brand, 'Lost your phone? Use a backup code or ask your manager')} />
       </div>
+      <p className="text-sm text-neutral-700">
+        When you finish, select Done. If asked to sign in again, use your new sign-in method.
+      </p>
       <EmpButtonLink block to="/">Done</EmpButtonLink>
     </main>
   );

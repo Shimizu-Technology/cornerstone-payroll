@@ -1,9 +1,13 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { cleanup, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-const userProfileProps = vi.hoisted(() => ({ last: null as Record<string, unknown> | null }));
+const { userProfileProps, useUser } = vi.hoisted(() => ({
+  userProfileProps: { last: null as Record<string, unknown> | null },
+  useUser: vi.fn(),
+}));
 vi.mock('@clerk/react', () => ({
+  useUser,
   UserProfile: (props: Record<string, unknown>) => {
     userProfileProps.last = props;
     return <div data-testid="clerk-user-profile">Clerk UserProfile</div>;
@@ -20,30 +24,105 @@ vi.mock('@/contexts/CompanyContext', () => ({
 
 afterEach(() => {
   cleanup();
+  window.history.replaceState(null, '', window.location.pathname);
   userProfileProps.last = null;
   vi.unstubAllEnvs();
   vi.resetModules();
 });
 
 describe('AccountSecurity', () => {
-  it('mounts Clerk UserProfile inside the app with text-code, passkey, and backup-code guidance', async () => {
+  it.each([
+    [false, false, false, 'Not set up yet', 'Set up text codes'],
+    [true, false, false, 'On', 'Save backup codes'],
+    [true, true, false, 'On', 'Save backup codes'],
+    [true, false, true, 'On', 'Add a passkey (optional)'],
+    [true, true, true, 'On', 'Manage sign-in methods'],
+  ])('shows setup status and next action for text codes %s, passkey %s, backup codes %s', async (
+    textCodes, passkey, backupCodes, expectedState, nextStep,
+  ) => {
     vi.stubEnv('VITE_CLERK_PUBLISHABLE_KEY', 'pk_test_synthetic');
+    useUser.mockReturnValue({
+      isLoaded: true,
+      user: {
+        twoFactorEnabled: textCodes,
+        phoneNumbers: [
+          { reservedForSecondFactor: true, verification: { status: 'unverified' }, phoneNumber: '+15555550111' },
+          { reservedForSecondFactor: false, verification: { status: 'verified' }, phoneNumber: '+15555550112' },
+          ...(textCodes ? [{
+            reservedForSecondFactor: true, verification: { status: 'verified' }, phoneNumber: '+15555550219',
+          }] : []),
+        ],
+        passkeys: passkey ? [{ id: 'demo-passkey' }] : [],
+        backupCodeEnabled: backupCodes,
+      },
+    });
     const { AccountSecurity } = await import('./AccountSecurity');
 
     render(<AccountSecurity />);
 
-    expect(screen.getByRole('heading', { name: 'Account & security' })).toBeTruthy();
+    const status = within(screen.getByRole('region', { name: 'Two-step sign-in' }));
+    expect(status.getByText(expectedState)).toBeTruthy();
+    expect(status.getByText(textCodes ? 'Phone ending in 0219' : 'Not set up')).toBeTruthy();
+    expect(status.queryByText(/555555/)).toBeNull();
+    expect(status.getByText(passkey ? 'Added' : 'Not added')).toBeTruthy();
+    expect(status.getByText(backupCodes ? 'Created' : 'Not created')).toBeTruthy();
+    expect(status.getByRole('link', { name: nextStep }).getAttribute('href')).toBe('#/security');
     expect(screen.getByTestId('clerk-user-profile')).toBeTruthy();
     expect(userProfileProps.last?.routing).toBe('hash');
-    expect(screen.getAllByText(/text-message codes|text codes/i).length).toBeGreaterThan(0);
-    expect(screen.getAllByText(/passkey/i).length).toBeGreaterThan(0);
-    expect(screen.getAllByText(/backup codes/i).length).toBeGreaterThan(0);
-    const disclosure = screen.getByText('How to set up two-step sign-in', { selector: 'summary' });
-    expect(disclosure.closest('details')?.open).toBe(false);
-    fireEvent.click(disclosure);
-    expect(disclosure.closest('details')?.open).toBe(true);
-    expect(screen.getByText(/save your backup codes somewhere other than your phone/i)).toBeTruthy();
-    expect(screen.getByText(/Ask your Cornerstone administrator/i)).toBeTruthy();
+    expect(status.getByText(/ask your Cornerstone administrator/i)).toBeTruthy();
+  });
+
+  it.each([
+    [false, 'Save backup codes'],
+    [true, 'Add a passkey (optional)'],
+  ])('shows an enrolled authenticator when backup codes are %s', async (backupCodeEnabled, nextStep) => {
+    vi.stubEnv('VITE_CLERK_PUBLISHABLE_KEY', 'pk_test_synthetic');
+    useUser.mockReturnValue({
+      isLoaded: true,
+      user: { twoFactorEnabled: true, totpEnabled: true, phoneNumbers: [], passkeys: [], backupCodeEnabled },
+    });
+    const { AccountSecurity } = await import('./AccountSecurity');
+
+    render(<AccountSecurity />);
+
+    const status = within(screen.getByRole('region', { name: 'Two-step sign-in' }));
+    expect(status.getByText('On')).toBeTruthy();
+    expect(status.getByText('Authenticator app')).toBeTruthy();
+    expect(status.getByText('Set up')).toBeTruthy();
+    expect(status.queryByText('Text codes')).toBeNull();
+    expect(status.getByRole('link', { name: nextStep })).toBeTruthy();
+  });
+
+  it.each([
+    ['', '#/security', 'Sign-in settings', 'Edit your name and email', '#/'],
+    ['#/', '#/', 'Your details', 'Sign-in settings', '#/security'],
+  ])('defaults an unenrolled account to Security only when no explicit page is present (%s)', async (
+    start, expectedHash, heading, link, href,
+  ) => {
+    window.history.replaceState(null, '', start || window.location.pathname);
+    vi.stubEnv('VITE_CLERK_PUBLISHABLE_KEY', 'pk_test_synthetic');
+    useUser.mockReturnValue({
+      isLoaded: true,
+      user: { twoFactorEnabled: false, phoneNumbers: [], passkeys: [], backupCodeEnabled: false },
+    });
+    const { AccountSecurity } = await import('./AccountSecurity');
+
+    render(<AccountSecurity />);
+
+    await waitFor(() => expect(window.location.hash).toBe(expectedHash));
+    expect(await screen.findByRole('heading', { name: heading })).toBeTruthy();
+    expect(screen.getByRole('link', { name: link }).getAttribute('href')).toBe(href);
+  });
+
+  it('does not report an enrollment state while Clerk loads', async () => {
+    vi.stubEnv('VITE_CLERK_PUBLISHABLE_KEY', 'pk_test_synthetic');
+    useUser.mockReturnValue({ isLoaded: false, user: undefined });
+    const { AccountSecurity } = await import('./AccountSecurity');
+
+    render(<AccountSecurity />);
+
+    expect(screen.getByRole('status').textContent).toMatch(/loading/i);
+    expect(screen.queryByText('Not set up yet')).toBeNull();
   });
 
   it('shows a local-development fallback when Clerk is not configured', async () => {
