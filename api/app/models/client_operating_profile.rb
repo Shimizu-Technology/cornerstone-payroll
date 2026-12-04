@@ -39,6 +39,10 @@ class ClientOperatingProfile < ApplicationRecord
     active_on(date).find_by(company_id: company_id)
   end
 
+  def effective_intake_rules_format
+    intake_rules_format == "inherit" ? intake_adapter : intake_rules_format
+  end
+
   def option_value(key, on: effective_on)
     if OperatingProfileCatalog::WORKBOOK_DEFAULT_KEYS.include?(key) && inherits_legacy_workbook_defaults?
       return OperatingProfileCatalog.option_value(resolved_options(on: on), key)
@@ -76,6 +80,7 @@ class ClientOperatingProfile < ApplicationRecord
       offering: offering,
       hours_source: hours_source,
       intake_adapter: intake_adapter,
+      intake_rules_format: intake_rules_format,
       client_portal_enabled: client_portal_enabled,
       employee_portal_enabled: employee_portal_enabled,
       options: resolved_options(on: on),
@@ -164,7 +169,7 @@ class ClientOperatingProfile < ApplicationRecord
   end
 
   def options_valid_against_catalog
-    OperatingProfileCatalog.validate_options(options, intake_adapter: intake_adapter).each do |message|
+    OperatingProfileCatalog.validate_options(options, intake_adapter: effective_intake_rules_format).each do |message|
       errors.add(:options, message)
     end
   end

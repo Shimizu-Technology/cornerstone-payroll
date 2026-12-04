@@ -18,6 +18,32 @@ function calculatedHeader(overrides: Partial<ComponentProps<typeof PayRunProcess
   } as ComponentProps<typeof PayRunProcessingActions>;
 }
 
+it('offers a single Revel import and labels the secondary file imports', async () => {
+  const props = calculatedHeader({ isCalculated: false, isDraft: true, payrollItems: [] });
+  props.payPeriod.hours_sources = {
+    primary: { key: 'mosa_revel', label: 'Revel hours + change workbook' },
+    secondary: [{ key: 'spike_email', label: 'Spike hours' }],
+    available_primary_keys: ['mosa_revel', 'spike_email'],
+    portal_format: null,
+  };
+  props.enabledIntakeAdapters = [
+    { key: 'mosa_revel' }, { key: 'spike_email' },
+  ] as typeof props.enabledIntakeAdapters;
+  props.openIntakeAdapter = vi.fn();
+  render(<MemoryRouter>
+    <PayRunProcessingActions {...props} />
+    <PayRunStepAction {...props} step="hours" />
+  </MemoryRouter>);
+
+  await userEvent.click(screen.getByLabelText('More payroll actions'));
+  const revel = screen.getByRole('button', { name: 'Import Revel hours' });
+  expect(revel.getAttribute('aria-description')).toBe('Primary hours source');
+  expect(revel.closest('details')).toBeNull();
+  expect(screen.getByText('Secondary').closest('button')?.getAttribute('aria-description')).toBe('Secondary hours source');
+  await userEvent.click(revel);
+  expect(props.openIntakeAdapter).toHaveBeenCalledWith('mosa_revel');
+});
+
 it('offers Recalculate in More payroll actions for a calculated run', async () => {
   const props = calculatedHeader();
   render(<MemoryRouter><PayRunProcessingActions {...props} /></MemoryRouter>);

@@ -719,11 +719,12 @@ RSpec.describe TimeTracking::ApplyImportService do
         import_source: "time_tracking:cornerstone_tax:999"
       )
 
-      results = described_class.new(import: import, mappings: [], applied_by: create(:user, company: company)).call
+      service = described_class.new(import: import, mappings: [], applied_by: create(:user, company: company))
 
-      expect(results[:errors]).to contain_exactly(
-        hash_including(source_user_id: "source-1", employee_id: employee.id, error: "Employee already has imported time tracking hours in this pay period")
-      )
+      expect { service.call }.to raise_error(HoursSources::Write::Conflict) do |error|
+        expect(error.details).to include(employee_id: employee.id, saved_source: "Cornerstone Tax time tracking",
+          incoming_source: "Connected time tracking (AIRE)")
+      end
       expect(import.reload.status).to eq("previewed")
       expect(item.reload.hours_worked).to eq(32.0)
       expect(item.overtime_hours).to eq(2.0)
@@ -797,7 +798,7 @@ RSpec.describe TimeTracking::ApplyImportService do
         pay_rate: 100_000
       )
       pay_period = create(:pay_period, company: company)
-      item = create(:payroll_item, company: company, pay_period: pay_period, employee: employee, employment_type: "salary", salary_override: 1_000.0)
+      item = create(:payroll_item, company: company, pay_period: pay_period, employee: employee, employment_type: "salary", hours_worked: 0, salary_override: 1_000.0)
       source = TimeTrackingSource.create!(
         company: company,
         name: "AIRE",
@@ -930,6 +931,7 @@ RSpec.describe TimeTracking::ApplyImportService do
         company: company,
         pay_period: pay_period,
         employee: employee,
+        hours_worked: 0,
         payroll_adjustments: [
           { "label" => "Manual pre-tax deduction", "amount" => 10.0, "treatment" => "pre_tax_deduction", "active" => true }
         ]

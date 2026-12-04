@@ -102,6 +102,9 @@ module Api
           @payroll_item.mark_payroll_adjustments_overridden! if attrs.key?(:payroll_adjustments)
           @payroll_item.sync_default_payroll_adjustments!(employee)
           apply_wage_rate_hours(@payroll_item, wage_rate_hours, employee) if wage_rate_hours.present?
+          if HoursSources::Write.source_for(@payroll_item)
+            hours_source_write.accept?(@payroll_item, source: "manual")
+          end
 
           if save_payroll_item_and_clear_exclusion(@payroll_item, employee)
             audit_fit_override!(fit_reason, nil) if fit_reason
@@ -133,6 +136,14 @@ module Api
           wage_rate_hours = attrs.delete(:wage_rate_hours)
           attrs[:employment_type] = @payroll_item.employee.payroll_compensation_on(@pay_period.end_date).employment_type
           attrs.delete(:pay_rate)
+          manual_change = HoursSources::Write.manual_change?(@payroll_item, regular: attrs[:hours_worked],
+            overtime: attrs[:overtime_hours], allocations: wage_rate_hours)
+          if manual_change
+            unless hours_source_write.accept?(@payroll_item, source: "manual")
+              attrs.except!(:hours_worked, :overtime_hours)
+              wage_rate_hours = nil
+            end
+          end
           apply_wage_rate_hours(@payroll_item, wage_rate_hours, @payroll_item.employee) if wage_rate_hours.present?
           sync_pay_rate_from_employee(@payroll_item, @payroll_item.employee) unless wage_rate_hours.present?
           changed_hours = saved_hours.keys.select { |field| attrs.key?(field.to_sym) && attrs[field.to_sym].to_d != saved_hours[field].to_d }
@@ -179,6 +190,11 @@ module Api
 
           PayrollBonusInput.manual!(@payroll_item, attrs[:bonus]) if attrs.key?(:bonus)
 
+          if params[:auto_calculate]
+            @payroll_item.assign_attributes(attrs.slice(:employee_id, :hours_worked, :overtime_hours, :holiday_hours, :pto_hours))
+            timekeeping = build_timekeeping(@payroll_item, prefer_saved_hours: manual_change)
+            timekeeping&.prepare!
+          end
           if @payroll_item.update(attrs)
             audit_fit_override!(fit_reason, previous_fit) if fit_reason
             if refresh_client_hours_evidence
@@ -189,7 +205,7 @@ module Api
                 allocations_changed: allocations_changed
               )
             end
-            calculate_with_timekeeping!(@payroll_item) if params[:auto_calculate]
+            calculate_with_timekeeping!(@payroll_item, prepared_timekeeping: timekeeping) if params[:auto_calculate]
             invalidate_prior_calculation!("Payroll employee rows changed after calculation.")
             render json: { payroll_item: payroll_item_json(@payroll_item) }
           else
@@ -385,10 +401,20 @@ module Api
           end
         end
 
-        def calculate_with_timekeeping!(payroll_item)
+        def build_timekeeping(payroll_item, prefer_saved_hours: false)
+          return if payroll_item.timekeeping_source == "correction_reference"
+
+          PayrollTimeAllocationService.new(payroll_item: payroll_item, hours_write: hours_source_write, prefer_saved_hours: prefer_saved_hours)
+        end
+
+        def calculate_with_timekeeping!(payroll_item, prepared_timekeeping: nil)
           PayrollItem.transaction(requires_new: true) do
             PayrollWageRateInput.prepare_for_recalculation!(payroll_item, @pay_period)
-            PayrollTimeAllocationService.call!(payroll_item: payroll_item) unless payroll_item.timekeeping_source == "correction_reference"
+            if prepared_timekeeping
+              prepared_timekeeping.apply!
+            else
+              build_timekeeping(payroll_item)&.call!
+            end
             payroll_item.calculate!
           end
         rescue PayrollCalculationHistory::HoldError
@@ -633,6 +659,7 @@ module Api
             period_pay_evidence: item.custom_columns_data.to_h["period_pay_evidence"],
             non_taxable_pay: item.non_taxable_pay,
             hours_worked: item.hours_worked,
+            hours_source_label: HoursSources::Write.label_for(HoursSources::Write.source_for(item)),
             scheduled_hours: item.scheduled_hours,
             overtime_hours: item.overtime_hours,
             holiday_hours: item.holiday_hours,

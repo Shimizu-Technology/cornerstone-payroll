@@ -1,4 +1,5 @@
 import { apiErrorMessage } from './api';
+import { registerHoursSourcePrompt } from './hours-source-choice';
 import { errorRecovery } from '@/lib/error-recovery';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
@@ -36,6 +37,53 @@ describe('ApiClient company identity', (): void => {
     apiClient.setActiveCompanyId(null);
     apiClient.setActiveOrganizationId(null);
     vi.restoreAllMocks();
+  });
+
+  it('retries the original write with accumulated source decisions and the same tenant', async () => {
+    const makeConflict = (employee_id: number, token: string) => Response.json({
+      code: 'hours_source_conflict', hours_source_conflict: { employee_id, token },
+    }, { status: 409 });
+    const fetchMock = vi.spyOn(globalThis, 'fetch')
+      .mockResolvedValueOnce(makeConflict(4, 'signed-one'))
+      .mockResolvedValueOnce(makeConflict(8, 'signed-two'))
+      .mockResolvedValueOnce(Response.json({ ok: true }));
+    const prompt = vi.fn().mockResolvedValueOnce('replace').mockResolvedValueOnce('keep');
+    const unregister = registerHoursSourcePrompt(prompt);
+    apiClient.setActiveCompanyId(7);
+    const input = { hours: { '4': { regular: 25 } } };
+    try {
+      await expect(apiClient.post('/admin/pay_periods/10/run_payroll', input)).resolves.toEqual({ ok: true });
+      expect(prompt).toHaveBeenCalledTimes(2);
+      const [[url, original], [secondUrl, second], [thirdUrl, third]] = fetchMock.mock.calls;
+      expect([secondUrl, thirdUrl]).toEqual([url, url]);
+      expect([original, second, third].map(request => new Headers(request?.headers).get('X-Company-Id'))).toEqual(['7', '7', '7']);
+      expect(JSON.parse(String(second?.body))).toEqual({ ...input, hours_source_choices: { '4': { token: 'signed-one', choice: 'replace' } } });
+      expect(JSON.parse(String(third?.body))).toEqual({ ...input, hours_source_choices: {
+        '4': { token: 'signed-one', choice: 'replace' }, '8': { token: 'signed-two', choice: 'keep' },
+      } });
+    } finally {
+      unregister();
+    }
+  });
+
+  it('does not retry a canceled source choice or a choice made after switching companies', async () => {
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(() => Promise.resolve(Response.json({
+      code: 'hours_source_conflict', hours_source_conflict: { employee_id: 4, token: 'signed-one' },
+    }, { status: 409 })));
+    const prompt = vi.fn().mockResolvedValueOnce(null).mockImplementationOnce(async () => {
+      apiClient.setActiveCompanyId(8);
+      return 'replace';
+    });
+    const unregister = registerHoursSourcePrompt(prompt);
+    apiClient.setActiveCompanyId(7);
+    try {
+      for (let attempt = 0; attempt < 2; attempt += 1) {
+        await expect(apiClient.post('/admin/pay_periods/10/run_payroll', {})).rejects.toMatchObject({ status: 409 });
+      }
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+    } finally {
+      unregister();
+    }
   });
 
   it('looks up public branding without auth or company headers and handles 404 distinctly', async () => {

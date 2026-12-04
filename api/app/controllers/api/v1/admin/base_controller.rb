@@ -16,6 +16,10 @@ module Api
           }, status: :forbidden
         end
 
+        rescue_from HoursSources::Write::Conflict do |error|
+          render json: { error: error.message, code: "hours_source_conflict", hours_source_conflict: error.details }, status: :conflict
+        end
+
         before_action :require_staff_access!
         before_action :enforce_finance_context!
         before_action :enforce_finance_book_context!
@@ -25,6 +29,16 @@ module Api
         before_action :enforce_high_impact_role_policy!
 
         private
+
+        def hours_source_write
+          @hours_source_write ||= begin
+            choices = params.permit(hours_source_choices: {})[:hours_source_choices]&.to_h.to_h
+              .select { |_employee_id, choice| choice.is_a?(Hash) && choice["token"].is_a?(String) }
+            payload = request.media_type == "application/json" ? JSON.parse(request.raw_post.presence || "{}") : request.request_parameters
+            operation = Digest::SHA256.hexdigest([ request.request_method, request.path, request.query_string, payload.except("hours_source_choices") ].to_json)
+            HoursSources::Write.new(actor: current_user, choices: choices, operation: operation)
+          end
+        end
 
         def rls_system_reason
           "Organization finance book operations" if finance_request?

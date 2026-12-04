@@ -18,6 +18,11 @@ module ClientOperatingProfiles
       )
     end
 
+    def self.hours_source_for(company)
+      _, source, adapter = new(company, active_aire_company_ids: (Set.new if company.new_record?)).classify
+      adapter || source
+    end
+
     def self.baseline_attributes_for(company, before: nil, active_aire_company_ids: nil)
       attributes = attributes_for(company, active_aire_company_ids: active_aire_company_ids, schedule_on: before)
       attributes[:effective_on] = [ attributes.fetch(:effective_on), before - 1 ].min if before
@@ -53,10 +58,6 @@ module ClientOperatingProfiles
       }
     end
 
-    private
-
-    attr_reader :company, :requested_effective_on, :schedule_on, :active_aire_company_ids
-
     def classify
       return [ "workforce_suite", "connected_app", nil ] if active_aire_source?
 
@@ -70,6 +71,10 @@ module ClientOperatingProfiles
 
       [ "payroll_service", "manual", nil ]
     end
+
+    private
+
+    attr_reader :company, :requested_effective_on, :schedule_on, :active_aire_company_ids
 
     def active_aire_source?
       return active_aire_company_ids.include?(company.id) unless active_aire_company_ids.nil?

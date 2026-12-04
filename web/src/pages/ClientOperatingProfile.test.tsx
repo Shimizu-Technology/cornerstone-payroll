@@ -14,7 +14,7 @@ vi.mock('@/services/staff-employee-lifecycle', async (importOriginal) => ({
 }));
 vi.mock('@/components/layout/Header', () => ({ Header: ({ title }: { title: string }) => <h1>{title}</h1> }));
 vi.mock('@/services/operating-profile', () => ({
-  operatingProfileApi: { get: vi.fn(), update: vi.fn() },
+  operatingProfileApi: { get: vi.fn(), update: vi.fn(), updatePrimaryHoursSource: vi.fn() },
 }));
 
 const baseEntry = { section: 'core', storage: 'column', type: 'enum', what: 'How this setting works.', example: 'Example', effect: 'Effect', requires: [] } as const;
@@ -23,6 +23,8 @@ const catalog: CatalogEntry[] = [
   { ...baseEntry, requires: [], id: 'hours_source', label: 'Hours source', default: 'manual', allowed: ['manual', 'connected_app', 'intake_adapter', 'salaried_only'] },
   { ...baseEntry, requires: ['hours_source=intake_adapter'], id: 'intake_adapter', label: 'Intake adapter',
     type: 'nullable_enum', default: null, allowed: ['mosa_revel', 'spike_email', 'cornerstone_workbook'] },
+  { ...baseEntry, requires: [], id: 'intake_rules_format', label: 'File format for intake rules', section: 'intake', storage: 'column',
+    type: 'nullable_enum', default: 'inherit', allowed: ['inherit', 'mosa_revel', 'spike_email', 'cornerstone_workbook'] },
   { ...baseEntry, requires: ['hours_source=intake_adapter'], id: 'intake.required_sources', label: 'Required intake sources',
     section: 'intake', storage: 'option', type: 'nullable_string_array', default: null, allowed: null },
   { ...baseEntry, requires: [], id: 'overtime.mode', label: 'Overtime calculation mode', section: 'intake', storage: 'option',
@@ -108,6 +110,113 @@ describe('Client operating profile editor', () => {
     expect(operatingProfileApi.update).toHaveBeenCalledWith(34, expect.objectContaining({
       changes: { 'tips.default': 'already_paid_out' },
     }));
+  });
+
+  it('saves the primary independently of the existing portal and payroll rules', async () => {
+    const hoursSources = {
+      primary: { key: 'connected_app', label: 'Connected time tracking (AIRE)' },
+      secondary: [
+        { key: 'manual', label: 'Manual entry' },
+        { key: 'mosa_revel', label: 'Revel hours + change workbook' },
+      ],
+      portal_format: { key: 'mosa_revel', label: 'Revel hours + change workbook' },
+      available_primary_keys: ['manual', 'mosa_revel', 'connected_app'],
+    };
+    vi.mocked(operatingProfileApi.get).mockResolvedValue({ ...fixture, hours_sources: hoursSources });
+    vi.mocked(operatingProfileApi.updatePrimaryHoursSource).mockResolvedValue({
+      ...fixture, hours_sources: { ...hoursSources, primary: hoursSources.secondary[0] },
+    });
+    open();
+
+    const user = userEvent.setup();
+    const source = await screen.findByRole('combobox', { name: 'Primary hours source' });
+    expect(source).toHaveProperty('value', 'connected_app');
+    expect(screen.getByText('Secondary sources')).toBeTruthy();
+    expect(screen.getByText('Client portal uploads use Revel hours + change workbook.')).toBeTruthy();
+
+    await user.selectOptions(source, 'manual');
+    await user.type(screen.getByLabelText('Reason for changing the primary hours source'), 'Manual hours for new runs');
+    await user.click(screen.getByRole('button', { name: 'Save primary hours source' }));
+
+    expect(operatingProfileApi.updatePrimaryHoursSource).toHaveBeenCalledWith(34, {
+      primary_hours_source: 'manual', expected_primary_hours_source: 'connected_app', reason: 'Manual hours for new runs',
+    });
+    expect(operatingProfileApi.update).not.toHaveBeenCalled();
+    expect(await screen.findByText('Primary hours source saved for new pay runs.')).toBeTruthy();
+  });
+
+  it('clears a file rules format without submitting a primary or legacy hours source change', async () => {
+    const effective = { ...version, hours_source: 'salaried_only', intake_rules_format: 'mosa_revel' };
+    const profile = { ...fixture, effective, history: [effective], hours_sources: {
+      primary: { key: 'connected_app', label: 'Connected time tracking (AIRE)' },
+      secondary: [{ key: 'mosa_revel', label: 'Revel hours + change workbook' }],
+      portal_format: { key: 'mosa_revel', label: 'Revel hours + change workbook' },
+      available_primary_keys: ['connected_app', 'mosa_revel'],
+    } };
+    vi.mocked(operatingProfileApi.get).mockResolvedValue(profile);
+    vi.mocked(operatingProfileApi.update).mockResolvedValue({ ...profile, saved: effective });
+    open();
+
+    const user = userEvent.setup();
+    const format = await screen.findByRole('combobox', { name: 'File format for intake rules' });
+    expect(format).toHaveProperty('value', 'mosa_revel');
+    await user.selectOptions(format, '');
+    await user.selectOptions(screen.getByLabelText('Effective date'), '2026-11-16');
+    await user.type(screen.getByLabelText('Reason for change'), 'Use default intake rules');
+    await user.click(screen.getByRole('button', { name: 'Save operating profile' }));
+    expect(operatingProfileApi.update).toHaveBeenCalledWith(34, expect.objectContaining({
+      changes: { 'intake_rules_format': null },
+    }));
+    expect(operatingProfileApi.updatePrimaryHoursSource).not.toHaveBeenCalled();
+  });
+
+  it('keeps the original profile lock and draft when the primary save returns a concurrent edit', async () => {
+    const hoursSources = {
+      primary: { key: 'connected_app', label: 'Connected time tracking (AIRE)' },
+      secondary: [{ key: 'manual', label: 'Manual entry' }],
+      portal_format: null, available_primary_keys: ['connected_app', 'manual'],
+    };
+    const initial = { ...fixture, hours_sources: hoursSources, lock_version: 3 };
+    const concurrent = { ...version, options: { ...version.options, tips: { default: 'already_paid_out' } } };
+    vi.mocked(operatingProfileApi.get).mockResolvedValue(initial);
+    vi.mocked(operatingProfileApi.updatePrimaryHoursSource).mockResolvedValue({
+      ...initial, effective: concurrent, history: [concurrent], lock_version: 4,
+      hours_sources: { ...hoursSources, primary: hoursSources.secondary[0] },
+    });
+    vi.mocked(operatingProfileApi.update).mockRejectedValue(new ApiError('The operating profile changed. Reload the latest version before saving.', 409));
+    open();
+
+    const user = userEvent.setup();
+    await user.selectOptions(await screen.findByRole('combobox', { name: 'Overtime calculation mode' }), 'source_reports');
+    await user.selectOptions(await screen.findByRole('combobox', { name: 'Primary hours source' }), 'manual');
+    await user.type(screen.getByLabelText('Reason for changing the primary hours source'), 'Manual for later runs');
+    await user.click(screen.getByRole('button', { name: 'Save primary hours source' }));
+    await screen.findByText('Primary hours source saved for new pay runs.');
+    await user.selectOptions(screen.getByLabelText('Effective date'), '2026-11-16');
+    await user.type(screen.getByLabelText('Reason for change'), 'Record source-reported overtime');
+    await user.click(screen.getByRole('button', { name: 'Save operating profile' }));
+
+    expect(operatingProfileApi.update).toHaveBeenCalledWith(34, expect.objectContaining({
+      lock_version: 3, changes: { 'overtime.mode': 'source_reports' },
+    }));
+    expect(await screen.findByText(/The operating profile changed/)).toBeTruthy();
+  });
+
+  it('uses the currently selected rules format in the readiness warning', async () => {
+    const effective = { ...version, hours_source: 'intake_adapter', intake_adapter: 'mosa_revel', intake_rules_format: 'inherit' };
+    vi.mocked(operatingProfileApi.get).mockResolvedValue({
+      ...fixture, effective, history: [effective], payroll_intake_source_types: ['cornerstone_workbook'],
+      hours_sources: {
+        primary: { key: 'manual', label: 'Manual entry' }, secondary: [], portal_format: null, available_primary_keys: ['manual'],
+      },
+    });
+    open();
+
+    expect(await screen.findByText(/Revel hours \+ change workbook is disabled/)).toBeTruthy();
+    await userEvent.selectOptions(screen.getByRole('combobox', { name: 'File format for intake rules' }), 'cornerstone_workbook');
+    expect(screen.queryByText(/Revel hours \+ change workbook is disabled/)).toBeNull();
+    await userEvent.selectOptions(screen.getByRole('combobox', { name: 'File format for intake rules' }), 'spike_email');
+    expect(screen.getByText(/Spike email is disabled/)).toBeTruthy();
   });
 
   it('allows staff to select Salaried only', async () => {

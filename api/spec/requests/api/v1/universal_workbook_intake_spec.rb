@@ -735,6 +735,7 @@ RSpec.describe "Cornerstone universal workbook endpoints (staff + client portal)
       expect(response).to have_http_status(:ok), response.body
       change = response.parsed_body.dig("client_change_prefill", "rows").sole
       expect(change).to include("employee_id" => employee_02.id, "overwrite_required" => true)
+      original_package_id = response.parsed_body.dig("source_package", "package_id")
       import_id = response.parsed_body.fetch("import_id")
       portal_source_id = response.parsed_body.dig("portal_source", "selection_id")
       reviewed = { import_id: import_id, portal_source_id: portal_source_id, confirm_client_changes: true,
@@ -756,6 +757,30 @@ RSpec.describe "Cornerstone universal workbook endpoints (staff + client portal)
            params: reviewed.merge(force_overwrite: true, overwrite_employee_ids: [ employee_02.id ]), as: :json
       expect(response).to have_http_status(:ok), response.body
       expect(pos_item.reload.hours_worked).to eq(BigDecimal("42"))
+
+      # On main, the client-only row had MoSa's import marker even when the
+      # submission was a universal workbook. A new revision is the same adjustment.
+      pos_item.update_columns(hours_source_key: nil)
+      post "/api/v1/client/payroll_submission_periods/#{ref}/submissions",
+           params: { payroll_workbook: portal_hours_upload(filled_csv, period: pay_period, name: "absent.xlsx"), no_changes: "false",
+                     notes: "Revised extra hours", based_on_revision: "1",
+                     changes: [ { kind: "extra_hours", employee_id: employee_02.id, employee_wage_rate_id: rate_02.id, hours: "3.00", workweek: 1 } ].to_json }
+      expect(response).to have_http_status(:created), response.body
+      revised_id = response.parsed_body.dig("data", "submissions", 0, "id")
+      post "/api/v1/admin/pay_periods/#{pay_period.id}/preview_import",
+           params: { submission_id: revised_id, offer_replacement: true, supersedes_package_id: original_package_id,
+                     supersession_reason: "Updated client adjustment" }, as: :json
+      expect(response).to have_http_status(:ok), response.body
+      revision = response.parsed_body
+      change = revision.dig("client_change_prefill", "rows").sole
+      expect(change).to include("employee_id" => employee_02.id, "overwrite_required" => false)
+      post "/api/v1/admin/pay_periods/#{pay_period.id}/apply_import",
+           params: { import_id: revision.fetch("import_id"), portal_source_id: revision.dig("portal_source", "selection_id"),
+                     confirm_client_changes: true,
+                     reviewed_changes: [ { change_index: change.fetch("change_index"), regular_hours: "3", overtime_hours: "0",
+                                           preview_token: change.fetch("preview_token"), decision: "apply" } ] }, as: :json
+      expect(response).to have_http_status(:ok), response.body
+      expect(pos_item.reload.hours_worked).to eq(BigDecimal("43"))
     end
 
     it "applies staff-approved client extra_hours (6.50h in week 2 @ $20/hr) on top of a portal universal workbook (75 reg / 5 OT + $25 bonus -> 80 reg / 6.5 OT = $1,820 gross)" do

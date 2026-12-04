@@ -52,6 +52,7 @@ const settingValueLabels: Record<string, Record<string, string>> = {
 };
 
 function settingLabel(value: string, fieldId?: string) {
+  if (fieldId === 'primary_hours_source') return settingLabel(value, 'hours_source');
   const fieldLabel = fieldId ? settingValueLabels[fieldId]?.[value] ?? (fieldId === 'hours_source' ? settingValueLabels.intake_adapter[value] : undefined) : undefined;
   if (fieldLabel) return fieldLabel;
   if (value === 'intake_adapter') return 'Upload payroll files';
@@ -66,6 +67,71 @@ function draftFor(data: OperatingProfileResponse): Settings {
       : field.id.split('.').reduce<unknown>((node, key) => (node as Record<string, unknown> | null)?.[key], version.options);
     return [field.id, (value === undefined ? field.default : value) as SettingValue];
   }));
+}
+
+function PrimaryHoursSourceForm({ sources, editable, companyId, onSaved }: {
+  sources: NonNullable<OperatingProfileResponse['hours_sources']>;
+  editable: boolean;
+  companyId: number;
+  onSaved: (profile: OperatingProfileResponse) => void;
+}) {
+  const [source, setSource] = useState(sources.primary.key);
+  const [reason, setReason] = useState('');
+  const [saving, setSaving] = useState(false);
+  const [status, setStatus] = useState('');
+  const [error, setError] = useState('');
+  const options = [...new Set([...sources.available_primary_keys, sources.primary.key])];
+  const changing = source !== sources.primary.key;
+
+  async function save(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!editable || saving || !changing || !reason.trim()) return;
+
+    setSaving(true);
+    setError('');
+    setStatus('');
+    try {
+      const updated = await operatingProfileApi.updatePrimaryHoursSource(companyId, {
+        primary_hours_source: source, expected_primary_hours_source: sources.primary.key, reason: reason.trim(),
+      });
+      onSaved(updated);
+      setReason('');
+      setStatus('Primary hours source saved for new pay runs.');
+    } catch (problem) {
+      setError(problem instanceof Error ? problem.message : 'The primary hours source could not be saved.');
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  return <Card>
+    <CardHeader><CardTitle>Hours sources</CardTitle></CardHeader>
+    <CardContent className="grid gap-5 sm:grid-cols-2">
+      <form className="space-y-3" onSubmit={save}>
+        <Select label="Primary hours source" className="min-h-11 text-base sm:text-sm" value={source}
+          disabled={!editable || saving} onChange={event => { setSource(event.target.value); setStatus(''); }}>
+          {options.map(key => <option key={key} value={key}>{settingLabel(key, 'primary_hours_source')}</option>)}
+        </Select>
+        <p className="text-sm text-neutral-600">Existing pay runs keep their primary source.</p>
+        {changing && <Input label="Reason for changing the primary hours source" maxLength={2000} required
+          value={reason} disabled={saving} onChange={event => setReason(event.target.value)} />}
+        {changing && <Button type="submit" disabled={saving || !reason.trim()}>
+          {saving ? 'Saving…' : 'Save primary hours source'}
+        </Button>}
+        {status && <p role="status" className="text-sm text-success-700">{status}</p>}
+        {error && <p role="alert" className="text-sm text-danger-700">{error}</p>}
+      </form>
+      <div className="text-sm text-neutral-700">
+        {sources.secondary.length > 0 && <>
+          <h3 className="font-medium">Secondary sources</h3>
+          <ul className="mt-1 list-disc space-y-1 pl-5">
+            {sources.secondary.map(item => <li key={item.key}>{item.label}</li>)}
+          </ul>
+        </>}
+        {sources.portal_format && <p className="mt-2">Client portal uploads use {sources.portal_format.label}.</p>}
+      </div>
+    </CardContent>
+  </Card>;
 }
 
 function Help({ field }: { field: CatalogEntry }) {
@@ -164,24 +230,24 @@ function SettingControl({ field, value, editable, locked, onChange }: {
   );
 }
 
-function readinessWarnings(values: Settings, connectedSourceActive: boolean, enabledFormats?: string[]) {
+function readinessWarnings(values: Settings, connectedSourceActive: boolean, enabledFormats?: string[],
+  hoursConfig?: { primary: string; rulesFormat: SettingValue }) {
   const warnings: string[] = [];
-  if (values.offering === 'workforce_suite' && values.hours_source !== 'connected_app') {
+  const source = hoursConfig?.primary ?? values.hours_source;
+  if (values.offering === 'workforce_suite' && source !== 'connected_app') {
     warnings.push('Workforce suite expects a connected app as the hours source.');
   }
-  if ((values.offering === 'workforce_suite' || values.hours_source === 'connected_app') && !connectedSourceActive) {
+  if ((values.offering === 'workforce_suite' || source === 'connected_app') && !connectedSourceActive) {
     warnings.push('This client has no active connected time source.');
   }
   if (values.offering === 'payroll_portals' && !values.client_portal_enabled) {
     warnings.push('Payroll portals is selected with the client portal off.');
   }
-  if (values.hours_source === 'intake_adapter') {
-    const format = values.intake_adapter;
-    if (!format) {
-      warnings.push('Choose the file format these payroll rules apply to.');
-    } else if (typeof format === 'string' && enabledFormats && !enabledFormats.includes(format)) {
-      warnings.push(`${settingLabel(format, 'intake_adapter')} is disabled for this client. Choose an enabled file format for these rules or enable it in Edit Client.`);
-    }
+  const format = hoursConfig ? hoursConfig.rulesFormat : values.hours_source === 'intake_adapter' ? values.intake_adapter : null;
+  if (!hoursConfig && values.hours_source === 'intake_adapter' && !format) {
+    warnings.push('Choose the file format these payroll rules apply to.');
+  } else if (typeof format === 'string' && enabledFormats && !enabledFormats.includes(format)) {
+    warnings.push(`${settingLabel(format, 'intake_adapter')} is disabled for this client. Choose an enabled file format for these rules or enable it in Edit Client.`);
   }
   return warnings;
 }
@@ -228,14 +294,24 @@ function ProfileForm({ data, companyId, reload }: { data: OperatingProfileRespon
   const [saved, setSaved] = useState('');
   const [error, setError] = useState<{ message: string; stale: boolean } | null>(null);
   const [saving, setSaving] = useState(false);
-  const visibleCatalog = profile.catalog.filter(field => !field.deprecated && !field.id.startsWith('client_portal.review_first.'));
+  const rulesFormatKey = 'intake_rules_format';
+  const rulesFormat = (settings: Settings) => {
+    const format = settings[rulesFormatKey];
+    return format === 'inherit' || format === undefined ? settings.intake_adapter : format;
+  };
+  const visibleCatalog = profile.catalog
+    .filter(field => !field.deprecated && !field.id.startsWith('client_portal.review_first.'))
+    .filter(field => profile.hours_sources ? !['hours_source', 'intake_adapter'].includes(field.id) : field.id !== rulesFormatKey)
+    .map(field => field.id === rulesFormatKey && Array.isArray(field.allowed)
+      ? { ...field, allowed: field.allowed.filter((value): value is string => typeof value === 'string' && value !== 'inherit') }
+      : field);
   const editable = (id: string) => visibleCatalog.some(field => field.id === id) && profile.editable_keys.includes(id) && !profile.locked_keys.includes(id);
   const preflight = profile.employee_lifecycle_preflight;
   const earliestDate = profile.available_effective_dates[0];
   const adapterField = visibleCatalog.find((field) => field.id === 'intake_adapter');
   const adapters = Array.isArray(adapterField?.allowed) ? adapterField.allowed.map(String) : [];
   const hoursSourceSelection = draft.hours_source === 'intake_adapter' ? draft.intake_adapter : draft.hours_source;
-  const switchingToWorkbook = draft.intake_adapter === 'cornerstone_workbook' && baseline.intake_adapter !== draft.intake_adapter;
+  const switchingToWorkbook = rulesFormat(draft) === 'cornerstone_workbook' && rulesFormat(baseline) !== rulesFormat(draft);
   const workbookDefaults = switchingToWorkbook ? profile.workbook_overtime_defaults?.[effectiveOn || earliestDate] : undefined;
   const formValues = { ...draft, ...workbookOvertimeEdits };
   if (workbookDefaults) {
@@ -254,14 +330,15 @@ function ProfileForm({ data, companyId, reload }: { data: OperatingProfileRespon
       changes[field.id] = readValue(field, formValues[field.id]);
     }
   }
-  const warnings = readinessWarnings(formValues, profile.connected_source_active, profile.payroll_intake_source_types);
+  const warnings = readinessWarnings(formValues, profile.connected_source_active, profile.payroll_intake_source_types,
+    profile.hours_sources && { primary: profile.hours_sources.primary.key, rulesFormat: rulesFormat(formValues) });
   if (workbookDefaults && formValues['overtime.mode'] !== 'source_reports') {
     warnings.push('This pay period’s workbook needs source-reported overtime. Set Overtime calculation mode to Source reports before importing.');
   }
   const sectionOrder = [...new Set([...Object.keys(sectionLabels), ...profile.catalog.map((field) => field.section)])];
   const sections = sectionOrder.map((section) => ({
     id: section,
-    fields: visibleCatalog.filter((field) => field.section === section && !(adapters.length && field.id === 'intake_adapter')),
+    fields: visibleCatalog.filter((field) => field.section === section && (!(adapters.length && field.id === 'intake_adapter'))),
   })).filter((section) => section.fields.length > 0);
   const hasEdits = visibleCatalog.some((field) => editable(field.id));
   const modeBlocked = changes[LIFECYCLE_MODE_KEY] === 'client_managed' && preflight?.ready !== true;
@@ -271,7 +348,7 @@ function ProfileForm({ data, companyId, reload }: { data: OperatingProfileRespon
   const correctionDate = latest?.version > 1 && latest.effective_on > profile.as_of ? latest.effective_on : null;
 
   function updateDraft(next: Settings) {
-    if (next.intake_adapter !== draft.intake_adapter) {
+    if (rulesFormat(next) !== rulesFormat(draft)) {
       if (editable('intake.required_sources')) next['intake.required_sources'] = null;
       setWorkbookOvertimeEdits({});
     }
@@ -372,6 +449,9 @@ function ProfileForm({ data, companyId, reload }: { data: OperatingProfileRespon
               : <p className="text-sm text-neutral-600">No configuration gaps detected.</p>}
           </CardContent>
         </Card>
+        {profile.hours_sources && <PrimaryHoursSourceForm sources={profile.hours_sources}
+          editable={profile.editable_keys.includes('hours_source')} companyId={companyId}
+          onSaved={updated => setProfile(current => ({ ...current, hours_sources: updated.hours_sources }))} />}
         <form className="space-y-5" onSubmit={save}>
           <fieldset disabled={saving} className="min-w-0 space-y-5">
             {sections.map(({ id, fields }) => (
@@ -395,7 +475,7 @@ function ProfileForm({ data, companyId, reload }: { data: OperatingProfileRespon
                             locked={profile.locked_keys.includes(field.id)}
                             onChange={(value) => changeSetting(field, value)}
                           />
-                        ) : <SettingControl field={field} value={formValues[field.id]} editable={editable(field.id)}
+                        ) : <SettingControl field={field} value={field.id === rulesFormatKey ? rulesFormat(draft) : formValues[field.id]} editable={editable(field.id)}
                           locked={profile.locked_keys.includes(field.id)} onChange={(value) => changeSetting(field, value)} />}
                         {field.id === LIFECYCLE_MODE_KEY && preflight && <LifecyclePreflightSummary checks={preflight} companyId={companyId} />}
                         {field.id === 'offering' && presetNote && <p role="status" className="mt-2 text-sm text-neutral-600">{presetNote}</p>}
@@ -403,7 +483,7 @@ function ProfileForm({ data, companyId, reload }: { data: OperatingProfileRespon
                     ))}
                   </CardContent>
                 </Card>
-                {id === 'core' && (draft.intake_adapter === 'cornerstone_workbook' || profile.workbook_setup?.portal_selected) &&
+                {id === 'core' && (profile.hours_sources?.primary.key === 'cornerstone_workbook' || rulesFormat(draft) === 'cornerstone_workbook' || profile.workbook_setup?.portal_selected) &&
                   <WorkbookSetup profile={profile} companyId={companyId} date={effectiveOn || profile.workbook_setup?.earliest_draft_date || undefined} />}
               </Fragment>
             ))}

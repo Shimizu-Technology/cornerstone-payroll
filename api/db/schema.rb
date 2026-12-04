@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_12_04_000000) do
+ActiveRecord::Schema[8.1].define(version: 2026_12_04_001000) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "btree_gist"
   enable_extension "pg_catalog.plpgsql"
@@ -564,6 +564,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_04_000000) do
     t.datetime "lifecycle_mode_activated_at"
     t.datetime "lifecycle_mode_activation_failed_at"
     t.jsonb "lifecycle_mode_activation_blockers", default: {}, null: false
+    t.string "intake_rules_format", default: "inherit"
     t.index [ "changed_by_id" ], name: "index_client_operating_profiles_on_changed_by_id"
     t.index [ "company_id", "effective_on" ], name: "idx_client_operating_profiles_company_effective_on", unique: true
     t.index [ "company_id", "version" ], name: "idx_client_operating_profiles_company_version", unique: true
@@ -713,6 +714,8 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_04_000000) do
     t.jsonb "brand_logo_variants", default: {}, null: false
     t.string "w2_delivery"
     t.string "payroll_intake_primary_portal_source"
+    t.string "primary_hours_source"
+    t.string "legacy_run_hours_source"
     t.index "lower((subdomain_slug)::text)", name: "index_live_and_demo_companies_on_lower_subdomain_slug", unique: true, where: "((subdomain_slug IS NOT NULL) AND (((payroll_environment)::text = 'live'::text) OR ((COALESCE(test_workspace_purpose, ''::character varying))::text = 'demo'::text)))"
     t.index "lower((subdomain_slug)::text)", name: "index_live_companies_on_lower_subdomain_slug", unique: true, where: "(((payroll_environment)::text = 'live'::text) AND (subdomain_slug IS NOT NULL))"
     t.index "organization_id, ((test_workspace_manifest ->> 'demo_fixture_key'::text))", name: "index_demo_companies_on_organization_fixture_key", unique: true, where: "(((demo = true) OR ((COALESCE(test_workspace_purpose, ''::character varying))::text = 'demo'::text)) AND (COALESCE((test_workspace_manifest ->> 'demo_fixture_key'::text), ''::text) <> ''::text))"
@@ -4035,6 +4038,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_04_000000) do
     t.bigint "voided_by_id"
     t.boolean "client_approval_retained", default: false, null: false
     t.boolean "rollback_review_required", default: false, null: false
+    t.string "primary_hours_source"
     t.index [ "calculated_by_id" ], name: "index_pay_periods_on_calculated_by_id"
     t.index [ "committed_by_id" ], name: "index_pay_periods_on_committed_by_id"
     t.index [ "company_id", "end_date" ], name: "index_pay_periods_on_company_id_and_end_date"
@@ -4647,6 +4651,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_04_000000) do
     t.decimal "ytd_withholding_tax", precision: 14, scale: 2, default: "0.0"
     t.bigint "financial_correction_origin_item_id"
     t.string "import_origin"
+    t.string "hours_source_key"
     t.index [ "annual_tax_config_id" ], name: "index_payroll_items_on_annual_tax_config_id"
     t.index [ "check_number" ], name: "index_payroll_items_on_check_number"
     t.index [ "company_id", "check_number" ], name: "index_payroll_items_on_company_check_number_unique", unique: true, where: "(check_number IS NOT NULL)"

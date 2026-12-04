@@ -110,6 +110,7 @@ export function apiErrorMessage(
 
 import type { ConnectorHealth } from '@/lib/connector-health';
 import { WRITE_MAINTENANCE_EVENT } from './write-maintenance';
+import { requestHoursSourceChoice, type HoursSourceChoice, type HoursSourceConflict } from './hours-source-choice';
 
 export const MFA_REQUIRED_EVENT = 'payroll:mfa-required';
 export const MFA_REQUIRED_CODES = new Set(['mfa_required', 'mfa_enrollment_required']);
@@ -297,7 +298,8 @@ class ApiClient {
 
   private async request<T>(endpoint: string, options: RequestOptions = {}): Promise<T> {
     const { params, companyId, notifyMaintenance, authToken, ...fetchOptions } = options;
-    const initiatingCompanyId = companyId === undefined ? this.activeCompanyId : companyId;
+    const activeCompanyAtRequest = this.activeCompanyId;
+    const initiatingCompanyId = companyId === undefined ? activeCompanyAtRequest : companyId;
     const financeHeaders = this.financeHeaders(endpoint);
     const url = this.buildUrl(endpoint, params);
 
@@ -316,11 +318,24 @@ class ApiClient {
       (headers as Record<string, string>)['X-Company-Id'] = String(initiatingCompanyId);
     }
 
-    const response = await fetchWithFeedback(url, {
+    const send = (body: RequestInit['body']) => fetchWithFeedback(url, {
       cache: 'no-store',
       ...fetchOptions,
+      body,
       headers,
     });
+    let response = await send(fetchOptions.body);
+    const choices: Record<string, { token: string; choice: HoursSourceChoice }> = {};
+    while (response.status === 409 && (fetchOptions.body == null || typeof fetchOptions.body === 'string') && !isReadOnlyRequest(fetchOptions)) {
+      const payload = record(await response.clone().json().catch(() => null));
+      if (payload.code !== 'hours_source_conflict') break;
+
+      const conflict = payload.hours_source_conflict as HoursSourceConflict;
+      const choice = await (this.activeCompanyId === activeCompanyAtRequest ? requestHoursSourceChoice(conflict) : null);
+      if (!choice || this.activeCompanyId !== activeCompanyAtRequest) throw new ApiError('Source selection canceled. Your changes were not saved.', 409);
+      choices[conflict.employee_id] = { token: conflict.token, choice };
+      response = await send(JSON.stringify({ ...JSON.parse(fetchOptions.body ?? '{}'), hours_source_choices: choices }));
+    }
 
     if (!response.ok) throw await readApiError(response, { notifyMaintenance });
 
@@ -2072,6 +2087,7 @@ export interface TimecardData {
 }
 
 export interface ApplyToPayrollResponse {
+  kept_saved_hours?: boolean;
   employee_id: number;
   employee_name: string;
   hours_worked: number;

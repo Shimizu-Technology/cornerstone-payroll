@@ -109,6 +109,7 @@ module Api
         def apply
           results = PayrollIntake::ApplyService.new(
             session: @session,
+            hours_write: hours_source_write,
             row_overrides: apply_params[:rows] || [],
             actor: current_user,
             force_overwrite: ActiveModel::Type::Boolean.new.cast(apply_params[:force_overwrite]),
@@ -123,6 +124,8 @@ module Api
           }, status: status
         rescue ArgumentError, ActiveRecord::RecordInvalid => e
           render json: { error: e.message }, status: :unprocessable_entity
+        rescue HoursSources::Write::Conflict
+          raise
         rescue StandardError => e
           Rails.logger.error("Payroll intake apply failed: #{e.class}: #{e.message}")
           render json: { error: "We couldn’t apply this payroll import. Try again or contact support." }, status: :unprocessable_entity

@@ -75,3 +75,18 @@ it('blocks review and reprocessing while punch edits are unsaved', async () => {
   expect(mocks.review).not.toHaveBeenCalled();
   expect(mocks.reprocess).not.toHaveBeenCalled();
 });
+
+it.each([false, true])('shows a Keep decision as status and leaves the payroll row alone (details: %s)', async (detail) => {
+  const onPayrollUpdated = vi.fn();
+  mocks.list.mockResolvedValue({ timecards: [card], meta: { total_pages: 1, total_count: 1 } });
+  mocks.apply.mockResolvedValue({ kept_saved_hours: true });
+  render(<TimecardOcrPanel payPeriodId={13} onPayrollUpdated={onPayrollUpdated} />);
+  const user = userEvent.setup();
+  if (detail) await user.click(await screen.findByRole('button', { name: 'View Details' }));
+  await user.click(await screen.findByRole('button', { name: detail ? 'Apply Hours to Payroll' : 'Apply to Payroll' }));
+
+  const feedback = await screen.findByText('Kept the saved hours.');
+  expect(feedback.closest('[role="status"]')).toBeTruthy();
+  expect(screen.queryByRole('alert')).toBeNull();
+  expect(onPayrollUpdated).not.toHaveBeenCalled();
+});

@@ -89,9 +89,20 @@ RSpec.describe PayrollImport::ImportService do
     import(row, force_overwrite: true)
     expect(item.reload.hours_worked).to eq(26)
     expect(item.overtime_hours).to eq(3)
+    expect(item).to have_attributes(hours_source_key: "manual", import_source: "mosa_revel", import_origin: "intake")
     import(row)
     expect(item.reload.hours_worked).to eq(26)
     expect(item.loan_deduction).to eq(89)
+  end
+
+  it "recognizes pre-cutover workbook-only MoSa provenance as worksheet hours" do
+    item = create(:payroll_item, pay_period: period, employee: employee, hours_worked: 26, overtime_hours: 3,
+      import_source: "mosa_revel", import_origin: "intake", custom_columns_data: {
+        "mosa_imported_hours" => { "regular_hours" => "0.0", "overtime_hours" => "0.0" }
+      })
+    import(preview(hours: false))
+
+    expect(item.reload).to have_attributes(hours_source_key: "manual", hours_worked: 26, overtime_hours: 3, loan_deduction: 89)
   end
 
   it "flags configured loans on workbook-only rows even when capping removes their deductions" do

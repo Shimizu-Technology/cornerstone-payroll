@@ -29,10 +29,12 @@ module PayrollImport
       amount.present? && amount.positive? && manual.present? && manual != amount
     end
 
-    def initialize(pay_period, actor: nil)
+    def initialize(pay_period, actor: nil, hours_write: nil, source: "mosa_revel")
       @pay_period = pay_period
       @company_id = pay_period.company_id
       @actor = actor
+      @hours_write = hours_write || HoursSources::Write.new(actor: actor)
+      @hours_source = source
     end
 
     # Preview: parse files and match names without persisting
@@ -216,7 +218,7 @@ module PayrollImport
     end
 
     # Everything a source row writes besides hours and period pay.
-    def apply_source_amounts!(payroll_item, employee, row, tips_paid_out_from_tips:)
+    def apply_source_amounts!(payroll_item, employee, row, tips_paid_out_from_tips:, preserve_source: false)
       # Set tips from Excel — reported_tips is the taxable tip source of truth.
       # Legacy `tips` is cleared to prevent historical double counting.
       payroll_item.reported_tips = row[:total_tips].to_f
@@ -230,8 +232,10 @@ module PayrollImport
       payroll_item.tip_pool = row[:tip_pool] if row[:tip_pool]
       payroll_item.loan_deduction = row[:loan_deduction].to_f if row[:loan_deduction]
       PayrollBonusInput.import!(payroll_item, row[:bonus])
-      payroll_item.import_source = "mosa_revel"
-      payroll_item.import_origin = "intake"
+      unless preserve_source
+        payroll_item.import_source = "mosa_revel"
+        payroll_item.import_origin = "intake"
+      end
       payroll_item.sync_default_payroll_adjustments!(employee)
       apply_imported_components!(payroll_item, row[:payroll_components])
     end
@@ -345,7 +349,16 @@ module PayrollImport
           end
 
           begin
-            PayrollItem.transaction(requires_new: true) do
+            applied = PayrollItem.transaction(requires_new: true) do
+              if row[:workbook_only]
+                # A workbook can supply adjustments without owning the worked hours.
+                payroll_item.hours_source_key ||= HoursSources::Write.source_for(payroll_item) || "manual"
+              elsif !@hours_write.accept?(payroll_item, source: @hours_source,
+                  reviewed_replace: overwrite_confirmed && self.class.overwrite_required?(payroll_item, source_period_pay: row[:period_pay]))
+                results[:skipped] << { employee_id: employee.id, name: employee.full_name, code: "kept_saved_hours",
+                  reason: HoursSources::Write::KEPT_SAVED_HOURS }
+                next false
+              end
               apply_employment!(payroll_item, employee)
               apply_period_pay!(payroll_item, employee, row)
 
@@ -359,7 +372,9 @@ module PayrollImport
               # Preserve workbook-only worksheet splits, including one just
               # restored from before the client's hours. Extra hours belong
               # only to their submitted job, not to every existing allocation.
-              preserve_split = (row[:client_extra_hours] || restored) && row[:workbook_only] && payroll_item.wage_rate_hours.present?
+              retained_hours = row[:workbook_only] && PayrollWageRateInput.source_locked?(payroll_item)
+              preserve_split = (row[:client_extra_hours] || restored || retained_hours) &&
+                row[:workbook_only] && payroll_item.wage_rate_hours.present?
               apply_wage_rate_choice!(payroll_item, employee, row) unless preserve_split
               apply_client_hours!(payroll_item, employee, row) if row[:client_extra_hours]
               missing_hours = row[:missing_revel_hours_with_deductions] == true
@@ -379,14 +394,17 @@ module PayrollImport
                 "mosa_imported_hours" => recorded_hours
               )
 
-              apply_source_amounts!(payroll_item, employee, row, tips_paid_out_from_tips: tips_paid_out_from_tips)
+              apply_source_amounts!(payroll_item, employee, row, tips_paid_out_from_tips: tips_paid_out_from_tips,
+                preserve_source: retained_hours)
+              TimeTracking::SourceEarningsConservation.validate!(payroll_item) if retained_hours
 
               # Calculate payroll (taxes, deductions, net pay)
               payroll_item.calculate!(preserve_entered_pay_rates: preserve_split == true)
+              true
             end
 
-            results[:success] << { employee_id: employee.id, name: employee.full_name }
-          rescue ActiveRecord::Rollback
+            results[:success] << { employee_id: employee.id, name: employee.full_name } if applied
+          rescue ActiveRecord::Rollback, HoursSources::Write::Conflict
             raise
           rescue ActiveRecord::StatementInvalid
             # Let DB-level transaction errors abort cleanly; avoid PG::InFailedSqlTransaction cascades.

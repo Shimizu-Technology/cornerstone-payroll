@@ -168,9 +168,10 @@ module Api
           employee = nil
           item = nil
           multi_rate_error = nil
+          kept_saved_hours = false
 
           begin
-            pay_period.with_financial_lock do
+            pay_period.with_financial_lock(requires_new: true) do
               employee = find_or_match_employee(timecard)
               unless employee
                 return render json: { error: "Could not match timecard employee. Please specify employee_id." }, status: :unprocessable_entity
@@ -200,6 +201,9 @@ module Api
                 item.pay_rate = employee.default_payroll_rate_on(pay_period.end_date)
               end
 
+              kept_saved_hours = !hours_source_write.accept?(item, source: "timecard_ocr")
+              next if kept_saved_hours
+
               multi_rate_error = apply_timecard_hours_to_payroll_item(item, employee, total_hours)
               raise ActiveRecord::Rollback if multi_rate_error
 
@@ -223,10 +227,14 @@ module Api
           rescue ActiveRecord::RecordInvalid, ActiveRecord::RecordNotSaved => e
             Rails.logger.warn("apply_to_payroll validation failed for timecard #{timecard.id}: #{e.class}: #{e.message}")
             return render json: { error: e.message.presence || "Could not apply timecard to payroll" }, status: :unprocessable_entity
+          rescue HoursSources::Write::Conflict
+            raise
           rescue StandardError => e
             Rails.logger.error("apply_to_payroll failed for timecard #{timecard.id}: #{e.class}: #{e.message}")
             return render json: { error: "Failed to apply timecard to payroll" }, status: :unprocessable_entity
           end
+
+          return render json: { kept_saved_hours: true } if kept_saved_hours
 
           return render json: { error: multi_rate_error }, status: :unprocessable_entity if multi_rate_error
 
@@ -428,6 +436,7 @@ module Api
             employment_type: item.employment_type,
             pay_rate: item.pay_rate,
             salary_override: item.salary_override,
+            hours_source_label: HoursSources::Write.label_for(HoursSources::Write.source_for(item)),
             non_taxable_pay: item.non_taxable_pay,
             hours_worked: item.hours_worked,
             overtime_hours: item.overtime_hours,

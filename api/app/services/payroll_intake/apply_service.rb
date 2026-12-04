@@ -14,19 +14,35 @@ module PayrollIntake
     # as a POS import, or a manual entry). Apply refuses to replace it until
     # staff confirm, and import review uses the same rule to ask first.
     def self.replaces_other_source?(payroll_item, source_type)
-      payroll_item.present? && payroll_item.persisted? && !payroll_item.imported_by?(source_type)
+      return false unless payroll_item&.persisted?
+      return false if payroll_item.imported_by?(source_type)
+
+      !legacy_workbook_adjustment?(payroll_item, source_type)
+    end
+
+    def self.legacy_workbook_adjustment?(item, source_type)
+      return false unless source_type == "cornerstone_workbook" && item.imported_by?("mosa_revel")
+
+      # Client-only workbook rows went through the MoSa changes writer on main.
+      # The original submission document identifies the adjustment's adapter.
+      submission_id = item.custom_columns_data.to_h.dig("client_change_evidence", "submission_id") ||
+        item.custom_columns_data.to_h.dig("period_pay_evidence", "submission_id")
+      submission_id.present? && PayrollSubmissionDocument.exists?(
+        company_id: item.company_id, payroll_submission_id: submission_id, role: "payroll_workbook"
+      )
     end
 
     # `overwrite_employee_ids` names the people staff confirmed in review.
     # When given, `force_overwrite` covers only them, so a row that started
     # needing the confirmation after the review was shown is still refused.
     def initialize(session:, row_overrides: [], actor: nil, force_overwrite: false, acknowledge_warnings: false,
-                   overwrite_employee_ids: nil)
+                   overwrite_employee_ids: nil, hours_write: nil)
       @session = session
       @pay_period = session.pay_period
       @company = session.company
       @row_overrides = Array(row_overrides)
       @actor = actor
+      @hours_write = hours_write || HoursSources::Write.new(actor: actor)
       @force_overwrite = force_overwrite
       @overwrite_employee_ids = overwrite_employee_ids&.map(&:to_i)&.to_set
       @acknowledge_warnings = ActiveModel::Type::Boolean.new.cast(acknowledge_warnings)
@@ -144,6 +160,14 @@ module PayrollIntake
 
               if payroll_item.variable_salary_missing?
                 results[:errors] << { row_id: row.id, employee_id: employee.id, source_employee_name: row.source_employee_name, error: "Enter this employee's variable salary amount before applying payroll intake." }
+                next
+              end
+
+              unless @hours_write.accept?(payroll_item, source: session.source_type,
+                  reviewed_replace: reviewed_replace?(payroll_item))
+                disposition_plan.apply!(decision, status: "skipped")
+                results[:skipped] << { row_id: row.id, employee_id: employee.id, name: employee.full_name,
+                  reason: HoursSources::Write::KEPT_SAVED_HOURS }
                 next
               end
 
@@ -275,7 +299,7 @@ module PayrollIntake
           applied = true
         else
           if matched_data.any?
-            service = PayrollImport::ImportService.new(pay_period, actor: actor)
+            service = PayrollImport::ImportService.new(pay_period, actor: actor, hours_write: @hours_write, source: session.source_type)
             results = service.apply!(
               matched: matched_data,
               force_overwrite: force_overwrite,
@@ -300,8 +324,8 @@ module PayrollIntake
             )
           )
 
-          skipped_readiness_ids = Array(results[:skipped])
-            .select { |entry| entry[:code] == "employee_readiness_incomplete" }
+          skipped_employee_ids = Array(results[:skipped])
+            .select { |entry| entry[:code].in?(%w[employee_readiness_incomplete kept_saved_hours]) }
             .map { |entry| entry[:employee_id].to_i }
             .to_set
 
@@ -310,7 +334,7 @@ module PayrollIntake
               decision.disposition = "excluded"
               decision.reason = unpaid_owners[decision.row.employee_id]
             end
-            if decision.included? && skipped_readiness_ids.include?(decision.row.employee_id.to_i)
+            if decision.included? && skipped_employee_ids.include?(decision.row.employee_id.to_i)
               disposition_plan.apply!(decision, status: "skipped")
             elsif decision.included?
               payroll_item = pay_period.payroll_items.find_by!(employee_id: decision.row.employee_id)
@@ -633,6 +657,11 @@ module PayrollIntake
       "Payroll item already exists from another source or manual entry. Use force overwrite only after review."
     end
 
+    def reviewed_replace?(payroll_item)
+      overwrite_employee_ids.present? && overwrite_confirmed?(payroll_item) &&
+        self.class.replaces_other_source?(payroll_item, session.source_type)
+    end
+
     def overwrite_confirmed?(payroll_item)
       force_overwrite && (overwrite_employee_ids.nil? || overwrite_employee_ids.include?(payroll_item.employee_id))
     end
@@ -866,6 +895,14 @@ module PayrollIntake
           next
         end
 
+        unless @hours_write.accept?(payroll_item, source: session.source_type,
+            reviewed_replace: reviewed_replace?(payroll_item))
+          disposition_plan.apply!(decision, status: "skipped")
+          results[:skipped] << { row_id: row.id, employee_id: employee.id, name: employee.full_name,
+            reason: HoursSources::Write::KEPT_SAVED_HOURS }
+          next
+        end
+
         apply_values!(payroll_item, employee, values, matched_row: matched_row)
         row.update!(
           employee: employee,
@@ -926,7 +963,7 @@ module PayrollIntake
       end
       return if results[:errors].any?
 
-      extra_results = PayrollImport::ImportService.new(pay_period, actor: actor).apply!(
+      extra_results = PayrollImport::ImportService.new(pay_period, actor: actor, hours_write: @hours_write, source: session.source_type).apply!(
         matched: client_only_rows,
         force_overwrite: force_overwrite,
         tips_paid_out_from_tips: tips_paid_out_from_tips,

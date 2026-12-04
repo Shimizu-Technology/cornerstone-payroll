@@ -138,6 +138,7 @@ class Company < ApplicationRecord
   # Printer profiles are organization-scoped so every operator in the same
   # accounting firm can share the same physical printer calibration.
 
+  before_create :set_initial_primary_hours_source
   before_validation :normalize_blanks
   before_validation :default_test_workspace_purpose
 
@@ -171,6 +172,7 @@ class Company < ApplicationRecord
   validates :check_offset_x, numericality: { greater_than_or_equal_to: -2.0, less_than_or_equal_to: 2.0 }
   validates :check_offset_y, numericality: { greater_than_or_equal_to: -2.0, less_than_or_equal_to: 2.0 }
   validate :check_layout_config_must_be_hash
+  validates :primary_hours_source, inclusion: { in: ->(_company) { HoursSources::Configuration::PRIMARY_KEYS } }, allow_nil: true
   validate :payroll_intake_source_types_are_supported
   validate :payroll_intake_primary_portal_source_is_enabled
   validate :payroll_intake_settings_are_supported
@@ -449,6 +451,10 @@ class Company < ApplicationRecord
   end
 
   private
+
+  def set_initial_primary_hours_source
+    self.primary_hours_source ||= HoursSources::Configuration.new(self).primary
+  end
 
   def normalize_blanks
     self.ein = nil if ein.blank?
