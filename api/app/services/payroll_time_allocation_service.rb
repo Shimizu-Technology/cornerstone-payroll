@@ -5,11 +5,11 @@ class PayrollTimeAllocationService
 
   WEEKLY_OVERTIME_THRESHOLD = 40.to_d
 
-  def self.call!(payroll_item:, ledger_key: "authoritative", generated_source: "schedule", hours_write: nil)
-    new(payroll_item:, ledger_key:, generated_source:, hours_write:).call!
+  def self.call!(payroll_item:, ledger_key: "authoritative", generated_source: "schedule", hours_write: nil, prefer_saved_hours: false)
+    new(payroll_item:, ledger_key:, generated_source:, hours_write:, prefer_saved_hours:).call!
   end
 
-  def initialize(payroll_item:, ledger_key:, generated_source:, hours_write: nil)
+  def initialize(payroll_item:, ledger_key: "authoritative", generated_source: "schedule", hours_write: nil, prefer_saved_hours: false)
     @payroll_item = payroll_item
     @employee = payroll_item.employee
     @pay_period = payroll_item.pay_period
@@ -17,58 +17,76 @@ class PayrollTimeAllocationService
     @ledger_key = ledger_key
     @generated_source = generated_source
     @hours_write = hours_write
+    @prefer_saved_hours = prefer_saved_hours
   end
 
   def call!
-    profile = @employee.work_profile_on(@pay_period.end_date)
-    return preserve_existing_hours!(profile) unless allocatable_profile?(profile)
+    ApplicationRecord.transaction do
+      prepare!
+      apply!
+    end
+  end
+
+  # Resolve the source choice against the persisted paycheck before a caller
+  # saves any of its pending inputs. Both steps run under the financial lock.
+  def prepare!
+    @profile = @employee.work_profile_on(@pay_period.end_date)
+    return preserve_existing_hours!(@profile) unless allocatable_profile?(@profile)
     @legal_workweek = legal_workweek!
 
-    profiles = profiles_for_full_workweeks
-    if profiles.many?
+    if profiles_for_full_workweeks.many?
       raise Error,
             "More than one salary work profile overlaps the legal workweeks for this payroll; " \
             "review the effective date or split the payroll before calculating"
     end
 
-    ApplicationRecord.transaction do
-      @payroll_item.save! if @payroll_item.new_record?
-      ensure_scheduled_records!(profile) if profile.timekeeping_mode == "schedule_with_exceptions"
-      records = current_records_for_period
-      return preserve_existing_hours!(profile) if records.empty?
+    @allocation_attempted = true
+    ensure_scheduled_records!(@profile) if @profile.timekeeping_mode == "schedule_with_exceptions"
+    records = current_records_for_period
+    return preserve_existing_hours!(@profile) if records.empty?
 
-      allocations = build_allocations(records, profile)
-      unresolved_overtime = allocations.sum { |row| row[:overtime_hours] }
-      regular = allocations.sum { |row| row[:regular_hours] }
-      overtime = profile.nonexempt? ? unresolved_overtime : 0
-      saved_source = HoursSources::Write.source_for(@payroll_item)
-      changed = HoursSources::Write.manual_change?(@payroll_item, regular: regular, overtime: overtime)
-      if changed && @hours_write && !@hours_write.accept?(@payroll_item, source: "schedule_allocation", remember_keep: true)
-        return @payroll_item
+    allocations = build_allocations(records, @profile)
+    unresolved_overtime = allocations.sum { |row| row[:overtime_hours] }
+    @regular = allocations.sum { |row| row[:regular_hours] }
+    @overtime = @profile.nonexempt? ? unresolved_overtime : 0
+    saved_source = HoursSources::Write.source_for(@payroll_item)
+    if HoursSources::Write.manual_change?(@payroll_item, regular: @regular, overtime: @overtime)
+      if @prefer_saved_hours && saved_source.present?
+        HoursSources::Write.keep_for_schedule!(@payroll_item, saved_source)
+        return
       end
-      @payroll_item.hours_source_key ||= saved_source || "schedule_allocation"
-
-      if profile.overtime_status == "needs_review" && unresolved_overtime.positive?
-        profile.errors.add(:overtime_status, "must be confirmed before paying salary hours above 40 in a legal workweek")
-        raise ActiveRecord::RecordInvalid.new(profile)
-      end
-      @payroll_item.payroll_time_allocations.where(ledger_key: @ledger_key).delete_all
-      allocations.each do |attributes|
-        @payroll_item.payroll_time_allocations.create!(
-          attributes.except(:salary_covered_overtime_hours, :salary_uncovered_overtime_hours)
-        )
-      end
-
-      @payroll_item.scheduled_hours = allocations.sum { |row| row[:scheduled_hours] }
-      @payroll_item.hours_worked = regular
-      @payroll_item.overtime_hours = overtime
-      @payroll_item.pto_hours = allocations.sum { |row| row[:pto_hours] }
-      @payroll_item.holiday_hours = allocations.sum { |row| row[:holiday_hours] }
-      @payroll_item.timekeeping_source = source_for(records)
-      @payroll_item.timekeeping_context_snapshot = profile_snapshot(profile, allocations: allocations)
-      @payroll_item.save!
-      @payroll_item
+      return if @hours_write && !@hours_write.accept?(@payroll_item, source: "schedule_allocation", remember_keep: true)
     end
+
+    if @profile.overtime_status == "needs_review" && unresolved_overtime.positive?
+      @profile.errors.add(:overtime_status, "must be confirmed before paying salary hours above 40 in a legal workweek")
+      raise ActiveRecord::RecordInvalid.new(@profile)
+    end
+    @payroll_item.hours_source_key ||= saved_source || "schedule_allocation"
+    @allocations = allocations
+    @timekeeping_source = source_for(records)
+  end
+
+  def apply!
+    @payroll_item.save! if @allocation_attempted && @payroll_item.new_record?
+    return @payroll_item unless @allocations
+
+    @payroll_item.payroll_time_allocations.where(ledger_key: @ledger_key).delete_all
+    @allocations.each do |attributes|
+      @payroll_item.payroll_time_allocations.create!(
+        attributes.except(:salary_covered_overtime_hours, :salary_uncovered_overtime_hours)
+      )
+    end
+
+    @payroll_item.scheduled_hours = @allocations.sum { |row| row[:scheduled_hours] }
+    @payroll_item.hours_worked = @regular
+    @payroll_item.overtime_hours = @overtime
+    @payroll_item.pto_hours = @allocations.sum { |row| row[:pto_hours] }
+    @payroll_item.holiday_hours = @allocations.sum { |row| row[:holiday_hours] }
+    @payroll_item.timekeeping_source = @timekeeping_source
+    @payroll_item.timekeeping_context_snapshot = profile_snapshot(@profile, allocations: @allocations)
+    @payroll_item.save!
+    @payroll_item
   end
 
   private

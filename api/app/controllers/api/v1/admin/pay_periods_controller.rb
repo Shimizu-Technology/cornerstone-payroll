@@ -498,6 +498,7 @@ module Api
               payroll_item.sync_default_payroll_adjustments!(employee)
 
               # Use hours from params if provided
+              manual_change = false
               if params[:hours] && params[:hours][employee_id.to_s]
                 hours_data = params[:hours][employee_id.to_s]
                 wage_rate_hours = hours_data[:wage_rates] || hours_data["wage_rates"]
@@ -608,7 +609,8 @@ module Api
               PayrollItem.transaction(requires_new: true) do
                 unless @preserve_entered_pay_rates || payroll_item.timekeeping_source == "correction_reference"
                   PayrollWageRateInput.prepare_for_recalculation!(payroll_item, @pay_period)
-                  PayrollTimeAllocationService.call!(payroll_item: payroll_item, hours_write: hours_source_write)
+                  PayrollTimeAllocationService.call!(payroll_item: payroll_item, hours_write: hours_source_write,
+                    prefer_saved_hours: manual_change)
                 end
                 payroll_item.calculate!(
                   annual_fica_context: annual_fica_contexts.fetch(employee.id),

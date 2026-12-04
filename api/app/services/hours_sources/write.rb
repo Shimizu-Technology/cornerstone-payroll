@@ -52,6 +52,10 @@ module HoursSources
     end
     private_class_method :worked_allocations
 
+    def self.keep_for_schedule!(item, source)
+      item.custom_columns_data = item.custom_columns_data.to_h.merge("kept_hours_instead_of_schedule" => source)
+    end
+
     def self.display_source(key)
       return if key.blank?
 
@@ -125,9 +129,7 @@ module HoursSources
           saved_regular_hours: item.hours_worked.to_d.to_s("F"), saved_overtime_hours: item.overtime_hours.to_d.to_s("F") }
       ) if @actor
       if choice == "keep"
-        if remember_keep
-          item.custom_columns_data = item.custom_columns_data.to_h.merge("kept_hours_instead_of_schedule" => saved)
-        end
+        self.class.keep_for_schedule!(item, saved) if remember_keep
         return false
       end
 

@@ -136,8 +136,9 @@ module Api
           wage_rate_hours = attrs.delete(:wage_rate_hours)
           attrs[:employment_type] = @payroll_item.employee.payroll_compensation_on(@pay_period.end_date).employment_type
           attrs.delete(:pay_rate)
-          if HoursSources::Write.manual_change?(@payroll_item, regular: attrs[:hours_worked],
-              overtime: attrs[:overtime_hours], allocations: wage_rate_hours)
+          manual_change = HoursSources::Write.manual_change?(@payroll_item, regular: attrs[:hours_worked],
+            overtime: attrs[:overtime_hours], allocations: wage_rate_hours)
+          if manual_change
             unless hours_source_write.accept?(@payroll_item, source: "manual")
               attrs.except!(:hours_worked, :overtime_hours)
               wage_rate_hours = nil
@@ -189,6 +190,11 @@ module Api
 
           PayrollBonusInput.manual!(@payroll_item, attrs[:bonus]) if attrs.key?(:bonus)
 
+          if params[:auto_calculate]
+            @payroll_item.assign_attributes(attrs.slice(:employee_id, :hours_worked, :overtime_hours, :holiday_hours, :pto_hours))
+            timekeeping = build_timekeeping(@payroll_item, prefer_saved_hours: manual_change)
+            timekeeping&.prepare!
+          end
           if @payroll_item.update(attrs)
             audit_fit_override!(fit_reason, previous_fit) if fit_reason
             if refresh_client_hours_evidence
@@ -199,7 +205,7 @@ module Api
                 allocations_changed: allocations_changed
               )
             end
-            calculate_with_timekeeping!(@payroll_item) if params[:auto_calculate]
+            calculate_with_timekeeping!(@payroll_item, prepared_timekeeping: timekeeping) if params[:auto_calculate]
             invalidate_prior_calculation!("Payroll employee rows changed after calculation.")
             render json: { payroll_item: payroll_item_json(@payroll_item) }
           else
@@ -395,10 +401,20 @@ module Api
           end
         end
 
-        def calculate_with_timekeeping!(payroll_item)
+        def build_timekeeping(payroll_item, prefer_saved_hours: false)
+          return if payroll_item.timekeeping_source == "correction_reference"
+
+          PayrollTimeAllocationService.new(payroll_item: payroll_item, hours_write: hours_source_write, prefer_saved_hours: prefer_saved_hours)
+        end
+
+        def calculate_with_timekeeping!(payroll_item, prepared_timekeeping: nil)
           PayrollItem.transaction(requires_new: true) do
             PayrollWageRateInput.prepare_for_recalculation!(payroll_item, @pay_period)
-            PayrollTimeAllocationService.call!(payroll_item: payroll_item, hours_write: hours_source_write) unless payroll_item.timekeeping_source == "correction_reference"
+            if prepared_timekeeping
+              prepared_timekeeping.apply!
+            else
+              build_timekeeping(payroll_item)&.call!
+            end
             payroll_item.calculate!
           end
         rescue PayrollCalculationHistory::HoldError

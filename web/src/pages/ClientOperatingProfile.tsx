@@ -230,24 +230,24 @@ function SettingControl({ field, value, editable, locked, onChange }: {
   );
 }
 
-function readinessWarnings(values: Settings, connectedSourceActive: boolean, enabledFormats?: string[]) {
+function readinessWarnings(values: Settings, connectedSourceActive: boolean, enabledFormats?: string[],
+  hoursConfig?: { primary: string; rulesFormat: SettingValue }) {
   const warnings: string[] = [];
-  if (values.offering === 'workforce_suite' && values.hours_source !== 'connected_app') {
+  const source = hoursConfig?.primary ?? values.hours_source;
+  if (values.offering === 'workforce_suite' && source !== 'connected_app') {
     warnings.push('Workforce suite expects a connected app as the hours source.');
   }
-  if ((values.offering === 'workforce_suite' || values.hours_source === 'connected_app') && !connectedSourceActive) {
+  if ((values.offering === 'workforce_suite' || source === 'connected_app') && !connectedSourceActive) {
     warnings.push('This client has no active connected time source.');
   }
   if (values.offering === 'payroll_portals' && !values.client_portal_enabled) {
     warnings.push('Payroll portals is selected with the client portal off.');
   }
-  if (values.hours_source === 'intake_adapter') {
-    const format = values.intake_adapter;
-    if (!format) {
-      warnings.push('Choose the file format these payroll rules apply to.');
-    } else if (typeof format === 'string' && enabledFormats && !enabledFormats.includes(format)) {
-      warnings.push(`${settingLabel(format, 'intake_adapter')} is disabled for this client. Choose an enabled file format for these rules or enable it in Edit Client.`);
-    }
+  const format = hoursConfig ? hoursConfig.rulesFormat : values.hours_source === 'intake_adapter' ? values.intake_adapter : null;
+  if (!hoursConfig && values.hours_source === 'intake_adapter' && !format) {
+    warnings.push('Choose the file format these payroll rules apply to.');
+  } else if (typeof format === 'string' && enabledFormats && !enabledFormats.includes(format)) {
+    warnings.push(`${settingLabel(format, 'intake_adapter')} is disabled for this client. Choose an enabled file format for these rules or enable it in Edit Client.`);
   }
   return warnings;
 }
@@ -330,7 +330,8 @@ function ProfileForm({ data, companyId, reload }: { data: OperatingProfileRespon
       changes[field.id] = readValue(field, formValues[field.id]);
     }
   }
-  const warnings = readinessWarnings(formValues, profile.connected_source_active, profile.payroll_intake_source_types);
+  const warnings = readinessWarnings(formValues, profile.connected_source_active, profile.payroll_intake_source_types,
+    profile.hours_sources && { primary: profile.hours_sources.primary.key, rulesFormat: rulesFormat(formValues) });
   if (workbookDefaults && formValues['overtime.mode'] !== 'source_reports') {
     warnings.push('This pay period’s workbook needs source-reported overtime. Set Overtime calculation mode to Source reports before importing.');
   }
@@ -449,7 +450,8 @@ function ProfileForm({ data, companyId, reload }: { data: OperatingProfileRespon
           </CardContent>
         </Card>
         {profile.hours_sources && <PrimaryHoursSourceForm sources={profile.hours_sources}
-          editable={profile.editable_keys.includes('hours_source')} companyId={companyId} onSaved={setProfile} />}
+          editable={profile.editable_keys.includes('hours_source')} companyId={companyId}
+          onSaved={updated => setProfile(current => ({ ...current, hours_sources: updated.hours_sources }))} />}
         <form className="space-y-5" onSubmit={save}>
           <fieldset disabled={saving} className="min-w-0 space-y-5">
             {sections.map(({ id, fields }) => (

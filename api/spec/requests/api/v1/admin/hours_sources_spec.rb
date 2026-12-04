@@ -174,4 +174,87 @@ RSpec.describe "Hours source cutover", type: :request do
       previous = saved
     end
   end
+
+  context "with an assigned salary schedule" do
+    include ActiveSupport::Testing::TimeHelpers
+
+    let(:employee) { create(:employee, :salary, company: company, hire_date: period.start_date) }
+
+    before do
+      create(:tax_table)
+      company.company_workweeks.create!(starts_on_weekday: 0, effective_on: period.start_date,
+        starts_at_minutes: 0, source: "operator_confirmed", confirmation_status: "confirmed", confirmed_by: actor,
+        confirmed_at: Time.current, notes: "Synthetic salary workweek")
+      create(:employee_work_profile, employee: employee)
+    end
+
+    { "replace" => [ 30, "manual" ], "keep" => [ 20, "mosa_revel" ] }.each do |decision, (hours, source)|
+      it "uses one #{decision} decision when Calculate carries a manual salary hours edit" do
+        item = create(:payroll_item, :salary, pay_period: period, company: company, employee: employee,
+          hours_worked: 20, import_source: "mosa_revel")
+        path = "/api/v1/admin/pay_periods/#{period.id}/run_payroll"
+        payload = { employee_ids: [ employee.id ], hours: { employee.id.to_s => { regular: 30 } } }
+
+        post path, params: payload, as: :json
+        expect(response).to have_http_status(:conflict), response.body
+        conflict = response.parsed_body.fetch("hours_source_conflict")
+        expect(conflict).to include("incoming_source" => "Manual entry")
+        choices = { employee.id.to_s => { token: conflict.fetch("token"), choice: decision } }
+        post path, params: payload.merge(hours_source_choices: choices), as: :json
+        expect(response).to have_http_status(:ok), response.body
+        expect(response.parsed_body.dig("results", "errors")).to be_empty
+        expect(item.reload.hours_worked).to eq(hours)
+        expect(item.custom_columns_data["kept_hours_instead_of_schedule"]).to eq(source)
+        expect(AuditLog.where(action: "payroll_hours.choose_source", record_id: item.id).sole.metadata)
+          .to include("incoming_source" => "manual", "choice" => decision)
+
+        post path, params: { employee_ids: [ employee.id ] }, as: :json
+        expect(response).to have_http_status(:ok), response.body
+        expect(item.reload.hours_worked).to eq(hours)
+      end
+    end
+
+    it "accepts the schedule choice against the saved revision when a bonus PATCH recalculates" do
+      item = create(:payroll_item, :salary, pay_period: period, company: company, employee: employee,
+        hours_worked: 20, hours_source_key: "manual")
+      before = item.attributes
+      path = "/api/v1/admin/pay_periods/#{period.id}/payroll_items/#{item.id}"
+      payload = { payroll_item: { bonus: 100 }, auto_calculate: true }
+
+      patch path, params: payload, as: :json
+      expect(response).to have_http_status(:conflict), response.body
+      conflict = response.parsed_body.fetch("hours_source_conflict")
+      expect(conflict).to include("incoming_source" => "Schedule allocation")
+      expect(item.reload.attributes).to eq(before)
+
+      travel 2.seconds do
+        choices = { employee.id.to_s => { token: conflict.fetch("token"), choice: "replace" } }
+        patch path, params: payload.merge(hours_source_choices: choices), as: :json
+      end
+      expect(response).to have_http_status(:ok), response.body
+      expect(item.reload).to have_attributes(hours_worked: 80, bonus: 100, hours_source_key: "schedule_allocation")
+      expect(AuditLog.where(action: "payroll_hours.choose_source", record_id: item.id).sole.metadata).to include("choice" => "replace")
+    end
+  end
+
+  it "requires a new source choice if query parameters change the hours on retry" do
+    item = create(:payroll_item, pay_period: period, company: company, employee: employee,
+      hours_worked: 22, overtime_hours: 4, import_source: "mosa_revel")
+    path = "/api/v1/admin/pay_periods/#{period.id}/payroll_items/#{item.id}"
+    url = ->(overtime) { "#{path}?#{ { payroll_item: { overtime_hours: overtime } }.to_query }" }
+
+    patch url.call(3), params: {}, as: :json
+    expect(response).to have_http_status(:conflict), response.body
+    token = response.parsed_body.dig("hours_source_conflict", "token")
+    choices = { employee.id.to_s => { token: token, choice: "replace" } }
+
+    patch url.call(9), params: { hours_source_choices: choices }, as: :json
+    expect(response).to have_http_status(:conflict), response.body
+    expect(item.reload.overtime_hours).to eq(4)
+    expect(AuditLog.where(action: "payroll_hours.choose_source", record_id: item.id)).to be_empty
+
+    patch url.call(3), params: { hours_source_choices: choices }, as: :json
+    expect(response).to have_http_status(:ok), response.body
+    expect(item.reload).to have_attributes(hours_worked: 22, overtime_hours: 3)
+  end
 end

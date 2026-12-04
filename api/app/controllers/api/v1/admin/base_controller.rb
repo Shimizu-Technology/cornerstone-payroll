@@ -35,7 +35,7 @@ module Api
             choices = params.permit(hours_source_choices: {})[:hours_source_choices]&.to_h.to_h
               .select { |_employee_id, choice| choice.is_a?(Hash) && choice["token"].is_a?(String) }
             payload = request.media_type == "application/json" ? JSON.parse(request.raw_post.presence || "{}") : request.request_parameters
-            operation = Digest::SHA256.hexdigest([ request.request_method, request.path, payload.except("hours_source_choices") ].to_json)
+            operation = Digest::SHA256.hexdigest([ request.request_method, request.path, request.query_string, payload.except("hours_source_choices") ].to_json)
             HoursSources::Write.new(actor: current_user, choices: choices, operation: operation)
           end
         end
