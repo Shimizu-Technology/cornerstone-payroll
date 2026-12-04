@@ -118,10 +118,10 @@ export function FirmHrTaskQueuePanel({
   }, [load]);
 
   const hasFilters = Boolean(companyId || ownerFilter || dueFilter !== 'all');
-  const toggleDue = (target: 'overdue' | 'due_this_week') => {
+  const toggleDue = (target: 'overdue' | 'due_this_week'): void => {
     onFilterChange({ due: dueFilter === target && !ownerFilter ? '' : target, owner: '' });
   };
-  const toggleWaitingOnClient = () => {
+  const toggleWaitingOnClient = (): void => {
     onFilterChange({ owner: ownerFilter === 'client' && dueFilter === 'all' ? '' : 'client', due: '' });
   };
 
