@@ -41,6 +41,11 @@ export interface OperatingProfileResponse {
   lock_version: number;
   available_effective_dates: string[];
   workbook_overtime_defaults?: Record<string, { overtime_mode: string; workweek_alignment: string }>;
+  workbook_setup?: {
+    portal_selected: boolean;
+    earliest_draft_date: string | null;
+    drafts: Record<string, { workweek_problem: string | null }>;
+  };
   effective: OperatingProfileVersion;
   history: OperatingProfileVersion[];
   catalog: CatalogEntry[];

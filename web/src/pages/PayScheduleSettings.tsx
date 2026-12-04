@@ -133,6 +133,36 @@ export function PayScheduleSettings() {
     setSuccess(null);
   };
 
+  const confirmWorkweek = async () => {
+    if (!form || saving || !canConfigure) return;
+    if (!form.effective_on || form.notes.trim().length < 5) {
+      setError('Enter the workweek’s effective date and who confirmed it.');
+      return;
+    }
+    try {
+      setSaving(true);
+      setError(null);
+      setSuccess(null);
+      const data = await payScheduleSettingsApi.update({
+        effective_on: form.effective_on,
+        workweek_only: true,
+        workweek: {
+          starts_on_weekday: form.workweek_start_weekday,
+          starts_at_minutes: 0,
+          timezone: 'Pacific/Guam',
+          notes: form.notes.trim(),
+        },
+      });
+      setResponse(data);
+      setForm(buildForm(data));
+      setSuccess(`Workweek confirmed from ${formatDate(form.effective_on)}. Open an existing draft and select Use confirmed workweek to apply it there.`);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to confirm the workweek');
+    } finally {
+      setSaving(false);
+    }
+  };
+
   const save = async () => {
     if (!form || saving || !canConfigure) return;
     const cutoffMinutes = timeToMinutes(form.payroll_cutoff_time);
@@ -258,6 +288,11 @@ export function PayScheduleSettings() {
 
         {!canConfigure && <p id="pay-schedule-read-only" role="status" className="rounded-xl border border-neutral-200 bg-neutral-50 px-4 py-3 text-sm leading-6 text-neutral-700"><strong>Read-only schedule.</strong> {readOnlyReason}</p>}
 
+        <div className="max-w-xs space-y-2">
+          <Label htmlFor="effective-on">Effective date</Label>
+          <Input id="effective-on" type="date" disabled={saving || !canConfigure} value={form.effective_on} onChange={(event) => setForm({ ...form, effective_on: event.target.value })} />
+        </div>
+
         <fieldset className="grid min-w-0 gap-6 border-0 p-0 xl:grid-cols-2" disabled={saving || !canConfigure} aria-label="Pay schedule and legal workweek configuration" aria-describedby={!canConfigure ? 'pay-schedule-read-only' : undefined}>
           <Card>
             <CardHeader>
@@ -265,7 +300,6 @@ export function PayScheduleSettings() {
               <CardDescription>Controls how ordinary earning periods are organized. Manual dates remain available for exceptions and clients whose timing is not yet confirmed.</CardDescription>
             </CardHeader>
             <CardContent className="grid gap-5 sm:grid-cols-2">
-              <div className="space-y-2"><Label htmlFor="effective-on">Effective date</Label><Input id="effective-on" type="date" value={form.effective_on} onChange={(event) => setForm({ ...form, effective_on: event.target.value })} /></div>
               <div className="space-y-2"><Label htmlFor="frequency">Pay frequency</Label><Select id="frequency" value={form.frequency} onChange={(event) => setForm({ ...form, frequency: event.target.value as FormState['frequency'] })}><option value="weekly">Weekly</option><option value="biweekly">Biweekly</option><option value="semimonthly">Semimonthly</option><option value="monthly">Monthly</option></Select></div>
               <div className="space-y-2"><Label htmlFor="period-rule">Period boundary rule</Label><Select id="period-rule" value={form.period_rule} onChange={(event) => setForm({ ...form, period_rule: event.target.value as FormState['period_rule'] })}><option value="manual">Manual dates</option><option value="weekly">Weekly</option><option value="biweekly">Biweekly</option><option value="semimonthly">1st–15th / 16th–month end</option></Select></div>
               {(form.period_rule === 'weekly' || form.period_rule === 'biweekly') && <div className="space-y-2"><Label htmlFor="period-weekday">Period starts on</Label><Select id="period-weekday" value={form.period_start_weekday} onChange={(event) => setForm({ ...form, period_start_weekday: Number(event.target.value) })}>{WEEKDAYS.map((day, index) => <option key={day} value={index}>{day}</option>)}</Select></div>}
@@ -318,7 +352,11 @@ export function PayScheduleSettings() {
                     : `This legacy ${form.workweek_start_time} boundary is not supported by date-only records. Saving establishes a midnight boundary.`}
                 </p>
               </div>
-              <div className="space-y-2 sm:col-span-2"><Label htmlFor="schedule-notes">Confirmation source / notes</Label><Textarea id="schedule-notes" required value={form.notes} onChange={(event) => setForm({ ...form, notes: event.target.value })} placeholder="Who confirmed this schedule, and what source was used?" /></div>
+              <div className="space-y-2 sm:col-span-2"><Label htmlFor="schedule-notes">Confirmation source / notes</Label><Textarea id="schedule-notes" required value={form.notes} onChange={(event) => setForm({ ...form, notes: event.target.value })} placeholder="Who confirmed these settings, and what source was used?" /></div>
+              <div className="space-y-2 sm:col-span-2">
+                <p className="text-sm text-neutral-600">To confirm a workweek for a draft whose pay period has ended, use the period’s start date. Apply the confirmation from the draft after saving.</p>
+                <Button type="button" variant="outline" onClick={() => void confirmWorkweek()}>Confirm workweek only</Button>
+              </div>
             </CardContent>
           </Card>
         </fieldset>

@@ -5,8 +5,7 @@ module Api
     module Admin
       class PayScheduleSettingsController < BaseController
         def show
-          upcoming = current_company.company_pay_schedules.where(effective_on: (configuration_date + 1)..).order(:effective_on).first
-          render json: payload(current_schedule, current_workweek, upcoming: upcoming)
+          render json: current_payload
         end
 
         def update
@@ -18,7 +17,7 @@ module Api
             workweek_attributes: workweek_params
           )
 
-          render json: payload(schedule, workweek)
+          render json: schedule ? payload(schedule, workweek) : current_payload
         rescue KeyError, Date::Error, ArgumentError, TypeError => e
           render json: { error: "Invalid effective date: #{e.message}" }, status: :unprocessable_entity
         rescue CompanyPayScheduleChangeService::ChangeError => e
@@ -29,9 +28,14 @@ module Api
 
         private
 
+        def current_payload
+          upcoming = current_company.company_pay_schedules.where(effective_on: (configuration_date + 1)..).order(:effective_on).first
+          payload(current_schedule, current_workweek, upcoming: upcoming)
+        end
+
         def settings_params
           params.require(:pay_schedule_settings).permit(
-            :effective_on,
+            :effective_on, :workweek_only,
             pay_schedule: [ :frequency, :period_rule, :period_start_weekday, :period_anchor_date, :pay_date_rule, :pay_date_offset_days,
                             :payroll_cutoff_days_before, :payroll_cutoff_at_minutes, :time_tracking_cutoff_rule,
                             :time_tracking_cutoff_days, :timezone, :notes, :payday_exception_reason, :payday_exception_ends_on ],
@@ -40,6 +44,14 @@ module Api
         end
 
         def schedule_params
+          if ActiveModel::Type::Boolean.new.cast(settings_params[:workweek_only])
+            if settings_params.key?(:pay_schedule)
+              raise CompanyPayScheduleChangeService::ChangeError, "A workweek-only confirmation cannot include payroll schedule changes."
+            end
+
+            return nil
+          end
+
           settings_params.fetch(:pay_schedule).to_h.symbolize_keys
         end
 

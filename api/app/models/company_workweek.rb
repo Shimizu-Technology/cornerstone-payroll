@@ -32,6 +32,12 @@ class CompanyWorkweek < ApplicationRecord
     confirmation_status == "confirmed"
   end
 
+  def same_boundary_as?(other)
+    starts_on_weekday == other.starts_on_weekday &&
+      starts_at_minutes == other.starts_at_minutes &&
+      timezone == other.timezone
+  end
+
   private
 
   def ends_on_not_before_effective_on

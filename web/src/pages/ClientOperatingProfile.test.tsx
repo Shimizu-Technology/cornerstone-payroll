@@ -20,9 +20,9 @@ vi.mock('@/services/operating-profile', () => ({
 const baseEntry = { section: 'core', storage: 'column', type: 'enum', what: 'How this setting works.', example: 'Example', effect: 'Effect', requires: [] } as const;
 const catalog: CatalogEntry[] = [
   { ...baseEntry, requires: [], id: 'offering', label: 'Service offering', default: 'payroll_service', allowed: ['payroll_service', 'workforce_suite'] },
-  { ...baseEntry, requires: [], id: 'hours_source', label: 'Hours source', default: 'manual', allowed: ['manual', 'connected_app', 'intake_adapter'] },
+  { ...baseEntry, requires: [], id: 'hours_source', label: 'Hours source', default: 'manual', allowed: ['manual', 'connected_app', 'intake_adapter', 'salaried_only'] },
   { ...baseEntry, requires: ['hours_source=intake_adapter'], id: 'intake_adapter', label: 'Intake adapter',
-    type: 'nullable_enum', default: null, allowed: ['mosa_revel', 'cornerstone_workbook'] },
+    type: 'nullable_enum', default: null, allowed: ['mosa_revel', 'spike_email', 'cornerstone_workbook'] },
   { ...baseEntry, requires: ['hours_source=intake_adapter'], id: 'intake.required_sources', label: 'Required intake sources',
     section: 'intake', storage: 'option', type: 'nullable_string_array', default: null, allowed: null },
   { ...baseEntry, requires: [], id: 'overtime.mode', label: 'Overtime calculation mode', section: 'intake', storage: 'option',
@@ -77,6 +77,72 @@ beforeEach(() => {
 afterEach(cleanup);
 
 describe('Client operating profile editor', () => {
+  it.each([
+    { source: 'manual', adapter: null, label: 'Manual entry' },
+    { source: 'connected_app', adapter: null, label: 'Connected time tracking (AIRE)' },
+    { source: 'salaried_only', adapter: null, label: 'Salaried only' },
+    { source: 'intake_adapter', adapter: 'mosa_revel', label: 'Revel hours + change workbook' },
+    { source: 'intake_adapter', adapter: 'spike_email', label: 'Spike email' },
+    { source: 'intake_adapter', adapter: 'cornerstone_workbook', label: 'Cornerstone payroll workbook' },
+  ])('displays $label and leaves the saved hours source out of an unrelated update', async ({ source, adapter, label }) => {
+    const effective = { ...version, hours_source: source, intake_adapter: adapter };
+    const profile = { ...fixture, effective, history: [effective] };
+    vi.mocked(operatingProfileApi.get).mockResolvedValue(profile);
+    vi.mocked(operatingProfileApi.update).mockResolvedValue({ ...profile, saved: effective });
+    open();
+
+    const user = userEvent.setup();
+    const hoursSource = await screen.findByRole('combobox', { name: 'Hours source' });
+    expect(hoursSource).toHaveProperty('value', adapter ?? source);
+    expect(within(hoursSource).getByRole('option', { name: label })).toHaveProperty('selected', true);
+
+    await user.selectOptions(screen.getByLabelText('Effective date'), '2026-11-16');
+    await user.type(screen.getByLabelText('Reason for change'), 'Document the tips workflow');
+    const save = screen.getByRole('button', { name: 'Save operating profile' });
+    expect(save).toHaveProperty('disabled', true);
+    await user.click(save);
+    expect(operatingProfileApi.update).not.toHaveBeenCalled();
+
+    await user.selectOptions(screen.getByRole('combobox', { name: 'Tips default' }), 'already_paid_out');
+    await user.click(save);
+    expect(operatingProfileApi.update).toHaveBeenCalledWith(34, expect.objectContaining({
+      changes: { 'tips.default': 'already_paid_out' },
+    }));
+  });
+
+  it('allows staff to select Salaried only', async () => {
+    vi.mocked(operatingProfileApi.update).mockResolvedValue({ ...fixture, saved: version });
+    open();
+
+    const user = userEvent.setup();
+    await user.selectOptions(await screen.findByRole('combobox', { name: 'Hours source' }), 'salaried_only');
+    await user.selectOptions(screen.getByLabelText('Effective date'), '2026-11-16');
+    await user.type(screen.getByLabelText('Reason for change'), 'This client has only salaried employees');
+    await user.click(screen.getByRole('button', { name: 'Save operating profile' }));
+
+    expect(operatingProfileApi.update).toHaveBeenCalledWith(34, expect.objectContaining({
+      changes: { hours_source: 'salaried_only' },
+    }));
+  });
+
+  it.each([false, true])('uses the effective client portal switch (%s) when the workbook is the portal format', async (enabled) => {
+    const effective = { ...version, client_portal_enabled: enabled };
+    const scheduled = { ...effective, version: 2, effective_on: '2026-11-30', client_portal_enabled: !enabled };
+    vi.mocked(operatingProfileApi.get).mockResolvedValue({
+      ...fixture,
+      effective,
+      history: [scheduled, effective],
+      payroll_intake_source_types: ['cornerstone_workbook'],
+      workbook_setup: { portal_selected: true, earliest_draft_date: null, drafts: {} },
+    });
+    open();
+
+    const ready = 'Ready: clients see the hours workbook in Pay period files.';
+    const off = 'The client portal is off.';
+    expect(await screen.findByText(enabled ? ready : off)).toBeTruthy();
+    expect(screen.queryByText(enabled ? off : ready)).toBeNull();
+  });
+
   it('blocks a weekly split draft with Warn if offset and lets staff correct it before saving', async () => {
     const workbook = {
       ...version, hours_source: 'intake_adapter', intake_adapter: 'cornerstone_workbook',
@@ -118,8 +184,10 @@ describe('Client operating profile editor', () => {
     open();
 
     const user = userEvent.setup();
-    await user.selectOptions(await screen.findByRole('combobox', { name: 'Hours source' }), 'intake_adapter');
-    await user.selectOptions(screen.getByRole('combobox', { name: 'Intake adapter' }), 'cornerstone_workbook');
+    await user.selectOptions(await screen.findByRole('combobox', { name: 'Hours source' }), 'cornerstone_workbook');
+    expect(screen.queryByRole('combobox', { name: 'Intake adapter' })).toBeNull();
+    expect(screen.getByRole('heading', { name: 'Hours workbook setup' })).toBeTruthy();
+    expect(screen.getByRole('link', { name: 'Enable the hours workbook in Edit Client' })).toBeTruthy();
     const overtimeMode = screen.getByRole('combobox', { name: 'Overtime calculation mode' });
     const alignment = screen.getByRole('combobox', { name: 'Workweek alignment policy' });
     expect(overtimeMode).toHaveProperty('value', 'weekly_split');
@@ -147,8 +215,7 @@ describe('Client operating profile editor', () => {
     open();
 
     const user = userEvent.setup();
-    await user.selectOptions(await screen.findByRole('combobox', { name: 'Hours source' }), 'intake_adapter');
-    await user.selectOptions(screen.getByRole('combobox', { name: 'Intake adapter' }), 'cornerstone_workbook');
+    await user.selectOptions(await screen.findByRole('combobox', { name: 'Hours source' }), 'cornerstone_workbook');
     const overtimeMode = screen.getByRole('combobox', { name: 'Overtime calculation mode' });
     expect(overtimeMode).toHaveProperty('value', 'weekly_split');
     expect(screen.getByText(/this pay period’s workbook needs source-reported overtime/i)).toBeTruthy();
@@ -178,7 +245,7 @@ describe('Client operating profile editor', () => {
     expect(await screen.findByText(warning)).toBeTruthy();
     expect(screen.getByRole('link', { name: 'Edit Client' }).getAttribute('href')).toBe('/settings/clients?edit=34');
 
-    await userEvent.selectOptions(screen.getByRole('combobox', { name: 'Intake adapter' }), 'cornerstone_workbook');
+    await userEvent.selectOptions(screen.getByRole('combobox', { name: 'Hours source' }), 'cornerstone_workbook');
     expect(screen.queryByText(warning)).toBeNull();
   });
 
