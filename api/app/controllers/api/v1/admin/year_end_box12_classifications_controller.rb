@@ -10,7 +10,8 @@ module Api
           data = YearEnd::Box12Classifications::Workspace.new(
             company: current_company,
             year: year,
-            user: current_user
+            user: current_user,
+            include_proposals: true
           ).call
           render json: { data: data }
         rescue ArgumentError => e

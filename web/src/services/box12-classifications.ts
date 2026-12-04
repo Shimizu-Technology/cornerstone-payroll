@@ -36,6 +36,11 @@ export interface Box12ClassificationRecord {
   reviewed_at: string | null;
 }
 
+export interface Box12ProposedAmount {
+  amount: number;
+  basis: string;
+}
+
 export interface Box12SourceEntry {
   source_scope: Box12SourceScope;
   source_id: number;
@@ -69,6 +74,7 @@ export interface Box12SourceEntry {
   status: 'resolved' | 'unresolved' | 'stale';
   current_source_digest: string;
   classification: Box12ClassificationRecord | null;
+  proposal?: { tp?: Box12ProposedAmount; tt?: Box12ProposedAmount };
   paychecks?: Box12SourceEntry[];
 }
 

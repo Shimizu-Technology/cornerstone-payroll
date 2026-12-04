@@ -15,6 +15,7 @@ import {
   type Box12ClassificationMethod,
   type Box12ClassificationsWorkspace,
   type Box12CsvPreviewRow,
+  type Box12ProposedAmount,
   type Box12EmployeeRow,
   type Box12MethodOption,
   type Box12SourceEntry,
@@ -149,6 +150,9 @@ function ClassificationDialog({
               </div>
             ) : (
               <div className="space-y-1.5">
+                {source.proposal?.tp && (
+                  <ProposedAmount code="TP" proposal={source.proposal.tp} disabled={saving || staleConflict} onUse={setTpText} />
+                )}
                 <Input
                   label="Box 12 TP — Cash tips ($)"
                   inputMode="decimal"
@@ -177,6 +181,9 @@ function ClassificationDialog({
               </div>
             ) : (
               <div className="space-y-1.5">
+                {source.proposal?.tt && (
+                  <ProposedAmount code="TT" proposal={source.proposal.tt} disabled={saving || staleConflict} onUse={setTtText} />
+                )}
                 <Input
                   label="Box 12 TT — Qualified OT ($)"
                   inputMode="decimal"
@@ -249,6 +256,25 @@ function ClassificationDialog({
         </form>
       </DialogContent>
     </Dialog>
+  );
+}
+
+function ProposedAmount({ code, proposal, disabled, onUse }: {
+  code: 'TP' | 'TT';
+  proposal: Box12ProposedAmount;
+  disabled: boolean;
+  onUse: (amount: string) => void;
+}): ReactElement {
+  return (
+    <div className="space-y-1 rounded-lg border border-primary-200 bg-primary-50 p-2.5 text-xs text-neutral-800">
+      <p className="font-semibold">Draft {code} · {formatCurrency(proposal.amount)}</p>
+      <p>{proposal.basis}</p>
+      <Button size="sm" variant="outline" type="button" className="min-h-11" disabled={disabled}
+        onClick={() => onUse(proposal.amount.toFixed(2))}
+      >
+        Use draft {code} amount
+      </Button>
+    </div>
   );
 }
 
@@ -352,7 +378,7 @@ function SourceRow({
               className="min-h-11"
               onClick={() => onSelect(employee, source)}
             >
-              {cls ? (cls.stale ? 'Re-review' : 'Edit review') : 'Enter review'}
+              {cls ? (cls.stale ? 'Re-review' : 'Edit review') : source.proposal ? 'Review draft amounts' : 'Enter review'}
             </Button>
           )}
           {cls && (

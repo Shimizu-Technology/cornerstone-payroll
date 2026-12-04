@@ -1,6 +1,8 @@
 # frozen_string_literal: true
 
 class OperatingProfileCatalog
+  BOX12_PROPOSALS_OPTION = "year_end.native_box12_proposals"
+
   Entry = Data.define(
     :id,
     :label,
@@ -507,6 +509,20 @@ class OperatingProfileCatalog
       requires: [].freeze
     ),
     Entry.new(
+      id: BOX12_PROPOSALS_OPTION,
+      label: "Draft 2027 tips and overtime proposals",
+      section: "year_end",
+      storage: :option,
+      type: "boolean",
+      default: false,
+      allowed: [ true, false ].freeze,
+      capability: :manage_filing_review,
+      what: "Shows draft Box 12 tips and overtime amounts in year-end review for eligible native 2027 paychecks.",
+      example: "Enable for a client after confirming FLSA coverage, tip sources, and Guam reporting treatment.",
+      effect: "Staff can copy the suggested amounts into a review and edit them before saving.",
+      requires: [].freeze
+    ),
+    Entry.new(
       id: "year_end.contact.email",
       label: "Year-end filing contact email",
       section: "year_end",
@@ -621,6 +637,9 @@ class OperatingProfileCatalog
     def default_options
       result = {}
       OPTION_ENTRIES.each do |entry|
+        # Leave the opt-in absent from existing and legacy profiles while it is off.
+        next if entry.id == BOX12_PROPOSALS_OPTION
+
         write_nested_value(result, entry.path, deep_dup_value(entry.default))
       end
       result
@@ -656,7 +675,12 @@ class OperatingProfileCatalog
     def attributes_from(values, inherit_workbook_defaults: false)
       columns = values.slice(*column_ids)
       options = {}
-      OPTION_ENTRIES.each { |entry| write_nested_value(options, entry.path, values.fetch(entry.id)) }
+      OPTION_ENTRIES.each do |entry|
+        value = values.fetch(entry.id)
+        next if entry.id == BOX12_PROPOSALS_OPTION && value == false
+
+        write_nested_value(options, entry.path, value)
+      end
       options = inherited_workbook_options(options) if inherit_workbook_defaults
       columns.merge("options" => options).symbolize_keys
     end
