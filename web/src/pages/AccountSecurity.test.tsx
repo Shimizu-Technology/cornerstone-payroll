@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, render, screen, within } from '@testing-library/react';
+import { cleanup, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 const { userProfileProps, useUser } = vi.hoisted(() => ({
@@ -24,6 +24,7 @@ vi.mock('@/contexts/CompanyContext', () => ({
 
 afterEach(() => {
   cleanup();
+  window.history.replaceState(null, '', window.location.pathname);
   userProfileProps.last = null;
   vi.unstubAllEnvs();
   vi.resetModules();
@@ -69,6 +70,48 @@ describe('AccountSecurity', () => {
     expect(screen.getByTestId('clerk-user-profile')).toBeTruthy();
     expect(userProfileProps.last?.routing).toBe('hash');
     expect(status.getByText(/ask your Cornerstone administrator/i)).toBeTruthy();
+  });
+
+  it.each([
+    [false, 'Save backup codes'],
+    [true, 'Add a passkey (optional)'],
+  ])('shows an enrolled authenticator when backup codes are %s', async (backupCodeEnabled, nextStep) => {
+    vi.stubEnv('VITE_CLERK_PUBLISHABLE_KEY', 'pk_test_synthetic');
+    useUser.mockReturnValue({
+      isLoaded: true,
+      user: { twoFactorEnabled: true, totpEnabled: true, phoneNumbers: [], passkeys: [], backupCodeEnabled },
+    });
+    const { AccountSecurity } = await import('./AccountSecurity');
+
+    render(<AccountSecurity />);
+
+    const status = within(screen.getByRole('region', { name: 'Two-step sign-in' }));
+    expect(status.getByText('On')).toBeTruthy();
+    expect(status.getByText('Authenticator app')).toBeTruthy();
+    expect(status.getByText('Set up')).toBeTruthy();
+    expect(status.queryByText('Text codes')).toBeNull();
+    expect(status.getByRole('link', { name: nextStep })).toBeTruthy();
+  });
+
+  it.each([
+    ['', '#/security', 'Sign-in settings', 'Edit your name and email', '#/'],
+    ['#/', '#/', 'Your details', 'Sign-in settings', '#/security'],
+  ])('defaults an unenrolled account to Security only when no explicit page is present (%s)', async (
+    start, expectedHash, heading, link, href,
+  ) => {
+    window.history.replaceState(null, '', start || window.location.pathname);
+    vi.stubEnv('VITE_CLERK_PUBLISHABLE_KEY', 'pk_test_synthetic');
+    useUser.mockReturnValue({
+      isLoaded: true,
+      user: { twoFactorEnabled: false, phoneNumbers: [], passkeys: [], backupCodeEnabled: false },
+    });
+    const { AccountSecurity } = await import('./AccountSecurity');
+
+    render(<AccountSecurity />);
+
+    await waitFor(() => expect(window.location.hash).toBe(expectedHash));
+    expect(await screen.findByRole('heading', { name: heading })).toBeTruthy();
+    expect(screen.getByRole('link', { name: link }).getAttribute('href')).toBe(href);
   });
 
   it('does not report an enrollment state while Clerk loads', async () => {

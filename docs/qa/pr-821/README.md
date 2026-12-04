@@ -1,22 +1,38 @@
 # PR 821 account security QA
 
-## Full-page captures
+Playwright Chromium rendered both routes with the pinned Clerk development UI and a demo account. The staff API response was stubbed. The staff Layout scroll area was expanded for full-page captures. Device locations in the images use demo values.
 
-Playwright Chromium rendered both routes with the pinned Clerk development UI and a demo account. The staff API response was stubbed. The staff Layout scroll area was expanded for the full-page captures. Device locations in the images use demo values.
+## Landing, switching, and focus
 
-The before views and the real after views use the same Clerk account. In the simulated views, only the app’s summary receives mocked `useUser()` fields. The settings below it still belong to the real demo account. The earlier page did not display enrollment status, so there is one before capture per page and viewport.
+The unenrolled account landed on Security when the URL had no hash. Both links switched sections, and browser Back and Forward restored the chosen section. The focus screenshots show the actual viewport after pressing Enter on **Set up text codes**.
 
-| Page | Viewport | Before | Real setup status | Real settings handoff | Text codes | Text codes + passkey | Text codes + backup codes | All three |
-| --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| Staff | 390×844 | [Before](staff-390-before.webp) | [After](staff-390-real-after.webp) | [Settings](staff-390-real-settings.webp) | [Simulated](staff-390-text-after.webp) | [Simulated](staff-390-text-passkey-after.webp) | [Simulated](staff-390-text-backup-after.webp) | [Simulated](staff-390-text-passkey-backup-after.webp) |
-| Staff | 1440×900 | [Before](staff-1440-before.webp) | [After](staff-1440-real-after.webp) | [Settings](staff-1440-real-settings.webp) | [Simulated](staff-1440-text-after.webp) | [Simulated](staff-1440-text-passkey-after.webp) | [Simulated](staff-1440-text-backup-after.webp) | [Simulated](staff-1440-text-passkey-backup-after.webp) |
-| Employee | 390×844 | [Before](employee-390-before.webp) | [After](employee-390-real-after.webp) | [Settings](employee-390-real-settings.webp) | [Simulated](employee-390-text-after.webp) | [Simulated](employee-390-text-passkey-after.webp) | [Simulated](employee-390-text-backup-after.webp) | [Simulated](employee-390-text-passkey-backup-after.webp) |
-| Employee | 1440×900 | [Before](employee-1440-before.webp) | [After](employee-1440-real-after.webp) | [Settings](employee-1440-real-settings.webp) | [Simulated](employee-1440-text-after.webp) | [Simulated](employee-1440-text-passkey-after.webp) | [Simulated](employee-1440-text-backup-after.webp) | [Simulated](employee-1440-text-passkey-backup-after.webp) |
+| Page | Viewport | Before | Unenrolled landing | Your details and return link | Focused verification row |
+| --- | --- | --- | --- | --- | --- |
+| Staff | 390×844 | [Before](staff-390-before.webp) | [Security](staff-390-real-after.webp) | [Your details](staff-390-real-details.webp) | [Focused row](staff-390-real-settings.webp) |
+| Staff | 1440×900 | [Before](staff-1440-before.webp) | [Security](staff-1440-real-after.webp) | [Your details](staff-1440-real-details.webp) | [Focused row](staff-1440-real-settings.webp) |
+| Employee | 390×844 | [Before](employee-390-before.webp) | [Security](employee-390-real-after.webp) | [Your details](employee-390-real-details.webp) | [Focused row](employee-390-real-settings.webp) |
+| Employee | 1440×900 | [Before](employee-1440-before.webp) | [Security](employee-1440-real-after.webp) | [Your details](employee-1440-real-details.webp) | [Focused row](employee-1440-real-settings.webp) |
 
-## Browser checks
+## Simulated setup states
 
-- At both capture sizes, the app action opened Clerk’s Security settings and **Edit your name and email** returned to Profile. Clerk’s desktop navigation and mobile Account menu were hidden on both surfaces.
-- The 320px and 430px checks showed no horizontal page overflow on either route.
-- On the development account, Clerk saved a profile name, verified a secondary email, removed the test email, and signed out another test device.
-- The development settings offered an authenticator app. SMS and passkey enrollment were unavailable, so the SMS and passkey rows above verify display and action labels with simulated status.
-- Clerk accepted an authenticator enrollment on the demo account. Backup codes were unavailable in that flow. The removal dialog opened, but removal did not complete in the browser. The test account’s authenticator was restored to its original state through Clerk’s development API. [Clerk’s authenticator reset endpoint](https://clerk.com/docs/reference/backend/user/delete-user-totp)
+Only the setup summary receives mocked `useUser()` fields. The settings below it still belong to the real demo account. The backup-code action focused the real verification row. The passkey action focused a simulated passkey row and fell back to the heading when the dev instance lacked that row.
+
+| Page | Viewport | Text codes | Text + passkey | Text + backup | All three | Authenticator | Authenticator + backup |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| Staff | 390×844 | [View](staff-390-text-after.webp) | [View](staff-390-text-passkey-after.webp) | [View](staff-390-text-backup-after.webp) | [View](staff-390-text-passkey-backup-after.webp) | [View](staff-390-totp-after.webp) | [View](staff-390-totp-backup-after.webp) |
+| Staff | 1440×900 | [View](staff-1440-text-after.webp) | [View](staff-1440-text-passkey-after.webp) | [View](staff-1440-text-backup-after.webp) | [View](staff-1440-text-passkey-backup-after.webp) | [View](staff-1440-totp-after.webp) | [View](staff-1440-totp-backup-after.webp) |
+| Employee | 390×844 | [View](employee-390-text-after.webp) | [View](employee-390-text-passkey-after.webp) | [View](employee-390-text-backup-after.webp) | [View](employee-390-text-passkey-backup-after.webp) | [View](employee-390-totp-after.webp) | [View](employee-390-totp-backup-after.webp) |
+| Employee | 1440×900 | [View](employee-1440-text-after.webp) | [View](employee-1440-text-passkey-after.webp) | [View](employee-1440-text-backup-after.webp) | [View](employee-1440-text-passkey-backup-after.webp) | [View](employee-1440-totp-after.webp) | [View](employee-1440-totp-backup-after.webp) |
+
+## Authenticator removal comparison
+
+The original browser check stopped at Clerk’s reverification dialog. With the same development account at 390×844 on `origin/main` (`d07e5f41b`) and the original PR head (`f7f48c820`), the dialog opened and accepted an authenticator code. Removal finished and the user resource reported that the authenticator was disabled on both versions.
+
+| Clerk network event | Main | PR |
+| --- | --- | --- |
+| Remove request | `403 session_reverification_required` | `403 session_reverification_required` |
+| Start session verification | `200` | `200` |
+| Verify current authenticator code | `200` | `200` |
+| Retry removal | `200` | `200` |
+
+No page errors occurred during either successful removal. The development instance did not offer phone or passkey controls. Earlier checks on the same fixture verified profile edits, email verification and removal, and other-device sign-out.

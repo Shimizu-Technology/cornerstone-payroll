@@ -1,11 +1,12 @@
-import type { ComponentProps } from 'react';
+import type { MouseEvent } from 'react';
 import { useUser } from '@clerk/react';
 
-type SecurityLinkProps = Pick<ComponentProps<'a'>, 'href' | 'onClick'>;
+export type SignInSetting = 'mfa' | 'passkeys';
 
-export function TwoStepSignInStatus({ recovery, securityLink }: {
+export function TwoStepSignInStatus({ recovery, securityHref, onOpenSettings }: {
   recovery: string;
-  securityLink: SecurityLinkProps;
+  securityHref: string;
+  onOpenSettings: (event: MouseEvent<HTMLAnchorElement>, setting?: SignInSetting) => void;
 }) {
   const { isLoaded, user } = useUser();
   const phones = user?.phoneNumbers.filter(
@@ -15,7 +16,10 @@ export function TwoStepSignInStatus({ recovery, securityLink }: {
   const phoneEnding = phone?.phoneNumber.replace(/\D/g, '').slice(-4);
   const hasPasskey = Boolean(user?.passkeys.length);
   const hasBackupCodes = Boolean(user?.backupCodeEnabled);
-  const nextStep = !phone ? 'Set up text codes'
+  const hasAuthenticator = Boolean(user?.totpEnabled);
+  const hasMainMethod = Boolean(phone) || hasAuthenticator;
+  const target = !hasMainMethod || !hasBackupCodes ? 'mfa' : !hasPasskey ? 'passkeys' : undefined;
+  const nextStep = !hasMainMethod ? 'Set up text codes'
     : !hasBackupCodes ? 'Save backup codes'
     : !hasPasskey ? 'Add a passkey (optional)'
     : 'Manage sign-in methods';
@@ -35,10 +39,18 @@ export function TwoStepSignInStatus({ recovery, securityLink }: {
       {user ? (
         <>
           <dl className="divide-y divide-neutral-200 text-base">
-            <div className="flex flex-wrap justify-between gap-x-4 gap-y-1 py-2.5">
-              <dt className="font-medium text-neutral-950">Text codes</dt>
-              <dd className="text-neutral-700">{phoneEnding ? `Phone ending in ${phoneEnding}` : 'Not set up'}</dd>
-            </div>
+            {(!hasAuthenticator || phone) && (
+              <div className="flex flex-wrap justify-between gap-x-4 gap-y-1 py-2.5">
+                <dt className="font-medium text-neutral-950">Text codes</dt>
+                <dd className="text-neutral-700">{phoneEnding ? `Phone ending in ${phoneEnding}` : 'Not set up'}</dd>
+              </div>
+            )}
+            {hasAuthenticator && (
+              <div className="flex flex-wrap justify-between gap-x-4 gap-y-1 py-2.5">
+                <dt className="font-medium text-neutral-950">Authenticator app</dt>
+                <dd className="text-neutral-700">Set up</dd>
+              </div>
+            )}
             <div className="flex flex-wrap justify-between gap-x-4 gap-y-1 py-2.5">
               <dt className="font-medium text-neutral-950">Passkey <span className="font-normal text-neutral-600">(optional)</span></dt>
               <dd className="text-neutral-700">{hasPasskey ? 'Added' : 'Not added'}</dd>
@@ -49,12 +61,12 @@ export function TwoStepSignInStatus({ recovery, securityLink }: {
             </div>
           </dl>
           <div className="space-y-2">
-            <a {...securityLink} className="inline-flex min-h-11 w-full items-center justify-center rounded-lg bg-primary-700 px-4 py-2 text-center font-semibold text-white hover:bg-primary-800 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary-700 sm:w-auto">
+            <a href={securityHref} onClick={event => onOpenSettings(event, target)} className="inline-flex min-h-11 w-full items-center justify-center rounded-lg bg-primary-700 px-4 py-2 text-center font-semibold text-white hover:bg-primary-800 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary-700 sm:w-auto">
               {nextStep}
             </a>
-            {!phone && <p className="text-sm text-neutral-700">Open your sign-in settings to add your mobile number and enter the code we text you.</p>}
-            {phone && !hasBackupCodes && <p className="text-sm text-neutral-700">Open your sign-in settings to create backup codes. Keep them somewhere other than your phone.</p>}
-            {phone && hasBackupCodes && !hasPasskey && <p className="text-sm text-neutral-700">Open your sign-in settings to add a passkey, such as Face ID or a fingerprint.</p>}
+            {!hasMainMethod && <p className="text-sm text-neutral-700">Open your sign-in settings to add your mobile number and enter the code we text you.</p>}
+            {hasMainMethod && !hasBackupCodes && <p className="text-sm text-neutral-700">Open your sign-in settings to create backup codes. Keep them somewhere other than your phone.</p>}
+            {hasMainMethod && hasBackupCodes && !hasPasskey && <p className="text-sm text-neutral-700">Open your sign-in settings to add a passkey, such as Face ID or a fingerprint.</p>}
           </div>
           <p className="text-sm text-neutral-700">{recovery}</p>
         </>
