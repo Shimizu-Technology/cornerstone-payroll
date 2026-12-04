@@ -52,6 +52,7 @@ const settingValueLabels: Record<string, Record<string, string>> = {
 };
 
 function settingLabel(value: string, fieldId?: string) {
+  if (fieldId === 'primary_hours_source') return settingLabel(value, 'hours_source');
   const fieldLabel = fieldId ? settingValueLabels[fieldId]?.[value] ?? (fieldId === 'hours_source' ? settingValueLabels.intake_adapter[value] : undefined) : undefined;
   if (fieldLabel) return fieldLabel;
   if (value === 'intake_adapter') return 'Upload payroll files';
@@ -66,6 +67,71 @@ function draftFor(data: OperatingProfileResponse): Settings {
       : field.id.split('.').reduce<unknown>((node, key) => (node as Record<string, unknown> | null)?.[key], version.options);
     return [field.id, (value === undefined ? field.default : value) as SettingValue];
   }));
+}
+
+function PrimaryHoursSourceForm({ sources, editable, companyId, onSaved }: {
+  sources: NonNullable<OperatingProfileResponse['hours_sources']>;
+  editable: boolean;
+  companyId: number;
+  onSaved: (profile: OperatingProfileResponse) => void;
+}) {
+  const [source, setSource] = useState(sources.primary.key);
+  const [reason, setReason] = useState('');
+  const [saving, setSaving] = useState(false);
+  const [status, setStatus] = useState('');
+  const [error, setError] = useState('');
+  const options = [...new Set([...sources.available_primary_keys, sources.primary.key])];
+  const changing = source !== sources.primary.key;
+
+  async function save(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!editable || saving || !changing || !reason.trim()) return;
+
+    setSaving(true);
+    setError('');
+    setStatus('');
+    try {
+      const updated = await operatingProfileApi.updatePrimaryHoursSource(companyId, {
+        primary_hours_source: source, expected_primary_hours_source: sources.primary.key, reason: reason.trim(),
+      });
+      onSaved(updated);
+      setReason('');
+      setStatus('Primary hours source saved for new pay runs.');
+    } catch (problem) {
+      setError(problem instanceof Error ? problem.message : 'The primary hours source could not be saved.');
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  return <Card>
+    <CardHeader><CardTitle>Hours sources</CardTitle></CardHeader>
+    <CardContent className="grid gap-5 sm:grid-cols-2">
+      <form className="space-y-3" onSubmit={save}>
+        <Select label="Primary hours source" className="min-h-11 text-base sm:text-sm" value={source}
+          disabled={!editable || saving} onChange={event => { setSource(event.target.value); setStatus(''); }}>
+          {options.map(key => <option key={key} value={key}>{settingLabel(key, 'primary_hours_source')}</option>)}
+        </Select>
+        <p className="text-sm text-neutral-600">Existing pay runs keep their primary source.</p>
+        {changing && <Input label="Reason for changing the primary hours source" maxLength={2000} required
+          value={reason} disabled={saving} onChange={event => setReason(event.target.value)} />}
+        {changing && <Button type="submit" disabled={saving || !reason.trim()}>
+          {saving ? 'Saving…' : 'Save primary hours source'}
+        </Button>}
+        {status && <p role="status" className="text-sm text-success-700">{status}</p>}
+        {error && <p role="alert" className="text-sm text-danger-700">{error}</p>}
+      </form>
+      <div className="text-sm text-neutral-700">
+        {sources.secondary.length > 0 && <>
+          <h3 className="font-medium">Secondary sources</h3>
+          <ul className="mt-1 list-disc space-y-1 pl-5">
+            {sources.secondary.map(item => <li key={item.key}>{item.label}</li>)}
+          </ul>
+        </>}
+        {sources.portal_format && <p className="mt-2">Client portal uploads use {sources.portal_format.label}.</p>}
+      </div>
+    </CardContent>
+  </Card>;
 }
 
 function Help({ field }: { field: CatalogEntry }) {
@@ -228,7 +294,11 @@ function ProfileForm({ data, companyId, reload }: { data: OperatingProfileRespon
   const [saved, setSaved] = useState('');
   const [error, setError] = useState<{ message: string; stale: boolean } | null>(null);
   const [saving, setSaving] = useState(false);
-  const visibleCatalog = profile.catalog.filter(field => !field.deprecated && !field.id.startsWith('client_portal.review_first.'));
+  const visibleCatalog = profile.catalog
+    .filter(field => !field.deprecated && !field.id.startsWith('client_portal.review_first.'))
+    .map(field => profile.hours_sources && field.id === 'intake_adapter'
+      ? { ...field, section: 'intake', label: 'File format for intake rules' }
+      : field);
   const editable = (id: string) => visibleCatalog.some(field => field.id === id) && profile.editable_keys.includes(id) && !profile.locked_keys.includes(id);
   const preflight = profile.employee_lifecycle_preflight;
   const earliestDate = profile.available_effective_dates[0];
@@ -261,7 +331,7 @@ function ProfileForm({ data, companyId, reload }: { data: OperatingProfileRespon
   const sectionOrder = [...new Set([...Object.keys(sectionLabels), ...profile.catalog.map((field) => field.section)])];
   const sections = sectionOrder.map((section) => ({
     id: section,
-    fields: visibleCatalog.filter((field) => field.section === section && !(adapters.length && field.id === 'intake_adapter')),
+    fields: visibleCatalog.filter((field) => field.section === section && (profile.hours_sources ? field.id !== 'hours_source' : !(adapters.length && field.id === 'intake_adapter'))),
   })).filter((section) => section.fields.length > 0);
   const hasEdits = visibleCatalog.some((field) => editable(field.id));
   const modeBlocked = changes[LIFECYCLE_MODE_KEY] === 'client_managed' && preflight?.ready !== true;
@@ -280,6 +350,10 @@ function ProfileForm({ data, companyId, reload }: { data: OperatingProfileRespon
 
   function changeSetting(field: CatalogEntry, value: SettingValue) {
     setSaved('');
+    if (field.id === 'intake_adapter' && profile.hours_sources) {
+      updateDraft({ ...draft, intake_adapter: value, hours_source: value ? 'intake_adapter' : 'manual' });
+      return;
+    }
     if (field.id === 'hours_source' && adapters.length) {
       const adapter = typeof value === 'string' && adapters.includes(value) ? value : null;
       updateDraft({ ...draft, hours_source: adapter ? 'intake_adapter' : value, intake_adapter: adapter });
@@ -372,6 +446,8 @@ function ProfileForm({ data, companyId, reload }: { data: OperatingProfileRespon
               : <p className="text-sm text-neutral-600">No configuration gaps detected.</p>}
           </CardContent>
         </Card>
+        {profile.hours_sources && <PrimaryHoursSourceForm sources={profile.hours_sources}
+          editable={profile.editable_keys.includes('hours_source')} companyId={companyId} onSaved={setProfile} />}
         <form className="space-y-5" onSubmit={save}>
           <fieldset disabled={saving} className="min-w-0 space-y-5">
             {sections.map(({ id, fields }) => (
@@ -403,7 +479,7 @@ function ProfileForm({ data, companyId, reload }: { data: OperatingProfileRespon
                     ))}
                   </CardContent>
                 </Card>
-                {id === 'core' && (draft.intake_adapter === 'cornerstone_workbook' || profile.workbook_setup?.portal_selected) &&
+                {id === 'core' && (profile.hours_sources?.primary.key === 'cornerstone_workbook' || draft.intake_adapter === 'cornerstone_workbook' || profile.workbook_setup?.portal_selected) &&
                   <WorkbookSetup profile={profile} companyId={companyId} date={effectiveOn || profile.workbook_setup?.earliest_draft_date || undefined} />}
               </Fragment>
             ))}

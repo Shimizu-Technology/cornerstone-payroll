@@ -1,4 +1,5 @@
 import api from '@/services/api';
+import type { HoursSources } from '@/services/hours-source-choice';
 import type { LifecyclePreflight } from '@/services/staff-employee-lifecycle';
 
 export type SettingValue = string | number | boolean | string[] | number[] | null;
@@ -53,6 +54,7 @@ export interface OperatingProfileResponse {
   locked_keys: string[];
   offering_presets: Record<string, Settings>;
   connected_source_active: boolean;
+  hours_sources?: HoursSources;
   payroll_intake_source_types?: string[];
   employee_lifecycle_preflight?: LifecyclePreflight | null;
 }
@@ -60,6 +62,11 @@ export interface OperatingProfileResponse {
 export const operatingProfileApi = {
   get: (companyId: number, signal?: AbortSignal) =>
     api.get<OperatingProfileResponse>(`/admin/companies/${companyId}/operating_profile`, undefined, { companyId, signal }),
+  updatePrimaryHoursSource: (companyId: number, input: {
+    primary_hours_source: string;
+    expected_primary_hours_source: string;
+    reason: string;
+  }) => api.patch<OperatingProfileResponse>(`/admin/companies/${companyId}/operating_profile`, input, { companyId }),
   update: (companyId: number, input: { effective_on: string; changes: Settings; reason: string; lock_version: number }) =>
     api.patch<OperatingProfileResponse & { saved: OperatingProfileVersion }>(
       `/admin/companies/${companyId}/operating_profile`, input, { companyId },

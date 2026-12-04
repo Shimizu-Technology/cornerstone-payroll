@@ -116,7 +116,7 @@ RSpec.describe "Api::V1::Admin::Timecards", type: :request do
       timecard.punch_entries.update_all(date: pay_period.start_date)
       single_rate_employee = create(:employee, :hourly, company: company, pay_rate: 35)
       item = create(:payroll_item, pay_period: pay_period, employee: single_rate_employee, company: company,
-        employment_type: "hourly", pay_rate: 30, hours_worked: 8,
+        employment_type: "hourly", pay_rate: 30, hours_worked: 8, import_source: "timecard_ocr",
         calculation_context_snapshot: { PayrollCompensationImpact::RECALCULATION_KEY => true })
 
       post "/api/v1/admin/timecards/#{timecard.id}/apply_to_payroll",
@@ -160,7 +160,7 @@ RSpec.describe "Api::V1::Admin::Timecards", type: :request do
     end
 
     it "applies OCR hours to the selected wage rate without removing other rates" do
-      item = create(:payroll_item, pay_period: pay_period, employee: employee, company: company, employment_type: "hourly")
+      item = create(:payroll_item, pay_period: pay_period, employee: employee, company: company, employment_type: "hourly", import_source: "timecard_ocr")
       item.wage_rate_hours = [
         { employee_wage_rate_id: flight_rate.id, label: "Flight Hours", rate: 30, regular_hours: 2, overtime_hours: 0, active: true, is_primary: true },
         { employee_wage_rate_id: admin_rate.id, label: "Admin Duties", rate: 10, regular_hours: 3, overtime_hours: 0, active: true, is_primary: false }
@@ -189,6 +189,7 @@ RSpec.describe "Api::V1::Admin::Timecards", type: :request do
         employee: employee,
         company: company,
         employment_type: "hourly",
+        hours_worked: 0,
         payroll_adjustments: [ old_default ]
       )
       employee.update!(default_payroll_adjustments: expected_adjustments)
@@ -224,7 +225,7 @@ RSpec.describe "Api::V1::Admin::Timecards", type: :request do
     end
 
     it "preserves hours from inactive wage rates when re-applying OCR hours" do
-      item = create(:payroll_item, pay_period: pay_period, employee: employee, company: company, employment_type: "hourly")
+      item = create(:payroll_item, pay_period: pay_period, employee: employee, company: company, employment_type: "hourly", import_source: "timecard_ocr")
       item.wage_rate_hours = [
         { employee_wage_rate_id: flight_rate.id, label: "Flight Hours", rate: 30, regular_hours: 2, overtime_hours: 0, active: true, is_primary: true },
         { employee_wage_rate_id: admin_rate.id, label: "Admin Duties", rate: 10, regular_hours: 3, overtime_hours: 0, active: true, is_primary: false },
@@ -245,7 +246,7 @@ RSpec.describe "Api::V1::Admin::Timecards", type: :request do
     end
 
     it "clears stale non-regular hours from the selected wage rate when re-applying OCR hours" do
-      item = create(:payroll_item, pay_period: pay_period, employee: employee, company: company, employment_type: "hourly")
+      item = create(:payroll_item, pay_period: pay_period, employee: employee, company: company, employment_type: "hourly", import_source: "timecard_ocr")
       item.wage_rate_hours = [
         { employee_wage_rate_id: flight_rate.id, label: "Flight Hours", rate: 30, regular_hours: 40, overtime_hours: 5, holiday_hours: 2, pto_hours: 1, active: true, is_primary: true },
         { employee_wage_rate_id: admin_rate.id, label: "Admin Duties", rate: 10, regular_hours: 3, overtime_hours: 4, holiday_hours: 0, pto_hours: 0, active: true, is_primary: false }
@@ -351,6 +352,7 @@ RSpec.describe "Api::V1::Admin::Timecards", type: :request do
         employee: single_rate_employee,
         company: company,
         employment_type: "hourly",
+        import_source: "timecard_ocr",
         hours_worked: 1,
         overtime_hours: 2,
         holiday_hours: 3,

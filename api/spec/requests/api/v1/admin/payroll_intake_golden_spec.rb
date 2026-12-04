@@ -411,6 +411,37 @@ RSpec.describe "Payroll intake golden files", type: :request do
     expect_golden("portal_revision", snapshot)
   end
 
+  it "makes a portal Revel revision wait for a source choice before changing payroll or submission status" do
+    set_up_payroll_tax
+    client = create(:user, company: company, role: "client")
+    item = create(:payroll_item, company: company, pay_period: run, employee: worker,
+      hours_worked: 24, overtime_hours: 4, gross_pay: 465, import_source: "timecard_ocr")
+    catalog = PayrollSubmissions::Catalog.new(company: company, today: run.end_date + 1)
+    entry = catalog.resolve("#{run.start_date}_#{run.end_date}")
+    submission = PayrollSubmissions::CreateRevision.new(company: company, actor: client, catalog: catalog,
+      entry: entry, params: { revel_payroll: pdf_upload(revel_row_for(worker, regular: 16, overtime: 2)),
+        changes_workbook: workbook_upload("normal"), workbook_choice: "attach", no_changes: true }).call.submission
+    data = preview(submission_id: submission.id)
+    options = { portal_source_id: data.dig("portal_source", "selection_id"),
+      force_overwrite: true, overwrite_employee_ids: [ worker.id ], confirm_hours_overwrite: true }
+    before = item.attributes
+
+    apply_import(data, **options)
+    expect(response).to have_http_status(:conflict), response.body
+    conflict = response.parsed_body.fetch("hours_source_conflict")
+    expect(conflict).to include("saved_source" => "Timecard import", "incoming_source" => "Revel hours + change workbook")
+    expect(item.reload.attributes).to eq(before)
+    expect(submission.period.reload).to be_pending_source_review
+    expect(submission.submission_imports.sole.applied_at).to be_nil
+
+    choices = { worker.id.to_s => { token: conflict.fetch("token"), choice: "replace" } }
+    apply_import(data, **options, hours_source_choices: choices)
+    expect(response).to have_http_status(:ok), response.body
+    expect(item.reload).to have_attributes(hours_worked: 16, overtime_hours: 2, hours_source_key: "mosa_revel")
+    expect(submission.period.reload).not_to be_pending_source_review
+    expect(AuditLog.where(action: "payroll_hours.choose_source", record_id: item.id).sole.user_id).to eq(staff.id)
+  end
+
   it "guards worksheet hours on re-import, then applies the new hours and removes an omitted reimbursement" do
     set_up_payroll_tax
     first = preview(pdf: pdf_upload(revel_row_for(worker, regular: 75.25, overtime: 1.5)), workbook: workbook_upload("normal"))

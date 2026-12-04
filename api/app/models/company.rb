@@ -171,6 +171,7 @@ class Company < ApplicationRecord
   validates :check_offset_x, numericality: { greater_than_or_equal_to: -2.0, less_than_or_equal_to: 2.0 }
   validates :check_offset_y, numericality: { greater_than_or_equal_to: -2.0, less_than_or_equal_to: 2.0 }
   validate :check_layout_config_must_be_hash
+  validates :primary_hours_source, inclusion: { in: ->(_company) { HoursSources::Configuration::PRIMARY_KEYS } }, allow_nil: true
   validate :payroll_intake_source_types_are_supported
   validate :payroll_intake_primary_portal_source_is_enabled
   validate :payroll_intake_settings_are_supported

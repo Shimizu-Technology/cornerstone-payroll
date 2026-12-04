@@ -715,7 +715,15 @@ RSpec.describe PayrollImport::ImportService do
       [ confirmed, other ].each { |employee| create(:payroll_item, pay_period: pay_period, employee: employee, company: company, hours_worked: 12) }
       rows = [ confirmed, other ].map { |employee| { employee_id: employee.id, regular_hours: 30, overtime_hours: 0 } }
 
-      result = service.apply!(matched: rows, force_overwrite: true, overwrite_employee_ids: [ confirmed.id ])
+      actor = create(:user, company: company)
+      review = described_class.new(pay_period, actor: actor)
+      token = nil
+      expect { review.apply!(matched: rows, force_overwrite: true, overwrite_employee_ids: [ confirmed.id ]) }
+        .to raise_error(HoursSources::Write::Conflict) { |error| token = error.details.fetch(:token) }
+      choices = { confirmed.id.to_s => { "token" => token, "choice" => "replace" } }
+      confirmed_review = described_class.new(pay_period, actor: actor, hours_write: HoursSources::Write.new(actor: actor, choices: choices))
+
+      result = confirmed_review.apply!(matched: rows, force_overwrite: true, overwrite_employee_ids: [ confirmed.id ])
 
       expect(result[:errors].map { |error| error[:employee_id] }).to eq([ other.id ])
       expect(pay_period.payroll_items.find_by!(employee: confirmed).hours_worked).to eq(30)

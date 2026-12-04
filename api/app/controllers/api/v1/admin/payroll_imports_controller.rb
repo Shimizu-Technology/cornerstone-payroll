@@ -422,6 +422,7 @@ module Api
             tips_paid_out_from_tips = tip_treatment_for!(source_package, import_record)
             outcome = PayrollIntake::ApplyService.new(
               session: source_package,
+              hours_write: hours_source_write,
               actor: current_user,
               force_overwrite: force_overwrite,
               overwrite_employee_ids: overwrite_employee_ids,
@@ -459,6 +460,8 @@ module Api
           rescue ArgumentError, PayrollIntake::SourcePackageVerifier::VerificationError => e
             import_record&.update(status: "previewed", validation_errors: [ e.message ])
             render json: { error: e.message }, status: :unprocessable_entity
+          rescue HoursSources::Write::Conflict
+            raise
           rescue StandardError => e
             Rails.logger.error("[PayrollImportsController#apply] #{e.class}: #{e.message}")
             # Keep record previewed so operator can retry apply without re-uploading.

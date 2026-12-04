@@ -171,6 +171,7 @@ RSpec.describe "Api::V1::Admin::TimeTrackingImports", type: :request do
 
       expect(TimeTracking::ApplyImportService).to receive(:new).with(
         import: import,
+        hours_write: an_instance_of(HoursSources::Write),
         mappings: [],
         applied_by: admin_user,
         acknowledge_negative_adjustments: nil,

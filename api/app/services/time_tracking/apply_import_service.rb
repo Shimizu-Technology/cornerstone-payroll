@@ -2,10 +2,11 @@
 
 module TimeTracking
   class ApplyImportService
-    def initialize(import:, mappings:, applied_by:, acknowledge_negative_adjustments: false, negative_adjustment_note: nil)
+    def initialize(import:, mappings:, applied_by:, acknowledge_negative_adjustments: false, negative_adjustment_note: nil, hours_write: nil)
       @import = import
       @mappings = Array(mappings)
       @applied_by = applied_by
+      @hours_write = hours_write || HoursSources::Write.new(actor: applied_by)
       @pay_period = import.pay_period
       @company = @pay_period.company
       @source = import.time_tracking_source
@@ -144,7 +145,9 @@ module TimeTracking
           end
 
           item = @pay_period.payroll_items.lock.find_or_initialize_by(employee_id: employee.id)
-          if item.persisted? && item.import_source.to_s.start_with?("time_tracking:")
+          source_key = current_import_source.split(":").first(3).join(":")
+          if item.persisted? && HoursSources::Write.source_for(item) == source_key
+            # Keep the existing duplicate-batch protection for one connection.
             results[:errors] << { source_user_id: source_user_id, employee_id: employee.id, error: "Employee already has imported time tracking hours in this pay period" }
             next
           end
@@ -155,6 +158,11 @@ module TimeTracking
               employee_id: employee.id,
               error: "Enter this employee's variable salary amount for the pay period before applying time tracking hours."
             }
+            next
+          end
+
+          unless @hours_write.accept?(item, source: source_key, can_keep: !finalized_batch?)
+            results[:skipped] << { employee_id: employee.id, name: employee.full_name, reason: HoursSources::Write::KEPT_SAVED_HOURS }
             next
           end
 

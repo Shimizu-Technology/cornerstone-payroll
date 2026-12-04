@@ -27,6 +27,7 @@ module Api
           import = @pay_period.time_tracking_imports.find(permitted[:import_id])
           results = TimeTracking::ApplyImportService.new(
             import: import,
+            hours_write: hours_source_write,
             mappings: permitted[:mappings] || [],
             applied_by: current_user,
             acknowledge_negative_adjustments: permitted[:acknowledge_negative_adjustments],

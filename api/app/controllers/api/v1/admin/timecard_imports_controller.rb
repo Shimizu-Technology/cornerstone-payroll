@@ -92,6 +92,11 @@ module Api
                 item.pay_rate = employee.default_payroll_rate_on(@pay_period.end_date)
               end
 
+              unless hours_source_write.accept?(item, source: "timecard_ocr")
+                results[:skipped] << { employee_id: employee.id, name: employee.full_name, reason: HoursSources::Write::KEPT_SAVED_HOURS }
+                next
+              end
+
               item.hours_worked = mapping[:regular_hours].to_f if mapping[:regular_hours].present?
               item.overtime_hours = mapping[:overtime_hours].to_f if mapping[:overtime_hours].present?
               item.import_source = "timecard_ocr"
@@ -115,7 +120,7 @@ module Api
         private
 
         def with_financial_pay_period_lock
-          @pay_period.with_financial_lock { yield }
+          @pay_period.with_financial_lock(requires_new: true) { yield }
         end
 
         def set_pay_period

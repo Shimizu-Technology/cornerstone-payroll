@@ -121,11 +121,19 @@ export function PayRunProcessingActions(props: PayRunSectionProps<'processing'>)
         {!isCommitted && !isVoided && <>
           {isCalculated && canEditPayPeriod && <PayrollCalculateAction props={props} compact describedBy="payroll-menu-recalculate-reason" />}
           {enabledIntakeAdapters.map((adapter) => (
-            <Button key={adapter.key} variant="outline" onClick={() => openIntakeAdapter(adapter.key)}>
-              {intakeMenuLabel(adapter)}
+            <Button key={adapter.key} variant="outline" onClick={() => openIntakeAdapter(adapter.key)}
+              aria-description={payPeriod.hours_sources ? (payPeriod.hours_sources.primary.key === adapter.key ? 'Primary hours source' : 'Secondary hours source') : undefined}>
+              {intakeMenuLabel(adapter)}{payPeriod.hours_sources && (
+                <span aria-hidden="true" className="ml-auto text-xs text-neutral-600">{payPeriod.hours_sources.primary.key === adapter.key ? 'Primary' : 'Secondary'}</span>
+              )}
             </Button>
           ))}
-          {canImportTimeTracking && !needsHours && <Button variant="outline" disabled={connectedPaused} onClick={openHours}>Import time tracking</Button>}
+          {canImportTimeTracking && !needsHours && <Button variant="outline" disabled={connectedPaused} onClick={openHours}
+            aria-description={payPeriod.hours_sources ? (payPeriod.hours_sources.primary.key === 'connected_app' ? 'Primary hours source' : 'Secondary hours source') : undefined}>
+            Import time tracking{payPeriod.hours_sources && (
+              <span aria-hidden="true" className="ml-auto text-xs text-neutral-600">{payPeriod.hours_sources.primary.key === 'connected_app' ? 'Primary' : 'Secondary'}</span>
+            )}
+          </Button>}
         </>}
         {canEditPayPeriod && payrollItems.length > 0 && <div>
           <Button className="w-full" variant="outline" disabled={processing || savedImportReloadRequired || hasStagedWorksheetChanges} title={hasStagedWorksheetChanges ? 'Calculate your worksheet edits first so they are saved.' : undefined} onClick={() => { setRefreshRecurring(payPeriod.includes_recurring_items); setRefreshBaseSalary(payPeriod.includes_base_salary); setRefreshSetupOpen(true); }}>Refresh current setup</Button>
@@ -173,10 +181,19 @@ export function PayRunStepAction({ step, header = false, secondary = false, ...p
       target?.scrollIntoView?.({ block: 'start' }); target?.focus({ preventScroll: true });
     }}>{fixTarget[1]}</Link>}
   </p>;
+  const primarySource = payPeriod.hours_sources?.primary.key;
+  const primaryFile = props.enabledIntakeAdapters?.find(adapter => adapter.key === primarySource);
+  const reviewPrimaryFile = isDraft && primaryFile && payrollItems.length === 0;
+  const reviewPrimaryConnection = isDraft && primarySource === 'connected_app' && canImportTimeTracking && !payrollItems.length;
+  const reviewConnection = needsHours || reviewPrimaryConnection;
   if (step === 'hours') return <div className="flex flex-wrap items-start gap-2">
-    {needsHours && <Button variant={variant} onClick={() => { setTimeTrackingAutoPreview(false); setTimeTrackingImportOpen(true); }} disabled={processing || savedImportReloadRequired || payPeriod.time_tracking?.connected_payroll?.enabled === false} title={payPeriod.time_tracking?.connected_payroll?.enabled === false ? 'Connected payroll is paused' : undefined}>Review &amp; add hours</Button>}
+    {reviewPrimaryFile && <Button variant={variant}
+      disabled={processing || savedImportReloadRequired} onClick={() => props.openIntakeAdapter(primaryFile.key)}>
+      {intakeMenuLabel(primaryFile)}
+    </Button>}
+    {reviewConnection && <Button variant={!primarySource || primarySource === 'connected_app' ? variant : 'outline'} onClick={() => { setTimeTrackingAutoPreview(false); setTimeTrackingImportOpen(true); }} disabled={processing || savedImportReloadRequired || payPeriod.time_tracking?.connected_payroll?.enabled === false} title={payPeriod.time_tracking?.connected_payroll?.enabled === false ? 'Connected payroll is paused' : undefined}>{needsHours ? 'Review & add hours' : 'Import time tracking'}</Button>}
     {payPeriod.time_tracking?.connected_payroll?.enabled === false && <p role="status" className="text-sm">Connected payroll is paused. You can enter manual hours and calculate payroll.</p>}
-    {(!header || !needsHours) && (isDraft || isCalculated) && <PayrollCalculateAction props={props} primary={header && !needsHours} describedBy={header ? undefined : 'hours-required-reason'} />}
+    {(!header || !reviewConnection || (primarySource && primarySource !== 'connected_app')) && (isDraft || isCalculated) && <PayrollCalculateAction props={props} primary={header && !reviewPrimaryConnection && !reviewPrimaryFile && (!needsHours || Boolean(primarySource && primarySource !== 'connected_app'))} describedBy={header ? undefined : 'hours-required-reason'} />}
   </div>;
   if (step === 'results') return isCalculated ? <div className={header ? 'contents' : undefined}><Button variant={variant} loading={approving} loadingLabel="Approving…" onClick={handleApprove} disabled={processing || financialActionsHeld || !!standaloneLoanConflicts.length || !!approvalReason} title={approvalReason} aria-describedby={approvalReason ? `${header ? 'header-' : ''}approval-required-reason` : undefined}>Approve</Button><BusyStatus className={header ? 'order-last w-full' : 'mt-1'} busy={approving}>Approving payroll…</BusyStatus>{approvalReason && visibleReason(approvalReason, 'approval')}</div> : isCommitted ? <Link className={`inline-flex min-h-11 items-center justify-center rounded-full px-4 text-sm font-semibold ${header ? 'bg-primary-700 text-white' : 'border border-neutral-300 text-neutral-700 hover:bg-neutral-50'}`} to={payRunPath(props.companyId, payPeriod.id, 'checks', { returnTo: props.returnTo })}>Checks &amp; payments</Link> : isDraft ? <Button disabled variant="outline" title="Calculate payroll before reviewing employee results">Review results</Button> : null;
   return <div className={header ? 'contents' : undefined}><Button variant={variant} loading={committing} loadingLabel="Committing…" onClick={() => setCommitPeriodId(payPeriod.id)} disabled={!!clientCommitReason || !!expectedReason || !isApproved || processing || financialActionsHeld || payPeriod.parallel_run || props.isVoided || staleCalculation} title={commitReason} aria-describedby={commitReason ? `${header ? 'header-' : ''}commit-required-reason` : undefined}>Commit</Button><BusyStatus className={header ? 'order-last w-full' : 'mt-1'} busy={committing}>Committing payroll…</BusyStatus>{commitReason && !isCommitted && visibleReason(commitReason, 'commit')}</div>;

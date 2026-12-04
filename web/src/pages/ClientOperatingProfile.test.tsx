@@ -14,7 +14,7 @@ vi.mock('@/services/staff-employee-lifecycle', async (importOriginal) => ({
 }));
 vi.mock('@/components/layout/Header', () => ({ Header: ({ title }: { title: string }) => <h1>{title}</h1> }));
 vi.mock('@/services/operating-profile', () => ({
-  operatingProfileApi: { get: vi.fn(), update: vi.fn() },
+  operatingProfileApi: { get: vi.fn(), update: vi.fn(), updatePrimaryHoursSource: vi.fn() },
 }));
 
 const baseEntry = { section: 'core', storage: 'column', type: 'enum', what: 'How this setting works.', example: 'Example', effect: 'Effect', requires: [] } as const;
@@ -108,6 +108,39 @@ describe('Client operating profile editor', () => {
     expect(operatingProfileApi.update).toHaveBeenCalledWith(34, expect.objectContaining({
       changes: { 'tips.default': 'already_paid_out' },
     }));
+  });
+
+  it('saves the primary independently of the existing portal and payroll rules', async () => {
+    const hoursSources = {
+      primary: { key: 'connected_app', label: 'Connected time tracking (AIRE)' },
+      secondary: [
+        { key: 'manual', label: 'Manual entry' },
+        { key: 'mosa_revel', label: 'Revel hours + change workbook' },
+      ],
+      portal_format: { key: 'mosa_revel', label: 'Revel hours + change workbook' },
+      available_primary_keys: ['manual', 'mosa_revel', 'connected_app'],
+    };
+    vi.mocked(operatingProfileApi.get).mockResolvedValue({ ...fixture, hours_sources: hoursSources });
+    vi.mocked(operatingProfileApi.updatePrimaryHoursSource).mockResolvedValue({
+      ...fixture, hours_sources: { ...hoursSources, primary: hoursSources.secondary[0] },
+    });
+    open();
+
+    const user = userEvent.setup();
+    const source = await screen.findByRole('combobox', { name: 'Primary hours source' });
+    expect(source).toHaveProperty('value', 'connected_app');
+    expect(screen.getByText('Secondary sources')).toBeTruthy();
+    expect(screen.getByText('Client portal uploads use Revel hours + change workbook.')).toBeTruthy();
+
+    await user.selectOptions(source, 'manual');
+    await user.type(screen.getByLabelText('Reason for changing the primary hours source'), 'Manual hours for new runs');
+    await user.click(screen.getByRole('button', { name: 'Save primary hours source' }));
+
+    expect(operatingProfileApi.updatePrimaryHoursSource).toHaveBeenCalledWith(34, {
+      primary_hours_source: 'manual', expected_primary_hours_source: 'connected_app', reason: 'Manual hours for new runs',
+    });
+    expect(operatingProfileApi.update).not.toHaveBeenCalled();
+    expect(await screen.findByText('Primary hours source saved for new pay runs.')).toBeTruthy();
   });
 
   it('allows staff to select Salaried only', async () => {

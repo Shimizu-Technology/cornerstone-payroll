@@ -331,7 +331,7 @@ RSpec.describe "Api::V1::Admin::PayrollImports", type: :request do
       service = instance_double(PayrollImport::ImportService)
       matched_data = import.matched_data.map(&:deep_symbolize_keys)
 
-      expect(PayrollImport::ImportService).to receive(:new).with(pay_period, actor: admin_user).and_return(service)
+      expect(PayrollImport::ImportService).to receive(:new).with(pay_period, actor: admin_user, hours_write: an_instance_of(HoursSources::Write), source: "mosa_revel").and_return(service)
       expect(service).to receive(:apply!).with(
         matched: matched_data,
         force_overwrite: false,
@@ -496,7 +496,7 @@ RSpec.describe "Api::V1::Admin::PayrollImports", type: :request do
       )
       service = instance_double(PayrollImport::ImportService)
 
-      expect(PayrollImport::ImportService).to receive(:new).with(pay_period, actor: admin_user).and_return(service)
+      expect(PayrollImport::ImportService).to receive(:new).with(pay_period, actor: admin_user, hours_write: an_instance_of(HoursSources::Write), source: "mosa_revel").and_return(service)
       expect(service).to receive(:apply!).with(
         matched: [
           {
@@ -556,7 +556,7 @@ RSpec.describe "Api::V1::Admin::PayrollImports", type: :request do
       import = create_preview!(raw_data: { tips_paid_out_from_tips: true })
       service = instance_double(PayrollImport::ImportService)
 
-      expect(PayrollImport::ImportService).to receive(:new).with(pay_period, actor: admin_user).and_return(service)
+      expect(PayrollImport::ImportService).to receive(:new).with(pay_period, actor: admin_user, hours_write: an_instance_of(HoursSources::Write), source: "mosa_revel").and_return(service)
       expect(service).to receive(:apply!).with(
         matched: import.matched_data.map(&:deep_symbolize_keys),
         force_overwrite: false,
@@ -576,7 +576,7 @@ RSpec.describe "Api::V1::Admin::PayrollImports", type: :request do
     it "rolls back every payroll item when any imported row fails" do
       import = create_preview!
       service = instance_double(PayrollImport::ImportService)
-      allow(PayrollImport::ImportService).to receive(:new).with(pay_period, actor: admin_user).and_return(service)
+      allow(PayrollImport::ImportService).to receive(:new).with(pay_period, actor: admin_user, hours_write: an_instance_of(HoursSources::Write), source: "mosa_revel").and_return(service)
       allow(service).to receive(:apply!) do
         PayrollItem.create!(
           pay_period: pay_period,

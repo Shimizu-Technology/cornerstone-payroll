@@ -102,6 +102,9 @@ module Api
           @payroll_item.mark_payroll_adjustments_overridden! if attrs.key?(:payroll_adjustments)
           @payroll_item.sync_default_payroll_adjustments!(employee)
           apply_wage_rate_hours(@payroll_item, wage_rate_hours, employee) if wage_rate_hours.present?
+          if HoursSources::Write.source_for(@payroll_item)
+            hours_source_write.accept?(@payroll_item, source: "manual")
+          end
 
           if save_payroll_item_and_clear_exclusion(@payroll_item, employee)
             audit_fit_override!(fit_reason, nil) if fit_reason
@@ -133,6 +136,13 @@ module Api
           wage_rate_hours = attrs.delete(:wage_rate_hours)
           attrs[:employment_type] = @payroll_item.employee.payroll_compensation_on(@pay_period.end_date).employment_type
           attrs.delete(:pay_rate)
+          if HoursSources::Write.manual_change?(@payroll_item, regular: attrs[:hours_worked],
+              overtime: attrs[:overtime_hours], allocations: wage_rate_hours)
+            unless hours_source_write.accept?(@payroll_item, source: "manual")
+              attrs.except!(:hours_worked, :overtime_hours)
+              wage_rate_hours = nil
+            end
+          end
           apply_wage_rate_hours(@payroll_item, wage_rate_hours, @payroll_item.employee) if wage_rate_hours.present?
           sync_pay_rate_from_employee(@payroll_item, @payroll_item.employee) unless wage_rate_hours.present?
           changed_hours = saved_hours.keys.select { |field| attrs.key?(field.to_sym) && attrs[field.to_sym].to_d != saved_hours[field].to_d }
@@ -388,7 +398,7 @@ module Api
         def calculate_with_timekeeping!(payroll_item)
           PayrollItem.transaction(requires_new: true) do
             PayrollWageRateInput.prepare_for_recalculation!(payroll_item, @pay_period)
-            PayrollTimeAllocationService.call!(payroll_item: payroll_item) unless payroll_item.timekeeping_source == "correction_reference"
+            PayrollTimeAllocationService.call!(payroll_item: payroll_item, hours_write: hours_source_write) unless payroll_item.timekeeping_source == "correction_reference"
             payroll_item.calculate!
           end
         rescue PayrollCalculationHistory::HoldError
@@ -633,6 +643,7 @@ module Api
             period_pay_evidence: item.custom_columns_data.to_h["period_pay_evidence"],
             non_taxable_pay: item.non_taxable_pay,
             hours_worked: item.hours_worked,
+            hours_source_label: HoursSources::Write.label_for(HoursSources::Write.source_for(item)),
             scheduled_hours: item.scheduled_hours,
             overtime_hours: item.overtime_hours,
             holiday_hours: item.holiday_hours,

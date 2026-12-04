@@ -555,9 +555,12 @@ RSpec.describe "Lifecycle PR 2 Admin Pay-Run Request Gates", type: :request do
         reviewed_by_name: "Admin"
       )
 
-      post "/api/v1/admin/timecards/#{timecard.id}/apply_to_payroll",
-        params: { pay_period_id: period.id, employee_id: ready.id },
-        as: :json
+      path = "/api/v1/admin/timecards/#{timecard.id}/apply_to_payroll"
+      payload = { pay_period_id: period.id, employee_id: ready.id }
+      post path, params: payload, as: :json
+      expect(response).to have_http_status(:conflict), response.body
+      choices = { ready.id.to_s => { choice: "replace", token: response.parsed_body.dig("hours_source_conflict", "token") } }
+      post path, params: payload.merge(hours_source_choices: choices), as: :json
       expect(response).to have_http_status(:ok), response.body
       expect(item.reload.pay_rate.to_d).to eq(BigDecimal("20.00"))
       expect(PayrollReadinessPolicy.stale_calculation_employees_for(period.reload, stage: :approve).map { |r| r[:employee_id] }).to eq([ ready.id ])

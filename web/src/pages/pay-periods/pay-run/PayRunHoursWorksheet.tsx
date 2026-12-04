@@ -83,6 +83,7 @@ export function PayRunHoursWorksheet({
   worksheetPayrollFields
 }: PayRunSectionProps<'hours'>) {
   const dataRouter = useContext(UNSAFE_DataRouterContext);
+  const savedHoursSources = new Map(payrollItems.map(item => [item.employee_id, item.hours_source_label]));
   const confirmEmployeeNavigation = (event: MouseEvent<HTMLAnchorElement>): void => {
     if (dataRouter) return;
     if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
@@ -126,6 +127,9 @@ export function PayRunHoursWorksheet({
                   <div>
                     <h3 className="font-semibold text-neutral-900">
                       {isCalculated ? 'Adjust Hours' : 'Enter Hours'}
+                      {payPeriod.hours_sources && <span className="mt-0.5 block text-xs font-normal text-neutral-600">
+                        Primary hours source · {payPeriod.hours_sources.primary.label}
+                      </span>}
                     </h3>
                     {!hoursTableOpen && (
                       <p className="text-xs text-neutral-600 mt-0.5">Click to expand</p>
@@ -252,6 +256,7 @@ export function PayRunHoursWorksheet({
                   <p className="text-sm font-semibold tabular-nums text-neutral-950">{isCalculated || correctionHold ? 'Saved gross' : 'Estimated gross'}: {estimateWorksheetGross(emp) == null ? 'Unavailable — review pay setup' : formatCurrency(estimateWorksheetGross(emp)!)}</p>
                   {correctionHold && <div role="note" className="rounded-xl border border-warning-200 bg-warning-50 p-3 text-sm text-warning-950"><p className="font-semibold">Retained saved gross {formatCurrency(toNumber(savedItem?.gross_pay))}</p><p className="mt-1">{correctionHold.reason}</p></div>}
                   {!hasMultiRate && activeRates.map(({ rate, index }) => capturedSourceContext(rate) && <p key={rate.source_bucket_key || index} className="text-xs text-neutral-600">{capturedSourceContext(rate)}</p>)}
+                  {savedHoursSources.get(emp.id) && <p className="text-xs text-neutral-600">Saved hours · {savedHoursSources.get(emp.id)}</p>}
                   {sourceHoursLocked && <p className="text-xs text-neutral-600">Imported work is read-only. Use Source review and the correction workflow to change work.</p>}
                   {additionalEmployeeIds.has(emp.id) && <p className="text-xs font-medium text-blue-700">New to this payroll</p>}
                   {isFlatContractor && payPeriod.run_purpose === 'off_cycle_tips' && <p className="text-xs font-medium text-primary-700">Flat fee excluded from this tips-only run</p>}
@@ -355,6 +360,7 @@ export function PayRunHoursWorksheet({
                               )}
                             </div>
                             {correctionHold && <p className="mt-2 text-xs text-warning-800">{correctionHold.reason}</p>}
+                            {savedHoursSources.get(emp.id) && <p className="text-xs text-neutral-600">Saved hours · {savedHoursSources.get(emp.id)}</p>}
                             {sourceHoursLocked && <p className="mt-2 text-xs text-neutral-600">Imported work retained. Use source review and corrections to change hours.</p>}
                             <p className="text-xs text-neutral-600 capitalize">
                               {isContractorHourly ? '1099 (Hourly)' : isContractorFlat ? '1099 (Flat Fee)' : emp.employment_type}

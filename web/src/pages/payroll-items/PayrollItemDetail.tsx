@@ -205,6 +205,7 @@ export function PayrollItemDetail({ record, embedded = false }: PayrollItemDetai
             <CardHeader><CardTitle>Input and calculation context</CardTitle><p className="mt-2 text-sm text-neutral-500">The source signals behind this exact payroll result.</p></CardHeader>
             <CardContent className="grid gap-4 sm:grid-cols-2">
               <ContextRow icon={FileInput} label="Input source" value={inputSource} />
+              {payrollItem.hours_source_label && <ContextRow icon={Clock3} label="Hours source" value={payrollItem.hours_source_label} />}
               <ContextRow icon={Clock3} label="Regular hours" value={Number(payrollItem.hours_worked || 0).toFixed(2)} />
               <ContextRow icon={Clock3} label="Overtime hours" value={Number(payrollItem.overtime_hours || 0).toFixed(2)} />
               <ContextRow icon={Banknote} label="Applied pay rate" value={payrollItem.pay_rate_explanation

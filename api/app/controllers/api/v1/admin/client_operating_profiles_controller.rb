@@ -15,6 +15,8 @@ module Api
         end
 
         def update
+          return update_primary_hours_source if params.key?(:primary_hours_source)
+
           profile = ClientOperatingProfiles::UpdateService.new(
             company: @target_company,
             actor: current_user,
@@ -66,6 +68,46 @@ module Api
 
         private
 
+        def update_primary_hours_source
+          @target_company.with_lock(requires_new: true) do
+            actor = revalidate_current_company_write_access!(company: @target_company, capability: :manage_organization)
+            editable = OperatingProfileCatalog.editable_keys_for(user: actor, company: @target_company)
+            unless StaffRolePolicy.allowed?(actor, :payroll_operations) && editable.include?("hours_source")
+              raise ClientOperatingProfiles::UpdateService::Forbidden, "You do not have permission to change the hours source."
+            end
+            if params.key?(:changes)
+              raise ClientOperatingProfiles::UpdateService::Invalid, "Save the primary hours source separately from payroll rules."
+            end
+
+            current = HoursSources::Configuration.new(@target_company)
+            key = params[:primary_hours_source]
+            reason = params[:reason].is_a?(String) && params[:reason].strip
+            unless reason.present? && reason.length <= 2000
+              raise ClientOperatingProfiles::UpdateService::Invalid, "Enter a reason for changing the primary hours source."
+            end
+            unless current.available_primary_keys.include?(key)
+              raise ClientOperatingProfiles::UpdateService::Invalid, "Choose an enabled hours source."
+            end
+            unless current.primary == params[:expected_primary_hours_source]
+              raise ClientOperatingProfiles::UpdateService::Conflict, "The primary hours source changed. Reload the operating profile."
+            end
+            unless current.primary == key
+              @target_company.update!(
+                primary_hours_source: key,
+                legacy_run_hours_source: @target_company.legacy_run_hours_source || current.legacy_primary
+              )
+              AuditLog.record!(
+                user: actor, company_id: @target_company.id, organization_id: @target_company.organization_id,
+                action: "company.primary_hours_source", record_type: "Company", record_id: @target_company.id,
+                subject_name: @target_company.name, event_category: "configuration",
+                metadata: { before: params[:expected_primary_hours_source], after: key, reason: reason }
+              )
+            end
+          end
+
+          render json: profile_payload(PayrollBusinessClock.today)
+        end
+
         def rls_company_id
           raw_id = params[:company_id].to_s
           return unless raw_id.match?(/\A[1-9]\d{0,18}\z/) && raw_id.to_i <= 2**63 - 1
@@ -87,6 +129,7 @@ module Api
             available_effective_dates: available_dates.map(&:iso8601),
             workbook_overtime_defaults: workbook_overtime_defaults(available_dates),
             workbook_setup: workbook_setup,
+            hours_sources: HoursSources::Configuration.new(@target_company, on: as_of).payload,
             catalog: OperatingProfileCatalog.serialize,
             client_name: @target_company.name,
             offering_presets: OperatingProfileCatalog::OFFERING_PRESETS,

@@ -502,9 +502,12 @@ module Api
                 hours_data = params[:hours][employee_id.to_s]
                 wage_rate_hours = hours_data[:wage_rates] || hours_data["wage_rates"]
 
-                if wage_rate_hours.present?
+                manual_change = HoursSources::Write.manual_change?(payroll_item, regular: hours_data[:regular],
+                  overtime: hours_data[:overtime], allocations: wage_rate_hours)
+                use_manual_hours = !manual_change || hours_source_write.accept?(payroll_item, source: "manual")
+                if use_manual_hours && wage_rate_hours.present?
                   apply_wage_rate_hours(payroll_item, wage_rate_hours, employee)
-                else
+                elsif use_manual_hours
                   payroll_item.clear_wage_rate_hours!
                   sync_pay_rate_from_employee(payroll_item, employee) unless @preserve_entered_pay_rates || preserve_correction_rate
                   payroll_item.hours_worked = hours_data[:regular] if hours_data[:regular]
@@ -605,7 +608,7 @@ module Api
               PayrollItem.transaction(requires_new: true) do
                 unless @preserve_entered_pay_rates || payroll_item.timekeeping_source == "correction_reference"
                   PayrollWageRateInput.prepare_for_recalculation!(payroll_item, @pay_period)
-                  PayrollTimeAllocationService.call!(payroll_item: payroll_item)
+                  PayrollTimeAllocationService.call!(payroll_item: payroll_item, hours_write: hours_source_write)
                 end
                 payroll_item.calculate!(
                   annual_fica_context: annual_fica_contexts.fetch(employee.id),
@@ -626,6 +629,8 @@ module Api
                   track_payroll_input_change(payroll_item, employee, input_snapshots[employee.id])
                 end
               end
+            rescue HoursSources::Write::Conflict
+              raise
             rescue *PayrollCalculationHistory::ERRORS => e
               results[:errors] << { employee_id: employee.id, name: employee.full_name, error: PayrollCalculationHistory.message(e) }
             rescue StandardError => e
@@ -1218,7 +1223,7 @@ module Api
         end
 
         def with_financial_pay_period_lock
-          @pay_period.with_financial_lock { yield }
+          @pay_period.with_financial_lock(requires_new: true) { yield }
         end
 
         def lifecycle_service
@@ -1476,6 +1481,11 @@ module Api
           PayrollWageWarnings.new(pay_period).warnings(audit_logs: pay_period_audit_logs(pay_period))
         end
 
+        def hours_sources_json(pay_period)
+          source = pay_period.resolved_primary_hours_source
+          HoursSources::Configuration.new(pay_period.company).payload(primary: source) if source.present?
+        end
+
         def pay_period_json(pay_period, include_items: false, list: false)
           agg = pay_period_aggregates(pay_period)
           lifecycle = pay_period_lifecycle_summary(pay_period)
@@ -1521,6 +1531,7 @@ module Api
             annual_fica_review_path: (annual_fica_review_path(pay_period) if fica_review),
             prior_provider_history_available: PriorProviderHistory::Discovery.available?(pay_period.company, period: pay_period),
             period_description: pay_period.period_description,
+            hours_sources: (hours_sources_json(pay_period) unless list),
             payroll_intake_source_types: pay_period.company.payroll_intake_source_types,
             payroll_intake_adapters: pay_period.company.payroll_intake_descriptors.map do |descriptor|
               effective = PayrollIntake::EffectiveSettings.for(
@@ -1791,6 +1802,7 @@ module Api
             requested_loan_deduction: item.requested_loan_deduction,
             named_loan_payments: item.named_loan_payments.transform_values { |amount| amount.to_d.to_f },
             tip_pool: item.tip_pool,
+            hours_source_label: HoursSources::Write.label_for(HoursSources::Write.source_for(item)),
             import_source: item.import_source,
             time_tracking_provenance: time_tracking_provenance_json(item),
             voided: item.voided,

@@ -5,17 +5,18 @@ class PayrollTimeAllocationService
 
   WEEKLY_OVERTIME_THRESHOLD = 40.to_d
 
-  def self.call!(payroll_item:, ledger_key: "authoritative", generated_source: "schedule")
-    new(payroll_item:, ledger_key:, generated_source:).call!
+  def self.call!(payroll_item:, ledger_key: "authoritative", generated_source: "schedule", hours_write: nil)
+    new(payroll_item:, ledger_key:, generated_source:, hours_write:).call!
   end
 
-  def initialize(payroll_item:, ledger_key:, generated_source:)
+  def initialize(payroll_item:, ledger_key:, generated_source:, hours_write: nil)
     @payroll_item = payroll_item
     @employee = payroll_item.employee
     @pay_period = payroll_item.pay_period
     @basis = @employee.payroll_compensation_on(@pay_period.end_date)
     @ledger_key = ledger_key
     @generated_source = generated_source
+    @hours_write = hours_write
   end
 
   def call!
@@ -35,6 +36,10 @@ class PayrollTimeAllocationService
       ensure_scheduled_records!(profile) if profile.timekeeping_mode == "schedule_with_exceptions"
       records = current_records_for_period
       return preserve_existing_hours!(profile) if records.empty?
+
+      if @hours_write && !@hours_write.accept?(@payroll_item, source: "manual")
+        return @payroll_item
+      end
 
       allocations = build_allocations(records, profile)
       unresolved_overtime = allocations.sum { |row| row[:overtime_hours] }

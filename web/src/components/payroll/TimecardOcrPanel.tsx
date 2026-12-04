@@ -329,6 +329,7 @@ function TimecardListItem({ tc, onSelect, onReprocess, onDelete, isDeleting, emp
         empId ? Number(empId) : undefined,
         wageRateId ? Number(wageRateId) : undefined
       );
+      if (response.kept_saved_hours) { setError("Kept the saved hours."); return; }
       if (response.timecard) onTimecardUpdated(response.timecard);
       onPayrollUpdated?.(response.payroll_item);
     } catch (e) {
@@ -1030,6 +1031,7 @@ function TimecardDetail({ timecard: initialTc, onBack, payPeriodId, employees, o
         empId ? Number(empId) : undefined,
         wageRateId ? Number(wageRateId) : undefined
       );
+      if (response.kept_saved_hours) { setError("Kept the saved hours."); return; }
       if (response.timecard) setTc(response.timecard);
       onApplied(response.timecard, response.payroll_item);
     } catch (e) {

@@ -1486,20 +1486,30 @@ RSpec.describe "Portal-origin MoSa import review", type: :request do
       end
     end
 
-    it "accepts a worksheet edit as the new baseline for a corrected revision" do
+    def choose_hours(method, path, payload, employee:, choice:)
+      public_send(method, path, params: payload, as: :json)
+      expect(response).to have_http_status(:conflict), response.body
+      conflict = response.parsed_body.fetch("hours_source_conflict")
+      expect(conflict.fetch("employee_id")).to eq(employee.id)
+      choices = { employee.id.to_s => { token: conflict.fetch("token"), choice: choice } }
+      public_send(method, path, params: payload.merge(hours_source_choices: choices), as: :json)
+      expect(response).to have_http_status(:ok), response.body
+    end
+
+    it "keeps a chosen worksheet replacement when a later portal revision provides extra hours only" do
       source = standing_source
       data = preview(source)
       apply_standing(data)
       item = run.payroll_items.find_by!(employee: manual_worker)
       stub_portal_user(Api::V1::Admin::PayrollItemsController, staff, company)
-      patch "#{url}/payroll_items/#{item.id}", params: { payroll_item: { hours_worked: 2 } }, as: :json
-      expect(response).to have_http_status(:ok), response.body
+      choose_hours(:patch, "#{url}/payroll_items/#{item.id}", { payroll_item: { hours_worked: 2 } },
+        employee: manual_worker, choice: "replace")
       expect(item.reload.custom_columns_data["client_change_evidence"]).to be_nil
       latest = corrected_standing(data, source.change_rows)
       expect(latest.dig("client_change_prefill", "rows").last["saved_regular_hours"]).to eq("2.0")
-      apply_standing(latest)
-      expect(item.reload.hours_worked).to eq(70)
-      expect(item.wage_rate_hours.sum { |entry| entry["regular_hours"].to_d }).to eq(70)
+      payload = reviewed_standing_params(latest).merge(portal_source_id: latest.dig("portal_source", "selection_id"))
+      choose_hours(:post, "#{url}/apply_import", payload, employee: manual_worker, choice: "keep")
+      expect(item.reload).to have_attributes(hours_worked: 2, overtime_hours: 0, hours_source_key: "manual")
     end
 
     it "retains the client-hours baseline when a worksheet save sends unchanged hours" do
@@ -1514,20 +1524,17 @@ RSpec.describe "Portal-origin MoSa import review", type: :request do
       expect(item.reload.custom_columns_data["client_change_evidence"]).to eq(evidence)
     end
 
-    it "keeps the client hours apart from a later overtime-only worksheet edit" do
+    it "keeps the saved client hours when staff decline an overtime-only worksheet edit" do
       source = standing_source
       data = preview(source)
       apply_standing(data)
       item = run.payroll_items.find_by!(employee: manual_worker)
       stub_portal_user(Api::V1::Admin::PayrollItemsController, staff, company)
-      patch "#{url}/payroll_items/#{item.id}", params: { payroll_item: { overtime_hours: 3 } }, as: :json
-      expect(response).to have_http_status(:ok), response.body
+      choose_hours(:patch, "#{url}/payroll_items/#{item.id}", { payroll_item: { overtime_hours: 3 } },
+        employee: manual_worker, choice: "keep")
       expect(item.reload.custom_columns_data["client_change_evidence"]).to be_present
       apply_standing(corrected_standing(data, source.change_rows))
-      expect(item.reload.hours_worked).to eq(68)
-      expect(item.overtime_hours).to eq(3)
-      expect(item.wage_rate_hours.sum { |entry| entry["regular_hours"].to_d }).to eq(68)
-      expect(item.wage_rate_hours.sum { |entry| entry["overtime_hours"].to_d }).to eq(3)
+      expect(item.reload).to have_attributes(hours_worked: 68, overtime_hours: 0, hours_source_key: "mosa_revel")
     end
 
     it "applies a file-absent worker with several saved jobs on the job the client named" do
@@ -1539,20 +1546,20 @@ RSpec.describe "Portal-origin MoSa import review", type: :request do
       expect(item.wage_rate_hours.map { |entry| [ entry["employee_wage_rate_id"], entry["regular_hours"].to_d ] }).to eq([ [ manual_job.id, 68 ] ])
     end
 
-    it "keeps the client hours apart from an overtime edit sent only through job allocations" do
+    it "preserves the saved client hours when staff decline an overtime edit sent through job allocations" do
       source = standing_source
       data = preview(source)
       apply_standing(data)
       item = run.payroll_items.find_by!(employee: manual_worker)
       stub_portal_user(Api::V1::Admin::PayrollItemsController, staff, company)
       allocations = item.wage_rate_hours.map { |entry| entry.merge("overtime_hours" => 3.0) }
-      patch "#{url}/payroll_items/#{item.id}", params: { payroll_item: { wage_rate_hours: allocations } }, as: :json
-      expect(response).to have_http_status(:ok), response.body
+      choose_hours(:patch, "#{url}/payroll_items/#{item.id}", { payroll_item: { wage_rate_hours: allocations } },
+        employee: manual_worker, choice: "keep")
       expect(item.reload.custom_columns_data["client_change_evidence"]).to be_present
       apply_standing(corrected_standing(data, source.change_rows))
       expect(item.reload.hours_worked).to eq(68)
       expect(item.wage_rate_hours.sum { |entry| entry["regular_hours"].to_d }).to eq(68)
-      expect(item.wage_rate_hours.sum { |entry| entry["overtime_hours"].to_d }).to eq(3)
+      expect(item.wage_rate_hours.sum { |entry| entry["overtime_hours"].to_d }).to eq(0)
     end
 
     it "keeps each legacy row's own overtime and clears overtime from a dropped bucket" do
@@ -1592,7 +1599,7 @@ RSpec.describe "Portal-origin MoSa import review", type: :request do
     [ { hours_worked: 10 }, { hours_worked: 0, overtime_hours: 3 } ].each do |own|
       it "asks for a job instead of moving a file-absent worker's own hours (#{own}) to the client's job" do
         create(:employee_wage_rate, employee: manual_worker, label: "Kitchen", rate: 18)
-        create(:payroll_item, pay_period: run, company: company, employee: manual_worker, pay_rate: 35, **own)
+        create(:payroll_item, pay_period: run, company: company, employee: manual_worker, pay_rate: 35, import_source: "mosa_revel", **own)
         data = preview(standing_source)
         post "#{url}/apply_import", params: reviewed_standing_params(data).merge(portal_source_id: data.dig("portal_source", "selection_id"),
           force_overwrite: true, overwrite_employee_ids: [ manual_worker.id ], confirm_overwrite: true), as: :json
@@ -1611,26 +1618,26 @@ RSpec.describe "Portal-origin MoSa import review", type: :request do
       item.update_columns(custom_columns_data: item.custom_columns_data.merge("wage_rate_hours" => [ legacy, legacy.merge("label" => "Legacy B", "rate" => 20.0, "regular_hours" => 38.0) ]))
       stub_portal_user(Api::V1::Admin::PayrollItemsController, staff, company)
       moved = [ legacy.merge("regular_hours" => 25.0), legacy.merge("label" => "Legacy B", "rate" => 20.0, "regular_hours" => 43.0) ]
-      patch "#{url}/payroll_items/#{item.id}", params: { payroll_item: { wage_rate_hours: moved } }, as: :json
-      expect(response).to have_http_status(:ok), response.body
+      choose_hours(:patch, "#{url}/payroll_items/#{item.id}", { payroll_item: { wage_rate_hours: moved } },
+        employee: manual_worker, choice: "replace")
       expect(item.reload.hours_worked).to eq(68)
       expect(item.custom_columns_data["client_change_evidence"]).to be_nil
     end
 
-    it "keeps the client hours apart from overtime added in a new job bucket with no regular hours" do
+    it "preserves the saved client hours when staff decline a new overtime-only job bucket" do
       source = standing_source
       data = preview(source)
       apply_standing(data)
       item = run.payroll_items.find_by!(employee: manual_worker)
       stub_portal_user(Api::V1::Admin::PayrollItemsController, staff, company)
       allocations = item.wage_rate_hours + [ item.wage_rate_hours.first.merge("source_bucket_key" => "staff-ot", "regular_hours" => 0.0, "overtime_hours" => 3.0) ]
-      patch "#{url}/payroll_items/#{item.id}", params: { payroll_item: { wage_rate_hours: allocations } }, as: :json
-      expect(response).to have_http_status(:ok), response.body
+      choose_hours(:patch, "#{url}/payroll_items/#{item.id}", { payroll_item: { wage_rate_hours: allocations } },
+        employee: manual_worker, choice: "keep")
       expect(item.reload.custom_columns_data["client_change_evidence"]).to be_present
       apply_standing(corrected_standing(data, source.change_rows))
       expect(item.reload.hours_worked).to eq(68)
       expect(item.wage_rate_hours.sum { |entry| entry["regular_hours"].to_d }).to eq(68)
-      expect(item.wage_rate_hours.sum { |entry| entry["overtime_hours"].to_d }).to eq(3)
+      expect(item.wage_rate_hours.sum { |entry| entry["overtime_hours"].to_d }).to eq(0)
     end
 
     [ :owner_only, :with_worker ].each do |files|
@@ -1683,6 +1690,7 @@ RSpec.describe "Portal-origin MoSa import review", type: :request do
             { employee_wage_rate_id: kitchen.id, label: "Kitchen", rate: 18, regular_hours: 0, overtime_hours: 0, holiday_hours: 0, pto_hours: 0, is_primary: true, active: true }
           ]
         end
+        stub_portal_user(Api::V1::Admin::PayPeriodsController, staff, company)
         post "#{url}/run_payroll", params: { hours: { manual_worker.id.to_s => hours } }, as: :json
         expect(response).to have_http_status(:ok), response.body
         expect(item.reload.hours_worked).to eq(68)
@@ -1696,7 +1704,7 @@ RSpec.describe "Portal-origin MoSa import review", type: :request do
       end
     end
 
-    it "still refuses to restore when the worksheet moved the client hours to another job" do
+    it "leaves a manual replacement on its chosen job when a portal revision withdraws the previous hours" do
       kitchen = create(:employee_wage_rate, employee: manual_worker, label: "Kitchen", rate: 35)
       source = standing_source
       apply_standing(preview(source))
@@ -1704,16 +1712,18 @@ RSpec.describe "Portal-origin MoSa import review", type: :request do
         { employee_wage_rate_id: manual_job.id, label: "Maintenance", rate: 35, regular_hours: 0, overtime_hours: 0, holiday_hours: 0, pto_hours: 0, is_primary: false, active: true },
         { employee_wage_rate_id: kitchen.id, label: "Kitchen", rate: 35, regular_hours: 68, overtime_hours: 0, holiday_hours: 0, pto_hours: 0, is_primary: false, active: true }
       ]
-      post "#{url}/run_payroll", params: { hours: { manual_worker.id.to_s => { regular: 68, overtime: 0, wage_rates: wage_rates } } }, as: :json
-      expect(response).to have_http_status(:ok), response.body
+      stub_portal_user(Api::V1::Admin::PayPeriodsController, staff, company)
+      payload = { hours: { manual_worker.id.to_s => { regular: 68, overtime: 0, wage_rates: wage_rates } } }
+      choose_hours(:post, "#{url}/run_payroll", payload, employee: manual_worker, choice: "replace")
       second = identical_revision(source, rev: 2, changes: source.change_rows.map { |row| row.merge("skipped" => true) })
       data = preview(second)
       change = data.dig("client_change_prefill", "rows").find { |row| row["employee_id"] == owner.id }
       post "#{url}/apply_import", params: { import_id: data["import_id"], confirm_client_changes: true, portal_source_id: data.dig("portal_source", "selection_id"),
         reviewed_changes: [ { change_index: change["change_index"], decision: "no_pay", reason: "Owner took no pay" } ] }, as: :json
-      expect(response).to have_http_status(:unprocessable_entity)
-      expect(response.body).to include("Saved hours changed")
-      expect(run.payroll_items.find_by!(employee: manual_worker).wage_rate_hours.find { |entry| entry["employee_wage_rate_id"] == kitchen.id }["regular_hours"]).to eq(68)
+      expect(response).to have_http_status(:ok), response.body
+      saved = run.payroll_items.find_by!(employee: manual_worker)
+      expect(saved.hours_source_key).to eq("manual")
+      expect(saved.wage_rate_hours.find { |entry| entry["employee_wage_rate_id"] == kitchen.id }["regular_hours"]).to eq(68)
     end
 
     it "explains instead of deleting when the owner's paycheck already has a check record" do

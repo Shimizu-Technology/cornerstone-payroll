@@ -1,0 +1,137 @@
+# frozen_string_literal: true
+
+module HoursSources
+  # All interactive hours writers call this inside their existing financial
+  # transaction, with the company and pay run locked, before writing hours.
+  class Write
+    KEPT_SAVED_HOURS = "Kept the saved hours. The incoming row was skipped."
+    WORKED_FIELDS = %w[hours_worked overtime_hours].freeze
+    class Conflict < StandardError
+      attr_reader :details
+
+      def initialize(details)
+        @details = details
+        super("Choose which hours to use for #{details.fetch(:employee_name)}.")
+      end
+    end
+
+    def self.source_for(item)
+      return item.hours_source_key if item.hours_source_key.present?
+      return unless WORKED_FIELDS.any? { |field| !item.public_send(field).to_d.zero? } ||
+        item.wage_rate_hours.any? { |entry| !entry["regular_hours"].to_d.zero? || !entry["overtime_hours"].to_d.zero? }
+
+      source = item.import_source
+      return source.split(":").first(3).join(":") if source.to_s.start_with?("time_tracking:")
+      return source if source == "timecard_ocr" || PayrollIntake::Registry.registered?(source)
+
+      "manual"
+    end
+
+    def self.manual_change?(item, regular: nil, overtime: nil, allocations: nil)
+      regular_changed = regular.present? && regular.to_d != item.hours_worked.to_d
+      overtime_changed = overtime.present? && overtime.to_d != item.overtime_hours.to_d
+      regular_changed || overtime_changed ||
+        (allocations.present? && worked_allocations(allocations) != worked_allocations(item.wage_rate_hours))
+    end
+
+    def self.worked_allocations(allocations)
+      Array(allocations).filter_map do |entry|
+        entry = entry.to_unsafe_h if entry.respond_to?(:to_unsafe_h)
+        raise ArgumentError, "Wage-rate hours must contain objects" unless entry.is_a?(Hash)
+
+        entry = entry.stringify_keys
+        regular, overtime = entry.values_at("regular_hours", "overtime_hours").map(&:to_d)
+        next if regular.zero? && overtime.zero?
+
+        [ entry["employee_wage_rate_id"].to_s, entry["source_bucket_key"].to_s, regular, overtime ]
+      end.sort
+    end
+    private_class_method :worked_allocations
+
+    def self.display_source(key)
+      return if key.blank?
+
+      key.start_with?("time_tracking:") ? Configuration.connection_key(key.split(":")[1]) : key
+    end
+
+    def self.label_for(key)
+      Configuration.label(display_source(key))
+    end
+
+    def initialize(actor:, choices: {}, operation: nil)
+      @actor = actor
+      @choices = choices
+      @operation = operation
+    end
+
+    # Draft hours must have a single owner. A rejected choice raises outside
+    # the transaction so an earlier employee write can never survive a retry.
+    def accept?(item, source:, can_keep: true, can_replace: true)
+      saved = item.persisted? ? self.class.source_for(item) : nil
+      if saved.nil? || saved == source
+        item.hours_source_key = source
+        return true
+      end
+
+      replacement_hold = if !can_replace
+        "The incoming row contains extra hours only. Provide a complete set of hours to replace the saved hours."
+      elsif item.time_tracking_entry_allocations.exists? || item.time_tracking_manual_allocations.exists? ||
+          item.pay_period.correction_run? || item.timekeeping_source == "correction_reference"
+        "The saved hours have retained source evidence. Use payroll corrections to change those hours."
+      end
+      can_replace = replacement_hold.nil?
+
+      token_data = [ item.company_id, item.pay_period_id, item.id, item.employee_id, item.updated_at.iso8601(6),
+        saved, source, @actor&.id, @operation ]
+      decision = @choices[item.employee_id.to_s]
+      choice = decision&.fetch("choice", nil)
+      allowed = (choice == "keep" && can_keep) || (choice == "replace" && can_replace)
+      unless allowed && @actor && verifier.verified(decision["token"]) == token_data
+        raise Conflict.new(
+          employee_id: item.employee_id,
+          employee_name: item.employee.full_name,
+          saved_source: choice_label(item, saved, source),
+          incoming_source: choice_label(item, source, saved),
+          saved_regular_hours: item.hours_worked,
+          saved_overtime_hours: item.overtime_hours,
+          can_keep: can_keep,
+          keep_skips_row: source != "manual",
+          can_replace: can_replace,
+          replacement_hold: replacement_hold,
+          token: verifier.generate(token_data, expires_in: 30.minutes)
+        )
+      end
+
+      AuditLog.record!(
+        user: @actor, company_id: item.company_id, organization_id: item.pay_period.company.organization_id,
+        action: "payroll_hours.choose_source", event_category: "payroll",
+        record_type: "PayrollItem", record_id: item.id, subject_name: item.employee.full_name,
+        metadata: { pay_period_id: item.pay_period_id, employee_id: item.employee_id,
+          saved_source: saved, incoming_source: source, choice: choice,
+          saved_regular_hours: item.hours_worked.to_d.to_s("F"), saved_overtime_hours: item.overtime_hours.to_d.to_s("F") }
+      )
+      return false if choice == "keep"
+
+      WORKED_FIELDS.each { |field| item.public_send("#{field}=", 0) }
+      item.clear_wage_rate_hours!
+      item.custom_columns_data = item.custom_columns_data.to_h.except("client_change_evidence", "imported_hours", "mosa_imported_hours")
+      item.hours_source_key = source
+      true
+    end
+
+    private
+
+    def choice_label(item, key, other_key)
+      label = self.class.label_for(key)
+      return label unless key.start_with?("time_tracking:") && label == self.class.label_for(other_key)
+
+      id = key.split(":")[2]
+      name = item.pay_period.company.time_tracking_sources.where(id: id).pick(:name)
+      name.present? ? "#{label} · #{name}" : label
+    end
+
+    def verifier
+      Rails.application.message_verifier("payroll_hours_source_choice")
+    end
+  end
+end

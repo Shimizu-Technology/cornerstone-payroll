@@ -235,7 +235,7 @@ class PayPeriod < ApplicationRecord
            }
 
   PORTAL_LINK_FIELDS = %w[cycle run_purpose correction_status start_date end_date parallel_run test_workspace_role].freeze
-  before_create :lock_company_for_linking, if: :portal_submission_run?
+  before_create :pin_primary_hours_source
   after_create :link_payroll_submission_period, if: :portal_submission_run?
   before_update :lock_company_for_linking, if: :portal_link_will_change?
   after_update :refresh_payroll_submission_link, if: :portal_link_changed?
@@ -571,6 +571,12 @@ class PayPeriod < ApplicationRecord
     includes_recurring_items?
   end
 
+  def resolved_primary_hours_source
+    return primary_hours_source if primary_hours_source.present? || committed?
+
+    company.legacy_run_hours_source || HoursSources::Configuration.new(company).legacy_primary
+  end
+
   def resolved_company_workweek
     company_workweek || CompanyWorkweek.for_date(company_id, start_date)
   end
@@ -683,6 +689,16 @@ class PayPeriod < ApplicationRecord
   end
 
   private
+
+  def pin_primary_hours_source
+    if committed?
+      lock_company_for_linking if portal_submission_run?
+      return
+    end
+
+    locked_company = lock_company_for_linking
+    self.primary_hours_source = HoursSources::Configuration.new(locked_company).primary
+  end
 
   def lock_company_for_linking
     Company.lock.find(company_id)

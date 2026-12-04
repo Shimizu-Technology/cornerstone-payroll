@@ -1,3 +1,4 @@
+import { HoursSourceConflictDialog } from '@/components/payroll/HoursSourceConflictDialog';
 // Staff surface entry. Vite resolves the employee surface to EmployeeApp.tsx.
 import { Component, lazy, Suspense, useEffect, useRef, type ErrorInfo, type ReactElement, type ReactNode } from 'react';
 import { createBrowserRouter, RouterProvider, Routes, Route, Navigate, useLocation } from 'react-router';
@@ -536,7 +537,7 @@ function AppFeedback({ children }: { children: ReactNode }) {
   if (!isPublicPath(pathname) && (authLoading || companyLoading)) return <PageLoader />;
   const financePage = pathname.startsWith('/tools/invoices') || pathname.startsWith('/tools/expenses') || pathname.startsWith('/tools/finance');
   const scope = `${user?.id ?? 'signed-out'}:${activeOrganizationId ?? 'none'}:${financePage ? 'finance' : activeCompanyId ?? 'none'}`;
-  return <FeedbackProvider key={scope} scopeKey={scope}>{children}</FeedbackProvider>;
+  return <FeedbackProvider key={scope} scopeKey={scope}>{children}<HoursSourceConflictDialog /></FeedbackProvider>;
 }
 
 const developmentToken = async () => null;
