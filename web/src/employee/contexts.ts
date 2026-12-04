@@ -33,7 +33,7 @@ export interface EmployeeAuthValue {
    */
   openAccountSettings: () => void;
   /** The account settings themselves, embedded on the Sign-in & security page (/security). */
-  AccountSecurityPanel: ComponentType;
+  AccountSecurityPanel: ComponentType<{ recovery: string }>;
   /** Development preview only: signs in without Clerk. */
   previewSignIn?: () => void;
 }

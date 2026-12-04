@@ -1,6 +1,5 @@
 import type { ReactElement } from 'react';
 import { AccountSecurityProfile } from '@/components/account/AccountSecurityProfile';
-import { TwoStepSignInGuide } from '@/components/account/TwoStepSignInGuide';
 import { Header } from '@/components/layout/Header';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { useAuth } from '@/contexts/AuthContext';
@@ -13,17 +12,14 @@ export function AccountSecurity(): ReactElement {
     <div>
       <Header
         title="Account & security"
-        description="Manage your sign-in methods, text-message codes, passkeys, and backup codes."
+        description="Check your two-step sign-in or update your account details."
         contextLabel="Account"
         contextValue={user?.email || user?.name || 'Your account'}
         mobileSticky={false}
       />
       <div className="mx-auto max-w-4xl space-y-6 p-4 sm:p-6 lg:p-8">
         {clerkConfigured ? (
-          <>
-            <TwoStepSignInGuide recovery="Lost your phone? Use a backup code, or ask your Cornerstone administrator." />
-            <AccountSecurityProfile />
-          </>
+          <AccountSecurityProfile recovery="Lost your phone? Use a backup code or ask your Cornerstone administrator." />
         ) : (
           <Card>
             <CardHeader>
