@@ -9,7 +9,7 @@ import { AuthProvider, useAuth } from '@/contexts/AuthContext';
 import { CompanyProvider, useCompany } from '@/contexts/CompanyContext';
 import { FinanceBookGate } from '@/contexts/FinanceBookContext';
 import { PostHogPageView, PostHogProvider, usePostHog, isPostHogEnabled } from '@/providers/PostHogProvider';
-import { isAssistedW4Path, registerAnalyticsContext, resetAnalytics } from '@/lib/analytics';
+import { isAssistedW4Path, registerAnalyticsContext, resetAnalytics, stopAnalyticsForAssistedW4 } from '@/lib/analytics';
 import { FeedbackProvider } from '@/components/ui/action-feedback';
 import { Layout } from '@/components/layout/Layout';
 import { CompanyScopedRoute } from '@/components/routing/CompanyScopedRoute';
@@ -589,6 +589,15 @@ function AppContents() {
 }
 
 const router = createBrowserRouter([{ path: '*', element: <AppContents /> }]);
+
+function isolateAssistedW4Location(pathname: string): void {
+  if (isAssistedW4Path(pathname)) stopAnalyticsForAssistedW4();
+}
+
+isolateAssistedW4Location(router.state.location.pathname);
+// Subscribe before RouterProvider so teardown runs before the lazy route renders.
+// A blocked or pending transition leaves the committed location unchanged.
+router.subscribe(({ location }) => isolateAssistedW4Location(location.pathname));
 
 function App() {
   return <RouterProvider router={router} />;
