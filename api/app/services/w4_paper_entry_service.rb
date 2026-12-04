@@ -37,8 +37,11 @@ class W4PaperEntryService
   end
 
   def self.editions_payload(as_of: PayrollBusinessClock.today)
-    offered = W4FormEdition.offered_on(as_of)
-    editions = offered.any? ? offered : W4FormEdition::EDITIONS.values.sort_by(&:year)
+    # Staff also need prior editions for historical paper forms and corrections.
+    editions = W4FormEdition.years.filter_map do |year|
+      edition = W4FormEdition.fetch(year)
+      edition if edition.available_on <= as_of.to_date
+    end
     editions.map do |edition|
       {
         year: edition.year,

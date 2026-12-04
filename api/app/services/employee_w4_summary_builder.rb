@@ -1059,11 +1059,11 @@ class EmployeeW4SummaryBuilder
     "Possible exempt, confirm against the signed paper Form W-4. #{reason} If the employee claimed exempt for #{signal[:year]}, collect a new signed paper Form W-4 by #{formatted_due} (#{signal[:renewal_year]} exempt renewals stay on paper)."
   end
 
-  def standard_2026_step3_amount?(amount)
+  def standard_step3_amount?(amount, child_amount:)
     return false if amount.negative? || (amount % 100).nonzero?
 
-    max_children = amount / 2200
-    (0..max_children).any? { |children| ((amount - (children * 2200)) % 500).zero? }
+    max_children = amount / child_amount
+    (0..max_children).any? { |children| ((amount - (children * child_amount)) % 500).zero? }
   end
 
   def build_election_hints(record, exempt_claim:)
@@ -1143,6 +1143,7 @@ class EmployeeW4SummaryBuilder
     end
 
     step3 = record.w4_dependent_credit.to_d
+    edition = W4FormEdition.for(record.w4_form_version)
     if step3.positive?
       if (step3 % 1).nonzero?
         hints << {
@@ -1156,11 +1157,12 @@ class EmployeeW4SummaryBuilder
           severity: "info",
           message: "Step 3 dependent credit ($#{step3.to_i}) is not a multiple of $500 (2020–2025 Form W-4 uses $2,000 per qualifying child and $500 per other dependent). Confirm whether other tax credits are included on the paper W-4."
         }
-      elsif record.w4_form_version >= 2026 && !standard_2026_step3_amount?(step3.to_i)
+      elsif edition && !standard_step3_amount?(step3.to_i, child_amount: edition.step3_child_amount.to_i)
+        child_amount = ActiveSupport::NumberHelper.number_to_delimited(edition.step3_child_amount.to_i)
         hints << {
           code: "step3_non_standard_increment",
           severity: "info",
-          message: "Step 3 dependent credit ($#{step3.to_i}) does not match standard 2026+ Form W-4 increments ($2,200 per qualifying child and $500 per other dependent). Confirm whether other tax credits are included on the paper W-4."
+          message: "Step 3 dependent credit ($#{step3.to_i}) does not match standard #{edition.year} Form W-4 increments ($#{child_amount} per qualifying child and $500 per other dependent). Confirm whether other tax credits are included on the paper W-4."
         }
       end
     end

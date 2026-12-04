@@ -446,13 +446,7 @@ RSpec.describe "Staff paper W-4 entry and exempt renewal list", type: :request d
     end
 
     it "keeps an exempt election in force across February 16 when staff record a timely paper renewal" do
-      edition = W4FormEdition.for(2027)
-      if edition.nil?
-        edition = W4FormEdition.fetch(2026).with(
-          year: 2027, available_on: Date.new(2027, 1, 1), exempt_renewal_deadline: Date.new(2028, 2, 15)
-        )
-        stub_const("W4FormEdition::EDITIONS", W4FormEdition::EDITIONS.merge(2027 => edition))
-      end
+      register_2027_w4_edition!
       deadline = Date.new(2027, 2, 16)
       prior = employee.employee_w4_elections.create!(
         company: company, source: "paper", receipt_method: "paper", received_on: Date.new(2026, 2, 1),

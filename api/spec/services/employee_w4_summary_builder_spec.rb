@@ -577,7 +577,8 @@ RSpec.describe EmployeeW4SummaryBuilder do
     expect(prior.dig(:exempt_claim, :renewal_status)).to eq("superseded")
   end
 
-  it "applies Step 3 $500 check only to 2020-2025 editions and accepts $2,200 per child on 2026+ editions" do
+  it "applies Step 3 $500 checks for 2020–2025 and uses the registered 2026 and 2027 child amounts" do
+    register_2027_w4_edition!
     employee.employee_w4_elections.create!(
       company: company,
       effective_on: Date.new(2025, 1, 15),
@@ -624,6 +625,19 @@ RSpec.describe EmployeeW4SummaryBuilder do
     hint_2026 = summary_2026_custom[:completeness_hints].find { |hint| hint[:code] == "step3_non_standard_increment" }
     expect(hint_2026).to be_present
     expect(hint_2026[:message]).to include("$2,200 per qualifying child")
+
+    [ [ Date.new(2027, 1, 15), 2_800 ], [ Date.new(2027, 2, 15), 2_200 ] ].each do |effective_on, credit|
+      employee.employee_w4_elections.create!(
+        company: company, effective_on: effective_on, filing_status: "single", w4_form_version: 2027,
+        w4_signed_on: effective_on - 5.days, w4_dependent_credit: credit,
+        source: "staff", reason: "Synthetic 2027 Form W-4", created_by: staff_user
+      )
+    end
+    summary_2027_valid = described_class.new(employee: employee, as_of_pay_date: Date.new(2027, 1, 15)).call
+    expect(summary_2027_valid[:completeness_hints].pluck(:code)).not_to include("step3_non_standard_increment")
+    summary_2027_custom = described_class.new(employee: employee, as_of_pay_date: Date.new(2027, 2, 15)).call
+    hint_2027 = summary_2027_custom[:completeness_hints].find { |hint| hint[:code] == "step3_non_standard_increment" }
+    expect(hint_2027[:message]).to include("$2,300 per qualifying child")
   end
 
   it "emits edition vs signed date, Step 3 rounding, and exempt-with-adjustments completeness hints" do

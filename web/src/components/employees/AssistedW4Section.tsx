@@ -68,7 +68,7 @@ export function AssistedW4Section({
   const [eligibilityLoading, setEligibilityLoading] = useState(false);
   const [eligibilityError, setEligibilityError] = useState('');
 
-  const [formYear, setFormYear] = useState<number>(2026);
+  const [selectedYear, setSelectedYear] = useState<number>();
   const [idType, setIdType] = useState('');
   const [attestationConfirmed, setAttestationConfirmed] = useState(false);
   const [launching, setLaunching] = useState(false);
@@ -108,9 +108,6 @@ export function AssistedW4Section({
         return;
       }
       setEligibility(data);
-      if (data.offered_years.length > 0) {
-        setFormYear((current) => (data.offered_years.includes(current) ? current : data.offered_years[0]));
-      }
     } catch (error) {
       if (!signal?.aborted) {
         setEligibilityError(errorMessage(error));
@@ -162,9 +159,12 @@ export function AssistedW4Section({
 
   if (!showLaunchCard && !showCopiesCard) return null;
 
+  const offeredYears = eligibility?.offered_years ?? [];
+  const formYear = offeredYears.find((year) => year === selectedYear) ?? offeredYears[0];
+
   async function handleLaunch(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (launching || readOnly || !eligibility?.eligible) return;
+    if (launching || readOnly || !eligibility?.eligible || formYear === undefined) return;
     if (!idType) {
       setLaunchError('Choose the type of government photo ID you checked.');
       return;
@@ -310,7 +310,7 @@ export function AssistedW4Section({
                       className="mt-1.5 block min-h-11 w-full rounded-xl border border-neutral-300 bg-white px-3 text-sm text-neutral-900"
                       value={formYear}
                       disabled={launching}
-                      onChange={(event) => setFormYear(Number(event.target.value))}
+                      onChange={(event) => setSelectedYear(Number(event.target.value))}
                     >
                       {eligibility.offered_years.map((year) => (
                         <option key={year} value={year}>{year} Form W-4</option>
