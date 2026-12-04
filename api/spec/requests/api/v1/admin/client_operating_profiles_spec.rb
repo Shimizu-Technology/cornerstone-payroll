@@ -554,7 +554,8 @@ RSpec.describe "Api::V1::Admin::ClientOperatingProfiles", type: :request do
         "year_end.kind_of_employer",
         "year_end.contact.name",
         "year_end.contact.phone",
-        "year_end.contact.email"
+        "year_end.contact.email",
+        "year_end.native_box12_proposals"
       )
 
       # Delegated client_management grants client administration & configuration keys, never organization keys.

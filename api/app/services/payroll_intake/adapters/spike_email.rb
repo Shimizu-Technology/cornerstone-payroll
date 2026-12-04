@@ -53,9 +53,8 @@ module PayrollIntake
         [ 0.0, 0.0 ]
       end
 
-      def self.split_for_daily_records(entries, pay_period:)
+      def self.split_for_daily_records(entries, pay_period:, workweek: pay_period.resolved_company_workweek)
         errors = []
-        workweek = pay_period.resolved_company_workweek
         start_weekday = workweek&.starts_on_weekday || pay_period.start_date.wday
         weekly_buckets = Hash.new(0.to_d)
         Array(entries).each do |entry|

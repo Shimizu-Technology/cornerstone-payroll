@@ -67,6 +67,24 @@ RSpec.describe "PATCH /api/v1/admin/companies/:company_id/operating_profile", ty
     )
   end
 
+  it "stores the native Box 12 opt-in only on enabled profile versions" do
+    baseline = create_baseline
+    key = "year_end.native_box12_proposals"
+    expect(baseline.option_value(key)).to be(false)
+    expect(baseline.resolved_options.fetch("year_end")).not_to have_key("native_box12_proposals")
+
+    update_profile(changes: { key => true })
+    expect(response).to have_http_status(:ok), response.body
+    expect(response.parsed_body.dig("saved", "options", "year_end", "native_box12_proposals")).to be(true)
+
+    next_period = create(:pay_period, company: company, start_date: effective_on + 14,
+      end_date: effective_on + 27, pay_date: effective_on + 32)
+    update_profile(changes: { key => false }, effective_on: next_period.start_date.iso8601, lock_version: 1)
+    expect(response).to have_http_status(:ok), response.body
+    expect(response.parsed_body.dig("saved", "options", "year_end")).not_to have_key("native_box12_proposals")
+    expect(CompanyFeatures.for(company, on: effective_on + 14).option(key)).to be(false)
+  end
+
   context "as a manager" do
     let(:role) { "manager" }
 

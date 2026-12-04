@@ -15,6 +15,7 @@ import {
   type Box12ClassificationMethod,
   type Box12ClassificationsWorkspace,
   type Box12CsvPreviewRow,
+  type Box12ProposedAmount,
   type Box12EmployeeRow,
   type Box12MethodOption,
   type Box12SourceEntry,
@@ -74,6 +75,8 @@ function ClassificationDialog({
   );
   const [method, setMethod] = useState<string>(existing?.classification_method ?? '');
   const [evidence, setEvidence] = useState(existing?.evidence_reference ?? '');
+  const [usedDraftTp, setUsedDraftTp] = useState(false);
+  const [usedDraftTt, setUsedDraftTt] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [staleConflict, setStaleConflict] = useState(false);
@@ -87,11 +90,24 @@ function ClassificationDialog({
   const ttValid = nativeTtLocked || trimmedTt === '' || /^-?\d+(\.\d{1,2})?$/.test(trimmedTt);
   const canSubmit = hasAnyAmount && tpValid && ttValid && method !== '' && trimmedEvidence.length >= 5 && trimmedEvidence.length <= 2000;
 
+  function updateTp(value: string, fromDraft = false) {
+    setTpText(value);
+    setUsedDraftTp(fromDraft);
+  }
+
+  function updateTt(value: string, fromDraft = false) {
+    setTtText(value);
+    setUsedDraftTt(fromDraft);
+  }
+
   async function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (!canSubmit || saving || staleConflict) return;
     setSaving(true);
     setError(null);
+    const draftDigest = (usedDraftTp && !nativeTpLocked && trimmedTp !== '') || (usedDraftTt && !nativeTtLocked && trimmedTt !== '')
+      ? source.proposal?.digest
+      : undefined;
     try {
       await onSave({
         tax_year: year,
@@ -105,6 +121,7 @@ function ClassificationDialog({
         classification_method: method as Box12ClassificationMethod,
         evidence_reference: trimmedEvidence,
         expected_source_digest: source.current_source_digest,
+        ...(draftDigest ? { expected_proposal_digest: draftDigest } : {}),
       });
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Could not save the Box 12 classification.');
@@ -149,19 +166,22 @@ function ClassificationDialog({
               </div>
             ) : (
               <div className="space-y-1.5">
+                {source.proposal?.tp && (
+                  <ProposedAmount code="TP" proposal={source.proposal.tp} disabled={saving || staleConflict} onUse={(amount) => updateTp(amount, true)} />
+                )}
                 <Input
                   label="Box 12 TP — Cash tips ($)"
                   inputMode="decimal"
                   placeholder="Blank = unreviewed; 0.00 = zero"
                   value={tpText}
-                  onChange={(event) => setTpText(event.target.value)}
+                  onChange={(event) => updateTp(event.target.value, usedDraftTp && event.target.value.trim() !== '')}
                   error={!tpValid ? 'Enter a valid dollar amount (up to 2 decimals).' : undefined}
                   disabled={saving || staleConflict}
                 />
                 <button
                   type="button"
                   className="text-xs font-semibold text-primary-700 underline"
-                  onClick={() => setTpText('0.00')}
+                  onClick={() => updateTp('0.00')}
                   disabled={saving || staleConflict}
                 >
                   Set reviewed $0.00
@@ -177,19 +197,25 @@ function ClassificationDialog({
               </div>
             ) : (
               <div className="space-y-1.5">
+                {source.proposal?.tt && (
+                  <ProposedAmount code="TT" proposal={source.proposal.tt} disabled={saving || staleConflict} onUse={(amount) => updateTt(amount, true)} />
+                )}
+                {source.proposal?.tt_review_basis && (
+                  <p className="text-xs font-medium text-warning-800">{source.proposal.tt_review_basis}</p>
+                )}
                 <Input
                   label="Box 12 TT — Qualified OT ($)"
                   inputMode="decimal"
                   placeholder="Blank = unreviewed; 0.00 = zero"
                   value={ttText}
-                  onChange={(event) => setTtText(event.target.value)}
+                  onChange={(event) => updateTt(event.target.value, usedDraftTt && event.target.value.trim() !== '')}
                   error={!ttValid ? 'Enter a valid dollar amount (up to 2 decimals).' : undefined}
                   disabled={saving || staleConflict}
                 />
                 <button
                   type="button"
                   className="text-xs font-semibold text-primary-700 underline"
-                  onClick={() => setTtText('0.00')}
+                  onClick={() => updateTt('0.00')}
                   disabled={saving || staleConflict}
                 >
                   Set reviewed $0.00
@@ -249,6 +275,25 @@ function ClassificationDialog({
         </form>
       </DialogContent>
     </Dialog>
+  );
+}
+
+function ProposedAmount({ code, proposal, disabled, onUse }: {
+  code: 'TP' | 'TT';
+  proposal: Box12ProposedAmount;
+  disabled: boolean;
+  onUse: (amount: string) => void;
+}): ReactElement {
+  return (
+    <div className="space-y-1 rounded-lg border border-primary-200 bg-primary-50 p-2.5 text-xs text-neutral-800">
+      <p className="font-semibold">Draft {code} · {formatCurrency(proposal.amount)}</p>
+      <p>{proposal.basis}</p>
+      <Button size="sm" variant="outline" type="button" className="min-h-11" disabled={disabled}
+        onClick={() => onUse(proposal.amount.toFixed(2))}
+      >
+        Use draft {code} amount
+      </Button>
+    </div>
   );
 }
 
@@ -352,7 +397,7 @@ function SourceRow({
               className="min-h-11"
               onClick={() => onSelect(employee, source)}
             >
-              {cls ? (cls.stale ? 'Re-review' : 'Edit review') : 'Enter review'}
+              {cls ? (cls.stale ? 'Re-review' : 'Edit review') : (source.proposal?.tp || source.proposal?.tt) ? 'Review draft amounts' : 'Enter review'}
             </Button>
           )}
           {cls && (

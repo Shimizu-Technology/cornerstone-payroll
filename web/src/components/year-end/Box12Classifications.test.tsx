@@ -100,13 +100,83 @@ const baseWorkspace: Box12ClassificationsWorkspace = {
   ],
 };
 
-function mount() {
-  return render(<Box12Classifications companyId={7} year={2026} onSaved={mocks.onSaved} onRefresh={mocks.onRefresh} />);
+function mount(year = 2026) {
+  return render(<Box12Classifications companyId={7} year={year} onSaved={mocks.onSaved} onRefresh={mocks.onRefresh} />);
 }
 
 describe('Box12Classifications', () => {
   beforeEach(() => vi.clearAllMocks());
   afterEach(cleanup);
+
+  it('copies draft amounts only on request and saves the staff-edited review', async () => {
+    const employee = baseWorkspace.employees[0];
+    const source = {
+      ...employee.sources[0],
+      proposal: {
+        digest: 'd'.repeat(64),
+        tp: { amount: 180, basis: 'Recorded tip earnings with tipped occupation 101.' },
+        tt: { amount: 50, basis: '5 overtime hours × $20 regular rate × 0.5.' },
+      },
+    };
+    mocks.list.mockResolvedValue({
+      data: { ...baseWorkspace, tax_year: 2027, employees: [{ ...employee, sources: [source] }] },
+    });
+    mocks.upsert.mockResolvedValue({ data: { id: 9 } });
+    mount(2027);
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Review draft amounts' }));
+    const dialog = within(screen.getByRole('dialog', { name: 'Record Box 12 classification' }));
+    const tips = dialog.getByLabelText('Box 12 TP — Cash tips ($)') as HTMLInputElement;
+    const overtime = dialog.getByLabelText('Box 12 TT — Qualified OT ($)') as HTMLInputElement;
+    expect(tips.value).toBe('');
+    expect(overtime.value).toBe('');
+    expect(dialog.getByText(source.proposal.tt.basis)).toBeTruthy();
+
+    fireEvent.click(dialog.getByRole('button', { name: 'Use draft TP amount' }));
+    fireEvent.click(dialog.getByRole('button', { name: 'Use draft TT amount' }));
+    expect(tips.value).toBe('180.00');
+    expect(overtime.value).toBe('50.00');
+    expect(mocks.upsert).not.toHaveBeenCalled();
+
+    fireEvent.change(overtime, { target: { value: '45.00' } });
+    fireEvent.change(dialog.getByLabelText('Classification method'), { target: { value: 'flsa_workweek_recalculation' } });
+    fireEvent.change(dialog.getByLabelText('Evidence reference'), { target: { value: 'Verified synthetic tender and workweek records' } });
+    fireEvent.click(dialog.getByRole('button', { name: 'Save classification' }));
+    await waitFor(() => expect(mocks.upsert).toHaveBeenCalledWith(7, expect.objectContaining({
+      tax_year: 2027,
+      cash_tips_reported: '180.00',
+      qualified_overtime_compensation: '45.00',
+      expected_source_digest: source.current_source_digest,
+      expected_proposal_digest: source.proposal.digest,
+    })));
+  });
+
+  it('shows the overlapping-pay basis and requires a reload when a copied draft changes', async () => {
+    const employee = baseWorkspace.employees[0];
+    const proposal = {
+      digest: 'd'.repeat(64),
+      tp: { amount: 180, basis: 'Recorded tip earnings with tipped occupation 101.' },
+      tt_review_basis: 'Another paycheck includes non-regular earnings for the same workweeks. Review the regular rate before entering TT.',
+    };
+    mocks.list.mockResolvedValue({
+      data: { ...baseWorkspace, tax_year: 2027, employees: [{ ...employee, sources: [{ ...employee.sources[0], proposal }] }] },
+    });
+    mocks.upsert.mockRejectedValueOnce(new ApiError('This draft changed; reload and review it before saving.', 409));
+    mount(2027);
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Review draft amounts' }));
+    const dialog = within(screen.getByRole('dialog', { name: 'Record Box 12 classification' }));
+    expect(dialog.getByText(proposal.tt_review_basis)).toBeTruthy();
+    expect(dialog.queryByRole('button', { name: 'Use draft TT amount' })).toBeNull();
+    fireEvent.click(dialog.getByRole('button', { name: 'Use draft TP amount' }));
+    fireEvent.change(dialog.getByLabelText('Classification method'), { target: { value: 'pos_tender_reconciliation' } });
+    fireEvent.change(dialog.getByLabelText('Evidence reference'), { target: { value: 'Verified synthetic tip records' } });
+    fireEvent.click(dialog.getByRole('button', { name: 'Save classification' }));
+
+    expect(await dialog.findByRole('alert')).toHaveProperty('textContent', 'This draft changed; reload and review it before saving.');
+    expect(dialog.queryByRole('button', { name: 'Save classification' })).toBeNull();
+    expect(dialog.getByRole('button', { name: 'Refresh sources' })).toBeTruthy();
+  });
 
   it('renders employee sources, opens CSV preview, and submits reviewed $0.00 vs blank NULL', async () => {
     mocks.list.mockResolvedValue({ data: baseWorkspace });
