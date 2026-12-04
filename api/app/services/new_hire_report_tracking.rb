@@ -28,7 +28,7 @@ module NewHireReportTracking
   end
 
   def continuing?(task)
-    attempts = items_for(task).where.not(result: nil)
+    attempts = items_for(task).recorded
     return attempts.exists? if task.open?
 
     task.status == "done" && attempts.where(result: "submitted").exists?
@@ -102,7 +102,7 @@ module NewHireReportTracking
   end
 
   def eligible_drafts(task, activation, staff:)
-    attempts = NewHireReportSubmissionItem.where(company_id: task.company_id).where.not(result: nil)
+    attempts = NewHireReportSubmissionItem.recorded.where(company_id: task.company_id)
     tasks = EmployeeHrTask.where(company_id: task.company_id,
       task_key: TASK_KEY, status: "open").where.not(id: task.id)
     tasks = HrComplianceTasks.exclude_non_hire_tasks(tasks, task.company_id)
@@ -159,7 +159,7 @@ module NewHireReportTracking
       raise HrTaskWriter::Invalid, "Choose accepted, rejected or resubmit"
     end
 
-    item = items_for(task).where.not(result: nil).order(id: :desc).first!
+    item = items_for(task).recorded.order(id: :desc).first!
     unless task.open? || task.status == "done"
       raise HrTaskWriter::Invalid, "The report's task is already closed"
     end

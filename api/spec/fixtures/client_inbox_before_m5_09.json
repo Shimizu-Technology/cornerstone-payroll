@@ -1,0 +1,132 @@
+{
+  "source": "origin/main d710fd007",
+  "responses": {
+    "first_page": {
+      "status": 200,
+      "body": {
+        "data": [
+          {
+            "id": 807004,
+            "key": "message:807004",
+            "company_id": 807001,
+            "company_name": "Alpha Pacific Foods",
+            "practice_copy": false,
+            "demo": false,
+            "sender_name": "Sample Reporter",
+            "kind": "message",
+            "title": "Document question",
+            "activity_at": "2026-12-04T01:00:00.000Z",
+            "unread": true,
+            "waiting": true
+          }
+        ],
+        "meta": {
+          "next_cursor": "eyJfcmFpbHMiOnsiZGF0YSI6eyJzbmFwc2hvdCI6IjIwMjYtMTItMDRUMDE6MDA6MDAuMDAwMDAwWiIsImF0IjoiMjAyNi0xMi0wNFQwMTowMDowMC4wMDAwMDBaIiwia2luZCI6Im1lc3NhZ2UiLCJpZCI6ODA3MDA0fSwiZXhwIjoiMjAyNi0xMi0wNFQwMjowMDowMC4wMDBaIiwicHVyIjoiY2xpZW50LWluYm94OjgwNzAwMjo6bWVzc2FnZTp3YWl0aW5nIn19--6bb0487a9bc7b8de6c60e76bd910336adc7dc42c",
+          "per_page": 1
+        }
+      }
+    },
+    "ignored_owner": {
+      "status": 200,
+      "body": {
+        "data": [
+          {
+            "id": 807004,
+            "key": "message:807004",
+            "company_id": 807001,
+            "company_name": "Alpha Pacific Foods",
+            "practice_copy": false,
+            "demo": false,
+            "sender_name": "Sample Reporter",
+            "kind": "message",
+            "title": "Document question",
+            "activity_at": "2026-12-04T01:00:00.000Z",
+            "unread": true,
+            "waiting": true
+          }
+        ],
+        "meta": {
+          "next_cursor": "eyJfcmFpbHMiOnsiZGF0YSI6eyJzbmFwc2hvdCI6IjIwMjYtMTItMDRUMDE6MDA6MDAuMDAwMDAwWiIsImF0IjoiMjAyNi0xMi0wNFQwMTowMDowMC4wMDAwMDBaIiwia2luZCI6Im1lc3NhZ2UiLCJpZCI6ODA3MDA0fSwiZXhwIjoiMjAyNi0xMi0wNFQwMjowMDowMC4wMDBaIiwicHVyIjoiY2xpZW50LWluYm94OjgwNzAwMjo6bWVzc2FnZTp3YWl0aW5nIn19--6bb0487a9bc7b8de6c60e76bd910336adc7dc42c",
+          "per_page": 1
+        }
+      }
+    },
+    "legacy_cursor": {
+      "status": 200,
+      "body": {
+        "data": [
+          {
+            "id": 807003,
+            "key": "message:807003",
+            "company_id": 807001,
+            "company_name": "Alpha Pacific Foods",
+            "practice_copy": false,
+            "demo": false,
+            "sender_name": "Sample Reporter",
+            "kind": "message",
+            "title": "Payroll question",
+            "activity_at": "2026-12-04T01:00:00.000Z",
+            "unread": true,
+            "waiting": true
+          }
+        ],
+        "meta": {
+          "next_cursor": null,
+          "per_page": 1
+        }
+      }
+    },
+    "counts": {
+      "status": 200,
+      "body": {
+        "data": {
+          "unread_count": 2,
+          "waiting_count": 2,
+          "unread_messages": 2,
+          "unread_documents": 0,
+          "pending_changes": 0,
+          "waiting_payroll": 0,
+          "waiting_file_requests": 0
+        }
+      }
+    },
+    "counts_ignored_owner": {
+      "status": 200,
+      "body": {
+        "data": {
+          "unread_count": 2,
+          "waiting_count": 2,
+          "unread_messages": 2,
+          "unread_documents": 0,
+          "pending_changes": 0,
+          "waiting_payroll": 0,
+          "waiting_file_requests": 0
+        }
+      }
+    },
+    "invalid_hr_kind": {
+      "status": 422,
+      "body": {
+        "error": "Invalid kind"
+      }
+    },
+    "invalid_hr_counts_kind": {
+      "status": 422,
+      "body": {
+        "error": "Invalid kind"
+      }
+    },
+    "invalid_status": {
+      "status": 422,
+      "body": {
+        "error": "Invalid status"
+      }
+    },
+    "invalid_cursor": {
+      "status": 422,
+      "body": {
+        "error": "Invalid inbox cursor"
+      }
+    }
+  }
+}
