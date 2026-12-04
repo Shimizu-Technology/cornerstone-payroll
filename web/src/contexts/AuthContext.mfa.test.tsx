@@ -77,7 +77,8 @@ it('opens Clerk account security, keeps the session on denial, and retries with 
   await renderLogin();
 
   expect(await screen.findByRole('heading', { name: setupTitle })).toBeTruthy();
-  expect(screen.getAllByText(/authenticator app/i).length).toBeGreaterThan(0);
+  expect(screen.getAllByText(/text-message codes/i).length).toBeGreaterThan(0);
+  expect(screen.getAllByText(/passkey/i).length).toBeGreaterThan(0);
   expect(screen.getByText(/Save your backup codes/i)).toBeTruthy();
   expect(screen.getByText(/Ask your Cornerstone administrator/i)).toBeTruthy();
   expect(screen.queryByTestId('clerk-sign-in')).toBeNull();
@@ -89,7 +90,7 @@ it('opens Clerk account security, keeps the session on denial, and retries with 
 
   fireEvent.click(screen.getByRole('button', { name: 'Open account settings' }));
   expect(clerk.openUserProfile).toHaveBeenCalledTimes(1);
-  expect(screen.getByRole('status').textContent).toMatch(/Finished adding your authenticator app/i);
+  expect(screen.getByRole('status').textContent).toMatch(/Finished setting up text codes/i);
   expect(fetch).toHaveBeenCalledTimes(1);
 
   clerk.getToken.mockClear();
@@ -124,14 +125,14 @@ it('asks an enrolled login to sign in again for the stable mfa_required 403', as
   expect(clerk.signOut).toHaveBeenCalledTimes(1);
 });
 
-it('shows the authenticator setup steps when the API returns mfa_enrollment_required', async () => {
+it('shows the text-code setup steps when the API returns mfa_enrollment_required', async () => {
   vi.spyOn(authApi, 'me').mockRejectedValue(
     new ApiError('Set up two-step sign-in to make this change.', 403, undefined, { code: 'mfa_enrollment_required' }),
   );
   await renderLogin();
 
   expect(await screen.findByRole('heading', { name: setupTitle })).toBeTruthy();
-  expect(screen.getAllByText(/authenticator app/i).length).toBeGreaterThan(0);
+  expect(screen.getAllByText(/text-message codes/i).length).toBeGreaterThan(0);
   expect(screen.getByText(/Ask your Cornerstone administrator/i)).toBeTruthy();
   expect(clerk.signOut).not.toHaveBeenCalled();
 });
@@ -264,7 +265,7 @@ it('sends an enrolled login that skipped the second step to sign in again, not t
   expect(screen.queryByRole('heading', { name: setupTitle })).toBeNull();
   expect(screen.queryByRole('button', { name: 'Open account settings' })).toBeNull();
   expect(screen.queryByText(/Save your backup codes/i)).toBeNull();
-  expect(screen.getByText(/enter the 6-digit code from your authenticator app, or one of your backup codes/i)).toBeTruthy();
+  expect(screen.getByText(/enter the text-message code sent to your phone, use your passkey, or enter one of your backup codes/i)).toBeTruthy();
 
   fireEvent.click(screen.getByRole('button', { name: 'Check verification' }));
   await waitFor(() => expect(screen.getByRole('status').textContent).toMatch(/still hasn.t finished two-step sign-in/i));

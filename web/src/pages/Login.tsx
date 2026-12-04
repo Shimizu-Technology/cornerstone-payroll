@@ -131,13 +131,13 @@ function MfaSignInPrompt() {
           Select <span className="font-semibold text-neutral-900">Sign out and sign back in</span>.
         </li>
         <li>
-          When asked, enter the 6-digit code from your authenticator app, or one of your backup codes.
+          When asked, enter the text-message code sent to your phone, use your passkey, or enter one of your backup codes. If you set up an authenticator app instead, enter its code.
         </li>
       </ol>
 
       {stillUnverified && (
         <p role="status" className="rounded-xl border border-amber-300 bg-amber-50 px-3.5 py-2.5 text-sm text-amber-950">
-          This session still hasn&rsquo;t finished two-step sign-in. Sign out and sign back in with your code.
+          This session still hasn&rsquo;t finished two-step sign-in. Sign out and sign back in with your text code, passkey or authenticator app.
         </p>
       )}
 
@@ -157,7 +157,7 @@ function MfaSignInPrompt() {
       </div>
 
       <p className="text-xs leading-5 text-neutral-600">
-        Lost your authenticator app and backup codes? Ask your Cornerstone administrator.
+        Lost your phone? Use a backup code, or ask your Cornerstone administrator.
       </p>
     </div>
   );
@@ -202,27 +202,31 @@ function MfaEnrollmentPrompt() {
       <ol className="list-decimal space-y-2 pl-5 text-sm leading-6 text-neutral-700">
         <li>
           Select <span className="font-semibold text-neutral-900">Open account settings</span>, go to{' '}
-          <span className="font-semibold text-neutral-900">Security &rarr; Two-step verification</span>, and add an{' '}
-          <span className="font-semibold text-neutral-900">authenticator app</span> (such as Google Authenticator,
-          Microsoft Authenticator, or 1Password).
+          <span className="font-semibold text-neutral-900">Security &rarr; Two-step verification</span>, add your mobile
+          number for <span className="font-semibold text-neutral-900">text-message codes</span>, and enter the code
+          texted to your phone.
         </li>
         <li>
-          <span className="font-semibold text-neutral-900">Save your backup codes</span> somewhere safe (such as a
-          password manager or printed copy kept apart from your phone) before closing the setup screen.
+          <span className="font-semibold text-neutral-900">Save your backup codes</span> somewhere other than your phone
+          (such as a password manager or printed copy) before closing the setup screen.
+        </li>
+        <li>
+          Optional: after setting up text codes, add a <span className="font-semibold text-neutral-900">passkey</span>{' '}
+          (Face ID, Touch ID, Windows Hello, or fingerprint) to skip the text next time.
         </li>
         <li>
           Select <span className="font-semibold text-neutral-900">Check verification</span> to refresh your session. If
           that does not clear this screen, select{' '}
-          <span className="font-semibold text-neutral-900">Sign out and sign back in</span> and enter your 6-digit
-          authenticator code.
+          <span className="font-semibold text-neutral-900">Sign out and sign back in</span> and verify with your text
+          code or passkey.
         </li>
       </ol>
 
       {openedSettings && !needsFreshSignIn && (
         <p role="status" className="rounded-xl border border-primary-200 bg-primary-50/70 px-3.5 py-2.5 text-sm text-primary-950">
-          Finished adding your authenticator app and saving your backup codes? Select{' '}
-          <span className="font-semibold">Check verification</span> below, or sign out and sign back in with your
-          6-digit code.
+          Finished setting up text codes and saving your backup codes? Select{' '}
+          <span className="font-semibold">Check verification</span> below, or sign out and sign back in with your text
+          code or passkey.
         </p>
       )}
 
@@ -230,9 +234,9 @@ function MfaEnrollmentPrompt() {
         <div role="status" className="rounded-xl border border-amber-300 bg-amber-50 px-3.5 py-3 text-sm text-amber-950">
           <p className="font-semibold">This sign-in still needs a fresh two-step check.</p>
           <p className="mt-1 leading-6">
-            Adding an authenticator app updates your account, but a session started before two-step verification stays
-            unverified. Select <span className="font-semibold">Sign out and sign back in</span> below, then enter your
-            6-digit authenticator code.
+            Setting up two-step sign-in updates your account, but a session started earlier stays unverified. Select{' '}
+            <span className="font-semibold">Sign out and sign back in</span> below, then verify with your text code or
+            passkey.
           </p>
         </div>
       )}
@@ -267,8 +271,7 @@ function MfaEnrollmentPrompt() {
       </div>
 
       <p className="text-xs leading-5 text-neutral-600">
-        Need help setting up your authenticator app or locked out without backup codes? Ask your Cornerstone
-        administrator.
+        Lost your phone? Use a backup code, or ask your Cornerstone administrator for help.
       </p>
     </div>
   );

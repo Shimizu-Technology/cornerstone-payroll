@@ -1,8 +1,8 @@
 # Two-step sign-in rollout runbook (gate G3)
 
 **Who does this:** the owner (Clerk, Render and Netlify logins) with one recovery admin as the second pair of eyes.
-**When:** after Clerk Pro is bought (owner decision, Nov 25, 2026: not yet; MFA stays off for the next few weeks). Pick a weekend, not a payroll cutoff day, and not while anyone is mid-entry on a pay period.
-**What it does:** turns on `REQUIRE_MFA=true` so **every** user must sign in with a second factor (authenticator app or backup code): Cornerstone staff, client users and employees. This reverses the earlier decision (D9) that employee-only users were exempt.
+**When:** after Clerk Pro is enabled and enrollment is ready (owner decision, Dec 4, 2026: Clerk prod strategies are already configured; Require MFA stays off and `REQUIRE_MFA` stays unset until the flip). Pick a weekend, not a payroll cutoff day, and not while anyone is mid-entry on a pay period.
+**What it does:** turns on `REQUIRE_MFA=true` so **every** user must sign in with a second factor — **text-message codes (SMS)** by default plus **backup codes**, with an optional **passkey** (Face ID, Touch ID, Windows Hello, or fingerprint) added after text codes so people don't need a text each time (an authenticator app is also allowed as an optional alternative, never required or primary): Cornerstone staff, client users and employees. This reverses the earlier decision (D9) that employee-only users were exempt.
 **Gate:** G3 in [the M4 build plan](../MILESTONE_4_EMPLOYEE_APP_BUILD_PLAN_2026-11-24.md). Clerk Pro is bought at this gate.
 **Cost:** Clerk Pro $25/month, or $20/month billed annually ([Clerk pricing](https://clerk.com/pricing), checked 2026-11-25).
 
@@ -16,7 +16,7 @@ This repo is public. Do not write names, emails, tokens, instance secrets or bac
 
 ### 0.1 While `REQUIRE_MFA` is off (MFA-ready mode, today)
 
-Clerk's free plan has no second factor, so nobody can have one. Everything else works as intended:
+Clerk production already has MFA strategies enabled (verified Dec 4, 2026: SMS, authenticator, backup codes, passkey sign-in with "Passkeys satisfy MFA", Guam on the SMS allowlist, and the `two_factor_enabled` session claim), while Clerk's **Require multi-factor authentication** is off and `REQUIRE_MFA` is unset. Users can enroll early, and everything else works without enforcing MFA yet:
 
 | Area | Behavior with `REQUIRE_MFA` unset or false | Code |
 |---|---|---|
@@ -44,6 +44,17 @@ Because the switch doesn't block real companies while MFA is off, **turning MFA 
 | The switch readiness MFA check is a hard check again: Payroll web **and** the employee service must both report `REQUIRE_MFA` with recorded evidence. | `readiness.rb` (`mfa_check`) |
 | WebSocket tickets are refused without a verified second factor. | `cable_ticket_service.rb`; `application_cable/connection.rb` |
 
+**Verified production probe (Dec 4, 2026):** Clerk production has SMS, authenticator, and backup codes ON; passkey sign-in ON with **Passkeys satisfy multi-factor authentication** ON; session claim `{"two_factor_enabled": "{{user.two_factor_enabled}}"}`; Guam on the SMS allowlist; phone numbers optional / sign-in with phone OFF; **Require multi-factor authentication** OFF; and `REQUIRE_MFA` unset.
+
+| Sign-in / step-up case | `fva` | `two_factor_enabled` | Result under `MfaPolicy` |
+|---|---|---|---|
+| Password only (no SMS/authenticator enrolled) | `[0, -1]` | `false` | Refused (`mfa_enrollment_required`) |
+| Passkey only (no SMS/authenticator enrolled) | `[0, -1]` | `false` | Refused (`mfa_enrollment_required`), same as password-only |
+| Passkey sign-in with SMS (or authenticator) enrolled | `[0, 0]` | `true` | Accepted |
+| Fresh passkey step-up with SMS (or authenticator) enrolled | `[1, 0]` | `true` | Accepted |
+
+**Takeaway:** a passkey counts as the second step **only** when the user also has text codes (or an authenticator app) set up. All user-facing copy and notices therefore instruct people to set up text codes first, then optionally add a passkey.
+
 ### 0.3 Readiness lines that touch MFA
 
 `bundle exec rails production:readiness` (`api/lib/tasks/production_readiness.rake`):
@@ -57,7 +68,7 @@ Because the switch doesn't block real companies while MFA is off, **turning MFA 
 
 Judge by line, not exit code. The `2027 payroll tax tables are verified` line is a payroll-calendar check and is unrelated to MFA.
 
-What the checks **cannot** see: whether Clerk actually has authenticator and backup codes enabled, or who has enrolled. `docs/PRODUCTION_READINESS_CHECKLIST.md` says so directly: the evidence reference is a human attestation of the Clerk dashboard state. Step 4 produces that evidence.
+What the checks **cannot** see: whether Clerk actually has SMS text codes, backup codes, passkey MFA, and the Guam SMS allowlist enabled, or who has enrolled. `docs/PRODUCTION_READINESS_CHECKLIST.md` says so directly: the evidence reference is a human attestation of the Clerk dashboard state. Step 4 produces that evidence.
 
 ---
 
@@ -66,7 +77,7 @@ What the checks **cannot** see: whether Clerk actually has authenticator and bac
 Do not start until every box is checked.
 
 - [ ] **The MFA-ready code is deployed** on Payroll web, worker and the employee service (`MfaPolicy.recently_step_up_verified?` exists in the deployed commit).
-- [ ] **Rehearsal done** on the separate Clerk development instance (never the instance serving production), with Clerk's **Require multi-factor authentication** on: an enrolled staff user passes; an unenrolled staff user and an unenrolled employee each get Clerk's set-up-two-step step during sign-in (or the app's prompt); a new-device email code alone is refused; backup-code sign-in passes; the employee app's **My info → Sign-in & security** page shows Clerk's Security section. Record where the evidence is.
+- [ ] **Rehearsal done** on the separate Clerk development instance (never the instance serving production), with Clerk's **Require multi-factor authentication** on: an enrolled staff user passes (text code, and passkey after SMS enrollment); an unenrolled staff user and an unenrolled employee each get Clerk's set-up-two-step step during sign-in (or the app's prompt); a new-device email code alone or a passkey without SMS/authenticator enrolled is refused; backup-code sign-in passes; the employee app's **My info → Sign-in & security** page shows Clerk's Security section. Record where the evidence is.
 - [ ] **Clerk production is live** and the owner can sign in.
 - [ ] **Two recovery admins** exist for Payroll, each with: a Clerk dashboard login that has its own two-step sign-in, a Payroll staff account that works today, and the ability to reach the Render dashboard or a named person who can. (`docs/OPERATOR_AND_RECOVERY_ACCEPTANCE.md`; `docs/PRODUCTION_IDENTITY_CUTOVER_RUNBOOK.md`.)
 - [ ] **Roster written down**, by role not name: active staff users, active client users, and employee logins by company. The Payroll user list is the source; Clerk shows who has signed in.
@@ -107,17 +118,18 @@ Buying Pro changes nothing for users by itself.
 
 **This step must be finished and verified (Step 4) before the flip.** If the claim is missing, nobody is "enrolled" as far as the API is concerned, and every user, including enrolled ones, is refused after the flip.
 
-### Step 3: Enable strategies in Clerk (owner)
+### Step 3: Verify strategies in Clerk (owner)
 
-Dashboard → **User & authentication** → **Multi-factor** ([Clerk docs](https://clerk.com/docs/guides/configure/auth-strategies/sign-up-sign-in-options#multi-factor-authentication)). Then **Save**.
+Dashboard → **User & authentication** → **Multi-factor** ([Clerk docs](https://clerk.com/docs/guides/configure/auth-strategies/sign-up-sign-in-options#multi-factor-authentication)), plus **Phone** and **Passkeys**. Verified on Clerk production on Dec 4, 2026; re-confirm before the flip and **Save** if changed.
 
 | Setting | Value | Why |
 |---|---|---|
-| Authenticator application (TOTP) | **On** | Primary second factor. |
-| Backup codes | **On** | Single-use recovery. Clerk requires another strategy first; it is generated at the end of authenticator enrollment ([MFA recovery](https://clerk.com/docs/guides/secure/mfa-recovery)). |
-| SMS verification code | **Off** | Decided: no SMS. It also costs $0.01 per message on Pro. |
-| **Require multi-factor authentication** | **Off for now; turn it On in Step 6** | Everyone is required now, so this instance-wide toggle matches the app's rule and is wanted: Clerk then walks an unenrolled user through setting up the second step during sign-in, on the staff and employee sites alike. (The earlier advice to keep it off existed only because employees were exempt.) Turn it on at the flip, not before, so the enrollment window (Step 5) happens on people's own time. |
-| Passkeys satisfy multi-factor authentication | **Off** (leave as is) | The app requires the `two_factor_enabled` claim; a passkey sign-in on its own would not satisfy it. |
+| SMS verification code | **On** (Guam on SMS allowlist) | **Default second factor** (owner decision, Dec 4, 2026; replaces earlier "no SMS" plan). Confirm **Guam** is enabled on Clerk's SMS country allowlist. Note Pro SMS usage pricing ($0.01/message). |
+| Phone numbers (first-factor sign-in) | **Optional; sign-in with phone Off** | Mobile numbers are collected for two-step verification codes, not as a primary sign-in identifier. |
+| Backup codes | **On** | Single-use recovery. Clerk requires another strategy first; generated at the end of two-step enrollment ([MFA recovery](https://clerk.com/docs/guides/secure/mfa-recovery)). |
+| Passkey sign-in & **Passkeys satisfy multi-factor authentication** | **On** | Optional convenience **after** setting up text codes (or an authenticator) so users can verify with Face ID, Touch ID, Windows Hello, or fingerprint instead of waiting for a text each time. Verified Dec 4, 2026: passkey-only without SMS/TOTP gives `fva [0,-1]` / `two_factor_enabled false` (refused), while passkey with SMS/TOTP enrolled gives `[0,0]` / `true` and fresh passkey step-up `[1,0]` / `true` (accepted by `MfaPolicy`). |
+| Authenticator application (TOTP) | **On (optional)** | Allowed for anyone who prefers an authenticator app, but never presented as required or as the main path. |
+| **Require multi-factor authentication** | **Off for now; turn it On in Step 6** | Everyone is required once enabled, so this instance-wide toggle matches the app's rule and is wanted at the flip: Clerk then walks an unenrolled user through setting up the second step during sign-in, on the staff and employee sites alike. (The earlier advice to keep it off existed only because employees were exempt.) Turn it on at the flip, not before, so the enrollment window (Step 5) happens on people's own time. |
 
 Also confirm, under the same Clerk instance, that **User & authentication → Email → Sign-in with email → Email verification code** is on (cutover runbook). It is how people who sign in with Google pass the first-factor step-up while MFA is off.
 
@@ -128,13 +140,14 @@ Also confirm, under the same Clerk instance, that **User & authentication → Em
 Use dedicated test accounts that are not a real person's login: one staff account (for example a manager or accountant) and one employee login on a demo company (Harbor Finch).
 
 1. Sign in on the production site. The app still lets you in (the flag is off).
-2. Open the account settings: on Payroll, **Account & security** (`/app/account-security`); on the employee app, **My info → Sign-in & security** (`/security`). Go to **Security → Two-step verification → Authenticator app**. Scan the QR code, enter the code, and **save the backup codes in the test-account custodian's credential vault** (the password manager entry that holds that test account's login). Backup codes are a second factor: never put them in the evidence location, a screenshot, a ticket or a chat. The evidence records only that recovery was verified (for example "backup-code sign-in passed on <date>", Step 8 row 2).
+2. Open the account settings: on Payroll, **Account & security** (`/app/account-security`); on the employee app, **My info → Sign-in & security** (`/security`). Go to **Security → Two-step verification → SMS code**, add the test mobile number, enter the texted code, and **save the backup codes in the test-account custodian's credential vault** (the password manager entry that holds that test account's login). Backup codes are a second factor: never put them in the evidence location, a screenshot, a ticket or a chat. The evidence records only that recovery was verified (for example "backup-code sign-in passed on <date>", Step 8 row 2).
 3. Get a fresh session token and decode it **locally**. Do not paste it into a website. In the browser console on that site: `await window.Clerk.session.getToken({skipCache: true})`. Check:
    - `two_factor_enabled` is the JSON boolean `true`;
    - `fva` has two integers, for example `[3, -1]` right after a password sign-in.
-4. Sign out, sign in again with the password **and** the authenticator code. Fetch a token again: `fva[1]` must now be `>= 0` (for example `[1, 0]`).
-5. Repeat on a test account with **no** second factor: the claim must be the JSON boolean `false` (not missing, not the string `"false"`).
-6. Run readiness with a sample token. The pre-flip line works with the flag off, so no Render variable changes yet:
+4. Sign out, sign in again with the password **and** the texted SMS code. Fetch a token again: `fva[1]` must now be `>= 0` (for example `[1, 0]`).
+5. On that same SMS-enrolled test account, add a **passkey** under **Security → Passkeys**, sign out, and sign back in with the passkey. Fetch a fresh token and confirm `two_factor_enabled: true` and `fva: [0, 0]` (and a fresh passkey step-up produces `[1, 0]` / `true`).
+6. Repeat on a test account with **no** SMS/authenticator enrolled (including passkey-only if verified): the claim must be the JSON boolean `false` (not missing, not the string `"false"`), with `fva[1] == -1`.
+7. Run readiness with a sample token. The pre-flip line works with the flag off, so no Render variable changes yet:
 
    ```bash
    umask 077
@@ -168,13 +181,13 @@ Goal: as many people as possible enroll and save backup codes **before** `REQUIR
 
 Order of enrollment:
 
-1. **Recovery admins first.** Each enrolls, saves backup codes in separate storage (a password manager entry or printed copy kept apart from the phone), signs out, signs back in with the authenticator code, and confirms `fva[1] >= 0` as in Step 4. Each then removes and re-adds their own factor once (or has the other admin reset it, §3.3) to prove recovery works.
+1. **Recovery admins first.** Each adds their mobile number for text codes, saves backup codes in separate storage (a password manager entry or printed copy kept apart from the phone), optionally adds a passkey after text codes are set up, signs out, signs back in with the texted code (and passkey if added), and confirms `fva[1] >= 0` as in Step 4. Each then removes and re-adds their own factor once (or has the other admin reset it, §3.3) to prove recovery works.
 2. **Cornerstone staff.**
 3. **Client users.** Send the notice and offer a 10-minute call.
 4. **Employees**, company by company, with the employee notice. Their manager is the first line of help.
 5. Track a simple table by role and company: notified, enrolled, signed in with second factor. Clerk shows each user's enrolled methods under **Users → the user → Two step verifications**.
 
-**Go/no-go for the flip:** both recovery admins verified, plus every staff user who runs payroll. Client users and employees who have not enrolled are not a blocker; they enroll at their next sign-in, with support on call. Anyone without a smartphone can use a desktop authenticator, such as a password manager's one-time-code feature, or wait for support.
+**Go/no-go for the flip:** both recovery admins verified, plus every staff user who runs payroll. Client users and employees who have not enrolled are not a blocker; they enroll at their next sign-in, with support on call. Anyone without a phone that receives text messages can use an optional authenticator app (such as a password manager's one-time-code feature) or ask support.
 
 ### Step 6: Flip (owner)
 
@@ -197,7 +210,7 @@ The employee API must get the values at the same time as Payroll web: it enforce
 
 ### Step 7: Readiness runs (owner or recovery admin)
 
-In a Render shell on Payroll web, and again on the employee API, with a fresh token from the enrolled test account (as in Step 4 item 6):
+In a Render shell on Payroll web, and again on the employee API, with a fresh token from the enrolled test account (as in Step 4 item 7):
 
 ```bash
 umask 077
@@ -216,14 +229,14 @@ Use real browsers (a private window each). Record the result of each row in the 
 
 | # | Session | Expected |
 |---|---|---|
-| 1 | Test staff account, enrolled, signed in with password + authenticator | App loads; `GET /api/v1/auth/me` has `mfa_required: true, mfa_verified: true`. |
-| 2 | Same account, sign in with a backup code instead of the authenticator | App loads. (Burns that code; regenerate afterwards.) |
-| 3 | Test staff account with **no** second factor, signs in fresh | Clerk asks it to set up the second step during sign-in. If a session somehow reaches the app, it shows "Multi-factor authentication required" with the set-up steps; every other API route returns 403 `mfa_enrollment_required`, with one `authentication#mfa_required_denied` audit event. |
-| 4 | Staff account that was signed in before the flip, with a new-device email code but no authenticator | Denied (`mfa_enrollment_required`). The email code is not accepted as a second factor. |
+| 1 | Test staff account, enrolled, signed in with password + SMS text code (and again with passkey after SMS enrollment) | App loads; `GET /api/v1/auth/me` has `mfa_required: true, mfa_verified: true`. |
+| 2 | Same account, sign in with a backup code instead of a text code | App loads. (Burns that code; regenerate afterwards.) |
+| 3 | Test staff account with **no** second factor (or passkey-only without SMS/authenticator), signs in fresh | Clerk asks it to set up the second step during sign-in. If a session somehow reaches the app, it shows "Set up two-step sign-in" with the set-up steps; every other API route returns 403 `mfa_enrollment_required`, with one `authentication#mfa_required_denied` audit event. |
+| 4 | Staff account that was signed in before the flip, with a new-device email code but no SMS/authenticator | Denied (`mfa_enrollment_required`). The email code is not accepted as a second factor. |
 | 5 | A client user, enrolled | Loads on its client subdomain; company scope unchanged. |
-| 6 | Employee test account (demo company), enrolled | Pay screens load after password + authenticator. |
-| 7 | Employee test account with **no** second factor | Clerk's set-up step at sign-in; a pre-flip session sees **Set up two-step sign-in** (→ Sign-in & security), and `/api/v1/employee/*` returns 403 `mfa_enrollment_required`. After enrolling there, **Try again** shows **Complete two-step sign-in** (403 `mfa_required`) until it signs out and back in with the code. |
-| 8 | Step-up: turn on a switch, start a view-as, or edit a phone number on the employee app | Clerk asks for the **second** factor (`level: "second_factor"`), not a password. |
+| 6 | Employee test account (demo company), enrolled | Pay screens load after password + SMS text code (or passkey with SMS enrolled). |
+| 7 | Employee test account with **no** second factor | Clerk's set-up step at sign-in; a pre-flip session sees **Set up two-step sign-in** (→ Sign-in & security), and `/api/v1/employee/*` returns 403 `mfa_enrollment_required`. After enrolling there, **Try again** shows **Complete two-step sign-in** (403 `mfa_required`) until it signs out and back in with the text code or passkey. |
+| 8 | Step-up: turn on a switch, start a view-as, or edit a phone number on the employee app | Clerk asks for the **second** factor (`level: "second_factor"` — text code or passkey when SMS/TOTP is enrolled), not a password. |
 | 9 | Live updates (WebSocket) for an enrolled staff user | Connects; for a non-enrolled user the ticket request returns 403. |
 | 10 | A deactivated user | Still refused, unchanged. |
 
@@ -242,15 +255,15 @@ Roll back (§3.4) if rows 1, 2 or 6 fail, or if a recovery admin cannot sign in.
 
 ### 3.1 Someone lost or replaced their phone
 
-1. **They have backup codes:** sign in with password, choose "Use another method", enter one backup code. Then, in account settings (Payroll **Account & security**, or the employee app's **Sign-in & security**), add the new phone and **regenerate backup codes** ([Clerk MFA recovery](https://clerk.com/docs/guides/secure/mfa-recovery)). Each code works once.
+1. **They have backup codes:** sign in with password, choose "Use another method", enter one backup code. Then, in account settings (Payroll **Account & security**, or the employee app's **Sign-in & security**), update their mobile number for text codes (and add a passkey on the new device if desired) and **regenerate backup codes** ([Clerk MFA recovery](https://clerk.com/docs/guides/secure/mfa-recovery)). Each code works once.
 2. **They have no backup codes:** a recovery admin resets their two-step sign-in (3.3). At their next sign-in Clerk asks them to set it up again on the new phone.
-3. **They are still signed in on another device** (a session with `fva[1]` still fresh): they can add a new authenticator from account settings there before they lose that session.
+3. **They are still signed in on another device** (a session with `fva[1]` still fresh): they can update their mobile number or add another method from account settings there before they lose that session.
 
 Employees ask their manager first; the manager contacts Cornerstone support, who confirms identity before a recovery admin resets anything.
 
 ### 3.2 Backup codes
 
-- Each is single-use. Clerk generates a set when the authenticator is enrolled and the user can regenerate them from their profile.
+- Each is single-use. Clerk generates a set when text codes (or another second factor) are enrolled and the user can regenerate them from their profile.
 - Store them apart from the phone. A password manager entry or a printed copy in a safe place both work. Never keep them only in a note on the same phone.
 - Removing a user's last second factor makes Clerk delete their backup codes and disable MFA for that user. If they re-enroll, they get new codes.
 
@@ -259,7 +272,7 @@ Employees ask their manager first; the manager contacts Cornerstone support, who
 Clerk has no self-service reset in the sign-in flow. A reset happens in the Clerk Dashboard or through the Clerk Backend API ([MFA recovery](https://clerk.com/docs/guides/secure/mfa-recovery)).
 
 - **Who:** the two recovery admins (the owner and the second admin), because they hold Clerk dashboard access.
-- **How:** Dashboard → **Users** → the user → **Two step verifications** → the menu next to **Authenticator app** → **Remove method**. There is no "reset all" button, and backup codes have no remove option (Clerk deletes them with the last factor). The Backend API alternative is `users.disableUserMFA(userId)`.
+- **How:** Dashboard → **Users** → the user → **Two step verifications** → the menu next to **SMS code** (or **Authenticator app**, if they used one) → **Remove method**. There is no "reset all" button, and backup codes have no remove option (Clerk deletes them with the last factor). If a device was lost or stolen, also remove any passkey tied to that device. The Backend API alternative is `users.disableUserMFA(userId)`.
 - **Before resetting,** verify identity out of band: call back on a number already on file or speak in person; never reset on an email or text alone. Log who, when, and how identity was checked (no secrets).
 - **A reset does not sign out existing sessions.** If the account may be compromised, also end its sessions in the Dashboard (Users → the user → Sessions) before the person re-enrolls.
 - **The two recovery admins reset each other.** That is why both must have separate Clerk logins, separate backup codes and a working second factor before the flip. If both are locked out, use the break-glass in 3.4.
@@ -283,9 +296,9 @@ Roll back immediately if: a recovery admin cannot sign in; enrolled users are re
 
 | Group | Required? | Before the flip | After the flip | What they do |
 |---|---|---|---|---|
-| **Cornerstone staff** (super admin, org admin, admin, manager, accountant) | Yes | Enroll authenticator + backup codes in the window (Account & security). | Sign in with password or Google, then the authenticator code. Step-up asks for the code again. | Follow the staff notice. Recovery admins go first. |
+| **Cornerstone staff** (super admin, org admin, admin, manager, accountant) | Yes | Add mobile number for text codes + save backup codes (plus optional passkey) in the window (Account & security). | Sign in with password or Google + texted code, or use a passkey (once text codes are set up). Step-up asks for a fresh text code or passkey. | Follow the staff notice. Recovery admins go first. |
 | **Client users** (role client) | Yes | Enroll from the notice. | Same as staff, on their client address. | Notice plus a short call. |
-| **Employees** (`employee`, `portal_employee`) | **Yes** | Enroll from the employee notice (My info → Sign-in & security). | Sign in with password, Google or email code, then the authenticator code. Protected changes ask for the code again. | Employee notice; their manager helps first. |
+| **Employees** (`employee`, `portal_employee`) | **Yes** | Enroll from the employee notice (My info → Sign-in & security). | Sign in with password, Google, or email code + texted code, or use a passkey (once text codes are set up). Protected changes ask for a fresh text code or passkey. | Employee notice; their manager helps first. |
 | **Dual-role users** (staff or client with an employee link) | Yes, everywhere | Enroll like staff. One enrollment covers both sites. | Same as staff. | Staff notice. |
 | **New invited users** after the flip | Yes | n/a | Clerk asks them to set up the second step during their first sign-in. | Add one line to invitation emails. |
 
@@ -304,9 +317,9 @@ Notes:
 | 1 | **Enrolling probably does not refresh an existing session.** The check needs `fva[1] >= 0`, which Clerk sets when a second factor is used. Someone who enrolls from inside a pre-flip session may need to sign out and in. Confirm in the rehearsal. | Medium | A new enrollee is blocked and confused after doing everything right. | The staff prompt, the employee **Set up two-step sign-in** screen and **Sign-in & security** all say they may need to sign out and back in with the new code; the API then answers `mfa_required`, which shows **Complete two-step sign-in**. |
 | 2 | **Clerk's set-up step on our sign-in forms.** With Clerk's Require MFA on, the embedded `<SignIn>` (staff `Login.tsx`, employee `ClerkAuth.tsx`, both `routing="hash"`) must show Clerk's set-up step for an unenrolled user. | Medium | If it doesn't, unenrolled users land on the app's own prompt instead, which still works. | Rehearse on the development instance (precondition). |
 | 3 | **Invited users who have not enrolled can't reach the bind step until they do.** | Low | Their first visit includes the set-up step. | Add a line to invitation emails and the notice. |
-| 4 | **Readiness checks the attestation, not the provider.** It cannot tell whether TOTP/backup codes are on in Clerk or who has enrolled. | Low–medium | The roster in Step 5 is manual. | Show enrolled/not enrolled in the staff user list from `two_factor_enabled`. |
+| 4 | **Readiness checks the attestation, not the provider.** It cannot tell whether SMS, passkey, and backup-code settings are on in Clerk or who has enrolled. | Low–medium | The roster in Step 5 is manual. | Show enrolled/not enrolled in the staff user list from `two_factor_enabled`. |
 | 5 | **Mid-session flip drops unsaved work.** The first 403 swaps the app to the prompt. | Low | Anyone mid-form loses it. | Procedural: quiet period. |
-| 6 | **Two-prompt experience on new devices.** Device Trust's email code and the authenticator code can both appear; the app ignores the email code for enforcement. | Low | Confusing but safe. | Mention in the notices. |
+| 6 | **Two-prompt experience on new devices.** Device Trust's email code and the text-message code can both appear; the app ignores the email code for enforcement. | Low | Confusing but safe. | Mention in the notices. |
 | 7 | **No system gate on real employees before the flip.** While MFA is off, a live company's employee app can be turned on (owner decision, Nov 25, 2026: MFA behaves the same for every company). | Process | Real employees could use the app before two-step sign-in is on. | Flip before opening a live company's employee app to its employees. |
 | 8 | **AIRE is out of scope.** This runbook covers Payroll only; AIRE uses its own Clerk setup and `REQUIRE_MFA`. | Info | No change to AIRE. | Separate runbook when AIRE is scheduled. |
 
@@ -314,7 +327,7 @@ Notes:
 
 ## 6. Evidence to keep (private location, referenced by `CLERK_MFA_EVIDENCE_REF`)
 
-- Clerk plan page showing Pro, and the Multi-factor page showing authenticator and backup codes on, SMS off, **Require multi-factor authentication** on (after Step 6).
+- Clerk plan page showing Pro, and the Multi-factor / Phone / Passkeys pages showing SMS on (Guam on the SMS allowlist), backup codes on, passkey sign-in + **Passkeys satisfy multi-factor authentication** on, authenticator optional on, phone sign-in off, and **Require multi-factor authentication** on (after Step 6).
 - The Customize session token claims page.
 - Step 4 results for the enrolled and not-enrolled test accounts, staff and employee (decoded claim values only, no tokens).
 - The Step 5 table (counts by role and company: enrolled, signed in with second factor).

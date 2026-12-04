@@ -23,14 +23,19 @@ export function SecurityScreen(): ReactElement {
         <div className="min-w-0 space-y-1">
           <p className="font-semibold">Setting up two-step sign-in</p>
           <p className="text-neutral-700">
-            Open <span className="font-semibold">Security &rarr; Two-step verification</span> below and add an
-            authenticator app. Then save your backup codes somewhere safe, not only on this phone.
+            Open <span className="font-semibold">Security &rarr; Two-step verification</span> below, add your mobile
+            number for text codes, and enter the code texted to your phone. Then save your backup codes somewhere other
+            than this phone.
+          </p>
+          <p className="text-neutral-700">
+            Once text codes are set up, you can optionally add a passkey (Face ID, Touch ID, Windows Hello, or
+            fingerprint) to skip the text next time.
           </p>
           <p className="text-neutral-700">
             When you're done, select <span className="font-semibold">Done</span>. If the app asks you to sign in
-            again, sign out and sign back in with your new code.
+            again, sign out and sign back in with your text code, passkey or authenticator app.
           </p>
-          <p className="text-neutral-600">{askManager(brand, 'Need help? Ask your manager')}</p>
+          <p className="text-neutral-600">{askManager(brand, 'Lost your phone? Use a backup code, or ask your manager')}</p>
         </div>
       </div>
       <div className="emp-security-profile min-w-0 overflow-x-auto">

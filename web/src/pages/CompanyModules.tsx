@@ -251,7 +251,7 @@ export function CompanyModules({ companyId, canManage }: { companyId: number; ca
                           </label> : <Input key={key} name={key} label={label} required maxLength={500} />)}
                       {item.second_factor_required && (
                         <p className="text-sm text-neutral-700">
-                          You’ll confirm it’s you with your second sign-in step, such as an authenticator app, before this turns on.
+                          You’ll confirm it’s you with your second sign-in step, such as a text-message code or passkey, before this turns on.
                         </p>
                       )}
                       {item.key === 'hr.credentials' && (

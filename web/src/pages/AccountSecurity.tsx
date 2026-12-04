@@ -13,7 +13,7 @@ export function AccountSecurity(): ReactElement {
     <div>
       <Header
         title="Account & security"
-        description="Manage your sign-in methods, authenticator app, and backup codes."
+        description="Manage your sign-in methods, text-message codes, passkeys, and backup codes."
         contextLabel="Account"
         contextValue={user?.email || user?.name || 'Your account'}
         mobileSticky={false}
@@ -24,9 +24,11 @@ export function AccountSecurity(): ReactElement {
           <div className="min-w-0 space-y-1">
             <p className="font-semibold text-neutral-900">Setting up two-step sign-in</p>
             <p className="leading-6 text-neutral-700">
-              Open <span className="font-semibold text-neutral-900">Security &rarr; Two-step verification</span> below
-              to add an authenticator app, then save your backup codes somewhere safe (not only on the same phone).
-              Need help? Ask your Cornerstone administrator.
+              Open <span className="font-semibold text-neutral-900">Security &rarr; Two-step verification</span> below,
+              add your mobile number for text codes, enter the texted code, and save your backup codes somewhere other
+              than your phone. Once text codes are set up, you can optionally add a passkey (Face ID, Touch ID, Windows
+              Hello, or fingerprint) to skip the text next time. Lost your phone? Use a backup code, or ask your
+              Cornerstone administrator.
             </p>
           </div>
         </div>
@@ -48,7 +50,7 @@ export function AccountSecurity(): ReactElement {
             <CardHeader>
               <CardTitle>Account &amp; security settings</CardTitle>
               <CardDescription>
-                Password, authenticator app, and backup code settings are managed through Clerk when sign-in is configured.
+                Password, text-message code, passkey, and backup code settings are managed through Clerk when sign-in is configured.
               </CardDescription>
             </CardHeader>
             <CardContent className="space-y-2 text-sm text-neutral-700">
