@@ -84,6 +84,74 @@ RSpec.describe "Api::V1::Admin::PayScheduleSettings", type: :request do
     expect(company.company_workweeks.last.confirmed_by).to eq(admin_user)
   end
 
+  describe "confirming just the workweek for a past draft" do
+    let(:period_start) { Date.new(2026, 8, 2) }
+    let!(:legacy_workweek) do
+      company.company_workweeks.create!(starts_on_weekday: 0, effective_on: period_start - 28)
+    end
+    let!(:draft) do
+      create(:pay_period, company: company, start_date: period_start, end_date: period_start + 13, pay_date: period_start + 19)
+    end
+    let!(:later_schedule) do
+      company.company_pay_schedules.create!(frequency: "biweekly", period_rule: "manual", pay_date_rule: "manual",
+        timezone: "Pacific/Guam", effective_on: period_start + 14)
+    end
+
+    def confirm_workweek(date = period_start, weekday: 0)
+      put "/api/v1/admin/pay_schedule_settings", params: {
+        pay_schedule_settings: {
+          effective_on: date.iso8601, workweek_only: true,
+          workweek: { starts_on_weekday: weekday, starts_at_minutes: 0, timezone: "Pacific/Guam", notes: "Confirmed by employer" }
+        }
+      }
+    end
+
+    it "records a bounded workweek confirmation, preserves the draft and posted pay, and leaves cadence intact" do
+      legacy_workweek.update!(ends_on: period_start + 13)
+      later_workweek = company.company_workweeks.create!(starts_on_weekday: 1, effective_on: period_start + 14)
+      committed = create(:pay_period, :committed, company: company, start_date: period_start - 14,
+        end_date: period_start - 1, pay_date: period_start + 5)
+      draft_item = create(:payroll_item, pay_period: draft, company: company, hours_worked: 17, gross_pay: 340)
+      committed_item = create(:payroll_item, pay_period: committed, company: company, hours_worked: 28, gross_pay: 560)
+      original_payroll = [ draft, draft_item, committed, committed_item ].map(&:attributes)
+
+      expect { confirm_workweek }.not_to change { later_schedule.reload.attributes }
+
+      expect(response).to have_http_status(:ok)
+      confirmed = CompanyWorkweek.for_date(company.id, period_start)
+      expect(confirmed).to have_attributes(confirmation_status: "confirmed", ends_on: draft.end_date)
+      expect(CompanyWorkweek.for_date(company.id, draft.end_date + 1)).to eq(later_workweek)
+      expect([ draft, draft_item, committed, committed_item ].map { |record| record.reload.attributes }).to eq(original_payroll)
+      expect(AuditLog.find_by!(action: "confirm_company_workweek", record_id: confirmed.id)).to have_attributes(
+        user: admin_user, metadata: hash_including("prior_company_workweek_id" => legacy_workweek.id, "effective_on" => period_start.iso8601)
+      )
+      expect(PayPeriodConfirmedWorkweekAdoptionService.candidate_for(draft)).to eq(confirmed)
+    end
+
+    it "refuses to split a draft across two effective workweeks" do
+      expect { confirm_workweek(period_start + 1) }.not_to change(CompanyWorkweek, :count)
+      expect(response).to have_http_status(:unprocessable_entity)
+      expect(legacy_workweek.reload.ends_on).to be_nil
+    end
+
+    it "preserves the pinned workweek when a backdate would change the draft's legal boundary" do
+      expect { confirm_workweek(weekday: 1) }.not_to change(CompanyWorkweek, :count)
+
+      expect(response).to have_http_status(:unprocessable_entity)
+      expect(response.parsed_body.fetch("error")).to include("This draft uses a different weekday")
+      expect(draft.reload.company_workweek).to eq(legacy_workweek)
+      expect(legacy_workweek.reload.ends_on).to be_nil
+    end
+
+    it "refuses to backdate over committed payroll" do
+      draft.update_columns(status: "committed", committed_at: Time.current)
+
+      expect { confirm_workweek }.not_to change(CompanyWorkweek, :count)
+      expect(response).to have_http_status(:unprocessable_entity)
+      expect(response.parsed_body.fetch("error")).to include("overlaps finalized or published payroll")
+    end
+  end
+
   it "rejects a cutoff that is not exactly seven calendar days" do
     put "/api/v1/admin/pay_schedule_settings", params: {
       pay_schedule_settings: {

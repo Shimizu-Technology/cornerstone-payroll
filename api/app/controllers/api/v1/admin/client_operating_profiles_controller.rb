@@ -86,6 +86,7 @@ module Api
             lock_version: profiles.first&.lock_version || 0,
             available_effective_dates: available_dates.map(&:iso8601),
             workbook_overtime_defaults: workbook_overtime_defaults(available_dates),
+            workbook_setup: workbook_setup,
             catalog: OperatingProfileCatalog.serialize,
             client_name: @target_company.name,
             offering_presets: OperatingProfileCatalog::OFFERING_PRESETS,
@@ -104,6 +105,30 @@ module Api
             )
             result[date.iso8601] = defaults if defaults
           end
+        end
+
+        def workbook_setup
+          drafts = @target_company.pay_periods.where(status: "draft", cycle: "regular", run_purpose: "regular")
+            .includes(:company_workweek, :company_pay_schedule).order(start_date: :desc, id: :desc).group_by(&:start_date)
+          {
+            portal_selected: @target_company.portal_submittable_intake_descriptor&.key == "cornerstone_workbook",
+            latest_draft_date: drafts.keys.first,
+            drafts: drafts.transform_values { |periods| workbook_draft_setup(periods.first) }
+          }
+        end
+
+        def workbook_draft_setup(period)
+          source = "cornerstone_workbook"
+          settings = PayrollIntake::EffectiveSettings.for(company: @target_company, pay_period: period, source_type: source)
+          workweek_problem = begin
+            PayrollIntake::WorkweekEvidence.new(
+              pay_period: period, overtime_mode: settings.overtime_mode, workweek_alignment: settings.workweek_alignment
+            ).capture!
+            nil
+          rescue ArgumentError => error
+            error.message
+          end
+          { workweek_problem: workweek_problem }
         end
 
         def lifecycle_mode_locked?

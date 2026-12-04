@@ -64,6 +64,26 @@ RSpec.describe "Api::V1::Admin::ClientOperatingProfiles", type: :request do
       expect(options).to include("overtime" => { "mode" => "source_reports" }, "workweek" => { "alignment" => "aligned" })
     end
 
+    it "reports the draft's pinned workweek and portal format in the workbook checklist" do
+      other_company.update!(payroll_intake_source_types: [ "cornerstone_workbook" ])
+      workweek = other_company.company_workweeks.create!(starts_on_weekday: effective_on.wday, effective_on: effective_on - 14)
+      create(:pay_period, company: other_company, start_date: effective_on, end_date: effective_on + 13, pay_date: effective_on + 18)
+      sign_in_as(org_admin)
+      path = "/api/v1/admin/companies/#{other_company.id}/operating_profile"
+
+      get path
+      expect(response).to have_http_status(:ok)
+      expect(response.parsed_body.fetch("workbook_setup")).to eq(
+        "portal_selected" => true,
+        "latest_draft_date" => effective_on.iso8601,
+        "drafts" => { effective_on.iso8601 => { "workweek_problem" => "Confirm the employer's legal overtime workweek before previewing payroll intake" } }
+      )
+
+      workweek.update!(confirmation_status: "confirmed", confirmed_by: org_admin, confirmed_at: Time.current, notes: "Synthetic confirmation")
+      get path
+      expect(response.parsed_body.dig("workbook_setup", "drafts", effective_on.iso8601)).to eq("workweek_problem" => nil)
+    end
+
     it "exposes the workbook defaults by draft date and replaces an incompatible override when staff chooses source reports" do
       other_company.update!(pay_frequency: "biweekly", payroll_intake_source_types: %w[cornerstone_workbook],
         payroll_intake_settings: { "cornerstone_workbook" => { "overtime_mode" => "weekly_split" } })

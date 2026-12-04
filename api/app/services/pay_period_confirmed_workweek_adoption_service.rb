@@ -8,22 +8,23 @@ class PayPeriodConfirmedWorkweekAdoptionService
   end
 
   def self.candidate_for(pay_period)
-    return unless pay_period.draft?
-    return if pay_period.time_tracking_imports.exists?
-    return if pay_period.payroll_intake_sessions.exists?
+    return unless pay_period.draft? && !pay_period.training_baseline?
 
-    assigned_workweek = pay_period.resolved_company_workweek
-    return if assigned_workweek.blank? || assigned_workweek.confirmed?
+    assigned_workweek = pay_period.company_workweek
+    return unless assigned_workweek
 
-    pay_period.company.company_workweeks
-              .where(
-                confirmation_status: "confirmed",
-                starts_on_weekday: assigned_workweek.starts_on_weekday,
-                starts_at_minutes: assigned_workweek.starts_at_minutes,
-                timezone: assigned_workweek.timezone
-              )
-              .order(confirmed_at: :desc, effective_on: :desc, id: :desc)
-              .first
+    candidate = CompanyWorkweek.for_date(pay_period.company_id, pay_period.start_date)
+    return unless candidate&.confirmed? && candidate != assigned_workweek && candidate.starts_at_minutes.zero?
+    return unless candidate.same_boundary_as?(assigned_workweek)
+    return unless CompanyWorkweek.for_date(pay_period.company_id, pay_period.end_date) == candidate
+    return if source_evidence?(pay_period) || pay_period.aire_payroll_calendar_period&.publications&.exists?
+
+    candidate
+  end
+
+  def self.source_evidence?(pay_period)
+    pay_period.time_tracking_imports.exists? || pay_period.payroll_intake_sessions.exists? ||
+      PayrollImportRecord.exists?(pay_period_id: pay_period.id)
   end
 
   def initialize(pay_period:, actor:)
@@ -39,7 +40,7 @@ class PayPeriodConfirmedWorkweekAdoptionService
       candidate = self.class.candidate_for(pay_period)
       unless candidate
         raise AdoptionError,
-              "No confirmed workweek with the same weekday, start time, and timezone is available for this draft."
+              "Confirm a workweek that covers this entire pay period and has the same weekday, start time, and timezone as the draft."
       end
 
       previous_workweek_id = pay_period.resolved_company_workweek&.id
@@ -59,11 +60,16 @@ class PayPeriodConfirmedWorkweekAdoptionService
   attr_reader :pay_period, :actor
 
   def validate_draft!
-    raise AdoptionError, "Only a draft pay period can adopt a confirmed workweek." unless pay_period.draft?
+    unless pay_period.draft? && !pay_period.training_baseline?
+      raise AdoptionError, "Only an editable draft pay period can adopt a confirmed workweek."
+    end
 
-    if pay_period.time_tracking_imports.exists? || pay_period.payroll_intake_sessions.exists?
+    if self.class.source_evidence?(pay_period)
       raise AdoptionError,
             "This draft already contains imported source evidence. Create a clean draft so the confirmed workweek and source evidence stay aligned."
+    end
+    if pay_period.aire_payroll_calendar_period&.publications&.exists?
+      raise AdoptionError, "This draft already has a published AIRE calendar. Keep its workweek aligned with that calendar."
     end
   end
 
@@ -78,6 +84,9 @@ class PayPeriodConfirmedWorkweekAdoptionService
       metadata: {
         previous_company_workweek_id: previous_workweek_id,
         confirmed_company_workweek_id: candidate.id,
+        effective_on: candidate.effective_on.iso8601,
+        pay_period_start: pay_period.start_date.iso8601,
+        pay_period_end: pay_period.end_date.iso8601,
         starts_on_weekday: candidate.starts_on_weekday,
         starts_at_minutes: candidate.starts_at_minutes,
         timezone: candidate.timezone,

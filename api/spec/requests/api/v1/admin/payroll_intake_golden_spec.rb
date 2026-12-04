@@ -144,6 +144,46 @@ RSpec.describe "Payroll intake golden files", type: :request do
     expect_golden("normal", snapshot)
   end
 
+  it "pays identical hours and gross for equivalent MoSa and universal workbook inputs" do
+    set_up_payroll_tax
+    mosa = preview(pdf: pdf_upload(revel_row_for(worker, regular: 75.25, overtime: 1.5)), workbook: workbook_upload("normal"))
+    apply_import(mosa)
+    expect(response).to have_http_status(:ok), response.body
+    mosa_item = run.payroll_items.find_by!(employee: worker)
+    before_import = mosa_item.attributes
+
+    company.update!(
+      payroll_intake_source_types: company.payroll_intake_source_types + [ "cornerstone_workbook" ],
+      payroll_intake_settings: {
+        "cornerstone_workbook" => { "overtime_mode" => "source_reports", "workweek_alignment" => "warn_if_offset" }
+      }
+    )
+    # A separate draft with the same dates and rates lets each path apply its
+    # own source without replacing an existing paycheck.
+    universal_run = create(:pay_period, company: company, start_date: run.start_date,
+      end_date: run.end_date, pay_date: run.pay_date)
+    workbook = Axlsx::Package.new
+    workbook.workbook.add_worksheet(name: PayrollIntake::UniversalWorkbook::Template::PAYROLL_SHEET) do |sheet|
+      sheet.add_row(PayrollIntake::UniversalWorkbook::Template::COLUMNS)
+      sheet.add_row([ worker.id, worker.full_name, nil, nil, 75.25, 1.5, nil, nil, 12.75, "YES", nil,
+        "REIMBURSEMENT", "Fixture supplies", 12.34 ])
+    end
+    upload = portal_upload("equivalent-hours.xlsx", workbook.to_stream.read, XLSX_MIME)
+    post "/api/v1/admin/pay_periods/#{universal_run.id}/payroll_intake_imports/preview",
+      params: { source_type: "cornerstone_workbook", files: [ upload ] }
+    expect(response).to have_http_status(:ok), response.body
+    result = response.parsed_body.fetch("import")
+
+    post "/api/v1/admin/pay_periods/#{universal_run.id}/payroll_intake_imports/#{result.fetch('id')}/apply",
+      params: { rows: [ { id: result.fetch("rows").sole.fetch("id"), disposition: "included" } ] }, as: :json
+    expect(response).to have_http_status(:ok), response.body
+
+    fields = %w[hours_worked overtime_hours reported_tips tips_paid_out gross_pay]
+    universal_item = universal_run.payroll_items.find_by!(employee: worker)
+    expect(universal_item.attributes.slice(*fields)).to eq(before_import.slice(*fields))
+    expect(mosa_item.reload.attributes).to eq(before_import)
+  end
+
   it "keeps the reported overtime split visible while blocking a Revel row with unaccounted hours" do
     data = preview(pdf: pdf_upload(revel_row_for(worker, regular: 80, overtime: 31.75, total_hours: 125), reported_total_hours: 999),
       workbook: workbook_upload("overtime_heavy"))

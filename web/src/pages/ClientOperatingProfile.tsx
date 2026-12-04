@@ -1,5 +1,5 @@
 import { formatDate, formatDateRange } from '@/lib/display-date';
-import { useEffect, useId, useRef, useState, type FormEvent } from 'react';
+import { Fragment, useEffect, useId, useRef, useState, type FormEvent } from 'react';
 import { Info, LockKeyhole } from 'lucide-react';
 import { Link, useParams, useSearchParams } from 'react-router';
 import { LIFECYCLE_MODE_KEY } from '@/services/staff-employee-lifecycle';
@@ -40,6 +40,10 @@ const settingValueLabels: Record<string, Record<string, string>> = {
     spike_email: 'Spike email',
     cornerstone_workbook: 'Cornerstone payroll workbook',
   },
+  hours_source: {
+    manual: 'Manual entry',
+    connected_app: 'Connected time tracking (AIRE)',
+  },
   [LIFECYCLE_MODE_KEY]: {
     approval_first: 'Cornerstone approves first',
     client_managed: 'Client manages, Cornerstone verifies',
@@ -47,7 +51,7 @@ const settingValueLabels: Record<string, Record<string, string>> = {
 };
 
 function settingLabel(value: string, fieldId?: string) {
-  const fieldLabel = fieldId ? settingValueLabels[fieldId]?.[value] : undefined;
+  const fieldLabel = fieldId ? settingValueLabels[fieldId]?.[value] ?? (fieldId === 'hours_source' ? settingValueLabels.intake_adapter[value] : undefined) : undefined;
   if (fieldLabel) return fieldLabel;
   if (value === 'intake_adapter') return 'Upload payroll files';
   return value.replaceAll('_', ' ').replace(/^./, (letter) => letter.toUpperCase());
@@ -181,6 +185,25 @@ function readinessWarnings(values: Settings, connectedSourceActive: boolean, ena
   return warnings;
 }
 
+function WorkbookSetup({ profile, companyId, date }: { profile: OperatingProfileResponse; companyId: number; date: string | undefined }) {
+  const setup = profile.workbook_setup;
+  const fileFormats = `/settings/clients?edit=${companyId}`;
+  const draft = date ? setup?.drafts[date] : undefined;
+  const enabled = profile.payroll_intake_source_types?.includes('cornerstone_workbook');
+  return (
+    <Card>
+      <CardHeader><CardTitle>Hours workbook setup</CardTitle></CardHeader>
+      <CardContent>
+        <ul className="space-y-2 text-sm text-neutral-700">
+          <li>{enabled ? 'Ready: staff can import the hours workbook.' : <><Link className="underline" to={fileFormats}>Enable the hours workbook in Edit Client</Link> for staff import.</>}</li>
+          <li>{setup?.portal_selected ? 'Ready: clients see the hours workbook in Pay period files.' : <><Link className="underline" to={fileFormats}>Choose the hours workbook as the portal format</Link> if clients will upload it.</>}</li>
+          <li>{!draft ? 'Select an eligible draft pay period to check its workweek and overtime settings.' : draft.workweek_problem ? <><Link className="underline" to={`/companies/${companyId}/pay-schedule-settings`}>Review the workweek setup</Link> for {formatDate(date)}. {draft.workweek_problem}.</> : `Ready: the saved workweek and overtime settings cover the draft starting ${formatDate(date)}.`}</li>
+        </ul>
+      </CardContent>
+    </Card>
+  );
+}
+
 function ProfileForm({ data, companyId, reload }: { data: OperatingProfileResponse; companyId: number; reload: () => void }) {
   const auth = useOptionalAuth();
   const [profile, setProfile] = useState(data);
@@ -202,6 +225,9 @@ function ProfileForm({ data, companyId, reload }: { data: OperatingProfileRespon
   const editable = (id: string) => visibleCatalog.some(field => field.id === id) && profile.editable_keys.includes(id) && !profile.locked_keys.includes(id);
   const preflight = profile.employee_lifecycle_preflight;
   const earliestDate = profile.available_effective_dates[0];
+  const adapterField = visibleCatalog.find((field) => field.id === 'intake_adapter');
+  const adapters = Array.isArray(adapterField?.allowed) ? adapterField.allowed.map(String) : [];
+  const hoursSourceSelection = draft.hours_source === 'intake_adapter' ? draft.intake_adapter : draft.hours_source;
   const switchingToWorkbook = draft.intake_adapter === 'cornerstone_workbook' && baseline.intake_adapter !== draft.intake_adapter;
   const workbookDefaults = switchingToWorkbook ? profile.workbook_overtime_defaults?.[effectiveOn || earliestDate] : undefined;
   const formValues = { ...draft, ...workbookOvertimeEdits };
@@ -228,7 +254,7 @@ function ProfileForm({ data, companyId, reload }: { data: OperatingProfileRespon
   const sectionOrder = [...new Set([...Object.keys(sectionLabels), ...profile.catalog.map((field) => field.section)])];
   const sections = sectionOrder.map((section) => ({
     id: section,
-    fields: visibleCatalog.filter((field) => field.section === section),
+    fields: visibleCatalog.filter((field) => field.section === section && !(adapters.length && field.id === 'intake_adapter')),
   })).filter((section) => section.fields.length > 0);
   const hasEdits = visibleCatalog.some((field) => editable(field.id));
   const modeBlocked = changes[LIFECYCLE_MODE_KEY] === 'client_managed' && preflight?.ready !== true;
@@ -247,6 +273,11 @@ function ProfileForm({ data, companyId, reload }: { data: OperatingProfileRespon
 
   function changeSetting(field: CatalogEntry, value: SettingValue) {
     setSaved('');
+    if (field.id === 'hours_source' && adapters.length) {
+      const adapter = typeof value === 'string' && adapters.includes(value) ? value : null;
+      updateDraft({ ...draft, hours_source: adapter ? 'intake_adapter' : value, intake_adapter: adapter });
+      return;
+    }
     if (switchingToWorkbook && workbookOvertimeFields.includes(field.id)) {
       setWorkbookOvertimeEdits(current => ({ ...current, [field.id]: value }));
       return;
@@ -337,19 +368,34 @@ function ProfileForm({ data, companyId, reload }: { data: OperatingProfileRespon
         <form className="space-y-5" onSubmit={save}>
           <fieldset disabled={saving} className="min-w-0 space-y-5">
             {sections.map(({ id, fields }) => (
-              <Card key={id}>
-                <CardHeader><CardTitle>{sectionLabels[id] ?? settingLabel(id)}</CardTitle></CardHeader>
-                <CardContent className="grid gap-x-6 gap-y-3 sm:grid-cols-2">
-                  {fields.map((field) => (
-                    <div key={field.id} className="min-w-0">
-                      <SettingControl field={field} value={formValues[field.id]} editable={editable(field.id)}
-                        locked={profile.locked_keys.includes(field.id)} onChange={(value) => changeSetting(field, value)} />
-                      {field.id === LIFECYCLE_MODE_KEY && preflight && <LifecyclePreflightSummary checks={preflight} companyId={companyId} />}
-                      {field.id === 'offering' && presetNote && <p role="status" className="mt-2 text-sm text-neutral-600">{presetNote}</p>}
-                    </div>
-                  ))}
-                </CardContent>
-              </Card>
+              <Fragment key={id}>
+                <Card>
+                  <CardHeader><CardTitle>{sectionLabels[id] ?? settingLabel(id)}</CardTitle></CardHeader>
+                  <CardContent className="grid gap-x-6 gap-y-3 sm:grid-cols-2">
+                    {fields.map((field) => (
+                      <div key={field.id} className="min-w-0">
+                        {field.id === 'hours_source' && adapters.length ? (
+                          <SettingControl
+                            field={{
+                              ...field,
+                              allowed: ['manual', 'connected_app', ...adapters],
+                            }}
+                            value={hoursSourceSelection}
+                            editable={editable(field.id) && editable('intake_adapter')}
+                            locked={profile.locked_keys.includes(field.id)}
+                            onChange={(value) => changeSetting(field, value)}
+                          />
+                        ) : <SettingControl field={field} value={formValues[field.id]} editable={editable(field.id)}
+                          locked={profile.locked_keys.includes(field.id)} onChange={(value) => changeSetting(field, value)} />}
+                        {field.id === LIFECYCLE_MODE_KEY && preflight && <LifecyclePreflightSummary checks={preflight} companyId={companyId} />}
+                        {field.id === 'offering' && presetNote && <p role="status" className="mt-2 text-sm text-neutral-600">{presetNote}</p>}
+                      </div>
+                    ))}
+                  </CardContent>
+                </Card>
+                {id === 'core' && (draft.intake_adapter === 'cornerstone_workbook' || profile.workbook_setup?.portal_selected) &&
+                  <WorkbookSetup profile={profile} companyId={companyId} date={effectiveOn || profile.workbook_setup?.latest_draft_date || undefined} />}
+              </Fragment>
             ))}
             {hasEdits && (
               <Card>

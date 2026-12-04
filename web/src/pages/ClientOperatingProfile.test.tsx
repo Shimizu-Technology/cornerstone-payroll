@@ -118,8 +118,10 @@ describe('Client operating profile editor', () => {
     open();
 
     const user = userEvent.setup();
-    await user.selectOptions(await screen.findByRole('combobox', { name: 'Hours source' }), 'intake_adapter');
-    await user.selectOptions(screen.getByRole('combobox', { name: 'Intake adapter' }), 'cornerstone_workbook');
+    await user.selectOptions(await screen.findByRole('combobox', { name: 'Hours source' }), 'cornerstone_workbook');
+    expect(screen.queryByRole('combobox', { name: 'Intake adapter' })).toBeNull();
+    expect(screen.getByRole('heading', { name: 'Hours workbook setup' })).toBeTruthy();
+    expect(screen.getByRole('link', { name: 'Enable the hours workbook in Edit Client' })).toBeTruthy();
     const overtimeMode = screen.getByRole('combobox', { name: 'Overtime calculation mode' });
     const alignment = screen.getByRole('combobox', { name: 'Workweek alignment policy' });
     expect(overtimeMode).toHaveProperty('value', 'weekly_split');
@@ -147,8 +149,7 @@ describe('Client operating profile editor', () => {
     open();
 
     const user = userEvent.setup();
-    await user.selectOptions(await screen.findByRole('combobox', { name: 'Hours source' }), 'intake_adapter');
-    await user.selectOptions(screen.getByRole('combobox', { name: 'Intake adapter' }), 'cornerstone_workbook');
+    await user.selectOptions(await screen.findByRole('combobox', { name: 'Hours source' }), 'cornerstone_workbook');
     const overtimeMode = screen.getByRole('combobox', { name: 'Overtime calculation mode' });
     expect(overtimeMode).toHaveProperty('value', 'weekly_split');
     expect(screen.getByText(/this pay period’s workbook needs source-reported overtime/i)).toBeTruthy();
@@ -178,7 +179,7 @@ describe('Client operating profile editor', () => {
     expect(await screen.findByText(warning)).toBeTruthy();
     expect(screen.getByRole('link', { name: 'Edit Client' }).getAttribute('href')).toBe('/settings/clients?edit=34');
 
-    await userEvent.selectOptions(screen.getByRole('combobox', { name: 'Intake adapter' }), 'cornerstone_workbook');
+    await userEvent.selectOptions(screen.getByRole('combobox', { name: 'Hours source' }), 'cornerstone_workbook');
     expect(screen.queryByText(warning)).toBeNull();
   });
 

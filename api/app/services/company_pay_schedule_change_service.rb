@@ -29,11 +29,14 @@ class CompanyPayScheduleChangeService
       unless StaffRolePolicy.allowed?(@actor, :manage_client_configuration, company: @company)
         raise ChangeError, "Client configuration access required"
       end
+      next [ nil, confirm_workweek_only! ] if @schedule_attributes.nil?
+
       current_schedule = @company.company_pay_schedules.find_by(ends_on: nil)
       current_workweek = @company.company_workweeks.find_by(ends_on: nil)
       validate_no_queued_configuration!(current_schedule, current_workweek)
       validate_effective_date!(current_schedule, current_workweek)
       validate_published_calendars!
+      validate_workweek_periods!(ends_on: nil) if @effective_on < configuration_date
 
       validate_aire_cutoff!
       close_record!(current_schedule)
@@ -73,6 +76,64 @@ class CompanyPayScheduleChangeService
   end
 
   private
+
+  def confirm_workweek_only!
+    following = @company.company_workweeks.where(effective_on: @effective_on..).order(:effective_on).first
+    if following&.effective_on == @effective_on
+      raise ChangeError, "A workweek already starts on this date. Choose a different effective date."
+    end
+
+    previous = CompanyWorkweek.for_date(@company.id, @effective_on)
+    ends_on = following&.effective_on&.prev_day
+    validate_workweek_periods!(ends_on: ends_on)
+    # Ending a version leaves its boundary and prior intake fingerprints intact.
+    previous&.update_columns(ends_on: @effective_on.prev_day)
+    workweek = @company.company_workweeks.create!(
+      @workweek_attributes.merge(
+        effective_on: @effective_on,
+        ends_on: ends_on,
+        source: "operator_confirmed",
+        confirmation_status: "confirmed",
+        confirmed_by: @actor,
+        confirmed_at: Time.current
+      )
+    )
+    AuditLog.record!(
+      user: @actor, company_id: @company.id, action: "confirm_company_workweek",
+      record_type: "CompanyWorkweek", record_id: workweek.id,
+      metadata: {
+        prior_company_workweek_id: previous&.id, effective_on: workweek.effective_on,
+        ends_on: workweek.ends_on, starts_on_weekday: workweek.starts_on_weekday,
+        starts_at_minutes: workweek.starts_at_minutes, timezone: workweek.timezone,
+        notes: workweek.notes
+      }
+    )
+    workweek
+  end
+
+  def validate_workweek_periods!(ends_on:)
+    periods = @company.pay_periods.where(end_date: @effective_on..)
+    periods = periods.where(start_date: ..ends_on) if ends_on
+    requested = CompanyWorkweek.new(@workweek_attributes)
+    periods.includes(:company_workweek).order(:id).lock.each do |period|
+      published = period.aire_payroll_calendar_period&.publications&.exists?
+      if !period.draft? || period.training_baseline? || published
+        raise ChangeError, "This effective date overlaps finalized or published payroll (#{period.period_description})."
+      end
+      if PayPeriodConfirmedWorkweekAdoptionService.source_evidence?(period)
+        raise ChangeError, "This effective date overlaps a draft with an import preview or imported hours (#{period.period_description})."
+      end
+      unless period.company_workweek
+        raise ChangeError, "This effective date overlaps a draft that has no pinned workweek (#{period.period_description})."
+      end
+      unless requested.same_boundary_as?(period.company_workweek)
+        raise ChangeError, "This draft uses a different weekday, start time, or timezone. Choose a date after it ends (#{period.period_description})."
+      end
+      if period.start_date < @effective_on || (ends_on && period.end_date > ends_on)
+        raise ChangeError, "Choose a date that gives the draft one workweek setting for the whole pay period (#{period.period_description})."
+      end
+    end
+  end
 
   def payday_exception_attributes
     return {} unless @schedule_attributes[:pay_date_rule] == "days_after_period_end" &&
