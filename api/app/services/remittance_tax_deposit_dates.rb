@@ -124,7 +124,7 @@ class RemittanceTaxDepositDates
 
   def guam
     @guam ||= GuamRemittanceDepositDates.new(as_of: @as_of, quarter_total: method(:w1_total),
-      history_starts_on: earliest_committed_or_locked_payday)
+      history_starts_on: earliest_committed_or_locked_payday, quarter_recorded: method(:quarter_recorded?))
   end
 
   def earliest_committed_or_locked_payday
@@ -132,6 +132,17 @@ class RemittanceTaxDepositDates
     imported = @company.historical_paychecks.joins(:historical_import_batch)
       .where(historical_import_batches: { company_id: @company.id, status: "locked" }).minimum(GuamRemittanceDepositDates::HISTORY_START_BASIS)
     [ committed, imported ].compact.min
+  end
+
+  def quarter_recorded?(quarter_start)
+    @recorded_quarters ||= {}
+    return @recorded_quarters[quarter_start] if @recorded_quarters.key?(quarter_start)
+
+    range = quarter_start..quarter_start.end_of_quarter
+    basis = GuamRemittanceDepositDates::HISTORY_START_BASIS
+    @recorded_quarters[quarter_start] = @company.pay_periods.reportable_committed.where(basis => range).exists? ||
+      @company.historical_paychecks.joins(:historical_import_batch)
+        .where(historical_import_batches: { company_id: @company.id, status: "locked" }, basis => range).exists?
   end
 
   def w1_total(date)

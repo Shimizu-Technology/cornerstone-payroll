@@ -119,8 +119,19 @@ RSpec.describe FederalRemittanceDepositDates do
 end
 
 RSpec.describe GuamRemittanceDepositDates do
-  def deadline_for(payday, quarters:, as_of: Date.new(2027, 12, 31))
-    described_class.new(as_of:, history_starts_on: Date.new(2024, 7, 1), quarter_total: ->(quarter) { quarters.fetch(quarter, 0.to_d) }).deadline(payday)
+  def deadline_for(payday, quarters:, as_of: Date.new(2027, 12, 31), recorded: ->(_quarter) { true })
+    described_class.new(as_of:, history_starts_on: Date.new(2024, 7, 1), quarter_recorded: recorded,
+      quarter_total: ->(quarter) { quarters.fetch(quarter, 0.to_d) }).deadline(payday)
+  end
+
+  it "holds the proposal when a lookback quarter has no records instead of counting it as zero" do
+    payday = Date.new(2027, 1, 6)
+    quarters = { Date.new(2027, 1, 1) => 10_000.to_d, Date.new(2025, 7, 1) => 30_000.to_d,
+                 Date.new(2025, 10, 1) => 30_000.to_d, Date.new(2026, 4, 1) => 30_000.to_d }
+    missing = Date.new(2026, 1, 1)
+    result = deadline_for(payday, quarters:, recorded: ->(quarter) { quarter != missing })
+    expect(result).to include(status: "needs_lookback_review", reason: /Jan 1, 2026/)
+    expect(result).not_to have_key(:due_on)
   end
 
   it "requires a deposit at exactly $2,500 and shows the return option below it for a closed quarter" do

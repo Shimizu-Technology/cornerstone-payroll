@@ -18,6 +18,9 @@ class GuamRemittanceDepositDates
   # run or locked paycheck import. Earlier quarters need review, including
   # for employers who may qualify for DRT's unverified new-employer exception.
   HISTORY_START_BASIS = :pay_date
+  # A lookback quarter with no committed run or locked import can't be told apart
+  # from missing history, so it needs review rather than counting as $0.
+  REQUIRE_RECORDED_LOOKBACK_QUARTERS = true
   # Form 500 doesn't specify holiday handling or an extra three-business-day
   # window. Assume weekends and Guam holidays roll forward the listed due day.
   HOLIDAY_JURISDICTION = :guam
@@ -26,10 +29,11 @@ class GuamRemittanceDepositDates
   # No standalone next-day trigger is applied pending DRT confirmation.
   NEXT_DAY_RULE = :unconfirmed
 
-  def initialize(as_of:, quarter_total:, history_starts_on:)
+  def initialize(as_of:, quarter_total:, history_starts_on:, quarter_recorded:)
     @as_of = as_of
     @quarter_total = quarter_total
     @history_starts_on = history_starts_on
+    @quarter_recorded = quarter_recorded
   end
 
   def deadline(payday)
@@ -37,6 +41,10 @@ class GuamRemittanceDepositDates
     quarters = lookback_quarters(payday.year)
     return history_review("the current quarter") unless covered?(current_quarter)
     return history_review("the four-quarter lookback") unless covered?(quarters.last)
+    if REQUIRE_RECORDED_LOOKBACK_QUARTERS && (gap = quarters.reverse.find { |quarter| !@quarter_recorded.call(quarter) })
+      return { status: "needs_lookback_review",
+               reason: "Payroll has no records for the lookback quarter starting #{gap.strftime('%b %-d, %Y')}." }
+    end
 
     total = @quarter_total.call(current_quarter)
     if total < QUARTER_THRESHOLD || (total == QUARTER_THRESHOLD && !DEPOSIT_AT_THRESHOLD)

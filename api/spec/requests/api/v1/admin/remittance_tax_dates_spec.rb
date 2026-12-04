@@ -56,7 +56,11 @@ RSpec.describe "Staff tax deposit dates", type: :request do
   end
 
   def cover_guam_history
-    create(:pay_period, :committed, company:, pay_date: "2024-07-01", start_date: "2024-06-16", end_date: "2024-06-28")
+    # One committed run in every quarter of the 2026 and 2027 lookbacks (July 2024 to June 2026).
+    8.times do |offset|
+      day = Date.new(2024, 7, 1) >> (3 * offset)
+      create(:pay_period, :committed, company:, pay_date: day, start_date: day - 14, end_date: day - 2)
+    end
   end
 
   def estimates
@@ -188,6 +192,22 @@ RSpec.describe "Staff tax deposit dates", type: :request do
 
     expect(tax_row(estimates, drt, january).fetch("tax_deposit_date"))
       .to include("due_on" => "2027-01-13", "rule" => "semiweekly")
+  end
+
+  it "holds a Guam proposal for review when a later lookback quarter has no records" do
+    enable_estimates
+    enable_tax
+    january = post_payroll(company, pay_date: "2027-01-06", start_date: "2027-01-01", end_date: "2027-01-05")
+    # Early history covers the lookback start, but the Jan–Mar 2026 quarter is missing.
+    [ Date.new(2025, 7, 1), Date.new(2025, 10, 1), Date.new(2026, 4, 1) ].each do |pay_date|
+      create_historical_filing_source(company:, employee: create(:employee, company:), pay_date:, gross_pay: 120_000,
+        federal_income_tax: 30_000, social_security_tax: 7_440, medicare_tax: 1_740,
+        employer_social_security_tax: 7_440, employer_medicare_tax: 1_740)
+    end
+
+    tax = tax_row(estimates, drt, january).fetch("tax_deposit_date")
+    expect(tax).to include("status" => "needs_lookback_review", "reason" => /Jan 1, 2026/)
+    expect(tax).not_to have_key("due_on")
   end
 
   it "holds a Guam proposal when history starts during the current quarter" do
