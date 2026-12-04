@@ -23,6 +23,18 @@ RSpec.describe FederalRemittanceDepositDates do
     expect(deadline_for(Date.new(2027, 1, 5), determination: monthly(year: 2027))).to include(due_on: Date.new(2027, 2, 16))
   end
 
+  it "pairs the prior business day with the same EFTPS cutoff instant in EST and EDT" do
+    expect(deadline_for(Date.new(2026, 1, 5))).to include(
+      firm_target_on: Date.new(2026, 2, 13),
+      eftps_cutoff_chst: "2026-02-14T11:00:00+10:00")
+    expect(deadline_for(Date.new(2026, 11, 5))).to include(
+      firm_target_on: Date.new(2026, 12, 14),
+      eftps_cutoff_chst: "2026-12-15T11:00:00+10:00")
+    expect(deadline_for(Date.new(2026, 6, 8))).to include(
+      firm_target_on: Date.new(2026, 7, 14),
+      eftps_cutoff_chst: "2026-07-15T10:00:00+10:00")
+  end
+
   it "uses the semiweekly period close and counts three business days in either payday group" do
     semiweekly = monthly(filed_total: "50000.01")
     (2..4).each do |day|
@@ -108,7 +120,7 @@ end
 
 RSpec.describe GuamRemittanceDepositDates do
   def deadline_for(payday, quarters:, as_of: Date.new(2027, 12, 31))
-    described_class.new(as_of:, quarter_total: ->(quarter) { quarters.fetch(quarter, 0.to_d) }).deadline(payday)
+    described_class.new(as_of:, history_starts_on: Date.new(2024, 7, 1), quarter_total: ->(quarter) { quarters.fetch(quarter, 0.to_d) }).deadline(payday)
   end
 
   it "requires a deposit at exactly $2,500 and shows the return option below it for a closed quarter" do

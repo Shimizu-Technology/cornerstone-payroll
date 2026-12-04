@@ -31,9 +31,11 @@ export type TaxDepositDate = {
   draft: boolean;
   activation_id: number;
 } & (
-  | { status: 'deposit_due'; due_on: string; rule: 'monthly' | 'semiweekly' | 'next_business_day' }
+  | { status: 'deposit_due'; due_on: string; rule: 'monthly' | 'semiweekly' | 'next_business_day';
+      firm_target_on?: string; eftps_cutoff_chst?: string }
   | { status: 'needs_determination' | 'may_pay_with_return' | 'needs_calendar' | 'needs_quarter_total'
       | 'needs_split_review' | 'needs_liability_review' }
+  | { status: 'needs_lookback_review'; reason: string }
 );
 
 export interface RemittanceEstimateRow {
@@ -48,6 +50,7 @@ export interface RemittanceEstimateRow {
   wage_due_on: string | null;
   estimated_latest_on: string | null;
   typed_due_on: string | null;
+  firm_date_from_draft_drt?: boolean;
   basis_label: string | null;
   review_reasons: RemittanceEstimateReviewReason[];
   wage_delivery: Evidence & { basis: string | null };

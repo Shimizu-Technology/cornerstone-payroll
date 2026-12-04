@@ -35,14 +35,26 @@ For an eligible live company with `payroll.remittance_tax_dates` on, a tax
 obligation can include `tax_deposit_date` in the estimate panel and the firm
 queue. The object includes `draft`, `activation_id` and `status`. Only
 `deposit_due` has `due_on` and `rule`. The staff-entered date still comes
-from `typed_due_on`. Guam W-1 / Form 500 proposals always have `draft: true`.
+from `typed_due_on`. Federal proposals can include `firm_target_on` (prior
+IRS business day) and `eftps_cutoff_chst` (the same instant as 8 p.m. Eastern
+on the target date, in ISO 8601). That is the firm's advance scheduling
+guidance. Guam W-1 / Form 500 proposals always have `draft: true`. A
+`needs_lookback_review` proposal includes a plain-language `reason`.
 
 To accept a proposal when the firm date is blank, POST the usual due-date
 fields with `tax_date_activation_id` set to the proposal's `activation_id`.
-The server rechecks the proposal under the switch and period locks. A closed
-activation, changed date or conflicting firm date returns 409. The acceptance
-appears in the existing due-date audit entry. Requests that supply only the
-manual fields keep the existing behavior.
+Staff can choose the recomputed statutory date or, when available, the
+prior-business-day firm target. The server rechecks the proposal under the
+switch and period locks. A closed activation, changed date or conflicting
+firm date returns 409. A recomputation timeout returns a retryable 503
+before saving. The acceptance appears in the existing due-date audit entry.
+Requests that supply only the manual fields keep the existing behavior.
+
+`firm_date_from_draft_drt: true` identifies a saved firm date whose latest
+due-date change accepted a draft DRT proposal, including after switch-off.
+The firm queue excludes these dates from `confirmed_overdue`. If the queue
+runs out of time calculating proposals, it returns its rows without
+`tax_deposit_date` and sets `meta.tax_dates_timed_out` to true.
 
 ## Review reasons
 

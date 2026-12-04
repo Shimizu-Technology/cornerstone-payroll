@@ -783,7 +783,11 @@ export function ChecksPayments() {
           loading={liabilityLoading}
           error={liabilityError}
           onPrepare={handlePrepareLiabilities}
-          onUpdated={(updated) => { setLiabilityCenter(updated); void loadChecks(); }}
+          onUpdated={(updated) => {
+            if (updated.company_id !== currentPreviewCompany.current) return;
+            setLiabilityCenter(updated);
+            void loadChecks();
+          }}
         />
 
         <CheckRegister companyId={activeCompanyId} refreshVersion={checkRegisterRefreshVersion} />

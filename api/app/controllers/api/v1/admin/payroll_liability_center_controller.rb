@@ -5,6 +5,7 @@ module Api
     module Admin
       class PayrollLiabilityCenterController < BaseController
         REASON_MAX_LENGTH = 500
+        TAX_DATE_RECOMPUTE_SECONDS = 5
 
         def show
           render json: { payroll_liability_center: center_payload }
@@ -98,7 +99,7 @@ module Api
           activation = CompanyModuleSwitch.open.find_by(company: company, key: RemittanceEstimateReadiness::KEY)
           return unless activation
 
-          center = PayrollLiabilityCenterService.new(company: company).estimate_page(page: page)
+          center = PayrollLiabilityCenterService.new(company:, include_due_date_provenance: true).estimate_page(page: page)
           projection = RemittanceEstimateProjection.new(company: company, center: center,
             recipient_reviews: RemittanceEstimateReadiness.recipient_reviews(activation))
           payload = projection.call.merge(center.slice(:pagination))
@@ -127,7 +128,7 @@ module Api
         end
 
         def center_payload
-          PayrollLiabilityCenterService.new(company: current_company).call
+          PayrollLiabilityCenterService.new(company: current_company, include_due_date_provenance: true).call
         end
 
         def active_obligation_exists?(period, authority)
@@ -153,18 +154,31 @@ module Api
             end
             next if record.due_date == due_date
 
-            proposal = bounded_read(read_only: false) do
-              center = PayrollLiabilityCenterService.new(company:).estimate_obligations([ [ record.pay_period_id, record.authority ] ])
-              obligation = center.fetch(:obligations).first
-              RemittanceTaxDepositDates.new(company:, activation:).proposal_for(obligation) if obligation
-            end
-            unless proposal&.fetch(:due_on, nil) == due_date
+            proposal = recompute_tax_proposal(company, activation, record)
+            unless proposal&.fetch(:status) == "deposit_due" && due_date.in?(proposal.values_at(:due_on, :firm_target_on))
               raise RemittanceTaxDepositDates::StaleProposal, "The proposed deposit date changed. Reload due-date estimates."
             end
 
             save_due_date!(record, due_date, tax_proposal: proposal)
           end
-        rescue ActiveRecord::QueryCanceled
+        end
+
+        def recompute_tax_proposal(company, activation, record)
+          deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + TAX_DATE_RECOMPUTE_SECONDS
+          proposal = bounded_read(read_only: false) do
+            remaining = deadline - Process.clock_gettime(Process::CLOCK_MONOTONIC)
+            raise Timeout::Error unless remaining.positive?
+
+            Timeout.timeout(remaining) do
+              center = PayrollLiabilityCenterService.new(company:).estimate_obligations([ [ record.pay_period_id, record.authority ] ])
+              obligation = center.fetch(:obligations).first
+              RemittanceTaxDepositDates.new(company:, activation:).proposal_for(obligation) if obligation
+            end
+          end
+          raise Timeout::Error if Process.clock_gettime(Process::CLOCK_MONOTONIC) >= deadline
+
+          proposal
+        rescue ActiveRecord::QueryCanceled, Timeout::Error
           raise RemittanceTaxDepositDates::ProposalUnavailable, "The tax deposit date took too long to verify. Reload and try again."
         end
 
@@ -189,8 +203,8 @@ module Api
             user: current_user,
             organization_id: current_company.organization_id,
             company_id: current_company_id,
-            action: "payroll_liability_obligation_due_dates#updated",
-            record_type: "payroll_liability_obligation_due_dates",
+            action: PayrollLiabilityObligationDueDate::AUDIT_UPDATE_ACTION,
+            record_type: PayrollLiabilityObligationDueDate::AUDIT_RECORD_TYPE,
             record_id: record.id,
             subject_name: "#{record.authority} due date",
             metadata:,

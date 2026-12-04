@@ -44,7 +44,7 @@ class RemittanceQueueQuery
       each_batch(company, activation, as_of:, recent_since:, snapshot:) do |batch|
         check_budget!(deadline)
         batch.each do |row|
-          counts["confirmed_overdue"] += 1 if row[:status] == "overdue"
+          counts["confirmed_overdue"] += 1 if row[:status] == "overdue" && !row[:firm_date_from_draft_drt]
           (row.fetch(:flags) & FLAG_COUNTS).each { |flag| counts[flag] += 1 }
         end
         unknown_payers.merge(unknown_payment_ids(company, batch)) if recording
@@ -61,13 +61,23 @@ class RemittanceQueueQuery
 
     result = rows.first(@per_page)
     next_cursor = encode_cursor(snapshot, result.last) if rows.size > @per_page
-    { data: serialize(with_tax_dates(result, as_of:, deadline:)), counts:, coverage:, meta: { next_cursor:, per_page: @per_page } }
+    meta = { next_cursor:, per_page: @per_page }
+    enriched = begin
+      with_tax_dates(result, as_of:, deadline:)
+    rescue TimeBudgetExceeded, ActiveRecord::QueryCanceled
+      meta[:tax_dates_timed_out] = true
+      result
+    end
+    { data: serialize(enriched), counts:, coverage:, meta: }
   end
 
   private
 
   def check_budget!(deadline)
-    raise TimeBudgetExceeded if Process.clock_gettime(Process::CLOCK_MONOTONIC) > deadline
+    remaining = deadline - Process.clock_gettime(Process::CLOCK_MONOTONIC)
+    raise TimeBudgetExceeded unless remaining.positive?
+
+    remaining
   end
 
   def companies
@@ -78,7 +88,7 @@ class RemittanceQueueQuery
   end
 
   def each_batch(company, activation, as_of:, recent_since:, snapshot:)
-    center_service = PayrollLiabilityCenterService.new(company:)
+    center_service = PayrollLiabilityCenterService.new(company:, include_due_date_provenance: true)
     groups = center_service.estimate_groups(recent_since:, recent_through: as_of, posted_through: snapshot)
     pairs = groups.pluck("pay_periods.id", "payroll_liability_entries.authority")
     recipient_reviews = RemittanceEstimateReadiness.recipient_reviews(activation)
@@ -115,13 +125,27 @@ class RemittanceQueueQuery
     company_ids = rows.filter_map { |row| row[:company_id] if row[:authority].in?(RemittanceTaxDepositDates::AUTHORITIES) }
     return rows if company_ids.empty?
 
+    # Keep an interrupted enrichment query from aborting the queue transaction.
+    ApplicationRecord.transaction(requires_new: true) do
+      activations = CompanyModuleSwitch.open.where(company_id: company_ids, key: RemittanceTaxDepositDates::SWITCH_KEY)
+        .index_by(&:company_id)
+      next rows if activations.empty?
+
+      remaining = check_budget!(deadline)
+      Timeout.timeout(remaining, TimeBudgetExceeded) do
+        enriched = enrich_tax_dates(rows, activations, as_of:, deadline:)
+        check_budget!(deadline)
+        enriched
+      end
+    end
+  end
+
+  def enrich_tax_dates(rows, activations, as_of:, deadline:)
     by_company = rows.group_by { |row| row.fetch(:company_id) }
-    activation_by_company = CompanyModuleSwitch.open.where(company_id: company_ids, key: RemittanceTaxDepositDates::SWITCH_KEY)
-      .index_by(&:company_id)
-    proposals = companies.where(id: activation_by_company.keys).each_with_object({}) do |company, by_row|
+    proposals = companies.where(id: activations.keys).each_with_object({}) do |company, by_row|
       check_budget!(deadline)
       displayed = by_company.fetch(company.id)
-      projector = RemittanceTaxDepositDates.new(company:, activation: activation_by_company.fetch(company.id), as_of:)
+      projector = RemittanceTaxDepositDates.new(company:, activation: activations.fetch(company.id), as_of:)
       projector.enrich(displayed, obligations: displayed).each do |row|
         by_row[row.values_at(:company_id, :pay_period_id, :authority)] = row
       end

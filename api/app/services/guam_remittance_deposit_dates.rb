@@ -14,6 +14,10 @@ class GuamRemittanceDepositDates
   LOOKBACK_END_MONTH = 6
   LOOKBACK_QUARTERS = 4
   LOOKBACK_TOTAL = :w1_total
+  # Assume W-1 coverage begins at the earliest recorded payday in a committed
+  # run or locked paycheck import. Earlier quarters need review, including
+  # for employers who may qualify for DRT's unverified new-employer exception.
+  HISTORY_START_BASIS = :pay_date
   # Form 500 doesn't specify holiday handling or an extra three-business-day
   # window. Assume weekends and Guam holidays roll forward the listed due day.
   HOLIDAY_JURISDICTION = :guam
@@ -22,20 +26,26 @@ class GuamRemittanceDepositDates
   # No standalone next-day trigger is applied pending DRT confirmation.
   NEXT_DAY_RULE = :unconfirmed
 
-  def initialize(as_of:, quarter_total:)
+  def initialize(as_of:, quarter_total:, history_starts_on:)
     @as_of = as_of
     @quarter_total = quarter_total
+    @history_starts_on = history_starts_on
   end
 
   def deadline(payday)
-    total = @quarter_total.call(payday.beginning_of_quarter)
+    current_quarter = payday.beginning_of_quarter
+    quarters = lookback_quarters(payday.year)
+    return history_review("the current quarter") unless covered?(current_quarter)
+    return history_review("the four-quarter lookback") unless covered?(quarters.last)
+
+    total = @quarter_total.call(current_quarter)
     if total < QUARTER_THRESHOLD || (total == QUARTER_THRESHOLD && !DEPOSIT_AT_THRESHOLD)
       return { status: "may_pay_with_return" } if payday.end_of_quarter < @as_of
 
       return { status: "needs_quarter_total" }
     end
 
-    if lookback_total(payday.year) <= MONTHLY_LOOKBACK_LIMIT
+    if lookback_total(payday.year, quarters) <= MONTHLY_LOOKBACK_LIMIT
       due_on = RemittanceTaxDepositCalendar.monthly_due_on(payday, day: MONTHLY_DUE_DAY, jurisdiction: HOLIDAY_JURISDICTION)
       { status: "deposit_due", due_on:, rule: "monthly" }
     else
@@ -47,11 +57,21 @@ class GuamRemittanceDepositDates
 
   private
 
-  def lookback_total(year)
+  def covered?(quarter)
+    @history_starts_on && quarter >= @history_starts_on
+  end
+
+  def history_review(window)
+    { status: "needs_lookback_review", reason: "Payroll records do not cover the start of #{window}." }
+  end
+
+  def lookback_quarters(year)
+    last_quarter = Date.new(year - 1, LOOKBACK_END_MONTH, 1).beginning_of_quarter
+    Array.new(LOOKBACK_QUARTERS) { |offset| last_quarter << (3 * offset) }
+  end
+
+  def lookback_total(year, quarters)
     @lookback_totals ||= {}
-    @lookback_totals[year] ||= begin
-      last_quarter = Date.new(year - 1, LOOKBACK_END_MONTH, 1).beginning_of_quarter
-      LOOKBACK_QUARTERS.times.sum { |offset| @quarter_total.call(last_quarter << (3 * offset)) }
-    end
+    @lookback_totals[year] ||= quarters.sum { |quarter| @quarter_total.call(quarter) }
   end
 end

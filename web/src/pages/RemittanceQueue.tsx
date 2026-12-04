@@ -4,7 +4,6 @@ import { Header } from '@/components/layout/Header';
 import { EstimateRow } from '@/components/payroll/RemittanceEstimatePanel';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
-import { formatDate } from '@/lib/display-date';
 import { formatCurrency } from '@/lib/utils';
 import { ApiError } from '@/services/api';
 import { remittanceCountLabels, remittanceQueueApi, type Form500Comparison, type RemittanceQueuePage } from '@/services/remittance-queue';
@@ -79,6 +78,7 @@ function RemittanceQueueView() {
       {busy && <p role="status">Loading withheld money…</p>}
       {error && <p role="alert" className="rounded-lg border border-danger-200 bg-danger-50 p-4 text-danger-900">{error}</p>}
       {page && !busy && <>
+        {page.meta.tax_dates_timed_out && <p role="status">Tax deposit dates took too long to load. Refresh to try again.</p>}
         <dl aria-label="Remittance counts" className="grid grid-cols-2 gap-3 md:grid-cols-4">
           {Object.entries(remittanceCountLabels).map(([key, label]) => {
             const count = page.counts[key as keyof typeof remittanceCountLabels];
@@ -104,11 +104,12 @@ function RemittanceQueueView() {
         {page.data.length ? (
           <ul aria-label="Withheld obligations" className="divide-y divide-neutral-200 rounded-xl border border-neutral-200 bg-white text-sm text-neutral-700">
             {page.data.map(row => (
-              <EstimateRow key={JSON.stringify([row.pay_period_id, row.authority])} row={row}
+              <EstimateRow key={JSON.stringify([row.pay_period_id, row.authority])} row={row} showTypedDate
                 context={<button type="button" className="mb-1 block break-words text-left font-semibold text-primary-800 underline underline-offset-2"
                   onClick={() => { if (switchCompany(row.company_id)) navigate('/checks-payments'); }}>{row.company_name}</button>}>
-                {row.status === 'overdue' && <Badge className="bg-danger-100 text-danger-800">Confirmed overdue</Badge>}
-                {row.typed_due_on && !row.tax_deposit_date && <p>Staff-entered due date {formatDate(row.typed_due_on)}</p>}
+                {row.status === 'overdue' && (row.firm_date_from_draft_drt
+                  ? <Badge className="bg-warning-100 text-warning-900">Draft date passed</Badge>
+                  : <Badge className="bg-danger-100 text-danger-800">Confirmed overdue</Badge>)}
                 <p>{formatCurrency(row.paid_amount)} recorded paid · {formatCurrency(row.outstanding_amount)} balance in Payroll</p>
                 {row.form_500_comparison && <Form500Details comparison={row.form_500_comparison} />}
               </EstimateRow>

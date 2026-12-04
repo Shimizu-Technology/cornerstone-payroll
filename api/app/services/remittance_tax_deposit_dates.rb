@@ -69,7 +69,7 @@ class RemittanceTaxDepositDates
     outcomes = dates.map { |date| deadline(date, draft:) }.uniq
     # One firm date can safely represent multiple checks only when their
     # deposit dates agree. Keep manual review available for split obligations.
-    outcome = outcomes.sole if outcomes.one?
+    outcome = outcomes.one? ? outcomes.sole : outcomes.find { |result| result[:status] == "needs_lookback_review" }
     (outcome || { status: dates.any? ? "needs_split_review" : "needs_liability_review" })
       .merge(draft:, activation_id: @activation.id)
   end
@@ -89,26 +89,49 @@ class RemittanceTaxDepositDates
   end
 
   def federal(year)
-    @federal_years[year] ||= begin
-      determination = FederalDepositScheduleDetermination.for_company_year(company: @company, year:)
-      daily = {}
-      prior_year_trigger = false
-      if determination&.confirmed?
-        raise BusinessCalendar::UnsupportedYearError unless BusinessCalendar.supported_years.include?(year)
+    result = @federal_years.fetch(year) { @federal_years[year] = build_federal_year(year) }
+    raise result if result.is_a?(StandardError)
 
-        form = Form941GuAggregator.new(@company, year, 4)
-        daily = form.recorded_daily_liabilities(range: Date.new(year, 1, 1)..Date.new(year, 12, 31))
-        if !determination.prior_year_trigger_on && BusinessCalendar.supported_years.include?(year - 1)
-          prior_year_trigger = federal(year - 1).next_day_trigger?
-        end
+    result
+  end
+
+  def build_federal_year(year)
+    determination = FederalDepositScheduleDetermination.for_company_year(company: @company, year:)
+    prior_year_trigger = false
+    if determination&.confirmed?
+      raise BusinessCalendar::UnsupportedYearError unless BusinessCalendar.supported_years.include?(year)
+
+      if !determination.prior_year_trigger_on && BusinessCalendar.supported_years.include?(year - 1)
+        prior_year_trigger = federal(year - 1).next_day_trigger?
       end
-
-      FederalRemittanceDepositDates.new(determination:, daily_liabilities: daily, as_of: @as_of, prior_year_trigger:)
     end
+
+    # An unconfirmed year needs a liability scan for carry-forward, but its
+    # own proposal can report the missing determination without that scan.
+    FederalRemittanceDepositDates.new(determination:, prior_year_trigger:, as_of: @as_of,
+      daily_liabilities: -> { federal_daily_liabilities(year) })
+  rescue BusinessCalendar::UnsupportedYearError, ReportValidationError => error
+    error
+  end
+
+  def federal_daily_liabilities(year)
+    form = Form941GuAggregator.new(@company, year, 4)
+    form.recorded_daily_liabilities(range: Date.new(year, 1, 1)..Date.new(year, 12, 31))
+  rescue BusinessCalendar::UnsupportedYearError, ReportValidationError => error
+    @federal_years[year] = error
+    raise
   end
 
   def guam
-    @guam ||= GuamRemittanceDepositDates.new(as_of: @as_of, quarter_total: method(:w1_total))
+    @guam ||= GuamRemittanceDepositDates.new(as_of: @as_of, quarter_total: method(:w1_total),
+      history_starts_on: earliest_committed_or_locked_payday)
+  end
+
+  def earliest_committed_or_locked_payday
+    committed = @company.pay_periods.reportable_committed.minimum(GuamRemittanceDepositDates::HISTORY_START_BASIS)
+    imported = @company.historical_paychecks.joins(:historical_import_batch)
+      .where(historical_import_batches: { company_id: @company.id, status: "locked" }).minimum(GuamRemittanceDepositDates::HISTORY_START_BASIS)
+    [ committed, imported ].compact.min
   end
 
   def w1_total(date)

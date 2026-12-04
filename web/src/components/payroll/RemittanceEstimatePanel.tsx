@@ -48,7 +48,7 @@ export function RemittanceEstimatePanel({ companyId, revision, onUpdated }: {
     return () => controller.abort();
   }, [companyId, revision, attempt, page]);
 
-  const acceptDate = async (row: RemittanceEstimateRow) => {
+  const acceptDate = async (row: RemittanceEstimateRow, dueDate: string) => {
     const proposal = row.tax_deposit_date;
     if (proposal?.status !== 'deposit_due') return;
     setSaving(true);
@@ -57,15 +57,16 @@ export function RemittanceEstimatePanel({ companyId, revision, onUpdated }: {
       const { payroll_liability_center } = await payrollLiabilityCenterApi.updateDueDate({
         pay_period_id: row.pay_period_id,
         authority: row.authority,
-        due_date: proposal.due_on,
+        due_date: dueDate,
         tax_date_activation_id: proposal.activation_id,
       }, companyId);
-      const dueOn = payroll_liability_center.obligations.find(obligation =>
-        obligation.pay_period_id === row.pay_period_id && obligation.authority === row.authority)?.due_date;
+      if (payroll_liability_center.company_id !== companyId) return;
+      const saved = payroll_liability_center.obligations.find(obligation =>
+        obligation.pay_period_id === row.pay_period_id && obligation.authority === row.authority);
       setData(current => current && ({
         ...current,
         rows: current.rows.map(item => item.pay_period_id === row.pay_period_id && item.authority === row.authority
-          ? { ...item, typed_due_on: dueOn ?? null } : item),
+          ? { ...item, typed_due_on: saved?.due_date ?? null, firm_date_from_draft_drt: saved?.firm_date_from_draft_drt } : item),
       }));
       onUpdated(payroll_liability_center);
     } catch (failure) {
@@ -102,7 +103,7 @@ function EstimateResults({ data, loading, onPage, saving, saveError, onAcceptDat
   onPage: (page: number) => void;
   saving: boolean;
   saveError: string | null;
-  onAcceptDate: (row: RemittanceEstimateRow) => Promise<void>;
+  onAcceptDate: (row: RemittanceEstimateRow, dueDate: string) => Promise<void>;
 }) {
   const { coverage, rows, uncovered_deductions, pagination } = data;
   return (
@@ -124,16 +125,29 @@ function EstimateResults({ data, loading, onPage, saving, saveError, onAcceptDat
       )}
       {rows.length === 0 ? <p>No liability rows to review on this page.</p> : (
         <ul className="divide-y divide-neutral-200 rounded-lg border border-neutral-200 bg-white">
-          {rows.map(row => (
-            <EstimateRow key={JSON.stringify([row.pay_period_id, row.authority])} row={row}>
-              {row.tax_deposit_date?.status === 'deposit_due' && !row.typed_due_on && (
-                <Button type="button" size="sm" variant="outline" className="mt-1 min-h-11"
-                  disabled={saving || loading} onClick={() => void onAcceptDate(row)}>
-                  {row.tax_deposit_date.draft ? 'Use draft as firm date' : 'Use statutory date'}
-                </Button>
-              )}
-            </EstimateRow>
-          ))}
+          {rows.map(row => {
+            const proposal = row.tax_deposit_date;
+            const canAccept = proposal?.status === 'deposit_due' && !row.typed_due_on;
+            const target = canAccept ? proposal.firm_target_on : undefined;
+            return (
+              <EstimateRow key={JSON.stringify([row.pay_period_id, row.authority])} row={row}>
+                {canAccept && (
+                  <div className="mt-1 flex flex-wrap gap-2">
+                    {target && (
+                      <Button type="button" size="sm" className="min-h-11" disabled={saving || loading}
+                        onClick={() => void onAcceptDate(row, target)}>
+                        Use firm target
+                      </Button>
+                    )}
+                    <Button type="button" size="sm" variant="outline" className="min-h-11"
+                      disabled={saving || loading} onClick={() => void onAcceptDate(row, proposal.due_on)}>
+                      {proposal.draft ? 'Use draft as firm date' : 'Use statutory date'}
+                    </Button>
+                  </div>
+                )}
+              </EstimateRow>
+            );
+          })}
         </ul>
       )}
       {saveError && <p role="alert" className="text-danger-800">{saveError}</p>}
@@ -150,7 +164,9 @@ function EstimateResults({ data, loading, onPage, saving, saveError, onAcceptDat
   );
 }
 
-export function EstimateRow({ row, context, children }: { row: RemittanceEstimateRow; context?: ReactNode; children?: ReactNode }) {
+export function EstimateRow({ row, context, children, showTypedDate = false }: {
+  row: RemittanceEstimateRow; context?: ReactNode; children?: ReactNode; showTypedDate?: boolean;
+}) {
   const hasFlag = (flag: RemittanceEstimateFlag) => row.flags.includes(flag);
   const wageEvidence = row.wage_delivery;
   const payment = row.remittance;
@@ -165,7 +181,14 @@ export function EstimateRow({ row, context, children }: { row: RemittanceEstimat
         {row.employer_amount !== 0 && <p>{formatCurrency(row.employer_amount)} employer contribution</p>}
       </div>
       <div className="space-y-1">
-        {row.tax_deposit_date && <TaxDepositDetails proposal={row.tax_deposit_date} firmDate={row.typed_due_on} />}
+        {row.tax_deposit_date && <TaxDepositDetails proposal={row.tax_deposit_date} />}
+        {(row.tax_deposit_date || row.firm_date_from_draft_drt || (showTypedDate && row.typed_due_on)) && (
+          <p aria-live="polite">
+            {row.tax_deposit_date || row.firm_date_from_draft_drt ? 'Firm due date' : 'Staff-entered due date'}{' '}
+            {row.typed_due_on ? formatDate(row.typed_due_on) : 'not set'}
+            {row.firm_date_from_draft_drt && <> · <span>From draft DRT rule</span></>}
+          </p>
+        )}
         {estimate && <>
           <p className="font-semibold text-neutral-950">Estimated latest date {formatDate(estimate)}</p>
           <p>{row.basis_label} ({shortDate(row.wage_due_on)}). Applies to regular wages under Guam §3217(b).</p>
@@ -198,7 +221,7 @@ export function EstimateRow({ row, context, children }: { row: RemittanceEstimat
   );
 }
 
-const TAX_DATE_STATUS: Record<Exclude<TaxDepositDate['status'], 'deposit_due'>, string> = {
+const TAX_DATE_STATUS: Record<Exclude<TaxDepositDate['status'], 'deposit_due' | 'needs_lookback_review'>, string> = {
   needs_determination: 'Needs a confirmed federal deposit schedule determination for this tax year.',
   may_pay_with_return: 'May pay with the timely filed return.',
   needs_calendar: 'Deposit date needs review. The holiday calendar does not cover this date.',
@@ -207,14 +230,21 @@ const TAX_DATE_STATUS: Record<Exclude<TaxDepositDate['status'], 'deposit_due'>, 
   needs_liability_review: 'Review the recorded tax liability before using a deposit date.',
 };
 
-function TaxDepositDetails({ proposal, firmDate }: { proposal: TaxDepositDate; firmDate: string | null }) {
+const chstHour = new Intl.DateTimeFormat('en-US', { timeZone: 'Pacific/Guam', hour: 'numeric' });
+
+function TaxDepositDetails({ proposal }: { proposal: TaxDepositDate }) {
+  const cutoff = proposal.status === 'deposit_due' ? proposal.eftps_cutoff_chst : undefined;
+  const target = proposal.status === 'deposit_due' ? proposal.firm_target_on : undefined;
   return <>
     {proposal.draft && <p className="font-semibold text-warning-900">Draft rule — DRT confirmation pending</p>}
     {proposal.status === 'deposit_due' ? (
       <p className="font-semibold text-neutral-950">
         {proposal.draft ? 'Draft Form 500 deposit date' : 'Statutory deposit date'} {formatDate(proposal.due_on)}
       </p>
-    ) : <p>{TAX_DATE_STATUS[proposal.status]}</p>}
-    <p aria-live="polite">Firm due date {firmDate ? formatDate(firmDate) : 'not set'}</p>
+    ) : <p>{proposal.status === 'needs_lookback_review' ? proposal.reason : TAX_DATE_STATUS[proposal.status]}</p>}
+    {target && <p>Firm target {formatDate(target)}</p>}
+    {target && cutoff && (
+      <p>Submit in EFTPS by 8 p.m. ET {formatDate(target)} ({chstHour.format(new Date(cutoff)).replace(' AM', ' a.m.')} ChST {formatDate(cutoff.slice(0, 10))})</p>
+    )}
   </>;
 }

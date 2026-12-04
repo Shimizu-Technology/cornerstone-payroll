@@ -4,6 +4,7 @@ require "rails_helper"
 
 RSpec.describe "Staff tax deposit dates", type: :request do
   include ActiveSupport::Testing::TimeHelpers
+  include HistoricalFilingFixtureHelper
 
   let(:company) { create(:company) }
   let(:actor) { create(:user, company:, organization: company.organization, role: "org_admin") }
@@ -42,6 +43,20 @@ RSpec.describe "Staff tax deposit dates", type: :request do
 
   def enable_tax(target = company, user = actor, expected_id: nil)
     ModuleSwitch.turn_on!(target, key, actor: user, expected_id:, checks: { "deposit_schedule" => "Reviewed synthetic schedule" })
+  end
+
+  def enable_queue
+    ModuleSwitch.turn_on!(company, RemittanceQueueQuery::SWITCH_KEY, actor: actor, expected_id: nil)
+  end
+
+  def queue
+    get "/api/v1/admin/remittance_queue", headers: headers, as: :json
+    expect(response).to have_http_status(:ok), response.body
+    response.parsed_body
+  end
+
+  def cover_guam_history
+    create(:pay_period, :committed, company:, pay_date: "2024-07-01", start_date: "2024-06-16", end_date: "2024-06-28")
   end
 
   def estimates
@@ -101,6 +116,7 @@ RSpec.describe "Staff tax deposit dates", type: :request do
   end
 
   it "proposes a draft Form 500 date, keeps a firm date separate and audits explicit acceptance" do
+    cover_guam_history
     enable_estimates
     activation = enable_tax
     create(:federal_deposit_schedule_determination, :reviewed, company:)
@@ -130,6 +146,144 @@ RSpec.describe "Staff tax deposit dates", type: :request do
       "due_on" => "2027-01-15", "draft" => true, "activation_id" => activation.id)
     expect { save_date(authority: drt, tax_date_activation_id: activation.id) }.not_to change(audits, :count)
     expect(response).to have_http_status(:ok)
+    expect(tax_row(response.parsed_body.dig("payroll_liability_center", "obligations"), drt))
+      .to include("firm_date_from_draft_drt" => true)
+    expect(tax_row(estimates, drt)).to include("firm_date_from_draft_drt" => true)
+
+    enable_queue
+    travel_to(Time.utc(2027, 1, 16, 3))
+    payload = queue
+    expect(tax_row(payload.fetch("data"), drt)).to include("firm_date_from_draft_drt" => true)
+    expect(payload.dig("counts", "confirmed_overdue")).to eq(1) # Staff-entered Treasury date.
+    ModuleSwitch.turn_off!(company, key, actor: actor, expected_id: activation.id, reason: "Synthetic switch-off")
+    expect(tax_row(queue.fetch("data"), drt)).to include("firm_date_from_draft_drt" => true)
+
+    save_date(authority: drt, date: "2027-01-13")
+    expect(response).to have_http_status(:ok)
+    save_date(authority: drt) # A manual edit back to the same date is staff-entered.
+    expect(response).to have_http_status(:ok)
+    payload = queue
+    expect(tax_row(payload.fetch("data"), drt)).not_to have_key("firm_date_from_draft_drt")
+    expect(payload.dig("counts", "confirmed_overdue")).to eq(2)
+  end
+
+  it "holds a Guam proposal for lookback review when Payroll starts after the lookback" do
+    enable_estimates
+    enable_tax
+    january = post_payroll(company, pay_date: "2027-01-06", start_date: "2027-01-01", end_date: "2027-01-05")
+    tax = tax_row(estimates, drt, january).fetch("tax_deposit_date")
+    expect(tax).to include("status" => "needs_lookback_review", "draft" => true, "reason" => /lookback/)
+    expect(tax).not_to have_key("due_on")
+  end
+
+  it "uses locked history to complete the Guam lookback" do
+    enable_estimates
+    enable_tax
+    january = post_payroll(company, pay_date: "2027-01-06", start_date: "2027-01-01", end_date: "2027-01-05")
+    [ Date.new(2025, 7, 1), Date.new(2025, 10, 1), Date.new(2026, 1, 1), Date.new(2026, 4, 1) ].each do |pay_date|
+      create_historical_filing_source(company:, employee: create(:employee, company:), pay_date:, gross_pay: 120_000,
+        federal_income_tax: 30_000, social_security_tax: 7_440, medicare_tax: 1_740,
+        employer_social_security_tax: 7_440, employer_medicare_tax: 1_740)
+    end
+
+    expect(tax_row(estimates, drt, january).fetch("tax_deposit_date"))
+      .to include("due_on" => "2027-01-13", "rule" => "semiweekly")
+  end
+
+  it "holds a Guam proposal when history starts during the current quarter" do
+    enable_estimates
+    enable_tax
+    tax = tax_row(estimates, drt).fetch("tax_deposit_date")
+    expect(tax).to include("status" => "needs_lookback_review", "reason" => /current quarter/)
+    expect(tax).not_to have_key("due_on")
+  end
+
+  it "requires review for prior-year corrections until the trigger is recorded on this year's determination" do
+    enable_estimates
+    enable_tax
+    create(:federal_deposit_schedule_determination, :reviewed, company:)
+    january = post_payroll(company, pay_date: "2027-01-29", start_date: "2027-01-16", end_date: "2027-01-28")
+    determination = create(:federal_deposit_schedule_determination, :reviewed, company:, tax_year: 2027)
+    daily = { Date.new(2026, 3, 13) => 120_000, Date.new(2026, 6, 5) => -500 }
+    allow_any_instance_of(Form941GuAggregator).to receive(:recorded_daily_liabilities).and_wrap_original do |read, range:|
+      range.begin.year == 2026 ? daily : read.call(range:)
+    end
+
+    tax = tax_row(estimates, treasury, january).fetch("tax_deposit_date")
+    expect(tax).to include("status" => "needs_liability_review")
+    expect(tax).not_to have_key("due_on")
+    determination.update!(prior_year_trigger_on: Date.new(2026, 3, 13), prior_year_no_trigger: false)
+    expect(tax_row(estimates, treasury, january).fetch("tax_deposit_date"))
+      .to include("due_on" => "2027-02-03", "rule" => "semiweekly")
+  end
+
+  it "requires review for a trigger on an unconfirmed prior-year determination" do
+    enable_estimates
+    enable_tax
+    create(:federal_deposit_schedule_determination, company:, next_day_trigger_on: "2026-03-13",
+      next_day_trigger_source: "Synthetic register")
+    january = post_payroll(company, pay_date: "2027-01-29", start_date: "2027-01-16", end_date: "2027-01-28")
+    create(:federal_deposit_schedule_determination, :reviewed, company:, tax_year: 2027)
+
+    expect(tax_row(estimates, treasury, january).fetch("tax_deposit_date"))
+      .to include("status" => "needs_liability_review")
+  end
+
+  it "loads the queue without any proposed dates when enrichment uses up the remaining budget" do
+    enable_estimates
+    enable_tax
+    enable_queue
+    allow_any_instance_of(RemittanceTaxDepositDates).to receive(:enrich).and_wrap_original do |enrich, *args, **kwargs|
+      result = enrich.call(*args, **kwargs)
+      expired_time = Process.clock_gettime(Process::CLOCK_MONOTONIC) + RemittanceQueueQuery::TIME_BUDGET_SECONDS
+      allow(Process).to receive(:clock_gettime).with(Process::CLOCK_MONOTONIC).and_return(expired_time)
+      result
+    end
+    allow(Process).to receive(:clock_gettime).and_call_original
+
+    payload = queue
+    expect(payload.fetch("meta")).to include("tax_dates_timed_out" => true)
+    expect(payload.fetch("data")).not_to be_empty
+    expect(payload.fetch("data").none? { |row| row.key?("tax_deposit_date") }).to be(true)
+  end
+
+  it "returns a retryable 503 without accepting a date when recomputation runs out of time" do
+    enable_estimates
+    activation = enable_tax
+    create(:federal_deposit_schedule_determination, :reviewed, company:)
+    stub_const("Api::V1::Admin::PayrollLiabilityCenterController::TAX_DATE_RECOMPUTE_SECONDS", 0.01)
+    allow_any_instance_of(RemittanceTaxDepositDates).to receive(:proposal_for).and_wrap_original do |calculate, obligation|
+      sleep 0.05
+      calculate.call(obligation)
+    end
+
+    expect { save_date(tax_date_activation_id: activation.id) }
+      .to change(PayrollLiabilityObligationDueDate, :count).by(0).and change(audits, :count).by(0)
+    expect(response).to have_http_status(:service_unavailable)
+    expect(response.parsed_body).to include("error" => /try again/)
+  end
+
+  it "accepts the recomputed firm target as well as the statutory date" do
+    enable_estimates
+    activation = enable_tax
+    create(:federal_deposit_schedule_determination, :reviewed, company:)
+    save_date(date: "2027-01-14", tax_date_activation_id: activation.id)
+    expect(response).to have_http_status(:ok), response.body
+    expect(PayrollLiabilityObligationDueDate.sole.due_date).to eq(Date.new(2027, 1, 14))
+    expect(audits.sole.metadata.fetch("accepted_tax_deposit_date")).to include(
+      "due_on" => "2027-01-15", "firm_target_on" => "2027-01-14")
+  end
+
+  it "builds a failed federal tax year only once across multiple paydays" do
+    enable_estimates
+    enable_tax
+    create(:federal_deposit_schedule_determination, :reviewed, company:)
+    earlier = post_payroll(company, pay_date: "2026-12-15", start_date: "2026-12-01", end_date: "2026-12-13")
+    expect(Form941GuAggregator).to receive(:new).with(company, 2026, 4).once.and_raise(ReportValidationError)
+    rows = estimates
+    [ run, earlier ].each do |period|
+      expect(tax_row(rows, treasury, period).fetch("tax_deposit_date")).to include("status" => "needs_liability_review")
+    end
   end
 
   it "requires a determination for the check's tax year and ignores an unconfirmed review" do
