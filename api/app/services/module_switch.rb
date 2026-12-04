@@ -104,6 +104,16 @@ module ModuleSwitch
       key_allowed_for_company?(company, key) && switches_for(company, key).open.exists?
     end
 
+    # Display read only: never use this to authorize a write.
+    def enabled_company_ids(companies, key)
+      raise Invalid, "Unknown module key" unless KEYS.include?(key)
+
+      eligible_ids = Array(companies).filter_map { |company| company.id if key_allowed_for_company?(company, key) }
+      return [] if eligible_ids.empty?
+
+      CompanyModuleSwitch.open.where(company_id: eligible_ids, key: key).distinct.pluck(:company_id)
+    end
+
     def with_open!(company, key)
       with_activation(company, key, required: true) { |activation| yield activation }
     end

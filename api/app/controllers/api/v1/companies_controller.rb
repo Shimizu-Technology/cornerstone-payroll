@@ -33,6 +33,7 @@ module Api
         @signed_form_uploads_company_ids = signed_form_uploads_enabled_company_ids(companies)
         @w4_signed_form_uploads_company_ids = w4_signed_form_uploads_enabled_company_ids(companies)
         @w9_signed_form_uploads_company_ids = w9_signed_form_uploads_enabled_company_ids(companies)
+        @hr_checklists_company_ids = hr_checklists_enabled_company_ids(companies)
 
         render json: {
           companies: companies.map do |company|
@@ -118,6 +119,7 @@ module Api
         summary[:signed_form_uploads_enabled] = true if @signed_form_uploads_company_ids&.include?(company.id)
         summary[:w4_signed_form_uploads_enabled] = true if @w4_signed_form_uploads_company_ids&.include?(company.id)
         summary[:w9_signed_form_uploads_enabled] = true if @w9_signed_form_uploads_company_ids&.include?(company.id)
+        summary[:hr_checklists_enabled] = true if @hr_checklists_company_ids&.include?(company.id)
         if @active_employee_lifecycle_company_ids
           if preloaded_profile&.client_portal_enabled? && preloaded_profile.lifecycle_mode_activation_failed_at.present? &&
               preloaded_profile.lifecycle_mode_activated_at.nil? && preloaded_profile.option_value("client_portal.employee_lifecycle_mode") == "client_managed"
@@ -234,6 +236,16 @@ module Api
         return Set.new if w9_ids.blank?
 
         CompanyModuleSwitch.open.where(company_id: w9_ids.to_a, key: EmployeeSignedFormUpload::SWITCH_KEY).distinct.pluck(:company_id).to_set
+      end
+
+      def hr_checklists_enabled_company_ids(companies)
+        return Set.new if current_user.client? || Current.view_as_grant
+        return Set.new unless StaffRolePolicy.allowed?(current_user, :payroll_operations)
+
+        live_companies = companies.select(&:live_payroll?)
+        return Set.new if live_companies.empty?
+
+        ModuleSwitch.enabled_company_ids(live_companies, HrTaskSources::KEY).to_set
       end
     end
   end

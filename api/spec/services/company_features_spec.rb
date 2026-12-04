@@ -24,6 +24,34 @@ RSpec.describe CompanyFeatures do
   let(:organization) { create(:organization) }
 
   describe "backfill and dual-read agreement across all company shapes" do
+    {
+      [] => { nil => nil },
+      %w[spike_email] => { nil => "spike_email" },
+      %w[mosa_revel] => { "mosa_revel" => "mosa_revel" },
+      %w[cornerstone_workbook] => { "cornerstone_workbook" => "cornerstone_workbook" },
+      %w[mosa_revel spike_email] => { "mosa_revel" => "mosa_revel" },
+      %w[cornerstone_workbook spike_email] => { "cornerstone_workbook" => "cornerstone_workbook" },
+      %w[mosa_revel cornerstone_workbook] => { "mosa_revel" => "mosa_revel", "cornerstone_workbook" => "cornerstone_workbook" },
+      %w[mosa_revel cornerstone_workbook spike_email] => { "mosa_revel" => "mosa_revel", "cornerstone_workbook" => "cornerstone_workbook" }
+    }.each do |formats, primary_choices|
+      primary_choices.each do |primary, legacy_adapter|
+        [ nil, false, true ].each do |aire_active|
+          it "preserves hours rules and portal selection for formats #{formats.inspect}, primary #{primary.inspect}, AIRE #{aire_active.inspect}" do
+            company = create(:company, payroll_intake_source_types: formats, payroll_intake_primary_portal_source: primary)
+            unless aire_active.nil?
+              create(:time_tracking_source, company: company, source_type: "aire_services", active: aire_active)
+            end
+            expected_source = aire_active ? "connected_app" : legacy_adapter ? "intake_adapter" : "manual"
+            expected_adapter = aire_active ? nil : legacy_adapter
+
+            expect(described_class.for(company)).to have_attributes(hours_source: expected_source, intake_adapter: expected_adapter)
+            expect(company.portal_submittable_intake_descriptor&.key).to eq(primary)
+            expect(PayrollIntake::Registry.for_company(company).map(&:key)).to match_array(formats)
+          end
+        end
+      end
+    end
+
     it "agrees with legacy columns for AIRE (aire_services connected app)" do
       aire = create(
         :company,

@@ -617,6 +617,8 @@ class PayPeriod < ApplicationRecord
       warnings << "The legal overtime workweek is still a legacy or inferred default and has not been confirmed by the employer."
     elsif workweek.starts_at_minutes.to_i != 0
       warnings << "This workweek starts outside midnight, but current date-only time records cannot apply that boundary safely."
+    elsif draft? && (workweek.effective_on > start_date || (workweek.ends_on && workweek.ends_on < end_date))
+      warnings << "The workweek saved on this draft does not cover the full pay period. Review the effective date in Pay Schedule & Workweek."
     end
     warnings
   end

@@ -28,6 +28,11 @@ import { EMPLOYEE_ROUTE_OBJECTS, STAFF_ROUTE_OBJECTS } from './analytics-routes'
 
 const VALID_UUID_V7 = '01936a1b-7c4d-7e8f-9a1b-2c3d4e5f6a7b';
 
+// Tests that vi.resetModules() and then import the whole app ('../App') pay a cold
+// transform of its module graph, which takes seconds when the suite's workers
+// compete for CPU. Vitest's 5s default is sized for ordinary tests.
+const COLD_APP_IMPORT_TIMEOUT_MS = 30_000;
+
 function clearDocumentCookies(): void {
   for (const cookie of document.cookie.split(';')) {
     const name = cookie.split('=', 1)[0]?.trim();
@@ -1148,7 +1153,7 @@ describe('analytics initialization gating and config', () => {
       vi.doUnmock('posthog-js/react');
       vi.resetModules();
     }
-  });
+  }, COLD_APP_IMPORT_TIMEOUT_MS);
 
   it('drops all analytics events on the isolated /assisted-w4 route', async () => {
     const { createBeforeSend } = await import('./analytics');
@@ -1195,6 +1200,10 @@ describe('analytics initialization gating and config', () => {
       );
 
       const { default: App } = await import('../App');
+      // App loads this page with React.lazy. Importing it first (same module registry) takes
+      // its cold transform out of the waitFor window, so Suspense settles in a microtask
+      // instead of racing waitFor's 1s default.
+      await import('../pages/AssistedW4SignPage');
       render(<App />);
       await waitFor(() => {
         expect(screen.getByRole('heading', { name: 'Session ended' })).toBeTruthy();
@@ -1210,7 +1219,7 @@ describe('analytics initialization gating and config', () => {
       vi.doUnmock('posthog-js');
       vi.resetModules();
     }
-  });
+  }, COLD_APP_IMPORT_TIMEOUT_MS);
 
   it('opts out and wipes all PostHog localStorage, sessionStorage, and cookie persistence when handing off from an initialized app session', async () => {
     const key = 'phc_handoff_wipe_test_key';

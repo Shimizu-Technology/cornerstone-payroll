@@ -88,6 +88,22 @@ beforeEach(() => {
 afterEach(cleanup);
 
 describe('pay schedule effective configuration access', () => {
+  it('confirms a backdated workweek without submitting payroll cadence edits', async () => {
+    const user = userEvent.setup();
+    await openPage();
+
+    change('Effective date', '2026-08-02');
+    change('Pay frequency', 'semimonthly');
+    change('Confirmation source / notes', 'Employer confirmed Sunday midnight');
+    await user.click(screen.getByRole('button', { name: 'Confirm workweek only' }));
+
+    expect(mocks.update).toHaveBeenCalledWith({
+      effective_on: '2026-08-02',
+      workweek_only: true,
+      workweek: { starts_on_weekday: 0, starts_at_minutes: 0, timezone: 'Pacific/Guam', notes: 'Employer confirmed Sunday midnight' },
+    });
+    expect(await screen.findByText(/Workweek confirmed from Aug 2, 2026/)).toBeTruthy();
+  });
   it('lets a reviewer read saved values and Cancel while blocking native edits and Save', async () => {
     mocks.activeCompany = company({ workspace_can_write: false, workspace_write_permissions: { payroll_operations: false, manage_client_configuration: false } });
     const user = userEvent.setup();

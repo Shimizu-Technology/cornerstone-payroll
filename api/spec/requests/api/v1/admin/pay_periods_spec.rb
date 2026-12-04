@@ -245,7 +245,7 @@ RSpec.describe "Api::V1::Admin::PayPeriods", type: :request do
         source: "legacy_system_default",
         confirmation_status: "needs_confirmation",
         effective_on: Date.new(2026, 1, 1),
-        ends_on: Date.new(2026, 8, 28)
+        ends_on: Date.new(2026, 8, 1)
       )
     end
     let!(:confirmed_workweek) do
@@ -258,13 +258,13 @@ RSpec.describe "Api::V1::Admin::PayPeriods", type: :request do
         confirmed_by: admin_user,
         confirmed_at: Time.current,
         notes: "Confirmed with the employer",
-        effective_on: Date.new(2026, 8, 29)
+        effective_on: Date.new(2026, 8, 2)
       )
     end
 
     before do
       pay_period.update_columns(
-        start_date: Date.new(2026, 8, 1),
+        start_date: Date.new(2026, 8, 2),
         end_date: Date.new(2026, 8, 15),
         pay_date: Date.new(2026, 8, 31),
         company_workweek_id: legacy_workweek.id

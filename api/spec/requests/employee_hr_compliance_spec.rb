@@ -118,6 +118,14 @@ RSpec.describe "Employee HR compliance tracking", type: :request do
     second = task("i9_section_2")
     save(second, first_work_day: "2025-12-29")
     expect(response.parsed_body.fetch("compliance")).to include("target_on" => "2026-01-01")
+    [ "/api/v1/admin/client_inbox", "/api/v1/admin/client_inbox/hr_tasks" ].each do |url|
+      get url, headers: headers(staff)
+      expect(response).to have_http_status(:ok)
+      expect(response.parsed_body.fetch("data")).to include(include(
+        "id" => second.id, "due_on" => "2026-01-01", "due_basis" => PaperI9Tracking::TAG,
+        "due_date_label" => "Section 2 internal target"
+      ))
+    end
     save(second, first_work_day: "2026-01-03", completed_on: "2026-01-06", completed_by_name: "Sample Reviewer")
     expect(response.parsed_body.fetch("compliance")).to include("target_on" => "2026-01-06")
     expect(EmployeeHrTask.where(task_key: "i9_reverification")).not_to exist
@@ -365,6 +373,48 @@ RSpec.describe "Employee HR compliance tracking", type: :request do
     expect(response).to have_http_status(:ok)
     expect(response.parsed_body.dig("compliance", "attempts").pluck("result")).to eq(%w[submitted resubmit])
     expect(report.reload.module_switch_id).to eq(csed_switch.id)
+  end
+
+  it "shows a reopened CSED attempt in both staff queues only while the parent and current reporting switches are open" do
+    seed
+    report = task("csed_new_hire_report")
+    save(report, **submission_data)
+    expect(response).to have_http_status(:ok)
+    save(report, action: "outcome", result: "resubmit")
+    expect(response).to have_http_status(:ok)
+    expect(report.reload).to be_open
+    other_worker = create(:employee, company: company, hire_date: hire_day)
+    seed(other_worker)
+    draft = task("csed_new_hire_report", employee: other_worker)
+    save(draft, **hire_dates.merge(action: "dates"))
+    expect(response).to have_http_status(:ok)
+
+    ModuleSwitch.turn_off!(company, csed_switch.key, actor: staff, expected_id: csed_switch.id, reason: "Pause reporting")
+    inbox = "/api/v1/admin/client_inbox"
+    views = [ [ inbox, { kind: "hr_task", status: "all" } ], [ "#{inbox}/hr_tasks", {} ] ]
+    views.each do |url, params|
+      get url, params: params, headers: headers(staff)
+      expect(response).to have_http_status(:ok)
+      expect(response.parsed_body.fetch("data").pluck("id")).not_to include(report.id)
+    end
+
+    ModuleSwitch.turn_on!(company, csed_switch.key, actor: staff, expected_id: csed_switch.id, checks: { "submitter" => "Client" })
+    get path("admin"), headers: headers(staff)
+    expect(response.parsed_body.fetch("tasks")).to include(include("id" => report.id, "status" => "open", "writable" => true))
+    aggregate_failures do
+      views.each do |url, params|
+        get url, params: params, headers: headers(staff)
+        expect(response).to have_http_status(:ok)
+        expect(response.parsed_body.fetch("data").pluck("id")).to include(report.id)
+        expect(response.parsed_body.fetch("data").pluck("id")).not_to include(draft.id)
+      end
+    end
+
+    ModuleSwitch.turn_off!(company, parent.key, actor: staff, expected_id: parent.id, reason: "Pause checklists")
+    get "#{inbox}/hr_tasks", headers: headers(staff)
+    expect(response.parsed_body.fetch("data")).to be_empty
+    get inbox, headers: headers(staff)
+    expect(response.parsed_body.fetch("data").pluck("kind")).not_to include("hr_task")
   end
 
   it "tracks a covered rehire separately and gives the configured Cornerstone owner write access" do

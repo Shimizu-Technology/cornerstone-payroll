@@ -22,6 +22,20 @@ module Api
           render json: { error: error.message }, status: :unprocessable_entity
         end
 
+        def hr_tasks
+          unless StaffRolePolicy.allowed?(current_user, :payroll_operations)
+            return render(json: { error: StaffRolePolicy.error_message(:payroll_operations) }, status: :forbidden)
+          end
+
+          response.headers["Cache-Control"] = "private, no-store"
+          render json: FirmHrTaskQueueQuery.new(
+            user: current_user,
+            params: params.permit(:company_id, :owner_party, :due, :cursor, :per_page)
+          ).page
+        rescue ArgumentError => error
+          render json: { error: error.message }, status: :unprocessable_entity
+        end
+
         private
 
         def rls_system_reason
@@ -29,7 +43,7 @@ module Api
         end
 
         def query
-          ClientInboxQuery.new(user: current_user, params: params.permit(:company_id, :kind, :status, :cursor, :per_page))
+          ClientInboxQuery.new(user: current_user, params: params.permit(:company_id, :kind, :status, :owner_party, :cursor, :per_page))
         end
 
         def require_inbox_access!

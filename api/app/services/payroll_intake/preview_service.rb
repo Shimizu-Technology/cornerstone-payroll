@@ -97,6 +97,7 @@ module PayrollIntake
       concurrent_duplicate = nil
       ActiveRecord::Base.transaction do
         pay_period.lock!
+        workweek_evidence_validator.validate_snapshot!(workweek_evidence)
         concurrent_duplicate = existing_duplicate_session
         unless concurrent_duplicate
           predecessor = replacement_predecessor!
@@ -577,12 +578,16 @@ module PayrollIntake
     end
 
     def capture_workweek_evidence!
-      @workweek_evidence = PayrollIntake::WorkweekEvidence.new(
+      @workweek_evidence = workweek_evidence_validator.capture!
+    end
+
+    def workweek_evidence_validator
+      PayrollIntake::WorkweekEvidence.new(
         pay_period: pay_period,
         allow_misaligned: effective_settings.allow_misaligned_workweek?,
         overtime_mode: effective_settings.overtime_mode,
         workweek_alignment: effective_settings.workweek_alignment
-      ).capture!
+      )
     end
 
     def workweek_evidence
