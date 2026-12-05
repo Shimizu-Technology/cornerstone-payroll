@@ -19,6 +19,7 @@ import {
 } from './employee/StateScreens';
 import { HelpTab } from './employee/help';
 import { ClockScreen } from './employee/clock';
+import { KioskScreen } from './employee/kiosk';
 import { ScheduleScreen } from './employee/schedule';
 import { MyInfoTab } from './employee/myinfo';
 import { HomeTab, PayTab } from './employee/pay';
@@ -137,6 +138,7 @@ function AppRoutes({ viewAs }: { viewAs?: ViewOnlyGrant | null }): ReactElement 
 
   const path = location.pathname.replace(/\/+$/, '') || '/';
   if (supportToken) return isSignedIn ? <EmployeeSupportView token={supportToken} /> : <SupportSignIn />;
+  if (path === '/kiosk' && !viewAs) return <KioskScreen />;
 
   // The invite links (EmployeeLinks::AppUrl) are /activate, /claim and
   // /reactivate, each with #token=…; Clerk's invitation lands on /sign-up.
