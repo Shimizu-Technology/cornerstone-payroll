@@ -27,6 +27,7 @@ import { useAuth } from '@/contexts/AuthContext';
 import { ClientManagementDialog } from '@/components/users/ClientManagementDialog';
 import { UserActivityPanel } from '@/components/users/UserActivityPanel';
 import { RecoverClerkLoginDialog } from '@/components/users/RecoverClerkLoginDialog';
+import { ResetTwoStepDialog } from '@/components/users/ResetTwoStepDialog';
 import { MovePracticeLoginDialog } from '@/components/users/MovePracticeLoginDialog';
 import { RoleGuide, RoleHint, type RoleOption } from '@/components/users/RoleGuide';
 import {
@@ -186,6 +187,9 @@ export function Users() {
   const [recoveryUser, setRecoveryUser] = useState<User | null>(null);
   const recoveryAction = (user: User) => user.can_recover_clerk_invitation
     ? <Button size="sm" variant="outline" onClick={() => setRecoveryUser(user)}>Recover login</Button> : null;
+  const [twoStepUser, setTwoStepUser] = useState<User | null>(null);
+  const twoStepAction = (user: User) => user.can_reset_two_step
+    ? <Button size="sm" variant="outline" onClick={() => setTwoStepUser(user)}>Reset two-step sign-in</Button> : null;
   const [moveUser, setMoveUser] = useState<User | null>(null);
   const canDelegate = ['admin', 'org_admin', 'super_admin'].includes(currentUser?.role ?? '');
   const managementAction = (user: User) => canDelegate && user.role === 'accountant' && user.id !== currentUser?.id
@@ -833,6 +837,7 @@ export function Users() {
                             <Button size="sm" variant="outline" onClick={() => setActivityUser(user)}><Activity className="mr-1 h-4 w-4" />Activity</Button>
                             {managementAction(user)}
                             {recoveryAction(user)}
+                            {twoStepAction(user)}
                             {moveAction(user, 'compact')}
                             {!user.platform_owner && <Button size="sm" variant="outline" onClick={() => handleStartEdit(user)}>Edit</Button>}
                             {user.invitation_pending && (
@@ -930,6 +935,7 @@ export function Users() {
                             <Button size="sm" variant="outline" onClick={() => setActivityUser(user)}><Activity className="mr-1 h-4 w-4" />Activity</Button>
                             {managementAction(user)}
                             {recoveryAction(user)}
+                            {twoStepAction(user)}
                             {moveAction(user, 'compact')}
                             {!user.platform_owner && <Button size="sm" variant="outline" onClick={() => handleStartEdit(user)}>Edit</Button>}
                             {user.invitation_pending && (
@@ -1032,6 +1038,7 @@ export function Users() {
           }}
         />
       )}
+      {twoStepUser && <ResetTwoStepDialog key={twoStepUser.id} user={twoStepUser} onClose={() => setTwoStepUser(null)} />}
       {activityUser && <UserActivityPanel user={activityUser} onClose={handleCloseActivity} />}
     </div>
   );

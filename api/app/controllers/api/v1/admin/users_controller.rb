@@ -6,9 +6,10 @@ module Api
       class UsersController < BaseController
         include Auditable
         include InvitationDeliveryOutcome
+        include RecentVerification
         audit_actions :activate, :deactivate, :resend_invitation, :destroy
         before_action :require_admin!
-        before_action :set_user, only: [ :show, :update, :destroy, :activate, :deactivate, :resend_invitation, :move_practice_copy, :lookup_clerk_id, :bind_clerk_id ]
+        before_action :set_user, only: [ :show, :update, :destroy, :activate, :deactivate, :resend_invitation, :move_practice_copy, :lookup_clerk_id, :bind_clerk_id, :reset_two_step ]
         before_action :require_recovery_environment!, only: [ :lookup_clerk_id, :bind_clerk_id ]
 
         # GET /api/v1/admin/users
@@ -360,7 +361,125 @@ module Api
           render json: { error: e.record.errors.full_messages }, status: :unprocessable_entity
         end
 
+        # POST /api/v1/admin/users/:id/reset_two_step
+        # Removes the person's second factors, passkeys and backup codes in
+        # Clerk after the admin checked who they are outside email or text,
+        # and by default signs them out everywhere (TwoStepSignInReset).
+        def reset_two_step
+          skip_default_audit_log!
+          return if reject_two_step_reset!
+
+          identity_check = params[:identity_check_method].to_s
+          unless params[:identity_verified] == true && TwoStepSignInReset::IDENTITY_CHECK_METHODS.key?(identity_check)
+            return render json: {
+              error: "Confirm you checked who they are by phone or in person before resetting two-step sign-in.",
+              code: "identity_check_required"
+            }, status: :unprocessable_entity
+          end
+          return render_two_step_reset_step_up unless own_second_factor_fresh?
+
+          sign_out = params[:sign_out] != false
+          result = TwoStepSignInReset.new(user: @user, sign_out: sign_out).call
+          name = user_display_name(@user)
+          return render_two_step_reset_refusal(result, name) unless result.changed_anything?
+
+          record_two_step_reset_audit(result, identity_check: identity_check, sign_out: sign_out)
+          body = { steps: result.steps, passkeys_removed: result.passkeys_removed, sessions_revoked: result.sessions_revoked }
+          if result.completed?
+            render json: { data: body.merge(outcome: "completed") }
+          else
+            render json: {
+              error: "Some steps didn't finish for #{name}. Check what's listed, then try again or reset it in the Clerk dashboard.",
+              code: "two_step_reset_incomplete",
+              data: body.merge(outcome: "incomplete")
+            }, status: :bad_gateway
+          end
+        end
+
         private
+
+        # Who may reset whom, beyond the role (StaffRolePolicy) and the
+        # manageable_users scope (organization admins never see super admins).
+        def reject_two_step_reset!
+          error, code = if @user.id == current_user_id
+            [ "You can't reset your own two-step sign-in. Ask another admin, or use the Clerk dashboard.", "self_reset" ]
+          elsif @user.super_admin? && !current_user.super_admin?
+            [ "Only a super admin can reset a super admin's two-step sign-in.", "forbidden" ]
+          elsif impersonated_session?
+            [ "Exit Sign in as before resetting two-step sign-in.", "impersonated" ]
+          elsif StagingOutboundPolicy.staging?
+            [ "Reset two-step sign-in in the Clerk dashboard in staging.", "staging" ]
+          end
+          return false unless error
+
+          render json: { error: error, code: code }, status: :forbidden
+          true
+        end
+
+        def two_step_resettable?(user)
+          StaffRolePolicy.allowed?(current_user, :reset_two_step_sign_in) && user.id != current_user.id &&
+            (!user.super_admin? || current_user.super_admin?) && !user.awaiting_clerk_binding? && !StagingOutboundPolicy.staging?
+        end
+
+        # Always the admin's own fresh second factor, whatever REQUIRE_MFA
+        # says (as CompanyModuleSwitchesController#render_second_factor_required):
+        # a first factor alone could be someone who took over the admin's email.
+        def own_second_factor_fresh?
+          @clerk_token_payload.is_a?(Hash) && MfaPolicy.recently_verified_second_factor?(@clerk_token_payload)
+        end
+
+        def render_two_step_reset_step_up
+          if MfaPolicy.second_factor_enrolled?(@clerk_token_payload)
+            render_reverification_required(level: "second_factor")
+          else
+            render_enrollment_required(message: "Set up two-step sign-in on your own account before resetting someone else's.")
+          end
+        end
+
+        def render_two_step_reset_refusal(result, name)
+          error, status = case result.outcome
+          when :no_clerk_account
+            [ "#{name} hasn't finished setting up their login yet, so there's no two-step sign-in to reset.", :unprocessable_entity ]
+          when :clerk_account_not_found
+            [ "The sign-in account for #{name} wasn't found in Clerk. Nothing was changed.", :unprocessable_entity ]
+          when :nothing_enrolled
+            [ "#{name} hasn't set up two-step sign-in or a passkey yet. Nothing was changed.", :unprocessable_entity ]
+          else
+            [ "Payroll couldn't reach the sign-in service. Nothing was changed. Try again in a few minutes.", :bad_gateway ]
+          end
+          render json: { error: error, code: result.outcome.to_s }, status: status
+        end
+
+        # The Clerk changes have already happened, so an audit outage must not
+        # turn the response into a 500 that hides them; the default audit
+        # entry is the fallback.
+        def record_two_step_reset_audit(result, identity_check:, sign_out:)
+          AuditLog.record!(
+            user: current_user,
+            organization_id: @user.organization_id,
+            company_id: nil,
+            action: "users#two_step_reset",
+            record_type: "users",
+            record_id: @user.id,
+            subject_name: user_display_name(@user),
+            metadata: {
+              outcome: result.outcome.to_s,
+              target_role: @user.role,
+              identity_verified: true,
+              identity_check_method: identity_check,
+              sign_out_requested: sign_out,
+              sessions_revoked: result.steps[:sessions] == "signed_out",
+              sessions_revoked_count: result.sessions_revoked,
+              passkeys_removed: result.passkeys_removed,
+              steps: result.steps
+            },
+            event_category: "security"
+          )
+        rescue StandardError => e
+          @skip_default_audit_log = false
+          override_default_audit_action!("users#two_step_reset")
+          Rails.logger.error("[UsersController] Two-step reset finished but its audit entry failed for user #{@user.id}: #{e.class}")
+        end
 
         def rls_system_reason
           "Organization user administration and audit"
@@ -596,6 +715,7 @@ module Api
             invite_email_status: user.invite_email_status,
             invite_email_status_at: user.invite_email_status_at,
             can_recover_clerk_invitation: !StagingOutboundPolicy.staging? && PayrollInvitation.recoverable_by?(user, current_user),
+            can_reset_two_step: two_step_resettable?(user),
             invited_at: user.invited_at,
             invited_by_id: user.invited_by_id,
             invited_by_name: user.invited_by&.name,

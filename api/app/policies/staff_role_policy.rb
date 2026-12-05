@@ -32,6 +32,9 @@ class StaffRolePolicy
     manage_own_aire_account_link: %w[super_admin org_admin admin manager accountant],
     manage_historical_time_reconciliation: %w[super_admin org_admin admin manager accountant],
     recover_clerk_invitation: %w[super_admin org_admin],
+    # Remove someone's two-step sign-in after a lost phone or lost backup
+    # codes: platform and organization admins only.
+    reset_two_step_sign_in: %w[super_admin org_admin],
     manage_organization: %w[super_admin org_admin admin],
     # 8 CFR 274a.2(b)(4): Form I-9 scans are restricted to compliance/admin roles
     # with an explicit verification need, never general payroll_operations.
@@ -78,6 +81,7 @@ class StaffRolePolicy
     manage_own_aire_account_link: "Payroll staff access required to connect your own AIRE account",
     manage_historical_time_reconciliation: "Historical time reconciliation access required",
     recover_clerk_invitation: "Organization or platform admin access required",
+    reset_two_step_sign_in: "Only organization admins can reset two-step sign-in",
     manage_organization: "Admin access required",
     manage_i9_verification: "Form I-9 verification access required",
     view_client_profitability: "Admin access required to see client profitability",
@@ -181,6 +185,7 @@ class StaffRolePolicy
     "api/v1/admin/pay_periods#record_client_approval" => :override_client_approval,
     "api/v1/admin/users#lookup_clerk_id" => :recover_clerk_invitation,
     "api/v1/admin/users#bind_clerk_id" => :recover_clerk_invitation,
+    "api/v1/admin/users#reset_two_step" => :reset_two_step_sign_in,
     "api/v1/admin/pay_periods#corrected_hours" => :payroll_operations,
     "api/v1/admin/pay_periods#connect_corrected_hours" => :payroll_operations,
     "api/v1/admin/annual_retirement_limits#create" => :manage_platform,

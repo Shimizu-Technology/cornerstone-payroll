@@ -256,10 +256,10 @@ Roll back (§3.4) if rows 1, 2 or 6 fail, or if a recovery admin cannot sign in.
 ### 3.1 Someone lost or replaced their phone
 
 1. **They have backup codes:** sign in with password, choose "Use another method", enter one backup code. Then, in account settings (Payroll **Account & security**, or the employee app's **Sign-in & security**), update their mobile number for text codes (and add a passkey on the new device if desired) and **regenerate backup codes** ([Clerk MFA recovery](https://clerk.com/docs/guides/secure/mfa-recovery)). Each code works once.
-2. **They have no backup codes:** a recovery admin resets their two-step sign-in (3.3). At their next sign-in Clerk asks them to set it up again on the new phone.
+2. **They have no backup codes:** an admin resets their two-step sign-in from Payroll's **Users** page (3.3). At their next sign-in Clerk asks them to set it up again on the new phone.
 3. **They are still signed in on another device** (a session with `fva[1]` still fresh): they can update their mobile number or add another method from account settings there before they lose that session.
 
-Employees ask their manager first; the manager contacts Cornerstone support, who confirms identity before a recovery admin resets anything.
+Employees ask their manager first; the manager contacts Cornerstone support, who confirms identity before an admin resets anything.
 
 ### 3.2 Backup codes
 
@@ -269,12 +269,29 @@ Employees ask their manager first; the manager contacts Cornerstone support, who
 
 ### 3.3 Who can reset a user's two-step sign-in
 
-Clerk has no self-service reset in the sign-in flow. A reset happens in the Clerk Dashboard or through the Clerk Backend API ([MFA recovery](https://clerk.com/docs/guides/secure/mfa-recovery)).
+Clerk has no self-service reset in the sign-in flow. Payroll admins reset it from inside Payroll; the Clerk Dashboard is the fallback.
 
-- **Who:** the two recovery admins (the owner and the second admin), because they hold Clerk dashboard access.
-- **How:** Dashboard → **Users** → the user → **Two step verifications** → the menu next to **SMS code** (or **Authenticator app**, if they used one) → **Remove method**. There is no "reset all" button, and backup codes have no remove option (Clerk deletes them with the last factor). If a device was lost or stolen, also remove any passkey tied to that device. The Backend API alternative is `users.disableUserMFA(userId)`.
-- **Before resetting,** verify identity out of band: call back on a number already on file or speak in person; never reset on an email or text alone. Log who, when, and how identity was checked (no secrets).
-- **A reset does not sign out existing sessions.** If the account may be compromised, also end its sessions in the Dashboard (Users → the user → Sessions) before the person re-enrolls.
+**In Payroll (primary path)**
+
+- **Who:** super admins and organization admins (today the owner and the second admin), for the staff, client and employee app logins they can already manage on **Users**. Organization admins see only their own firm's logins and never a super admin's. Nobody can reset their own two-step sign-in this way; ask the other admin, or use the Dashboard.
+- **How:** **Users** → the person → **Reset two-step sign-in**. The dialog asks how you checked who they are (**a phone call to a number already on file** or **in person**) and for a tick confirming it wasn't by email or text alone. **Sign them out everywhere** is ticked by default; leave it ticked when a phone was lost or stolen. Then Clerk asks you for your own fresh second factor (a text code or passkey), even while `REQUIRE_MFA` is off.
+- **What it does:** removes their text-code and authenticator-app setup with their backup codes (Clerk Backend API `DELETE /v1/users/{id}/mfa`), deletes every passkey (`DELETE /v1/users/{id}/passkeys/{passkey_id}`; Clerk emails them about each one), reads the account back to confirm, and with sign-out on ends every active session (`/v1/sessions?user_id=…&status=active`, then `POST /v1/sessions/{id}/revoke`).
+- **Result:** the dialog lists each step that finished. If any step didn't finish, it says which; finish that step in the Dashboard (below) or try again. Then tell the person: "Ask them to sign in again. Payroll will walk them through setting up text codes."
+- **Record:** each reset writes a `users#two_step_reset` security event in the audit log with who did it, for whom, when, the identity-check method, the step results and whether sessions were ended. No codes or secrets are stored.
+- **Not available:** in staging (use the Dashboard there), while using **Sign in as**, for a login that hasn't accepted its invitation yet, or for someone with nothing set up (Payroll says so and changes nothing).
+
+**In the Clerk Dashboard (fallback)**
+
+Use this when Payroll can't reach Clerk, a step didn't finish, both admins are locked out of Payroll, or the person isn't a Payroll user.
+
+- **Who:** the two recovery admins, because they hold Clerk dashboard access.
+- **How:** Dashboard → **Users** → the user → **Two step verifications** → the menu next to **SMS code** (or **Authenticator app**, if they used one) → **Remove method**. There is no "reset all" button, and backup codes have no remove option (Clerk deletes them with the last factor). If a device was lost or stolen, also remove any passkey tied to that device. The Backend API alternative is `users.disableUserMFA(userId)` ([MFA recovery](https://clerk.com/docs/guides/secure/mfa-recovery)).
+- **A Dashboard reset does not sign out existing sessions.** If the account may be compromised, also end its sessions (Users → the user → Sessions) before the person re-enrolls.
+- **Log it by hand:** who, when, and how identity was checked (no secrets), since the Dashboard path writes no Payroll audit event.
+
+**Either way**
+
+- **Before resetting,** verify identity out of band: call back on a number already on file or speak in person; never reset on an email or text alone.
 - **The two recovery admins reset each other.** That is why both must have separate Clerk logins, separate backup codes and a working second factor before the flip. If both are locked out, use the break-glass in 3.4.
 
 ### 3.4 Rollback and break-glass (no data is lost)

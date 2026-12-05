@@ -250,6 +250,41 @@ class ClerkInvitationService
     { success: false, error: e.class.name }
   end
 
+  # A Clerk user for the two-step reset: { user: }, { missing: true } when
+  # Clerk has no user with this ID, or nil when Clerk can't be asked.
+  def lookup_user(subject)
+    return unless valid_subject?(subject) && configured?
+
+    response = request_json("/users/#{subject}", Net::HTTP::Get)
+    return { missing: true } if response.code.to_i == 404
+    return unless response.is_a?(Net::HTTPSuccess)
+
+    data = JSON.parse(response.body)
+    { user: data } if data.is_a?(Hash) && data["id"] == subject
+  rescue *REQUEST_ERRORS => e
+    Rails.logger.warn("[ClerkInvitation] Clerk user lookup failed: #{e.class}")
+    nil
+  end
+
+  # Turns off every second factor (text codes, authenticator app, backup
+  # codes) on a Clerk user. True when Clerk confirms it.
+  def disable_mfa(subject)
+    delete_user_part(subject, "/mfa")
+  end
+
+  def delete_backup_codes(subject)
+    delete_user_part(subject, "/backup_code")
+  end
+
+  # A passkey already gone counts as deleted.
+  PASSKEY_PATTERN = /\A[a-zA-Z0-9_-]+\z/
+
+  def delete_passkey(subject, passkey_id)
+    return false unless passkey_id.is_a?(String) && PASSKEY_PATTERN.match?(passkey_id)
+
+    delete_user_part(subject, "/passkeys/#{passkey_id}", gone_ok: true)
+  end
+
   def invitation_status(invitation_id)
     return if invitation_id.blank?
 
@@ -280,6 +315,16 @@ class ClerkInvitationService
 
   def valid_subject?(subject)
     subject.is_a?(String) && SUBJECT_PATTERN.match?(subject)
+  end
+
+  def delete_user_part(subject, suffix, gone_ok: false)
+    return false unless valid_subject?(subject) && configured?
+
+    response = request_json("/users/#{subject}#{suffix}", Net::HTTP::Delete)
+    response.is_a?(Net::HTTPSuccess) || (gone_ok && response.code.to_i == 404)
+  rescue *REQUEST_ERRORS => e
+    Rails.logger.warn("[ClerkInvitation] Clerk two-step reset call failed: #{e.class}")
+    false
   end
 
   def staging_target!(subject, email)

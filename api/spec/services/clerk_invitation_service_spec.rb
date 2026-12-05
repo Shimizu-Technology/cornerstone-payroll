@@ -12,6 +12,41 @@ RSpec.describe ClerkInvitationService do
     ENV["CLERK_SECRET_KEY"] = previous
   end
 
+  describe "two-step reset calls" do
+    let(:users_url) { "https://api.clerk.com/v1/users" }
+    let(:service) { described_class.new }
+
+    it "tells a missing Clerk user apart from one Clerk couldn't return" do
+      stub_request(:get, "#{users_url}/user_found").to_return(status: 200, body: { id: "user_found", two_factor_enabled: true }.to_json)
+      stub_request(:get, "#{users_url}/user_gone").to_return(status: 404, body: "{}")
+      stub_request(:get, "#{users_url}/user_down").to_return(status: 503, body: "{}")
+      stub_request(:get, "#{users_url}/user_slow").to_timeout
+
+      expect(service.lookup_user("user_found")).to eq(user: { "id" => "user_found", "two_factor_enabled" => true })
+      expect(service.lookup_user("user_gone")).to eq(missing: true)
+      expect(service.lookup_user("user_down")).to be_nil
+      expect(service.lookup_user("user_slow")).to be_nil
+      expect(service.lookup_user("../instance")).to be_nil
+    end
+
+    it "deletes MFA, backup codes and passkeys with the secret key and reports Clerk's answer" do
+      mfa = stub_request(:delete, "#{users_url}/user_target/mfa")
+        .with(headers: { "Authorization" => "Bearer sk_test_synthetic" })
+        .to_return(status: 200, body: { user_id: "user_target" }.to_json)
+      stub_request(:delete, "#{users_url}/user_target/backup_code").to_return(status: 500, body: "{}")
+      stub_request(:delete, "#{users_url}/user_target/passkeys/pk_gone").to_return(status: 404, body: "{}")
+      stub_request(:delete, "#{users_url}/user_target/passkeys/pk_live").to_return(status: 200, body: { deleted: true }.to_json)
+
+      expect(service.disable_mfa("user_target")).to be(true)
+      expect(mfa).to have_been_made.once
+      expect(service.delete_backup_codes("user_target")).to be(false)
+      expect(service.delete_passkey("user_target", "pk_gone")).to be(true)
+      expect(service.delete_passkey("user_target", "pk_live")).to be(true)
+      expect(service.delete_passkey("user_target", "../mfa")).to be(false)
+      expect(service.disable_mfa("not-a-user")).to be(false)
+    end
+  end
+
   describe "#revoke_user_sessions" do
     let(:sessions_url) { "https://api.clerk.com/v1/sessions" }
 
