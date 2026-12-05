@@ -300,7 +300,7 @@ module Api
 
         def item_params
           attrs = params.permit(:employee_id, :before_ssn, :after_ssn, :correction_reason, :use_employee_ssn_for_after,
-            :clear_after_ssn, :use_cumulative_baseline, :lock_version).to_h
+            :clear_after_ssn, :use_cumulative_baseline, :expected_baseline_fingerprint, :lock_version).to_h
           %i[before_values after_values].each do |key|
             next unless params.key?(key)
 

@@ -112,6 +112,7 @@ module W2c
     def baseline(result)
       {
         ssn_masked: result.ssn_masked,
+        baseline_fingerprint: result.fingerprint,
         values: result.values,
         source_batch_ids: result.source_batch_ids,
         adjustment_count: result.adjustment_count

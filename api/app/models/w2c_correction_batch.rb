@@ -250,7 +250,7 @@ class W2cCorrectionBatch < ApplicationRecord
         errors.add(:"#{agency}_external_original_reference", "cannot contain document IDs; upload or link proof instead")
       end
       unknown = keys - EXTERNAL_REFERENCE_KEYS
-      errors.add(:"#{agency}_external_original_reference", "has unknown field #{unknown.first}") if unknown.any?
+      errors.add(:"#{agency}_external_original_reference", "has unknown field #{W2c::Fields.echo(unknown.first)}") if unknown.any?
       filed_on = reference["original_filed_on"]
       if filed_on.present?
         date = Date.iso8601(filed_on.to_s) rescue nil
@@ -292,13 +292,11 @@ class W2cCorrectionBatch < ApplicationRecord
       baseline_adjustments: baseline_adjustments, shared_baseline_attestation: shared_baseline_attestation }.each do |attribute, value|
       errors.add(attribute, message) if W2c::Fields.contains_ssn?(value)
     end
+    # Every key and value of an external original reference, at any depth,
+    # including the confirmation number.
     AGENCIES.each do |agency|
       reference = external_reference_for(agency)
-      next unless reference.is_a?(Hash)
-
-      if reference.values_at("provider_label", "notes").any? { |text| W2c::Fields.ssn_text?(text) }
-        errors.add(:"#{agency}_external_original_reference", message)
-      end
+      errors.add(:"#{agency}_external_original_reference", message) if W2c::Fields.contains_ssn?(reference)
     end
   end
 end

@@ -32,20 +32,26 @@ module W2c
       if original.status.in?(W2cCorrectionBatch::SSA_COMPLETE_BLOCKED_STATUSES)
         return [ "#{label}: the linked original is #{original.status.humanize.downcase}. Link the accepted original before filing a W-2c." ]
       end
-      return [ "#{label}: the linked original was replaced. Link the current original and verify again." ] unless current_original?(original)
+      return [ "#{label}: the linked original was replaced. Link the current original and verify again." ] unless current_original?(original, agency: "drt")
 
       []
     end
 
-    # The original the batch links must be the active original for its
-    # company, tax year, and agency: not superseded, not rejected, and not
-    # displaced by a newer active original.
-    def current_original?(original)
+    # The original the batch links for an agency must be that agency's
+    # active original for its company and tax year: not superseded, not
+    # rejected, and not displaced by a newer active original. Before 2026 a
+    # "legacy" original stands in only while the agency has no active
+    # agency-specific original, matching PayrollFilingRecord's chain
+    # precedence.
+    def current_original?(original, agency:)
       return false if original.superseded_at.present? || original.status == "rejected"
 
-      active = PayrollFilingRecord.active_originals
-        .where(company_id: original.company_id, filing_type: original.filing_type, tax_year: original.tax_year, agency: original.agency)
-        .order(:sequence_number, :id).last
+      scope = PayrollFilingRecord.active_originals
+        .where(company_id: original.company_id, filing_type: original.filing_type, tax_year: original.tax_year)
+      active = scope.where(agency: agency).order(:sequence_number, :id).last
+      if active.nil? && original.agency == "legacy" && original.tax_year.to_i < YearEnd::Checklist::FIRST_TAX_YEAR
+        active = scope.where(agency: "legacy").order(:sequence_number, :id).last
+      end
       active&.id == original.id
     end
 
@@ -76,7 +82,7 @@ module W2c
       if original && original.status.in?(W2cCorrectionBatch::SSA_COMPLETE_BLOCKED_STATUSES)
         return [ "SSA original is #{original.status.humanize.downcase}; a rejected or still-submitted original cannot be SSA Complete." ]
       end
-      if original && !current_original?(original)
+      if original && !current_original?(original, agency: "ssa")
         return [ "The SSA original was replaced after it was linked. Link the current original and confirm SSA Complete again." ]
       end
       return [ "Confirm the SSA original shows SSA Complete in BSO." ] unless batch.ssa_original_complete_verified?

@@ -172,6 +172,70 @@ RSpec.describe "Api::V1::Admin::W2cCorrectionBatches", type: :request do
     expect(log).not_to include("51234.56", "7777.71", "Quintus", "123-45-6789")
   end
 
+  it "keeps SSN-shaped W-2c text out of the request log even when the request is refused" do
+    batch = create_batch
+    log = capture_rails_log do
+      patch "#{base}/#{batch['id']}/drt_sibling_tracking", params: {
+        status: "prepared", reference: "123-45-6789", notes: "SSN was 123456789", lock_version: batch["lock_version"]
+      }, as: :json
+      expect(response).to have_http_status(:unprocessable_entity)
+      expect(response.body).not_to include("6789")
+
+      patch "#{base}/#{batch['id']}", params: {
+        reason_summary: "SSN was 123456789", lock_version: batch["lock_version"],
+        ssa_external_original_reference: w2c_external_reference("confirmation_number" => "123-45-6789", "provider_label" => "123 45 6789"),
+        drt_external_original_reference: w2c_external_reference("notes" => "SSN was 123456789").except("efile_required_for_original")
+      }, as: :json
+      expect(response).to have_http_status(:unprocessable_entity)
+
+      post "#{base}/#{batch['id']}/shared_baseline_attestation", params: {
+        ssa_baseline_verified: true, drt_baseline_verified: true, verified_on: "2026-12-09", reference_or_note: "123-45-6789",
+        lock_version: batch["lock_version"]
+      }, as: :json
+      expect(response).to have_http_status(:unprocessable_entity)
+
+      post "#{base}/#{batch['id']}/void", params: { reason: "SSN was 123456789", lock_version: batch["lock_version"] }, as: :json
+      expect(response).to have_http_status(:unprocessable_entity)
+    end
+    expect(log).to include("Parameters:", "[FILTERED]")
+    expect(log).not_to include("123-45-6789", "123 45 6789", "123456789")
+    expect(log).to include('"status" => "prepared"').or include('"status"=>"prepared"')
+    expect(W2cCorrectionBatch.find(batch["id"]).attributes.to_json).not_to include("6789")
+  end
+
+  it "returns a baseline fingerprint and refuses a stale accepted-history save with 409" do
+    original = w2c_original_record(company, agency: "ssa")
+    w2c_filed_batch!(company, employee: employee, before: w2c_values, after: w2c_values("social_security_wages" => "52000.00"),
+      before_ssn: "123456789", agencies: %w[ssa], filing_records: { "ssa" => w2c_amendment_record(company, parent: original) })
+    batch = create_batch(agencies: %w[ssa])
+    get "#{base}/#{batch['id']}/employee_baseline", params: { employee_id: employee.id }
+    loaded = response.parsed_body.dig("data", "baselines", "ssa")
+    expect(loaded["baseline_fingerprint"]).to match(/\A[0-9a-f]{64}\z/)
+
+    other = create_batch(agencies: %w[ssa])
+    post "#{base}/#{other['id']}/baseline_adjustments", params: {
+      agency: "ssa", employee_id: employee.id, source: "agency_examination", values: { "social_security_wages" => "53000.00" },
+      reason: "SSA exam", proof_reference: "SSA notice 2026-11", verified_on: "2026-11-20", lock_version: other["lock_version"]
+    }, as: :json
+    expect(response).to have_http_status(:ok), response.body
+
+    item = { employee_id: employee.id, use_cumulative_baseline: "ssa", after_values: loaded["values"].merge("first_name" => "Anna"),
+             correction_reason: "Name spelling", lock_version: batch["lock_version"] }
+    post "#{base}/#{batch['id']}/items", params: item.merge(expected_baseline_fingerprint: loaded["baseline_fingerprint"]), as: :json
+    expect(response).to have_http_status(:conflict)
+    expect(response.parsed_body).to include("code" => "baseline_conflict")
+    expect(response.parsed_body["error"]).to include("Reload")
+    expect(W2cCorrectionItem.where(w2c_correction_batch_id: batch["id"])).to be_empty
+
+    get "#{base}/#{batch['id']}/employee_baseline", params: { employee_id: employee.id }
+    fresh = response.parsed_body.dig("data", "baselines", "ssa")
+    expect(fresh.dig("values", "social_security_wages")).to eq("53000.00")
+    post "#{base}/#{batch['id']}/items", params: item.merge(after_values: fresh["values"].merge("first_name" => "Anna"),
+      expected_baseline_fingerprint: fresh["baseline_fingerprint"]), as: :json
+    expect(response).to have_http_status(:ok), response.body
+    expect(response.parsed_body.dig("data", "items", 0, "before_values", "social_security_wages")).to eq("53000.00")
+  end
+
   it "returns the masked accepted-history baseline for the item editor" do
     batch = create_batch(agencies: %w[ssa])
     get "#{base}/#{batch['id']}/employee_baseline", params: { employee_id: employee.id }

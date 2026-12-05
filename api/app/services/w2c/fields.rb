@@ -51,8 +51,12 @@ module W2c
     # Any key naming an SSN or TIN, at any depth. Mirrors the database checks
     # in 20261206010000 so a rejected value never reaches the column.
     FORBIDDEN_KEY_PATTERN = /\A(?:.*_)?(?:ssn|tin)(?:_.*)?\z|social_security_number|taxpayer_identification_number/i
-    # SSN-shaped text: 123-45-6789, 123 45 6789, or a lone 9-digit value.
-    SSN_TEXT_PATTERN = /(?<!\d)\d{3}[-\s]\d{2}[-\s]\d{4}(?!\d)|\A\s*\d{9}\s*\z/
+    # SSN-shaped text: 123-45-6789, 123 45 6789, or 9 digits in a row
+    # anywhere in the text ("SSN was 123456789").
+    SSN_TEXT_PATTERN = /(?<!\d)\d{3}[-\s]\d{2}[-\s]\d{4}(?!\d)|(?:\A|[^0-9])\d{9}(?:[^0-9]|\z)/
+    # Canonical stored money ("123456789.00"). Box amounts inside JSONB
+    # values are not free text, so they are exempt from the 9-digit check.
+    CANONICAL_MONEY_PATTERN = /\A-?\d+\.\d{2}\z/
     MONEY_TEXT_PATTERN = /\A-?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d{1,2})?\z/
 
     module_function
@@ -131,12 +135,13 @@ module W2c
       value.is_a?(String) && value.match?(SSN_TEXT_PATTERN)
     end
 
-    # True when any string or key at any depth looks like an SSN.
+    # True when any string or key at any depth looks like an SSN. Keys are
+    # checked as text too, so an SSN cannot hide in a key name.
     def contains_ssn?(value)
       case value
-      when Hash then value.any? { |key, entry| key.to_s.match?(FORBIDDEN_KEY_PATTERN) || contains_ssn?(entry) }
+      when Hash then value.any? { |key, entry| key.to_s.match?(FORBIDDEN_KEY_PATTERN) || ssn_text?(key.to_s) || contains_ssn?(entry) }
       when Array then value.any? { |entry| contains_ssn?(entry) }
-      else ssn_text?(value)
+      else ssn_text?(value) && !value.match?(CANONICAL_MONEY_PATTERN)
       end
     end
 

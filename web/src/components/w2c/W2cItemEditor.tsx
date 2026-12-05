@@ -37,6 +37,8 @@ interface Box12Row {
   code: string;
   before: string;
   after: string;
+  /** Code carried from an accepted agency baseline: its code and Before amount are fixed. */
+  fromBaseline?: boolean;
 }
 
 interface W2cItemEditorProps {
@@ -48,9 +50,14 @@ interface W2cItemEditorProps {
   onSaved: (batch: W2cBatchDetail) => void;
 }
 
-function box12Rows(before: W2cValues, after: W2cValues): Box12Row[] {
+function box12Rows(before: W2cValues, after: W2cValues, baselineCodes: string[] = []): Box12Row[] {
   const codes = Array.from(new Set([...Object.keys(before.box12), ...Object.keys(after.box12)])).sort();
-  return codes.map((code) => ({ code, before: before.box12[code] ?? '0.00', after: after.box12[code] ?? '0.00' }));
+  return codes.map((code) => ({
+    code,
+    before: before.box12[code] ?? '0.00',
+    after: after.box12[code] ?? '0.00',
+    ...(baselineCodes.includes(code) ? { fromBaseline: true } : {}),
+  }));
 }
 
 function withBox(values: W2cValues, rows: Box12Row[], side: 'before' | 'after', box14b: string): W2cValues {
@@ -101,7 +108,7 @@ export function W2cItemEditor({ companyId, batch, item, employees, onClose, onSa
       setAfter(correct);
       setBox14bAfter(correct.box14b.join(', '));
     }
-    setRows((current) => box12Rows(baseline.values, correct ?? withBox(after, current, 'after', box14bAfter)));
+    setRows((current) => box12Rows(baseline.values, correct ?? withBox(after, current, 'after', box14bAfter), Object.keys(baseline.values.box12)));
   };
 
   useEffect(() => {
@@ -224,6 +231,9 @@ export function W2cItemEditor({ companyId, batch, item, employees, onClose, onSa
     };
     if (usingBaseline) {
       input.use_cumulative_baseline = baselineAgency;
+      // The API refuses the save (409) if accepted history changed since this baseline loaded.
+      const fingerprint = baselines?.[baselineAgency]?.baseline_fingerprint;
+      if (fingerprint) input.expected_baseline_fingerprint = fingerprint;
     } else {
       input.before_values = fullBefore;
       if (beforeSsn) input.before_ssn = beforeSsn;
@@ -406,6 +416,8 @@ export function W2cItemEditor({ companyId, batch, item, employees, onClose, onSa
                 {MONEY_FIELDS.map(renderMoneyRow)}
                 {rows.map((row, index) => {
                   const previewRow = preview.find((entry) => entry.key === `box12:${row.code.trim().toUpperCase()}`);
+                  // A code the agency already holds stays on the Before side; clearing it means Correct $0.00.
+                  const locked = Boolean(row.fromBaseline) && baselineAgency !== null;
                   return (
                     <tr key={index} className="border-t border-neutral-100">
                       <th scope="row" className="py-2 pr-3 text-left">
@@ -415,11 +427,26 @@ export function W2cItemEditor({ companyId, batch, item, employees, onClose, onSa
                             aria-label="Box 12 code"
                             className="w-20"
                             value={row.code}
-                            onChange={(event) => setRows((current) => current.map((entry, i) => (i === index ? { ...entry, code: event.target.value.toUpperCase() } : entry)))}
+                            readOnly={locked}
+                            onChange={(event) => {
+                              if (locked) return;
+                              setRows((current) => current.map((entry, i) => (i === index ? { ...entry, code: event.target.value.toUpperCase() } : entry)));
+                            }}
                           />
-                          <Button type="button" variant="ghost" size="sm" aria-label={`Remove Box 12 code ${row.code}`} onClick={() => setRows((current) => current.filter((_, i) => i !== index))}>
-                            <Trash2 className="h-4 w-4" aria-hidden="true" />
-                          </Button>
+                          {locked ? (
+                            <Button
+                              type="button"
+                              variant="ghost"
+                              size="sm"
+                              onClick={() => setRows((current) => current.map((entry, i) => (i === index ? { ...entry, after: '0.00' } : entry)))}
+                            >
+                              Set Correct to $0.00
+                            </Button>
+                          ) : (
+                            <Button type="button" variant="ghost" size="sm" aria-label={`Remove Box 12 code ${row.code}`} onClick={() => setRows((current) => current.filter((_, i) => i !== index))}>
+                              <Trash2 className="h-4 w-4" aria-hidden="true" />
+                            </Button>
+                          )}
                         </div>
                       </th>
                       <td className="py-2 pr-2">
@@ -430,7 +457,9 @@ export function W2cItemEditor({ companyId, batch, item, employees, onClose, onSa
                         <Input aria-label={`Box 12 ${row.code} correct information`} inputMode="decimal" value={row.after}
                           onChange={(event) => setRows((current) => current.map((entry, i) => (i === index ? { ...entry, after: event.target.value } : entry)))} />
                       </td>
-                      <td className="py-2 text-right text-sm tabular-nums text-neutral-800">{previewRow?.invalid ? 'Check amount' : previewRow?.difference ?? '—'}</td>
+                      <td className="py-2 text-right text-sm tabular-nums text-neutral-800" data-testid={`difference-box12-${row.code.trim().toUpperCase()}`}>
+                        {previewRow?.invalid ? 'Check amount' : previewRow?.difference ?? '—'}
+                      </td>
                     </tr>
                   );
                 })}

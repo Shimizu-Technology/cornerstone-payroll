@@ -76,6 +76,8 @@ export interface W2cOriginal {
 
 export interface W2cBaselineValues {
   ssn_masked: string | null;
+  /** SHA-256 of the resolved baseline; sent back on save so a changed baseline is a 409. */
+  baseline_fingerprint: string;
   values: W2cValues;
   source_batch_ids: number[];
   adjustment_count: number;
@@ -205,6 +207,7 @@ export interface UpsertW2cItemInput {
   use_employee_ssn_for_after?: boolean;
   clear_after_ssn?: boolean;
   use_cumulative_baseline?: W2cAgency;
+  expected_baseline_fingerprint?: string;
   before_values?: W2cValues;
   after_values?: W2cValues;
   correction_reason?: string;

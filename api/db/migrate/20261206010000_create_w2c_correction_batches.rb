@@ -11,11 +11,12 @@ class CreateW2cCorrectionBatches < ActiveRecord::Migration[8.1]
 
   FORBIDDEN_REFERENCE_KEYS_SQL = "ARRAY['document_id', 'client_document_id', 'external_original_document_id']"
   PLAINTEXT_SSN_PATTERN_SQL = "'^[[:space:]]*[0-9]{3}-?[0-9]{2}-?[0-9]{4}[[:space:]]*$'"
-  # Mirrors W2c::Fields::FORBIDDEN_KEY_PATTERN and SSN_TEXT_PATTERN. Checked
-  # at every depth of the JSONB columns, so even direct SQL cannot store a
-  # nested SSN key or an SSN-shaped string.
+  # Mirrors W2c::Fields::FORBIDDEN_KEY_PATTERN, SSN_TEXT_PATTERN, and
+  # CANONICAL_MONEY_PATTERN. Checked at every depth of the JSONB columns, so
+  # even direct SQL cannot store a nested SSN key or an SSN-shaped string.
   SSN_KEY_REGEX = "^(.*_)?(ssn|tin)(_.*)?$|social_security_number|taxpayer_identification_number"
-  SSN_TEXT_REGEX = "(^|[^0-9])[0-9]{3}[-[:space:]][0-9]{2}[-[:space:]][0-9]{4}([^0-9]|$)|^[[:space:]]*[0-9]{9}[[:space:]]*$"
+  SSN_TEXT_REGEX = "(^|[^0-9])[0-9]{3}[-[:space:]][0-9]{2}[-[:space:]][0-9]{4}([^0-9]|$)|(^|[^0-9])[0-9]{9}([^0-9]|$)"
+  CANONICAL_MONEY_REGEX = "^-?[0-9]+[.][0-9]{2}$"
 
   def up
     execute "SET LOCAL lock_timeout = '5s'"
@@ -40,11 +41,16 @@ class CreateW2cCorrectionBatches < ActiveRecord::Migration[8.1]
   private
 
   def no_nested_ssn_keys_sql(column)
-    %(NOT jsonb_path_exists(#{column}, 'lax $.** ? (@.type() == "object").keyvalue() ? (@.key like_regex "#{SSN_KEY_REGEX}" flag "i")'))
+    %(NOT jsonb_path_exists(#{column}, 'lax $.** ? (@.type() == "object").keyvalue() ? (@.key like_regex "#{SSN_KEY_REGEX}" flag "i" || @.key like_regex "#{SSN_TEXT_REGEX}")'))
   end
 
+  # Canonical money strings ("123456789.00") are box amounts, not free text.
   def no_nested_ssn_text_sql(column)
-    %(NOT jsonb_path_exists(#{column}, 'lax $.** ? (@.type() == "string" && @ like_regex "#{SSN_TEXT_REGEX}")'))
+    %(NOT jsonb_path_exists(#{column}, 'lax $.** ? (@.type() == "string" && @ like_regex "#{SSN_TEXT_REGEX}" && !(@ like_regex "#{CANONICAL_MONEY_REGEX}"))'))
+  end
+
+  def nullable_sql(column, check)
+    "(#{column} IS NULL OR #{check})"
   end
 
   def no_ssn_text_sql(column)
@@ -130,6 +136,8 @@ class CreateW2cCorrectionBatches < ActiveRecord::Migration[8.1]
         AND #{no_nested_ssn_keys_sql(:drt_sibling_tracking)}
         AND #{no_nested_ssn_keys_sql(:ssa_original_complete_metadata)}
         AND #{no_nested_ssn_keys_sql(:shared_baseline_attestation)}
+        AND #{nullable_sql(:ssa_external_original_reference, no_nested_ssn_keys_sql(:ssa_external_original_reference))}
+        AND #{nullable_sql(:drt_external_original_reference, no_nested_ssn_keys_sql(:drt_external_original_reference))}
       SQL
       t.check_constraint <<~SQL.squish, name: :w2c_batches_no_ssn_text_check
         #{no_ssn_text_sql(:reason_summary)}
@@ -137,6 +145,8 @@ class CreateW2cCorrectionBatches < ActiveRecord::Migration[8.1]
         AND #{no_nested_ssn_text_sql(:drt_sibling_tracking)}
         AND #{no_nested_ssn_text_sql(:ssa_original_complete_metadata)}
         AND #{no_nested_ssn_text_sql(:shared_baseline_attestation)}
+        AND #{nullable_sql(:ssa_external_original_reference, no_nested_ssn_text_sql(:ssa_external_original_reference))}
+        AND #{nullable_sql(:drt_external_original_reference, no_nested_ssn_text_sql(:drt_external_original_reference))}
       SQL
       t.check_constraint "inputs_fingerprint IS NULL OR inputs_fingerprint ~ '^[0-9a-f]{64}$'",
         name: :w2c_batches_inputs_fingerprint_check

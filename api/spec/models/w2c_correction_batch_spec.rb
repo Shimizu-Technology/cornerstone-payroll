@@ -51,7 +51,7 @@ RSpec.describe W2cCorrectionBatch, type: :model do
     end
 
     it "rejects SSN-shaped names without echoing them and keeps partial adjustments at leaf level" do
-      [ "123-45-6789", "123 45 6789", "123456789", "Ana 123-45-6789" ].each do |text|
+      [ "123-45-6789", "123 45 6789", "123456789", "Ana 123-45-6789", "SSN was 123456789", "x123456789y" ].each do |text|
         expect { described_class.normalize("suffix" => text) }.to raise_error(W2c::Fields::InvalidValue) { |error|
           expect(error.message).to eq("Suffix cannot contain an SSN")
         }
@@ -64,6 +64,9 @@ RSpec.describe W2cCorrectionBatch, type: :model do
         .to eq("box12" => { "W" => "0.00" }, "box13" => { "retirement_plan" => true })
       expect(described_class.contains_ssn?({ "a" => [ { "Employee_SSN" => 1 } ] })).to be(true)
       expect(described_class.contains_ssn?({ "social_security_wages" => "123456789.00", "settings" => "x" })).to be(false)
+      expect(described_class.contains_ssn?({ "notes" => { "deep" => [ "SSN was 123456789" ] } })).to be(true)
+      expect(described_class.contains_ssn?({ "123-45-6789" => "x" })).to be(true)
+      expect(described_class.ssn_text?("Receipt 1234567890 and 12345678")).to be(false)
     end
 
     it "rejects SSN keys, unknown fields, sub-cent money, negative money, and bad codes" do
@@ -156,11 +159,24 @@ RSpec.describe W2cCorrectionBatch, type: :model do
         %(UPDATE w2c_correction_batches SET baseline_adjustments = '[{"values": {"nested": {"tin": "x"}}}]' WHERE id = #{batch.id}) => /w2c_batches_no_ssn_keys_check/,
         %(UPDATE w2c_correction_batches SET baseline_adjustments = '[{"reason": "was 123-45-6789"}]' WHERE id = #{batch.id}) => /w2c_batches_no_ssn_text_check/,
         %(UPDATE w2c_correction_batches SET drt_sibling_tracking = '{"notes": "123456789"}' WHERE id = #{batch.id}) => /w2c_batches_no_ssn_text_check/,
-        %(UPDATE w2c_correction_batches SET reason_summary = 'Fix 123-45-6789' WHERE id = #{batch.id}) => /w2c_batches_no_ssn_text_check/
+        %(UPDATE w2c_correction_batches SET reason_summary = 'Fix 123-45-6789' WHERE id = #{batch.id}) => /w2c_batches_no_ssn_text_check/,
+        %(UPDATE w2c_correction_batches SET reason_summary = 'SSN was 123456789' WHERE id = #{batch.id}) => /w2c_batches_no_ssn_text_check/,
+        %(UPDATE w2c_correction_batches SET drt_sibling_tracking = '{"reference": "SSN was 123456789"}' WHERE id = #{batch.id}) => /w2c_batches_no_ssn_text_check/,
+        %(UPDATE w2c_correction_items SET correction_reason = 'SSN was 123456789' WHERE id = #{item.id}) => /w2c_items_values_no_ssn_text_check/,
+        %(UPDATE w2c_correction_items SET before_values = '{"first_name": "SSN was 123456789"}' WHERE id = #{item.id}) => /w2c_items_values_no_ssn_text_check/,
+        %(UPDATE w2c_correction_batches SET ssa_external_original_reference = '{"confirmation_number": "123-45-6789"}' WHERE id = #{batch.id}) => /w2c_batches_no_ssn_text_check/,
+        %(UPDATE w2c_correction_batches SET drt_external_original_reference = '{"confirmation_number": "123-45-6789"}' WHERE id = #{batch.id}) => /w2c_batches_no_ssn_text_check/,
+        %(UPDATE w2c_correction_batches SET ssa_external_original_reference = '{"notes": "SSN was 123456789"}' WHERE id = #{batch.id}) => /w2c_batches_no_ssn_text_check/,
+        %(UPDATE w2c_correction_batches SET ssa_external_original_reference = '{"nested": {"ssn": "x"}}' WHERE id = #{batch.id}) => /w2c_batches_no_ssn_keys_check/,
+        %(UPDATE w2c_correction_batches SET drt_external_original_reference = '{"nested": {"ssn": "x"}}' WHERE id = #{batch.id}) => /w2c_batches_no_ssn_keys_check/,
+        %(UPDATE w2c_correction_batches SET drt_external_original_reference = '{"123-45-6789": "x"}' WHERE id = #{batch.id}) => /w2c_batches_no_ssn_keys_check/
       }.each do |statement, constraint|
         expect { sql.call(statement) }.to raise_error(ActiveRecord::StatementInvalid, constraint), statement
       end
       expect { sql.call(%(UPDATE w2c_correction_batches SET reason_summary = 'Box 3 was 51,000.00 on 2026-12-01' WHERE id = #{batch.id})) }.not_to raise_error
+      expect { sql.call(%(UPDATE w2c_correction_items SET after_values = '{"social_security_wages": "123456789.00"}' WHERE id = #{item.id})) }.not_to raise_error
+      expect { sql.call(%(UPDATE w2c_correction_batches SET drt_external_original_reference = '{"confirmation_number": "GT-1234567890"}' WHERE id = #{batch.id})) }
+        .not_to raise_error
     end
 
     it "records furnishing method with actor and time together" do
@@ -191,6 +207,26 @@ RSpec.describe W2cCorrectionBatch, type: :model do
       batch = build_batch(drt_external_original_reference: w2c_external_reference("original_filed_on" => "2026-12-10"))
       expect(batch).to be_valid
       expect(build_batch(drt_external_original_reference: { "document_id" => 1 })).not_to be_valid
+    end
+
+    it "refuses SSN-shaped keys and values anywhere in either external original reference without echoing them" do
+      %i[ssa_external_original_reference drt_external_original_reference].each do |attribute|
+        [
+          w2c_external_reference("confirmation_number" => "123-45-6789"),
+          w2c_external_reference("confirmation_number" => "SSN was 123456789"),
+          w2c_external_reference("provider_label" => "Provider 123 45 6789"),
+          w2c_external_reference("notes" => { "nested" => { "ssn" => "x" } }),
+          w2c_external_reference("nested" => { "ssn" => "123456789" }),
+          w2c_external_reference("123-45-6789" => "x")
+        ].each do |reference|
+          batch = build_batch(attribute => reference)
+          expect(batch).not_to be_valid, reference.to_s
+          messages = batch.errors.full_messages.join(" ")
+          expect(messages).to include("cannot contain an SSN")
+          expect(messages).not_to include("6789")
+        end
+        expect(build_batch(attribute => w2c_external_reference("confirmation_number" => "EXT-12345678"))).to be_valid
+      end
     end
 
     it "links only same-year original W-2GU records for the agency, allowing legacy before 2026" do

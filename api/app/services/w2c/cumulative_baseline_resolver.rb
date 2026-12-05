@@ -1,13 +1,15 @@
 # frozen_string_literal: true
 
+require "digest"
+
 module W2c
   # Verified cumulative "Previously Reported" baseline per agency.
   #
   # For each agency independently, every verified change is replayed in
   # agency-effective order: accepted W-2c batches (by the agency's resolved
-  # time on the amendment filing record) and recorded outside /
-  # agency-examination adjustments (by their effective date, then when they
-  # were recorded). The replay starts from the verified Previously Reported
+  # date on the amendment filing record) and recorded outside /
+  # agency-examination adjustments (by their effective date). Changes on the
+  # same date replay in the order this system recorded them. The replay starts from the verified Previously Reported
   # values on the earliest accepted W-2c batch. With no accepted W-2c yet,
   # verified adjustments still apply on top of the item's own Previously
   # Reported values, so an unadjusted entry is caught. Changes merge at leaf
@@ -24,7 +26,18 @@ module W2c
       def ssn_masked
         W2c::Ssn.mask(ssn_digits)
       end
+
+      # SHA-256 of the baseline the item editor previewed. The SSN enters
+      # only as its keyed digest. A save that names an older fingerprint is
+      # refused, so stale Previously Reported values are never stored.
+      def fingerprint
+        Digest::SHA256.hexdigest(CumulativeBaselineResolver.canonical_json(
+          agency: agency, ssn_digest: W2c::Ssn.digest(ssn_digits), values: values
+        ))
+      end
     end
+
+    SHARED_WITH_SSN = [ "ssn", *W2c::Fields::SHARED_FIELDS ].freeze
 
     # Fields each agency's recheck compares. Guam Boxes 1-2 report Guam
     # territorial income tax, which Guam DRT administers.
@@ -34,6 +47,14 @@ module W2c
     }.freeze
 
     attr_reader :company_id, :tax_year, :excluding_batch_id
+
+    def self.canonical_json(value)
+      case value
+      when Hash then "{#{value.map { |k, v| [ k.to_s, v ] }.sort_by(&:first).map { |k, v| "#{k.to_json}:#{canonical_json(v)}" }.join(',')}}"
+      when Array then "[#{value.map { |entry| canonical_json(entry) }.join(',')}]"
+      else value.to_json
+      end
+    end
 
     def initialize(company_id:, tax_year:, excluding_batch_id: nil)
       @company_id = company_id
@@ -77,31 +98,35 @@ module W2c
     # Shared federal / identity fields (everything except Guam Boxes 1-2,
     # including SSN) where SSA and Guam DRT baselines have diverged for the
     # item. Each agency is checked on its own history, never against the
-    # other's: a shared field changed by only one agency has diverged,
-    # because the other agency still holds the original value. Fields both
-    # agencies changed diverge when their effective values differ, and when
-    # both agencies have accepted W-2c history every shared field is compared.
+    # other's. A field both agencies have verified values for diverges only
+    # when those values differ, however each agency got there. A field only
+    # one agency verified diverges when that agency changed it, because the
+    # other agency still holds the original value.
     def divergent_shared_fields(item:)
-      ssa_touched = shared_touches("ssa", item.employee_id)
-      drt_touched = shared_touches("drt", item.employee_id)
-      fields = (ssa_touched ^ drt_touched).to_a
-      ssa = effective_for(item: item, agency: "ssa")
-      drt = effective_for(item: item, agency: "drt")
-      if ssa && drt
-        compared = both_have_history?(item) ? [ "ssn", *W2c::Fields::SHARED_FIELDS ] : (ssa_touched & drt_touched).to_a
-        fields += compared.select do |field|
-          field == "ssn" ? ssa.ssn_digits != drt.ssn_digits : ssa.values[field] != drt.values[field]
+      ssa = shared_state("ssa", item)
+      drt = shared_state("drt", item)
+      SHARED_WITH_SSN.select do |field|
+        ssa_known = ssa[:known].include?(field)
+        drt_known = drt[:known].include?(field)
+        if ssa_known && drt_known
+          ssa[:values][field] != drt[:values][field]
+        elsif ssa_known
+          ssa[:changed].include?(field)
+        elsif drt_known
+          drt[:changed].include?(field)
+        else
+          false
         end
       end
-      ([ "ssn" ] & fields) + (W2c::Fields::SHARED_FIELDS & fields)
     end
 
-    # True when nothing verifies the item's shared fields for both agencies
-    # (typically the first correction): neither agency changed a shared field
-    # and they do not both have accepted W-2c history. A combined batch then
-    # needs staff to confirm the SSA and Guam DRT originals independently.
+    # True unless both agencies have accepted W-2c history for the employee.
+    # Verified outside adjustments cover only the boxes they adjust, never the
+    # SSN, names, or untouched boxes of either original, so a combined batch
+    # then needs staff to confirm the SSA and Guam DRT originals
+    # independently.
     def shared_baseline_unverified?(item:)
-      shared_touches("ssa", item.employee_id).empty? && shared_touches("drt", item.employee_id).empty? && !both_have_history?(item)
+      !both_have_history?(item)
     end
 
     private
@@ -113,7 +138,9 @@ module W2c
 
     # Ordered verified changes for one agency and employee. The sort key is
     # [agency-effective date, recorded time, kind, sequence, id]: on the same
-    # date the later-recorded change wins, and ties break deterministically.
+    # date the change this system recorded later wins, and ties break
+    # deterministically. Recorded time is when the acceptance or adjustment
+    # was entered here, never the agency's own outcome time.
     def build_timeline(agency, employee_id)
       steps = []
       accepted_batches(agency).each do |batch|
@@ -125,7 +152,7 @@ module W2c
         before = item.canonical_before
         after = item.canonical_after
         steps << {
-          key: [ PayrollBusinessClock.date_for(at), at.utc, 0, batch.sequence_number, batch.id ],
+          key: [ PayrollBusinessClock.date_for(at), acceptance_recorded_at(record).utc, 0, batch.sequence_number, batch.id ],
           kind: :batch, batch_id: batch.id, before: before, before_ssn: item.before_ssn_digits,
           changes: W2c::Fields.leaf_changes(before, after),
           ssn: (item.effective_after_ssn_digits if item.ssn_changed?)
@@ -163,6 +190,34 @@ module W2c
         source_batch_ids: timeline[:steps].filter_map { |step| step[:batch_id] },
         adjustment_count: timeline[:steps].count { |step| step[:kind] == :adjustment }
       )
+    end
+
+    # When the agency's acceptance was recorded in this system: the first
+    # accepted event, or the record itself when it was created accepted.
+    def acceptance_recorded_at(record)
+      accepted = record.events.select { |event| event.event_type.in?(W2cCorrectionBatch::ACCEPTED_FILING_STATUSES) }
+      accepted.map(&:created_at).compact.min || record.created_at
+    end
+
+    # What one agency's verified history says about the item's shared
+    # fields. With accepted W-2c history every shared field is known, and
+    # changed fields differ from the original Previously Reported on the
+    # agency's first accepted W-2c. Without it, only fields set by verified
+    # adjustments are known (and count as changed); the rest still hold the
+    # unverified original.
+    def shared_state(agency, item)
+      result = effective_for(item: item, agency: agency)
+      return { known: Set.new, changed: Set.new, values: {} } unless result
+
+      timeline = timeline(agency, item.employee_id.to_i)
+      values = result.values.merge("ssn" => result.ssn_digits)
+      if timeline[:base_values]
+        base = timeline[:base_values].merge("ssn" => timeline[:base_ssn])
+        { known: SHARED_WITH_SSN.to_set, changed: SHARED_WITH_SSN.reject { |field| base[field] == values[field] }.to_set, values: values }
+      else
+        touched = shared_touches(agency, item.employee_id)
+        { known: touched, changed: touched, values: values }
+      end
     end
 
     def both_have_history?(item)

@@ -31,6 +31,11 @@
 # (wages, Box 12 codes, names, suffix), recorded baseline adjustments (sent
 # as a top-level `values` hash), and staff free text are filtered; the box
 # payload keys also filter Active Record SQL binds for those JSONB columns.
+# External original references, confirmation numbers, the Guam DRT W-2cGU
+# tracking payload, and void / attestation notes are filtered by exact name.
+# A bare `reference` stays readable on other endpoints, so any parameter
+# value shaped like an SSN (123-45-6789, 123 45 6789, or exactly nine digits
+# on their own) is masked whatever its key, including one the API refused.
 SENSITIVE_EXACT_PARAM_NAMES = %w[
   pin
   tin contractor_ein ein company_ein employer_ein fein tax_id employer_identification_number
@@ -73,7 +78,12 @@ SENSITIVE_EXACT_PARAM_NAMES = %w[
   routing_number account_number bank_account bank_name bank_address iban
   compliance
   correction_reason reason_summary reference_or_note proof_reference
+  confirmation_number provider_label attestation_note void_reason
+  drt_sibling_tracking ssa_external_original_reference drt_external_original_reference
 ].freeze
+
+# Letters count as boundaries so hex digests and UUIDs stay readable.
+SSN_SHAPED_PARAM_VALUE_PATTERN = /(?<![0-9A-Za-z])(?:\d{3}(?:[-\s+]|%20)\d{2}(?:[-\s+]|%20)\d{4}|\d{9})(?![0-9A-Za-z])/
 
 SENSITIVE_NAME_PARENTS = %w[
   user emergency_contact emergency_contacts help_contacts entries actor
@@ -143,5 +153,6 @@ Rails.application.config.filter_parameters += [
   /\Apayroll_liability_obligation\.reason\z/i,
   /\Apayroll_liability_obligation#{PARAM_BRACKET_OPEN}reason#{PARAM_BRACKET_CLOSE}/i,
   /\A(?:cc|bcc|recipients|reply_to)\z/i,
-  /(?:\A|\.)data\.(?:to|from|cc|bcc|recipients|reply_to)\z/i
+  /(?:\A|\.)data\.(?:to|from|cc|bcc|recipients|reply_to)\z/i,
+  ->(_key, value) { value.replace("[FILTERED]") if value.is_a?(String) && value.match?(SSN_SHAPED_PARAM_VALUE_PATTERN) }
 ]

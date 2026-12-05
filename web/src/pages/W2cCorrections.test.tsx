@@ -283,7 +283,7 @@ describe('W2cCorrections', () => {
     expect(within(dialog).getByText(/Loading accepted W-2c history/)).toBeTruthy();
 
     pending.resolve({
-      data: { employee_id: 9, baselines: { ssa: { ssn_masked: 'XXX-XX-6780', values: values({ social_security_wages: '50500.00' }), source_batch_ids: [3], adjustment_count: 0 }, drt: null } },
+      data: { employee_id: 9, baselines: { ssa: { ssn_masked: 'XXX-XX-6780', baseline_fingerprint: 'a'.repeat(64), values: values({ social_security_wages: '50500.00' }), source_batch_ids: [3], adjustment_count: 0 }, drt: null } },
     });
     await waitFor(() => expect(save.disabled).toBe(false));
     expect((within(dialog).getByLabelText('Box 3 Social security wages previously reported') as HTMLInputElement).value).toBe('50500.00');
@@ -295,9 +295,68 @@ describe('W2cCorrections', () => {
     fireEvent.click(save);
     await waitFor(() => expect(apiMocks.upsertItem).toHaveBeenCalled());
     const [, , input] = apiMocks.upsertItem.mock.calls[0];
-    expect(input).toMatchObject({ use_cumulative_baseline: 'ssa', employee_id: 9 });
+    expect(input).toMatchObject({ use_cumulative_baseline: 'ssa', employee_id: 9, expected_baseline_fingerprint: 'a'.repeat(64) });
     expect(input.before_values).toBeUndefined();
     expect(input.after_values.social_security_wages).toBe('51000.00');
+  });
+
+  it('sends the previewed baseline fingerprint and keeps the editor open with reload guidance on a 409', async () => {
+    apiMocks.show.mockResolvedValue({ data: detail({ items: [] }), meta: meta() });
+    apiMocks.employeeBaseline.mockResolvedValue({
+      data: { employee_id: 9, baselines: { ssa: { ssn_masked: 'XXX-XX-6780', baseline_fingerprint: 'f'.repeat(64), values: values({ social_security_wages: '52000.00' }), source_batch_ids: [3], adjustment_count: 0 }, drt: null } },
+    });
+    apiMocks.upsertItem.mockRejectedValue(new Error(
+      'Accepted Social Security Administration history for this employee changed after this correction was opened. Reload it to see the updated Previously Reported values, check Correct Information, and save again.',
+    ));
+    const dialog = await openEditor();
+    fireEvent.change(within(dialog).getByLabelText('Employee'), { target: { value: '9' } });
+    await waitFor(() => expect((within(dialog).getByLabelText('Box 3 Social security wages previously reported') as HTMLInputElement).value).toBe('52000.00'));
+
+    fireEvent.change(within(dialog).getByLabelText('First name correct information'), { target: { value: 'Anna' } });
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Save correction' }));
+
+    await waitFor(() => expect(within(dialog).getByText(/history for this employee changed after this correction was opened/)).toBeTruthy());
+    const [, , input] = apiMocks.upsertItem.mock.calls[0];
+    expect(input).toMatchObject({ use_cumulative_baseline: 'ssa', expected_baseline_fingerprint: 'f'.repeat(64) });
+    expect(input.after_values.first_name).toBe('Anna');
+    expect(screen.getByRole('dialog')).toBeTruthy();
+  });
+
+  it('keeps an accepted-baseline Box 12 code on the Before side and previews clearing it as Correct $0.00', async () => {
+    apiMocks.show.mockResolvedValue({ data: detail({ items: [] }), meta: meta() });
+    apiMocks.employeeBaseline.mockResolvedValue({
+      data: { employee_id: 9, baselines: { ssa: { ssn_masked: 'XXX-XX-6780', baseline_fingerprint: 'c'.repeat(64), values: values({ box12: { D: '500.00' } }), source_batch_ids: [3], adjustment_count: 0 }, drt: null } },
+    });
+    apiMocks.upsertItem.mockResolvedValue({ data: detail(), meta: meta() });
+    const dialog = await openEditor();
+    fireEvent.change(within(dialog).getByLabelText('Employee'), { target: { value: '9' } });
+    await waitFor(() => expect(within(dialog).getAllByLabelText('Box 12 code')).toHaveLength(1));
+
+    const code = within(dialog).getByLabelText('Box 12 code') as HTMLInputElement;
+    expect(code.readOnly).toBe(true);
+    fireEvent.change(code, { target: { value: 'E' } });
+    expect((within(dialog).getByLabelText('Box 12 code') as HTMLInputElement).value).toBe('D');
+    expect(within(dialog).queryByRole('button', { name: 'Remove Box 12 code D' })).toBeNull();
+    expect((within(dialog).getByLabelText('Box 12 D previously reported') as HTMLInputElement).disabled).toBe(true);
+
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Set Correct to $0.00' }));
+    expect((within(dialog).getByLabelText('Box 12 D previously reported') as HTMLInputElement).value).toBe('500.00');
+    expect((within(dialog).getByLabelText('Box 12 D correct information') as HTMLInputElement).value).toBe('0.00');
+    expect(within(dialog).getByTestId('difference-box12-D').textContent).toBe('-$500.00');
+
+    // A code added here is not on the agency's baseline, so it can still be removed.
+    fireEvent.click(within(dialog).getByRole('button', { name: /Add Box 12 code/ }));
+    const codes = within(dialog).getAllByLabelText('Box 12 code') as HTMLInputElement[];
+    expect(codes[1].readOnly).toBe(false);
+    fireEvent.change(codes[1], { target: { value: 'w' } });
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Remove Box 12 code W' }));
+    expect(within(dialog).getAllByLabelText('Box 12 code')).toHaveLength(1);
+
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Save correction' }));
+    await waitFor(() => expect(apiMocks.upsertItem).toHaveBeenCalled());
+    const [, , input] = apiMocks.upsertItem.mock.calls[0];
+    expect(input.before_values).toBeUndefined();
+    expect(input.after_values.box12).toEqual({ D: '0.00' });
   });
 
   it('blocks save when a Box 12 code is listed twice, even with a zero row', async () => {

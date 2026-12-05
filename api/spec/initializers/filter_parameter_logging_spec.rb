@@ -37,3 +37,37 @@ RSpec.describe "Withholding letter request log filtering" do
     }, "reference" => "keep")
   end
 end
+
+RSpec.describe "W-2c request log filtering" do
+  let(:filter) { ActiveSupport::ParameterFilter.new(Rails.application.config.filter_parameters) }
+
+  it "masks W-2c reference fields by name and SSN-shaped values under any key" do
+    filtered = filter.filter(
+      "ssa_external_original_reference" => { "confirmation_number" => "EXT-1" },
+      "drt_sibling_tracking" => { "reference" => "GT-1" },
+      "confirmation_number" => "EXT-2", "provider_label" => "Prior provider", "attestation_note" => "x", "void_reason" => "y",
+      "reference" => "123-45-6789", "comment" => "SSN was 123456789", "spaced" => "123 45 6789", "nested" => { "deep" => [ "123456789" ] }
+    )
+
+    expect(filtered).to include(
+      "ssa_external_original_reference" => "[FILTERED]", "drt_sibling_tracking" => "[FILTERED]", "confirmation_number" => "[FILTERED]",
+      "provider_label" => "[FILTERED]", "attestation_note" => "[FILTERED]", "void_reason" => "[FILTERED]",
+      "reference" => "[FILTERED]", "comment" => "[FILTERED]", "spaced" => "[FILTERED]", "nested" => { "deep" => [ "[FILTERED]" ] }
+    )
+  end
+
+  it "keeps ordinary references, digests, and longer numbers readable" do
+    digest = "1234567890abcdef#{'0' * 48}"
+    filtered = filter.filter("reference" => "keep", "digest" => digest, "batch" => "GT-1234567890", "zip_plus" => "96910-1234")
+
+    expect(filtered).to include("reference" => "keep", "digest" => digest, "batch" => "GT-1234567890", "zip_plus" => "96910-1234")
+  end
+
+  it "masks an SSN-shaped value in the query string" do
+    environment = Rails.application.env_config.merge(Rack::MockRequest.env_for("/api/v1/admin/w2c_correction_batches/1?reference=123-45-6789&page=2"))
+    request = ActionDispatch::Request.new(environment)
+
+    expect(request.filtered_path).to include("reference=[FILTERED]", "page=2")
+    expect(request.filtered_path).not_to include("6789")
+  end
+end

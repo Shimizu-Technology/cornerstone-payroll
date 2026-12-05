@@ -30,9 +30,12 @@ module W2c
     PRACTICE_COPY_MESSAGE = "Test workspaces cannot prepare W-2c corrections."
     MARK_READY_FORBIDDEN_MESSAGE = "Marking a W-2c batch ready to file needs manager or admin access, or client management for this client."
     SSN_TEXT_MESSAGE = "cannot contain an SSN. Refer to the employee by name instead."
+    # Changing any of these changes what Previously Reported was verified
+    # against, so verification and the shared attestation are cleared.
     ORIGINAL_SOURCE_ATTRIBUTES = %w[
       ssa_original_filing_record_id drt_original_filing_record_id
       ssa_external_original_reference drt_external_original_reference
+      ssa_external_original_document_id drt_external_original_document_id
     ].freeze
 
     def initialize(actor:, ip_address: nil, user_agent: nil, expected_organization_id: nil, revalidate: nil)
@@ -75,7 +78,7 @@ module W2c
         end
         assign_editable_attributes!(fresh, attrs)
         detached = detach_external_proof_for_in_app_originals(fresh)
-        fresh.shared_baseline_attestation = {} if (fresh.changed & ORIGINAL_SOURCE_ATTRIBUTES).any?
+        clear_baseline_verification(fresh) if (fresh.changed & ORIGINAL_SOURCE_ATTRIBUTES).any?
         fresh.save!
         audit!(fresh, "w2c_correction_batches#update", { changed: fresh.previous_changes.keys - %w[updated_at lock_version] })
         detached.each { |metadata| audit!(fresh, W2cCorrectionBatch::EVIDENCE_AUDIT_ACTION, metadata) }
@@ -97,7 +100,7 @@ module W2c
 
         baseline_agency = attrs[:use_cumulative_baseline].to_s.presence
         if baseline_agency
-          apply_cumulative_baseline!(fresh, item, baseline_agency)
+          apply_cumulative_baseline!(fresh, item, baseline_agency, expected_fingerprint: attrs[:expected_baseline_fingerprint])
         else
           item.before_values = W2c::Fields.normalize(attrs[:before_values]) if attrs.key?(:before_values)
           item.before_ssn = W2c::Ssn.normalize!(attrs[:before_ssn], label: "Previously Reported SSN") if attrs[:before_ssn].present?
@@ -234,7 +237,7 @@ module W2c
         if original && original.status.in?(W2cCorrectionBatch::SSA_COMPLETE_BLOCKED_STATUSES)
           raise ValidationError, "The in-app SSA original is #{original.status.humanize.downcase}. A rejected or still-submitted original cannot be confirmed SSA Complete."
         end
-        if original && !W2c::Readiness.current_original?(original)
+        if original && !W2c::Readiness.current_original?(original, agency: "ssa")
           raise ValidationError, "The linked SSA original was replaced and is no longer the active original. Link the current original before confirming SSA Complete."
         end
         unless original || fresh.ssa_external_original_reference.present?
@@ -517,6 +520,7 @@ module W2c
         document.retain_as_evidence!
       end
       batch.public_send("#{field}=", document.id)
+      clear_baseline_verification(batch)
       batch.save!
       audit!(batch, W2cCorrectionBatch::EVIDENCE_AUDIT_ACTION, {
         field: field,
@@ -611,7 +615,7 @@ module W2c
       raise ValidationError, "Upload or link the proof file instead of entering a document ID" if forbidden.any?
 
       unknown = hash.keys - W2cCorrectionBatch::EXTERNAL_REFERENCE_KEYS
-      raise ValidationError, "Unknown external original field: #{unknown.first}" if unknown.any?
+      raise ValidationError, "Unknown external original field: #{W2c::Fields.echo(unknown.first)}" if unknown.any?
 
       result = {
         "provider_label" => hash["provider_label"].to_s.strip.first(120).presence,
@@ -625,12 +629,24 @@ module W2c
       result.compact
     end
 
-    def apply_cumulative_baseline!(batch, item, agency)
+    # Stores the live cumulative baseline, recomputed under the batch lock.
+    # The editor sends the fingerprint of the baseline it previewed; if
+    # accepted history or a verified adjustment changed since, the save is a
+    # 409 so staff reload instead of storing Correct values typed against an
+    # older baseline.
+    def apply_cumulative_baseline!(batch, item, agency, expected_fingerprint:)
       raise ValidationError, "Choose SSA or Guam DRT history for Previously Reported" unless batch.targets?(agency)
 
       result = W2c::CumulativeBaselineResolver.new(company_id: batch.company_id, tax_year: batch.tax_year, excluding_batch_id: batch.id)
         .resolve(agency: agency, employee_id: item.employee_id)
       raise ValidationError, "No accepted W-2c history exists for this employee and agency. Enter Previously Reported from the original filing." unless result
+
+      expected = expected_fingerprint.to_s
+      raise ValidationError, "Reload accepted W-2c history before saving Previously Reported from it." if expected.empty?
+      unless ActiveSupport::SecurityUtils.secure_compare(expected, result.fingerprint)
+        raise Conflict, "Accepted #{W2cCorrectionBatch::AGENCY_LABELS.fetch(agency)} history for this employee changed after this correction was opened. " \
+          "Reload it to see the updated Previously Reported values, check Correct Information, and save again."
+      end
 
       item.before_values = result.values
       item.before_ssn = result.ssn_digits

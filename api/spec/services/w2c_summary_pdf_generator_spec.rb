@@ -49,6 +49,25 @@ RSpec.describe W2cSummaryPdfGenerator do
     expect(generator.filename).to eq("w2c_summary_Harbor_Supply_Co_2025_1.pdf")
   end
 
+  it "never prints nine digits typed into free text, because the model and database refuse them first" do
+    batch = batch_with_items
+    item = batch.items.first
+    text = "SSN was 123456789"
+    expect(batch.update(reason_summary: text)).to be(false)
+    expect(item.update(correction_reason: text)).to be(false)
+    expect(batch.update(drt_external_original_reference: w2c_external_reference("confirmation_number" => text))).to be(false)
+    expect do
+      W2cCorrectionBatch.transaction(requires_new: true) { batch.reload.update_column(:reason_summary, text) }
+    end.to raise_error(ActiveRecord::StatementInvalid, /w2c_batches_no_ssn_text_check/)
+    expect do
+      W2cCorrectionItem.transaction(requires_new: true) { item.reload.update_column(:correction_reason, text) }
+    end.to raise_error(ActiveRecord::StatementInvalid, /w2c_items_values_no_ssn_text_check/)
+
+    pdf = pdf_text(described_class.new(batch: batch.reload).generate)
+    expect(pdf).to include("Box 3 understated")
+    expect(pdf).not_to include("123456789")
+  end
+
   it "totals W-3c boxes only from items whose box changed, in W3cTotals and the PDF" do
     ana = create(:employee, company: company, first_name: "Ana", last_name: "Reyes")
     ben = create(:employee, company: company, first_name: "Ben", last_name: "Cruz")
