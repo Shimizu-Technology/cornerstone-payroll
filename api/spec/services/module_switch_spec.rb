@@ -161,6 +161,44 @@ RSpec.describe ModuleSwitch do
         .to raise_error(described_class::Invalid, /practice copies/)
       expect(described_class.on?(practice, phase1_key)).to be(false)
     end
+
+    it "refuses legacy-shape demos on turn_on! (including stale objects) while allowing new-shape demos and turn_off!" do
+      legacy_demo = create(:company,
+        organization: company.organization,
+        name: "Legacy Shape Demo Co",
+        payroll_environment: "migration_rehearsal",
+        test_workspace_purpose: "demo",
+        migration_rehearsal_status: "ready",
+        demo: false,
+        test_workspace_manifest: { "version" => 1, "purpose" => "demo", "demo_fixture_key" => "legacy-shape-demo" })
+      new_shape_demo = create(:company,
+        organization: company.organization,
+        name: "New Shape Demo Co",
+        payroll_environment: "live",
+        demo: true,
+        test_workspace_manifest: { "version" => 1, "purpose" => "demo", "demo_fixture_key" => "new-shape-demo" })
+
+      expect { described_class.turn_on!(legacy_demo, phase1_key, actor: actor, expected_id: nil) }
+        .to raise_error(described_class::Forbidden, /new-shape demo company/)
+
+      stale_legacy = Company.find(legacy_demo.id)
+      stale_legacy.demo = true
+      stale_legacy.payroll_environment = "live"
+      expect { described_class.turn_on!(stale_legacy, phase1_key, actor: actor, expected_id: nil) }
+        .to raise_error(described_class::Forbidden, /new-shape demo company/)
+      expect(described_class.on?(legacy_demo, phase1_key)).to be(false)
+
+      # Existing already-open activation on a legacy-shape demo can still be turned off cleanly.
+      existing = CompanyModuleSwitch.create!(company: legacy_demo, key: phase1_key, turned_on_at: Time.current, turned_on_by: actor)
+      closed = described_class.turn_off!(legacy_demo, phase1_key, actor: actor, expected_id: existing.id, reason: "Close legacy row")
+      expect(closed).not_to be_open
+      expect(described_class.on?(legacy_demo, phase1_key)).to be(false)
+
+      # New-shape demo still works via turn_on!.
+      demo_activation = described_class.turn_on!(new_shape_demo, phase1_key, actor: actor, expected_id: nil)
+      expect(demo_activation).to be_open
+      expect(described_class.on?(new_shape_demo, phase1_key)).to be(true)
+    end
   end
 
   describe ".with_open_locks" do
@@ -225,6 +263,27 @@ RSpec.describe ModuleSwitch do
     it "rejects unknown module keys" do
       expect { described_class.with_open_locks(company, [ "payroll.nonexistent" ]) { } }
         .to raise_error(described_class::Invalid, /Unknown module key/)
+    end
+
+    it "requires organization_id when lock_organization is true and fails closed immediately on organization mismatch" do
+      orgless = Company.new(id: company.id, organization_id: nil)
+      expect { described_class.with_open_locks(orgless, []) { :never } }
+        .to raise_error(ArgumentError, /organization_id is required/)
+
+      other_org = create(:organization)
+      [ false, true ].each do |requires_new|
+        stale_company = Company.find(company.id)
+        stale_company.organization_id = other_org.id
+        block_ran = false
+
+        expect do
+          described_class.with_open_locks(stale_company, [ ModuleSwitch::FILING_CORRECTIONS_AND_NOTICES_KEY ], requires_new: requires_new) do
+            block_ran = true
+          end
+        end.to raise_error(described_class::OrganizationChanged, /organization changed/)
+
+        expect(block_ran).to be(false)
+      end
     end
   end
 

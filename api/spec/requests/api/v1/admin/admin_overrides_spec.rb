@@ -251,4 +251,19 @@ RSpec.describe "Admin payroll overrides", type: :request, portal_notifications: 
     expect(response).to have_http_status(:ok), response.body
     expect(later_runs.map { |run| run.reload.rollback_review_required? }).to eq([ false, true ])
   end
+
+  it "returns 409 Conflict when the company's organization changes mid-request" do
+    allow(ModuleSwitch).to receive(:with_open_locks).and_raise(
+      ModuleSwitch::OrganizationChanged, "Company ##{company.id} organization changed while acquiring locks"
+    )
+
+    rollback
+
+    expect(response).to have_http_status(:conflict), response.body
+    expect(response.parsed_body).to eq(
+      "error" => "This company's organization changed while your request was being processed. Refresh and retry.",
+      "code" => "organization_changed"
+    )
+    expect(period.reload).not_to be_voided
+  end
 end

@@ -37,15 +37,21 @@ module Api
           end
 
           company = Company.find(company_id)
-          assignment = CompanyAssignment.new(
-            user: user,
-            company: company,
-            workspace_access_level: company.practice_copy? ? assignment_params[:workspace_access_level].presence || "operator" : nil,
-            expires_at: company.practice_copy? ? assignment_params[:expires_at] : nil,
-            granted_by: current_user
-          )
+          assignment = nil
+          saved = false
+          CompanyAssignment.transaction do
+            locked_user = User.lock.find(user.id)
+            assignment = CompanyAssignment.new(
+              user: locked_user,
+              company: company,
+              workspace_access_level: company.practice_copy? ? assignment_params[:workspace_access_level].presence || "operator" : nil,
+              expires_at: company.practice_copy? ? assignment_params[:expires_at] : nil,
+              granted_by: current_user
+            )
+            saved = assignment.save
+          end
 
-          if assignment.save
+          if saved
             render json: { data: serialize_assignment(assignment) }, status: :created
           else
             render json: {

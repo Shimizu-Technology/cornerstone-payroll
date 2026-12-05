@@ -204,58 +204,38 @@ module ModuleSwitch
         raise Invalid, "Unknown module key" unless KEYS.include?(key)
       end
 
-      if lock_organization && company.organization_id.blank?
+      expected_org_id = company.organization_id
+      if lock_organization && expected_org_id.blank?
         raise ArgumentError, "Company organization_id is required when lock_organization is true"
       end
 
-      outermost = !requires_new && CompanyModuleSwitch.connection.open_transactions.zero?
-      org_id = company.organization_id
-      retried = false
+      CompanyModuleSwitch.transaction(requires_new: requires_new) do
+        if lock_organization
+          Organization.where(id: expected_org_id).lock("FOR KEY SHARE").load
+        end
+        locked_company = Company.lock.find(company.id)
 
-      loop do
-        retry_org_id = nil
-        result = nil
-
-        CompanyModuleSwitch.transaction(requires_new: requires_new) do
-          if lock_organization
-            Organization.where(id: org_id).lock("FOR KEY SHARE").load
-          end
-          locked_company = Company.lock.find(company.id)
-
-          if lock_organization && locked_company.organization_id != org_id
-            if outermost && !retried && locked_company.organization_id.present?
-              retry_org_id = locked_company.organization_id
-              raise ActiveRecord::Rollback
-            end
-            raise OrganizationChanged,
-              "Company ##{locked_company.id} organization changed from #{org_id} to #{locked_company.organization_id} while acquiring locks"
-          end
-
-          activations = {}
-          unless locked_company.practice_copy? || sorted_keys.empty?
-            allowed_keys = sorted_keys.select { |key| key_allowed_for_company?(locked_company, key) }
-            if allowed_keys.any?
-              CompanyModuleSwitch.where(company_id: locked_company.id, key: allowed_keys)
-                .open
-                .order(:key, :id)
-                .lock("FOR SHARE")
-                .to_a
-                .each do |activation|
-                  activations[activation.key] = activation
-                end
-            end
-          end
-
-          result = yield({ company: locked_company, activations: activations })
+        if lock_organization && locked_company.organization_id != expected_org_id
+          raise OrganizationChanged,
+            "Company ##{locked_company.id} organization changed from #{expected_org_id} to #{locked_company.organization_id} while acquiring locks"
         end
 
-        if retry_org_id
-          org_id = retry_org_id
-          retried = true
-          next
+        activations = {}
+        unless locked_company.practice_copy? || sorted_keys.empty?
+          allowed_keys = sorted_keys.select { |key| key_allowed_for_company?(locked_company, key) }
+          if allowed_keys.any?
+            CompanyModuleSwitch.where(company_id: locked_company.id, key: allowed_keys)
+              .open
+              .order(:key, :id)
+              .lock("FOR SHARE")
+              .to_a
+              .each do |activation|
+                activations[activation.key] = activation
+              end
+          end
         end
 
-        return result
+        yield({ company: locked_company, activations: activations })
       end
     end
 
@@ -268,6 +248,10 @@ module ModuleSwitch
     # SECOND_FACTOR_KEYS read it; every other key ignores it.
     def turn_on!(company, key, actor:, expected_id:, checks: {}, catch_up_from: nil, session_claims: nil)
       transition(company, key, actor, expected_id, currently_on: false) do |_latest, locked_company|
+        if NEW_SHAPE_DEMO_ONLY_KEYS.include?(key) && locked_company.legacy_demo?
+          raise Forbidden, NEW_SHAPE_DEMO_ONLY_ACTIVATION_ERROR
+        end
+
         recorded = assisted_signing_checks!(locked_company, checks) if key == W4AssistedSigning::SWITCH_KEY
         validate_turn_on_prerequisites!(locked_company, key)
 
@@ -410,6 +394,7 @@ module ModuleSwitch
         # Acquire the company FK lock before the activation, in the same
         # order as business writers that lock the company before with_open!.
         locked_company = Company.lock("FOR KEY SHARE").find(company.id)
+        raise Invalid, "Modules stay off in practice copies" if locked_company.practice_copy?
         latest = history.order(id: :desc).lock.first
         unless latest&.id == expected_id && (latest&.open? || false) == currently_on
           raise Conflict, "This module changed. Reload its status and try again."

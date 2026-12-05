@@ -43,13 +43,15 @@ module Api
         end
 
         def review
-          @document.with_lock do
-            revalidate_current_company_write_access!
-            unless @document.reviewed_at
-              @document.ensure_usable_for!(:preview)
-              @document.update!(reviewed_at: Time.current, reviewed_by: current_user)
-              PortalActivity.record!(user: current_user, record: @document, action: "portal_documents#reviewed",
-                metadata: PortalActivity.document_metadata(@document), ip_address: request.remote_ip, user_agent: request.user_agent)
+          ModuleSwitch.with_open_locks(@document.company, []) do
+            @document.with_lock do
+              revalidate_current_company_write_access!
+              unless @document.reviewed_at
+                @document.ensure_usable_for!(:preview)
+                @document.update!(reviewed_at: Time.current, reviewed_by: current_user)
+                PortalActivity.record!(user: current_user, record: @document, action: "portal_documents#reviewed",
+                  metadata: PortalActivity.document_metadata(@document), ip_address: request.remote_ip, user_agent: request.user_agent)
+              end
             end
           end
           skip_default_audit_log!
@@ -121,12 +123,14 @@ module Api
         end
 
         def unarchive
-          @document.with_lock do
-            if @document.archived?
-              PortalActivity.record!(user: current_user, record: @document, action: "admin_client_documents#unarchive",
-                metadata: PortalActivity.document_metadata(@document).merge(archived_at: @document.archived_at.iso8601, archived_by_id: @document.archived_by_id),
-                ip_address: request.remote_ip, user_agent: request.user_agent)
-              @document.update!(archived_at: nil, archived_by_id: nil)
+          ModuleSwitch.with_open_locks(@document.company, []) do
+            @document.with_lock do
+              if @document.archived?
+                PortalActivity.record!(user: current_user, record: @document, action: "admin_client_documents#unarchive",
+                  metadata: PortalActivity.document_metadata(@document).merge(archived_at: @document.archived_at.iso8601, archived_by_id: @document.archived_by_id),
+                  ip_address: request.remote_ip, user_agent: request.user_agent)
+                @document.update!(archived_at: nil, archived_by_id: nil)
+              end
             end
           end
           render json: { data: serialize_document(@document), message: "File unarchived." }

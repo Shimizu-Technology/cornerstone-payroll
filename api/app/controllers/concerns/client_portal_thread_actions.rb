@@ -43,26 +43,30 @@ module ClientPortalThreadActions
     request_payload = { subject: params[:subject].presence || default_thread_subject, body: params[:body].to_s, document_id: document_ids.first }
     request_payload[:document_ids] = document_ids if params[:document_ids].present?
 
-    # Serialize per author across conversations, including simultaneous retries.
-    current_user.with_lock do
-      created_thread = ClientPortalThread.find_by(company_id: current_company_id, created_by_id: current_user.id, idempotency_key: key) if key
-      if created_thread
-        unless created_thread.creation_payload == request_payload.stringify_keys
-          return render json: { error: "This retry key was used for a different conversation" }, status: :conflict
+    # Serialize per author across conversations, including simultaneous retries,
+    # under the canonical company lock chain so attachments never invert locks
+    # against document deletion.
+    ModuleSwitch.with_open_locks(current_company, []) do
+      current_user.with_lock do
+        created_thread = ClientPortalThread.find_by(company_id: current_company_id, created_by_id: current_user.id, idempotency_key: key) if key
+        if created_thread
+          unless created_thread.creation_payload == request_payload.stringify_keys
+            return render json: { error: "This retry key was used for a different conversation" }, status: :conflict
+          end
+          replayed = true
+          next
         end
-        replayed = true
-        next
-      end
-      created_thread = ClientPortalThread.create!(
-        company_id: current_company_id,
-        created_by: current_user, idempotency_key: key, creation_payload: request_payload,
-        subject: params[:subject].presence || default_thread_subject
-      )
-      initial_message = create_message_for_thread!(created_thread, documents) if params[:body].present? || documents.any?
-      record_audit!("client_portal_threads#create", created_thread, { subject: created_thread.subject })
-      if initial_message
-        record_audit!("client_portal_messages#create", initial_message, PortalActivity.message_metadata(initial_message))
-        PortalNotifications.message_created!(initial_message)
+        created_thread = ClientPortalThread.create!(
+          company_id: current_company_id,
+          created_by: current_user, idempotency_key: key, creation_payload: request_payload,
+          subject: params[:subject].presence || default_thread_subject
+        )
+        initial_message = create_message_for_thread!(created_thread, documents) if params[:body].present? || documents.any?
+        record_audit!("client_portal_threads#create", created_thread, { subject: created_thread.subject })
+        if initial_message
+          record_audit!("client_portal_messages#create", initial_message, PortalActivity.message_metadata(initial_message))
+          PortalNotifications.message_created!(initial_message)
+        end
       end
     end
 
