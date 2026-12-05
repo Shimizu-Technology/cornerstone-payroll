@@ -139,7 +139,7 @@ describe('ResetTwoStepDialog', () => {
       operation_id: expect.stringMatching(UUID),
     });
     const done = within(screen.getByRole('dialog'));
-    for (const text of ['Text codes removed', 'Authenticator app removed', 'Backup codes removed', '2 passkeys removed', 'Signed out on every device']) {
+    for (const text of ['Text codes removed', 'Authenticator app removed', 'Backup codes removed', '2 passkeys removed', 'Signed out of every sign-in we found']) {
       expect(done.getByText(text)).toBeTruthy();
     }
     expect(done.getByText('Ask them to sign in again. If two-step sign-in is required, Payroll will walk them through setting up text codes.')).toBeTruthy();
@@ -350,6 +350,24 @@ describe('ResetTwoStepDialog', () => {
 
     expect(partial.getByText('Choose Check again to read their setup now.')).toBeTruthy();
     expect(partial.queryByText('Set up (2)')).toBeNull();
+  });
+
+  it("doesn't let Check again start while an action is running", async () => {
+    let finishSignOut: (value: Response) => void = () => {};
+    const { user, dialog } = await openDialog();
+    vi.mocked(sendSignOutEverywhere).mockReturnValueOnce(new Promise(resolve => { finishSignOut = resolve; }));
+
+    await user.click(dialog.getByRole('button', { name: 'Sign them out everywhere' }));
+
+    expect(dialog.getByRole('button', { name: 'Check again' })).toHaveProperty('disabled', true);
+    await act(async () => {
+      finishSignOut(incomplete({
+        operation_id: 'op', action: 'sign_out', outcome: 'incomplete', factors: null, passkeys_removed: 0,
+        sign_out: { status: 'incomplete', sessions: [{ ...ended[0], result: 'still_live' }] },
+      }));
+    });
+    const partial = within(await screen.findByRole('dialog', { name: 'Not everything finished for Pat Example' }));
+    expect(partial.getByRole('button', { name: 'Check again' })).toHaveProperty('disabled', false);
   });
 
   it('shows why nothing was changed and keeps the form usable', async () => {

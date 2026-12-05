@@ -73,7 +73,7 @@ function resultLines(result: TwoStepActionResult): Line[] {
     if (status === 'unknown') lines.push({ state: 'unknown', text: `${label}: couldn't confirm whether it's gone` });
   }
   const { status, sessions } = result.sign_out;
-  if (status === 'signed_out') lines.push({ state: 'done', text: sessions.length ? 'Signed out on every device' : 'No open sign-ins to end' });
+  if (status === 'signed_out') lines.push({ state: 'done', text: sessions.length ? 'Signed out of every sign-in we found' : 'No open sign-ins to end' });
   if (status === 'kept') lines.push({ state: 'done', text: 'Left signed in where they already were' });
   if (status === 'failed') lines.push({ state: 'not_done', text: "Couldn't reach the sign-in service to sign them out. No sign-in was ended" });
   if (status === 'unknown') lines.push({ state: 'unknown', text: "Couldn't confirm that every sign-in ended" });
@@ -107,8 +107,8 @@ function LineList({ lines }: { lines: Line[] }) {
 
 const FACTOR_STATE = { set_up: 'Set up', not_set_up: 'Not set up', unknown: "Couldn't read" } as const;
 
-function SetupPanel({ setup, loading, error, onCheckAgain }: {
-  setup: TwoStepSetup | null; loading: boolean; error: string | null; onCheckAgain: () => void;
+function SetupPanel({ setup, loading, busy, error, onCheckAgain }: {
+  setup: TwoStepSetup | null; loading: boolean; busy: boolean; error: string | null; onCheckAgain: () => void;
 }) {
   const sessions = setup?.sessions;
   const checkedAt = formatTime(setup?.read_at ?? null);
@@ -116,7 +116,7 @@ function SetupPanel({ setup, loading, error, onCheckAgain }: {
     <section aria-label="Their current setup" className="rounded-lg border border-neutral-200 p-3 text-sm">
       <div className="flex items-center justify-between gap-2">
         <h3 className="font-semibold text-neutral-900">Their setup right now</h3>
-        <Button type="button" variant="outline" size="sm" className="min-h-11 sm:min-h-11" onClick={onCheckAgain} disabled={loading}>
+        <Button type="button" variant="outline" size="sm" className="min-h-11 sm:min-h-11" onClick={onCheckAgain} disabled={loading || busy}>
           {loading ? 'Checking…' : 'Check again'}
         </Button>
       </div>
@@ -242,6 +242,9 @@ export function ResetTwoStepDialog({ user, onClose }: ResetTwoStepDialogProps) {
         setError(unknownOutcome(name));
       }
     } finally {
+      // Nothing read while the action ran may describe what it left behind.
+      setupRead.current += 1;
+      setLoadingSetup(false);
       setBusy(null);
     }
   }
@@ -291,7 +294,7 @@ export function ResetTwoStepDialog({ user, onClose }: ResetTwoStepDialogProps) {
               </div>
             )}
             {!finished && (
-              <SetupPanel setup={setup} loading={loadingSetup} error={setupError} onCheckAgain={() => void loadSetup()} />
+              <SetupPanel setup={setup} loading={loadingSetup} busy={Boolean(busy)} error={setupError} onCheckAgain={() => void loadSetup()} />
             )}
           </div>
           <DialogFooter className="mt-4 gap-2 sm:space-x-0">
@@ -322,7 +325,7 @@ export function ResetTwoStepDialog({ user, onClose }: ResetTwoStepDialogProps) {
           </DialogDescription>
         </DialogHeader>
         <form onSubmit={submit} className="mt-4 space-y-4">
-          <SetupPanel setup={setup} loading={loadingSetup} error={setupError} onCheckAgain={() => void loadSetup()} />
+          <SetupPanel setup={setup} loading={loadingSetup} busy={Boolean(busy)} error={setupError} onCheckAgain={() => void loadSetup()} />
           <p className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-950">
             Resetting removes what’s listed above: text codes, the authenticator app, backup codes and passkeys. If two-step
             sign-in is required, they’ll set it up again the next time they sign in.
