@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { PayrollFilingRecord } from '@/services/api';
 import { FilingEvidencePanel } from './FilingEvidencePanel';
@@ -273,5 +273,441 @@ describe('FilingEvidencePanel', () => {
     );
 
     await waitFor(() => expect(screen.getByRole('alert').textContent).toContain('Evidence service unavailable'));
+  });
+
+  it('supports Journey J1.1(a): renders multi-attempt original chains with rejected Attempt #1 preserved immutably alongside accepted Attempt #2', async () => {
+    const attempt1Submitted: PayrollFilingRecord = {
+      ...submitted,
+      id: 101,
+      quarter: 3,
+      filing_kind: 'original',
+      sequence_number: 1,
+      lineage_preserved: true,
+      superseded_at: null,
+      supersedes_filing_record_id: null,
+      confirmation_number: 'W1-Q3-ORIG-1',
+      submitted_at: '2026-10-15T00:00:00Z',
+      events: [{
+        ...submitted.events[0],
+        id: 201,
+        reference_number: 'W1-Q3-ORIG-1',
+        occurred_at: '2026-10-15T00:00:00Z',
+      }],
+    };
+    const attempt1Rejected: PayrollFilingRecord = {
+      ...attempt1Submitted,
+      status: 'rejected',
+      resolved_at: '2026-10-16T01:00:00Z',
+      events: [
+        ...attempt1Submitted.events,
+        {
+          ...submitted.events[0],
+          id: 202,
+          event_type: 'rejected',
+          from_status: 'submitted',
+          to_status: 'rejected',
+          occurred_at: '2026-10-16T01:00:00Z',
+          reference_number: 'DRT-REJ-1',
+          signer_name: null,
+          signer_title: null,
+          notes: 'EIN typo on Q3 Guam W-1',
+        },
+      ],
+    };
+    const attempt1Superseded: PayrollFilingRecord = {
+      ...attempt1Rejected,
+      superseded_at: '2026-10-17T02:00:00Z',
+    };
+    const attempt2Submitted: PayrollFilingRecord = {
+      ...submitted,
+      id: 102,
+      quarter: 3,
+      filing_kind: 'original',
+      sequence_number: 2,
+      lineage_preserved: true,
+      superseded_at: null,
+      supersedes_filing_record_id: 101,
+      status: 'submitted',
+      confirmation_number: 'W1-Q3-ORIG-2',
+      submitted_at: '2026-10-17T02:00:00Z',
+      resolved_at: null,
+      events: [{
+        ...submitted.events[0],
+        id: 203,
+        event_type: 'resubmitted',
+        from_status: 'rejected',
+        to_status: 'submitted',
+        occurred_at: '2026-10-17T02:00:00Z',
+        reference_number: 'W1-Q3-ORIG-2',
+      }],
+    };
+    const attempt2Accepted: PayrollFilingRecord = {
+      ...attempt2Submitted,
+      status: 'accepted',
+      resolved_at: '2026-10-18T03:00:00Z',
+      events: [
+        ...attempt2Submitted.events,
+        {
+          ...submitted.events[0],
+          id: 204,
+          event_type: 'accepted',
+          from_status: 'submitted',
+          to_status: 'accepted',
+          occurred_at: '2026-10-18T03:00:00Z',
+          reference_number: 'DRT-ACC-2',
+          signer_name: null,
+          signer_title: null,
+          notes: 'Accepted by DRT',
+        },
+      ],
+    };
+
+    apiMocks.payrollFilingRecord.mockResolvedValue({ filing: attempt1Rejected, filings: [attempt1Rejected] });
+    apiMocks.recordPayrollFilingEvent
+      .mockResolvedValueOnce({ filing: attempt2Submitted, filings: [attempt1Superseded, attempt2Submitted] })
+      .mockResolvedValueOnce({ filing: attempt2Accepted, filings: [attempt1Superseded, attempt2Accepted] });
+
+    render(
+      <FilingEvidencePanel
+        filingType="w1"
+        taxYear={2026}
+        quarter={3}
+        preparationReady
+        readinessMessage="Ready"
+      />,
+    );
+
+    expect(await screen.findByText(/Confirmation W1-Q3-ORIG-1/)).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Record resubmission' }));
+    expect(screen.getByText(/Records Attempt #2 as a replacement original while preserving Attempt #1 immutably/)).toBeTruthy();
+
+    fireEvent.change(screen.getByLabelText('Agency reference number'), { target: { value: 'W1-Q3-ORIG-2' } });
+    fireEvent.change(screen.getByLabelText('Prepared / recorded by'), { target: { value: 'Dana Accountant' } });
+    fireEvent.change(screen.getByLabelText('Authorized signer'), { target: { value: 'Client Owner' } });
+    fireEvent.change(screen.getByLabelText('Receipt or agency response'), {
+      target: { files: [new File(['proof'], 'w1-attempt-2.pdf', { type: 'application/pdf' })] },
+    });
+    fireEvent.submit(screen.getByRole('button', { name: 'Save evidence' }).closest('form')!);
+
+    await waitFor(() => expect(apiMocks.recordPayrollFilingEvent).toHaveBeenCalledTimes(1));
+    const resubmitFormData = apiMocks.recordPayrollFilingEvent.mock.calls[0][0] as FormData;
+    expect(resubmitFormData.get('filing_record_id')).toBe('101');
+    expect(resubmitFormData.get('event_type')).toBe('resubmitted');
+
+    expect(await screen.findByText('Filing history (2 attempts)')).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Record acceptance' }));
+    fireEvent.change(screen.getByLabelText('Agency reference number'), { target: { value: 'DRT-ACC-2' } });
+    fireEvent.change(screen.getByLabelText('Prepared / recorded by'), { target: { value: 'Dana Accountant' } });
+    fireEvent.change(screen.getByLabelText('Receipt or agency response'), {
+      target: { files: [new File(['proof'], 'w1-accepted.pdf', { type: 'application/pdf' })] },
+    });
+    fireEvent.submit(screen.getByRole('button', { name: 'Save evidence' }).closest('form')!);
+
+    await waitFor(() => expect(apiMocks.recordPayrollFilingEvent).toHaveBeenCalledTimes(2));
+    const acceptFormData = apiMocks.recordPayrollFilingEvent.mock.calls[1][0] as FormData;
+    expect(acceptFormData.get('filing_record_id')).toBe('102');
+    expect(acceptFormData.get('event_type')).toBe('accepted');
+
+    const historySection = await screen.findByLabelText('Filing attempt history');
+    const attemptItems = Array.from(historySection.querySelectorAll<HTMLElement>(':scope > ol > li'));
+    expect(attemptItems).toHaveLength(2);
+
+    const attempt2Row = within(attemptItems[0]);
+    expect(attempt2Row.getByText('Attempt #2')).toBeTruthy();
+    expect(attempt2Row.getByText('Current')).toBeTruthy();
+    expect(attempt2Row.getByText('Accepted')).toBeTruthy();
+    expect(attempt2Row.getByText(/Confirmation W1-Q3-ORIG-2/)).toBeTruthy();
+    expect(attempt2Row.getByText('Accepted by DRT')).toBeTruthy();
+
+    const attempt1Row = within(attemptItems[1]);
+    expect(attempt1Row.getByText('Attempt #1')).toBeTruthy();
+    expect(attempt1Row.getByText('Superseded')).toBeTruthy();
+    expect(attempt1Row.getByText('Rejected')).toBeTruthy();
+    expect(attempt1Row.getByText(/Confirmation W1-Q3-ORIG-1/)).toBeTruthy();
+    expect(attempt1Row.getByText('EIN typo on Q3 Guam W-1')).toBeTruthy();
+  });
+
+  it('blocks saving and warns if refreshing annual downloads loads a newer filing attempt while the resubmission form is open', async () => {
+    const download1 = { id: 91, created_at: '2026-11-20T01:00:00Z', actor_name: 'Dana', file_digest: 'b'.repeat(64), current: true };
+    const download2 = { id: 92, created_at: '2026-11-21T01:00:00Z', actor_name: 'Dana', file_digest: 'c'.repeat(64), current: true };
+    const attempt1Rejected: PayrollFilingRecord = {
+      ...submitted,
+      id: 101,
+      filing_type: 'w2_gu_w3_ss',
+      agency: 'ssa',
+      quarter: null,
+      filing_kind: 'original',
+      sequence_number: 1,
+      lineage_preserved: true,
+      superseded_at: null,
+      status: 'rejected',
+      resolved_at: '2026-11-20T03:00:00Z',
+      confirmation_number: 'SSA-ATTEMPT-1',
+    };
+    const attempt1Superseded: PayrollFilingRecord = {
+      ...attempt1Rejected,
+      superseded_at: '2026-11-21T02:00:00Z',
+    };
+    const attempt2Rejected: PayrollFilingRecord = {
+      ...attempt1Rejected,
+      id: 102,
+      sequence_number: 2,
+      supersedes_filing_record_id: 101,
+      superseded_at: null,
+      status: 'rejected',
+      submitted_at: '2026-11-21T02:00:00Z',
+      resolved_at: '2026-11-21T04:00:00Z',
+      confirmation_number: 'SSA-ATTEMPT-2',
+    };
+
+    apiMocks.payrollFilingRecord
+      .mockResolvedValueOnce({ filing: attempt1Rejected, filings: [attempt1Rejected], downloads: [download1] })
+      .mockResolvedValueOnce({ filing: attempt2Rejected, filings: [attempt1Superseded, attempt2Rejected], downloads: [download2] });
+
+    render(
+      <FilingEvidencePanel
+        filingType="w2_gu_w3_ss"
+        taxYear={2026}
+        agency="ssa"
+        preparationReady
+        readinessMessage="Ready"
+      />,
+    );
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Record resubmission' }));
+    fireEvent.change(screen.getByLabelText('Agency reference number'), { target: { value: 'SSA-RETRY' } });
+    fireEvent.change(screen.getByLabelText('Prepared / recorded by'), { target: { value: 'Dana Accountant' } });
+    fireEvent.change(screen.getByLabelText('Notes (optional)'), { target: { value: 'Stale draft note' } });
+    fireEvent.change(screen.getByLabelText('Receipt or agency response (optional)'), {
+      target: { files: [new File(['proof'], 'attempt-1-retry.pdf', { type: 'application/pdf' })] },
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Refresh files' }));
+    await waitFor(() => expect(apiMocks.payrollFilingRecord).toHaveBeenCalledTimes(2));
+
+    expect(
+      await screen.findByText(/A newer filing attempt was loaded after you opened this form\. Close and reopen the form to record against the latest filing attempt\./),
+    ).toBeTruthy();
+
+    const saveButton = screen.getByRole('button', { name: 'Save evidence' });
+    expect(saveButton.hasAttribute('disabled')).toBe(true);
+
+    // Action button must be disabled while the stale draft is open so the operator cannot retarget without closing.
+    const resubmitButton = screen.getByRole('button', { name: 'Record resubmission' });
+    expect(resubmitButton.hasAttribute('disabled')).toBe(true);
+    fireEvent.click(resubmitButton);
+    expect(screen.getByRole('button', { name: 'Save evidence' }).hasAttribute('disabled')).toBe(true);
+
+    fireEvent.submit(saveButton.closest('form')!);
+    expect(apiMocks.recordPayrollFilingEvent).not.toHaveBeenCalled();
+
+    // Closing and reopening clears the warning, resets all previously entered draft inputs, and targets Attempt #2 explicitly.
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    const reopenResubmitButton = screen.getByRole('button', { name: 'Record resubmission' });
+    expect(reopenResubmitButton.hasAttribute('disabled')).toBe(false);
+    fireEvent.click(reopenResubmitButton);
+    expect(screen.queryByText(/A newer filing attempt was loaded/)).toBeNull();
+    expect(screen.getByRole('button', { name: 'Save evidence' }).hasAttribute('disabled')).toBe(false);
+    expect((screen.getByLabelText('Agency reference number') as HTMLInputElement).value).toBe('');
+    expect((screen.getByLabelText('Prepared / recorded by') as HTMLInputElement).value).toBe('');
+    expect((screen.getByLabelText('Notes (optional)') as HTMLTextAreaElement).value).toBe('');
+    expect((screen.getByLabelText('Receipt or agency response (optional)') as HTMLInputElement).files).toHaveLength(0);
+    expect((screen.getByLabelText('Final file uploaded') as HTMLSelectElement).value).toBe('92');
+  });
+
+  it('resets controlled downloadId back to the current download when openForm is triggered directly', async () => {
+    const olderDownload = { id: 91, created_at: '2026-11-20T01:00:00Z', actor_name: 'Dana', file_digest: 'b'.repeat(64), current: false };
+    const currentDownload = { id: 92, created_at: '2026-11-21T01:00:00Z', actor_name: 'Dana', file_digest: 'c'.repeat(64), current: true };
+    const rejectedAnnual: PayrollFilingRecord = {
+      ...submitted,
+      id: 101,
+      filing_type: 'w2_gu_w3_ss',
+      agency: 'ssa',
+      quarter: null,
+      filing_kind: 'original',
+      sequence_number: 1,
+      lineage_preserved: true,
+      superseded_at: null,
+      status: 'rejected',
+      resolved_at: '2026-11-20T03:00:00Z',
+      confirmation_number: 'SSA-ATTEMPT-1',
+    };
+
+    apiMocks.payrollFilingRecord.mockResolvedValue({
+      filing: rejectedAnnual,
+      filings: [rejectedAnnual],
+      downloads: [olderDownload, currentDownload],
+    });
+
+    render(
+      <FilingEvidencePanel
+        filingType="w2_gu_w3_ss"
+        taxYear={2026}
+        agency="ssa"
+        preparationReady
+        readinessMessage="Ready"
+      />,
+    );
+
+    const resubmitButton = await screen.findByRole('button', { name: 'Record resubmission' });
+    fireEvent.click(resubmitButton);
+
+    const fileSelect = screen.getByLabelText('Final file uploaded') as HTMLSelectElement;
+    expect(fileSelect.value).toBe('92');
+
+    // Select the older non-current download, then invoke openForm directly without Cancel or Refresh.
+    fireEvent.change(fileSelect, { target: { value: '91' } });
+    expect(fileSelect.value).toBe('91');
+
+    fireEvent.click(resubmitButton);
+    expect((screen.getByLabelText('Final file uploaded') as HTMLSelectElement).value).toBe('92');
+    expect(apiMocks.payrollFilingRecord).toHaveBeenCalledTimes(1);
+  });
+
+  it('clears draft form inputs and resets idempotency key when switching actions via openForm', async () => {
+    let keyCounter = 0;
+    vi.stubGlobal('crypto', { randomUUID: () => `filing-event-key-${++keyCounter}` });
+    apiMocks.payrollFilingRecord.mockResolvedValue({ filing: submitted, filings: [submitted] });
+    apiMocks.recordPayrollFilingEvent
+      .mockRejectedValueOnce(new Error('First attempt failed'))
+      .mockResolvedValueOnce({ filing: { ...submitted, status: 'rejected' }, filings: [{ ...submitted, status: 'rejected' }] });
+
+    render(
+      <FilingEvidencePanel
+        filingType="w1"
+        taxYear={2026}
+        quarter={2}
+        preparationReady
+        readinessMessage="Ready"
+      />,
+    );
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Record acceptance' }));
+    fireEvent.change(screen.getByLabelText('Agency reference number'), { target: { value: 'ACC-DRAFT' } });
+    fireEvent.change(screen.getByLabelText('Prepared / recorded by'), { target: { value: 'Dana Accountant' } });
+    fireEvent.change(screen.getByLabelText('Notes (optional)'), { target: { value: 'Acceptance draft note' } });
+    fireEvent.change(screen.getByLabelText('Receipt or agency response'), {
+      target: { files: [new File(['proof'], 'acc-draft.pdf', { type: 'application/pdf' })] },
+    });
+    fireEvent.submit(screen.getByRole('button', { name: 'Save evidence' }).closest('form')!);
+    expect((await screen.findByRole('alert')).textContent).toContain('First attempt failed');
+
+    // Switching to another action resets all inputs, error, and idempotency key.
+    fireEvent.click(screen.getByRole('button', { name: 'Record rejection' }));
+    expect(screen.queryByRole('alert')).toBeNull();
+    expect((screen.getByLabelText('Agency reference number') as HTMLInputElement).value).toBe('');
+    expect((screen.getByLabelText('Prepared / recorded by') as HTMLInputElement).value).toBe('');
+    expect((screen.getByLabelText('Notes (required)') as HTMLTextAreaElement).value).toBe('');
+    expect((screen.getByLabelText('Receipt or agency response') as HTMLInputElement).files).toHaveLength(0);
+
+    fireEvent.change(screen.getByLabelText('Agency reference number'), { target: { value: 'REJ-FINAL' } });
+    fireEvent.change(screen.getByLabelText('Prepared / recorded by'), { target: { value: 'Dana Accountant' } });
+    fireEvent.change(screen.getByLabelText('Notes (required)'), { target: { value: 'Rejection reason' } });
+    fireEvent.change(screen.getByLabelText('Receipt or agency response'), {
+      target: { files: [new File(['proof'], 'rej-final.pdf', { type: 'application/pdf' })] },
+    });
+    fireEvent.submit(screen.getByRole('button', { name: 'Save evidence' }).closest('form')!);
+    await waitFor(() => expect(apiMocks.recordPayrollFilingEvent).toHaveBeenCalledTimes(2));
+    const firstKey = (apiMocks.recordPayrollFilingEvent.mock.calls[0][0] as FormData).get('idempotency_key');
+    const secondKey = (apiMocks.recordPayrollFilingEvent.mock.calls[1][0] as FormData).get('idempotency_key');
+    expect(firstKey).toBe('filing-event-key-1');
+    expect(secondKey).toBe('filing-event-key-2');
+  });
+
+  it('selects the preferred current original from filings on delayed replay after a newer replacement exists', async () => {
+    const attempt1Superseded: PayrollFilingRecord = {
+      ...submitted,
+      id: 101,
+      quarter: 3,
+      filing_kind: 'original',
+      sequence_number: 1,
+      lineage_preserved: true,
+      status: 'rejected',
+      resolved_at: '2026-10-16T01:00:00Z',
+      superseded_at: '2026-10-17T02:00:00Z',
+      confirmation_number: 'W1-Q3-ORIG-1',
+    };
+    const attempt2Superseded: PayrollFilingRecord = {
+      ...submitted,
+      id: 102,
+      quarter: 3,
+      filing_kind: 'original',
+      sequence_number: 2,
+      lineage_preserved: true,
+      supersedes_filing_record_id: 101,
+      status: 'rejected',
+      resolved_at: '2026-10-18T01:00:00Z',
+      superseded_at: '2026-10-19T02:00:00Z',
+      confirmation_number: 'W1-Q3-ORIG-2',
+    };
+    const attempt3Submitted: PayrollFilingRecord = {
+      ...submitted,
+      id: 103,
+      quarter: 3,
+      filing_kind: 'original',
+      sequence_number: 3,
+      lineage_preserved: true,
+      supersedes_filing_record_id: 102,
+      status: 'submitted',
+      resolved_at: null,
+      superseded_at: null,
+      confirmation_number: 'W1-Q3-ORIG-3',
+    };
+    const attempt3Accepted: PayrollFilingRecord = {
+      ...attempt3Submitted,
+      status: 'accepted',
+      resolved_at: '2026-10-20T03:00:00Z',
+    };
+
+    const initialRejected: PayrollFilingRecord = { ...attempt1Superseded, superseded_at: null };
+    apiMocks.payrollFilingRecord.mockResolvedValue({ filing: initialRejected, filings: [initialRejected] });
+    apiMocks.recordPayrollFilingEvent
+      .mockResolvedValueOnce({
+        // Even if a stale response set `filing` to superseded attempt2, the panel derives Attempt #3 from `filings`.
+        filing: attempt2Superseded,
+        recorded_filing: attempt2Superseded,
+        filings: [attempt1Superseded, attempt2Superseded, attempt3Submitted],
+      })
+      .mockResolvedValueOnce({
+        filing: attempt3Accepted,
+        recorded_filing: attempt3Accepted,
+        filings: [attempt1Superseded, attempt2Superseded, attempt3Accepted],
+      });
+
+    render(
+      <FilingEvidencePanel
+        filingType="w1"
+        taxYear={2026}
+        quarter={3}
+        preparationReady
+        readinessMessage="Ready"
+      />,
+    );
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Record resubmission' }));
+    fireEvent.change(screen.getByLabelText('Agency reference number'), { target: { value: 'W1-Q3-ORIG-2' } });
+    fireEvent.change(screen.getByLabelText('Prepared / recorded by'), { target: { value: 'Dana Accountant' } });
+    fireEvent.change(screen.getByLabelText('Authorized signer'), { target: { value: 'Client Owner' } });
+    fireEvent.change(screen.getByLabelText('Receipt or agency response'), {
+      target: { files: [new File(['proof'], 'w1-attempt-2.pdf', { type: 'application/pdf' })] },
+    });
+    fireEvent.submit(screen.getByRole('button', { name: 'Save evidence' }).closest('form')!);
+
+    expect(await screen.findByText('Filing history (3 attempts)')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Record resubmission' })).toBeNull();
+
+    // Next action targets Attempt #3 (103), not superseded Attempt #2 (102)
+    fireEvent.click(screen.getByRole('button', { name: 'Record acceptance' }));
+    fireEvent.change(screen.getByLabelText('Agency reference number'), { target: { value: 'DRT-ACC-3' } });
+    fireEvent.change(screen.getByLabelText('Prepared / recorded by'), { target: { value: 'Dana Accountant' } });
+    fireEvent.change(screen.getByLabelText('Receipt or agency response'), {
+      target: { files: [new File(['proof'], 'w1-attempt-3-acc.pdf', { type: 'application/pdf' })] },
+    });
+    fireEvent.submit(screen.getByRole('button', { name: 'Save evidence' }).closest('form')!);
+
+    await waitFor(() => expect(apiMocks.recordPayrollFilingEvent).toHaveBeenCalledTimes(2));
+    const acceptFormData = apiMocks.recordPayrollFilingEvent.mock.calls[1][0] as FormData;
+    expect(acceptFormData.get('filing_record_id')).toBe('103');
   });
 });
