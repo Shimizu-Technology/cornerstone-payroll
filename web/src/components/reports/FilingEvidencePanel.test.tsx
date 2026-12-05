@@ -516,6 +516,55 @@ describe('FilingEvidencePanel', () => {
     expect((screen.getByLabelText('Final file uploaded') as HTMLSelectElement).value).toBe('92');
   });
 
+  it('resets controlled downloadId back to the current download when openForm is triggered directly', async () => {
+    const olderDownload = { id: 91, created_at: '2026-11-20T01:00:00Z', actor_name: 'Dana', file_digest: 'b'.repeat(64), current: false };
+    const currentDownload = { id: 92, created_at: '2026-11-21T01:00:00Z', actor_name: 'Dana', file_digest: 'c'.repeat(64), current: true };
+    const rejectedAnnual: PayrollFilingRecord = {
+      ...submitted,
+      id: 101,
+      filing_type: 'w2_gu_w3_ss',
+      agency: 'ssa',
+      quarter: null,
+      filing_kind: 'original',
+      sequence_number: 1,
+      lineage_preserved: true,
+      superseded_at: null,
+      status: 'rejected',
+      resolved_at: '2026-11-20T03:00:00Z',
+      confirmation_number: 'SSA-ATTEMPT-1',
+    };
+
+    apiMocks.payrollFilingRecord.mockResolvedValue({
+      filing: rejectedAnnual,
+      filings: [rejectedAnnual],
+      downloads: [olderDownload, currentDownload],
+    });
+
+    render(
+      <FilingEvidencePanel
+        filingType="w2_gu_w3_ss"
+        taxYear={2026}
+        agency="ssa"
+        preparationReady
+        readinessMessage="Ready"
+      />,
+    );
+
+    const resubmitButton = await screen.findByRole('button', { name: 'Record resubmission' });
+    fireEvent.click(resubmitButton);
+
+    const fileSelect = screen.getByLabelText('Final file uploaded') as HTMLSelectElement;
+    expect(fileSelect.value).toBe('92');
+
+    // Select the older non-current download, then invoke openForm directly without Cancel or Refresh.
+    fireEvent.change(fileSelect, { target: { value: '91' } });
+    expect(fileSelect.value).toBe('91');
+
+    fireEvent.click(resubmitButton);
+    expect((screen.getByLabelText('Final file uploaded') as HTMLSelectElement).value).toBe('92');
+    expect(apiMocks.payrollFilingRecord).toHaveBeenCalledTimes(1);
+  });
+
   it('clears draft form inputs and resets idempotency key when switching actions via openForm', async () => {
     let keyCounter = 0;
     vi.stubGlobal('crypto', { randomUUID: () => `filing-event-key-${++keyCounter}` });

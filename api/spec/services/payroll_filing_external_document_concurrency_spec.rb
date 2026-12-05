@@ -92,15 +92,16 @@ RSpec.describe "PayrollFilingRecord external_original_document_id and lineage co
   end
 
   def stop_worker_threads!(threads, gates: [])
-    gates.each(&:abort!)
-    threads.compact.each do |thread|
+    Array(gates).compact.each(&:abort!)
+    Array(threads).compact.each do |thread|
       next unless thread.alive?
 
       thread.join(5)
       if thread.alive?
         thread.kill
-        thread.join(2)
+        thread.join(5)
       end
+      raise "Worker thread failed to exit before DB cleanup" if thread.alive?
     end
   end
 
@@ -446,5 +447,142 @@ RSpec.describe "PayrollFilingRecord external_original_document_id and lineage co
     expect(PayrollFilingRecord.where(company_id: @company.id, filing_kind: "amendment").count).to eq(0)
   ensure
     stop_worker_threads!([ update_thread, amendment_thread ], gates: [ update_locked, release_update ])
+  end
+
+  it "serializes concurrent sibling replacement deletions so a superseded predecessor cannot be stranded" do
+    attempt_1 = nil
+    attempt_2 = nil
+    attempt_3 = nil
+
+    ApplicationRecord.transaction do
+      attempt_1 = PayrollFilingRecord.create!(
+        company: @company,
+        filing_type: "w1",
+        tax_year: 2026,
+        quarter: 3,
+        agency: "",
+        filing_kind: "original",
+        sequence_number: 1,
+        lineage_preserved: true,
+        status: "rejected",
+        submitted_at: 3.hours.ago,
+        resolved_at: 2.hours.ago,
+        superseded_at: 2.hours.ago,
+        confirmation_number: "ORIG-SIB-1",
+        source_fingerprint: "a" * 64
+      )
+      attempt_2 = PayrollFilingRecord.create!(
+        company: @company,
+        filing_type: "w1",
+        tax_year: 2026,
+        quarter: 3,
+        agency: "",
+        filing_kind: "original",
+        sequence_number: 2,
+        lineage_preserved: true,
+        supersedes_filing_record_id: attempt_1.id,
+        status: "rejected",
+        submitted_at: 2.hours.ago,
+        resolved_at: 1.hour.ago,
+        confirmation_number: "ORIG-SIB-2",
+        source_fingerprint: "b" * 64
+      )
+      attempt_3 = PayrollFilingRecord.create!(
+        company: @company,
+        filing_type: "w1",
+        tax_year: 2026,
+        quarter: 3,
+        agency: "",
+        filing_kind: "original",
+        sequence_number: 3,
+        lineage_preserved: true,
+        supersedes_filing_record_id: attempt_1.id,
+        status: "submitted",
+        submitted_at: 30.minutes.ago,
+        confirmation_number: "ORIG-SIB-3",
+        source_fingerprint: "c" * 64
+      )
+    end
+
+    tx1_deleted = new_barrier_gate
+    tx2_deleted = new_barrier_gate
+    tx1_locked = new_barrier_gate
+    release_tx1 = new_barrier_gate
+    tx2_pid_queue = Queue.new
+    tx1_result = Queue.new
+    tx2_result = Queue.new
+
+    tx1_thread = Thread.new do
+      ActiveRecord::Base.connection_pool.with_connection do |conn|
+        ApplicationRecord.transaction do
+          conn.execute(
+            ApplicationRecord.sanitize_sql_array([
+              "DELETE FROM payroll_filing_records WHERE id = ?",
+              attempt_2.id
+            ])
+          )
+          tx1_deleted.release!
+          tx2_deleted.wait
+          # Fire the deferred delete constraint trigger while TX 1 is still open so it
+          # acquires the predecessor's advisory xact lock before TX 2 enters COMMIT.
+          conn.execute("SET CONSTRAINTS payroll_filing_records_supersession_replacement_delete IMMEDIATE")
+          tx1_locked.release!
+          release_tx1.wait
+        end
+        tx1_result << :committed
+      rescue StandardError => e
+        tx1_result << e
+      end
+    end
+
+    tx2_thread = Thread.new do
+      ActiveRecord::Base.connection_pool.with_connection do |conn|
+        ApplicationRecord.transaction do
+          conn.execute(
+            ApplicationRecord.sanitize_sql_array([
+              "DELETE FROM payroll_filing_records WHERE id = ?",
+              attempt_3.id
+            ])
+          )
+          tx2_deleted.release!
+          tx1_deleted.wait
+          tx1_locked.wait
+          tx2_pid_queue << conn.select_value("SELECT pg_backend_pid()")
+        end
+        tx2_result << :committed
+      rescue StandardError => e
+        tx2_result << e
+      end
+    end
+
+    tx2_pid = Timeout.timeout(5) { tx2_pid_queue.pop }
+    wait_for_backend_lock(tx2_pid)
+
+    release_tx1.release!
+
+    Timeout.timeout(10) { tx1_thread.join }
+    Timeout.timeout(10) { tx2_thread.join }
+
+    outcomes = [ tx1_result.pop, tx2_result.pop ]
+    committed = outcomes.select { |outcome| outcome == :committed }
+    errors = outcomes.select { |outcome| outcome.is_a?(StandardError) }
+
+    expect(committed).to eq([ :committed ])
+    expect(errors.length).to eq(1)
+    expect(errors.first).to be_a(ActiveRecord::StatementInvalid)
+    expect(errors.first.cause).to be_a(PG::CheckViolation)
+    expect(errors.first.message).to match(/Cannot delete the sole replacement for a superseded filing record/)
+
+    expect(attempt_1.reload.superseded_at).not_to be_nil
+    surviving_ids = PayrollFilingRecord.where(
+      company_id: @company.id,
+      supersedes_filing_record_id: attempt_1.id
+    ).pluck(:id)
+    expect(surviving_ids).to eq([ attempt_3.id ])
+  ensure
+    stop_worker_threads!(
+      [ tx1_thread, tx2_thread ],
+      gates: [ tx1_deleted, tx2_deleted, tx1_locked, release_tx1 ]
+    )
   end
 end

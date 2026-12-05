@@ -370,6 +370,11 @@ class ValidateAndSwapPayrollFilingRecordLineage < ActiveRecord::Migration[8.1]
         pred payroll_filing_records%ROWTYPE;
       BEGIN
         IF OLD.filing_kind = 'original' AND OLD.supersedes_filing_record_id IS NOT NULL THEN
+          PERFORM pg_advisory_xact_lock(
+            hashtext('payroll_filing_supersession:' || OLD.company_id::text),
+            hashtext(OLD.supersedes_filing_record_id::text)
+          );
+
           SELECT * INTO pred
           FROM payroll_filing_records
           WHERE id = OLD.supersedes_filing_record_id
