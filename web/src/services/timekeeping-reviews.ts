@@ -35,6 +35,7 @@ export interface TimekeepingShiftBreak {
 
 export interface TimekeepingShiftExceptionItem {
   id: string;
+  shift_id?: string;
   exception_type: 'meal_waiver' | 'split_shift_emergency';
   authority_kind: 'worker_report' | 'employer_attestation';
   capture_channel: string;
@@ -162,6 +163,8 @@ export interface TimekeepingShiftReviewItem {
     weekly_overtime_threshold_seconds: number | null;
     weekly_overtime_seconds: number;
     workweek_breakdown?: Record<string, { worked_seconds: number; overtime_seconds: number }>;
+    weekly_totals_scope?: 'complete' | 'review_group_scoped';
+    includes_out_of_scope_shifts?: boolean;
     daily_over_8h: boolean;
     overtime_flagged: boolean;
     overtime_authorization_status: OvertimeAuthorizationStatus;
@@ -255,6 +258,7 @@ export const timekeepingReviewsApi = {
       reason: string;
       expected_correction_revision: number;
       expected_decision_number: number;
+      expected_revision_token: string;
     },
   ) =>
     api.post<{
@@ -274,6 +278,7 @@ export const timekeepingReviewsApi = {
       reason: string;
       expected_correction_revision: number;
       expected_decision_number: number;
+      expected_revision_token: string;
     },
   ) =>
     api.post<{

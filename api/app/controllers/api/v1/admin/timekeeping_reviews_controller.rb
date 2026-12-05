@@ -42,7 +42,8 @@ module Api
             overtime_authorization_status: input["overtime_authorization_status"],
             reason: input["reason"],
             expected_correction_revision: input["expected_correction_revision"],
-            expected_decision_number: input["expected_decision_number"]
+            expected_decision_number: input["expected_decision_number"],
+            expected_revision_token: input["expected_revision_token"]
           )
           response.headers["X-Idempotent-Replay"] = "true" if result.replayed
           render json: result.payload, status: result.status_code
@@ -64,7 +65,8 @@ module Api
             corrected_unpaid_break_seconds: input["corrected_unpaid_break_seconds"],
             reason: input["reason"],
             expected_correction_revision: input["expected_correction_revision"],
-            expected_decision_number: input["expected_decision_number"]
+            expected_decision_number: input["expected_decision_number"],
+            expected_revision_token: input["expected_revision_token"]
           )
           response.headers["X-Idempotent-Replay"] = "true" if result.replayed
           render json: result.payload, status: result.status_code

@@ -82,25 +82,23 @@ module Timekeeping
         return 0r if corrected_worked <= 0
         return corrected_worked.to_r if clamped_start == shift.clocked_in_at && clamped_end == shift_end
 
-        total_elapsed = shift_end.to_r - shift.clocked_in_at.to_r
-        return 0r if total_elapsed <= 0r
-
         matching_unpaid_breaks = break_rows.select do |brk|
-          brk.completed? && !brk.paid? && brk.started_at && brk.ended_at &&
+          brk.completed? && !brk.paid? && brk.qualifying_unpaid_meal? && brk.started_at && brk.ended_at &&
             brk.started_at >= shift.clocked_in_at && brk.ended_at <= shift_end
         end
-        if matching_unpaid_breaks.sum { |b| b.duration_seconds.to_i } == shift.unpaid_break_seconds.to_i
-          unpaid = 0r
-          matching_unpaid_breaks.each do |brk|
-            b_start = [ brk.started_at, clamped_start ].max
-            b_end = [ brk.ended_at, clamped_end ].min
-            unpaid += (b_end.to_r - b_start.to_r) if b_end > b_start
-          end
-          net = elapsed - unpaid
-          return net.positive? ? net : 0r
+        # Use exact recorded qualifying unpaid interval placement whenever it
+        # determines the deduction (including zero unpaid break seconds). Never
+        # proportionally move an aggregate-only unpaid deduction onto known paid
+        # spans across Guam dates/workweeks; preserve known paid time on each day
+        # by deducting only exact recorded qualifying unpaid intervals.
+        unpaid = 0r
+        matching_unpaid_breaks.each do |brk|
+          b_start = [ brk.started_at, clamped_start ].max
+          b_end = [ brk.ended_at, clamped_end ].min
+          unpaid += (b_end.to_r - b_start.to_r) if b_end > b_start
         end
-
-        return (elapsed / total_elapsed) * corrected_worked.to_r
+        net = elapsed - unpaid
+        return net.positive? ? net : 0r
       end
 
       unpaid = 0r

@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_12_05_213000) do
+ActiveRecord::Schema[8.1].define(version: 2026_12_05_213100) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "btree_gist"
   enable_extension "pg_catalog.plpgsql"
@@ -6576,7 +6576,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_05_213000) do
     t.check_constraint "corrected_clock_out_work_date >= corrected_clock_in_work_date", name: "tk_shift_corrections_work_date_check"
     t.check_constraint "corrected_clocked_out_at >= corrected_clocked_in_at", name: "tk_shift_corrections_interval_check"
     t.check_constraint "corrected_paid_break_seconds >= 0 AND corrected_unpaid_break_seconds >= 0 AND corrected_worked_seconds >= 0", name: "tk_shift_corrections_non_negative_seconds_check"
-    t.check_constraint "corrected_worked_seconds::numeric <= ceil(EXTRACT(epoch FROM corrected_clocked_out_at - corrected_clocked_in_at))", name: "tk_shift_corrections_worked_bound_check"
+    t.check_constraint "corrected_worked_seconds::numeric <= round(EXTRACT(epoch FROM corrected_clocked_out_at - corrected_clocked_in_at))", name: "tk_shift_corrections_worked_bound_check"
     t.check_constraint "corrected_workweek_started_on <= corrected_clock_in_work_date", name: "tk_shift_corrections_workweek_check"
     t.check_constraint "request_fingerprint::text ~ '^[0-9a-f]{64}$'::text", name: "tk_shift_corrections_fingerprint_check"
     t.check_constraint "revision_number = 1 AND supersedes_correction_id IS NULL OR revision_number > 1 AND supersedes_correction_id IS NOT NULL", name: "tk_shift_corrections_supersedes_check"
@@ -6607,9 +6607,10 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_05_213000) do
     t.string "client_action_key", null: false
     t.jsonb "metadata", default: {}, null: false
     t.datetime "created_at", null: false
+    t.index "company_id, LEAST(shift_id, related_shift_id), GREATEST(shift_id, related_shift_id), exception_type", name: "idx_timekeeping_shift_exceptions_split_worker_unique", unique: true, where: "((related_shift_id IS NOT NULL) AND ((authority_kind)::text = 'worker_report'::text))"
+    t.index "company_id, LEAST(shift_id, related_shift_id), GREATEST(shift_id, related_shift_id), exception_type, COALESCE((metadata ->> 'originating_shift_id'::text), ''::text), COALESCE((metadata ->> 'originating_shift_clocked_in_at'::text), ''::text), COALESCE((metadata ->> 'originating_shift_clocked_out_at'::text), ''::text), COALESCE((metadata ->> 'paired_shift_id'::text), ''::text), COALESCE((metadata ->> 'paired_shift_clocked_in_at'::text), ''::text), COALESCE((metadata ->> 'paired_shift_clocked_out_at'::text), ''::text)", name: "idx_timekeeping_shift_exceptions_split_attestation_v2_unique", unique: true, where: "((related_shift_id IS NOT NULL) AND ((authority_kind)::text = 'employer_attestation'::text))"
     t.index ["actor_user_id"], name: "index_timekeeping_shift_exceptions_on_actor_user_id"
     t.index ["company_id", "clock_subject_id", "client_action_key"], name: "idx_timekeeping_shift_exceptions_scoped_key", unique: true
-    t.index ["company_id", "shift_id", "exception_type", "related_shift_id", "authority_kind"], name: "idx_timekeeping_shift_exceptions_split_unique", unique: true, where: "(related_shift_id IS NOT NULL)"
     t.index ["company_id", "shift_id", "exception_type", "work_date", "authority_kind"], name: "idx_timekeeping_shift_exceptions_meal_waiver_unique", unique: true, where: "(related_shift_id IS NULL)"
     t.index ["employee_account_link_id"], name: "index_timekeeping_shift_exceptions_on_employee_account_link_id"
     t.index ["id", "company_id"], name: "idx_timekeeping_shift_exceptions_tenant_key", unique: true

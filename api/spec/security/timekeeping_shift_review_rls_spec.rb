@@ -90,6 +90,11 @@ RSpec.describe "Timekeeping shift review RLS isolation", :rls, type: :model do
       )
 
       review_service = Timekeeping::ShiftReview.new
+      initial_token = review_service.shift_detail_payload(
+        company: company_a,
+        actor: admin_a,
+        shift_id: shift.id
+      ).dig("shift", "source_revision", "revision_token")
       corr_res = review_service.correct_shift!(
         company: company_a,
         actor: admin_a,
@@ -99,8 +104,10 @@ RSpec.describe "Timekeeping shift review RLS isolation", :rls, type: :model do
         corrected_clocked_out_at: "2026-12-05T16:30:00+10:00",
         reason: "RLS test correction",
         expected_correction_revision: 0,
-        expected_decision_number: 0
+        expected_decision_number: 0,
+        expected_revision_token: initial_token
       )
+      after_corr_token = corr_res.payload.dig("shift", "source_revision", "revision_token")
       dec_res = review_service.decide_shift!(
         company: company_a,
         actor: admin_a,
@@ -109,7 +116,8 @@ RSpec.describe "Timekeeping shift review RLS isolation", :rls, type: :model do
         review_status: "approved",
         reason: "RLS test decision",
         expected_correction_revision: 1,
-        expected_decision_number: 0
+        expected_decision_number: 0,
+        expected_revision_token: after_corr_token
       )
 
       {

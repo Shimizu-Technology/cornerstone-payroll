@@ -102,6 +102,13 @@ RSpec.describe "Timekeeping::ShiftReview concurrency", :rls, type: :model do
 
   it "serializes concurrent stale decisions so exactly one commits and the loser fails with stale_review_revision and zero mutation" do
     shift = create_shift_fixture!
+    initial_token = TenantScope.with_company(company.id) do
+      Timekeeping::ShiftReview.new.shift_detail_payload(
+        company: company,
+        actor: reviewer_1,
+        shift_id: shift.id
+      ).dig("shift", "source_revision", "revision_token")
+    end
     barrier = Queue.new
     ready = Queue.new
 
@@ -123,7 +130,8 @@ RSpec.describe "Timekeeping::ShiftReview concurrency", :rls, type: :model do
                 review_status: status,
                 reason: reason,
                 expected_correction_revision: 0,
-                expected_decision_number: 0
+                expected_decision_number: 0,
+                expected_revision_token: initial_token
               )
               [ :ok, result.status_code, result.payload.dig("decision", "decision_number") ]
             rescue Timekeeping::ShiftReview::ConflictError => e
@@ -143,6 +151,59 @@ RSpec.describe "Timekeeping::ShiftReview concurrency", :rls, type: :model do
 
     TenantScope.with_company(company.id) do
       expect(TimekeepingShiftReviewDecision.where(company_id: company.id, shift_id: shift.id).count).to eq(1)
+    end
+  end
+
+  it "serializes a concurrent live source update against a manager review decision using expected_revision_token" do
+    shift = create_shift_fixture!
+    initial_token = TenantScope.with_company(company.id) do
+      Timekeeping::ShiftReview.new.shift_detail_payload(
+        company: company,
+        actor: reviewer_1,
+        shift_id: shift.id
+      ).dig("shift", "source_revision", "revision_token")
+    end
+
+    # Concurrent neighbor shift in the same workweek changes material evidence
+    neighbor_shift = TenantScope.with_company(company.id) do
+      in_at = Time.zone.parse("2026-12-03 08:00:00 +10:00").utc
+      out_at = Time.zone.parse("2026-12-03 16:00:00 +10:00").utc
+      TimekeepingShift.create!(
+        company: company,
+        clock_subject: shift.clock_subject,
+        module_switch: shift.module_switch,
+        status: "completed",
+        entry_source: "phone",
+        clocked_in_at: in_at,
+        clocked_out_at: out_at,
+        clock_in_work_date: Date.new(2026, 12, 3),
+        clock_out_work_date: Date.new(2026, 12, 3),
+        workweek_started_on: Date.new(2026, 11, 29),
+        timezone: "Pacific/Guam",
+        worked_seconds: 28_800,
+        paid_break_seconds: 0,
+        unpaid_break_seconds: 0
+      )
+    end
+
+    # Reviewer 1 still holds initial_token captured before neighbor_shift existed
+    TenantScope.with_company(company.id) do
+      expect do
+        Timekeeping::ShiftReview.new.decide_shift!(
+          company: company,
+          actor: reviewer_1,
+          shift_id: shift.id,
+          action_key: "stale-after-neighbor-1",
+          review_status: "approved",
+          reason: "Approving on stale token",
+          expected_correction_revision: 0,
+          expected_decision_number: 0,
+          expected_revision_token: initial_token
+        )
+      end.to raise_error(Timekeeping::ShiftReview::ConflictError) { |err| expect(err.code).to eq("stale_review_revision") }
+
+      expect(TimekeepingShiftReviewDecision.where(company_id: company.id, shift_id: shift.id).count).to eq(0)
+      expect(neighbor_shift).to be_persisted
     end
   end
 end

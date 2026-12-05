@@ -48,6 +48,36 @@ RSpec.describe "Employee phone clock breaks, exceptions, and manual recovery", t
         actor: admin,
         expected_id: nil
       )
+
+      group = TimekeepingReviewGroup.create!(
+        company: company,
+        name: "Breaks Attest Group",
+        status: "active",
+        created_by_user: admin
+      )
+      subject = TimekeepingClockSubject.create!(
+        company: company,
+        employee: employee,
+        subject_kind: "employee"
+      )
+      TimekeepingWorkerAssignment.create!(
+        company: company,
+        clock_subject: subject,
+        employee: employee,
+        review_group: group,
+        version: 1,
+        status: "active",
+        assigned_by_user: admin,
+        assigned_at: Time.find_zone("Pacific/Guam").local(2026, 12, 1).utc
+      )
+      TimekeepingReviewGroupReviewer.create!(
+        company: company,
+        review_group: group,
+        user: admin,
+        status: "active",
+        assigned_by_user: admin,
+        assigned_at: Time.current
+      )
     end
   end
 

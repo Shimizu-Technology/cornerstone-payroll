@@ -121,7 +121,7 @@ class CreateTimekeepingShiftReviewTables < ActiveRecord::Migration[8.1]
         name: :tk_shift_corrections_workweek_check
       t.check_constraint "corrected_paid_break_seconds >= 0 AND corrected_unpaid_break_seconds >= 0 AND corrected_worked_seconds >= 0",
         name: :tk_shift_corrections_non_negative_seconds_check
-      t.check_constraint "corrected_worked_seconds <= CEIL(EXTRACT(EPOCH FROM (corrected_clocked_out_at - corrected_clocked_in_at)))",
+      t.check_constraint "corrected_worked_seconds <= round(EXTRACT(EPOCH FROM (corrected_clocked_out_at - corrected_clocked_in_at)))",
         name: :tk_shift_corrections_worked_bound_check
       t.check_constraint "char_length(btrim(timezone)) BETWEEN 1 AND 64",
         name: :tk_shift_corrections_timezone_check

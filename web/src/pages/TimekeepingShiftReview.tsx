@@ -193,6 +193,7 @@ export default function TimekeepingShiftReview() {
         reason: decisionReason.trim(),
         expected_correction_revision: selectedShift.source_revision.correction_revision,
         expected_decision_number: selectedShift.source_revision.decision_number,
+        expected_revision_token: selectedShift.source_revision.revision_token,
       });
       setSelectedShift(res.shift);
       hydrateFormsFromShift(res.shift);
@@ -204,7 +205,6 @@ export default function TimekeepingShiftReview() {
         try {
           const fresh = await timekeepingReviewsApi.getShiftDetail(selectedShift.id);
           setSelectedShift(fresh.shift);
-          hydrateFormsFromShift(fresh.shift);
         } catch {
           // keep conflict message visible
         }
@@ -246,6 +246,7 @@ export default function TimekeepingShiftReview() {
         reason: corrReason.trim(),
         expected_correction_revision: selectedShift.source_revision.correction_revision,
         expected_decision_number: selectedShift.source_revision.decision_number,
+        expected_revision_token: selectedShift.source_revision.revision_token,
       });
       setSelectedShift(res.shift);
       hydrateFormsFromShift(res.shift);
@@ -257,7 +258,6 @@ export default function TimekeepingShiftReview() {
         try {
           const fresh = await timekeepingReviewsApi.getShiftDetail(selectedShift.id);
           setSelectedShift(fresh.shift);
-          hydrateFormsFromShift(fresh.shift);
         } catch {
           // keep conflict message visible
         }

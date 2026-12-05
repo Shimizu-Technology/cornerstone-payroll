@@ -241,6 +241,7 @@ describe('TimekeepingShiftReview', () => {
           reason: 'Hours were worked; OT was not pre-approved.',
           expected_correction_revision: 0,
           expected_decision_number: 0,
+          expected_revision_token: 's101:c0:d0',
         }),
       );
     });
@@ -299,6 +300,7 @@ describe('TimekeepingShiftReview', () => {
 
     expect(await screen.findByText(/updated by another reviewer/i)).toBeTruthy();
     expect(await screen.findByText(/Approved by Nadia first/)).toBeTruthy();
+    expect((screen.getByLabelText('Decision reason') as HTMLTextAreaElement).value).toBe('Stale attempt');
   });
 
   it('blocks mutations and displays a warning when self-review is blocked', async () => {
