@@ -5,7 +5,7 @@ import { MemoryRouter } from 'react-router';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { EmployeeApiError, type EmployeeApi } from './api';
 import { ClockScreen } from './clock';
-import type { PhoneClockState } from './contracts';
+import type { PhoneClockActionResult, PhoneClockState } from './contracts';
 import { EmployeeSessionContext, type EmployeeSessionValue } from './contexts';
 import { ScheduleScreen } from './schedule';
 import type { WorkerScheduleState } from './schedule-contracts';
@@ -215,14 +215,17 @@ describe('ScheduleScreen', () => {
 describe('ClockScreen with work choices', () => {
   it('submits selected site, work category, and assignment version to normal clock-in without auto-selecting', async () => {
     const user = userEvent.setup();
-    const clockStatus = vi.fn().mockResolvedValue(makeClockState());
-    const clockIn = vi.fn().mockResolvedValue({
+    const initialClockState = makeClockState();
+    const clockInResult: PhoneClockActionResult = {
       action: 'clock_in',
       actionKey: 'ck_test',
       saved: true,
       status: 'working',
       timezone: 'Pacific/Guam',
       replayed: false,
+      breakEntry: null,
+      exception: null,
+      recovery: null,
       punch: {
         id: '601',
         punchType: 'clock_in',
@@ -235,6 +238,7 @@ describe('ClockScreen with work choices', () => {
       shift: {
         id: '501',
         status: 'working',
+        entrySource: 'phone',
         timezone: 'Pacific/Guam',
         clockedInAt: '2026-12-05T08:05:00+10:00',
         clockedOutAt: null,
@@ -243,6 +247,18 @@ describe('ClockScreen with work choices', () => {
         workweekStartedOn: '2026-11-29',
         crossesMidnight: false,
         workedSeconds: null,
+        paidBreakSeconds: 0,
+        unpaidBreakSeconds: 0,
+        breakTotals: {
+          paidRestSeconds: 0,
+          unpaidMealSeconds: 0,
+          onDutyMealSeconds: 0,
+          qualifyingUnpaidMealSeconds: 0,
+          paidBreakSeconds: 0,
+          unpaidBreakSeconds: 0,
+          qualifyingUnpaidMealCount: 0,
+        },
+        policySummary: null,
         workChoice: {
           id: '701',
           shiftId: '501',
@@ -266,7 +282,22 @@ describe('ClockScreen with work choices', () => {
           timezone: 'Pacific/Guam',
         },
         punches: [],
+        breaks: [],
+        exceptions: [],
+        recoveries: [],
+        activeBreak: null,
       },
+    };
+    let currentClockState = initialClockState;
+    const clockStatus = vi.fn(async () => currentClockState);
+    const clockIn = vi.fn(async () => {
+      currentClockState = {
+        ...initialClockState,
+        status: 'working',
+        activeShift: clockInResult.shift,
+        recentShifts: [clockInResult.shift],
+      };
+      return clockInResult;
     });
     const api = { clockStatus, clockIn } as unknown as EmployeeApi;
 
@@ -295,7 +326,8 @@ describe('ClockScreen with work choices', () => {
         { siteId: '30', workCategoryId: '40', assignmentVersion: 2 },
       );
     });
-    expect((await screen.findAllByText('North Yard · Installation')).length).toBeGreaterThan(0);
+    expect(await screen.findAllByText('North Yard · Installation')).toHaveLength(2);
+    expect(clockStatus).toHaveBeenCalledTimes(2);
   });
 
   it('surfaces assignment_changed conflict on clock-in and reloads fresh choices', async () => {
