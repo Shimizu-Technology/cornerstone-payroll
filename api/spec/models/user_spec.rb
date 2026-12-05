@@ -137,6 +137,25 @@ RSpec.describe User, type: :model do
       expect(staff.can_access_company?(home_company.id)).to be(true)
     end
 
+    it "restores home-company fallback when a temporary grant to a different operating company expires without home revocation" do
+      organization = create(:organization)
+      home_company = create(:company, organization: organization)
+      other_company = create(:company, organization: organization)
+      staff = create(:user, company: home_company, organization: organization, role: "accountant")
+      grant = create(:company_assignment, user: staff, company: other_company, expires_at: 1.hour.from_now)
+
+      expect(staff.reload.explicit_company_assignments?).to be(false)
+      expect(staff.home_company_fallback_revoked?).to be(false)
+      expect(staff.accessible_company_ids).to eq([ other_company.id ])
+
+      grant.update!(expires_at: 1.minute.ago)
+      expect(staff.reload.explicit_company_assignments?).to be(false)
+      expect(staff.home_company_fallback_revoked?).to be(false)
+      expect(staff.accessible_company_ids).to eq([ home_company.id ])
+      expect(staff.can_access_company?(home_company.id)).to be(true)
+      expect(staff.can_access_company?(other_company.id)).to be(false)
+    end
+
     it "rejects users whose home company belongs to another organization" do
       company = create(:company)
       other_org = create(:organization)

@@ -1,8 +1,9 @@
 # frozen_string_literal: true
 
-# M4.5 p1.01: tracks whether a user has ever received an explicit
-# operating-company CompanyAssignment so deleting their last explicit grant
-# never silently falls back to user.company_id and restores revoked access.
+# M4.5 p1.01: tracks whether a user's legacy home-company fallback has been
+# permanently disabled (either by an explicit operating-company grant to their
+# home company or by an admin revoking/replacing operating-company grants) so
+# deleting their last explicit grant never silently restores revoked access.
 class AddExplicitCompanyAssignmentsToUsers < ActiveRecord::Migration[8.1]
   def up
     execute "SET LOCAL lock_timeout = '5s'"
@@ -16,6 +17,7 @@ class AddExplicitCompanyAssignmentsToUsers < ActiveRecord::Migration[8.1]
         FROM company_assignments ca
         JOIN companies c ON c.id = ca.company_id
         WHERE ca.user_id = users.id
+          AND ca.company_id = users.company_id
           AND (c.payroll_environment = 'live' OR (c.payroll_environment = 'migration_rehearsal' AND c.test_workspace_purpose = 'demo'))
       )
     SQL
@@ -36,6 +38,7 @@ class AddExplicitCompanyAssignmentsToUsers < ActiveRecord::Migration[8.1]
             FROM company_assignments ca
             JOIN companies c ON c.id = ca.company_id
             WHERE ca.user_id = u.id
+              AND ca.company_id = u.company_id
               AND (c.payroll_environment = 'live' OR (c.payroll_environment = 'migration_rehearsal' AND c.test_workspace_purpose = 'demo'))
           )
       )

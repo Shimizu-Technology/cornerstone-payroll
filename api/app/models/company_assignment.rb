@@ -36,7 +36,7 @@ class CompanyAssignment < ApplicationRecord
   end
 
   def mark_user_explicit_company_assignments
-    return if company&.practice_copy?
+    return if company&.practice_copy? || company_id != user&.company_id
 
     User.where(id: user_id, explicit_company_assignments: false)
       .update_all(explicit_company_assignments: true)

@@ -156,9 +156,9 @@ module Api
             end
             # This endpoint replaces the full membership list, including
             # expired grants. Retained grants keep their original metadata.
-            removing_operating = (existing_assignments - retained_assignments).any? { |assignment| !assignment.company.practice_copy? }
-            adding_operating = new_company_ids.any? { |cid| locked_companies[cid]&.operating? }
-            if (removing_operating || adding_operating) && !locked_user.explicit_company_assignments?
+            touched_operating = existing_assignments.any? { |assignment| !assignment.company.practice_copy? } ||
+              new_company_ids.any? { |cid| locked_companies[cid]&.operating? }
+            if touched_operating && !locked_user.explicit_company_assignments?
               locked_user.update_column(:explicit_company_assignments, true)
             end
             (existing_assignments - retained_assignments).each(&:destroy!)
