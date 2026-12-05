@@ -25,7 +25,7 @@ module DatabaseIntegrity
 
   def self.verify!(connection = ActiveRecord::Base.connection)
     sql = snapshot_sql(connection)
-    expected = sql.scan(/CREATE TRIGGER\s+(\w+).*?\bON\s+(\w+)/m).uniq
+    expected = sql.scan(/CREATE (?:CONSTRAINT )?TRIGGER\s+(\w+).*?\bON\s+(\w+)/m).uniq
     actual = connection.select_rows(<<~SQL)
       SELECT t.tgname, c.relname FROM pg_trigger t
       JOIN pg_class c ON c.oid = t.tgrelid
@@ -35,8 +35,8 @@ module DatabaseIntegrity
     missing = expected - actual
     raise "Payroll database integrity guards missing: #{missing.map(&:first).join(', ')}" if missing.any?
     namespace = connection.select_value("SELECT current_schema()")
-    expected_triggers = sql.scan(/CREATE TRIGGER\s+(\w+)(.*?);/m).to_h do |name, definition|
-      [ name, normalize_trigger("CREATE TRIGGER #{name}#{definition}", namespace) ]
+    expected_triggers = sql.scan(/(CREATE (?:CONSTRAINT )?TRIGGER)\s+(\w+)(.*?);/m).to_h do |prefix, name, definition|
+      [ name, normalize_trigger("#{prefix} #{name}#{definition}", namespace) ]
     end
     installed_triggers = connection.select_rows(<<~SQL).to_h
       SELECT t.tgname, pg_get_triggerdef(t.oid) FROM pg_trigger t

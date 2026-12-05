@@ -2,35 +2,88 @@
 
 require "rails_helper"
 require Rails.root.join("db/migrate/20261120150000_separate_annual_filing_agencies")
+require Rails.root.join("db/migrate/20261205130000_add_lineage_to_payroll_filing_records")
+require Rails.root.join("db/migrate/20261205130050_add_payroll_filing_record_lineage_indexes")
+require Rails.root.join("db/migrate/20261205130100_validate_and_swap_payroll_filing_record_lineage")
 
-RSpec.describe SeparateAnnualFilingAgencies do
+RSpec.describe SeparateAnnualFilingAgencies, :ddl do
+  self.use_transactional_tests = false
+
   let(:migration) { described_class.new.tap { |m| m.verbose = false } }
-  let(:company) { create(:company) }
+  let(:add_lineage) { AddLineageToPayrollFilingRecords.new.tap { |m| m.verbose = false } }
+  let(:index_lineage) { AddPayrollFilingRecordLineageIndexes.new.tap { |m| m.verbose = false } }
+  let(:validate_lineage) { ValidateAndSwapPayrollFilingRecordLineage.new.tap { |m| m.verbose = false } }
 
-  def filing(**extra)
+  def run_transactional(mig, direction)
+    ApplicationRecord.transaction { mig.public_send(direction) }
+  end
+
+  def filing(company, **extra)
     PayrollFilingRecord.create!(company: company, filing_type: "w2_gu_w3_ss", tax_year: 2024,
       status: "submitted", submitted_at: 2.years.ago, confirmation_number: "OLD", source_fingerprint: "a" * 64, **extra)
   end
 
+  def ensure_migrations_restored!
+    connection = ApplicationRecord.connection
+    run_transactional(migration, :up) unless connection.column_exists?(:payroll_filing_records, :agency)
+    run_transactional(add_lineage, :up) unless connection.column_exists?(:payroll_filing_records, :filing_kind)
+    index_lineage.up unless connection.index_exists?(:payroll_filing_records, name: "idx_payroll_filings_active_original_quarterly")
+    run_transactional(validate_lineage, :up) if connection.index_exists?(:payroll_filing_records, name: "idx_payroll_filings_annual_identity")
+  end
+
   it "preserves prior-year W-2 history as unassigned across rollback and migration" do
-    old = filing
-    prior1099 = filing(filing_type: "form_1099_nec")
-    actor = create(:user, company: company, organization: company.organization)
+    organization = create(:organization, slug: "sep-agency-#{SecureRandom.hex(6)}")
+    company = create(:company, organization: organization)
+    old = filing(company)
+    prior1099 = filing(company, filing_type: "form_1099_nec")
+    actor = create(:user, company: company, organization: organization)
     document = create(:client_document, company: company, uploaded_by: actor, category: "filing_evidence", visible_to_client: false)
     event = PayrollFilingEvent.create!(payroll_filing_record: old, company: company, recorded_by: actor,
       evidence_document: document, event_type: "submitted", to_status: "submitted", occurred_at: 2.years.ago,
       reference_number: "OLD", preparer_name: actor.name, source_fingerprint: "a" * 64, idempotency_key: SecureRandom.uuid)
-    migration.down
-    migration.up
+
+    run_transactional(validate_lineage, :down)
+    index_lineage.down
+    run_transactional(add_lineage, :down)
+    run_transactional(migration, :down)
+    run_transactional(migration, :up)
+    run_transactional(add_lineage, :up)
+    index_lineage.up
+    run_transactional(validate_lineage, :up)
+
     PayrollFilingRecord.reset_column_information
+    PayrollFilingEvent.reset_column_information
     expect(old.reload).to have_attributes(agency: "legacy", confirmation_number: "OLD", tax_year: 2024)
     expect(prior1099.reload.agency).to eq("drt")
     expect(event.reload).to have_attributes(reference_number: "OLD", evidence_document_id: document.id, payroll_filing_record_id: old.id)
+  ensure
+    ensure_migrations_restored!
+    if company&.persisted?
+      ApplicationRecord.transaction do
+        ApplicationRecord.connection.execute("SET LOCAL session_replication_role = replica")
+        PayrollFilingEvent.where(company_id: company.id).delete_all
+        PayrollFilingRecord.where(company_id: company.id).delete_all
+        ClientDocument.where(company_id: company.id).delete_all
+      end
+      actor.destroy! if actor&.persisted?
+      company.destroy!
+    end
+    organization.delete if organization&.persisted? && !Company.where(organization_id: organization.id).exists?
+    DdlStatementCache.reset!
   end
 
   it "refuses rollback with a count instead of discarding agency records" do
-    old = filing(agency: "drt")
-    expect { migration.down }.to raise_error(ActiveRecord::IrreversibleMigration, /1 agency filing record/)
+    organization = create(:organization, slug: "sep-agency-#{SecureRandom.hex(6)}")
+    company = create(:company, organization: organization)
+    old = filing(company, agency: "drt")
+    expect { run_transactional(migration, :down) }.to raise_error(ActiveRecord::IrreversibleMigration, /1 agency filing record/)
     expect(old.reload.agency).to eq("drt")
+  ensure
+    if company&.persisted?
+      PayrollFilingRecord.where(company_id: company.id).delete_all
+      company.destroy!
+    end
+    organization.delete if organization&.persisted? && !Company.where(organization_id: organization.id).exists?
+    DdlStatementCache.reset!
   end
 end

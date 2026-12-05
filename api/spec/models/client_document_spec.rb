@@ -205,6 +205,78 @@ RSpec.describe ClientDocument, type: :model do
       end.to raise_error(ActiveRecord::StatementInvalid, /Retained compliance evidence cannot be archived/)
       expect(doc.reload.archived_at).to be_nil
     end
+
+    it "protects a client_document referenced by payroll_filing_records.external_original_document_id from archival and deletion" do
+      company = create(:company)
+      actor = create(:user, company: company, organization: company.organization, role: "org_admin")
+      doc = create(:client_document, company: company, uploaded_by: actor, category: "filing_evidence", visible_to_client: false, scan_status: "clean")
+      PayrollFilingRecord.create!(
+        company: company,
+        filing_type: "w1",
+        tax_year: 2026,
+        quarter: 3,
+        filing_kind: "amendment",
+        sequence_number: 1,
+        lineage_preserved: true,
+        external_original_reference: { source: "prior_provider", confirmation_number: "PRIOR-W1" },
+        external_original_document: doc,
+        status: "submitted",
+        submitted_at: Time.current,
+        confirmation_number: "W1-AMEND-EXT",
+        source_fingerprint: "d" * 64
+      )
+
+      expect(doc.reload.evidence_retained?).to be(false)
+      expect(doc.hard_retained_evidence?).to be(true)
+
+      expect { doc.archive_or_destroy!(actor: actor) }
+        .to raise_error(ClientDocument::RetainedEvidenceError, /retained compliance evidence/)
+
+      expect do
+        described_class.transaction(requires_new: true) do
+          described_class.where(id: doc.id).update_all(archived_at: Time.current)
+        end
+      end.to raise_error(ActiveRecord::StatementInvalid, /Retained compliance evidence cannot be archived/)
+
+      expect do
+        described_class.transaction(requires_new: true) do
+          described_class.where(id: doc.id).delete_all
+        end
+      end.to raise_error(ActiveRecord::StatementInvalid, /Retained compliance evidence cannot be deleted/)
+
+      # Linking an already-archived document as external_original_document_id is rejected at model and DB layers
+      archived_doc = create(:client_document, company: company, uploaded_by: actor, category: "filing_evidence", visible_to_client: false, scan_status: "clean", archived_at: 1.hour.ago, archived_by: actor)
+      archived_ref = PayrollFilingRecord.new(
+        company: company,
+        filing_type: "w1",
+        tax_year: 2026,
+        quarter: 4,
+        filing_kind: "amendment",
+        sequence_number: 1,
+        lineage_preserved: true,
+        external_original_reference: { source: "prior_provider", confirmation_number: "PRIOR-W1-Q4" },
+        external_original_document: archived_doc,
+        status: "submitted",
+        submitted_at: Time.current,
+        confirmation_number: "W1-AMEND-ARCHIVED",
+        source_fingerprint: "e" * 64
+      )
+      expect(archived_ref).not_to be_valid
+      expect(archived_ref.errors[:external_original_document]).to include("must be active and unarchived")
+
+      expect do
+        described_class.transaction(requires_new: true) do
+          PayrollFilingRecord.connection.execute(
+            ApplicationRecord.sanitize_sql_array([
+              "INSERT INTO payroll_filing_records (company_id, filing_type, tax_year, quarter, agency, filing_kind, sequence_number, amendment_track, lineage_preserved, external_original_reference, external_original_document_id, status, submitted_at, confirmation_number, source_fingerprint, source_snapshot, created_at, updated_at) VALUES (?, 'w1', 2026, 4, '', 'amendment', 1, '', true, '{\"source\":\"prior_provider\"}', ?, 'submitted', NOW(), 'W1-AMEND-ARCHIVED-SQL', ?, '{}', NOW(), NOW())",
+              company.id,
+              archived_doc.id,
+              "e" * 64
+            ])
+          )
+        end
+      end.to raise_error(ActiveRecord::StatementInvalid, /External original evidence document must be active and unarchived/)
+    end
   end
 
   describe "forced-RLS payroll_app trigger enforcement for legacy filing evidence", :rls do

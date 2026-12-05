@@ -167,7 +167,7 @@ module YearEnd
     end
 
     def filing_records
-      @filing_records ||= PayrollFilingRecord.where(company_id: company_ids, tax_year: year, quarter: nil).group_by(&:company_id)
+      @filing_records ||= PayrollFilingRecord.originals.where(company_id: company_ids, tax_year: year, quarter: nil).group_by(&:company_id)
     end
 
     def filing_downloads
