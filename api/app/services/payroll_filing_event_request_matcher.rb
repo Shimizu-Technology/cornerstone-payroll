@@ -1,5 +1,6 @@
 # frozen_string_literal: true
 
+require "digest"
 require "json"
 
 # Shared full-target request normalizer and idempotency comparator used by both
@@ -112,7 +113,8 @@ class PayrollFilingEventRequestMatcher
       return false unless event.notes.to_s == attrs[:notes].to_s
       return false unless same_occurred_at?(event, attrs[:occurred_at])
       return false unless same_target_record?(event, attrs[:filing_record_id])
-      return false unless event.request_filing_kind == (attrs[:filing_kind].presence || "original").to_s
+      stored_filing_kind = event.request_filing_kind.presence || record.filing_kind
+      return false unless stored_filing_kind == (attrs[:filing_kind].presence || "original").to_s
       return false unless event.request_amendment_track == attrs[:amendment_track].to_s
       return false unless same_optional_integer?(event.request_expected_head_id, attrs[:expected_head_id])
       return false unless same_optional_integer?(event.request_expected_effective_baseline_id, attrs[:expected_effective_baseline_id])
@@ -223,7 +225,12 @@ class PayrollFilingEventRequestMatcher
     end
 
     def same_occurred_at?(event, raw_occurred_at)
-      if event.request_occurred_at_omitted?
+      if event.request_occurred_at_omitted.nil?
+        return true if raw_occurred_at.blank?
+
+        parsed = Time.zone.parse(raw_occurred_at.to_s)
+        parsed.present? && microsecond_epoch(event.occurred_at) == microsecond_epoch(parsed)
+      elsif event.request_occurred_at_omitted
         raw_occurred_at.blank?
       else
         return false if raw_occurred_at.blank?
@@ -240,13 +247,27 @@ class PayrollFilingEventRequestMatcher
     end
 
     def same_evidence_digest?(event, uploaded_file_digest)
-      if event.request_evidence_digest.present?
-        uploaded_file_digest.present? && event.request_evidence_digest == uploaded_file_digest
-      elsif event.evidence_document_id.present?
-        false
-      else
-        uploaded_file_digest.blank?
+      if event.request_filing_kind.present?
+        return uploaded_file_digest.presence == event.request_evidence_digest.presence
       end
+
+      return uploaded_file_digest.blank? if event.evidence_document_id.nil?
+      return false if uploaded_file_digest.blank?
+
+      legacy_digest = legacy_evidence_document_digest(event)
+      legacy_digest.present? && legacy_digest == uploaded_file_digest
+    end
+
+    def legacy_evidence_document_digest(event)
+      doc = event.evidence_document
+      return nil unless doc&.file_key.present?
+
+      bytes = R2StorageService.new.download(doc.file_key)
+      return nil if bytes.nil?
+
+      Digest::SHA256.hexdigest(bytes)
+    rescue R2StorageService::DownloadError, StandardError
+      nil
     end
   end
 end

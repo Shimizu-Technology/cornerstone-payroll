@@ -229,6 +229,10 @@ class PayrollFilingRecord < ApplicationRecord
       errors.add(:base, "Amendments must reference a prior filing record or an external original reference")
     end
 
+    if amendment? && supersedes_filing_record_id.blank? && sequence_number.to_i != 1
+      errors.add(:sequence_number, "must be 1 for the first external-original amendment")
+    end
+
     if original? && sequence_number.to_i > 1 && supersedes_filing_record_id.blank?
       errors.add(:supersedes_filing_record_id, "must be present for replacement originals")
     end
@@ -276,11 +280,18 @@ class PayrollFilingRecord < ApplicationRecord
         elsif supersedes_filing_record.original? && !supersedes_filing_record.status.in?(AMENDABLE_STATUSES)
           errors.add(:supersedes_filing_record, "must be an accepted original filing")
         elsif supersedes_filing_record.amendment? && supersedes_filing_record.status == "rejected"
+          if correction_group_id != supersedes_filing_record.correction_group_id
+            errors.add(:correction_group_id, "cannot change when retrying a rejected amendment")
+          end
           if external_original_reference != supersedes_filing_record.external_original_reference
             errors.add(:external_original_reference, "cannot change when retrying a rejected amendment")
           end
           if external_original_document_id != supersedes_filing_record.external_original_document_id
             errors.add(:external_original_document_id, "cannot change when retrying a rejected amendment")
+          end
+        elsif supersedes_filing_record.amendment? && supersedes_filing_record.external_original_reference.present?
+          if external_original_reference != supersedes_filing_record.external_original_reference
+            errors.add(:external_original_reference, "cannot change on an external-original amendment chain")
           end
         end
       end

@@ -191,13 +191,14 @@ class ValidatePayrollFilingEventIdempotencyBinding < ActiveRecord::Migration[8.1
     validate_check_constraint :payroll_filing_events, name: "payroll_filing_events_correction_record_type"
     validate_check_constraint :payroll_filing_events, name: "payroll_filing_events_request_evidence_digest"
 
-    execute <<~SQL
+    execute <<~'SQL'
       CREATE OR REPLACE FUNCTION protect_payroll_filing_records_lineage() RETURNS trigger AS $$
       DECLARE
         doc_archived_at timestamp without time zone;
         doc_scan_status character varying;
         parent_row payroll_filing_records%ROWTYPE;
         parent_found boolean := false;
+        amendment_lineage_changed boolean := false;
         latest_amendment payroll_filing_records%ROWTYPE;
         ref_key text;
         ref_filed_on date;
@@ -222,13 +223,13 @@ class ValidatePayrollFilingEventIdempotencyBinding < ActiveRecord::Migration[8.1
           END LOOP;
 
           IF COALESCE(jsonb_typeof(NEW.external_original_reference -> 'provider_label'), '') <> 'string'
-            OR btrim(COALESCE(NEW.external_original_reference ->> 'provider_label', '')) = '' THEN
+            OR btrim(COALESCE(NEW.external_original_reference ->> 'provider_label', ''), E' \t\n\r\f\v\u00A0') = '' THEN
             RAISE EXCEPTION 'External original provider_label must be a non-blank string'
               USING ERRCODE = 'check_violation';
           END IF;
 
           IF COALESCE(jsonb_typeof(NEW.external_original_reference -> 'confirmation_number'), '') <> 'string'
-            OR btrim(COALESCE(NEW.external_original_reference ->> 'confirmation_number', '')) = '' THEN
+            OR btrim(COALESCE(NEW.external_original_reference ->> 'confirmation_number', ''), E' \t\n\r\f\v\u00A0') = '' THEN
             RAISE EXCEPTION 'External original confirmation_number must be a non-blank string'
               USING ERRCODE = 'check_violation';
           END IF;
@@ -309,11 +310,12 @@ class ValidatePayrollFilingEventIdempotencyBinding < ActiveRecord::Migration[8.1
           END IF;
         END IF;
 
-        IF NEW.filing_kind = 'amendment'
+        amendment_lineage_changed := NEW.filing_kind = 'amendment'
           AND (
             TG_OP = 'INSERT'
             OR NEW.supersedes_filing_record_id IS DISTINCT FROM OLD.supersedes_filing_record_id
             OR NEW.effective_baseline_filing_record_id IS DISTINCT FROM OLD.effective_baseline_filing_record_id
+            OR NEW.correction_group_id IS DISTINCT FROM OLD.correction_group_id
             OR NEW.company_id IS DISTINCT FROM OLD.company_id
             OR NEW.filing_kind IS DISTINCT FROM OLD.filing_kind
             OR NEW.filing_type IS DISTINCT FROM OLD.filing_type
@@ -324,7 +326,9 @@ class ValidatePayrollFilingEventIdempotencyBinding < ActiveRecord::Migration[8.1
             OR NEW.sequence_number IS DISTINCT FROM OLD.sequence_number
             OR NEW.external_original_reference IS DISTINCT FROM OLD.external_original_reference
             OR NEW.external_original_document_id IS DISTINCT FROM OLD.external_original_document_id
-          ) THEN
+          );
+
+        IF amendment_lineage_changed THEN
           PERFORM 1 FROM companies WHERE id = NEW.company_id FOR KEY SHARE;
 
           IF NEW.supersedes_filing_record_id IS NOT NULL THEN
@@ -337,7 +341,27 @@ class ValidatePayrollFilingEventIdempotencyBinding < ActiveRecord::Migration[8.1
           ELSE
             parent_found := false;
           END IF;
+        END IF;
 
+        IF NEW.external_original_document_id IS NOT NULL
+          AND (TG_OP = 'INSERT' OR NEW.external_original_document_id IS DISTINCT FROM OLD.external_original_document_id) THEN
+          PERFORM 1 FROM companies WHERE id = NEW.company_id FOR KEY SHARE;
+          SELECT archived_at, scan_status INTO doc_archived_at, doc_scan_status
+          FROM client_documents
+          WHERE id = NEW.external_original_document_id
+            AND company_id = NEW.company_id
+          FOR SHARE;
+          IF FOUND AND doc_archived_at IS NOT NULL THEN
+            RAISE EXCEPTION 'External original evidence document must be active and unarchived'
+              USING ERRCODE = 'check_violation';
+          END IF;
+          IF FOUND AND doc_scan_status IN ('infected', 'error', 'pending') THEN
+            RAISE EXCEPTION 'External original evidence document is blocked by safety scan status'
+              USING ERRCODE = 'check_violation';
+          END IF;
+        END IF;
+
+        IF amendment_lineage_changed THEN
           PERFORM pg_advisory_xact_lock(
             hashtext(
               'payroll_filing_chain:' || NEW.company_id || ':' || NEW.filing_type || ':' || NEW.tax_year || ':' || COALESCE(NEW.quarter::text, '') || ':' || NEW.agency || ':' || NEW.amendment_track
@@ -375,6 +399,10 @@ class ValidatePayrollFilingEventIdempotencyBinding < ActiveRecord::Migration[8.1
                 RAISE EXCEPTION 'Retried amendment must preserve the prior effective baseline'
                   USING ERRCODE = 'check_violation';
               END IF;
+              IF NEW.correction_group_id IS DISTINCT FROM latest_amendment.correction_group_id THEN
+                RAISE EXCEPTION 'Retried amendment must preserve correction_group_id unchanged'
+                  USING ERRCODE = 'check_violation';
+              END IF;
               IF NEW.external_original_reference IS DISTINCT FROM latest_amendment.external_original_reference THEN
                 RAISE EXCEPTION 'Retried amendment must preserve external_original_reference unchanged'
                   USING ERRCODE = 'check_violation';
@@ -387,6 +415,17 @@ class ValidatePayrollFilingEventIdempotencyBinding < ActiveRecord::Migration[8.1
               IF NEW.effective_baseline_filing_record_id IS DISTINCT FROM latest_amendment.id THEN
                 RAISE EXCEPTION 'Amendment effective baseline must reference the latest accepted amendment'
                   USING ERRCODE = 'check_violation';
+              END IF;
+              IF latest_amendment.external_original_reference IS NOT NULL THEN
+                IF NEW.external_original_reference IS DISTINCT FROM latest_amendment.external_original_reference THEN
+                  RAISE EXCEPTION 'Amendment in an external-original chain must preserve external_original_reference unchanged'
+                    USING ERRCODE = 'check_violation';
+                END IF;
+              ELSE
+                IF NEW.external_original_reference IS NOT NULL OR NEW.external_original_document_id IS NOT NULL THEN
+                  RAISE EXCEPTION 'External original references are only allowed on external-original amendment chains'
+                    USING ERRCODE = 'check_violation';
+                END IF;
               END IF;
             END IF;
           ELSE
@@ -418,31 +457,21 @@ class ValidatePayrollFilingEventIdempotencyBinding < ActiveRecord::Migration[8.1
                   RAISE EXCEPTION 'First amendment effective baseline must reference its original filing'
                     USING ERRCODE = 'check_violation';
                 END IF;
+                IF NEW.external_original_reference IS NOT NULL OR NEW.external_original_document_id IS NOT NULL THEN
+                  RAISE EXCEPTION 'External original references are only allowed on external-original amendment chains'
+                    USING ERRCODE = 'check_violation';
+                END IF;
               END IF;
             ELSE
+              IF NEW.sequence_number <> 1 THEN
+                RAISE EXCEPTION 'First external-original amendment must have sequence_number 1'
+                  USING ERRCODE = 'check_violation';
+              END IF;
               IF NEW.effective_baseline_filing_record_id IS NOT NULL THEN
                 RAISE EXCEPTION 'First external-original amendment cannot set effective_baseline_filing_record_id'
                   USING ERRCODE = 'check_violation';
               END IF;
             END IF;
-          END IF;
-        END IF;
-
-        IF NEW.external_original_document_id IS NOT NULL
-          AND (TG_OP = 'INSERT' OR NEW.external_original_document_id IS DISTINCT FROM OLD.external_original_document_id) THEN
-          PERFORM 1 FROM companies WHERE id = NEW.company_id FOR KEY SHARE;
-          SELECT archived_at, scan_status INTO doc_archived_at, doc_scan_status
-          FROM client_documents
-          WHERE id = NEW.external_original_document_id
-            AND company_id = NEW.company_id
-          FOR SHARE;
-          IF FOUND AND doc_archived_at IS NOT NULL THEN
-            RAISE EXCEPTION 'External original evidence document must be active and unarchived'
-              USING ERRCODE = 'check_violation';
-          END IF;
-          IF FOUND AND doc_scan_status IN ('infected', 'error', 'pending') THEN
-            RAISE EXCEPTION 'External original evidence document is blocked by safety scan status'
-              USING ERRCODE = 'check_violation';
           END IF;
         END IF;
 

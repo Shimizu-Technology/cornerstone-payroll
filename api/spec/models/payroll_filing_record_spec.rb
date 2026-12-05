@@ -627,11 +627,13 @@ RSpec.describe PayrollFilingRecord do
         end
       end.to raise_error(ActiveRecord::StatementInvalid, /provider_label must be a non-blank string/)
 
-      # Direct SQL empty JSON object {} and missing required keys MUST be rejected (never bypassed by SQL NULL comparisons)
+      # Direct SQL empty JSON object {}, missing required keys, and tab/newline-only strings MUST be rejected
       [
         [ "{}", /provider_label must be a non-blank string/ ],
         [ { provider_label: "PriorPay" }.to_json, /confirmation_number must be a non-blank string/ ],
-        [ { provider_label: "PriorPay", confirmation_number: "EXT-NO-DATE" }.to_json, /original_filed_on must be a valid YYYY-MM-DD date string/ ]
+        [ { provider_label: "PriorPay", confirmation_number: "EXT-NO-DATE" }.to_json, /original_filed_on must be a valid YYYY-MM-DD date string/ ],
+        [ { provider_label: "\t\n", confirmation_number: "EXT-1", original_filed_on: "2026-04-10" }.to_json, /provider_label must be a non-blank string/ ],
+        [ { provider_label: "PriorPay", confirmation_number: "\t", original_filed_on: "2026-04-10" }.to_json, /confirmation_number must be a non-blank string/ ]
       ].each do |bad_json, expected_error|
         expect do
           ApplicationRecord.transaction(requires_new: true) do
@@ -673,6 +675,87 @@ RSpec.describe PayrollFilingRecord do
           ])
         )
         raise ActiveRecord::Rollback
+      end
+
+      # 4b. Direct SQL parentless external-original root MUST have sequence_number = 1
+      expect do
+        ApplicationRecord.transaction(requires_new: true) do
+          described_class.connection.execute(
+            ApplicationRecord.sanitize_sql_array([
+              "INSERT INTO payroll_filing_records (company_id, filing_type, tax_year, quarter, agency, filing_kind, sequence_number, amendment_track, lineage_preserved, external_original_reference, status, submitted_at, confirmation_number, source_fingerprint, source_snapshot, created_at, updated_at) VALUES (?, 'swica', 2026, 1, '', 'amendment', 2, '', true, ?, 'submitted', NOW(), 'SWICA-EXT-SEQ2', ?, '{}', NOW(), NOW())",
+              company.id,
+              { provider_label: "PriorPay", confirmation_number: "EXT-SEQ2", original_filed_on: "2026-04-10" }.to_json,
+              "a" * 64
+            ])
+          )
+        end
+      end.to raise_error(ActiveRecord::StatementInvalid, /First external-original amendment must have sequence_number 1/)
+
+      # 4c. Direct SQL retry after rejected amendment CANNOT change correction_group_id, and append after accepted
+      # external-original amendment CANNOT drop or alter external_original_reference
+      ext_ref_json = { provider_label: "PriorPay", confirmation_number: "EXT-CHAIN-1", original_filed_on: "2026-04-10" }
+      ext_rejected = quarterly_filing(
+        filing_type: "swica",
+        quarter: 3,
+        filing_kind: "amendment",
+        sequence_number: 1,
+        lineage_preserved: true,
+        correction_group_id: "grp-keep-1",
+        external_original_reference: ext_ref_json,
+        status: "rejected",
+        resolved_at: 2.hours.ago,
+        confirmation_number: "SWICA-EXT-REJ-1"
+      )
+      ext_rejected.save!
+
+      expect do
+        ApplicationRecord.transaction(requires_new: true) do
+          described_class.connection.execute(
+            ApplicationRecord.sanitize_sql_array([
+              "INSERT INTO payroll_filing_records (company_id, filing_type, tax_year, quarter, agency, filing_kind, sequence_number, amendment_track, lineage_preserved, supersedes_filing_record_id, effective_baseline_filing_record_id, correction_group_id, external_original_reference, status, submitted_at, confirmation_number, source_fingerprint, source_snapshot, created_at, updated_at) VALUES (?, 'swica', 2026, 3, '', 'amendment', 2, '', true, ?, NULL, 'grp-tampered', ?, 'submitted', NOW(), 'SWICA-EXT-BAD-GRP', ?, '{}', NOW(), NOW())",
+              company.id,
+              ext_rejected.id,
+              ext_ref_json.to_json,
+              "b" * 64
+            ])
+          )
+        end
+      end.to raise_error(ActiveRecord::StatementInvalid, /Retried amendment must preserve correction_group_id unchanged/)
+
+      ext_accepted = quarterly_filing(
+        filing_type: "swica",
+        quarter: 3,
+        filing_kind: "amendment",
+        sequence_number: 2,
+        lineage_preserved: true,
+        supersedes_filing_record: ext_rejected,
+        effective_baseline_filing_record: nil,
+        correction_group_id: "grp-keep-1",
+        external_original_reference: ext_ref_json,
+        status: "accepted",
+        resolved_at: 1.hour.ago,
+        confirmation_number: "SWICA-EXT-ACC-2"
+      )
+      ext_accepted.save!
+
+      [
+        nil,
+        { provider_label: "Different Provider", confirmation_number: "EXT-CHAIN-2", original_filed_on: "2026-04-10" }.to_json
+      ].each do |tampered_ext_ref|
+        expect do
+          ApplicationRecord.transaction(requires_new: true) do
+            described_class.connection.execute(
+              ApplicationRecord.sanitize_sql_array([
+                "INSERT INTO payroll_filing_records (company_id, filing_type, tax_year, quarter, agency, filing_kind, sequence_number, amendment_track, lineage_preserved, supersedes_filing_record_id, effective_baseline_filing_record_id, external_original_reference, status, submitted_at, confirmation_number, source_fingerprint, source_snapshot, created_at, updated_at) VALUES (?, 'swica', 2026, 3, '', 'amendment', 3, '', true, ?, ?, ?, 'submitted', NOW(), 'SWICA-EXT-BAD-REF', ?, '{}', NOW(), NOW())",
+                company.id,
+                ext_accepted.id,
+                ext_accepted.id,
+                tampered_ext_ref,
+                "c" * 64
+              ])
+            )
+          end
+        end.to raise_error(ActiveRecord::StatementInvalid, /Amendment in an external-original chain must preserve external_original_reference unchanged/)
       end
 
       # 5. Direct SQL INSERT into payroll_filing_events and external_original_document_id rejects archived & scan-blocked docs

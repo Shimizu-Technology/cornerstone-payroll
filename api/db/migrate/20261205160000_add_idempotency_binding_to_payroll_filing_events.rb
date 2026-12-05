@@ -8,7 +8,7 @@ class AddIdempotencyBindingToPayrollFilingEvents < ActiveRecord::Migration[8.1]
   def up
     execute "SET LOCAL lock_timeout = '5s'"
 
-    add_column :payroll_filing_events, :request_filing_kind, :string, default: "original", null: false
+    add_column :payroll_filing_events, :request_filing_kind, :string
     add_column :payroll_filing_events, :request_amendment_track, :string, default: "", null: false
     add_column :payroll_filing_events, :request_expected_head_id, :bigint
     add_column :payroll_filing_events, :request_expected_effective_baseline_id, :bigint
@@ -17,12 +17,12 @@ class AddIdempotencyBindingToPayrollFilingEvents < ActiveRecord::Migration[8.1]
     add_column :payroll_filing_events, :correction_record_id, :bigint
     add_column :payroll_filing_events, :request_external_original_reference, :jsonb
     add_column :payroll_filing_events, :request_external_original_document_id, :bigint
-    add_column :payroll_filing_events, :request_occurred_at_omitted, :boolean, default: false, null: false
+    add_column :payroll_filing_events, :request_occurred_at_omitted, :boolean
     add_column :payroll_filing_events, :request_correction_group_id, :string, limit: 36
     add_column :payroll_filing_events, :request_evidence_digest, :string
 
     add_check_constraint :payroll_filing_events,
-      "request_filing_kind IN ('original', 'amendment')",
+      "request_filing_kind IS NULL OR request_filing_kind IN ('original', 'amendment')",
       name: "payroll_filing_events_request_filing_kind",
       validate: false
     add_check_constraint :payroll_filing_events,

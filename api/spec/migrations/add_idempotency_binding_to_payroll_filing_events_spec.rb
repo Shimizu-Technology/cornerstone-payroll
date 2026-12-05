@@ -24,7 +24,9 @@ RSpec.describe "PayrollFilingEvent idempotency binding migrations", :ddl do
       run_transactional(add_migration, :up)
     end
     unless connection.index_exists?(:payroll_filing_events, name: "idx_payroll_filing_events_correction_record") &&
-        connection.index_exists?(:payroll_filing_records, name: "idx_payroll_filings_unique_amendment_parent")
+        connection.index_exists?(:payroll_filing_records, name: "idx_payroll_filings_unique_amendment_parent") &&
+        connection.index_exists?(:payroll_filing_records, name: "idx_payroll_filings_unique_external_root_annual") &&
+        connection.index_exists?(:payroll_filing_records, name: "idx_payroll_filings_unique_external_root_quarterly")
       index_migration.suppress_messages { index_migration.up }
     end
     run_transactional(validate_migration, :up)
@@ -53,6 +55,8 @@ RSpec.describe "PayrollFilingEvent idempotency binding migrations", :ddl do
     )
     expect(ApplicationRecord.connection.index_exists?(:payroll_filing_events, name: "idx_payroll_filing_events_correction_record")).to be(false)
     expect(ApplicationRecord.connection.index_exists?(:payroll_filing_records, name: "idx_payroll_filings_unique_amendment_parent")).to be(false)
+    expect(ApplicationRecord.connection.index_exists?(:payroll_filing_records, name: "idx_payroll_filings_unique_external_root_annual")).to be(false)
+    expect(ApplicationRecord.connection.index_exists?(:payroll_filing_records, name: "idx_payroll_filings_unique_external_root_quarterly")).to be(false)
 
     run_transactional(add_migration, :up)
     index_migration.suppress_messages { index_migration.up }
@@ -74,16 +78,22 @@ RSpec.describe "PayrollFilingEvent idempotency binding migrations", :ddl do
       "request_evidence_digest"
     )
     expect(ApplicationRecord.connection.index_exists?(:payroll_filing_events, name: "idx_payroll_filing_events_correction_record")).to be(true)
-    expect(ApplicationRecord.connection.index_exists?(:payroll_filing_records, name: "idx_payroll_filings_unique_amendment_parent")).to be(true)
-    valid = ApplicationRecord.connection.select_value(<<~SQL)
-      SELECT i.indisvalid
-      FROM pg_index i
-      JOIN pg_class c ON c.oid = i.indexrelid
-      JOIN pg_namespace n ON n.oid = c.relnamespace
-      WHERE n.nspname = current_schema()
-        AND c.relname = 'idx_payroll_filings_unique_amendment_parent'
-    SQL
-    expect(valid).to be(true)
+    %w[
+      idx_payroll_filings_unique_amendment_parent
+      idx_payroll_filings_unique_external_root_annual
+      idx_payroll_filings_unique_external_root_quarterly
+    ].each do |index_name|
+      expect(ApplicationRecord.connection.index_exists?(:payroll_filing_records, name: index_name)).to be(true)
+      valid = ApplicationRecord.connection.select_value(<<~SQL)
+        SELECT i.indisvalid
+        FROM pg_index i
+        JOIN pg_class c ON c.oid = i.indexrelid
+        JOIN pg_namespace n ON n.oid = c.relnamespace
+        WHERE n.nspname = current_schema()
+          AND c.relname = #{ApplicationRecord.connection.quote(index_name)}
+      SQL
+      expect(valid).to be(true), "Expected #{index_name} to be valid in pg_index"
+    end
     expect(DatabaseIntegrity.verify!).to be(true)
   ensure
     ensure_migrations_up!

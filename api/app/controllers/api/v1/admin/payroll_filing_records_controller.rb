@@ -33,7 +33,7 @@ module Api
           end
           chain_summary = build_amendment_chains(
             identity: amendment_identity,
-            originals: identity[:agency] == amendment_identity[:agency] ? originals : [],
+            originals: chain_originals_for(identity: identity, amendment_identity: amendment_identity, originals: originals),
             amendments: amendments,
             legacy_originals: chain_legacy_originals
           )
@@ -204,14 +204,22 @@ module Api
         end
 
         def amendment_lookup_identity(identity)
-          if identity[:filing_type] == "w2_gu_w3_ss" && identity[:tax_year] < YearEnd::Checklist::FIRST_TAX_YEAR
+          if identity[:filing_type] == "w2_gu_w3_ss"
             requested_agency = params[:agency].presence.to_s
             return identity.merge(agency: requested_agency) if requested_agency.in?(%w[ssa drt])
 
-            return identity.merge(agency: %w[ssa drt legacy])
+            return identity.merge(agency: %w[ssa drt legacy]) if requested_agency.blank?
           end
 
           identity
+        end
+
+        def chain_originals_for(identity:, amendment_identity:, originals:, orig_identity: identity)
+          if amendment_identity[:agency].is_a?(Array)
+            return identity[:tax_year] >= YearEnd::Checklist::FIRST_TAX_YEAR ? load_original_chain(identity.merge(agency: %w[ssa drt])) : []
+          end
+
+          orig_identity[:agency] == amendment_identity[:agency] ? originals : []
         end
 
         def original_lookup_identity(identity)
@@ -339,10 +347,10 @@ module Api
         def render_event_response(event, identity, status:)
           orig_identity = original_lookup_identity(identity)
           originals = load_original_chain(orig_identity)
-          amendments = load_amendment_chain(identity)
+          amendment_identity = amendment_lookup_identity(identity)
+          amendments = load_amendment_chain(amendment_identity)
           legacy_originals = if identity[:filing_type] == "w2_gu_w3_ss" &&
-              identity[:tax_year] < YearEnd::Checklist::FIRST_TAX_YEAR &&
-              identity[:agency].in?(%w[ssa drt])
+              identity[:tax_year] < YearEnd::Checklist::FIRST_TAX_YEAR
             orig_identity[:agency] == "legacy" ? originals : load_original_chain(identity.merge(agency: "legacy"))
           else
             []
@@ -357,8 +365,13 @@ module Api
           end
           current_source = current_source_snapshot(recorded.company, identity)
           chain_summary = build_amendment_chains(
-            identity: identity,
-            originals: orig_identity[:agency] == identity[:agency] ? originals : [],
+            identity: amendment_identity,
+            originals: chain_originals_for(
+              identity: identity,
+              amendment_identity: amendment_identity,
+              originals: originals,
+              orig_identity: orig_identity
+            ),
             amendments: amendments,
             legacy_originals: legacy_originals
           )

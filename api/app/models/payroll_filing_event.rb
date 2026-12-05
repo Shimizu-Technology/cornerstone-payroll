@@ -21,7 +21,7 @@ class PayrollFilingEvent < ApplicationRecord
   validates :file_digest, format: { with: /\A[0-9a-f]{64}\z/ }, allow_nil: true
   validates :request_evidence_digest, format: { with: /\A[0-9a-f]{64}\z/ }, allow_nil: true
   validates :request_correction_group_id, length: { maximum: 36 }, allow_nil: true
-  validates :request_filing_kind, inclusion: { in: PayrollFilingRecord::FILING_KINDS }
+  validates :request_filing_kind, inclusion: { in: PayrollFilingRecord::FILING_KINDS }, allow_nil: true
   validates :request_amendment_track, inclusion: { in: [ "", *PayrollFilingRecord::AMENDMENT_TRACKS ] }
   validates :request_sequence_number, numericality: { only_integer: true, greater_than_or_equal_to: 1 }, allow_nil: true
   validates :correction_record_type, inclusion: { in: CORRECTION_RECORD_TYPES }, allow_nil: true

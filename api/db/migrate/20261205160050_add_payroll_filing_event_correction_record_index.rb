@@ -8,6 +8,8 @@ class AddPayrollFilingEventCorrectionRecordIndex < ActiveRecord::Migration[8.1]
 
   INDEX_NAME = "idx_payroll_filing_events_correction_record"
   AMENDMENT_PARENT_INDEX_NAME = "idx_payroll_filings_unique_amendment_parent"
+  EXTERNAL_ROOT_ANNUAL_INDEX_NAME = "idx_payroll_filings_unique_external_root_annual"
+  EXTERNAL_ROOT_QUARTERLY_INDEX_NAME = "idx_payroll_filings_unique_external_root_quarterly"
 
   def up
     if invalid_index?(INDEX_NAME)
@@ -32,9 +34,35 @@ class AddPayrollFilingEventCorrectionRecordIndex < ActiveRecord::Migration[8.1]
       name: AMENDMENT_PARENT_INDEX_NAME,
       algorithm: :concurrently,
       if_not_exists: true
+
+    if invalid_index?(EXTERNAL_ROOT_ANNUAL_INDEX_NAME)
+      remove_index :payroll_filing_records, name: EXTERNAL_ROOT_ANNUAL_INDEX_NAME, algorithm: :concurrently, if_exists: true
+    end
+
+    add_index :payroll_filing_records,
+      %i[company_id filing_type tax_year agency amendment_track],
+      unique: true,
+      where: "quarter IS NULL AND filing_kind = 'amendment' AND supersedes_filing_record_id IS NULL",
+      name: EXTERNAL_ROOT_ANNUAL_INDEX_NAME,
+      algorithm: :concurrently,
+      if_not_exists: true
+
+    if invalid_index?(EXTERNAL_ROOT_QUARTERLY_INDEX_NAME)
+      remove_index :payroll_filing_records, name: EXTERNAL_ROOT_QUARTERLY_INDEX_NAME, algorithm: :concurrently, if_exists: true
+    end
+
+    add_index :payroll_filing_records,
+      %i[company_id filing_type tax_year quarter agency amendment_track],
+      unique: true,
+      where: "quarter IS NOT NULL AND filing_kind = 'amendment' AND supersedes_filing_record_id IS NULL",
+      name: EXTERNAL_ROOT_QUARTERLY_INDEX_NAME,
+      algorithm: :concurrently,
+      if_not_exists: true
   end
 
   def down
+    remove_index :payroll_filing_records, name: EXTERNAL_ROOT_QUARTERLY_INDEX_NAME, algorithm: :concurrently, if_exists: true
+    remove_index :payroll_filing_records, name: EXTERNAL_ROOT_ANNUAL_INDEX_NAME, algorithm: :concurrently, if_exists: true
     remove_index :payroll_filing_records, name: AMENDMENT_PARENT_INDEX_NAME, algorithm: :concurrently, if_exists: true
     remove_index :payroll_filing_events, name: INDEX_NAME, algorithm: :concurrently, if_exists: true
   end

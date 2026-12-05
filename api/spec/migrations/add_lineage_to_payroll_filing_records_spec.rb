@@ -47,7 +47,9 @@ RSpec.describe "PayrollFilingRecord lineage migrations", :ddl do
     if connection.index_exists?(:payroll_filing_records, name: "idx_payroll_filings_annual_identity")
       run_transactional(validate_migration, :up)
     end
-    unless connection.index_exists?(:payroll_filing_records, name: "idx_payroll_filings_unique_amendment_parent")
+    unless connection.index_exists?(:payroll_filing_records, name: "idx_payroll_filings_unique_amendment_parent") &&
+        connection.index_exists?(:payroll_filing_records, name: "idx_payroll_filings_unique_external_root_annual") &&
+        connection.index_exists?(:payroll_filing_records, name: "idx_payroll_filings_unique_external_root_quarterly")
       amendment_index_migration.suppress_messages { amendment_index_migration.up }
     end
     run_transactional(validate_idempotency_migration, :up)
@@ -83,7 +85,12 @@ RSpec.describe "PayrollFilingRecord lineage migrations", :ddl do
     expect(PayrollFilingEvent.column_names).not_to include("request_target_record_id", "request_target_omitted")
     index_names = ApplicationRecord.connection.indexes(:payroll_filing_records).map(&:name)
     expect(index_names).to include("idx_payroll_filings_annual_identity", "idx_payroll_filings_quarterly_identity")
-    expect(index_names).not_to include("idx_payroll_filings_active_original_quarterly", "idx_payroll_filings_unique_amendment_parent")
+    expect(index_names).not_to include(
+      "idx_payroll_filings_active_original_quarterly",
+      "idx_payroll_filings_unique_amendment_parent",
+      "idx_payroll_filings_unique_external_root_annual",
+      "idx_payroll_filings_unique_external_root_quarterly"
+    )
 
     run_transactional(add_migration, :up)
     index_migration.suppress_messages { index_migration.up }
@@ -108,6 +115,8 @@ RSpec.describe "PayrollFilingRecord lineage migrations", :ddl do
       idx_payroll_filings_sequence_quarterly
       idx_payroll_filings_non_forking_parent
       idx_payroll_filings_unique_amendment_parent
+      idx_payroll_filings_unique_external_root_annual
+      idx_payroll_filings_unique_external_root_quarterly
       idx_payroll_filings_inflight_amendment_annual
       idx_payroll_filings_inflight_amendment_quarterly
     ].each do |index_name|

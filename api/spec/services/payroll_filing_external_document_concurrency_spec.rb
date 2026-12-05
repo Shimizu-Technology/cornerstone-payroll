@@ -838,4 +838,181 @@ RSpec.describe "PayrollFilingRecord external_original_document_id and lineage co
   ensure
     stop_worker_threads!([ t1_thread, t2_thread ], gates: [ t1_updated_b, t2_waiting_on_b ])
   end
+
+  it "prevents REPEATABLE READ concurrent duplicate parentless external-original roots across distinct and equal sequences" do
+    [
+      { quarter: 3, t2_sequence: 2, expected_error: ActiveRecord::StatementInvalid, expected_message: /First external-original amendment must have sequence_number 1/ },
+      { quarter: 4, t2_sequence: 1, expected_error: ActiveRecord::RecordNotUnique, expected_message: /idx_payroll_filings_unique_external_root_quarterly|idx_payroll_filings_sequence_quarterly/ }
+    ].each do |scenario|
+      t2_snapshot_ready = new_barrier_gate
+      t1_committed = new_barrier_gate
+      t1_result = Queue.new
+      t2_result = Queue.new
+
+      t2_thread = Thread.new do
+        ActiveRecord::Base.connection_pool.with_connection do |conn|
+          conn.transaction(isolation: :repeatable_read) do
+            # Pin T2's REPEATABLE READ snapshot BEFORE T1 inserts the rejected parentless root.
+            conn.select_value("SELECT 1")
+            t2_snapshot_ready.release!
+            t1_committed.wait
+
+            conn.execute(
+              ApplicationRecord.sanitize_sql_array([
+                <<~SQL,
+                  INSERT INTO payroll_filing_records (
+                    company_id, filing_type, tax_year, quarter, agency,
+                    filing_kind, sequence_number, amendment_track, lineage_preserved,
+                    external_original_reference,
+                    status, submitted_at, resolved_at, confirmation_number,
+                    source_fingerprint, source_snapshot, created_at, updated_at
+                  ) VALUES (
+                    ?, 'w1', 2026, ?, '',
+                    'amendment', ?, '', true,
+                    '{"provider_label":"Prior Provider","confirmation_number":"PRIOR-RR-EXT","original_filed_on":"2026-07-15"}',
+                    'rejected', NOW(), NOW(), 'EXT-RR-T2',
+                    ?, '{}', NOW(), NOW()
+                  )
+                SQL
+                @company.id,
+                scenario[:quarter],
+                scenario[:t2_sequence],
+                "d" * 64
+              ])
+            )
+          end
+          t2_result << :committed
+        rescue StandardError => e
+          t2_result << e
+        end
+      end
+
+      t2_snapshot_ready.wait(timeout: 5)
+
+      t1_thread = Thread.new do
+        ActiveRecord::Base.connection_pool.with_connection do |conn|
+          conn.transaction do
+            conn.execute(
+              ApplicationRecord.sanitize_sql_array([
+                <<~SQL,
+                  INSERT INTO payroll_filing_records (
+                    company_id, filing_type, tax_year, quarter, agency,
+                    filing_kind, sequence_number, amendment_track, lineage_preserved,
+                    external_original_reference,
+                    status, submitted_at, resolved_at, confirmation_number,
+                    source_fingerprint, source_snapshot, created_at, updated_at
+                  ) VALUES (
+                    ?, 'w1', 2026, ?, '',
+                    'amendment', 1, '', true,
+                    '{"provider_label":"Prior Provider","confirmation_number":"PRIOR-RR-EXT","original_filed_on":"2026-07-15"}',
+                    'rejected', NOW(), NOW(), 'EXT-RR-T1',
+                    ?, '{}', NOW(), NOW()
+                  )
+                SQL
+                @company.id,
+                scenario[:quarter],
+                "b" * 64
+              ])
+            )
+          end
+          t1_result << :committed
+        rescue StandardError => e
+          t1_result << e
+        ensure
+          t1_committed.release!
+        end
+      end
+
+      Timeout.timeout(10) { t1_thread.join }
+      Timeout.timeout(10) { t2_thread.join }
+
+      expect(t1_result.pop).to eq(:committed)
+
+      t2_outcome = t2_result.pop
+      expect(t2_outcome).to be_a(scenario[:expected_error])
+      expect(t2_outcome.message).to match(scenario[:expected_message])
+
+      roots = PayrollFilingRecord.where(
+        company_id: @company.id,
+        filing_type: "w1",
+        tax_year: 2026,
+        quarter: scenario[:quarter],
+        filing_kind: "amendment"
+      ).order(:sequence_number)
+      expect(roots.pluck(:sequence_number, :confirmation_number)).to eq([ [ 1, "EXT-RR-T1" ] ])
+    ensure
+      stop_worker_threads!([ t1_thread, t2_thread ], gates: [ t2_snapshot_ready, t1_committed ])
+    end
+  end
+
+  it "serializes client_documents UPDATE followed by external-document amendment INSERT without deadlock against a concurrent amendment INSERT" do
+    t1_locked_doc = new_barrier_gate
+    t2_waiting_on_doc = new_barrier_gate
+    t2_pid_queue = Queue.new
+    t1_result = Queue.new
+    t2_result = Queue.new
+
+    t1_thread = Thread.new do
+      ActiveRecord::Base.connection_pool.with_connection do |conn|
+        conn.transaction do
+          conn.execute(
+            ApplicationRecord.sanitize_sql_array([
+              "UPDATE client_documents SET evidence_retained = true WHERE id = ?",
+              @document.id
+            ])
+          )
+          t1_locked_doc.release!
+          t2_waiting_on_doc.wait
+
+          insert_external_original_filing_sql(
+            conn,
+            company_id: @company.id,
+            document_id: @document.id,
+            confirmation_number: "EXT-DOC-DL-1"
+          )
+        end
+        t1_result << :committed
+      rescue StandardError => e
+        t1_result << e
+      end
+    end
+
+    t1_locked_doc.wait(timeout: 5)
+
+    t2_thread = Thread.new do
+      ActiveRecord::Base.connection_pool.with_connection do |conn|
+        t2_pid_queue << conn.select_value("SELECT pg_backend_pid()")
+        insert_external_original_filing_sql(
+          conn,
+          company_id: @company.id,
+          document_id: @document.id,
+          confirmation_number: "EXT-DOC-DL-2"
+        )
+        t2_result << :committed
+      rescue StandardError => e
+        t2_result << e
+      end
+    end
+
+    t2_pid = Timeout.timeout(5) { t2_pid_queue.pop }
+    wait_for_backend_lock(t2_pid)
+    t2_waiting_on_doc.release!
+
+    Timeout.timeout(10) { t1_thread.join }
+    Timeout.timeout(10) { t2_thread.join }
+
+    expect(t1_result.pop).to eq(:committed)
+
+    t2_outcome = t2_result.pop
+    expect(t2_outcome).to be_a(ActiveRecord::StatementInvalid)
+    expect(t2_outcome.message).not_to match(/deadlock/i)
+    expect(t2_outcome.message).to match(/Amendment must supersede the latest amendment in the chain|idx_payroll_filings_unique_external_root_quarterly/)
+
+    amendments = PayrollFilingRecord.where(company_id: @company.id, filing_kind: "amendment").order(:sequence_number)
+    expect(amendments.pluck(:sequence_number, :confirmation_number, :external_original_document_id)).to eq([
+      [ 1, "EXT-DOC-DL-1", @document.id ]
+    ])
+  ensure
+    stop_worker_threads!([ t1_thread, t2_thread ], gates: [ t1_locked_doc, t2_waiting_on_doc ])
+  end
 end
