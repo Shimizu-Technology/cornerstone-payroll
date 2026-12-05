@@ -1,0 +1,112 @@
+# frozen_string_literal: true
+
+module Form941x
+  # Staff-only JSON for Form 941-X corrections. Recorded corrections, their
+  # evidence, and replaced proof history stay readable after switch-off.
+  module Serializer
+    module_function
+
+    def summary(correction)
+      {
+        id: correction.id,
+        label: correction.label,
+        tax_year: correction.tax_year,
+        quarter: correction.quarter,
+        sequence_number: correction.sequence_number,
+        process_type: correction.process_type,
+        amendment_track: correction.amendment_track,
+        status: correction.status,
+        irs_disposition: correction.irs_disposition,
+        total_tax_correction: Calculator.format_money(correction.total_tax_correction),
+        manual_cpa_review_required: correction.manual_cpa_review_required,
+        holds_quarter: correction.pending_irs_disposition?,
+        lock_version: correction.lock_version,
+        updated_at: correction.updated_at&.iso8601
+      }
+    end
+
+    def detail(correction, switch_on:, can_write:, can_mark_ready:)
+      readiness = CorrectionService.readiness(correction)
+      result = readiness.fetch(:result)
+      history = CorrectionService.evidence_history(correction)
+      document_ids = ([ correction.external_original_document_id, correction.statute_extension_document_id ] +
+        history.flat_map { |entry| [ entry["previous_document_id"], entry["new_document_id"] ] }).compact.uniq
+      documents = ClientDocument.where(company_id: correction.company_id, id: document_ids).index_by(&:id)
+      writable = switch_on && can_write
+
+      summary(correction).merge(
+        includes_us_fit_withholding: correction.includes_us_fit_withholding,
+        irc_3509_applicable: correction.irc_3509_applicable,
+        line_values: correction.line_values.to_h.except("baseline"),
+        baseline: baseline_payload(correction),
+        overreporting_recovery_kind: correction.overreporting_recovery_kind,
+        unpaid_assessment_reference: correction.unpaid_assessment_reference,
+        prior_claim_for_same_overpayment: correction.prior_claim_for_same_overpayment,
+        prior_claim_reference: correction.prior_claim_reference,
+        overpayment_category_key: correction.overpayment_category_key,
+        irs_adjustment_impermissible_notice: correction.irs_adjustment_impermissible_notice,
+        irs_impermissible_notice_reference: correction.irs_impermissible_notice_reference,
+        discovery_date: correction.discovery_date&.iso8601,
+        part4_explanation: correction.part4_explanation,
+        original_filing_record_id: correction.original_filing_record_id,
+        amendment_filing_record_id: correction.amendment_filing_record_id,
+        external_original_reference: correction.external_original_reference,
+        statute_extension_authority: correction.statute_extension_authority,
+        manual_cpa_review_reasons: correction.manual_cpa_review_reasons,
+        verified_applied_deltas: correction.verified_applied_deltas,
+        irs_disposition_metadata: correction.irs_disposition_metadata,
+        irs_disposition_recorded_at: correction.irs_disposition_recorded_at&.iso8601,
+        irs_disposition_recorded_by_name: correction.irs_disposition_recorded_by&.name,
+        prepared_by_name: correction.prepared_by&.name,
+        reviewed_by_name: correction.reviewed_by&.name,
+        reviewed_at: correction.reviewed_at&.iso8601,
+        readiness_blockers: readiness.fetch(:blockers),
+        warnings: result.warnings,
+        evidence: {
+          external_original: document_payload(documents[correction.external_original_document_id]),
+          statute_extension: document_payload(documents[correction.statute_extension_document_id]),
+          history: history.map do |entry|
+            entry.merge(
+              "previous_document" => document_payload(documents[entry["previous_document_id"]]),
+              "new_document" => document_payload(documents[entry["new_document_id"]])
+            )
+          end
+        },
+        permissions: {
+          can_edit: writable && correction.editable?,
+          can_verify_baseline: writable && correction.editable?,
+          can_review: writable && correction.status == "draft" && correction.editable?,
+          can_mark_ready: writable && can_mark_ready && correction.status == "reviewed" && correction.editable? &&
+            !correction.manual_cpa_review_required?,
+          can_void: writable && correction.locally_voidable?,
+          can_record_disposition: can_write && correction.disposition_recordable?,
+          can_attach_evidence: writable && correction.editable?
+        }
+      )
+    end
+
+    def baseline_payload(correction)
+      frozen = BaselineResolver.frozen(correction)
+      {
+        verified: correction.baseline_verified_at.present?,
+        verified_at: correction.baseline_verified_at&.iso8601,
+        verified_by_name: correction.baseline_verified_by&.name,
+        stale: BaselineResolver.new(correction).stale?,
+        previously_reported: frozen&.previously_reported || {},
+        applied_correction_ids: frozen&.applied&.keys || []
+      }
+    end
+
+    def document_payload(document)
+      return nil unless document
+
+      {
+        id: document.id,
+        title: document.title,
+        file_name: document.file_name,
+        archived: document.archived?,
+        created_at: document.created_at&.iso8601
+      }
+    end
+  end
+end

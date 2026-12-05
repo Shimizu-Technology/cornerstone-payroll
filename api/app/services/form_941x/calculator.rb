@@ -1,0 +1,372 @@
+# frozen_string_literal: true
+
+module Form941x
+  # Guam-adjusted Form 941-X line math (Column 1 corrected, Column 2
+  # previously reported, Column 3 difference, Column 4 tax correction).
+  #
+  # Money is BigDecimal rounded half-up to cents. Lines 6-7 (U.S. income tax
+  # withholding) are skipped for Guam employers unless the form explicitly
+  # opts in; Guam wage withholding belongs on the Guam W-1 / Form 500 track.
+  #
+  # The calculator is pure: it never reads the database. Errors block saving,
+  # readiness blockers block review and ready-to-file, and CPA review reasons
+  # route the form to manual handling.
+  class Calculator
+    SHARE_SPLITS = %w[both_shares employer_only mixed].freeze
+    WITHHOLDING_ERROR_KINDS = %w[actually_withheld administrative_error].freeze
+    LEAVE_LINES_LAST_TAX_YEAR = 2023
+
+    LINE_DEFINITIONS = {
+      "line_6_fit_wages" => { number: 6, label: "Wages, tips, and other compensation (U.S. income tax)", kind: :fit_wages },
+      "line_7_fit_withheld" => { number: 7, label: "U.S. federal income tax withheld", kind: :fit_withheld },
+      "line_8_ss_wages" => { number: 8, label: "Taxable social security wages", kind: :fica, rate: "0.124", share_rate: "0.062" },
+      "line_9_qualified_sick_leave" => { number: 9, label: "Qualified sick leave wages", kind: :leave, rate: "0.062" },
+      "line_10_qualified_family_leave" => { number: 10, label: "Qualified family leave wages", kind: :leave, rate: "0.062" },
+      "line_11_ss_tips" => { number: 11, label: "Taxable social security tips", kind: :fica, rate: "0.124", share_rate: "0.062" },
+      "line_12_medicare_wages_tips" => { number: 12, label: "Taxable Medicare wages and tips", kind: :fica, rate: "0.029", share_rate: "0.0145" },
+      "line_13_additional_medicare_wages" => { number: 13, label: "Wages and tips subject to Additional Medicare Tax", kind: :additional_medicare, rate: "0.009" }
+    }.freeze
+    LINE_KEYS = LINE_DEFINITIONS.keys.freeze
+    FIT_LINE_KEYS = %w[line_6_fit_wages line_7_fit_withheld].freeze
+    WITHHOLDING_LINE_KEYS = %w[line_7_fit_withheld line_13_additional_medicare_wages].freeze
+    GUAM_W1_GUIDANCE = "Guam employers skip Form 941-X Lines 6-7 unless employees are subject to U.S. federal income tax " \
+      "withholding. Correct Guam territorial income tax withholding on the Guam W-1 / Form 500 track instead."
+    MIXED_ERRORS_GUIDANCE = "Mixed underreported and overreported errors must be split into a paired Adjustment and Claim " \
+      "(paired corrections are not available yet)."
+
+    Result = Struct.new(:lines, :totals, :errors, :readiness_blockers, :warnings, :cpa_review_reasons, keyword_init: true) do
+      def valid?
+        errors.empty?
+      end
+
+      def total_tax_correction
+        totals.fetch("line_23_total_tax_correction")
+      end
+
+      def line_values
+        lines.merge("totals" => totals.transform_values { |value| Calculator.format_money(value) })
+      end
+    end
+
+    def self.money(value)
+      return BigDecimal("0") if value.nil? || (value.is_a?(String) && value.strip.empty?)
+
+      decimal = value.is_a?(BigDecimal) ? value : BigDecimal(value.to_s.strip.delete(","))
+      raise ArgumentError, "not finite" unless decimal.finite?
+
+      decimal.round(2, BigDecimal::ROUND_HALF_UP)
+    end
+
+    def self.format_money(value)
+      format("%.2f", value.to_d.round(2, BigDecimal::ROUND_HALF_UP))
+    end
+
+    def initialize(tax_year:, process_type:, line_values:, includes_us_fit_withholding: false, irc_3509_applicable: false,
+      overreporting_recovery_kind: nil, unpaid_assessment_reference: nil, today: PayrollBusinessClock.today)
+      @tax_year = tax_year.to_i
+      @process_type = process_type.to_s
+      @raw_lines = (line_values || {}).to_h.stringify_keys.slice(*LINE_KEYS)
+      @includes_us_fit_withholding = ActiveModel::Type::Boolean.new.cast(includes_us_fit_withholding) == true
+      @irc_3509_applicable = ActiveModel::Type::Boolean.new.cast(irc_3509_applicable) == true
+      @overreporting_recovery_kind = overreporting_recovery_kind.presence
+      @unpaid_assessment_reference = unpaid_assessment_reference.to_s.strip.presence
+      @today = today
+    end
+
+    def call
+      @errors = []
+      @readiness_blockers = []
+      @warnings = []
+      @cpa_review_reasons = []
+
+      lines = LINE_KEYS.each_with_object({}) do |key, acc|
+        next unless @raw_lines.key?(key)
+
+        computed = compute_line(key, @raw_lines[key].to_h.stringify_keys)
+        acc[key] = computed if computed
+      end
+
+      totals = compute_totals(lines)
+      validate_form!(lines, totals)
+
+      Result.new(
+        lines: lines.transform_values { |line| serialize_line(line) },
+        totals: totals,
+        errors: @errors.uniq,
+        readiness_blockers: @readiness_blockers.uniq,
+        warnings: @warnings.uniq,
+        cpa_review_reasons: @cpa_review_reasons.uniq
+      )
+    end
+
+    private
+
+    def prior_year?
+      @tax_year < @today.year
+    end
+
+    def compute_line(key, input)
+      definition = LINE_DEFINITIONS.fetch(key)
+      corrected = parse_money(input["corrected"], key, "Column 1")
+      previously_reported = parse_money(input["previously_reported"], key, "Column 2")
+      return nil if corrected.nil? || previously_reported.nil?
+
+      if corrected.negative? || previously_reported.negative?
+        @errors << "Line #{definition[:number]}: amounts cannot be negative"
+        return nil
+      end
+
+      difference = corrected - previously_reported
+      line = {
+        key: key,
+        definition: definition,
+        corrected: corrected,
+        previously_reported: previously_reported,
+        difference: difference,
+        tax_correction: BigDecimal("0")
+      }
+
+      case definition[:kind]
+      when :fit_wages then compute_fit_wages(line)
+      when :fit_withheld then compute_fit_withheld(line, input)
+      when :fica then compute_fica(line, input)
+      when :leave then compute_leave(line)
+      when :additional_medicare then compute_additional_medicare(line, input)
+      end
+      line
+    end
+
+    def compute_fit_wages(line)
+      require_fit_opt_in!(line)
+    end
+
+    def compute_fit_withheld(line, input)
+      require_fit_opt_in!(line)
+      line[:withholding_error_kind] = withholding_error_kind(line, input)
+      line[:tax_correction] = line[:difference]
+    end
+
+    def require_fit_opt_in!(line)
+      return if @includes_us_fit_withholding
+      return if line[:corrected].zero? && line[:previously_reported].zero?
+
+      @errors << "Line #{line[:definition][:number]}: U.S. income tax withholding lines must stay blank unless you opt in. #{GUAM_W1_GUIDANCE}"
+    end
+
+    def compute_fica(line, input)
+      definition = line[:definition]
+      split = input["share_split"].to_s.presence || "both_shares"
+      unless SHARE_SPLITS.include?(split)
+        @errors << "Line #{definition[:number]}: choose Both shares, Employer only, or Mixed"
+        return
+      end
+
+      line[:share_split] = split
+      share_rate = BigDecimal(definition[:share_rate])
+      line[:tax_correction] = case split
+      when "both_shares" then round_money(line[:difference] * BigDecimal(definition[:rate]))
+      when "employer_only" then round_money(line[:difference] * share_rate)
+      when "mixed" then mixed_tax(line, input, share_rate)
+      end
+    end
+
+    def mixed_tax(line, input, share_rate)
+      number = line[:definition][:number]
+      employee = parse_money(input["employee_share_wage_delta"], line[:key], "employee share")
+      employer = parse_money(input["employer_share_wage_delta"], line[:key], "employer share")
+      return BigDecimal("0") if employee.nil? || employer.nil?
+
+      if input["employee_share_wage_delta"].to_s.strip.empty? || input["employer_share_wage_delta"].to_s.strip.empty?
+        @errors << "Line #{number}: Mixed share split needs both the employee-share and employer-share amounts"
+        return BigDecimal("0")
+      end
+
+      difference = line[:difference]
+      [ [ "employee", employee ], [ "employer", employer ] ].each do |name, share|
+        if difference.zero? ? !share.zero? : (share.nonzero? && share.positive? != difference.positive?)
+          @errors << "Line #{number}: the #{name}-share amount must move in the same direction as Column 3"
+        elsif share.abs > difference.abs
+          @errors << "Line #{number}: the #{name}-share amount cannot exceed the Column 3 difference"
+        end
+      end
+      if difference.nonzero? && [ employee.abs, employer.abs ].max != difference.abs
+        @errors << "Line #{number}: at least one share must carry the full Column 3 difference"
+      end
+
+      line[:employee_share_wage_delta] = employee
+      line[:employer_share_wage_delta] = employer
+      round_money((employee * share_rate) + (employer * share_rate))
+    end
+
+    def compute_leave(line)
+      number = line[:definition][:number]
+      changed = line[:corrected].nonzero? || line[:previously_reported].nonzero?
+      if changed && @tax_year > LEAVE_LINES_LAST_TAX_YEAR
+        @errors << "Line #{number}: qualified sick and family leave wage credits ended after #{LEAVE_LINES_LAST_TAX_YEAR}; " \
+          "Line #{number} cannot carry amounts for #{@tax_year}"
+        return
+      end
+      line[:tax_correction] = round_money(line[:difference] * BigDecimal(line[:definition][:rate]))
+    end
+
+    def compute_additional_medicare(line, input)
+      line[:withholding_error_kind] = withholding_error_kind(line, input)
+      wage_only = ActiveModel::Type::Boolean.new.cast(input["additional_medicare_wage_only"]) == true
+      line[:additional_medicare_wage_only] = wage_only
+
+      if wage_only
+        if !prior_year?
+          @errors << "Line 13: wage-only Additional Medicare corrections apply only to prior-year errors"
+        elsif line[:withholding_error_kind] == "administrative_error"
+          @errors << "Line 13: administrative errors correct the tax itself; turn off wage-only"
+        end
+        line[:tax_correction] = BigDecimal("0")
+        return
+      end
+
+      line[:tax_correction] = round_money(line[:difference] * BigDecimal(line[:definition][:rate]))
+    end
+
+    def withholding_error_kind(line, input)
+      raw = input["withholding_error_kind"].to_s.presence
+      if raw && !WITHHOLDING_ERROR_KINDS.include?(raw)
+        @errors << "Line #{line[:definition][:number]}: choose Actually withheld or Administrative error"
+        return "actually_withheld"
+      end
+      raw || "actually_withheld"
+    end
+
+    def compute_totals(lines)
+      total = lines.values.sum(BigDecimal("0")) { |line| line[:tax_correction] }
+      {
+        "line_23_total_tax_correction" => total,
+        "line_27_total_tax_correction" => total
+      }
+    end
+
+    def validate_form!(lines, totals)
+      unless Form941xCorrection::PROCESS_TYPES.include?(@process_type)
+        @errors << "Choose underreported, overreported Adjustment, or overreported Claim"
+        return
+      end
+
+      all_zero = lines.values.all? { |line| line[:difference].zero? && line[:tax_correction].zero? }
+      @errors << "This Form 941-X changes nothing. Enter at least one corrected amount that differs from what was reported." if all_zero
+
+      validate_direction!(lines, totals)
+      validate_claim_eligibility!(lines)
+      validate_prior_year_withholding!(lines)
+      validate_recovery_kind!
+      if @irc_3509_applicable
+        @cpa_review_reasons << "IRC section 3509 reduced rates apply; route this correction to manual CPA review"
+      end
+      @warnings << GUAM_W1_GUIDANCE unless @includes_us_fit_withholding
+      validate_ss_wage_base!(lines)
+    end
+
+    def validate_direction!(lines, totals)
+      positive = lines.values.select { |line| line[:tax_correction].positive? }
+      negative = lines.values.select { |line| line[:tax_correction].negative? }
+
+      if @process_type == "underreported" && negative.any?
+        @errors << "Underreported corrections cannot include tax decreases (Lines #{line_numbers(negative)}). #{MIXED_ERRORS_GUIDANCE}"
+      elsif @process_type != "underreported" && positive.any?
+        @errors << "Overreported corrections cannot include tax increases (Lines #{line_numbers(positive)}). #{MIXED_ERRORS_GUIDANCE}"
+      end
+
+      total = totals.fetch("line_23_total_tax_correction")
+      if @process_type != "underreported" && total.zero? && lines.values.any? { |line| line[:difference].nonzero? }
+        @warnings << "Line 27 is $0.00; confirm this overreported form only corrects wage amounts."
+      end
+    end
+
+    # IRS Form 941-X Part 1 Line 2: a Claim cannot recover federal income tax
+    # or Additional Medicare Tax actually withheld from employees, in any year.
+    def validate_claim_eligibility!(lines)
+      return unless @process_type == "overreported_claim"
+
+      WITHHOLDING_LINE_KEYS.each do |key|
+        line = lines[key]
+        next unless line && line[:tax_correction].negative? && line[:withholding_error_kind] != "administrative_error"
+
+        tax_name = key == "line_7_fit_withheld" ? "federal income tax" : "Additional Medicare Tax"
+        @errors << "Line #{line[:definition][:number]}: a Claim (Part 1 Line 2) cannot recover #{tax_name} actually withheld " \
+          "from employees. Use an Adjustment after repaying employees in the same year, or mark it an administrative error " \
+          "if the amount was reported but never withheld."
+      end
+    end
+
+    def validate_prior_year_withholding!(lines)
+      return unless prior_year?
+
+      WITHHOLDING_LINE_KEYS.each do |key|
+        line = lines[key]
+        next unless line && (line[:difference].nonzero? || line[:tax_correction].nonzero?)
+        next if line[:withholding_error_kind] == "administrative_error"
+        next if line[:additional_medicare_wage_only] && line[:tax_correction].zero?
+
+        @cpa_review_reasons << "Line #{line[:definition][:number]}: prior-year correction of tax actually withheld from employees " \
+          "is limited to administrative errors; route to manual CPA review"
+      end
+    end
+
+    def validate_recovery_kind!
+      return if @process_type == "underreported"
+
+      case @overreporting_recovery_kind
+      when nil
+        @readiness_blockers << "Choose whether this overreported correction recovers paid tax or abates unpaid tax"
+      when "unpaid_abatement"
+        @readiness_blockers << "Add the unpaid assessment reference before review" unless @unpaid_assessment_reference
+      when "mixed_or_uncertain"
+        @cpa_review_reasons << "Paid recovery versus unpaid abatement is mixed or uncertain; route to manual CPA review"
+      else
+        @errors << "Unknown recovery kind" unless Form941xCorrection::RECOVERY_KINDS.include?(@overreporting_recovery_kind)
+      end
+    end
+
+    def validate_ss_wage_base!(lines)
+      base = W2GuAggregator::SS_WAGE_BASE_BY_YEAR[@tax_year]
+      return unless base
+
+      %w[line_8_ss_wages line_11_ss_tips].each do |key|
+        line = lines[key]
+        next unless line && line[:corrected] > base
+
+        @warnings << "Line #{line[:definition][:number]}: Column 1 exceeds the #{@tax_year} social security wage base " \
+          "(#{self.class.format_money(base)} per employee); confirm the per-employee cap was applied."
+      end
+    end
+
+    def parse_money(value, key, column)
+      self.class.money(value)
+    rescue ArgumentError, TypeError
+      @errors << "Line #{LINE_DEFINITIONS.fetch(key)[:number]}: #{column} must be a dollar amount"
+      nil
+    end
+
+    def round_money(value)
+      value.round(2, BigDecimal::ROUND_HALF_UP)
+    end
+
+    def line_numbers(lines)
+      lines.map { |line| line[:definition][:number] }.join(", ")
+    end
+
+    def serialize_line(line)
+      {
+        "line_number" => line[:definition][:number],
+        "label" => line[:definition][:label],
+        "corrected" => self.class.format_money(line[:corrected]),
+        "previously_reported" => self.class.format_money(line[:previously_reported]),
+        "difference" => self.class.format_money(line[:difference]),
+        "tax_correction" => self.class.format_money(line[:tax_correction]),
+        "share_split" => line[:share_split],
+        "employee_share_wage_delta" => line[:employee_share_wage_delta] && self.class.format_money(line[:employee_share_wage_delta]),
+        "employer_share_wage_delta" => line[:employer_share_wage_delta] && self.class.format_money(line[:employer_share_wage_delta]),
+        "withholding_error_kind" => line[:withholding_error_kind],
+        "additional_medicare_wage_only" => line[:additional_medicare_wage_only]
+      }.compact
+    end
+  end
+end
