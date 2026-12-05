@@ -12,7 +12,29 @@ describe('KioskScreen', () => {
 
   afterEach(() => {
     cleanup();
+    vi.restoreAllMocks();
     window.localStorage.clear();
+  });
+
+  it('sends tablet requests to the configured versioned API path without Clerk credentials', async () => {
+    const send = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => Response.json({}));
+    const base = 'https://payroll-api.example.test/api/v1/';
+    await kioskApi.pair('fixture-pairing-code', base);
+    await kioskApi.startSession('fixture-device', 'W100', '2468', base);
+    await kioskApi.clockIn('fixture-device', 'fixture-session', { actionKey: 'fixture-key' }, base);
+
+    expect(send.mock.calls.map(([url]) => url)).toEqual([
+      'https://payroll-api.example.test/api/v1/kiosk/pair',
+      'https://payroll-api.example.test/api/v1/kiosk/sessions',
+      'https://payroll-api.example.test/api/v1/kiosk/clock/in',
+    ]);
+    const options = send.mock.calls[2][1];
+    expect(options?.headers).toMatchObject({
+      'X-Kiosk-Device-Token': 'fixture-device',
+      'X-Kiosk-Session-Token': 'fixture-session',
+    });
+    expect(options?.headers).not.toHaveProperty('Authorization');
+    expect(options?.credentials).toBe('omit');
   });
 
   it('pairs a kiosk, lets two workers clock in in turn, and clears worker display between sessions', async () => {

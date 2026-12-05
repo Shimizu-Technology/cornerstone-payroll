@@ -142,6 +142,7 @@ RSpec.describe "Shared site kiosk", type: :request do
       params: { worker_code: worker_code, pin: pin }.to_json,
       headers: admin_headers
     expect(response).to have_http_status(:ok)
+    expect(request.filtered_parameters["pin"]).to eq("[FILTERED]")
   end
 
   describe "demo-only and switch-off enforcement" do
@@ -226,6 +227,7 @@ RSpec.describe "Shared site kiosk", type: :request do
           params: { worker_code: "W101", pin: "2468" }.to_json,
           headers: { "CONTENT_TYPE" => "application/json", "X-Kiosk-Device-Token" => device_token }
         expect(response).to have_http_status(:created)
+        expect(request.filtered_parameters["pin"]).to eq("[FILTERED]")
         ses_a = response.parsed_body.fetch("session_token")
         expect(response.parsed_body.dig("worker", "display_name")).to eq("Ana C.")
         expect(response.parsed_body.dig("worker", "status")).to eq("clocked_out")

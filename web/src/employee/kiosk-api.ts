@@ -133,7 +133,7 @@ async function kioskRequest<T>(
     headers['Idempotency-Key'] = options.idempotencyKey;
   }
 
-  const response = await fetch(`${base}/api/v1/kiosk${path}`, {
+  const response = await fetch(`${base}/kiosk${path}`, {
     method: options.method,
     headers,
     body: options.body ? JSON.stringify(options.body) : undefined,
