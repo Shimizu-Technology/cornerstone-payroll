@@ -4,6 +4,11 @@ require "rails_helper"
 
 RSpec.describe "Timekeeping phone clock RLS isolation", :rls, type: :model do
   include EnforcedRlsHelpers
+  include ActiveSupport::Testing::TimeHelpers
+
+  around(:example, :guam_daytime) do |example|
+    travel_to(Time.find_zone("Pacific/Guam").local(2026, 12, 5, 14)) { example.run }
+  end
 
   let(:connection) { ActiveRecord::Base.connection }
   let!(:company_a) do
@@ -174,10 +179,10 @@ RSpec.describe "Timekeeping phone clock RLS isolation", :rls, type: :model do
     expect { TimekeepingRecoveryEvent.limit(1).load }.to raise_error(TenantScope::MissingContextError, /timekeeping_recovery_events/)
   end
 
-  it "isolates breaks, shift exceptions, and recovery events by company_id under enforced runtime RLS" do
+  it "isolates breaks, shift exceptions, and recovery events by company_id under enforced runtime RLS", :guam_daytime do
     records = TenantScope.with_company(company_a.id) do
       company_a.client_operating_profiles.create!(
-        effective_on: PayrollBusinessClock.today,
+        effective_on: Date.new(2026, 1, 1),
         version: 1,
         offering: "payroll_service",
         hours_source: "manual",
