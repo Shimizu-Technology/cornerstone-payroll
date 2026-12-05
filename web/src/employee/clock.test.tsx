@@ -619,4 +619,228 @@ describe('employee phone clock UI', () => {
     expect(within(shiftsList).getByText(/7h 45m/)).toBeTruthy();
     expect(within(shiftsList).queryByText('In progress')).toBeNull();
   });
+
+  it('records paid rest and qualifying unpaid meal breaks and displays worked and break totals', async () => {
+    signedIn();
+    window.history.replaceState(null, '', '/clock');
+
+    const activeShift = {
+      id: '950',
+      status: 'working',
+      entry_source: 'phone',
+      timezone: 'Pacific/Guam',
+      clocked_in_at: '2026-12-05T08:00:00+10:00',
+      clocked_out_at: null,
+      clock_in_work_date: '2026-12-05',
+      clock_out_work_date: null,
+      workweek_started_on: '2026-11-29',
+      crosses_midnight: false,
+      worked_seconds: null,
+      paid_break_seconds: 0,
+      unpaid_break_seconds: 0,
+      break_totals: {
+        paid_rest_seconds: 0,
+        unpaid_meal_seconds: 0,
+        on_duty_meal_seconds: 0,
+        qualifying_unpaid_meal_seconds: 0,
+        paid_break_seconds: 0,
+        unpaid_break_seconds: 0,
+        qualifying_unpaid_meal_count: 0,
+      },
+      active_break: null,
+      punches: [
+        {
+          id: '951',
+          punch_type: 'clock_in',
+          capture_channel: 'phone',
+          occurred_at: '2026-12-05T08:00:00+10:00',
+          work_date: '2026-12-05',
+          workweek_started_on: '2026-11-29',
+          timezone: 'Pacific/Guam',
+        },
+      ],
+      breaks: [],
+      exceptions: [],
+      recoveries: [],
+    };
+
+    const activeBreak = {
+      id: '960',
+      break_type: 'paid_rest',
+      capture_channel: 'phone',
+      status: 'active',
+      started_at: '2026-12-05T10:00:00+10:00',
+      ended_at: null,
+      start_work_date: '2026-12-05',
+      end_work_date: null,
+      workweek_started_on: '2026-11-29',
+      timezone: 'Pacific/Guam',
+      duration_seconds: null,
+      paid: true,
+      qualifying_unpaid_meal: false,
+      notes: null,
+    };
+
+    const completedBreak = {
+      ...activeBreak,
+      status: 'completed',
+      ended_at: '2026-12-05T10:15:00+10:00',
+      end_work_date: '2026-12-05',
+      duration_seconds: 900,
+    };
+
+    const fetchMock = respond({
+      '/employee/links': () => Response.json({ links: [{ id: 16, company_name: 'Harbor Test Co', status: 'active', demo: true }] }),
+      '/employee/context': () => Response.json({ first_name: 'Ana', status: 'active', demo: true, features: { stubs: false, phone_clock: true } }),
+      'GET /employee/clock': () => Response.json({
+        status: 'working',
+        can_clock: true,
+        timezone: 'Pacific/Guam',
+        server_now: '2026-12-05T10:00:00+10:00',
+        local_date: '2026-12-05',
+        active_shift: activeShift,
+        recent_shifts: [activeShift],
+      }),
+      'POST /employee/clock/breaks/start': ({ body }) => Response.json(
+        {
+          action: 'break_start',
+          action_key: body?.action_key,
+          saved: true,
+          status: 'on_break',
+          timezone: 'Pacific/Guam',
+          break: activeBreak,
+          shift: { ...activeShift, status: 'on_break', active_break: activeBreak, breaks: [activeBreak] },
+        },
+        { status: 201 },
+      ),
+      'POST /employee/clock/breaks/end': ({ body }) => Response.json(
+        {
+          action: 'break_end',
+          action_key: body?.action_key,
+          saved: true,
+          status: 'working',
+          timezone: 'Pacific/Guam',
+          break: completedBreak,
+          shift: {
+            ...activeShift,
+            status: 'working',
+            paid_break_seconds: 900,
+            break_totals: { ...activeShift.break_totals, paid_rest_seconds: 900, paid_break_seconds: 900 },
+            active_break: null,
+            breaks: [completedBreak],
+          },
+        },
+        { status: 200 },
+      ),
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    render(<EmployeeApp />);
+    const paidRestBtn = await screen.findByRole('button', { name: 'Paid rest' });
+    await userEvent.click(paidRestBtn);
+
+    expect(await screen.findByText(/Paid rest started at Dec 5, 2026/)).toBeTruthy();
+    expect(screen.getByTestId('clock-status-chip').textContent).toBe('On break');
+
+    const endBreakBtn = await screen.findByRole('button', { name: 'End break' });
+    await userEvent.click(endBreakBtn);
+
+    expect(await screen.findByText(/Paid rest ended \(15m\) · counted as paid work time/)).toBeTruthy();
+    expect(screen.getByTestId('clock-status-chip').textContent).toBe('Clocked in');
+    expect(screen.getAllByText(/Paid rest 15m/).length).toBeGreaterThanOrEqual(1);
+  });
+
+  it('submits an auditable manual outage recovery and renders actor, source, reason, and what changed', async () => {
+    signedIn();
+    window.history.replaceState(null, '', '/clock');
+
+    const recoveredShift = {
+      id: '970',
+      status: 'completed',
+      entry_source: 'manual_recovery',
+      timezone: 'Pacific/Guam',
+      clocked_in_at: '2026-12-05T08:00:00+10:00',
+      clocked_out_at: '2026-12-05T16:30:00+10:00',
+      clock_in_work_date: '2026-12-05',
+      clock_out_work_date: '2026-12-05',
+      workweek_started_on: '2026-11-29',
+      crosses_midnight: false,
+      worked_seconds: 30600,
+      paid_break_seconds: 0,
+      unpaid_break_seconds: 0,
+      break_totals: {
+        paid_rest_seconds: 0,
+        unpaid_meal_seconds: 0,
+        on_duty_meal_seconds: 0,
+        qualifying_unpaid_meal_seconds: 0,
+        paid_break_seconds: 0,
+        unpaid_break_seconds: 0,
+        qualifying_unpaid_meal_count: 0,
+      },
+      active_break: null,
+      punches: [],
+      breaks: [],
+      exceptions: [],
+      recoveries: [
+        {
+          id: '975',
+          recovery_kind: 'outage_shift',
+          recovery_source: 'outage',
+          reason: 'Network outage prevented phone punch',
+          occurred_at: '2026-12-06T09:00:00+10:00',
+          work_date: '2026-12-05',
+          workweek_started_on: '2026-11-29',
+          timezone: 'Pacific/Guam',
+          actor_name: 'Ana Cruz',
+          changes_summary: {
+            summary: 'Created recovered shift (outage)',
+            before: null,
+            after: { status: 'completed', worked_seconds: 30600 },
+          },
+        },
+      ],
+    };
+
+    const fetchMock = respond({
+      '/employee/links': () => Response.json({ links: [{ id: 16, company_name: 'Harbor Test Co', status: 'active', demo: true }] }),
+      '/employee/context': () => Response.json({ first_name: 'Ana', status: 'active', demo: true, features: { stubs: false, phone_clock: true } }),
+      'GET /employee/clock': () => Response.json({
+        status: 'clocked_out',
+        can_clock: true,
+        timezone: 'Pacific/Guam',
+        server_now: '2026-12-06T09:00:00+10:00',
+        local_date: '2026-12-06',
+        active_shift: null,
+        recent_shifts: [],
+      }),
+      'POST /employee/clock/recoveries': ({ body }) => Response.json(
+        {
+          action: 'manual_recovery',
+          action_key: body?.action_key,
+          saved: true,
+          status: 'completed',
+          timezone: 'Pacific/Guam',
+          recovery: recoveredShift.recoveries[0],
+          shift: recoveredShift,
+        },
+        { status: 201 },
+      ),
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    render(<EmployeeApp />);
+    const openRecoveryBtn = await screen.findByRole('button', { name: /Recover missed punch or outage/i });
+    await userEvent.click(openRecoveryBtn);
+
+    const reasonInput = await screen.findByLabelText(/Reason for recovery/i);
+    await userEvent.type(reasonInput, 'Network outage prevented phone punch');
+    await userEvent.click(screen.getByRole('button', { name: /Save recovered time/i }));
+
+    expect(await screen.findByText(/Manual recovery saved \(System outage\)/)).toBeTruthy();
+    const shiftsList = screen.getByRole('list', { name: 'Recent shifts' });
+    expect(within(shiftsList).getByText('Manual recovery')).toBeTruthy();
+    expect(within(shiftsList).getByText(/By Ana Cruz/)).toBeTruthy();
+    expect(within(shiftsList).getByText(/Reason: Network outage prevented phone punch/)).toBeTruthy();
+    expect(within(shiftsList).getByText(/Changed: Created recovered shift \(outage\)/)).toBeTruthy();
+  });
 });

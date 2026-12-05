@@ -8,6 +8,9 @@ class TimekeepingClockSubject < ApplicationRecord
 
   has_many :shifts, class_name: "TimekeepingShift", foreign_key: :clock_subject_id, dependent: :restrict_with_error
   has_many :punches, class_name: "TimekeepingPunch", foreign_key: :clock_subject_id, dependent: :restrict_with_error
+  has_many :breaks, class_name: "TimekeepingBreak", foreign_key: :clock_subject_id, dependent: :restrict_with_error
+  has_many :shift_exceptions, class_name: "TimekeepingShiftException", foreign_key: :clock_subject_id, dependent: :restrict_with_error
+  has_many :recovery_events, class_name: "TimekeepingRecoveryEvent", foreign_key: :clock_subject_id, dependent: :restrict_with_error
   has_many :clock_actions, class_name: "TimekeepingClockAction", foreign_key: :clock_subject_id, dependent: :restrict_with_error
 
   validates :subject_kind, inclusion: { in: SUBJECT_KINDS }

@@ -99,6 +99,14 @@ RSpec.describe "Employee endpoint isolation matrix", type: :request do
       { kind: :link, access: :write, feature: :phone_clock, demo_only: true, view_as_denied: true },
     [ "POST",   "/api/v1/employee/clock/out" ] =>
       { kind: :link, access: :write, feature: :phone_clock, demo_only: true, view_as_denied: true },
+    [ "POST",   "/api/v1/employee/clock/breaks/start" ] =>
+      { kind: :link, access: :write, feature: :phone_clock, demo_only: true, view_as_denied: true },
+    [ "POST",   "/api/v1/employee/clock/breaks/end" ] =>
+      { kind: :link, access: :write, feature: :phone_clock, demo_only: true, view_as_denied: true },
+    [ "POST",   "/api/v1/employee/clock/exceptions" ] =>
+      { kind: :link, access: :write, feature: :phone_clock, demo_only: true, view_as_denied: true },
+    [ "POST",   "/api/v1/employee/clock/recoveries" ] =>
+      { kind: :link, access: :write, feature: :phone_clock, demo_only: true, view_as_denied: true },
     [ "GET",    "/api/v1/employee/links" ] =>
       { kind: :account, access: :read, feature: :portal },
     [ "POST",   "/api/v1/employee/links/claim" ] =>
@@ -448,6 +456,29 @@ RSpec.describe "Employee endpoint isolation matrix", type: :request do
       { action_key: "ck-iso-in-#{SecureRandom.hex(6)}" }
     when "/api/v1/employee/clock/out"
       { action_key: "ck-iso-out-#{SecureRandom.hex(6)}" }
+    when "/api/v1/employee/clock/breaks/start"
+      { action_key: "ck-iso-bs-#{SecureRandom.hex(6)}", break_type: "paid_rest" }
+    when "/api/v1/employee/clock/breaks/end"
+      { action_key: "ck-iso-be-#{SecureRandom.hex(6)}" }
+    when "/api/v1/employee/clock/exceptions"
+      {
+        action_key: "ck-iso-ex-#{SecureRandom.hex(6)}",
+        shift_id: 1,
+        exception_type: "meal_waiver",
+        worker_consented: true,
+        employer_consented: true,
+        reason: "Short workday",
+        evidence_summary: "Mutual waiver"
+      }
+    when "/api/v1/employee/clock/recoveries"
+      {
+        action_key: "ck-iso-rec-#{SecureRandom.hex(6)}",
+        recovery_kind: "outage_shift",
+        recovery_source: "outage",
+        reason: "Outage recovery",
+        clocked_in_at: 5.hours.ago.iso8601,
+        clocked_out_at: 3.hours.ago.iso8601
+      }
     else
       {}
     end
@@ -598,6 +629,18 @@ RSpec.describe "Employee endpoint isolation matrix", type: :request do
         resources[:emergency_contact] = EmployeeEmergencyContact.create!(
           company: alpha, employee: emp_a, name: "Emergency Reset", relationship: "Sibling", phone: "+16715550111"
         )
+      elsif route == [ "POST", "/api/v1/employee/clock/breaks/end" ]
+        TenantScope.with_company(clock_demo_alpha.id) do
+          clock = Timekeeping::PhoneClock.new(context: clock_link_a, actor: clock_worker_a, link: clock_link_a)
+          clock.clock_in!(action_key: "iso-base-in-#{SecureRandom.hex(4)}")
+          clock.start_break!(action_key: "iso-base-bs-#{SecureRandom.hex(4)}", break_type: "paid_rest")
+        end
+      elsif route == [ "POST", "/api/v1/employee/clock/in" ]
+        TenantScope.with_company(clock_demo_alpha.id) do
+          clock = Timekeeping::PhoneClock.new(context: clock_link_a, actor: clock_worker_a, link: clock_link_a)
+          clock.end_break!(action_key: "iso-base-be-#{SecureRandom.hex(4)}")
+          clock.clock_out!(action_key: "iso-base-out-#{SecureRandom.hex(4)}")
+        end
       end
 
       path = resolve_path(route, resources)
@@ -620,6 +663,10 @@ RSpec.describe "Employee endpoint isolation matrix", type: :request do
       end
       body = payload_for(route)
       body[:preview_token] = w9_preview_token if route.last == "/api/v1/employee/w9/sign"
+      if route.last == "/api/v1/employee/clock/exceptions"
+        clock_shift = TenantScope.with_company(clock_demo_alpha.id) { TimekeepingShift.where(company_id: clock_demo_alpha.id).last }
+        body = body.merge(shift_id: clock_shift.id) if clock_shift
+      end
       send_employee_request(route, path: path, headers: active_headers, body: body)
       if route.last == "/api/v1/employee/w9/preview"
         w9_preview_token = response.parsed_body.dig("data", "preview_token")
@@ -939,9 +986,29 @@ RSpec.describe "Employee endpoint isolation matrix", type: :request do
         expect(TimekeepingShift.where(company_id: clock_demo_alpha.id, clock_subject_id: subject_a.id, status: "working").count).to eq(1)
         expect(TimekeepingClockSubject.where(company_id: clock_demo_alpha.id, employee_id: clock_emp_b.id)).to be_empty
       },
+      [ "POST", "/api/v1/employee/clock/breaks/start" ] => lambda {
+        subject_a = TimekeepingClockSubject.find_by!(company_id: clock_demo_alpha.id, employee_id: clock_emp_a.id)
+        expect(TimekeepingBreak.where(company_id: clock_demo_alpha.id, clock_subject_id: subject_a.id, status: "active").count).to eq(1)
+        expect(TimekeepingClockSubject.where(company_id: clock_demo_alpha.id, employee_id: clock_emp_b.id)).to be_empty
+      },
+      [ "POST", "/api/v1/employee/clock/breaks/end" ] => lambda {
+        subject_a = TimekeepingClockSubject.find_by!(company_id: clock_demo_alpha.id, employee_id: clock_emp_a.id)
+        expect(TimekeepingBreak.where(company_id: clock_demo_alpha.id, clock_subject_id: subject_a.id, status: "completed").count).to eq(1)
+        expect(TimekeepingClockSubject.where(company_id: clock_demo_alpha.id, employee_id: clock_emp_b.id)).to be_empty
+      },
       [ "POST", "/api/v1/employee/clock/out" ] => lambda {
         subject_a = TimekeepingClockSubject.find_by!(company_id: clock_demo_alpha.id, employee_id: clock_emp_a.id)
         expect(TimekeepingShift.where(company_id: clock_demo_alpha.id, clock_subject_id: subject_a.id, status: "completed").count).to eq(1)
+        expect(TimekeepingClockSubject.where(company_id: clock_demo_alpha.id, employee_id: clock_emp_b.id)).to be_empty
+      },
+      [ "POST", "/api/v1/employee/clock/exceptions" ] => lambda {
+        subject_a = TimekeepingClockSubject.find_by!(company_id: clock_demo_alpha.id, employee_id: clock_emp_a.id)
+        expect(TimekeepingShiftException.where(company_id: clock_demo_alpha.id, clock_subject_id: subject_a.id).count).to eq(1)
+        expect(TimekeepingClockSubject.where(company_id: clock_demo_alpha.id, employee_id: clock_emp_b.id)).to be_empty
+      },
+      [ "POST", "/api/v1/employee/clock/recoveries" ] => lambda {
+        subject_a = TimekeepingClockSubject.find_by!(company_id: clock_demo_alpha.id, employee_id: clock_emp_a.id)
+        expect(TimekeepingRecoveryEvent.where(company_id: clock_demo_alpha.id, clock_subject_id: subject_a.id).count).to eq(1)
         expect(TimekeepingClockSubject.where(company_id: clock_demo_alpha.id, employee_id: clock_emp_b.id)).to be_empty
       }
     }
@@ -963,6 +1030,10 @@ RSpec.describe "Employee endpoint isolation matrix", type: :request do
       demo_clock_route = meta[:demo_only]
       base_payload = route.last == "/api/v1/employee/profile/email/confirm" ? issued_email_verification : payload_for(route)
       base_payload[:preview_token] = w9_preview_token if route.last == "/api/v1/employee/w9/sign"
+      if route.last == "/api/v1/employee/clock/exceptions"
+        clock_shift = TenantScope.with_company(clock_demo_alpha.id) { TimekeepingShift.where(company_id: clock_demo_alpha.id).last }
+        base_payload = base_payload.merge(shift_id: clock_shift.id) if clock_shift
+      end
       spoofed_emp = demo_clock_route ? clock_emp_b : (contractor_route ? contractor_b : emp_b)
       spoofed_link = demo_clock_route ? clock_link_b : (contractor_route ? contractor_link_b : link_b)
       body = base_payload.merge(employee_id: spoofed_emp.id, employee_account_link_id: spoofed_link.id)

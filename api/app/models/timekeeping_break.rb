@@ -1,0 +1,141 @@
+# frozen_string_literal: true
+
+class TimekeepingBreak < ApplicationRecord
+  BREAK_TYPES = %w[paid_rest unpaid_meal on_duty_meal].freeze
+  CAPTURE_CHANNELS = %w[phone manual_recovery].freeze
+  STATUSES = %w[active completed].freeze
+  QUALIFYING_UNPAID_MEAL_SECONDS = 30 * 60
+
+  belongs_to :company
+  belongs_to :clock_subject, class_name: "TimekeepingClockSubject"
+  belongs_to :employee, optional: true
+  belongs_to :shift, class_name: "TimekeepingShift"
+  belongs_to :module_switch, class_name: "CompanyModuleSwitch"
+  belongs_to :actor_user, class_name: "User"
+  belongs_to :employee_account_link, optional: true
+
+  scope :active, -> { where(status: "active") }
+  scope :completed, -> { where(status: "completed") }
+  scope :chronological, -> { order(:started_at, :id) }
+  scope :overlapping_interval, ->(starts_at, ends_at) do
+    where("tsrange(started_at, ended_at, '[)') && tsrange(?, ?, '[)')", starts_at, ends_at)
+  end
+
+  before_validation :assign_employee_from_subject
+
+  validates :break_type, inclusion: { in: BREAK_TYPES }
+  validates :capture_channel, inclusion: { in: CAPTURE_CHANNELS }
+  validates :status, inclusion: { in: STATUSES }
+  validates :started_at, :start_work_date, :workweek_started_on, :timezone, :start_action_key, presence: true
+  validates :timezone, length: { maximum: 64 }
+  validates :start_action_key, length: { maximum: 128 }
+  validates :end_action_key, length: { maximum: 128 }, allow_nil: true
+  validates :notes, length: { maximum: 500 }, allow_nil: true
+  validates :employee_account_link, presence: true, if: -> { capture_channel == "phone" }
+  validates :employee, presence: true, if: -> { employee_account_link_id.present? }
+  validate :tenant_relations_match
+  validate :lifecycle_fields_consistent
+  validate :compensation_fields_consistent
+  validate :workweek_on_or_before_start_work_date
+
+  def active?
+    status == "active"
+  end
+
+  def completed?
+    status == "completed"
+  end
+
+  def paid_rest?
+    break_type == "paid_rest"
+  end
+
+  def unpaid_meal?
+    break_type == "unpaid_meal"
+  end
+
+  def on_duty_meal?
+    break_type == "on_duty_meal"
+  end
+
+  private
+
+  def assign_employee_from_subject
+    self.employee_id ||= clock_subject&.employee_id
+  end
+
+  def tenant_relations_match
+    if clock_subject && company_id && clock_subject.company_id != company_id
+      errors.add(:clock_subject, "must belong to the same company")
+    end
+    if clock_subject && employee_id && clock_subject.employee_id != employee_id
+      errors.add(:employee, "must match the clock subject")
+    end
+    if shift && (shift.company_id != company_id || shift.clock_subject_id != clock_subject_id)
+      errors.add(:shift, "must belong to the same company and clock subject")
+    end
+    if module_switch && company_id && module_switch.company_id != company_id
+      errors.add(:module_switch, "must belong to the same company")
+    end
+    if employee_account_link && company_id
+      if employee_account_link.company_id != company_id
+        errors.add(:employee_account_link, "must belong to the same company")
+      elsif employee_id && employee_account_link.employee_id != employee_id
+        errors.add(:employee_account_link, "must belong to the same employee")
+      elsif clock_subject&.employee_id && employee_account_link.employee_id != clock_subject.employee_id
+        errors.add(:employee_account_link, "must belong to the same employee")
+      elsif actor_user_id && employee_account_link.user_id != actor_user_id
+        errors.add(:employee_account_link, "must belong to the actor user")
+      end
+    end
+  end
+
+  def lifecycle_fields_consistent
+    if active?
+      errors.add(:ended_at, "must be blank while break is active") if ended_at.present?
+      errors.add(:end_work_date, "must be blank while break is active") if end_work_date.present?
+      errors.add(:duration_seconds, "must be blank while break is active") unless duration_seconds.nil?
+      errors.add(:end_action_key, "must be blank while break is active") if end_action_key.present?
+      errors.add(:qualifying_unpaid_meal, "must be false while break is active") if qualifying_unpaid_meal?
+    elsif completed?
+      errors.add(:ended_at, "must be present when break is completed") if ended_at.blank?
+      errors.add(:end_work_date, "must be present when break is completed") if end_work_date.blank?
+      errors.add(:duration_seconds, "must be present when break is completed") if duration_seconds.nil?
+      errors.add(:end_action_key, "must be present when break is completed") if end_action_key.blank?
+      if started_at && ended_at && ended_at < started_at
+        errors.add(:ended_at, "cannot be earlier than started_at")
+      end
+      if start_work_date && end_work_date && end_work_date < start_work_date
+        errors.add(:end_work_date, "cannot be earlier than start_work_date")
+      end
+      if !duration_seconds.nil? && duration_seconds.negative?
+        errors.add(:duration_seconds, "must be greater than or equal to 0")
+      end
+      if duration_seconds && started_at && ended_at && ended_at >= started_at &&
+          duration_seconds > TimekeepingShift.rounded_interval_seconds(started_at, ended_at)
+        errors.add(:duration_seconds, "cannot exceed the elapsed break interval")
+      end
+    end
+  end
+
+  def compensation_fields_consistent
+    if paid_rest? || on_duty_meal?
+      errors.add(:paid, "must be true for paid rest and on-duty meal breaks") unless paid?
+      errors.add(:qualifying_unpaid_meal, "must be false for paid rest and on-duty meal breaks") if qualifying_unpaid_meal?
+    elsif unpaid_meal? && completed? && !duration_seconds.nil?
+      expected_qualifying = duration_seconds >= QUALIFYING_UNPAID_MEAL_SECONDS
+      if qualifying_unpaid_meal? != expected_qualifying
+        errors.add(:qualifying_unpaid_meal, "must reflect whether unpaid meal duration is at least 30 minutes")
+      end
+      if paid? != !expected_qualifying
+        errors.add(:paid, "must be false for qualifying unpaid meals and true for non-qualifying short meals")
+      end
+    end
+  end
+
+  def workweek_on_or_before_start_work_date
+    return unless workweek_started_on && start_work_date && workweek_started_on > start_work_date
+
+    errors.add(:workweek_started_on, "cannot be after start_work_date")
+  end
+end

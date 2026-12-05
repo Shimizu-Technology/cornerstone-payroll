@@ -1,8 +1,9 @@
 # frozen_string_literal: true
 
 class TimekeepingClockAction < ApplicationRecord
-  ACTION_TYPES = %w[clock_in clock_out].freeze
-  CAPTURE_CHANNELS = %w[phone].freeze
+  ACTION_TYPES = %w[clock_in clock_out break_start break_end record_exception manual_recovery].freeze
+  PUNCH_REQUIRED_ACTION_TYPES = %w[clock_in clock_out].freeze
+  CAPTURE_CHANNELS = %w[phone manual_recovery].freeze
   OUTCOME_KINDS = %w[succeeded rejected].freeze
   DIGEST_PATTERN = /\A[0-9a-f]{64}\z/
 
@@ -40,7 +41,9 @@ class TimekeepingClockAction < ApplicationRecord
         errors.add(:response_status, "must be 2xx for succeeded outcomes")
       end
       errors.add(:shift, "must be present for succeeded outcomes") if shift_id.nil?
-      errors.add(:punch, "must be present for succeeded outcomes") if punch_id.nil?
+      if PUNCH_REQUIRED_ACTION_TYPES.include?(action_type) && punch_id.nil?
+        errors.add(:punch, "must be present for succeeded outcomes")
+      end
     when "rejected"
       errors.add(:response_status, "must be 409 for rejected outcomes") unless response_status == 409
       errors.add(:shift, "must be blank for rejected outcomes") if shift_id.present?

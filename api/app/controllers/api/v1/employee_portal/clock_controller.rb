@@ -7,7 +7,7 @@ module Api
         include RecentVerification
 
         before_action :require_clock_access!
-        before_action :require_active_clock_worker!, only: %i[clock_in clock_out]
+        before_action :require_active_clock_worker!, only: %i[clock_in clock_out start_break end_break record_exception recover]
 
         rescue_from Timekeeping::PhoneClock::Error, with: :render_clock_error
         rescue_from Timekeeping::PhoneClock::AuthorizationError, with: :render_unavailable
@@ -30,6 +30,66 @@ module Api
           result = phone_clock.clock_out!(
             action_key: extract_action_key!,
             shift_id: input["shift_id"]
+          )
+          skip_default_audit_log!
+          response.headers["X-Idempotent-Replay"] = "true" if result.replayed
+          render json: result.payload, status: result.status_code
+        end
+
+        def start_break
+          input = request.request_parameters
+          result = phone_clock.start_break!(
+            action_key: extract_action_key!,
+            break_type: input["break_type"],
+            shift_id: input["shift_id"],
+            notes: input["notes"]
+          )
+          skip_default_audit_log!
+          response.headers["X-Idempotent-Replay"] = "true" if result.replayed
+          render json: result.payload, status: result.status_code
+        end
+
+        def end_break
+          input = request.request_parameters
+          result = phone_clock.end_break!(
+            action_key: extract_action_key!,
+            shift_id: input["shift_id"],
+            break_id: input["break_id"]
+          )
+          skip_default_audit_log!
+          response.headers["X-Idempotent-Replay"] = "true" if result.replayed
+          render json: result.payload, status: result.status_code
+        end
+
+        def record_exception
+          input = request.request_parameters
+          result = phone_clock.record_exception!(
+            action_key: extract_action_key!,
+            shift_id: input["shift_id"],
+            exception_type: input["exception_type"],
+            reason: input["reason"],
+            evidence_summary: input["evidence_summary"],
+            worker_consented: input["worker_consented"],
+            employer_consented: input["employer_consented"],
+            extraordinary_emergency: input["extraordinary_emergency"]
+          )
+          skip_default_audit_log!
+          response.headers["X-Idempotent-Replay"] = "true" if result.replayed
+          render json: result.payload, status: result.status_code
+        end
+
+        def recover
+          input = request.request_parameters
+          result = phone_clock.recover!(
+            action_key: extract_action_key!,
+            recovery_kind: input["recovery_kind"],
+            recovery_source: input["recovery_source"],
+            reason: input["reason"],
+            shift_id: input["shift_id"],
+            clocked_in_at: input["clocked_in_at"],
+            clocked_out_at: input["clocked_out_at"],
+            breaks: input["breaks"] || [],
+            exceptions: input["exceptions"] || []
           )
           skip_default_audit_log!
           response.headers["X-Idempotent-Replay"] = "true" if result.replayed

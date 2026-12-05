@@ -2,7 +2,7 @@
 
 class TimekeepingPunch < ApplicationRecord
   PUNCH_TYPES = %w[clock_in clock_out].freeze
-  CAPTURE_CHANNELS = %w[phone].freeze
+  CAPTURE_CHANNELS = %w[phone manual_recovery].freeze
 
   belongs_to :company
   belongs_to :clock_subject, class_name: "TimekeepingClockSubject"

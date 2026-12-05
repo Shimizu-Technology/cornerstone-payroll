@@ -46,7 +46,8 @@ module RlsTables
     time_tracking_employee_mappings time_tracking_entry_allocations
     time_tracking_financial_correction_links time_tracking_imports time_tracking_late_hours_runs
     time_tracking_legacy_identity_bindings time_tracking_manual_allocations time_tracking_sources
-    timecards timekeeping_clock_actions timekeeping_clock_subjects timekeeping_punches timekeeping_shifts
+    timecards timekeeping_breaks timekeeping_clock_actions timekeeping_clock_subjects
+    timekeeping_punches timekeeping_recovery_events timekeeping_shift_exceptions timekeeping_shifts
     training_replay_benchmarks transmittals view_as_grants w2_filing_readinesses w4_ceremony_versions
     wage_delivery_attestations year_end_acknowledgements
     year_end_box12_classifications

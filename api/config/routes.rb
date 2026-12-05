@@ -114,6 +114,10 @@ Rails.application.routes.draw do
         get :clock, to: "clock#show", format: false
         post "clock/in", to: "clock#clock_in", format: false
         post "clock/out", to: "clock#clock_out", format: false
+        post "clock/breaks/start", to: "clock#start_break", format: false
+        post "clock/breaks/end", to: "clock#end_break", format: false
+        post "clock/exceptions", to: "clock#record_exception", format: false
+        post "clock/recoveries", to: "clock#recover", format: false
         resources :statements, only: [ :index, :show ], format: false do
           get :pdf, on: :member
         end
