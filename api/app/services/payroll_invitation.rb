@@ -74,6 +74,9 @@ class PayrollInvitation
       return result unless result[:success]
 
       invitation_id = result.fetch(:invitation_id)
+      # Other requests wait for the lock; this still catches a change made
+      # inside this transaction while Clerk created the invitation.
+      next invitation_changed unless user.reload.attributes.slice(*INVITATION_FIELDS) == snapshot
       next invitation_changed if commit && !commit.call(user)
 
       user.update!(attributes.merge(
