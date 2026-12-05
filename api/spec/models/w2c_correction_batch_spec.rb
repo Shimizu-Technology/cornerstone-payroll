@@ -1,0 +1,190 @@
+# frozen_string_literal: true
+
+require "rails_helper"
+
+RSpec.describe W2cCorrectionBatch, type: :model do
+  include ActiveSupport::Testing::TimeHelpers
+
+  let(:company) { create(:company) }
+  let(:admin) { create(:user, role: :org_admin, organization: company.organization, company: company) }
+  let(:employee) { create(:employee, company: company, first_name: "Ana", last_name: "Reyes") }
+
+  around { |example| travel_to(Time.utc(2026, 12, 10, 2, 0, 0)) { example.run } }
+
+  def build_batch(**attrs)
+    described_class.new({ company: company, tax_year: 2025, sequence_number: 1, target_agencies: %w[ssa drt] }.merge(attrs))
+  end
+
+  def item_for(batch, **attrs)
+    W2cCorrectionItem.new({
+      company: company, w2c_correction_batch: batch, employee: employee,
+      before_ssn: "123456789", before_values: w2c_values, after_values: w2c_values("social_security_wages" => "51000.00")
+    }.merge(attrs))
+  end
+
+  describe W2c::Fields do
+    it "normalizes money to 2-decimal strings, drops zero Box 12 codes, and sorts Box 14b codes" do
+      values = described_class.normalize(
+        "first_name" => " Ana  ", "last_name" => "Reyes", "social_security_wages" => 1234.5,
+        "box12" => [ { "code" => "d", "amount" => "10" }, { "code" => "AA", "amount" => "0" } ],
+        "box14b" => [ "201", "103" ]
+      )
+      expect(values).to include("first_name" => "Ana", "social_security_wages" => "1234.50", "medicare_wages_tips" => "0.00",
+        "box12" => { "D" => "10.00" }, "box14b" => %w[103 201])
+      expect(values["box13"]).to eq("statutory_employee" => false, "retirement_plan" => false, "third_party_sick_pay" => false)
+    end
+
+    it "rejects SSN keys, unknown fields, sub-cent money, negative money, and bad codes" do
+      expect { described_class.normalize("ssn" => "123456789") }.to raise_error(W2c::Fields::InvalidValue, /SSN/)
+      expect { described_class.normalize("box99" => "1") }.to raise_error(W2c::Fields::InvalidValue, /Unknown/)
+      expect { described_class.normalize("social_security_wages" => "1.005") }.to raise_error(W2c::Fields::InvalidValue, /two decimals/)
+      expect { described_class.normalize("social_security_wages" => "-1.00") }.to raise_error(W2c::Fields::InvalidValue, /negative/)
+      expect { described_class.normalize("box12" => { "D1" => "1" }) }.to raise_error(W2c::Fields::InvalidValue, /Box 12/)
+      expect { described_class.normalize("box14b" => %w[101 102 103]) }.to raise_error(W2c::Fields::InvalidValue, /at most 2/)
+    end
+
+    it "computes exact signed deltas with BigDecimal for money and Box 12 codes" do
+      before = described_class.normalize(w2c_values("social_security_wages" => "0.10", "box12" => { "D" => "0.20", "AA" => "5.00" }))
+      after = described_class.normalize(w2c_values("social_security_wages" => "0.30", "box12" => { "D" => "0.10", "W" => "1.00" }))
+      delta = described_class.delta(before, after)
+      expect(delta["social_security_wages"]).to eq("0.20")
+      expect(delta["box12"]).to eq("AA" => "-5.00", "D" => "-0.10", "W" => "1.00")
+      expect(delta["changed_fields"]).to eq(%w[social_security_wages box12])
+    end
+  end
+
+  describe "items" do
+    let(:batch) { build_batch.tap(&:save!) }
+
+    it "encrypts SSNs at rest, masks them, and keeps them out of serialized JSON and box values" do
+      item = item_for(batch, after_ssn: "987654321")
+      item.save!
+      raw = W2cCorrectionItem.connection.select_one("SELECT before_ssn, after_ssn, before_values::text AS bv FROM w2c_correction_items WHERE id = #{item.id}")
+      expect(raw["before_ssn"]).not_to include("123456789")
+      expect(raw["after_ssn"]).not_to include("987654321")
+      expect(raw["bv"]).not_to include("123456789")
+      expect(item.reload.before_ssn).to eq("123456789")
+      expect(item.before_ssn_masked).to eq("XXX-XX-6789")
+      expect(item.after_ssn_masked).to eq("XXX-XX-4321")
+      expect(item.as_json.keys).not_to include("before_ssn", "after_ssn")
+      expect(item.inspect).not_to include("123456789")
+      expect(item).to have_attributes(touches_federal_fica: true, touches_guam_withholding: false)
+    end
+
+    it "sets touches_guam_withholding only for Boxes 1-2 and federal FICA for SSN, name, Boxes 3-7, 11, 12, 13, 14b" do
+      guam = item_for(batch, after_values: w2c_values("guam_income_tax_withheld" => "4100.00"))
+      guam.save!
+      expect(guam).to have_attributes(touches_guam_withholding: true, touches_federal_fica: false)
+      guam.destroy!
+
+      { "last_name" => "Reyes-Cruz", "nonqualified_plans" => "10.00", "box12" => { "D" => "1.00" },
+        "box13" => { "statutory_employee" => true }, "box14b" => [ "101" ] }.each do |field, value|
+        item = item_for(batch, after_values: w2c_values(field => value))
+        expect(item.save).to be(true), item.errors.full_messages.inspect
+        expect(item.touches_federal_fica).to be(true), field
+        item.destroy!
+      end
+
+      ssn_only = item_for(batch, after_values: w2c_values, after_ssn: "123456780")
+      ssn_only.save!
+      expect(ssn_only).to have_attributes(touches_federal_fica: true, touches_guam_withholding: false, ssn_changed?: true)
+    end
+
+    it "refuses a no-op correction and requires the previously reported SSN and names" do
+      noop = item_for(batch, after_values: w2c_values, after_ssn: "123-45-6789")
+      expect(noop).not_to be_valid
+      expect(noop.errors.full_messages.join).to include("changes nothing")
+
+      missing = item_for(batch, before_ssn: nil, before_values: w2c_values("first_name" => ""))
+      expect(missing).not_to be_valid
+      expect(missing.errors.full_messages.join(" ")).to include("Before ssn is required", "first name")
+    end
+
+    it "rejects plaintext SSNs and SSN keys at the database even when validations are bypassed" do
+      item = item_for(batch).tap(&:save!)
+      expect do
+        W2cCorrectionItem.transaction(requires_new: true) do
+          ActiveRecord::Encryption.without_encryption { item.update_column(:before_ssn, "123-45-6789") }
+        end
+      end.to raise_error(ActiveRecord::StatementInvalid, /w2c_items_ssn_ciphertext_check/)
+      expect do
+        W2cCorrectionItem.transaction(requires_new: true) { item.update_column(:after_values, { "ssn" => "123456789" }) }
+      end.to raise_error(ActiveRecord::StatementInvalid, /w2c_items_values_no_ssn_keys_check/)
+    end
+
+    it "records furnishing method with actor and time together" do
+      item = item_for(batch).tap(&:save!)
+      item.furnishing_method = "paper_mailed"
+      expect(item).not_to be_valid
+      item.assign_attributes(furnished_at: Time.current, furnished_by: admin)
+      expect(item).to be_valid
+    end
+  end
+
+  describe "batch validations" do
+    it "allows only SSA+DRT, SSA, or DRT targets at the model and database" do
+      expect(build_batch(target_agencies: %w[drt ssa])).not_to be_valid
+      expect(build_batch(target_agencies: %w[irs])).not_to be_valid
+      expect(build_batch(target_agencies: %w[drt])).to be_valid
+      batch = build_batch.tap(&:save!)
+      expect do
+        described_class.transaction(requires_new: true) { batch.update_column(:target_agencies, %w[ssa ssa]) }
+      end.to raise_error(ActiveRecord::StatementInvalid, /target_agencies_check/)
+    end
+
+    it "rejects future original filed dates, unknown reference keys, and document IDs in references" do
+      batch = build_batch(ssa_external_original_reference: w2c_external_reference("original_filed_on" => "2026-12-11"))
+      expect(batch).not_to be_valid
+      expect(batch.errors.full_messages.join).to include("cannot be in the future")
+
+      batch = build_batch(drt_external_original_reference: w2c_external_reference("original_filed_on" => "2026-12-10"))
+      expect(batch).to be_valid
+      expect(build_batch(drt_external_original_reference: { "document_id" => 1 })).not_to be_valid
+    end
+
+    it "links only same-year original W-2GU records for the agency, allowing legacy before 2026" do
+      ssa = w2c_original_record(company, agency: "ssa")
+      legacy = w2c_original_record(company, agency: "legacy")
+      drt = w2c_original_record(company, agency: "drt")
+      expect(build_batch(ssa_original_filing_record: ssa, drt_original_filing_record: legacy)).to be_valid
+      expect(build_batch(ssa_original_filing_record: drt)).not_to be_valid
+      expect(build_batch(ssa_original_filing_record: ssa, ssa_external_original_reference: w2c_external_reference)).not_to be_valid
+      expect(build_batch(tax_year: 2024, ssa_original_filing_record: ssa)).not_to be_valid
+    end
+
+    it "blocks practice copies" do
+      sandbox = create(:company, organization: company.organization, payroll_environment: "migration_rehearsal",
+        migration_source_company: company, migration_rehearsal_status: "ready", test_workspace_purpose: "sandbox",
+        test_workspace_expires_at: 7.days.from_now)
+      expect(build_batch(company: sandbox)).not_to be_valid
+    end
+  end
+
+  describe ".ready_for_filing_amendment?" do
+    it "accepts only a fingerprint-current ready batch for the matching W-2GU agency and year" do
+      batch = build_batch(reason_summary: "Box 3", ssa_external_original_reference: w2c_external_reference,
+        drt_external_original_reference: w2c_external_reference)
+      batch.save!
+      item_for(batch).save!
+      batch.update!(status: "reviewed", baseline_verified_at: Time.current, baseline_verified_by: admin, reviewed_at: Time.current, reviewed_by: admin)
+      args = { filing_type: "w2_gu_w3_ss", tax_year: 2025, quarter: nil, agency: "ssa", amendment_track: "" }
+      expect(described_class.ready_for_filing_amendment?(batch, **args)).to be(false)
+
+      batch.assign_attributes(status: "ready_to_file", ssa_original_complete_verified: true,
+        ssa_original_complete_metadata: { "verified_on" => "2026-12-01", "reference_or_note" => "BSO" })
+      batch.inputs_fingerprint = batch.compute_inputs_fingerprint
+      batch.save!
+      expect(described_class.ready_for_filing_amendment?(batch, **args)).to be(true)
+      expect(described_class.ready_for_filing_amendment?(batch, **args, agency: "drt")).to be(true)
+      expect(described_class.ready_for_filing_amendment?(batch, **args, tax_year: 2024)).to be(false)
+      expect(described_class.ready_for_filing_amendment?(batch, **args, filing_type: "federal_941")).to be(false)
+      expect(described_class.ready_for_filing_amendment?(batch, **args, quarter: 1)).to be(false)
+      expect(described_class.ready_for_filing_amendment?(Object.new, **args)).to be(false)
+
+      fingerprint = batch.inputs_fingerprint
+      batch.items.first.update!(after_ssn: "111223333")
+      expect(batch.compute_inputs_fingerprint).not_to eq(fingerprint)
+      expect(described_class.ready_for_filing_amendment?(batch, **args)).to be(false)
+    end
+  end
+end

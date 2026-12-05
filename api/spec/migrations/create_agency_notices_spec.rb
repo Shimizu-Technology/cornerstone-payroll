@@ -3,12 +3,14 @@
 require "rails_helper"
 require Rails.root.join("db/migrate/20261205170000_create_agency_notices")
 require Rails.root.join("db/migrate/20261205170100_protect_agency_notice_retained_documents")
+require Rails.root.join("db/migrate/20261206010100_protect_w2c_retained_documents")
 
 RSpec.describe "Agency notices migrations rollback and demo-revert safety", :ddl do
   self.use_transactional_tests = false
 
   let(:create_migration) { CreateAgencyNotices.new }
   let(:protect_migration) { ProtectAgencyNoticeRetainedDocuments.new }
+  let(:w2c_protect_migration) { ProtectW2cRetainedDocuments.new }
 
   def run_transactional(migration, direction)
     ApplicationRecord.transaction do
@@ -20,6 +22,7 @@ RSpec.describe "Agency notices migrations rollback and demo-revert safety", :ddl
     connection = ApplicationRecord.connection
     run_transactional(create_migration, :up) unless connection.table_exists?(:agency_notices)
     run_transactional(protect_migration, :up)
+    run_transactional(w2c_protect_migration, :up) if connection.table_exists?(:w2c_correction_batches)
   end
 
   it "defaults DemoShapeMigrationFunctions.schema_sql to omit agency_notices while DatabaseIntegrity includes it" do
@@ -62,7 +65,8 @@ RSpec.describe "Agency notices migrations rollback and demo-revert safety", :ddl
       expect(company.reload).to have_attributes(demo: true, payroll_environment: "live")
     end
 
-    # Roll down BOTH 20261205170100 and 20261205170000 so agency_notices is dropped
+    # Roll down 20261206010100, then BOTH 20261205170100 and 20261205170000 so agency_notices is dropped
+    run_transactional(w2c_protect_migration, :down)
     run_transactional(protect_migration, :down)
     run_transactional(create_migration, :down)
     expect(ApplicationRecord.connection.table_exists?(:agency_notices)).to be(false)
@@ -84,6 +88,7 @@ RSpec.describe "Agency notices migrations rollback and demo-revert safety", :ddl
     # Roll both migrations back up and verify full DatabaseIntegrity
     run_transactional(create_migration, :up)
     run_transactional(protect_migration, :up)
+    run_transactional(w2c_protect_migration, :up)
     expect(DatabaseIntegrity.verify!).to be(true)
   ensure
     ensure_agency_notice_migrations_up!

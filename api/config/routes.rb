@@ -327,6 +327,29 @@ Rails.application.routes.draw do
             get "documents/:document_id/download", action: :download_document, as: :download_document
           end
         end
+        resources :w2c_correction_batches, only: %i[index show create update] do
+          collection do
+            get :original_filing_records
+            get :employee_options
+            get :linkable_documents
+          end
+          member do
+            get :suggestions
+            post :items, action: :upsert_item
+            delete "items/:item_id", action: :destroy_item, as: :item
+            patch "items/:item_id/furnishing", action: :update_furnishing, as: :item_furnishing
+            post :baseline_adjustments, action: :add_baseline_adjustment
+            post :verify_baseline
+            post :review
+            post :ssa_complete, action: :confirm_ssa_complete
+            post :ready, action: :mark_ready
+            post :void
+            patch :drt_sibling_tracking, action: :update_drt_sibling_tracking
+            post :external_original_evidence, action: :attach_external_evidence
+            get "evidence/:document_id/download", action: :download_evidence, as: :download_evidence
+            get :summary_pdf
+          end
+        end
         patch "employees/:id/intake_exception", to: "employees#review_intake_exception"
         resource :employee_intake_settings, only: [ :show, :update ]
         patch "payroll_standing_changes/rule", to: "payroll_standing_changes#rule"

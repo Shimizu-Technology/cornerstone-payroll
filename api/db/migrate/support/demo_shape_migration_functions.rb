@@ -40,14 +40,19 @@ module DemoShapeMigrationFunctions
     "#{PG::Connection.quote_ident(schema)}.#{REVERT_SIGNATURE}"
   end
 
-  def self.schema_sql(schema, include_agency_notices: false)
+  def self.schema_sql(schema, include_agency_notices: false, include_w2c: false)
     target = PG::Connection.quote_ident(schema)
     agency_notices_check = if include_agency_notices
       "\n          OR EXISTS (SELECT 1 FROM #{target}.agency_notices WHERE company_id = v_conv.company_id)"
     else
       ""
     end
-    blocked_entities = if include_agency_notices
+    if include_w2c
+      agency_notices_check += "\n          OR EXISTS (SELECT 1 FROM #{target}.w2c_correction_batches WHERE company_id = v_conv.company_id)"
+    end
+    blocked_entities = if include_w2c
+      "filing, liability, non-employee check, agency notice, or W-2c correction"
+    elsif include_agency_notices
       "filing, liability, non-employee check, or agency notice"
     else
       "filing, liability, or non-employee check"

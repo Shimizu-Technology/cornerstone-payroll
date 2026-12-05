@@ -1,0 +1,658 @@
+# frozen_string_literal: true
+
+module W2c
+  # Writes for W-2c correction batches. Every write takes the canonical lock
+  # chain (Organization -> Company -> CompanyModuleSwitch -> W2cCorrectionBatch
+  # -> ClientDocument) and requires the corrected filings switch to be on.
+  # Recorded batches stay readable after the switch is turned off.
+  class BatchService
+    class Error < StandardError; end
+    class ValidationError < Error; end
+    class Conflict < Error; end
+    class NotFound < Error; end
+    class PracticeCopyBlocked < Error; end
+
+    SWITCH_OFF_MESSAGE = "Corrected filings, notices & commit receipts is turned off for this company. Recorded W-2c batches stay read-only."
+    PRACTICE_COPY_MESSAGE = "Test workspaces cannot prepare W-2c corrections."
+
+    def initialize(actor:, ip_address: nil, user_agent: nil, expected_organization_id: nil, revalidate: nil)
+      @actor = actor
+      @ip_address = ip_address
+      @user_agent = user_agent
+      @expected_organization_id = expected_organization_id
+      @revalidate = revalidate
+    end
+
+    def create!(company:, attributes:)
+      attrs = attributes.to_h.symbolize_keys
+      tax_year = parse_tax_year!(attrs[:tax_year])
+      with_company_write_locks(company) do |locked_company|
+        batch = W2cCorrectionBatch.new(
+          company: locked_company,
+          tax_year: tax_year,
+          sequence_number: W2cCorrectionBatch.next_sequence_number(company_id: locked_company.id, tax_year: tax_year),
+          target_agencies: parse_target_agencies!(attrs.fetch(:target_agencies, %w[ssa drt])),
+          status: "draft",
+          prepared_by: @actor
+        )
+        assign_editable_attributes!(batch, attrs)
+        batch.save!
+        audit!(batch, "w2c_correction_batches#create", { tax_year: batch.tax_year, target_agencies: batch.target_agencies })
+        batch
+      end
+    end
+
+    def update!(batch:, attributes:)
+      attrs = attributes.to_h.symbolize_keys
+      with_batch_write_locks(batch, lock_version: attrs[:lock_version]) do |fresh|
+        require_editable!(fresh)
+        if attrs.key?(:target_agencies)
+          agencies = parse_target_agencies!(attrs[:target_agencies])
+          if agencies != fresh.target_agencies
+            fresh.target_agencies = agencies
+            clear_baseline_verification(fresh)
+          end
+        end
+        assign_editable_attributes!(fresh, attrs)
+        fresh.save!
+        audit!(fresh, "w2c_correction_batches#update", { changed: fresh.previous_changes.keys - %w[updated_at lock_version] })
+        fresh
+      end
+    end
+
+    def upsert_item!(batch:, attributes:)
+      attrs = attributes.to_h.symbolize_keys
+      employee_id = parse_positive_id!(attrs[:employee_id], "employee")
+      with_batch_write_locks(batch, lock_version: attrs[:lock_version]) do |fresh|
+        require_editable!(fresh)
+        employee = Employee.find_by(id: employee_id, company_id: fresh.company_id)
+        raise NotFound, "Employee not found" unless employee
+
+        item = fresh.items.find_or_initialize_by(employee_id: employee.id)
+        item.company_id = fresh.company_id
+        created = item.new_record?
+
+        baseline_agency = attrs[:use_cumulative_baseline].to_s.presence
+        if baseline_agency
+          apply_cumulative_baseline!(fresh, item, baseline_agency)
+        else
+          item.before_values = W2c::Fields.normalize(attrs[:before_values]) if attrs.key?(:before_values)
+          item.before_ssn = W2c::Ssn.normalize!(attrs[:before_ssn], label: "Previously Reported SSN") if attrs[:before_ssn].present?
+        end
+        item.after_values = W2c::Fields.normalize(attrs[:after_values]) if attrs.key?(:after_values)
+        if truthy?(attrs[:use_employee_ssn_for_after])
+          raise ValidationError, "#{employee.full_name} has no valid SSN on file" unless employee.valid_filing_ssn?
+
+          item.after_ssn = W2c::Ssn.normalize!(employee.ssn_encrypted)
+        elsif truthy?(attrs[:clear_after_ssn])
+          item.after_ssn = nil
+        elsif attrs[:after_ssn].present?
+          item.after_ssn = W2c::Ssn.normalize!(attrs[:after_ssn], label: "Correct SSN")
+        end
+        item.correction_reason = attrs[:correction_reason].to_s.strip.presence if attrs.key?(:correction_reason)
+        item.save!
+
+        clear_baseline_verification(fresh)
+        touch_batch!(fresh)
+        audit!(fresh, created ? "w2c_correction_batches#add_item" : "w2c_correction_batches#update_item", {
+          item_id: item.id,
+          employee_id: item.employee_id,
+          changed_fields: item.changed_fields,
+          ssn_changed: item.ssn_changed?
+        })
+        item
+      end
+    rescue W2c::Fields::InvalidValue, W2c::Ssn::InvalidSsn => e
+      raise ValidationError, e.message
+    end
+
+    def destroy_item!(batch:, item_id:, lock_version:)
+      id = parse_positive_id!(item_id, "correction item")
+      with_batch_write_locks(batch, lock_version: lock_version) do |fresh|
+        require_editable!(fresh)
+        item = fresh.items.find_by(id: id)
+        raise NotFound, "Correction item not found" unless item
+
+        item.destroy!
+        clear_baseline_verification(fresh)
+        touch_batch!(fresh)
+        audit!(fresh, "w2c_correction_batches#remove_item", { item_id: id, employee_id: item.employee_id })
+        fresh
+      end
+    end
+
+    def add_baseline_adjustment!(batch:, attributes:)
+      attrs = attributes.to_h.symbolize_keys
+      with_batch_write_locks(batch, lock_version: attrs[:lock_version]) do |fresh|
+        require_editable!(fresh)
+        agency = attrs[:agency].to_s
+        raise ValidationError, "Choose SSA or Guam DRT for the adjustment" unless fresh.targets?(agency)
+
+        employee_id = parse_positive_id!(attrs[:employee_id], "employee")
+        raise NotFound, "Employee not found" unless Employee.exists?(id: employee_id, company_id: fresh.company_id)
+
+        source = attrs[:source].to_s
+        raise ValidationError, "Choose agency examination or outside correction" unless source.in?(W2cCorrectionBatch::BASELINE_ADJUSTMENT_SOURCES)
+
+        values = W2c::Fields.stringify(attrs[:values])
+        raise ValidationError, "Enter at least one adjusted Previously Reported value" if values.empty?
+        unknown = values.keys - W2c::Fields::CANONICAL_FIELDS
+        raise ValidationError, "Unknown W-2c field: #{unknown.first}" if unknown.any?
+
+        partial = W2c::Fields.normalize(values).slice(*values.keys)
+        verified_on = parse_past_date!(attrs[:verified_on], "Verified date")
+        proof = attrs[:proof_reference].to_s.strip
+        raise ValidationError, "Describe the proof for this adjustment (agency letter, notice number, or retained file)" if proof.empty?
+        reason = attrs[:reason].to_s.strip
+        raise ValidationError, "Explain why the baseline is adjusted" if reason.empty?
+
+        fresh.baseline_adjustments = Array(fresh.baseline_adjustments) + [ {
+          "agency" => agency,
+          "employee_id" => employee_id,
+          "values" => partial,
+          "source" => source,
+          "reason" => reason.first(1000),
+          "proof_reference" => proof.first(255),
+          "verified_on" => verified_on.iso8601,
+          "verified_by_id" => @actor&.id,
+          "recorded_at" => Time.current.utc.iso8601(6)
+        } ]
+        clear_baseline_verification(fresh)
+        fresh.save!
+        audit!(fresh, "w2c_correction_batches#add_baseline_adjustment", { agency: agency, employee_id: employee_id, fields: partial.keys, source: source })
+        fresh
+      end
+    rescue W2c::Fields::InvalidValue => e
+      raise ValidationError, e.message
+    end
+
+    def verify_baseline!(batch:, lock_version:)
+      with_batch_write_locks(batch, lock_version: lock_version) do |fresh|
+        require_editable!(fresh)
+        items = fresh.items.to_a
+        raise ValidationError, "Add at least one employee correction before verifying Previously Reported values" if items.empty?
+
+        check_baselines!(fresh, items)
+        fresh.baseline_verified_at = Time.current
+        fresh.baseline_verified_by = @actor
+        fresh.save!
+        audit!(fresh, "w2c_correction_batches#verify_baseline", { item_count: items.size })
+        fresh
+      end
+    end
+
+    def review!(batch:, lock_version:)
+      with_batch_write_locks(batch, lock_version: lock_version) do |fresh|
+        raise ValidationError, "Only draft batches can be marked reviewed" unless fresh.status == "draft"
+
+        blockers = W2c::Readiness.review_blockers(fresh)
+        raise ValidationError, blockers.join(" ") if blockers.any?
+
+        check_baselines!(fresh, fresh.items.to_a)
+        fresh.status = "reviewed"
+        fresh.reviewed_by = @actor
+        fresh.reviewed_at = Time.current
+        fresh.save!
+        audit!(fresh, "w2c_correction_batches#review", { item_count: fresh.items.size })
+        fresh
+      end
+    end
+
+    def confirm_ssa_complete!(batch:, attributes:)
+      attrs = attributes.to_h.symbolize_keys
+      with_batch_write_locks(batch, lock_version: attrs[:lock_version]) do |fresh|
+        raise ValidationError, "SSA Complete can be confirmed on draft or reviewed batches only" unless fresh.status.in?(%w[draft reviewed])
+        raise ValidationError, "This batch does not target SSA" unless fresh.targets?("ssa")
+
+        original = fresh.ssa_original_filing_record
+        if original && original.status.in?(W2cCorrectionBatch::SSA_COMPLETE_BLOCKED_STATUSES)
+          raise ValidationError, "The in-app SSA original is #{original.status.humanize.downcase}. A rejected or still-submitted original cannot be confirmed SSA Complete."
+        end
+        unless original || fresh.ssa_external_original_reference.present?
+          raise ValidationError, "Link the SSA original before confirming SSA Complete"
+        end
+
+        verified_on = parse_past_date!(attrs[:verified_on], "SSA Complete verified date")
+        note = attrs[:reference_or_note].to_s.strip
+        raise ValidationError, "Enter the BSO status reference or a note describing how SSA Complete was verified" if note.empty?
+
+        fresh.ssa_original_complete_verified = true
+        fresh.ssa_original_complete_metadata = {
+          "verified_on" => verified_on.iso8601,
+          "reference_or_note" => note.first(500),
+          "verified_by_id" => @actor&.id,
+          "verified_at" => Time.current.utc.iso8601,
+          "original_source" => original ? "in_app" : "external",
+          "original_status" => original&.status
+        }.compact
+        fresh.save!
+        audit!(fresh, "w2c_correction_batches#confirm_ssa_complete", { verified_on: verified_on.iso8601, original_source: original ? "in_app" : "external" })
+        fresh
+      end
+    end
+
+    def mark_ready!(batch:, lock_version:)
+      with_batch_write_locks(batch, lock_version: lock_version) do |fresh|
+        raise ValidationError, "Only reviewed batches can be marked ready to file" unless fresh.status == "reviewed"
+
+        blockers = W2c::Readiness.ready_blockers(fresh)
+        raise ValidationError, blockers.join(" ") if blockers.any?
+
+        check_baselines!(fresh, fresh.items.to_a)
+        fresh.status = "ready_to_file"
+        fresh.inputs_fingerprint = fresh.compute_inputs_fingerprint
+        fresh.save!
+        audit!(fresh, "w2c_correction_batches#mark_ready", { inputs_fingerprint: fresh.inputs_fingerprint })
+        fresh
+      end
+    end
+
+    def void!(batch:, lock_version:, reason:)
+      with_batch_write_locks(batch, lock_version: lock_version) do |fresh|
+        raise ValidationError, "#{fresh.status.humanize} batches cannot be voided" unless fresh.voidable?
+
+        note = reason.to_s.strip
+        raise ValidationError, "Explain why this batch is voided" if note.empty?
+
+        previous = fresh.status
+        fresh.status = "voided"
+        fresh.save!
+        audit!(fresh, "w2c_correction_batches#void", { from_status: previous, reason: note.first(500) })
+        fresh
+      end
+    end
+
+    def update_furnishing!(batch:, item_id:, attributes:)
+      attrs = attributes.to_h.symbolize_keys
+      id = parse_positive_id!(item_id, "correction item")
+      method = attrs[:furnishing_method].to_s
+      raise ValidationError, "Choose how the W-2c copy was furnished" unless method.in?(W2cCorrectionItem::FURNISHING_METHODS)
+
+      with_batch_write_locks(batch) do |fresh|
+        raise ValidationError, "Voided batches cannot record furnishing" if fresh.status == "voided"
+
+        item = fresh.items.lock.find_by(id: id)
+        raise NotFound, "Correction item not found" unless item
+
+        previous = item.furnishing_method
+        if method == "pending"
+          item.assign_attributes(furnishing_method: "pending", furnished_at: nil, furnished_by: nil)
+        else
+          furnished_on = attrs[:furnished_on].present? ? parse_past_date!(attrs[:furnished_on], "Furnished date") : PayrollBusinessClock.today
+          item.assign_attributes(
+            furnishing_method: method,
+            furnished_at: ActiveSupport::TimeZone[PayrollBusinessClock::TIME_ZONE].local(furnished_on.year, furnished_on.month, furnished_on.day, 12),
+            furnished_by: @actor
+          )
+        end
+        item.save!
+        audit!(fresh, "w2c_correction_batches#update_furnishing", {
+          item_id: item.id, employee_id: item.employee_id, from: previous, to: item.furnishing_method
+        })
+        item
+      end
+    end
+
+    def update_drt_sibling_tracking!(batch:, attributes:)
+      attrs = attributes.to_h.symbolize_keys
+      with_batch_write_locks(batch, lock_version: attrs[:lock_version]) do |fresh|
+        raise ValidationError, "This batch does not target Guam DRT" unless fresh.targets?("drt")
+        raise ValidationError, "Voided batches cannot be updated" if fresh.status == "voided"
+
+        status = attrs[:status].to_s
+        raise ValidationError, "Choose a valid Guam DRT W-2cGU status" unless status.in?(W2cCorrectionBatch::DRT_SIBLING_STATUSES)
+        channel = attrs[:channel].to_s.presence
+        if channel && !channel.in?(W2cCorrectionBatch::DRT_SIBLING_CHANNELS)
+          raise ValidationError, "Choose GuamTax upload, paper, or in-person filing for the W-2cGU"
+        end
+        submitted_on = attrs[:submitted_on].present? ? parse_past_date!(attrs[:submitted_on], "W-2cGU submitted date") : nil
+        if status.in?(%w[submitted accepted rejected]) && submitted_on.nil?
+          raise ValidationError, "Enter the date the W-2cGU was submitted to Guam DRT"
+        end
+
+        fresh.drt_sibling_tracking = {
+          "channel" => channel,
+          "status" => status,
+          "reference" => attrs[:reference].to_s.strip.first(255).presence,
+          "submitted_on" => submitted_on&.iso8601,
+          "notes" => attrs[:notes].to_s.strip.first(1000).presence,
+          "updated_at" => Time.current.utc.iso8601,
+          "updated_by_id" => @actor&.id
+        }.compact
+        fresh.save!
+        audit!(fresh, "w2c_correction_batches#update_drt_sibling_tracking", { status: status, channel: channel })
+        fresh
+      end
+    end
+
+    # Uploads (or links an existing) client document as the agency's
+    # external original proof. Replacing proof keeps the previous document
+    # retained and records an immutable AuditLog replacement entry.
+    def upload_external_evidence!(batch:, agency:, file:, lock_version:, title: nil)
+      agency = parse_agency!(agency)
+      raise ValidationError, "Choose a file to upload" unless file.present?
+      unless file.respond_to?(:tempfile) && file.respond_to?(:original_filename) && file.respond_to?(:content_type)
+        raise ValidationError, "Please choose a file from your device and try again."
+      end
+      precheck_switch!(batch.company)
+
+      content_type = begin
+        ClientDocumentFileValidator.new(file).validate!
+      rescue ClientDocumentFileValidator::InvalidFile => e
+        raise ValidationError, "#{file.original_filename}: #{e.message}"
+      end
+
+      file_key = upload_file_key(batch.company_id, file.original_filename)
+      storage = R2StorageService.new
+      uploaded = false
+      committed = false
+      begin
+        storage.upload(file_key, file.tempfile || file, content_type: content_type)
+        uploaded = true
+        result = with_batch_write_locks(batch, lock_version: lock_version) do |fresh, locked_company|
+          require_external_original!(fresh, agency)
+          document = ClientDocument.create!(
+            company: locked_company,
+            uploaded_by: @actor,
+            title: title.to_s.strip.presence || "#{fresh.display_name} #{agency.upcase} original proof — #{file.original_filename}",
+            category: "filing_evidence",
+            file_name: file.original_filename,
+            file_key: file_key,
+            content_type: content_type,
+            file_size: file.size,
+            scan_status: ClientDocumentScanner.adapter.initial_status,
+            preview_status: ClientDocument.initial_preview_status_for(file),
+            visible_to_client: false,
+            shared_by_staff: true,
+            evidence_retained: true
+          )
+          link_locked_document!(fresh, agency, document, source: "upload")
+          [ fresh, document ]
+        end
+        committed = true
+        result
+      rescue StandardError
+        cleanup_upload!(storage, file_key) if uploaded && !committed
+        raise
+      end
+    end
+
+    def link_external_evidence!(batch:, agency:, client_document_id:, lock_version:)
+      agency = parse_agency!(agency)
+      document_id = parse_positive_id!(client_document_id, "document")
+      with_batch_write_locks(batch, lock_version: lock_version) do |fresh, locked_company|
+        require_external_original!(fresh, agency)
+        document = ClientDocument.find_by(id: document_id, company_id: locked_company.id)
+        raise NotFound, "Document not found" unless document
+
+        link_locked_document!(fresh, agency, document, source: "linked")
+        [ fresh, document ]
+      end
+    end
+
+    def self.evidence_document_ids(batch)
+      ids = [ batch.ssa_external_original_document_id, batch.drt_external_original_document_id ]
+      AuditLog.where(company_id: batch.company_id, record_type: "w2c_correction_batches", record_id: batch.id,
+        action: W2cCorrectionBatch::EVIDENCE_AUDIT_ACTION).find_each do |log|
+        ids << log.metadata["new_document_id"] << log.metadata["previous_document_id"]
+      end
+      ids.compact.map(&:to_i).uniq
+    end
+
+    private
+
+    def with_company_write_locks(company)
+      expected_org_id = @expected_organization_id || company.organization_id
+      ModuleSwitch.with_open_locks(company, [ W2cCorrectionBatch::SWITCH_KEY ], expected_organization_id: expected_org_id) do |locked|
+        locked_company = locked.fetch(:company)
+        raise PracticeCopyBlocked, PRACTICE_COPY_MESSAGE if locked_company.practice_copy?
+
+        @revalidate&.call(locked_company)
+        raise ModuleSwitch::Off, SWITCH_OFF_MESSAGE unless locked.fetch(:activations)[W2cCorrectionBatch::SWITCH_KEY]
+
+        yield locked_company
+      end
+    end
+
+    def with_batch_write_locks(batch, lock_version: :not_required)
+      with_company_write_locks(batch.company) do |locked_company|
+        fresh = W2cCorrectionBatch.lock.find_by(id: batch.id, company_id: locked_company.id)
+        raise NotFound, "W-2c batch not found" unless fresh
+
+        fresh.company = locked_company
+        unless lock_version == :not_required
+          expected = parse_lock_version!(lock_version)
+          raise ActiveRecord::StaleObjectError.new(fresh, "update") if fresh.lock_version != expected
+        end
+        yield fresh, locked_company
+      end
+    end
+
+    def precheck_switch!(company)
+      raise PracticeCopyBlocked, PRACTICE_COPY_MESSAGE if company.practice_copy?
+      raise ModuleSwitch::Off, SWITCH_OFF_MESSAGE unless ModuleSwitch.on?(company, W2cCorrectionBatch::SWITCH_KEY)
+    end
+
+    # Runs inside the batch lock: lock the document, recheck it is usable,
+    # stamp it retained, move the batch pointer, and audit the replacement.
+    def link_locked_document!(batch, agency, document, source:)
+      field = "#{agency}_external_original_document_id"
+      previous_id = batch.public_send(field)
+      document.with_lock do
+        raise ValidationError, "This file is archived. Choose an active file." if document.archived?
+
+        document.ensure_usable_for!(:download, staff_read: false)
+        raise Conflict, "This file is already the #{agency.upcase} original proof" if previous_id == document.id
+
+        document.retain_as_evidence!
+      end
+      batch.public_send("#{field}=", document.id)
+      batch.save!
+      audit!(batch, W2cCorrectionBatch::EVIDENCE_AUDIT_ACTION, {
+        field: field,
+        agency: agency,
+        previous_document_id: previous_id,
+        new_document_id: document.id,
+        file_name: document.file_name,
+        source: source
+      })
+    end
+
+    def require_editable!(batch)
+      return if batch.editable?
+
+      raise ValidationError, "#{batch.status.humanize} batches are read-only. Void it and start a new batch to change corrections."
+    end
+
+    def require_external_original!(batch, agency)
+      require_editable!(batch)
+      raise ValidationError, "This batch does not target #{W2cCorrectionBatch::AGENCY_LABELS.fetch(agency)}" unless batch.targets?(agency)
+      return unless batch.original_filing_record_for(agency)
+
+      raise ValidationError, "#{W2cCorrectionBatch::AGENCY_LABELS.fetch(agency)} uses the in-app original. Remove that link before adding external proof."
+    end
+
+    def assign_editable_attributes!(batch, attrs)
+      batch.reason_summary = attrs[:reason_summary].to_s.strip.presence if attrs.key?(:reason_summary)
+      W2cCorrectionBatch::AGENCIES.each do |agency|
+        record_key = :"#{agency}_original_filing_record_id"
+        if attrs.key?(record_key)
+          raw = attrs[record_key]
+          if raw.blank?
+            batch.public_send("#{record_key}=", nil)
+          else
+            record = PayrollFilingRecord.find_by(id: parse_positive_id!(raw, "original filing"), company_id: batch.company_id)
+            raise NotFound, "Original filing record not found" unless record
+
+            batch.public_send("#{record_key}=", record.id)
+          end
+          batch.ssa_original_complete_verified = false if agency == "ssa" && batch.will_save_change_to_ssa_original_filing_record_id?
+        end
+
+        reference_key = :"#{agency}_external_original_reference"
+        next unless attrs.key?(reference_key)
+
+        batch.public_send("#{reference_key}=", normalize_external_reference(attrs[reference_key], agency))
+        batch.ssa_original_complete_verified = false if agency == "ssa" && batch.will_save_change_to_ssa_external_original_reference?
+      end
+      batch.ssa_original_complete_metadata = {} unless batch.ssa_original_complete_verified?
+    end
+
+    def normalize_external_reference(raw, agency)
+      return nil if raw.blank?
+
+      hash = raw.respond_to?(:to_unsafe_h) ? raw.to_unsafe_h : raw
+      raise ValidationError, "External original reference must be an object" unless hash.is_a?(Hash)
+
+      hash = hash.transform_keys(&:to_s)
+      forbidden = hash.keys & PayrollFilingRecord::FORBIDDEN_EXTERNAL_ORIGINAL_REFERENCE_KEYS
+      raise ValidationError, "Upload or link the proof file instead of entering a document ID" if forbidden.any?
+
+      unknown = hash.keys - W2cCorrectionBatch::EXTERNAL_REFERENCE_KEYS
+      raise ValidationError, "Unknown external original field: #{unknown.first}" if unknown.any?
+
+      result = {
+        "provider_label" => hash["provider_label"].to_s.strip.first(120).presence,
+        "confirmation_number" => hash["confirmation_number"].to_s.strip.first(120).presence,
+        "original_filed_on" => hash["original_filed_on"].to_s.strip.presence,
+        "original_medium" => hash["original_medium"].to_s.strip.presence,
+        "notes" => hash["notes"].to_s.strip.first(1000).presence
+      }
+      efile_required = ActiveModel::Type::Boolean.new.cast(hash["efile_required_for_original"])
+      result["efile_required_for_original"] = efile_required if agency == "ssa" && !efile_required.nil?
+      result.compact
+    end
+
+    def apply_cumulative_baseline!(batch, item, agency)
+      raise ValidationError, "Choose SSA or Guam DRT history for Previously Reported" unless batch.targets?(agency)
+
+      result = W2c::CumulativeBaselineResolver.new(company_id: batch.company_id, tax_year: batch.tax_year, excluding_batch_id: batch.id)
+        .resolve(agency: agency, employee_id: item.employee_id)
+      raise ValidationError, "No accepted W-2c history exists for this employee and agency. Enter Previously Reported from the original filing." unless result
+
+      item.before_values = result.values
+      item.before_ssn = result.ssn_digits
+    end
+
+    # Recheck frozen Previously Reported against every target agency's
+    # verified cumulative baseline, and refuse combined batches whose SSA and
+    # Guam DRT shared baselines diverge.
+    def check_baselines!(batch, items)
+      resolver = W2c::CumulativeBaselineResolver.new(company_id: batch.company_id, tax_year: batch.tax_year, excluding_batch_id: batch.id)
+      if batch.combined?
+        divergent = items.filter_map do |item|
+          fields = resolver.divergent_shared_fields(item: item)
+          "#{item.employee.full_name} (#{fields.map { |f| W2c::Fields.label(f) }.join(', ')})" if fields.any?
+        end
+        if divergent.any?
+          raise ValidationError, "SSA and Guam DRT Previously Reported values differ outside Guam Boxes 1-2 for #{divergent.to_sentence}. " \
+            "Create separate SSA-only and Guam DRT-only batches instead of one combined batch."
+        end
+      end
+
+      stale = batch.target_agencies.flat_map do |agency|
+        items.filter_map do |item|
+          fields = resolver.mismatches(item: item, agency: agency)
+          "#{W2cCorrectionBatch::AGENCY_LABELS.fetch(agency)}: #{item.employee.full_name} (#{fields.map { |f| W2c::Fields.label(f) }.join(', ')})" if fields.any?
+        end
+      end
+      return if stale.empty?
+
+      raise Conflict, "Previously Reported no longer matches the verified cumulative baseline after a newer accepted correction. " \
+        "Update Previously Reported for #{stale.to_sentence}, then verify again."
+    end
+
+    def clear_baseline_verification(batch)
+      batch.baseline_verified_at = nil
+      batch.baseline_verified_by = nil
+    end
+
+    def touch_batch!(batch)
+      batch.changed? ? batch.save! : batch.touch
+    end
+
+    def parse_tax_year!(raw)
+      year = raw.to_s
+      raise ValidationError, "Choose a valid tax year" unless year.match?(/\A\d{4}\z/)
+
+      year = year.to_i
+      raise ValidationError, "Choose a valid tax year" unless year.between?(2000, PayrollBusinessClock.today.year)
+
+      year
+    end
+
+    def parse_target_agencies!(raw)
+      list = Array(raw).map(&:to_s).reject(&:empty?)
+      ordered = W2cCorrectionBatch::AGENCIES.select { |agency| list.include?(agency) }
+      unless list.uniq.size == list.size && ordered.size == list.size && W2cCorrectionBatch::TARGET_AGENCY_SETS.include?(ordered)
+        raise ValidationError, "Choose SSA and Guam DRT, SSA only, or Guam DRT only"
+      end
+
+      ordered
+    end
+
+    def parse_agency!(raw)
+      agency = raw.to_s
+      raise ValidationError, "Choose SSA or Guam DRT" unless agency.in?(W2cCorrectionBatch::AGENCIES)
+
+      agency
+    end
+
+    def parse_positive_id!(raw, label)
+      text = raw.to_s
+      raise ValidationError, "Choose a valid #{label}" unless text.match?(/\A[1-9]\d{0,18}\z/)
+
+      text.to_i
+    end
+
+    def parse_lock_version!(raw)
+      text = raw.to_s
+      raise ValidationError, "lock_version is required to change a W-2c batch" if raw.nil? || text.empty?
+      raise ValidationError, "lock_version must be a non-negative integer" unless text.match?(/\A(?:0|[1-9]\d*)\z/)
+
+      text.to_i
+    end
+
+    def parse_past_date!(raw, label)
+      date = Date.iso8601(raw.to_s)
+      raise ValidationError, "#{label} cannot be in the future" if date > PayrollBusinessClock.today
+
+      date
+    rescue Date::Error
+      raise ValidationError, "#{label} must be a valid date"
+    end
+
+    def truthy?(value)
+      ActiveModel::Type::Boolean.new.cast(value) == true
+    end
+
+    def upload_file_key(company_id, original_filename)
+      sanitized = File.basename(original_filename.to_s).gsub(/[^A-Za-z0-9.\-_]/, "_")
+      StagingStoragePolicy.new_key("client_documents/company_#{company_id}/#{Time.current.strftime('%Y/%m')}/#{SecureRandom.uuid}_#{sanitized}")
+    end
+
+    def cleanup_upload!(storage, file_key)
+      return if ClientDocument.where(file_key: file_key).exists?
+
+      storage.delete(file_key)
+    rescue StandardError => e
+      Rails.logger.error("Unable to clean failed W-2c proof upload: #{e.class}")
+    end
+
+    def audit!(batch, action, metadata)
+      AuditLog.record!(
+        user: @actor,
+        company_id: batch.company_id,
+        organization_id: batch.company.organization_id,
+        action: action,
+        record_type: "w2c_correction_batches",
+        record_id: batch.id,
+        subject_name: batch.display_name,
+        metadata: metadata,
+        ip_address: @ip_address,
+        user_agent: @user_agent,
+        event_category: "activity"
+      )
+    end
+  end
+end

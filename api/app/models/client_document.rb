@@ -48,6 +48,8 @@ class ClientDocument < ApplicationRecord
   has_many :external_original_filing_records, class_name: "PayrollFilingRecord", foreign_key: :external_original_document_id, dependent: :restrict_with_error
   has_many :agency_notice_documents, dependent: :restrict_with_error
   has_many :agency_notice_events, dependent: :restrict_with_error
+  has_many :w2c_ssa_external_original_batches, class_name: "W2cCorrectionBatch", foreign_key: :ssa_external_original_document_id, dependent: :restrict_with_error
+  has_many :w2c_drt_external_original_batches, class_name: "W2cCorrectionBatch", foreign_key: :drt_external_original_document_id, dependent: :restrict_with_error
   has_many :payroll_submission_documents, dependent: :restrict_with_error
   has_many :employee_credentials, dependent: :restrict_with_error
 
@@ -99,7 +101,9 @@ class ClientDocument < ApplicationRecord
       PayrollFilingEvent.where(company_id: company_id, evidence_document_id: id).exists? ||
       PayrollFilingRecord.where(company_id: company_id, external_original_document_id: id).exists? ||
       AgencyNoticeDocument.where(company_id: company_id, client_document_id: id).exists? ||
-      AgencyNoticeEvent.where(company_id: company_id, client_document_id: id).exists?
+      AgencyNoticeEvent.where(company_id: company_id, client_document_id: id).exists? ||
+      W2cCorrectionBatch.where(company_id: company_id)
+        .where("ssa_external_original_document_id = :id OR drt_external_original_document_id = :id", id: id).exists?
   end
 
   def retained_evidence?

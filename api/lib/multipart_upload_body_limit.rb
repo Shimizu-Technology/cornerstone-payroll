@@ -30,6 +30,7 @@ class MultipartUploadBodyLimit
     %r{\A/admin/quickbooks_stub_upload/(?:preview|view_page|confirm)\z} => -> { EmployeeDocuments::QuickbooksStubPdf::MAX_BYTES },
     %r{\A/admin/payroll_filing_records/events\z} => -> { ClientDocument::MAX_FILE_SIZE },
     %r{\A/admin/agency_notices/[^/]+/documents\z} => -> { ClientDocument::MAX_FILE_SIZE },
+    %r{\A/admin/w2c_correction_batches(?:/[^/]+)?/external_original_evidence\z} => -> { ClientDocument::MAX_FILE_SIZE },
     %r{\A/admin/invoice_billing_profiles/[^/]+/(?:logo|sample_pdf)\z} => -> { InvoiceLogoStorageService::MAX_BYTES },
     %r{\A/admin/invoices/import\z} => -> { InvoiceArtifactStorageService::MAX_FILE_SIZE },
     %r{\A/admin/expenses/[^/]+/upload_artifact\z} => -> { ExpenseArtifactStorageService::MAX_FILE_SIZE },

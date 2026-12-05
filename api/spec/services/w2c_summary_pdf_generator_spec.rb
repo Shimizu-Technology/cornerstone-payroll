@@ -1,0 +1,62 @@
+# frozen_string_literal: true
+
+require "rails_helper"
+require "pdf/reader"
+
+RSpec.describe W2cSummaryPdfGenerator do
+  include ActiveSupport::Testing::TimeHelpers
+  include PdfBoxText
+
+  let(:company) { create(:company, name: "Harbor Supply Co", ein: "66-1234567") }
+  let(:admin) { create(:user, role: :org_admin, organization: company.organization, company: company) }
+
+  around { |example| travel_to(Time.utc(2026, 12, 10, 2, 0, 0)) { example.run } }
+
+  def batch_with_items(status: "draft", target_company: company)
+    employee = create(:employee, company: target_company, first_name: "Ana", last_name: "Reyes")
+    other_employee = create(:employee, company: target_company, first_name: "Ben", last_name: "Cruz")
+    batch = W2cCorrectionBatch.create!(company: target_company, tax_year: 2025, sequence_number: 1, target_agencies: %w[ssa drt],
+      reason_summary: "Box 3 understated", ssa_external_original_reference: w2c_external_reference)
+    W2cCorrectionItem.create!(company: target_company, w2c_correction_batch: batch, employee: employee, before_ssn: "123456789", after_ssn: "987654321",
+      before_values: w2c_values, after_values: w2c_values("social_security_wages" => "51250.50", "box12" => { "D" => "1000.00", "W" => "300.00" }))
+    W2cCorrectionItem.create!(company: target_company, w2c_correction_batch: batch, employee: other_employee, before_ssn: "111223333",
+      before_values: w2c_values("first_name" => "Ben", "last_name" => "Cruz"),
+      after_values: w2c_values("first_name" => "Ben", "last_name" => "Cruz", "guam_income_tax_withheld" => "3900.00"))
+    unless status == "draft"
+      batch.update_columns(status: status, baseline_verified_at: Time.current, baseline_verified_by_id: admin.id, reviewed_at: Time.current,
+        reviewed_by_id: admin.id, ssa_original_complete_verified: true, inputs_fingerprint: "c" * 64)
+    end
+    batch.reload
+  end
+
+  def pdf_text(bytes)
+    PDF::Reader.new(StringIO.new(bytes)).pages.flat_map { |page| pdf_rows(page) }.join("\n")
+  end
+
+  it "prints masked SSNs only, Before / Correct / Difference rows, and company W-3c totals with a DRAFT mark" do
+    generator = described_class.new(batch: batch_with_items)
+    text = pdf_text(generator.generate)
+
+    expect(text).to include("Form W-2c / W-3c Correction Summary", "Harbor Supply Co", "XXX-XX-6789", "XXX-XX-4321", "XXX-XX-3333")
+    expect(text).not_to include("123456789", "123-45-6789", "987654321", "111223333")
+    expect(text).to include("Company W-3c totals", "Employees corrected: 2")
+    expect(text).to include("$50,000.00", "$51,250.50", "+$1,250.50")
+    expect(text).to include("Box 12 code D", "-$500.00", "Box 12 code W", "+$300.00")
+    expect(text).to include("Box 2 Guam income tax withheld", "-$100.00")
+    expect(text).to include("DRAFT")
+    expect(text).not_to include(DemoPdfFooter::TEXT)
+    expect(generator).to be_draft
+    expect(generator.filename).to eq("w2c_summary_Harbor_Supply_Co_2025_1.pdf")
+  end
+
+  it "drops the DRAFT mark once ready to file and marks demo companies DEMO with the demo footer" do
+    ready_text = pdf_text(described_class.new(batch: batch_with_items(status: "ready_to_file")).generate)
+    expect(ready_text).not_to include("DRAFT")
+
+    demo = create(:company, organization: company.organization, name: "Demo Harbor", payroll_environment: "live", demo: true,
+      test_workspace_manifest: { "version" => 1, "purpose" => "demo", "demo_fixture_key" => "w2c-pdf-demo" })
+    demo_text = pdf_text(described_class.new(batch: batch_with_items(status: "filed", target_company: demo)).generate)
+    expect(demo_text).to include("DEMO", DemoPdfFooter::TEXT, "[DEMO]")
+    expect(demo_text).not_to include("DRAFT")
+  end
+end

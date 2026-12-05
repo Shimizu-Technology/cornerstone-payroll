@@ -52,6 +52,7 @@ module Parity
       "app/services/payroll_run_receipts/pdf_generator.rb" => "Immutable run-level commit & approval receipt PDF (reconciled run totals verified against PayrollFinalRecordService in spec/services/payroll_run_receipts/generator_spec.rb; no per-employee paycheck figures)",
       "app/services/transmittal_log_pdf_generator.rb" => "Operational check transmittal cover sheet (print/handover log)",
       "app/services/w2_gu_pdf_generator.rb" => "Internal W-2GU summary worksheet PDF (official Copy B/C W-2GU PDF is covered via W2GuPdfExtractor)",
+      "app/services/w2c_summary_pdf_generator.rb" => "Staff W-2c / W-3c correction summary PDF (staff-entered Previously Reported vs Correct Information deltas with masked SSNs; no calculated paycheck figures)",
       "app/services/w4_official_pdf.rb" => "Form W-4 election input PDF (additional_withholding is a W-4 election input, not a calculated paycheck result)"
     }.freeze
 
@@ -69,7 +70,8 @@ module Parity
       "app/controllers/api/v1/admin/payroll_intake_imports_controller.rb" => "Universal payroll intake import",
       "app/controllers/api/v1/admin/payroll_items_controller.rb" => "Draft/edit payroll item mutations (committed view covered via PayPeriodsController#show)",
       "app/controllers/api/v1/admin/prior_provider_histories_controller.rb" => "Prior-provider onboarding wizard",
-      "app/controllers/api/v1/admin/timecards_controller.rb" => "Timecard OCR import preview"
+      "app/controllers/api/v1/admin/timecards_controller.rb" => "Timecard OCR import preview",
+      "app/controllers/api/v1/admin/w2c_correction_batches_controller.rb" => "Staff W-2c / W-3c correction intake, furnishing tracker, and summary PDF (staff-entered correction values; suggestions delegate to W2GuAggregator, covered via StaffApiExtractor on reports#w2_gu)"
     }.freeze
 
     # Per-action parity extractor mapping for every covered API v1 controller.

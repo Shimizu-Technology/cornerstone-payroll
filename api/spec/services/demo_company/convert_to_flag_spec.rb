@@ -107,6 +107,7 @@ RSpec.describe DemoCompany::ConvertToFlag do
       if company_ids.any?
         c_list = company_ids.join(",")
         %w[
+          w2c_correction_items w2c_correction_batches
           agency_notice_documents agency_notice_events agency_notices company_module_switches
           employee_documents payroll_item_earnings payroll_item_deductions payroll_item_field_entries
           payroll_items pay_periods payroll_filing_events payroll_filing_records payroll_filing_responsibilities
@@ -485,6 +486,34 @@ RSpec.describe DemoCompany::ConvertToFlag do
           )
         end
       }.to raise_error(ActiveRecord::StatementInvalid, /agency notice/)
+    end
+
+    it "blocks demo legacy revert in both the service and SQL function when W-2c correction batches exist" do
+      result = described_class.new(organization: organization, actor: admin, company_ids: [ old_demo.id ], dry_run: false).call
+      conversion_id = result.conversion_ids.fetch(old_demo.id)
+      old_demo.reload
+
+      ModuleSwitch.turn_on_for_demo!(old_demo, W2cCorrectionBatch::SWITCH_KEY, actor: admin, expected_id: nil)
+      W2c::BatchService.new(actor: admin).create!(
+        company: old_demo,
+        attributes: { tax_year: 2025, target_agencies: %w[ssa drt], reason_summary: "Demo Box 3 correction" }
+      )
+
+      with_write_maintenance(true) do
+        expect {
+          DemoCompany::RevertToLegacyShape.new(
+            organization: organization, actor: admin, conversion_id: conversion_id, dry_run: false
+          ).call
+        }.to raise_error(DemoCompany::RevertToLegacyShape::Refused, /W-2c correction/)
+      end
+
+      expect {
+        ApplicationRecord.transaction do
+          ApplicationRecord.connection.select_value(
+            "SELECT revert_demo_company_to_legacy_shape(#{conversion_id}, #{admin.id}, true, NOW())"
+          )
+        end
+      }.to raise_error(ActiveRecord::StatementInvalid, /W-2c correction/)
     end
   end
 

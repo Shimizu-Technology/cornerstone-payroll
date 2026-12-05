@@ -1,0 +1,261 @@
+# frozen_string_literal: true
+
+require "rails_helper"
+
+RSpec.describe "Api::V1::Admin::W2cCorrectionBatches", type: :request do
+  include ActiveSupport::Testing::TimeHelpers
+  include LogCapture
+
+  let!(:organization) { create(:organization, status: "active") }
+  let!(:company) { create(:company, organization: organization, name: "Harbor Supply Co") }
+  let!(:org_admin) { create(:user, role: :org_admin, organization: organization, company: company, name: "Admin Operator") }
+  let!(:client_user) { create(:user, :with_client_assignment, role: :client, organization: organization, company: company) }
+  let!(:employee) { create(:employee, company: company, first_name: "Ana", last_name: "Reyes", ssn_encrypted: "555-12-3456") }
+  let(:base) { "/api/v1/admin/w2c_correction_batches" }
+  let(:upload) { Rack::Test::UploadedFile.new(Rails.root.join("spec/fixtures/files/client_portal_upload.txt"), "text/plain") }
+
+  around { |example| travel_to(Time.utc(2026, 12, 10, 2, 0, 0)) { example.run } }
+
+  before do
+    FileUtils.rm_rf(R2StorageService::LOCAL_STORAGE_ROOT)
+    ModuleSwitch.turn_on!(company, W2cCorrectionBatch::SWITCH_KEY, actor: org_admin, expected_id: nil)
+    act_as(org_admin, company)
+  end
+
+  def act_as(user, acting_company)
+    @acting_user = user
+    @acting_company = acting_company
+    [ Api::V1::Admin::W2cCorrectionBatchesController, Api::V1::Admin::ClientDocumentsController ].each do |controller|
+      allow_any_instance_of(controller).to receive(:current_user) { User.find(@acting_user.id) }
+      allow_any_instance_of(controller).to receive(:current_company_id) { @acting_company.id }
+      allow_any_instance_of(controller).to receive(:current_company) { Company.find(@acting_company.id) }
+    end
+  end
+
+  def create_batch(agencies: %w[ssa drt])
+    post base, params: {
+      tax_year: 2025, target_agencies: agencies, reason_summary: "Box 3 understated after a missed bonus",
+      ssa_external_original_reference: (w2c_external_reference if agencies.include?("ssa")),
+      drt_external_original_reference: (w2c_external_reference.except("efile_required_for_original") if agencies.include?("drt"))
+    }.compact, as: :json
+    expect(response).to have_http_status(:created), response.body
+    response.parsed_body.fetch("data")
+  end
+
+  def add_item(batch)
+    post "#{base}/#{batch['id']}/items", params: {
+      employee_id: employee.id, before_ssn: "123-45-6789", after_ssn: "123-45-6780",
+      before_values: w2c_values, after_values: w2c_values("social_security_wages" => "51000.00"),
+      correction_reason: "Missed bonus", lock_version: batch["lock_version"]
+    }, as: :json
+    expect(response).to have_http_status(:ok), response.body
+    response.parsed_body.fetch("data")
+  end
+
+  def post_step(batch, path, extra = {})
+    post "#{base}/#{batch['id']}/#{path}", params: { lock_version: batch["lock_version"] }.merge(extra), as: :json
+    response.parsed_body["data"] || batch
+  end
+
+  it "runs the lifecycle with masked SSNs only in responses, logs, and audit metadata" do
+    log = capture_rails_log do
+      batch = create_batch
+      batch = add_item(batch)
+      item = batch["items"].first
+      expect(item).to include("before_ssn_masked" => "XXX-XX-6789", "after_ssn_masked" => "XXX-XX-6780", "ssn_changed" => true,
+        "touches_federal_fica" => true, "touches_guam_withholding" => false)
+      expect(item["delta_values"]).to include("social_security_wages" => "1000.00")
+      expect(batch["w3c_totals"]["boxes"]["social_security_wages"]).to eq("before" => "50000.00", "after" => "51000.00", "difference" => "1000.00")
+      expect(batch["readiness"]["review_blockers"]).to eq([ "Verify the Previously Reported values." ])
+
+      batch = post_step(batch, "verify_baseline")
+      expect(response).to have_http_status(:ok), response.body
+      batch = post_step(batch, "review")
+      expect(response).to have_http_status(:ok), response.body
+      expect(batch["status"]).to eq("reviewed")
+      post_step(batch, "ready")
+      expect(response).to have_http_status(:unprocessable_entity)
+      expect(response.parsed_body["error"]).to include("SSA Complete")
+      batch = post_step(batch, "ssa_complete", verified_on: "2026-12-09", reference_or_note: "BSO shows SSA Complete")
+      expect(response).to have_http_status(:ok), response.body
+      batch = post_step(batch, "ready")
+      expect(response).to have_http_status(:ok), response.body
+      expect(batch).to include("status" => "ready_to_file")
+      expect(batch["inputs_fingerprint"]).to match(/\A[0-9a-f]{64}\z/)
+
+      get "#{base}/#{batch['id']}"
+      expect(response.headers["Cache-Control"]).to include("no-store")
+      get base
+      expect(response.parsed_body["data"].first).to include("status" => "ready_to_file", "item_count" => 1)
+      expect(response.parsed_body["meta"]).to include("switch_on" => true, "writable" => true)
+    end
+
+    expect(log).not_to include("123-45-6789", "123456789", "123-45-6780", "123456780")
+    expect(response.body).not_to include("123456789", "123456780")
+    metadata = AuditLog.where(company_id: company.id).map { |entry| entry.metadata.to_json }.join
+    expect(metadata).not_to include("123456789", "123-45-6789", "123456780")
+  end
+
+  it "returns 409 on a stale lock_version and keeps the batch unchanged" do
+    batch = create_batch
+    patch "#{base}/#{batch['id']}", params: { reason_summary: "Changed", lock_version: batch["lock_version"] + 5 }, as: :json
+    expect(response).to have_http_status(:conflict)
+    expect(response.parsed_body["code"]).to eq("stale_object")
+    expect(W2cCorrectionBatch.find(batch["id"]).reason_summary).to eq("Box 3 understated after a missed bonus")
+
+    post "#{base}/#{batch['id']}/items", params: { employee_id: 999_999_999, before_ssn: "123456789", lock_version: batch["lock_version"] }, as: :json
+    expect(response).to have_http_status(:not_found)
+  end
+
+  it "suggests Correct Information without changing Previously Reported" do
+    batch = add_item(create_batch)
+    allow_any_instance_of(W2GuAggregator).to receive(:generate).and_return(employees: [ {
+      employee_id: employee.id, box1_wages_tips_other_comp: 52_000.0, box2_federal_income_tax_withheld: 4100.0,
+      box3_social_security_wages: 52_000.0, box4_social_security_tax_withheld: 3224.0, box5_medicare_wages_tips: 52_000.0,
+      box6_medicare_tax_withheld: 754.0, box7_social_security_tips: 0.0, box12: [], box13_retirement_plan: false
+    } ])
+    get "#{base}/#{batch['id']}/suggestions", params: { employee_id: employee.id }
+    expect(response).to have_http_status(:ok), response.body
+    expect(response.parsed_body.dig("data", "after_values", "social_security_wages")).to eq("52000.00")
+    expect(response.parsed_body.dig("data", "employee_ssn_masked")).to eq("XXX-XX-3456")
+    expect(response.body).not_to include("555123456", "555-12-3456")
+    expect(W2cCorrectionItem.find(batch["items"].first["id"]).canonical_before["social_security_wages"]).to eq("50000.00")
+
+    post "#{base}/#{batch['id']}/items", params: { employee_id: employee.id, use_employee_ssn_for_after: true, lock_version: batch["lock_version"] }, as: :json
+    expect(response).to have_http_status(:ok), response.body
+    expect(response.parsed_body.dig("data", "items", 0, "after_ssn_masked")).to eq("XXX-XX-3456")
+  end
+
+  it "prints the summary PDF with no-store headers and a document_access audit entry" do
+    batch = add_item(create_batch)
+    get "#{base}/#{batch['id']}/summary_pdf"
+    expect(response).to have_http_status(:ok)
+    expect(response.media_type).to eq("application/pdf")
+    expect(response.headers["Cache-Control"]).to include("private", "no-store")
+    expect(response.body).not_to include("123456789")
+    audit = AuditLog.find_by!(action: "w2c_correction_batches#summary_pdf", record_id: batch["id"])
+    expect(audit).to have_attributes(event_category: "document_access", record_type: "w2c_correction_batches")
+    expect(audit.metadata).to include("draft" => true)
+  end
+
+  it "uploads, replaces, and keeps every external original proof retained and downloadable, including after switch-off" do
+    batch = create_batch
+    post "#{base}/#{batch['id']}/external_original_evidence", params: { agency: "ssa", file: upload, lock_version: batch["lock_version"] }
+    expect(response).to have_http_status(:created), response.body
+    batch = response.parsed_body["data"]
+    first_id = batch.dig("originals", "ssa", "external_document", "id")
+    first = ClientDocument.find(first_id)
+    expect(first).to have_attributes(category: "filing_evidence", visible_to_client: false, evidence_retained: true)
+
+    replacement = create(:client_document, company: company, uploaded_by: org_admin, scan_status: "clean", visible_to_client: false)
+    post "#{base}/#{batch['id']}/external_original_evidence", params: { agency: "ssa", client_document_id: replacement.id, lock_version: batch["lock_version"] }
+    expect(response).to have_http_status(:created), response.body
+    batch = response.parsed_body["data"]
+    expect(batch.dig("originals", "ssa", "external_document", "id")).to eq(replacement.id)
+    history = batch["evidence_history"]
+    expect(history.map { |entry| [ entry["document_id"], entry["active"] ] }).to eq([ [ first_id, false ], [ replacement.id, true ] ])
+    expect(history.last["previous_document_id"]).to eq(first_id)
+    expect(AuditLog.where(action: W2cCorrectionBatch::EVIDENCE_AUDIT_ACTION, record_id: batch["id"]).count).to eq(2)
+    expect(replacement.reload.evidence_retained).to be(true)
+
+    [ first, replacement ].each do |document|
+      expect(document.reload.hard_retained_evidence?).to be(true)
+      expect { document.archive_or_destroy!(actor: org_admin) }.to raise_error(ClientDocument::RetainedEvidenceError)
+      expect do
+        ClientDocument.transaction(requires_new: true) { ClientDocument.where(id: document.id).delete_all }
+      end.to raise_error(ActiveRecord::StatementInvalid, /Retained compliance evidence cannot be deleted/)
+    end
+
+    latest = CompanyModuleSwitch.where(company: company, key: W2cCorrectionBatch::SWITCH_KEY).order(:id).last
+    ModuleSwitch.turn_off!(company, W2cCorrectionBatch::SWITCH_KEY, actor: org_admin, expected_id: latest.id, reason: "Pause module")
+
+    get "#{base}/#{batch['id']}/evidence/#{first_id}/download"
+    expect(response).to have_http_status(:ok), response.body
+    expect(response.headers["Cache-Control"]).to include("no-store")
+    expect(AuditLog.where(action: "w2c_correction_batches#download_evidence", record_id: first_id, event_category: "document_access")).to exist
+
+    get "/api/v1/admin/client_documents/#{first_id}/download"
+    expect(response).to have_http_status(:ok), response.body
+
+    unrelated = create(:client_document, company: company, uploaded_by: org_admin, scan_status: "clean")
+    get "#{base}/#{batch['id']}/evidence/#{unrelated.id}/download"
+    expect(response).to have_http_status(:not_found)
+  end
+
+  it "keeps recorded batches, items, proof history, and the PDF readable after switch-off while refusing writes" do
+    batch = add_item(create_batch)
+    item_id = batch["items"].first["id"]
+    latest = CompanyModuleSwitch.where(company: company, key: W2cCorrectionBatch::SWITCH_KEY).order(:id).last
+    ModuleSwitch.turn_off!(company, W2cCorrectionBatch::SWITCH_KEY, actor: org_admin, expected_id: latest.id, reason: "Pause module")
+
+    get base
+    expect(response).to have_http_status(:ok)
+    expect(response.parsed_body["meta"]).to include("switch_on" => false, "writable" => false, "batch_count" => 1)
+    get "#{base}/#{batch['id']}"
+    expect(response).to have_http_status(:ok)
+    expect(response.parsed_body.dig("data", "permissions")).to include("writable" => false, "editable" => false)
+    expect(response.parsed_body.dig("data", "items", 0, "before_ssn_masked")).to eq("XXX-XX-6789")
+    get "#{base}/#{batch['id']}/summary_pdf"
+    expect(response).to have_http_status(:ok)
+
+    post base, params: { tax_year: 2025 }, as: :json
+    expect(response).to have_http_status(:forbidden)
+    expect(response.parsed_body["code"]).to eq("module_switch_off")
+    patch "#{base}/#{batch['id']}/items/#{item_id}/furnishing", params: { furnishing_method: "portal" }, as: :json
+    expect(response).to have_http_status(:forbidden)
+    post "#{base}/#{batch['id']}/void", params: { reason: "x", lock_version: batch["lock_version"] }, as: :json
+    expect(response).to have_http_status(:forbidden)
+    expect(W2cCorrectionItem.find(item_id).furnishing_method).to eq("pending")
+  end
+
+  it "records per-employee furnishing and the Guam DRT W-2cGU sibling status" do
+    batch = add_item(create_batch)
+    item_id = batch["items"].first["id"]
+    patch "#{base}/#{batch['id']}/items/#{item_id}/furnishing", params: { furnishing_method: "paper_handed", furnished_on: "2026-12-09" }, as: :json
+    expect(response).to have_http_status(:ok), response.body
+    expect(response.parsed_body.dig("data", "items", 0)).to include("furnishing_method" => "paper_handed", "furnished_by_name" => "Admin Operator")
+    expect(response.parsed_body.dig("data", "furnished_count")).to eq(1)
+
+    batch = response.parsed_body["data"]
+    patch "#{base}/#{batch['id']}/drt_sibling_tracking", params: { status: "prepared", channel: "guamtax_upload", lock_version: batch["lock_version"] }, as: :json
+    expect(response).to have_http_status(:ok), response.body
+    expect(response.parsed_body.dig("data", "drt_sibling_tracking")).to include("status" => "prepared", "channel" => "guamtax_upload")
+  end
+
+  it "forbids client users on every endpoint" do
+    batch = add_item(create_batch)
+    act_as(client_user, company)
+    item_id = batch["items"].first["id"]
+    [
+      [ :get, base ], [ :get, "#{base}/#{batch['id']}" ], [ :post, base ], [ :patch, "#{base}/#{batch['id']}" ],
+      [ :post, "#{base}/#{batch['id']}/items" ], [ :delete, "#{base}/#{batch['id']}/items/#{item_id}" ],
+      [ :patch, "#{base}/#{batch['id']}/items/#{item_id}/furnishing" ], [ :post, "#{base}/#{batch['id']}/review" ],
+      [ :post, "#{base}/#{batch['id']}/ready" ], [ :post, "#{base}/#{batch['id']}/void" ],
+      [ :post, "#{base}/#{batch['id']}/external_original_evidence" ], [ :get, "#{base}/#{batch['id']}/summary_pdf" ],
+      [ :get, "#{base}/#{batch['id']}/suggestions" ], [ :get, "#{base}/employee_options" ]
+    ].each do |verb, path|
+      public_send(verb, path)
+      expect(response).to have_http_status(:forbidden), "#{verb} #{path} -> #{response.status}"
+    end
+  end
+
+  it "refuses writes in a practice copy even for an organization admin" do
+    sandbox = create(:company, organization: organization, name: "Harbor Practice", payroll_environment: "migration_rehearsal",
+      migration_source_company: company, migration_rehearsal_status: "ready", test_workspace_purpose: "sandbox",
+      test_workspace_expires_at: 7.days.from_now)
+    act_as(org_admin, sandbox)
+    post base, params: { tax_year: 2025 }, as: :json
+    expect(response).to have_http_status(:forbidden), response.body
+    expect(W2cCorrectionBatch.where(company_id: sandbox.id)).to be_empty
+    get base
+    expect(response.parsed_body.dig("meta", "writable")).to be(false) if response.successful?
+  end
+
+  it "isolates batches to the selected company" do
+    batch = create_batch
+    other = create(:company, organization: organization, name: "Other Client")
+    act_as(org_admin, other)
+    get "#{base}/#{batch['id']}"
+    expect(response).to have_http_status(:not_found)
+  end
+end

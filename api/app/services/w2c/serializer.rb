@@ -1,0 +1,188 @@
+# frozen_string_literal: true
+
+module W2c
+  # JSON shapes for the staff W-2c workspace. SSNs are always masked.
+  module Serializer
+    module_function
+
+    def summary(batch)
+      items = batch.items.to_a
+      {
+        id: batch.id,
+        tax_year: batch.tax_year,
+        sequence_number: batch.sequence_number,
+        display_name: batch.display_name,
+        status: batch.status,
+        target_agencies: batch.target_agencies,
+        reason_summary: batch.reason_summary,
+        item_count: items.size,
+        furnished_count: items.count(&:furnished?),
+        ssa_original_complete_verified: batch.ssa_original_complete_verified,
+        baseline_verified: batch.baseline_verified_at.present?,
+        prepared_by_name: batch.prepared_by&.name,
+        lock_version: batch.lock_version,
+        created_at: batch.created_at.iso8601,
+        updated_at: batch.updated_at.iso8601
+      }
+    end
+
+    def detail(batch, writable:, switch_on:)
+      items = batch.items.includes(:employee, :furnished_by).to_a
+      resolver = W2c::CumulativeBaselineResolver.new(company_id: batch.company_id, tax_year: batch.tax_year, excluding_batch_id: batch.id)
+      users = users_by_id(batch)
+      evidence = evidence_history(batch, users)
+
+      summary(batch).merge(
+        company_id: batch.company_id,
+        company_name: batch.company.name,
+        demo: batch.company.demo?,
+        originals: batch.target_agencies.index_with { |agency| original(batch, agency, evidence) },
+        ssa_complete: {
+          verified: batch.ssa_original_complete_verified,
+          verified_on: batch.ssa_original_complete_metadata["verified_on"],
+          reference_or_note: batch.ssa_original_complete_metadata["reference_or_note"],
+          verified_by_name: users[batch.ssa_original_complete_metadata["verified_by_id"].to_i]&.name,
+          original_source: batch.ssa_original_complete_metadata["original_source"]
+        },
+        ssa_submission_channel: batch.ssa_submission_channel,
+        manual_ssa_review_required: batch.manual_ssa_review_required,
+        drt_sibling_tracking: drt_sibling(batch, users),
+        baseline: {
+          verified_at: batch.baseline_verified_at&.iso8601,
+          verified_by_name: batch.baseline_verified_by&.name,
+          adjustments: Array(batch.baseline_adjustments).map do |entry|
+            entry.slice("agency", "employee_id", "values", "source", "reason", "proof_reference", "verified_on", "recorded_at")
+              .merge("verified_by_name" => users[entry["verified_by_id"].to_i]&.name)
+          end
+        },
+        reviewed_at: batch.reviewed_at&.iso8601,
+        reviewed_by_name: batch.reviewed_by&.name,
+        inputs_fingerprint: batch.inputs_fingerprint,
+        evidence_history: evidence,
+        items: items.map { |item| item(item, batch: batch, resolver: resolver) },
+        w3c_totals: W2c::W3cTotals.call(items),
+        readiness: {
+          review_blockers: batch.status == "draft" ? W2c::Readiness.review_blockers(batch) : [],
+          ready_blockers: batch.status == "reviewed" ? W2c::Readiness.ready_blockers(batch) : []
+        },
+        permissions: {
+          writable: writable,
+          switch_on: switch_on,
+          editable: writable && batch.editable?
+        }
+      )
+    end
+
+    def item(item, batch:, resolver:)
+      {
+        id: item.id,
+        employee_id: item.employee_id,
+        employee_name: item.employee&.full_name,
+        before_ssn_masked: item.before_ssn_masked,
+        after_ssn_masked: item.after_ssn_masked,
+        ssn_changed: item.ssn_changed?,
+        before_values: item.canonical_before,
+        after_values: item.canonical_after,
+        delta_values: item.delta_values,
+        changed_fields: item.changed_fields,
+        correction_reason: item.correction_reason,
+        touches_federal_fica: item.touches_federal_fica,
+        touches_guam_withholding: item.touches_guam_withholding,
+        furnishing_method: item.furnishing_method,
+        furnished_at: item.furnished_at&.iso8601,
+        furnished_by_name: item.furnished_by&.name,
+        cumulative_baselines: batch.target_agencies.index_with do |agency|
+          result = resolver.resolve(agency: agency, employee_id: item.employee_id)
+          next nil unless result
+
+          {
+            ssn_masked: result.ssn_masked,
+            values: result.values,
+            source_batch_ids: result.source_batch_ids,
+            adjustment_count: result.adjustment_count,
+            mismatched_fields: resolver.mismatches(item: item, agency: agency)
+          }
+        end,
+        divergent_shared_fields: batch.combined? ? resolver.divergent_shared_fields(item: item) : []
+      }
+    end
+
+    def original(batch, agency, evidence)
+      record = batch.original_filing_record_for(agency)
+      document = batch.external_document_for(agency)
+      {
+        source: record ? "in_app" : (batch.external_reference_for(agency).present? || document ? "external" : nil),
+        filing_record: record && filing_record(record),
+        external_reference: batch.external_reference_for(agency),
+        external_document: document && {
+          id: document.id,
+          title: document.title,
+          file_name: document.file_name,
+          archived: document.archived?
+        },
+        evidence_history: evidence.select { |entry| entry[:agency] == agency }
+      }
+    end
+
+    def filing_record(record)
+      {
+        id: record.id,
+        filing_type: record.filing_type,
+        tax_year: record.tax_year,
+        agency: record.agency,
+        status: record.status,
+        confirmation_number: record.confirmation_number,
+        submitted_at: record.submitted_at&.iso8601,
+        sequence_number: record.sequence_number
+      }
+    end
+
+    def drt_sibling(batch, users)
+      tracking = batch.drt_sibling_tracking || {}
+      return nil unless batch.targets?("drt")
+
+      {
+        channel: tracking["channel"],
+        status: tracking["status"] || "not_started",
+        reference: tracking["reference"],
+        submitted_on: tracking["submitted_on"],
+        notes: tracking["notes"],
+        updated_at: tracking["updated_at"],
+        updated_by_name: users[tracking["updated_by_id"].to_i]&.name
+      }
+    end
+
+    # Active and replaced proof documents from the immutable AuditLog trail.
+    def evidence_history(batch, users)
+      logs = AuditLog.where(company_id: batch.company_id, record_type: "w2c_correction_batches", record_id: batch.id,
+        action: W2cCorrectionBatch::EVIDENCE_AUDIT_ACTION).order(:created_at, :id).to_a
+      documents = ClientDocument.where(company_id: batch.company_id, id: logs.map { |log| log.metadata["new_document_id"] }.compact)
+        .index_by(&:id)
+      active_ids = [ batch.ssa_external_original_document_id, batch.drt_external_original_document_id ].compact
+      logs.filter_map do |log|
+        document = documents[log.metadata["new_document_id"].to_i]
+        next unless document
+
+        {
+          agency: log.metadata["agency"],
+          document_id: document.id,
+          title: document.title,
+          file_name: document.file_name,
+          previous_document_id: log.metadata["previous_document_id"],
+          linked_at: log.created_at.iso8601,
+          linked_by_name: users[log.user_id.to_i]&.name || log.actor_name,
+          source: log.metadata["source"],
+          active: active_ids.include?(document.id)
+        }
+      end
+    end
+
+    def users_by_id(batch)
+      ids = [ batch.ssa_original_complete_metadata["verified_by_id"], (batch.drt_sibling_tracking || {})["updated_by_id"] ]
+      ids += Array(batch.baseline_adjustments).map { |entry| entry["verified_by_id"] }
+      ids += AuditLog.where(company_id: batch.company_id, record_type: "w2c_correction_batches", record_id: batch.id,
+        action: W2cCorrectionBatch::EVIDENCE_AUDIT_ACTION).pluck(:user_id)
+      User.where(id: ids.compact.map(&:to_i).uniq).index_by(&:id)
+    end
+  end
+end

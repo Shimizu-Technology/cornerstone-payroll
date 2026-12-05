@@ -38,6 +38,7 @@ RSpec.describe MultipartUploadBodyLimit do
     "/api/v1/admin/quickbooks_stub_upload/confirm" => 11.megabytes,
     "/api/v1/admin/payroll_filing_records/events" => 26.megabytes,
     "/api/v1/admin/agency_notices/123/documents" => 26.megabytes,
+    "/api/v1/admin/w2c_correction_batches/123/external_original_evidence" => 26.megabytes,
     "/api/v1/admin/invoice_billing_profiles/123/logo" => 2.megabytes,
     "/api/v1/admin/invoice_billing_profiles/123/sample_pdf" => 2.megabytes,
     "/api/v1/admin/invoices/import" => 16.megabytes,
