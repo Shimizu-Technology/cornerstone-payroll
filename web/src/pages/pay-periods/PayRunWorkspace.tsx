@@ -22,6 +22,7 @@ import { useCompany } from '@/contexts/CompanyContext';
 import { useAuth } from '@/contexts/AuthContext';
 import { PayRunRecordHeader } from './pay-run/PayRunRecordHeader';
 import { PayrollItemReviewDialog } from '@/components/payroll/PayrollItemReviewDialog';
+import { PayrollCommitReceiptCard } from '@/components/payroll/PayrollCommitReceiptCard';
 import type { PdfArtifact } from '@/components/documents/PdfPreview';
 import { WorkspaceTabs } from '@/components/records/WorkspaceTabs';
 import { WorkspaceLoader } from '@/components/records/WorkspaceLoader';
@@ -252,6 +253,16 @@ function PayRunOverview({ companyId, payRun, items, returnTo, workspaceReturnTo,
   return (
     <>
       <PayrollItemReviewDialog companyId={companyId} payRunId={payRun.id} item={reviewingItem} returnTo={returnTo} onClose={() => setReviewingItem(null)} />
+      {payRun.status === 'committed' && (
+        <PayrollCommitReceiptCard
+          audience="staff"
+          companyId={companyId}
+          payPeriodId={payRun.id}
+          status={payRun.status}
+          correctionStatus={payRun.correction_status}
+          voidedAt={payRun.voided_at}
+        />
+      )}
 
 
       <div className="grid gap-6 lg:grid-cols-[minmax(0,1.4fr)_minmax(280px,0.7fr)]">

@@ -2579,3 +2579,18 @@ CREATE TRIGGER payroll_bridge_overlap_decisions_append_only BEFORE UPDATE OR DEL
 DROP TRIGGER IF EXISTS payroll_bridge_overlap_decisions_no_truncate ON payroll_bridge_overlap_decisions;
 CREATE TRIGGER payroll_bridge_overlap_decisions_no_truncate BEFORE TRUNCATE ON payroll_bridge_overlap_decisions
   FOR EACH STATEMENT EXECUTE FUNCTION prevent_check_evidence_mutation();
+
+-- 20261205150000_create_payroll_run_receipts.rb
+CREATE OR REPLACE FUNCTION prevent_payroll_run_receipt_mutation()
+RETURNS trigger
+LANGUAGE plpgsql AS $$
+BEGIN
+  RAISE EXCEPTION 'payroll_run_receipts are append-only'
+    USING ERRCODE = 'check_violation';
+END;
+$$;
+
+DROP TRIGGER IF EXISTS payroll_run_receipts_append_only ON payroll_run_receipts;
+CREATE TRIGGER payroll_run_receipts_append_only
+  BEFORE UPDATE OR DELETE ON payroll_run_receipts
+  FOR EACH ROW EXECUTE FUNCTION prevent_payroll_run_receipt_mutation();

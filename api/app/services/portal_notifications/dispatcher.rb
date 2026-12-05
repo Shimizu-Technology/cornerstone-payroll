@@ -29,7 +29,9 @@ module PortalNotifications
     end
 
     def run!
-      keys = due_scope.distinct.order(:recipient_key).limit(RECIPIENT_LIMIT).pluck(:recipient_key)
+      PayrollRunReceipts::NotificationEnqueuer.enqueue_pending!(company_id: @company_id)
+      table = PortalNotificationDelivery.arel_table
+      keys = due_scope.distinct.order(table[:recipient_key]).limit(RECIPIENT_LIMIT).pluck(table[:recipient_key])
       keys.sum { |key| claim(key).count { |group| deliver_claimed(group) } }
     end
 
@@ -39,17 +41,41 @@ module PortalNotifications
 
     def due_scope
       deliveries = PortalNotificationDelivery.pending
-      deliveries = deliveries.where(company_id: @company_id) if @company_id
-      deliveries.where(channel: "email", module_send_authorization_key: nil)
-        .where("deliver_after <= ?", now)
-        .where("next_attempt_at IS NULL OR next_attempt_at <= ?", now)
-        .where("claimed_at IS NULL OR claimed_at < ?", now - CLAIM_TIMEOUT)
+        .joins(:portal_notification_event)
+        .where(portal_notification_events: {
+          event_type: PortalNotifications::EVENT_TYPES.keys,
+          category: PortalNotifications::CATEGORIES.keys
+        })
+      deliveries = deliveries.where(portal_notification_deliveries: { company_id: @company_id }) if @company_id
+      deliveries.where(
+        portal_notification_deliveries: {
+          channel: PortalNotificationDelivery::EMAIL_CHANNELS,
+          module_send_authorization_key: nil
+        }
+      )
+        .where("portal_notification_deliveries.deliver_after <= ?", now)
+        .where("portal_notification_deliveries.next_attempt_at IS NULL OR portal_notification_deliveries.next_attempt_at <= ?", now)
+        .where("portal_notification_deliveries.claimed_at IS NULL OR portal_notification_deliveries.claimed_at < ?", now - CLAIM_TIMEOUT)
+        .where(
+          "portal_notification_deliveries.batch_key IS NULL OR NOT EXISTS (" \
+          "SELECT 1 FROM portal_notification_deliveries sib " \
+          "INNER JOIN portal_notification_events sib_ev ON sib_ev.id = sib.portal_notification_event_id " \
+          "WHERE sib.batch_key = portal_notification_deliveries.batch_key " \
+          "AND (sib_ev.event_type NOT IN (?) OR sib_ev.category NOT IN (?))" \
+          ")",
+          PortalNotifications::EVENT_TYPES.keys,
+          PortalNotifications::CATEGORIES.keys
+        )
     end
 
     def due_row?(row)
+      event = row.event
       row.status == "pending" &&
-        row.channel == "email" &&
+        PortalNotificationDelivery::EMAIL_CHANNELS.include?(row.channel) &&
         row.module_send_authorization_key.nil? &&
+        event.present? &&
+        PortalNotifications::EVENT_TYPES.key?(event.event_type) &&
+        PortalNotifications::CATEGORIES.key?(event.category) &&
         row.deliver_after <= now &&
         (row.next_attempt_at.nil? || row.next_attempt_at <= now) &&
         !actively_claimed?(row)
@@ -63,11 +89,33 @@ module PortalNotifications
     # sibling reconciliation can never race another worker's claim.
     def claim(recipient_key)
       PortalNotificationDelivery.transaction do
-        candidates = due_scope.where(recipient_key: recipient_key).order(:id).pluck(:id, :batch_key)
+        table = PortalNotificationDelivery.arel_table
+        candidates = due_scope
+          .where(portal_notification_deliveries: { recipient_key: recipient_key })
+          .order(table[:id])
+          .pluck(table[:id], table[:batch_key])
         return [] if candidates.empty?
 
         due_ids = candidates.map(&:first)
         batch_keys = candidates.filter_map(&:last).uniq
+
+        if batch_keys.any?
+          unsupported_scope = PortalNotificationDelivery
+            .where(batch_key: batch_keys)
+            .joins(:portal_notification_event)
+            .where(
+              "portal_notification_events.event_type NOT IN (?) OR portal_notification_events.category NOT IN (?)",
+              PortalNotifications::EVENT_TYPES.keys,
+              PortalNotifications::CATEGORIES.keys
+            )
+          unsupported_scope = unsupported_scope.where(company_id: @company_id) if @company_id
+          unsupported_batch_keys = unsupported_scope.distinct.pluck(:batch_key)
+          if unsupported_batch_keys.any?
+            batch_keys -= unsupported_batch_keys
+            due_ids = candidates.reject { |_id, batch_key| unsupported_batch_keys.include?(batch_key) }.map(&:first)
+            return [] if due_ids.empty? && batch_keys.empty?
+          end
+        end
 
         lock_scope = PortalNotificationDelivery.where(id: due_ids)
         lock_scope = lock_scope.or(PortalNotificationDelivery.where(batch_key: batch_keys)) if batch_keys.any?

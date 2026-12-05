@@ -89,6 +89,7 @@ RSpec.describe "Phase 1 canonical lock chain and retained evidence concurrency",
             QuarterlyComplianceTask.where(quarterly_compliance_packet_id: packet_ids).delete_all
             QuarterlyCompliancePacket.where(id: packet_ids).delete_all
 
+            PortalNotificationDelivery.where(company_id: company_ids).delete_all
             PortalNotificationEvent.where(company_id: company_ids).delete_all
             PortalMessageAttachment.where(company_id: company_ids).delete_all
             PayrollSubmissionPeriod.where(company_id: company_ids).update_all(client_portal_thread_id: nil)
@@ -118,6 +119,12 @@ RSpec.describe "Phase 1 canonical lock chain and retained evidence concurrency",
             EmployeeYtdTotal.where(employee_id: employee_ids).delete_all
             CompanyYtdTotal.where(company_id: company_ids).delete_all
             PayPeriodCorrectionEvent.where(company_id: company_ids).delete_all
+            begin
+              connection.execute("ALTER TABLE payroll_run_receipts DISABLE TRIGGER payroll_run_receipts_append_only")
+              PayrollRunReceipt.where(company_id: company_ids).delete_all
+            ensure
+              connection.execute("ALTER TABLE payroll_run_receipts ENABLE TRIGGER payroll_run_receipts_append_only")
+            end
             PayPeriod.where(id: pay_period_ids).update_all(source_pay_period_id: nil, superseded_by_id: nil)
             PayPeriod.where(id: pay_period_ids).delete_all
             EmployeeWageRateVersion.where(employee_id: employee_ids).delete_all if defined?(EmployeeWageRateVersion)
