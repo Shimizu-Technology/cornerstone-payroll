@@ -16,6 +16,8 @@ module Timekeeping
     MEAL_WAIVER_MAX_WORKDAY_SECONDS = 6 * 3600
     SPLIT_SHIFT_MAX_SPAN_SECONDS = 14 * 3600
     SPLIT_SHIFT_WINDOW_SECONDS = 24 * 3600
+    CompensableTime = Data.define(:exact_seconds, :reported_seconds)
+    NO_COMPENSABLE_TIME = CompensableTime.new(0r, 0r)
 
     module_function
 
@@ -68,29 +70,31 @@ module Timekeeping
       [ day_start, day_start + 1.day ]
     end
 
-    # Exact compensable seconds (as Rational) that a single shift contributes to a
-    # specific Pacific/Guam calendar workday [00:00, 24:00 ChST), splitting both the
-    # shift span and any qualifying unpaid meal (non-work) intervals across midnight.
     def shift_compensable_rational_on_day(shift, work_date:, now:, breaks: nil)
+      shift_compensable_time_on_day(shift, work_date: work_date, now: now, breaks: breaks).exact_seconds
+    end
+
+    # Keep exact Guam day slices for policy thresholds and preserve recorded
+    # corrected seconds in the reporting slices.
+    def shift_compensable_time_on_day(shift, work_date:, now:, breaks: nil)
       shift_end = shift.clocked_out_at || now
-      return 0r if shift_end <= shift.clocked_in_at
+      return NO_COMPENSABLE_TIME if shift_end <= shift.clocked_in_at
 
       day_start, day_end = guam_day_bounds(work_date)
       clamped_start = [ shift.clocked_in_at, day_start ].max
       clamped_end = [ shift_end, day_end ].min
-      return 0r if clamped_end <= clamped_start
+      return NO_COMPENSABLE_TIME if clamped_end <= clamped_start
 
       elapsed = clamped_end.to_r - clamped_start.to_r
       break_rows = breaks || loaded_or_fetched_breaks(shift)
 
       if shift.respond_to?(:corrected?) && shift.corrected?
-        corrected_worked = shift.worked_seconds.to_i
-        return 0r if corrected_worked <= 0
-        return corrected_worked.to_r if clamped_start == shift.clocked_in_at && clamped_end == shift_end
-
-        # Round cumulative corrected work at each boundary. Subtracting the
-        # rounded boundaries keeps adjacent dates and workweeks additive.
         corrected_unpaid = shift.unpaid_break_seconds.to_i
+        if clamped_start == shift.clocked_in_at && clamped_end == shift_end
+          exact = [ elapsed - corrected_unpaid, 0r ].max
+          return CompensableTime.new(exact, shift.worked_seconds.to_i)
+        end
+
         shift_start_r = shift.clocked_in_at.to_r
         clamped_start_r = clamped_start.to_r
         clamped_end_r = clamped_end.to_r
@@ -111,7 +115,8 @@ module Timekeeping
             worked_at_end -= (clamped_end_r - meal_start_r).clamp(0r, deduction_r)
           end
         end
-        return (worked_at_end.round - worked_at_start.round).to_r
+        # Round cumulative work at the boundaries only for the reported total.
+        return CompensableTime.new(worked_at_end - worked_at_start, worked_at_end.round - worked_at_start.round)
       end
 
       unpaid = 0r
@@ -123,8 +128,8 @@ module Timekeeping
         unpaid += (b_end.to_r - b_start.to_r) if b_end > b_start
       end
 
-      net = elapsed - unpaid
-      net.positive? ? net : 0r
+      net = [ elapsed - unpaid, 0r ].max
+      CompensableTime.new(net, net)
     end
 
     def matching_corrected_unpaid_breaks(shift, shift_end:, breaks:)
@@ -147,19 +152,30 @@ module Timekeeping
     end
 
     def workday_worked_rational(shifts:, work_date:, now:, breaks_by_shift_key: {})
-      unique_shifts(shifts).sum(0r) do |row|
+      workday_compensable_time(
+        shifts: shifts, work_date: work_date, now: now, breaks_by_shift_key: breaks_by_shift_key
+      ).exact_seconds
+    end
+
+    def workday_compensable_time(shifts:, work_date:, now:, breaks_by_shift_key:)
+      exact = 0r
+      reported = 0r
+      unique_shifts(shifts).each do |row|
         override = breaks_by_shift_key[shift_identity_key(row)]
-        shift_compensable_rational_on_day(row, work_date: work_date, now: now, breaks: override)
+        slice = shift_compensable_time_on_day(row, work_date: work_date, now: now, breaks: override)
+        exact += slice.exact_seconds
+        reported += slice.reported_seconds
       end
+      CompensableTime.new(exact, reported)
     end
 
     def workday_worked_seconds(shifts:, work_date:, now:, breaks_by_shift_key: {})
-      workday_worked_rational(
+      workday_compensable_time(
         shifts: shifts,
         work_date: work_date,
         now: now,
         breaks_by_shift_key: breaks_by_shift_key
-      ).round
+      ).reported_seconds.round
     end
 
     def workday_evaluation_for_shift(shift:, related_shifts:, now:, breaks: nil)
@@ -173,14 +189,15 @@ module Timekeeping
       governing_date = shift.clock_in_work_date
 
       dates.each do |date|
-        day_rational = workday_worked_rational(
+        day_time = workday_compensable_time(
           shifts: all_shifts,
           work_date: date,
           now: now,
           breaks_by_shift_key: overrides
         )
+        day_rational = day_time.exact_seconds
         date_key = date.iso8601
-        breakdown[date_key] = day_rational.round
+        breakdown[date_key] = day_time.reported_seconds.round
         rationals[date_key] = day_rational
         if day_rational >= max_rational
           max_rational = day_rational
@@ -193,7 +210,7 @@ module Timekeeping
         breakdown: breakdown,
         rationals: rationals,
         max_workday_rational: max_rational,
-        max_workday_seconds: max_rational.round,
+        max_workday_seconds: breakdown.fetch(governing_date.iso8601, 0),
         governing_work_date: governing_date
       }
     end
@@ -418,7 +435,7 @@ module Timekeeping
 
         workday_meal_waivers[date_key] = {
           "work_date" => date_key,
-          "worked_seconds" => day_rational.round,
+          "worked_seconds" => workday_eval[:breakdown].fetch(date_key),
           "meal_required" => day_required,
           "meal_waiver_eligible" => day_eligible,
           "worker_reported" => worker_reported,

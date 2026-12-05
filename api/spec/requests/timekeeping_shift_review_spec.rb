@@ -635,6 +635,7 @@ RSpec.describe "Admin timekeeping shift review and corrections", type: :request 
       expect(response).to have_http_status(:forbidden)
       expect(response.parsed_body["code"]).to eq("review_group_unauthorized")
       expect(response.parsed_body.keys).to contain_exactly("code", "error")
+      expect(response.parsed_body["error"]).to eq("You are not assigned to the review group for the paired shift.")
     end
 
     # Omitting related_shift_id also denies without disclosing inaccessible paired shift ID
@@ -651,6 +652,7 @@ RSpec.describe "Admin timekeeping shift review and corrections", type: :request 
     expect(response).to have_http_status(:forbidden)
     expect(response.parsed_body["code"]).to eq("review_group_unauthorized")
     expect(response.parsed_body.keys).to contain_exactly("code", "error")
+    expect(response.parsed_body["error"]).to eq("You are not assigned to the review group for the paired shift.")
 
     # Correcting North shift A to overlap South shift does NOT disclose South shift ID
     get "/api/v1/admin/timekeeping_reviews/shifts/#{ctx[:shift_a_id]}", headers: staff_headers(manager_north)
@@ -2911,6 +2913,8 @@ RSpec.describe "Admin timekeeping shift review and corrections", type: :request 
       expect(zero_shift.dig("policy_summary", "workday_worked_breakdown", "2026-12-12")).to eq(7_200)
       expect(zero_shift.dig("policy_summary", "workday_worked_breakdown", "2026-12-13")).to eq(21_600)
       expect(zero_shift.dig("compensable_time", "workweek_breakdown", "2026-12-13", "worked_seconds")).to eq(21_600)
+      # Its report shows six hours, but the actual day crosses the waiver limit.
+      expect(zero_shift.dig("policy_summary", "workday_meal_waivers", "2026-12-13", "meal_waiver_eligible")).to be(false)
 
       # Hidden out-of-group (South) shift on same week with ambiguous historical cross-date deduction:
       # neither ShiftReview nor PhoneClock discloses the hidden shift ID or break durations!

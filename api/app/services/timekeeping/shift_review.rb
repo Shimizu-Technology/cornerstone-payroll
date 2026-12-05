@@ -1659,7 +1659,7 @@ module Timekeeping
           "workweek_breakdown" => visible_workweek_breakdown,
           "weekly_totals_scope" => has_inaccessible_week_context ? Timekeeping::ReviewVisibility::SCOPE_REVIEW_GROUPS : Timekeeping::ReviewVisibility::SCOPE_COMPLETE,
           "includes_out_of_scope_shifts" => has_inaccessible_week_context,
-          "daily_over_8h" => full_policy_summary["workday_worked_seconds"].to_i > DAILY_ALERT_THRESHOLD_SECONDS,
+          "daily_over_8h" => full_workday_eval[:max_workday_rational] > DAILY_ALERT_THRESHOLD_SECONDS,
           "overtime_flagged" => full_policy_facts[:overtime_flagged],
           "overtime_authorization_status" => current_ot_status,
           "compensable_regardless_of_ot_authorization" => true,
@@ -1840,7 +1840,7 @@ module Timekeeping
           key,
           day_rational > Timekeeping::PolicyEvaluator::MEAL_REQUIRED_THRESHOLD_SECONDS,
           day_rational <= Timekeeping::PolicyEvaluator::MEAL_WAIVER_MAX_WORKDAY_SECONDS,
-          day_rational.round > DAILY_ALERT_THRESHOLD_SECONDS
+          day_rational > DAILY_ALERT_THRESHOLD_SECONDS
         ]
       end
 
@@ -2029,6 +2029,7 @@ module Timekeeping
       # shifts spanning a Guam workweek boundary allocate hours to the exact
       # workweek in which each portion was worked.
       rationals_by_workweek = Hash.new(0r)
+      reported_by_workweek = Hash.new(0r)
       contributing_dates = []
       subject_shifts.each do |other|
         other_latest = other.id == shift.id ? latest_correction : other.corrections.max_by { |c| [ c.revision_number, c.id ] }
@@ -2040,12 +2041,14 @@ module Timekeeping
           next unless touched_workweeks.include?(ww_start)
 
           contributing_dates << date
-          rationals_by_workweek[ww_start] += Timekeeping::PolicyEvaluator.shift_compensable_rational_on_day(
+          slice = Timekeeping::PolicyEvaluator.shift_compensable_time_on_day(
             other_proxy,
             work_date: date,
             now: now,
             breaks: other_breaks
           )
+          rationals_by_workweek[ww_start] += slice.exact_seconds
+          reported_by_workweek[ww_start] += slice.reported_seconds
         end
       end
 
@@ -2060,7 +2063,7 @@ module Timekeeping
       governing_ot = -1
 
       touched_workweeks.each do |ww_start|
-        ww_worked = rationals_by_workweek[ww_start].round
+        ww_worked = reported_by_workweek[ww_start].round
         ww_ot = exempt ? 0 : [ ww_worked - WEEKLY_OVERTIME_THRESHOLD_SECONDS, 0 ].max
         workweek_breakdown[ww_start.iso8601] = {
           "worked_seconds" => ww_worked,
@@ -2088,14 +2091,14 @@ module Timekeeping
         ]
       end
       workweek_overtime_crossed = touched_workweeks.sort.map do |ww_start|
-        [ ww_start.iso8601, !exempt && rationals_by_workweek[ww_start].round > WEEKLY_OVERTIME_THRESHOLD_SECONDS ]
+        [ ww_start.iso8601, !exempt && rationals_by_workweek[ww_start] > WEEKLY_OVERTIME_THRESHOLD_SECONDS ]
       end
 
       {
         weekly_worked_seconds: governing_worked,
         weekly_overtime_threshold_seconds: weekly_threshold,
         weekly_overtime_seconds: governing_ot,
-        overtime_flagged: !exempt && governing_ot.positive?,
+        overtime_flagged: workweek_overtime_crossed.any?(&:last),
         workweek_breakdown: workweek_breakdown,
         touched_workweeks: touched_workweeks,
         rationals_by_workweek: touched_workweeks.each_with_object({}) { |ww, acc| acc[ww.iso8601] = rationals_by_workweek[ww] },
