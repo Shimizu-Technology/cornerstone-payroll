@@ -76,6 +76,10 @@ RSpec.describe "PayrollFilingRecord external_original_document_id and lineage co
     ApplicationRecord.transaction do
       ApplicationRecord.connection.execute("SET LOCAL session_replication_role = replica")
       if @company
+        AuditLog.where(company_id: @company.id).delete_all
+        PortalDocumentReadReceipt.where(
+          client_document_id: ClientDocument.where(company_id: @company.id).select(:id)
+        ).delete_all
         PayrollFilingEvent.where(company_id: @company.id).delete_all
         PayrollFilingRecord.where(company_id: @company.id).delete_all
         CompanyModuleSwitch.where(company_id: @company.id).delete_all
@@ -122,7 +126,7 @@ RSpec.describe "PayrollFilingRecord external_original_document_id and lineage co
     end
   end
 
-  def insert_external_original_filing_sql(connection, company_id:, document_id:, confirmation_number:)
+  def insert_external_original_filing_sql(connection, company_id:, document_id:, confirmation_number:, quarter: 3)
     connection.execute(
       ApplicationRecord.sanitize_sql_array([
         <<~SQL,
@@ -133,7 +137,7 @@ RSpec.describe "PayrollFilingRecord external_original_document_id and lineage co
             status, submitted_at, confirmation_number,
             source_fingerprint, source_snapshot, created_at, updated_at
           ) VALUES (
-            ?, 'w1', 2026, 3, '',
+            ?, 'w1', 2026, ?, '',
             'amendment', 1, '', true,
             '{"provider_label":"Prior Provider","confirmation_number":"PRIOR-W1","original_filed_on":"2026-07-15"}', ?,
             'submitted', NOW(), ?,
@@ -141,6 +145,7 @@ RSpec.describe "PayrollFilingRecord external_original_document_id and lineage co
           )
         SQL
         company_id,
+        quarter,
         document_id,
         confirmation_number,
         "a" * 64
@@ -1263,5 +1268,375 @@ RSpec.describe "PayrollFilingRecord external_original_document_id and lineage co
     ])
   ensure
     stop_worker_threads!([ t1_thread, t2_thread ], gates: [ t1_locked_doc, t2_waiting_on_doc ])
+  end
+
+  it "serializes shared amendment head and shared document race without deadlock between raw SQL UPDATE + INSERT and PayrollFilingEvidenceRecorder" do
+    CompanyModuleSwitch.create!(
+      company: @company,
+      key: ModuleSwitch::FILING_CORRECTIONS_AND_NOTICES_KEY,
+      turned_on_at: 1.day.ago,
+      turned_on_by: @actor
+    )
+    ext_ref = {
+      "provider_label" => "Prior Provider",
+      "confirmation_number" => "PRIOR-SHARED-HEAD",
+      "original_filed_on" => "2026-07-15"
+    }
+    amend_1 = PayrollFilingRecord.create!(
+      company: @company,
+      filing_type: "w1",
+      tax_year: 2026,
+      quarter: 3,
+      agency: "",
+      filing_kind: "amendment",
+      sequence_number: 1,
+      amendment_track: "",
+      lineage_preserved: true,
+      external_original_reference: ext_ref,
+      external_original_document: @document,
+      status: "accepted",
+      submitted_at: 2.hours.ago,
+      resolved_at: 1.hour.ago,
+      confirmation_number: "AMEND-SHARED-1",
+      source_fingerprint: "a" * 64
+    )
+    receipt_doc = create(
+      :client_document,
+      company: @company,
+      uploaded_by: @actor,
+      category: "filing_evidence",
+      visible_to_client: false,
+      scan_status: "clean"
+    )
+
+    t1_locked_doc = new_barrier_gate
+    t2_waiting_on_doc = new_barrier_gate
+    t2_pid_queue = Queue.new
+    t1_result = Queue.new
+    t2_result = Queue.new
+
+    t1_thread = Thread.new do
+      ActiveRecord::Base.connection_pool.with_connection do |conn|
+        conn.transaction do
+          conn.execute(
+            ApplicationRecord.sanitize_sql_array([
+              "UPDATE client_documents SET evidence_retained = true WHERE id = ?",
+              @document.id
+            ])
+          )
+          t1_locked_doc.release!
+          t2_waiting_on_doc.wait
+
+          conn.execute(
+            ApplicationRecord.sanitize_sql_array([
+              <<~SQL,
+                INSERT INTO payroll_filing_records (
+                  company_id, filing_type, tax_year, quarter, agency,
+                  filing_kind, sequence_number, amendment_track, lineage_preserved,
+                  supersedes_filing_record_id, effective_baseline_filing_record_id,
+                  external_original_reference, external_original_document_id,
+                  status, submitted_at, confirmation_number,
+                  source_fingerprint, source_snapshot, created_at, updated_at
+                ) VALUES (
+                  ?, 'w1', 2026, 3, '',
+                  'amendment', 2, '', true,
+                  ?, ?,
+                  ?::jsonb, ?,
+                  'submitted', NOW(), 'AMEND-SHARED-RAW-2',
+                  ?, '{}', NOW(), NOW()
+                )
+              SQL
+              @company.id,
+              amend_1.id,
+              amend_1.id,
+              ext_ref.to_json,
+              @document.id,
+              "b" * 64
+            ])
+          )
+        end
+        t1_result << :committed
+      rescue StandardError => e
+        t1_result << e
+      end
+    end
+
+    t1_locked_doc.wait(timeout: 5)
+
+    t2_thread = Thread.new do
+      ActiveRecord::Base.connection_pool.with_connection do |conn|
+        t2_pid_queue << conn.select_value("SELECT pg_backend_pid()")
+        event = PayrollFilingEvidenceRecorder.new(
+          company: @company,
+          actor: @actor,
+          evidence_document: receipt_doc,
+          attributes: {
+            filing_type: "w1",
+            tax_year: 2026,
+            quarter: 3,
+            filing_kind: "amendment",
+            event_type: "submitted",
+            expected_head_id: amend_1.id,
+            expected_effective_baseline_id: amend_1.id,
+            occurred_at: Time.current.iso8601,
+            reference_number: "AMEND-SHARED-REC-2",
+            preparer_name: "Dana Accountant",
+            notes: "Second Q3 amendment",
+            idempotency_key: SecureRandom.uuid
+          }
+        ).call
+        t2_result << event
+      rescue StandardError => e
+        t2_result << e
+      end
+    end
+
+    t2_pid = Timeout.timeout(5) { t2_pid_queue.pop }
+    wait_for_backend_lock(t2_pid)
+    t2_waiting_on_doc.release!
+
+    Timeout.timeout(10) { t1_thread.join }
+    Timeout.timeout(10) { t2_thread.join }
+
+    expect(t1_result.pop).to eq(:committed)
+
+    t2_outcome = t2_result.pop
+    expect(t2_outcome).to be_a(PayrollFilingEvidenceRecorder::Conflict)
+    expect(t2_outcome.message).not_to match(/deadlock/i)
+
+    amendments = PayrollFilingRecord.where(company_id: @company.id, filing_kind: "amendment").order(:sequence_number)
+    expect(amendments.pluck(:sequence_number, :confirmation_number, :supersedes_filing_record_id)).to eq([
+      [ 1, "AMEND-SHARED-1", nil ],
+      [ 2, "AMEND-SHARED-RAW-2", amend_1.id ]
+    ])
+  ensure
+    stop_worker_threads!([ t1_thread, t2_thread ], gates: [ t1_locked_doc, t2_waiting_on_doc ])
+  end
+
+  it "serializes shared filing record and shared evidence document race without deadlock between raw SQL payroll_filing_events INSERT and PayrollFilingEvidenceRecorder" do
+    CompanyModuleSwitch.create!(
+      company: @company,
+      key: ModuleSwitch::FILING_CORRECTIONS_AND_NOTICES_KEY,
+      turned_on_at: 1.day.ago,
+      turned_on_by: @actor
+    )
+    amend_1 = PayrollFilingRecord.create!(
+      company: @company,
+      filing_type: "w1",
+      tax_year: 2026,
+      quarter: 3,
+      agency: "",
+      filing_kind: "amendment",
+      sequence_number: 1,
+      amendment_track: "",
+      lineage_preserved: true,
+      external_original_reference: {
+        "provider_label" => "Prior Provider",
+        "confirmation_number" => "PRIOR-EVT-RACE",
+        "original_filed_on" => "2026-07-15"
+      },
+      external_original_document: @document,
+      status: "submitted",
+      submitted_at: 2.hours.ago,
+      confirmation_number: "AMEND-EVT-1",
+      source_fingerprint: "a" * 64
+    )
+    shared_evidence_doc = create(
+      :client_document,
+      company: @company,
+      uploaded_by: @actor,
+      category: "filing_evidence",
+      visible_to_client: false,
+      scan_status: "clean"
+    )
+
+    t1_locked_doc = new_barrier_gate
+    t2_waiting_on_doc = new_barrier_gate
+    t2_pid_queue = Queue.new
+    t1_result = Queue.new
+    t2_result = Queue.new
+
+    t1_thread = Thread.new do
+      ActiveRecord::Base.connection_pool.with_connection do |conn|
+        conn.transaction do
+          conn.execute(
+            ApplicationRecord.sanitize_sql_array([
+              "SELECT 1 FROM client_documents WHERE id = ? FOR SHARE",
+              shared_evidence_doc.id
+            ])
+          )
+          t1_locked_doc.release!
+          t2_waiting_on_doc.wait
+
+          conn.execute(
+            ApplicationRecord.sanitize_sql_array([
+              <<~SQL,
+                INSERT INTO payroll_filing_events (
+                  payroll_filing_record_id, company_id, recorded_by_id, evidence_document_id,
+                  event_type, from_status, to_status, occurred_at,
+                  reference_number, preparer_name, source_fingerprint, source_snapshot,
+                  idempotency_key, created_at, updated_at
+                ) VALUES (
+                  ?, ?, ?, ?,
+                  'submitted', NULL, 'submitted', ?,
+                  'RAW-EVT-1', 'Dana Accountant', ?, '{}',
+                  ?, NOW(), NOW()
+                )
+              SQL
+              amend_1.id,
+              @company.id,
+              @actor.id,
+              shared_evidence_doc.id,
+              1.hour.ago,
+              "a" * 64,
+              SecureRandom.uuid
+            ])
+          )
+        end
+        t1_result << :committed
+      rescue StandardError => e
+        t1_result << e
+      end
+    end
+
+    t1_locked_doc.wait(timeout: 5)
+
+    t2_thread = Thread.new do
+      ActiveRecord::Base.connection_pool.with_connection do |conn|
+        t2_pid_queue << conn.select_value("SELECT pg_backend_pid()")
+        event = PayrollFilingEvidenceRecorder.new(
+          company: @company,
+          actor: @actor,
+          evidence_document: shared_evidence_doc,
+          attributes: {
+            filing_type: "w1",
+            tax_year: 2026,
+            quarter: 3,
+            filing_kind: "amendment",
+            event_type: "accepted",
+            filing_record_id: amend_1.id,
+            expected_head_id: amend_1.id,
+            occurred_at: Time.current.iso8601,
+            reference_number: "REC-EVT-ACC-1",
+            preparer_name: "Dana Accountant",
+            idempotency_key: SecureRandom.uuid
+          }
+        ).call
+        t2_result << event
+      rescue StandardError => e
+        t2_result << e
+      end
+    end
+
+    t2_pid = Timeout.timeout(5) { t2_pid_queue.pop }
+    wait_for_backend_lock(t2_pid)
+    t2_waiting_on_doc.release!
+
+    Timeout.timeout(10) { t1_thread.join }
+    Timeout.timeout(10) { t2_thread.join }
+
+    expect(t1_result.pop).to eq(:committed)
+
+    t2_outcome = t2_result.pop
+    expect(t2_outcome).to be_a(PayrollFilingEvent)
+    expect(t2_outcome.event_type).to eq("accepted")
+    expect(amend_1.reload.status).to eq("accepted")
+    expect(PayrollFilingEvent.where(payroll_filing_record_id: amend_1.id).count).to eq(2)
+  ensure
+    stop_worker_threads!([ t1_thread, t2_thread ], gates: [ t1_locked_doc, t2_waiting_on_doc ])
+  end
+
+  it "serializes client portal destroy and opened lock paths without deadlock against raw SQL client_documents UPDATE + payroll_filing_records INSERT" do
+    opened_doc = create(
+      :client_document,
+      company: @company,
+      uploaded_by: @actor,
+      category: "filing_evidence",
+      visible_to_client: true,
+      scan_status: "clean"
+    )
+    fake_request = Struct.new(:remote_ip, :user_agent).new("127.0.0.1", "RSpec")
+
+    [
+      { action: :destroy, doc: @document, quarter: 3 },
+      { action: :opened, doc: opened_doc, quarter: 4 }
+    ].each do |scenario|
+      t1_locked_doc = new_barrier_gate
+      t2_waiting_on_doc = new_barrier_gate
+      t2_pid_queue = Queue.new
+      t1_result = Queue.new
+      t2_result = Queue.new
+
+      t1_thread = Thread.new do
+        ActiveRecord::Base.connection_pool.with_connection do |conn|
+          conn.transaction do
+            conn.execute(
+              ApplicationRecord.sanitize_sql_array([
+                "UPDATE client_documents SET evidence_retained = true WHERE id = ?",
+                scenario[:doc].id
+              ])
+            )
+            t1_locked_doc.release!
+            t2_waiting_on_doc.wait
+
+            insert_external_original_filing_sql(
+              conn,
+              company_id: @company.id,
+              document_id: scenario[:doc].id,
+              confirmation_number: "PORTAL-#{scenario[:action].to_s.upcase}-Q#{scenario[:quarter]}",
+              quarter: scenario[:quarter]
+            )
+          end
+          t1_result << :committed
+        rescue StandardError => e
+          t1_result << e
+        end
+      end
+
+      t1_locked_doc.wait(timeout: 5)
+
+      t2_thread = Thread.new do
+        ActiveRecord::Base.connection_pool.with_connection do |conn|
+          t2_pid_queue << conn.select_value("SELECT pg_backend_pid()")
+          doc_instance = ClientDocument.find(scenario[:doc].id)
+          controller = Api::V1::Client::DocumentsController.new
+          controller.instance_variable_set(:@document, doc_instance)
+          controller.define_singleton_method(:current_user) { @actor_ref }
+          controller.instance_variable_set(:@actor_ref, @actor)
+          controller.define_singleton_method(:authorized_company_organization_id) { @org_id_ref }
+          controller.instance_variable_set(:@org_id_ref, @organization.id)
+          controller.define_singleton_method(:request) { @req_ref }
+          controller.instance_variable_set(:@req_ref, fake_request)
+          controller.define_singleton_method(:render) { |*_args, **_kwargs| :rendered }
+          controller.define_singleton_method(:head) { |*_args, **_kwargs| :head }
+          controller.define_singleton_method(:skip_default_audit_log!) { nil }
+
+          controller.public_send(scenario[:action])
+          t2_result << :completed
+        rescue StandardError => e
+          t2_result << e
+        end
+      end
+
+      t2_pid = Timeout.timeout(5) { t2_pid_queue.pop }
+      wait_for_backend_lock(t2_pid)
+      t2_waiting_on_doc.release!
+
+      Timeout.timeout(10) { t1_thread.join }
+      Timeout.timeout(10) { t2_thread.join }
+
+      expect(t1_result.pop).to eq(:committed)
+
+      t2_outcome = t2_result.pop
+      if scenario[:action] == :destroy
+        expect(t2_outcome).to be_a(ClientDocument::RetainedEvidenceError)
+        expect(t2_outcome.message).not_to match(/deadlock/i)
+      else
+        expect(t2_outcome).to eq(:completed)
+        expect(PortalDocumentReadReceipt.where(client_document_id: opened_doc.id, user_id: @actor.id)).to exist
+      end
+    ensure
+      stop_worker_threads!([ t1_thread, t2_thread ], gates: [ t1_locked_doc, t2_waiting_on_doc ])
+    end
   end
 end

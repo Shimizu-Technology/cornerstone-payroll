@@ -278,6 +278,24 @@ class ValidatePayrollFilingEventIdempotencyBinding < ActiveRecord::Migration[8.1
           END IF;
         END IF;
 
+        IF NEW.external_original_document_id IS NOT NULL
+          AND (TG_OP = 'INSERT' OR NEW.external_original_document_id IS DISTINCT FROM OLD.external_original_document_id) THEN
+          PERFORM 1 FROM companies WHERE id = NEW.company_id FOR KEY SHARE;
+          SELECT archived_at, scan_status INTO doc_archived_at, doc_scan_status
+          FROM client_documents
+          WHERE id = NEW.external_original_document_id
+            AND company_id = NEW.company_id
+          FOR SHARE;
+          IF FOUND AND doc_archived_at IS NOT NULL THEN
+            RAISE EXCEPTION 'External original evidence document must be active and unarchived'
+              USING ERRCODE = 'check_violation';
+          END IF;
+          IF FOUND AND doc_scan_status IN ('infected', 'error', 'pending') THEN
+            RAISE EXCEPTION 'External original evidence document is blocked by safety scan status'
+              USING ERRCODE = 'check_violation';
+          END IF;
+        END IF;
+
         IF NEW.filing_kind = 'original'
           AND NEW.supersedes_filing_record_id IS NOT NULL
           AND (
@@ -340,24 +358,6 @@ class ValidatePayrollFilingEventIdempotencyBinding < ActiveRecord::Migration[8.1
             parent_found := FOUND;
           ELSE
             parent_found := false;
-          END IF;
-        END IF;
-
-        IF NEW.external_original_document_id IS NOT NULL
-          AND (TG_OP = 'INSERT' OR NEW.external_original_document_id IS DISTINCT FROM OLD.external_original_document_id) THEN
-          PERFORM 1 FROM companies WHERE id = NEW.company_id FOR KEY SHARE;
-          SELECT archived_at, scan_status INTO doc_archived_at, doc_scan_status
-          FROM client_documents
-          WHERE id = NEW.external_original_document_id
-            AND company_id = NEW.company_id
-          FOR SHARE;
-          IF FOUND AND doc_archived_at IS NOT NULL THEN
-            RAISE EXCEPTION 'External original evidence document must be active and unarchived'
-              USING ERRCODE = 'check_violation';
-          END IF;
-          IF FOUND AND doc_scan_status IN ('infected', 'error', 'pending') THEN
-            RAISE EXCEPTION 'External original evidence document is blocked by safety scan status'
-              USING ERRCODE = 'check_violation';
           END IF;
         END IF;
 
