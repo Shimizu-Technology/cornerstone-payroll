@@ -100,10 +100,9 @@ module AgencyNotices
         fresh = AgencyNotice.lock.find_by!(id: notice.id, company_id: locked_company.id)
         attrs = attributes.to_h.symbolize_keys
         note_text = attrs.delete(:note).to_s.strip.presence
-        if attrs.key?(:lock_version) && attrs[:lock_version].present?
-          if fresh.lock_version != attrs[:lock_version].to_i
-            raise ActiveRecord::StaleObjectError.new(fresh, "update")
-          end
+        expected_lock_version = parse_lock_version!(attrs[:lock_version])
+        if fresh.lock_version != expected_lock_version
+          raise ActiveRecord::StaleObjectError.new(fresh, "update")
         end
 
         old_status = fresh.status
@@ -192,34 +191,95 @@ module AgencyNotices
 
     def upload_document!(notice:, file:, title: nil, role: nil, notes: nil, &revalidate)
       raise Error, "Choose a file to upload" unless file.present?
+      unless file.respond_to?(:tempfile) && file.respond_to?(:original_filename) && file.respond_to?(:content_type)
+        raise Error, "Please choose a file from your device and try again."
+      end
 
       normalized_role = normalize_role(role, default: "notice_copy")
       ensure_switch_precheck!(notice.company)
 
-      upload_params = ActionController::Parameters.new(
-        file: file,
-        title: title.presence || "#{notice.notice_code} — #{file.original_filename}",
-        category: "tax_notice",
-        notes: notes.presence,
-        visible_to_client: false
-      )
-      upload_result = ClientDocumentUploadService.new(
-        company_id: notice.company_id,
-        current_user: @actor,
-        params: upload_params
-      ).upload!
-      document = upload_result.documents.fetch(0)
+      content_type = begin
+        ClientDocumentFileValidator.new(file).validate!
+      rescue ClientDocumentFileValidator::InvalidFile => e
+        raise Error, "#{file.original_filename}: #{e.message}"
+      end
+
+      file_key = build_upload_file_key(notice.company_id, file.original_filename)
+      storage = R2StorageService.new
+      uploaded = false
+      committed = false
 
       begin
-        attach_locked_document!(
-          notice: notice,
-          document_id: document.id,
-          role: normalized_role,
-          source: "upload",
-          &revalidate
-        )
+        storage.upload(file_key, file.tempfile || file, content_type: content_type)
+        uploaded = true
+
+        link = ModuleSwitch.with_open_locks(
+          notice.company,
+          [ AgencyNotice::SWITCH_KEY ],
+          expected_organization_id: @expected_organization_id || notice.company.organization_id
+        ) do |locked|
+          locked_company = locked.fetch(:company)
+          revalidate&.call(locked_company)
+          ensure_switch_on!(locked.fetch(:activations))
+
+          fresh = AgencyNotice.lock.find_by!(id: notice.id, company_id: locked_company.id)
+          document = ClientDocument.create!(
+            company: locked_company,
+            uploaded_by: @actor,
+            title: title.to_s.strip.presence || "#{fresh.notice_code} — #{file.original_filename}",
+            category: "tax_notice",
+            file_name: file.original_filename,
+            file_key: file_key,
+            content_type: content_type,
+            file_size: file.size,
+            scan_status: ClientDocumentScanner.adapter.initial_status,
+            notes: notes.to_s.strip.presence,
+            preview_status: ClientDocument.initial_preview_status_for(file),
+            visible_to_client: false,
+            shared_by_staff: true,
+            evidence_retained: true
+          )
+          document.ensure_usable_for!(:download, staff_read: false)
+
+          created_link = AgencyNoticeDocument.create!(
+            company: locked_company,
+            agency_notice: fresh,
+            client_document: document,
+            attached_by: @actor,
+            role: normalized_role
+          )
+
+          fresh.events.create!(
+            company: locked_company,
+            actor: @actor,
+            event_type: "document_attached",
+            client_document: document,
+            metadata: {
+              role: normalized_role,
+              file_name: document.file_name,
+              title: document.title,
+              source: "upload"
+            },
+            occurred_at: Time.current
+          )
+
+          audit!(
+            notice: fresh,
+            action: "agency_notices#attach_document",
+            metadata: {
+              client_document_id: document.id,
+              role: normalized_role,
+              source: "upload",
+              file_name: document.file_name
+            }
+          )
+          created_link
+        end
+
+        committed = true
+        link
       rescue StandardError
-        cleanup_uploaded_document!(upload_result)
+        cleanup_unreferenced_upload_key!(storage, file_key) if uploaded && !committed
         raise
       end
     end
@@ -499,15 +559,27 @@ module AgencyNotices
       end
     end
 
-    def cleanup_uploaded_document!(upload_result)
-      return unless upload_result
+    def parse_lock_version!(raw)
+      raise Error, "lock_version is required to update an agency notice" if raw.nil? || raw.to_s.strip.empty?
 
-      upload_result.documents.each do |doc|
-        fresh = ClientDocument.find_by(id: doc.id)
-        fresh&.destroy! unless fresh&.evidence_retained?
-      end
-      storage = R2StorageService.new
-      upload_result.uploaded_keys.each { |key| storage.delete(key) }
+      value = Integer(raw.to_s.strip, 10)
+      raise Error, "lock_version must be a non-negative integer" if value.negative?
+
+      value
+    rescue ArgumentError, TypeError
+      raise Error, "lock_version must be a non-negative integer"
+    end
+
+    def build_upload_file_key(company_id, original_filename)
+      sanitized_name = File.basename(original_filename.to_s).gsub(/[^A-Za-z0-9.\-_]/, "_")
+      StagingStoragePolicy.new_key("client_documents/company_#{company_id}/#{Time.current.strftime('%Y/%m')}/#{SecureRandom.uuid}_#{sanitized_name}")
+    end
+
+    def cleanup_unreferenced_upload_key!(storage, file_key)
+      return if file_key.blank?
+      return if ClientDocument.where(file_key: file_key).exists?
+
+      storage.delete(file_key)
     rescue StandardError => e
       Rails.logger.error("Unable to clean failed agency-notice upload: #{e.class}: #{e.message}")
     end

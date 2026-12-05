@@ -1,5 +1,7 @@
 # frozen_string_literal: true
 
+require_relative "support/demo_shape_migration_functions"
+
 # M4.5 p1.10: protects client_documents referenced by agency_notice_documents
 # or append-only agency_notice_events from deletion or archival even after
 # unlinking or module switch-off.
@@ -94,5 +96,7 @@ class ProtectAgencyNoticeRetainedDocuments < ActiveRecord::Migration[8.1]
       END;
       $$ LANGUAGE plpgsql;
     SQL
+
+    execute DemoShapeMigrationFunctions.schema_sql(current_schema)
   end
 end

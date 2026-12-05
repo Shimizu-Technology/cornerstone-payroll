@@ -37,12 +37,12 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_05_170100) do
   end
 
   create_table "agency_notice_documents", force: :cascade do |t|
-    t.bigint "agency_notice_id", null: false
-    t.bigint "attached_by_id", null: false
-    t.bigint "client_document_id", null: false
     t.bigint "company_id", null: false
-    t.datetime "created_at", null: false
+    t.bigint "agency_notice_id", null: false
+    t.bigint "client_document_id", null: false
+    t.bigint "attached_by_id", null: false
     t.string "role", default: "notice_copy", null: false
+    t.datetime "created_at", null: false
     t.datetime "updated_at", null: false
     t.index [ "attached_by_id" ], name: "index_agency_notice_documents_on_attached_by_id"
     t.index [ "company_id", "agency_notice_id", "client_document_id" ], name: "idx_agency_notice_documents_unique_link", unique: true
@@ -51,17 +51,17 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_05_170100) do
   end
 
   create_table "agency_notice_events", force: :cascade do |t|
-    t.bigint "actor_id", null: false
-    t.bigint "agency_notice_id", null: false
-    t.bigint "client_document_id"
     t.bigint "company_id", null: false
-    t.datetime "created_at", null: false
+    t.bigint "agency_notice_id", null: false
+    t.bigint "actor_id", null: false
     t.string "event_type", null: false
+    t.bigint "client_document_id"
     t.string "from_status"
-    t.jsonb "metadata", default: {}, null: false
-    t.text "note"
-    t.datetime "occurred_at", null: false
     t.string "to_status"
+    t.text "note"
+    t.jsonb "metadata", default: {}, null: false
+    t.datetime "occurred_at", null: false
+    t.datetime "created_at", null: false
     t.datetime "updated_at", null: false
     t.index [ "actor_id" ], name: "index_agency_notice_events_on_actor_id"
     t.index [ "agency_notice_id", "occurred_at", "id" ], name: "idx_agency_notice_events_timeline"
@@ -71,28 +71,26 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_05_170100) do
   end
 
   create_table "agency_notices", force: :cascade do |t|
-    t.string "agency", null: false
-    t.bigint "assigned_to_id"
     t.bigint "company_id", null: false
-    t.datetime "created_at", null: false
-    t.bigint "created_by_id", null: false
-    t.string "disposition"
-    t.bigint "linked_filing_record_id"
-    t.bigint "linked_form_941x_id"
-    t.bigint "linked_w2c_batch_id"
-    t.integer "lock_version", default: 0, null: false
+    t.string "agency", null: false
     t.string "notice_code", null: false
-    t.date "notice_date", null: false
-    t.integer "quarter"
-    t.string "receipt_reference"
-    t.date "received_on", null: false
-    t.text "resolution_summary"
-    t.datetime "resolved_at"
-    t.bigint "resolved_by_id"
-    t.date "response_due_on"
-    t.string "status", default: "open", null: false
-    t.integer "tax_year"
     t.string "title", null: false
+    t.integer "tax_year"
+    t.integer "quarter"
+    t.date "notice_date", null: false
+    t.date "received_on", null: false
+    t.date "response_due_on"
+    t.bigint "assigned_to_id"
+    t.string "status", default: "open", null: false
+    t.string "disposition"
+    t.text "resolution_summary"
+    t.string "receipt_reference"
+    t.bigint "linked_filing_record_id"
+    t.bigint "created_by_id", null: false
+    t.bigint "resolved_by_id"
+    t.datetime "resolved_at"
+    t.integer "lock_version", default: 0, null: false
+    t.datetime "created_at", null: false
     t.datetime "updated_at", null: false
     t.index [ "assigned_to_id", "status" ], name: "idx_agency_notices_assignee_status"
     t.index [ "company_id", "linked_filing_record_id" ], name: "idx_agency_notices_company_filing", where: "(linked_filing_record_id IS NOT NULL)"
@@ -4966,6 +4964,31 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_05_170100) do
     t.check_constraint "status::text = ANY (ARRAY['pending'::character varying::text, 'approved'::character varying::text, 'superseded'::character varying::text])", name: "payroll_review_packages_status_check"
   end
 
+  create_table "payroll_run_receipts", force: :cascade do |t|
+    t.bigint "company_id", null: false
+    t.bigint "pay_period_id", null: false
+    t.string "receipt_number", null: false
+    t.string "run_kind", null: false
+    t.integer "review_revision"
+    t.string "review_calculation_checksum"
+    t.jsonb "snapshot", default: {}, null: false
+    t.boolean "enqueue_staff_notification", default: false, null: false
+    t.jsonb "staff_notification_plan", default: {}, null: false
+    t.datetime "issued_at", null: false
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index [ "company_id", "id" ], name: "idx_payroll_run_receipts_pending_notify", where: "(enqueue_staff_notification = true)"
+    t.index [ "company_id", "issued_at" ], name: "idx_payroll_run_receipts_company_issued_at"
+    t.index [ "company_id", "pay_period_id" ], name: "idx_payroll_run_receipts_company_pay_period_unique", unique: true
+    t.index [ "company_id", "receipt_number" ], name: "idx_payroll_run_receipts_company_receipt_number_unique", unique: true
+    t.index [ "company_id" ], name: "index_payroll_run_receipts_on_company_id"
+    t.index [ "pay_period_id" ], name: "idx_payroll_run_receipts_pay_period_unique", unique: true
+    t.check_constraint "jsonb_typeof(snapshot) = 'object'::text", name: "payroll_run_receipts_snapshot_object"
+    t.check_constraint "jsonb_typeof(staff_notification_plan) = 'object'::text", name: "payroll_run_receipts_staff_notification_plan_object"
+    t.check_constraint "receipt_number::text ~ '^RCP-[0-9]{4}-[0-9]{4,}$'::text", name: "payroll_run_receipts_receipt_number_format"
+    t.check_constraint "run_kind::text = ANY (ARRAY['regular'::character varying, 'off_cycle'::character varying, 'corrective_paycheck'::character varying]::text[])", name: "payroll_run_receipts_run_kind_check"
+  end
+
   create_table "payroll_standing_changes", force: :cascade do |t|
     t.bigint "company_id", null: false
     t.bigint "employee_id", null: false
@@ -5269,6 +5292,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_05_170100) do
     t.string "claimed_by", limit: 64
     t.text "attempted_payload"
     t.string "module_send_authorization_key"
+    t.string "recipient_source"
     t.index [ "batch_key" ], name: "index_portal_notification_deliveries_on_batch_key"
     t.index [ "company_id" ], name: "index_portal_notification_deliveries_on_company_id"
     t.index [ "deliver_after", "recipient_key" ], name: "idx_portal_notification_deliveries_due", where: "((status)::text = 'pending'::text)"
@@ -5276,6 +5300,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_05_170100) do
     t.index [ "portal_notification_event_id", "channel", "recipient_key" ], name: "idx_portal_notification_deliveries_once", unique: true
     t.index [ "portal_notification_event_id" ], name: "idx_portal_notification_deliveries_event"
     t.index [ "user_id", "created_at" ], name: "index_portal_notification_deliveries_on_user_id_and_created_at"
+    t.check_constraint "recipient_source IS NULL OR (recipient_source::text = ANY (ARRAY['explicit_list'::character varying, 'fallback_staff'::character varying]::text[]))", name: "portal_notification_deliveries_recipient_source_check"
   end
 
   create_table "portal_notification_events", force: :cascade do |t|
@@ -7347,6 +7372,8 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_05_170100) do
   add_foreign_key "payroll_review_packages", "users", column: "approved_by_id", on_delete: :nullify
   add_foreign_key "payroll_review_packages", "users", column: "changes_requested_by_id"
   add_foreign_key "payroll_review_packages", "users", column: "generated_by_id", on_delete: :nullify
+  add_foreign_key "payroll_run_receipts", "companies", on_delete: :restrict
+  add_foreign_key "payroll_run_receipts", "pay_periods", column: [ "pay_period_id", "company_id" ], primary_key: [ "id", "company_id" ], name: "fk_payroll_run_receipts_pay_period_tenant", on_delete: :restrict
   add_foreign_key "payroll_standing_changes", "companies"
   add_foreign_key "payroll_standing_changes", "employee_wage_rates", on_delete: :nullify
   add_foreign_key "payroll_standing_changes", "employees"

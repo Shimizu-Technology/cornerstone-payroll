@@ -56,6 +56,7 @@ import {
   type AgencyNoticeCompanyOption,
   type AgencyNoticeDetail,
   type AgencyNoticeFilingRecordSummary,
+  type AgencyNoticePickerMeta,
   type AgencyNoticeQueueResponse,
   type AgencyNoticeSummary,
   type LinkableClientDocumentOption,
@@ -127,6 +128,7 @@ function AgencyNoticesView() {
   const [assigneeFilter, setAssigneeFilter] = useState('');
   const [statusFilter, setStatusFilter] = useState('active');
   const [searchInput, setSearchInput] = useState('');
+  const [page, setPage] = useState(1);
   const [revision, setRevision] = useState(0);
 
   const [createOpen, setCreateOpen] = useState(false);
@@ -144,6 +146,7 @@ function AgencyNoticesView() {
           assigned_to_id: assigneeFilter || undefined,
           status: statusFilter,
           search: searchInput || undefined,
+          page,
         },
         controller.signal,
       )
@@ -160,7 +163,7 @@ function AgencyNoticesView() {
         },
       );
     return () => controller.abort();
-  }, [companyFilter, agencyFilter, assigneeFilter, statusFilter, searchInput, revision]);
+  }, [companyFilter, agencyFilter, assigneeFilter, statusFilter, searchInput, page, revision]);
 
   const refreshQueue = useCallback(() => {
     setRevision(current => current + 1);
@@ -171,6 +174,9 @@ function AgencyNoticesView() {
   const filterAssignees = queue?.meta.filter_assignees ?? [];
   const summary = queue?.summary ?? { overdue_count: 0, due_soon_count: 0, open_count: 0, demo_open_count: 0 };
   const notices = queue?.data ?? [];
+  const totalCount = queue?.meta.total_count ?? 0;
+  const perPage = queue?.meta.per_page || 50;
+  const totalPages = Math.max(1, queue?.meta.total_pages ?? Math.ceil(totalCount / perPage));
 
   return (
     <>
@@ -253,7 +259,10 @@ function AgencyNoticesView() {
             <Select
               id="notice-filter-client"
               value={companyFilter}
-              onChange={e => setCompanyFilter(e.target.value)}
+              onChange={e => {
+                setCompanyFilter(e.target.value);
+                setPage(1);
+              }}
             >
               <option value="">All accessible clients</option>
               {filterCompanies.map(company => (
@@ -272,7 +281,10 @@ function AgencyNoticesView() {
             <Select
               id="notice-filter-agency"
               value={agencyFilter}
-              onChange={e => setAgencyFilter(e.target.value)}
+              onChange={e => {
+                setAgencyFilter(e.target.value);
+                setPage(1);
+              }}
             >
               <option value="">All agencies</option>
               {AGENCY_OPTIONS.map(option => (
@@ -290,7 +302,10 @@ function AgencyNoticesView() {
             <Select
               id="notice-filter-owner"
               value={assigneeFilter}
-              onChange={e => setAssigneeFilter(e.target.value)}
+              onChange={e => {
+                setAssigneeFilter(e.target.value);
+                setPage(1);
+              }}
             >
               <option value="">All owners</option>
               <option value="unassigned">Unassigned</option>
@@ -309,7 +324,10 @@ function AgencyNoticesView() {
             <Select
               id="notice-filter-status"
               value={statusFilter}
-              onChange={e => setStatusFilter(e.target.value)}
+              onChange={e => {
+                setStatusFilter(e.target.value);
+                setPage(1);
+              }}
             >
               <option value="active">Active (open / in progress / sent)</option>
               <option value="overdue">Overdue only</option>
@@ -332,7 +350,10 @@ function AgencyNoticesView() {
               <Input
                 id="notice-filter-search"
                 value={searchInput}
-                onChange={e => setSearchInput(e.target.value)}
+                onChange={e => {
+                  setSearchInput(e.target.value);
+                  setPage(1);
+                }}
                 placeholder="Code, title, or client..."
                 className="pl-9"
               />
@@ -374,6 +395,36 @@ function AgencyNoticesView() {
                 />
               ))}
             </ul>
+            {totalPages > 1 && (
+              <nav
+                aria-label="Agency notices pagination"
+                className="flex flex-wrap items-center justify-between gap-3 border-t border-neutral-200 bg-neutral-50/70 px-4 py-3 text-xs text-neutral-600"
+              >
+                <span>
+                  Page {page} of {totalPages} ({totalCount} notices)
+                </span>
+                <div className="flex items-center gap-2">
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    onClick={() => setPage(current => Math.max(1, current - 1))}
+                    disabled={loading || page <= 1}
+                  >
+                    Previous
+                  </Button>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    onClick={() => setPage(current => Math.min(totalPages, current + 1))}
+                    disabled={loading || page >= totalPages}
+                  >
+                    Next
+                  </Button>
+                </div>
+              </nav>
+            )}
           </div>
         )}
       </div>
@@ -463,7 +514,12 @@ function NoticeRow({ notice, onOpen }: { notice: AgencyNoticeSummary; onOpen: ()
               {formatIsoDate(notice.response_due_on)}
             </p>
           </div>
-          <Button variant="outline" size="sm" onClick={onOpen}>
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={onOpen}
+            aria-label={`Open notice ${notice.notice_code} for ${notice.company_name}`}
+          >
             Open notice
           </Button>
         </div>
@@ -496,36 +552,66 @@ function LogAgencyNoticeDialog({ open, onClose, eligibleCompanies, onCreated }: 
 
   const [assignees, setAssignees] = useState<AgencyNoticeAssigneeOption[]>([]);
   const [filingRecords, setFilingRecords] = useState<AgencyNoticeFilingRecordSummary[]>([]);
+  const [filingSearch, setFilingSearch] = useState('');
+  const [filingPage, setFilingPage] = useState(1);
+  const [filingMeta, setFilingMeta] = useState<AgencyNoticePickerMeta | null>(null);
+  const [assigneesError, setAssigneesError] = useState<string | null>(null);
+  const [filingsError, setFilingsError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
     const parsed = Number(companyId);
+    setAssignedToId('');
+    setLinkedFilingId('');
+    setFilingSearch('');
+    setFilingPage(1);
+    setAssigneesError(null);
     if (!parsed) {
       setAssignees([]);
-      setFilingRecords([]);
       return;
     }
     const controller = new AbortController();
-    void Promise.all([
-      agencyNoticesApi.assignees(parsed, controller.signal),
-      agencyNoticesApi.filingRecords(parsed, controller.signal),
-    ]).then(
-      ([assigneesRes, filingsRes]) => {
+    void agencyNoticesApi.assignees(parsed, controller.signal).then(
+      assigneesRes => {
         if (controller.signal.aborted) return;
         setAssignees(assigneesRes.data);
-        setFilingRecords(filingsRes.data);
-        setAssignedToId('');
-        setLinkedFilingId('');
       },
-      () => {
+      failure => {
         if (controller.signal.aborted) return;
         setAssignees([]);
-        setFilingRecords([]);
+        setAssigneesError(failure instanceof Error ? failure.message : 'Could not load eligible staff owners.');
       },
     );
     return () => controller.abort();
   }, [companyId]);
+
+  useEffect(() => {
+    const parsed = Number(companyId);
+    setFilingsError(null);
+    if (!parsed) {
+      setFilingRecords([]);
+      setFilingMeta(null);
+      return;
+    }
+    const controller = new AbortController();
+    void agencyNoticesApi
+      .filingRecords(parsed, { search: filingSearch || undefined, page: filingPage }, controller.signal)
+      .then(
+        filingsRes => {
+          if (controller.signal.aborted) return;
+          setFilingRecords(filingsRes.data);
+          setFilingMeta(filingsRes.meta ?? null);
+        },
+        failure => {
+          if (controller.signal.aborted) return;
+          setFilingRecords([]);
+          setFilingMeta(null);
+          setFilingsError(failure instanceof Error ? failure.message : 'Could not load payroll filing records.');
+        },
+      );
+    return () => controller.abort();
+  }, [companyId, filingSearch, filingPage]);
 
   const showRoutingWarning = useMemo(
     () => hasPayrollTaxRoutingWarning(noticeCode, title),
@@ -735,10 +821,25 @@ function LogAgencyNoticeDialog({ open, onClose, eligibleCompanies, onCreated }: 
                   </option>
                 ))}
               </Select>
+              {assigneesError && (
+                <p role="alert" className="mt-1 text-xs text-danger-700">
+                  {assigneesError}
+                </p>
+              )}
             </div>
 
-            <div>
+            <div className="space-y-1.5">
               <Label htmlFor="create-filing-record">Linked payroll filing (optional)</Label>
+              <Input
+                id="create-filing-search"
+                aria-label="Search payroll filings"
+                value={filingSearch}
+                onChange={e => {
+                  setFilingSearch(e.target.value);
+                  setFilingPage(1);
+                }}
+                placeholder="Search by confirmation #, type, or year..."
+              />
               <Select
                 id="create-filing-record"
                 value={linkedFilingId}
@@ -752,6 +853,38 @@ function LogAgencyNoticeDialog({ open, onClose, eligibleCompanies, onCreated }: 
                   </option>
                 ))}
               </Select>
+              {filingsError && (
+                <p role="alert" className="text-xs text-danger-700">
+                  {filingsError}
+                </p>
+              )}
+              {filingMeta && filingMeta.total_pages > 1 && (
+                <div className="flex items-center justify-between text-xs text-neutral-600">
+                  <span>
+                    Page {filingMeta.page} of {filingMeta.total_pages}
+                  </span>
+                  <div className="flex gap-1.5">
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      onClick={() => setFilingPage(current => Math.max(1, current - 1))}
+                      disabled={filingPage <= 1}
+                    >
+                      Previous
+                    </Button>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      onClick={() => setFilingPage(current => Math.min(filingMeta.total_pages, current + 1))}
+                      disabled={filingPage >= filingMeta.total_pages}
+                    >
+                      Next
+                    </Button>
+                  </div>
+                </div>
+              )}
             </div>
           </div>
 
@@ -789,7 +922,12 @@ interface AgencyNoticeDetailDialogProps {
 function AgencyNoticeDetailDialog({ noticeId, onClose, onChanged }: AgencyNoticeDetailDialogProps) {
   const [notice, setNotice] = useState<AgencyNoticeDetail | null>(null);
   const [assignees, setAssignees] = useState<AgencyNoticeAssigneeOption[]>([]);
+  const [assigneesError, setAssigneesError] = useState<string | null>(null);
   const [linkableDocs, setLinkableDocs] = useState<LinkableClientDocumentOption[]>([]);
+  const [linkDocSearch, setLinkDocSearch] = useState('');
+  const [linkDocPage, setLinkDocPage] = useState(1);
+  const [linkDocMeta, setLinkDocMeta] = useState<AgencyNoticePickerMeta | null>(null);
+  const [linkDocsError, setLinkDocsError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [busyAction, setBusyAction] = useState<string | null>(null);
@@ -818,26 +956,34 @@ function AgencyNoticeDetailDialog({ noticeId, onClose, onChanged }: AgencyNotice
     setResolutionSummary(loaded.resolution_summary ?? '');
   }, []);
 
+  // Preserve unsaved workflow form edits and original lock_version when
+  // attaching/unlinking proof or recording an internal note.
+  const mergeProofAndTimeline = useCallback((updated: AgencyNoticeDetail) => {
+    setNotice(current => {
+      if (!current) return updated;
+      return {
+        ...current,
+        module_enabled: updated.module_enabled,
+        active_document_count: updated.active_document_count,
+        proof_document_count: updated.proof_document_count,
+        documents: updated.documents,
+        proof_history_documents: updated.proof_history_documents,
+        events: updated.events,
+      };
+    });
+  }, []);
+
   useEffect(() => {
     const controller = new AbortController();
     setLoading(true);
     setError(null);
+    setLinkDocSearch('');
+    setLinkDocPage(1);
     void agencyNoticesApi.show(noticeId, controller.signal).then(
       res => {
         if (controller.signal.aborted) return;
         syncForm(res.data);
         setLoading(false);
-        void Promise.all([
-          agencyNoticesApi.assignees(res.data.company_id, controller.signal),
-          agencyNoticesApi.linkableDocuments(res.data.company_id, controller.signal),
-        ]).then(
-          ([aRes, dRes]) => {
-            if (controller.signal.aborted) return;
-            setAssignees(aRes.data);
-            setLinkableDocs(dRes.data);
-          },
-          () => undefined,
-        );
       },
       failure => {
         if (controller.signal.aborted) return;
@@ -847,6 +993,57 @@ function AgencyNoticeDetailDialog({ noticeId, onClose, onChanged }: AgencyNotice
     );
     return () => controller.abort();
   }, [noticeId, syncForm]);
+
+  const noticeCompanyId = notice?.company_id ?? null;
+
+  useEffect(() => {
+    if (!noticeCompanyId) {
+      setAssignees([]);
+      setAssigneesError(null);
+      return;
+    }
+    const controller = new AbortController();
+    setAssigneesError(null);
+    void agencyNoticesApi.assignees(noticeCompanyId, controller.signal).then(
+      aRes => {
+        if (controller.signal.aborted) return;
+        setAssignees(aRes.data);
+      },
+      failure => {
+        if (controller.signal.aborted) return;
+        setAssignees([]);
+        setAssigneesError(failure instanceof Error ? failure.message : 'Could not load eligible staff owners.');
+      },
+    );
+    return () => controller.abort();
+  }, [noticeCompanyId]);
+
+  useEffect(() => {
+    if (!noticeCompanyId) {
+      setLinkableDocs([]);
+      setLinkDocMeta(null);
+      setLinkDocsError(null);
+      return;
+    }
+    const controller = new AbortController();
+    setLinkDocsError(null);
+    void agencyNoticesApi
+      .linkableDocuments(noticeCompanyId, { search: linkDocSearch || undefined, page: linkDocPage }, controller.signal)
+      .then(
+        dRes => {
+          if (controller.signal.aborted) return;
+          setLinkableDocs(dRes.data);
+          setLinkDocMeta(dRes.meta ?? null);
+        },
+        failure => {
+          if (controller.signal.aborted) return;
+          setLinkableDocs([]);
+          setLinkDocMeta(null);
+          setLinkDocsError(failure instanceof Error ? failure.message : 'Could not load linkable client documents.');
+        },
+      );
+    return () => controller.abort();
+  }, [noticeCompanyId, linkDocSearch, linkDocPage]);
 
   const handleSaveChanges = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -879,7 +1076,7 @@ function AgencyNoticeDetailDialog({ noticeId, onClose, onChanged }: AgencyNotice
     setBusyAction('note');
     try {
       const res = await agencyNoticesApi.addNote(notice.id, noteInput.trim());
-      syncForm(res.data);
+      mergeProofAndTimeline(res.data);
       setNoteInput('');
       onChanged();
     } catch (failure) {
@@ -899,7 +1096,7 @@ function AgencyNoticeDetailDialog({ noticeId, onClose, onChanged }: AgencyNotice
         title: uploadTitle,
         role: uploadRole,
       });
-      syncForm(res.data);
+      mergeProofAndTimeline(res.data);
       setUploadFile(null);
       setUploadTitle('');
       onChanged();
@@ -917,7 +1114,7 @@ function AgencyNoticeDetailDialog({ noticeId, onClose, onChanged }: AgencyNotice
     setBusyAction('link');
     try {
       const res = await agencyNoticesApi.linkDocument(notice.id, Number(linkDocId), linkRole);
-      syncForm(res.data);
+      mergeProofAndTimeline(res.data);
       setLinkDocId('');
       onChanged();
     } catch (failure) {
@@ -933,7 +1130,7 @@ function AgencyNoticeDetailDialog({ noticeId, onClose, onChanged }: AgencyNotice
     setBusyAction(`unlink:${clientDocumentId}`);
     try {
       const res = await agencyNoticesApi.unlinkDocument(notice.id, clientDocumentId);
-      syncForm(res.data);
+      mergeProofAndTimeline(res.data);
       onChanged();
     } catch (failure) {
       setError(failure instanceof Error ? failure.message : 'Could not unlink document.');
@@ -1056,6 +1253,11 @@ function AgencyNoticeDetailDialog({ noticeId, onClose, onChanged }: AgencyNotice
                       </option>
                     ))}
                   </Select>
+                  {assigneesError && (
+                    <p role="alert" className="mt-1 text-xs text-danger-700">
+                      {assigneesError}
+                    </p>
+                  )}
                 </div>
 
                 <div>
@@ -1147,24 +1349,36 @@ function AgencyNoticeDetailDialog({ noticeId, onClose, onChanged }: AgencyNotice
                       disabled={busyAction !== null}
                     />
                     <div className="grid grid-cols-2 gap-2">
-                      <Input
-                        value={uploadTitle}
-                        onChange={e => setUploadTitle(e.target.value)}
-                        placeholder="Optional title"
-                        disabled={busyAction !== null}
-                      />
-                      <Select
-                        aria-label="Upload document role"
-                        value={uploadRole}
-                        onChange={e => setUploadRole(e.target.value as AgencyNoticeDocumentRole)}
-                        disabled={busyAction !== null}
-                      >
-                        {DOCUMENT_ROLE_OPTIONS.map(option => (
-                          <option key={option.value} value={option.value}>
-                            {option.label}
-                          </option>
-                        ))}
-                      </Select>
+                      <div>
+                        <Label htmlFor="detail-upload-title" className="text-xs text-neutral-600">
+                          Document title (optional)
+                        </Label>
+                        <Input
+                          id="detail-upload-title"
+                          value={uploadTitle}
+                          onChange={e => setUploadTitle(e.target.value)}
+                          placeholder="Optional title"
+                          disabled={busyAction !== null}
+                        />
+                      </div>
+                      <div>
+                        <Label htmlFor="detail-upload-role" className="text-xs text-neutral-600">
+                          Document role
+                        </Label>
+                        <Select
+                          id="detail-upload-role"
+                          aria-label="Upload document role"
+                          value={uploadRole}
+                          onChange={e => setUploadRole(e.target.value as AgencyNoticeDocumentRole)}
+                          disabled={busyAction !== null}
+                        >
+                          {DOCUMENT_ROLE_OPTIONS.map(option => (
+                            <option key={option.value} value={option.value}>
+                              {option.label}
+                            </option>
+                          ))}
+                        </Select>
+                      </div>
                     </div>
                     <Button type="submit" size="sm" disabled={!uploadFile || busyAction !== null}>
                       {busyAction === 'upload' ? 'Uploading…' : 'Upload & retain'}
@@ -1176,6 +1390,21 @@ function AgencyNoticeDetailDialog({ noticeId, onClose, onChanged }: AgencyNotice
                       <Link2 className="h-3.5 w-3.5" aria-hidden="true" />
                       Link existing Client Document (no duplicate upload)
                     </p>
+                    <div>
+                      <Label htmlFor="detail-link-doc-search" className="text-xs text-neutral-600">
+                        Search client documents
+                      </Label>
+                      <Input
+                        id="detail-link-doc-search"
+                        value={linkDocSearch}
+                        onChange={e => {
+                          setLinkDocSearch(e.target.value);
+                          setLinkDocPage(1);
+                        }}
+                        placeholder="Filter by title or filename..."
+                        disabled={busyAction !== null}
+                      />
+                    </div>
                     <Select
                       aria-label="Existing client document"
                       value={linkDocId}
@@ -1189,6 +1418,38 @@ function AgencyNoticeDetailDialog({ noticeId, onClose, onChanged }: AgencyNotice
                         </option>
                       ))}
                     </Select>
+                    {linkDocsError && (
+                      <p role="alert" className="text-xs text-danger-700">
+                        {linkDocsError}
+                      </p>
+                    )}
+                    {linkDocMeta && linkDocMeta.total_pages > 1 && (
+                      <div className="flex items-center justify-between text-xs text-neutral-600">
+                        <span>
+                          Page {linkDocMeta.page} of {linkDocMeta.total_pages}
+                        </span>
+                        <div className="flex gap-1.5">
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="outline"
+                            onClick={() => setLinkDocPage(current => Math.max(1, current - 1))}
+                            disabled={busyAction !== null || linkDocPage <= 1}
+                          >
+                            Previous
+                          </Button>
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="outline"
+                            onClick={() => setLinkDocPage(current => Math.min(linkDocMeta.total_pages, current + 1))}
+                            disabled={busyAction !== null || linkDocPage >= linkDocMeta.total_pages}
+                          >
+                            Next
+                          </Button>
+                        </div>
+                      </div>
+                    )}
                     <div className="flex items-center gap-2">
                       <Select
                         aria-label="Linked document role"

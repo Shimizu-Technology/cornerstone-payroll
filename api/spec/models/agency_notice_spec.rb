@@ -44,7 +44,7 @@ RSpec.describe AgencyNotice, type: :model do
       end
     end
 
-    it "does not false-positive on payroll withholding notices" do
+    it "does not false-positive on payroll withholding notices or Unicode whitespace / letter boundaries" do
       [
         [ "DRT-W1", "Guam W-1 income tax withheld" ],
         [ "CP210", "Form 941-X withholding adjustment" ],
@@ -52,7 +52,9 @@ RSpec.describe AgencyNotice, type: :model do
         [ "DRT-500", "Form 500 withholding deposit" ],
         [ "DRT-SWICA", "SWICA notice" ],
         [ "CP161", "FICA penalty" ],
-        [ "LTR-COMBINED", "Combined 1120-S and Form 941 withholding notice" ]
+        [ "LTR-COMBINED", "Combined 1120-S and Form 941 withholding notice" ],
+        [ "CP2000", "1040 Form\u00A0500" ],
+        [ "LTR", "é1040" ]
       ].each do |code, title|
         expect(AgencyNotices::RoutingCue.routing_warning?(notice_code: code, title: title)).to be(false),
           "Expected NO routing warning for #{code.inspect} / #{title.inspect}"
@@ -187,6 +189,140 @@ RSpec.describe AgencyNotice, type: :model do
           ActiveRecord::Base.connection.execute(
             "DELETE FROM client_documents WHERE id = #{doc.id}"
           )
+        end
+      end.to raise_error(ActiveRecord::StatementInvalid, /Retained compliance evidence cannot be deleted/)
+    end
+
+    it "rejects blocked-scan documents, link retargeting, and invalid proof events at PostgreSQL trigger layer" do
+      service = AgencyNotices::NoticeService.new(actor: org_admin)
+      notice = service.create!(company: company, attributes: valid_attributes.except(:company, :created_by))
+      other_notice = service.create!(company: company, attributes: valid_attributes(notice_code: "CP210").except(:company, :created_by))
+      clean_doc = create(:client_document, company: company, uploaded_by: org_admin, category: "tax_notice", visible_to_client: false, scan_status: "clean")
+      other_clean_doc = create(:client_document, company: company, uploaded_by: org_admin, category: "tax_notice", visible_to_client: false, scan_status: "clean")
+      archived_doc = create(:client_document, company: company, uploaded_by: org_admin, category: "misc", scan_status: "clean", archived_at: 1.day.ago, archived_by: org_admin)
+
+      ClientDocumentScanner::BLOCKED_STATUSES.each do |blocked_status|
+        blocked_doc = create(:client_document, company: company, uploaded_by: org_admin, category: "tax_notice", visible_to_client: false, scan_status: blocked_status)
+
+        expect do
+          ActiveRecord::Base.transaction(requires_new: true) do
+            ActiveRecord::Base.connection.execute(ActiveRecord::Base.sanitize_sql_array([
+              <<~SQL.squish,
+                INSERT INTO agency_notice_documents
+                  (company_id, agency_notice_id, client_document_id, attached_by_id, role, created_at, updated_at)
+                VALUES (?, ?, ?, ?, 'notice_copy', NOW(), NOW())
+              SQL
+              company.id, notice.id, blocked_doc.id, org_admin.id
+            ]))
+          end
+        end.to raise_error(ActiveRecord::StatementInvalid, /blocked scan status/)
+
+        expect do
+          ActiveRecord::Base.transaction(requires_new: true) do
+            ActiveRecord::Base.connection.execute(ActiveRecord::Base.sanitize_sql_array([
+              <<~SQL.squish,
+                INSERT INTO agency_notice_events
+                  (company_id, agency_notice_id, actor_id, event_type, client_document_id, metadata, occurred_at, created_at, updated_at)
+                VALUES (?, ?, ?, 'document_attached', ?, '{}'::jsonb, NOW(), NOW(), NOW())
+              SQL
+              company.id, notice.id, org_admin.id, blocked_doc.id
+            ]))
+          end
+        end.to raise_error(ActiveRecord::StatementInvalid, /blocked scan status/)
+      end
+
+      # Archived document refused on document_attached event
+      expect do
+        ActiveRecord::Base.transaction(requires_new: true) do
+          ActiveRecord::Base.connection.execute(ActiveRecord::Base.sanitize_sql_array([
+            <<~SQL.squish,
+              INSERT INTO agency_notice_events
+                (company_id, agency_notice_id, actor_id, event_type, client_document_id, metadata, occurred_at, created_at, updated_at)
+              VALUES (?, ?, ?, 'document_attached', ?, '{}'::jsonb, NOW(), NOW(), NOW())
+            SQL
+            company.id, notice.id, org_admin.id, archived_doc.id
+          ]))
+        end
+      end.to raise_error(ActiveRecord::StatementInvalid, /active and unarchived/)
+
+      # Retargeting an existing link via UPDATE is refused
+      link = service.link_existing_document!(notice: notice, client_document_id: clean_doc.id, role: "notice_copy")
+      expect do
+        ActiveRecord::Base.transaction(requires_new: true) do
+          ActiveRecord::Base.connection.execute(
+            "UPDATE agency_notice_documents SET client_document_id = #{other_clean_doc.id} WHERE id = #{link.id}"
+          )
+        end
+      end.to raise_error(ActiveRecord::StatementInvalid, /cannot be retargeted/)
+
+      expect do
+        ActiveRecord::Base.transaction(requires_new: true) do
+          ActiveRecord::Base.connection.execute(
+            "UPDATE agency_notice_documents SET agency_notice_id = #{other_notice.id} WHERE id = #{link.id}"
+          )
+        end
+      end.to raise_error(ActiveRecord::StatementInvalid, /cannot be retargeted/)
+    end
+
+    it "guarantees evidence_retained=true and durable document_attached history in the same DB transaction even on direct SQL inserts" do
+      service = AgencyNotices::NoticeService.new(actor: org_admin)
+      notice = service.create!(company: company, attributes: valid_attributes.except(:company, :created_by))
+      doc = create(:client_document, company: company, uploaded_by: org_admin, category: "tax_notice", visible_to_client: false, scan_status: "clean", evidence_retained: false)
+
+      # Direct SQL insert into agency_notice_documents WITHOUT a document_attached event fails at commit (SET CONSTRAINTS IMMEDIATE)
+      expect do
+        ActiveRecord::Base.transaction(requires_new: true) do
+          ActiveRecord::Base.connection.execute(ActiveRecord::Base.sanitize_sql_array([
+            <<~SQL.squish,
+              INSERT INTO agency_notice_documents
+                (company_id, agency_notice_id, client_document_id, attached_by_id, role, created_at, updated_at)
+              VALUES (?, ?, ?, ?, 'notice_copy', NOW(), NOW())
+            SQL
+            company.id, notice.id, doc.id, org_admin.id
+          ]))
+          ActiveRecord::Base.connection.execute("SET CONSTRAINTS agency_notice_documents_require_history_event IMMEDIATE")
+        end
+      end.to raise_error(ActiveRecord::StatementInvalid, /requires a durable document_attached event/)
+      expect(doc.reload.evidence_retained).to be(false)
+
+      # Direct SQL insert WITH a document_attached event succeeds, automatically sets evidence_retained=true,
+      # and survives unlinking (delete/archive refused + downloadable_document_for returns the doc).
+      ActiveRecord::Base.transaction(requires_new: true) do
+        ActiveRecord::Base.connection.execute(ActiveRecord::Base.sanitize_sql_array([
+          <<~SQL.squish,
+            INSERT INTO agency_notice_documents
+              (company_id, agency_notice_id, client_document_id, attached_by_id, role, created_at, updated_at)
+            VALUES (?, ?, ?, ?, 'notice_copy', NOW(), NOW())
+          SQL
+          company.id, notice.id, doc.id, org_admin.id
+        ]))
+        ActiveRecord::Base.connection.execute(ActiveRecord::Base.sanitize_sql_array([
+          <<~SQL.squish,
+            INSERT INTO agency_notice_events
+              (company_id, agency_notice_id, actor_id, event_type, client_document_id, metadata, occurred_at, created_at, updated_at)
+            VALUES (?, ?, ?, 'document_attached', ?, '{}'::jsonb, NOW(), NOW(), NOW())
+          SQL
+          company.id, notice.id, org_admin.id, doc.id
+        ]))
+        ActiveRecord::Base.connection.execute("SET CONSTRAINTS agency_notice_documents_require_history_event IMMEDIATE")
+      end
+
+      expect(doc.reload.evidence_retained).to be(true)
+
+      # Remove active link directly in SQL
+      ActiveRecord::Base.connection.execute(
+        "DELETE FROM agency_notice_documents WHERE company_id = #{company.id} AND agency_notice_id = #{notice.id} AND client_document_id = #{doc.id}"
+      )
+
+      expect(AgencyNotices::NoticeService.downloadable_document_for(notice: notice, document_id: doc.id)).to eq(doc)
+      expect do
+        ActiveRecord::Base.transaction(requires_new: true) do
+          ActiveRecord::Base.connection.execute("UPDATE client_documents SET archived_at = NOW() WHERE id = #{doc.id}")
+        end
+      end.to raise_error(ActiveRecord::StatementInvalid, /Retained compliance evidence cannot be archived/)
+      expect do
+        ActiveRecord::Base.transaction(requires_new: true) do
+          ActiveRecord::Base.connection.execute("DELETE FROM client_documents WHERE id = #{doc.id}")
         end
       end.to raise_error(ActiveRecord::StatementInvalid, /Retained compliance evidence cannot be deleted/)
     end

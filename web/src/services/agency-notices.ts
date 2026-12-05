@@ -147,6 +147,7 @@ export interface AgencyNoticeQueueResponse {
     total_count: number;
     page: number;
     per_page: number;
+    total_pages?: number;
     as_of_chst: string;
     timezone: string;
     scope_cue: string;
@@ -155,6 +156,19 @@ export interface AgencyNoticeQueueResponse {
     filter_companies: AgencyNoticeCompanyOption[];
     filter_assignees: AgencyNoticeAssigneeOption[];
   };
+}
+
+export interface AgencyNoticePickerMeta {
+  total_count: number;
+  page: number;
+  per_page: number;
+  total_pages: number;
+}
+
+export interface AgencyNoticePickerOptions {
+  search?: string;
+  page?: number;
+  per_page?: number;
 }
 
 export interface LinkableClientDocumentOption {
@@ -272,18 +286,26 @@ export const agencyNoticesApi = {
     );
   },
 
-  linkableDocuments(companyId: number, signal?: AbortSignal) {
-    return api.get<{ data: LinkableClientDocumentOption[] }>(
+  linkableDocuments(companyId: number, options: AgencyNoticePickerOptions = {}, signal?: AbortSignal) {
+    const params: Record<string, string | number | boolean | undefined> = { company_id: companyId };
+    if (options.search?.trim()) params.search = options.search.trim();
+    if (options.page) params.page = options.page;
+    if (options.per_page) params.per_page = options.per_page;
+    return api.get<{ data: LinkableClientDocumentOption[]; meta?: AgencyNoticePickerMeta }>(
       '/admin/agency_notices/linkable_documents',
-      { company_id: companyId },
+      params,
       { companyId: null, signal },
     );
   },
 
-  filingRecords(companyId: number, signal?: AbortSignal) {
-    return api.get<{ data: AgencyNoticeFilingRecordSummary[] }>(
+  filingRecords(companyId: number, options: AgencyNoticePickerOptions = {}, signal?: AbortSignal) {
+    const params: Record<string, string | number | boolean | undefined> = { company_id: companyId };
+    if (options.search?.trim()) params.search = options.search.trim();
+    if (options.page) params.page = options.page;
+    if (options.per_page) params.per_page = options.per_page;
+    return api.get<{ data: AgencyNoticeFilingRecordSummary[]; meta?: AgencyNoticePickerMeta }>(
       '/admin/agency_notices/filing_records',
-      { company_id: companyId },
+      params,
       { companyId: null, signal },
     );
   },

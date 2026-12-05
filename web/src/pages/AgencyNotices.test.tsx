@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { MemoryRouter } from 'react-router';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
@@ -88,7 +88,7 @@ const sampleQueue: AgencyNoticeQueueResponse = {
     {
       id: 102,
       company_id: 20,
-      company_name: 'Harbor Freight Guam',
+      company_name: 'Pacific Crest Builders',
       is_demo: false,
       module_enabled: false,
       agency: 'guam_drt',
@@ -137,16 +137,17 @@ const sampleQueue: AgencyNoticeQueueResponse = {
     total_count: 2,
     page: 1,
     per_page: 50,
+    total_pages: 1,
     as_of_chst: '2026-12-10',
     timezone: 'Pacific/Guam',
     scope_cue: AGENCY_NOTICE_SCOPE_CUE,
     eastern_time_cutoff_message: EASTERN_TIME_CUTOFF_MESSAGE,
     eligible_companies: [
-      { id: 20, name: 'Harbor Freight Guam', is_demo: false },
+      { id: 20, name: 'Pacific Crest Builders', is_demo: false },
       { id: 10, name: 'Coral Reef Demo Co', is_demo: true },
     ],
     filter_companies: [
-      { id: 20, name: 'Harbor Freight Guam', is_demo: false, module_enabled: false },
+      { id: 20, name: 'Pacific Crest Builders', is_demo: false, module_enabled: false },
       { id: 10, name: 'Coral Reef Demo Co', is_demo: true, module_enabled: true },
     ],
     filter_assignees: [
@@ -251,13 +252,15 @@ describe('hasPayrollTaxRoutingWarning', () => {
     expect(hasPayrollTaxRoutingWarning('DRT', 'Guam GRT deficiency')).toBe(true);
   });
 
-  it('does not false-positive on payroll withholding notices', () => {
+  it('does not false-positive on payroll withholding notices or Unicode whitespace / letter boundaries', () => {
     expect(hasPayrollTaxRoutingWarning('DRT-W1', 'Guam W-1 income tax withheld')).toBe(false);
     expect(hasPayrollTaxRoutingWarning('CP210', 'Form 941-X withholding adjustment')).toBe(false);
     expect(hasPayrollTaxRoutingWarning('SSA', 'W-2GU mismatch')).toBe(false);
     expect(hasPayrollTaxRoutingWarning('DRT-500', 'Form 500 withholding deposit')).toBe(false);
     expect(hasPayrollTaxRoutingWarning('DRT', 'SWICA notice')).toBe(false);
     expect(hasPayrollTaxRoutingWarning('CP161', 'FICA penalty')).toBe(false);
+    expect(hasPayrollTaxRoutingWarning('CP2000', '1040 Form\u00A0500')).toBe(false);
+    expect(hasPayrollTaxRoutingWarning('LTR', 'é1040')).toBe(false);
   });
 });
 
@@ -357,5 +360,153 @@ describe('AgencyNotices page', () => {
     fireEvent.click(downloadUnlinkedBtn);
 
     await waitFor(() => expect(apiMocks.downloadDocument).toHaveBeenCalledWith(102, 900));
+  });
+
+  it('paginates the queue, resets to page 1 on filter changes, and gives each row a unique accessible button name', async () => {
+    const pagedQueue: AgencyNoticeQueueResponse = {
+      ...sampleQueue,
+      meta: {
+        ...sampleQueue.meta,
+        total_count: 75,
+        page: 1,
+        per_page: 50,
+        total_pages: 2,
+      },
+    };
+    apiMocks.list.mockResolvedValue(pagedQueue);
+
+    render(
+      <MemoryRouter>
+        <AgencyNotices />
+      </MemoryRouter>,
+    );
+
+    expect(await screen.findByText('Page 1 of 2 (75 notices)')).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Open notice DRT-W1 for Pacific Crest Builders' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Open notice CP161 for Coral Reef Demo Co' })).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Next' }));
+    await waitFor(() =>
+      expect(apiMocks.list).toHaveBeenCalledWith(expect.objectContaining({ page: 2 }), expect.any(AbortSignal)),
+    );
+
+    // Changing a filter resets page back to 1
+    fireEvent.change(screen.getByLabelText('Agency'), { target: { value: 'irs' } });
+    await waitFor(() =>
+      expect(apiMocks.list).toHaveBeenCalledWith(
+        expect.objectContaining({ agency: 'irs', page: 1 }),
+        expect.any(AbortSignal),
+      ),
+    );
+  });
+
+  it('preserves unsaved workflow edits and original lock_version during proof upload, and surfaces picker search & errors', async () => {
+    const editableDetail: AgencyNoticeDetail = {
+      ...switchOffDetail,
+      id: 101,
+      company_id: 20,
+      module_enabled: true,
+      status: 'open',
+      receipt_reference: null,
+      lock_version: 3,
+    };
+    const afterUploadDetail: AgencyNoticeDetail = {
+      ...editableDetail,
+      documents: [
+        ...editableDetail.documents,
+        {
+          id: 502,
+          client_document_id: 902,
+          role: 'response_packet',
+          title: 'Fax Confirmation',
+          file_name: 'fax-receipt.pdf',
+          content_type: 'application/pdf',
+          file_size: 1024,
+          category: 'tax_notice',
+          visible_to_client: false,
+          evidence_retained: true,
+          scan_status: 'clean',
+          attached_by_id: 1,
+          attached_by_name: 'Admin Operator',
+          attached_at: '2026-12-06T01:00:00Z',
+        },
+      ],
+    };
+
+    apiMocks.show.mockResolvedValue({ data: editableDetail });
+    apiMocks.linkableDocuments.mockRejectedValueOnce(new Error('Could not load client documents'));
+    apiMocks.uploadDocument.mockResolvedValue({ data: afterUploadDetail });
+    apiMocks.update.mockResolvedValue({
+      data: { ...afterUploadDetail, status: 'response_sent', receipt_reference: 'IRS-EFX-555', lock_version: 4 },
+    });
+
+    render(
+      <MemoryRouter>
+        <AgencyNotices />
+      </MemoryRouter>,
+    );
+
+    const openBtn = await screen.findByRole('button', { name: 'Open notice CP161 for Coral Reef Demo Co' });
+    fireEvent.click(openBtn);
+
+    // Picker error is shown visibly & upload title has a persistent label
+    expect(await screen.findByText('Could not load client documents')).toBeTruthy();
+    expect(screen.getByLabelText('Document title (optional)')).toBeTruthy();
+
+    // Searching client documents triggers server-backed search
+    apiMocks.linkableDocuments.mockResolvedValue({
+      data: [
+        {
+          id: 999,
+          title: 'Q3 941 Receipt',
+          file_name: 'q3-941.pdf',
+          category: 'filing_evidence',
+          visible_to_client: true,
+          evidence_retained: false,
+          created_at: '2026-12-01T00:00:00Z',
+        },
+      ],
+      meta: { total_count: 1, page: 1, per_page: 25, total_pages: 1 },
+    });
+    fireEvent.change(screen.getByLabelText('Search client documents'), { target: { value: 'Q3 941' } });
+    await waitFor(() =>
+      expect(apiMocks.linkableDocuments).toHaveBeenCalledWith(
+        20,
+        { search: 'Q3 941', page: 1 },
+        expect.any(AbortSignal),
+      ),
+    );
+
+    // Edit workflow draft fields BEFORE uploading proof
+    const dialog = screen.getByRole('dialog');
+    const detailStatus = within(dialog).getByLabelText('Status') as HTMLSelectElement;
+    const detailReceipt = within(dialog).getByLabelText('Receipt / confirmation reference') as HTMLInputElement;
+    fireEvent.change(detailStatus, { target: { value: 'response_sent' } });
+    fireEvent.change(detailReceipt, { target: { value: 'IRS-EFX-555' } });
+
+    // Upload proof document while draft edits are unsaved
+    const fileInput = within(dialog).getByLabelText('Upload notice file');
+    const proofFile = new File(['proof'], 'fax-receipt.pdf', { type: 'application/pdf' });
+    fireEvent.change(fileInput, { target: { files: [proofFile] } });
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Upload & retain' }));
+
+    await waitFor(() => expect(apiMocks.uploadDocument).toHaveBeenCalledTimes(1));
+
+    // Unsaved draft edits MUST stay intact after proof upload!
+    expect(detailStatus.value).toBe('response_sent');
+    expect(detailReceipt.value).toBe('IRS-EFX-555');
+
+    // Saving changes submits preserved edits AND original lock_version (3)
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Save changes' }));
+    await waitFor(() =>
+      expect(apiMocks.update).toHaveBeenCalledWith(
+        101,
+        expect.objectContaining({
+          status: 'response_sent',
+          receipt_reference: 'IRS-EFX-555',
+          lock_version: 3,
+        }),
+      ),
+    );
   });
 });

@@ -7,7 +7,7 @@ RSpec.describe "Api::V1::Admin::AgencyNotices", type: :request do
 
   let!(:organization) { create(:organization, status: "active") }
   let!(:other_organization) { create(:organization, status: "active") }
-  let!(:company_a) { create(:company, organization: organization, name: "Harbor Freight Guam") }
+  let!(:company_a) { create(:company, organization: organization, name: "Pacific Crest Builders") }
   let!(:company_b) { create(:company, organization: organization, name: "Pacific Bakery LLC") }
   let!(:demo_company) do
     create(
@@ -23,7 +23,7 @@ RSpec.describe "Api::V1::Admin::AgencyNotices", type: :request do
     create(
       :company,
       organization: organization,
-      name: "Harbor Practice Sandbox",
+      name: "Pacific Crest Practice Sandbox",
       payroll_environment: "migration_rehearsal",
       migration_source_company: company_a,
       migration_rehearsal_status: "ready",
@@ -207,7 +207,8 @@ RSpec.describe "Api::V1::Admin::AgencyNotices", type: :request do
         attributes: {
           status: "resolved",
           disposition: "resolved_no_balance",
-          resolution_summary: "Verified payroll register submitted"
+          resolution_summary: "Verified payroll register submitted",
+          lock_version: resolved_notice.lock_version
         }
       )
 
@@ -453,6 +454,267 @@ RSpec.describe "Api::V1::Admin::AgencyNotices", type: :request do
       # Even after switch-off, retained proof document STILL refuses delete/archive!
       delete "/api/v1/admin/client_documents/#{uploaded_doc_id}"
       expect(response).to have_http_status(:unprocessable_content)
+    end
+  end
+
+  describe "security, optimistic locking, atomic upload, action authorization, and pagination" do
+    it "rejects cross-firm X-Organization-Id headers even for super_admin and denies show/download when company transfers firms" do
+      super_admin = create(:user, role: :super_admin, organization: organization, company: company_a, name: "Platform Super Admin")
+      notice = AgencyNotices::NoticeService.new(actor: org_admin).create!(
+        company: company_a,
+        attributes: {
+          agency: "irs",
+          notice_code: "CP161",
+          title: "Firm isolation notice",
+          notice_date: "2026-12-01",
+          received_on: "2026-12-03"
+        }
+      )
+      link = AgencyNotices::NoticeService.new(actor: org_admin).upload_document!(
+        notice: notice,
+        file: upload_file,
+        title: "Confidential Proof",
+        role: "notice_copy"
+      )
+
+      act_as(super_admin, company_id: company_a.id)
+      get "/api/v1/admin/agency_notices", headers: { "X-Organization-Id" => other_organization.id.to_s }
+      expect(response).to have_http_status(:forbidden)
+
+      get "/api/v1/admin/agency_notices/#{notice.id}", headers: { "X-Organization-Id" => other_organization.id.to_s }
+      expect(response).to have_http_status(:forbidden)
+
+      # Own organization header is allowed
+      get "/api/v1/admin/agency_notices/#{notice.id}", headers: { "X-Organization-Id" => organization.id.to_s }
+      expect(response).to have_http_status(:ok)
+
+      # Simulate company transferred to another organization: show and download must both deny (404) and never stream bytes
+      company_a.update_columns(organization_id: other_organization.id)
+
+      get "/api/v1/admin/agency_notices/#{notice.id}"
+      expect(response).to have_http_status(:not_found)
+
+      get "/api/v1/admin/agency_notices/#{notice.id}/documents/#{link.client_document_id}/download"
+      expect(response).to have_http_status(:not_found)
+    end
+
+    it "refuses downloading a proof document whose scan_status is blocked" do
+      notice = AgencyNotices::NoticeService.new(actor: org_admin).create!(
+        company: company_a,
+        attributes: {
+          agency: "irs",
+          notice_code: "CP161",
+          title: "Scan check notice",
+          notice_date: "2026-12-01",
+          received_on: "2026-12-03"
+        }
+      )
+      link = AgencyNotices::NoticeService.new(actor: org_admin).upload_document!(
+        notice: notice,
+        file: upload_file,
+        title: "Initially Clean Proof",
+        role: "notice_copy"
+      )
+      link.client_document.update_columns(scan_status: "infected")
+
+      get "/api/v1/admin/agency_notices/#{notice.id}/documents/#{link.client_document_id}/download"
+      expect(response).to have_http_status(:unprocessable_content)
+    end
+
+    it "commits upload atomically and cleans up only unreferenced R2 keys on transaction failure without ever deleting a committed document blob" do
+      notice = AgencyNotices::NoticeService.new(actor: org_admin).create!(
+        company: company_a,
+        attributes: {
+          agency: "irs",
+          notice_code: "CP161",
+          title: "Atomic upload notice",
+          notice_date: "2026-12-01",
+          received_on: "2026-12-03"
+        }
+      )
+
+      storage = R2StorageService.new
+      uploaded_keys = []
+      allow(R2StorageService).to receive(:new).and_return(storage)
+      allow(storage).to receive(:upload).and_wrap_original do |orig, key, *args, **kwargs|
+        uploaded_keys << key
+        orig.call(key, *args, **kwargs)
+      end
+
+      # Simulate failure inside the atomic transaction (e.g., write access revoked right after upload)
+      expect do
+        AgencyNotices::NoticeService.new(actor: org_admin).upload_document!(
+          notice: notice,
+          file: upload_file,
+          title: "Rolled Back Proof",
+          role: "notice_copy"
+        ) { raise Api::V1::Admin::AgencyNoticesController::CompanyWriteAccessChanged }
+      end.to raise_error(Api::V1::Admin::AgencyNoticesController::CompanyWriteAccessChanged)
+        .and change(ClientDocument, :count).by(0)
+        .and change(AgencyNoticeDocument, :count).by(0)
+
+      expect(uploaded_keys.size).to eq(1)
+      expect(storage.download(uploaded_keys.first)).to be_nil
+
+      # Now succeed an upload and verify cleanup helper NEVER deletes an R2 key referenced by a committed ClientDocument
+      link = AgencyNotices::NoticeService.new(actor: org_admin).upload_document!(
+        notice: notice,
+        file: upload_file,
+        title: "Committed Proof",
+        role: "notice_copy"
+      )
+      committed_key = link.client_document.file_key
+      expect(storage.download(committed_key)).to be_present
+
+      AgencyNotices::NoticeService.new(actor: org_admin).send(:cleanup_unreferenced_upload_key!, storage, committed_key)
+      expect(storage.download(committed_key)).to be_present
+    end
+
+    it "enforces :payroll_operations for read actions and :manage_filing_review for mutation actions" do
+      %w[index show assignees linkable_documents filing_records download_document].each do |action_name|
+        expect(StaffRolePolicy.capability_for(controller_path: "api/v1/admin/agency_notices", action_name: action_name)).to eq(:payroll_operations)
+      end
+      %w[create update create_note attach_document unlink_document].each do |action_name|
+        expect(StaffRolePolicy.capability_for(controller_path: "api/v1/admin/agency_notices", action_name: action_name)).to eq(:manage_filing_review)
+      end
+
+      notice = AgencyNotices::NoticeService.new(actor: org_admin).create!(
+        company: company_a,
+        attributes: {
+          agency: "irs",
+          notice_code: "CP161",
+          title: "Action capability test",
+          notice_date: "2026-12-01",
+          received_on: "2026-12-03"
+        }
+      )
+      link = AgencyNotices::NoticeService.new(actor: org_admin).upload_document!(
+        notice: notice,
+        file: upload_file,
+        title: "Read-only download check",
+        role: "notice_copy"
+      )
+
+      act_as(accountant, company_id: company_a.id)
+      allow(StaffRolePolicy).to receive(:allowed?).and_wrap_original do |orig, user, capability, **kwargs|
+        next false if capability == :manage_filing_review
+
+        orig.call(user, capability, **kwargs)
+      end
+
+      # Reads succeed with :payroll_operations
+      get "/api/v1/admin/agency_notices"
+      expect(response).to have_http_status(:ok)
+      get "/api/v1/admin/agency_notices/#{notice.id}"
+      expect(response).to have_http_status(:ok)
+      get "/api/v1/admin/agency_notices/#{notice.id}/documents/#{link.client_document_id}/download"
+      expect(response).to have_http_status(:ok)
+
+      # Mutations are forbidden without :manage_filing_review
+      post "/api/v1/admin/agency_notices", params: {
+        company_id: company_a.id, agency: "irs", notice_code: "CP162", title: "Blocked write",
+        notice_date: "2026-12-01", received_on: "2026-12-03"
+      }
+      expect(response).to have_http_status(:forbidden)
+
+      patch "/api/v1/admin/agency_notices/#{notice.id}", params: { status: "in_progress", lock_version: notice.lock_version }
+      expect(response).to have_http_status(:forbidden)
+
+      post "/api/v1/admin/agency_notices/#{notice.id}/notes", params: { note: "Blocked note" }
+      expect(response).to have_http_status(:forbidden)
+
+      delete "/api/v1/admin/agency_notices/#{notice.id}/documents/#{link.client_document_id}"
+      expect(response).to have_http_status(:forbidden)
+    end
+
+    it "requires a valid non-negative integer lock_version on PATCH (422 for missing/non-numeric/negative, 409 for stale)" do
+      notice = AgencyNotices::NoticeService.new(actor: org_admin).create!(
+        company: company_a,
+        attributes: {
+          agency: "irs",
+          notice_code: "CP161",
+          title: "Lock version validation notice",
+          notice_date: "2026-12-01",
+          received_on: "2026-12-03"
+        }
+      )
+
+      # Omitted lock_version -> 422
+      patch "/api/v1/admin/agency_notices/#{notice.id}", params: { status: "in_progress" }
+      expect(response).to have_http_status(:unprocessable_content)
+
+      # Non-numeric lock_version -> 422
+      patch "/api/v1/admin/agency_notices/#{notice.id}", params: { status: "in_progress", lock_version: "abc" }
+      expect(response).to have_http_status(:unprocessable_content)
+
+      # Negative lock_version -> 422
+      patch "/api/v1/admin/agency_notices/#{notice.id}", params: { status: "in_progress", lock_version: -1 }
+      expect(response).to have_http_status(:unprocessable_content)
+
+      # Valid current lock_version -> 200
+      patch "/api/v1/admin/agency_notices/#{notice.id}", params: { status: "in_progress", lock_version: notice.lock_version }
+      expect(response).to have_http_status(:ok)
+
+      # Stale valid integer -> 409 Conflict
+      patch "/api/v1/admin/agency_notices/#{notice.id}", params: { status: "response_sent", lock_version: 0 }
+      expect(response).to have_http_status(:conflict)
+    end
+
+    it "supports queue pagination, consistent closed due-date ordering, and searchable paginated document/filing pickers" do
+      today_chst = PayrollBusinessClock.today
+      service = AgencyNotices::NoticeService.new(actor: org_admin)
+
+      closed_earlier_due = service.create!(
+        company: company_a,
+        attributes: {
+          agency: "guam_drt", notice_code: "DRT-1", title: "Closed earlier due",
+          notice_date: today_chst - 20, received_on: today_chst - 18, response_due_on: today_chst - 10
+        }
+      )
+      closed_later_due = service.create!(
+        company: company_a,
+        attributes: {
+          agency: "guam_drt", notice_code: "DRT-2", title: "Closed later due",
+          notice_date: today_chst - 20, received_on: today_chst - 18, response_due_on: today_chst - 2
+        }
+      )
+      service.update!(notice: closed_earlier_due, attributes: { status: "resolved", disposition: "resolved_no_balance", lock_version: 0 })
+      service.update!(notice: closed_later_due, attributes: { status: "resolved", disposition: "resolved_no_balance", lock_version: 0 })
+
+      get "/api/v1/admin/agency_notices", params: { status: "closed", per_page: 1, page: 1 }
+      expect(response).to have_http_status(:ok)
+      expect(response.parsed_body.dig("meta", "total_pages")).to eq(2)
+      expect(response.parsed_body.fetch("data").map { |r| r["id"] }).to eq([ closed_earlier_due.id ])
+
+      get "/api/v1/admin/agency_notices", params: { status: "closed", per_page: 1, page: 2 }
+      expect(response).to have_http_status(:ok)
+      expect(response.parsed_body.fetch("data").map { |r| r["id"] }).to eq([ closed_later_due.id ])
+
+      # Searchable paginated linkable_documents picker
+      doc1 = create(:client_document, company: company_a, uploaded_by: org_admin, title: "Alpha Q1 Filing Packet", file_name: "alpha_q1.txt", scan_status: "clean")
+      create(:client_document, company: company_a, uploaded_by: org_admin, title: "Beta Q2 Filing Packet", file_name: "beta_q2.txt", scan_status: "clean")
+
+      get "/api/v1/admin/agency_notices/linkable_documents", params: { company_id: company_a.id, search: "Alpha", page: 1, per_page: 1 }
+      expect(response).to have_http_status(:ok)
+      expect(response.parsed_body.fetch("data").map { |d| d["id"] }).to eq([ doc1.id ])
+      expect(response.parsed_body.dig("meta", "total_count")).to eq(1)
+      expect(response.parsed_body.dig("meta", "total_pages")).to eq(1)
+
+      # Searchable paginated filing_records picker
+      filing1 = PayrollFilingRecord.create!(
+        company: company_a, filing_type: "w1", tax_year: 2026, quarter: 1,
+        submitted_at: Time.current, confirmation_number: "DRT-MATCH-101", source_fingerprint: "a" * 64
+      )
+      PayrollFilingRecord.create!(
+        company: company_a, filing_type: "w1", tax_year: 2026, quarter: 2,
+        submitted_at: Time.current, confirmation_number: "DRT-OTHER-202", source_fingerprint: "b" * 64
+      )
+
+      get "/api/v1/admin/agency_notices/filing_records", params: { company_id: company_a.id, search: "MATCH-101", page: 1, per_page: 1 }
+      expect(response).to have_http_status(:ok)
+      expect(response.parsed_body.fetch("data").map { |r| r["id"] }).to eq([ filing1.id ])
+      expect(response.parsed_body.dig("meta", "total_count")).to eq(1)
+      expect(response.parsed_body.dig("meta", "total_pages")).to eq(1)
     end
   end
 end

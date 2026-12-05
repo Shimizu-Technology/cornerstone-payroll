@@ -10,7 +10,25 @@
 # connection is outside an open transaction, and refresh model schemas.
 module DdlStatementCache
   SPEC_PATHS = %r{\A\./spec/(migrations|db)/}
-  MODELS_TO_RESET = %w[PayrollFilingRecord PayrollFilingEvent ClientDocument].freeze
+  MODELS_TO_RESET = %w[
+    PayrollFilingRecord
+    PayrollFilingEvent
+    PayrollRunReceipt
+    PortalNotificationDelivery
+    ClientDocument
+  ].freeze
+
+  module MigrationTracker
+    def exec_migration(...)
+      DdlStatementCache.dirty = true
+      super
+    end
+
+    def method_missing(method, ...)
+      DdlStatementCache.dirty = true if execution_strategy.respond_to?(method)
+      super
+    end
+  end
 
   class << self
     attr_accessor :dirty
@@ -33,6 +51,8 @@ module DdlStatementCache
   end
 end
 
+ActiveRecord::Migration.prepend(DdlStatementCache::MigrationTracker) unless ActiveRecord::Migration < DdlStatementCache::MigrationTracker
+
 RSpec.configure do |config|
   config.around do |example|
     if DdlStatementCache.dirty
@@ -44,7 +64,7 @@ RSpec.configure do |config|
   ensure
     if example.metadata[:ddl] || example.metadata[:file_path].to_s.match?(DdlStatementCache::SPEC_PATHS)
       DdlStatementCache.reset!
-      DdlStatementCache.dirty = false
+      DdlStatementCache.dirty = true
     end
   end
 end

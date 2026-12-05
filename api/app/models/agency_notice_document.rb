@@ -20,6 +20,9 @@ class AgencyNoticeDocument < ApplicationRecord
   private
 
   def tenant_and_document_consistency
+    if persisted? && (company_id_changed? || agency_notice_id_changed? || client_document_id_changed?)
+      errors.add(:base, "Agency notice document links cannot be retargeted")
+    end
     if agency_notice && agency_notice.company_id != company_id
       errors.add(:agency_notice, "must belong to the same company")
     end
@@ -28,6 +31,8 @@ class AgencyNoticeDocument < ApplicationRecord
         errors.add(:client_document, "must belong to the same company")
       elsif new_record? && client_document.archived?
         errors.add(:client_document, "must be active and unarchived")
+      elsif new_record? && ClientDocumentScanner::BLOCKED_STATUSES.include?(client_document.scan_status)
+        errors.add(:client_document, "cannot use a file with blocked scan status")
       end
     end
   end

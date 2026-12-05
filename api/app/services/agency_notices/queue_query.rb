@@ -6,32 +6,26 @@ module AgencyNotices
     DEFAULT_PER_PAGE = 50
     MAX_PER_PAGE = 100
 
-    def initialize(user:, params: {}, organization_id: nil)
+    def initialize(user:, params: {})
       @user = User.find(user.id)
       @params = params
-      @organization_id = resolve_organization_id(organization_id)
+      @organization_id = @user.organization_id
       validate_filters!
     end
 
     def accessible_companies
-      @accessible_companies ||= begin
-        scope = Company.active
-          .joins(:organization)
-          .where(organizations: { status: "active" })
-          .where(
-            organization_id: @organization_id,
-            payroll_environment: "live",
-            test_workspace_archived_at: nil,
-            test_workspace_sealed_at: nil
-          )
-          .where("companies.test_workspace_expires_at IS NULL OR companies.test_workspace_expires_at > ?", Time.current)
-        scope = scope.where(id: non_admin_accessible_company_ids) unless @user.organization_admin?
-        scope
-      end
-    end
-
-    def accessible_company_ids
-      @accessible_company_ids ||= accessible_companies.pluck(:id)
+      scope = Company.active
+        .joins(:organization)
+        .where(organizations: { status: "active" })
+        .where(
+          organization_id: @organization_id,
+          payroll_environment: "live",
+          test_workspace_archived_at: nil,
+          test_workspace_sealed_at: nil
+        )
+        .where("companies.test_workspace_expires_at IS NULL OR companies.test_workspace_expires_at > ?", Time.current)
+      scope = scope.where(id: non_admin_accessible_company_relation) unless @user.organization_admin?
+      scope
     end
 
     def call
@@ -39,19 +33,21 @@ module AgencyNotices
       per_page = parsed_per_page
       page_num = parsed_page
 
-      companies_list = accessible_companies.order(:name, :id).to_a
+      company_scope = accessible_companies
+      company_ids_relation = company_scope.select(:id)
+      companies_list = company_scope.order(:name, :id).to_a
       enabled_ids = ModuleSwitch.enabled_company_ids(companies_list, AgencyNotice::SWITCH_KEY).to_set
 
       if companies_list.empty?
         return empty_payload(today: today, page_num: page_num, per_page: per_page)
       end
 
-      all_company_ids = companies_list.map(&:id)
-      summary_counts = compute_summary(all_company_ids, today)
-      companies_with_notices = AgencyNotice.where(company_id: all_company_ids).distinct.pluck(:company_id).to_set
+      summary_counts = compute_summary(company_ids_relation, today)
+      companies_with_notices = AgencyNotice.where(company_id: company_ids_relation).distinct.pluck(:company_id).to_set
 
-      filtered = apply_filters(AgencyNotice.where(company_id: all_company_ids).joins(:company), today)
+      filtered = apply_filters(AgencyNotice.joins(:company).where(company_id: company_ids_relation), today)
       total_count = filtered.count
+      total_pages = (total_count.to_f / per_page).ceil
       ordered = order_by_urgency(filtered, today)
         .includes(:company, :assigned_to, :created_by, :resolved_by, :notice_documents, :events)
         .offset((page_num - 1) * per_page)
@@ -71,6 +67,7 @@ module AgencyNotices
           total_count: total_count,
           page: page_num,
           per_page: per_page,
+          total_pages: total_pages,
           as_of_chst: today.iso8601,
           timezone: PayrollBusinessClock::TIME_ZONE,
           scope_cue: RoutingCue::SCOPE_CUE,
@@ -81,19 +78,12 @@ module AgencyNotices
           filter_companies: companies_list.select { |c| enabled_ids.include?(c.id) || companies_with_notices.include?(c.id) }.map do |c|
             { id: c.id, name: c.name, is_demo: c.demo?, module_enabled: enabled_ids.include?(c.id) }
           end,
-          filter_assignees: build_filter_assignees(all_company_ids)
+          filter_assignees: build_filter_assignees(company_ids_relation)
         }
       }
     end
 
     private
-
-    def resolve_organization_id(requested_org_id)
-      return @user.organization_id if requested_org_id.blank?
-      return requested_org_id.to_i if @user.super_admin?
-
-      @user.organization_id
-    end
 
     def validate_filters!
       if @params[:agency].present? && !AgencyNotice::AGENCIES.include?(@params[:agency].to_s)
@@ -105,13 +95,14 @@ module AgencyNotices
       end
     end
 
-    def non_admin_accessible_company_ids
+    def non_admin_accessible_company_relation
       assignments = @user.company_assignments
       if @user.governed_by_explicit_assignments?
         assignments.active_access.select(:company_id)
+      elsif assignments.active_access.exists?
+        assignments.active_access.select(:company_id)
       else
-        active_ids = assignments.active_access.pluck(:company_id)
-        active_ids.presence || [ @user.company_id ]
+        Company.where(id: @user.company_id).select(:id)
       end
     end
 
@@ -133,6 +124,7 @@ module AgencyNotices
           total_count: 0,
           page: page_num,
           per_page: per_page,
+          total_pages: 0,
           as_of_chst: today.iso8601,
           timezone: PayrollBusinessClock::TIME_ZONE,
           scope_cue: RoutingCue::SCOPE_CUE,
@@ -145,13 +137,13 @@ module AgencyNotices
     end
 
     # Live counters strictly exclude demo companies (companies.demo = FALSE).
-    def compute_summary(company_ids, today)
+    def compute_summary(company_ids_relation, today)
       due_soon_end = today + AgencyNotice::DUE_SOON_DAYS
       active_sql = "agency_notices.status IN ('open', 'in_progress', 'response_sent')"
       live_sql = "companies.payroll_environment = 'live' AND companies.demo = FALSE"
       demo_sql = "companies.demo = TRUE"
 
-      row = AgencyNotice.where(company_id: company_ids).joins(:company).pick(
+      row = AgencyNotice.where(company_id: company_ids_relation).joins(:company).pick(
         Arel.sql(sanitize("COUNT(*) FILTER (WHERE #{live_sql} AND #{active_sql} AND agency_notices.response_due_on < ?)", today)),
         Arel.sql(sanitize("COUNT(*) FILTER (WHERE #{live_sql} AND #{active_sql} AND agency_notices.response_due_on >= ? AND agency_notices.response_due_on <= ?)", today, due_soon_end)),
         Arel.sql("COUNT(*) FILTER (WHERE #{live_sql} AND #{active_sql})"),
@@ -215,14 +207,15 @@ module AgencyNotices
         "CASE WHEN agency_notices.status IN ('open', 'in_progress', 'response_sent') AND agency_notices.response_due_on < ? THEN 0 ELSE 1 END ASC",
         today
       )
-      due_order = "CASE WHEN agency_notices.status IN ('open', 'in_progress', 'response_sent') THEN agency_notices.response_due_on END ASC NULLS LAST"
+      due_order = "agency_notices.response_due_on ASC NULLS LAST"
       closed_order = "CASE WHEN agency_notices.status IN ('resolved', 'closed_no_action') THEN agency_notices.resolved_at END DESC NULLS LAST"
+      active_received_order = "CASE WHEN agency_notices.status IN ('open', 'in_progress', 'response_sent') THEN agency_notices.received_on END DESC NULLS LAST"
 
-      scope.order(Arel.sql("#{active_rank}, #{overdue_rank}, #{due_order}, #{closed_order}, agency_notices.received_on DESC, agency_notices.id DESC"))
+      scope.order(Arel.sql("#{active_rank}, #{overdue_rank}, #{due_order}, #{closed_order}, #{active_received_order}, agency_notices.id DESC"))
     end
 
-    def build_filter_assignees(company_ids)
-      assigned_ids = AgencyNotice.where(company_id: company_ids).where.not(assigned_to_id: nil).distinct.pluck(:assigned_to_id)
+    def build_filter_assignees(company_ids_relation)
+      assigned_ids = AgencyNotice.where(company_id: company_ids_relation).where.not(assigned_to_id: nil).distinct.pluck(:assigned_to_id)
       org_staff = User.active
         .where(organization_id: @organization_id, role: PortalNotifications::Recipients::STAFF_ROLES)
         .pluck(:id)

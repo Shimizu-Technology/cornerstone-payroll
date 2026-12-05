@@ -1,5 +1,6 @@
-export const INCOME_TAX_OR_GRT_PATTERN = /\b(1040|1120(?:[- ]?s)?|1065|grt)\b/i;
-export const PAYROLL_WITHHOLDING_PATTERN = /\b(withholding|w-?1|w-?2(?:gu|c)?|941(?:-?x)?|form\s*500|swica|fica)\b/i;
+export const WHITESPACE_PATTERN = /[\s\u00A0\u2000-\u200B\u202F\u205F\u3000]+/g;
+export const INCOME_TAX_OR_GRT_PATTERN = /(?<![\p{L}\p{N}_])(1040|1120(?:[- ]?s)?|1065|grt)(?![\p{L}\p{N}_])/iu;
+export const PAYROLL_WITHHOLDING_PATTERN = /(?<![\p{L}\p{N}_])(withholding|w-?1|w-?2(?:gu|c)?|941(?:-?x)?|form\s*500|swica|fica)(?![\p{L}\p{N}_])/iu;
 
 export const AGENCY_NOTICE_SCOPE_CUE =
   'Log employer payroll notices here: IRS 941/940/FTD, SSA W-2/CAWR, Guam DRT W-1/Form 500/W-2GU/SWICA, Guam DOL. '
@@ -16,7 +17,7 @@ export const EASTERN_TIME_CUTOFF_MESSAGE =
   'U.S. Eastern Time cutoff applies — verify ChST deadline 14–15h ahead.';
 
 export function hasPayrollTaxRoutingWarning(noticeCode: string, title: string): boolean {
-  const combined = `${noticeCode ?? ''} ${title ?? ''}`;
+  const combined = `${noticeCode ?? ''} ${title ?? ''}`.replace(WHITESPACE_PATTERN, ' ');
   return INCOME_TAX_OR_GRT_PATTERN.test(combined) && !PAYROLL_WITHHOLDING_PATTERN.test(combined);
 }
 

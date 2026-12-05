@@ -288,8 +288,9 @@ module DemoShapeMigrationFunctions
           OR EXISTS (SELECT 1 FROM #{target}.payroll_filing_events WHERE company_id = v_conv.company_id)
           OR EXISTS (SELECT 1 FROM #{target}.payroll_liability_postings WHERE company_id = v_conv.company_id)
           OR EXISTS (SELECT 1 FROM #{target}.payroll_liability_entries WHERE company_id = v_conv.company_id)
-          OR EXISTS (SELECT 1 FROM #{target}.non_employee_checks WHERE company_id = v_conv.company_id) THEN
-          RAISE EXCEPTION 'company % has post-conversion filing, liability, or non-employee check rows and cannot revert to legacy shape', v_conv.company_id
+          OR EXISTS (SELECT 1 FROM #{target}.non_employee_checks WHERE company_id = v_conv.company_id)
+          OR EXISTS (SELECT 1 FROM #{target}.agency_notices WHERE company_id = v_conv.company_id) THEN
+          RAISE EXCEPTION 'company % has post-conversion filing, liability, non-employee check, or agency notice rows and cannot revert to legacy shape', v_conv.company_id
             USING ERRCODE = 'check_violation';
         END IF;
 

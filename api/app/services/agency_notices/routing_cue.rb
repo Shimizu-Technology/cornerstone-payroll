@@ -2,8 +2,9 @@
 
 module AgencyNotices
   module RoutingCue
-    INCOME_TAX_OR_GRT_PATTERN = /\b(1040|1120(?:[- ]?s)?|1065|grt)\b/i
-    PAYROLL_WITHHOLDING_PATTERN = /\b(withholding|w-?1|w-?2(?:gu|c)?|941(?:-?x)?|form\s*500|swica|fica)\b/i
+    WHITESPACE_PATTERN = /[\p{Space}\u200B]+/u
+    INCOME_TAX_OR_GRT_PATTERN = /(?<![\p{Alnum}_])(1040|1120(?:[- ]?s)?|1065|grt)(?![\p{Alnum}_])/i
+    PAYROLL_WITHHOLDING_PATTERN = /(?<![\p{Alnum}_])(withholding|w-?1|w-?2(?:gu|c)?|941(?:-?x)?|form\s*500|swica|fica)(?![\p{Alnum}_])/i
 
     SCOPE_CUE = "Log employer payroll notices here: IRS 941/940/FTD, SSA W-2/CAWR, Guam DRT W-1/Form 500/W-2GU/SWICA, " \
       "Guam DOL. Individual, business income-tax, and GRT notices stay in Cornerstone Tax under Notice Response. " \
@@ -20,7 +21,7 @@ module AgencyNotices
     module_function
 
     def routing_warning?(notice_code:, title:)
-      combined = "#{notice_code} #{title}"
+      combined = "#{notice_code} #{title}".gsub(WHITESPACE_PATTERN, " ")
       INCOME_TAX_OR_GRT_PATTERN.match?(combined) && !PAYROLL_WITHHOLDING_PATTERN.match?(combined)
     end
 

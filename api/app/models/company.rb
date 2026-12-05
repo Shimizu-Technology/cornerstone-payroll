@@ -66,6 +66,7 @@ class Company < ApplicationRecord
   has_many :time_tracking_delegations, dependent: :destroy
   has_many :aire_payroll_calendar_periods, dependent: :restrict_with_error
   has_many :pay_periods, dependent: :destroy
+  has_many :payroll_run_receipts, dependent: :restrict_with_error
   has_many :company_pay_schedules, dependent: :restrict_with_error
   has_many :company_workweeks, dependent: :restrict_with_error
   has_many :client_operating_profiles, dependent: :restrict_with_error

@@ -172,4 +172,102 @@ RSpec.describe "Agency notice document attach vs archive concurrency", :postgres
       expect(AgencyNoticeDocument.exists?(company_id: @company.id, agency_notice_id: @notice.id, client_document_id: @doc2.id)).to be(false)
     end
   end
+
+  it "avoids deadlock when two admins concurrently assign notices to each other across two companies using FOR SHARE actor locks" do
+    company_two = nil
+    second_admin = nil
+    TenantScope.as_system(reason: "Create reciprocal cross-company assignment concurrency fixtures") do
+      company_two = create(:company, organization: @organization, name: "Agency Reciprocal Co #{@token}")
+      second_admin = create(:user, organization: @organization, company: company_two, role: :org_admin, email: "an-conc-b-#{@token}@example.test")
+    end
+    TenantScope.with_company(company_two.id) do
+      ModuleSwitch.turn_on!(company_two, AgencyNotice::SWITCH_KEY, actor: second_admin, expected_id: nil)
+    end
+
+    both_locked_a, both_locked_b, release = Array.new(3) { Queue.new }
+
+    revalidate_for = lambda do |user_id, ready_queue|
+      lambda do |locked_company|
+        actor = User.where(id: user_id).lock("FOR SHARE").first!
+        locked_company.company_assignments.where(user_id: actor.id).lock("FOR SHARE").load
+        ready_queue << true
+        pop(release)
+        actor
+      end
+    end
+
+    worker_a = Thread.new do
+      ActiveRecord::Base.connection_pool.with_connection do
+        TenantScope.with_company(@company.id) do
+          AgencyNotices::NoticeService.new(actor: User.find(@actor.id)).create!(
+            company: Company.find(@company.id),
+            attributes: {
+              agency: "irs",
+              notice_code: "CP161-A",
+              title: "Reciprocal assign A to B",
+              notice_date: PayrollBusinessClock.today - 2,
+              received_on: PayrollBusinessClock.today - 1,
+              assigned_to_id: second_admin.id
+            },
+            &revalidate_for.call(@actor.id, both_locked_a)
+          )
+        end
+      end
+    end
+    @workers << worker_a
+
+    worker_b = Thread.new do
+      ActiveRecord::Base.connection_pool.with_connection do
+        TenantScope.with_company(company_two.id) do
+          AgencyNotices::NoticeService.new(actor: User.find(second_admin.id)).create!(
+            company: Company.find(company_two.id),
+            attributes: {
+              agency: "guam_drt",
+              notice_code: "DRT-W1-B",
+              title: "Reciprocal assign B to A",
+              notice_date: PayrollBusinessClock.today - 2,
+              received_on: PayrollBusinessClock.today - 1,
+              assigned_to_id: @actor.id
+            },
+            &revalidate_for.call(second_admin.id, both_locked_b)
+          )
+        end
+      end
+    end
+    @workers << worker_b
+
+    # Wait until BOTH workers hold FOR SHARE on their own User row concurrently
+    pop(both_locked_a)
+    pop(both_locked_b)
+    release << true
+    release << true
+
+    notice_a = outcome(worker_a)
+    notice_b = outcome(worker_b)
+    expect(notice_a).to be_a(AgencyNotice)
+    expect(notice_a.assigned_to_id).to eq(second_admin.id)
+    expect(notice_b).to be_a(AgencyNotice)
+    expect(notice_b.assigned_to_id).to eq(@actor.id)
+  ensure
+    if company_two
+      TenantScope.as_system(reason: "Clean reciprocal concurrency fixtures") do
+        pool.with_connection do |connection|
+          connection.transaction do
+            company_ids = [ @company.id, company_two.id ]
+            connection.execute("ALTER TABLE agency_notice_events DISABLE TRIGGER agency_notice_events_append_only")
+            AgencyNoticeEvent.where(company_id: company_ids).delete_all
+            connection.execute("ALTER TABLE agency_notice_events ENABLE TRIGGER agency_notice_events_append_only")
+            AgencyNoticeDocument.where(company_id: company_ids).delete_all
+            AgencyNotice.where(company_id: company_ids).delete_all
+            AuditLog.where(company_id: company_two.id).delete_all
+            connection.execute("ALTER TABLE company_module_switches DISABLE TRIGGER company_module_switches_close_once")
+            CompanyModuleSwitch.where(company_id: company_two.id).delete_all
+            connection.execute("ALTER TABLE company_module_switches ENABLE TRIGGER company_module_switches_close_once")
+            User.where(id: second_admin.id).delete_all if second_admin
+            Company.where(id: company_two.id).delete_all
+          end
+        end
+      end
+    end
+  end
 end

@@ -63,6 +63,8 @@ module Api
         end
 
         def show
+          return render json: { error: "Agency notice not found" }, status: :not_found unless verify_company_read_access!(@notice.company)
+
           render json: {
             data: AgencyNotices::Serializer.detail(@notice),
             meta: {
@@ -155,6 +157,8 @@ module Api
           response.set_header("Cache-Control", "private, no-store")
           response.set_header("X-Content-Type-Options", "nosniff")
 
+          return render json: { error: "Agency notice not found" }, status: :not_found unless verify_company_read_access!(@notice.company)
+
           document = AgencyNotices::NoticeService.downloadable_document_for(
             notice: @notice,
             document_id: params[:document_id]
@@ -162,6 +166,8 @@ module Api
           return render json: { error: "Document not found" }, status: :not_found unless document
 
           document.ensure_usable_for!(:download, staff_read: true)
+          return render json: { error: "Agency notice not found" }, status: :not_found unless verify_company_read_access!(@notice.company)
+
           data = R2StorageService.new.download(document.file_key)
           return render json: { error: "File not found" }, status: :not_found unless data
 
@@ -201,11 +207,20 @@ module Api
           company = resolve_accessible_company!(params[:company_id])
           return if performed?
 
-          docs = ClientDocument.where(company_id: company.id)
+          page_num = parsed_picker_page
+          per_page = parsed_picker_per_page
+          scope = ClientDocument.where(company_id: company.id)
             .active
             .where.not(scan_status: ClientDocumentScanner::BLOCKED_STATUSES)
             .recent_first
-            .limit(100)
+
+          if params[:search].present?
+            term = "%#{ClientDocument.sanitize_sql_like(params[:search].to_s.strip.first(200))}%"
+            scope = scope.where("client_documents.title ILIKE :term OR client_documents.file_name ILIKE :term", term: term)
+          end
+
+          total_count = scope.count
+          docs = scope.offset((page_num - 1) * per_page).limit(per_page)
 
           render json: {
             data: docs.map do |doc|
@@ -218,7 +233,13 @@ module Api
                 evidence_retained: doc.evidence_retained,
                 created_at: doc.created_at.iso8601
               }
-            end
+            end,
+            meta: {
+              total_count: total_count,
+              page: page_num,
+              per_page: per_page,
+              total_pages: (total_count.to_f / per_page).ceil
+            }
           }
         end
 
@@ -226,12 +247,30 @@ module Api
           company = resolve_accessible_company!(params[:company_id])
           return if performed?
 
-          records = PayrollFilingRecord.where(company_id: company.id)
+          page_num = parsed_picker_page
+          per_page = parsed_picker_per_page
+          scope = PayrollFilingRecord.where(company_id: company.id)
             .order(tax_year: :desc, quarter: :desc, submitted_at: :desc, id: :desc)
-            .limit(100)
+
+          if params[:search].present?
+            term = "%#{PayrollFilingRecord.sanitize_sql_like(params[:search].to_s.strip.first(200))}%"
+            scope = scope.where(
+              "payroll_filing_records.confirmation_number ILIKE :term OR payroll_filing_records.filing_type ILIKE :term OR CAST(payroll_filing_records.tax_year AS TEXT) ILIKE :term",
+              term: term
+            )
+          end
+
+          total_count = scope.count
+          records = scope.offset((page_num - 1) * per_page).limit(per_page)
 
           render json: {
-            data: records.map { |record| AgencyNotices::Serializer.serialize_filing_record(record) }
+            data: records.map { |record| AgencyNotices::Serializer.serialize_filing_record(record) },
+            meta: {
+              total_count: total_count,
+              page: page_num,
+              per_page: per_page,
+              total_pages: (total_count.to_f / per_page).ceil
+            }
           }
         end
 
@@ -252,40 +291,26 @@ module Api
             return render json: { error: "Staff access required" }, status: :forbidden
           end
 
-          unless current_user.payroll_access_allowed? && StaffRolePolicy.allowed?(current_user, :payroll_operations)
-            return render json: { error: StaffRolePolicy.error_message(:payroll_operations) }, status: :forbidden
+          required_capability = StaffRolePolicy.capability_for(controller_path: controller_path, action_name: action_name) || :payroll_operations
+          unless current_user.payroll_access_allowed? && StaffRolePolicy.allowed?(current_user, required_capability)
+            return render json: { error: StaffRolePolicy.error_message(required_capability) }, status: :forbidden
           end
 
           raw_org_id = request.headers["X-Organization-Id"].presence
-          return unless raw_org_id
-
-          unless raw_org_id.to_s.match?(/\A[1-9]\d{0,18}\z/)
-            return render json: { error: "Invalid organization context" }, status: :unprocessable_entity
-          end
-
-          if current_user.super_admin?
-            org = Organization.find_by(id: raw_org_id.to_i)
-            return render json: { error: "Organization not found" }, status: :not_found unless org
-            @scoped_organization_id = org.id
-          elsif raw_org_id != current_user.organization_id.to_s
+          if raw_org_id && raw_org_id != current_user.organization_id.to_s
             render json: { error: "You do not have access to this organization" }, status: :forbidden
           end
-        end
-
-        def scoped_organization_id
-          @scoped_organization_id || current_user.organization_id
         end
 
         def queue_query(query_params = {})
           AgencyNotices::QueueQuery.new(
             user: current_user,
-            params: query_params,
-            organization_id: scoped_organization_id
+            params: query_params
           )
         end
 
-        def accessible_company_ids
-          @accessible_company_ids ||= queue_query.accessible_company_ids
+        def accessible_companies_relation
+          queue_query.accessible_companies
         end
 
         def resolve_accessible_company!(raw_company_id)
@@ -295,14 +320,8 @@ module Api
             return nil
           end
 
-          company_id = raw.to_i
-          unless accessible_company_ids.include?(company_id)
-            render json: { error: "Company not found" }, status: :not_found
-            return nil
-          end
-
-          company = Company.find_by(id: company_id)
-          unless company
+          company = accessible_companies_relation.find_by(id: raw.to_i)
+          unless company && company.organization_id == current_user.organization_id
             render json: { error: "Company not found" }, status: :not_found
             return nil
           end
@@ -317,39 +336,63 @@ module Api
           end
 
           @notice = AgencyNotice.includes(:company, :assigned_to, :created_by, :resolved_by, :linked_filing_record)
-            .find_by(id: raw_id.to_i, company_id: accessible_company_ids)
+            .where(company_id: accessible_companies_relation.select(:id))
+            .find_by(id: raw_id.to_i)
           return if @notice
 
           render json: { error: "Agency notice not found" }, status: :not_found
         end
 
+        def verify_company_read_access!(company)
+          return false unless company
+
+          User.uncached do
+            fresh_company = accessible_companies_relation.find_by(id: company.id)
+            return false unless fresh_company && fresh_company.organization_id == current_user.organization_id
+
+            CompanyStaffAccess.active_staff_for_company?(
+              user_id: current_user.id,
+              company: fresh_company,
+              capability: :payroll_operations
+            )
+          end
+        end
+
         def revalidate_company_write_access!(locked_company)
-          actor = User.lock.find_by(id: current_user&.id)
-          locked_company.company_assignments.where(user_id: actor&.id).lock.load
+          actor = User.where(id: current_user&.id).lock("FOR SHARE").first
+          locked_company.company_assignments.where(user_id: actor&.id).lock("FOR SHARE").load
           allowed = actor&.active? && actor.payroll_access_allowed? &&
             !locked_company.practice_copy? && !locked_company.legacy_demo? &&
             locked_company.active? && locked_company.organization&.active? &&
-            if actor.super_admin?
-              true
-            else
-              CompanyStaffAccess.active_staff_for_company?(
-                user_id: actor.id,
-                company: locked_company,
-                capability: :payroll_operations
-              )
-            end
+            locked_company.organization_id == actor.organization_id &&
+            StaffRolePolicy.allowed?(actor, :manage_filing_review, company: locked_company) &&
+            CompanyStaffAccess.active_staff_for_company?(
+              user_id: actor.id,
+              company: locked_company,
+              capability: :manage_filing_review
+            )
           raise CompanyWriteAccessChanged unless allowed
 
           actor
         end
 
-        def notice_service(company)
+        def notice_service(_company)
           AgencyNotices::NoticeService.new(
             actor: current_user,
             ip_address: request.remote_ip,
             user_agent: request.user_agent,
-            expected_organization_id: company.organization_id
+            expected_organization_id: current_user.organization_id
           )
+        end
+
+        def parsed_picker_page
+          raw = params[:page].to_i
+          raw.positive? ? raw.clamp(1, 1000) : 1
+        end
+
+        def parsed_picker_per_page
+          raw = params[:per_page].to_i
+          raw.positive? ? raw.clamp(1, 100) : 25
         end
 
         def filter_params
