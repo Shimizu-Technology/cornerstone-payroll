@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
 import {
   timekeepingKiosksApi,
   type AdminKioskDevice,
@@ -8,6 +8,7 @@ import {
 
 function deviceStatusLabel(device: AdminKioskDevice): string {
   if (device.status === 'revoked') return 'Revoked';
+  if (device.re_pair_required) return 'Re-pair required';
   if (device.status === 'paired') return device.expired ? 'Expired' : 'Paired';
   return device.pairing_expired ? 'Pairing expired' : 'Pending pairing';
 }
@@ -29,22 +30,28 @@ export default function TimekeepingKiosks() {
   const [savingWorker, setSavingWorker] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
 
+  // Only the latest load may update the page, so an older response cannot
+  // replace data refreshed after a revoke or save.
+  const loadSeqRef = useRef(0);
   const loadWorkspace = useCallback(async () => {
+    const seq = ++loadSeqRef.current;
     setLoading(true);
     setError(null);
     try {
       const data = await timekeepingKiosksApi.getWorkspace();
+      if (seq !== loadSeqRef.current) return;
       setWorkspace(data);
       const firstActiveSite = data.sites.find((s) => s.status === 'active');
-      if (firstActiveSite && !selectedSiteId) {
-        setSelectedSiteId(firstActiveSite.id);
+      if (firstActiveSite) {
+        setSelectedSiteId((current) => current || firstActiveSite.id);
       }
     } catch (err) {
+      if (seq !== loadSeqRef.current) return;
       setError(err instanceof Error ? err.message : 'Unable to load site kiosks.');
     } finally {
-      setLoading(false);
+      if (seq === loadSeqRef.current) setLoading(false);
     }
-  }, [selectedSiteId]);
+  }, []);
 
   useEffect(() => {
     void loadWorkspace();
@@ -76,11 +83,13 @@ export default function TimekeepingKiosks() {
     setError(null);
     setNotice(null);
     try {
-      await timekeepingKiosksApi.revokeDevice(device.id, 'Revoked by site operator');
-      if (issuedPairing?.device.id === device.id) {
-        setIssuedPairing(null);
-      }
-      setNotice(`Revoked kiosk "${device.name}".`);
+      await timekeepingKiosksApi.revokeDevice(
+        device.id,
+        device.re_pair_required ? 'Old pairing removed; re-pair required' : 'Revoked by site operator',
+      );
+      // A newer pairing issued while this revoke ran stays on screen.
+      setIssuedPairing((current) => (current?.device.id === device.id ? null : current));
+      setNotice(device.re_pair_required ? `Removed old pairing for "${device.name}".` : `Revoked kiosk "${device.name}".`);
       await loadWorkspace();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to revoke kiosk.');
@@ -250,6 +259,11 @@ export default function TimekeepingKiosks() {
                   <p className="text-xs text-slate-600">
                     Site: {device.site_name ?? 'Unknown'} · Status: {deviceStatusLabel(device)}
                   </p>
+                  {device.re_pair_required && device.status !== 'revoked' && (
+                    <p className="mt-1 text-xs text-amber-800">
+                      This pairing was made before the phone clock was paused and no longer works. Remove it, then create a new pairing code for the tablet.
+                    </p>
+                  )}
                 </div>
                 {device.status !== 'revoked' && (
                   <button
@@ -258,7 +272,9 @@ export default function TimekeepingKiosks() {
                     onClick={() => { void handleRevokeDevice(device); }}
                     className="rounded-lg border border-red-300 px-3 py-1.5 text-sm font-medium text-red-700 hover:bg-red-50 disabled:opacity-50"
                   >
-                    {revokingId === device.id ? 'Revoking…' : 'Revoke kiosk'}
+                    {revokingId === device.id
+                      ? 'Revoking…'
+                      : device.re_pair_required ? 'Remove old pairing' : 'Revoke kiosk'}
                   </button>
                 )}
               </div>
@@ -295,12 +311,14 @@ export default function TimekeepingKiosks() {
                     {moduleOpen && (
                       <button
                         type="button"
+                        // Switching editors mid-save would let the save clear the other worker's input.
+                        disabled={savingWorker}
                         onClick={() => {
                           setEditingWorkerId(worker.employee_id);
                           setWorkerCode(worker.credential?.worker_code ?? '');
                           setWorkerPin('');
                         }}
-                        className="rounded-lg border border-slate-300 px-3 py-1.5 text-sm font-medium text-slate-700"
+                        className="rounded-lg border border-slate-300 px-3 py-1.5 text-sm font-medium text-slate-700 disabled:opacity-50"
                       >
                         {worker.credential ? 'Update PIN' : 'Set PIN'}
                       </button>
@@ -360,8 +378,9 @@ export default function TimekeepingKiosks() {
                       </button>
                       <button
                         type="button"
+                        disabled={savingWorker}
                         onClick={() => { setEditingWorkerId(null); setWorkerPin(''); }}
-                        className="rounded-md border border-slate-300 px-3 py-1.5 text-sm text-slate-700"
+                        className="rounded-md border border-slate-300 px-3 py-1.5 text-sm text-slate-700 disabled:opacity-50"
                       >
                         Cancel
                       </button>

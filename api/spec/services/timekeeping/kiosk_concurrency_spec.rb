@@ -7,6 +7,15 @@ RSpec.describe "Timekeeping::Kiosk revocation concurrency", type: :model do
 
   self.use_transactional_tests = false
 
+  def thread_wait_seconds = 10
+
+  # Bounded join, so a stuck lock fails the example instead of hanging it.
+  def join!(thread)
+    raise "thread did not finish within #{thread_wait_seconds}s" unless thread.join(thread_wait_seconds)
+
+    thread
+  end
+
   let!(:organization) { create(:organization, slug: "kiosk-conc-org-#{SecureRandom.hex(4)}") }
   let!(:company) do
     create(:company,
@@ -142,8 +151,8 @@ RSpec.describe "Timekeeping::Kiosk revocation concurrency", type: :model do
     end
 
     2.times { barrier.push(:go) }
-    t_revoke.join
-    t_clock.join
+    join!(t_revoke)
+    join!(t_clock)
 
     expect(results[:revoke_error]).to be_nil
     expect(results[:revoke][:status]).to eq("revoked")
@@ -173,10 +182,23 @@ RSpec.describe "Timekeeping::Kiosk revocation concurrency", type: :model do
     let(:kiosk) { Timekeeping::Kiosk.new }
     let(:auth) { ->(_locked) { admin } }
 
-    before { Thread.report_on_exception = false }
+    before do
+      Thread.report_on_exception = false
+      @lock_holders = []
+      @lock_waiters = []
+    end
+
+    # Runs before the outer fixture teardown, so no example can leave a
+    # transaction holding locks that the teardown needs.
     after do
-      Thread.report_on_exception = true
       travel_back
+      @lock_holders.each { |_thread, release| release << :release }
+      (@lock_holders.map(&:first) + @lock_waiters).each do |thread|
+        thread.join(thread_wait_seconds) || thread.kill
+      rescue StandardError
+        nil
+      end
+      Thread.report_on_exception = true
     end
 
     def setup_signed_in_worker!
@@ -212,6 +234,7 @@ RSpec.describe "Timekeeping::Kiosk revocation concurrency", type: :model do
 
     # Runs the block in its own transaction on its own connection and keeps
     # that transaction (and its row locks) open until the returned queue is fed.
+    # A holder failure is raised here, or from its join after release.
     def hold_in_transaction(&block)
       ready = Queue.new
       release = Queue.new
@@ -220,13 +243,20 @@ RSpec.describe "Timekeeping::Kiosk revocation concurrency", type: :model do
           TenantScope.with_company(company.id) do
             ActiveRecord::Base.transaction do
               block.call
-              ready << :held
+              ready << [ :held ]
               release.pop
             end
           end
         end
+      rescue StandardError => e
+        ready << [ :failed, e ]
+        raise
       end
-      ready.pop
+      @lock_holders << [ thread, release ]
+      state, error = ready.pop(timeout: thread_wait_seconds)
+      raise "lock holder was not ready within #{thread_wait_seconds}s" if state.nil?
+      raise error if state == :failed
+
       [ thread, release ]
     end
 
@@ -241,7 +271,11 @@ RSpec.describe "Timekeeping::Kiosk revocation concurrency", type: :model do
       rescue StandardError => e
         outcome[:error] = e
       end
-      [ thread, pid_queue.pop, outcome ]
+      @lock_waiters << thread
+      pid = pid_queue.pop(timeout: thread_wait_seconds)
+      raise "request thread did not start within #{thread_wait_seconds}s" if pid.nil?
+
+      [ thread, pid, outcome ]
     end
 
     def wait_until_lock_blocked!(pid)
@@ -266,8 +300,8 @@ RSpec.describe "Timekeeping::Kiosk revocation concurrency", type: :model do
       punch, pid, outcome = start_punch { kiosk.clock_in!(**punch_args(ids, "queued-in-1")) }
       wait_until_lock_blocked!(pid)
       release << :commit
-      holder.join
-      punch.join
+      join!(holder)
+      join!(punch)
 
       expect(outcome[:result]).to be_nil
       expect(outcome[:error]).to be_a(Timekeeping::Kiosk::UnauthorizedError).or be_a(Timekeeping::Kiosk::ForbiddenError)
@@ -290,8 +324,8 @@ RSpec.describe "Timekeeping::Kiosk revocation concurrency", type: :model do
       end
       wait_until_lock_blocked!(pid)
       release << :commit
-      holder.join
-      disable.join
+      join!(holder)
+      join!(disable)
 
       expect(punch_result.status_code).to eq(201)
       expect(outcome[:error]).to be_nil
@@ -311,8 +345,8 @@ RSpec.describe "Timekeeping::Kiosk revocation concurrency", type: :model do
       wait_until_lock_blocked!(pid)
       travel_to(expires_at, with_usec: true)
       release << :commit
-      holder.join
-      punch.join
+      join!(holder)
+      join!(punch)
 
       expect(outcome[:error]).to be_a(Timekeeping::Kiosk::UnauthorizedError)
       expect(outcome[:error].code).to eq("kiosk_session_expired")
@@ -337,11 +371,126 @@ RSpec.describe "Timekeeping::Kiosk revocation concurrency", type: :model do
       wait_until_lock_blocked!(pid)
       travel_to(device_expires_at, with_usec: true)
       release << :commit
-      holder.join
-      punch.join
+      join!(holder)
+      join!(punch)
 
       expect(outcome[:error]).to be_a(Timekeeping::Kiosk::UnauthorizedError)
       expect(outcome[:error].code).to eq("kiosk_device_expired")
+    end
+
+    def expire_device_at!(device_id, expires_at)
+      ActiveRecord::Base.connection_pool.with_connection do |connection|
+        connection.transaction do
+          connection.execute("SET LOCAL row_security = off")
+          connection.execute(
+            "UPDATE timekeeping_kiosk_devices SET expires_at = #{connection.quote(expires_at)} WHERE id = #{Integer(device_id)}"
+          )
+        end
+      end
+    end
+
+    def site_id_for(device_id)
+      TenantScope.with_company(company.id) { TimekeepingKioskDevice.where(company_id: company.id).find(device_id).site_id }
+    end
+
+    it "refuses a pairing whose code expires while it waits on the site lock" do
+      created = TenantScope.with_company(company.id) do
+        ModuleSwitch.turn_on_for_demo!(company, Timekeeping::Kiosk::SWITCH_KEY, actor: admin, expected_id: nil)
+        site_id = Timekeeping::Assignments.new.create_site!(company: company, params: { name: "Clinic" }, authorize: auth)[:id]
+        kiosk.create_device!(company: company, site_id: site_id, name: "Desk", authorize: auth)
+      end
+      device_id = created[:device][:id].to_i
+      pairing_expires_at = Time.zone.parse(created[:device][:pairing_expires_at])
+      locked_site_id = site_id_for(device_id)
+      holder, release = hold_in_transaction { TimekeepingSite.lock("FOR UPDATE").find(locked_site_id) }
+
+      pairing, pid, outcome = start_punch do
+        kiosk.pair_device!(company_id: company.id, device_id: device_id, pairing_code: created[:pairing_code])
+      end
+      wait_until_lock_blocked!(pid)
+      travel_to(pairing_expires_at + 1.second, with_usec: true)
+      release << :commit
+      join!(holder)
+      join!(pairing)
+
+      expect(outcome[:result]).to be_nil
+      expect(outcome[:error]).to be_a(Timekeeping::Kiosk::UnauthorizedError)
+      expect(outcome[:error].code).to eq("pairing_code_expired")
+      TenantScope.with_company(company.id) do
+        device = TimekeepingKioskDevice.find(device_id)
+        expect(device.status).to eq("pending_pairing")
+        expect(device.device_token_digest).to be_nil
+      end
+    end
+
+    it "refuses a device status check whose pairing expires while it waits on the site lock" do
+      ids = setup_signed_in_worker!
+      device_expires_at = Time.current.floor(6) + 30.seconds
+      expire_device_at!(ids[:device_id], device_expires_at)
+      locked_site_id = site_id_for(ids[:device_id])
+      holder, release = hold_in_transaction { TimekeepingSite.lock("FOR UPDATE").find(locked_site_id) }
+
+      status, pid, outcome = start_punch do
+        kiosk.device_status(company_id: company.id, device_id: ids[:device_id], device_token: ids[:device_token])
+      end
+      wait_until_lock_blocked!(pid)
+      travel_to(device_expires_at, with_usec: true)
+      release << :commit
+      join!(holder)
+      join!(status)
+
+      expect(outcome[:result]).to be_nil
+      expect(outcome[:error]).to be_a(Timekeeping::Kiosk::UnauthorizedError)
+      expect(outcome[:error].code).to eq("kiosk_device_expired")
+    end
+
+    it "rolls back a sign-in whose device expires while closing the prior session waits on a staff PIN disable" do
+      ids = setup_signed_in_worker!
+      ben = create(:employee, company: company, department: nil, first_name: "Ben", last_name: "Santos")
+      TenantScope.with_company(company.id) do
+        site_id = site_id_for(ids[:device_id])
+        Timekeeping::Assignments.new.assign_worker!(
+          company: company,
+          employee_id: ben.id,
+          params: { site_ids: [ site_id ], primary_site_id: site_id },
+          authorize: auth
+        )
+        kiosk.configure_worker_credential!(company: company, employee_id: ben.id, worker_code: "CONC2", pin: "1357", authorize: auth)
+        kiosk.start_worker_session!(
+          company_id: company.id, device_id: ids[:device_id], device_token: ids[:device_token], worker_code: "CONC2", pin: "1357"
+        )
+        # A prior wrong PIN for Ana, so a committed sign-in would visibly reset it.
+        TimekeepingKioskWorkerCredential.where(company_id: company.id, employee_id: employee.id)
+          .update_all(failed_attempts: 1, failed_window_started_at: Time.current)
+      end
+      device_expires_at = Time.current.floor(6) + 30.seconds
+      expire_device_at!(ids[:device_id], device_expires_at)
+
+      holder, release = hold_in_transaction do
+        kiosk.disable_worker_credential!(company: company, employee_id: ben.id, authorize: auth)
+      end
+
+      sign_in, pid, outcome = start_punch do
+        kiosk.start_worker_session!(
+          company_id: company.id, device_id: ids[:device_id], device_token: ids[:device_token], worker_code: "CONC1", pin: "2468"
+        )
+      end
+      wait_until_lock_blocked!(pid)
+      travel_to(device_expires_at, with_usec: true)
+      release << :commit
+      join!(holder)
+      join!(sign_in)
+
+      expect(outcome[:result]).to be_nil
+      expect(outcome[:error]).to be_a(Timekeeping::Kiosk::UnauthorizedError)
+      expect(outcome[:error].code).to eq("kiosk_device_expired")
+      TenantScope.with_company(company.id) do
+        sessions = TimekeepingKioskSession.where(company_id: company.id, kiosk_device_id: ids[:device_id])
+        expect(sessions.active.count).to eq(0)
+        expect(sessions.where(employee_id: employee.id).count).to eq(1)
+        expect(sessions.where(employee_id: ben.id).pick(:ended_reason)).to eq("credential_disabled")
+        expect(TimekeepingKioskWorkerCredential.where(company_id: company.id, employee_id: employee.id).pick(:failed_attempts)).to eq(1)
+      end
     end
 
     it "refuses a clock-out whose session expires while it waits on the shift lock" do
@@ -355,8 +504,8 @@ RSpec.describe "Timekeeping::Kiosk revocation concurrency", type: :model do
       wait_until_lock_blocked!(pid)
       travel_to(expires_at, with_usec: true)
       release << :commit
-      holder.join
-      punch.join
+      join!(holder)
+      join!(punch)
 
       expect(outcome[:error]).to be_a(Timekeeping::Kiosk::UnauthorizedError)
       expect(outcome[:error].code).to eq("kiosk_session_expired")

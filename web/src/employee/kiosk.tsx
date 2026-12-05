@@ -26,13 +26,22 @@ interface PendingPunch {
 }
 
 // Uses the server's own clock for both instants, so tablet clock drift
-// cannot stretch the session.
-function sessionLifetimeMs(session: KioskSessionResponse): number {
+// cannot stretch the session. Returns null for a response with no usable
+// lifetime or token.
+function sessionLifetimeMs(session: KioskSessionResponse): number | null {
+  if (typeof session?.session_token !== 'string' || session.session_token.length === 0) return null;
+  if (!session.worker || !Array.isArray(session.worker.allowed_work_categories)) return null;
   const issued = Date.parse(session.server_now);
   const expires = Date.parse(session.expires_at);
   const fromServer = expires - issued;
   if (Number.isFinite(fromServer) && fromServer > 0) return fromServer;
-  return Math.max(session.ttl_seconds, 0) * 1000;
+  const fromTtl = Number(session.ttl_seconds) * 1000;
+  return Number.isFinite(fromTtl) && fromTtl > 0 ? fromTtl : null;
+}
+
+// Monotonic, so a wall-clock change on the tablet cannot extend a session.
+function monotonicNowMs(): number {
+  return performance.now();
 }
 
 function readStoredDeviceToken(): string | null {
@@ -75,6 +84,8 @@ export function KioskScreen(): ReactElement {
   const [booting, setBooting] = useState<boolean>(() => Boolean(readStoredDeviceToken()));
   const [pairingCode, setPairingCode] = useState('');
   const [pairingBusy, setPairingBusy] = useState(false);
+  // Bumped to retry a status check that failed without rejecting the token.
+  const [statusAttempt, setStatusAttempt] = useState(0);
 
   const [workerCode, setWorkerCode] = useState('');
   const [pin, setPin] = useState('');
@@ -170,7 +181,7 @@ export function KioskScreen(): ReactElement {
         if (!cancelled) setBooting(false);
       });
     return () => { cancelled = true; };
-  }, [deviceToken, unpairDevice]);
+  }, [deviceToken, statusAttempt, unpairDevice]);
 
   useEffect(() => () => cancelTimers(), [cancelTimers]);
 
@@ -197,13 +208,30 @@ export function KioskScreen(): ReactElement {
     if (!deviceToken) return;
     const startEpoch = epochRef.current;
     const activeToken = deviceToken;
+    // The server may have issued the session at any point after this, so the
+    // whole round trip counts against its lifetime.
+    const requestStartedAt = monotonicNowMs();
     setSignInBusy(true);
     setErrorMessage(null);
     try {
       const res = await kioskApi.startSession(activeToken, workerCode.trim(), pin);
+      const closeUnseen = () => {
+        if (typeof res?.session_token === 'string' && res.session_token.length > 0) {
+          void kioskApi.endSession(activeToken, res.session_token).catch(() => undefined);
+        }
+      };
       if (epochRef.current !== startEpoch) {
         // The screen was cleared while this sign-in was in flight; close it unseen.
-        void kioskApi.endSession(activeToken, res.session_token).catch(() => undefined);
+        closeUnseen();
+        return;
+      }
+      const lifetimeMs = sessionLifetimeMs(res);
+      const remainingMs = lifetimeMs === null ? 0 : requestStartedAt + lifetimeMs - monotonicNowMs();
+      if (remainingMs <= 0) {
+        // Expired or unusable on arrival: never render this worker's data.
+        closeUnseen();
+        wipeWorkerDisplay();
+        setErrorMessage(lifetimeMs === null ? 'Unable to verify PIN.' : SESSION_EXPIRED_MESSAGE);
         return;
       }
       wipeWorkerDisplay();
@@ -214,7 +242,7 @@ export function KioskScreen(): ReactElement {
         if (epochRef.current !== sessionEpoch) return;
         wipeWorkerDisplay();
         setErrorMessage(SESSION_EXPIRED_MESSAGE);
-      }, sessionLifetimeMs(res));
+      }, remainingMs);
     } catch (err) {
       if (epochRef.current !== startEpoch) return;
       setPin('');
@@ -304,6 +332,34 @@ export function KioskScreen(): ReactElement {
     return (
       <main className="mx-auto flex min-h-screen max-w-lg flex-col justify-center p-6">
         <p role="status" className="text-center text-base">Checking kiosk pairing…</p>
+      </main>
+    );
+  }
+
+  // A stored pairing whose status check failed without being rejected: retry
+  // it rather than asking for a new pairing code.
+  if (deviceToken && !device) {
+    return (
+      <main className="mx-auto flex min-h-screen max-w-lg flex-col justify-center p-6">
+        <section className="rounded-xl border border-slate-200 bg-white p-6 shadow-sm">
+          <p className="text-xs font-semibold uppercase tracking-wide text-slate-500">Shared Site Kiosk</p>
+          <h1 className="mt-1 text-2xl font-bold text-slate-900">Kiosk can&apos;t connect</h1>
+          <p className="mt-2 text-sm text-slate-600">
+            This kiosk is still paired. Check the connection and try again.
+          </p>
+          {errorMessage && (
+            <div role="alert" className="mt-4 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-800">
+              {errorMessage}
+            </div>
+          )}
+          <button
+            type="button"
+            onClick={() => setStatusAttempt((attempt) => attempt + 1)}
+            className="mt-5 w-full rounded-lg bg-slate-900 px-4 py-3 text-base font-semibold text-white"
+          >
+            Try again
+          </button>
+        </section>
       </main>
     );
   }
@@ -426,7 +482,7 @@ export function KioskScreen(): ReactElement {
                   <select
                     id="kiosk-work-category"
                     value={selectedCategoryId}
-                    disabled={retryPending}
+                    disabled={punchBusy || retryPending}
                     onChange={(e) => setSelectedCategoryId(e.target.value)}
                     className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2.5 text-base"
                   >

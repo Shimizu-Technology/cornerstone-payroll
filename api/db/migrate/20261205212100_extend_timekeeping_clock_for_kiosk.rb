@@ -1,5 +1,7 @@
 # frozen_string_literal: true
 
+require_relative "support/timekeeping_kiosk_guards"
+
 class ExtendTimekeepingClockForKiosk < ActiveRecord::Migration[8.1]
   def up
     execute "SET LOCAL lock_timeout = '5s'"
@@ -12,14 +14,7 @@ class ExtendTimekeepingClockForKiosk < ActiveRecord::Migration[8.1]
   def down
     execute "SET LOCAL lock_timeout = '5s'"
     execute "SET LOCAL row_security = off"
-    execute "LOCK TABLE timekeeping_work_choice_records, timekeeping_clock_actions, timekeeping_punches IN ACCESS EXCLUSIVE MODE"
-
-    has_kiosk_rows = %w[timekeeping_punches timekeeping_clock_actions timekeeping_work_choice_records].any? do |table|
-      connection.select_value("SELECT EXISTS (SELECT 1 FROM #{table} WHERE capture_channel = 'kiosk' OR kiosk_device_id IS NOT NULL)")
-    end
-    if has_kiosk_rows
-      raise ActiveRecord::IrreversibleMigration, "Kiosk punch history must be retained. Roll back application code instead."
-    end
+    TimekeepingKioskGuards.refuse_retained_kiosk_state!(connection)
 
     extend_work_choice_records_down
     extend_clock_actions_down

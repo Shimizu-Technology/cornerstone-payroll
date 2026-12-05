@@ -103,7 +103,9 @@ module Timekeeping
     def workspace_payload(company:)
       raise ModuleSwitch::Off, "This module is off" unless self.class.manageable_while_paused?(company)
 
-      module_open = ModuleSwitch.on?(company, SWITCH_KEY)
+      # Devices paired or issued under any other activation never work again.
+      open_activation_id = CompanyModuleSwitch.open.where(company_id: company.id, key: SWITCH_KEY).pick(:id)
+      module_open = open_activation_id.present?
 
       sites = TimekeepingSite.where(company_id: company.id).ordered.to_a
       devices = TimekeepingKioskDevice.where(company_id: company.id)
@@ -139,7 +141,13 @@ module Timekeeping
             status: site.status
           }
         end,
-        devices: devices.map { |device| serialize_admin_device(device, active_session: active_session_device_ids.include?(device.id)) },
+        devices: devices.map do |device|
+          serialize_admin_device(
+            device,
+            active_session: active_session_device_ids.include?(device.id),
+            current_activation_id: open_activation_id
+          )
+        end,
         workers: employees.map do |emp|
           cred = credentials_by_emp[emp.id]
           assignment = assignments_by_emp[emp.id]
@@ -203,7 +211,7 @@ module Timekeeping
         )
 
         {
-          device: serialize_admin_device(device, active_session: false),
+          device: serialize_admin_device(device, active_session: false, current_activation_id: activation.id),
           pairing_code: raw_code,
           pairing_expires_at: device.pairing_expires_at.iso8601
         }
@@ -217,7 +225,7 @@ module Timekeeping
         raise ValidationError.new("invalid_reason", "Revocation reason must be 240 characters or fewer.")
       end
 
-      with_admin_locked_company(company, authorize: authorize, require_open: false) do |locked_company, _activation, actor|
+      with_admin_locked_company(company, authorize: authorize, require_open: false) do |locked_company, activation, actor|
         device = TimekeepingKioskDevice.where(company_id: locked_company.id)
           .lock("FOR UPDATE")
           .find_by(id: parsed_device_id)
@@ -261,7 +269,7 @@ module Timekeeping
           }
         )
 
-        serialize_admin_device(device, active_session: false)
+        serialize_admin_device(device, active_session: false, current_activation_id: activation&.id)
       end
     end
 
@@ -429,6 +437,12 @@ module Timekeeping
           raise ForbiddenError.new("site_archived", "This kiosk site is no longer active.")
         end
 
+        # The site lock can wait past the code's expiry; recheck before issuing a token.
+        now = Time.current
+        if device.pairing_expired?(now)
+          raise UnauthorizedError.new("pairing_code_expired", "This pairing code has expired. Ask a site manager for a new one.")
+        end
+
         raw_token = KioskPinVerifier.generate_device_token
         token_digest = KioskPinVerifier.digest_token(raw_token)
         expires_at = now + DEFAULT_DEVICE_TTL_DAYS.days
@@ -477,7 +491,9 @@ module Timekeeping
         )
         site = lock_and_verify_active_site!(company: locked_company, site_id: device.site_id)
 
+        # The site lock can wait past the pairing's expiry.
         now = Time.current
+        assert_device_current!(device, now)
         calendar = resolve_calendar(locked_company.id, now)
         {
           "device" => serialize_public_device(locked_company, device, site),
@@ -568,6 +584,14 @@ module Timekeeping
           reason: "superseded_by_next_worker",
           now: now
         )
+
+        # Closing the prior session can wait on a staff PIN change that holds
+        # its row. Recheck with fresh time; raising rolls back the whole sign-in.
+        now = Time.current
+        assert_device_current!(device, now)
+        unless employee_eligible_for_kiosk?(employee, now)
+          raise ForbiddenError.new("worker_ineligible", "You are not authorized to use this site kiosk.")
+        end
 
         raw_session_token = KioskPinVerifier.generate_session_token
         session = TimekeepingKioskSession.create!(
@@ -1558,7 +1582,8 @@ module Timekeeping
       end
     end
 
-    def serialize_admin_device(device, active_session:)
+    def serialize_admin_device(device, active_session:, current_activation_id:)
+      re_pair_required = !device.revoked? && device.module_switch_id != current_activation_id
       {
         id: device.id.to_s,
         name: device.name,
@@ -1574,7 +1599,9 @@ module Timekeeping
         revoked_at: device.revoked_at&.iso8601,
         revocation_reason: device.revocation_reason,
         pin_locked_until: device.pin_locked? ? device.pin_locked_until.iso8601 : nil,
-        active_session_present: active_session
+        re_pair_required: re_pair_required,
+        # A session issued under an earlier activation can no longer punch.
+        active_session_present: active_session && !re_pair_required && !device.revoked?
       }
     end
 

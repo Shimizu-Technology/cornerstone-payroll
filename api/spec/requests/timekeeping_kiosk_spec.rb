@@ -531,6 +531,31 @@ RSpec.describe "Shared site kiosk", type: :request do
       expect(response.parsed_body.dig("shift", "worked_seconds")).to eq(8 * 3600)
     end
 
+    it "presents a kiosk-opened shift as kiosk on the phone while keeping its stored source and punch provenance" do
+      _device_id, device_token = pair_site_a_kiosk!
+      session_token = kiosk_session!(device_token)
+      kiosk_post("/api/v1/kiosk/clock/in", device_token, { action_key: "source-kiosk-in" }, session_token: session_token)
+      expect(response).to have_http_status(:created)
+      shift_id = response.parsed_body.dig("shift", "id")
+
+      get "/api/v1/employee/clock",
+        headers: bearer("user_kiosk_ana_phone").merge("X-Employee-Link-Id" => link.id.to_s)
+      expect(response).to have_http_status(:ok)
+      expect(response.parsed_body.dig("active_shift", "id")).to eq(shift_id)
+      expect(response.parsed_body.dig("active_shift", "entry_source")).to eq("kiosk")
+
+      phone_post("/api/v1/employee/clock/out", { action_key: "source-phone-out" })
+      expect(response).to have_http_status(:ok)
+      expect(response.parsed_body.dig("shift", "entry_source")).to eq("kiosk")
+
+      TenantScope.with_company(company.id) do
+        shift = TimekeepingShift.find(shift_id)
+        expect(shift.entry_source).to eq("phone")
+        expect(shift.punches.order(:occurred_at, :id).pluck(:punch_type, :capture_channel))
+          .to eq([ %w[clock_in kiosk], %w[clock_out phone] ])
+      end
+    end
+
     it "refuses a kiosk clock-out while a phone break is still active" do
       _device_id, device_token = pair_site_a_kiosk!
       phone_post("/api/v1/employee/clock/in", { action_key: "brk-phone-in" })
@@ -546,7 +571,7 @@ RSpec.describe "Shared site kiosk", type: :request do
 
     it "keeps revoke and PIN disable working while paused and refuses devices from an earlier activation after reopening" do
       revoked_id, _revoked_token = pair_site_a_kiosk!
-      _stale_id, stale_token = pair_site_a_kiosk!
+      stale_id, stale_token = pair_site_a_kiosk!
       stale_session = kiosk_session!(stale_token)
 
       disable_phone_clock!
@@ -568,8 +593,9 @@ RSpec.describe "Shared site kiosk", type: :request do
 
       get "/api/v1/admin/timekeeping_kiosks", headers: admin_headers(viewer_user)
       expect(response).not_to have_http_status(:ok)
-      post "/api/v1/admin/timekeeping_kiosks/#{revoked_id}/revoke", params: {}.to_json, headers: admin_headers(viewer_user)
-      expect(response).not_to have_http_status(:ok)
+      post "/api/v1/admin/timekeeping_kiosks/#{stale_id}/revoke", params: {}.to_json, headers: admin_headers(viewer_user)
+      expect(response).to have_http_status(:forbidden)
+      expect(TenantScope.with_company(company.id) { TimekeepingKioskDevice.find(stale_id).status }).to eq("paired")
 
       TenantScope.with_company(company.id) do
         latest = CompanyModuleSwitch.where(company: company, key: Timekeeping::Kiosk::SWITCH_KEY).order(:id).last
@@ -584,6 +610,48 @@ RSpec.describe "Shared site kiosk", type: :request do
       expect(response).to have_http_status(:unauthorized)
       kiosk_post("/api/v1/kiosk/clock/in", stale_token, { action_key: "stale-in" }, session_token: stale_session)
       expect(response).to have_http_status(:unauthorized)
+    end
+
+    it "lists devices from an earlier activation as re-pair required and lets only an authorized operator clean them up" do
+      stale_id, stale_token = pair_site_a_kiosk!
+      kiosk_session!(stale_token)
+      get "/api/v1/admin/timekeeping_kiosks", headers: admin_headers
+      expect(response.parsed_body["devices"].find { |d| d["id"] == stale_id }["active_session_present"]).to be(true)
+      post "/api/v1/admin/timekeeping_kiosks", params: { site_id: @site_a.id, name: "Unpaired Tablet" }.to_json, headers: admin_headers
+      stale_pending_id = response.parsed_body.dig("device", "id")
+      expect(response.parsed_body.dig("device", "re_pair_required")).to be(false)
+
+      disable_phone_clock!
+      get "/api/v1/admin/timekeeping_kiosks", headers: admin_headers
+      paused = response.parsed_body["devices"].index_by { |d| d["id"] }
+      expect(paused.values_at(stale_id, stale_pending_id).map { |d| d["re_pair_required"] }).to eq([ true, true ])
+
+      TenantScope.with_company(company.id) do
+        latest = CompanyModuleSwitch.where(company: company, key: Timekeeping::Kiosk::SWITCH_KEY).order(:id).last
+        ModuleSwitch.turn_on_for_demo!(company, Timekeeping::Kiosk::SWITCH_KEY, actor: admin, expected_id: latest.id)
+      end
+      current_id, _current_token = pair_site_a_kiosk!
+
+      get "/api/v1/admin/timekeeping_kiosks", headers: admin_headers
+      expect(response).to have_http_status(:ok)
+      devices = response.parsed_body["devices"].index_by { |d| d["id"] }
+      expect(devices[stale_id]).to include("status" => "paired", "re_pair_required" => true, "active_session_present" => false)
+      expect(devices[stale_pending_id]).to include("status" => "pending_pairing", "re_pair_required" => true)
+      expect(devices[current_id]).to include("status" => "paired", "re_pair_required" => false)
+
+      post "/api/v1/admin/timekeeping_kiosks/#{stale_id}/revoke", params: {}.to_json, headers: admin_headers(viewer_user)
+      expect(response).to have_http_status(:forbidden)
+
+      post "/api/v1/admin/timekeeping_kiosks/#{stale_id}/revoke",
+        params: { reason: "Re-pair required after reopen" }.to_json,
+        headers: admin_headers
+      expect(response).to have_http_status(:ok)
+      expect(response.parsed_body["device"]).to include("status" => "revoked", "re_pair_required" => false)
+
+      get "/api/v1/admin/timekeeping_kiosks", headers: admin_headers
+      devices = response.parsed_body["devices"].index_by { |d| d["id"] }
+      expect(devices[stale_id]["status"]).to eq("revoked")
+      expect(devices[current_id]["re_pair_required"]).to be(false)
     end
 
     it "rejects the unsupported custom device expiry instead of ignoring it" do

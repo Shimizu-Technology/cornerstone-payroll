@@ -289,6 +289,54 @@ describe('KioskScreen', () => {
     expect(window.localStorage.getItem(KIOSK_DEVICE_TOKEN_STORAGE_KEY)).toBeNull();
   });
 
+  it('offers a status retry instead of a new pairing when a stored pairing cannot be checked', async () => {
+    window.localStorage.setItem(KIOSK_DEVICE_TOKEN_STORAGE_KEY, 'kiosk_dev_fixture');
+    const statusSpy = vi.spyOn(kioskApi, 'status')
+      .mockRejectedValueOnce(new KioskApiError('Unable to reach kiosk service.', 503, 'service_unavailable'))
+      .mockResolvedValue({
+        device: fixtureDevice,
+        timezone: 'Pacific/Guam',
+        server_now: '2026-12-05T08:01:00+10:00',
+        local_date: '2026-12-05',
+      });
+
+    render(<KioskScreen />);
+
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: 'Try again' })).toBeTruthy();
+    });
+    expect(screen.queryByLabelText('Pairing code')).toBeNull();
+    expect(window.localStorage.getItem(KIOSK_DEVICE_TOKEN_STORAGE_KEY)).toBe('kiosk_dev_fixture');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+    await waitFor(() => {
+      expect(screen.getByLabelText('Worker code')).toBeTruthy();
+    });
+    expect(statusSpy).toHaveBeenCalledTimes(2);
+  });
+
+  it('locks the work category while a clock-in is saving and while its retry is pending', async () => {
+    await renderPairedKiosk();
+    vi.spyOn(kioskApi, 'startSession').mockResolvedValue(fixtureSession('Ana C.', 'kiosk_ses_ana'));
+    const inFlight = deferred<KioskClockActionResponse>();
+    vi.spyOn(kioskApi, 'clockIn').mockReturnValueOnce(inFlight.promise);
+
+    await signIn('W101', 'Ana C.');
+    const select = screen.getByLabelText('Work category') as HTMLSelectElement;
+    expect(select.disabled).toBe(false);
+    fireEvent.click(screen.getByRole('button', { name: 'Clock in' }));
+    await waitFor(() => {
+      expect((screen.getByLabelText('Work category') as HTMLSelectElement).disabled).toBe(true);
+    });
+
+    inFlight.reject(new TypeError('Network request failed'));
+    await waitFor(() => {
+      expect(screen.getByText(/Trying again sends the same clock-in/)).toBeTruthy();
+    });
+    expect((screen.getByLabelText('Work category') as HTMLSelectElement).disabled).toBe(true);
+    expect((screen.getByLabelText('Work category') as HTMLSelectElement).value).toBe('41');
+  });
+
   it('clears an idle worker session at the server-issued expiry', async () => {
     await renderPairedKiosk();
     vi.spyOn(kioskApi, 'startSession').mockResolvedValue(fixtureSession('Ana C.', 'kiosk_ses_ana', {
@@ -303,6 +351,77 @@ describe('KioskScreen', () => {
     });
     expect(screen.getByLabelText('Worker code')).toBeTruthy();
     expect(screen.getByRole('alert').textContent).toContain('expired');
+  });
+
+  it('counts a delayed sign-in response against the session from request start', async () => {
+    await renderPairedKiosk();
+    let monotonic = 1_000;
+    vi.spyOn(performance, 'now').mockImplementation(() => monotonic);
+    const pending = deferred<KioskSessionResponse>();
+    vi.spyOn(kioskApi, 'startSession').mockReturnValue(pending.promise);
+    vi.spyOn(kioskApi, 'endSession').mockResolvedValue({ ended: true });
+    const setTimeoutSpy = vi.spyOn(window, 'setTimeout');
+
+    fireEvent.change(screen.getByLabelText('Worker code'), { target: { value: 'W101' } });
+    fireEvent.change(screen.getByLabelText('PIN'), { target: { value: '2468' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Continue' }));
+
+    // 90 of the 120 server seconds spent in transit and processing.
+    monotonic += 90_000;
+    pending.resolve(fixtureSession('Ana C.', 'kiosk_ses_ana'));
+    await waitFor(() => {
+      expect(screen.getByText('Ana C.')).toBeTruthy();
+    });
+    const expiryDelays = setTimeoutSpy.mock.calls.map(([, delay]) => delay);
+    expect(expiryDelays).toContain(30_000);
+    expect(expiryDelays).not.toContain(120_000);
+    expect(kioskApi.endSession).not.toHaveBeenCalled();
+  });
+
+  it('rejects a sign-in response that arrives after its session deadline without showing worker data', async () => {
+    await renderPairedKiosk();
+    let monotonic = 1_000;
+    vi.spyOn(performance, 'now').mockImplementation(() => monotonic);
+    const pending = deferred<KioskSessionResponse>();
+    vi.spyOn(kioskApi, 'startSession').mockReturnValue(pending.promise);
+    const endSpy = vi.spyOn(kioskApi, 'endSession').mockResolvedValue({ ended: true });
+
+    fireEvent.change(screen.getByLabelText('Worker code'), { target: { value: 'W101' } });
+    fireEvent.change(screen.getByLabelText('PIN'), { target: { value: '2468' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Continue' }));
+
+    monotonic += 120_001;
+    pending.resolve(fixtureSession('Ana C.', 'kiosk_ses_ana'));
+    await waitFor(() => {
+      expect(screen.getByRole('alert').textContent).toContain('expired');
+    });
+    expect(screen.queryByText('Ana C.')).toBeNull();
+    expect(screen.queryByText('Front desk')).toBeNull();
+    expect(screen.getByLabelText('Worker code')).toBeTruthy();
+    expect((screen.getByLabelText('PIN') as HTMLInputElement).value).toBe('');
+    expect(endSpy).toHaveBeenCalledWith('kiosk_dev_fixture', 'kiosk_ses_ana');
+    expect(window.localStorage.getItem(KIOSK_DEVICE_TOKEN_STORAGE_KEY)).toBe('kiosk_dev_fixture');
+    expect(JSON.stringify({ ...window.localStorage })).not.toContain('kiosk_ses_ana');
+  });
+
+  it('rejects a sign-in response with no usable lifetime without showing worker data', async () => {
+    await renderPairedKiosk();
+    vi.spyOn(kioskApi, 'startSession').mockResolvedValue(fixtureSession('Ana C.', 'kiosk_ses_ana', {
+      server_now: 'not-a-time',
+      expires_at: 'not-a-time',
+      ttl_seconds: 0,
+    }));
+    const endSpy = vi.spyOn(kioskApi, 'endSession').mockResolvedValue({ ended: true });
+
+    fireEvent.change(screen.getByLabelText('Worker code'), { target: { value: 'W101' } });
+    fireEvent.change(screen.getByLabelText('PIN'), { target: { value: '2468' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Continue' }));
+
+    await waitFor(() => {
+      expect(screen.getByRole('alert')).toBeTruthy();
+    });
+    expect(screen.queryByText('Ana C.')).toBeNull();
+    expect(endSpy).toHaveBeenCalledWith('kiosk_dev_fixture', 'kiosk_ses_ana');
   });
 
   it('ignores a late punch failure or success from a cleared session after the next worker signs in', async () => {

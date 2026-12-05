@@ -23,6 +23,8 @@ export interface AdminKioskDevice {
   revoked_at: string | null;
   revocation_reason: string | null;
   pin_locked_until: string | null;
+  // Issued under an earlier switch activation; its credentials no longer work.
+  re_pair_required: boolean;
   active_session_present: boolean;
 }
 

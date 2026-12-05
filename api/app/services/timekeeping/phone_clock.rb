@@ -3207,6 +3207,16 @@ module Timekeeping
       }
     end
 
+    # Kiosk shifts keep the stored phone default for compatibility; their
+    # authoritative opening punch records the kiosk channel.
+    def presented_entry_source(shift, punch_rows)
+      return shift.entry_source unless shift.entry_source == "phone"
+
+      opening = punch_rows.find { |row| row.punch_type == "clock_in" }
+      channel = opening ? opening.capture_channel : shift.punches.where(punch_type: "clock_in").order(:occurred_at, :id).pick(:capture_channel)
+      channel == "kiosk" ? "kiosk" : shift.entry_source
+    end
+
     def build_outcome_payload(action:, action_key:, shift:, punch:, punches:, related_shifts: nil, now: Time.current, work_choice: nil)
       {
         "action" => action,
@@ -3252,7 +3262,7 @@ module Timekeeping
       {
         "id" => shift.id.to_s,
         "status" => shift.status,
-        "entry_source" => shift.entry_source,
+        "entry_source" => presented_entry_source(shift, punch_rows),
         "timezone" => shift.timezone,
         "clocked_in_at" => format_instant(shift.clocked_in_at, shift.timezone),
         "clocked_out_at" => shift.clocked_out_at ? format_instant(shift.clocked_out_at, shift.timezone) : nil,

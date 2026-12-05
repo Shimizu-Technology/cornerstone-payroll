@@ -1,6 +1,24 @@
 # frozen_string_literal: true
 
 module TimekeepingKioskGuards
+  KIOSK_TABLES = %w[timekeeping_kiosk_devices timekeeping_kiosk_worker_credentials timekeeping_kiosk_sessions].freeze
+  # Referencing tables first, matching the FK order of a running kiosk write.
+  KIOSK_EVIDENCE_TABLES = %w[timekeeping_work_choice_records timekeeping_clock_actions timekeeping_punches].freeze
+
+  # Runs before any destructive step of a kiosk rollback, so a database with
+  # retained kiosk state keeps its full schema and only application code rolls
+  # back. Expects the caller's lock_timeout and row_security settings.
+  def self.refuse_retained_kiosk_state!(connection)
+    connection.execute("LOCK TABLE #{(KIOSK_EVIDENCE_TABLES + KIOSK_TABLES).join(', ')} IN ACCESS EXCLUSIVE MODE")
+    retained = KIOSK_TABLES.any? { |table| connection.select_value("SELECT EXISTS (SELECT 1 FROM #{table})") } ||
+      KIOSK_EVIDENCE_TABLES.any? do |table|
+        connection.select_value("SELECT EXISTS (SELECT 1 FROM #{table} WHERE capture_channel = 'kiosk' OR kiosk_device_id IS NOT NULL)")
+      end
+    return unless retained
+
+    raise ActiveRecord::IrreversibleMigration, "Timekeeping kiosk history must be retained. Revoke kiosks and roll back application code."
+  end
+
   def self.schema_sql
     <<~SQL
       CREATE OR REPLACE FUNCTION protect_timekeeping_kiosk_device_lifecycle() RETURNS trigger
