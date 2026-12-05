@@ -19,6 +19,7 @@ module Api
             open_features[:withholding] = true
             open_features[:w4_drafts] = true if !impersonated_session? && W4EmployeeSigning.signing_open?(@employee_link)
           end
+          open_features[:phone_clock] = true if Timekeeping::PhoneClock.available_for_context?(employee_access_context)
           task = W4HrTasks.current(@employee_link.employee) if open_features[:w4_drafts] && Current.view_as_grant.nil?
           render json: {
             first_name: employee_access_context.employee.first_name.to_s.squish.presence,

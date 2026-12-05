@@ -20,6 +20,7 @@ module ModuleSwitch
     payroll.remittance_tax_dates
     payroll.remittance_client_view
     payroll.remittance_queue
+    timekeeping.phone_clock
   ].freeze
 
   PARENTS = {
@@ -39,7 +40,7 @@ module ModuleSwitch
   LABELS = KEYS.zip([
     "Staff checklists", "Client checklists", "Paper I-9 dates", "New-hire reporting", "Policies",
     "Credentials", "Final-pay proof", "Paper W-4 summary", "Digital W-4", "Assisted in-person W-4 signing", "Digital W-9", "Signed paper form uploads", "PTO handoff", "Remittance estimates",
-    "Remittance recording", "Tax deposit dates", "Client remittance view", "Remittance queue"
+    "Remittance recording", "Tax deposit dates", "Client remittance view", "Remittance queue", "Phone clock"
   ]).to_h.freeze
 
   CREDENTIALS_BLOCKER = "Add at least one active credential type before turning on Credentials."

@@ -13,6 +13,8 @@ require Rails.root.join("db/migrate/20261202160000_add_corrects_election_to_empl
 require Rails.root.join("db/migrate/20261202180000_add_w9_digital_module_switch_key")
 require Rails.root.join("db/migrate/20261202180100_create_digital_w9_tables")
 require Rails.root.join("db/migrate/20261203200000_add_w4_assisted_signing_module_switch_key")
+require Rails.root.join("db/migrate/20261205120000_add_timekeeping_phone_clock_module_switch_key")
+require Rails.root.join("db/migrate/20261205120100_create_timekeeping_phone_clock_tables")
 
 RSpec.describe CreateCompanyModuleSwitches do
   [ false, true ].each do |enforced|
@@ -36,6 +38,10 @@ RSpec.describe CreateCompanyModuleSwitches do
         w9_tables = CreateDigitalW9Tables.new
         w9_digital_key = AddW9DigitalModuleSwitchKey.new
         w4_assisted_key = AddW4AssistedSigningModuleSwitchKey.new
+        phone_clock_key = AddTimekeepingPhoneClockModuleSwitchKey.new
+        phone_clock_tables = CreateTimekeepingPhoneClockTables.new
+        phone_clock_tables.suppress_messages { phone_clock_tables.down }
+        phone_clock_key.suppress_messages { phone_clock_key.down }
         w4_assisted_key.suppress_messages { w4_assisted_key.down }
         w9_tables.suppress_messages { w9_tables.down }
         w9_digital_key.suppress_messages { w9_digital_key.down }
@@ -62,6 +68,8 @@ RSpec.describe CreateCompanyModuleSwitches do
         w9_digital_key.suppress_messages { w9_digital_key.up }
         w9_tables.suppress_messages { w9_tables.up }
         w4_assisted_key.suppress_messages { w4_assisted_key.up }
+        phone_clock_key.suppress_messages { phone_clock_key.up }
+        phone_clock_tables.suppress_messages { phone_clock_tables.up }
 
         expect(DatabaseIntegrity.verify!(connection)).to be(true)
         expect(RlsDatabase.table_status(connection).find { |row| row.fetch("table") == "company_module_switches" })

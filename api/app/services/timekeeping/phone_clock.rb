@@ -1,0 +1,570 @@
+# frozen_string_literal: true
+
+require "digest"
+require "json"
+
+module Timekeeping
+  class PhoneClock
+    SWITCH_KEY = "timekeeping.phone_clock"
+    RECENT_SHIFTS_LIMIT = 20
+    MAX_ACTION_KEY_LENGTH = 128
+    ACTION_KEY_PATTERN = /\A[A-Za-z0-9._:-]{1,128}\z/
+    POSITIVE_ID_PATTERN = /\A[1-9]\d{0,18}\z/
+
+    class Error < StandardError
+      attr_reader :code, :status, :details
+
+      def initialize(code, message, status:, details: {})
+        @code = code
+        @status = status
+        @details = details
+        super(message)
+      end
+    end
+
+    class AuthorizationError < Error
+      def initialize(code = "clock_unavailable", message = "Clock access is unavailable.")
+        super(code, message, status: :not_found)
+      end
+    end
+
+    class ValidationError < Error
+      def initialize(code, message)
+        super(code, message, status: :unprocessable_entity)
+      end
+    end
+
+    class ConflictError < Error
+      def initialize(code, message, details: {})
+        super(code, message, status: :conflict, details: details)
+      end
+    end
+
+    Result = Data.define(:status_code, :payload, :replayed)
+
+    class << self
+      def available_for_context?(context)
+        context.present? && ModuleSwitch.on?(context.company, SWITCH_KEY)
+      end
+
+      def can_clock?(link:, user:, impersonated: false)
+        return false if impersonated || Current.view_as_grant.present?
+        return false unless link&.active? && !link.activation_locked? && link.portal_enabled?
+        return false unless user&.active? && user.payroll_access_allowed?(deactivate_closed_practice: false)
+        return false unless link.user_id == user.id
+
+        employee = link.employee
+        return false unless employee&.active? && employee.company_id == link.company_id
+        return false if employee.termination_date.present? && employee.termination_date <= PayrollBusinessClock.today
+
+        ModuleSwitch.on?(link.company, SWITCH_KEY)
+      end
+    end
+
+    def initialize(context:, actor:, link: nil, azp: nil, origin: nil, impersonated: false)
+      @context = context
+      @company = context.company
+      @employee = context.employee
+      @actor = actor
+      @link = link
+      @azp = azp
+      @origin = origin
+      @impersonated = impersonated
+    end
+
+    def status_payload
+      raise ModuleSwitch::Off, "This module is off" unless ModuleSwitch.on?(company, SWITCH_KEY)
+
+      now = Time.current
+      calendar = resolve_calendar(company.id, now)
+      subject = TimekeepingClockSubject.find_by(company_id: company.id, subject_kind: "employee", employee_id: employee.id)
+
+      active_shift = nil
+      recent_shifts = []
+      if subject
+        active_shift = subject.shifts.active.includes(:punches).first
+        recent_shifts = subject.shifts.recent_first.limit(RECENT_SHIFTS_LIMIT).includes(:punches).to_a
+      end
+
+      {
+        "status" => active_shift ? active_shift.status : "clocked_out",
+        "can_clock" => self.class.can_clock?(link: link, user: actor, impersonated: impersonated),
+        "timezone" => calendar[:timezone],
+        "server_now" => format_instant(now, calendar[:timezone]),
+        "local_date" => calendar[:work_date].iso8601,
+        "active_shift" => active_shift ? serialize_shift(active_shift) : nil,
+        "recent_shifts" => recent_shifts.map { |shift| serialize_shift(shift) }
+      }
+    end
+
+    def clock_in!(action_key:)
+      key = normalize_action_key!(action_key)
+
+      with_fenced_write_locks(create_subject: true) do |locked_company, activation, fresh_link, fresh_user, subject|
+        fingerprint = build_fingerprint(
+          action_type: "clock_in",
+          company_id: locked_company.id,
+          clock_subject_id: subject.id,
+          shift_id: nil
+        )
+
+        if (replayed = replay_or_conflict!(locked_company, subject, key, "clock_in", fingerprint))
+          next replayed
+        end
+
+        active = TimekeepingShift.where(company_id: locked_company.id, clock_subject_id: subject.id)
+          .active.includes(:punches).first
+        if active
+          raise ConflictError.new(
+            "already_clocked_in",
+            "You are already clocked in.",
+            details: { "active_shift" => serialize_shift(active) }
+          )
+        end
+
+        occurred_at = Time.current
+        calendar = resolve_calendar(locked_company.id, occurred_at)
+
+        overlapping = TimekeepingShift.where(company_id: locked_company.id, clock_subject_id: subject.id)
+          .where("clocked_out_at IS NULL OR clocked_out_at > ?", occurred_at)
+          .includes(:punches)
+          .first
+        if overlapping
+          raise ConflictError.new(
+            "overlapping_shift",
+            "This clock-in overlaps an existing shift.",
+            details: { "conflicting_shift" => serialize_shift(overlapping) }
+          )
+        end
+
+        shift = TimekeepingShift.create!(
+          company: locked_company,
+          clock_subject: subject,
+          module_switch: activation,
+          status: "working",
+          timezone: calendar[:timezone],
+          clocked_in_at: occurred_at,
+          clock_in_work_date: calendar[:work_date],
+          workweek_started_on: calendar[:workweek_started_on]
+        )
+
+        punch = TimekeepingPunch.create!(
+          company: locked_company,
+          clock_subject: subject,
+          shift: shift,
+          module_switch: activation,
+          actor_user: fresh_user,
+          employee_account_link: fresh_link,
+          punch_type: "clock_in",
+          capture_channel: "phone",
+          occurred_at: occurred_at,
+          work_date: calendar[:work_date],
+          workweek_started_on: calendar[:workweek_started_on],
+          timezone: calendar[:timezone],
+          client_action_key: key,
+          metadata: {}
+        )
+
+        payload = build_outcome_payload(
+          action: "clock_in",
+          action_key: key,
+          shift: shift,
+          punch: punch,
+          punches: [ punch ]
+        )
+
+        TimekeepingClockAction.create!(
+          company: locked_company,
+          clock_subject: subject,
+          shift: shift,
+          punch: punch,
+          actor_user: fresh_user,
+          employee_account_link: fresh_link,
+          capture_channel: "phone",
+          action_type: "clock_in",
+          action_key: key,
+          request_fingerprint: fingerprint,
+          response_status: 201,
+          outcome_payload: payload
+        )
+
+        audit_clock_action!(
+          user: fresh_user,
+          company_id: locked_company.id,
+          action: "timekeeping_phone_clock#clock_in",
+          shift: shift,
+          punch: punch,
+          link: fresh_link
+        )
+
+        Result.new(status_code: 201, payload: payload, replayed: false)
+      end
+    end
+
+    def clock_out!(action_key:, shift_id: nil)
+      key = normalize_action_key!(action_key)
+      requested_shift_id = normalize_optional_shift_id!(shift_id)
+
+      with_fenced_write_locks(create_subject: false) do |locked_company, activation, fresh_link, fresh_user, subject|
+        unless subject
+          raise ConflictError.new("not_clocked_in", "You are not currently clocked in.")
+        end
+
+        fingerprint = build_fingerprint(
+          action_type: "clock_out",
+          company_id: locked_company.id,
+          clock_subject_id: subject.id,
+          shift_id: requested_shift_id
+        )
+
+        if (replayed = replay_or_conflict!(locked_company, subject, key, "clock_out", fingerprint))
+          next replayed
+        end
+
+        shift = TimekeepingShift.where(company_id: locked_company.id, clock_subject_id: subject.id)
+          .active.lock("FOR UPDATE").first
+        unless shift
+          raise ConflictError.new("not_clocked_in", "You are not currently clocked in.")
+        end
+
+        if shift.on_break?
+          raise ConflictError.new(
+            "shift_on_break",
+            "End your break before clocking out.",
+            details: { "active_shift" => serialize_shift(shift) }
+          )
+        end
+
+        if requested_shift_id && shift.id != requested_shift_id
+          raise ConflictError.new(
+            "shift_mismatch",
+            "Your active shift changed. Refresh your clock status and try again.",
+            details: { "active_shift" => serialize_shift(shift) }
+          )
+        end
+
+        occurred_at = Time.current
+        if occurred_at < shift.clocked_in_at
+          raise ConflictError.new(
+            "invalid_clock_out_time",
+            "Clock-out time cannot be earlier than clock-in time."
+          )
+        end
+
+        calendar = resolve_calendar(locked_company.id, occurred_at, preferred_timezone: shift.timezone)
+        if occurred_at > shift.clocked_in_at
+          overlapping = TimekeepingShift.where(company_id: locked_company.id, clock_subject_id: subject.id)
+            .where.not(id: shift.id)
+            .where("clocked_in_at < ? AND (clocked_out_at IS NULL OR clocked_out_at > ?)", occurred_at, shift.clocked_in_at)
+            .includes(:punches)
+            .first
+          if overlapping
+            raise ConflictError.new(
+              "overlapping_shift",
+              "This clock-out overlaps an existing shift.",
+              details: { "conflicting_shift" => serialize_shift(overlapping) }
+            )
+          end
+        end
+
+        worked_seconds = [ (occurred_at - shift.clocked_in_at).round, 0 ].max
+        shift.update!(
+          status: "completed",
+          clocked_out_at: occurred_at,
+          clock_out_work_date: calendar[:work_date],
+          worked_seconds: worked_seconds
+        )
+
+        punch = TimekeepingPunch.create!(
+          company: locked_company,
+          clock_subject: subject,
+          shift: shift,
+          module_switch: activation,
+          actor_user: fresh_user,
+          employee_account_link: fresh_link,
+          punch_type: "clock_out",
+          capture_channel: "phone",
+          occurred_at: occurred_at,
+          work_date: calendar[:work_date],
+          workweek_started_on: calendar[:workweek_started_on],
+          timezone: shift.timezone,
+          client_action_key: key,
+          metadata: {}
+        )
+
+        ordered_punches = shift.punches.order(:occurred_at, :id).to_a
+        payload = build_outcome_payload(
+          action: "clock_out",
+          action_key: key,
+          shift: shift,
+          punch: punch,
+          punches: ordered_punches
+        )
+
+        TimekeepingClockAction.create!(
+          company: locked_company,
+          clock_subject: subject,
+          shift: shift,
+          punch: punch,
+          actor_user: fresh_user,
+          employee_account_link: fresh_link,
+          capture_channel: "phone",
+          action_type: "clock_out",
+          action_key: key,
+          request_fingerprint: fingerprint,
+          response_status: 200,
+          outcome_payload: payload
+        )
+
+        audit_clock_action!(
+          user: fresh_user,
+          company_id: locked_company.id,
+          action: "timekeeping_phone_clock#clock_out",
+          shift: shift,
+          punch: punch,
+          link: fresh_link
+        )
+
+        Result.new(status_code: 200, payload: payload, replayed: false)
+      end
+    end
+
+    private
+
+    attr_reader :context, :company, :employee, :actor, :link, :azp, :origin, :impersonated
+
+    # Shared lock order:
+    #   company (FOR KEY SHARE) -> activation (FOR SHARE) -> worker / clock_subject (FOR UPDATE) -> shift / action
+    def with_fenced_write_locks(create_subject:)
+      TimekeepingShift.transaction do
+        locked_company = Company.lock("FOR KEY SHARE").find(company.id)
+
+        ModuleSwitch.with_open!(locked_company, SWITCH_KEY) do |activation|
+          fresh_link, fresh_user = reverify_write_authorization!(locked_company)
+          subject = lock_clock_subject!(locked_company, create_if_missing: create_subject)
+          yield locked_company, activation, fresh_link, fresh_user, subject
+        end
+      end
+    rescue ActiveRecord::RecordNotUnique => error
+      handle_unique_or_exclusion_error!(error)
+    rescue ActiveRecord::StatementInvalid => error
+      raise unless error.cause.is_a?(PG::ExclusionViolation) || error.cause.is_a?(PG::UniqueViolation)
+
+      handle_unique_or_exclusion_error!(error)
+    end
+
+    def reverify_write_authorization!(locked_company)
+      raise AuthorizationError if impersonated || Current.view_as_grant.present?
+      raise AuthorizationError unless link && actor
+
+      fresh_link = EmployeeAccountLink.find_by(id: link.id, company_id: locked_company.id)
+      fresh_user = User.find_by(id: actor.id)
+      fresh_employee = Employee.find_by(id: employee.id, company_id: locked_company.id)
+
+      raise AuthorizationError unless fresh_link&.active? && !fresh_link.activation_locked? && fresh_link.portal_enabled?
+      raise AuthorizationError unless fresh_user&.active? && fresh_user.payroll_access_allowed?(deactivate_closed_practice: false)
+      raise AuthorizationError unless fresh_employee&.active?
+      raise AuthorizationError if fresh_employee.termination_date.present? && fresh_employee.termination_date <= PayrollBusinessClock.today
+      raise AuthorizationError unless fresh_link.user_id == fresh_user.id && fresh_link.employee_id == fresh_employee.id
+
+      if azp.present?
+        raise AuthorizationError unless EmployeeLinks.openable?(fresh_user, fresh_link, azp: azp, origin: origin)
+      else
+        raise AuthorizationError unless EmployeeLinks.demo_boundary_allows?(fresh_user, locked_company)
+      end
+
+      [ fresh_link, fresh_user ]
+    end
+
+    def lock_clock_subject!(locked_company, create_if_missing:)
+      subject = TimekeepingClockSubject.lock("FOR UPDATE").find_by(
+        company_id: locked_company.id,
+        subject_kind: "employee",
+        employee_id: employee.id
+      )
+      return subject if subject || !create_if_missing
+
+      now = Time.current
+      TimekeepingClockSubject.connection.exec_insert(
+        <<~SQL.squish,
+          INSERT INTO timekeeping_clock_subjects (company_id, subject_kind, employee_id, created_at, updated_at)
+          VALUES ($1, $2, $3, $4, $5)
+          ON CONFLICT (company_id, employee_id) WHERE employee_id IS NOT NULL DO NOTHING
+        SQL
+        "EnsureTimekeepingClockSubject",
+        [
+          ActiveRecord::Relation::QueryAttribute.new("company_id", locked_company.id, ActiveRecord::Type::Integer.new(limit: 8)),
+          ActiveRecord::Relation::QueryAttribute.new("subject_kind", "employee", ActiveRecord::Type::String.new),
+          ActiveRecord::Relation::QueryAttribute.new("employee_id", employee.id, ActiveRecord::Type::Integer.new(limit: 8)),
+          ActiveRecord::Relation::QueryAttribute.new("created_at", now, ActiveRecord::Type::DateTime.new),
+          ActiveRecord::Relation::QueryAttribute.new("updated_at", now, ActiveRecord::Type::DateTime.new)
+        ]
+      )
+
+      TimekeepingClockSubject.lock("FOR UPDATE").find_by!(
+        company_id: locked_company.id,
+        subject_kind: "employee",
+        employee_id: employee.id
+      )
+    end
+
+    def replay_or_conflict!(locked_company, subject, action_key, expected_action_type, expected_fingerprint)
+      existing = TimekeepingClockAction.find_by(
+        company_id: locked_company.id,
+        clock_subject_id: subject.id,
+        action_key: action_key
+      )
+      return nil unless existing
+
+      unless existing.action_type == expected_action_type &&
+          ActiveSupport::SecurityUtils.secure_compare(existing.request_fingerprint, expected_fingerprint)
+        raise ConflictError.new(
+          "clock_action_key_reused",
+          "This action key was already used for a different clock action."
+        )
+      end
+
+      Result.new(
+        status_code: existing.response_status,
+        payload: existing.outcome_payload,
+        replayed: true
+      )
+    end
+
+    def normalize_action_key!(raw)
+      value = raw.is_a?(String) ? raw.strip : ""
+      unless value.present? && value.length <= MAX_ACTION_KEY_LENGTH && value.match?(ACTION_KEY_PATTERN)
+        raise ValidationError.new(
+          "invalid_action_key",
+          "Supply a valid action key (1 to 128 letters, numbers, dots, underscores, colons, or hyphens)."
+        )
+      end
+
+      value
+    end
+
+    def normalize_optional_shift_id!(raw)
+      return nil if raw.nil? || (raw.is_a?(String) && raw.strip.empty?)
+
+      text = raw.is_a?(Integer) ? raw.to_s : raw.to_s.strip
+      unless text.match?(POSITIVE_ID_PATTERN) && text.to_i <= 2**63 - 1
+        raise ValidationError.new("invalid_shift_id", "Supply a valid shift ID.")
+      end
+
+      text.to_i
+    end
+
+    def build_fingerprint(action_type:, company_id:, clock_subject_id:, shift_id:)
+      canonical = JSON.generate(
+        {
+          version: 1,
+          channel: "phone",
+          action_type: action_type,
+          company_id: company_id,
+          clock_subject_id: clock_subject_id,
+          shift_id: shift_id
+        }
+      )
+      Digest::SHA256.hexdigest(canonical)
+    end
+
+    def resolve_calendar(company_id, instant, preferred_timezone: nil)
+      guam_date = PayrollBusinessClock.date_for(instant)
+      workweek = CompanyWorkweek.for_date(company_id, guam_date)
+      timezone = preferred_timezone.presence || workweek&.timezone.presence || PayrollBusinessClock::TIME_ZONE
+      timezone = PayrollBusinessClock::TIME_ZONE unless ActiveSupport::TimeZone[timezone]
+
+      work_date = instant.in_time_zone(timezone).to_date
+      if work_date != guam_date
+        workweek = CompanyWorkweek.for_date(company_id, work_date) || workweek
+      end
+      start_weekday = workweek&.starts_on_weekday || 0
+      workweek_started_on = work_date - ((work_date.wday - start_weekday) % 7).days
+
+      {
+        timezone: timezone,
+        work_date: work_date,
+        workweek_started_on: workweek_started_on
+      }
+    end
+
+    def build_outcome_payload(action:, action_key:, shift:, punch:, punches:)
+      {
+        "action" => action,
+        "action_key" => action_key,
+        "saved" => true,
+        "status" => shift.status,
+        "timezone" => shift.timezone,
+        "punch" => serialize_punch(punch),
+        "shift" => serialize_shift(shift, punches: punches)
+      }
+    end
+
+    def serialize_shift(shift, punches: nil)
+      punch_rows = punches || shift.punches.sort_by { |row| [ row.occurred_at, row.id ] }
+      {
+        "id" => shift.id.to_s,
+        "status" => shift.status,
+        "timezone" => shift.timezone,
+        "clocked_in_at" => format_instant(shift.clocked_in_at, shift.timezone),
+        "clocked_out_at" => shift.clocked_out_at ? format_instant(shift.clocked_out_at, shift.timezone) : nil,
+        "clock_in_work_date" => shift.clock_in_work_date.iso8601,
+        "clock_out_work_date" => shift.clock_out_work_date&.iso8601,
+        "workweek_started_on" => shift.workweek_started_on.iso8601,
+        "crosses_midnight" => shift.crosses_midnight?,
+        "worked_seconds" => shift.worked_seconds,
+        "punches" => punch_rows.map { |punch| serialize_punch(punch) }
+      }
+    end
+
+    def serialize_punch(punch)
+      {
+        "id" => punch.id.to_s,
+        "punch_type" => punch.punch_type,
+        "capture_channel" => punch.capture_channel,
+        "occurred_at" => format_instant(punch.occurred_at, punch.timezone),
+        "work_date" => punch.work_date.iso8601,
+        "workweek_started_on" => punch.workweek_started_on.iso8601,
+        "timezone" => punch.timezone
+      }
+    end
+
+    def format_instant(instant, timezone)
+      instant.in_time_zone(timezone).iso8601
+    end
+
+    def audit_clock_action!(user:, company_id:, action:, shift:, punch:, link:)
+      AuditLog.record!(
+        user: user,
+        company_id: company_id,
+        action: action,
+        record_type: "TimekeepingShift",
+        record_id: shift.id,
+        event_category: "employee_portal",
+        metadata: {
+          shift_id: shift.id,
+          punch_id: punch.id,
+          punch_type: punch.punch_type,
+          clock_subject_id: shift.clock_subject_id,
+          employee_id: employee.id,
+          employee_account_link_id: link.id,
+          work_date: punch.work_date.iso8601,
+          timezone: punch.timezone
+        }
+      )
+    end
+
+    def handle_unique_or_exclusion_error!(error)
+      message = error.message.to_s
+      if message.include?("idx_timekeeping_shifts_one_active_per_subject")
+        raise ConflictError.new("already_clocked_in", "You are already clocked in.")
+      elsif message.include?("timekeeping_shifts_no_overlapping_intervals")
+        raise ConflictError.new("overlapping_shift", "This punch overlaps an existing shift.")
+      elsif message.include?("idx_timekeeping_clock_actions_scoped_key")
+        raise ConflictError.new("clock_action_key_reused", "This action key was already used for another clock action.")
+      end
+
+      raise error
+    end
+  end
+end

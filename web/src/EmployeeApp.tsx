@@ -18,6 +18,7 @@ import {
   AccessEndedScreen, BootScreen, ErrorState, LoadingState, NetworkErrorState, OfflineState, RateLimitedState, TenantConnectionErrorScreen, TenantUnavailableScreen, TwoStepScreen, UnavailableScreen,
 } from './employee/StateScreens';
 import { HelpTab } from './employee/help';
+import { ClockScreen } from './employee/clock';
 import { MyInfoTab } from './employee/myinfo';
 import { HomeTab, PayTab } from './employee/pay';
 import { PaperlessStep } from './employee/paperless';
@@ -117,6 +118,7 @@ function SignedInScreens({ viewAs }: { viewAs?: ViewOnlyGrant | null }): ReactEl
           <Route path="taxes/withholding/form" element={<W4FormScreen />} />
           <Route path="my-info" element={<MyInfoTab />} />
           <Route path="help" element={<HelpTab />} />
+          <Route path="clock" element={<ClockScreen />} />
           <Route path={PAPERLESS_PATH.slice(1)} element={<PaperlessStep />} />
           <Route path="*" element={<Navigate to="/" replace />} />
         </Routes>

@@ -1,0 +1,81 @@
+# frozen_string_literal: true
+
+class TimekeepingShift < ApplicationRecord
+  STATUSES = %w[working on_break completed].freeze
+  ACTIVE_STATUSES = %w[working on_break].freeze
+
+  belongs_to :company
+  belongs_to :clock_subject, class_name: "TimekeepingClockSubject"
+  belongs_to :module_switch, class_name: "CompanyModuleSwitch"
+
+  has_many :punches, class_name: "TimekeepingPunch", foreign_key: :shift_id, dependent: :restrict_with_error
+  has_many :clock_actions, class_name: "TimekeepingClockAction", foreign_key: :shift_id, dependent: :restrict_with_error
+
+  scope :active, -> { where(status: ACTIVE_STATUSES) }
+  scope :recent_first, -> { order(clocked_in_at: :desc, id: :desc) }
+
+  validates :status, inclusion: { in: STATUSES }
+  validates :timezone, presence: true, length: { maximum: 64 }
+  validates :clocked_in_at, :clock_in_work_date, :workweek_started_on, presence: true
+  validate :tenant_relations_match
+  validate :lifecycle_fields_consistent
+  validate :workweek_on_or_before_clock_in_date
+
+  def active?
+    ACTIVE_STATUSES.include?(status)
+  end
+
+  def working?
+    status == "working"
+  end
+
+  def on_break?
+    status == "on_break"
+  end
+
+  def completed?
+    status == "completed"
+  end
+
+  def crosses_midnight?
+    clock_out_work_date.present? && clock_out_work_date > clock_in_work_date
+  end
+
+  private
+
+  def tenant_relations_match
+    if clock_subject && company_id && clock_subject.company_id != company_id
+      errors.add(:clock_subject, "must belong to the same company")
+    end
+    if module_switch && company_id && module_switch.company_id != company_id
+      errors.add(:module_switch, "must belong to the same company")
+    end
+  end
+
+  def lifecycle_fields_consistent
+    if active?
+      errors.add(:clocked_out_at, "must be blank while shift is active") if clocked_out_at.present?
+      errors.add(:clock_out_work_date, "must be blank while shift is active") if clock_out_work_date.present?
+      errors.add(:worked_seconds, "must be blank while shift is active") unless worked_seconds.nil?
+    elsif completed?
+      errors.add(:clocked_out_at, "must be present when shift is completed") if clocked_out_at.blank?
+      errors.add(:clock_out_work_date, "must be present when shift is completed") if clock_out_work_date.blank?
+      errors.add(:worked_seconds, "must be present when shift is completed") if worked_seconds.nil?
+      if clocked_in_at && clocked_out_at && clocked_out_at < clocked_in_at
+        errors.add(:clocked_out_at, "cannot be earlier than clocked_in_at")
+      end
+      if clock_in_work_date && clock_out_work_date && clock_out_work_date < clock_in_work_date
+        errors.add(:clock_out_work_date, "cannot be earlier than clock_in_work_date")
+      end
+      if !worked_seconds.nil? && worked_seconds.negative?
+        errors.add(:worked_seconds, "must be greater than or equal to 0")
+      end
+    end
+  end
+
+  def workweek_on_or_before_clock_in_date
+    return unless workweek_started_on && clock_in_work_date && workweek_started_on > clock_in_work_date
+
+    errors.add(:workweek_started_on, "cannot be after clock_in_work_date")
+  end
+end

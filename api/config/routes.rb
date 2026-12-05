@@ -111,6 +111,9 @@ Rails.application.routes.draw do
         post "delivery_consents/w2gu_access_proof/pdf", to: "delivery_consents#w2gu_access_proof", format: false
         get :help, to: "help#show", format: false
         get :job, to: "job#show", format: false
+        get :clock, to: "clock#show", format: false
+        post "clock/in", to: "clock#clock_in", format: false
+        post "clock/out", to: "clock#clock_out", format: false
         resources :statements, only: [ :index, :show ], format: false do
           get :pdf, on: :member
         end
