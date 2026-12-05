@@ -64,6 +64,17 @@ describe('Users role grants', () => {
     });
   }
 
+  it('offers Resend on a pending Organization Admin invitation only to a super admin', async () => {
+    mocks.users.list.mockResolvedValue({ data: [{ ...peerAdmin, invitation_pending: true, invitation_status: 'pending' }] });
+    for (const role of ['org_admin', 'admin', 'super_admin']) {
+      mocks.actor.role = role;
+      render(<Users />);
+      await screen.findAllByText('Peer Admin');
+      expect(screen.queryAllByRole('button', { name: /Resend/ }).length > 0).toBe(role === 'super_admin');
+      cleanup();
+    }
+  });
+
   it('offers both to a super admin', async () => {
     mocks.actor.role = 'super_admin';
     const user = userEvent.setup();

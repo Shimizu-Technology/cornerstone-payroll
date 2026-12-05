@@ -392,7 +392,9 @@ Rails.application.routes.draw do
             post :lookup_clerk_id
             post :bind_clerk_id
             post :move_practice_copy
+            get :two_step_setup
             post :reset_two_step
+            post :sign_out_everywhere
           end
         end
         resources :audit_logs, only: [ :index ] do

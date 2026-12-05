@@ -92,38 +92,81 @@ RSpec.describe ClerkInvitationService do
       expect(described_class.new.revoke_user_sessions("user_closed")).to include(success: false, revoked: 1)
     end
 
-    it "also ends and confirms pending sessions when asked, and treats one still pending as live" do
-      session_page("user_reset", []).to_return(status: 200, body: [ { id: "sess_live" } ].to_json)
-        .then.to_return(status: 200, body: "[]")
-      session_page("user_reset", [], status: "pending").to_return(status: 200, body: [ { id: "sess_task" } ].to_json)
-        .then.to_return(status: 200, body: "[]")
-      revoke_stub("sess_live")
-      revoke_stub("sess_task")
+    describe "#end_live_sessions" do
+      # Each status lists once, then again for the confirming pass.
+      def listings(active:, pending:, active_after: [], pending_after: [])
+        session_page("user_reset", [], status: "active").to_return(status: 200, body: active.to_json)
+          .then.to_return(status: 200, body: active_after.to_json)
+        session_page("user_reset", [], status: "pending").to_return(status: 200, body: pending.to_json)
+          .then.to_return(status: 200, body: pending_after.to_json)
+      end
 
-      expect(described_class.new.revoke_user_sessions("user_reset", statuses: described_class::LIVE_SESSION_STATUSES))
-        .to eq(success: true, revoked: 2)
-      expect(a_request(:post, "#{sessions_url}/sess_task/revoke")).to have_been_made.once
+      it "ends active and pending sessions and confirms each one" do
+        listings(active: [ { id: "sess_live", status: "active", last_active_at: 1_765_000_000_000 } ],
+          pending: [ { id: "sess_task", status: "pending" } ])
+        revoke_stub("sess_live")
+        revoke_stub("sess_task")
 
-      # Clerk's development instance lists every session for status=pending,
-      # revoked ones included; only a session's own status counts.
-      WebMock.reset!
-      session_page("user_reset", []).to_return(status: 200, body: [ { id: "sess_live", status: "active" } ].to_json)
-        .then.to_return(status: 200, body: "[]")
-      session_page("user_reset", [], status: "pending").to_return(status: 200,
-        body: [ { id: "sess_live", status: "active" }, { id: "sess_old", status: "revoked" } ].to_json)
-        .then.to_return(status: 200, body: [ { id: "sess_live", status: "revoked" }, { id: "sess_old", status: "revoked" } ].to_json)
-      revoke_stub("sess_live")
-      expect(described_class.new.revoke_user_sessions("user_reset", statuses: described_class::LIVE_SESSION_STATUSES))
-        .to eq(success: true, revoked: 1)
-      expect(a_request(:post, "#{sessions_url}/sess_old/revoke")).not_to have_been_made
+        expect(described_class.new.end_live_sessions("user_reset")).to eq(
+          listed: true, complete: true,
+          sessions: [
+            { id: "sess_live", status: "active", last_active_at: Time.zone.at(1_765_000_000).iso8601, result: "ended" },
+            { id: "sess_task", status: "pending", last_active_at: nil, result: "ended" }
+          ]
+        )
+      end
 
-      WebMock.reset!
-      session_page("user_reset", []).to_return(status: 200, body: "[]")
-      session_page("user_reset", [], status: "pending").to_return(status: 200, body: [ { id: "sess_task" } ].to_json)
-      revoke_stub("sess_task", status: 400)
-      stub_request(:get, "#{sessions_url}/sess_task").to_return(status: 200, body: { id: "sess_task", status: "pending" }.to_json)
-      expect(described_class.new.revoke_user_sessions("user_reset", statuses: described_class::LIVE_SESSION_STATUSES))
-        .to include(success: false, revoked: 0)
+      it "keeps going after one session can't be ended, and reports each one" do
+        listings(active: [ { id: "sess_stuck", status: "active" }, { id: "sess_ok", status: "active" } ], pending: [],
+          active_after: [ { id: "sess_stuck", status: "active" }, { id: "sess_new", status: "active" } ])
+        revoke_stub("sess_stuck", status: 500)
+        stub_request(:get, "#{sessions_url}/sess_stuck").to_return(status: 200, body: { id: "sess_stuck", status: "active" }.to_json)
+        revoke_stub("sess_ok")
+
+        result = described_class.new.end_live_sessions("user_reset")
+
+        expect(a_request(:post, "#{sessions_url}/sess_ok/revoke")).to have_been_made.once
+        expect(result[:sessions].to_h { |session| [ session[:id], session[:result] ] })
+          .to eq("sess_stuck" => "still_live", "sess_ok" => "ended", "sess_new" => "still_live")
+      end
+
+      it "says unknown when the confirming listing fails, and nothing was tried when the first one does" do
+        session_page("user_reset", [], status: "active").to_return(status: 200, body: [ { id: "sess_live" } ].to_json)
+          .then.to_return(status: 503, body: "{}")
+        session_page("user_reset", [], status: "pending").to_return(status: 200, body: "[]")
+        revoke_stub("sess_live")
+        expect(described_class.new.end_live_sessions("user_reset")[:sessions]).to eq(
+          [ { id: "sess_live", status: nil, last_active_at: nil, result: "unknown" } ]
+        )
+
+        WebMock.reset!
+        session_page("user_reset", [], status: "active").to_return(status: 503, body: "{}")
+        expect(described_class.new.end_live_sessions("user_reset")).to include(listed: false)
+        expect(a_request(:post, %r{/revoke\z})).not_to have_been_made
+      end
+
+      it "drops sessions Clerk lists under status=pending that report another status, and keeps ones with none" do
+        # Clerk's development instance lists every session for status=pending.
+        listings(active: [], pending: [ { id: "sess_old", status: "revoked" }, { id: "sess_bare" } ])
+        revoke_stub("sess_bare")
+
+        expect(described_class.new.end_live_sessions("user_reset")[:sessions].pluck(:id)).to eq([ "sess_bare" ])
+        expect(a_request(:post, "#{sessions_url}/sess_old/revoke")).not_to have_been_made
+      end
+
+      it "lists live sessions without ending any" do
+        session_page("user_reset", [], status: "active").to_return(status: 200, body: [ { id: "sess_live", status: "active" } ].to_json)
+        session_page("user_reset", [], status: "pending").to_return(status: 503, body: "{}")
+        expect(described_class.new.list_live_sessions("user_reset")).to include(:error)
+
+        WebMock.reset!
+        session_page("user_reset", [], status: "active").to_return(status: 200, body: [ { id: "sess_live", status: "active" } ].to_json)
+        session_page("user_reset", [], status: "pending").to_return(status: 200, body: "[]")
+        expect(described_class.new.list_live_sessions("user_reset")).to eq(
+          sessions: [ { id: "sess_live", status: "active", last_active_at: nil } ], complete: true
+        )
+        expect(a_request(:post, %r{/revoke\z})).not_to have_been_made
+      end
     end
 
     it "stops at the page cap, revokes what it listed, logs loudly and reports failure" do

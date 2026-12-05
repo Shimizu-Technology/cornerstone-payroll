@@ -1,32 +1,32 @@
 # frozen_string_literal: true
 
-# Removes a person's two-step sign-in in Clerk after they lose their phone or
-# backup codes (Users > Reset two-step sign-in): text codes, the authenticator
-# app, backup codes and passkeys, and, when asked, every active or pending
-# session. They set two-step sign-in up again at their next sign-in.
-# Authorization, the identity check, the actor's step-up and the check that
-# the actor's own session is still live belong to the caller
-# (Admin::UsersController#reset_two_step).
+# Users > Reset two-step sign-in and Sign them out everywhere, for someone who
+# lost their phone or backup codes. Authorization, the identity check, the
+# actor's step-up and the check that the actor's own Clerk session is still
+# live belong to the caller (Admin::UsersController).
 #
-# Each reset is one operation, named by an operation_id the browser chooses.
-# Before the first change in Clerk, the attempt's intent is written as an
-# append-only security event (INTENT_ACTION: actor, target, target
-# organization, identity-check method, sign-out choice, and the factors
-# found); afterwards its outcome is (OUTCOME_ACTION). Both are filed under the
-# person's organization and share the operation_id. No intent, no change.
+# The admin first sees the person's live setup (.current_setup): text codes,
+# authenticator app, backup codes, passkeys and open sessions, read from
+# Clerk. A reset carries the setup_token of what they were shown and runs
+# only while Clerk still shows exactly that. A reset is one shot: nothing
+# looks up an earlier attempt to decide what to delete, so a second reset is
+# a new, explicitly confirmed action against freshly read state. Signing out
+# everywhere (the default inside a reset, or on its own) tries every active
+# and pending session, carries on past one that fails, and is always safe to
+# run again.
 #
-# A retry with the same operation_id finishes what earlier attempts left:
-# sign-out included, and only the factors the first attempt found. A factor
-# that wasn't there then, or that an earlier attempt already confirmed
-# removed, was set up again since and is left alone, as are text codes, the
-# authenticator app and backup codes whenever an earlier attempt's outcome
-# was never recorded (Clerk removes those three together, so an unknown
-# earlier result could hide a fresh setup). A new reset clears everything.
+# Each action has an operation_id, chosen by the browser, that only ties its
+# two append-only security events together: the intent, committed before the
+# first Clerk change, and the outcome. Both are filed under the person's
+# organization as read and validated under the first row lock. A refusal
+# before the intent writes no event.
 #
-# One reset per person at a time (a session advisory lock). The Clerk changes
-# run with the actor's and the person's rows locked, after re-reading both,
-# so a role change, deactivation or new Clerk binding can't land mid-reset.
-# The final read-back decides what is reported.
+# One action per person at a time (a session advisory lock). The actor's and
+# the person's rows are locked and re-read twice: for the intent, and again
+# right before the first Clerk change, which then runs under that lock. Each
+# time the actor must still be an active admin allowed to do this, in an
+# active organization, and the person the same Clerk login in the same
+# organization.
 class TwoStepSignInReset
   IDENTITY_CHECK_METHODS = {
     "phone_call_on_file" => "Phone call to a number already on file",
@@ -36,24 +36,24 @@ class TwoStepSignInReset
   OPERATION_ID_PATTERN = /\A\h{8}-\h{4}-\h{4}-\h{4}-\h{12}\z/
   INTENT_ACTION = "users#two_step_reset_requested"
   OUTCOME_ACTION = "users#two_step_reset"
-  RETRY_WINDOW = 24.hours
+  SIGN_OUT_INTENT_ACTION = "users#sign_out_everywhere_requested"
+  SIGN_OUT_OUTCOME_ACTION = "users#signed_out_everywhere"
   LOCK_NAMESPACE = 905_001
   LOCK_TIMEOUT = "5s"
 
   SECOND_FACTORS = %w[text_codes authenticator_app backup_codes].freeze
   CATEGORIES = (SECOND_FACTORS + %w[passkeys]).freeze
-  # A category is done once it's gone, was never there, or was set up again
-  # after the reset started.
-  FINISHED = %w[removed not_set_up set_up_again].freeze
-  # The categories Clerk lists by ID, and where inventory keeps the IDs.
-  ID_KEYS = { "text_codes" => "text_code_phone_ids", "passkeys" => "passkey_ids" }.freeze
+  # The Clerk IDs of phone numbers and passkeys.
+  CLERK_ID_PATTERN = /\A[a-zA-Z0-9_-]+\z/
 
-  # Nothing was changed in this attempt.
+  # Nothing was changed in this attempt. setup: the person's live setup when
+  # it changed since the admin was shown it.
   class Refused < StandardError
-    attr_reader :code
+    attr_reader :code, :setup
 
-    def initialize(code)
+    def initialize(code, setup: nil)
       @code = code
+      @setup = setup
       super(code.to_s)
     end
   end
@@ -64,13 +64,13 @@ class TwoStepSignInReset
   # Clerk may have changed, but what happened couldn't be recorded.
   class MayHavePartlyRun < StandardError; end
 
-  Result = Struct.new(:operation_id, :outcome, :factors, :sessions, :passkeys_removed, :sessions_revoked, :resumed,
-    :next_step, keyword_init: true) do
+  # factors: nil for Sign out everywhere alone.
+  Result = Struct.new(:operation_id, :action, :outcome, :factors, :passkeys_removed, :sign_out, keyword_init: true) do
     def completed? = outcome == :completed
 
     def as_json(*)
-      { operation_id: operation_id, outcome: outcome.to_s, factors: factors, sessions: sessions,
-        passkeys_removed: passkeys_removed, sessions_revoked: sessions_revoked, resumed: resumed, next_step: next_step }
+      { operation_id: operation_id, action: action.to_s, outcome: outcome.to_s, factors: factors,
+        passkeys_removed: passkeys_removed, sign_out: sign_out }
     end
   end
 
@@ -84,40 +84,117 @@ class TwoStepSignInReset
     actor.super_admin? || (user.organization_id == actor.organization_id && !user.super_admin?)
   end
 
-  def initialize(actor:, user:, operation_id:, identity_check_method:, sign_out:, clerk: ClerkInvitationService.new)
+  # What the admin is shown before acting, read from Clerk now:
+  # { factors:, sessions:, setup_token:, read_at: }. setup_token is nil when
+  # a category couldn't be read, and a reset then can't run.
+  def self.current_setup(user, clerk: ClerkInvitationService.new)
+    raise Refused, :impersonated if Current.view_as_grant
+
+    subject = clerk_subject!(user)
+    describe(subject, inventory(read_account!(clerk, subject)), clerk.list_live_sessions(subject))
+  end
+
+  # What Clerk shows for each category: the sorted Clerk IDs (text-code
+  # phones, passkeys) or true/false, or nil when the answer is missing or
+  # malformed. nil is unknown, never "not set up".
+  def self.inventory(account)
+    {
+      "text_codes" => listed_ids(account["phone_numbers"]) { |phone| boolean(phone["reserved_for_second_factor"]) },
+      "authenticator_app" => boolean(account["totp_enabled"]),
+      "backup_codes" => boolean(account["backup_code_enabled"]),
+      "passkeys" => listed_ids(account["passkeys"]) { true }
+    }
+  end
+
+  def self.describe(subject, inventory, sessions)
+    {
+      factors: CATEGORIES.index_with { |category| factor_state(inventory[category]) },
+      sessions: if sessions[:error]
+                  { state: "unknown", items: [] }
+                else
+                  { state: sessions[:complete] ? "known" : "partial", items: sessions[:sessions] }
+                end,
+      setup_token: (setup_token(subject, inventory) if inventory.values.none?(&:nil?)),
+      read_at: Time.current.iso8601
+    }
+  end
+
+  def self.setup_token(subject, inventory)
+    Digest::SHA256.hexdigest(JSON.generate([ subject, CATEGORIES.map { |category| inventory[category] } ]))
+  end
+
+  def self.factor_state(value)
+    case value
+    when nil then { state: "unknown" }
+    when Array then { state: value.any? ? "set_up" : "not_set_up", count: value.size }
+    else { state: value ? "set_up" : "not_set_up" }
+    end
+  end
+
+  def self.present?(value) = value == true || (value.is_a?(Array) && value.any?)
+
+  def self.boolean(value) = [ true, false ].include?(value) ? value : nil
+
+  # The IDs of the entries the block picks, or nil unless every entry is a
+  # hash with a well-formed ID and the block answers true or false for it.
+  def self.listed_ids(entries)
+    return unless entries.is_a?(Array)
+
+    entries.each_with_object([]) do |entry, ids|
+      return unless entry.is_a?(Hash) && entry["id"].is_a?(String) && CLERK_ID_PATTERN.match?(entry["id"])
+
+      picked = yield(entry)
+      return if picked.nil?
+
+      ids << entry["id"] if picked
+    end.sort
+  end
+
+  def self.clerk_subject!(user)
+    subject = user.clerk_id.to_s
+    raise Refused, :no_clerk_account if user.awaiting_clerk_binding? || !ClerkInvitationService::SUBJECT_PATTERN.match?(subject)
+
+    subject
+  end
+
+  def self.read_account!(clerk, subject)
+    raise Refused, :clerk_unavailable unless clerk.configured?
+
+    lookup = clerk.lookup_user(subject)
+    raise Refused, :clerk_unavailable if lookup.nil?
+    raise Refused, :clerk_account_not_found if lookup[:missing]
+
+    lookup.fetch(:user)
+  end
+
+  private_class_method :factor_state, :boolean, :listed_ids
+
+  # action: :reset (with identity_check_method and setup_token) or :sign_out.
+  def initialize(actor:, user:, operation_id:, action: :reset, sign_out: true, identity_check_method: nil, setup_token: nil,
+    clerk: ClerkInvitationService.new)
     @actor = actor
     @user = user
     @operation_id = operation_id
+    @action = action
+    @sign_out = action == :sign_out || sign_out
     @identity_check_method = identity_check_method
-    @sign_out = sign_out
+    @setup_token = setup_token
     @clerk = clerk
-    @subject = user.clerk_id.to_s
     @actor_subject = actor.clerk_id.to_s
-    @organization_id = user.organization_id
   end
 
   def call
     # Sign in as files events under the client's company; this never runs there.
     raise Refused, :impersonated if Current.view_as_grant
-    raise Refused, :no_clerk_account if @user.awaiting_clerk_binding? || !ClerkInvitationService::SUBJECT_PATTERN.match?(@subject)
 
+    @subject = self.class.clerk_subject!(@user)
     with_operation_lock do
-      intents, outcomes = operation_events
-      original = intents.first
-      if original
-        check_retry!(original)
-        @sign_out = original.metadata["sign_out_requested"] == true
-        found = original.metadata.fetch("found")
-      else
-        found = first_inventory!
+      confirmed = confirmed_setup! if reset?
+      intent = with_records_locked do |user|
+        @organization_id = user.organization_id
+        record_intent!(user, confirmed)
       end
-
-      @attempt = intents.size + 1
-      # An attempt that stopped with an error left no result either.
-      known = outcomes.reject { |outcome| outcome.metadata["outcome"] == "error" }
-      unrecorded = intents.any? { |earlier| known.none? { |outcome| outcome.metadata["intent_id"] == earlier.id } }
-      intent = record_intent!(found: original ? nil : found, resumed: original.present?)
-      result = attempt!(intent, found, outcomes, unrecorded: unrecorded, resumed: original.present?)
+      result = attempt!(intent, confirmed)
       record_outcome!(intent, result)
       result
     end
@@ -125,163 +202,131 @@ class TwoStepSignInReset
 
   private
 
-  def attempt!(intent, found, outcomes, unrecorded:, resumed:)
-    with_records_locked { reset!(found, outcomes, unrecorded: unrecorded, resumed: resumed) }
+  def reset? = @action == :reset
+
+  # The live setup, when it's still what the admin was shown.
+  def confirmed_setup!
+    live = self.class.inventory(self.class.read_account!(@clerk, @subject))
+    raise Refused, :setup_unreadable if live.values.any?(&:nil?)
+    raise Refused.new(:setup_changed, setup: fresh_setup(live)) unless setup_matches?(live)
+    raise Refused, :nothing_enrolled if live.values.none? { |value| self.class.present?(value) } && !@sign_out
+
+    live
+  end
+
+  def setup_matches?(live)
+    @setup_token.is_a?(String) &&
+      ActiveSupport::SecurityUtils.secure_compare(@setup_token, self.class.setup_token(@subject, live))
+  end
+
+  def fresh_setup(live)
+    self.class.describe(@subject, live, @clerk.list_live_sessions(@subject))
+  end
+
+  def attempt!(intent, confirmed)
+    changes = with_records_locked do |user|
+      raise Refused, :changed unless user.organization_id == @organization_id
+
+      change!(confirmed)
+    end
+    report(confirmed, changes)
   rescue Refused => e
     record_refusal(intent, e.code)
     raise
   rescue StandardError => e
-    Rails.logger.error("[TwoStepSignInReset] Reset #{@operation_id} for user #{@user.id} stopped: #{e.class}")
+    Rails.logger.error("[TwoStepSignInReset] #{@action} #{@operation_id} for user #{@user.id} stopped: #{e.class}")
     record_refusal(intent, :error)
     raise MayHavePartlyRun
   end
 
-  def reset!(found, outcomes, unrecorded:, resumed:)
-    confirmed = outcomes.flat_map { |o| (o.metadata["factors"] || {}).select { |_, status| status == "removed" }.keys }.uniq
-    lookup = @clerk.lookup_user(@subject)
-    raise Refused, :clerk_account_not_found if lookup&.dig(:missing)
-
+  # The Clerk changes, under the row locks. A reset first re-reads Clerk and
+  # removes only what the admin confirmed: if anything differs, nothing is
+  # changed.
+  def change!(confirmed)
     passkeys_removed = 0
-    if (account = lookup&.dig(:user))
-      now = inventory(account)
-      clear_second_factors!(found) if clear_second_factors?(now, found, confirmed, unrecorded)
-      (now["passkey_ids"] & found["passkey_ids"]).each { |id| passkeys_removed += 1 if @clerk.delete_passkey(@subject, id) }
+    if reset?
+      now = self.class.inventory(self.class.read_account!(@clerk, @subject))
+      raise Refused.new(:setup_changed, setup: fresh_setup(now)) unless now == confirmed
+
+      clear_second_factors!(confirmed) if SECOND_FACTORS.any? { |category| self.class.present?(confirmed[category]) }
+      confirmed["passkeys"].each { |id| passkeys_removed += 1 if @clerk.delete_passkey(@subject, id) }
     end
-    sessions, revoked = sign_out!(outcomes.any? { |o| o.metadata["sessions"] == "signed_out" })
-
-    final = @clerk.lookup_user(@subject)&.dig(:user)
-    final &&= inventory(final)
-    factors = CATEGORIES.index_with { |category| status(final, found, category, confirmed, unrecorded) }
-    done = factors.values.all? { |value| FINISHED.include?(value) } && %w[signed_out kept].include?(sessions)
-    Result.new(operation_id: @operation_id, outcome: done ? :completed : :incomplete, factors: factors, sessions: sessions,
-      passkeys_removed: passkeys_removed, sessions_revoked: revoked, resumed: resumed,
-      next_step: (next_step(factors, unrecorded) unless done))
+    { passkeys_removed: passkeys_removed, sign_out: (@clerk.end_live_sessions(@subject) if @sign_out) }
   end
 
-  # Clerk removes text codes, the authenticator app and backup codes in one
-  # call, so it's made only when everything there now is what the first
-  # attempt found and no earlier attempt removed it already.
-  def clear_second_factors?(now, found, confirmed, unrecorded)
-    present = SECOND_FACTORS.select { |category| present?(now, category) }
-    return false if present.empty? || unrecorded
-
-    present.none? { |category| confirmed.include?(category) || set_up_since?(now, found, category) }
-  end
-
-  def clear_second_factors!(found)
+  # Clerk removes text codes, the authenticator app and backup codes in one call.
+  def clear_second_factors!(confirmed)
     @clerk.disable_mfa(@subject)
-    return unless found["backup_codes"]
+    return unless confirmed["backup_codes"]
 
     # Clerk's MFA reset is expected to take the backup codes with it.
     left = @clerk.lookup_user(@subject)&.dig(:user)
-    @clerk.delete_backup_codes(@subject) if left&.dig("backup_code_enabled") == true
+    @clerk.delete_backup_codes(@subject) if left.is_a?(Hash) && left["backup_code_enabled"] == true
   end
 
-  def sign_out!(already_signed_out)
-    return [ "kept", 0 ] unless @sign_out
-    return [ "signed_out", 0 ] if already_signed_out
-
-    outcome = @clerk.revoke_user_sessions(@subject, statuses: ClerkInvitationService::LIVE_SESSION_STATUSES)
-    [ outcome[:success] ? "signed_out" : "failed", outcome[:revoked].to_i ]
-  end
-
-  # removed, still_present, set_up_again, not_set_up, or unverified when the
-  # read-back failed.
-  def status(final, found, category, confirmed, unrecorded)
-    return "unverified" unless final
-
-    if (key = ID_KEYS[category])
-      # A phone turned back on for text codes keeps its Clerk ID.
-      return confirmed.include?(category) ? "set_up_again" : "still_present" if (final[key] & found[key]).any?
-      return "set_up_again" if final[key].any?
-
-      return found[key].any? ? "removed" : "not_set_up"
+  # The final read decides what is reported: removed, still_present,
+  # not_set_up, or unknown when the read failed or the answer was malformed.
+  def report(confirmed, changes)
+    factors = if reset?
+      final = @clerk.lookup_user(@subject)&.dig(:user)
+      after = final.is_a?(Hash) ? self.class.inventory(final) : {}
+      CATEGORIES.index_with { |category| factor_result(confirmed[category], after[category]) }
     end
+    sign_out = sign_out_result(changes[:sign_out])
+    done = (factors.nil? || factors.values.all? { |status| %w[removed not_set_up].include?(status) }) &&
+      %w[signed_out kept].include?(sign_out[:status])
+    Result.new(operation_id: @operation_id, action: @action, outcome: done ? :completed : :incomplete, factors: factors,
+      passkeys_removed: changes[:passkeys_removed], sign_out: sign_out)
+  end
 
-    if final[category]
-      found[category] && !confirmed.include?(category) ? "still_present" : "set_up_again"
-    else
-      found[category] ? "removed" : "not_set_up"
+  def factor_result(before, after)
+    return "unknown" if after.nil?
+    return "still_present" if self.class.present?(after)
+
+    self.class.present?(before) ? "removed" : "not_set_up"
+  end
+
+  # signed_out (every session confirmed ended, or there were none), incomplete
+  # (one is still live), unknown (Clerk couldn't confirm), failed (Clerk
+  # couldn't list them, so none was tried), or kept.
+  def sign_out_result(outcome)
+    return { status: "kept", sessions: [] } unless @sign_out
+    return { status: "failed", sessions: [] } unless outcome&.dig(:listed)
+
+    sessions = outcome[:sessions]
+    results = sessions.pluck(:result)
+    status = if results.include?("still_live") then "incomplete"
+    elsif results.include?("unknown") || !outcome[:complete] then "unknown"
+    else "signed_out"
     end
-  end
-
-  def next_step(factors, unrecorded)
-    blocked = SECOND_FACTORS.any? { |category| factors[category] == "still_present" } &&
-      (unrecorded || SECOND_FACTORS.any? { |category| factors[category] == "set_up_again" })
-    blocked ? "new_reset" : "retry"
-  end
-
-  def present?(inventory, category)
-    key = ID_KEYS[category]
-    key ? inventory[key].any? : inventory[category] == true
-  end
-
-  def set_up_since?(now, found, category)
-    key = ID_KEYS[category]
-    key ? (now[key] - found[key]).any? : now[category] && !found[category]
-  end
-
-  # What the person has set up, by Clerk ID where Clerk gives one.
-  def inventory(account)
-    {
-      "text_code_phone_ids" => ids(account["phone_numbers"]) { |phone| phone["reserved_for_second_factor"] == true },
-      "authenticator_app" => account["totp_enabled"] == true,
-      "backup_codes" => account["backup_code_enabled"] == true,
-      "passkey_ids" => ids(account["passkeys"]) { true }
-    }
-  end
-
-  def ids(entries)
-    Array(entries).filter_map { |entry| entry["id"] if entry.is_a?(Hash) && entry["id"].is_a?(String) && yield(entry) }
-  end
-
-  def first_inventory!
-    raise Refused, :clerk_unavailable unless @clerk.configured?
-
-    lookup = @clerk.lookup_user(@subject)
-    raise Refused, :clerk_unavailable if lookup.nil?
-    raise Refused, :clerk_account_not_found if lookup[:missing]
-
-    found = inventory(lookup.fetch(:user))
-    raise Refused, :nothing_enrolled if CATEGORIES.none? { |category| present?(found, category) } && !@sign_out
-
-    found
-  end
-
-  def check_retry!(original)
-    metadata = original.metadata
-    unless metadata["actor_user_id"] == @actor.id && metadata["target_user_id"] == @user.id &&
-        metadata["target_clerk_id"] == @subject && metadata["found"].is_a?(Hash)
-      raise Refused, :operation_mismatch
-    end
-    raise Refused, :operation_expired if original.created_at < RETRY_WINDOW.ago
-  end
-
-  # This operation's earlier intents and outcomes, oldest first.
-  def operation_events
-    events = AuditLog.where(organization_id: @organization_id, record_type: "users", record_id: @user.id,
-      action: [ INTENT_ACTION, OUTCOME_ACTION ]).where("metadata ->> 'operation_id' = ?", @operation_id).order(:id).to_a
-    events.partition { |event| event.action == INTENT_ACTION }
+    { status: status, sessions: sessions }
   end
 
   # The actor's and the person's rows, locked and re-read: the actor is still
-  # an active admin who may reset this person, and the person is still the
-  # same Clerk login in the same organization.
+  # an active admin who may do this, in an active organization, and the
+  # person is still the same Clerk login. Yields the person's locked row.
   def with_records_locked
     User.transaction do
       User.connection.execute("SET LOCAL lock_timeout = #{User.connection.quote(LOCK_TIMEOUT)}")
-      rows = User.where(id: [ @actor.id, @user.id ]).order(:id).lock.index_by(&:id)
+      # FOR NO KEY UPDATE blocks role, status, organization and Clerk binding
+      # changes, but not other requests' rows that merely reference these.
+      rows = User.where(id: [ @actor.id, @user.id ]).order(:id).lock("FOR NO KEY UPDATE").index_by(&:id)
       actor = rows[@actor.id]
       user = rows[@user.id]
-      unless actor && user && self.class.resettable_by?(actor, user) && actor.clerk_id.to_s == @actor_subject &&
-          user.clerk_id.to_s == @subject && user.organization_id == @organization_id
+      unless actor && user && actor_still_allowed?(actor) && self.class.resettable_by?(actor, user) &&
+          actor.clerk_id.to_s == @actor_subject && user.clerk_id.to_s == @subject
         raise Refused, :changed
       end
 
-      yield
+      yield user
     end
   rescue ActiveRecord::LockWaitTimeout
     raise Refused, :busy
+  end
+
+  def actor_still_allowed?(actor)
+    actor.active? && StaffRolePolicy.allowed?(actor, :reset_two_step_sign_in) &&
+      (actor.super_admin? || Organization.where(id: actor.organization_id).lock("FOR SHARE").pick(:status) == "active")
   end
 
   def with_operation_lock
@@ -299,53 +344,55 @@ class TwoStepSignInReset
     end
   end
 
-  def record_intent!(found:, resumed:)
-    record!(INTENT_ACTION, {
-      attempt: @attempt,
-      resumed: resumed,
+  def intent_action = reset? ? INTENT_ACTION : SIGN_OUT_INTENT_ACTION
+
+  def outcome_action = reset? ? OUTCOME_ACTION : SIGN_OUT_OUTCOME_ACTION
+
+  def record_intent!(user, confirmed)
+    record!(intent_action, {
       actor_user_id: @actor.id,
       target_user_id: @user.id,
       target_organization_id: @organization_id,
-      target_role: @user.role,
+      target_role: user.role,
       target_clerk_id: @subject,
-      identity_verified: true,
+      identity_verified: (true if reset?),
       identity_check_method: @identity_check_method,
       actor_session_check: "clerk_backend_api",
       sign_out_requested: @sign_out,
-      found: found
+      confirmed_setup: confirmed
     }.compact)
   rescue StandardError => e
-    Rails.logger.error("[TwoStepSignInReset] Intent for reset #{@operation_id} wasn't recorded for user #{@user.id}: #{e.class}")
+    Rails.logger.error("[TwoStepSignInReset] Intent for #{@action} #{@operation_id} wasn't recorded for user #{@user.id}: #{e.class}")
     raise IntentNotRecorded
   end
 
   def record_outcome!(intent, result)
-    record!(OUTCOME_ACTION, outcome_metadata(intent).merge(
+    record!(outcome_action, outcome_metadata(intent).merge(
       outcome: result.outcome.to_s,
       factors: result.factors,
-      sessions: result.sessions,
-      sessions_revoked_count: result.sessions_revoked,
       passkeys_removed: result.passkeys_removed,
-      resumed: result.resumed
-    ))
+      sessions: result.sign_out[:status],
+      session_results: result.sign_out[:sessions].map { |session| session.slice(:id, :status, :result) }
+    ).compact)
   rescue StandardError => e
-    Rails.logger.error("[TwoStepSignInReset] Outcome of reset #{@operation_id} wasn't recorded for user #{@user.id}: #{e.class}")
+    Rails.logger.error("[TwoStepSignInReset] Outcome of #{@action} #{@operation_id} wasn't recorded for user #{@user.id}: #{e.class}")
     raise MayHavePartlyRun
   end
 
   # Best effort: the attempt stopped before (refused) or during (error) its
   # Clerk changes, and the response says so either way.
   def record_refusal(intent, code)
-    record!(OUTCOME_ACTION, outcome_metadata(intent).merge(outcome: code == :error ? "error" : "refused", refusal: code.to_s))
+    record!(outcome_action, outcome_metadata(intent).merge(outcome: code == :error ? "error" : "refused", refusal: code.to_s))
   rescue StandardError => e
-    Rails.logger.error("[TwoStepSignInReset] Refusal of reset #{@operation_id} wasn't recorded for user #{@user.id}: #{e.class}")
+    Rails.logger.error("[TwoStepSignInReset] Refusal of #{@action} #{@operation_id} wasn't recorded for user #{@user.id}: #{e.class}")
   end
 
   def outcome_metadata(intent)
-    { intent_id: intent.id, attempt: @attempt, target_user_id: @user.id,
-      identity_check_method: @identity_check_method, sign_out_requested: @sign_out }
+    { intent_id: intent.id, target_user_id: @user.id, identity_check_method: @identity_check_method,
+      sign_out_requested: @sign_out }.compact
   end
 
+  # Always under the organization read and validated with the intent.
   def record!(action, metadata)
     AuditLog.record!(
       user: @actor,

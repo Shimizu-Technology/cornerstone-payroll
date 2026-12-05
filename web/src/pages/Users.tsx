@@ -136,7 +136,8 @@ export function Users() {
     ? allRoleOptions
     : allRoleOptions.filter((role) => role.value !== 'super_admin');
   // Organization admins can reset two-step sign-in, so only a super admin
-  // grants or removes Organization Admin or Super Admin (the API enforces it).
+  // grants, removes or resends Organization Admin or Super Admin (the API
+  // enforces it).
   const roleAssignable = (role: UserRole | undefined) => isSuperAdmin || !PRIVILEGED_ROLES.includes(role as UserRole);
   const invitationRoleOptions = roleOptions.filter((role) => !role.legacy && role.value !== 'employee' && roleAssignable(role.value));
   const roleGuideOptions = roleOptions.filter((role) => !role.legacy);
@@ -846,7 +847,7 @@ export function Users() {
                             {twoStepAction(user)}
                             {moveAction(user, 'compact')}
                             {!user.platform_owner && <Button size="sm" variant="outline" onClick={() => handleStartEdit(user)}>Edit</Button>}
-                            {user.invitation_pending && (
+                            {user.invitation_pending && roleAssignable(user.role) && (
                               <Button size="sm" variant="outline" onClick={() => handleResendInvitation(user)} disabled={resendingId === user.id}>
                                 <RefreshCw className={`mr-1 h-4 w-4 ${resendingId === user.id ? 'animate-spin' : ''}`} />
                                 Resend
@@ -944,7 +945,7 @@ export function Users() {
                             {twoStepAction(user)}
                             {moveAction(user, 'compact')}
                             {!user.platform_owner && <Button size="sm" variant="outline" onClick={() => handleStartEdit(user)}>Edit</Button>}
-                            {user.invitation_pending && (
+                            {user.invitation_pending && roleAssignable(user.role) && (
                               <Button
                                 size="sm"
                                 variant="outline"

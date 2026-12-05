@@ -7,12 +7,9 @@ module Api
         include Auditable
         include InvitationDeliveryOutcome
         include RecentVerification
-        # Organization admins can reset other people's two-step sign-in, so
-        # only a super admin grants or removes org_admin or super_admin.
-        PRIVILEGED_ROLES = %w[super_admin org_admin].freeze
         audit_actions :activate, :deactivate, :resend_invitation, :destroy
         before_action :require_admin!
-        before_action :set_user, only: [ :show, :update, :destroy, :activate, :deactivate, :resend_invitation, :move_practice_copy, :lookup_clerk_id, :bind_clerk_id, :reset_two_step ]
+        before_action :set_user, only: [ :show, :update, :destroy, :activate, :deactivate, :resend_invitation, :move_practice_copy, :lookup_clerk_id, :bind_clerk_id, :two_step_setup, :reset_two_step, :sign_out_everywhere ]
         before_action :require_recovery_environment!, only: [ :lookup_clerk_id, :bind_clerk_id ]
 
         # GET /api/v1/admin/users
@@ -120,9 +117,6 @@ module Api
           role_provided = params.dig(:user, :role).present?
           requested_role = role_provided ? requested_user_role : @user.role
           role_changing = requested_role != @user.role
-          if role_changing && !role_manageable?(requested_role, from: @user.role)
-            return render json: { error: "Cannot assign that role" }, status: :forbidden
-          end
 
           company_ids_provided = permitted.key?(:company_ids)
           company_ids = permitted.delete(:company_ids)
@@ -138,6 +132,19 @@ module Api
           end
 
           @user.with_lock do
+            # Role and address rules are decided on the locked, freshly read
+            # row, so a decision made on a stale copy can't overwrite a
+            # concurrent promotion.
+            requested_role = role_provided ? requested_user_role : @user.role
+            role_changing = requested_role != @user.role
+            if role_changing && !role_manageable?(requested_role, from: @user.role)
+              return render json: { error: "Cannot assign that role" }, status: :forbidden
+            end
+            if permitted.key?(:email) && permitted[:email] != @user.email &&
+                !StaffRolePolicy.privileged_role_write_allowed?(current_user, @user.role, requested_role)
+              return render json: { error: PayrollInvitation::PRIVILEGED_INVITATION_MESSAGE, code: "privileged_role" }, status: :forbidden
+            end
+
             # A client access change names the level the editor saw, so a stale
             # form can't silently undo someone else's change.
             expected_access = params.dig(:user, :expected_client_access_level)
@@ -282,6 +289,10 @@ module Api
         # POST /api/v1/admin/users/:id/resend_invitation
         def resend_invitation
           return if reject_closed_practice_copy!
+          # PayrollInvitation#send_invite checks again on the row it reloads.
+          unless StaffRolePolicy.privileged_role_write_allowed?(current_user, @user.role)
+            return render json: { error: PayrollInvitation::PRIVILEGED_INVITATION_MESSAGE, code: "privileged_role" }, status: :forbidden
+          end
 
           restore_practice_grant!(@user)
 
@@ -364,11 +375,23 @@ module Api
           render json: { error: e.record.errors.full_messages }, status: :unprocessable_entity
         end
 
+        # GET /api/v1/admin/users/:id/two_step_setup
+        # The person's live setup from Clerk, shown before a reset or sign-out
+        # and by Check again (TwoStepSignInReset.current_setup).
+        def two_step_setup
+          skip_default_audit_log!
+          return if reject_two_step_reset!
+
+          render json: { data: TwoStepSignInReset.current_setup(@user) }
+        rescue TwoStepSignInReset::Refused => e
+          render_two_step_reset_refusal(e, user_display_name(@user))
+        end
+
         # POST /api/v1/admin/users/:id/reset_two_step
-        # Removes the person's second factors, passkeys and backup codes in
-        # Clerk after the admin checked who they are outside email or text,
-        # and by default signs them out everywhere (TwoStepSignInReset). A
-        # retry with the same operation_id finishes an unfinished reset.
+        # Removes the second factors, passkeys and backup codes the admin was
+        # just shown (setup_token), after they checked who the person is
+        # outside email or text, and by default signs them out everywhere. One
+        # shot: a second reset is a new action against freshly read state.
         def reset_two_step
           skip_default_audit_log!
           return if reject_two_step_reset!
@@ -380,6 +403,25 @@ module Api
               code: "identity_check_required", nothing_changed: true
             }, status: :unprocessable_entity
           end
+
+          run_two_step_action(action: :reset, identity_check_method: identity_check, sign_out: params[:sign_out] != false,
+            setup_token: params[:setup_token].is_a?(String) ? params[:setup_token] : nil)
+        end
+
+        # POST /api/v1/admin/users/:id/sign_out_everywhere
+        # Ends every active and pending session the person has. Always safe to
+        # run again.
+        def sign_out_everywhere
+          skip_default_audit_log!
+          return if reject_two_step_reset!
+
+          run_two_step_action(action: :sign_out)
+        end
+
+        private
+
+        def run_two_step_action(**options)
+          name = user_display_name(@user)
           operation_id = params[:operation_id].to_s
           unless TwoStepSignInReset::OPERATION_ID_PATTERN.match?(operation_id)
             return render json: { error: "Reload the page and try again.", code: "operation_id_required", nothing_changed: true },
@@ -388,33 +430,28 @@ module Api
           return render_two_step_reset_step_up unless own_second_factor_fresh?
           return if reject_ended_admin_session!
 
-          result = TwoStepSignInReset.new(actor: current_user, user: @user, operation_id: operation_id,
-            identity_check_method: identity_check, sign_out: params[:sign_out] != false).call
+          result = TwoStepSignInReset.new(actor: current_user, user: @user, operation_id: operation_id, **options).call
           if result.completed?
             render json: { data: result.as_json }
           else
-            render json: {
-              error: "Some steps didn't finish for #{user_display_name(@user)}. Check what's listed below.",
-              code: "two_step_reset_incomplete",
-              data: result.as_json
-            }, status: :bad_gateway
+            render json: { error: "Some steps didn't finish for #{name}. Check what's listed below.",
+              code: "two_step_reset_incomplete", data: result.as_json }, status: :bad_gateway
           end
         rescue TwoStepSignInReset::Refused => e
-          render_two_step_reset_refusal(e.code, user_display_name(@user))
+          render_two_step_reset_refusal(e, name)
         rescue TwoStepSignInReset::IntentNotRecorded
           render json: {
-            error: "Payroll couldn't record the reset, so nothing was changed. Try again in a few minutes.",
+            error: "Payroll couldn't record this, so nothing was changed. Try again in a few minutes.",
             code: "two_step_reset_not_recorded", nothing_changed: true
           }, status: :service_unavailable
         rescue TwoStepSignInReset::MayHavePartlyRun
           render json: {
-            error: "The reset for #{user_display_name(@user)} may have partly run, but Payroll couldn't record what happened. " \
-                   "Choose Check again to finish it and record the result.",
+            error: "This may have partly run for #{name}, but Payroll couldn't record what happened. " \
+                   "Choose Check again to see their setup now.",
             code: "two_step_reset_unrecorded", operation_id: operation_id
           }, status: :internal_server_error
         end
 
-        private
 
         # Who may reset whom, beyond the role (StaffRolePolicy) and the
         # manageable_users scope (organization admins never see super admins).
@@ -473,28 +510,29 @@ module Api
           end
         end
 
-        def render_two_step_reset_refusal(code, name)
-          error, status = case code
+        def render_two_step_reset_refusal(refusal, name)
+          error, status = case refusal.code
           when :no_clerk_account
             [ "#{name} hasn't finished setting up their login yet, so there's no two-step sign-in to reset.", :unprocessable_entity ]
           when :clerk_account_not_found
             [ "The sign-in account for #{name} wasn't found in Clerk. Nothing was changed.", :unprocessable_entity ]
           when :nothing_enrolled
             [ "#{name} hasn't set up two-step sign-in or a passkey yet. Nothing was changed.", :unprocessable_entity ]
+          when :setup_changed
+            [ "#{name}'s setup changed since you checked. Nothing was changed. Here's what's there now.", :conflict ]
+          when :setup_unreadable
+            [ "Payroll couldn't read all of #{name}'s setup from the sign-in service, so nothing was changed. " \
+              "Choose Check again in a few minutes.", :bad_gateway ]
           when :busy
             [ "Someone is already changing #{name}'s login. Nothing was changed. Wait a moment, then try again.", :conflict ]
           when :changed
-            [ "#{name}'s login or your own access changed while the reset was starting. Nothing was changed. Reload the page and try again.", :conflict ]
-          when :operation_mismatch
-            [ "That reset belongs to someone else. Nothing was changed. Close this and start a new reset.", :conflict ]
-          when :operation_expired
-            [ "That reset was started more than a day ago. Nothing was changed. Close this and start a new reset.", :conflict ]
+            [ "#{name}'s login or your own access changed. Nothing was changed. Reload the page and try again.", :conflict ]
           when :impersonated
             [ "Exit Sign in as before resetting two-step sign-in.", :forbidden ]
           else
             [ "Payroll couldn't reach the sign-in service. Nothing was changed. Try again in a few minutes.", :bad_gateway ]
           end
-          render json: { error: error, code: code.to_s, nothing_changed: true }, status: status
+          render json: { error: error, code: refusal.code.to_s, nothing_changed: true, setup: refusal.setup }.compact, status: status
         end
 
         def rls_system_reason
@@ -702,10 +740,8 @@ module Api
         end
 
         def role_manageable?(role, from: nil)
-          return false unless %w[super_admin org_admin admin manager accountant client].include?(role)
-          return true if current_user.super_admin?
-
-          PRIVILEGED_ROLES.exclude?(role) && PRIVILEGED_ROLES.exclude?(from)
+          %w[super_admin org_admin admin manager accountant client].include?(role) &&
+            StaffRolePolicy.privileged_role_write_allowed?(current_user, role, from)
         end
 
         def role_requires_client_assignment?(role)
@@ -713,7 +749,7 @@ module Api
         end
 
         def create_clerk_invitation(user, ignore_existing: false)
-          PayrollInvitation.new.send_invite(user, redirect_url: invitation_redirect_url, ignore_existing: ignore_existing)
+          PayrollInvitation.new.send_invite(user, redirect_url: invitation_redirect_url, actor: current_user, ignore_existing: ignore_existing)
         end
 
         def user_json(user)

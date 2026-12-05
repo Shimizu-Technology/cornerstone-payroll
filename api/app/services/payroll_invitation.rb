@@ -12,6 +12,7 @@ class PayrollInvitation
   # (see the lock order in EmployeeLinks).
   LOGIN_LOCK = "FOR NO KEY UPDATE"
   BIND_ATTEMPTS = 3
+  PRIVILEGED_INVITATION_MESSAGE = "Only a super admin can invite, re-address or resend an Organization Admin or Super Admin."
   ACCEPTED_MESSAGE = "Clerk already accepted this invitation. Ask the recipient to sign in. If they still cannot sign in, an organization or platform admin can verify and bind their Clerk user ID."
 
   def initialize(clerk: ClerkInvitationService.new)
@@ -26,13 +27,19 @@ class PayrollInvitation
   # A failure says what became of the login's previous invitation when it
   # matters to the caller: previous_invitation: :kept (still open, nothing
   # closed it) or :accepted (someone already accepted it).
-  def send_invite(user, redirect_url:, ignore_existing: false, metadata: {}, attributes: {}, &commit)
+  # actor: who sends it. An invitation for a privileged role needs a super
+  # admin (StaffRolePolicy.privileged_role_write_allowed?), checked against
+  # the role read here; the save below only lands if that role is unchanged.
+  def send_invite(user, redirect_url:, actor: nil, ignore_existing: false, metadata: {}, attributes: {}, &commit)
     return { success: false, error: "Clerk API not configured", previous_invitation: :kept } unless @clerk.configured?
 
     user.reload
     return invitation_changed.merge(previous_invitation: :kept) unless user.awaiting_clerk_binding?
 
     snapshot = user.attributes.slice(*INVITATION_FIELDS)
+    unless StaffRolePolicy.privileged_role_write_allowed?(actor, snapshot.fetch("role"))
+      return { success: false, error: PRIVILEGED_INVITATION_MESSAGE, forbidden: :privileged_role, previous_invitation: :kept }
+    end
     email = attributes.fetch(:email, snapshot.fetch("email"))
     # A demo login is invited only at an allow-listed address, checked before
     # any token or Clerk invitation exists and before an earlier one is closed.

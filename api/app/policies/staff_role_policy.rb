@@ -3,6 +3,9 @@
 class StaffRolePolicy
   DELEGATABLE_CAPABILITIES = %i[manage_client_configuration manage_client_check_settings manage_client_administration].freeze
   ROLE_ONLY_CAPABILITIES = %i[manage_source_delegations manage_payroll_go_live_setup].freeze
+  # Organization admins can reset other people's two-step sign-in, so these
+  # roles are granted, removed and invited only by a super admin.
+  PRIVILEGED_ROLES = %w[super_admin org_admin].freeze
 
   CAPABILITY_ROLES = {
     break_glass: %w[super_admin org_admin admin],
@@ -185,7 +188,9 @@ class StaffRolePolicy
     "api/v1/admin/pay_periods#record_client_approval" => :override_client_approval,
     "api/v1/admin/users#lookup_clerk_id" => :recover_clerk_invitation,
     "api/v1/admin/users#bind_clerk_id" => :recover_clerk_invitation,
+    "api/v1/admin/users#two_step_setup" => :reset_two_step_sign_in,
     "api/v1/admin/users#reset_two_step" => :reset_two_step_sign_in,
+    "api/v1/admin/users#sign_out_everywhere" => :reset_two_step_sign_in,
     "api/v1/admin/pay_periods#corrected_hours" => :payroll_operations,
     "api/v1/admin/pay_periods#connect_corrected_hours" => :payroll_operations,
     "api/v1/admin/annual_retirement_limits#create" => :manage_platform,
@@ -385,6 +390,15 @@ class StaffRolePolicy
     user.present? && company.present? && allowed?(user, :manage_own_aire_account_link) &&
       user.payroll_access_allowed? && company.active? && company.organization.active? &&
       company.test_workspace_archived_at.nil? && user.accessible_company_ids.include?(company.id)
+  end
+
+  # Every write that creates, changes, re-addresses or resends an invitation
+  # or role involving a PRIVILEGED_ROLES role: only an active super admin
+  # passes. Callers pass the roles read from the locked row they write.
+  def self.privileged_role_write_allowed?(actor, *roles)
+    return true if roles.flatten.none? { |role| PRIVILEGED_ROLES.include?(role.to_s) }
+
+    actor.present? && actor.active? && actor.super_admin?
   end
 
   def self.can_view_restricted_lifecycle_notes?(user)
