@@ -655,7 +655,9 @@ module Timekeeping
           ModuleSwitch.with_open!(locked_company, SWITCH_KEY) do |_activation|
             ordered_user_ids = Array(lock_user_ids).compact.uniq.sort
             if ordered_user_ids.any?
-              User.where(id: ordered_user_ids).order(:id).lock("FOR SHARE").load
+              # The write authorizer also locks the actor for update. Acquire the
+              # final lock mode in ID order so concurrent requests cannot upgrade it.
+              User.where(id: ordered_user_ids).order(:id).lock("FOR UPDATE").load
               CompanyAssignment.where(company_id: locked_company.id, user_id: ordered_user_ids)
                 .order(:user_id, :id)
                 .lock("FOR SHARE")

@@ -384,7 +384,10 @@ export default function TimekeepingAssignments() {
                 const assignedReviewers = group.reviewers ?? [];
                 const assignedIds = new Set(assignedReviewers.map((r) => r.user_id));
                 const availableReviewers = (workspace.eligible_reviewers ?? []).filter((u) => !assignedIds.has(u.id));
-                const selectedReviewerId = reviewerSelections[group.id] ?? '';
+                const savedReviewerId = reviewerSelections[group.id];
+                const selectedReviewerId = availableReviewers.some((reviewer) => String(reviewer.id) === savedReviewerId)
+                  ? savedReviewerId
+                  : '';
                 return (
                   <li key={group.id} className="space-y-2 py-2">
                     <div className="flex items-center justify-between">

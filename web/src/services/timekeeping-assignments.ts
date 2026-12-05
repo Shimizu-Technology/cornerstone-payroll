@@ -169,12 +169,12 @@ export const timekeepingAssignmentsApi = {
     api.post<{ review_group: TimekeepingReviewGroup }>('/admin/timekeeping_assignments/review_groups', payload),
   archiveReviewGroup: (id: number) =>
     api.post<{ review_group: TimekeepingReviewGroup }>(`/admin/timekeeping_assignments/review_groups/${id}/archive`, {}),
-  assignReviewer: (reviewGroupId: number, userId: number) =>
+  assignReviewer: (reviewGroupId: number, userId: number): Promise<{ reviewer: TimekeepingReviewGroupReviewer }> =>
     api.post<{ reviewer: TimekeepingReviewGroupReviewer }>(
       `/admin/timekeeping_assignments/review_groups/${reviewGroupId}/reviewers`,
       { user_id: userId },
     ),
-  revokeReviewer: (reviewGroupId: number, userId: number) =>
+  revokeReviewer: (reviewGroupId: number, userId: number): Promise<{ reviewer: TimekeepingReviewGroupReviewer }> =>
     api.post<{ reviewer: TimekeepingReviewGroupReviewer }>(
       `/admin/timekeeping_assignments/review_groups/${reviewGroupId}/reviewers/${userId}/revoke`,
       {},
