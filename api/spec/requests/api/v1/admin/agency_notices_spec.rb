@@ -998,5 +998,89 @@ RSpec.describe "Api::V1::Admin::AgencyNotices", type: :request do
       expect(response).to have_http_status(:ok)
       expect(response.parsed_body.dig("data", "assigned_to_id")).to eq(org_admin.id)
     end
+
+    it "rejects non-scalar JSON arrays, objects, and booleans for assigned_to_id on POST and PATCH with 422 and zero writes" do
+      non_scalar_values = [ [ accountant.id ], [], { id: accountant.id }, {}, true, false ]
+
+      non_scalar_values.each do |bad_value|
+        expect do
+          post "/api/v1/admin/agency_notices", params: {
+            company_id: company_a.id,
+            agency: "irs",
+            notice_code: "CP161-NON-SCALAR",
+            title: "Non-scalar assignee create",
+            notice_date: "2026-12-01",
+            received_on: "2026-12-03",
+            assigned_to_id: bad_value
+          }, as: :json
+        end.not_to change(AgencyNotice, :count)
+
+        expect(response).to have_http_status(:unprocessable_content), "Expected 422 on POST for assigned_to_id=#{bad_value.inspect}"
+        expect(response.parsed_body["error"]).to eq("Invalid assignee ID")
+      end
+
+      # Also verify nested agency_notice payload on POST
+      expect do
+        post "/api/v1/admin/agency_notices", params: {
+          company_id: company_a.id,
+          agency_notice: {
+            agency: "irs",
+            notice_code: "CP161-NESTED",
+            title: "Nested non-scalar assignee create",
+            notice_date: "2026-12-01",
+            received_on: "2026-12-03",
+            assigned_to_id: { id: accountant.id }
+          }
+        }, as: :json
+      end.not_to change(AgencyNotice, :count)
+      expect(response).to have_http_status(:unprocessable_content)
+      expect(response.parsed_body["error"]).to eq("Invalid assignee ID")
+
+      notice = AgencyNotices::NoticeService.new(actor: org_admin).create!(
+        company: company_a,
+        attributes: {
+          agency: "irs",
+          notice_code: "CP161-PATCH-SCALAR",
+          title: "Original title",
+          notice_date: "2026-12-01",
+          received_on: "2026-12-03",
+          assigned_to_id: accountant.id
+        }
+      )
+
+      non_scalar_values.each do |bad_value|
+        patch "/api/v1/admin/agency_notices/#{notice.id}", params: {
+          title: "Should not persist",
+          status: "in_progress",
+          assigned_to_id: bad_value,
+          lock_version: notice.lock_version
+        }, as: :json
+
+        expect(response).to have_http_status(:unprocessable_content), "Expected 422 on PATCH for assigned_to_id=#{bad_value.inspect}"
+        expect(response.parsed_body["error"]).to eq("Invalid assignee ID")
+        notice.reload
+        expect(notice.title).to eq("Original title")
+        expect(notice.status).to eq("open")
+        expect(notice.assigned_to_id).to eq(accountant.id)
+        expect(notice.lock_version).to eq(0)
+      end
+
+      # Omitting assigned_to_id on JSON PATCH keeps existing owner untouched
+      patch "/api/v1/admin/agency_notices/#{notice.id}", params: {
+        status: "in_progress",
+        lock_version: notice.lock_version
+      }, as: :json
+      expect(response).to have_http_status(:ok)
+      expect(notice.reload.assigned_to_id).to eq(accountant.id)
+      expect(notice.status).to eq("in_progress")
+
+      # Explicit JSON null clears owner
+      patch "/api/v1/admin/agency_notices/#{notice.id}", params: {
+        assigned_to_id: nil,
+        lock_version: notice.lock_version
+      }, as: :json
+      expect(response).to have_http_status(:ok)
+      expect(notice.reload.assigned_to_id).to be_nil
+    end
   end
 end

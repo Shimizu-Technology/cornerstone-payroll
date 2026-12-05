@@ -785,20 +785,45 @@ describe('AgencyNotices page', () => {
     expect(filingSelect.querySelector('option[value="712"]')).toBeNull();
   });
 
-  it('displays an unavailable current notice owner explicitly in detail select instead of Unassigned', async () => {
+  it('displays an unavailable current notice owner explicitly in detail select, omits unchanged assigned_to_id on save, and sends assigned_to_id when changed or cleared', async () => {
     const unavailableOwnerDetail: AgencyNoticeDetail = {
       ...switchOffDetail,
       id: 101,
       company_id: 10,
       company_name: 'Coral Reef Demo Co',
       module_enabled: true,
+      status: 'open',
+      response_due_on: '2026-12-15',
       assigned_to_id: 77,
       assigned_to_name: 'Former Specialist',
+      lock_version: 2,
     };
+    const afterDeadlineEdit: AgencyNoticeDetail = {
+      ...unavailableOwnerDetail,
+      response_due_on: '2026-12-22',
+      lock_version: 3,
+    };
+    const afterReassign: AgencyNoticeDetail = {
+      ...afterDeadlineEdit,
+      assigned_to_id: 2,
+      assigned_to_name: 'Assigned Accountant',
+      lock_version: 4,
+    };
+    const afterClear: AgencyNoticeDetail = {
+      ...afterReassign,
+      assigned_to_id: null,
+      assigned_to_name: null,
+      lock_version: 5,
+    };
+
     apiMocks.show.mockResolvedValue({ data: unavailableOwnerDetail });
     apiMocks.assignees.mockResolvedValue({
       data: [{ id: 2, name: 'Assigned Accountant', role: 'accountant' }],
     });
+    apiMocks.update
+      .mockResolvedValueOnce({ data: afterDeadlineEdit })
+      .mockResolvedValueOnce({ data: afterReassign })
+      .mockResolvedValueOnce({ data: afterClear });
 
     render(
       <MemoryRouter>
@@ -817,6 +842,50 @@ describe('AgencyNotices page', () => {
       const selectedOption = assigneeSelect.selectedOptions[0];
       expect(selectedOption?.textContent).toBe('Former Specialist (unavailable — select a new owner)');
     });
+
+    // 1. Editing response deadline without touching the unavailable owner omits assigned_to_id from PATCH body
+    const dueInput = within(dialog).getByLabelText(/Response due \(ChST\)/i) as HTMLInputElement;
+    fireEvent.change(dueInput, { target: { value: '2026-12-22' } });
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Save changes' }));
+
+    await waitFor(() => expect(apiMocks.update).toHaveBeenCalledTimes(1));
+    const [firstId, firstPayload] = apiMocks.update.mock.calls[0];
+    expect(firstId).toBe(101);
+    expect(firstPayload).toEqual(
+      expect.objectContaining({
+        response_due_on: '2026-12-22',
+        lock_version: 2,
+      }),
+    );
+    expect('assigned_to_id' in firstPayload).toBe(false);
+
+    // 2. Selecting a different eligible owner includes assigned_to_id in PATCH body
+    fireEvent.change(assigneeSelect, { target: { value: '2' } });
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Save changes' }));
+
+    await waitFor(() => expect(apiMocks.update).toHaveBeenCalledTimes(2));
+    expect(apiMocks.update).toHaveBeenNthCalledWith(
+      2,
+      101,
+      expect.objectContaining({
+        assigned_to_id: 2,
+        lock_version: 3,
+      }),
+    );
+
+    // 3. Explicitly clearing to Unassigned includes assigned_to_id: null in PATCH body
+    fireEvent.change(assigneeSelect, { target: { value: '' } });
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Save changes' }));
+
+    await waitFor(() => expect(apiMocks.update).toHaveBeenCalledTimes(3));
+    expect(apiMocks.update).toHaveBeenNthCalledWith(
+      3,
+      101,
+      expect.objectContaining({
+        assigned_to_id: null,
+        lock_version: 4,
+      }),
+    );
   });
 
   it('keeps Previous visible and clickable on the filing picker when page 2 fails and clamps when page 2 shrinks to 1 page', async () => {

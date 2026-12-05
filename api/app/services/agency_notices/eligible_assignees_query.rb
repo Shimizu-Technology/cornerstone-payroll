@@ -10,7 +10,7 @@ module AgencyNotices
       company_id = company.is_a?(Company) ? company.id : company
       return [ false, [] ] if company_id.blank? || actor&.id.blank? || organization_id.blank?
 
-      QueueQuery.with_consistent_read_snapshot do
+      authorized, eligible = QueueQuery.with_consistent_read_snapshot do
         authorized_companies = QueueQuery.accessible_companies_relation(
           actor,
           organization_id: organization_id
@@ -26,7 +26,7 @@ module AgencyNotices
             .order(:name, :id)
             .to_a
 
-          eligible = candidates.select do |candidate|
+          eligible_candidates = candidates.select do |candidate|
             CompanyStaffAccess.active_staff_for_company?(
               user_id: candidate.id,
               company: authorized_company,
@@ -41,11 +41,26 @@ module AgencyNotices
             }
           end
 
-          [ true, eligible ]
+          [ true, eligible_candidates ]
         else
           [ false, [] ]
         end
       end
+
+      return [ false, [] ] unless authorized
+
+      # Confirm requester access on a fresh live read outside the REPEATABLE READ
+      # snapshot so revocations, role downgrades, or deactivations committed after
+      # the snapshot opened never leak staff names or emails.
+      still_authorized = ApplicationRecord.uncached do
+        QueueQuery.accessible_companies_relation(
+          actor,
+          organization_id: organization_id
+        ).where(id: company_id).exists?
+      end
+      return [ false, [] ] unless still_authorized
+
+      [ true, eligible ]
     end
   end
 end

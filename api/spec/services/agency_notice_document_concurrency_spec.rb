@@ -672,4 +672,241 @@ RSpec.describe "Agency notice document attach vs archive concurrency", :postgres
       end
     end
   end
+
+  it "returns [false, []] from EligibleAssigneesQuery.fetch when requester access is revoked on a second connection after the REPEATABLE READ snapshot opens" do
+    staff = nil
+    second_admin = nil
+    TenantScope.as_system(reason: "Create staff and admin for post-snapshot EligibleAssigneesQuery revocation test") do
+      staff = create(:user, organization: @organization, company: @company, role: :accountant, email: "an-elig-staff-#{@token}@example.test")
+      create(:company_assignment, user: staff, company: @company)
+      second_admin = create(:user, organization: @organization, company: @company, role: :org_admin, email: "an-elig-admin-#{@token}@example.test")
+    end
+
+    # Case 1: Accountant assignment revoked on Connection B while Connection A is inside REPEATABLE READ snapshot
+    snapshot_opened_1, revocation_committed_1 = Array.new(2) { Queue.new }
+    paused_case_1 = false
+    allow(CompanyStaffAccess).to receive(:active_staff_for_company?).and_wrap_original do |orig, **kwargs|
+      if !paused_case_1
+        paused_case_1 = true
+        snapshot_opened_1 << true
+        pop(revocation_committed_1)
+      end
+      orig.call(**kwargs)
+    end
+
+    reader_1 = Thread.new do
+      pool.with_connection do
+        TenantScope.as_system(reason: "EligibleAssigneesQuery mid-snapshot assignment revocation reader") do
+          AgencyNotices::EligibleAssigneesQuery.fetch(
+            company: Company.find(@company.id),
+            actor: User.find(staff.id),
+            organization_id: @organization.id
+          )
+        end
+      end
+    end
+    @workers << reader_1
+    pop(snapshot_opened_1)
+
+    revoker_1 = Thread.new do
+      pool.with_connection do
+        TenantScope.as_system(reason: "Commit assignment revocation on second connection") do
+          CompanyAssignment.where(user_id: staff.id, company_id: @company.id).update_all(expires_at: 1.minute.ago)
+        end
+        true
+      end
+    end
+    @workers << revoker_1
+    expect(outcome(revoker_1)).to be(true)
+    revocation_committed_1 << true
+
+    expect(outcome(reader_1)).to eq([ false, [] ])
+
+    # Case 2: Org admin deactivated on Connection B while Connection A is inside REPEATABLE READ snapshot
+    snapshot_opened_2, revocation_committed_2 = Array.new(2) { Queue.new }
+    paused_case_2 = false
+    allow(CompanyStaffAccess).to receive(:active_staff_for_company?).and_wrap_original do |orig, **kwargs|
+      if !paused_case_2
+        paused_case_2 = true
+        snapshot_opened_2 << true
+        pop(revocation_committed_2)
+      end
+      orig.call(**kwargs)
+    end
+
+    reader_2 = Thread.new do
+      pool.with_connection do
+        TenantScope.as_system(reason: "EligibleAssigneesQuery mid-snapshot admin deactivation reader") do
+          AgencyNotices::EligibleAssigneesQuery.fetch(
+            company: Company.find(@company.id),
+            actor: User.find(second_admin.id),
+            organization_id: @organization.id
+          )
+        end
+      end
+    end
+    @workers << reader_2
+    pop(snapshot_opened_2)
+
+    revoker_2 = Thread.new do
+      pool.with_connection do
+        TenantScope.as_system(reason: "Commit admin deactivation on second connection") do
+          User.where(id: second_admin.id).update_all(active: false)
+        end
+        true
+      end
+    end
+    @workers << revoker_2
+    expect(outcome(revoker_2)).to be(true)
+    revocation_committed_2 << true
+
+    expect(outcome(reader_2)).to eq([ false, [] ])
+  ensure
+    revocation_committed_1 << true if defined?(revocation_committed_1) && revocation_committed_1
+    revocation_committed_2 << true if defined?(revocation_committed_2) && revocation_committed_2
+    if staff || second_admin
+      TenantScope.as_system(reason: "Clean post-snapshot EligibleAssigneesQuery revocation fixtures") do
+        pool.with_connection do |connection|
+          connection.transaction do
+            CompanyAssignment.where(user_id: [ staff&.id, second_admin&.id ].compact).delete_all
+            User.where(id: [ staff&.id, second_admin&.id ].compact).delete_all
+          end
+        end
+      end
+    end
+  end
+
+  it "avoids deadlock when two admins concurrently update each other's uniquely indexed email via UsersController#update with AuditLog writes" do
+    admin_b = nil
+    original_actor_email = @actor.email
+    TenantScope.as_system(reason: "Create second admin for reciprocal email update concurrency test") do
+      admin_b = create(:user, organization: @organization, company: @company, role: :org_admin, name: "Admin B Email", email: "an-recip-email-#{@token}@example.test")
+    end
+
+    allow_any_instance_of(Api::V1::Admin::UsersController).to receive(:auth_disabled?).and_return(true)
+    allow_any_instance_of(Api::V1::Admin::UsersController).to receive(:current_user) do |controller|
+      actor_id = controller.request.headers["X-Test-Actor-Id"].to_i
+      User.find(actor_id)
+    end
+    allow_any_instance_of(Api::V1::Admin::UsersController).to receive(:current_user_id) do |controller|
+      controller.request.headers["X-Test-Actor-Id"].to_i
+    end
+
+    # Ordering 1: Admin A locks [@actor (FOR KEY SHARE), admin_b (FOR UPDATE)] first;
+    # Admin B requesting [@actor (FOR UPDATE), admin_b (FOR KEY SHARE)] blocks cleanly on @actor without deadlock.
+    first_locked_1, release_1, blocked_pid_1 = Array.new(3) { Queue.new }
+    paused_1 = false
+    allow(UserCompanyAccessLocks).to receive(:with_locks).and_wrap_original do |orig, **kwargs, &blk|
+      orig.call(**kwargs) do |locked_user, locked_companies|
+        if !paused_1 && locked_user.id == admin_b.id
+          paused_1 = true
+          first_locked_1 << true
+          pop(release_1)
+        end
+        blk.call(locked_user, locked_companies)
+      end
+    end
+
+    updater_a1 = Thread.new do
+      pool.with_connection do
+        session = ActionDispatch::Integration::Session.new(Rails.application)
+        session.patch(
+          "/api/v1/admin/users/#{admin_b.id}",
+          params: { user: { email: "an-recip-b1-#{@token}@example.test" } },
+          headers: { "X-Company-Id" => @company.id.to_s, "X-Test-Actor-Id" => @actor.id.to_s }
+        )
+        session.response.status
+      end
+    end
+    @workers << updater_a1
+    pop(first_locked_1)
+
+    updater_b1 = Thread.new do
+      pool.with_connection do |conn|
+        blocked_pid_1 << conn.select_value("SELECT pg_backend_pid()").to_i
+        session = ActionDispatch::Integration::Session.new(Rails.application)
+        session.patch(
+          "/api/v1/admin/users/#{@actor.id}",
+          params: { user: { email: "an-recip-a1-#{@token}@example.test" } },
+          headers: { "X-Company-Id" => @company.id.to_s, "X-Test-Actor-Id" => admin_b.id.to_s }
+        )
+        session.response.status
+      end
+    end
+    @workers << updater_b1
+    wait_for_blocked_pid(pop(blocked_pid_1))
+    release_1 << true
+
+    expect(outcome(updater_a1)).to eq(200)
+    expect(outcome(updater_b1)).to eq(200)
+
+    # Ordering 2: Admin B locks [@actor (FOR UPDATE), admin_b (FOR KEY SHARE)] first;
+    # Admin A requesting [@actor (FOR KEY SHARE), admin_b (FOR UPDATE)] blocks cleanly on @actor without deadlock.
+    first_locked_2, release_2, blocked_pid_2 = Array.new(3) { Queue.new }
+    paused_2 = false
+    allow(UserCompanyAccessLocks).to receive(:with_locks).and_wrap_original do |orig, **kwargs, &blk|
+      orig.call(**kwargs) do |locked_user, locked_companies|
+        if !paused_2 && locked_user.id == @actor.id
+          paused_2 = true
+          first_locked_2 << true
+          pop(release_2)
+        end
+        blk.call(locked_user, locked_companies)
+      end
+    end
+
+    updater_b2 = Thread.new do
+      pool.with_connection do
+        session = ActionDispatch::Integration::Session.new(Rails.application)
+        session.patch(
+          "/api/v1/admin/users/#{@actor.id}",
+          params: { user: { email: "an-recip-a2-#{@token}@example.test" } },
+          headers: { "X-Company-Id" => @company.id.to_s, "X-Test-Actor-Id" => admin_b.id.to_s }
+        )
+        session.response.status
+      end
+    end
+    @workers << updater_b2
+    pop(first_locked_2)
+
+    updater_a2 = Thread.new do
+      pool.with_connection do |conn|
+        blocked_pid_2 << conn.select_value("SELECT pg_backend_pid()").to_i
+        session = ActionDispatch::Integration::Session.new(Rails.application)
+        session.patch(
+          "/api/v1/admin/users/#{admin_b.id}",
+          params: { user: { email: "an-recip-b2-#{@token}@example.test" } },
+          headers: { "X-Company-Id" => @company.id.to_s, "X-Test-Actor-Id" => @actor.id.to_s }
+        )
+        session.response.status
+      end
+    end
+    @workers << updater_a2
+    wait_for_blocked_pid(pop(blocked_pid_2))
+    release_2 << true
+
+    expect(outcome(updater_b2)).to eq(200)
+    expect(outcome(updater_a2)).to eq(200)
+
+    TenantScope.as_system(reason: "Verify reciprocal admin email updates and audit logs") do
+      expect(User.find(admin_b.id).email).to eq("an-recip-b2-#{@token}@example.test")
+      expect(User.find(@actor.id).email).to eq("an-recip-a2-#{@token}@example.test")
+      expect(AuditLog.where(action: "users#updated", user_id: @actor.id, record_id: admin_b.id).count).to eq(2)
+      expect(AuditLog.where(action: "users#updated", user_id: admin_b.id, record_id: @actor.id).count).to eq(2)
+    end
+  ensure
+    release_1 << true if defined?(release_1) && release_1
+    release_2 << true if defined?(release_2) && release_2
+    if admin_b
+      TenantScope.as_system(reason: "Clean reciprocal admin email update fixtures") do
+        pool.with_connection do |connection|
+          connection.transaction do
+            User.where(id: @actor.id).update_all(email: original_actor_email)
+            AuditLog.where(action: "users#updated", user_id: [ @actor.id, admin_b.id ]).delete_all
+            User.where(id: admin_b.id).delete_all
+          end
+        end
+      end
+    end
+  end
 end

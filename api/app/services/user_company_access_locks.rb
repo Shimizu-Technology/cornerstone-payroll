@@ -6,19 +6,22 @@
 #
 #   Organization (FOR KEY SHARE, sorted by id)
 #   -> Company (FOR KEY SHARE, sorted by id)
-#   -> User (FOR UPDATE or FOR NO KEY UPDATE)
+#   -> User(s) (sorted by id: target with user_lock, actor/extra with FOR KEY SHARE)
 #   -> CompanyAssignment / AuditLog
 module UserCompanyAccessLocks
-  def self.with_locks(user:, actor:, company_ids: [], include_user_companies: true, user_lock: "FOR NO KEY UPDATE")
+  def self.with_locks(user:, actor:, company_ids: [], include_user_companies: true, user_lock: "FOR NO KEY UPDATE", user_ids: nil)
     locked_company_ids = Array(company_ids)
     if include_user_companies
       locked_company_ids += [ user.company_id ] + user.company_assignments.pluck(:company_id)
     end
     locked_company_ids = locked_company_ids.compact.uniq.sort
 
+    lock_user_ids = (Array(user_ids) + [ user.id, actor&.id ]).compact.uniq.sort
+
     expected_org_ids = if actor&.super_admin?
       ([ user.organization_id, actor.organization_id ] +
-        Company.where(id: locked_company_ids).pluck(:organization_id)).compact.uniq.sort
+        Company.where(id: locked_company_ids).pluck(:organization_id) +
+        User.where(id: lock_user_ids).pluck(:organization_id)).compact.uniq.sort
     else
       [ user.organization_id, actor&.organization_id ].compact.uniq.sort
     end
@@ -36,10 +39,21 @@ module UserCompanyAccessLocks
           "Company organization changed while acquiring user/assignment locks"
       end
 
-      locked_user = User.lock(user_lock).find(user.id)
-      if locked_user.organization_id.present? && !expected_org_ids.include?(locked_user.organization_id)
-        raise ModuleSwitch::OrganizationChanged,
-          "User ##{locked_user.id} organization changed while acquiring user/assignment locks"
+      locked_users = {}
+      ApplicationRecord.uncached do
+        lock_user_ids.each do |uid|
+          lock_mode = uid == user.id ? user_lock : "FOR KEY SHARE"
+          row = User.lock(lock_mode).find_by(id: uid)
+          locked_users[uid] = row if row
+        end
+      end
+
+      locked_user = locked_users.fetch(user.id) { raise ActiveRecord::RecordNotFound, "Couldn't find User with 'id'=#{user.id}" }
+      locked_users.each_value do |locked_record|
+        if locked_record.organization_id.present? && !expected_org_ids.include?(locked_record.organization_id)
+          raise ModuleSwitch::OrganizationChanged,
+            "User ##{locked_record.id} organization changed while acquiring user/assignment locks"
+        end
       end
 
       yield locked_user, locked_companies.index_by(&:id)

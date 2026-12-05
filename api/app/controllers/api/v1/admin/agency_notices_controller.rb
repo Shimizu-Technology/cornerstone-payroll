@@ -470,7 +470,7 @@ module Api
 
         def create_params
           source = params[:agency_notice].is_a?(ActionController::Parameters) ? params.require(:agency_notice) : params
-          source.permit(
+          permitted = source.permit(
             :agency,
             :notice_code,
             :title,
@@ -484,11 +484,12 @@ module Api
             :receipt_reference,
             :note
           )
+          validate_assigned_to_id_param!(source, permitted)
         end
 
         def update_params
           source = params[:agency_notice].is_a?(ActionController::Parameters) ? params.require(:agency_notice) : params
-          source.permit(
+          permitted = source.permit(
             :agency,
             :notice_code,
             :title,
@@ -506,6 +507,21 @@ module Api
             :lock_version,
             :note
           )
+          validate_assigned_to_id_param!(source, permitted)
+        end
+
+        # ActionController::Parameters#permit silently drops non-scalar JSON arrays
+        # and objects for scalar keys like :assigned_to_id. Reject those explicitly
+        # so malformed payloads fail with 422 instead of silently clearing or ignoring
+        # the assignee field.
+        def validate_assigned_to_id_param!(source, permitted)
+          return permitted unless source.key?(:assigned_to_id)
+
+          unless permitted.key?(:assigned_to_id)
+            raise AgencyNotices::NoticeService::ValidationError, "Invalid assignee ID"
+          end
+
+          permitted
         end
 
         def enqueue_preview_generation(document)

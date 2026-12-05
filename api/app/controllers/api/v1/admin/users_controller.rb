@@ -134,10 +134,16 @@ module Api
           end
 
           lockable_company_ids = company_ids_provided ? (normalize_company_ids(company_ids) & assignable_company_ids) : []
+          # Updating uniquely indexed users.email acquires FOR UPDATE in PostgreSQL,
+          # so pre-lock target and actor in ascending id order with FOR UPDATE on
+          # email edits to prevent reciprocal-admin deadlocks with AuditLog.record!.
+          user_lock_mode = permitted.key?(:email) ? "FOR UPDATE" : "FOR NO KEY UPDATE"
           UserCompanyAccessLocks.with_locks(
             user: @user,
             actor: current_user,
-            company_ids: lockable_company_ids
+            user_ids: [ current_user.id, @user.id ],
+            company_ids: lockable_company_ids,
+            user_lock: user_lock_mode
           ) do |locked_user, _locked_companies|
             @user = locked_user
             # A client access change names the level the editor saw, so a stale

@@ -60,6 +60,7 @@ import {
   type AgencyNoticeQueueResponse,
   type AgencyNoticeSummary,
   type LinkableClientDocumentOption,
+  type UpdateAgencyNoticeInput,
 } from '@/services/agency-notices';
 
 function formatIsoDate(value: string | null): string {
@@ -1141,15 +1142,19 @@ function AgencyNoticeDetailDialog({ noticeId, onClose, onChanged }: AgencyNotice
     setError(null);
     setBusyAction('save');
     try {
-      const res = await agencyNoticesApi.update(notice.id, {
+      const initialAssignedToId = notice.assigned_to_id != null ? String(notice.assigned_to_id) : '';
+      const payload: UpdateAgencyNoticeInput = {
         status,
-        assigned_to_id: assignedToId ? Number(assignedToId) : null,
         response_due_on: responseDueOn || null,
         receipt_reference: receiptReference.trim() || null,
         disposition: isClosedStatus(status) ? (disposition || null) : null,
         resolution_summary: resolutionSummary.trim() || null,
         lock_version: notice.lock_version,
-      });
+      };
+      if (assignedToId !== initialAssignedToId) {
+        payload.assigned_to_id = assignedToId ? Number(assignedToId) : null;
+      }
+      const res = await agencyNoticesApi.update(notice.id, payload);
       syncForm(res.data);
       onChanged();
     } catch (failure) {
