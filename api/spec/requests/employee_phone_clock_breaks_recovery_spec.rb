@@ -48,6 +48,36 @@ RSpec.describe "Employee phone clock breaks, exceptions, and manual recovery", t
         actor: admin,
         expected_id: nil
       )
+
+      group = TimekeepingReviewGroup.create!(
+        company: company,
+        name: "Breaks Attest Group",
+        status: "active",
+        created_by_user: admin
+      )
+      subject = TimekeepingClockSubject.create!(
+        company: company,
+        employee: employee,
+        subject_kind: "employee"
+      )
+      TimekeepingWorkerAssignment.create!(
+        company: company,
+        clock_subject: subject,
+        employee: employee,
+        review_group: group,
+        version: 1,
+        status: "active",
+        assigned_by_user: admin,
+        assigned_at: Time.find_zone("Pacific/Guam").local(2026, 12, 1).utc
+      )
+      TimekeepingReviewGroupReviewer.create!(
+        company: company,
+        review_group: group,
+        user: admin,
+        status: "active",
+        assigned_by_user: admin,
+        assigned_at: Time.current
+      )
     end
   end
 
@@ -287,6 +317,9 @@ RSpec.describe "Employee phone clock breaks, exceptions, and manual recovery", t
 
         # Authorized employer attestation makes the eligible mutual waiver effective
         attest_result = TenantScope.with_company(company.id) do
+          token = Timekeeping::ShiftReview.new.shift_detail_payload(
+            company: company, actor: admin, shift_id: shift_id
+          ).dig("shift", "source_revision", "revision_token")
           Timekeeping::PhoneClock.attest_exception!(
             company: company,
             actor: admin,
@@ -294,7 +327,8 @@ RSpec.describe "Employee phone clock breaks, exceptions, and manual recovery", t
             exception_type: "meal_waiver",
             action_key: "mw-admin-attest",
             reason: "Manager confirmed mutual waiver for 5.5h shift",
-            evidence_summary: "Signed mutual waiver form #MW-101"
+            evidence_summary: "Signed mutual waiver form #MW-101",
+            expected_revision_token: token
           )
         end
         expect(attest_result.status_code).to eq(201)
@@ -788,6 +822,9 @@ RSpec.describe "Employee phone clock breaks, exceptions, and manual recovery", t
 
         # Employer attests -> becomes effective
         TenantScope.with_company(company.id) do
+          token = Timekeeping::ShiftReview.new.shift_detail_payload(
+            company: company, actor: admin, shift_id: day3_shift_id
+          ).dig("shift", "source_revision", "revision_token")
           attest = Timekeeping::PhoneClock.attest_exception!(
             company: company,
             actor: admin,
@@ -795,7 +832,8 @@ RSpec.describe "Employee phone clock breaks, exceptions, and manual recovery", t
             exception_type: "meal_waiver",
             action_key: "gd-day3-attest",
             reason: "Approved 5h waiver",
-            evidence_summary: "Signed #D3"
+            evidence_summary: "Signed #D3",
+            expected_revision_token: token
           )
           expect(attest.payload.dig("shift", "policy_summary", "meal_waiver_effective")).to be(true)
         end
@@ -894,6 +932,9 @@ RSpec.describe "Employee phone clock breaks, exceptions, and manual recovery", t
 
         # Employer approves the specific (A, C) span
         TenantScope.with_company(company.id) do
+          token = Timekeeping::ShiftReview.new.shift_detail_payload(
+            company: company, actor: admin, shift_id: shift_c_id
+          ).dig("shift", "source_revision", "revision_token")
           attest = Timekeeping::PhoneClock.attest_exception!(
             company: company,
             actor: admin,
@@ -901,7 +942,8 @@ RSpec.describe "Employee phone clock breaks, exceptions, and manual recovery", t
             exception_type: "split_shift_emergency",
             action_key: "sp-c-admin-approve",
             reason: "Confirmed power emergency",
-            evidence_summary: "Incident #55 signed"
+            evidence_summary: "Incident #55 signed",
+            expected_revision_token: token
           )
           expect(attest.payload.dig("shift", "policy_summary", "split_shift_emergency_approved")).to be(true)
         end
@@ -1051,6 +1093,9 @@ RSpec.describe "Employee phone clock breaks, exceptions, and manual recovery", t
 
         # Employer attests Dec 5 specifically
         TenantScope.with_company(company.id) do
+          token = Timekeeping::ShiftReview.new.shift_detail_payload(
+            company: company, actor: admin, shift_id: overnight_id
+          ).dig("shift", "source_revision", "revision_token")
           attest = Timekeeping::PhoneClock.attest_exception!(
             company: company,
             actor: admin,
@@ -1059,7 +1104,8 @@ RSpec.describe "Employee phone clock breaks, exceptions, and manual recovery", t
             exception_type: "meal_waiver",
             action_key: "ov-wd-dec5-attest",
             reason: "Employer confirmed Dec 5 waiver",
-            evidence_summary: "Signed Dec 5"
+            evidence_summary: "Signed Dec 5",
+            expected_revision_token: token
           )
           waivers = attest.payload.dig("shift", "policy_summary", "workday_meal_waivers")
           expect(waivers.dig("2026-12-05", "meal_waiver_eligible")).to be(true)

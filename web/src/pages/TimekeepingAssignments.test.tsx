@@ -157,6 +157,36 @@ describe('parseTimeToMinutes', () => {
 });
 
 describe('TimekeepingAssignments', () => {
+  it('clears a selected reviewer when a refreshed catalog drops that candidate', async () => {
+    const user = userEvent.setup();
+    const removedReviewer = { id: 101, name: 'Taylor Reed', email: '', role: 'manager' };
+    const availableReviewer = { id: 102, name: 'Casey Cruz', email: '', role: 'manager' };
+    vi.spyOn(timekeepingAssignmentsApi, 'getWorkspace')
+      .mockResolvedValueOnce({ ...workspaceFixture, eligible_reviewers: [removedReviewer, availableReviewer] })
+      .mockResolvedValue({ ...workspaceFixture, eligible_reviewers: [availableReviewer] });
+    vi.spyOn(timekeepingAssignmentsApi, 'createReviewGroup').mockResolvedValue({
+      review_group: { id: 99, name: 'Night Crew', code: null, status: 'active', archived_at: null },
+    });
+    const assign = vi.spyOn(timekeepingAssignmentsApi, 'assignReviewer');
+
+    render(<TimekeepingAssignments />);
+    const reviewerSelect = await screen.findByRole<HTMLSelectElement>('combobox', {
+      name: 'Select reviewer for Field Crew A',
+    });
+    const assignButton = screen.getByRole<HTMLButtonElement>('button', { name: 'Assign reviewer' });
+    await user.selectOptions(reviewerSelect, String(removedReviewer.id));
+    expect(assignButton.disabled).toBe(false);
+
+    await user.type(screen.getByRole('textbox', { name: 'Review group name' }), 'Night Crew');
+    await user.click(screen.getByRole('button', { name: 'Add group' }));
+    await waitFor(() => expect(screen.queryByRole('option', { name: 'Taylor Reed (manager)' })).toBeNull());
+
+    expect(reviewerSelect.value).toBe('');
+    expect(assignButton.disabled).toBe(true);
+    await user.click(assignButton);
+    expect(assign).not.toHaveBeenCalled();
+  });
+
   it('prevents out-of-order worker A response from overwriting worker B or saving A choices to B', async () => {
     const user = userEvent.setup();
     vi.spyOn(timekeepingAssignmentsApi, 'getWorkspace').mockResolvedValue(workspaceFixture);
