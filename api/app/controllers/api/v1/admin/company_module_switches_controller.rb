@@ -163,6 +163,7 @@ module Api
         def activation_blocker_for(key, practice:, w4_readiness:)
           return "PTO handoff requires an effective payroll PTO setting." if key == "hr.pto_handoff"
           return if practice
+          return ModuleSwitch::DEMO_ONLY_KEY_BLOCKER if ModuleSwitch.demo_only_key?(key) && !@module_company.demo?
 
           if key == W4AssistedSigning::SWITCH_KEY && w4_readiness.fetch(:assisted_in_person).any? { |check| check[:status] == "failed" }
             return "Complete the assisted signing checks in W-4 readiness."

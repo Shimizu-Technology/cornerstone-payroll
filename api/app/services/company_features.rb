@@ -18,6 +18,14 @@ class CompanyFeatures
     Current.company_features_cache = previous
   end
 
+  def self.without_cache
+    previous = Current.company_features_cache
+    Current.company_features_cache = nil
+    yield
+  ensure
+    Current.company_features_cache = previous
+  end
+
   def self.for(company, on: PayrollBusinessClock.today, retire_windows: true)
     raise ArgumentError, "company is required" unless company.is_a?(Company)
 

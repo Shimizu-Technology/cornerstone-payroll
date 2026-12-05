@@ -32,13 +32,49 @@ module EmployeeLinks
     CACHE_TTL = 90.days
     NEGATIVE_CACHE_TTL = 30.seconds
     SIGN_IN_AGAIN = { error: "Sign in again to continue", code: "session_predates_reactivation" }.freeze
+    Evaluation = Data.define(:fenced, :user_id, :deactivated_at, :session_created_at, :session_id)
 
     module_function
 
-    def fenced?(user, payload, clerk: nil)
-      return false unless user&.portal_employee? && user.deactivated_at
+    def evaluate(user, payload, clerk: nil)
+      sid = payload["sid"] if payload.is_a?(Hash) && payload["sid"].is_a?(String) && payload["sid"].present?
+      unless user&.portal_employee? && user.deactivated_at
+        return Evaluation.new(
+          fenced: false,
+          user_id: user&.id,
+          deactivated_at: user&.deactivated_at,
+          session_created_at: nil,
+          session_id: sid
+        )
+      end
 
       created_at = session_created_at(payload, clerk: clerk)
+      fenced = created_at.nil? || created_at <= cutoff(user.deactivated_at)
+      Evaluation.new(
+        fenced: fenced,
+        user_id: user.id,
+        deactivated_at: user.deactivated_at,
+        session_created_at: created_at,
+        session_id: sid
+      )
+    end
+
+    def fenced?(user, payload, clerk: nil)
+      evaluate(user, payload, clerk: clerk).fenced
+    end
+
+    # Non-blocking recheck for use inside a locked database transaction after
+    # request authentication already evaluated the verified Clerk token via
+    # #evaluate. Never calls Clerk while holding database locks: if the user's
+    # deactivation generation changed after authentication, refuses the
+    # in-flight request so a fresh request can authenticate normally; otherwise
+    # rechecks the preverified session creation time against the locked cutoff.
+    def fenced_for_locked_user?(user, verified_session:)
+      return false unless user&.portal_employee? && user.deactivated_at
+      return true unless verified_session.is_a?(Evaluation) && !verified_session.fenced && verified_session.user_id == user.id
+      return true if verified_session.deactivated_at != user.deactivated_at
+
+      created_at = verified_session.session_created_at
       created_at.nil? || created_at <= cutoff(user.deactivated_at)
     end
 

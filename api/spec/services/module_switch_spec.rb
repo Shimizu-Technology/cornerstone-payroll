@@ -356,12 +356,32 @@ RSpec.describe ModuleSwitch do
     end
 
     it "leaves every other key's turn-on unchanged without session claims" do
-      (described_class::KEYS - described_class::SECOND_FACTOR_KEYS - %w[hr.w4_summary hr.pto_handoff hr.credentials
+      (described_class::KEYS - described_class::SECOND_FACTOR_KEYS - described_class::DEMO_ONLY_KEYS - %w[hr.w4_summary hr.pto_handoff hr.credentials
         payroll.remittance_estimates payroll.remittance_tax_dates payroll.remittance_queue]).each do |module_key|
         checks = described_class::CHECKS.fetch(module_key, {}).transform_values { "Verified fixture" }
         expect(described_class.turn_on!(company, module_key, actor: actor, expected_id: nil, checks: checks)).to be_persisted
       end
       expect(described_class::SECOND_FACTOR_KEYS).to eq(%w[hr.w4_digital hr.w4_assisted_signing hr.w9_digital hr.signed_form_uploads])
+    end
+
+    it "keeps timekeeping.phone_clock demo-only in Phase 1 even if a stray activation row exists on a real company" do
+      expect do
+        described_class.turn_on!(company, "timekeeping.phone_clock", actor: actor, expected_id: nil)
+      end.to raise_error(described_class::Invalid, described_class::DEMO_ONLY_KEY_BLOCKER)
+
+      # Even a stray persisted row in a real company stays switched off.
+      CompanyModuleSwitch.create!(company: company, key: "timekeeping.phone_clock", turned_on_at: Time.current, turned_on_by: actor)
+      expect(described_class.on?(company, "timekeeping.phone_clock")).to be(false)
+      expect(described_class.enabled_company_ids([ company ], "timekeeping.phone_clock")).to be_empty
+      expect(described_class.with_open_or_skip(company, "timekeeping.phone_clock") { raise "unexpected write" }).to be_nil
+      expect { described_class.with_open!(company, "timekeeping.phone_clock") { raise "unexpected write" } }
+        .to raise_error(described_class::Off)
+
+      demo = create_live_demo_company(organization: company.organization)
+      activation = described_class.turn_on!(demo, "timekeeping.phone_clock", actor: actor, expected_id: nil)
+      expect(activation).to be_open
+      expect(described_class.on?(demo, "timekeeping.phone_clock")).to be(true)
+      expect(described_class.enabled_company_ids([ company, demo ], "timekeeping.phone_clock")).to eq([ demo.id ])
     end
 
     it "closes with its paper W-4 summary parent" do
