@@ -21,6 +21,15 @@ class PayrollFilingEvidenceRecorder
     @replayed
   end
 
+  # Canonical lock order, shared with protect_payroll_filing_records_lineage():
+  #   Organization (FOR KEY SHARE)
+  #   -> Company (FOR NO KEY UPDATE / FOR KEY SHARE)
+  #   -> CompanyModuleSwitch (FOR SHARE)
+  #   -> PayrollFilingRecord (id ASC, FOR NO KEY UPDATE / FOR SHARE)
+  #   -> advisory(chain)
+  #   -> ClientDocument (id ASC, FOR NO KEY UPDATE / FOR SHARE)
+  # No ClientDocument row is locked until retain_documents!, so a writer that
+  # already holds advisory(chain) never waits on a document this call holds.
   def call
     validate_base_identity!
 
@@ -56,10 +65,6 @@ class PayrollFilingEvidenceRecorder
 
       pre_2026_w2_split = filing_type == "w2_gu_w3_ss" && tax_year < YearEnd::Checklist::FIRST_TAX_YEAR && agency.in?(%w[ssa drt])
       agencies_to_lock = pre_2026_w2_split ? [ agency, "legacy" ] : [ agency ]
-      prelocked_docs_by_id = prelock_candidate_documents(
-        locked_company: locked_company,
-        agencies_to_lock: agencies_to_lock
-      )
       locked_records = PayrollFilingRecord.where(
         company_id: locked_company.id,
         filing_type: filing_type,
@@ -85,15 +90,13 @@ class PayrollFilingEvidenceRecorder
           locked_company: locked_company,
           switch_on: switch_on,
           identity_records: identity_records,
-          legacy_originals: legacy_originals,
-          prelocked_docs_by_id: prelocked_docs_by_id
+          legacy_originals: legacy_originals
         )
       else
         call_original!(
           locked_company: locked_company,
           switch_on: switch_on,
-          identity_records: identity_records,
-          prelocked_docs_by_id: prelocked_docs_by_id
+          identity_records: identity_records
         )
       end
     end
@@ -162,7 +165,7 @@ class PayrollFilingEvidenceRecorder
     tax_year < YearEnd::Checklist::FIRST_TAX_YEAR ? "legacy" : attributes[:agency].presence || "legacy"
   end
 
-  def call_original!(locked_company:, switch_on:, identity_records:, prelocked_docs_by_id:)
+  def call_original!(locked_company:, switch_on:, identity_records:)
     preserved_chain = preserved_chain?(switch_on: switch_on, identity_records: identity_records)
     record = resolve_target_record!(identity_records, preserved_chain: preserved_chain)
     preserve_lineage = preserved_chain || record&.lineage_preserved? || false
@@ -175,8 +178,7 @@ class PayrollFilingEvidenceRecorder
     validate_chronology!(record, occurred_at)
     retained_document, = retain_documents!(
       locked_company: locked_company,
-      external_original_document_id: nil,
-      prelocked_docs_by_id: prelocked_docs_by_id
+      external_original_document_id: nil
     )
 
     if record.nil?
@@ -219,7 +221,7 @@ class PayrollFilingEvidenceRecorder
     end
   end
 
-  def call_amendment!(locked_company:, switch_on:, identity_records:, legacy_originals:, prelocked_docs_by_id:)
+  def call_amendment!(locked_company:, switch_on:, identity_records:, legacy_originals:)
     chain = PayrollFilingRecord.amendment_chain_state(
       records: identity_records,
       amendment_track: amendment_track,
@@ -232,29 +234,26 @@ class PayrollFilingEvidenceRecorder
         locked_company: locked_company,
         switch_on: switch_on,
         chain: chain,
-        occurred_at: occurred_at,
-        prelocked_docs_by_id: prelocked_docs_by_id
+        occurred_at: occurred_at
       )
     elsif event_type == "resubmitted"
       record_amendment_retry!(
         locked_company: locked_company,
         switch_on: switch_on,
         chain: chain,
-        occurred_at: occurred_at,
-        prelocked_docs_by_id: prelocked_docs_by_id
+        occurred_at: occurred_at
       )
     else
       record_amendment_outcome!(
         locked_company: locked_company,
         identity_records: identity_records,
         chain: chain,
-        occurred_at: occurred_at,
-        prelocked_docs_by_id: prelocked_docs_by_id
+        occurred_at: occurred_at
       )
     end
   end
 
-  def record_new_amendment!(locked_company:, switch_on:, chain:, occurred_at:, prelocked_docs_by_id:)
+  def record_new_amendment!(locked_company:, switch_on:, chain:, occurred_at:)
     unless switch_on
       raise Error, "Filing corrections and amendments require the filing corrections module to be enabled"
     end
@@ -291,8 +290,7 @@ class PayrollFilingEvidenceRecorder
     validate_chronology!(head, occurred_at)
     retained_evidence, retained_ext_doc = retain_documents!(
       locked_company: locked_company,
-      external_original_document_id: ext_doc_id,
-      prelocked_docs_by_id: prelocked_docs_by_id
+      external_original_document_id: ext_doc_id
     )
     source = PayrollFilingSourceSnapshot.new(company: locked_company, tax_year: tax_year, quarter: quarter).call
 
@@ -326,7 +324,7 @@ class PayrollFilingEvidenceRecorder
     )
   end
 
-  def record_amendment_retry!(locked_company:, switch_on:, chain:, occurred_at:, prelocked_docs_by_id:)
+  def record_amendment_retry!(locked_company:, switch_on:, chain:, occurred_at:)
     unless switch_on
       raise Error, "Filing corrections and amendments require the filing corrections module to be enabled"
     end
@@ -362,8 +360,7 @@ class PayrollFilingEvidenceRecorder
     validate_chronology!(head, occurred_at)
     retained_evidence, retained_ext_doc = retain_documents!(
       locked_company: locked_company,
-      external_original_document_id: ext_doc_id,
-      prelocked_docs_by_id: prelocked_docs_by_id
+      external_original_document_id: ext_doc_id
     )
     source = PayrollFilingSourceSnapshot.new(company: locked_company, tax_year: tax_year, quarter: quarter).call
 
@@ -397,7 +394,7 @@ class PayrollFilingEvidenceRecorder
     )
   end
 
-  def record_amendment_outcome!(locked_company:, identity_records:, chain:, occurred_at:, prelocked_docs_by_id:)
+  def record_amendment_outcome!(locked_company:, identity_records:, chain:, occurred_at:)
     target_id = requested_filing_record_id
     raise Conflict, "Specify filing_record_id when updating an amendment filing." if target_id.nil?
 
@@ -445,8 +442,7 @@ class PayrollFilingEvidenceRecorder
     validate_chronology!(record, occurred_at)
     retained_evidence, = retain_documents!(
       locked_company: locked_company,
-      external_original_document_id: nil,
-      prelocked_docs_by_id: prelocked_docs_by_id
+      external_original_document_id: nil
     )
     source = PayrollFilingSourceSnapshot::Result.new(snapshot: record.source_snapshot, fingerprint: record.source_fingerprint)
 
@@ -1077,36 +1073,6 @@ class PayrollFilingEvidenceRecorder
     attributes[key].to_s.strip.presence
   end
 
-  # Enforce canonical lock order before locking PayrollFilingRecord rows:
-  # Organization (FOR KEY SHARE) -> Company (FOR NO KEY UPDATE)
-  # -> CompanyModuleSwitch (FOR SHARE) -> ClientDocument (id ASC)
-  # -> PayrollFilingRecord (id ASC, FOR NO KEY UPDATE) -> advisory(chain).
-  # Amendments hold documents FOR SHARE while waiting on advisory(chain), which
-  # stays compatible with the filing triggers' FOR SHARE document checks yet
-  # still blocks archival; the evidence_retained upgrade happens only once
-  # advisory(chain) is held and the chain checks have passed. Original paths
-  # never take advisory(chain), so they lock FOR NO KEY UPDATE up front and
-  # never upgrade a document lock while holding PayrollFilingRecord rows.
-  def prelock_candidate_documents(locked_company:, agencies_to_lock:)
-    chain_ext_doc_ids = PayrollFilingRecord.where(
-      company_id: locked_company.id,
-      filing_type: filing_type,
-      tax_year: tax_year,
-      quarter: quarter,
-      agency: agencies_to_lock
-    ).where.not(external_original_document_id: nil).pluck(:external_original_document_id)
-
-    candidate_doc_ids = (
-      [ evidence_document&.id, requested_external_original_document_id ] + chain_ext_doc_ids
-    ).compact.uniq.sort
-    return {} if candidate_doc_ids.empty?
-
-    ClientDocument.where(company_id: locked_company.id, id: candidate_doc_ids)
-      .order(:id)
-      .lock(amendment? ? "FOR SHARE" : "FOR NO KEY UPDATE")
-      .index_by(&:id)
-  end
-
   # Must match protect_payroll_filing_records_lineage()'s chain advisory key
   # verbatim so empty-chain amendment races serialize before evidence upload.
   def acquire_amendment_chain_advisory_lock!(locked_company:)
@@ -1128,11 +1094,22 @@ class PayrollFilingEvidenceRecorder
     )
   end
 
-  def retain_documents!(locked_company:, external_original_document_id:, prelocked_docs_by_id:)
-    ext_doc = resolve_prelocked_external_document!(
-      external_original_document_id: external_original_document_id,
-      prelocked_docs_by_id: prelocked_docs_by_id
-    )
+  # Runs only after every conflict, sequence, external-origin and chronology
+  # check has passed, so ClientDocument rows are always locked last (id ASC),
+  # after PayrollFilingRecord rows and advisory(chain), never before them.
+  def retain_documents!(locked_company:, external_original_document_id:)
+    doc_ids = [ evidence_document&.id, external_original_document_id ].compact.uniq.sort
+    locked_docs_by_id = if doc_ids.any?
+      ClientDocument.where(company_id: locked_company.id, id: doc_ids)
+        .order(:id)
+        .lock("FOR NO KEY UPDATE")
+        .index_by(&:id)
+    else
+      {}
+    end
+
+    ext_doc = locked_docs_by_id[external_original_document_id] if external_original_document_id.present?
+    raise Error, "External original document not found" if external_original_document_id.present? && ext_doc.nil?
 
     if evidence_document.nil? && evidence_document_builder.present?
       validate_external_original_document!(ext_doc, locked_company: locked_company) if ext_doc.present?
@@ -1144,7 +1121,7 @@ class PayrollFilingEvidenceRecorder
     end
 
     retained_evidence = if evidence_document.present?
-      locked_evidence = prelocked_docs_by_id[evidence_document.id]
+      locked_evidence = locked_docs_by_id[evidence_document.id]
       raise Error, "Evidence document is no longer available" unless locked_evidence
 
       retain_evidence_document!(locked_evidence, locked_company: locked_company)
@@ -1160,21 +1137,6 @@ class PayrollFilingEvidenceRecorder
     raise Error, "Evidence document is no longer available"
   rescue ClientDocumentScanner::Blocked => e
     raise Error, e.message
-  end
-
-  def resolve_prelocked_external_document!(external_original_document_id:, prelocked_docs_by_id:)
-    return nil if external_original_document_id.blank?
-
-    ext = prelocked_docs_by_id[external_original_document_id]
-    return ext if ext
-
-    if external_original_document_id == requested_external_original_document_id
-      raise Error, "External original document not found"
-    end
-
-    # The head's external_original_document_id was inserted concurrently after
-    # the unlocked chain scan; never lock ClientDocument after PayrollFilingRecord.
-    raise Conflict, "Amendment chain changed concurrently; please retry."
   end
 
   def validate_external_original_document!(ext, locked_company:)
