@@ -109,6 +109,69 @@ interface StaleCorrectionDraft {
   reason: string;
 }
 
+function OriginalShiftEvidence({ shift }: { shift: TimekeepingShiftReviewItem }) {
+  return (
+    <details className="rounded-md border p-3">
+      <summary className="cursor-pointer font-medium">Original punches, breaks and recovery</summary>
+      <div className="mt-3 grid gap-3 text-xs">
+        <section aria-label="Original punches">
+          <h3 className="font-medium">Punches</h3>
+          {shift.punches.length === 0 ? <p className="text-muted-foreground">No punches recorded.</p> : (
+            <ul className="divide-y">
+              {shift.punches.map((punch) => (
+                <li key={punch.id} className="py-1.5">
+                  <span className="capitalize">{punch.punch_type.replaceAll('_', ' ')} ({punch.capture_channel.replaceAll('_', ' ')})</span>
+                  <time dateTime={punch.occurred_at} className="ml-2 text-muted-foreground">{punch.occurred_at}</time>
+                  {punch.notes && <p>{punch.notes}</p>}
+                </li>
+              ))}
+            </ul>
+          )}
+        </section>
+        <section aria-label="Original breaks">
+          <h3 className="font-medium">Breaks</h3>
+          {shift.breaks.length === 0 ? <p className="text-muted-foreground">No breaks recorded.</p> : (
+            <ul className="divide-y">
+              {shift.breaks.map((shiftBreak) => (
+                <li key={shiftBreak.id} className="py-1.5">
+                  <p>
+                    <span className="capitalize">{shiftBreak.break_type.replaceAll('_', ' ')}</span>
+                    {' · '}{shiftBreak.paid ? 'Paid' : 'Unpaid'}
+                    {shiftBreak.qualifying_unpaid_meal && ' · Qualifying unpaid meal'}
+                  </p>
+                  <p className="text-muted-foreground">
+                    <time dateTime={shiftBreak.started_at}>{shiftBreak.started_at}</time>
+                    {' → '}
+                    {shiftBreak.ended_at
+                      ? <time dateTime={shiftBreak.ended_at}>{shiftBreak.ended_at}</time>
+                      : shiftBreak.status.replaceAll('_', ' ')}
+                  </p>
+                  {shiftBreak.notes && <p>{shiftBreak.notes}</p>}
+                </li>
+              ))}
+            </ul>
+          )}
+        </section>
+        <section aria-label="Original recovery events">
+          <h3 className="font-medium">Recovery events</h3>
+          {shift.recovery_events.length === 0 ? <p className="text-muted-foreground">No recovery events recorded.</p> : (
+            <ul className="divide-y">
+              {shift.recovery_events.map((event) => (
+                <li key={event.id} className="py-1.5">
+                  <span className="capitalize">{event.recovery_kind.replaceAll('_', ' ')} ({event.recovery_source.replaceAll('_', ' ')})</span>
+                  <time dateTime={event.occurred_at} className="ml-2 text-muted-foreground">{event.occurred_at}</time>
+                  <p>{event.reason}</p>
+                  <p className="text-muted-foreground">Recorded by user {event.actor_user_id}</p>
+                </li>
+              ))}
+            </ul>
+          )}
+        </section>
+      </div>
+    </details>
+  );
+}
+
 export default function TimekeepingShiftReview() {
   const [workspace, setWorkspace] = useState<TimekeepingReviewWorkspace | null>(null);
   const [selectedShift, setSelectedShift] = useState<TimekeepingShiftReviewItem | null>(null);
@@ -125,6 +188,8 @@ export default function TimekeepingShiftReview() {
   const [groupFilter, setGroupFilter] = useState('');
   const [statusFilter, setStatusFilter] = useState('all');
   const [exceptionsOnly, setExceptionsOnly] = useState(false);
+  const [pageCursors, setPageCursors] = useState<(string | undefined)[]>([undefined]);
+  const pageCursor = pageCursors[pageCursors.length - 1];
 
   // Decision form state
   const [decisionStatus, setDecisionStatus] = useState<ShiftDecisionStatus>('approved');
@@ -155,6 +220,7 @@ export default function TimekeepingShiftReview() {
 
   const selectedShiftIdRef = useRef<string | null>(null);
   const selectionSeqRef = useRef(0);
+  const workspaceSeqRef = useRef(0);
 
   const hydrateFormsFromShift = useCallback((shift: TimekeepingShiftReviewItem) => {
     setDecisionStatus(
@@ -184,7 +250,8 @@ export default function TimekeepingShiftReview() {
   }, []);
 
   const loadWorkspace = useCallback(async (opts?: { preserveSelection?: boolean }) => {
-    const reqSeq = ++selectionSeqRef.current;
+    const reqSeq = ++workspaceSeqRef.current;
+    const selectionAtStart = selectionSeqRef.current;
     setLoading(true);
     setError('');
     setSwitchedOff(false);
@@ -194,9 +261,11 @@ export default function TimekeepingShiftReview() {
         review_group_id: groupFilter || undefined,
         status: statusFilter !== 'all' ? statusFilter : undefined,
         exceptions_only: exceptionsOnly || undefined,
+        ...(pageCursor ? { cursor: pageCursor } : {}),
       });
-      if (reqSeq !== selectionSeqRef.current) return;
+      if (reqSeq !== workspaceSeqRef.current) return;
       setWorkspace(data);
+      if (selectionAtStart !== selectionSeqRef.current) return;
       const currentId = opts?.preserveSelection ? selectedShiftIdRef.current : null;
       const nextShift = (currentId ? data.shifts.find((s) => s.id === currentId) : null) ?? data.shifts[0] ?? null;
       selectedShiftIdRef.current = nextShift?.id ?? null;
@@ -208,7 +277,7 @@ export default function TimekeepingShiftReview() {
         hydrateFormsFromShift(nextShift);
       }
     } catch (err) {
-      if (reqSeq !== selectionSeqRef.current) return;
+      if (reqSeq !== workspaceSeqRef.current) return;
       if (err instanceof ApiError && err.status === 404) {
         setSwitchedOff(true);
       } else if (err instanceof ApiError && err.status === 403) {
@@ -217,18 +286,30 @@ export default function TimekeepingShiftReview() {
         setError(err instanceof Error ? err.message : 'Failed to load shift review queue.');
       }
     } finally {
-      if (reqSeq === selectionSeqRef.current) {
+      if (reqSeq === workspaceSeqRef.current) {
         setLoading(false);
       }
     }
-  }, [exceptionsOnly, groupFilter, hydrateFormsFromShift, statusFilter]);
+  }, [exceptionsOnly, groupFilter, hydrateFormsFromShift, pageCursor, statusFilter]);
 
   useEffect(() => {
     void loadWorkspace({ preserveSelection: true });
   }, [loadWorkspace]);
 
+  const changeQueuePage = (cursors: (string | undefined)[]) => {
+    ++workspaceSeqRef.current;
+    ++selectionSeqRef.current;
+    selectedShiftIdRef.current = null;
+    setSelectedShift(null);
+    setDetailLoading(false);
+    setConflictMessage('');
+    setFeedback('');
+    setPageCursors(cursors);
+  };
+
   const selectShift = async (shiftId: string) => {
     const reqSeq = ++selectionSeqRef.current;
+    if (selectedShiftIdRef.current !== shiftId) setSelectedShift(null);
     selectedShiftIdRef.current = shiftId;
     setDetailLoading(true);
     setError('');
@@ -245,6 +326,7 @@ export default function TimekeepingShiftReview() {
     } catch (err) {
       if (reqSeq !== selectionSeqRef.current || selectedShiftIdRef.current !== shiftId) return;
       if (err instanceof ApiError && (err.status === 403 || err.status === 404)) {
+        setSelectedShift(null);
         setRefreshBlockedShiftId(shiftId);
         setError(err.message || 'This shift is no longer accessible in your review scope.');
       } else {
@@ -282,6 +364,7 @@ export default function TimekeepingShiftReview() {
       }
       setRefreshBlockedShiftId(targetShiftId);
       if (refreshErr instanceof ApiError && (refreshErr.status === 403 || refreshErr.status === 404)) {
+        setSelectedShift(null);
         setError(refreshErr.message || 'This shift is no longer available in your review scope. Submission is blocked.');
       } else {
         setError(
@@ -532,7 +615,7 @@ export default function TimekeepingShiftReview() {
             Review assigned workers&apos; shifts and exceptions in Pacific/Guam time. Original punches and prior decisions are preserved append-only.
           </p>
         </div>
-        <Button variant="outline" size="sm" onClick={() => void loadWorkspace({ preserveSelection: true })} disabled={loading}>
+        <Button variant="outline" size="sm" onClick={() => void loadWorkspace({ preserveSelection: true })} disabled={loading || detailLoading || saving}>
           Refresh queue
         </Button>
       </div>
@@ -560,10 +643,10 @@ export default function TimekeepingShiftReview() {
 
       {workspace && (
         <>
-          <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
+          <section aria-label="Current page summary" className="grid grid-cols-2 gap-3 md:grid-cols-4">
             <Card>
               <CardContent className="pt-4">
-                <p className="text-xs text-muted-foreground">Visible shifts</p>
+                <p className="text-xs text-muted-foreground">Shifts on this page</p>
                 <p className="text-2xl font-semibold">{workspace.summary.total_shifts}</p>
               </CardContent>
             </Card>
@@ -585,7 +668,7 @@ export default function TimekeepingShiftReview() {
                 <p className="text-2xl font-semibold">{workspace.summary.overtime_flagged_count}</p>
               </CardContent>
             </Card>
-          </div>
+          </section>
 
           <Card>
             <CardContent className="flex flex-wrap items-center gap-3 pt-4">
@@ -595,7 +678,10 @@ export default function TimekeepingShiftReview() {
                   aria-label="Filter by review group"
                   className="h-9 rounded-md border bg-background px-2 text-sm"
                   value={groupFilter}
-                  onChange={(e) => setGroupFilter(e.target.value)}
+                  onChange={(e) => {
+                    changeQueuePage([undefined]);
+                    setGroupFilter(e.target.value);
+                  }}
                 >
                   <option value="">All assigned groups</option>
                   {workspace.assigned_review_groups.map((group) => (
@@ -612,7 +698,10 @@ export default function TimekeepingShiftReview() {
                   aria-label="Filter by review status"
                   className="h-9 rounded-md border bg-background px-2 text-sm"
                   value={statusFilter}
-                  onChange={(e) => setStatusFilter(e.target.value)}
+                  onChange={(e) => {
+                    changeQueuePage([undefined]);
+                    setStatusFilter(e.target.value);
+                  }}
                 >
                   <option value="all">All statuses</option>
                   <option value="pending">Pending</option>
@@ -626,7 +715,10 @@ export default function TimekeepingShiftReview() {
                 <input
                   type="checkbox"
                   checked={exceptionsOnly}
-                  onChange={(e) => setExceptionsOnly(e.target.checked)}
+                  onChange={(e) => {
+                    changeQueuePage([undefined]);
+                    setExceptionsOnly(e.target.checked);
+                  }}
                 />
                 <span>Exceptions only</span>
               </label>
@@ -639,8 +731,14 @@ export default function TimekeepingShiftReview() {
                 <CardTitle>Assigned review queue</CardTitle>
               </CardHeader>
               <CardContent className="space-y-2">
-                {workspace.shifts.length === 0 ? (
-                  <p className="text-sm text-muted-foreground">No shifts match the current filters.</p>
+                {loading ? (
+                  <p role="status" className="py-3 text-sm text-muted-foreground">Loading review queue…</p>
+                ) : workspace.shifts.length === 0 ? (
+                  <p className="text-sm text-muted-foreground">
+                    {workspace.pagination?.next_cursor
+                      ? 'No matching shifts on this page. Check older shifts to continue.'
+                      : 'No shifts match the current filters on this page.'}
+                  </p>
                 ) : (
                   <ul className="divide-y">
                     {workspace.shifts.map((shift) => {
@@ -681,6 +779,31 @@ export default function TimekeepingShiftReview() {
                       );
                     })}
                   </ul>
+                )}
+                {(pageCursors.length > 1 || workspace.pagination?.next_cursor) && (
+                  <div className="flex justify-between gap-2 border-t pt-3">
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      disabled={loading || pageCursors.length === 1}
+                      onClick={() => changeQueuePage(pageCursors.slice(0, -1))}
+                    >
+                      Newer shifts
+                    </Button>
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      disabled={loading || !workspace.pagination?.next_cursor}
+                      onClick={() => {
+                        const cursor = workspace.pagination?.next_cursor;
+                        if (cursor) changeQueuePage([...pageCursors, cursor]);
+                      }}
+                    >
+                      Older shifts
+                    </Button>
+                  </div>
                 )}
               </CardContent>
             </Card>
@@ -738,11 +861,19 @@ export default function TimekeepingShiftReview() {
                             Known compensable worked: {formatSecondsAsHours(selectedShift.compensable_time.known_compensable_worked_seconds)}
                           </p>
                           <p>
-                            Workweek total: {formatSecondsAsHours(selectedShift.compensable_time.weekly_worked_seconds)}
-                            {selectedShift.compensable_time.overtime_flagged && (
+                            {selectedShift.compensable_time.weekly_totals_scope === 'review_group_scoped'
+                              ? 'Review-group workweek subtotal'
+                              : 'Workweek total'}
+                            {': '}{formatSecondsAsHours(selectedShift.compensable_time.weekly_worked_seconds)}
+                            {selectedShift.compensable_time.weekly_overtime_seconds > 0 && (
                               <> ({formatSecondsAsHours(selectedShift.compensable_time.weekly_overtime_seconds)} OT)</>
                             )}
                           </p>
+                          {selectedShift.compensable_time.weekly_totals_scope === 'review_group_scoped' && (
+                            <p className="text-xs text-muted-foreground">
+                              The subtotal excludes shifts outside your assigned groups.
+                            </p>
+                          )}
                           <p className="text-xs text-muted-foreground">
                             OT decision: {OT_STATUS_LABEL[selectedShift.compensable_time.overtime_authorization_status]}
                           </p>
@@ -758,10 +889,9 @@ export default function TimekeepingShiftReview() {
                         <p>
                           Work profile: {selectedShift.pay_policy.work_profile.pay_basis || 'unconfirmed'} · OT status: {selectedShift.pay_policy.work_profile.overtime_status} ({selectedShift.pay_policy.work_profile.confirmation_status})
                         </p>
-                        <p>
-                          Punches: {selectedShift.punches.length} · Breaks: {selectedShift.breaks.length} · Recovery events: {selectedShift.recovery_events.length} · Exceptions: {selectedShift.exceptions.length}
-                        </p>
                       </div>
+
+                      <OriginalShiftEvidence key={selectedShift.id} shift={selectedShift} />
 
                       {selectedShift.exceptions.length > 0 && (
                         <div className="rounded-md border p-3 space-y-2">

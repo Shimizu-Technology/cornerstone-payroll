@@ -128,7 +128,7 @@ export interface TimekeepingShiftReviewItem {
   } | null;
   review_group: TimekeepingReviewGroupSummary | null;
   status: 'working' | 'on_break' | 'completed';
-  entry_source: 'phone' | 'manual_recovery';
+  entry_source: 'phone' | 'kiosk' | 'manual_recovery';
   self_review_blocked: boolean;
   current_review_status: ShiftReviewStatus;
   has_exceptions: boolean;
@@ -212,6 +212,7 @@ export interface TimekeepingReviewWorkspace {
     overtime_flagged_count: number;
   };
   shifts: TimekeepingShiftReviewItem[];
+  pagination?: { next_cursor: string | null };
 }
 
 export function formatSecondsAsHours(seconds: number | null | undefined): string {
@@ -234,6 +235,7 @@ export const timekeepingReviewsApi = {
     exceptions_only?: boolean;
     work_date_from?: string;
     work_date_to?: string;
+    cursor?: string;
   }) => {
     const query = new URLSearchParams();
     if (filters?.review_group_id) query.set('review_group_id', String(filters.review_group_id));
@@ -242,6 +244,7 @@ export const timekeepingReviewsApi = {
     if (filters?.exceptions_only) query.set('exceptions_only', 'true');
     if (filters?.work_date_from) query.set('work_date_from', filters.work_date_from);
     if (filters?.work_date_to) query.set('work_date_to', filters.work_date_to);
+    if (filters?.cursor) query.set('cursor', filters.cursor);
     const suffix = query.toString() ? `?${query.toString()}` : '';
     return api.get<TimekeepingReviewWorkspace>(`/admin/timekeeping_reviews${suffix}`);
   },

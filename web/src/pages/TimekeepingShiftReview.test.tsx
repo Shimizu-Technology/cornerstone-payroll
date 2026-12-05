@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ApiError } from '@/services/api';
 import TimekeepingShiftReview from '@/pages/TimekeepingShiftReview';
@@ -168,7 +168,92 @@ describe('TimekeepingShiftReview', () => {
   });
 
   beforeEach(() => {
-    vi.clearAllMocks();
+    vi.resetAllMocks();
+  });
+
+  it('keeps the latest filtered queue and reaches older shifts through an empty page', async () => {
+    const recent = buildShift();
+    const older = buildShift({ id: '70', employee: { id: 26, full_name: 'Jo Reyes', status: 'active' } });
+    let resolveOldFilter!: (workspace: TimekeepingReviewWorkspace) => void;
+    const delayedFilter = new Promise<TimekeepingReviewWorkspace>((resolve) => { resolveOldFilter = resolve; });
+    const emptyPage = { ...buildWorkspace([]), pagination: { next_cursor: 'older-cursor' } };
+    vi.mocked(timekeepingReviewsApi.getWorkspace)
+      .mockResolvedValueOnce(buildWorkspace([recent]))
+      .mockReturnValueOnce(delayedFilter)
+      .mockResolvedValueOnce(emptyPage)
+      .mockResolvedValueOnce({ ...buildWorkspace([older]), pagination: { next_cursor: null } })
+      .mockResolvedValueOnce(emptyPage);
+
+    render(<TimekeepingShiftReview />);
+    expect(await screen.findByText(/Ana Cruz — Shift #101/)).toBeTruthy();
+    const filter = screen.getByLabelText('Filter by review status');
+    fireEvent.change(filter, { target: { value: 'pending' } });
+    fireEvent.change(filter, { target: { value: 'approved' } });
+    expect(await screen.findByText(/check older shifts/i)).toBeTruthy();
+    await act(async () => resolveOldFilter(buildWorkspace([recent])));
+    expect(screen.queryByText(/Ana Cruz — Shift #101/)).toBeNull();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Older shifts' }));
+    expect(await screen.findByText(/Jo Reyes — Shift #70/)).toBeTruthy();
+    expect(timekeepingReviewsApi.getWorkspace).toHaveBeenLastCalledWith(
+      expect.objectContaining({ status: 'approved', cursor: 'older-cursor' }),
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'Newer shifts' }));
+    expect(await screen.findByText(/check older shifts/i)).toBeTruthy();
+    expect(timekeepingReviewsApi.getWorkspace).toHaveBeenLastCalledWith(
+      expect.not.objectContaining({ cursor: expect.any(String) }),
+    );
+  });
+
+  it('shows original capture evidence and identifies a review-group workweek subtotal', async () => {
+    const shift = buildShift();
+    shift.compensable_time.weekly_totals_scope = 'review_group_scoped';
+    shift.punches[0].notes = 'Worker used a kiosk';
+    shift.breaks = [{
+      id: '13', break_type: 'meal', status: 'completed', paid: false, qualifying_unpaid_meal: true,
+      started_at: '2026-12-05T12:00:00+10:00', ended_at: '2026-12-05T12:30:00+10:00',
+      duration_seconds: 1800, notes: 'Fully relieved',
+    }];
+    shift.recovery_events = [{
+      id: '14', recovery_kind: 'missed_clock_out', recovery_source: 'manual_recovery',
+      occurred_at: '2026-12-05T18:30:00+10:00', work_date: '2026-12-05',
+      reason: 'Confirmed with on-site crew lead', actor_user_id: 45,
+    }];
+    vi.mocked(timekeepingReviewsApi.getWorkspace).mockResolvedValue(buildWorkspace([shift]));
+
+    render(<TimekeepingShiftReview />);
+    expect(await screen.findByText(/Review-group workweek subtotal: 42.00 h/)).toBeTruthy();
+    expect(screen.getByText(/excludes shifts outside your assigned groups/)).toBeTruthy();
+    const reveal = screen.getByText('Original punches, breaks and recovery');
+    fireEvent.click(reveal);
+    expect(reveal.closest('details')?.open).toBe(true);
+    expect(within(screen.getByRole('region', { name: 'Original punches' })).getByText('Worker used a kiosk')).toBeTruthy();
+    expect(within(screen.getByRole('region', { name: 'Original breaks' })).getByText(/Qualifying unpaid meal/)).toBeTruthy();
+    expect(within(screen.getByRole('region', { name: 'Original recovery events' })).getByText('Confirmed with on-site crew lead')).toBeTruthy();
+  });
+
+  it('keeps the newest selection when an older detail request fails late', async () => {
+    const first = buildShift();
+    const second = buildShift({ id: '102', employee: { id: 12, full_name: 'Ben Santos', status: 'active' } });
+    const third = buildShift({ id: '103', employee: { id: 13, full_name: 'Kim Reyes', status: 'active' } });
+    let rejectOlderDetail!: (error: Error) => void;
+    const olderDetail = new Promise<{ shift: TimekeepingShiftReviewItem }>((_, reject) => {
+      rejectOlderDetail = reject;
+    });
+    vi.mocked(timekeepingReviewsApi.getWorkspace).mockResolvedValue(buildWorkspace([first, second, third]));
+    vi.mocked(timekeepingReviewsApi.getShiftDetail)
+      .mockReturnValueOnce(olderDetail)
+      .mockResolvedValueOnce({ shift: third });
+
+    render(<TimekeepingShiftReview />);
+    expect(await screen.findByText(/Ana Cruz — Shift #101/)).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: /Ben Santos/ }));
+    expect(screen.getByText(/Loading shift evidence/)).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: /Kim Reyes/ }));
+    expect(await screen.findByText(/Kim Reyes — Shift #103/)).toBeTruthy();
+    await act(async () => rejectOlderDetail(new ApiError('Scope denied for older selection', 403)));
+    expect(screen.getByText(/Kim Reyes — Shift #103/)).toBeTruthy();
+    expect(screen.queryByText('Scope denied for older selection')).toBeNull();
   });
 
   it('renders assigned shifts, pay-policy facts, and records a decision keeping compensable time distinct from unauthorized OT', async () => {
@@ -497,16 +582,15 @@ describe('TimekeepingShiftReview', () => {
     // Trigger 409 on Shift 101 while its refresh stays in-flight
     fireEvent.change(screen.getByLabelText('Decision reason'), { target: { value: 'Draft on A' } });
     fireEvent.click(screen.getByRole('button', { name: 'Save decision' }));
+    await waitFor(() => expect(timekeepingReviewsApi.getShiftDetail).toHaveBeenCalledWith('101'));
 
     // Switch to Shift 102 before Shift 101's refresh resolves
     fireEvent.click(screen.getByRole('button', { name: /Ben Santos/ }));
     expect(await screen.findByText(/Ben Santos — Shift #102/)).toBeTruthy();
 
     // Resolve Shift 101's late refresh — Shift 102's editor must remain active and untouched
-    resolveLateRefreshA({ shift: shiftA });
-    await waitFor(() => {
-      expect(screen.getByText(/Ben Santos — Shift #102/)).toBeTruthy();
-    });
+    await act(async () => resolveLateRefreshA({ shift: shiftA }));
+    expect(screen.getByText(/Ben Santos — Shift #102/)).toBeTruthy();
     expect(screen.queryByText(/Preserved stale decision draft/i)).toBeNull();
 
     // Now trigger 409 on Shift 102 whose refresh fails with 403 -> submission stays blocked
@@ -514,8 +598,8 @@ describe('TimekeepingShiftReview', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Save decision' }));
 
     expect(await screen.findByText(/no longer assigned to this review group/i)).toBeTruthy();
-    expect((screen.getByRole('button', { name: 'Save decision' }) as HTMLButtonElement).disabled).toBe(true);
-    expect((screen.getByRole('button', { name: 'Record correction' }) as HTMLButtonElement).disabled).toBe(true);
+    expect(screen.queryByRole('button', { name: 'Save decision' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Record correction' })).toBeNull();
   });
 
   it('derives the other paired shift symmetrically in both split-shift attestation orientations and never offers self', async () => {
@@ -596,7 +680,8 @@ describe('TimekeepingShiftReview', () => {
     });
 
     // Orientation 2: report anchored on 101 (related_shift_id: 102), viewing 102 -> offers 101, never 102!
-    fireEvent.click(screen.getByRole('button', { name: /Ana Cruz \(Evening\)/ }));
+    expect(await screen.findByText('Recorded employer exception attestation.')).toBeTruthy();
+    fireEvent.click(await screen.findByRole('button', { name: /Ana Cruz \(Evening\)/ }));
     expect(await screen.findByText(/Ana Cruz \(Evening\) — Shift #102/)).toBeTruthy();
     expect((screen.getByLabelText('Attestation paired shift ID') as HTMLInputElement).value).toBe('101');
 
