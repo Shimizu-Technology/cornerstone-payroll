@@ -3,13 +3,18 @@
 class TimekeepingShift < ApplicationRecord
   STATUSES = %w[working on_break completed].freeze
   ACTIVE_STATUSES = %w[working on_break].freeze
+  ENTRY_SOURCES = %w[phone manual_recovery].freeze
 
   belongs_to :company
   belongs_to :clock_subject, class_name: "TimekeepingClockSubject"
   belongs_to :module_switch, class_name: "CompanyModuleSwitch"
 
   has_many :punches, class_name: "TimekeepingPunch", foreign_key: :shift_id, dependent: :restrict_with_error
+  has_many :breaks, class_name: "TimekeepingBreak", foreign_key: :shift_id, dependent: :restrict_with_error
+  has_many :shift_exceptions, class_name: "TimekeepingShiftException", foreign_key: :shift_id, dependent: :restrict_with_error
+  has_many :recovery_events, class_name: "TimekeepingRecoveryEvent", foreign_key: :shift_id, dependent: :restrict_with_error
   has_many :clock_actions, class_name: "TimekeepingClockAction", foreign_key: :shift_id, dependent: :restrict_with_error
+  has_one :work_choice_record, class_name: "TimekeepingWorkChoiceRecord", foreign_key: :shift_id, dependent: :restrict_with_error
 
   scope :active, -> { where(status: ACTIVE_STATUSES) }
   scope :recent_first, -> { order(clocked_in_at: :desc, id: :desc) }
@@ -18,6 +23,8 @@ class TimekeepingShift < ApplicationRecord
   end
 
   validates :status, inclusion: { in: STATUSES }
+  validates :entry_source, inclusion: { in: ENTRY_SOURCES }
+  validates :paid_break_seconds, :unpaid_break_seconds, numericality: { only_integer: true, greater_than_or_equal_to: 0 }
   validates :timezone, presence: true, length: { maximum: 64 }
   validates :clocked_in_at, :clock_in_work_date, :workweek_started_on, presence: true
   validate :tenant_relations_match

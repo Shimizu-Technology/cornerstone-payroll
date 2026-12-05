@@ -114,6 +114,11 @@ Rails.application.routes.draw do
         get :clock, to: "clock#show", format: false
         post "clock/in", to: "clock#clock_in", format: false
         post "clock/out", to: "clock#clock_out", format: false
+        post "clock/breaks/start", to: "clock#start_break", format: false
+        post "clock/breaks/end", to: "clock#end_break", format: false
+        post "clock/exceptions", to: "clock#record_exception", format: false
+        post "clock/recoveries", to: "clock#recover", format: false
+        get :schedule, to: "schedule#show", format: false
         resources :statements, only: [ :index, :show ], format: false do
           get :pdf, on: :member
         end
@@ -654,7 +659,21 @@ Rails.application.routes.draw do
         resource :employee_organization, only: [ :show, :update ], controller: :employee_organization do
           post :save_role
         end
+        get "timekeeping_assignments", to: "timekeeping_assignments#index"
+        get "timekeeping_assignments/workers/:employee_id", to: "timekeeping_assignments#show_worker"
+        put "timekeeping_assignments/workers/:employee_id", to: "timekeeping_assignments#assign_worker"
+        post "timekeeping_assignments/sites", to: "timekeeping_assignments#create_site"
+        post "timekeeping_assignments/sites/:id/archive", to: "timekeeping_assignments#archive_site"
+        post "timekeeping_assignments/review_groups", to: "timekeeping_assignments#create_review_group"
+        post "timekeeping_assignments/review_groups/:id/archive", to: "timekeeping_assignments#archive_review_group"
+        post "timekeeping_assignments/work_categories", to: "timekeeping_assignments#create_work_category"
+        post "timekeeping_assignments/work_categories/:id/archive", to: "timekeeping_assignments#archive_work_category"
+        post "timekeeping_assignments/schedules", to: "timekeeping_assignments#create_schedule"
+        post "timekeeping_assignments/schedules/:id/archive", to: "timekeeping_assignments#archive_schedule"
 
+        post "timekeeping/shifts/:shift_id/exceptions/attest",
+             to: "timekeeping_exception_attestations#create",
+             format: false
         get "time_tracking_sources/:source_id/health", to: "time_tracking_source_health#show"
         resources :time_tracking_sources, except: [ :new, :edit ] do
           resource :history_approval, only: [], controller: :aire_history_approvals do

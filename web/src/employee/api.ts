@@ -10,9 +10,14 @@ import { W4ApiProblem, type W4Confirmation, type W4Draft, type W4DraftState, typ
   type W4PaperCopy, type W4Receipt, type W4Step } from './w4-contracts';
 import { SUPPORT_HEADER } from '@/support/grant';
 import {
+  parseWorkerScheduleState,
+  type WorkerScheduleState,
+} from './schedule-contracts';
+import {
   accessDay, addressBody, identityBody, isoDate, parseActivation, parseClockActionResult, parseClockState, parseContext, parseDeliveryConsents, parseHelpContacts, parseJob,
   parseProfile, parseStatementDetail, parseStatementPage, parseTaxForms, parseW2GuAccessProof, verificationIdFrom,
-  type ActivationOutcome, type Address, type DeliveryConsentKind, type DeliveryConsentsState, type EmployeeContextInfo,
+  type ActivationOutcome, type Address, type ClockBreakType, type ClockExceptionType, type ClockRecoveryKind,
+  type ClockRecoverySource, type DeliveryConsentKind, type DeliveryConsentsState, type EmployeeContextInfo,
   type EmployeeJob, type EmployeeProfile, type HelpContact, type IdentityCheck, type PhoneClockActionResult, type PhoneClockState,
   type StatementDetail, type StatementPage, type TaxForm, type W2GuAccessProofChallenge,
 } from './contracts';
@@ -30,7 +35,17 @@ export type EmployeeApiErrorKind =
   | 'access_proof_invalid' | 'disclosure_outdated' | 'no_active_consent' | 'consent_active' | 'terms_updated'
   | 'email_mismatch' | 'code_retired'
   | 'already_clocked_in' | 'not_clocked_in' | 'shift_on_break' | 'shift_mismatch' | 'overlapping_shift'
-  | 'clock_action_key_reused' | 'invalid_action_key';
+  | 'already_on_break' | 'not_on_break' | 'break_mismatch' | 'overlapping_break'
+  | 'active_break_end_required' | 'no_active_break' | 'inconsistent_active_break' | 'invalid_break_time'
+  | 'invalid_break_relief' | 'invalid_recovery_parameters'
+  | 'shift_not_found' | 'shift_already_completed' | 'exception_already_recorded'
+  | 'meal_waiver_ineligible_duration' | 'split_shift_required' | 'split_shift_not_completed' | 'ambiguous_split_shift_pair'
+  | 'work_date_required' | 'work_date_not_covered_by_shift' | 'invalid_work_date'
+  | 'mutual_consent_required' | 'extraordinary_emergency_required' | 'future_recovery_time' | 'invalid_recovery_interval'
+  | 'clock_action_key_reused' | 'invalid_action_key'
+  | 'assignment_changed' | 'site_not_assigned' | 'site_archived'
+  | 'work_category_not_assigned' | 'work_category_archived' | 'no_active_assignment'
+  | 'incomplete_work_choice';
 
 export class EmployeeApiError extends Error {
   readonly kind: EmployeeApiErrorKind;
@@ -142,6 +157,19 @@ export function errorForStatus(status: number, retryAfterHeader: string | null =
     || code === 'no_active_consent'
     || code === 'consent_active'
     || code === 'invalid_action_key'
+    || code === 'mutual_consent_required'
+    || code === 'extraordinary_emergency_required'
+    || code === 'future_recovery_time'
+    || code === 'invalid_recovery_interval'
+    || code === 'invalid_break_relief'
+    || code === 'invalid_recovery_parameters'
+    || code === 'invalid_work_date'
+    || code === 'site_not_assigned'
+    || code === 'site_archived'
+    || code === 'work_category_not_assigned'
+    || code === 'work_category_archived'
+    || code === 'no_active_assignment'
+    || code === 'incomplete_work_choice'
   )) {
     return new EmployeeApiError(code, status);
   }
@@ -154,7 +182,25 @@ export function errorForStatus(status: number, retryAfterHeader: string | null =
     || code === 'shift_on_break'
     || code === 'shift_mismatch'
     || code === 'overlapping_shift'
+    || code === 'already_on_break'
+    || code === 'not_on_break'
+    || code === 'break_mismatch'
+    || code === 'overlapping_break'
+    || code === 'active_break_end_required'
+    || code === 'no_active_break'
+    || code === 'inconsistent_active_break'
+    || code === 'invalid_break_time'
+    || code === 'shift_not_found'
+    || code === 'shift_already_completed'
+    || code === 'exception_already_recorded'
+    || code === 'meal_waiver_ineligible_duration'
+    || code === 'split_shift_required'
+    || code === 'split_shift_not_completed'
+    || code === 'ambiguous_split_shift_pair'
+    || code === 'work_date_required'
+    || code === 'work_date_not_covered_by_shift'
     || code === 'clock_action_key_reused'
+    || code === 'assignment_changed'
   )) {
     return new EmployeeApiError(code, status);
   }
@@ -455,10 +501,20 @@ export function createEmployeeApi({ baseUrl, getToken, grantToken, fetchImpl = (
       if (!parsed) throw new EmployeeApiError('server');
       return parsed;
     },
-    async clockIn(linkId: string, actionKey: string): Promise<PhoneClockActionResult> {
+    async clockIn(
+      linkId: string,
+      actionKey: string,
+      workChoice?: { siteId?: string | null; workCategoryId?: string | null; assignmentVersion?: number | null },
+    ): Promise<PhoneClockActionResult> {
+      const body: Record<string, unknown> = { action_key: actionKey };
+      if (workChoice?.siteId) body.site_id = workChoice.siteId;
+      if (workChoice?.workCategoryId) body.work_category_id = workChoice.workCategoryId;
+      if (workChoice?.assignmentVersion !== undefined && workChoice?.assignmentVersion !== null) {
+        body.assignment_version = workChoice.assignmentVersion;
+      }
       const response = await send(
         employeeUrl(base, '/employee/clock/in'),
-        { linkId, method: 'POST', body: { action_key: actionKey } },
+        { linkId, method: 'POST', body },
         'application/json',
       );
       const replayed = response.headers.get('X-Idempotent-Replay') === 'true';
@@ -476,6 +532,178 @@ export function createEmployeeApi({ baseUrl, getToken, grantToken, fetchImpl = (
       );
       const replayed = response.headers.get('X-Idempotent-Replay') === 'true';
       const parsed = parseClockActionResult(await readJson<unknown>(response), replayed);
+      if (!parsed) throw new EmployeeApiError('server');
+      return parsed;
+    },
+    async startBreak(
+      linkId: string,
+      actionKey: string,
+      payload: { breakType: ClockBreakType; shiftId?: string | null; notes?: string | null },
+    ): Promise<PhoneClockActionResult> {
+      const body: Record<string, unknown> = {
+        action_key: actionKey,
+        break_type: payload.breakType,
+      };
+      if (payload.shiftId) body.shift_id = payload.shiftId;
+      if (payload.notes?.trim()) body.notes = payload.notes.trim();
+      const response = await send(
+        employeeUrl(base, '/employee/clock/breaks/start'),
+        { linkId, method: 'POST', body },
+        'application/json',
+      );
+      const replayed = response.headers.get('X-Idempotent-Replay') === 'true';
+      const parsed = parseClockActionResult(await readJson<unknown>(response), replayed);
+      if (!parsed) throw new EmployeeApiError('server');
+      return parsed;
+    },
+    async endBreak(
+      linkId: string,
+      actionKey: string,
+      payload: { shiftId?: string | null; breakId?: string | null; fullyRelieved?: boolean | null } = {},
+    ): Promise<PhoneClockActionResult> {
+      const body: Record<string, unknown> = { action_key: actionKey };
+      if (payload.shiftId) body.shift_id = payload.shiftId;
+      if (payload.breakId) body.break_id = payload.breakId;
+      if (typeof payload.fullyRelieved === 'boolean') body.fully_relieved = payload.fullyRelieved;
+      const response = await send(
+        employeeUrl(base, '/employee/clock/breaks/end'),
+        { linkId, method: 'POST', body },
+        'application/json',
+      );
+      const replayed = response.headers.get('X-Idempotent-Replay') === 'true';
+      const parsed = parseClockActionResult(await readJson<unknown>(response), replayed);
+      if (!parsed) throw new EmployeeApiError('server');
+      return parsed;
+    },
+    async recordClockException(
+      linkId: string,
+      actionKey: string,
+      payload: {
+        shiftId: string;
+        workDate?: string | null;
+        relatedShiftId?: string | null;
+        exceptionType: ClockExceptionType;
+        reason: string;
+        evidenceSummary: string;
+        workerConsented?: boolean;
+        employerConsented?: boolean;
+        extraordinaryEmergency?: boolean;
+      },
+    ): Promise<PhoneClockActionResult> {
+      const body: Record<string, unknown> = {
+        action_key: actionKey,
+        shift_id: payload.shiftId,
+        exception_type: payload.exceptionType,
+        reason: payload.reason.trim(),
+        evidence_summary: payload.evidenceSummary.trim(),
+        worker_consented: Boolean(payload.workerConsented),
+        employer_consented: Boolean(payload.employerConsented),
+        extraordinary_emergency: Boolean(payload.extraordinaryEmergency),
+      };
+      if (payload.workDate) body.work_date = payload.workDate;
+      if (payload.relatedShiftId) body.related_shift_id = payload.relatedShiftId;
+      const response = await send(
+        employeeUrl(base, '/employee/clock/exceptions'),
+        { linkId, method: 'POST', body },
+        'application/json',
+      );
+      const replayed = response.headers.get('X-Idempotent-Replay') === 'true';
+      const parsed = parseClockActionResult(await readJson<unknown>(response), replayed);
+      if (!parsed) throw new EmployeeApiError('server');
+      return parsed;
+    },
+    async recoverClockTime(
+      linkId: string,
+      actionKey: string,
+      payload: {
+        recoveryKind: ClockRecoveryKind;
+        recoverySource: ClockRecoverySource;
+        reason: string;
+        shiftId?: string | null;
+        clockedInAt?: string | null;
+        clockedOutAt: string;
+        activeBreakId?: string | null;
+        activeBreakEndedAt?: string | null;
+        activeBreakFullyRelieved?: boolean | null;
+        breaks?: Array<{
+          breakType: ClockBreakType;
+          startedAt: string;
+          endedAt: string;
+          fullyRelieved?: boolean | null;
+          notes?: string | null;
+        }>;
+        exceptions?: Array<{
+          exceptionType: ClockExceptionType;
+          workDate?: string | null;
+          relatedShiftId?: string | null;
+          reason: string;
+          evidenceSummary: string;
+          workerConsented?: boolean;
+          employerConsented?: boolean;
+          extraordinaryEmergency?: boolean;
+        }>;
+      },
+    ): Promise<PhoneClockActionResult> {
+      const body: Record<string, unknown> = {
+        action_key: actionKey,
+        recovery_kind: payload.recoveryKind,
+        recovery_source: payload.recoverySource,
+        reason: payload.reason.trim(),
+        clocked_out_at: payload.clockedOutAt,
+      };
+      if (payload.shiftId) body.shift_id = payload.shiftId;
+      if (payload.clockedInAt) body.clocked_in_at = payload.clockedInAt;
+      if (payload.recoveryKind === 'missed_clock_out') {
+        if (payload.activeBreakId) body.active_break_id = payload.activeBreakId;
+        if (payload.activeBreakEndedAt) body.active_break_ended_at = payload.activeBreakEndedAt;
+        if (typeof payload.activeBreakFullyRelieved === 'boolean') {
+          body.active_break_fully_relieved = payload.activeBreakFullyRelieved;
+        }
+      }
+      if (payload.breaks && payload.breaks.length > 0) {
+        body.breaks = payload.breaks.map((item) => ({
+          break_type: item.breakType,
+          started_at: item.startedAt,
+          ended_at: item.endedAt,
+          ...(typeof item.fullyRelieved === 'boolean' ? { fully_relieved: item.fullyRelieved } : {}),
+          ...(item.notes?.trim() ? { notes: item.notes.trim() } : {}),
+        }));
+      }
+      if (payload.exceptions && payload.exceptions.length > 0) {
+        body.exceptions = payload.exceptions.map((item) => ({
+          exception_type: item.exceptionType,
+          ...(item.workDate ? { work_date: item.workDate } : {}),
+          ...(item.relatedShiftId ? { related_shift_id: item.relatedShiftId } : {}),
+          reason: item.reason.trim(),
+          evidence_summary: item.evidenceSummary.trim(),
+          worker_consented: Boolean(item.workerConsented),
+          employer_consented: Boolean(item.employerConsented),
+          extraordinary_emergency: Boolean(item.extraordinaryEmergency),
+        }));
+      }
+      const response = await send(
+        employeeUrl(base, '/employee/clock/recoveries'),
+        { linkId, method: 'POST', body },
+        'application/json',
+      );
+      const replayed = response.headers.get('X-Idempotent-Replay') === 'true';
+      const parsed = parseClockActionResult(await readJson<unknown>(response), replayed);
+      if (!parsed) throw new EmployeeApiError('server');
+      return parsed;
+    },
+    async schedule(
+      linkId: string,
+      optionsOrSignal?: AbortSignal | { page?: number; perPage?: number },
+      maybeSignal?: AbortSignal,
+    ): Promise<WorkerScheduleState> {
+      const isSignal = optionsOrSignal instanceof AbortSignal;
+      const signal = isSignal ? optionsOrSignal : maybeSignal;
+      const options = isSignal ? undefined : optionsOrSignal;
+      const query = new URLSearchParams();
+      if (options?.page && options.page > 0) query.set('page', String(options.page));
+      if (options?.perPage && options.perPage > 0) query.set('per_page', String(options.perPage));
+      const suffix = query.toString() ? `?${query.toString()}` : '';
+      const parsed = parseWorkerScheduleState(await request<unknown>(`/employee/schedule${suffix}`, { linkId, signal }));
       if (!parsed) throw new EmployeeApiError('server');
       return parsed;
     },
