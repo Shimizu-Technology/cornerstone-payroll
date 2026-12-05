@@ -30,11 +30,24 @@ module PayrollRunReceipts
       raise ArgumentError, "Pay period must be committed before issuing a receipt" unless pay_period.committed?
       raise ArgumentError, "Invalid run_kind: #{run_kind}" unless PayrollRunReceipt::RUN_KINDS.include?(run_kind)
 
+      if lock_company
+        PayrollRunReceipt.transaction { persist_receipt! }
+      else
+        persist_receipt!
+      end
+    end
+
+    private
+
+    attr_reader :pay_period, :run_kind, :issued_at, :lock_company
+
+    def persist_receipt!
       Company.lock.find(pay_period.company_id) if lock_company
 
       review = approved_review_package
       receipt_number = allocate_receipt_number!
       snapshot = build_snapshot(review: review)
+      staff_notification_plan = @enqueue_staff_notification ? PortalNotifications::Recipients.commit_receipt_staff_plan(company) : {}
 
       PayrollRunReceipt.create!(
         company_id: pay_period.company_id,
@@ -45,13 +58,10 @@ module PayrollRunReceipts
         review_calculation_checksum: review&.calculation_checksum,
         snapshot: snapshot,
         enqueue_staff_notification: @enqueue_staff_notification,
+        staff_notification_plan: staff_notification_plan,
         issued_at: issued_at
       )
     end
-
-    private
-
-    attr_reader :pay_period, :run_kind, :issued_at, :lock_company
 
     def company
       @company ||= pay_period.company
@@ -215,10 +225,7 @@ module PayrollRunReceipts
     end
 
     def employer_contributions(item)
-      itemized = item.payroll_item_deductions.select(&:employer_contribution?).sum(0.to_d) { |deduction| deduction.amount.to_d }
-      return itemized if itemized.nonzero?
-
-      item.employer_retirement_match.to_d + item.employer_roth_retirement_match.to_d
+      PayrollEmployerContributions.total(item)
     end
 
     def employee_loan_repayments(item)

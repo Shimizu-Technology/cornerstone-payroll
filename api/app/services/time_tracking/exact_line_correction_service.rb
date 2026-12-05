@@ -64,12 +64,13 @@ module TimeTracking
         money = financial_preview(context)
         proof = proof_digest(context, money)
         raise ArgumentError, "Source or payroll history changed; review the accounting correction again" unless proof == token["proof_digest"]
-        period, item = IssueCorrectivePaycheckService.new(
+        issuer = IssueCorrectivePaycheckService.new(
           original_pay_period: context[:original].pay_period, employee: context[:original].employee,
           corrected_inputs: context[:inputs], pay_date: @import.pay_period.pay_date,
           reason: reason, actor: @actor, source_accounting_target: context[:target_resolver],
-          defer_receipt_notification: true).issue!
-        created_receipt = period.payroll_run_receipt
+          defer_receipt_notification: true)
+        period, item = issuer.issue!
+        created_receipt = issuer.created_receipt
         disposition = TimeTrackingCorrectionDisposition.create!(
           company_id: @source.company_id, time_tracking_source: @source, time_tracking_import: @import,
           original_allocation: context[:allocation], corrective_payroll_item: item, created_by: @actor,
@@ -82,7 +83,7 @@ module TimeTracking
         TimeTrackingCorrectionReceipt.create!(time_tracking_correction_disposition: disposition,
           event_id: event_id, payload: receipt_payload(disposition, period, item, event_id))
       end
-      PortalNotifications.payroll_commit_receipt!(created_receipt, actor: @actor) if created_receipt
+      PortalNotifications.enqueue_commit_receipt_after_commit!(created_receipt, actor: @actor) if created_receipt
       ActiveRecord.after_all_transactions_commit { disposition.time_tracking_correction_receipt.dispatch! }
       disposition
     rescue IssueCorrectivePaycheckService::CorrectionError => e

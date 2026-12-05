@@ -169,7 +169,7 @@ class PayPeriodLifecycleService
       end
     end
 
-    PortalNotifications.payroll_commit_receipt!(created_receipt, actor: actor) if created_receipt
+    PortalNotifications.enqueue_commit_receipt_after_commit!(created_receipt, actor: actor) if created_receipt
     AirePayrollAcknowledgement.dispatch_pending!(ids: acknowledgement_ids[:batch]) if acknowledgement_ids[:batch].any?
     AirePayrollEntryAcknowledgement.dispatch_pending!(ids: acknowledgement_ids[:entries])
 

@@ -329,6 +329,18 @@ module PortalNotifications
       Rails.logger.error("Payroll commit notification failed: period=#{period.id} error=#{error.class}")
     end
 
+    def enqueue_commit_receipt_after_commit!(receipt, actor:)
+      return if receipt.nil?
+
+      if ApplicationRecord.connection.current_transaction.joinable?
+        ActiveRecord.after_all_transactions_commit do
+          payroll_commit_receipt!(receipt, actor: actor)
+        end
+      else
+        payroll_commit_receipt!(receipt, actor: actor)
+      end
+    end
+
     def payroll_commit_receipt!(receipt, actor:)
       record!(
         event_type: "payroll_commit_receipt",

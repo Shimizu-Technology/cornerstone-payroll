@@ -4868,6 +4868,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_05_140200) do
     t.string "review_calculation_checksum"
     t.jsonb "snapshot", default: {}, null: false
     t.boolean "enqueue_staff_notification", default: false, null: false
+    t.jsonb "staff_notification_plan", default: {}, null: false
     t.datetime "issued_at", null: false
     t.datetime "created_at", null: false
     t.datetime "updated_at", null: false
@@ -4878,6 +4879,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_05_140200) do
     t.index [ "company_id" ], name: "index_payroll_run_receipts_on_company_id"
     t.index [ "pay_period_id" ], name: "idx_payroll_run_receipts_pay_period_unique", unique: true
     t.check_constraint "jsonb_typeof(snapshot) = 'object'::text", name: "payroll_run_receipts_snapshot_object"
+    t.check_constraint "jsonb_typeof(staff_notification_plan) = 'object'::text", name: "payroll_run_receipts_staff_notification_plan_object"
     t.check_constraint "receipt_number::text ~ '^RCP-[0-9]{4}-[0-9]{4,}$'::text", name: "payroll_run_receipts_receipt_number_format"
     t.check_constraint "run_kind::text = ANY (ARRAY['regular'::character varying, 'off_cycle'::character varying, 'corrective_paycheck'::character varying]::text[])", name: "payroll_run_receipts_run_kind_check"
   end

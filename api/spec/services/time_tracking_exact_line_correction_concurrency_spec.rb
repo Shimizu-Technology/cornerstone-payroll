@@ -130,6 +130,9 @@ RSpec.describe "TimeTracking::ExactLineCorrectionService concurrent commit recei
     users = []
     tax_table = nil
     created_tax_table = false
+    t1 = nil
+    t2 = nil
+    abort_barrier = nil
 
     begin
       tax_table = TaxTable.find_by(tax_year: 2026)
@@ -176,23 +179,37 @@ RSpec.describe "TimeTracking::ExactLineCorrectionService concurrent commit recei
       mutex = Mutex.new
       cv = ConditionVariable.new
       arrived = 0
+      aborted = false
+      deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + 5.0
 
-      allow(user_a).to receive(:lock!).and_wrap_original do |m, *args|
-        res = m.call(*args)
+      wait_at_barrier = lambda do
         mutex.synchronize do
           arrived += 1
           cv.broadcast if arrived >= 2
-          cv.wait(mutex, 5) while arrived < 2
+          while arrived < 2 && !aborted
+            remaining = deadline - Process.clock_gettime(Process::CLOCK_MONOTONIC)
+            break if remaining <= 0
+
+            cv.wait(mutex, remaining)
+          end
         end
+      end
+
+      abort_barrier = lambda do
+        mutex.synchronize do
+          aborted = true
+          cv.broadcast
+        end
+      end
+
+      allow(user_a).to receive(:lock!).and_wrap_original do |m, *args|
+        res = m.call(*args)
+        wait_at_barrier.call
         res
       end
       allow(user_b).to receive(:lock!).and_wrap_original do |m, *args|
         res = m.call(*args)
-        mutex.synchronize do
-          arrived += 1
-          cv.broadcast if arrived >= 2
-          cv.wait(mutex, 5) while arrived < 2
-        end
+        wait_at_barrier.call
         res
       end
 
@@ -210,6 +227,7 @@ RSpec.describe "TimeTracking::ExactLineCorrectionService concurrent commit recei
           end
         rescue StandardError => e
           errors[:c1] = e
+          abort_barrier.call
         end
 
         t2 = Thread.new do
@@ -222,6 +240,7 @@ RSpec.describe "TimeTracking::ExactLineCorrectionService concurrent commit recei
           end
         rescue StandardError => e
           errors[:c2] = e
+          abort_barrier.call
         end
 
         Timeout.timeout(15) do
@@ -246,6 +265,14 @@ RSpec.describe "TimeTracking::ExactLineCorrectionService concurrent commit recei
         expect(event2.deliveries.pluck(:channel).uniq).to eq([ "receipt_email" ])
       end
     ensure
+      abort_barrier&.call
+      [ t1, t2 ].compact.each do |thread|
+        next if thread.join(5)
+
+        thread.kill
+        thread.join(2)
+      end
+
       if companies.any?
         company_ids = companies.map(&:id)
         pool.with_connection do |connection|

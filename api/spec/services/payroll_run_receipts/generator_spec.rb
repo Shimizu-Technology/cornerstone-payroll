@@ -236,6 +236,66 @@ RSpec.describe PayrollRunReceipts::Generator, :portal_notifications do
         expect(r3.snapshot.dig("lifecycle", "client_approved", "override_reason")).to eq("Client owner called in emergency verbal approval before cutoff.")
       end
     end
+
+    it "reconciles employer_contributions and total_payroll_cost via PayrollEmployerContributions.total when both itemized non-mirror contributions and scalar retirement match exist" do
+      travel_to(Time.find_zone!("Pacific/Guam").local(2024, 2, 15, 10, 30, 0)) do
+        period = create(
+          :pay_period,
+          :committed,
+          company: company,
+          start_date: Date.new(2024, 2, 1),
+          end_date: Date.new(2024, 2, 14),
+          pay_date: Date.new(2024, 2, 16),
+          committed_at: Time.current,
+          committed_by_id: commit_staff.id
+        )
+        deduction_type = DeductionType.create!(
+          company: company,
+          name: "Employer Health Stipend",
+          category: "employer_contribution",
+          sub_category: "benefit"
+        )
+        item = create(
+          :payroll_item,
+          company: company,
+          pay_period: period,
+          employee: employee_check,
+          gross_pay: 1000.00,
+          non_taxable_pay: 0.00,
+          withholding_tax: 100.00,
+          social_security_tax: 62.00,
+          medicare_tax: 14.50,
+          total_deductions: 176.50,
+          net_pay: 823.50,
+          employer_social_security_tax: 62.00,
+          employer_medicare_tax: 14.50,
+          employer_retirement_match: 40.00,
+          employer_roth_retirement_match: 15.00
+        )
+        PayrollItemDeduction.create!(
+          payroll_item: item,
+          deduction_type: deduction_type,
+          category: "employer_contribution",
+          label: "Employer Health Stipend",
+          amount: 125.00
+        )
+
+        expected_er_contrib = PayrollEmployerContributions.total(item.reload)
+        expect(expected_er_contrib).to eq(BigDecimal("180.00"))
+
+        receipt = described_class.create!(
+          pay_period: period,
+          run_kind: "corrective_paycheck",
+          issued_at: Time.current,
+          lock_company: true
+        )
+        totals = receipt.snapshot.fetch("totals")
+        expect(BigDecimal(totals.fetch("employer_contributions"))).to eq(expected_er_contrib)
+        expect(BigDecimal(totals.fetch("total_payroll_cost"))).to eq(
+          BigDecimal("1000.00") + BigDecimal("76.50") + expected_er_contrib
+        )
+      end
+    end
   end
 
   describe PayrollRunReceipts::PdfGenerator do

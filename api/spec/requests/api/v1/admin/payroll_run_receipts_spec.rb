@@ -83,6 +83,7 @@ RSpec.describe "Api::V1::Admin::PayrollRunReceipts", type: :request do
       expect(body.dig("approval", "approval_method")).to eq("client_portal")
       expect(body.dig("approval", "approved_by_name")).to eq("Client Manager")
       expect(body.fetch("voided")).to be(false)
+      expect(body).not_to have_key("staff_notification_plan")
 
       # Void the pay period — staff receipt JSON and PDF show prominent VOIDED banner
       period.update_columns(correction_status: "voided", voided_at: Time.current)

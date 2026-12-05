@@ -89,6 +89,24 @@ module PortalNotifications
         due_ids = candidates.map(&:first)
         batch_keys = candidates.filter_map(&:last).uniq
 
+        if batch_keys.any?
+          unsupported_scope = PortalNotificationDelivery
+            .where(batch_key: batch_keys)
+            .joins(:portal_notification_event)
+            .where(
+              "portal_notification_events.event_type NOT IN (?) OR portal_notification_events.category NOT IN (?)",
+              PortalNotifications::EVENT_TYPES.keys,
+              PortalNotifications::CATEGORIES.keys
+            )
+          unsupported_scope = unsupported_scope.where(company_id: @company_id) if @company_id
+          unsupported_batch_keys = unsupported_scope.distinct.pluck(:batch_key)
+          if unsupported_batch_keys.any?
+            batch_keys -= unsupported_batch_keys
+            due_ids = candidates.reject { |_id, batch_key| unsupported_batch_keys.include?(batch_key) }.map(&:first)
+            return [] if due_ids.empty? && batch_keys.empty?
+          end
+        end
+
         lock_scope = PortalNotificationDelivery.where(id: due_ids)
         lock_scope = lock_scope.or(PortalNotificationDelivery.where(batch_key: batch_keys)) if batch_keys.any?
         lock_scope = lock_scope.where(company_id: @company_id) if @company_id

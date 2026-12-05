@@ -1,12 +1,12 @@
 import { useEffect, useRef, useState, type ReactElement } from 'react';
-import { AlertTriangle, Download, FileCheck2 } from 'lucide-react';
+import { AlertTriangle, Download, FileCheck2, RefreshCw } from 'lucide-react';
 import { ActionFeedback, useFeedbackState } from '@/components/ui/action-feedback';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { formatDate, formatDateRange } from '@/lib/display-date';
-import { formatCurrency } from '@/lib/utils';
-import { clientPayPeriodsApi, payPeriodsApi, type PayrollRunReceipt } from '@/services/api';
+import { formatCurrency, formatGuamDateTime } from '@/lib/utils';
+import { ApiError, clientPayPeriodsApi, payPeriodsApi, type PayrollRunReceipt } from '@/services/api';
 
 interface PayrollCommitReceiptCardProps {
   audience: 'staff' | 'client';
@@ -20,6 +20,14 @@ interface PayrollCommitReceiptCardProps {
 function amountNumber(value: string | null | undefined): number {
   const parsed = Number(value ?? 0);
   return Number.isFinite(parsed) ? parsed : 0;
+}
+
+function isNotFoundError(error: unknown): boolean {
+  if (error instanceof ApiError) return error.status === 404;
+  if (error !== null && typeof error === 'object' && 'status' in error) {
+    return (error as { status?: unknown }).status === 404;
+  }
+  return false;
 }
 
 function triggerDownload(blob: Blob, filename: string): void {
@@ -42,12 +50,15 @@ export function PayrollCommitReceiptCard({
   voidedAt,
 }: PayrollCommitReceiptCardProps): ReactElement | null {
   const [receipt, setReceipt] = useState<PayrollRunReceipt | null>(null);
-  const [loadState, setLoadState] = useState<'loading' | 'loaded' | 'not_found'>('loading');
+  const [loadState, setLoadState] = useState<'loading' | 'loaded' | 'not_found' | 'error'>('loading');
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [retryCount, setRetryCount] = useState(0);
   const [downloading, setDownloading] = useState(false);
   const [downloadError, setDownloadError, downloadErrorAttempt] = useFeedbackState<string | null>(null);
   const requestIdRef = useRef(0);
   const anchorRef = useRef<HTMLDivElement | null>(null);
   const lastPeriodIdentityRef = useRef<string | null>(null);
+  const loadedPeriodIdentityRef = useRef<string | null>(null);
   const scrolledHashKeyRef = useRef<string | null>(null);
 
   const shouldLoad =
@@ -63,16 +74,21 @@ export function PayrollCommitReceiptCard({
   useEffect(() => {
     const requestId = ++requestIdRef.current;
     void lifecycleSignature;
+    void retryCount;
     setDownloadError(null);
 
     if (lastPeriodIdentityRef.current !== periodIdentity) {
       lastPeriodIdentityRef.current = periodIdentity;
+      loadedPeriodIdentityRef.current = null;
       setReceipt(null);
+      setLoadError(null);
       setLoadState(shouldLoad ? 'loading' : 'not_found');
     }
 
     if (!shouldLoad) {
+      loadedPeriodIdentityRef.current = null;
       setReceipt(null);
+      setLoadError(null);
       setLoadState('not_found');
       return;
     }
@@ -80,7 +96,9 @@ export function PayrollCommitReceiptCard({
     const fetcher =
       audience === 'staff' ? payPeriodsApi.receipt : clientPayPeriodsApi.receipt;
     if (typeof fetcher !== 'function') {
+      loadedPeriodIdentityRef.current = null;
       setReceipt(null);
+      setLoadError(null);
       setLoadState('not_found');
       return;
     }
@@ -91,23 +109,43 @@ export function PayrollCommitReceiptCard({
         if (!active || requestIdRef.current !== requestId) return;
         const loaded = response?.receipt;
         if (loaded && loaded.pay_period_id === payPeriodId) {
+          loadedPeriodIdentityRef.current = periodIdentity;
           setReceipt(loaded);
+          setLoadError(null);
           setLoadState('loaded');
         } else {
+          loadedPeriodIdentityRef.current = null;
           setReceipt(null);
+          setLoadError(null);
           setLoadState('not_found');
         }
       })
-      .catch(() => {
+      .catch((error: unknown) => {
         if (!active || requestIdRef.current !== requestId) return;
-        setReceipt(null);
-        setLoadState('not_found');
+        if (isNotFoundError(error)) {
+          loadedPeriodIdentityRef.current = null;
+          setReceipt(null);
+          setLoadError(null);
+          setLoadState('not_found');
+          return;
+        }
+        const message =
+          error instanceof Error && error.message.trim()
+            ? error.message
+            : 'Could not load commit receipt. Try again.';
+        setLoadError(message);
+        if (loadedPeriodIdentityRef.current !== periodIdentity) {
+          setReceipt(null);
+          setLoadState('error');
+        } else {
+          setLoadState('loaded');
+        }
       });
 
     return () => {
       active = false;
     };
-  }, [audience, companyId, lifecycleSignature, payPeriodId, periodIdentity, setDownloadError, shouldLoad]);
+  }, [audience, companyId, lifecycleSignature, payPeriodId, periodIdentity, retryCount, setDownloadError, shouldLoad]);
 
   useEffect(() => {
     if (!receipt) return;
@@ -118,7 +156,49 @@ export function PayrollCommitReceiptCard({
     anchorRef.current?.scrollIntoView?.({ block: 'start' });
   }, [companyId, payPeriodId, receipt]);
 
+  const handleRetryLoad = (): void => {
+    setLoadError(null);
+    if (loadedPeriodIdentityRef.current !== periodIdentity) {
+      setLoadState('loading');
+    }
+    setRetryCount((count) => count + 1);
+  };
+
   if (!shouldLoad || loadState === 'not_found') return null;
+
+  if (!receipt && loadState === 'error') {
+    return (
+      <div id="commit-receipt" ref={anchorRef} tabIndex={-1}>
+        <Card className="min-w-0 overflow-hidden border-danger-200">
+          <CardContent className="p-4 sm:p-6">
+            <div
+              role="alert"
+              className="flex flex-col gap-3 rounded-xl border border-danger-300 bg-danger-50 p-3.5 text-sm text-danger-900 sm:flex-row sm:items-center sm:justify-between"
+            >
+              <div className="flex min-w-0 items-start gap-3">
+                <AlertTriangle className="mt-0.5 h-5 w-5 shrink-0 text-danger-700" aria-hidden="true" />
+                <div className="min-w-0 space-y-0.5">
+                  <p className="font-semibold">Could not load commit receipt</p>
+                  <p className="break-words text-xs leading-5 text-danger-800">
+                    {loadError || 'An unexpected error occurred while loading the receipt.'}
+                  </p>
+                </div>
+              </div>
+              <Button
+                type="button"
+                variant="outline"
+                className="min-h-10 w-full shrink-0 sm:w-auto"
+                onClick={handleRetryLoad}
+              >
+                <RefreshCw className="mr-2 h-4 w-4" aria-hidden="true" />
+                Retry
+              </Button>
+            </div>
+          </CardContent>
+        </Card>
+      </div>
+    );
+  }
 
   if (!receipt) {
     return <div id="commit-receipt" ref={anchorRef} tabIndex={-1} />;
@@ -228,6 +308,21 @@ export function PayrollCommitReceiptCard({
           },
         ];
 
+  const effectiveVoided =
+    audience === 'staff' &&
+    Boolean(receipt.voided || correctionStatus === 'voided' || voidedAt);
+
+  const fallbackVoidedAtChst = (() => {
+    if (receipt.voided_at_chst) return receipt.voided_at_chst;
+    if (!voidedAt) return null;
+    const formatted = formatGuamDateTime(voidedAt, { second: undefined });
+    return formatted === 'Not recorded' ? null : formatted;
+  })();
+
+  const effectiveVoidBanner =
+    receipt.void_banner ||
+    (fallbackVoidedAtChst ? `VOIDED on ${fallbackVoidedAtChst}` : 'VOIDED');
+
   return (
     <div id="commit-receipt" ref={anchorRef} tabIndex={-1}>
       <Card className="min-w-0 overflow-hidden border-primary-200">
@@ -263,18 +358,44 @@ export function PayrollCommitReceiptCard({
           </Button>
         </div>
 
-        {audience === 'staff' && receipt.voided && (
+        {effectiveVoided && (
           <div
             role="alert"
             className="flex items-start gap-3 rounded-xl border border-danger-300 bg-danger-50 p-3.5 text-sm text-danger-900"
           >
             <AlertTriangle className="mt-0.5 h-5 w-5 shrink-0 text-danger-700" aria-hidden="true" />
             <div className="min-w-0 space-y-0.5">
-              <p className="font-bold">{receipt.void_banner || 'VOIDED'}</p>
+              <p className="font-bold">{effectiveVoidBanner}</p>
               <p className="text-xs leading-5 text-danger-800">
                 This payroll run was voided after commit. This receipt is preserved as an immutable historical record.
               </p>
             </div>
+          </div>
+        )}
+
+        {loadError && (
+          <div
+            role="alert"
+            className="flex flex-col gap-3 rounded-xl border border-warning-300 bg-warning-50 p-3.5 text-sm text-warning-900 sm:flex-row sm:items-center sm:justify-between"
+          >
+            <div className="flex min-w-0 items-start gap-3">
+              <AlertTriangle className="mt-0.5 h-5 w-5 shrink-0 text-warning-700" aria-hidden="true" />
+              <div className="min-w-0 space-y-0.5">
+                <p className="font-semibold">Could not refresh commit receipt</p>
+                <p className="break-words text-xs leading-5 text-warning-800">
+                  Showing the last loaded receipt. {loadError}
+                </p>
+              </div>
+            </div>
+            <Button
+              type="button"
+              variant="outline"
+              className="min-h-10 w-full shrink-0 sm:w-auto"
+              onClick={handleRetryLoad}
+            >
+              <RefreshCw className="mr-2 h-4 w-4" aria-hidden="true" />
+              Retry
+            </Button>
           </div>
         )}
 

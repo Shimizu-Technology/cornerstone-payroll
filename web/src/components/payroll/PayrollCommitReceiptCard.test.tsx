@@ -336,4 +336,127 @@ describe('PayrollCommitReceiptCard', () => {
       expect(scrollIntoViewMock).toHaveBeenCalledWith({ block: 'start' });
     });
   });
+
+  it('renders an error alert with working Retry button on HTTP 500 or network error instead of hiding the card', async () => {
+    apiMocks.staffReceipt
+      .mockRejectedValueOnce(Object.assign(new Error('Internal server error'), { status: 500 }))
+      .mockResolvedValueOnce({ receipt: buildReceipt() });
+
+    render(<PayrollCommitReceiptCard audience="staff" companyId={2} payPeriodId={9} status="committed" />);
+
+    const alert = await screen.findByRole('alert');
+    expect(alert.textContent).toContain('Could not load commit receipt');
+    expect(alert.textContent).toContain('Internal server error');
+
+    fireEvent.click(screen.getByRole('button', { name: /Retry/i }));
+
+    expect(await screen.findByText('Commit & Approval Receipt')).toBeTruthy();
+    expect(apiMocks.staffReceipt).toHaveBeenCalledTimes(2);
+  });
+
+  it('keeps the loaded receipt visible with a stale-refresh warning and Retry button if a refresh fails with 500', async () => {
+    apiMocks.staffReceipt
+      .mockResolvedValueOnce({ receipt: buildReceipt({ voided: false, void_banner: null }) })
+      .mockRejectedValueOnce(new Error('Network offline'))
+      .mockResolvedValueOnce({
+        receipt: buildReceipt({
+          voided: true,
+          voided_at: '2026-08-21T04:00:00Z',
+          voided_at_chst: 'Aug 21, 2026 2:00 PM ChST',
+          void_banner: 'VOIDED on Aug 21, 2026 2:00 PM ChST',
+        }),
+      });
+
+    const { rerender } = render(
+      <PayrollCommitReceiptCard
+        audience="staff"
+        companyId={2}
+        payPeriodId={9}
+        status="committed"
+        correctionStatus={null}
+        voidedAt={null}
+      />,
+    );
+
+    expect(await screen.findByText('Commit & Approval Receipt')).toBeTruthy();
+
+    rerender(
+      <PayrollCommitReceiptCard
+        audience="staff"
+        companyId={2}
+        payPeriodId={9}
+        status="committed"
+        correctionStatus="voided"
+        voidedAt="2026-08-21T04:00:00Z"
+      />,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText('Could not refresh commit receipt')).toBeTruthy();
+    });
+    expect(screen.getByText('Commit & Approval Receipt')).toBeTruthy();
+    expect(screen.getByText(/Network offline/)).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('button', { name: /Retry/i }));
+
+    await waitFor(() => {
+      expect(screen.queryByText('Could not refresh commit receipt')).toBeNull();
+    });
+    expect(screen.getByText('VOIDED on Aug 21, 2026 2:00 PM ChST')).toBeTruthy();
+    expect(apiMocks.staffReceipt).toHaveBeenCalledTimes(3);
+  });
+
+  it('immediately displays the VOIDED banner for staff when correctionStatus flips to voided while refetch is still pending', async () => {
+    let resolveRefetch!: (value: { receipt: PayrollRunReceipt }) => void;
+    apiMocks.staffReceipt
+      .mockResolvedValueOnce({ receipt: buildReceipt({ voided: false, void_banner: null, voided_at: null, voided_at_chst: null }) })
+      .mockReturnValueOnce(
+        new Promise<{ receipt: PayrollRunReceipt }>((resolve) => {
+          resolveRefetch = resolve;
+        }),
+      );
+
+    const { rerender } = render(
+      <PayrollCommitReceiptCard
+        audience="staff"
+        companyId={2}
+        payPeriodId={9}
+        status="committed"
+        correctionStatus={null}
+        voidedAt={null}
+      />,
+    );
+
+    expect(await screen.findByText('Commit & Approval Receipt')).toBeTruthy();
+    expect(screen.queryByRole('alert')).toBeNull();
+
+    rerender(
+      <PayrollCommitReceiptCard
+        audience="staff"
+        companyId={2}
+        payPeriodId={9}
+        status="committed"
+        correctionStatus="voided"
+        voidedAt="2026-08-21T04:00:00Z"
+      />,
+    );
+
+    // Refetch has NOT resolved yet, yet the VOIDED banner must appear immediately
+    const pendingAlert = screen.getByRole('alert');
+    expect(pendingAlert.textContent).toContain('VOIDED on Aug 21, 2026');
+    expect(pendingAlert.textContent).toContain('ChST');
+
+    resolveRefetch({
+      receipt: buildReceipt({
+        voided: true,
+        voided_at: '2026-08-21T04:00:00Z',
+        voided_at_chst: 'Aug 21, 2026 2:00 PM ChST',
+        void_banner: 'VOIDED on Aug 21, 2026 2:00 PM ChST',
+      }),
+    });
+
+    await waitFor(() => {
+      expect(screen.getByRole('alert').textContent).toContain('VOIDED on Aug 21, 2026 2:00 PM ChST');
+    });
+  });
 });

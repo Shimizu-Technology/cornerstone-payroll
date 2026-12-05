@@ -44,6 +44,24 @@ module PortalNotifications
           .merge(User.active.where(organization_id: company.organization_id, role: STAFF_ROLES))
       end
 
+      # Read-only commit-time snapshot of staff notification routing. Preserves
+      # the explicit_list vs fallback_staff decision across durable outbox retries
+      # without acquiring any user locks or performing any writes.
+      def commit_receipt_staff_plan(company)
+        explicit_rows = identifiable_staff_recipient_rows(company)
+        if explicit_rows.exists?
+          {
+            "source" => "explicit_list",
+            "user_ids" => User.where(id: explicit_rows.select(:user_id)).order(:id).pluck(:id)
+          }
+        else
+          {
+            "source" => "fallback_staff",
+            "user_ids" => eligible_staff_for(company).map(&:id).sort
+          }
+        end
+      end
+
       # Staff users who could be ticked for this client: active, same
       # organization, and able to open its portal work.
       def eligible_staff_for(company)
@@ -388,7 +406,27 @@ module PortalNotifications
       def commit_receipt_staff_targets(event)
         company = event.company
         explicit_rows = identifiable_staff_recipient_rows(company)
-        if explicit_rows.exists?
+        plan = event.subject.is_a?(PayrollRunReceipt) && event.subject.staff_notification_plan.is_a?(Hash) ? event.subject.staff_notification_plan : {}
+        plan_source = plan["source"].presence
+
+        if plan_source == "explicit_list"
+          plan_user_ids = Array(plan["user_ids"]).map(&:to_i).uniq
+          return [] if plan_user_ids.empty?
+
+          remaining_ids = explicit_rows.where(user_id: plan_user_ids).pluck(:user_id)
+          return [] if remaining_ids.empty?
+
+          candidates = User.where(id: remaining_ids).order(:id).to_a
+          source = "explicit_list"
+        elsif plan_source == "fallback_staff"
+          return [] if explicit_rows.exists?
+
+          plan_user_ids = Array(plan["user_ids"]).map(&:to_i).uniq
+          return [] if plan_user_ids.empty?
+
+          candidates = eligible_staff_for(company).select { |user| plan_user_ids.include?(user.id) }
+          source = "fallback_staff"
+        elsif explicit_rows.exists?
           candidates = User.where(id: explicit_rows.select(:user_id)).order(:id).to_a
           source = "explicit_list"
         else

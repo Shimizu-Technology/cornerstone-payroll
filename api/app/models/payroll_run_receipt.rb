@@ -15,6 +15,7 @@ class PayrollRunReceipt < ApplicationRecord
   validates :review_revision, numericality: { only_integer: true, greater_than: 0 }, allow_nil: true
   validates :review_calculation_checksum, format: { with: /\A[0-9a-f]{64}\z/ }, allow_nil: true
   validate :snapshot_is_object
+  validate :staff_notification_plan_is_object
   validate :company_matches_pay_period
 
   before_destroy :prevent_destroy
@@ -48,6 +49,10 @@ class PayrollRunReceipt < ApplicationRecord
 
   def snapshot_is_object
     errors.add(:snapshot, "must be a JSON object") unless snapshot.is_a?(Hash)
+  end
+
+  def staff_notification_plan_is_object
+    errors.add(:staff_notification_plan, "must be a JSON object") unless staff_notification_plan.is_a?(Hash)
   end
 
   def company_matches_pay_period

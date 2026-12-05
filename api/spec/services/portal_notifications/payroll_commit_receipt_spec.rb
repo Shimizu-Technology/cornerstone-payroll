@@ -300,7 +300,7 @@ RSpec.describe "Staff-only payroll_commit_receipt notifications", :portal_notifi
       list_portal_recipient!(company, user: committing_staff)
       list_portal_recipient!(company, user: second_staff)
 
-      employee = create(:employee, company: company, pay_rate: 25, pay_frequency: "biweekly", allowances: 0)
+      employee = create(:employee, company: company, department: nil, pay_rate: 25, pay_frequency: "biweekly", allowances: 0)
       period = create(
         :pay_period,
         :calculated,
@@ -347,6 +347,285 @@ RSpec.describe "Staff-only payroll_commit_receipt notifications", :portal_notifi
         expect(event.deliveries.pluck(:status).uniq).to eq([ "sent" ])
         expect(captured_portal_emails.pluck(:to)).to contain_exactly("committer@example.test", "second@example.test")
       end
+    end
+  end
+
+  it "never widens explicit_list to fallback_staff during enqueue recovery after the last explicit recipient is removed" do
+    travel_to(Time.find_zone!("Pacific/Guam").local(2026, 11, 27, 10, 0, 0)) do
+      create(:tax_table, tax_year: 2026)
+      ModuleSwitch.turn_on!(company, ModuleSwitch::FILING_CORRECTIONS_AND_NOTICES_KEY, actor: committing_staff, expected_id: nil, checks: {})
+      # Explicit list has ONLY committing_staff (Alice), while second_staff (Bob) is also eligible fallback staff
+      alice_row = list_portal_recipient!(company, user: committing_staff)
+
+      employee = create(:employee, company: company, department: nil, pay_rate: 25, pay_frequency: "biweekly", allowances: 0)
+      period = create(
+        :pay_period,
+        :calculated,
+        company: company,
+        start_date: Date.new(2026, 11, 1),
+        end_date: Date.new(2026, 11, 14),
+        pay_date: Date.new(2026, 11, 20),
+        calculated_by_id: committing_staff.id,
+        calculated_at: Time.current - 1.hour
+      )
+      item = period.payroll_items.build(employee: employee, employment_type: "hourly", pay_rate: 25, hours_worked: 40)
+      PayrollCalculator.for(employee, item).calculate
+      item.save!
+      PayPeriodLifecycleService.new(pay_period: period, actor: committing_staff).approve!
+
+      with_portal_email do
+        # Simulate immediate enqueue failure leaving 0 events/deliveries behind
+        allow(PortalNotifications).to receive(:record!).and_raise(ActiveRecord::StatementInvalid, "simulated immediate enqueue outage")
+        PayPeriodLifecycleService.new(pay_period: period, actor: committing_staff).commit!
+
+        receipt = period.reload.payroll_run_receipt
+        expect(receipt).to be_present
+        expect(receipt.enqueue_staff_notification).to be(true)
+        expect(receipt.staff_notification_plan).to eq(
+          "source" => "explicit_list",
+          "user_ids" => [ committing_staff.id ]
+        )
+        expect(PortalNotificationEvent.where(event_type: "payroll_commit_receipt", subject: receipt)).to be_empty
+
+        # Remove the last explicit recipient BEFORE recovery runs
+        alice_row.destroy!
+        allow(PortalNotifications).to receive(:record!).and_call_original
+
+        PortalNotifications::Dispatcher.run!(now: Time.current + 3.minutes)
+
+        event = PortalNotificationEvent.find_by!(event_type: "payroll_commit_receipt", subject: receipt)
+        expect(event.recipient_status).to eq("no_recipients")
+        expect(event.deliveries.sole).to have_attributes(
+          recipient_key: "none",
+          status: "skipped",
+          skip_reason: "no_recipients"
+        )
+        expect(captured_portal_emails).to be_empty
+      end
+    end
+  end
+
+  it "never sends fallback_staff emails during enqueue recovery if an explicit recipient is added before recovery" do
+    travel_to(Time.find_zone!("Pacific/Guam").local(2026, 11, 27, 10, 0, 0)) do
+      create(:tax_table, tax_year: 2026)
+      ModuleSwitch.turn_on!(company, ModuleSwitch::FILING_CORRECTIONS_AND_NOTICES_KEY, actor: committing_staff, expected_id: nil, checks: {})
+      third_staff = create(:user, organization: company.organization, company: company, role: "manager", email: "third@example.test", name: "Third Staff")
+      create(:company_assignment, user: third_staff, company: company)
+
+      # No explicit staff rows at commit time -> fallback_staff plan
+      employee = create(:employee, company: company, department: nil, pay_rate: 25, pay_frequency: "biweekly", allowances: 0)
+      period = create(
+        :pay_period,
+        :calculated,
+        company: company,
+        start_date: Date.new(2026, 11, 1),
+        end_date: Date.new(2026, 11, 14),
+        pay_date: Date.new(2026, 11, 20),
+        calculated_by_id: committing_staff.id,
+        calculated_at: Time.current - 1.hour
+      )
+      item = period.payroll_items.build(employee: employee, employment_type: "hourly", pay_rate: 25, hours_worked: 40)
+      PayrollCalculator.for(employee, item).calculate
+      item.save!
+      PayPeriodLifecycleService.new(pay_period: period, actor: committing_staff).approve!
+
+      with_portal_email do
+        allow(PortalNotifications).to receive(:record!).and_raise(ActiveRecord::StatementInvalid, "simulated immediate enqueue outage")
+        PayPeriodLifecycleService.new(pay_period: period, actor: committing_staff).commit!
+
+        receipt = period.reload.payroll_run_receipt
+        expect(receipt.staff_notification_plan["source"]).to eq("fallback_staff")
+        expect(receipt.staff_notification_plan["user_ids"]).to contain_exactly(committing_staff.id, second_staff.id, third_staff.id)
+
+        # Configure explicit recipient BEFORE recovery runs
+        list_portal_recipient!(company, user: third_staff)
+        allow(PortalNotifications).to receive(:record!).and_call_original
+
+        PortalNotifications::Dispatcher.run!(now: Time.current + 3.minutes)
+
+        event = PortalNotificationEvent.find_by!(event_type: "payroll_commit_receipt", subject: receipt)
+        expect(event.recipient_status).to eq("no_recipients")
+        expect(event.deliveries.sole).to have_attributes(
+          recipient_key: "none",
+          status: "skipped",
+          skip_reason: "no_recipients"
+        )
+        expect(captured_portal_emails).to be_empty
+      end
+    end
+  end
+
+  it "defers an entire mixed-version batch containing an unknown sibling without raising while dispatching unrelated due deliveries" do
+    travel_to(Time.find_zone!("Pacific/Guam").local(2026, 11, 27, 10, 0, 0)) do
+      list_portal_recipient!(company, user: committing_staff)
+      receipt = create_receipt
+
+      with_portal_email do
+        # Unrelated due delivery that must still dispatch
+        PortalNotifications.payroll_commit_receipt!(receipt, actor: committing_staff)
+        unrelated_delivery = PortalNotificationEvent.find_by!(event_type: "payroll_commit_receipt", subject: receipt).deliveries.sole
+
+        # Known delivery placed into a mixed-version batch
+        known_event = PortalNotifications.record!(
+          event_type: "admin_override",
+          company: company,
+          actor: second_staff,
+          subject: company,
+          dedupe_key: "admin_override:mixed:#{SecureRandom.hex(4)}",
+          metadata: { recipient_scope: "account_team" }
+        )
+        known_mixed_delivery = known_event.deliveries.find_by!(user: committing_staff)
+        known_mixed_delivery.update!(batch_key: "mixed-v2-test", attempts: 1, deliver_after: Time.current - 5.minutes)
+
+        # Unknown future sibling sharing the same batch_key
+        now_sql = ActiveRecord::Base.connection.quote(Time.current - 5.minutes)
+        future_event_id = ActiveRecord::Base.connection.select_value(<<~SQL).to_i
+          INSERT INTO portal_notification_events
+            (organization_id, company_id, event_type, category, subject_type, subject_id, dedupe_key, recipient_status, occurred_at, metadata, created_at, updated_at)
+          VALUES
+            (#{company.organization_id}, #{company.id}, 'future_unknown_event_v99', 'future_unknown_category_v99', 'FutureUnknownModelV99', 888888,
+             'future:mixed:v99:#{SecureRandom.hex(6)}', 'recipients', #{now_sql}, '{}'::jsonb, #{now_sql}, #{now_sql})
+          RETURNING id
+        SQL
+        future_mixed_delivery_id = ActiveRecord::Base.connection.select_value(<<~SQL).to_i
+          INSERT INTO portal_notification_deliveries
+            (portal_notification_event_id, company_id, user_id, recipient_key, channel, delivery_mode, status, batch_key, attempts, deliver_after, created_at, updated_at)
+          VALUES
+            (#{future_event_id}, #{company.id}, #{committing_staff.id}, 'user:#{committing_staff.id}', 'email', 'immediate', 'pending', 'mixed-v2-test', 1, #{now_sql}, #{now_sql}, #{now_sql})
+          RETURNING id
+        SQL
+
+        expect do
+          PortalNotifications::Dispatcher.run!(now: Time.current + 3.minutes)
+        end.not_to raise_error
+
+        # Mixed batch stays pending as a unit
+        expect(known_mixed_delivery.reload.status).to eq("pending")
+        expect(PortalNotificationDelivery.find(future_mixed_delivery_id).status).to eq("pending")
+        # Unrelated due delivery still dispatched cleanly
+        expect(unrelated_delivery.reload.status).to eq("sent")
+        expect(captured_portal_emails.size).to eq(1)
+        expect(captured_portal_emails.sole[:subject]).to include(receipt.receipt_number)
+      end
+    end
+  end
+end
+
+RSpec.describe "PortalNotifications.enqueue_commit_receipt_after_commit! outer-transaction deferral", :portal_notifications do
+  self.use_transactional_tests = false
+
+  it "defers payroll_commit_receipt! until an outer transaction commits and skips it if the outer transaction rolls back" do
+    org = nil
+    company = nil
+    staff = nil
+    tax_table = nil
+    created_tax_table = false
+
+    begin
+      tax_table = TaxTable.find_by(tax_year: 2026)
+      unless tax_table
+        tax_table = create(:tax_table, tax_year: 2026)
+        created_tax_table = true
+      end
+      org = create(:organization, slug: "outer-tx-#{SecureRandom.hex(6)}")
+      company = create(:company, organization: org, name: "Outer Tx Co", demo: false, auto_create_fit_check: false)
+      staff = create(:user, organization: org, company: company, role: "org_admin", email: "outer.tx.#{SecureRandom.hex(4)}@example.test", name: "Outer Tx Staff")
+      list_portal_recipient!(company, user: staff)
+      ModuleSwitch.turn_on!(company, ModuleSwitch::FILING_CORRECTIONS_AND_NOTICES_KEY, actor: staff, expected_id: nil, checks: {})
+
+      employee = create(:employee, company: company, department: nil, pay_rate: 25, pay_frequency: "biweekly", allowances: 0)
+
+      build_approved_period = lambda do |start_date:, end_date:, pay_date:|
+        period = create(
+          :pay_period,
+          :calculated,
+          company: company,
+          start_date: start_date,
+          end_date: end_date,
+          pay_date: pay_date,
+          calculated_by_id: staff.id,
+          calculated_at: Time.current - 1.hour
+        )
+        item = period.payroll_items.build(employee: employee, employment_type: "hourly", pay_rate: 25, hours_worked: 40)
+        PayrollCalculator.for(employee, item).calculate
+        item.save!
+        PayPeriodLifecycleService.new(pay_period: period, actor: staff).approve!
+        period
+      end
+
+      with_portal_email do
+        # 1. Outer transaction commits -> notification fires ONLY after outer commit
+        period_committed = build_approved_period.call(
+          start_date: Date.new(2026, 11, 1),
+          end_date: Date.new(2026, 11, 14),
+          pay_date: Date.new(2026, 11, 20)
+        )
+        events_during_outer_tx = nil
+        ApplicationRecord.transaction(joinable: true) do
+          PayPeriodLifecycleService.new(pay_period: period_committed, actor: staff).commit!
+          events_during_outer_tx = PortalNotificationEvent.where(event_type: "payroll_commit_receipt", company: company).count
+        end
+
+        expect(events_during_outer_tx).to eq(0)
+        committed_receipt = period_committed.reload.payroll_run_receipt
+        expect(committed_receipt).to be_present
+        expect(PortalNotificationEvent.where(event_type: "payroll_commit_receipt", subject: committed_receipt).count).to eq(1)
+
+        # 2. Outer transaction rolls back -> notification never executes
+        period_rolled_back = build_approved_period.call(
+          start_date: Date.new(2026, 11, 15),
+          end_date: Date.new(2026, 11, 28),
+          pay_date: Date.new(2026, 12, 4)
+        )
+        expect(PortalNotifications).not_to receive(:payroll_commit_receipt!)
+        ApplicationRecord.transaction(joinable: true) do
+          PayPeriodLifecycleService.new(pay_period: period_rolled_back, actor: staff).commit!
+          raise ActiveRecord::Rollback
+        end
+        expect(period_rolled_back.reload).not_to be_committed
+        expect(PortalNotificationEvent.where(event_type: "payroll_commit_receipt", company: company).count).to eq(1)
+      end
+    ensure
+      if company
+        ActiveRecord::Base.connection.transaction do
+          ActiveRecord::Base.connection.execute("ALTER TABLE payroll_run_receipts DISABLE TRIGGER payroll_run_receipts_append_only")
+          PayrollRunReceipt.where(company_id: company.id).delete_all
+          ActiveRecord::Base.connection.execute("ALTER TABLE payroll_run_receipts ENABLE TRIGGER payroll_run_receipts_append_only")
+
+          ActiveRecord::Base.connection.execute("ALTER TABLE check_events DISABLE TRIGGER USER")
+          CheckEvent.where(company_id: company.id).delete_all
+          ActiveRecord::Base.connection.execute("ALTER TABLE check_events ENABLE TRIGGER USER")
+
+          PayrollLiabilityEntry.where(company_id: company.id).delete_all if defined?(PayrollLiabilityEntry)
+          PayrollLiabilityPosting.where(company_id: company.id).delete_all if defined?(PayrollLiabilityPosting)
+          item_ids = PayrollItem.where(company_id: company.id).select(:id)
+          PayrollItemEarning.where(payroll_item_id: item_ids).delete_all
+          PayrollItemDeduction.where(payroll_item_id: item_ids).delete_all
+          PayrollItemFieldEntry.where(payroll_item_id: item_ids).delete_all
+          PayrollItem.where(company_id: company.id).delete_all
+          CompanyYtdTotal.where(company_id: company.id).delete_all
+          emp_ids = Employee.where(company_id: company.id).select(:id)
+          EmployeeYtdTotal.where(employee_id: emp_ids).delete_all
+          PayPeriod.where(company_id: company.id).delete_all
+          EmployeeWageRateVersion.where(employee_id: emp_ids).delete_all
+          EmployeeWageRate.where(employee_id: emp_ids).delete_all
+          EmployeeCompensationChange.where(employee_id: emp_ids).delete_all
+          EmployeeStatusEvent.where(company_id: company.id).delete_all
+          Employee.where(company_id: company.id).delete_all
+          PortalNotificationDelivery.where(company_id: company.id).delete_all
+          PortalNotificationEvent.where(company_id: company.id).delete_all
+          PortalNotificationRecipient.where(company_id: company.id).delete_all
+          ActiveRecord::Base.connection.execute("ALTER TABLE company_module_switches DISABLE TRIGGER company_module_switches_close_once")
+          CompanyModuleSwitch.where(company_id: company.id).delete_all
+          ActiveRecord::Base.connection.execute("ALTER TABLE company_module_switches ENABLE TRIGGER company_module_switches_close_once")
+          AuditLog.where(company_id: company.id).delete_all
+          CompanyAssignment.where(company_id: company.id).delete_all
+          User.where(id: staff.id).delete_all if staff
+          Company.where(id: company.id).delete_all
+          Organization.where(id: org.id).delete_all if org
+        end
+      end
+      TaxTable.where(id: tax_table.id).delete_all if created_tax_table && tax_table
     end
   end
 end

@@ -15,6 +15,7 @@ class CreatePayrollRunReceipts < ActiveRecord::Migration[8.1]
       t.string :review_calculation_checksum
       t.jsonb :snapshot, null: false, default: {}
       t.boolean :enqueue_staff_notification, null: false, default: false
+      t.jsonb :staff_notification_plan, null: false, default: {}
       t.datetime :issued_at, null: false
       t.timestamps
 
@@ -30,6 +31,8 @@ class CreatePayrollRunReceipts < ActiveRecord::Migration[8.1]
         name: :payroll_run_receipts_receipt_number_format
       t.check_constraint "jsonb_typeof(snapshot) = 'object'",
         name: :payroll_run_receipts_snapshot_object
+      t.check_constraint "jsonb_typeof(staff_notification_plan) = 'object'",
+        name: :payroll_run_receipts_staff_notification_plan_object
     end
 
     add_foreign_key TABLE, :pay_periods,

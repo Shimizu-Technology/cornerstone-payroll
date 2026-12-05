@@ -59,6 +59,8 @@ RSpec.describe "Payroll run receipts & recipient_source migrations" do
 
       expect(ActiveRecord::Base.connection.table_exists?(:payroll_run_receipts)).to be(true)
       expect(ActiveRecord::Base.connection.column_exists?(:payroll_run_receipts, :enqueue_staff_notification)).to be(true)
+      expect(ActiveRecord::Base.connection.column_exists?(:payroll_run_receipts, :staff_notification_plan)).to be(true)
+      expect(constraint_exists?(:payroll_run_receipts, :payroll_run_receipts_staff_notification_plan_object)).to be(true)
       expect(ActiveRecord::Base.connection.column_exists?(:portal_notification_deliveries, :recipient_source)).to be(true)
       expect(constraint_exists?(:portal_notification_deliveries, AddRecipientSourceToPortalNotificationDeliveries::CONSTRAINT_NAME)).to be(true)
       expect(DatabaseIntegrity.verify!).to eq(true)
