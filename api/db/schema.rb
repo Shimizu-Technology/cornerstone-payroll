@@ -4889,6 +4889,31 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_05_210000) do
     t.check_constraint "status::text = ANY (ARRAY['pending'::character varying::text, 'approved'::character varying::text, 'superseded'::character varying::text])", name: "payroll_review_packages_status_check"
   end
 
+  create_table "payroll_run_receipts", force: :cascade do |t|
+    t.bigint "company_id", null: false
+    t.bigint "pay_period_id", null: false
+    t.string "receipt_number", null: false
+    t.string "run_kind", null: false
+    t.integer "review_revision"
+    t.string "review_calculation_checksum"
+    t.jsonb "snapshot", default: {}, null: false
+    t.boolean "enqueue_staff_notification", default: false, null: false
+    t.jsonb "staff_notification_plan", default: {}, null: false
+    t.datetime "issued_at", null: false
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index [ "company_id", "id" ], name: "idx_payroll_run_receipts_pending_notify", where: "(enqueue_staff_notification = true)"
+    t.index [ "company_id", "issued_at" ], name: "idx_payroll_run_receipts_company_issued_at"
+    t.index [ "company_id", "pay_period_id" ], name: "idx_payroll_run_receipts_company_pay_period_unique", unique: true
+    t.index [ "company_id", "receipt_number" ], name: "idx_payroll_run_receipts_company_receipt_number_unique", unique: true
+    t.index [ "company_id" ], name: "index_payroll_run_receipts_on_company_id"
+    t.index [ "pay_period_id" ], name: "idx_payroll_run_receipts_pay_period_unique", unique: true
+    t.check_constraint "jsonb_typeof(snapshot) = 'object'::text", name: "payroll_run_receipts_snapshot_object"
+    t.check_constraint "jsonb_typeof(staff_notification_plan) = 'object'::text", name: "payroll_run_receipts_staff_notification_plan_object"
+    t.check_constraint "receipt_number::text ~ '^RCP-[0-9]{4}-[0-9]{4,}$'::text", name: "payroll_run_receipts_receipt_number_format"
+    t.check_constraint "run_kind::text = ANY (ARRAY['regular'::character varying, 'off_cycle'::character varying, 'corrective_paycheck'::character varying]::text[])", name: "payroll_run_receipts_run_kind_check"
+  end
+
   create_table "payroll_standing_changes", force: :cascade do |t|
     t.bigint "company_id", null: false
     t.bigint "employee_id", null: false
@@ -5192,6 +5217,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_05_210000) do
     t.string "claimed_by", limit: 64
     t.text "attempted_payload"
     t.string "module_send_authorization_key"
+    t.string "recipient_source"
     t.index [ "batch_key" ], name: "index_portal_notification_deliveries_on_batch_key"
     t.index [ "company_id" ], name: "index_portal_notification_deliveries_on_company_id"
     t.index [ "deliver_after", "recipient_key" ], name: "idx_portal_notification_deliveries_due", where: "((status)::text = 'pending'::text)"
@@ -5199,6 +5225,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_05_210000) do
     t.index [ "portal_notification_event_id", "channel", "recipient_key" ], name: "idx_portal_notification_deliveries_once", unique: true
     t.index [ "portal_notification_event_id" ], name: "idx_portal_notification_deliveries_event"
     t.index [ "user_id", "created_at" ], name: "index_portal_notification_deliveries_on_user_id_and_created_at"
+    t.check_constraint "recipient_source IS NULL OR (recipient_source::text = ANY (ARRAY['explicit_list'::character varying, 'fallback_staff'::character varying]::text[]))", name: "portal_notification_deliveries_recipient_source_check"
   end
 
   create_table "portal_notification_events", force: :cascade do |t|
@@ -7397,6 +7424,8 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_05_210000) do
   add_foreign_key "payroll_review_packages", "users", column: "approved_by_id", on_delete: :nullify
   add_foreign_key "payroll_review_packages", "users", column: "changes_requested_by_id"
   add_foreign_key "payroll_review_packages", "users", column: "generated_by_id", on_delete: :nullify
+  add_foreign_key "payroll_run_receipts", "companies", on_delete: :restrict
+  add_foreign_key "payroll_run_receipts", "pay_periods", column: [ "pay_period_id", "company_id" ], primary_key: [ "id", "company_id" ], name: "fk_payroll_run_receipts_pay_period_tenant", on_delete: :restrict
   add_foreign_key "payroll_standing_changes", "companies"
   add_foreign_key "payroll_standing_changes", "employee_wage_rates", on_delete: :nullify
   add_foreign_key "payroll_standing_changes", "employees"
