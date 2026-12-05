@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { Download, FilePlus2, Lock, RefreshCw, ShieldAlert, Upload } from 'lucide-react';
 import { Header } from '@/components/layout/Header';
 import { Alert } from '@/components/ui/alert';
@@ -9,16 +9,19 @@ import { Label } from '@/components/ui/label';
 import { Select } from '@/components/ui/select';
 import { Textarea } from '@/components/ui/textarea';
 import { useCompany } from '@/contexts/CompanyContext';
+import { formatForm941xMoney } from '@/lib/form-941x-money';
 import {
   form941xApi,
   type ExternalOriginalReferenceInput,
   type Form941xDetail,
   type Form941xDisposition,
+  type Form941xDispositionInput,
   type Form941xInput,
   type Form941xLineDefinition,
   type Form941xLineInput,
   type Form941xLineKey,
   type Form941xMeta,
+  type Form941xOriginalFilingRecord,
   type Form941xPreview,
   type Form941xProcessType,
   type Form941xStatus,
@@ -59,9 +62,14 @@ function statusVariant(status: Form941xStatus) {
   return 'outline' as const;
 }
 
-function money(value: string | undefined | null) {
-  const amount = Number(value ?? 0);
-  return amount.toLocaleString('en-US', { style: 'currency', currency: 'USD' });
+const money = formatForm941xMoney;
+
+function isConflict(failure: unknown) {
+  return typeof failure === 'object' && failure !== null && (failure as { status?: unknown }).status === 409;
+}
+
+function originalLabel(record: Form941xOriginalFilingRecord) {
+  return `Form 941 Q${record.quarter} ${record.tax_year} · ${record.confirmation_number} (${record.status.replace(/_/g, ' ')})`;
 }
 
 function errorMessage(failure: unknown, fallback: string) {
@@ -79,6 +87,7 @@ function emptyInput(year: number, quarter: number): Form941xInput {
     prior_claim_for_same_overpayment: false,
     irs_adjustment_impermissible_notice: false,
     part4_explanation: '',
+    original_filing_record_id: null,
     line_values: {},
   };
 }
@@ -108,10 +117,12 @@ function inputFromDetail(detail: Form941xDetail): Form941xInput {
     prior_claim_for_same_overpayment: detail.prior_claim_for_same_overpayment,
     prior_claim_reference: detail.prior_claim_reference ?? '',
     overpayment_category_key: detail.overpayment_category_key ?? '',
+    distinct_overpayment_note: detail.distinct_overpayment_note ?? '',
     irs_adjustment_impermissible_notice: detail.irs_adjustment_impermissible_notice,
     irs_impermissible_notice_reference: detail.irs_impermissible_notice_reference ?? '',
     discovery_date: detail.discovery_date ?? '',
     part4_explanation: detail.part4_explanation ?? '',
+    original_filing_record_id: detail.original_filing_record_id,
     line_values: lineValues,
   };
 }
@@ -125,6 +136,16 @@ function payloadFor(input: Form941xInput): Form941xInput {
     lineValues[key] = line;
   });
   return { ...input, line_values: lineValues };
+}
+
+/**
+ * Lines with Column 1 but no Column 2 and no verified baseline. A blank
+ * Column 2 is never treated as $0.00; staff enter 0.00 explicitly.
+ */
+function linesMissingColumn2(input: Form941xInput, baselineKnown: Partial<Record<Form941xLineKey, string>>) {
+  return (Object.entries(payloadFor(input).line_values) as Array<[Form941xLineKey, Form941xLineInput]>)
+    .filter(([key, line]) => !line.previously_reported?.trim() && baselineKnown[key] === undefined)
+    .map(([key]) => key);
 }
 
 function saveBlob(blob: Blob, filename: string) {
@@ -305,6 +326,11 @@ function CorrectionEditor({ meta, existing, onCancel, onSaved }: EditorProps) {
   const [saving, setSaving] = useState(false);
   const [suggesting, setSuggesting] = useState(false);
   const [suggestNote, setSuggestNote] = useState<string | null>(null);
+  // Bumped on every period change so a slow suggestion for the old quarter is ignored.
+  const suggestionRequestRef = useRef(0);
+  const [sourceMode, setSourceMode] = useState<'in_app' | 'external'>(
+    existing?.original_filing_record_id ? 'in_app' : 'external',
+  );
 
   const taxYear = existing?.tax_year ?? input.tax_year ?? today.getFullYear();
   const quarter = existing?.quarter ?? input.quarter ?? 1;
@@ -329,7 +355,19 @@ function CorrectionEditor({ meta, existing, onCancel, onSaved }: EditorProps) {
   });
 
   const setField = <K extends keyof Form941xInput>(key: K, value: Form941xInput[K]) => {
+    if (key === 'tax_year' || key === 'quarter') {
+      suggestionRequestRef.current += 1;
+      setSuggesting(false);
+      setSuggestNote(null);
+      setInput(current => ({ ...current, [key]: value, original_filing_record_id: null }));
+      return;
+    }
     setInput(current => ({ ...current, [key]: value }));
+  };
+
+  const chooseSource = (mode: 'in_app' | 'external') => {
+    setSourceMode(mode);
+    if (mode === 'external') setField('original_filing_record_id', null);
   };
 
   const setLine = (key: Form941xLineKey, patch: Partial<Form941xLineInput>) => {
@@ -340,10 +378,12 @@ function CorrectionEditor({ meta, existing, onCancel, onSaved }: EditorProps) {
   };
 
   const suggest = async () => {
+    const request = ++suggestionRequestRef.current;
     setSuggesting(true);
     setError(null);
     try {
       const response = await form941xApi.suggestCorrected(taxYear, quarter);
+      if (request !== suggestionRequestRef.current) return;
       setInput(current => {
         const lineValues = { ...current.line_values };
         (Object.entries(response.data.corrected) as Array<[Form941xLineKey, string]>).forEach(([key, value]) => {
@@ -353,9 +393,9 @@ function CorrectionEditor({ meta, existing, onCancel, onSaved }: EditorProps) {
       });
       setSuggestNote(response.data.note);
     } catch (failure) {
-      setError(errorMessage(failure, 'Could not read payroll totals for this quarter.'));
+      if (request === suggestionRequestRef.current) setError(errorMessage(failure, 'Could not read payroll totals for this quarter.'));
     } finally {
-      setSuggesting(false);
+      if (request === suggestionRequestRef.current) setSuggesting(false);
     }
   };
 
@@ -377,6 +417,9 @@ function CorrectionEditor({ meta, existing, onCancel, onSaved }: EditorProps) {
 
   const baselineKnown = preview?.baseline_previously_reported ?? {};
   const total = preview?.total_tax_correction ?? '0.00';
+  const missingColumn2 = linesMissingColumn2(input, baselineKnown);
+  const quarterOriginals = meta.original_filing_records.filter(record => record.tax_year === taxYear && record.quarter === quarter);
+  const switchingToInApp = !!existing?.evidence.external_original && !!input.original_filing_record_id;
 
   return (
     <form onSubmit={event => void save(event)} className="space-y-5 rounded-xl border border-neutral-200 bg-white p-4 shadow-2xs sm:p-5">
@@ -410,6 +453,49 @@ function CorrectionEditor({ meta, existing, onCancel, onSaved }: EditorProps) {
           options={(Object.keys(PROCESS_LABELS) as Form941xProcessType[]).map(value => ({ value, label: PROCESS_LABELS[value] }))}
         />
       </div>
+      {input.process_type === 'overreported_claim' && (
+        <p className="text-xs text-neutral-600" data-testid="claim-guidance">
+          A Claim (Part 1 Line 2) asks for a refund or abatement, so Line 27 must be negative. File wage-only changes
+          with a $0.00 Line 27, such as a prior-year Line 13 wage-only correction, as an Adjustment.
+        </p>
+      )}
+
+      <fieldset className="space-y-3 rounded-lg border border-neutral-200 p-3">
+        <legend className="px-1 text-sm font-semibold text-neutral-950">Original Form 941</legend>
+        <div className="flex flex-wrap gap-4 text-sm">
+          <label className="flex items-center gap-2">
+            <input type="radio" name="original-source" checked={sourceMode === 'in_app'} onChange={() => chooseSource('in_app')} />
+            Filed in this app
+          </label>
+          <label className="flex items-center gap-2">
+            <input type="radio" name="original-source" checked={sourceMode === 'external'} onChange={() => chooseSource('external')} />
+            External prior provider
+          </label>
+        </div>
+        {sourceMode === 'in_app' ? (
+          quarterOriginals.length > 0 ? (
+            <Select
+              label="Accepted Form 941 original"
+              value={input.original_filing_record_id ? String(input.original_filing_record_id) : ''}
+              placeholder="Choose the accepted original"
+              onChange={event => setField('original_filing_record_id', event.target.value ? Number(event.target.value) : null)}
+              options={quarterOriginals.map(record => ({ value: String(record.id), label: originalLabel(record) }))}
+            />
+          ) : (
+            <p className="text-sm text-neutral-600">
+              No accepted in-app Form 941 original for Q{quarter} {taxYear}. Choose External prior provider and attach the filed return.
+            </p>
+          )
+        ) : (
+          <p className="text-xs text-neutral-600">Attach the external original return under Proof after saving.</p>
+        )}
+        {switchingToInApp && (
+          <Alert tone="info" className="text-sm" data-testid="switch-original-notice">
+            Saving links the in-app original instead of the external return. The external file stays retained and
+            downloadable from replaced proof, and Column 2 must be verified again.
+          </Alert>
+        )}
+      </fieldset>
 
       <div className="grid gap-3 sm:grid-cols-2">
         <label className="flex items-start gap-2 rounded-lg border border-neutral-200 p-3 text-sm">
@@ -457,6 +543,7 @@ function CorrectionEditor({ meta, existing, onCancel, onSaved }: EditorProps) {
               line={input.line_values[definition.key] ?? {}}
               computed={preview?.line_values[definition.key]}
               baselineValue={baselineKnown[definition.key]}
+              missingColumn2={missingColumn2.includes(definition.key)}
               onChange={patch => setLine(definition.key, patch)}
             />
           ))}
@@ -474,7 +561,8 @@ function CorrectionEditor({ meta, existing, onCancel, onSaved }: EditorProps) {
               placeholder="Choose paid recovery or unpaid abatement"
               options={[
                 { value: 'paid_refund_or_credit', label: 'Paid tax: refund or credit' },
-                { value: 'unpaid_abatement', label: 'Unpaid tax: abatement' },
+                // Abatement of unpaid assessed tax is a Claim (Part 1 Line 2) only.
+                ...(input.process_type === 'overreported_claim' ? [{ value: 'unpaid_abatement', label: 'Unpaid tax: abatement (Claim)' }] : []),
                 { value: 'mixed_or_uncertain', label: 'Mixed or uncertain (CPA review)' },
               ]}
             />
@@ -487,11 +575,29 @@ function CorrectionEditor({ meta, existing, onCancel, onSaved }: EditorProps) {
             )}
             <Input
               label="Overpayment category"
-              helperText="Use different categories for distinct overpayments in the same quarter."
+              helperText="Use different categories for distinct overpayments in the same quarter. Saved as a key: SS Wages becomes ss_wages."
               value={input.overpayment_category_key ?? ''}
               onChange={event => setField('overpayment_category_key', event.target.value)}
             />
           </div>
+          {input.process_type === 'overreported_adjustment' && input.overreporting_recovery_kind === 'unpaid_abatement' && (
+            <Alert tone="warning" className="text-sm" data-testid="abatement-guidance">
+              Abating unpaid assessed tax uses the Claim process (Part 1 Line 2). Choose Overreported (Claim), or choose
+              paid recovery for an Adjustment.
+            </Alert>
+          )}
+          {input.process_type === 'overreported_adjustment' && (
+            <div className="space-y-1.5">
+              <Label htmlFor="distinct-overpayment-note">Why this overpayment is distinct from earlier Claims</Label>
+              <Textarea
+                id="distinct-overpayment-note"
+                rows={2}
+                value={input.distinct_overpayment_note ?? ''}
+                onChange={event => setField('distinct_overpayment_note', event.target.value)}
+              />
+              <p className="text-xs text-neutral-600">Needed before review when a Claim for this quarter uses a different category.</p>
+            </div>
+          )}
           {input.process_type === 'overreported_adjustment' && (
             <div className="grid gap-3 sm:grid-cols-2">
               <label className="flex items-start gap-2 text-sm">
@@ -551,7 +657,7 @@ function CorrectionEditor({ meta, existing, onCancel, onSaved }: EditorProps) {
       {error && <Alert tone="error">{error}</Alert>}
       <div className="flex flex-wrap justify-end gap-2">
         <Button type="button" variant="outline" onClick={onCancel} disabled={saving}>Cancel</Button>
-        <Button type="submit" loading={saving}>{existing ? 'Save changes' : 'Create Form 941-X'}</Button>
+        <Button type="submit" loading={saving} disabled={missingColumn2.length > 0}>{existing ? 'Save changes' : 'Create Form 941-X'}</Button>
       </div>
     </form>
   );
@@ -562,10 +668,11 @@ interface LineEditorProps {
   line: Form941xLineInput;
   computed?: { difference: string; tax_correction: string };
   baselineValue?: string;
+  missingColumn2: boolean;
   onChange: (patch: Partial<Form941xLineInput>) => void;
 }
 
-function LineEditor({ definition, line, computed, baselineValue, onChange }: LineEditorProps) {
+function LineEditor({ definition, line, computed, baselineValue, missingColumn2, onChange }: LineEditorProps) {
   const id = `line-${definition.key}`;
   const baselineLocked = baselineValue !== undefined;
   return (
@@ -585,7 +692,8 @@ function LineEditor({ definition, line, computed, baselineValue, onChange }: Lin
           inputMode="decimal"
           value={baselineLocked ? baselineValue : line.previously_reported ?? ''}
           disabled={baselineLocked}
-          helperText={baselineLocked ? 'From the verified IRS baseline' : undefined}
+          error={missingColumn2 ? 'Enter the filed amount, or 0.00 if the filed return left this line blank.' : undefined}
+          helperText={baselineLocked ? 'From the verified IRS baseline' : 'Enter 0.00 if the filed return left this line blank.'}
           onChange={event => onChange({ previously_reported: event.target.value })}
         />
         <div className="space-y-1.5">
@@ -790,6 +898,14 @@ function CorrectionDetail({ correctionId, onChanged }: { correctionId: number; o
       </div>
 
       <div className="grid gap-1 text-sm text-neutral-700 sm:grid-cols-2">
+        <p>
+          Original: {detail.original_filing_record_id
+            ? (() => {
+              const record = meta.original_filing_records.find(item => item.id === detail.original_filing_record_id);
+              return record ? `filed in this app (${originalLabel(record)})` : 'filed in this app';
+            })()
+            : detail.evidence.external_original ? 'external prior provider' : 'not linked yet'}
+        </p>
         <p>Column 2: {detail.baseline.verified ? `verified${detail.baseline.verified_by_name ? ` by ${detail.baseline.verified_by_name}` : ''}` : 'not verified yet'}</p>
         {detail.reviewed_by_name && <p>Reviewed by {detail.reviewed_by_name}</p>}
         {detail.part4_explanation && <p className="sm:col-span-2">Part 4: {detail.part4_explanation}</p>}
@@ -840,7 +956,13 @@ function CorrectionDetail({ correctionId, onChanged }: { correctionId: number; o
         </p>
       )}
 
-      <EvidenceSection detail={detail} busy={busy} onDownload={(id, name) => void download(id, name)} onAttached={applyResult} />
+      <EvidenceSection
+        detail={detail}
+        busy={busy}
+        onDownload={(id, name) => void download(id, name)}
+        onAttached={applyResult}
+        onStale={() => setRevision(current => current + 1)}
+      />
     </article>
   );
 }
@@ -865,14 +987,25 @@ type DispositionChoice = Exclude<Form941xDisposition, 'pending'>;
 function DispositionForm({ detail, busy, onSubmit }: {
   detail: Form941xDetail;
   busy: boolean;
-  onSubmit: (input: { irs_disposition: DispositionChoice; reference?: string; note?: string; unfiled_confirmation?: boolean; verified_applied_deltas?: Partial<Record<Form941xLineKey, string>> }) => void;
+  onSubmit: (input: Omit<Form941xDispositionInput, 'lock_version'>) => void;
 }) {
   const [choice, setChoice] = useState<DispositionChoice>('applied_as_filed');
   const [reference, setReference] = useState('');
   const [note, setNote] = useState('');
+  const [dispositionDate, setDispositionDate] = useState('');
   const [confirmed, setConfirmed] = useState(false);
   const [deltas, setDeltas] = useState<Partial<Record<Form941xLineKey, string>>>({});
   const lineKeys = (Object.keys(detail.line_values) as Array<Form941xLineKey | 'totals'>).filter((key): key is Form941xLineKey => key !== 'totals');
+  // Every outcome needs proof: the reference, plus the notice date or how staff verified it.
+  const missingProof: string[] = [];
+  if (!reference.trim()) missingProof.push(choice === 'abandoned_unfiled' ? 'the MeF rejection ID or other proof reference' : 'the IRS notice, transcript, or letter reference');
+  if (choice === 'abandoned_unfiled') {
+    if (!confirmed) missingProof.push('confirmation that the form was never filed');
+    if (!note.trim()) missingProof.push('how you verified it was never filed');
+  } else if (!dispositionDate && !note.trim()) {
+    missingProof.push('the IRS notice date or how you verified the outcome');
+  }
+  if (choice === 'partially_allowed' && !lineKeys.some(key => deltas[key]?.trim())) missingProof.push('the IRS-allowed change for at least one line');
 
   return (
     <form
@@ -880,10 +1013,12 @@ function DispositionForm({ detail, busy, onSubmit }: {
       className="space-y-3 rounded-lg border border-neutral-200 bg-neutral-50/60 p-3"
       onSubmit={event => {
         event.preventDefault();
+        if (missingProof.length > 0) return;
         onSubmit({
           irs_disposition: choice,
           reference: reference.trim() || undefined,
           note: note.trim() || undefined,
+          disposition_date: dispositionDate || undefined,
           unfiled_confirmation: choice === 'abandoned_unfiled' ? confirmed : undefined,
           verified_applied_deltas: choice === 'partially_allowed' ? deltas : undefined,
         });
@@ -900,6 +1035,7 @@ function DispositionForm({ detail, busy, onSubmit }: {
             .map(value => ({ value, label: DISPOSITION_LABELS[value] }))}
         />
         <Input label="IRS notice, transcript, or proof reference" value={reference} onChange={event => setReference(event.target.value)} />
+        <Input label="IRS notice or transcript date" type="date" max={new Date().toISOString().slice(0, 10)} value={dispositionDate} onChange={event => setDispositionDate(event.target.value)} />
       </div>
       {choice === 'partially_allowed' && (
         <div className="grid gap-3 sm:grid-cols-2">
@@ -924,18 +1060,22 @@ function DispositionForm({ detail, busy, onSubmit }: {
         <Label htmlFor="disposition-note">How you verified it</Label>
         <Textarea id="disposition-note" rows={2} value={note} onChange={event => setNote(event.target.value)} />
       </div>
+      {missingProof.length > 0 && (
+        <p className="text-xs text-neutral-600" data-testid="disposition-proof-needed">Still needed: {missingProof.join('; ')}.</p>
+      )}
       <div className="flex justify-end">
-        <Button type="submit" loading={busy}>Record outcome</Button>
+        <Button type="submit" loading={busy} disabled={missingProof.length > 0}>Record outcome</Button>
       </div>
     </form>
   );
 }
 
-function EvidenceSection({ detail, busy, onDownload, onAttached }: {
+function EvidenceSection({ detail, busy, onDownload, onAttached, onStale }: {
   detail: Form941xDetail;
   busy: string | null;
   onDownload: (documentId: number, fallback: string) => void;
   onAttached: (detail: Form941xDetail) => void;
+  onStale: () => void;
 }) {
   const replaced = detail.evidence.history.filter(entry => entry.previous_document);
   return (
@@ -949,6 +1089,7 @@ function EvidenceSection({ detail, busy, onDownload, onAttached }: {
           busy={busy}
           onDownload={onDownload}
           onAttached={onAttached}
+          onStale={onStale}
         />
         <EvidenceSlot
           title="Statute extension proof"
@@ -957,6 +1098,7 @@ function EvidenceSection({ detail, busy, onDownload, onAttached }: {
           busy={busy}
           onDownload={onDownload}
           onAttached={onAttached}
+          onStale={onStale}
         />
       </div>
       {replaced.length > 0 && (
@@ -984,13 +1126,14 @@ function EvidenceSection({ detail, busy, onDownload, onAttached }: {
   );
 }
 
-function EvidenceSlot({ title, field, detail, busy, onDownload, onAttached }: {
+function EvidenceSlot({ title, field, detail, busy, onDownload, onAttached, onStale }: {
   title: string;
   field: 'external_original' | 'statute_extension';
   detail: Form941xDetail;
   busy: string | null;
   onDownload: (documentId: number, fallback: string) => void;
   onAttached: (detail: Form941xDetail) => void;
+  onStale: () => void;
 }) {
   const current = detail.evidence[field];
   const reference = detail.external_original_reference;
@@ -1011,13 +1154,18 @@ function EvidenceSlot({ title, field, detail, busy, onDownload, onAttached }: {
     setUploading(true);
     setError(null);
     try {
-      const response = await form941xApi.attachEvidence(detail.id, field, file, field === 'external_original'
+      const response = await form941xApi.attachEvidence(detail.id, field, file, detail.lock_version, field === 'external_original'
         ? { externalOriginalReference: { original_filed_on: filedOn, original_form_variant: variant, confirmation_number: confirmation, provider_label: provider } }
         : { statuteExtensionAuthority: authority });
       setFile(null);
       onAttached(response.data);
     } catch (failure) {
-      setError(errorMessage(failure, 'Could not attach this proof.'));
+      if (isConflict(failure)) {
+        setError('Someone else changed this Form 941-X while you were attaching proof. The latest version is loaded; check it, then attach the file again.');
+        onStale();
+      } else {
+        setError(errorMessage(failure, 'Could not attach this proof.'));
+      }
     } finally {
       setUploading(false);
     }

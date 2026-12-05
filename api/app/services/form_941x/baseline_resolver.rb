@@ -7,7 +7,8 @@ module Form941x
   # that line), plus every terminal Form 941-X's verified IRS-applied deltas.
   # Pending corrections contribute nothing, and denied, withdrawn, or
   # abandoned corrections contribute $0, so the result does not depend on the
-  # order in which corrections settled.
+  # order in which corrections settled. Only submitted, non-voided
+  # corrections seed the verified filed values.
   class BaselineResolver
     Baseline = Struct.new(:original, :applied, keyword_init: true) do
       # Only lines with a verified filed value are governed by the baseline;
@@ -85,8 +86,10 @@ module Form941x
       @correction.persisted? ? scope.where.not(id: @correction.id) : scope
     end
 
+    # Voided or never-filed corrections never seed the quarter baseline: their
+    # Column 2 was never confirmed by a submitted return.
     def verified_others
-      quarter_scope.where.not(baseline_verified_at: nil).order(:sequence_number, :id)
+      quarter_scope.baseline_seeding.order(:sequence_number, :id)
     end
 
     def own_lines

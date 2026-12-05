@@ -15,6 +15,10 @@ module Form941x
     SHARE_SPLITS = %w[both_shares employer_only mixed].freeze
     WITHHOLDING_ERROR_KINDS = %w[actually_withheld administrative_error].freeze
     LEAVE_LINES_LAST_TAX_YEAR = 2023
+    # decimal(14,2) columns hold at most 999,999,999,999.99.
+    MAX_MONEY = BigDecimal("999999999999.99")
+    MONEY_PATTERN = /\A-?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d{1,2})?\z/
+    MONEY_FORMAT_MESSAGE = "must be a dollar amount such as 1,000.00 or 1000.00, up to 999,999,999,999.99"
 
     LINE_DEFINITIONS = {
       "line_6_fit_wages" => { number: 6, label: "Wages, tips, and other compensation (U.S. income tax)", kind: :fit_wages },
@@ -48,17 +52,36 @@ module Form941x
       end
     end
 
+    # Staff-entered strings must use valid comma grouping and at most two
+    # decimals; numbers from payroll totals are rounded half-up to cents.
     def self.money(value)
       return BigDecimal("0") if value.nil? || (value.is_a?(String) && value.strip.empty?)
 
-      decimal = value.is_a?(BigDecimal) ? value : BigDecimal(value.to_s.strip.delete(","))
+      decimal = case value
+      when BigDecimal then value
+      when Integer then BigDecimal(value)
+      when Float then BigDecimal(value.to_s)
+      when String
+        text = value.strip
+        raise ArgumentError, "invalid money format" unless text.match?(MONEY_PATTERN)
+
+        BigDecimal(text.delete(","))
+      else
+        raise ArgumentError, "invalid money value"
+      end
       raise ArgumentError, "not finite" unless decimal.finite?
 
-      decimal.round(2, BigDecimal::ROUND_HALF_UP)
+      rounded = decimal.round(2, BigDecimal::ROUND_HALF_UP)
+      raise ArgumentError, "out of range" if rounded.abs > MAX_MONEY
+
+      rounded
     end
 
+    # Formats from integer cents so large amounts never pass through a Float.
     def self.format_money(value)
-      format("%.2f", value.to_d.round(2, BigDecimal::ROUND_HALF_UP))
+      decimal = value.is_a?(BigDecimal) ? value : BigDecimal(value.to_s)
+      cents = (decimal.round(2, BigDecimal::ROUND_HALF_UP) * 100).to_i
+      "#{'-' if cents.negative?}#{cents.abs / 100}.#{format('%02d', cents.abs % 100)}"
     end
 
     def initialize(tax_year:, process_type:, line_values:, includes_us_fit_withholding: false, irc_3509_applicable: false,
@@ -107,6 +130,14 @@ module Form941x
 
     def compute_line(key, input)
       definition = LINE_DEFINITIONS.fetch(key)
+      # A blank Column 2 is not a $0.00 filed amount: staff enter 0.00 when
+      # the filed return left the line blank, so nothing freezes by default.
+      if input["previously_reported"].nil? || input["previously_reported"].to_s.strip.empty?
+        @errors << "Line #{definition[:number]}: enter Column 2 (Previously reported) from the filed return. " \
+          "Enter 0.00 if the filed return left this line blank."
+        return nil
+      end
+
       corrected = parse_money(input["corrected"], key, "Column 1")
       previously_reported = parse_money(input["previously_reported"], key, "Column 2")
       return nil if corrected.nil? || previously_reported.nil?
@@ -253,8 +284,13 @@ module Form941x
       all_zero = lines.values.all? { |line| line[:difference].zero? && line[:tax_correction].zero? }
       @errors << "This Form 941-X changes nothing. Enter at least one corrected amount that differs from what was reported." if all_zero
 
-      validate_direction!(lines, totals)
-      validate_claim_eligibility!(lines)
+      if totals.fetch("line_23_total_tax_correction").abs > MAX_MONEY
+        @errors << "Line 27 exceeds the supported range of 999,999,999,999.99."
+      end
+
+      validate_direction!(lines)
+      validate_wage_only_route!(lines, totals)
+      validate_claim_eligibility!(lines, totals)
       validate_prior_year_withholding!(lines)
       validate_recovery_kind!
       if @irc_3509_applicable
@@ -264,7 +300,7 @@ module Form941x
       validate_ss_wage_base!(lines)
     end
 
-    def validate_direction!(lines, totals)
+    def validate_direction!(lines)
       positive = lines.values.select { |line| line[:tax_correction].positive? }
       negative = lines.values.select { |line| line[:tax_correction].negative? }
 
@@ -273,17 +309,44 @@ module Form941x
       elsif @process_type != "underreported" && positive.any?
         @errors << "Overreported corrections cannot include tax increases (Lines #{line_numbers(positive)}). #{MIXED_ERRORS_GUIDANCE}"
       end
-
-      total = totals.fetch("line_23_total_tax_correction")
-      if @process_type != "underreported" && total.zero? && lines.values.any? { |line| line[:difference].nonzero? }
-        @warnings << "Line 27 is $0.00; confirm this overreported form only corrects wage amounts."
-      end
     end
 
-    # IRS Form 941-X Part 1 Line 2: a Claim cannot recover federal income tax
+    # IRS Form 941-X Part 1: a $0.00 Line 27 belongs on the Adjustment route
+    # and only when every changed line carries no tax of its own (Line 6
+    # wages, or a prior-year Line 13 Additional Medicare wage-only change).
+    # Wage-only increases file as underreported; decreases as overreported.
+    def validate_wage_only_route!(lines, totals)
+      lines.each_value do |line|
+        next unless line[:additional_medicare_wage_only] && line[:difference].nonzero?
+
+        if @process_type == "underreported" && line[:difference].negative?
+          @errors << "Line 13: a wage-only decrease files as Overreported (Adjustment), not Underreported."
+        elsif @process_type == "overreported_adjustment" && line[:difference].positive?
+          @errors << "Line 13: a wage-only increase files as Underreported (Adjustment), not Overreported."
+        end
+      end
+
+      return if @process_type == "overreported_claim"
+      return unless totals.fetch("line_23_total_tax_correction").zero?
+
+      changed = lines.values.select { |line| line[:difference].nonzero? }
+      untaxed = changed.all? { |line| line[:key] == "line_6_fit_wages" || (line[:additional_medicare_wage_only] && line[:tax_correction].zero?) }
+      return if changed.empty? || untaxed
+
+      @errors << "Line 27 is $0.00. Only Line 6 wages or a prior-year Line 13 Additional Medicare wage-only change " \
+        "may file with no tax correction; check Lines #{line_numbers(changed)}."
+    end
+
+    # IRS Form 941-X Part 1 Line 2: a Claim asks for a refund or abatement,
+    # so Line 27 must be negative. It also cannot recover federal income tax
     # or Additional Medicare Tax actually withheld from employees, in any year.
-    def validate_claim_eligibility!(lines)
+    def validate_claim_eligibility!(lines, totals)
       return unless @process_type == "overreported_claim"
+
+      unless totals.fetch("line_23_total_tax_correction").negative?
+        @errors << "A Claim (Part 1 Line 2) needs a negative Line 27 tax correction. File wage-only changes " \
+          "with a $0.00 Line 27 as an Adjustment instead."
+      end
 
       WITHHOLDING_LINE_KEYS.each do |key|
         line = lines[key]
@@ -317,6 +380,12 @@ module Form941x
       when nil
         @readiness_blockers << "Choose whether this overreported correction recovers paid tax or abates unpaid tax"
       when "unpaid_abatement"
+        # Part 1 Line 1 (Adjustment) credits a deposit; only Part 1 Line 2
+        # (Claim) asks the IRS to abate unpaid assessed tax.
+        if @process_type == "overreported_adjustment"
+          @errors << "Abating unpaid assessed tax uses the Claim process (Part 1 Line 2). Choose Overreported (Claim), " \
+            "or choose paid recovery for an Adjustment."
+        end
         @readiness_blockers << "Add the unpaid assessment reference before review" unless @unpaid_assessment_reference
       when "mixed_or_uncertain"
         @cpa_review_reasons << "Paid recovery versus unpaid abatement is mixed or uncertain; route to manual CPA review"
@@ -341,7 +410,7 @@ module Form941x
     def parse_money(value, key, column)
       self.class.money(value)
     rescue ArgumentError, TypeError
-      @errors << "Line #{LINE_DEFINITIONS.fetch(key)[:number]}: #{column} must be a dollar amount"
+      @errors << "Line #{LINE_DEFINITIONS.fetch(key)[:number]}: #{column} #{MONEY_FORMAT_MESSAGE}"
       nil
     end
 

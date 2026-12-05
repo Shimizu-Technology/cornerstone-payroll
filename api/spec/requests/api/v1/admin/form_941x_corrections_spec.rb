@@ -55,6 +55,18 @@ RSpec.describe "Api::V1::Admin::Form941xCorrections", type: :request do
     post path, params: { file: Rack::Test::UploadedFile.new(fixture_path, "text/plain") }.merge(params)
   end
 
+  def logged_request
+    output = StringIO.new
+    original = ActionController::Base.logger
+    ActionController::Base.logger = ActiveSupport::Logger.new(output).tap { |logger| logger.level = :debug }
+    reported = []
+    callback = ->(*, payload) { reported << payload[:params] }
+    ActiveSupport::Notifications.subscribed(callback, "start_processing.action_controller") { yield }
+    [ output.string, reported.sole ]
+  ensure
+    ActionController::Base.logger = original
+  end
+
   def turn_switch_off!
     activation = CompanyModuleSwitch.open.find_by!(company_id: company.id, key: Form941xCorrection::SWITCH_KEY)
     ModuleSwitch.turn_off!(company, Form941xCorrection::SWITCH_KEY, actor: org_admin, expected_id: activation.id, reason: "Pause")
@@ -146,12 +158,12 @@ RSpec.describe "Api::V1::Admin::Form941xCorrections", type: :request do
 
   it "walks evidence, baseline, review, ready; refuses void after filing and releases on a verified disposition" do
     data = create_correction
-    upload("#{base}/#{data['id']}/external_original_evidence",
+    upload("#{base}/#{data['id']}/external_original_evidence", lock_version: data["lock_version"],
       external_original_reference: { original_filed_on: "2026-10-30", original_form_variant: "941", confirmation_number: "IRS-77" })
     expect(response).to have_http_status(:created), response.body
     original_doc_id = json.dig("data", "evidence", "external_original", "id")
 
-    upload("#{base}/#{data['id']}/external_original_evidence",
+    upload("#{base}/#{data['id']}/external_original_evidence", lock_version: json.dig("data", "lock_version"),
       external_original_reference: { original_filed_on: "2026-10-31", original_form_variant: "941" })
     expect(response).to have_http_status(:created)
     detail = json.fetch("data")
@@ -186,7 +198,14 @@ RSpec.describe "Api::V1::Admin::Form941xCorrections", type: :request do
 
     post "#{base}/#{data['id']}/record_disposition",
       params: { lock_version: lock_version, irs_disposition: "applied_as_filed" }, as: :json
+    expect(response).to have_http_status(:unprocessable_entity)
+    expect(json["error"]).to include("IRS notice, transcript, or letter reference")
+
+    post "#{base}/#{data['id']}/record_disposition",
+      params: { lock_version: lock_version, irs_disposition: "applied_as_filed", reference: "IRS transcript 2027-01",
+                disposition_date: "2026-12-09" }, as: :json
     expect(response).to have_http_status(:ok), response.body
+    expect(json.dig("data", "irs_disposition_metadata")).to eq("reference" => "IRS transcript 2027-01", "disposition_date" => "2026-12-09")
     expect(json.dig("data", "verified_applied_deltas")).to eq("line_8_ss_wages" => "1000.00", "line_12_medicare_wages_tips" => "1000.00")
     expect(json.dig("data", "holds_quarter")).to be(false)
 
@@ -211,6 +230,128 @@ RSpec.describe "Api::V1::Admin::Form941xCorrections", type: :request do
     create_correction
     turn_switch_off!
     expect(flags.call[company.id]).to be(true)
+  end
+
+  it "requires verification proof to record a denial" do
+    data = create_correction
+    Form941xCorrection.find(data["id"]).update_columns(status: "filed")
+
+    post "#{base}/#{data['id']}/record_disposition",
+      params: { lock_version: data["lock_version"], irs_disposition: "denied", reference: "Letter 105C" }, as: :json
+    expect(response).to have_http_status(:unprocessable_entity)
+    expect(json["error"]).to include("explain how you verified")
+    expect(Form941xCorrection.find(data["id"]).irs_disposition).to eq("pending")
+  end
+
+  it "requires the loaded lock_version for proof uploads and returns 409 when it is stale" do
+    data = create_correction
+    path = "#{base}/#{data['id']}/statute_extension_evidence"
+
+    upload(path, statute_extension_authority: "Form 872 signed 2026-11-01")
+    expect(response).to have_http_status(:unprocessable_entity)
+    expect(json["error"]).to include("lock_version is required")
+
+    upload(path, lock_version: data["lock_version"] + 1, statute_extension_authority: "Form 872 signed 2026-11-01")
+    expect(response).to have_http_status(:conflict)
+    expect(json["code"]).to eq("stale_object")
+    expect(Form941xCorrection.find(data["id"]).statute_extension_document_id).to be_nil
+
+    upload(path, lock_version: data["lock_version"], statute_extension_authority: "Form 872 signed 2026-11-01")
+    expect(response).to have_http_status(:created), response.body
+  end
+
+  it "lists accepted in-app Form 941 originals and links one as the correction's source" do
+    original = PayrollFilingRecord.create!(company: company, filing_type: "federal_941", tax_year: 2026, quarter: 3,
+      status: "accepted", submitted_at: Time.current, confirmation_number: "MEF-Q3", source_fingerprint: "a" * 64)
+    PayrollFilingRecord.create!(company: company, filing_type: "federal_941", tax_year: 2026, quarter: 2,
+      status: "rejected", submitted_at: Time.current, confirmation_number: "MEF-REJ", source_fingerprint: "b" * 64)
+
+    get base
+    expect(json.dig("meta", "original_filing_records")).to eq([
+      { "id" => original.id, "tax_year" => 2026, "quarter" => 3, "status" => "accepted", "confirmation_number" => "MEF-Q3",
+        "submitted_at" => original.submitted_at.iso8601 }
+    ])
+
+    post base, params: create_payload.merge(original_filing_record_id: original.id), as: :json
+    expect(response).to have_http_status(:created), response.body
+    expect(json.dig("data", "original_filing_record_id")).to eq(original.id)
+    expect(json.dig("data", "readiness_blockers").join).not_to include("Link the accepted Form 941 original")
+  end
+
+  describe "IRS Form 941-X Part 1 process rules" do
+    it "refuses a Claim whose Line 27 is $0.00 and files the prior-year Line 13 wage-only change as an Adjustment" do
+      wage_only = {
+        tax_year: 2025, quarter: 4, part4_explanation: "Additional Medicare wages were overstated.",
+        overreporting_recovery_kind: "paid_refund_or_credit",
+        line_values: { line_13_additional_medicare_wages: { corrected: "20000", previously_reported: "21000",
+          additional_medicare_wage_only: true } }
+      }
+      post base, params: wage_only.merge(process_type: "overreported_claim"), as: :json
+      expect(response).to have_http_status(:unprocessable_entity)
+      expect(json["error"]).to include("needs a negative Line 27")
+
+      post base, params: wage_only.merge(process_type: "overreported_adjustment"), as: :json
+      expect(response).to have_http_status(:created), response.body
+      expect(json.dig("data", "total_tax_correction")).to eq("0.00")
+    end
+
+    it "keeps unpaid abatement on the Claim process" do
+      abatement = {
+        tax_year: 2026, quarter: 3, part4_explanation: "Social security wages were overstated.",
+        overreporting_recovery_kind: "unpaid_abatement", unpaid_assessment_reference: "CP504 2026-11",
+        line_values: { line_8_ss_wages: { corrected: "9000", previously_reported: "10000" } }
+      }
+      post base, params: abatement.merge(process_type: "overreported_adjustment"), as: :json
+      expect(response).to have_http_status(:unprocessable_entity)
+      expect(json["error"]).to include("Choose Overreported (Claim)")
+
+      post base, params: abatement.merge(process_type: "overreported_claim"), as: :json
+      expect(response).to have_http_status(:created), response.body
+      expect(json.dig("data", "amendment_track")).to eq("claim")
+    end
+  end
+
+  describe "request log filtering" do
+    it "keeps worksheet line amounts out of preview, create, and update logs" do
+      [ [ :post, "#{base}/preview" ], [ :post, base ] ].each do |verb, path|
+        log, params = logged_request { public_send(verb, path, params: create_payload, as: :json) }
+        expect(response).to have_http_status(:ok).or have_http_status(:created)
+        expect(params.fetch("line_values")).to eq("[FILTERED]")
+        expect(params.fetch("part4_explanation")).to eq("[FILTERED]")
+        expect(log).not_to include("11000.00", "10000.00", "Bonus wages")
+      end
+
+      id = Form941xCorrection.last.id
+      log, params = logged_request do
+        patch "#{base}/#{id}", params: { lock_version: Form941xCorrection.last.lock_version, prior_claim_reference: "Claim 843-77",
+          line_values: { line_8_ss_wages: { corrected: "12345.67", previously_reported: "10000.00" } } }, as: :json
+      end
+      expect(response).to have_http_status(:ok), response.body
+      expect(params.fetch("line_values")).to eq("[FILTERED]")
+      expect(log).not_to include("12345.67", "Claim 843-77")
+    end
+
+    it "keeps IRS-applied deltas out of record_disposition logs, including bracketed form params" do
+      data = create_correction
+      Form941xCorrection.find(data["id"]).update_columns(status: "filed")
+
+      log, params = logged_request do
+        post "#{base}/#{data['id']}/record_disposition", params: {
+          lock_version: data["lock_version"], irs_disposition: "partially_allowed", reference: "CP 2027-01",
+          note: "Transcript reviewed", verified_applied_deltas: { line_8_ss_wages: "765.43" }
+        }
+      end
+      expect(response).to have_http_status(:ok), response.body
+      expect(params.fetch("verified_applied_deltas")).to eq("[FILTERED]")
+      expect(log).not_to include("765.43")
+
+      filter = ActiveSupport::ParameterFilter.new(Rails.application.config.filter_parameters)
+      filtered = filter.filter("verified_applied_deltas[line_8_ss_wages]" => "765.43",
+        "line_values%5Bline_8_ss_wages%5D%5Bcorrected%5D" => "11000", "irs_disposition_metadata" => { "reference" => "x" },
+        "unpaid_assessment_reference" => "CP504", "irs_impermissible_notice_reference" => "Letter", "irs_disposition" => "denied")
+      expect(filtered.except("irs_disposition").values).to all(eq("[FILTERED]"))
+      expect(filtered["irs_disposition"]).to eq("denied")
+    end
   end
 
   it "suggests Column 1 only from live payroll" do

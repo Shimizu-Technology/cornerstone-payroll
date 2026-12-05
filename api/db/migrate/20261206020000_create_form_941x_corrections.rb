@@ -1,8 +1,10 @@
 # frozen_string_literal: true
 
 # M4.5 p1.06: Guam-adjusted IRS Form 941-X correction intake with RLS
-# isolation, composite tenant foreign keys, and a concurrency-safe quarter
-# overlap hold that releases only on a verified terminal IRS disposition.
+# isolation, composite tenant foreign keys, a concurrency-safe quarter
+# overlap hold that releases only on a verified terminal IRS disposition, and a
+# guard that keeps filed corrections from being voided or released without
+# recorded IRS proof.
 #
 # Later slices (p1.07 statutory clocks, p1.08 Schedule B / Part 2 / W-2c
 # linkage, p1.09 paired correction groups) layer onto the nullable columns
@@ -28,6 +30,8 @@ class CreateForm941xCorrections < ActiveRecord::Migration[8.1]
     end
 
     execute <<~SQL
+      DROP TRIGGER IF EXISTS form_941x_corrections_filed_guard ON form_941x_corrections;
+      DROP FUNCTION IF EXISTS guard_form_941x_filed_corrections();
       DROP TRIGGER IF EXISTS form_941x_corrections_validate_evidence ON form_941x_corrections;
       DROP FUNCTION IF EXISTS validate_form_941x_evidence_documents();
       DROP TRIGGER IF EXISTS form_941x_corrections_quarter_hold ON form_941x_corrections;
@@ -72,6 +76,7 @@ class CreateForm941xCorrections < ActiveRecord::Migration[8.1]
       t.boolean :prior_claim_for_same_overpayment, null: false, default: false
       t.text :prior_claim_reference
       t.string :overpayment_category_key
+      t.text :distinct_overpayment_note
       t.boolean :irs_adjustment_impermissible_notice, null: false, default: false
       t.text :irs_impermissible_notice_reference
 
@@ -321,6 +326,31 @@ class CreateForm941xCorrections < ActiveRecord::Migration[8.1]
       CREATE TRIGGER form_941x_corrections_validate_evidence
         BEFORE INSERT OR UPDATE OF external_original_document_id, statute_extension_document_id ON form_941x_corrections
         FOR EACH ROW EXECUTE FUNCTION validate_form_941x_evidence_documents();
+
+      CREATE OR REPLACE FUNCTION guard_form_941x_filed_corrections() RETURNS trigger
+      LANGUAGE plpgsql AS $$
+      BEGIN
+        IF OLD.status = 'filed' OR OLD.amendment_filing_record_id IS NOT NULL THEN
+          IF NEW.status = 'voided' THEN
+            RAISE EXCEPTION 'Filed Form 941-X corrections cannot be voided locally'
+              USING ERRCODE = 'check_violation';
+          END IF;
+          IF OLD.irs_disposition = 'pending'
+            AND NEW.irs_disposition IS DISTINCT FROM 'pending'
+            AND (NEW.irs_disposition_metadata IS NULL OR NEW.irs_disposition_metadata = '{}'::jsonb) THEN
+            RAISE EXCEPTION 'Filed Form 941-X corrections need verified IRS disposition proof before release'
+              USING ERRCODE = 'check_violation';
+          END IF;
+        END IF;
+
+        RETURN NEW;
+      END;
+      $$;
+
+      DROP TRIGGER IF EXISTS form_941x_corrections_filed_guard ON form_941x_corrections;
+      CREATE TRIGGER form_941x_corrections_filed_guard
+        BEFORE UPDATE ON form_941x_corrections
+        FOR EACH ROW EXECUTE FUNCTION guard_form_941x_filed_corrections();
     SQL
   end
 

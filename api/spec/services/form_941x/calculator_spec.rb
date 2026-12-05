@@ -176,18 +176,102 @@ RSpec.describe Form941x::Calculator do
       expect(result.readiness_blockers.join).to include("recovers paid tax or abates unpaid tax")
     end
 
-    it "requires the unpaid assessment reference for an abatement" do
-      blocked = calculate(process_type: "overreported_adjustment", overreporting_recovery_kind: "unpaid_abatement", lines: overreported_lines)
+    it "requires the unpaid assessment reference for an abatement Claim" do
+      blocked = calculate(process_type: "overreported_claim", overreporting_recovery_kind: "unpaid_abatement", lines: overreported_lines)
+      expect(blocked).to be_valid
       expect(blocked.readiness_blockers.join).to include("unpaid assessment reference")
 
-      ready = calculate(process_type: "overreported_adjustment", overreporting_recovery_kind: "unpaid_abatement",
+      ready = calculate(process_type: "overreported_claim", overreporting_recovery_kind: "unpaid_abatement",
         unpaid_assessment_reference: "CP-REF-1", lines: overreported_lines)
+      expect(ready).to be_valid
       expect(ready.readiness_blockers).to be_empty
+    end
+
+    it "refuses unpaid abatement on the Adjustment process (Part 1 Line 1 does not abate assessed tax)" do
+      result = calculate(process_type: "overreported_adjustment", overreporting_recovery_kind: "unpaid_abatement",
+        unpaid_assessment_reference: "CP-REF-1", lines: overreported_lines)
+      expect(result.errors.join).to include("Claim process (Part 1 Line 2)", "Choose Overreported (Claim)")
+    end
+
+    it "keeps Claim withholding eligibility on an abatement Claim" do
+      result = calculate(process_type: "overreported_claim", overreporting_recovery_kind: "unpaid_abatement",
+        unpaid_assessment_reference: "CP-REF-1", lines: { "line_13_additional_medicare_wages" => line("10000", "20000") })
+      expect(result.errors.join).to include("cannot recover Additional Medicare Tax")
     end
 
     it "routes mixed or uncertain recovery to CPA review" do
       result = calculate(process_type: "overreported_claim", overreporting_recovery_kind: "mixed_or_uncertain", lines: overreported_lines)
       expect(result.cpa_review_reasons.join).to include("mixed or uncertain")
+    end
+  end
+
+  describe "IRS Part 1 process for $0.00 Line 27" do
+    let(:wage_only_decrease) do
+      { "line_13_additional_medicare_wages" => line("20000", "21000", additional_medicare_wage_only: true) }
+    end
+
+    it "refuses a Claim whose Line 27 is not negative" do
+      result = calculate(tax_year: 2025, process_type: "overreported_claim", overreporting_recovery_kind: "paid_refund_or_credit",
+        lines: wage_only_decrease)
+      expect(result.errors.join).to include("Claim (Part 1 Line 2) needs a negative Line 27", "as an Adjustment")
+    end
+
+    it "files a prior-year Line 13 wage-only decrease as an overreported Adjustment with $0.00 Line 27" do
+      result = calculate(tax_year: 2025, process_type: "overreported_adjustment", overreporting_recovery_kind: "paid_refund_or_credit",
+        lines: wage_only_decrease)
+      expect(result).to be_valid
+      expect(result.total_tax_correction).to eq(BigDecimal("0"))
+      expect(result.cpa_review_reasons).to be_empty
+    end
+
+    it "files a prior-year Line 13 wage-only increase as underreported, not overreported" do
+      increase = { "line_13_additional_medicare_wages" => line("21000", "20000", additional_medicare_wage_only: true) }
+      expect(calculate(tax_year: 2025, lines: increase)).to be_valid
+      expect(calculate(tax_year: 2025, process_type: "overreported_adjustment", overreporting_recovery_kind: "paid_refund_or_credit",
+        lines: increase).errors.join).to include("wage-only increase files as Underreported")
+      expect(calculate(tax_year: 2025, lines: wage_only_decrease).errors.join).to include("wage-only decrease files as Overreported")
+    end
+
+    it "refuses a $0.00 Adjustment unless every changed line is untaxed" do
+      rounding_only = calculate(lines: { "line_8_ss_wages" => line("1000.01", "1000.00") }) # 0.01 * 12.4% rounds to $0.00
+      expect(rounding_only.errors.join).to include("Line 27 is $0.00", "Lines 8")
+
+      fit_wages_only = calculate(includes_us_fit_withholding: true, lines: { "line_6_fit_wages" => line("5000", "4000") })
+      expect(fit_wages_only).to be_valid
+    end
+  end
+
+  describe "money parsing and formatting" do
+    it "accepts valid comma grouping and refuses malformed or over-precise amounts" do
+      expect(described_class.money("1,000.00")).to eq(BigDecimal("1000"))
+      expect(described_class.money("1000.00")).to eq(BigDecimal("1000"))
+      expect(described_class.money("-1,234,567.8")).to eq(BigDecimal("-1234567.8"))
+      %w[100,00 1,00 10,000,00 1.234 .50 1e5 $100 +5 12,3456].each do |raw|
+        expect { described_class.money(raw) }.to raise_error(ArgumentError), raw
+      end
+
+      result = calculate(lines: { "line_8_ss_wages" => line("100,00", "0") })
+      expect(result.errors.join).to include("Line 8: Column 1 must be a dollar amount such as 1,000.00")
+    end
+
+    it "enforces the decimal(14,2) range" do
+      expect(described_class.money("999,999,999,999.99")).to eq(BigDecimal("999999999999.99"))
+      expect { described_class.money("1000000000000.00") }.to raise_error(ArgumentError, /out of range/)
+      expect { described_class.money(BigDecimal("-1000000000000")) }.to raise_error(ArgumentError, /out of range/)
+
+      result = calculate(lines: { "line_8_ss_wages" => line("1,000,000,000,000.00", "0") })
+      expect(result.errors.join).to include("up to 999,999,999,999.99")
+    end
+
+    it "formats exact decimals without passing through a Float" do
+      expect(described_class.format_money(BigDecimal("999999999999.99"))).to eq("999999999999.99")
+      expect(described_class.format_money(BigDecimal("9007199254740993.01"))).to eq("9007199254740993.01")
+      expect(described_class.format_money(BigDecimal("-0.004"))).to eq("0.00")
+      expect(described_class.format_money(BigDecimal("-12.345"))).to eq("-12.35")
+      expect(described_class.format_money(5)).to eq("5.00")
+
+      result = calculate(lines: { "line_8_ss_wages" => line("999,999,999,999.99", "999,999,999,000.00") })
+      expect(result.lines["line_8_ss_wages"]).to include("corrected" => "999999999999.99", "difference" => "999.99")
     end
   end
 
@@ -205,6 +289,12 @@ RSpec.describe Form941x::Calculator do
       expect(calculate(lines: mixed).errors.join).to include("cannot include tax decreases", "paired Adjustment and Claim")
       expect(calculate(process_type: "overreported_claim", overreporting_recovery_kind: "paid_refund_or_credit", lines: mixed)
         .errors.join).to include("cannot include tax increases")
+    end
+
+    it "refuses a blank Column 2 instead of treating it as $0.00" do
+      expect(calculate(lines: { "line_8_ss_wages" => { "corrected" => "1100" } }).errors.join)
+        .to include("Line 8: enter Column 2", "Enter 0.00")
+      expect(calculate(lines: { "line_8_ss_wages" => line("1100", "0") })).to be_valid
     end
 
     it "refuses negative or non-numeric amounts" do

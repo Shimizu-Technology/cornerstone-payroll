@@ -108,9 +108,11 @@ RSpec.describe "Form 941-X evidence attach vs archive concurrency", :postgres_co
   end
 
   def attach(document_id)
+    correction = Form941xCorrection.find(@correction.id)
     Form941x::CorrectionService.new(actor: User.find(@actor.id)).attach_evidence!(
-      correction: Form941xCorrection.find(@correction.id),
+      correction: correction,
       field: "external_original",
+      lock_version: correction.lock_version,
       client_document_id: document_id,
       external_original_reference: { original_filed_on: "2025-07-31", original_form_variant: "941" }
     )

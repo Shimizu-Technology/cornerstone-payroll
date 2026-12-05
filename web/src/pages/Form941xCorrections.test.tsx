@@ -52,6 +52,10 @@ const meta: Form941xMeta = {
     { key: 'line_12_medicare_wages_tips', number: 12, label: 'Taxable Medicare wages and tips', kind: 'fica' },
     { key: 'line_13_additional_medicare_wages', number: 13, label: 'Wages and tips subject to Additional Medicare Tax', kind: 'additional_medicare' },
   ],
+  original_filing_records: [
+    { id: 501, tax_year: 2026, quarter: 3, status: 'accepted', confirmation_number: 'MEF-Q3', submitted_at: '2026-10-30T00:00:00Z' },
+    { id: 502, tax_year: 2026, quarter: 2, status: 'accepted', confirmation_number: 'MEF-Q2', submitted_at: '2026-07-30T00:00:00Z' },
+  ],
 };
 
 const summary: Form941xSummary = {
@@ -94,10 +98,13 @@ function detail(overrides: Partial<Form941xDetail> = {}): Form941xDetail {
     prior_claim_for_same_overpayment: false,
     prior_claim_reference: null,
     overpayment_category_key: null,
+    distinct_overpayment_note: null,
     irs_adjustment_impermissible_notice: false,
     irs_impermissible_notice_reference: null,
     discovery_date: null,
     part4_explanation: 'Bonus wages omitted.',
+    original_filing_record_id: null,
+    amendment_filing_record_id: null,
     external_original_reference: { original_filed_on: '2026-10-30', original_form_variant: '941' },
     statute_extension_authority: null,
     manual_cpa_review_reasons: ['IRC section 3509 reduced rates apply; route this correction to manual CPA review'],
@@ -207,11 +214,33 @@ describe('Form941xCorrections', () => {
 
     fireEvent.change(within(form).getByLabelText('Outcome'), { target: { value: 'denied' } });
     fireEvent.change(within(form).getByLabelText('IRS notice, transcript, or proof reference'), { target: { value: 'Letter 105C' } });
+    fireEvent.change(within(form).getByLabelText('IRS notice or transcript date'), { target: { value: '2026-11-20' } });
     fireEvent.click(within(form).getByRole('button', { name: 'Record outcome' }));
 
     await waitFor(() => expect(apiMocks.recordDisposition).toHaveBeenCalledWith(41, expect.objectContaining({
-      irs_disposition: 'denied', reference: 'Letter 105C', lock_version: 3,
+      irs_disposition: 'denied', reference: 'Letter 105C', disposition_date: '2026-11-20', lock_version: 3,
     })));
+  });
+
+  it('keeps Record outcome disabled until the reference and a date or verification note are entered', async () => {
+    render(<Form941xCorrections />);
+    fireEvent.click(await screen.findByText('Q3 2026 · #1'));
+    const form = await screen.findByRole('form', { name: 'Record IRS disposition' });
+    const submit = within(form).getByRole('button', { name: 'Record outcome' }) as HTMLButtonElement;
+
+    expect(submit.disabled).toBe(true);
+    expect(within(form).getByTestId('disposition-proof-needed').textContent).toContain('IRS notice, transcript, or letter reference');
+    fireEvent.change(within(form).getByLabelText('IRS notice, transcript, or proof reference'), { target: { value: 'CP 2026-11' } });
+    expect(submit.disabled).toBe(true);
+    fireEvent.change(within(form).getByLabelText('How you verified it'), { target: { value: 'Checked the IRS account transcript.' } });
+    expect(submit.disabled).toBe(false);
+
+    fireEvent.change(within(form).getByLabelText('Outcome'), { target: { value: 'abandoned_unfiled' } });
+    expect(submit.disabled).toBe(true);
+    fireEvent.click(within(form).getByLabelText(/never filed, or MeF rejected/));
+    expect(submit.disabled).toBe(false);
+    fireEvent.click(submit);
+    expect(apiMocks.recordDisposition).toHaveBeenCalledTimes(1);
   });
 
   it('creates a correction with live Column 3/4 totals, hiding Lines 6-7 until opted in', async () => {
@@ -239,6 +268,112 @@ describe('Form941xCorrections', () => {
       includes_us_fit_withholding: false,
       line_values: { line_8_ss_wages: { corrected: '1100', previously_reported: '1000' } },
     })));
+  });
+
+  it('blocks saving a line with Column 1 but a blank Column 2 until 0.00 is entered explicitly', async () => {
+    apiMocks.create.mockResolvedValue({ data: detail({ id: 42, status: 'draft' }) });
+    render(<Form941xCorrections />);
+    fireEvent.click(await screen.findByRole('button', { name: /New Form 941-X/ }));
+
+    const line8 = screen.getByText(/Line 8:/).closest('fieldset')!;
+    fireEvent.change(within(line8).getByLabelText('Column 1 · Corrected'), { target: { value: '1100' } });
+    const createButton = screen.getByRole('button', { name: 'Create Form 941-X' }) as HTMLButtonElement;
+    expect(createButton.disabled).toBe(true);
+    expect(within(line8).getByText(/or 0.00 if the filed return left this line blank/)).toBeTruthy();
+
+    fireEvent.change(within(line8).getByLabelText('Column 2 · Previously reported'), { target: { value: '0.00' } });
+    expect(createButton.disabled).toBe(false);
+    fireEvent.click(createButton);
+    await waitFor(() => expect(apiMocks.create).toHaveBeenCalledWith(expect.objectContaining({
+      line_values: { line_8_ss_wages: { corrected: '1100', previously_reported: '0.00' } },
+    })));
+  });
+
+  it('ignores a slow payroll suggestion that resolves after the quarter changed', async () => {
+    let resolveSuggestion: (value: unknown) => void = () => {};
+    apiMocks.suggestCorrected.mockReturnValue(new Promise(resolve => { resolveSuggestion = resolve; }));
+    render(<Form941xCorrections />);
+    fireEvent.click(await screen.findByRole('button', { name: /New Form 941-X/ }));
+
+    fireEvent.change(screen.getByLabelText('Quarter'), { target: { value: '2' } });
+    fireEvent.click(screen.getByRole('button', { name: /Suggest Column 1/ }));
+    expect(apiMocks.suggestCorrected).toHaveBeenCalledWith(2026, 2);
+    fireEvent.change(screen.getByLabelText('Quarter'), { target: { value: '3' } });
+
+    resolveSuggestion({ data: { column: 'corrected', corrected: { line_8_ss_wages: '9999.00' }, note: 'Q2 suggestion.' } });
+    await waitFor(() => expect(apiMocks.suggestCorrected).toHaveBeenCalledTimes(1));
+    await new Promise(resolve => setTimeout(resolve, 0));
+
+    const line8 = screen.getByText(/Line 8:/).closest('fieldset')!;
+    expect((within(line8).getByLabelText('Column 1 · Corrected') as HTMLInputElement).value).toBe('');
+    expect(screen.queryByText('Q2 suggestion.')).toBeNull();
+  });
+
+  it('links an accepted in-app Form 941 original for the chosen quarter', async () => {
+    apiMocks.create.mockResolvedValue({ data: detail({ id: 42, status: 'draft' }) });
+    render(<Form941xCorrections />);
+    fireEvent.click(await screen.findByRole('button', { name: /New Form 941-X/ }));
+
+    fireEvent.click(screen.getByLabelText('Filed in this app'));
+    const select = screen.getByLabelText('Accepted Form 941 original') as HTMLSelectElement;
+    expect(Array.from(select.options).map(option => option.textContent)).toEqual([
+      'Choose the accepted original', 'Form 941 Q3 2026 · MEF-Q3 (accepted)',
+    ]);
+    fireEvent.change(select, { target: { value: '501' } });
+    const line8 = screen.getByText(/Line 8:/).closest('fieldset')!;
+    fireEvent.change(within(line8).getByLabelText('Column 1 · Corrected'), { target: { value: '1100' } });
+    fireEvent.change(within(line8).getByLabelText('Column 2 · Previously reported'), { target: { value: '1000' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Create Form 941-X' }));
+
+    await waitFor(() => expect(apiMocks.create).toHaveBeenCalledWith(expect.objectContaining({ original_filing_record_id: 501 })));
+  });
+
+  it('switches a draft from the external original to the in-app original', async () => {
+    const draft = detail({ status: 'draft', permissions: { ...detail().permissions, can_edit: true, can_attach_evidence: true } });
+    apiMocks.show.mockResolvedValue({ data: draft, meta });
+    apiMocks.update.mockResolvedValue({ data: detail({ status: 'draft', original_filing_record_id: 501 }) });
+    render(<Form941xCorrections />);
+    fireEvent.click(await screen.findByText('Q3 2026 · #1'));
+    fireEvent.click(await screen.findByRole('button', { name: 'Edit' }));
+
+    expect((screen.getByLabelText('External prior provider') as HTMLInputElement).checked).toBe(true);
+    fireEvent.click(screen.getByLabelText('Filed in this app'));
+    fireEvent.change(screen.getByLabelText('Accepted Form 941 original'), { target: { value: '501' } });
+    expect(screen.getByTestId('switch-original-notice').textContent).toContain('stays retained');
+    fireEvent.click(screen.getByRole('button', { name: 'Save changes' }));
+
+    await waitFor(() => expect(apiMocks.update).toHaveBeenCalledWith(41, expect.objectContaining({
+      original_filing_record_id: 501, lock_version: 3,
+    })));
+  });
+
+  it('sends the loaded lock_version with proof uploads and reloads on a 409 conflict', async () => {
+    const draft = detail({ status: 'draft', permissions: { ...detail().permissions, can_attach_evidence: true } });
+    apiMocks.show.mockResolvedValue({ data: draft, meta });
+    apiMocks.attachEvidence.mockRejectedValue(Object.assign(new Error('Conflict'), { status: 409 }));
+    render(<Form941xCorrections />);
+    fireEvent.click(await screen.findByText('Q3 2026 · #1'));
+
+    const proof = await screen.findByRole('region', { name: 'Proof documents' });
+    const file = new File(['proof'], 'extension.pdf', { type: 'application/pdf' });
+    fireEvent.change(within(proof).getByLabelText('Upload file'), { target: { files: [file] } });
+    fireEvent.click(within(proof).getByRole('button', { name: 'Attach proof' }));
+
+    await waitFor(() => expect(apiMocks.attachEvidence).toHaveBeenCalledWith(41, 'statute_extension', file, 3, expect.anything()));
+    expect(await within(proof).findByText(/Someone else changed this Form 941-X/)).toBeTruthy();
+    await waitFor(() => expect(apiMocks.show).toHaveBeenCalledTimes(2));
+  });
+
+  it('offers unpaid abatement only on the Claim process', async () => {
+    render(<Form941xCorrections />);
+    fireEvent.click(await screen.findByRole('button', { name: /New Form 941-X/ }));
+
+    fireEvent.change(screen.getByLabelText('Process'), { target: { value: 'overreported_adjustment' } });
+    const recoveryOptions = () => Array.from((screen.getByLabelText('Recovery') as HTMLSelectElement).options).map(option => option.value);
+    expect(recoveryOptions()).not.toContain('unpaid_abatement');
+    fireEvent.change(screen.getByLabelText('Process'), { target: { value: 'overreported_claim' } });
+    expect(recoveryOptions()).toContain('unpaid_abatement');
+    expect(screen.getByTestId('claim-guidance').textContent).toContain('Line 27 must be negative');
   });
 
   it('fills only Column 1 from the payroll suggestion', async () => {

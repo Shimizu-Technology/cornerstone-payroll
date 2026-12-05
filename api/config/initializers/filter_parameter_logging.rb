@@ -20,8 +20,9 @@
 # list endpoints, so those are filtered only inside an email provider
 # payload's `data` (Resend's webhook; that endpoint also masks its whole body).
 #
-# Personal details, compensation figures, emergency contacts, Form 500/941 tax
-# figures, and tax IDs use exact leaf names (plus bracketed/URL-encoded
+# Personal details, compensation figures, emergency contacts, Form 500/941 and
+# Form 941-X tax figures (worksheet lines, IRS-applied deltas, notice
+# references), and tax IDs use exact leaf names (plus bracketed/URL-encoded
 # query-string forms). Generic `name`, `rate`, and `amount` are path-scoped to
 # PII/compensation containers so non-PII debugging values (`department.name`,
 # `company.name`, `tax_config.rate`, `invoice.amount`, `company_name`,
@@ -67,6 +68,8 @@ SENSITIVE_EXACT_PARAM_NAMES = %w[
   emergency_contact_phone emergency_contact_relationship
   routing_number account_number bank_account bank_name bank_address iban
   compliance
+  line_values verified_applied_deltas irs_disposition_metadata part4_explanation
+  unpaid_assessment_reference prior_claim_reference irs_impermissible_notice_reference distinct_overpayment_note
 ].freeze
 
 SENSITIVE_NAME_PARENTS = %w[

@@ -2961,6 +2961,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_06_020100) do
     t.boolean "prior_claim_for_same_overpayment", default: false, null: false
     t.text "prior_claim_reference"
     t.string "overpayment_category_key"
+    t.text "distinct_overpayment_note"
     t.boolean "irs_adjustment_impermissible_notice", default: false, null: false
     t.text "irs_impermissible_notice_reference"
     t.date "overpayment_paid_on"

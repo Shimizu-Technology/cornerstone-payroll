@@ -44,6 +44,7 @@ module Form941x
         prior_claim_for_same_overpayment: correction.prior_claim_for_same_overpayment,
         prior_claim_reference: correction.prior_claim_reference,
         overpayment_category_key: correction.overpayment_category_key,
+        distinct_overpayment_note: correction.distinct_overpayment_note,
         irs_adjustment_impermissible_notice: correction.irs_adjustment_impermissible_notice,
         irs_impermissible_notice_reference: correction.irs_impermissible_notice_reference,
         discovery_date: correction.discovery_date&.iso8601,
@@ -94,6 +95,17 @@ module Form941x
         stale: BaselineResolver.new(correction).stale?,
         previously_reported: frozen&.previously_reported || {},
         applied_correction_ids: frozen&.applied&.keys || []
+      }
+    end
+
+    def original_filing_record(record)
+      {
+        id: record.id,
+        tax_year: record.tax_year,
+        quarter: record.quarter,
+        status: record.status,
+        confirmation_number: record.confirmation_number,
+        submitted_at: record.submitted_at&.iso8601
       }
     end
 

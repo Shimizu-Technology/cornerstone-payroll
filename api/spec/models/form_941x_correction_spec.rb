@@ -35,6 +35,40 @@ RSpec.describe Form941xCorrection, type: :model do
         .to raise_error(ActiveRecord::StatementInvalid, /ready_requires_no_cpa_review/)
     end
 
+    it "refuses a single-statement local void of a filed or linked correction" do
+      filed = build_correction(status: "filed").tap(&:save!)
+
+      expect {
+        raw_update(filed, "status = 'voided', irs_disposition = 'abandoned_unfiled', verified_applied_deltas = '{}', " \
+          "irs_disposition_metadata = '{\"source\": \"local_void\"}'")
+      }.to raise_error(ActiveRecord::StatementInvalid, /Filed Form 941-X corrections cannot be voided locally/)
+
+      original = PayrollFilingRecord.create!(company: company, filing_type: "federal_941", tax_year: 2026, quarter: 3,
+        status: "accepted", submitted_at: Time.current, confirmation_number: "MEF-Q3", source_fingerprint: "a" * 64)
+      amendment = PayrollFilingRecord.create!(company: company, filing_type: "federal_941", tax_year: 2026, quarter: 3,
+        filing_kind: "amendment", amendment_track: "claim", supersedes_filing_record: original,
+        effective_baseline_filing_record: original, lineage_preserved: true,
+        status: "submitted", submitted_at: Time.current, confirmation_number: "MEF-X", source_fingerprint: "b" * 64)
+      linked = build_correction(quarter: 2, amendment_filing_record_id: amendment.id).tap(&:save!)
+      expect {
+        raw_update(linked, "status = 'voided', irs_disposition = 'abandoned_unfiled', verified_applied_deltas = '{}', " \
+          "irs_disposition_metadata = '{\"source\": \"local_void\"}'")
+      }.to raise_error(ActiveRecord::StatementInvalid, /cannot be voided locally/)
+    end
+
+    it "refuses a single-statement release of a filed correction without IRS disposition proof" do
+      filed = build_correction(status: "filed").tap(&:save!)
+
+      expect { raw_update(filed, "irs_disposition = 'applied_as_filed', verified_applied_deltas = '{}'") }
+        .to raise_error(ActiveRecord::StatementInvalid, /need verified IRS disposition proof/)
+      expect { raw_update(filed, "irs_disposition = 'denied', verified_applied_deltas = '{}', irs_disposition_metadata = '{}'") }
+        .to raise_error(ActiveRecord::StatementInvalid, /need verified IRS disposition proof/)
+
+      raw_update(filed, "irs_disposition = 'denied', verified_applied_deltas = '{}', " \
+        "irs_disposition_metadata = '{\"reference\": \"Letter 105C\"}'")
+      expect(filed.reload.irs_disposition).to eq("denied")
+    end
+
     it "keeps tenant foreign keys on filing records, evidence documents, and paired corrections" do
       correction = build_correction.tap(&:save!)
       foreign_document = create(:client_document, company: other_company, uploaded_by: admin, scan_status: "clean")
@@ -112,15 +146,19 @@ RSpec.describe Form941xCorrection, type: :model do
   end
 
   describe ".ready_for_filing_amendment?" do
-    it "requires a ready, pending, non-CPA-review correction for the same federal 941 quarter and track" do
+    it "stays closed in p1.06 even for a ready, pending correction (federal submission opens in p1.08)" do
       correction = build_correction(status: "ready_to_file").tap(&:save!)
       args = { filing_type: "federal_941", tax_year: 2026, quarter: 3, agency: "", amendment_track: "adjustment" }
 
-      expect(described_class.ready_for_filing_amendment?(correction, **args)).to be(true)
-      expect(described_class.ready_for_filing_amendment?(correction, **args, quarter: 2)).to be(false)
-      expect(described_class.ready_for_filing_amendment?(correction, **args, tax_year: 2025)).to be(false)
-      correction.update_columns(status: "reviewed")
       expect(described_class.ready_for_filing_amendment?(correction, **args)).to be(false)
+    end
+  end
+
+  describe ".normalize_category_key" do
+    it "resolves case, spacing, and punctuation to one key" do
+      expect(%w[ss_wages SS_WAGES].map { |raw| described_class.normalize_category_key(raw) }).to eq(%w[ss_wages ss_wages])
+      expect(described_class.normalize_category_key("  SS Wages! ")).to eq("ss_wages")
+      expect(described_class.normalize_category_key("  ")).to be_nil
     end
   end
 

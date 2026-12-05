@@ -29,8 +29,19 @@ RSpec.describe Form941x::CorrectionService do
   end
 
   def attach_original(correction, document = proof_document)
-    service.attach_evidence!(correction: correction, field: "external_original", client_document_id: document.id,
+    service.attach_evidence!(correction: correction, field: "external_original", lock_version: correction.lock_version,
+      client_document_id: document.id,
       external_original_reference: { original_filed_on: "2026-10-30", original_form_variant: "941", confirmation_number: "IRS-123" })
+  end
+
+  def settle!(correction, disposition, reference: "IRS transcript 2027-01", note: "Checked the IRS account transcript.", **options)
+    service.record_disposition!(correction: correction, lock_version: correction.lock_version, disposition: disposition,
+      reference: reference, note: note, **options)
+  end
+
+  def accepted_original(quarter: 3)
+    PayrollFilingRecord.create!(company: company, filing_type: "federal_941", tax_year: 2026, quarter: quarter,
+      status: "accepted", submitted_at: Time.current, confirmation_number: "MEF-Q#{quarter}", source_fingerprint: "a" * 64)
   end
 
   def prepare_for_review(correction)
@@ -81,8 +92,7 @@ RSpec.describe Form941x::CorrectionService do
       expect { service.update!(correction: correction, attributes: { lock_version: correction.lock_version }) }
         .to raise_error(ModuleSwitch::Off)
 
-      denied = service.record_disposition!(correction: correction, lock_version: correction.lock_version, disposition: "denied",
-        reference: "IRS letter 105C")
+      denied = settle!(correction, "denied", reference: "IRS letter 105C")
       expect(denied).to have_attributes(irs_disposition: "denied", verified_applied_deltas: {})
     end
 
@@ -105,18 +115,32 @@ RSpec.describe Form941x::CorrectionService do
   end
 
   describe "review and ready to file" do
-    it "walks draft to ready and satisfies the filing amendment seam" do
+    it "walks draft to ready while the filing amendment seam stays closed until p1.08" do
       correction = prepare_for_review(create_correction)
       reviewed = service.review!(correction: correction, lock_version: correction.lock_version)
       ready = service.mark_ready!(correction: reviewed, lock_version: reviewed.lock_version)
 
       expect(ready.status).to eq("ready_to_file")
       expect(Form941xCorrection.ready_for_filing_amendment?(ready, filing_type: "federal_941", tax_year: 2026, quarter: 3,
-        agency: "", amendment_track: "adjustment")).to be(true)
-      expect(Form941xCorrection.ready_for_filing_amendment?(ready, filing_type: "federal_941", tax_year: 2026, quarter: 3,
-        agency: "", amendment_track: "claim")).to be(false)
-      expect(Form941xCorrection.ready_for_filing_amendment?(ready, filing_type: "w1", tax_year: 2026, quarter: 3,
         agency: "", amendment_track: "adjustment")).to be(false)
+    end
+
+    it "rechecks manual CPA review live at mark ready across the year rollover" do
+      correction = prepare_for_review(create_correction(lines: {
+        "line_12_medicare_wages_tips" => ss_line("260000", "250000"),
+        "line_13_additional_medicare_wages" => ss_line("60000", "50000")
+      }))
+      reviewed = service.review!(correction: correction, lock_version: correction.lock_version)
+      expect(reviewed.manual_cpa_review_required).to be(false)
+
+      travel_back
+      travel_to(Time.utc(2027, 1, 5, 2, 0, 0)) # 2027-01-05 12:00 ChST: 2026 is now a prior year
+      expect { service.mark_ready!(correction: reviewed, lock_version: reviewed.lock_version) }
+        .to raise_error(described_class::ValidationError, /Manual CPA review is required: Line 13/)
+
+      refreshed = reviewed.reload
+      expect(refreshed).to have_attributes(status: "reviewed", manual_cpa_review_required: true)
+      expect(refreshed.manual_cpa_review_reasons.join).to include("Line 13", "prior-year")
     end
 
     it "blocks review until Column 2 is verified against the original return" do
@@ -138,7 +162,7 @@ RSpec.describe Form941x::CorrectionService do
     end
 
     it "requires the unpaid assessment reference for an abatement before review" do
-      correction = prepare_for_review(create_correction(process_type: "overreported_adjustment",
+      correction = prepare_for_review(create_correction(process_type: "overreported_claim",
         lines: { "line_8_ss_wages" => ss_line("900", "1000") }, overreporting_recovery_kind: "unpaid_abatement"))
       expect { service.review!(correction: correction, lock_version: correction.lock_version) }
         .to raise_error(described_class::ValidationError, /unpaid assessment reference/)
@@ -168,8 +192,7 @@ RSpec.describe Form941x::CorrectionService do
     def settled_claim(category:, disposition: "denied")
       claim = file!(create_correction(process_type: "overreported_claim", lines: overreported_lines,
         overreporting_recovery_kind: "paid_refund_or_credit", overpayment_category_key: category))
-      service.record_disposition!(correction: claim, lock_version: claim.lock_version, disposition: disposition,
-        reference: "IRS notice")
+      settle!(claim, disposition, reference: "IRS notice")
     end
 
     it "blocks an Adjustment after a verified external Claim or an IRS impermissibility notice" do
@@ -186,6 +209,29 @@ RSpec.describe Form941x::CorrectionService do
         .to raise_error(described_class::ValidationError, /already claims an overpayment/)
       expect { adjustment }.to raise_error(described_class::ValidationError, /already claims an overpayment/)
       expect(adjustment(overpayment_category_key: "medicare_tip_overcollection").process_type).to eq("overreported_adjustment")
+    end
+
+    it "normalizes overpayment categories so case or spacing cannot bypass the prior-Claim bar" do
+      claim = settled_claim(category: "ss_wages")
+      expect(claim.overpayment_category_key).to eq("ss_wages")
+
+      expect { adjustment(overpayment_category_key: "SS_WAGES") }
+        .to raise_error(described_class::ValidationError, /already claims an overpayment/)
+      expect { adjustment(overpayment_category_key: "  SS Wages ") }
+        .to raise_error(described_class::ValidationError, /already claims an overpayment/)
+    end
+
+    it "requires a distinct-overpayment note before reviewing an Adjustment beside a Claim in another category" do
+      settled_claim(category: "ss_wages")
+      distinct = prepare_for_review(adjustment(overpayment_category_key: "Medicare Tips"))
+      expect(distinct.overpayment_category_key).to eq("medicare_tips")
+
+      expect { service.review!(correction: distinct, lock_version: distinct.lock_version) }
+        .to raise_error(described_class::ValidationError, /different overpayment category.*distinct/)
+
+      noted = service.update!(correction: distinct, attributes: { lock_version: distinct.lock_version,
+        distinct_overpayment_note: "The Claim covered Q3 tips; this Adjustment covers a separate payroll run's Medicare wages." })
+      expect(service.review!(correction: noted, lock_version: noted.lock_version).status).to eq("reviewed")
     end
 
     it "ignores Claims that were abandoned before filing" do
@@ -206,20 +252,16 @@ RSpec.describe Form941x::CorrectionService do
       expect { create_correction(process_type: "overreported_claim", lines: { "line_8_ss_wages" => ss_line("900", "1000") }) }
         .to raise_error(described_class::Conflict)
 
-      expect {
-        service.record_disposition!(correction: correction, lock_version: correction.lock_version, disposition: "withdrawn_or_resolved")
-      }.to raise_error(described_class::ValidationError, /withdrawal or resolution proof/)
-      expect {
-        service.record_disposition!(correction: correction, lock_version: correction.lock_version, disposition: "abandoned_unfiled",
-          note: "Never mailed")
-      }.to raise_error(described_class::ValidationError, /never filed/)
-      expect {
-        service.record_disposition!(correction: correction, lock_version: correction.lock_version, disposition: "partially_allowed",
-          reference: "CP notice", verified_applied_deltas: { "line_8_ss_wages" => "1500" })
-      }.to raise_error(described_class::ValidationError, /cannot exceed/)
+      expect { settle!(correction, "withdrawn_or_resolved", reference: nil) }
+        .to raise_error(described_class::ValidationError, /withdrawal or resolution proof/)
+      expect { settle!(correction, "abandoned_unfiled", reference: "MeF ack", note: "Never mailed") }
+        .to raise_error(described_class::ValidationError, /never filed/)
+      expect { settle!(correction, "partially_allowed", reference: "CP notice", verified_applied_deltas: { "line_8_ss_wages" => "1500" }) }
+        .to raise_error(described_class::ValidationError, /cannot exceed/)
+      expect { settle!(correction, "partially_allowed", verified_applied_deltas: { "line_8_ss_wages" => "100,00" }) }
+        .to raise_error(described_class::ValidationError, /dollar amount such as 1,000.00/)
 
-      settled = service.record_disposition!(correction: correction, lock_version: correction.lock_version,
-        disposition: "partially_allowed", reference: "IRS transcript 2027-01", verified_applied_deltas: { "line_8_ss_wages" => "600" })
+      settled = settle!(correction, "partially_allowed", verified_applied_deltas: { "line_8_ss_wages" => "600" })
       expect(settled).to have_attributes(irs_disposition: "partially_allowed", status: "filed",
         verified_applied_deltas: { "line_8_ss_wages" => "600.00" })
       expect(create_correction(process_type: "overreported_claim", lines: { "line_8_ss_wages" => ss_line("900", "1000") },
@@ -228,11 +270,30 @@ RSpec.describe Form941x::CorrectionService do
 
     it "records abandoned_unfiled with confirmation for a submission that never reached the IRS" do
       correction = file!(create_correction)
-      settled = service.record_disposition!(correction: correction, lock_version: correction.lock_version,
-        disposition: "abandoned_unfiled", unfiled_confirmation: "true", note: "MeF rejected the submission; never accepted")
+      settled = settle!(correction, "abandoned_unfiled", reference: "MeF rejection 2026-11-02", unfiled_confirmation: "true",
+        note: "MeF rejected the submission; never accepted")
 
       expect(settled).to have_attributes(irs_disposition: "abandoned_unfiled", verified_applied_deltas: {})
-      expect(settled.irs_disposition_metadata).to include("unfiled_confirmation" => true)
+      expect(settled.irs_disposition_metadata).to include("unfiled_confirmation" => true, "reference" => "MeF rejection 2026-11-02")
+    end
+
+    it "refuses every outcome without verification proof and records the notice date" do
+      correction = file!(create_correction)
+
+      expect { settle!(correction, "applied_as_filed", reference: nil) }
+        .to raise_error(described_class::ValidationError, /IRS notice, transcript, or letter reference/)
+      expect { settle!(correction, "denied", reference: "   ") }
+        .to raise_error(described_class::ValidationError, /IRS notice, transcript, or letter reference/)
+      expect { settle!(correction, "applied_as_filed", note: nil) }
+        .to raise_error(described_class::ValidationError, /date, or explain how you verified/)
+      expect { settle!(correction, "denied", note: nil, disposition_date: "2026-12-11") }
+        .to raise_error(described_class::ValidationError, /cannot be in the future/)
+      expect { settle!(correction, "denied", note: nil, disposition_date: "2026-13-40") }
+        .to raise_error(described_class::ValidationError, /valid date/)
+      expect(correction.reload.irs_disposition).to eq("pending")
+
+      settled = settle!(correction, "denied", reference: "Letter 105C", note: nil, disposition_date: "2026-12-01")
+      expect(settled.irs_disposition_metadata).to eq("reference" => "Letter 105C", "disposition_date" => "2026-12-01")
     end
   end
 
@@ -240,7 +301,7 @@ RSpec.describe Form941x::CorrectionService do
     it "derives Column 2 for later corrections from the verified original plus IRS-applied deltas" do
       first = prepare_for_review(create_correction)
       first = file!(first)
-      service.record_disposition!(correction: first, lock_version: first.lock_version, disposition: "applied_as_filed")
+      settle!(first, "applied_as_filed")
       expect(first.reload.verified_applied_deltas).to eq("line_8_ss_wages" => "1000.00")
 
       second = create_correction(lines: {
@@ -253,7 +314,9 @@ RSpec.describe Form941x::CorrectionService do
       verified = service.verify_baseline!(correction: second, lock_version: second.lock_version)
       expect(verified.line_values["baseline"]).to eq(
         "original" => { "line_8_ss_wages" => "10000.00", "line_12_medicare_wages_tips" => "10000.00" },
-        "applied" => { first.id.to_s => { "line_8_ss_wages" => "1000.00" } }
+        "applied" => { first.id.to_s => { "line_8_ss_wages" => "1000.00" } },
+        # The second correction relies on the first's verified original, so it has no source of its own.
+        "source" => nil
       )
     end
 
@@ -272,8 +335,7 @@ RSpec.describe Form941x::CorrectionService do
       adjustment = prepare_for_review(adjustment.reload)
 
       file!(adjustment)
-      service.record_disposition!(correction: adjustment.reload, lock_version: adjustment.reload.lock_version,
-        disposition: "applied_as_filed")
+      settle!(adjustment.reload, "applied_as_filed")
 
       expect(Form941x::BaselineResolver.new(claim.reload).stale?).to be(true)
       expect { service.review!(correction: claim, lock_version: claim.lock_version) }
@@ -282,8 +344,7 @@ RSpec.describe Form941x::CorrectionService do
       reverified = service.verify_baseline!(correction: claim, lock_version: claim.lock_version)
       expect(Form941x::BaselineResolver.new(reverified).stale?).to be(false)
       file!(reverified)
-      service.record_disposition!(correction: reverified.reload, lock_version: reverified.reload.lock_version,
-        disposition: "applied_as_filed")
+      settle!(reverified.reload, "applied_as_filed")
 
       later = Form941xCorrection.new(company: company, tax_year: 2026, quarter: 3)
       baseline = Form941x::BaselineResolver.new(later).call
@@ -292,6 +353,79 @@ RSpec.describe Form941x::CorrectionService do
       reversed_order = baseline.applied.to_a.reverse.to_h
       expect(Form941x::BaselineResolver::Baseline.new(original: baseline.original, applied: reversed_order).previously_reported)
         .to eq(baseline.previously_reported)
+    end
+  end
+
+  describe "Column 2 entry and baseline source binding" do
+    it "refuses a blank Column 2 on a first correction but accepts an explicit 0.00" do
+      expect { create_correction(lines: { "line_8_ss_wages" => { "corrected" => "1100" } }) }
+        .to raise_error(described_class::ValidationError, /Line 8: enter Column 2.*Enter 0.00/)
+      expect { create_correction(lines: { "line_8_ss_wages" => ss_line("1100", " ") }) }
+        .to raise_error(described_class::ValidationError, /Line 8: enter Column 2/)
+
+      correction = create_correction(lines: { "line_8_ss_wages" => ss_line("1100", "0.00") })
+      expect(correction.line_values["line_8_ss_wages"]).to include("previously_reported" => "0.00", "difference" => "1100.00")
+    end
+
+    it "clears a verified Column 2 when the external original proof is replaced" do
+      correction = prepare_for_review(create_correction)
+      reviewed = service.review!(correction: correction, lock_version: correction.lock_version)
+      expect(reviewed.line_values.dig("baseline", "source")).to start_with("external:")
+
+      replaced = attach_original(reviewed)
+      expect(replaced).to have_attributes(status: "draft", baseline_verified_at: nil, baseline_verified_by_id: nil)
+      expect(replaced.line_values).not_to have_key("baseline")
+
+      revised = service.update!(correction: replaced, attributes: { lock_version: replaced.lock_version,
+        line_values: { "line_8_ss_wages" => ss_line("11000", "10500") } })
+      expect(revised.line_values["line_8_ss_wages"]).to include("previously_reported" => "10500.00", "difference" => "500.00")
+      expect(described_class.readiness(revised)[:blockers].join).to include("Verify Column 2")
+    end
+
+    it "switches a draft from external proof to the accepted in-app original, keeping the old proof downloadable" do
+      original = accepted_original
+      correction = prepare_for_review(create_correction)
+      external_id = correction.external_original_document_id
+
+      switched = service.update!(correction: correction, attributes: { lock_version: correction.lock_version,
+        original_filing_record_id: original.id })
+      expect(switched).to have_attributes(original_filing_record_id: original.id, external_original_document_id: nil,
+        external_original_reference: nil, baseline_verified_at: nil)
+      expect(ClientDocument.find(external_id).evidence_retained).to be(true)
+      expect(described_class.evidence_history(switched).last).to include("field" => "external_original",
+        "previous_document_id" => external_id, "new_document_id" => nil)
+      expect(described_class.downloadable_document_for(correction: switched, document_id: external_id)&.id).to eq(external_id)
+
+      reverified = service.verify_baseline!(correction: switched, lock_version: switched.lock_version)
+      expect(reverified.line_values.dig("baseline", "source")).to eq("filing_record:#{original.id}")
+      expect(described_class.eligible_original_filing_records(company).map(&:id)).to eq([ original.id ])
+    end
+
+    it "never lets a voided draft seed the quarter's verified Column 2" do
+      voided = prepare_for_review(create_correction(lines: { "line_8_ss_wages" => ss_line("11000", "10000") }))
+      service.void!(correction: voided, lock_version: voided.lock_version, reason: "Wrong filed amount")
+
+      later = create_correction(lines: { "line_8_ss_wages" => ss_line("13000", "12000") })
+      expect(later.line_values["line_8_ss_wages"]).to include("previously_reported" => "12000.00", "difference" => "1000.00")
+      expect(Form941x::BaselineResolver.new(later).call.original).to eq({})
+    end
+  end
+
+  describe "evidence optimistic locking" do
+    it "requires the current lock_version to attach or replace proof" do
+      correction = create_correction
+      document = proof_document
+      reference = { original_filed_on: "2026-10-30", original_form_variant: "941" }
+
+      expect {
+        service.attach_evidence!(correction: correction, field: "external_original", lock_version: nil, client_document_id: document.id,
+          external_original_reference: reference)
+      }.to raise_error(described_class::ValidationError, /lock_version is required/)
+      expect {
+        service.attach_evidence!(correction: correction, field: "external_original", lock_version: correction.lock_version + 1,
+          client_document_id: document.id, external_original_reference: reference)
+      }.to raise_error(ActiveRecord::StaleObjectError)
+      expect(correction.reload.external_original_document_id).to be_nil
     end
   end
 

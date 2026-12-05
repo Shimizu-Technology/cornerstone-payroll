@@ -21,11 +21,12 @@ module Form941x
       "Record its IRS outcome, or void it if it was never filed, before starting another."
     STALE_BASELINE_MESSAGE = "Another Form 941-X for this quarter settled with the IRS after Column 2 was verified. " \
       "Verify Column 2 again against the updated IRS baseline."
+    SOURCE_CHANGED_MESSAGE = "Column 2 was verified against a different original return. Verify Column 2 again."
     EDITABLE_ATTRIBUTES = %i[
       process_type includes_us_fit_withholding irc_3509_applicable overreporting_recovery_kind
       unpaid_assessment_reference prior_claim_for_same_overpayment prior_claim_reference overpayment_category_key
       irs_adjustment_impermissible_notice irs_impermissible_notice_reference original_filing_record_id
-      discovery_date part4_explanation
+      discovery_date part4_explanation distinct_overpayment_note
     ].freeze
     BOOLEAN_ATTRIBUTES = %i[
       includes_us_fit_withholding irc_3509_applicable prior_claim_for_same_overpayment irs_adjustment_impermissible_notice
@@ -35,14 +36,23 @@ module Form941x
       prior_claim_reference: 255,
       overpayment_category_key: 100,
       irs_impermissible_notice_reference: 255,
-      part4_explanation: 5_000
+      part4_explanation: 5_000,
+      distinct_overpayment_note: 2_000
     }.freeze
     LINE_INPUT_KEYS = %w[
       corrected previously_reported share_split employee_share_wage_delta employer_share_wage_delta
       withholding_error_kind additional_medicare_wage_only
     ].freeze
     EXTERNAL_REFERENCE_KEYS = %w[original_filed_on original_form_variant confirmation_number provider_label].freeze
+    DISPOSITION_REFERENCE_MESSAGES = {
+      "partially_allowed" => "Add the IRS notice or transcript reference for the partial allowance.",
+      "withdrawn_or_resolved" => "Add the IRS withdrawal or resolution proof reference.",
+      "abandoned_unfiled" => "Add the MeF rejection ID or other reference showing the form was never filed."
+    }.freeze
+    DEFAULT_DISPOSITION_REFERENCE_MESSAGE = "Add the IRS notice, transcript, or letter reference that verifies this outcome."
 
+    # The calculator reads PayrollBusinessClock.today on every call, so a
+    # correction saved in December is judged as prior-year in January.
     def self.calculator_for(correction, line_inputs: nil)
       Calculator.new(
         tax_year: correction.tax_year,
@@ -69,16 +79,7 @@ module Form941x
         errors << "The IRS gave notice that the Adjustment process is not permitted for this overpayment."
       end
 
-      prior_claims = Form941xCorrection
-        .where(company_id: correction.company_id, tax_year: correction.tax_year, quarter: correction.quarter,
-          process_type: "overreported_claim")
-        .where.not(irs_disposition: "abandoned_unfiled")
-      prior_claims = prior_claims.where.not(id: correction.id) if correction.persisted?
-      key = correction.overpayment_category_key.presence
-      overlapping = prior_claims.select do |claim|
-        claim_key = claim.overpayment_category_key.presence
-        key.nil? || claim_key.nil? || claim_key == key
-      end
+      overlapping, = partition_prior_claims(correction)
       if overlapping.any?
         labels = overlapping.map(&:label).join(", ")
         errors << "#{labels} already claims an overpayment in this quarter. Use an Adjustment only for a distinct " \
@@ -87,22 +88,68 @@ module Form941x
       errors
     end
 
+    # A different category alone does not prove a distinct overpayment;
+    # staff document why before review.
+    def self.distinct_overpayment_blockers(correction)
+      return [] unless correction.process_type == "overreported_adjustment"
+      return [] if correction.distinct_overpayment_note.present?
+
+      _, distinct = partition_prior_claims(correction)
+      return [] if distinct.empty?
+
+      [ "#{distinct.map(&:label).join(', ')} already claims a different overpayment category in this quarter. " \
+        "Explain why this Adjustment's overpayment is distinct before review." ]
+    end
+
+    # Splits the quarter's non-abandoned Claims into those that may cover the
+    # same overpayment (bar the Adjustment) and those with a different
+    # normalized category.
+    def self.partition_prior_claims(correction)
+      prior_claims = Form941xCorrection
+        .where(company_id: correction.company_id, tax_year: correction.tax_year, quarter: correction.quarter,
+          process_type: "overreported_claim")
+        .where.not(irs_disposition: "abandoned_unfiled")
+      prior_claims = prior_claims.where.not(id: correction.id) if correction.persisted?
+      key = Form941xCorrection.normalize_category_key(correction.overpayment_category_key)
+      prior_claims.to_a.partition do |claim|
+        claim_key = Form941xCorrection.normalize_category_key(claim.overpayment_category_key)
+        key.nil? || claim_key.nil? || claim_key == key
+      end
+    end
+
     def self.readiness(correction)
       result = calculator_for(correction).call
-      blockers = result.errors + result.readiness_blockers + adjustment_bar_errors(correction)
+      blockers = result.errors + result.readiness_blockers + adjustment_bar_errors(correction) +
+        distinct_overpayment_blockers(correction)
       blockers << "Verify Column 2 against the filed return before review." if correction.baseline_verified_at.blank?
+      blockers << SOURCE_CHANGED_MESSAGE if baseline_source_changed?(correction)
       blockers << "Link the accepted Form 941 original or attach the external original return." unless original_source_present?(correction)
       blockers << "Explain each correction in Part 4." if correction.part4_explanation.blank?
       { result: result, blockers: blockers.uniq }
+    end
+
+    def self.baseline_source_changed?(correction)
+      return false if correction.baseline_verified_at.blank?
+
+      snapshot = BaselineResolver.snapshot_of(correction)
+      snapshot.nil? || snapshot["source"] != correction.original_source_fingerprint
     end
 
     def self.original_source_present?(correction)
       return true if correction.original_filing_record_id.present? || correction.external_original_document_id.present?
 
       Form941xCorrection.where(company_id: correction.company_id, tax_year: correction.tax_year, quarter: correction.quarter)
-        .where.not(baseline_verified_at: nil)
+        .baseline_seeding
         .where("original_filing_record_id IS NOT NULL OR external_original_document_id IS NOT NULL")
         .exists?
+    end
+
+    # Accepted in-app Form 941 originals a correction may link as its source.
+    def self.eligible_original_filing_records(company)
+      PayrollFilingRecord.active_originals
+        .where(company_id: company.id, filing_type: "federal_941", status: PayrollFilingRecord::AMENDABLE_STATUSES)
+        .order(tax_year: :desc, quarter: :desc, id: :desc)
+        .to_a
     end
 
     def self.downloadable_document_for(correction:, document_id:)
@@ -199,10 +246,13 @@ module Form941x
           raise ValidationError, "Only unfiled Form 941-X corrections can be edited." unless fresh.editable?
 
           assign_attributes!(fresh, attrs)
+          unlinked_document_id = switch_to_in_app_original!(fresh)
+          invalidate_baseline_if_source_changed!(fresh)
           line_inputs = attrs.key?(:line_values) ? attrs[:line_values] : fresh.line_values
           apply_calculation!(fresh, line_inputs)
           reset_review!(fresh)
           fresh.save!
+          audit_evidence_link!(fresh, "external_original", unlinked_document_id, nil) if unlinked_document_id
           audit!(fresh, "form_941x_corrections#update", total_tax_correction: Calculator.format_money(fresh.total_tax_correction))
           fresh
         end
@@ -234,7 +284,7 @@ module Form941x
       with_locked_correction(correction, lock_version, revalidate) do |fresh|
         raise ValidationError, "Only draft corrections can be reviewed." unless fresh.status == "draft" && fresh.editable?
 
-        ensure_ready_inputs!(fresh)
+        sync_cpa_review!(fresh, ensure_ready_inputs!(fresh))
         fresh.status = "reviewed"
         fresh.reviewed_by = @actor
         fresh.reviewed_at = Time.current
@@ -244,13 +294,19 @@ module Form941x
       end
     end
 
+    # CPA review is recomputed live: a correction reviewed in December can
+    # need manual review in January once its year becomes a prior year. The
+    # refreshed flags are saved before refusing so the workspace shows why.
     def mark_ready!(correction:, lock_version:, &revalidate)
-      with_locked_correction(correction, lock_version, revalidate) do |fresh|
+      refusal = nil
+      ready = with_locked_correction(correction, lock_version, revalidate) do |fresh|
         raise ValidationError, "Review this correction before marking it ready to file." unless fresh.status == "reviewed" && fresh.editable?
 
-        ensure_ready_inputs!(fresh)
+        sync_cpa_review!(fresh, ensure_ready_inputs!(fresh))
         if fresh.manual_cpa_review_required?
-          raise ValidationError, "Manual CPA review is required: #{fresh.manual_cpa_review_reasons.join(' ')}"
+          refusal = "Manual CPA review is required: #{fresh.manual_cpa_review_reasons.join(' ')}"
+          fresh.save! if fresh.changed?
+          next fresh
         end
 
         fresh.status = "ready_to_file"
@@ -258,6 +314,9 @@ module Form941x
         audit!(fresh, "form_941x_corrections#mark_ready")
         fresh
       end
+      raise ValidationError, refusal if refusal
+
+      ready
     end
 
     def void!(correction:, lock_version:, reason:, &revalidate)
@@ -285,8 +344,10 @@ module Form941x
 
     # Agency outcomes on recorded corrections stay recordable after switch-off
     # so a filed correction can still release its quarter hold.
+    # Every outcome needs proof: the IRS (or MeF) reference plus the notice
+    # date or a note on how staff verified it.
     def record_disposition!(correction:, lock_version:, disposition:, verified_applied_deltas: nil, reference: nil,
-      note: nil, unfiled_confirmation: false, &revalidate)
+      note: nil, disposition_date: nil, unfiled_confirmation: false, &revalidate)
       with_locked_correction(correction, lock_version, revalidate, require_switch: false) do |fresh|
         unless fresh.disposition_recordable?
           raise ValidationError, "Record an IRS disposition only for a filed Form 941-X that is still pending."
@@ -294,7 +355,8 @@ module Form941x
 
         reference_text = reference.to_s.strip.first(255).presence
         note_text = note.to_s.strip.first(2_000).presence
-        deltas = disposition_deltas!(fresh, disposition.to_s, verified_applied_deltas, reference_text, note_text,
+        date = verify_disposition_proof!(disposition.to_s, reference_text, note_text, disposition_date)
+        deltas = disposition_deltas!(fresh, disposition.to_s, verified_applied_deltas, note_text,
           ActiveModel::Type::Boolean.new.cast(unfiled_confirmation) == true)
 
         fresh.irs_disposition = disposition.to_s
@@ -304,6 +366,7 @@ module Form941x
         fresh.irs_disposition_metadata = {
           "reference" => reference_text,
           "note" => note_text,
+          "disposition_date" => date&.iso8601,
           "unfiled_confirmation" => disposition.to_s == "abandoned_unfiled" ? true : nil
         }.compact
         fresh.save!
@@ -313,11 +376,15 @@ module Form941x
       end
     end
 
-    def attach_evidence!(correction:, field:, file: nil, client_document_id: nil, title: nil, external_original_reference: nil,
-      statute_extension_authority: nil, &revalidate)
+    # Requires the loaded lock_version so a concurrent upload or edit returns
+    # a conflict instead of silently replacing proof staff never saw.
+    def attach_evidence!(correction:, field:, lock_version:, file: nil, client_document_id: nil, title: nil,
+      external_original_reference: nil, statute_extension_authority: nil, &revalidate)
       field = field.to_s
       column = Form941xCorrection::EVIDENCE_FIELDS[field]
       raise ValidationError, "Choose external original or statute extension proof." unless column
+
+      parse_lock_version!(lock_version)
 
       reference = field == "external_original" ? normalize_external_reference!(external_original_reference) : nil
       if file.present? == client_document_id.present?
@@ -328,7 +395,7 @@ module Form941x
       upload = file.present? ? upload_file!(correction, file) : nil
       committed = false
       begin
-        result = with_locked_correction(correction, nil, revalidate, check_version: false) do |fresh|
+        result = with_locked_correction(correction, lock_version, revalidate) do |fresh|
           raise ValidationError, "Evidence can change only before the correction is filed." unless fresh.editable?
 
           document = if upload
@@ -347,23 +414,17 @@ module Form941x
 
           previous_id = fresh.public_send(column)
           fresh.public_send(:"#{column}=", document.id)
-          fresh.external_original_reference = reference if reference
+          if field == "external_original"
+            # One source at a time: external proof replaces an in-app link.
+            fresh.external_original_reference = reference
+            fresh.original_filing_record_id = nil
+          end
           fresh.statute_extension_authority = statute_extension_authority.to_s.strip.first(1_000).presence if field == "statute_extension" && statute_extension_authority
           fresh.has_statute_consent_agreement = true if field == "statute_extension"
+          invalidate_baseline_if_source_changed!(fresh)
           reset_review!(fresh)
           fresh.save!
-          AuditLog.record!(
-            user: @actor,
-            company_id: fresh.company_id,
-            organization_id: fresh.company.organization_id,
-            action: Form941xCorrection::EVIDENCE_AUDIT_ACTION,
-            record_type: "form_941x_corrections",
-            record_id: fresh.id,
-            subject_name: fresh.label,
-            metadata: { field: field, previous_document_id: previous_id, new_document_id: document.id },
-            ip_address: @ip_address,
-            user_agent: @user_agent
-          )
+          audit_evidence_link!(fresh, field, previous_id, document.id)
           fresh
         end
         committed = true
@@ -395,17 +456,15 @@ module Form941x
       end
     end
 
-    def with_locked_correction(correction, lock_version, revalidate, require_switch: true, check_version: true)
+    def with_locked_correction(correction, lock_version, revalidate, require_switch: true)
       with_write_locks(correction.company, require_switch: require_switch) do |locked_company|
         revalidate&.call(locked_company)
         fresh = Form941xCorrection.lock.find_by(id: correction.id, company_id: locked_company.id)
         raise NotFound, "Form 941-X correction not found" unless fresh
 
         fresh.company = locked_company
-        if check_version
-          expected = parse_lock_version!(lock_version)
-          raise ActiveRecord::StaleObjectError.new(fresh, "update") if fresh.lock_version != expected
-        end
+        expected = parse_lock_version!(lock_version)
+        raise ActiveRecord::StaleObjectError.new(fresh, "update") if fresh.lock_version != expected
         yield fresh
       end
     end
@@ -446,6 +505,7 @@ module Form941x
           value = value.to_s.strip.presence
           raise ValidationError, "#{name.to_s.humanize} is too long." if value && value.length > TEXT_LIMITS[name]
         end
+        value = Form941xCorrection.normalize_category_key(value) if name == :overpayment_category_key
         value = value.presence if name.in?(%i[overreporting_recovery_kind original_filing_record_id discovery_date])
         correction.public_send(:"#{name}=", value)
       end
@@ -480,7 +540,9 @@ module Form941x
       raise ValidationError, bars.join(" ") if bars.any?
 
       line_values = result.line_values
-      line_values["baseline"] = baseline.snapshot if correction.baseline_verified_at.present?
+      if correction.baseline_verified_at.present?
+        line_values["baseline"] = baseline.snapshot.merge("source" => correction.original_source_fingerprint)
+      end
       correction.line_values = line_values
       correction.total_tax_correction = result.total_tax_correction
       correction.manual_cpa_review_reasons = result.cpa_review_reasons
@@ -515,6 +577,51 @@ module Form941x
 
       readiness = self.class.readiness(correction)
       raise ValidationError, readiness[:blockers].join(" ") if readiness[:blockers].any?
+
+      readiness.fetch(:result)
+    end
+
+    def sync_cpa_review!(correction, result)
+      correction.manual_cpa_review_reasons = result.cpa_review_reasons
+      correction.manual_cpa_review_required = result.cpa_review_reasons.any?
+    end
+
+    # Column 2 frozen against one original return must be verified again once
+    # the source changes, so revised entries are not overwritten by a stale
+    # snapshot.
+    def invalidate_baseline_if_source_changed!(correction)
+      return unless self.class.baseline_source_changed?(correction)
+
+      correction.baseline_verified_at = nil
+      correction.baseline_verified_by = nil
+      correction.line_values = correction.line_values.to_h.except("baseline")
+      reset_review!(correction)
+    end
+
+    # Linking the accepted in-app original replaces the external proof as the
+    # source. The replaced file stays retained and downloadable from history.
+    def switch_to_in_app_original!(correction)
+      return nil unless correction.will_save_change_to_original_filing_record_id? && correction.original_filing_record_id.present?
+
+      previous_id = correction.external_original_document_id
+      correction.external_original_document_id = nil
+      correction.external_original_reference = nil
+      previous_id
+    end
+
+    def audit_evidence_link!(correction, field, previous_id, new_id)
+      AuditLog.record!(
+        user: @actor,
+        company_id: correction.company_id,
+        organization_id: correction.company.organization_id,
+        action: Form941xCorrection::EVIDENCE_AUDIT_ACTION,
+        record_type: "form_941x_corrections",
+        record_id: correction.id,
+        subject_name: correction.label,
+        metadata: { field: field, previous_document_id: previous_id, new_document_id: new_id },
+        ip_address: @ip_address,
+        user_agent: @user_agent
+      )
     end
 
     def reset_review!(correction)
@@ -530,7 +637,27 @@ module Form941x
         .maximum(:sequence_number).to_i + 1
     end
 
-    def disposition_deltas!(correction, disposition, raw_deltas, reference, note, unfiled_confirmation)
+    def verify_disposition_proof!(disposition, reference, note, raw_date)
+      raise ValidationError, "Choose a verified IRS disposition." unless Form941xCorrection::TERMINAL_IRS_DISPOSITIONS.include?(disposition)
+      raise ValidationError, DISPOSITION_REFERENCE_MESSAGES.fetch(disposition, DEFAULT_DISPOSITION_REFERENCE_MESSAGE) unless reference
+
+      date = nil
+      if raw_date.present?
+        date = begin
+          Date.iso8601(raw_date.to_s)
+        rescue Date::Error
+          raise ValidationError, "Enter the IRS notice date as a valid date."
+        end
+        raise ValidationError, "The IRS notice date cannot be in the future (Guam time)." if date > PayrollBusinessClock.today
+      end
+      unless date || note
+        raise ValidationError, "Add the IRS notice or transcript date, or explain how you verified this outcome."
+      end
+
+      date
+    end
+
+    def disposition_deltas!(correction, disposition, raw_deltas, note, unfiled_confirmation)
       case disposition
       when "applied_as_filed"
         correction.line_values.to_h.slice(*Calculator::LINE_KEYS).each_with_object({}) do |(key, line), acc|
@@ -538,14 +665,8 @@ module Form941x
           acc[key] = Calculator.format_money(difference) unless difference.zero?
         end
       when "partially_allowed"
-        raise ValidationError, "Add the IRS notice or transcript reference for the partial allowance." unless reference
-
         verified_partial_deltas!(correction, raw_deltas)
-      when "denied"
-        {}
-      when "withdrawn_or_resolved"
-        raise ValidationError, "Add the IRS withdrawal or resolution proof reference." unless reference || note
-
+      when "denied", "withdrawn_or_resolved"
         {}
       when "abandoned_unfiled"
         unless unfiled_confirmation && note
@@ -567,7 +688,7 @@ module Form941x
         amount = begin
           Calculator.money(value)
         rescue ArgumentError, TypeError
-          raise ValidationError, "Verified deltas must be dollar amounts."
+          raise ValidationError, "Verified deltas #{Calculator::MONEY_FORMAT_MESSAGE}."
         end
         difference = Calculator.money(lines[key].to_h["difference"])
         if amount.nonzero? && (difference.zero? || amount.positive? != difference.positive? || amount.abs > difference.abs)

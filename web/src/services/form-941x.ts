@@ -80,7 +80,8 @@ export interface Form941xDocument {
 export interface Form941xEvidenceHistoryEntry {
   field: 'external_original' | 'statute_extension';
   previous_document_id: number | null;
-  new_document_id: number;
+  /** Null when the external proof was unlinked in favor of the in-app original. */
+  new_document_id: number | null;
   linked_at: string | null;
   actor_name: string | null;
   previous_document: Form941xDocument | null;
@@ -104,10 +105,13 @@ export interface Form941xDetail extends Form941xSummary {
   prior_claim_for_same_overpayment: boolean;
   prior_claim_reference: string | null;
   overpayment_category_key: string | null;
+  distinct_overpayment_note: string | null;
   irs_adjustment_impermissible_notice: boolean;
   irs_impermissible_notice_reference: string | null;
   discovery_date: string | null;
   part4_explanation: string | null;
+  original_filing_record_id: number | null;
+  amendment_filing_record_id: number | null;
   external_original_reference: Record<string, string> | null;
   statute_extension_authority: string | null;
   manual_cpa_review_reasons: string[];
@@ -136,6 +140,16 @@ export interface Form941xDetail extends Form941xSummary {
   };
 }
 
+/** An accepted, active in-app Form 941 original a correction can link as its source. */
+export interface Form941xOriginalFilingRecord {
+  id: number;
+  tax_year: number;
+  quarter: number;
+  status: string;
+  confirmation_number: string;
+  submitted_at: string | null;
+}
+
 export interface Form941xMeta {
   switch_on: boolean;
   can_write: boolean;
@@ -144,6 +158,7 @@ export interface Form941xMeta {
   as_of_chst: string;
   guam_w1_guidance: string;
   line_definitions: Form941xLineDefinition[];
+  original_filing_records: Form941xOriginalFilingRecord[];
 }
 
 export interface Form941xInput {
@@ -157,10 +172,13 @@ export interface Form941xInput {
   prior_claim_for_same_overpayment: boolean;
   prior_claim_reference?: string;
   overpayment_category_key?: string;
+  distinct_overpayment_note?: string;
   irs_adjustment_impermissible_notice: boolean;
   irs_impermissible_notice_reference?: string;
   discovery_date?: string;
   part4_explanation?: string;
+  /** Accepted in-app Form 941 original; null when the original was filed elsewhere. */
+  original_filing_record_id?: number | null;
   line_values: Partial<Record<Form941xLineKey, Form941xLineInput>>;
 }
 
@@ -179,6 +197,7 @@ export interface Form941xDispositionInput {
   irs_disposition: Exclude<Form941xDisposition, 'pending'>;
   reference?: string;
   note?: string;
+  disposition_date?: string;
   unfiled_confirmation?: boolean;
   verified_applied_deltas?: Partial<Record<Form941xLineKey, string>>;
 }
@@ -232,14 +251,17 @@ export const form941xApi = {
     return api.post<{ data: Form941xDetail }>(`${base}/${id}/record_disposition`, input);
   },
 
+  /** Sends the loaded lock_version; the server answers 409 if the correction changed since. */
   attachEvidence(
     id: number,
     field: 'external_original' | 'statute_extension',
     file: File,
+    lockVersion: number,
     options: { externalOriginalReference?: ExternalOriginalReferenceInput; statuteExtensionAuthority?: string },
   ) {
     const formData = new FormData();
     formData.append('file', file);
+    formData.append('lock_version', String(lockVersion));
     if (options.externalOriginalReference) {
       Object.entries(options.externalOriginalReference).forEach(([key, value]) => {
         if (value) formData.append(`external_original_reference[${key}]`, value);

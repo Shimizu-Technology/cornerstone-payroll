@@ -3310,3 +3310,28 @@ DROP TRIGGER IF EXISTS form_941x_corrections_validate_evidence ON form_941x_corr
 CREATE TRIGGER form_941x_corrections_validate_evidence
   BEFORE INSERT OR UPDATE OF external_original_document_id, statute_extension_document_id ON form_941x_corrections
   FOR EACH ROW EXECUTE FUNCTION validate_form_941x_evidence_documents();
+
+CREATE OR REPLACE FUNCTION guard_form_941x_filed_corrections() RETURNS trigger
+LANGUAGE plpgsql AS $$
+BEGIN
+  IF OLD.status = 'filed' OR OLD.amendment_filing_record_id IS NOT NULL THEN
+    IF NEW.status = 'voided' THEN
+      RAISE EXCEPTION 'Filed Form 941-X corrections cannot be voided locally'
+        USING ERRCODE = 'check_violation';
+    END IF;
+    IF OLD.irs_disposition = 'pending'
+      AND NEW.irs_disposition IS DISTINCT FROM 'pending'
+      AND (NEW.irs_disposition_metadata IS NULL OR NEW.irs_disposition_metadata = '{}'::jsonb) THEN
+      RAISE EXCEPTION 'Filed Form 941-X corrections need verified IRS disposition proof before release'
+        USING ERRCODE = 'check_violation';
+    END IF;
+  END IF;
+
+  RETURN NEW;
+END;
+$$;
+
+DROP TRIGGER IF EXISTS form_941x_corrections_filed_guard ON form_941x_corrections;
+CREATE TRIGGER form_941x_corrections_filed_guard
+  BEFORE UPDATE ON form_941x_corrections
+  FOR EACH ROW EXECUTE FUNCTION guard_form_941x_filed_corrections();

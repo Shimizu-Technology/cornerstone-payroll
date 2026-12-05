@@ -10,6 +10,14 @@ class ProtectForm941xRetainedDocuments < ActiveRecord::Migration[8.1]
   # records the current (#up) versions of updated functions last.
   def down
     execute "SET LOCAL lock_timeout = '5s'"
+    execute "SET LOCAL row_security = off"
+    execute "LOCK TABLE form_941x_corrections IN ACCESS EXCLUSIVE MODE"
+    # Restoring the pre-941-X guards would let proof and demo companies that
+    # Form 941-X rows depend on be deleted or reverted.
+    if connection.select_value("SELECT EXISTS (SELECT 1 FROM form_941x_corrections)")
+      raise ActiveRecord::IrreversibleMigration,
+        "Form 941-X corrections exist, so their retained-proof guards must stay. Turn off the module switch and roll back application code instead."
+    end
 
     execute <<~SQL
       CREATE OR REPLACE FUNCTION protect_retained_client_documents() RETURNS trigger AS $$

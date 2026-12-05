@@ -145,6 +145,7 @@ module Api
             verified_applied_deltas: params[:verified_applied_deltas],
             reference: params[:reference],
             note: params[:note],
+            disposition_date: params[:disposition_date],
             unfiled_confirmation: params[:unfiled_confirmation]
           ) { |locked| revalidate_current_company_write_access!(company: locked) }
           skip_default_audit_log!
@@ -214,6 +215,7 @@ module Api
           correction = service.attach_evidence!(
             correction: @correction,
             field: field,
+            lock_version: params[:lock_version],
             file: params[:file].presence,
             client_document_id: params[:client_document_id].presence,
             title: params[:title],
@@ -260,7 +262,9 @@ module Api
             guam_w1_guidance: Form941x::Calculator::GUAM_W1_GUIDANCE,
             line_definitions: Form941x::Calculator::LINE_DEFINITIONS.map do |key, definition|
               { key: key, number: definition[:number], label: definition[:label], kind: definition[:kind].to_s }
-            end
+            end,
+            original_filing_records: Form941x::CorrectionService.eligible_original_filing_records(current_company)
+              .map { |record| Form941x::Serializer.original_filing_record(record) }
           }
         end
 

@@ -1,5 +1,7 @@
 # frozen_string_literal: true
 
+require "digest"
+
 # Guam-adjusted IRS Form 941-X correction for one company quarter.
 #
 # The quarter stays held (one pending correction per quarter, enforced by the
@@ -80,15 +82,36 @@ class Form941xCorrection < ApplicationRecord
   end
 
   # Seam for PayrollFilingEvidenceRecorder#verify_ready_correction_record!.
-  def self.ready_for_filing_amendment?(record, filing_type:, tax_year:, quarter:, agency:, amendment_track:)
-    record.is_a?(self) &&
-      filing_type.to_s == "federal_941" &&
-      record.tax_year == tax_year.to_i &&
-      record.quarter == quarter.to_i &&
-      record.amendment_track == amendment_track.to_s &&
-      record.status == "ready_to_file" &&
-      !record.manual_cpa_review_required? &&
-      record.irs_disposition == "pending"
+  #
+  # Closed in p1.06: federal Form 941-X submission opens in p1.08 (#842),
+  # once PayrollFilingEvidenceRecorder binds amendment_filing_record_id and
+  # moves status to "filed" in the same transaction. Until then a recorded
+  # amendment could point at a correction that never learns it was filed.
+  def self.ready_for_filing_amendment?(_record, filing_type:, tax_year:, quarter:, agency:, amendment_track:)
+    false
+  end
+
+  # Corrections whose verified Column 2 may seed later corrections in the
+  # quarter: submitted to the IRS and never voided or abandoned unfiled.
+  def self.baseline_seeding
+    where.not(baseline_verified_at: nil)
+      .where.not(status: "voided")
+      .where.not(irs_disposition: "abandoned_unfiled")
+      .where("form_941x_corrections.status = 'filed' OR form_941x_corrections.amendment_filing_record_id IS NOT NULL")
+  end
+
+  def self.normalize_category_key(value)
+    value.to_s.strip.downcase.gsub(/[^a-z0-9]+/, "_").gsub(/\A_|_\z/, "").presence
+  end
+
+  # Identifies the original return Column 2 was verified against: the
+  # in-app Form 941 original, or the external reference plus its proof file.
+  def original_source_fingerprint
+    return "filing_record:#{original_filing_record_id}" if original_filing_record_id.present?
+    return nil if external_original_document_id.blank?
+
+    payload = { reference: external_original_reference.to_h.sort.to_h, document_id: external_original_document_id }
+    "external:#{Digest::SHA256.hexdigest(payload.to_json)}"
   end
 
   def overreported?
@@ -156,7 +179,7 @@ class Form941xCorrection < ApplicationRecord
 
     record = original_filing_record
     valid = record && record.company_id == company_id && record.filing_type == "federal_941" &&
-      record.filing_kind == "original" && record.tax_year == tax_year && record.quarter == quarter &&
+      record.filing_kind == "original" && record.superseded_at.nil? && record.tax_year == tax_year && record.quarter == quarter &&
       PayrollFilingRecord::AMENDABLE_STATUSES.include?(record.status)
     errors.add(:original_filing_record_id, "must be this quarter's accepted Form 941 original") unless valid
   end
