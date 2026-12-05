@@ -783,4 +783,87 @@ describe('FilingEvidencePanel', () => {
     // Original correction_needed action is hidden once an amendment exists
     expect(screen.queryByRole('button', { name: 'Record correction needed' })).toBeNull();
   });
+
+  it('handles filing: null with external-original amendments safely without rendering original outcome controls against an amendment', async () => {
+    const submittedExternalAmendment: PayrollFilingRecord = {
+      ...submitted,
+      id: 305,
+      filing_type: 'w1',
+      display_name: 'Guam W-1',
+      quarter: 3,
+      filing_kind: 'amendment',
+      sequence_number: 1,
+      lineage_preserved: true,
+      supersedes_filing_record_id: null,
+      effective_baseline_filing_record_id: null,
+      status: 'submitted',
+      resolved_at: null,
+      confirmation_number: 'W1-EXT-AMEND-1',
+      external_original_reference: {
+        provider_label: 'Prior Payroll Co',
+        confirmation_number: 'PRIOR-W1-Q3',
+        original_filed_on: '2026-10-10',
+      },
+      events: [{
+        ...submitted.events[0],
+        id: 401,
+        event_type: 'submitted',
+        reference_number: 'W1-EXT-AMEND-1',
+        notes: 'Amending prior-provider Q3 Guam W-1',
+      }],
+    };
+
+    apiMocks.payrollFilingRecord.mockResolvedValue({
+      filing: null,
+      filings: [],
+      amendments: [submittedExternalAmendment],
+    });
+
+    const { unmount } = render(
+      <FilingEvidencePanel
+        filingType="w1"
+        taxYear={2026}
+        quarter={3}
+        preparationReady
+        readinessMessage="Ready"
+      />,
+    );
+
+    const amendmentSection = await screen.findByLabelText('Amendment history');
+    expect(within(amendmentSection).getByText('Amendment #1')).toBeTruthy();
+    expect(within(amendmentSection).getByText(/Confirmation W1-EXT-AMEND-1/)).toBeTruthy();
+    expect(within(amendmentSection).getByText(/Prior Payroll Co · PRIOR-W1-Q3/)).toBeTruthy();
+
+    // Must NOT render original outcome or submission controls against an amendment
+    expect(screen.queryByRole('button', { name: 'Record acceptance' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Record accepted with errors' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Record rejection' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Record submission' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Record resubmission' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Record correction needed' })).toBeNull();
+
+    unmount();
+
+    // Defensive check: even if a response mistakenly places an amendment in `filing`, it is ignored as original fallback
+    apiMocks.payrollFilingRecord.mockResolvedValue({
+      filing: submittedExternalAmendment,
+      filings: [],
+      amendments: [submittedExternalAmendment],
+    });
+
+    render(
+      <FilingEvidencePanel
+        filingType="w1"
+        taxYear={2026}
+        quarter={3}
+        preparationReady
+        readinessMessage="Ready"
+      />,
+    );
+
+    await screen.findByLabelText('Amendment history');
+    expect(screen.queryByRole('button', { name: 'Record acceptance' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Record rejection' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Record accepted with errors' })).toBeNull();
+  });
 });

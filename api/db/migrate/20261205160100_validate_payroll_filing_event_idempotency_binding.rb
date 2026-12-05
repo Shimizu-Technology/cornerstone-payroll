@@ -11,6 +11,11 @@ class ValidatePayrollFilingEventIdempotencyBinding < ActiveRecord::Migration[8.1
     execute "SET LOCAL lock_timeout = '5s'"
 
     execute <<~SQL
+      DROP TRIGGER IF EXISTS payroll_filing_events_document_guard ON payroll_filing_events;
+      DROP FUNCTION IF EXISTS protect_payroll_filing_events_document();
+    SQL
+
+    execute <<~SQL
       CREATE OR REPLACE FUNCTION protect_payroll_filing_records_lineage() RETURNS trigger AS $$
       DECLARE
         doc_archived_at timestamp without time zone;
@@ -184,17 +189,22 @@ class ValidatePayrollFilingEventIdempotencyBinding < ActiveRecord::Migration[8.1
     validate_check_constraint :payroll_filing_events, name: "payroll_filing_events_request_sequence_number"
     validate_check_constraint :payroll_filing_events, name: "payroll_filing_events_correction_record_pair"
     validate_check_constraint :payroll_filing_events, name: "payroll_filing_events_correction_record_type"
+    validate_check_constraint :payroll_filing_events, name: "payroll_filing_events_request_evidence_digest"
 
     execute <<~SQL
       CREATE OR REPLACE FUNCTION protect_payroll_filing_records_lineage() RETURNS trigger AS $$
       DECLARE
         doc_archived_at timestamp without time zone;
+        doc_scan_status character varying;
         parent_row payroll_filing_records%ROWTYPE;
+        latest_amendment payroll_filing_records%ROWTYPE;
+        ref_key text;
+        ref_filed_on date;
       BEGIN
         IF NEW.external_original_document_id IS NOT NULL
           AND (TG_OP = 'INSERT' OR NEW.external_original_document_id IS DISTINCT FROM OLD.external_original_document_id) THEN
           PERFORM 1 FROM companies WHERE id = NEW.company_id FOR KEY SHARE;
-          SELECT archived_at INTO doc_archived_at
+          SELECT archived_at, scan_status INTO doc_archived_at, doc_scan_status
           FROM client_documents
           WHERE id = NEW.external_original_document_id
             AND company_id = NEW.company_id
@@ -203,9 +213,89 @@ class ValidatePayrollFilingEventIdempotencyBinding < ActiveRecord::Migration[8.1
             RAISE EXCEPTION 'External original evidence document must be active and unarchived'
               USING ERRCODE = 'check_violation';
           END IF;
+          IF FOUND AND doc_scan_status IN ('infected', 'error', 'pending') THEN
+            RAISE EXCEPTION 'External original evidence document is blocked by safety scan status'
+              USING ERRCODE = 'check_violation';
+          END IF;
         END IF;
 
-        IF NEW.supersedes_filing_record_id IS NOT NULL
+        IF NEW.external_original_reference IS NOT NULL
+          AND (TG_OP = 'INSERT' OR NEW.external_original_reference IS DISTINCT FROM OLD.external_original_reference) THEN
+          IF jsonb_typeof(NEW.external_original_reference) <> 'object' THEN
+            RAISE EXCEPTION 'External original reference must be a JSON object'
+              USING ERRCODE = 'check_violation';
+          END IF;
+
+          FOR ref_key IN SELECT jsonb_object_keys(NEW.external_original_reference) LOOP
+            IF lower(ref_key) IN ('document_id', 'client_document_id', 'external_original_document_id')
+              OR lower(ref_key) LIKE '%document_id' THEN
+              RAISE EXCEPTION 'External original reference cannot contain document ID keys'
+                USING ERRCODE = 'check_violation';
+            END IF;
+            IF ref_key NOT IN ('provider_label', 'confirmation_number', 'original_filed_on', 'original_medium', 'efile_required_for_original', 'notes') THEN
+              RAISE EXCEPTION 'External original reference contains unsupported key: %', ref_key
+                USING ERRCODE = 'check_violation';
+            END IF;
+          END LOOP;
+
+          IF jsonb_typeof(NEW.external_original_reference -> 'provider_label') <> 'string'
+            OR btrim(NEW.external_original_reference ->> 'provider_label') = '' THEN
+            RAISE EXCEPTION 'External original provider_label must be a non-blank string'
+              USING ERRCODE = 'check_violation';
+          END IF;
+
+          IF jsonb_typeof(NEW.external_original_reference -> 'confirmation_number') <> 'string'
+            OR btrim(NEW.external_original_reference ->> 'confirmation_number') = '' THEN
+            RAISE EXCEPTION 'External original confirmation_number must be a non-blank string'
+              USING ERRCODE = 'check_violation';
+          END IF;
+
+          IF jsonb_typeof(NEW.external_original_reference -> 'original_filed_on') <> 'string'
+            OR (NEW.external_original_reference ->> 'original_filed_on') !~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}$' THEN
+            RAISE EXCEPTION 'External original original_filed_on must be a valid YYYY-MM-DD date string'
+              USING ERRCODE = 'check_violation';
+          END IF;
+
+          BEGIN
+            ref_filed_on := (NEW.external_original_reference ->> 'original_filed_on')::date;
+          EXCEPTION WHEN OTHERS THEN
+            RAISE EXCEPTION 'External original original_filed_on must be a valid calendar date'
+              USING ERRCODE = 'check_violation';
+          END;
+
+          IF ref_filed_on > ((CURRENT_TIMESTAMP AT TIME ZONE 'UTC')::date + 1) THEN
+            RAISE EXCEPTION 'External original original_filed_on cannot be in the future'
+              USING ERRCODE = 'check_violation';
+          END IF;
+
+          IF (NEW.external_original_reference ? 'original_medium') THEN
+            IF jsonb_typeof(NEW.external_original_reference -> 'original_medium') <> 'null'
+              AND (
+                jsonb_typeof(NEW.external_original_reference -> 'original_medium') <> 'string'
+                OR (NEW.external_original_reference ->> 'original_medium') NOT IN ('electronic', 'paper')
+              ) THEN
+              RAISE EXCEPTION 'External original original_medium must be electronic or paper'
+                USING ERRCODE = 'check_violation';
+            END IF;
+          END IF;
+
+          IF (NEW.external_original_reference ? 'efile_required_for_original') THEN
+            IF jsonb_typeof(NEW.external_original_reference -> 'efile_required_for_original') NOT IN ('boolean', 'null') THEN
+              RAISE EXCEPTION 'External original efile_required_for_original must be a boolean'
+                USING ERRCODE = 'check_violation';
+            END IF;
+          END IF;
+
+          IF (NEW.external_original_reference ? 'notes') THEN
+            IF jsonb_typeof(NEW.external_original_reference -> 'notes') NOT IN ('string', 'null') THEN
+              RAISE EXCEPTION 'External original notes must be a string or null'
+                USING ERRCODE = 'check_violation';
+            END IF;
+          END IF;
+        END IF;
+
+        IF NEW.filing_kind = 'original'
+          AND NEW.supersedes_filing_record_id IS NOT NULL
           AND (
             TG_OP = 'INSERT'
             OR NEW.supersedes_filing_record_id IS DISTINCT FROM OLD.supersedes_filing_record_id
@@ -215,7 +305,6 @@ class ValidatePayrollFilingEventIdempotencyBinding < ActiveRecord::Migration[8.1
             OR NEW.tax_year IS DISTINCT FROM OLD.tax_year
             OR NEW.quarter IS DISTINCT FROM OLD.quarter
             OR NEW.agency IS DISTINCT FROM OLD.agency
-            OR NEW.amendment_track IS DISTINCT FROM OLD.amendment_track
             OR NEW.sequence_number IS DISTINCT FROM OLD.sequence_number
           ) THEN
           PERFORM 1 FROM companies WHERE id = NEW.company_id FOR KEY SHARE;
@@ -225,23 +314,125 @@ class ValidatePayrollFilingEventIdempotencyBinding < ActiveRecord::Migration[8.1
             AND company_id = NEW.company_id
           FOR SHARE;
           IF FOUND THEN
-            IF NEW.filing_kind = 'original' THEN
-              IF parent_row.filing_kind <> 'original'
-                OR parent_row.filing_type <> NEW.filing_type
-                OR parent_row.tax_year <> NEW.tax_year
-                OR parent_row.quarter IS DISTINCT FROM NEW.quarter
-                OR parent_row.agency <> NEW.agency
-                OR parent_row.sequence_number >= NEW.sequence_number THEN
-                RAISE EXCEPTION 'Replacement original must supersede an earlier original for the same filing identity'
+            IF parent_row.filing_kind <> 'original'
+              OR parent_row.filing_type <> NEW.filing_type
+              OR parent_row.tax_year <> NEW.tax_year
+              OR parent_row.quarter IS DISTINCT FROM NEW.quarter
+              OR parent_row.agency <> NEW.agency
+              OR parent_row.sequence_number >= NEW.sequence_number THEN
+              RAISE EXCEPTION 'Replacement original must supersede an earlier original for the same filing identity'
+                USING ERRCODE = 'check_violation';
+            END IF;
+          END IF;
+        END IF;
+
+        IF NEW.filing_kind = 'amendment'
+          AND (
+            TG_OP = 'INSERT'
+            OR NEW.supersedes_filing_record_id IS DISTINCT FROM OLD.supersedes_filing_record_id
+            OR NEW.effective_baseline_filing_record_id IS DISTINCT FROM OLD.effective_baseline_filing_record_id
+            OR NEW.company_id IS DISTINCT FROM OLD.company_id
+            OR NEW.filing_kind IS DISTINCT FROM OLD.filing_kind
+            OR NEW.filing_type IS DISTINCT FROM OLD.filing_type
+            OR NEW.tax_year IS DISTINCT FROM OLD.tax_year
+            OR NEW.quarter IS DISTINCT FROM OLD.quarter
+            OR NEW.agency IS DISTINCT FROM OLD.agency
+            OR NEW.amendment_track IS DISTINCT FROM OLD.amendment_track
+            OR NEW.sequence_number IS DISTINCT FROM OLD.sequence_number
+            OR NEW.external_original_reference IS DISTINCT FROM OLD.external_original_reference
+            OR NEW.external_original_document_id IS DISTINCT FROM OLD.external_original_document_id
+          ) THEN
+          PERFORM 1 FROM companies WHERE id = NEW.company_id FOR KEY SHARE;
+          PERFORM pg_advisory_xact_lock(
+            hashtext(
+              'payroll_filing_chain:' || NEW.company_id || ':' || NEW.filing_type || ':' || NEW.tax_year || ':' || COALESCE(NEW.quarter::text, '') || ':' || NEW.agency || ':' || NEW.amendment_track
+            )
+          );
+
+          SELECT * INTO latest_amendment
+          FROM payroll_filing_records
+          WHERE company_id = NEW.company_id
+            AND filing_type = NEW.filing_type
+            AND tax_year = NEW.tax_year
+            AND quarter IS NOT DISTINCT FROM NEW.quarter
+            AND agency = NEW.agency
+            AND filing_kind = 'amendment'
+            AND amendment_track = NEW.amendment_track
+            AND (TG_OP = 'INSERT' OR id <> NEW.id)
+          ORDER BY sequence_number DESC, id DESC
+          LIMIT 1
+          FOR SHARE;
+
+          IF FOUND THEN
+            IF NEW.supersedes_filing_record_id IS DISTINCT FROM latest_amendment.id THEN
+              RAISE EXCEPTION 'Amendment must supersede the latest amendment in the chain'
+                USING ERRCODE = 'check_violation';
+            END IF;
+            IF NEW.sequence_number <= latest_amendment.sequence_number THEN
+              RAISE EXCEPTION 'Amendment sequence number must increase monotonically'
+                USING ERRCODE = 'check_violation';
+            END IF;
+            IF latest_amendment.status NOT IN ('accepted', 'accepted_with_errors', 'needs_correction', 'rejected') THEN
+              RAISE EXCEPTION 'Prior amendment must have an agency outcome before adding another amendment'
+                USING ERRCODE = 'check_violation';
+            END IF;
+            IF latest_amendment.status = 'rejected' THEN
+              IF NEW.effective_baseline_filing_record_id IS DISTINCT FROM latest_amendment.effective_baseline_filing_record_id THEN
+                RAISE EXCEPTION 'Retried amendment must preserve the prior effective baseline'
                   USING ERRCODE = 'check_violation';
               END IF;
-            ELSIF NEW.filing_kind = 'amendment' THEN
-              IF parent_row.filing_type <> NEW.filing_type
-                OR parent_row.tax_year <> NEW.tax_year
-                OR parent_row.quarter IS DISTINCT FROM NEW.quarter
-                OR (parent_row.agency <> NEW.agency AND NOT (NEW.filing_type = 'w2_gu_w3_ss' AND parent_row.agency = 'legacy'))
-                OR (parent_row.filing_kind = 'amendment' AND (parent_row.amendment_track <> NEW.amendment_track OR parent_row.sequence_number >= NEW.sequence_number)) THEN
-                RAISE EXCEPTION 'Amendment must supersede a filing record for the same filing period and type'
+              IF NEW.external_original_reference IS DISTINCT FROM latest_amendment.external_original_reference THEN
+                RAISE EXCEPTION 'Retried amendment must preserve external_original_reference unchanged'
+                  USING ERRCODE = 'check_violation';
+              END IF;
+              IF NEW.external_original_document_id IS DISTINCT FROM latest_amendment.external_original_document_id THEN
+                RAISE EXCEPTION 'Retried amendment must preserve external_original_document_id unchanged'
+                  USING ERRCODE = 'check_violation';
+              END IF;
+            ELSE
+              IF NEW.effective_baseline_filing_record_id IS DISTINCT FROM latest_amendment.id THEN
+                RAISE EXCEPTION 'Amendment effective baseline must reference the latest accepted amendment'
+                  USING ERRCODE = 'check_violation';
+              END IF;
+            END IF;
+          ELSE
+            IF NEW.supersedes_filing_record_id IS NOT NULL THEN
+              SELECT * INTO parent_row
+              FROM payroll_filing_records
+              WHERE id = NEW.supersedes_filing_record_id
+                AND company_id = NEW.company_id
+              FOR SHARE;
+              IF FOUND THEN
+                IF parent_row.filing_type <> NEW.filing_type
+                  OR parent_row.tax_year <> NEW.tax_year
+                  OR parent_row.quarter IS DISTINCT FROM NEW.quarter
+                  OR (
+                    parent_row.agency <> NEW.agency
+                    AND NOT (
+                      NEW.filing_type = 'w2_gu_w3_ss'
+                      AND NEW.tax_year < 2026
+                      AND parent_row.agency = 'legacy'
+                      AND NEW.agency IN ('ssa', 'drt')
+                    )
+                  )
+                  OR (parent_row.filing_kind = 'amendment' AND (parent_row.amendment_track <> NEW.amendment_track OR parent_row.sequence_number >= NEW.sequence_number)) THEN
+                  RAISE EXCEPTION 'Amendment must supersede a filing record for the same filing period and type'
+                    USING ERRCODE = 'check_violation';
+                END IF;
+                IF parent_row.filing_kind <> 'original'
+                  OR parent_row.superseded_at IS NOT NULL
+                  OR parent_row.status NOT IN ('accepted', 'accepted_with_errors', 'needs_correction') THEN
+                  RAISE EXCEPTION 'First amendment must supersede an active accepted original filing'
+                    USING ERRCODE = 'check_violation';
+                END IF;
+                IF NEW.effective_baseline_filing_record_id IS DISTINCT FROM parent_row.id THEN
+                  RAISE EXCEPTION 'First amendment effective baseline must reference its original filing'
+                    USING ERRCODE = 'check_violation';
+                END IF;
+              END IF;
+            ELSE
+              IF NEW.effective_baseline_filing_record_id IS NOT NULL THEN
+                RAISE EXCEPTION 'First external-original amendment cannot set effective_baseline_filing_record_id'
                   USING ERRCODE = 'check_violation';
               END IF;
             END IF;
@@ -350,6 +541,36 @@ class ValidatePayrollFilingEventIdempotencyBinding < ActiveRecord::Migration[8.1
         RETURN NEW;
       END;
       $$ LANGUAGE plpgsql;
+
+      CREATE OR REPLACE FUNCTION protect_payroll_filing_events_document() RETURNS trigger AS $$
+      DECLARE
+        doc_archived_at timestamp without time zone;
+        doc_scan_status character varying;
+      BEGIN
+        IF NEW.evidence_document_id IS NOT NULL THEN
+          PERFORM 1 FROM companies WHERE id = NEW.company_id FOR KEY SHARE;
+          SELECT archived_at, scan_status INTO doc_archived_at, doc_scan_status
+          FROM client_documents
+          WHERE id = NEW.evidence_document_id
+            AND company_id = NEW.company_id
+          FOR SHARE;
+          IF FOUND AND doc_archived_at IS NOT NULL THEN
+            RAISE EXCEPTION 'Filing evidence document must be active and unarchived'
+              USING ERRCODE = 'check_violation';
+          END IF;
+          IF FOUND AND doc_scan_status IN ('infected', 'error', 'pending') THEN
+            RAISE EXCEPTION 'Filing evidence document is blocked by safety scan status'
+              USING ERRCODE = 'check_violation';
+          END IF;
+        END IF;
+
+        RETURN NEW;
+      END;
+      $$ LANGUAGE plpgsql;
+
+      DROP TRIGGER IF EXISTS payroll_filing_events_document_guard ON payroll_filing_events;
+      CREATE TRIGGER payroll_filing_events_document_guard BEFORE INSERT ON payroll_filing_events
+        FOR EACH ROW EXECUTE FUNCTION protect_payroll_filing_events_document();
     SQL
   end
 end

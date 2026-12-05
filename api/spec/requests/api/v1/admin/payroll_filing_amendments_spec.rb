@@ -55,14 +55,16 @@ RSpec.describe "Payroll filing amendments HTTP API (p1.03)", type: :request do
     )
   end
 
-  it "exposes amendment chains in index, enforces anti-forking 409, and validates full-target idempotency across fast-path and duplicate-key recovery" do
+  it "exposes amendment chains in index, enforces anti-forking 409, validates full-target idempotency without R2 download, and returns 409 on omitted file replay" do
     enable_switch!
-    original = create_accepted_original(filing_type: "federal_941", quarter: 2)
+    original = create_accepted_original(filing_type: "w1", quarter: 2)
 
-    get "/api/v1/admin/payroll_filing_records", params: { filing_type: "federal_941", tax_year: 2026, quarter: 2 }
+    get "/api/v1/admin/payroll_filing_records", params: { filing_type: "w1", tax_year: 2026, quarter: 2 }
     expect(response).to have_http_status(:ok)
     expect(response.parsed_body.fetch("amendments")).to eq([])
-    expect(response.parsed_body.dig("amendment_chains", "adjustment")).to include(
+    expect(response.parsed_body.dig("amendment_chains", "")).to include(
+      "agency" => "",
+      "amendment_track" => "",
       "chain_head_id" => original.id,
       "effective_baseline_id" => original.id,
       "in_flight_amendment_id" => nil
@@ -75,54 +77,56 @@ RSpec.describe "Payroll filing amendments HTTP API (p1.03)", type: :request do
 
     submit_key = SecureRandom.uuid
     submit_params = {
-      filing_type: "federal_941",
+      filing_type: "w1",
       tax_year: 2026,
       quarter: 2,
       filing_kind: "amendment",
-      amendment_track: "adjustment",
       event_type: "submitted",
       expected_head_id: original.id,
       expected_effective_baseline_id: original.id,
       expected_sequence_number: 1,
-      correction_record_type: "Form941xCorrection",
-      correction_record_id: 901,
+      correction_group_id: "grp-w1-1",
       occurred_at: t1,
-      reference_number: "941X-B-1",
+      reference_number: "W1-B-1",
       preparer_name: "Dana Accountant",
-      notes: "Corrected Q2 Social Security wages",
+      notes: "Corrected Q2 Guam withholding wages",
       idempotency_key: submit_key
     }
 
     post "/api/v1/admin/payroll_filing_records/events", params: submit_params.merge(file: uploaded_file("bytes-v1"))
     expect(response).to have_http_status(:created), response.body
+    expect(response.parsed_body.dig("filing", "id")).to eq(original.id)
     amend_b_id = response.parsed_body.dig("recorded_filing", "id")
-    expect(response.parsed_body.dig("amendment_chains", "adjustment", "chain_head_id")).to eq(amend_b_id)
-    expect(response.parsed_body.dig("amendment_chains", "adjustment", "in_flight_amendment_id")).to eq(amend_b_id)
+    expect(response.parsed_body.dig("recorded_filing", "filing_kind")).to eq("amendment")
+    expect(response.parsed_body.dig("amendment_chains", "", "chain_head_id")).to eq(amend_b_id)
+    expect(response.parsed_body.dig("amendment_chains", "", "in_flight_amendment_id")).to eq(amend_b_id)
 
-    # Identical replay returns 200 OK without duplicating records or documents
+    # Identical replay returns 200 OK without duplicating records/documents AND without calling R2StorageService#download
+    allow_any_instance_of(R2StorageService).to receive(:download).and_raise(StandardError, "NoSuchKey")
     expect do
       post "/api/v1/admin/payroll_filing_records/events", params: submit_params.merge(file: uploaded_file("bytes-v1"))
     end.not_to change(PayrollFilingEvent, :count)
     expect(response).to have_http_status(:ok), response.body
     expect(response.parsed_body.dig("recorded_filing", "id")).to eq(amend_b_id)
 
-    # Fast-path idempotency conflict for EVERY mutated binding field (including file SHA-256 and predecessor vs created ID)
+    # Fast-path idempotency conflict for every mutated binding field, omitted occurred_at, and omitted file (409, not 422)
     [
       submit_params.merge(expected_head_id: amend_b_id, file: uploaded_file("bytes-v1")),
       submit_params.merge(expected_effective_baseline_id: amend_b_id, file: uploaded_file("bytes-v1")),
-      submit_params.merge(amendment_track: "claim", file: uploaded_file("bytes-v1")),
       submit_params.merge(expected_sequence_number: 2, file: uploaded_file("bytes-v1")),
-      submit_params.merge(correction_record_id: 902, file: uploaded_file("bytes-v1")),
-      submit_params.merge(filing_kind: "original", amendment_track: "", file: uploaded_file("bytes-v1")),
+      submit_params.merge(correction_group_id: "grp-w1-other", file: uploaded_file("bytes-v1")),
+      submit_params.except(:occurred_at).merge(file: uploaded_file("bytes-v1")),
+      submit_params.merge(filing_kind: "original", file: uploaded_file("bytes-v1")),
       submit_params.merge(filing_record_id: amend_b_id, file: uploaded_file("bytes-v1")),
-      submit_params.merge(file: uploaded_file("DIFFERENT-BYTES-V2"))
+      submit_params.merge(file: uploaded_file("DIFFERENT-BYTES-V2")),
+      submit_params # omitted file MUST return 409 Conflict, NOT 422!
     ].each do |mismatched|
       post "/api/v1/admin/payroll_filing_records/events", params: mismatched
       expect(response).to have_http_status(:conflict), "Expected 409 for #{mismatched.except(:file).inspect}, got #{response.status}: #{response.body}"
       expect(response.parsed_body.fetch("error")).to match(/already used for different filing evidence/)
     end
 
-    # Duplicate-key recovery path (RecordNotUnique rescue): matching succeeds 200 OK; different file SHA-256 or head returns 409 and cleans upload
+    # Duplicate-key recovery path (RecordNotUnique rescue): matching succeeds 200 OK; different file SHA-256 returns 409 and cleans upload
     stored_event = PayrollFilingEvent.find_by!(company_id: company.id, idempotency_key: submit_key)
     stale_lookup = instance_double(ActiveRecord::Relation)
     allow(PayrollFilingEvent).to receive(:includes).with(:evidence_document).and_return(stale_lookup)
@@ -143,23 +147,24 @@ RSpec.describe "Payroll filing amendments HTTP API (p1.03)", type: :request do
 
     allow_any_instance_of(PayrollFilingEvidenceRecorder).to receive(:call).and_call_original
     allow(PayrollFilingEvent).to receive(:includes).and_call_original
+    allow_any_instance_of(R2StorageService).to receive(:download).and_call_original
 
     # Reject B, retry -> C, accept C, then verify stale fork naming A or B fails 409
     post "/api/v1/admin/payroll_filing_records/events", params: {
-      filing_type: "federal_941", tax_year: 2026, quarter: 2,
-      filing_kind: "amendment", amendment_track: "adjustment",
+      filing_type: "w1", tax_year: 2026, quarter: 2,
+      filing_kind: "amendment",
       filing_record_id: amend_b_id, event_type: "rejected",
-      occurred_at: t2, reference_number: "IRS-REJ-B",
-      preparer_name: "Dana Accountant", notes: "IRS rejected signature",
+      occurred_at: t2, reference_number: "DRT-REJ-B",
+      preparer_name: "Dana Accountant", notes: "DRT rejected signature",
       idempotency_key: SecureRandom.uuid, file: uploaded_file("rej-b")
     }
     expect(response).to have_http_status(:created), response.body
 
     post "/api/v1/admin/payroll_filing_records/events", params: {
-      filing_type: "federal_941", tax_year: 2026, quarter: 2,
-      filing_kind: "amendment", amendment_track: "adjustment",
+      filing_type: "w1", tax_year: 2026, quarter: 2,
+      filing_kind: "amendment",
       filing_record_id: amend_b_id, expected_head_id: amend_b_id, expected_effective_baseline_id: original.id,
-      event_type: "resubmitted", occurred_at: t3, reference_number: "941X-C-2",
+      event_type: "resubmitted", occurred_at: t3, reference_number: "W1-C-2",
       preparer_name: "Dana Accountant", notes: "Resubmitted with corrected signature",
       idempotency_key: SecureRandom.uuid, file: uploaded_file("resub-c")
     }
@@ -167,24 +172,184 @@ RSpec.describe "Payroll filing amendments HTTP API (p1.03)", type: :request do
     amend_c_id = response.parsed_body.dig("recorded_filing", "id")
 
     post "/api/v1/admin/payroll_filing_records/events", params: {
-      filing_type: "federal_941", tax_year: 2026, quarter: 2,
-      filing_kind: "amendment", amendment_track: "adjustment",
+      filing_type: "w1", tax_year: 2026, quarter: 2,
+      filing_kind: "amendment",
       filing_record_id: amend_c_id, event_type: "accepted",
-      occurred_at: t4, reference_number: "IRS-ACC-C",
-      preparer_name: "Dana Accountant", notes: "Accepted by IRS",
+      occurred_at: t4, reference_number: "DRT-ACC-C",
+      preparer_name: "Dana Accountant", notes: "Accepted by DRT",
       idempotency_key: SecureRandom.uuid, file: uploaded_file("acc-c")
     }
     expect(response).to have_http_status(:created), response.body
 
     post "/api/v1/admin/payroll_filing_records/events", params: {
-      filing_type: "federal_941", tax_year: 2026, quarter: 2,
-      filing_kind: "amendment", amendment_track: "adjustment",
+      filing_type: "w1", tax_year: 2026, quarter: 2,
+      filing_kind: "amendment",
       expected_head_id: original.id, expected_effective_baseline_id: original.id,
       event_type: "submitted", occurred_at: (Time.zone.parse(t4) + 1.hour).iso8601,
       reference_number: "STALE-FORK", preparer_name: "Dana Accountant",
       notes: "Stale fork attempt", idempotency_key: SecureRandom.uuid, file: uploaded_file("stale")
     }
     expect(response).to have_http_status(:conflict)
+  end
+
+  it "fails closed with 422 for SSA W-2c and Form 941-X amendment submissions over HTTP while still exposing 941-X tracks and allowing outcomes on existing records" do
+    enable_switch!
+    orig_941 = create_accepted_original(filing_type: "federal_941", quarter: 2)
+    orig_ssa = create_accepted_original(filing_type: "w2_gu_w3_ss", tax_year: 2026, agency: "ssa")
+
+    # Form 941-X submission fails closed (omitted or bogus correction_record_id)
+    [
+      {},
+      { correction_record_type: "Form941xCorrection", correction_record_id: 901 }
+    ].each do |extra|
+      post "/api/v1/admin/payroll_filing_records/events", params: {
+        filing_type: "federal_941",
+        tax_year: 2026,
+        quarter: 2,
+        filing_kind: "amendment",
+        amendment_track: "adjustment",
+        event_type: "submitted",
+        expected_head_id: orig_941.id,
+        expected_effective_baseline_id: orig_941.id,
+        reference_number: "941X-BLOCKED",
+        preparer_name: "Dana Accountant",
+        notes: "Should fail closed until 941-X slice lands",
+        idempotency_key: SecureRandom.uuid,
+        file: uploaded_file("941x-proof"),
+        **extra
+      }
+      expect(response).to have_http_status(:unprocessable_entity), response.body
+      expect(response.parsed_body.fetch("error")).to match(/Form 941-X amendments require a ready Form 941-X correction record/)
+    end
+
+    # SSA W-2c submission fails closed (omitted or bogus correction_record_id)
+    [
+      {},
+      { correction_record_type: "W2cCorrectionBatch", correction_record_id: 401 }
+    ].each do |extra|
+      post "/api/v1/admin/payroll_filing_records/events", params: {
+        filing_type: "w2_gu_w3_ss",
+        tax_year: 2026,
+        agency: "ssa",
+        filing_kind: "amendment",
+        event_type: "submitted",
+        expected_head_id: orig_ssa.id,
+        expected_effective_baseline_id: orig_ssa.id,
+        reference_number: "W2C-SSA-BLOCKED",
+        preparer_name: "Dana Accountant",
+        notes: "Should fail closed until W-2c slice lands",
+        idempotency_key: SecureRandom.uuid,
+        file: uploaded_file("w2c-proof"),
+        **extra
+      }
+      expect(response).to have_http_status(:unprocessable_entity), response.body
+      expect(response.parsed_body.fetch("error")).to match(/SSA W-2c amendments require a ready W-2c correction batch/)
+    end
+
+    # Existing 941-X adjustment amendment can still receive agency outcome over HTTP and shows cleanly in GET index
+    existing_941x = PayrollFilingRecord.create!(
+      company: company,
+      filing_type: "federal_941",
+      tax_year: 2026,
+      quarter: 2,
+      filing_kind: "amendment",
+      amendment_track: "adjustment",
+      sequence_number: 1,
+      lineage_preserved: true,
+      supersedes_filing_record: orig_941,
+      effective_baseline_filing_record: orig_941,
+      status: "submitted",
+      submitted_at: 2.hours.ago,
+      confirmation_number: "941X-EXIST-1",
+      source_fingerprint: "c" * 64
+    )
+    post "/api/v1/admin/payroll_filing_records/events", params: {
+      filing_type: "federal_941",
+      tax_year: 2026,
+      quarter: 2,
+      filing_kind: "amendment",
+      amendment_track: "adjustment",
+      filing_record_id: existing_941x.id,
+      event_type: "accepted",
+      reference_number: "IRS-941X-ACC",
+      preparer_name: "Dana Accountant",
+      notes: "Accepted by IRS",
+      idempotency_key: SecureRandom.uuid,
+      file: uploaded_file("941x-acc")
+    }
+    expect(response).to have_http_status(:created), response.body
+
+    get "/api/v1/admin/payroll_filing_records", params: { filing_type: "federal_941", tax_year: 2026, quarter: 2 }
+    expect(response).to have_http_status(:ok)
+    expect(response.parsed_body.dig("amendment_chains", "adjustment")).to include(
+      "agency" => "",
+      "amendment_track" => "adjustment",
+      "chain_head_id" => existing_941x.id,
+      "effective_baseline_id" => existing_941x.id
+    )
+    expect(response.parsed_body.dig("amendment_chains", "claim")).to include(
+      "agency" => "",
+      "amendment_track" => "claim",
+      "chain_head_id" => orig_941.id,
+      "effective_baseline_id" => orig_941.id
+    )
+  end
+
+  it "detects omitted-file replay conflict on 2026 annual original with optional receipt even if R2 download fails" do
+    create(:payroll_filing_responsibility, :annual, company: company, tax_year: 2026, filing_type: "w2_gu", responsible_party: "cornerstone", source_cutoff_date: nil)
+    W2FilingReadiness.create!(
+      company: company,
+      year: 2026,
+      status: "filing_ready",
+      preflight_fingerprint: "f" * 64,
+      ready_fingerprint: "f" * 64,
+      marked_ready_by: admin,
+      marked_ready_at: 1.hour.ago
+    )
+    allow_any_instance_of(W2FilingInputsFingerprint).to receive(:call).and_return("f" * 64)
+    allow_any_instance_of(W2GuPreflightValidator).to receive(:run).and_return({ blocking_count: 0, findings: [] })
+    download = AuditLog.record!(
+      user: admin,
+      company_id: company.id,
+      action: "efw2#download",
+      record_type: "Company",
+      metadata: {
+        year: 2026,
+        mode: "final",
+        file_digest: "b" * 64,
+        digest_alg: FilingFileDigest::ALGORITHM,
+        readiness_fingerprint: "f" * 64
+      }
+    )
+    allow_any_instance_of(AnnualFilingDownloads).to receive(:fingerprint).and_return("f" * 64)
+    allow_any_instance_of(AnnualFilingDownloads).to receive(:readable_fingerprint).and_return("f" * 64)
+
+    key = SecureRandom.uuid
+    t1 = 1.hour.ago.change(sec: 0).iso8601
+    base_params = {
+      filing_type: "w2_gu_w3_ss",
+      tax_year: 2026,
+      agency: "ssa",
+      event_type: "submitted",
+      download_audit_id: download.id,
+      occurred_at: t1,
+      reference_number: "SSA-ORIG-OPT-FILE",
+      preparer_name: "Dana Accountant",
+      idempotency_key: key
+    }
+
+    post "/api/v1/admin/payroll_filing_records/events", params: base_params.merge(file: uploaded_file("optional-receipt-bytes"))
+    expect(response).to have_http_status(:created), response.body
+
+    # Simulate R2 storage error (NoSuchKey) and retry with file omitted -> MUST return 409 Conflict!
+    allow_any_instance_of(R2StorageService).to receive(:download).and_raise(StandardError, "NoSuchKey")
+    post "/api/v1/admin/payroll_filing_records/events", params: base_params
+    expect(response).to have_http_status(:conflict), response.body
+    expect(response.parsed_body.fetch("error")).to match(/already used for different filing evidence/)
+
+    # Retrying with identical optional receipt bytes succeeds 200 OK without touching R2!
+    post "/api/v1/admin/payroll_filing_records/events", params: base_params.merge(file: uploaded_file("optional-receipt-bytes"))
+    expect(response).to have_http_status(:ok), response.body
   end
 
   it "rejects forbidden document ID keys inside external_original_reference JSON and preserves external original documents over HTTP" do
@@ -212,6 +377,27 @@ RSpec.describe "Payroll filing amendments HTTP API (p1.03)", type: :request do
     expect(response).to have_http_status(:unprocessable_entity)
     expect(response.parsed_body.fetch("error")).to match(/cannot be stored inside external_original_reference/)
 
+    # Nested hash value inside external_original_reference is rejected (422)
+    post "/api/v1/admin/payroll_filing_records/events", params: {
+      filing_type: "w1",
+      tax_year: 2026,
+      quarter: 3,
+      filing_kind: "amendment",
+      event_type: "submitted",
+      external_original_reference: {
+        provider_label: { document_id: 7 },
+        confirmation_number: "EXT-NESTED",
+        original_filed_on: "2026-10-10"
+      }.to_json,
+      reference_number: "W1-EXT-NESTED",
+      preparer_name: "Dana Accountant",
+      notes: "Should fail because provider_label is a nested object",
+      idempotency_key: SecureRandom.uuid,
+      file: uploaded_file("bad-nested")
+    }
+    expect(response).to have_http_status(:unprocessable_entity)
+    expect(response.parsed_body.fetch("error")).to match(/provider label must be a string/)
+
     ext_key = SecureRandom.uuid
     ext_params = {
       filing_type: "w1",
@@ -235,6 +421,9 @@ RSpec.describe "Payroll filing amendments HTTP API (p1.03)", type: :request do
 
     post "/api/v1/admin/payroll_filing_records/events", params: ext_params.merge(file: uploaded_file("ext-amend-bytes"))
     expect(response).to have_http_status(:created), response.body
+    # POST returns filing: nil for external-original amendments and recorded_filing for the amendment
+    expect(response.parsed_body.fetch("filing")).to be_nil
+    expect(response.parsed_body.dig("recorded_filing", "filing_kind")).to eq("amendment")
     expect(response.parsed_body.dig("recorded_filing", "external_original_document", "id")).to eq(ext_doc.id)
     expect(ext_doc.reload.evidence_retained?).to be(true)
 
@@ -286,30 +475,69 @@ RSpec.describe "Payroll filing amendments HTTP API (p1.03)", type: :request do
     }
     expect(response).to have_http_status(:created), response.body
 
-    # Pre-2026 W-2 legacy split to SSA & DRT independently over HTTP
-    %w[ssa drt].each do |agency|
-      post "/api/v1/admin/payroll_filing_records/events", params: {
-        filing_type: "w2_gu_w3_ss",
-        tax_year: 2025,
-        agency: agency,
-        filing_kind: "amendment",
-        event_type: "submitted",
-        expected_head_id: legacy_2025.id,
-        expected_effective_baseline_id: legacy_2025.id,
-        reference_number: "2025-#{agency.upcase}-W2C",
-        preparer_name: "Dana Accountant",
-        notes: "2025 W-2c correction for #{agency}",
-        idempotency_key: SecureRandom.uuid,
-        file: uploaded_file("2025-#{agency}-receipt")
-      }
-      expect(response).to have_http_status(:created), response.body
-      expect(response.parsed_body.dig("recorded_filing", "agency")).to eq(agency)
-      expect(response.parsed_body.dig("recorded_filing", "supersedes_filing_record_id")).to eq(legacy_2025.id)
-    end
+    # Pre-2026 W-2 legacy split: DRT succeeds over HTTP and SSA existing accepted amendment stays isolated in GET without agency
+    ssa_amend = PayrollFilingRecord.create!(
+      company: company,
+      filing_type: "w2_gu_w3_ss",
+      tax_year: 2025,
+      agency: "ssa",
+      filing_kind: "amendment",
+      sequence_number: 1,
+      lineage_preserved: true,
+      supersedes_filing_record: legacy_2025,
+      effective_baseline_filing_record: legacy_2025,
+      status: "accepted",
+      submitted_at: 2.days.ago,
+      resolved_at: 1.day.ago,
+      confirmation_number: "2025-SSA-W2C",
+      source_fingerprint: "c" * 64
+    )
+
+    post "/api/v1/admin/payroll_filing_records/events", params: {
+      filing_type: "w2_gu_w3_ss",
+      tax_year: 2025,
+      agency: "drt",
+      filing_kind: "amendment",
+      event_type: "submitted",
+      expected_head_id: legacy_2025.id,
+      expected_effective_baseline_id: legacy_2025.id,
+      reference_number: "2025-DRT-W2C",
+      preparer_name: "Dana Accountant",
+      notes: "2025 W-2c correction for Guam DRT",
+      idempotency_key: SecureRandom.uuid,
+      file: uploaded_file("2025-drt-receipt")
+    }
+    expect(response).to have_http_status(:created), response.body
+    drt_amend_id = response.parsed_body.dig("recorded_filing", "id")
+    expect(response.parsed_body.dig("recorded_filing", "agency")).to eq("drt")
+    expect(response.parsed_body.dig("recorded_filing", "supersedes_filing_record_id")).to eq(legacy_2025.id)
+
+    # GET without agency on pre-2026 W-2 never mixes DRT head with SSA baseline
+    get "/api/v1/admin/payroll_filing_records", params: { filing_type: "w2_gu_w3_ss", tax_year: 2025 }
+    expect(response).to have_http_status(:ok)
+    expect(response.parsed_body.dig("filing", "id")).to eq(legacy_2025.id)
+    expect(response.parsed_body.fetch("chain_head_id")).to be_nil
+    expect(response.parsed_body.fetch("effective_baseline_id")).to be_nil
+    expect(response.parsed_body.dig("amendment_chains", "ssa")).to include(
+      "agency" => "ssa",
+      "amendment_track" => "",
+      "chain_head_id" => ssa_amend.id,
+      "effective_baseline_id" => ssa_amend.id,
+      "in_flight_amendment_id" => nil
+    )
+    expect(response.parsed_body.dig("amendment_chains", "drt")).to include(
+      "agency" => "drt",
+      "amendment_track" => "",
+      "chain_head_id" => drt_amend_id,
+      "effective_baseline_id" => legacy_2025.id,
+      "in_flight_amendment_id" => drt_amend_id
+    )
 
     get "/api/v1/admin/payroll_filing_records", params: { filing_type: "w2_gu_w3_ss", tax_year: 2025, agency: "ssa" }
     expect(response).to have_http_status(:ok)
     expect(response.parsed_body.dig("filing", "id")).to eq(legacy_2025.id)
+    expect(response.parsed_body.fetch("chain_head_id")).to eq(ssa_amend.id)
+    expect(response.parsed_body.fetch("effective_baseline_id")).to eq(ssa_amend.id)
     expect(response.parsed_body.fetch("amendments").map { |row| row["agency"] }).to eq([ "ssa" ])
   end
 end

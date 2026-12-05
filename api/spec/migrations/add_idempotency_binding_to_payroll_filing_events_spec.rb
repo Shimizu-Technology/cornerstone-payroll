@@ -45,7 +45,10 @@ RSpec.describe "PayrollFilingEvent idempotency binding migrations", :ddl do
       "correction_record_type",
       "correction_record_id",
       "request_external_original_reference",
-      "request_external_original_document_id"
+      "request_external_original_document_id",
+      "request_occurred_at_omitted",
+      "request_correction_group_id",
+      "request_evidence_digest"
     )
     expect(ApplicationRecord.connection.index_exists?(:payroll_filing_events, name: "idx_payroll_filing_events_correction_record")).to be(false)
 
@@ -63,7 +66,10 @@ RSpec.describe "PayrollFilingEvent idempotency binding migrations", :ddl do
       "correction_record_type",
       "correction_record_id",
       "request_external_original_reference",
-      "request_external_original_document_id"
+      "request_external_original_document_id",
+      "request_occurred_at_omitted",
+      "request_correction_group_id",
+      "request_evidence_digest"
     )
     expect(ApplicationRecord.connection.index_exists?(:payroll_filing_events, name: "idx_payroll_filing_events_correction_record")).to be(true)
     expect(DatabaseIntegrity.verify!).to be(true)

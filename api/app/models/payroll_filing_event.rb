@@ -19,12 +19,15 @@ class PayrollFilingEvent < ApplicationRecord
   validates :source_fingerprint, format: { with: /\A[0-9a-f]{64}\z/ }
   validates :evidence_document, presence: true, if: -> { payroll_filing_record && (payroll_filing_record.amendment? || !payroll_filing_record.annual? || payroll_filing_record.tax_year < YearEnd::Checklist::FIRST_TAX_YEAR) }
   validates :file_digest, format: { with: /\A[0-9a-f]{64}\z/ }, allow_nil: true
+  validates :request_evidence_digest, format: { with: /\A[0-9a-f]{64}\z/ }, allow_nil: true
+  validates :request_correction_group_id, length: { maximum: 36 }, allow_nil: true
   validates :request_filing_kind, inclusion: { in: PayrollFilingRecord::FILING_KINDS }
   validates :request_amendment_track, inclusion: { in: [ "", *PayrollFilingRecord::AMENDMENT_TRACKS ] }
   validates :request_sequence_number, numericality: { only_integer: true, greater_than_or_equal_to: 1 }, allow_nil: true
   validates :correction_record_type, inclusion: { in: CORRECTION_RECORD_TYPES }, allow_nil: true
   validates :correction_record_id, numericality: { only_integer: true, greater_than_or_equal_to: 1 }, allow_nil: true
   validate :tenant_consistency
+  validate :evidence_document_usable, on: :create
   validate :occurred_at_is_not_in_the_future
   validate :request_target_consistency
   validate :correction_record_pair_consistency
@@ -41,6 +44,16 @@ class PayrollFilingEvent < ApplicationRecord
     errors.add(:evidence_document, "must belong to the company") if evidence_document && evidence_document.company_id != company_id
     errors.add(:download_audit, "must belong to the company") if download_audit && download_audit.company_id != company_id
     errors.add(:recorded_by, "must belong to the company's organization") if recorded_by&.organization_id != company.organization_id
+  end
+
+  def evidence_document_usable
+    return if evidence_document.blank?
+
+    if evidence_document.archived?
+      errors.add(:evidence_document, "must be active and unarchived")
+    elsif evidence_document.scan_status.in?(ClientDocumentScanner::BLOCKED_STATUSES)
+      errors.add(:evidence_document, "is blocked by safety scan status")
+    end
   end
 
   def occurred_at_is_not_in_the_future

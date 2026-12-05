@@ -3654,6 +3654,7 @@ export interface PayrollFilingEvent {
 }
 
 export interface PayrollFilingAmendmentChain {
+  agency?: string;
   amendment_track: '' | 'adjustment' | 'claim';
   chain_head_id: number | null;
   effective_baseline_id: number | null;
@@ -3959,8 +3960,8 @@ export const reportsApi = {
     }, { companyId }),
   recordPayrollFilingEvent: (formData: FormData, companyId?: number) =>
     api.postForm<{
-      filing: PayrollFilingRecord;
-      recorded_filing?: PayrollFilingRecord;
+      filing: PayrollFilingRecord | null;
+      recorded_filing?: PayrollFilingRecord | null;
       filings?: PayrollFilingRecord[];
       amendments?: PayrollFilingRecord[];
       amendment_chains?: Record<string, PayrollFilingAmendmentChain>;

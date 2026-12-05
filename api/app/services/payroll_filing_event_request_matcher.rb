@@ -1,6 +1,5 @@
 # frozen_string_literal: true
 
-require "digest"
 require "json"
 
 # Shared full-target request normalizer and idempotency comparator used by both
@@ -31,9 +30,23 @@ class PayrollFilingEventRequestMatcher
         )
       end
 
-      provider_label = stringified["provider_label"].to_s.strip
-      confirmation_number = stringified["confirmation_number"].to_s.strip
-      original_filed_on_raw = stringified["original_filed_on"].to_s.strip
+      raw_provider_label = stringified["provider_label"]
+      raw_confirmation_number = stringified["confirmation_number"]
+      raw_original_filed_on = stringified["original_filed_on"]
+
+      unless raw_provider_label.is_a?(String)
+        return invalid_or_raise!("External original provider label must be a string", strict: strict)
+      end
+      unless raw_confirmation_number.is_a?(String)
+        return invalid_or_raise!("External original confirmation number must be a string", strict: strict)
+      end
+      unless raw_original_filed_on.is_a?(String)
+        return invalid_or_raise!("External original filed date must be a YYYY-MM-DD string", strict: strict)
+      end
+
+      provider_label = raw_provider_label.strip
+      confirmation_number = raw_confirmation_number.strip
+      original_filed_on_raw = raw_original_filed_on.strip
 
       return invalid_or_raise!("External original provider label is required", strict: strict) if provider_label.blank?
       return invalid_or_raise!("External original confirmation number is required", strict: strict) if confirmation_number.blank?
@@ -53,29 +66,39 @@ class PayrollFilingEventRequestMatcher
         "provider_label" => provider_label
       }
 
-      if stringified.key?("original_medium") && stringified["original_medium"].present?
-        medium = stringified["original_medium"].to_s.strip
+      if stringified.key?("original_medium") && !stringified["original_medium"].nil?
+        raw_medium = stringified["original_medium"]
+        unless raw_medium.is_a?(String)
+          return invalid_or_raise!("External original medium must be electronic or paper", strict: strict)
+        end
+        medium = raw_medium.strip
         unless medium.in?(PayrollFilingRecord::EXTERNAL_ORIGINAL_MEDIUMS)
           return invalid_or_raise!("External original medium must be electronic or paper", strict: strict)
         end
         normalized["original_medium"] = medium
       end
 
-      if stringified.key?("efile_required_for_original") && !stringified["efile_required_for_original"].nil? && stringified["efile_required_for_original"] != ""
-        parsed_bool = parse_boolean(stringified["efile_required_for_original"])
-        if parsed_bool == :invalid
+      if stringified.key?("efile_required_for_original") && !stringified["efile_required_for_original"].nil?
+        raw_bool = stringified["efile_required_for_original"]
+        unless raw_bool == true || raw_bool == false
           return invalid_or_raise!("efile_required_for_original must be true or false", strict: strict)
         end
-        normalized["efile_required_for_original"] = parsed_bool
+        normalized["efile_required_for_original"] = raw_bool
       end
 
-      notes = stringified["notes"].to_s.strip
-      normalized["notes"] = notes if notes.present?
+      if stringified.key?("notes") && !stringified["notes"].nil?
+        raw_notes = stringified["notes"]
+        unless raw_notes.is_a?(String)
+          return invalid_or_raise!("External original notes must be a string", strict: strict)
+        end
+        notes = raw_notes.strip
+        normalized["notes"] = notes if notes.present?
+      end
 
       normalized.sort.to_h
     end
 
-    def same_request?(event:, identity:, attributes:, uploaded_file_digest: nil, evidence_document: nil, compare_uploaded_digest: true)
+    def same_request?(event:, identity:, attributes:, uploaded_file_digest: nil)
       attrs = attributes.to_h.with_indifferent_access
       record = event.payroll_filing_record
 
@@ -98,20 +121,9 @@ class PayrollFilingEventRequestMatcher
       return false unless same_optional_integer?(event.correction_record_id, attrs[:correction_record_id])
       return false unless same_external_original_reference?(event.request_external_original_reference, attrs[:external_original_reference])
       return false unless same_optional_integer?(event.request_external_original_document_id, attrs[:external_original_document_id])
-      return false unless same_correction_group_id?(event, record, attrs[:correction_group_id])
+      return false unless same_correction_group_id?(event, attrs[:correction_group_id])
 
-      if compare_uploaded_digest
-        evidence_digest(event.evidence_document) == uploaded_file_digest
-      else
-        same_evidence_document?(event.evidence_document, evidence_document)
-      end
-    end
-
-    def evidence_digest(document)
-      return nil unless document
-
-      data = R2StorageService.new.download(document.file_key)
-      data && Digest::SHA256.hexdigest(data)
+      same_evidence_digest?(event, uploaded_file_digest)
     end
 
     def parse_optional_positive_integer(raw)
@@ -163,13 +175,6 @@ class PayrollFilingEventRequestMatcher
       nil
     end
 
-    def parse_boolean(value)
-      return true if value == true || value.to_s == "true"
-      return false if value == false || value.to_s == "false"
-
-      :invalid
-    end
-
     def invalid_or_raise!(message, strict:)
       raise PayrollFilingEvidenceRecorder::Error, message if strict
 
@@ -212,34 +217,32 @@ class PayrollFilingEventRequestMatcher
       stored == normalized
     end
 
-    def same_correction_group_id?(event, record, raw_group_id)
+    def same_correction_group_id?(event, raw_group_id)
       requested = raw_group_id.to_s.strip.presence
-      if event.event_type == "submitted"
-        record.correction_group_id == requested
-      elsif requested.present?
-        record.correction_group_id == requested
-      else
-        true
-      end
+      event.request_correction_group_id == requested
     end
 
     def same_occurred_at?(event, raw_occurred_at)
-      return true if raw_occurred_at.blank?
+      if event.request_occurred_at_omitted?
+        raw_occurred_at.blank?
+      else
+        return false if raw_occurred_at.blank?
 
-      event.occurred_at == Time.zone.parse(raw_occurred_at.to_s)
+        parsed = Time.zone.parse(raw_occurred_at.to_s)
+        parsed.present? && event.occurred_at == parsed
+      end
     rescue ArgumentError
       false
     end
 
-    def same_evidence_document?(stored_doc, incoming_doc)
-      return true if stored_doc.nil? && incoming_doc.nil?
-      return false if stored_doc.nil? || incoming_doc.nil?
-
-      stored_digest = evidence_digest(stored_doc)
-      incoming_digest = evidence_digest(incoming_doc)
-      return stored_digest == incoming_digest if stored_digest.present? && incoming_digest.present?
-
-      stored_doc.id == incoming_doc.id
+    def same_evidence_digest?(event, uploaded_file_digest)
+      if event.request_evidence_digest.present?
+        uploaded_file_digest.present? && event.request_evidence_digest == uploaded_file_digest
+      elsif event.evidence_document_id.present?
+        false
+      else
+        uploaded_file_digest.blank?
+      end
     end
   end
 end

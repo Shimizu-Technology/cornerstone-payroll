@@ -4200,6 +4200,9 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_05_160100) do
     t.bigint "correction_record_id"
     t.jsonb "request_external_original_reference"
     t.bigint "request_external_original_document_id"
+    t.boolean "request_occurred_at_omitted", default: false, null: false
+    t.string "request_correction_group_id", limit: 36
+    t.string "request_evidence_digest"
     t.index [ "company_id", "correction_record_type", "correction_record_id" ], name: "idx_payroll_filing_events_correction_record", where: "(correction_record_id IS NOT NULL)"
     t.index [ "company_id", "idempotency_key" ], name: "idx_payroll_filing_events_idempotency", unique: true
     t.index [ "company_id" ], name: "index_payroll_filing_events_on_company_id"
@@ -4214,6 +4217,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_05_160100) do
     t.check_constraint "event_type::text = ANY (ARRAY['submitted'::character varying::text, 'resubmitted'::character varying::text, 'accepted'::character varying::text, 'accepted_with_errors'::character varying::text, 'rejected'::character varying::text, 'correction_needed'::character varying::text])", name: "payroll_filing_events_type"
     t.check_constraint "from_status IS NULL OR (from_status::text = ANY (ARRAY['submitted'::character varying::text, 'accepted'::character varying::text, 'accepted_with_errors'::character varying::text, 'rejected'::character varying::text, 'needs_correction'::character varying::text]))", name: "payroll_filing_events_from_status"
     t.check_constraint "request_amendment_track::text = ANY (ARRAY[''::character varying, 'adjustment'::character varying, 'claim'::character varying]::text[])", name: "payroll_filing_events_request_amendment_track"
+    t.check_constraint "request_evidence_digest IS NULL OR request_evidence_digest::text ~ '^[0-9a-f]{64}$'::text", name: "payroll_filing_events_request_evidence_digest"
     t.check_constraint "request_filing_kind::text = ANY (ARRAY['original'::character varying, 'amendment'::character varying]::text[])", name: "payroll_filing_events_request_filing_kind"
     t.check_constraint "request_sequence_number IS NULL OR request_sequence_number >= 1", name: "payroll_filing_events_request_sequence_number"
     t.check_constraint "to_status::text = ANY (ARRAY['submitted'::character varying::text, 'accepted'::character varying::text, 'accepted_with_errors'::character varying::text, 'rejected'::character varying::text, 'needs_correction'::character varying::text])", name: "payroll_filing_events_to_status"

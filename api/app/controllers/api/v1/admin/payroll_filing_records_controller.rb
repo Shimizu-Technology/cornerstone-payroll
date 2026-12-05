@@ -26,11 +26,16 @@ module Api
             []
           end
           legacy = PayrollFilingRecord.preferred_original_from(legacy_originals)
+          chain_legacy_originals = if identity[:filing_type] == "w2_gu_w3_ss" && identity[:tax_year] < YearEnd::Checklist::FIRST_TAX_YEAR
+            identity[:agency] == "legacy" ? originals : legacy_originals
+          else
+            []
+          end
           chain_summary = build_amendment_chains(
             identity: amendment_identity,
             originals: identity[:agency] == amendment_identity[:agency] ? originals : [],
             amendments: amendments,
-            legacy_originals: identity[:agency] == "legacy" ? originals : legacy_originals
+            legacy_originals: chain_legacy_originals
           )
           render json: {
             filing: record ? serialize_record(record, current_source: current_source) : nil,
@@ -47,14 +52,16 @@ module Api
         def create_event
           identity = filing_identity(for_event: true)
           return if performed?
-          unless params[:file].present? || (!amendment_request? && identity[:quarter].nil? && identity[:tax_year] >= YearEnd::Checklist::FIRST_TAX_YEAR)
-            return render json: { error: "Choose the agency receipt or response file" }, status: :unprocessable_entity
-          end
           return render json: { error: "Idempotency key is required" }, status: :unprocessable_entity if params[:idempotency_key].blank?
 
           existing_event = find_idempotent_event
           return render_idempotent_event(existing_event, identity) if existing_event
 
+          unless params[:file].present? || (!amendment_request? && identity[:quarter].nil? && identity[:tax_year] >= YearEnd::Checklist::FIRST_TAX_YEAR)
+            return render json: { error: "Choose the agency receipt or response file" }, status: :unprocessable_entity
+          end
+
+          digest = uploaded_file_digest
           upload_result = upload_evidence(identity) if params[:file].present?
           document = upload_result&.documents&.fetch(0)
           event, replayed = ModuleSwitch.with_open_locks(current_company, ModuleSwitch::PAYROLL_LIFECYCLE_LOCK_KEYS,
@@ -63,7 +70,8 @@ module Api
               company: locked.fetch(:company),
               actor: current_user,
               attributes: identity.merge(event_attributes),
-              evidence_document: document
+              evidence_document: document,
+              uploaded_file_digest: digest
             )
             recorded_event = recorder.call
 
@@ -257,6 +265,32 @@ module Api
         end
 
         def build_amendment_chains(identity:, originals:, amendments:, legacy_originals:)
+          if identity[:agency].is_a?(Array)
+            chains = %w[ssa drt].each_with_object({}) do |chain_agency, acc|
+              agency_originals = originals.select { |row| row.agency == chain_agency }
+              agency_amendments = amendments.select { |row| row.agency == chain_agency }
+              state = PayrollFilingRecord.amendment_chain_state(
+                records: agency_originals + agency_amendments,
+                amendment_track: "",
+                legacy_originals: legacy_originals
+              )
+              acc[chain_agency] = {
+                agency: chain_agency,
+                amendment_track: "",
+                chain_head_id: state[:chain_head]&.id,
+                effective_baseline_id: state[:effective_baseline]&.id,
+                in_flight_amendment_id: state[:in_flight_amendment]&.id
+              }
+            end
+
+            return {
+              chains: chains,
+              chain_head_id: nil,
+              effective_baseline_id: nil
+            }
+          end
+
+          chain_agency = identity[:agency].to_s
           tracks = identity[:filing_type] == "federal_941" ? PayrollFilingRecord::AMENDMENT_TRACKS : [ "" ]
           chains = tracks.each_with_object({}) do |track, acc|
             state = PayrollFilingRecord.amendment_chain_state(
@@ -265,6 +299,7 @@ module Api
               legacy_originals: legacy_originals
             )
             acc[track] = {
+              agency: chain_agency,
               amendment_track: track,
               chain_head_id: state[:chain_head]&.id,
               effective_baseline_id: state[:effective_baseline]&.id,
@@ -290,15 +325,17 @@ module Api
           orig_identity = original_lookup_identity(identity)
           originals = load_original_chain(orig_identity)
           amendments = load_amendment_chain(identity)
-          legacy_originals = if identity[:filing_type] == "w2_gu_w3_ss" && identity[:agency] != "legacy"
+          legacy_originals = if identity[:filing_type] == "w2_gu_w3_ss" &&
+              identity[:tax_year] < YearEnd::Checklist::FIRST_TAX_YEAR &&
+              identity[:agency].in?(%w[ssa drt])
             orig_identity[:agency] == "legacy" ? originals : load_original_chain(identity.merge(agency: "legacy"))
           else
             []
           end
           recorded = (originals + amendments).find { |attempt| attempt.id == event.payroll_filing_record_id } ||
             PayrollFilingRecord.includes(:external_original_document, events: [ :recorded_by, :evidence_document, :download_audit ]).find(event.payroll_filing_record_id)
-          actionable = PayrollFilingRecord.preferred_original_from(originals) || recorded
-          current_source = current_source_snapshot(actionable.company, identity)
+          preferred_original = PayrollFilingRecord.preferred_original_from(originals)
+          current_source = current_source_snapshot(recorded.company, identity)
           chain_summary = build_amendment_chains(
             identity: identity,
             originals: orig_identity[:agency] == identity[:agency] ? originals : [],
@@ -306,7 +343,7 @@ module Api
             legacy_originals: legacy_originals
           )
           render json: {
-            filing: serialize_record(actionable, current_source: current_source),
+            filing: preferred_original ? serialize_record(preferred_original, current_source: current_source) : nil,
             recorded_filing: serialize_record(recorded, current_source: current_source),
             filings: originals.map { |attempt| serialize_record(attempt, current_source: current_source) },
             amendments: amendments.map { |attempt| serialize_record(attempt, current_source: current_source) },
@@ -377,20 +414,21 @@ module Api
             event: event,
             identity: identity,
             attributes: event_attributes,
-            uploaded_file_digest: uploaded_file_digest,
-            compare_uploaded_digest: true
+            uploaded_file_digest: uploaded_file_digest
           )
         end
 
         def uploaded_file_digest
-          return nil unless params[:file].present?
+          return @uploaded_file_digest if defined?(@uploaded_file_digest)
 
-          file = params[:file]
-          io = file.respond_to?(:tempfile) ? file.tempfile : file
-          io.rewind if io.respond_to?(:rewind)
-          digest = Digest::SHA256.hexdigest(io.read)
-          io.rewind if io.respond_to?(:rewind)
-          digest
+          @uploaded_file_digest = if params[:file].present?
+            file = params[:file]
+            io = file.respond_to?(:tempfile) ? file.tempfile : file
+            io.rewind if io.respond_to?(:rewind)
+            digest = Digest::SHA256.hexdigest(io.read)
+            io.rewind if io.respond_to?(:rewind)
+            digest
+          end
         end
 
         def serialize_record(record, current_source: nil)

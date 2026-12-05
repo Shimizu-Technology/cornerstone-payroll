@@ -49,7 +49,8 @@ function toneForStatus(status?: PayrollFilingRecord['status']) {
 }
 
 function nextEvents(filing: PayrollFilingRecord | null, hasAmendments = false): PayrollFilingEventType[] {
-  if (!filing) return ['submitted'];
+  if (!filing) return hasAmendments ? [] : ['submitted'];
+  if ((filing.filing_kind ?? 'original') !== 'original') return [];
   if (filing.superseded_at) return [];
   if (filing.status === 'submitted') return ['accepted', 'accepted_with_errors', 'rejected'];
   if (hasAmendments) return [];
@@ -62,15 +63,16 @@ function selectActionableFiling(
   attempts: PayrollFilingRecord[],
   fallback: PayrollFilingRecord | null,
 ): PayrollFilingRecord | null {
+  const originalFallback = fallback && (fallback.filing_kind ?? 'original') === 'original' ? fallback : null;
   const originals = attempts.filter((attempt) => (attempt.filing_kind ?? 'original') === 'original');
-  if (originals.length === 0) return fallback;
+  if (originals.length === 0) return originalFallback;
 
   const active = originals.filter((attempt) => !attempt.superseded_at && attempt.status !== 'rejected');
   const nonSuperseded = originals.filter((attempt) => !attempt.superseded_at);
   const pool = active.length > 0 ? active : nonSuperseded.length > 0 ? nonSuperseded : originals;
   return [...pool].sort(
     (a, b) => (b.sequence_number ?? 1) - (a.sequence_number ?? 1) || b.id - a.id,
-  )[0] ?? fallback;
+  )[0] ?? originalFallback;
 }
 
 function eventLabel(eventType: PayrollFilingEventType, isPayment: boolean) {
@@ -216,7 +218,8 @@ function FilingEvidencePanelContent({
     void reportsApi.payrollFilingRecord(filingType, taxYear, quarter, companyId, agency)
       .then((response) => {
         if (isCurrent()) {
-          const nextFilings = response.filings ?? (response.filing ? [response.filing] : []);
+          const nextFilings = (response.filings ?? (response.filing ? [response.filing] : []))
+            .filter((attempt) => (attempt.filing_kind ?? 'original') === 'original');
           setFilings(nextFilings);
           setAmendments(response.amendments ?? []);
           setFiling(selectActionableFiling(nextFilings, response.filing));
@@ -276,7 +279,8 @@ function FilingEvidencePanelContent({
       // A refresh may have read the old filing before this save completed.
       loadGenerationRef.current += 1;
       setLoading(false);
-      const nextFilings = response.filings ?? (response.filing ? [response.filing] : []);
+      const nextFilings = (response.filings ?? (response.filing ? [response.filing] : []))
+        .filter((attempt) => (attempt.filing_kind ?? 'original') === 'original');
       setFilings(nextFilings);
       if (response.amendments) setAmendments(response.amendments);
       setFiling(selectActionableFiling(nextFilings, response.filing));

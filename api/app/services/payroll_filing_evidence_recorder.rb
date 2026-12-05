@@ -7,11 +7,12 @@ class PayrollFilingEvidenceRecorder
   OUTCOME_EVENTS = %w[accepted accepted_with_errors rejected].freeze
   AMENDMENT_SUBMISSION_EVENTS = %w[submitted resubmitted].freeze
 
-  def initialize(company:, actor:, attributes:, evidence_document:)
+  def initialize(company:, actor:, attributes:, evidence_document:, uploaded_file_digest: nil)
     @company = company
     @actor = actor
     @attributes = attributes.to_h.with_indifferent_access
     @evidence_document = evidence_document
+    @uploaded_file_digest = uploaded_file_digest.presence
     @replayed = false
   end
 
@@ -36,8 +37,7 @@ class PayrollFilingEvidenceRecorder
             event: existing_event,
             identity: identity,
             attributes: attributes,
-            evidence_document: evidence_document,
-            compare_uploaded_digest: false
+            uploaded_file_digest: uploaded_file_digest
           )
             @replayed = true
             return existing_event
@@ -49,11 +49,8 @@ class PayrollFilingEvidenceRecorder
       validate_identity!
       validate_event!
 
-      agencies_to_lock = if filing_type == "w2_gu_w3_ss" && agency.in?(%w[ssa drt])
-        [ agency, "legacy" ]
-      else
-        [ agency ]
-      end
+      pre_2026_w2_split = filing_type == "w2_gu_w3_ss" && tax_year < YearEnd::Checklist::FIRST_TAX_YEAR && agency.in?(%w[ssa drt])
+      agencies_to_lock = pre_2026_w2_split ? [ agency, "legacy" ] : [ agency ]
       locked_records = PayrollFilingRecord.where(
         company_id: locked_company.id,
         filing_type: filing_type,
@@ -62,11 +59,7 @@ class PayrollFilingEvidenceRecorder
         agency: agencies_to_lock
       ).order(:id).lock.to_a
       identity_records = locked_records.select { |row| row.agency == agency }
-      legacy_originals = if filing_type == "w2_gu_w3_ss" && agency.in?(%w[ssa drt])
-        locked_records.select { |row| row.agency == "legacy" && row.original? }
-      else
-        []
-      end
+      legacy_originals = pre_2026_w2_split ? locked_records.select { |row| row.agency == "legacy" && row.original? } : []
 
       if amendment?
         call_amendment!(
@@ -91,7 +84,7 @@ class PayrollFilingEvidenceRecorder
 
   private
 
-  attr_reader :company, :actor, :attributes, :evidence_document
+  attr_reader :company, :actor, :attributes, :evidence_document, :uploaded_file_digest
 
   def filing_type
     attributes[:filing_type].to_s
@@ -235,6 +228,7 @@ class PayrollFilingEvidenceRecorder
     unless switch_on
       raise Error, "Filing corrections and amendments require the filing corrections module to be enabled"
     end
+    validate_specialized_amendment_readiness!(locked_company: locked_company)
     if requested_filing_record_id.present?
       raise Error, "Use expected_head_id and expected_effective_baseline_id instead of filing_record_id when starting a new amendment"
     end
@@ -305,6 +299,7 @@ class PayrollFilingEvidenceRecorder
     unless switch_on
       raise Error, "Filing corrections and amendments require the filing corrections module to be enabled"
     end
+    validate_specialized_amendment_readiness!(locked_company: locked_company)
     if chain[:in_flight_amendment]
       raise Conflict, "An amendment is already in flight for this filing. Record its agency outcome before retrying."
     end
@@ -320,6 +315,11 @@ class PayrollFilingEvidenceRecorder
 
     unless head.status == "rejected"
       raise Error, "Only a rejected amendment can be resubmitted. Start a new amendment instead."
+    end
+
+    requested_group_id = normalized_optional_text(:correction_group_id)
+    if requested_group_id.present? && requested_group_id != head.correction_group_id
+      raise Conflict, "Correction group cannot change when retrying a rejected amendment"
     end
 
     next_sequence = chain[:amendments].map(&:sequence_number).max.to_i + 1
@@ -446,6 +446,12 @@ class PayrollFilingEvidenceRecorder
       if provided_ref.present? && provided_ref != head.external_original_reference
         message = retrying ? "External original reference cannot change when retrying a rejected amendment" : "External original reference cannot change on an existing amendment chain"
         raise Error, message
+      end
+      if retrying
+        if provided_doc_id.present? && provided_doc_id != head.external_original_document_id
+          raise Error, "External original document cannot change when retrying a rejected amendment"
+        end
+        return [ head.external_original_reference, head.external_original_document_id ]
       end
       [ head.external_original_reference, provided_doc_id || head.external_original_document_id ]
     else
@@ -690,6 +696,9 @@ class PayrollFilingEvidenceRecorder
       correction_record_id: requested_correction_record_id,
       request_external_original_reference: normalized_request_external_original_reference,
       request_external_original_document_id: requested_external_original_document_id,
+      request_occurred_at_omitted: attributes[:occurred_at].blank?,
+      request_correction_group_id: normalized_optional_text(:correction_group_id),
+      request_evidence_digest: uploaded_file_digest,
       idempotency_key: attributes[:idempotency_key].presence || SecureRandom.uuid
     )
   end
@@ -769,11 +778,50 @@ class PayrollFilingEvidenceRecorder
     unless type.in?(PayrollFilingEvent::CORRECTION_RECORD_TYPES)
       raise Error, "Unsupported correction record type"
     end
-    if type == "W2cCorrectionBatch" && filing_type != "w2_gu_w3_ss"
-      raise Error, "W2cCorrectionBatch can only be linked to W-2GU / W-3SS amendments"
+    if type == "W2cCorrectionBatch" && !(filing_type == "w2_gu_w3_ss" && agency == "ssa")
+      raise Error, "W2cCorrectionBatch can only be linked to SSA W-2GU / W-3SS amendments"
     end
     if type == "Form941xCorrection" && filing_type != "federal_941"
       raise Error, "Form941xCorrection can only be linked to Federal Form 941 amendments"
+    end
+  end
+
+  def validate_specialized_amendment_readiness!(locked_company:)
+    if filing_type == "w2_gu_w3_ss" && agency == "ssa"
+      verify_ready_correction_record!(
+        locked_company: locked_company,
+        expected_type: "W2cCorrectionBatch",
+        error_message: "SSA W-2c amendments require a ready W-2c correction batch"
+      )
+    elsif filing_type == "federal_941"
+      verify_ready_correction_record!(
+        locked_company: locked_company,
+        expected_type: "Form941xCorrection",
+        error_message: "Form 941-X amendments require a ready Form 941-X correction record"
+      )
+    end
+  end
+
+  def verify_ready_correction_record!(locked_company:, expected_type:, error_message:)
+    unless requested_correction_record_type == expected_type && requested_correction_record_id.present?
+      raise Error, error_message
+    end
+
+    model_class = expected_type.safe_constantize
+    unless model_class && model_class < ActiveRecord::Base && model_class.respond_to?(:ready_for_filing_amendment?)
+      raise Error, error_message
+    end
+
+    correction = model_class.find_by(id: requested_correction_record_id, company_id: locked_company.id)
+    unless correction && model_class.ready_for_filing_amendment?(
+      correction,
+      filing_type: filing_type,
+      tax_year: tax_year,
+      quarter: quarter,
+      agency: agency,
+      amendment_track: amendment_track
+    )
+      raise Error, error_message
     end
   end
 

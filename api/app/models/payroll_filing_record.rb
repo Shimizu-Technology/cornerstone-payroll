@@ -125,12 +125,15 @@ class PayrollFilingRecord < ApplicationRecord
   def self.amendment_chain_state(records:, amendment_track: "", legacy_originals: [])
     all_records = Array(records)
     originals = all_records.select(&:original?)
+    eligible_legacy_originals = Array(legacy_originals).select do |record|
+      record.original? && record.filing_type == "w2_gu_w3_ss" && record.tax_year < YearEnd::Checklist::FIRST_TAX_YEAR
+    end
     amendments = all_records
       .select { |record| record.amendment? && record.amendment_track == amendment_track.to_s }
       .sort_by { |record| [ record.sequence_number.to_i, record.id.to_i ] }
     active_original = originals.find { |record| record.superseded_at.nil? && record.status != "rejected" }
     legacy_active = if active_original.nil?
-      Array(legacy_originals).select(&:original?).find { |record| record.superseded_at.nil? && record.status != "rejected" }
+      eligible_legacy_originals.find { |record| record.superseded_at.nil? && record.status != "rejected" }
     end
     in_app_original = active_original || legacy_active
     amendable_original = in_app_original&.status&.in?(AMENDABLE_STATUSES) ? in_app_original : nil
@@ -138,7 +141,13 @@ class PayrollFilingRecord < ApplicationRecord
 
     if amendments.any?
       chain_head = amendments.last
-      effective_baseline = amendments.reverse.find { |record| record.status.in?(AMENDABLE_STATUSES) } || amendable_original
+      effective_baseline = amendments.reverse.find { |record| record.status.in?(AMENDABLE_STATUSES) }
+      if effective_baseline.nil? && chain_head.effective_baseline_filing_record_id.present?
+        baseline_id = chain_head.effective_baseline_filing_record_id
+        candidate_pool = originals + eligible_legacy_originals
+        effective_baseline = candidate_pool.find { |record| record.id == baseline_id } ||
+          chain_head.effective_baseline_filing_record
+      end
     elsif amendable_original
       chain_head = amendable_original
       effective_baseline = amendable_original
@@ -150,7 +159,7 @@ class PayrollFilingRecord < ApplicationRecord
     {
       amendments: amendments,
       originals: originals,
-      legacy_originals: Array(legacy_originals).select(&:original?),
+      legacy_originals: eligible_legacy_originals,
       active_original: active_original,
       in_app_original: in_app_original,
       amendable_original: amendable_original,
@@ -249,7 +258,10 @@ class PayrollFilingRecord < ApplicationRecord
         end
       elsif amendment?
         valid_agency = supersedes_filing_record.agency == agency ||
-          (filing_type == "w2_gu_w3_ss" && supersedes_filing_record.agency == "legacy")
+          (filing_type == "w2_gu_w3_ss" &&
+            tax_year.to_i < YearEnd::Checklist::FIRST_TAX_YEAR &&
+            supersedes_filing_record.agency == "legacy" &&
+            agency.in?(%w[ssa drt]))
         valid_parent_amendment = !supersedes_filing_record.amendment? ||
           (supersedes_filing_record.amendment_track == amendment_track &&
             supersedes_filing_record.sequence_number.to_i < sequence_number.to_i)
@@ -261,17 +273,20 @@ class PayrollFilingRecord < ApplicationRecord
           errors.add(:supersedes_filing_record, "must be an earlier filing record for the same filing period, type, and track")
         elsif supersedes_filing_record.original? && supersedes_filing_record.superseded?
           errors.add(:supersedes_filing_record, "cannot supersede a superseded original filing")
+        elsif supersedes_filing_record.original? && !supersedes_filing_record.status.in?(AMENDABLE_STATUSES)
+          errors.add(:supersedes_filing_record, "must be an accepted original filing")
+        elsif supersedes_filing_record.amendment? && supersedes_filing_record.status == "rejected"
+          if external_original_reference != supersedes_filing_record.external_original_reference
+            errors.add(:external_original_reference, "cannot change when retrying a rejected amendment")
+          end
+          if external_original_document_id != supersedes_filing_record.external_original_document_id
+            errors.add(:external_original_document_id, "cannot change when retrying a rejected amendment")
+          end
         end
       end
     end
 
-    if external_original_reference.present?
-      if !external_original_reference.is_a?(Hash)
-        errors.add(:external_original_reference, "must be a JSON object")
-      elsif external_original_reference.keys.any? { |key| key.to_s.in?(FORBIDDEN_EXTERNAL_ORIGINAL_REFERENCE_KEYS) || key.to_s.downcase.end_with?("document_id") }
-        errors.add(:external_original_reference, "cannot contain document ID keys; use external_original_document_id instead")
-      end
-    end
+    validate_external_original_reference if !external_original_reference.nil? && (new_record? || will_save_change_to_external_original_reference?)
 
     if effective_baseline_filing_record && effective_baseline_filing_record.company_id != company_id
       errors.add(:effective_baseline_filing_record, "must belong to the company")
@@ -280,10 +295,31 @@ class PayrollFilingRecord < ApplicationRecord
     if external_original_document
       if external_original_document.company_id != company_id
         errors.add(:external_original_document, "must belong to the company")
-      elsif (new_record? || will_save_change_to_external_original_document_id?) && external_original_document.archived?
-        errors.add(:external_original_document, "must be active and unarchived")
+      elsif new_record? || will_save_change_to_external_original_document_id?
+        if external_original_document.archived?
+          errors.add(:external_original_document, "must be active and unarchived")
+        elsif external_original_document.scan_status.in?(ClientDocumentScanner::BLOCKED_STATUSES)
+          errors.add(:external_original_document, "is blocked by safety scan status")
+        end
       end
     end
+  end
+
+  def validate_external_original_reference
+    unless external_original_reference.is_a?(Hash)
+      errors.add(:external_original_reference, "must be a JSON object")
+      return
+    end
+
+    stringified = external_original_reference.transform_keys(&:to_s)
+    if stringified.keys.any? { |key| key.in?(FORBIDDEN_EXTERNAL_ORIGINAL_REFERENCE_KEYS) || key.downcase.end_with?("document_id") }
+      errors.add(:external_original_reference, "cannot contain document ID keys; use external_original_document_id instead")
+      return
+    end
+
+    PayrollFilingEventRequestMatcher.normalize_external_original_reference(stringified, strict: true)
+  rescue PayrollFilingEvidenceRecorder::Error => e
+    errors.add(:external_original_reference, e.message)
   end
 
   def lineage_uniqueness_constraints

@@ -38,11 +38,14 @@ RSpec.describe "PayrollFilingEvidenceRecorder formal amendments (p1.03)" do
     )
   end
 
-  def record_event(event_type:, filing_type: "w1", filing_kind: "amendment", evidence: evidence_doc, **overrides)
+  def record_event(event_type:, filing_type: "w1", filing_kind: "amendment", evidence: evidence_doc, uploaded_file_digest: nil, **overrides)
+    digest = uploaded_file_digest
+    digest = Digest::SHA256.hexdigest("doc-#{evidence.id}") if digest.nil? && evidence.present?
     PayrollFilingEvidenceRecorder.new(
       company: company,
       actor: actor,
       evidence_document: evidence,
+      uploaded_file_digest: digest,
       attributes: {
         filing_type: filing_type,
         filing_kind: filing_kind,
@@ -330,6 +333,18 @@ RSpec.describe "PayrollFilingEvidenceRecorder formal amendments (p1.03)" do
         )
       end.to raise_error(PayrollFilingEvidenceRecorder::Error, /cannot be in the future/)
 
+      # Reject nested hash inside external_original_reference (never coerce via .to_s)
+      expect do
+        record_event(
+          event_type: "submitted",
+          external_original_reference: {
+            provider_label: { "document_id" => 7 },
+            confirmation_number: "EXT-NESTED",
+            original_filed_on: "2026-04-20"
+          }
+        )
+      end.to raise_error(PayrollFilingEvidenceRecorder::Error, /provider label must be a string/)
+
       # Reject raw document ID inside JSONB
       expect do
         record_event(
@@ -393,28 +408,40 @@ RSpec.describe "PayrollFilingEvidenceRecorder formal amendments (p1.03)" do
         filing_record_id: amend_b.id,
         occurred_at: t2.iso8601,
         reference_number: "EXT-REJ-B",
-        notes: "Wrong prior-provider receipt attached"
+        notes: "Agency rejected form totals"
       )
 
-      # Retry rejected B replacing external_original_document_id with ext_doc2
+      # Retrying a rejected amendment with a different external_original_document_id must fail
+      expect do
+        record_event(
+          event_type: "resubmitted",
+          filing_record_id: amend_b.id,
+          expected_head_id: amend_b.id,
+          expected_effective_baseline_id: nil,
+          external_original_document_id: ext_doc2.id,
+          occurred_at: t3.iso8601,
+          reference_number: "EXT-AMEND-C-BAD-DOC",
+          notes: "Should fail because retry must inherit ext_doc1 unchanged"
+        )
+      end.to raise_error(PayrollFilingEvidenceRecorder::Error, /External original document cannot change when retrying a rejected amendment/)
+
+      # Retry rejected B inheriting ext_doc1 unchanged
       event_c = record_event(
         event_type: "resubmitted",
         filing_record_id: amend_b.id,
         expected_head_id: amend_b.id,
         expected_effective_baseline_id: nil,
-        external_original_document_id: ext_doc2.id,
         occurred_at: t3.iso8601,
         reference_number: "EXT-AMEND-C",
-        notes: "Retrying with corrected prior-provider receipt"
+        notes: "Retrying with corrected form totals"
       )
       amend_c = event_c.payroll_filing_record.reload
       expect(amend_c).to have_attributes(
         supersedes_filing_record_id: amend_b.id,
         effective_baseline_filing_record_id: nil,
-        external_original_document_id: ext_doc2.id,
+        external_original_document_id: ext_doc1.id,
         sequence_number: 2
       )
-      expect(ext_doc2.reload.evidence_retained?).to be(true)
 
       record_event(
         event_type: "accepted",
@@ -435,7 +462,25 @@ RSpec.describe "PayrollFilingEvidenceRecorder formal amendments (p1.03)" do
         end.to raise_error(PayrollFilingEvidenceRecorder::Conflict)
       end
 
-      # Turn switch OFF and confirm BOTH replaced ext_doc1 and active ext_doc2 cannot be archived or deleted
+      # New sequential amendment D off Accepted C can attach ext_doc2 while keeping ext_doc1 retained
+      event_d = record_event(
+        event_type: "submitted",
+        expected_head_id: amend_c.id,
+        expected_effective_baseline_id: amend_c.id,
+        external_original_document_id: ext_doc2.id,
+        occurred_at: (t4 + 2.hours).iso8601,
+        reference_number: "EXT-AMEND-D",
+        notes: "Second sequential amendment attaching updated prior-provider receipt"
+      )
+      expect(event_d.payroll_filing_record).to have_attributes(
+        supersedes_filing_record_id: amend_c.id,
+        effective_baseline_filing_record_id: amend_c.id,
+        external_original_document_id: ext_doc2.id,
+        sequence_number: 3
+      )
+      expect(ext_doc2.reload.evidence_retained?).to be(true)
+
+      # Turn switch OFF and confirm BOTH original ext_doc1 and newer ext_doc2 cannot be archived or deleted
       disable_switch!(@switch_activation)
 
       [ ext_doc1, ext_doc2 ].each do |doc|
@@ -446,45 +491,121 @@ RSpec.describe "PayrollFilingEvidenceRecorder formal amendments (p1.03)" do
       end
     end
 
-    it "supports pre-2026 w2_gu_w3_ss legacy -> ssa & drt independent splits and blocks original resubmitted/correction_needed" do
-      legacy = create_original(filing_type: "w2_gu_w3_ss", tax_year: 2025, agency: "legacy", status: "accepted")
+    it "preserves an established external-original chain's nil effective baseline even if an in-app original is later accepted" do
+      t1 = Time.zone.parse("2026-08-01T09:00:00+10:00")
+      t2 = Time.zone.parse("2026-08-02T09:00:00+10:00")
+      t3 = Time.zone.parse("2026-08-03T09:00:00+10:00")
 
-      ssa_event = record_event(
+      event_b = record_event(
         event_type: "submitted",
-        filing_type: "w2_gu_w3_ss",
-        tax_year: 2025,
-        agency: "ssa",
-        expected_head_id: legacy.id,
-        expected_effective_baseline_id: legacy.id,
-        correction_record_type: "W2cCorrectionBatch",
-        correction_record_id: 101,
-        reference_number: "SSA-W2C-2025-1",
-        notes: "SSA W-2c correction off 2025 legacy original"
+        filing_type: "w1",
+        quarter: 3,
+        external_original_reference: {
+          provider_label: "Prior Payroll Co",
+          confirmation_number: "PRIOR-Q3-1",
+          original_filed_on: "2026-07-15"
+        },
+        occurred_at: t1.iso8601,
+        reference_number: "EXT-B-Q3"
       )
+      amend_b = event_b.payroll_filing_record.reload
+
+      record_event(
+        event_type: "rejected",
+        filing_type: "w1",
+        quarter: 3,
+        filing_record_id: amend_b.id,
+        occurred_at: t2.iso8601,
+        reference_number: "EXT-REJ-Q3",
+        notes: "Rejected by DRT"
+      )
+
+      # Later an in-app original A is recorded and accepted for the same identity
+      late_original = create_original(filing_type: "w1", quarter: 3, status: "accepted")
+
+      # Passing late_original.id as expected_effective_baseline_id MUST raise Conflict (baseline stays nil!)
+      expect do
+        record_event(
+          event_type: "resubmitted",
+          filing_type: "w1",
+          quarter: 3,
+          filing_record_id: amend_b.id,
+          expected_head_id: amend_b.id,
+          expected_effective_baseline_id: late_original.id,
+          occurred_at: t3.iso8601,
+          reference_number: "EXT-RETRY-BAD-BASE",
+          notes: "Should fail with 409 because baseline is still nil"
+        )
+      end.to raise_error(PayrollFilingEvidenceRecorder::Conflict, /amendment chain changed/)
+
+      # Retrying with expected_effective_baseline_id: nil SUCCEEDS and keeps effective_baseline_filing_record_id: nil
+      event_c = record_event(
+        event_type: "resubmitted",
+        filing_type: "w1",
+        quarter: 3,
+        filing_record_id: amend_b.id,
+        expected_head_id: amend_b.id,
+        expected_effective_baseline_id: nil,
+        occurred_at: t3.iso8601,
+        reference_number: "EXT-RETRY-Q3",
+        notes: "Retry with preserved nil baseline"
+      )
+      expect(event_c.payroll_filing_record).to have_attributes(
+        supersedes_filing_record_id: amend_b.id,
+        effective_baseline_filing_record_id: nil,
+        sequence_number: 2
+      )
+    end
+
+    it "supports pre-2026 w2_gu_w3_ss legacy -> drt split, rejects 2026 legacy splits, and fails closed for SSA W-2c and Form 941-X submissions/retries" do
+      legacy_2025 = create_original(filing_type: "w2_gu_w3_ss", tax_year: 2025, agency: "legacy", status: "accepted")
+
+      # SSA W-2c amendment fails closed on generic endpoint even with bogus correction_record_id
+      expect do
+        record_event(
+          event_type: "submitted",
+          filing_type: "w2_gu_w3_ss",
+          tax_year: 2025,
+          agency: "ssa",
+          expected_head_id: legacy_2025.id,
+          expected_effective_baseline_id: legacy_2025.id,
+          reference_number: "SSA-W2C-OMIT",
+          notes: "Missing W-2c batch"
+        )
+      end.to raise_error(PayrollFilingEvidenceRecorder::Error, /SSA W-2c amendments require a ready W-2c correction batch/)
+
+      expect do
+        record_event(
+          event_type: "submitted",
+          filing_type: "w2_gu_w3_ss",
+          tax_year: 2025,
+          agency: "ssa",
+          expected_head_id: legacy_2025.id,
+          expected_effective_baseline_id: legacy_2025.id,
+          correction_record_type: "W2cCorrectionBatch",
+          correction_record_id: 101,
+          reference_number: "SSA-W2C-BOGUS",
+          notes: "Bogus W-2c batch ID"
+        )
+      end.to raise_error(PayrollFilingEvidenceRecorder::Error, /SSA W-2c amendments require a ready W-2c correction batch/)
+
+      # Guam DRT W-2c off 2025 legacy original succeeds via generic amendment path
       drt_event = record_event(
         event_type: "submitted",
         filing_type: "w2_gu_w3_ss",
         tax_year: 2025,
         agency: "drt",
-        expected_head_id: legacy.id,
-        expected_effective_baseline_id: legacy.id,
+        expected_head_id: legacy_2025.id,
+        expected_effective_baseline_id: legacy_2025.id,
         reference_number: "DRT-W2C-2025-1",
         notes: "Guam DRT W-2c correction off 2025 legacy original"
       )
-
-      expect(ssa_event.payroll_filing_record).to have_attributes(
-        agency: "ssa",
-        supersedes_filing_record_id: legacy.id,
-        effective_baseline_filing_record_id: legacy.id,
-        sequence_number: 1
-      )
       expect(drt_event.payroll_filing_record).to have_attributes(
         agency: "drt",
-        supersedes_filing_record_id: legacy.id,
-        effective_baseline_filing_record_id: legacy.id,
+        supersedes_filing_record_id: legacy_2025.id,
+        effective_baseline_filing_record_id: legacy_2025.id,
         sequence_number: 1
       )
-      expect(ssa_event).to have_attributes(correction_record_type: "W2cCorrectionBatch", correction_record_id: 101)
 
       # Legacy original can no longer take correction_needed or resubmitted
       expect do
@@ -493,13 +614,71 @@ RSpec.describe "PayrollFilingEvidenceRecorder formal amendments (p1.03)" do
           filing_type: "w2_gu_w3_ss",
           filing_kind: "original",
           tax_year: 2025,
-          filing_record_id: legacy.id,
+          filing_record_id: legacy_2025.id,
           notes: "Should be blocked"
         )
       end.to raise_error(PayrollFilingEvidenceRecorder::Error, /already has an amendment filed against it/)
+
+      # 2026 legacy W-2 original must not be used as head/baseline for a 2026 DRT amendment
+      legacy_2026 = create_original(filing_type: "w2_gu_w3_ss", tax_year: 2026, agency: "legacy", status: "accepted")
+      expect do
+        record_event(
+          event_type: "submitted",
+          filing_type: "w2_gu_w3_ss",
+          tax_year: 2026,
+          agency: "drt",
+          expected_head_id: legacy_2026.id,
+          expected_effective_baseline_id: legacy_2026.id,
+          reference_number: "DRT-W2C-2026-BAD",
+          notes: "2026 legacy original cannot split to DRT"
+        )
+      end.to raise_error(PayrollFilingEvidenceRecorder::Conflict, /amendment chain changed/)
+
+      # Outcomes on an ALREADY-EXISTING SSA W-2c amendment still work normally, while retry fails closed
+      existing_ssa = PayrollFilingRecord.create!(
+        company: company,
+        filing_type: "w2_gu_w3_ss",
+        tax_year: 2025,
+        agency: "ssa",
+        filing_kind: "amendment",
+        sequence_number: 1,
+        lineage_preserved: true,
+        supersedes_filing_record: legacy_2025,
+        effective_baseline_filing_record: legacy_2025,
+        status: "submitted",
+        submitted_at: 2.hours.ago,
+        confirmation_number: "SSA-W2C-EXIST-1",
+        source_fingerprint: "a" * 64
+      )
+      record_event(
+        event_type: "rejected",
+        filing_type: "w2_gu_w3_ss",
+        tax_year: 2025,
+        agency: "ssa",
+        filing_record_id: existing_ssa.id,
+        reference_number: "SSA-REJ-1",
+        notes: "SSA rejected formatting"
+      )
+      expect(existing_ssa.reload.status).to eq("rejected")
+
+      expect do
+        record_event(
+          event_type: "resubmitted",
+          filing_type: "w2_gu_w3_ss",
+          tax_year: 2025,
+          agency: "ssa",
+          filing_record_id: existing_ssa.id,
+          expected_head_id: existing_ssa.id,
+          expected_effective_baseline_id: legacy_2025.id,
+          correction_record_type: "W2cCorrectionBatch",
+          correction_record_id: 101,
+          reference_number: "SSA-W2C-RETRY-BLOCKED",
+          notes: "Retry should fail closed"
+        )
+      end.to raise_error(PayrollFilingEvidenceRecorder::Error, /SSA W-2c amendments require a ready W-2c correction batch/)
     end
 
-    it "rejects amendments started off submitted or rejected originals and supports dual Form 941-X tracks" do
+    it "rejects amendments started off submitted or rejected originals, fails closed for Form 941-X creation/retry, and allows outcomes on existing 941-X tracks" do
       submitted_orig = create_original(filing_type: "w1", quarter: 1, status: "submitted")
       expect do
         record_event(event_type: "submitted", filing_type: "w1", quarter: 1, expected_head_id: submitted_orig.id, expected_effective_baseline_id: submitted_orig.id)
@@ -515,30 +694,93 @@ RSpec.describe "PayrollFilingEvidenceRecorder formal amendments (p1.03)" do
         record_event(event_type: "submitted", filing_type: "federal_941", quarter: 2, amendment_track: "", expected_head_id: orig_941.id, expected_effective_baseline_id: orig_941.id)
       end.to raise_error(PayrollFilingEvidenceRecorder::Error, /amendment track \(adjustment or claim\)/)
 
-      adj = record_event(
-        event_type: "submitted",
+      # Form 941-X adjustment and claim submissions fail closed even with bogus correction_record_id
+      %w[adjustment claim].each do |track|
+        expect do
+          record_event(
+            event_type: "submitted",
+            filing_type: "federal_941",
+            quarter: 2,
+            amendment_track: track,
+            expected_head_id: orig_941.id,
+            expected_effective_baseline_id: orig_941.id,
+            correction_record_type: "Form941xCorrection",
+            correction_record_id: 501,
+            reference_number: "941X-#{track.upcase}-BLOCKED"
+          )
+        end.to raise_error(PayrollFilingEvidenceRecorder::Error, /Form 941-X amendments require a ready Form 941-X correction record/)
+      end
+
+      # Outcomes on ALREADY-EXISTING 941-X adjustment and claim records work independently
+      adj = PayrollFilingRecord.create!(
+        company: company,
+        filing_type: "federal_941",
+        tax_year: 2026,
+        quarter: 2,
+        filing_kind: "amendment",
+        amendment_track: "adjustment",
+        sequence_number: 1,
+        lineage_preserved: true,
+        supersedes_filing_record: orig_941,
+        effective_baseline_filing_record: orig_941,
+        status: "submitted",
+        submitted_at: 2.hours.ago,
+        confirmation_number: "941X-ADJ-1",
+        source_fingerprint: "a" * 64
+      )
+      claim = PayrollFilingRecord.create!(
+        company: company,
+        filing_type: "federal_941",
+        tax_year: 2026,
+        quarter: 2,
+        filing_kind: "amendment",
+        amendment_track: "claim",
+        sequence_number: 1,
+        lineage_preserved: true,
+        supersedes_filing_record: orig_941,
+        effective_baseline_filing_record: orig_941,
+        status: "submitted",
+        submitted_at: 2.hours.ago,
+        confirmation_number: "941X-CLAIM-1",
+        source_fingerprint: "a" * 64
+      )
+
+      record_event(
+        event_type: "accepted",
         filing_type: "federal_941",
         quarter: 2,
         amendment_track: "adjustment",
-        expected_head_id: orig_941.id,
-        expected_effective_baseline_id: orig_941.id,
-        correction_record_type: "Form941xCorrection",
-        correction_record_id: 501,
-        reference_number: "941X-ADJ-1"
+        filing_record_id: adj.id,
+        reference_number: "IRS-ACC-ADJ",
+        notes: "Adjustment accepted"
       )
-      claim = record_event(
-        event_type: "submitted",
+      record_event(
+        event_type: "rejected",
         filing_type: "federal_941",
         quarter: 2,
         amendment_track: "claim",
-        expected_head_id: orig_941.id,
-        expected_effective_baseline_id: orig_941.id,
-        correction_record_type: "Form941xCorrection",
-        correction_record_id: 502,
-        reference_number: "941X-CLAIM-1"
+        filing_record_id: claim.id,
+        reference_number: "IRS-REJ-CLAIM",
+        notes: "Claim rejected"
       )
-      expect(adj.payroll_filing_record).to have_attributes(amendment_track: "adjustment", sequence_number: 1)
-      expect(claim.payroll_filing_record).to have_attributes(amendment_track: "claim", sequence_number: 1)
+      expect(adj.reload.status).to eq("accepted")
+      expect(claim.reload.status).to eq("rejected")
+
+      # Retrying a rejected 941-X claim also fails closed
+      expect do
+        record_event(
+          event_type: "resubmitted",
+          filing_type: "federal_941",
+          quarter: 2,
+          amendment_track: "claim",
+          filing_record_id: claim.id,
+          expected_head_id: claim.id,
+          expected_effective_baseline_id: orig_941.id,
+          correction_record_type: "Form941xCorrection",
+          correction_record_id: 502,
+          reference_number: "941X-CLAIM-RETRY-BLOCKED"
+        )
+      end.to raise_error(PayrollFilingEvidenceRecorder::Error, /Form 941-X amendments require a ready Form 941-X correction record/)
     end
   end
 
@@ -675,68 +917,167 @@ RSpec.describe "PayrollFilingEvidenceRecorder formal amendments (p1.03)" do
   describe "direct service full-target idempotency enforcement" do
     before { enable_switch! }
 
-    it "replays identically on exact match and raises Conflict on any target/sequence/track/document mismatch" do
-      orig = create_original(filing_type: "federal_941", quarter: 2, status: "accepted")
-      other_doc = create(:client_document, company: company, uploaded_by: actor, category: "filing_evidence", visible_to_client: false)
+    it "replays identically on exact match and raises Conflict on any target, sequence, occurred_at, correction_group_id, or digest mismatch" do
+      orig = create_original(filing_type: "w1", quarter: 2, status: "accepted")
+      digest1 = Digest::SHA256.hexdigest("receipt-bytes-v1")
+      digest2 = Digest::SHA256.hexdigest("receipt-bytes-v2")
       key = SecureRandom.uuid
+      group_g = "group-g-1"
       t1 = Time.zone.parse("2026-08-01T10:00:00+10:00").iso8601
 
       base_attrs = {
-        filing_type: "federal_941",
+        filing_type: "w1",
         filing_kind: "amendment",
-        amendment_track: "adjustment",
         tax_year: 2026,
         quarter: 2,
         event_type: "submitted",
         expected_head_id: orig.id,
         expected_effective_baseline_id: orig.id,
         expected_sequence_number: 1,
-        correction_record_type: "Form941xCorrection",
-        correction_record_id: 77,
+        correction_group_id: group_g,
         occurred_at: t1,
-        reference_number: "941X-IDEM-1",
+        reference_number: "W1-IDEM-1",
         preparer_name: "Dana Accountant",
         notes: "Quarterly wage adjustment",
         idempotency_key: key
       }
 
-      recorder1 = PayrollFilingEvidenceRecorder.new(company: company, actor: actor, attributes: base_attrs, evidence_document: evidence_doc)
+      recorder1 = PayrollFilingEvidenceRecorder.new(
+        company: company,
+        actor: actor,
+        attributes: base_attrs,
+        evidence_document: evidence_doc,
+        uploaded_file_digest: digest1
+      )
       event1 = recorder1.call
       expect(recorder1.replayed?).to be(false)
+      expect(event1).to have_attributes(
+        request_occurred_at_omitted: false,
+        request_correction_group_id: group_g,
+        request_evidence_digest: digest1
+      )
 
-      # Exact replay returns existing event without creating another record
-      recorder2 = PayrollFilingEvidenceRecorder.new(company: company, actor: actor, attributes: base_attrs, evidence_document: evidence_doc)
+      # Exact replay returns existing event without creating another record (and never calls R2StorageService)
+      expect(R2StorageService).not_to receive(:new)
+      recorder2 = PayrollFilingEvidenceRecorder.new(
+        company: company,
+        actor: actor,
+        attributes: base_attrs,
+        evidence_document: evidence_doc,
+        uploaded_file_digest: digest1
+      )
       event2 = recorder2.call
       expect(recorder2.replayed?).to be(true)
       expect(event2.id).to eq(event1.id)
       expect(PayrollFilingEvent.where(company: company).count).to eq(1)
 
-      # Any changed binding field raises Conflict
+      # Any changed binding field (including omitting occurred_at!) raises Conflict
       [
         { expected_head_id: event1.payroll_filing_record_id },
         { expected_effective_baseline_id: event1.payroll_filing_record_id },
-        { amendment_track: "claim" },
         { expected_sequence_number: 2 },
-        { correction_record_id: 78 },
-        { filing_kind: "original", amendment_track: "", correction_record_type: nil, correction_record_id: nil }
+        { occurred_at: nil },
+        { correction_group_id: "group-h-2" },
+        { correction_group_id: nil },
+        { filing_kind: "original" }
       ].each do |diff|
         expect do
           PayrollFilingEvidenceRecorder.new(
             company: company,
             actor: actor,
             attributes: base_attrs.merge(diff),
-            evidence_document: evidence_doc
+            evidence_document: evidence_doc,
+            uploaded_file_digest: digest1
           ).call
         end.to raise_error(PayrollFilingEvidenceRecorder::Conflict, /already used for different filing evidence/)
       end
 
-      # Different evidence document raises Conflict
+      # Different or omitted evidence digest raises Conflict
+      [ digest2, nil ].each do |bad_digest|
+        expect do
+          PayrollFilingEvidenceRecorder.new(
+            company: company,
+            actor: actor,
+            attributes: base_attrs,
+            evidence_document: evidence_doc,
+            uploaded_file_digest: bad_digest
+          ).call
+        end.to raise_error(PayrollFilingEvidenceRecorder::Conflict, /already used for different filing evidence/)
+      end
+
+      # Retrying a rejected amendment in group G with conflicting correction_group_id "H" fails before writing
+      amend_b = event1.payroll_filing_record.reload
+      record_event(
+        event_type: "rejected",
+        filing_type: "w1",
+        quarter: 2,
+        filing_record_id: amend_b.id,
+        occurred_at: (Time.zone.parse(t1) + 1.hour).iso8601,
+        reference_number: "DRT-REJ-G",
+        notes: "Rejected"
+      )
+
+      expect do
+        record_event(
+          event_type: "resubmitted",
+          filing_type: "w1",
+          quarter: 2,
+          filing_record_id: amend_b.id,
+          expected_head_id: amend_b.id,
+          expected_effective_baseline_id: orig.id,
+          correction_group_id: "group-h-conflict",
+          occurred_at: (Time.zone.parse(t1) + 2.hours).iso8601,
+          reference_number: "W1-RETRY-BAD-GROUP",
+          notes: "Conflicting group ID"
+        )
+      end.to raise_error(PayrollFilingEvidenceRecorder::Conflict, /Correction group cannot change/)
+      expect(PayrollFilingRecord.where(company: company, filing_kind: "amendment").count).to eq(1)
+
+      # Retrying with matching group G succeeds and replays cleanly with same idempotency_key
+      retry_key = SecureRandom.uuid
+      retry_attrs = {
+        filing_type: "w1",
+        filing_kind: "amendment",
+        tax_year: 2026,
+        quarter: 2,
+        event_type: "resubmitted",
+        filing_record_id: amend_b.id,
+        expected_head_id: amend_b.id,
+        expected_effective_baseline_id: orig.id,
+        correction_group_id: group_g,
+        occurred_at: (Time.zone.parse(t1) + 2.hours).iso8601,
+        reference_number: "W1-RETRY-G",
+        preparer_name: "Dana Accountant",
+        notes: "Retrying with same group G",
+        idempotency_key: retry_key
+      }
+      retry_event = PayrollFilingEvidenceRecorder.new(
+        company: company,
+        actor: actor,
+        attributes: retry_attrs,
+        evidence_document: evidence_doc,
+        uploaded_file_digest: digest1
+      ).call
+      expect(retry_event.request_correction_group_id).to eq(group_g)
+
+      replay_retry = PayrollFilingEvidenceRecorder.new(
+        company: company,
+        actor: actor,
+        attributes: retry_attrs,
+        evidence_document: evidence_doc,
+        uploaded_file_digest: digest1
+      )
+      expect(replay_retry.call.id).to eq(retry_event.id)
+      expect(replay_retry.replayed?).to be(true)
+
+      # Replaying with omitted correction_group_id conflicts because original retry explicitly passed group_g
       expect do
         PayrollFilingEvidenceRecorder.new(
           company: company,
           actor: actor,
-          attributes: base_attrs,
-          evidence_document: other_doc
+          attributes: retry_attrs.merge(correction_group_id: nil),
+          evidence_document: evidence_doc,
+          uploaded_file_digest: digest1
         ).call
       end.to raise_error(PayrollFilingEvidenceRecorder::Conflict, /already used for different filing evidence/)
     end

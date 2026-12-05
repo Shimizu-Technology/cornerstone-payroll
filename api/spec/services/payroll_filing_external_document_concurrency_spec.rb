@@ -134,7 +134,7 @@ RSpec.describe "PayrollFilingRecord external_original_document_id and lineage co
           ) VALUES (
             ?, 'w1', 2026, 3, '',
             'amendment', 1, '', true,
-            '{"source":"prior_provider"}', ?,
+            '{"provider_label":"Prior Provider","confirmation_number":"PRIOR-W1","original_filed_on":"2026-07-15"}', ?,
             'submitted', NOW(), ?,
             ?, '{}', NOW(), NOW()
           )
@@ -154,19 +154,20 @@ RSpec.describe "PayrollFilingRecord external_original_document_id and lineage co
           INSERT INTO payroll_filing_records (
             company_id, filing_type, tax_year, quarter, agency,
             filing_kind, sequence_number, amendment_track, lineage_preserved,
-            supersedes_filing_record_id,
+            supersedes_filing_record_id, effective_baseline_filing_record_id,
             status, submitted_at, confirmation_number,
             source_fingerprint, source_snapshot, created_at, updated_at
           ) VALUES (
             ?, 'w1', 2026, ?, '',
             'amendment', 1, '', true,
-            ?,
+            ?, ?,
             'submitted', NOW(), ?,
             ?, '{}', NOW(), NOW()
           )
         SQL
         company_id,
         quarter,
+        parent_id,
         parent_id,
         confirmation_number,
         "b" * 64

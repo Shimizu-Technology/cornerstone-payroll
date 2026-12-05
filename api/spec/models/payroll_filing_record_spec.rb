@@ -192,6 +192,7 @@ RSpec.describe PayrollFilingRecord do
         sequence_number: 1,
         lineage_preserved: true,
         supersedes_filing_record: legacy_parent,
+        effective_baseline_filing_record: legacy_parent,
         status: "submitted",
         submitted_at: 1.hour.ago,
         confirmation_number: "W1-Q2-AMEND-CHILD",
@@ -248,7 +249,7 @@ RSpec.describe PayrollFilingRecord do
         ApplicationRecord.transaction(requires_new: true) do
           described_class.connection.execute(
             ApplicationRecord.sanitize_sql_array([
-              "INSERT INTO payroll_filing_records (company_id, filing_type, tax_year, quarter, agency, filing_kind, sequence_number, amendment_track, lineage_preserved, external_original_reference, effective_baseline_filing_record_id, status, submitted_at, confirmation_number, source_fingerprint, source_snapshot, created_at, updated_at) VALUES (?, 'w1', 2026, 3, '', 'amendment', 1, '', true, '{\"source\":\"prior_provider\"}', ?, 'submitted', NOW(), 'X-BASE', ?, '{}', NOW(), NOW())",
+              "INSERT INTO payroll_filing_records (company_id, filing_type, tax_year, quarter, agency, filing_kind, sequence_number, amendment_track, lineage_preserved, effective_baseline_filing_record_id, status, submitted_at, confirmation_number, source_fingerprint, source_snapshot, created_at, updated_at) VALUES (?, 'w1', 2026, 3, '', 'original', 1, '', true, ?, 'submitted', NOW(), 'X-BASE', ?, '{}', NOW(), NOW())",
               company.id,
               other_filing.id,
               "c" * 64
@@ -261,7 +262,7 @@ RSpec.describe PayrollFilingRecord do
         ApplicationRecord.transaction(requires_new: true) do
           described_class.connection.execute(
             ApplicationRecord.sanitize_sql_array([
-              "INSERT INTO payroll_filing_records (company_id, filing_type, tax_year, quarter, agency, filing_kind, sequence_number, amendment_track, lineage_preserved, external_original_reference, external_original_document_id, status, submitted_at, confirmation_number, source_fingerprint, source_snapshot, created_at, updated_at) VALUES (?, 'w1', 2026, 3, '', 'amendment', 1, '', true, '{\"source\":\"prior_provider\"}', ?, 'submitted', NOW(), 'X-DOC', ?, '{}', NOW(), NOW())",
+              "INSERT INTO payroll_filing_records (company_id, filing_type, tax_year, quarter, agency, filing_kind, sequence_number, amendment_track, lineage_preserved, external_original_reference, external_original_document_id, status, submitted_at, confirmation_number, source_fingerprint, source_snapshot, created_at, updated_at) VALUES (?, 'w1', 2026, 3, '', 'amendment', 1, '', true, '{\"provider_label\":\"Prior Provider\",\"confirmation_number\":\"EXT-1\",\"original_filed_on\":\"2026-07-15\"}', ?, 'submitted', NOW(), 'X-DOC', ?, '{}', NOW(), NOW())",
               company.id,
               other_doc.id,
               "c" * 64
@@ -304,7 +305,7 @@ RSpec.describe PayrollFilingRecord do
         ApplicationRecord.transaction(requires_new: true) do
           described_class.connection.execute(
             ApplicationRecord.sanitize_sql_array([
-              "INSERT INTO payroll_filing_records (company_id, filing_type, tax_year, quarter, agency, filing_kind, sequence_number, amendment_track, lineage_preserved, supersedes_filing_record_id, status, submitted_at, confirmation_number, source_fingerprint, source_snapshot, created_at, updated_at) VALUES (?, 'federal_941', 2026, 3, '', 'amendment', 1, '', true, ?, 'accepted', NOW(), '941-FORK-SQL', ?, '{}', NOW(), NOW())",
+              "INSERT INTO payroll_filing_records (company_id, filing_type, tax_year, quarter, agency, filing_kind, sequence_number, amendment_track, lineage_preserved, superseded_at, supersedes_filing_record_id, status, submitted_at, confirmation_number, source_fingerprint, source_snapshot, created_at, updated_at) VALUES (?, 'federal_941', 2026, 3, '', 'original', 3, '', true, NOW(), ?, 'accepted', NOW(), '941-FORK-SQL', ?, '{}', NOW(), NOW())",
               company.id,
               attempt1.id,
               "b" * 64
@@ -321,6 +322,7 @@ RSpec.describe PayrollFilingRecord do
         sequence_number: 1,
         lineage_preserved: true,
         supersedes_filing_record: attempt2,
+        effective_baseline_filing_record: attempt2,
         status: "submitted",
         confirmation_number: "941X-ADJ-1"
       )
@@ -331,6 +333,7 @@ RSpec.describe PayrollFilingRecord do
         sequence_number: 1,
         lineage_preserved: true,
         supersedes_filing_record: attempt2,
+        effective_baseline_filing_record: attempt2,
         status: "submitted",
         confirmation_number: "941X-CLM-1"
       )
@@ -433,6 +436,263 @@ RSpec.describe PayrollFilingRecord do
       )
       expect(amend_superseded).not_to be_valid
       expect(amend_superseded.errors[:supersedes_filing_record]).to include("cannot supersede a superseded original filing")
+    end
+
+    it "blocks stale forks, invalid original predecessors, mismatched baselines, 2026 legacy splits, non-scalar external references, and blocked/archived event documents at the DB trigger layer" do
+      # 1. Stale fork D (supersedes = A, seq = 3) after Accepted A -> Rejected B -> Accepted C is rejected by DB trigger
+      orig_a = quarterly_filing(quarter: 2, lineage_preserved: true, status: "accepted", resolved_at: 4.hours.ago, confirmation_number: "W1-A")
+      orig_a.save!
+
+      amend_b = quarterly_filing(
+        quarter: 2,
+        filing_kind: "amendment",
+        sequence_number: 1,
+        lineage_preserved: true,
+        supersedes_filing_record: orig_a,
+        effective_baseline_filing_record: orig_a,
+        status: "rejected",
+        resolved_at: 3.hours.ago,
+        confirmation_number: "W1-B-REJ"
+      )
+      amend_b.save!
+
+      amend_c = quarterly_filing(
+        quarter: 2,
+        filing_kind: "amendment",
+        sequence_number: 2,
+        lineage_preserved: true,
+        supersedes_filing_record: amend_b,
+        effective_baseline_filing_record: orig_a,
+        status: "accepted",
+        resolved_at: 2.hours.ago,
+        confirmation_number: "W1-C-ACC"
+      )
+      amend_c.save!
+
+      # Direct SQL stale fork D pointing back to A (or B) with sequence 3 is blocked by DB trigger
+      [ orig_a.id, amend_b.id ].each do |stale_parent_id|
+        expect do
+          ApplicationRecord.transaction(requires_new: true) do
+            described_class.connection.execute(
+              ApplicationRecord.sanitize_sql_array([
+                "INSERT INTO payroll_filing_records (company_id, filing_type, tax_year, quarter, agency, filing_kind, sequence_number, amendment_track, lineage_preserved, supersedes_filing_record_id, effective_baseline_filing_record_id, status, submitted_at, confirmation_number, source_fingerprint, source_snapshot, created_at, updated_at) VALUES (?, 'w1', 2026, 2, '', 'amendment', 3, '', true, ?, ?, 'submitted', NOW(), 'W1-D-FORK', ?, '{}', NOW(), NOW())",
+                company.id,
+                stale_parent_id,
+                amend_c.id,
+                "d" * 64
+              ])
+            )
+          end
+        end.to raise_error(ActiveRecord::StatementInvalid, /Amendment must supersede the latest amendment in the chain/)
+      end
+
+      # Mismatched effective_baseline_filing_record_id on D (pointing to A instead of accepted C) is blocked by DB trigger
+      expect do
+        ApplicationRecord.transaction(requires_new: true) do
+          described_class.connection.execute(
+            ApplicationRecord.sanitize_sql_array([
+              "INSERT INTO payroll_filing_records (company_id, filing_type, tax_year, quarter, agency, filing_kind, sequence_number, amendment_track, lineage_preserved, supersedes_filing_record_id, effective_baseline_filing_record_id, status, submitted_at, confirmation_number, source_fingerprint, source_snapshot, created_at, updated_at) VALUES (?, 'w1', 2026, 2, '', 'amendment', 3, '', true, ?, ?, 'submitted', NOW(), 'W1-D-BAD-BASE', ?, '{}', NOW(), NOW())",
+              company.id,
+              amend_c.id,
+              orig_a.id,
+              "d" * 64
+            ])
+          )
+        end
+      end.to raise_error(ActiveRecord::StatementInvalid, /Amendment effective baseline must reference the latest accepted amendment/)
+
+      # 2. First amendment pointing at submitted, rejected, or superseded original is blocked by DB trigger
+      submitted_orig = quarterly_filing(quarter: 1, lineage_preserved: true, status: "submitted", confirmation_number: "W1-Q1-SUB")
+      submitted_orig.save!
+      rejected_orig = quarterly_filing(quarter: 3, lineage_preserved: true, status: "rejected", resolved_at: 2.hours.ago, confirmation_number: "W1-Q3-REJ")
+      rejected_orig.save!
+      superseded_orig = quarterly_filing(quarter: 4, lineage_preserved: true, status: "accepted_with_errors", resolved_at: 3.hours.ago, confirmation_number: "W1-Q4-SUP")
+      superseded_orig.save!
+      superseded_orig.update!(superseded_at: 2.hours.ago)
+      quarterly_filing(quarter: 4, sequence_number: 2, lineage_preserved: true, supersedes_filing_record: superseded_orig, status: "accepted", resolved_at: 1.hour.ago, confirmation_number: "W1-Q4-REPL").save!
+
+      [
+        [ 1, submitted_orig.id ],
+        [ 3, rejected_orig.id ],
+        [ 4, superseded_orig.id ]
+      ].each do |q, invalid_parent_id|
+        expect do
+          ApplicationRecord.transaction(requires_new: true) do
+            described_class.connection.execute(
+              ApplicationRecord.sanitize_sql_array([
+                "INSERT INTO payroll_filing_records (company_id, filing_type, tax_year, quarter, agency, filing_kind, sequence_number, amendment_track, lineage_preserved, supersedes_filing_record_id, effective_baseline_filing_record_id, status, submitted_at, confirmation_number, source_fingerprint, source_snapshot, created_at, updated_at) VALUES (?, 'w1', 2026, ?, '', 'amendment', 1, '', true, ?, ?, 'submitted', NOW(), 'W1-BAD-ORIG', ?, '{}', NOW(), NOW())",
+                company.id,
+                q,
+                invalid_parent_id,
+                invalid_parent_id,
+                "e" * 64
+              ])
+            )
+          end
+        end.to raise_error(ActiveRecord::StatementInvalid, /First amendment must supersede an active accepted original filing/)
+      end
+
+      # 3. 2026 legacy W-2 original CANNOT be superseded by an ssa or drt amendment (model + DB trigger)
+      legacy_2026 = filing(agency: "legacy", tax_year: 2026, lineage_preserved: true, status: "accepted", resolved_at: 1.hour.ago)
+      legacy_2026.save!
+
+      %w[ssa drt].each do |target_agency|
+        bad_split = filing(
+          agency: target_agency,
+          tax_year: 2026,
+          filing_kind: "amendment",
+          sequence_number: 1,
+          lineage_preserved: true,
+          supersedes_filing_record: legacy_2026,
+          effective_baseline_filing_record: legacy_2026,
+          confirmation_number: "W2-2026-BAD-SPLIT"
+        )
+        expect(bad_split).not_to be_valid
+
+        expect do
+          ApplicationRecord.transaction(requires_new: true) do
+            described_class.connection.execute(
+              ApplicationRecord.sanitize_sql_array([
+                "INSERT INTO payroll_filing_records (company_id, filing_type, tax_year, quarter, agency, filing_kind, sequence_number, amendment_track, lineage_preserved, supersedes_filing_record_id, effective_baseline_filing_record_id, status, submitted_at, confirmation_number, source_fingerprint, source_snapshot, created_at, updated_at) VALUES (?, 'w2_gu_w3_ss', 2026, NULL, ?, 'amendment', 1, '', true, ?, ?, 'submitted', NOW(), 'W2-2026-SQL-SPLIT', ?, '{}', NOW(), NOW())",
+                company.id,
+                target_agency,
+                legacy_2026.id,
+                legacy_2026.id,
+                "f" * 64
+              ])
+            )
+          end
+        end.to raise_error(ActiveRecord::StatementInvalid, /Amendment must supersede a filing record for the same filing period and type/)
+      end
+
+      # 4. Strict scalar-only external_original_reference validation (model + DB trigger)
+      nested_hash_ext = quarterly_filing(
+        filing_type: "swica",
+        quarter: 1,
+        filing_kind: "amendment",
+        sequence_number: 1,
+        lineage_preserved: true,
+        external_original_reference: {
+          "provider_label" => { "document_id" => 7 },
+          "confirmation_number" => "EXT-1",
+          "original_filed_on" => "2026-04-10"
+        },
+        confirmation_number: "SWICA-NESTED"
+      )
+      expect(nested_hash_ext).not_to be_valid
+      expect(nested_hash_ext.errors[:external_original_reference]).to include("External original provider label must be a string")
+
+      future_date_ext = quarterly_filing(
+        filing_type: "swica",
+        quarter: 1,
+        filing_kind: "amendment",
+        sequence_number: 1,
+        lineage_preserved: true,
+        external_original_reference: {
+          "provider_label" => "PriorPay",
+          "confirmation_number" => "EXT-FUTURE",
+          "original_filed_on" => (Time.zone.today + 1.day).iso8601
+        },
+        confirmation_number: "SWICA-FUTURE"
+      )
+      expect(future_date_ext).not_to be_valid
+      expect(future_date_ext.errors[:external_original_reference]).to include("External original filed date cannot be in the future")
+
+      string_bool_ext = quarterly_filing(
+        filing_type: "swica",
+        quarter: 1,
+        filing_kind: "amendment",
+        sequence_number: 1,
+        lineage_preserved: true,
+        external_original_reference: {
+          "provider_label" => "PriorPay",
+          "confirmation_number" => "EXT-BOOL",
+          "original_filed_on" => "2026-04-10",
+          "efile_required_for_original" => "true"
+        },
+        confirmation_number: "SWICA-STR-BOOL"
+      )
+      expect(string_bool_ext).not_to be_valid
+
+      expect do
+        ApplicationRecord.transaction(requires_new: true) do
+          described_class.connection.execute(
+            ApplicationRecord.sanitize_sql_array([
+              "INSERT INTO payroll_filing_records (company_id, filing_type, tax_year, quarter, agency, filing_kind, sequence_number, amendment_track, lineage_preserved, external_original_reference, status, submitted_at, confirmation_number, source_fingerprint, source_snapshot, created_at, updated_at) VALUES (?, 'swica', 2026, 1, '', 'amendment', 1, '', true, '{\"provider_label\":{\"document_id\":7},\"confirmation_number\":\"EXT-1\",\"original_filed_on\":\"2026-04-10\"}', 'submitted', NOW(), 'SWICA-SQL-NESTED', ?, '{}', NOW(), NOW())",
+              company.id,
+              "a" * 64
+            ])
+          )
+        end
+      end.to raise_error(ActiveRecord::StatementInvalid, /provider_label must be a non-blank string/)
+
+      far_future = (Time.current.utc.to_date + 3.days).iso8601
+      expect do
+        ApplicationRecord.transaction(requires_new: true) do
+          described_class.connection.execute(
+            ApplicationRecord.sanitize_sql_array([
+              "INSERT INTO payroll_filing_records (company_id, filing_type, tax_year, quarter, agency, filing_kind, sequence_number, amendment_track, lineage_preserved, external_original_reference, status, submitted_at, confirmation_number, source_fingerprint, source_snapshot, created_at, updated_at) VALUES (?, 'swica', 2026, 1, '', 'amendment', 1, '', true, ?, 'submitted', NOW(), 'SWICA-SQL-FUTURE', ?, '{}', NOW(), NOW())",
+              company.id,
+              { provider_label: "PriorPay", confirmation_number: "EXT-FUT", original_filed_on: far_future }.to_json,
+              "a" * 64
+            ])
+          )
+        end
+      end.to raise_error(ActiveRecord::StatementInvalid, /original_filed_on cannot be in the future/)
+
+      # 5. Direct SQL INSERT into payroll_filing_events and external_original_document_id rejects archived & scan-blocked docs
+      actor = create(:user, company: company, organization: company.organization, role: "admin")
+      archived_doc = create(:client_document, company: company, uploaded_by: actor, category: "filing_evidence", visible_to_client: false, archived_at: 1.hour.ago, archived_by: actor)
+      blocked_docs = ClientDocumentScanner::BLOCKED_STATUSES.map do |blocked_status|
+        create(:client_document, company: company, uploaded_by: actor, category: "filing_evidence", visible_to_client: false, scan_status: blocked_status)
+      end
+
+      expect do
+        ApplicationRecord.transaction(requires_new: true) do
+          described_class.connection.execute(
+            ApplicationRecord.sanitize_sql_array([
+              "INSERT INTO payroll_filing_events (payroll_filing_record_id, company_id, recorded_by_id, evidence_document_id, event_type, to_status, occurred_at, reference_number, preparer_name, source_fingerprint, source_snapshot, idempotency_key, created_at, updated_at) VALUES (?, ?, ?, ?, 'accepted', 'accepted', NOW(), 'REF-ARCH', 'Dana', ?, '{}', ?, NOW(), NOW())",
+              orig_a.id,
+              company.id,
+              actor.id,
+              archived_doc.id,
+              "a" * 64,
+              SecureRandom.uuid
+            ])
+          )
+        end
+      end.to raise_error(ActiveRecord::StatementInvalid, /Filing evidence document must be active and unarchived/)
+
+      blocked_docs.each do |blocked_doc|
+        expect do
+          ApplicationRecord.transaction(requires_new: true) do
+            described_class.connection.execute(
+              ApplicationRecord.sanitize_sql_array([
+                "INSERT INTO payroll_filing_events (payroll_filing_record_id, company_id, recorded_by_id, evidence_document_id, event_type, to_status, occurred_at, reference_number, preparer_name, source_fingerprint, source_snapshot, idempotency_key, created_at, updated_at) VALUES (?, ?, ?, ?, 'accepted', 'accepted', NOW(), 'REF-BLK', 'Dana', ?, '{}', ?, NOW(), NOW())",
+                orig_a.id,
+                company.id,
+                actor.id,
+                blocked_doc.id,
+                "a" * 64,
+                SecureRandom.uuid
+              ])
+            )
+          end
+        end.to raise_error(ActiveRecord::StatementInvalid, /Filing evidence document is blocked by safety scan status/)
+
+        expect do
+          ApplicationRecord.transaction(requires_new: true) do
+            described_class.connection.execute(
+              ApplicationRecord.sanitize_sql_array([
+                "INSERT INTO payroll_filing_records (company_id, filing_type, tax_year, quarter, agency, filing_kind, sequence_number, amendment_track, lineage_preserved, external_original_reference, external_original_document_id, status, submitted_at, confirmation_number, source_fingerprint, source_snapshot, created_at, updated_at) VALUES (?, 'swica', 2026, 2, '', 'amendment', 1, '', true, '{\"provider_label\":\"PriorPay\",\"confirmation_number\":\"EXT-1\",\"original_filed_on\":\"2026-04-10\"}', ?, 'submitted', NOW(), 'SWICA-BLK-DOC', ?, '{}', NOW(), NOW())",
+                company.id,
+                blocked_doc.id,
+                "a" * 64
+              ])
+            )
+          end
+        end.to raise_error(ActiveRecord::StatementInvalid, /External original evidence document is blocked by safety scan status/)
+      end
     end
   end
 
@@ -570,6 +830,7 @@ RSpec.describe PayrollFilingRecord do
         sequence_number: 1,
         lineage_preserved: true,
         supersedes_filing_record: original,
+        effective_baseline_filing_record: original,
         status: "submitted",
         submitted_at: 1.hour.ago,
         confirmation_number: "W1-AMEND-1",
@@ -596,6 +857,7 @@ RSpec.describe PayrollFilingRecord do
         sequence_number: 1,
         lineage_preserved: true,
         supersedes_filing_record: legacy_original,
+        effective_baseline_filing_record: legacy_original,
         status: "submitted",
         submitted_at: 1.hour.ago,
         confirmation_number: "W1-Q1-AMEND-1",
@@ -675,6 +937,7 @@ RSpec.describe PayrollFilingRecord do
           sequence_number: 1,
           lineage_preserved: true,
           supersedes_filing_record: original,
+          effective_baseline_filing_record: original,
           status: "submitted",
           submitted_at: 30.minutes.ago,
           confirmation_number: "RLS-AMEND-1",
@@ -714,6 +977,7 @@ RSpec.describe PayrollFilingRecord do
           sequence_number: 1,
           lineage_preserved: true,
           supersedes_filing_record: legacy_original,
+          effective_baseline_filing_record: legacy_original,
           status: "submitted",
           submitted_at: 1.hour.ago,
           confirmation_number: "RLS-LEGACY-AMEND-1",

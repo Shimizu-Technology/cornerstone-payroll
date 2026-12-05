@@ -218,7 +218,11 @@ RSpec.describe ClientDocument, type: :model do
         filing_kind: "amendment",
         sequence_number: 1,
         lineage_preserved: true,
-        external_original_reference: { source: "prior_provider", confirmation_number: "PRIOR-W1" },
+        external_original_reference: {
+          provider_label: "Prior Provider",
+          confirmation_number: "PRIOR-W1",
+          original_filed_on: "2026-07-15"
+        },
         external_original_document: doc,
         status: "submitted",
         submitted_at: Time.current,
@@ -254,7 +258,11 @@ RSpec.describe ClientDocument, type: :model do
         filing_kind: "amendment",
         sequence_number: 1,
         lineage_preserved: true,
-        external_original_reference: { source: "prior_provider", confirmation_number: "PRIOR-W1-Q4" },
+        external_original_reference: {
+          provider_label: "Prior Provider",
+          confirmation_number: "PRIOR-W1-Q4",
+          original_filed_on: "2026-10-15"
+        },
         external_original_document: archived_doc,
         status: "submitted",
         submitted_at: Time.current,
@@ -268,7 +276,7 @@ RSpec.describe ClientDocument, type: :model do
         described_class.transaction(requires_new: true) do
           PayrollFilingRecord.connection.execute(
             ApplicationRecord.sanitize_sql_array([
-              "INSERT INTO payroll_filing_records (company_id, filing_type, tax_year, quarter, agency, filing_kind, sequence_number, amendment_track, lineage_preserved, external_original_reference, external_original_document_id, status, submitted_at, confirmation_number, source_fingerprint, source_snapshot, created_at, updated_at) VALUES (?, 'w1', 2026, 4, '', 'amendment', 1, '', true, '{\"source\":\"prior_provider\"}', ?, 'submitted', NOW(), 'W1-AMEND-ARCHIVED-SQL', ?, '{}', NOW(), NOW())",
+              "INSERT INTO payroll_filing_records (company_id, filing_type, tax_year, quarter, agency, filing_kind, sequence_number, amendment_track, lineage_preserved, external_original_reference, external_original_document_id, status, submitted_at, confirmation_number, source_fingerprint, source_snapshot, created_at, updated_at) VALUES (?, 'w1', 2026, 4, '', 'amendment', 1, '', true, '{\"provider_label\":\"Prior Provider\",\"confirmation_number\":\"PRIOR-W1-Q4\",\"original_filed_on\":\"2026-10-15\"}', ?, 'submitted', NOW(), 'W1-AMEND-ARCHIVED-SQL', ?, '{}', NOW(), NOW())",
               company.id,
               archived_doc.id,
               "e" * 64
