@@ -144,7 +144,7 @@ module Timekeeping
         recent_ids = shifts.recent_first.limit(RECENT_SHIFTS_LIMIT).select(:id)
         # One statement reads both sets and their punches from the same snapshot.
         snapshot = shifts.where(id: recent_ids).or(shifts.active).recent_first
-          .includes(:punches, work_choice_record: %i[site work_category schedule review_group])
+          .eager_load(:punches, work_choice_record: %i[site work_category schedule review_group])
           .to_a
         active_shift = snapshot.find(&:active?)
         recent_shifts = snapshot.first(RECENT_SHIFTS_LIMIT)

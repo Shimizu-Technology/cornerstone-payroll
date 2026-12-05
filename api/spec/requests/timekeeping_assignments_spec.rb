@@ -182,6 +182,11 @@ RSpec.describe "Timekeeping schedules and allowed work categories", type: :reque
     expect(response).to have_http_status(:unprocessable_content)
     expect(response.parsed_body["code"]).to eq("invalid_site")
 
+    put "/api/v1/admin/timekeeping_assignments/workers/#{employee_a.id}?site_ids=#{north_site_id}",
+      params: { work_category_ids: [ install_cat_id ] }, as: :json, headers: staff_headers(manager)
+    expect(response).to have_http_status(:unprocessable_content)
+    expect(response.parsed_body["code"]).to eq("invalid_site")
+
     put "/api/v1/admin/timekeeping_assignments/workers/#{employee_a.id}",
       params: { site_ids: [ { id: north_site_id } ], work_category_ids: [ install_cat_id ] },
       as: :json, headers: staff_headers(manager)
@@ -350,6 +355,7 @@ RSpec.describe "Timekeeping schedules and allowed work categories", type: :reque
       site = TimekeepingSite.create!(company: demo_company, name: "Harbor Pier", created_by_user: org_admin)
       category = TimekeepingWorkCategory.create!(company: demo_company, name: "Loading", created_by_user: org_admin)
       subject = TimekeepingClockSubject.create!(company: demo_company, employee: employee_a, subject_kind: "employee")
+      base_time = Time.zone.parse("2026-11-01 08:00:00 +10:00")
       assignment = TimekeepingWorkerAssignment.create!(
         company: demo_company,
         clock_subject: subject,
@@ -357,10 +363,17 @@ RSpec.describe "Timekeeping schedules and allowed work categories", type: :reque
         status: "active",
         version: 1,
         assigned_by_user: org_admin,
-        assigned_at: 3.days.ago
+        assigned_at: base_time - 1.day
+      )
+      TimekeepingWorkerAssignmentSite.create!(
+        company: demo_company, worker_assignment: assignment, site: site, is_primary: true,
+        created_at: assignment.assigned_at
+      )
+      TimekeepingWorkerAssignmentCategory.create!(
+        company: demo_company, worker_assignment: assignment, work_category: category,
+        created_at: assignment.assigned_at
       )
 
-      base_time = Time.zone.parse("2026-11-01 08:00:00 +10:00")
       53.times do |i|
         started = base_time + i.hours
         ended = started + 30.minutes
@@ -445,6 +458,23 @@ RSpec.describe "Timekeeping schedules and allowed work categories", type: :reque
     expect(response.parsed_body["work_choice_evidence_pagination"]).to include(
       "page" => 2, "per_page" => 50, "total_count" => 53, "total_pages" => 2, "has_more" => false
     )
+    get "/api/v1/admin/timekeeping_assignments/workers/#{employee_a.id}",
+      params: { evidence_page: 3 }, headers: staff_headers(manager)
+    expect(response).to have_http_status(:ok)
+    expect(response.parsed_body.dig("work_choice_evidence_pagination", "page")).to eq(2)
+    expect(response.parsed_body["work_choice_evidence"].length).to eq(3)
+  end
+
+  it "does not persist catalog writes from unprivileged or cross-organization staff" do
+    external_company = create(:company, organization: create(:organization), demo: true, name: "Unrelated Demo")
+
+    [ [ accountant, demo_company ], [ delegated_accountant, external_company ] ].each do |actor, company|
+      expect do
+        post "/api/v1/admin/timekeeping_assignments/sites", params: { name: "Denied Site" },
+          as: :json, headers: staff_headers(actor, company)
+      end.not_to change { TenantScope.with_company(company.id) { TimekeepingSite.count } }
+      expect(response).to have_http_status(:forbidden)
+    end
   end
 
   it "enforces delegated accountant scoping, switch-off, former-worker, and cross-tenant boundaries" do

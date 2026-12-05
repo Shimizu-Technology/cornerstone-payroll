@@ -362,15 +362,21 @@ function ClockActionControls({
   const [selectedWorkCategoryId, setSelectedWorkCategoryId] = useState('');
 
   const readyWorkChoices = state.status === 'ready' ? state.data.workChoices : undefined;
+  const hasChoices = Boolean(readyWorkChoices?.allowedSites.length && readyWorkChoices.allowedWorkCategories.length);
   useEffect(() => {
-    if (!readyWorkChoices) return;
+    if (state.status !== 'ready') return;
+    if (!hasChoices || !readyWorkChoices) {
+      setSelectedSiteId('');
+      setSelectedWorkCategoryId('');
+      return;
+    }
     if (selectedSiteId && !readyWorkChoices.allowedSites.some((site) => site.id === selectedSiteId)) {
       setSelectedSiteId('');
     }
     if (selectedWorkCategoryId && !readyWorkChoices.allowedWorkCategories.some((cat) => cat.id === selectedWorkCategoryId)) {
       setSelectedWorkCategoryId('');
     }
-  }, [readyWorkChoices, selectedSiteId, selectedWorkCategoryId]);
+  }, [state.status, hasChoices, readyWorkChoices, selectedSiteId, selectedWorkCategoryId]);
 
   if (state.status === 'loading') return <SkeletonRows rows={2} label="Loading your time clock" />;
   if (state.status === 'error') return <LoadProblem kind={state.kind} onRetry={reload} what="your time clock" />;
@@ -381,8 +387,7 @@ function ClockActionControls({
   const canSubmit = data.canClock && !isViewOnly;
   const allowedSites = data.workChoices?.allowedSites ?? [];
   const allowedCategories = data.workChoices?.allowedWorkCategories ?? [];
-  const hasChoices = allowedSites.length > 0 && allowedCategories.length > 0;
-  const partialChoice = (selectedSiteId !== '') !== (selectedWorkCategoryId !== '');
+  const partialChoice = hasChoices && ((selectedSiteId !== '') !== (selectedWorkCategoryId !== ''));
 
   return (
     <div className="space-y-3">
@@ -490,7 +495,7 @@ function ClockActionControls({
               block
               disabled={submitting || partialChoice}
               onClick={() => {
-                if (selectedSiteId && selectedWorkCategoryId) {
+                if (hasChoices && selectedSiteId && selectedWorkCategoryId) {
                   clockIn({
                     siteId: selectedSiteId,
                     workCategoryId: selectedWorkCategoryId,

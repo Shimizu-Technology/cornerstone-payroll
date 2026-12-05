@@ -77,10 +77,10 @@ export default function TimekeepingAssignments() {
   const [workerDetail, setWorkerDetail] = useState<TimekeepingWorkerDetail | null>(null);
   const [draft, setDraft] = useState<WorkerDraft | null>(null);
   const [detailLoading, setDetailLoading] = useState(false);
-  const [evidencePage, setEvidencePage] = useState(1);
   const [saving, setSaving] = useState(false);
 
   const selectedEmployeeIdRef = useRef<number | null>(null);
+  const evidencePageRef = useRef(1);
   const detailRequestSeqRef = useRef(0);
   selectedEmployeeIdRef.current = selectedEmployeeId;
 
@@ -108,6 +108,7 @@ export default function TimekeepingAssignments() {
     options?: { preserveDraft?: boolean },
   ) => {
     const requestSeq = ++detailRequestSeqRef.current;
+    evidencePageRef.current = page;
     setDetailLoading(true);
     try {
       const detail = await timekeepingAssignmentsApi.getWorkerDetail(employeeId, { evidencePage: page });
@@ -119,6 +120,7 @@ export default function TimekeepingAssignments() {
         return;
       }
       setWorkerDetail(detail);
+      evidencePageRef.current = detail.work_choice_evidence_pagination?.page ?? page;
       setDraft((prev) => {
         if (options?.preserveDraft && prev && prev.employeeId === detail.employee.id) {
           return prev;
@@ -145,7 +147,6 @@ export default function TimekeepingAssignments() {
     detailRequestSeqRef.current += 1;
     selectedEmployeeIdRef.current = employeeId;
     setSelectedEmployeeId(employeeId);
-    setEvidencePage(1);
     setWorkerDetail(null);
     setDraft(null);
     setDetailLoading(true);
@@ -160,7 +161,7 @@ export default function TimekeepingAssignments() {
     setWorkerDetail(null);
     setDraft(null);
     setDetailLoading(false);
-    setEvidencePage(1);
+    evidencePageRef.current = 1;
   }
 
   async function runCatalogAction(action: () => Promise<void>, successMessage: string) {
@@ -172,7 +173,7 @@ export default function TimekeepingAssignments() {
       setFeedback(successMessage);
       await loadWorkspace();
       if (selectedEmployeeIdRef.current !== null) {
-        await loadWorkerDetail(selectedEmployeeIdRef.current, evidencePage, { preserveDraft: true });
+        await loadWorkerDetail(selectedEmployeeIdRef.current, evidencePageRef.current, { preserveDraft: true });
       }
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Action failed.');
@@ -190,7 +191,7 @@ export default function TimekeepingAssignments() {
       setFeedback(successMessage);
       await loadWorkspace();
       if (selectedEmployeeIdRef.current === targetEmployeeId) {
-        await loadWorkerDetail(targetEmployeeId, evidencePage, { preserveDraft: false });
+        await loadWorkerDetail(targetEmployeeId, evidencePageRef.current, { preserveDraft: false });
       }
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Action failed.');
@@ -789,7 +790,6 @@ export default function TimekeepingAssignments() {
                                 disabled={!evidencePagination.prev_page || detailLoading}
                                 onClick={() => {
                                   if (!evidencePagination.prev_page || selectedEmployeeId === null) return;
-                                  setEvidencePage(evidencePagination.prev_page);
                                   void loadWorkerDetail(selectedEmployeeId, evidencePagination.prev_page, { preserveDraft: true });
                                 }}
                               >
@@ -801,7 +801,6 @@ export default function TimekeepingAssignments() {
                                 disabled={!evidencePagination.next_page || detailLoading}
                                 onClick={() => {
                                   if (!evidencePagination.next_page || selectedEmployeeId === null) return;
-                                  setEvidencePage(evidencePagination.next_page);
                                   void loadWorkerDetail(selectedEmployeeId, evidencePagination.next_page, { preserveDraft: true });
                                 }}
                               >

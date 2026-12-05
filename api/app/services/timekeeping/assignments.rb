@@ -479,7 +479,7 @@ module Timekeeping
           .recent_first
         paginate_evidence(scope, page: page, per_page: per_page)
       else
-        empty_evidence_pagination(page: page, per_page: per_page)
+        empty_evidence_pagination(per_page: per_page)
       end
 
       active_schedule = assignment&.schedule&.active? ? assignment.schedule : nil
@@ -548,7 +548,8 @@ module Timekeeping
       parsed_page = parse_page_number(page)
       parsed_per_page = parse_per_page_number(per_page)
       total_count = scope.count
-      total_pages = total_count.zero? ? 1 : (total_count.to_f / parsed_per_page).ceil
+      total_pages = [ (total_count.to_f / parsed_per_page).ceil, 1 ].max
+      parsed_page = [ parsed_page, total_pages ].min
       offset = (parsed_page - 1) * parsed_per_page
       records = scope.offset(offset).limit(parsed_per_page).to_a
       has_more = parsed_page < total_pages
@@ -567,19 +568,18 @@ module Timekeeping
       ]
     end
 
-    def empty_evidence_pagination(page:, per_page:)
-      parsed_page = parse_page_number(page)
+    def empty_evidence_pagination(per_page:)
       parsed_per_page = parse_per_page_number(per_page)
       [
         [],
         {
-          page: parsed_page,
+          page: 1,
           per_page: parsed_per_page,
           total_count: 0,
           total_pages: 1,
           has_more: false,
           next_page: nil,
-          prev_page: parsed_page > 1 ? parsed_page - 1 : nil
+          prev_page: nil
         }
       ]
     end
@@ -667,7 +667,7 @@ module Timekeeping
         raise ValidationError.new("invalid_#{kind}", "Invalid #{kind.tr('_', ' ')} list.")
       end
 
-      ids = raw_ids.reject(&:blank?).map do |raw|
+      ids = raw_ids.map do |raw|
         self.class.parse_positive_id(raw, code: "invalid_#{kind}", message: "Invalid #{kind.tr('_', ' ')} ID.")
       end.uniq
       return [] if ids.empty?

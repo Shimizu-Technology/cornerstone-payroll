@@ -116,34 +116,28 @@ module Api
         end
 
         def validated_assignment_params!
-          raw = request.request_parameters
+          raw = params
           validate_id_list_shape!(raw, "site_ids", code: "invalid_site", message: "Site IDs must be an array of valid site IDs.")
           validate_id_list_shape!(raw, "work_category_ids", code: "invalid_work_category", message: "Work category IDs must be an array of valid work category IDs.")
           %w[schedule_id review_group_id primary_site_id].each do |key|
             next unless raw.key?(key)
 
             value = raw[key]
-            if value.is_a?(Array) || value.is_a?(Hash) || value == true || value == false
+            unless value.nil? || value.is_a?(Integer) || value.is_a?(String)
               raise Timekeeping::Assignments::ValidationError.new("invalid_#{key.delete_suffix('_id')}", "Invalid #{key.tr('_', ' ')}.")
             end
           end
 
-          assignment_params
+          raw.permit(:schedule_id, :review_group_id, :primary_site_id, site_ids: [], work_category_ids: [])
         end
 
         def validate_id_list_shape!(raw, key, code:, message:)
           return unless raw.key?(key)
 
           value = raw[key]
-          return if value.nil?
-
           unless value.is_a?(Array) && value.all? { |item| item.is_a?(Integer) || item.is_a?(String) }
             raise Timekeeping::Assignments::ValidationError.new(code, message)
           end
-        end
-
-        def assignment_params
-          params.permit(:schedule_id, :review_group_id, :primary_site_id, site_ids: [], work_category_ids: [])
         end
 
         def render_module_switched_off

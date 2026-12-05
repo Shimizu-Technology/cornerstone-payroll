@@ -45,6 +45,7 @@ class CreateTimekeepingAssignmentsTables < ActiveRecord::Migration[8.1]
     drop_table :timekeeping_work_categories
     drop_table :timekeeping_review_groups
     drop_table :timekeeping_sites
+    execute "DROP FUNCTION IF EXISTS guard_timekeeping_work_choice_punch_facts()"
     execute "DROP FUNCTION IF EXISTS guard_timekeeping_assignment_child_insert()"
     execute "DROP FUNCTION IF EXISTS prevent_timekeeping_assignment_evidence_mutation()"
     execute "DROP FUNCTION IF EXISTS protect_timekeeping_assignment_lifecycle()"
@@ -360,6 +361,12 @@ class CreateTimekeepingAssignmentsTables < ActiveRecord::Migration[8.1]
     add_foreign_key :timekeeping_work_choice_records, :timekeeping_work_categories,
       column: %i[work_category_id company_id], primary_key: %i[id company_id],
       name: :fk_tk_work_choice_records_category, on_delete: :restrict
+    add_foreign_key :timekeeping_work_choice_records, :timekeeping_worker_assignment_sites,
+      column: %i[worker_assignment_id site_id], primary_key: %i[worker_assignment_id site_id],
+      name: :fk_tk_work_choice_records_assigned_site, on_delete: :restrict
+    add_foreign_key :timekeeping_work_choice_records, :timekeeping_worker_assignment_categories,
+      column: %i[worker_assignment_id work_category_id], primary_key: %i[worker_assignment_id work_category_id],
+      name: :fk_tk_work_choice_records_assigned_category, on_delete: :restrict
     add_foreign_key :timekeeping_work_choice_records, :timekeeping_schedules,
       column: %i[schedule_id company_id], primary_key: %i[id company_id],
       name: :fk_tk_work_choice_records_schedule, on_delete: :restrict

@@ -261,6 +261,41 @@ describe('TimekeepingAssignments', () => {
     expect((screen.getByLabelText('South Depot') as HTMLInputElement).checked).toBe(true);
   });
 
+  it('refreshes the newly selected worker on their page after a prior catalog save', async () => {
+    const user = userEvent.setup();
+    vi.spyOn(timekeepingAssignmentsApi, 'getWorkspace').mockResolvedValue(workspaceFixture);
+    const detail = vi.spyOn(timekeepingAssignmentsApi, 'getWorkerDetail').mockImplementation((employeeId, options) => {
+      if (employeeId === 66) return Promise.resolve(workerBDetail);
+      if (options?.evidencePage !== 2) return Promise.resolve(workerADetail);
+      return Promise.resolve({
+        ...workerADetail,
+        work_choice_evidence_pagination: {
+          page: 2, per_page: 50, total_count: 55, total_pages: 2, has_more: false, next_page: null, prev_page: 1,
+        },
+      });
+    });
+    const save = deferred<Awaited<ReturnType<typeof timekeepingAssignmentsApi.createReviewGroup>>>();
+    vi.spyOn(timekeepingAssignmentsApi, 'createReviewGroup').mockReturnValue(save.promise);
+
+    render(<TimekeepingAssignments />);
+    await screen.findByText('Alex Rivera');
+    await user.click(screen.getAllByRole('button', { name: 'Manage' })[0]);
+    await user.click(await screen.findByRole('button', { name: 'Next' }));
+    await screen.findByText('Page 2 of 2 (55 total)');
+    await user.type(screen.getByLabelText('Review group name'), 'Night Crew');
+    await user.click(screen.getByRole('button', { name: 'Add group' }));
+    await user.click(screen.getAllByRole('button', { name: 'Manage' })[1]);
+    await screen.findByText('Assign Morgan Santos');
+
+    save.resolve({
+      review_group: { id: 99, name: 'Night Crew', code: null, status: 'active', archived_at: null },
+    });
+    await waitFor(() => expect(detail.mock.calls.filter(([id]) => id === 66)).toEqual([
+      [66, { evidencePage: 1 }],
+      [66, { evidencePage: 1 }],
+    ]));
+  });
+
   it('shows switched-off alert when Phone clock is off', async () => {
     vi.spyOn(timekeepingAssignmentsApi, 'getWorkspace').mockRejectedValue(
       new ApiError('Phone clock is switched off', 404),

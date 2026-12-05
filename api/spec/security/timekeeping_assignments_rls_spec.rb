@@ -109,11 +109,12 @@ RSpec.describe "Timekeeping assignments RLS isolation", :rls, type: :model do
       allow(EmployeeLinks).to receive(:demo_request_allowed?).and_return(true)
       allow(EmployeeLinks).to receive(:demo_origin_allowed?).and_return(true)
 
-      clock_result = Timekeeping::PhoneClock.new(
+      clock = Timekeeping::PhoneClock.new(
         context: link_a,
         actor: worker_a,
         link: link_a
-      ).clock_in!(
+      )
+      clock_result = clock.clock_in!(
         action_key: "rls-clock-in-1",
         site_id: site[:id],
         work_category_id: category[:id],
@@ -121,6 +122,29 @@ RSpec.describe "Timekeeping assignments RLS isolation", :rls, type: :model do
       )
       choice_record_id = clock_result.payload.dig("shift", "work_choice", "id").to_i
       expect(choice_record_id).to be > 0
+
+      clock.clock_out!(action_key: "rls-clock-out-1")
+      unclassified = clock.clock_in!(action_key: "rls-clock-in-unclassified")
+      punch = TimekeepingPunch.find(unclassified.payload.dig("punch", "id"))
+      evidence = TimekeepingWorkChoiceRecord.find(choice_record_id).attributes.except("id").merge(
+        "shift_id" => punch.shift_id,
+        "punch_id" => punch.id,
+        "client_action_key" => punch.client_action_key,
+        "recorded_at" => punch.occurred_at,
+        "work_date" => punch.work_date
+      )
+
+      expect do
+        ActiveRecord::Base.transaction(requires_new: true) do
+          TimekeepingWorkChoiceRecord.insert_all!([ evidence.merge("site_id" => site2[:id]) ])
+        end
+      end.to raise_error(ActiveRecord::InvalidForeignKey, /fk_tk_work_choice_records_assigned_site/)
+
+      expect do
+        ActiveRecord::Base.transaction(requires_new: true) do
+          TimekeepingWorkChoiceRecord.insert_all!([ evidence.merge("recorded_at" => punch.occurred_at + 1.minute) ])
+        end
+      end.to raise_error(ActiveRecord::StatementInvalid, /must match the recorded punch/)
 
       # Supersede assignment v1 with v2, then verify DB guard blocks inserting child rows on superseded v1.
       service.assign_worker!(

@@ -158,6 +158,27 @@ module TimekeepingAssignmentGuards
         BEFORE TRUNCATE ON timekeeping_worker_assignment_categories
         FOR EACH STATEMENT EXECUTE FUNCTION prevent_timekeeping_assignment_evidence_mutation();
 
+      CREATE OR REPLACE FUNCTION guard_timekeeping_work_choice_punch_facts() RETURNS trigger
+      LANGUAGE plpgsql AS $$
+      BEGIN
+        IF NOT EXISTS (
+          SELECT 1 FROM timekeeping_punches
+          WHERE id = NEW.punch_id AND company_id = NEW.company_id
+            AND module_switch_id = NEW.module_switch_id AND occurred_at = NEW.recorded_at
+            AND work_date = NEW.work_date AND timezone = NEW.timezone
+        ) THEN
+          RAISE EXCEPTION 'Work choice evidence must match the recorded punch'
+            USING ERRCODE = 'check_violation';
+        END IF;
+        RETURN NEW;
+      END;
+      $$;
+
+      DROP TRIGGER IF EXISTS timekeeping_work_choice_records_punch_facts ON timekeeping_work_choice_records;
+      CREATE TRIGGER timekeeping_work_choice_records_punch_facts
+        BEFORE INSERT ON timekeeping_work_choice_records
+        FOR EACH ROW EXECUTE FUNCTION guard_timekeeping_work_choice_punch_facts();
+
       DROP TRIGGER IF EXISTS timekeeping_work_choice_records_append_only ON timekeeping_work_choice_records;
       CREATE TRIGGER timekeeping_work_choice_records_append_only
         BEFORE UPDATE OR DELETE ON timekeeping_work_choice_records

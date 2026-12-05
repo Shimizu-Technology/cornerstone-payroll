@@ -16,7 +16,7 @@
 - **Lock ordering and retention:**
   - Worker clock writes follow `Organization (FOR SHARE)` -> `Company (FOR SHARE)` -> `CompanyModuleSwitch (FOR SHARE)` -> `Employee (FOR SHARE)` -> `User (FOR SHARE)` -> `EmployeeAccountLink (FOR SHARE)` -> `TimekeepingClockSubject (FOR UPDATE)` -> `TimekeepingWorkerAssignment (FOR SHARE)` -> catalog rows (`FOR SHARE`) -> `TimekeepingShift`.
   - Operator writes follow `Organization (FOR SHARE)` -> `Company (FOR UPDATE)` -> `CompanyModuleSwitch (FOR SHARE)` -> `User` + `CompanyAssignment` revalidation -> target subject/assignment/catalog rows (`FOR UPDATE`). `Company (FOR UPDATE)` serializes operator archival and reassignment against concurrent worker clock-ins.
-  - Catalog tables prevent deletion/truncation; worker assignment revisions are immutable once superseded; child site/category links reject inserts against superseded revisions under parent row locks; `timekeeping_work_choice_records` is append-only. All eight tables carry tenant RLS policies and are registered in `api/lib/rls_tables.rb` and `api/lib/database_integrity.rb`.
+  - Catalog tables prevent deletion/truncation. Worker assignment revisions are immutable once superseded, and their site and category links reject inserts against superseded revisions. Append-only work choice evidence must match the assignment's site and category and the original punch's activation, instant, Guam date, and timezone. All eight tables use tenant RLS and are registered in `api/lib/rls_tables.rb` and `api/lib/database_integrity.rb`.
 
 ## Rollout record (PR #909)
 
