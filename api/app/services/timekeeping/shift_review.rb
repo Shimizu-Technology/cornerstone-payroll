@@ -1585,14 +1585,16 @@ module Timekeeping
         full_policy_facts[:overtime_flagged] ? "pending" : "not_applicable"
       end
 
-      # Symmetric visibility: include own accessible exceptions AND split-shift
-      # exceptions anchored on an authorized paired shift where related_shift_id == shift.id.
-      own_and_pair_exceptions = (exceptions + all_applicable_exceptions.select do |exc|
-        exc.exception_type == "split_shift_emergency" && exc.related_shift_id == shift.id
-      end).uniq(&:id).sort_by { |e| [ e.recorded_at, e.id ] }
-
-      visible_exceptions = own_and_pair_exceptions.select do |exc|
-        Timekeeping::ReviewVisibility.exception_accessible?(exc, accessible_shift_ids: accessible_shift_ids)
+      # Dated waiver evidence can remain applicable after its anchor shift moved
+      # out of the interval window. Its visibility still comes from that anchor.
+      accessible_waiver_ids = accessible_dated_waivers.map(&:id).to_set
+      visible_exceptions = all_applicable_exceptions.select do |exc|
+        if exc.exception_type == "meal_waiver" && exc.shift_id != shift.id
+          accessible_waiver_ids.include?(exc.id)
+        else
+          (exc.shift_id == shift.id || exc.related_shift_id == shift.id) &&
+            Timekeeping::ReviewVisibility.exception_accessible?(exc, accessible_shift_ids: accessible_shift_ids)
+        end
       end
 
       has_exceptions = visible_exceptions.any? ||

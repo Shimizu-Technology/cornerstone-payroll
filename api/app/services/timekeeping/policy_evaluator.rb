@@ -88,43 +88,30 @@ module Timekeeping
         return 0r if corrected_worked <= 0
         return corrected_worked.to_r if clamped_start == shift.clocked_in_at && clamped_end == shift_end
 
-        # Cross-date corrected shifts allocate exact Rational interval boundaries
-        # across Pacific/Guam calendar dates and workweeks and round once per
-        # reporting policy. Stored corrected_worked_seconds uses rounded integer
-        # seconds, so exact Rational sums may differ from stored integer seconds
-        # by < 1s when timestamps have sub-second precision.
+        # Round cumulative corrected work at each boundary. Subtracting the
+        # rounded boundaries keeps adjacent dates and workweeks additive.
         corrected_unpaid = shift.unpaid_break_seconds.to_i
-        # When the correction explicitly sets unpaid break seconds to 0 (e.g.
-        # restoring an interrupted meal as paid), never deduct historic meals.
-        return elapsed if corrected_unpaid <= 0
-
-        matching_unpaid_breaks = matching_corrected_unpaid_breaks(shift, shift_end: shift_end, breaks: break_rows)
-        matching_unpaid_total = matching_unpaid_breaks.sum { |b| b.duration_seconds.to_i }
-        if corrected_unpaid != matching_unpaid_total
-          raise AmbiguousCrossDateAllocationError, AMBIGUOUS_CROSS_DATE_ALLOCATION_MESSAGE
-        end
-
-        # Place each authoritative stored whole-second deduction strictly inside
-        # that meal's own recorded interval, anchored deterministically at
-        # brk.started_at (leaving any sub-second floor residue at the end of the
-        # meal rather than spreading debt into paid intervals). This guarantees
-        # cross-date Guam day/workweek slices conserve stored corrected_worked_seconds
-        # at reporting precision even when multiple meals have fractional seconds.
-        unpaid = 0r
+        shift_start_r = shift.clocked_in_at.to_r
         clamped_start_r = clamped_start.to_r
         clamped_end_r = clamped_end.to_r
-        matching_unpaid_breaks.each do |brk|
-          deduction_r = brk.duration_seconds.to_i.to_r
-          next unless deduction_r.positive?
+        worked_at_start = clamped_start_r - shift_start_r
+        worked_at_end = clamped_end_r - shift_start_r
 
-          meal_start_r = brk.started_at.to_r
-          meal_end_r = [ meal_start_r + deduction_r, brk.ended_at.to_r ].min
-          b_start = [ meal_start_r, clamped_start_r ].max
-          b_end = [ meal_end_r, clamped_end_r ].min
-          unpaid += (b_end - b_start) if b_end > b_start
+        if corrected_unpaid.positive?
+          matching_unpaid_breaks = matching_corrected_unpaid_breaks(shift, shift_end: shift_end, breaks: break_rows)
+          if corrected_unpaid != matching_unpaid_breaks.sum { |brk| brk.duration_seconds.to_i }
+            raise AmbiguousCrossDateAllocationError, AMBIGUOUS_CROSS_DATE_ALLOCATION_MESSAGE
+          end
+
+          # Anchor each stored deduction inside its original meal interval.
+          matching_unpaid_breaks.each do |brk|
+            meal_start_r = brk.started_at.to_r
+            deduction_r = [ brk.duration_seconds.to_i.to_r, brk.ended_at.to_r - meal_start_r ].min
+            worked_at_start -= (clamped_start_r - meal_start_r).clamp(0r, deduction_r)
+            worked_at_end -= (clamped_end_r - meal_start_r).clamp(0r, deduction_r)
+          end
         end
-        net = elapsed - unpaid
-        return net.positive? ? net : 0r
+        return (worked_at_end.round - worked_at_start.round).to_r
       end
 
       unpaid = 0r

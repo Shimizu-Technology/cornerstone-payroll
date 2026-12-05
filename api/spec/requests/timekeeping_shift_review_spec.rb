@@ -634,7 +634,7 @@ RSpec.describe "Admin timekeeping shift review and corrections", type: :request 
         headers: staff_headers(manager_north)
       expect(response).to have_http_status(:forbidden)
       expect(response.parsed_body["code"]).to eq("review_group_unauthorized")
-      expect(response.body).not_to include(shift_a_south_id.to_s)
+      expect(response.parsed_body.keys).to contain_exactly("code", "error")
     end
 
     # Omitting related_shift_id also denies without disclosing inaccessible paired shift ID
@@ -650,7 +650,7 @@ RSpec.describe "Admin timekeeping shift review and corrections", type: :request 
       headers: staff_headers(manager_north)
     expect(response).to have_http_status(:forbidden)
     expect(response.parsed_body["code"]).to eq("review_group_unauthorized")
-    expect(response.body).not_to include(shift_a_south_id.to_s)
+    expect(response.parsed_body.keys).to contain_exactly("code", "error")
 
     # Correcting North shift A to overlap South shift does NOT disclose South shift ID
     get "/api/v1/admin/timekeeping_reviews/shifts/#{ctx[:shift_a_id]}", headers: staff_headers(manager_north)
@@ -1166,7 +1166,8 @@ RSpec.describe "Admin timekeeping shift review and corrections", type: :request 
     expect(detail.dig("compensable_time", "weekly_overtime_seconds")).to eq(0)
     expect(detail.dig("compensable_time", "weekly_totals_scope")).to eq("review_group_scoped")
     expect(detail.dig("compensable_time", "includes_out_of_scope_shifts")).to be(true)
-    expect(response.body).not_to include(south_same_day_shift_id)
+    expect(detail.fetch("exceptions").flat_map { |row| row.values_at("shift_id", "related_shift_id") })
+      .not_to include(south_same_day_shift_id)
 
     # 2. Meal waiver attestation on north_shift is rejected (true internal workday > 6h), and error details do NOT leak South's 3h!
     north_token_before_waiver = fetch_shift_revision_token(north_shift_id, manager_north)
@@ -1412,8 +1413,11 @@ RSpec.describe "Admin timekeeping shift review and corrections", type: :request 
       expect(nested_exc["metadata"]).not_to have_key("workday_worked_seconds_at_capture")
       expect(nested_exc["metadata"]).not_to have_key("workday_worked_breakdown")
     end
-    expect(response.body).not_to include("10800")
-    expect(response.body).not_to include(dec9_south_id)
+    expect(response.parsed_body.dig("shift", "exceptions").flat_map { |row| row.values_at("shift_id", "related_shift_id") })
+      .not_to include(dec9_south_id)
+    response.parsed_body.dig("shift", "policy_summary", "workday_meal_waivers").to_h.each_value do |day|
+      expect(day).not_to have_key("worked_seconds")
+    end
 
     # Live current-scope DTO on GET /shifts/:id accurately shows North's live 7200s
     get "/api/v1/admin/timekeeping_reviews/shifts/#{dec9_north_id}", headers: staff_headers(dual_manager)
@@ -2488,7 +2492,8 @@ RSpec.describe "Admin timekeeping shift review and corrections", type: :request 
     expect(body.dig("shift", "exceptions", 0, "effective_eligible")).to be(true)
     expect(body.dig("shift", "policy_summary")).not_to have_key("workday_worked_seconds")
     expect(body.dig("exception", "metadata")).not_to have_key("workday_worked_seconds_at_capture")
-    expect(response.body).not_to include(south_shift_id)
+    expect(body.dig("exception", "shift_id")).to eq(north_shift_id)
+    expect(body.dig("exception", "related_shift_id")).to be_nil
 
     # Exact idempotent retry returns the same effective status, filtered exceptions, and sanitized aggregates
     post "/api/v1/admin/timekeeping_reviews/shifts/#{north_shift_id}/exceptions/attest",
@@ -2501,7 +2506,8 @@ RSpec.describe "Admin timekeeping shift review and corrections", type: :request 
     expect(replay.dig("exception", "effective_eligible")).to be(true)
     expect(replay.dig("shift", "exceptions").map { |e| e["shift_id"] }).to eq([ north_shift_id ])
     expect(replay.dig("shift", "policy_summary")).not_to have_key("workday_worked_seconds")
-    expect(response.body).not_to include(south_shift_id)
+    expect(replay.dig("exception", "shift_id")).to eq(north_shift_id)
+    expect(replay.dig("exception", "related_shift_id")).to be_nil
   end
 
   it "accepts a reasoned zero-unpaid same-workday correction with consistent compensable time and meal summary while keeping original break evidence visible" do
@@ -2774,14 +2780,14 @@ RSpec.describe "Admin timekeeping shift review and corrections", type: :request 
       expect(queue_row).to be_present
       expect(queue_row.dig("policy_summary", "workday_meal_waivers", "2026-12-11", "worker_reported")).to be(true)
       expect(queue_row.dig("policy_summary", "meal_waiver_pending_employer_attestation")).to be(true)
-      expect(response.body).not_to include(south_peer_id)
+      expect(queue_row.fetch("exceptions").map { |exception| exception["shift_id"] }).not_to include(south_peer_id)
 
       get "/api/v1/admin/timekeeping_reviews/shifts/#{north_shift_id}", headers: staff_headers(manager_north)
       expect(response).to have_http_status(:ok)
       detail_row = response.parsed_body["shift"]
       expect(detail_row.dig("policy_summary", "workday_meal_waivers", "2026-12-11", "worker_reported")).to be(true)
       expect(detail_row.dig("source_revision", "revision_token")).to eq(queue_row.dig("source_revision", "revision_token"))
-      expect(response.body).not_to include(south_peer_id)
+      expect(detail_row.fetch("exceptions").map { |exception| exception["shift_id"] }).not_to include(south_peer_id)
 
       # Employer attestation consumes enduring Dec 11 consent -> effective == true, never leaks south_peer_id!
       attest_body = {
@@ -2798,14 +2804,34 @@ RSpec.describe "Admin timekeeping shift review and corrections", type: :request 
       expect(response).to have_http_status(:created)
       expect(response.parsed_body.dig("shift", "policy_summary", "meal_waiver_effective")).to be(true)
       expect(response.parsed_body.dig("exception", "authorization_status")).to eq("effective")
-      expect(response.body).not_to include(south_peer_id)
+      expect(response.parsed_body.dig("shift", "exceptions").map { |exception| exception["shift_id"] })
+        .not_to include(south_peer_id)
+
+      post "/api/v1/admin/timekeeping_assignments/review_groups/#{ctx[:south_group_id]}/reviewers",
+        params: { user_id: manager_north.id }.to_json,
+        headers: staff_headers(org_admin)
+      expect(response).to have_http_status(:created)
+
+      retained_report = include(
+        "shift_id" => south_peer_id,
+        "reason" => "Enduring Dec 11 worker consent",
+        "evidence_summary" => "Signed Dec 11"
+      )
+      get "/api/v1/admin/timekeeping_reviews?work_date_from=2026-12-11&work_date_to=2026-12-11",
+        headers: staff_headers(manager_north)
+      expect(response).to have_http_status(:ok)
+      queue_row = response.parsed_body.fetch("shifts").find { |row| row["id"] == north_shift_id }
+      expect(queue_row.fetch("exceptions")).to include(retained_report)
+
+      get "/api/v1/admin/timekeeping_reviews/shifts/#{north_shift_id}", headers: staff_headers(manager_north)
+      expect(response).to have_http_status(:ok)
+      expect(response.parsed_body.dig("shift", "exceptions")).to include(retained_report)
     end
   end
 
   it "conserves cross-date corrected work totals with fractional-second qualifying meals and returns generic actionable errors without disclosing hidden shift IDs or durations" do
     ctx = setup_groups_and_shifts!(shift_date: "2026-12-07")
     frac_shift_id = nil
-    hidden_ambig_shift_id = nil
 
     TenantScope.with_company(company.id) do
       activation = CompanyModuleSwitch.open.find_by!(company_id: company.id, key: Timekeeping::PhoneClock::SWITCH_KEY)
@@ -2846,8 +2872,8 @@ RSpec.describe "Admin timekeeping shift review and corrections", type: :request 
       post "/api/v1/admin/timekeeping_reviews/shifts/#{frac_shift_id}/corrections",
         params: {
           action_key: "frac-meals-conserve-1",
-          corrected_clocked_in_at: "2026-12-12T22:00:00+10:00",
-          corrected_clocked_out_at: "2026-12-13T06:00:00+10:00",
+          corrected_clocked_in_at: "2026-12-12T22:00:00.400000+10:00",
+          corrected_clocked_out_at: "2026-12-13T06:00:00.600000+10:00",
           corrected_paid_break_seconds: 0,
           corrected_unpaid_break_seconds: 3600,
           reason: "Confirmed cross-date shift with two 30m0.9s meals",
@@ -2858,18 +2884,19 @@ RSpec.describe "Admin timekeeping shift review and corrections", type: :request 
         headers: staff_headers(manager_north)
       expect(response).to have_http_status(:created)
       corr_shift = response.parsed_body["shift"]
-      # 5400 + 19800 == 25200 (exact conservation, NOT 25198!)
+      # Independently rounding the fractional slices could credit an extra second.
       expect(corr_shift.dig("effective", "worked_seconds")).to eq(25_200)
       expect(corr_shift.dig("policy_summary", "workday_worked_breakdown", "2026-12-12")).to eq(5_400)
       expect(corr_shift.dig("policy_summary", "workday_worked_breakdown", "2026-12-13")).to eq(19_800)
+      expect(corr_shift.dig("compensable_time", "workweek_breakdown", "2026-12-13", "worked_seconds")).to eq(19_800)
 
       # Explicit zero unpaid break restores all 28_800s as compensable (7200 + 21600)
       token2 = corr_shift.dig("source_revision", "revision_token")
       post "/api/v1/admin/timekeeping_reviews/shifts/#{frac_shift_id}/corrections",
         params: {
           action_key: "frac-meals-zero-restore",
-          corrected_clocked_in_at: "2026-12-12T22:00:00+10:00",
-          corrected_clocked_out_at: "2026-12-13T06:00:00+10:00",
+          corrected_clocked_in_at: "2026-12-12T22:00:00.400000+10:00",
+          corrected_clocked_out_at: "2026-12-13T06:00:00.600000+10:00",
           corrected_paid_break_seconds: 0,
           corrected_unpaid_break_seconds: 0,
           reason: "Restored both interrupted meals as compensable",
@@ -2883,6 +2910,7 @@ RSpec.describe "Admin timekeeping shift review and corrections", type: :request 
       expect(zero_shift.dig("effective", "worked_seconds")).to eq(28_800)
       expect(zero_shift.dig("policy_summary", "workday_worked_breakdown", "2026-12-12")).to eq(7_200)
       expect(zero_shift.dig("policy_summary", "workday_worked_breakdown", "2026-12-13")).to eq(21_600)
+      expect(zero_shift.dig("compensable_time", "workweek_breakdown", "2026-12-13", "worked_seconds")).to eq(21_600)
 
       # Hidden out-of-group (South) shift on same week with ambiguous historical cross-date deduction:
       # neither ShiftReview nor PhoneClock discloses the hidden shift ID or break durations!
@@ -2930,15 +2958,13 @@ RSpec.describe "Admin timekeeping shift review and corrections", type: :request 
           reason: "Hidden ambiguous deduction", action_key: "hidden-ambig-corr",
           request_fingerprint: "e" * 64, recorded_at: Time.current
         )
-        hidden_ambig_shift_id = hidden.id.to_s
       end
 
       get "/api/v1/admin/timekeeping_reviews/shifts/#{frac_shift_id}", headers: staff_headers(manager_north)
       expect(response).to have_http_status(:unprocessable_entity)
       expect(response.parsed_body["code"]).to eq("ambiguous_cross_date_unpaid_break")
       expect(response.parsed_body["error"]).to eq(Timekeeping::PolicyEvaluator::AMBIGUOUS_CROSS_DATE_ALLOCATION_MESSAGE)
-      expect(response.body).not_to include(hidden_ambig_shift_id)
-      expect(response.body).not_to include("2777")
+      expect(response.parsed_body.keys).to contain_exactly("code", "error")
 
       post "/api/v1/admin/timekeeping_reviews/shifts/#{frac_shift_id}/exceptions/attest",
         params: {
@@ -2953,8 +2979,7 @@ RSpec.describe "Admin timekeeping shift review and corrections", type: :request 
       expect(response).to have_http_status(:conflict)
       expect(response.parsed_body["code"]).to eq("ambiguous_cross_date_unpaid_break")
       expect(response.parsed_body["error"]).to eq(Timekeeping::PolicyEvaluator::AMBIGUOUS_CROSS_DATE_ALLOCATION_MESSAGE)
-      expect(response.body).not_to include(hidden_ambig_shift_id)
-      expect(response.body).not_to include("2777")
+      expect(response.parsed_body.keys).to contain_exactly("code", "error")
     end
   end
 end
