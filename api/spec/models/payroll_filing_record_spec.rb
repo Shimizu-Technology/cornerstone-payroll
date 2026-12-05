@@ -147,6 +147,72 @@ RSpec.describe PayrollFilingRecord do
       end.to raise_error(ActiveRecord::StatementInvalid, /Replacement original must supersede an earlier original for the same filing identity/)
     end
 
+    it "requires a replacement original predecessor to be superseded and lineage-preserved at both model and database layers" do
+      legacy_rejected = quarterly_filing(quarter: 2, status: "rejected", resolved_at: 1.hour.ago, lineage_preserved: false)
+      legacy_rejected.save!
+
+      un_superseded_replacement = quarterly_filing(
+        quarter: 2,
+        sequence_number: 2,
+        lineage_preserved: true,
+        supersedes_filing_record: legacy_rejected,
+        confirmation_number: "W1-Q2-UNSUP-REPL"
+      )
+      expect(un_superseded_replacement).not_to be_valid
+      expect(un_superseded_replacement.errors[:supersedes_filing_record]).to include("must be superseded with preserved lineage before replacement")
+
+      expect do
+        ApplicationRecord.transaction(requires_new: true) do
+          described_class.connection.execute(
+            ApplicationRecord.sanitize_sql_array([
+              "INSERT INTO payroll_filing_records (company_id, filing_type, tax_year, quarter, agency, filing_kind, sequence_number, amendment_track, lineage_preserved, supersedes_filing_record_id, status, submitted_at, confirmation_number, source_fingerprint, source_snapshot, created_at, updated_at) VALUES (?, 'w1', 2026, 2, '', 'original', 2, '', true, ?, 'submitted', NOW(), 'W1-Q2-SQL-UNSUP', ?, '{}', NOW(), NOW())",
+              company.id,
+              legacy_rejected.id,
+              "b" * 64
+            ])
+          )
+          described_class.connection.execute("SET CONSTRAINTS payroll_filing_records_supersession_replacement IMMEDIATE")
+        end
+      end.to raise_error(ActiveRecord::StatementInvalid) do |error|
+        expect(error.cause).to be_a(PG::CheckViolation)
+        expect(error.message).to match(/Replacement original requires a superseded, lineage-preserved predecessor for the same filing identity/)
+      end
+    end
+
+    it "blocks mutating identity columns on an unpreserved parent once referenced by an amendment or replacement child" do
+      legacy_parent = quarterly_filing(quarter: 2, status: "accepted", resolved_at: 2.hours.ago, lineage_preserved: false)
+      legacy_parent.save!
+
+      described_class.create!(
+        company: company,
+        filing_type: "w1",
+        tax_year: 2026,
+        quarter: 2,
+        filing_kind: "amendment",
+        sequence_number: 1,
+        lineage_preserved: true,
+        supersedes_filing_record: legacy_parent,
+        status: "submitted",
+        submitted_at: 1.hour.ago,
+        confirmation_number: "W1-Q2-AMEND-CHILD",
+        source_fingerprint: "c" * 64
+      )
+
+      expect(legacy_parent.update(quarter: 3)).to be(false)
+      expect(legacy_parent.errors[:base]).to include("Filing record identity cannot change once referenced by a replacement or amendment")
+      legacy_parent.reload
+
+      expect do
+        ApplicationRecord.transaction(requires_new: true) do
+          described_class.where(id: legacy_parent.id).update_all(quarter: 3)
+        end
+      end.to raise_error(ActiveRecord::StatementInvalid) do |error|
+        expect(error.cause).to be_a(PG::CheckViolation)
+        expect(error.message).to match(/Filing record identity cannot change once referenced by a replacement or amendment/)
+      end
+      expect(legacy_parent.reload.quarter).to eq(2)
+    end
+
     it "enforces composite tenant foreign keys for supersedes, effective_baseline, and external_original_document" do
       company # persist before savepoints so rollback doesn't clear company.id
       other_company = create(:company)

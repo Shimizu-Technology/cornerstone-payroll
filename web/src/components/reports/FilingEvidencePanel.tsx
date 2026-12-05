@@ -198,6 +198,7 @@ function FilingEvidencePanelContent({
   const [loading, setLoading] = useState(true);
   const [error, setError, errorFeedbackAttempt] = useFeedbackState<string | null>(null);
   const [eventType, setEventType] = useState<PayrollFilingEventType | null>(null);
+  const [formTargetFilingId, setFormTargetFilingId] = useState<number | null>(null);
   const [saving, setSaving] = useState(false);
   const loadGenerationRef = useRef(0);
   const idempotencyKeyRef = useRef<string | null>(null);
@@ -226,10 +227,23 @@ function FilingEvidencePanelContent({
   }, [loadAttempt, agency, companyId, filingType, quarter, setError, taxYear]);
 
   const activeFiling = selectActionableFiling(filings, filing);
+  const formTargetChanged = Boolean(eventType) && formTargetFilingId !== (activeFiling?.id ?? null);
+
+  function openForm(type: PayrollFilingEventType) {
+    idempotencyKeyRef.current = null;
+    setFormTargetFilingId(activeFiling?.id ?? null);
+    setEventType(type);
+  }
+
+  function closeForm() {
+    idempotencyKeyRef.current = null;
+    setFormTargetFilingId(null);
+    setEventType(null);
+  }
 
   async function submitEvent(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (!eventType || saving) return;
+    if (!eventType || saving || formTargetChanged) return;
 
     const form = event.currentTarget;
     const data = new FormData(form);
@@ -241,7 +255,7 @@ function FilingEvidencePanelContent({
     if (agency) data.append('agency', agency);
     data.append('tax_year', String(taxYear));
     if (quarter) data.append('quarter', String(quarter));
-    if (activeFiling?.id) data.append('filing_record_id', String(activeFiling.id));
+    if (formTargetFilingId != null) data.append('filing_record_id', String(formTargetFilingId));
     data.append('event_type', eventType);
     const idempotencyKey = idempotencyKeyRef.current || crypto.randomUUID();
     idempotencyKeyRef.current = idempotencyKey;
@@ -256,8 +270,7 @@ function FilingEvidencePanelContent({
       const nextFilings = response.filings ?? (response.filing ? [response.filing] : []);
       setFilings(nextFilings);
       setFiling(selectActionableFiling(nextFilings, response.filing));
-      setEventType(null);
-      idempotencyKeyRef.current = null;
+      closeForm();
       form.reset();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to save filing evidence');
@@ -335,10 +348,7 @@ function FilingEvidencePanelContent({
               variant={type === 'accepted' ? 'default' : 'outline'}
               className="min-h-10"
               disabled={(!activeFiling && !preparationReady) || saving}
-              onClick={() => {
-                idempotencyKeyRef.current = null;
-                setEventType(type);
-              }}
+              onClick={() => openForm(type)}
             >
               {eventLabel(type, isPayment)}
             </Button>
@@ -351,12 +361,17 @@ function FilingEvidencePanelContent({
           <div>
             <p className="text-sm font-semibold text-neutral-950">{eventLabel(eventType, isPayment)}</p>
             <p className="mt-1 text-xs text-neutral-500">{annual ? 'Add a portal receipt or agency response if available (optional).' : 'Attach the portal receipt or agency response.'}</p>
-            {preservesLineageOnResubmit && (
+            {preservesLineageOnResubmit && !formTargetChanged && (
               <p className="mt-1 text-xs text-neutral-600">
                 Records Attempt #{currentAttemptNumber + 1} as a replacement original while preserving Attempt #{currentAttemptNumber} immutably.
               </p>
             )}
           </div>
+          {formTargetChanged && (
+            <div role="status" className="rounded-lg border border-warning-300 bg-warning-50 px-3 py-2 text-xs text-warning-900">
+              A newer filing attempt was loaded after you opened this form. Close and reopen the form to record against the latest filing attempt.
+            </div>
+          )}
           {annual && ['submitted', 'resubmitted'].includes(eventType) && <div>
             <label className="block text-xs font-semibold">Final file uploaded
               <select name="download_audit_id" required value={downloadId} onChange={(event) => setDownloadId(event.target.value)} className="mt-1 min-h-11 w-full rounded-md border px-2 text-sm">
@@ -402,16 +417,13 @@ function FilingEvidencePanelContent({
             </label>
           </div>
           <div className="flex flex-wrap gap-2">
-            <Button type="submit" size="sm" disabled={saving}>{saving ? 'Saving evidence…' : 'Save evidence'}</Button>
+            <Button type="submit" size="sm" disabled={saving || formTargetChanged}>{saving ? 'Saving evidence…' : 'Save evidence'}</Button>
             <Button
               type="button"
               size="sm"
               variant="outline"
               disabled={saving}
-              onClick={() => {
-                idempotencyKeyRef.current = null;
-                setEventType(null);
-              }}
+              onClick={closeForm}
             >
               Cancel
             </Button>

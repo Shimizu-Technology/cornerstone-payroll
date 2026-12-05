@@ -500,6 +500,17 @@ RSpec.describe "Payroll filing records", type: :request do
     expect(response).to have_http_status(:conflict)
     expect(response.parsed_body.fetch("error")).to match(/Superseded filing records cannot be updated/)
     expect(PayrollFilingRecord.find(attempt2_id).status).to eq("submitted")
+
+    # Well-formed non-matching filing_record_id on an existing preserved chain -> 409 Conflict
+    post "/api/v1/admin/payroll_filing_records/events", params: {
+      filing_type: "w1", tax_year: 2026, quarter: 3, filing_record_id: attempt2_id + 99_999,
+      event_type: "accepted", occurred_at: t4, reference_number: "DRT-STALE-MISSING",
+      preparer_name: "Dana Accountant", idempotency_key: SecureRandom.uuid,
+      file: Rack::Test::UploadedFile.new(Rails.root.join("spec/fixtures/files/client_portal_upload.txt"), "text/plain")
+    }
+    expect(response).to have_http_status(:conflict)
+    expect(response.parsed_body.fetch("error")).to match(/no longer the current filing attempt/)
+    expect(PayrollFilingRecord.find(attempt2_id).status).to eq("submitted")
   end
 
   it "enforces exact original request target on idempotent replay across fast-path and duplicate-key recovery, and returns current actionable filing on delayed replay" do
@@ -554,24 +565,32 @@ RSpec.describe "Payroll filing records", type: :request do
     )
     expect(response).to have_http_status(:conflict)
 
-    # Duplicate-key recovery path: exact retry returns 200 OK; changed target returns 409 Conflict
+    # Duplicate-key recovery path: force controller rescue ActiveRecord::RecordNotUnique end-to-end
     resubmit_event = PayrollFilingEvent.find_by!(company_id: company.id, idempotency_key: resubmit_key)
     stale_lookup = instance_double(ActiveRecord::Relation)
     allow(PayrollFilingEvent).to receive(:includes).with(:evidence_document).and_return(stale_lookup)
     allow(stale_lookup).to receive(:find_by).and_return(nil, resubmit_event)
+    allow_any_instance_of(PayrollFilingEvidenceRecorder).to receive(:call)
+      .and_raise(ActiveRecord::RecordNotUnique, "duplicate key value violates unique constraint \"idx_payroll_filing_events_idempotency\"")
 
-    post "/api/v1/admin/payroll_filing_records/events", params: resubmit_params.merge(
-      file: Rack::Test::UploadedFile.new(Rails.root.join("spec/fixtures/files/client_portal_upload.txt"), "text/plain")
-    )
+    expect do
+      post "/api/v1/admin/payroll_filing_records/events", params: resubmit_params.merge(
+        file: Rack::Test::UploadedFile.new(Rails.root.join("spec/fixtures/files/client_portal_upload.txt"), "text/plain")
+      )
+    end.not_to change(ClientDocument, :count)
     expect(response).to have_http_status(:ok), response.body
     expect(response.parsed_body.dig("filing", "id")).to eq(attempt2_id)
 
     allow(stale_lookup).to receive(:find_by).and_return(nil, resubmit_event)
-    post "/api/v1/admin/payroll_filing_records/events", params: resubmit_params.merge(
-      filing_record_id: attempt2_id,
-      file: Rack::Test::UploadedFile.new(Rails.root.join("spec/fixtures/files/client_portal_upload.txt"), "text/plain")
-    )
+    expect do
+      post "/api/v1/admin/payroll_filing_records/events", params: resubmit_params.merge(
+        filing_record_id: attempt2_id,
+        file: Rack::Test::UploadedFile.new(Rails.root.join("spec/fixtures/files/client_portal_upload.txt"), "text/plain")
+      )
+    end.not_to change(ClientDocument, :count)
     expect(response).to have_http_status(:conflict)
+    expect(response.parsed_body.fetch("error")).to eq("This idempotency key was already used for different filing evidence")
+    allow_any_instance_of(PayrollFilingEvidenceRecorder).to receive(:call).and_call_original
     allow(PayrollFilingEvent).to receive(:includes).and_call_original
 
     # Reject #2 and replace with #3, then accept #3

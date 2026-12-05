@@ -9,6 +9,15 @@ class PayrollFilingRecord < ApplicationRecord
   SUPERSEDABLE_STATUSES = %w[rejected accepted_with_errors needs_correction].freeze
   FILING_KINDS = %w[original amendment].freeze
   AMENDMENT_TRACKS = %w[adjustment claim].freeze
+  IDENTITY_ATTRIBUTES = %w[
+    company_id
+    filing_type
+    tax_year
+    quarter
+    agency
+    filing_kind
+    sequence_number
+  ].freeze
   FROZEN_PRESERVED_ATTRIBUTES = %w[
     id
     company_id
@@ -173,15 +182,18 @@ class PayrollFilingRecord < ApplicationRecord
     if supersedes_filing_record
       if supersedes_filing_record.company_id != company_id
         errors.add(:supersedes_filing_record, "must belong to the company")
-      elsif original? && (
-        !supersedes_filing_record.original? ||
-        supersedes_filing_record.filing_type != filing_type ||
-        supersedes_filing_record.tax_year != tax_year ||
-        supersedes_filing_record.quarter != quarter ||
-        supersedes_filing_record.agency != agency ||
-        supersedes_filing_record.sequence_number.to_i >= sequence_number.to_i
-      )
-        errors.add(:supersedes_filing_record, "must be an earlier original for the same filing identity")
+      elsif original?
+        if !supersedes_filing_record.original? ||
+            supersedes_filing_record.filing_type != filing_type ||
+            supersedes_filing_record.tax_year != tax_year ||
+            supersedes_filing_record.quarter != quarter ||
+            supersedes_filing_record.agency != agency ||
+            supersedes_filing_record.sequence_number.to_i >= sequence_number.to_i
+          errors.add(:supersedes_filing_record, "must be an earlier original for the same filing identity")
+        elsif supersedes_filing_record.persisted? &&
+            (!supersedes_filing_record.superseded? || !supersedes_filing_record.lineage_preserved?)
+          errors.add(:supersedes_filing_record, "must be superseded with preserved lineage before replacement")
+        end
       end
     end
 
@@ -247,6 +259,12 @@ class PayrollFilingRecord < ApplicationRecord
         errors.add(:status, "cannot transition from #{old_status} to #{status} once an amendment exists")
         return
       end
+    end
+
+    if (changed & IDENTITY_ATTRIBUTES).any? &&
+        self.class.where(company_id: attribute_in_database("company_id"), supersedes_filing_record_id: id).exists?
+      errors.add(:base, "Filing record identity cannot change once referenced by a replacement or amendment")
+      return
     end
 
     if !was_preserved && !now_preserved

@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { PayrollFilingRecord } from '@/services/api';
 import { FilingEvidencePanel } from './FilingEvidencePanel';
@@ -410,15 +410,93 @@ describe('FilingEvidencePanel', () => {
     expect(acceptFormData.get('event_type')).toBe('accepted');
 
     const historySection = await screen.findByLabelText('Filing attempt history');
-    expect(historySection.textContent).toContain('Attempt #2');
-    expect(historySection.textContent).toContain('Current');
-    expect(historySection.textContent).toContain('Accepted');
-    expect(historySection.textContent).toContain('Confirmation W1-Q3-ORIG-2');
-    expect(historySection.textContent).toContain('Attempt #1');
-    expect(historySection.textContent).toContain('Superseded');
-    expect(historySection.textContent).toContain('Rejected');
-    expect(historySection.textContent).toContain('Confirmation W1-Q3-ORIG-1');
-    expect(historySection.textContent).toContain('EIN typo on Q3 Guam W-1');
+    const attemptItems = Array.from(historySection.querySelectorAll<HTMLElement>(':scope > ol > li'));
+    expect(attemptItems).toHaveLength(2);
+
+    const attempt2Row = within(attemptItems[0]);
+    expect(attempt2Row.getByText('Attempt #2')).toBeTruthy();
+    expect(attempt2Row.getByText('Current')).toBeTruthy();
+    expect(attempt2Row.getByText('Accepted')).toBeTruthy();
+    expect(attempt2Row.getByText(/Confirmation W1-Q3-ORIG-2/)).toBeTruthy();
+    expect(attempt2Row.getByText('Accepted by DRT')).toBeTruthy();
+
+    const attempt1Row = within(attemptItems[1]);
+    expect(attempt1Row.getByText('Attempt #1')).toBeTruthy();
+    expect(attempt1Row.getByText('Superseded')).toBeTruthy();
+    expect(attempt1Row.getByText('Rejected')).toBeTruthy();
+    expect(attempt1Row.getByText(/Confirmation W1-Q3-ORIG-1/)).toBeTruthy();
+    expect(attempt1Row.getByText('EIN typo on Q3 Guam W-1')).toBeTruthy();
+  });
+
+  it('blocks saving and warns if refreshing annual downloads loads a newer filing attempt while the resubmission form is open', async () => {
+    const download1 = { id: 91, created_at: '2026-11-20T01:00:00Z', actor_name: 'Dana', file_digest: 'b'.repeat(64), current: true };
+    const download2 = { id: 92, created_at: '2026-11-21T01:00:00Z', actor_name: 'Dana', file_digest: 'c'.repeat(64), current: true };
+    const attempt1Rejected: PayrollFilingRecord = {
+      ...submitted,
+      id: 101,
+      filing_type: 'w2_gu_w3_ss',
+      agency: 'ssa',
+      quarter: null,
+      filing_kind: 'original',
+      sequence_number: 1,
+      lineage_preserved: true,
+      superseded_at: null,
+      status: 'rejected',
+      resolved_at: '2026-11-20T03:00:00Z',
+      confirmation_number: 'SSA-ATTEMPT-1',
+    };
+    const attempt1Superseded: PayrollFilingRecord = {
+      ...attempt1Rejected,
+      superseded_at: '2026-11-21T02:00:00Z',
+    };
+    const attempt2Rejected: PayrollFilingRecord = {
+      ...attempt1Rejected,
+      id: 102,
+      sequence_number: 2,
+      supersedes_filing_record_id: 101,
+      superseded_at: null,
+      status: 'rejected',
+      submitted_at: '2026-11-21T02:00:00Z',
+      resolved_at: '2026-11-21T04:00:00Z',
+      confirmation_number: 'SSA-ATTEMPT-2',
+    };
+
+    apiMocks.payrollFilingRecord
+      .mockResolvedValueOnce({ filing: attempt1Rejected, filings: [attempt1Rejected], downloads: [download1] })
+      .mockResolvedValueOnce({ filing: attempt2Rejected, filings: [attempt1Superseded, attempt2Rejected], downloads: [download2] });
+
+    render(
+      <FilingEvidencePanel
+        filingType="w2_gu_w3_ss"
+        taxYear={2026}
+        agency="ssa"
+        preparationReady
+        readinessMessage="Ready"
+      />,
+    );
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Record resubmission' }));
+    fireEvent.change(screen.getByLabelText('Agency reference number'), { target: { value: 'SSA-RETRY' } });
+    fireEvent.change(screen.getByLabelText('Prepared / recorded by'), { target: { value: 'Dana Accountant' } });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Refresh files' }));
+    await waitFor(() => expect(apiMocks.payrollFilingRecord).toHaveBeenCalledTimes(2));
+
+    expect(
+      await screen.findByText(/A newer filing attempt was loaded after you opened this form\. Close and reopen the form to record against the latest filing attempt\./),
+    ).toBeTruthy();
+
+    const saveButton = screen.getByRole('button', { name: 'Save evidence' });
+    expect(saveButton.hasAttribute('disabled')).toBe(true);
+
+    fireEvent.submit(saveButton.closest('form')!);
+    expect(apiMocks.recordPayrollFilingEvent).not.toHaveBeenCalled();
+
+    // Closing and reopening clears the warning and targets Attempt #2 explicitly.
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Record resubmission' }));
+    expect(screen.queryByText(/A newer filing attempt was loaded/)).toBeNull();
+    expect(screen.getByRole('button', { name: 'Save evidence' }).hasAttribute('disabled')).toBe(false);
   });
 
   it('selects the preferred current original from filings on delayed replay after a newer replacement exists', async () => {

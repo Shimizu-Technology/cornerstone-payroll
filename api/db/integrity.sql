@@ -905,6 +905,7 @@ DECLARE
 BEGIN
   IF NEW.external_original_document_id IS NOT NULL
     AND (TG_OP = 'INSERT' OR NEW.external_original_document_id IS DISTINCT FROM OLD.external_original_document_id) THEN
+    PERFORM 1 FROM companies WHERE id = NEW.company_id FOR KEY SHARE;
     SELECT archived_at INTO doc_archived_at
     FROM client_documents
     WHERE id = NEW.external_original_document_id
@@ -960,6 +961,23 @@ BEGIN
     IF NEW.status IS DISTINCT FROM OLD.status AND NEW.status IN ('needs_correction', 'submitted') THEN
       RAISE EXCEPTION 'Filing record with an amendment cannot transition from % to %', OLD.status, NEW.status;
     END IF;
+  END IF;
+
+  IF EXISTS (
+    SELECT 1 FROM payroll_filing_records child
+    WHERE child.company_id = OLD.company_id
+      AND child.supersedes_filing_record_id = OLD.id
+  ) AND (
+    NEW.company_id IS DISTINCT FROM OLD.company_id
+    OR NEW.filing_type IS DISTINCT FROM OLD.filing_type
+    OR NEW.tax_year IS DISTINCT FROM OLD.tax_year
+    OR NEW.quarter IS DISTINCT FROM OLD.quarter
+    OR NEW.agency IS DISTINCT FROM OLD.agency
+    OR NEW.filing_kind IS DISTINCT FROM OLD.filing_kind
+    OR NEW.sequence_number IS DISTINCT FROM OLD.sequence_number
+  ) THEN
+    RAISE EXCEPTION 'Filing record identity cannot change once referenced by a replacement or amendment'
+      USING ERRCODE = 'check_violation';
   END IF;
 
   IF OLD.lineage_preserved = false AND NEW.lineage_preserved = false THEN
@@ -1036,26 +1054,53 @@ CREATE TRIGGER payroll_filing_records_lineage_immutability BEFORE INSERT OR UPDA
 CREATE OR REPLACE FUNCTION enforce_payroll_filing_record_supersession_replacement() RETURNS trigger AS $$
 DECLARE
   current_row payroll_filing_records%ROWTYPE;
+  parent_row payroll_filing_records%ROWTYPE;
 BEGIN
   SELECT * INTO current_row
   FROM payroll_filing_records
   WHERE id = NEW.id;
 
-  IF NOT FOUND OR current_row.superseded_at IS NULL THEN
+  IF NOT FOUND THEN
     RETURN NULL;
   END IF;
 
-  IF current_row.filing_kind <> 'original'
-    OR current_row.lineage_preserved <> true
-    OR NOT EXISTS (
-      SELECT 1 FROM payroll_filing_records repl
-      WHERE repl.company_id = current_row.company_id
-        AND repl.filing_kind = 'original'
-        AND repl.supersedes_filing_record_id = current_row.id
-        AND repl.sequence_number > current_row.sequence_number
-    ) THEN
-    RAISE EXCEPTION 'Superseded original filing record requires a replacement original'
-      USING ERRCODE = 'check_violation';
+  IF current_row.superseded_at IS NOT NULL THEN
+    IF current_row.filing_kind <> 'original'
+      OR current_row.lineage_preserved <> true
+      OR NOT EXISTS (
+        SELECT 1 FROM payroll_filing_records repl
+        WHERE repl.company_id = current_row.company_id
+          AND repl.filing_kind = 'original'
+          AND repl.filing_type = current_row.filing_type
+          AND repl.tax_year = current_row.tax_year
+          AND repl.quarter IS NOT DISTINCT FROM current_row.quarter
+          AND repl.agency = current_row.agency
+          AND repl.supersedes_filing_record_id = current_row.id
+          AND repl.sequence_number > current_row.sequence_number
+      ) THEN
+      RAISE EXCEPTION 'Superseded original filing record requires a replacement original'
+        USING ERRCODE = 'check_violation';
+    END IF;
+  END IF;
+
+  IF current_row.filing_kind = 'original' AND current_row.supersedes_filing_record_id IS NOT NULL THEN
+    SELECT * INTO parent_row
+    FROM payroll_filing_records
+    WHERE id = current_row.supersedes_filing_record_id
+      AND company_id = current_row.company_id;
+
+    IF NOT FOUND
+      OR parent_row.superseded_at IS NULL
+      OR parent_row.lineage_preserved <> true
+      OR parent_row.filing_kind <> 'original'
+      OR parent_row.filing_type <> current_row.filing_type
+      OR parent_row.tax_year <> current_row.tax_year
+      OR parent_row.quarter IS DISTINCT FROM current_row.quarter
+      OR parent_row.agency <> current_row.agency
+      OR parent_row.sequence_number >= current_row.sequence_number THEN
+      RAISE EXCEPTION 'Replacement original requires a superseded, lineage-preserved predecessor for the same filing identity'
+        USING ERRCODE = 'check_violation';
+    END IF;
   END IF;
 
   RETURN NULL;
@@ -1063,10 +1108,10 @@ END;
 $$ LANGUAGE plpgsql;
 DROP TRIGGER IF EXISTS payroll_filing_records_supersession_replacement ON payroll_filing_records;
 CREATE CONSTRAINT TRIGGER payroll_filing_records_supersession_replacement
-  AFTER INSERT OR UPDATE OF superseded_at ON payroll_filing_records
+  AFTER INSERT OR UPDATE OF superseded_at, filing_kind, supersedes_filing_record_id ON payroll_filing_records
   DEFERRABLE INITIALLY DEFERRED
   FOR EACH ROW
-  WHEN ((new.superseded_at IS NOT NULL))
+  WHEN (((new.superseded_at IS NOT NULL) OR (((new.filing_kind)::text = 'original'::text) AND (new.supersedes_filing_record_id IS NOT NULL))))
   EXECUTE FUNCTION enforce_payroll_filing_record_supersession_replacement();
 
 -- 20261122113000_create_employee_notes.rb

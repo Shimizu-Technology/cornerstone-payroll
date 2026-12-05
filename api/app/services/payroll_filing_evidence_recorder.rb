@@ -121,7 +121,12 @@ class PayrollFilingEvidenceRecorder
     target_id = requested_filing_record_id
     if target_id
       record = identity_records.find { |candidate| candidate.id == target_id }
-      raise Error, "Filing record not found" unless record
+      unless record
+        if preserved_chain && identity_records.any?
+          raise Conflict, "This filing attempt is no longer the current filing attempt. Reload and try again."
+        end
+        raise Error, "Filing record not found"
+      end
       raise Error, "Use the amendment workflow for amendment filings" if record.amendment?
       raise Conflict, "Superseded filing records cannot be updated" if record.superseded?
 
