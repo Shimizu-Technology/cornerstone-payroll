@@ -1,0 +1,257 @@
+// @vitest-environment jsdom
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { Form941xDetail, Form941xMeta, Form941xSummary } from '@/services/form-941x';
+import { Form941xCorrections } from './Form941xCorrections';
+
+const apiMocks = vi.hoisted(() => ({
+  list: vi.fn(),
+  show: vi.fn(),
+  preview: vi.fn(),
+  suggestCorrected: vi.fn(),
+  create: vi.fn(),
+  update: vi.fn(),
+  transition: vi.fn(),
+  void: vi.fn(),
+  recordDisposition: vi.fn(),
+  attachEvidence: vi.fn(),
+  downloadDocument: vi.fn(),
+}));
+
+const companyState = vi.hoisted(() => ({ activeCompanyId: 7 as number | null }));
+
+vi.mock('@/services/form-941x', () => ({ form941xApi: apiMocks }));
+
+vi.mock('@/contexts/CompanyContext', () => ({
+  useCompany: () => ({ activeCompanyId: companyState.activeCompanyId, activeCompany: { id: 7, name: 'Harbor Supply Co' } }),
+}));
+
+vi.mock('@/components/layout/Header', () => ({
+  Header: ({ title, actions }: { title: string; actions?: React.ReactNode }) => (
+    <header>
+      <h1>{title}</h1>
+      {actions}
+    </header>
+  ),
+}));
+
+const guidance = 'Guam employers skip Form 941-X Lines 6-7 unless employees are subject to U.S. federal income tax withholding.';
+
+const meta: Form941xMeta = {
+  switch_on: true,
+  can_write: true,
+  can_record_disposition: true,
+  can_mark_ready: true,
+  as_of_chst: '2026-12-06',
+  guam_w1_guidance: guidance,
+  line_definitions: [
+    { key: 'line_6_fit_wages', number: 6, label: 'Wages, tips, and other compensation (U.S. income tax)', kind: 'fit_wages' },
+    { key: 'line_7_fit_withheld', number: 7, label: 'U.S. federal income tax withheld', kind: 'fit_withheld' },
+    { key: 'line_8_ss_wages', number: 8, label: 'Taxable social security wages', kind: 'fica' },
+    { key: 'line_9_qualified_sick_leave', number: 9, label: 'Qualified sick leave wages', kind: 'leave' },
+    { key: 'line_12_medicare_wages_tips', number: 12, label: 'Taxable Medicare wages and tips', kind: 'fica' },
+    { key: 'line_13_additional_medicare_wages', number: 13, label: 'Wages and tips subject to Additional Medicare Tax', kind: 'additional_medicare' },
+  ],
+};
+
+const summary: Form941xSummary = {
+  id: 41,
+  label: 'Form 941-X Q3 2026 #1',
+  tax_year: 2026,
+  quarter: 3,
+  sequence_number: 1,
+  process_type: 'underreported',
+  amendment_track: 'adjustment',
+  status: 'filed',
+  irs_disposition: 'pending',
+  total_tax_correction: '124.00',
+  manual_cpa_review_required: true,
+  holds_quarter: true,
+  lock_version: 3,
+  updated_at: '2026-12-01T00:00:00Z',
+};
+
+function detail(overrides: Partial<Form941xDetail> = {}): Form941xDetail {
+  return {
+    ...summary,
+    includes_us_fit_withholding: false,
+    irc_3509_applicable: false,
+    line_values: {
+      line_8_ss_wages: {
+        line_number: 8,
+        label: 'Taxable social security wages',
+        corrected: '11000.00',
+        previously_reported: '10000.00',
+        difference: '1000.00',
+        tax_correction: '124.00',
+        share_split: 'both_shares',
+      },
+      totals: { line_23_total_tax_correction: '124.00', line_27_total_tax_correction: '124.00' },
+    },
+    baseline: { verified: true, verified_at: null, verified_by_name: 'Staff Reviewer', stale: false, previously_reported: {}, applied_correction_ids: [] },
+    overreporting_recovery_kind: null,
+    unpaid_assessment_reference: null,
+    prior_claim_for_same_overpayment: false,
+    prior_claim_reference: null,
+    overpayment_category_key: null,
+    irs_adjustment_impermissible_notice: false,
+    irs_impermissible_notice_reference: null,
+    discovery_date: null,
+    part4_explanation: 'Bonus wages omitted.',
+    external_original_reference: { original_filed_on: '2026-10-30', original_form_variant: '941' },
+    statute_extension_authority: null,
+    manual_cpa_review_reasons: ['IRC section 3509 reduced rates apply; route this correction to manual CPA review'],
+    verified_applied_deltas: null,
+    irs_disposition_metadata: {},
+    irs_disposition_recorded_at: null,
+    irs_disposition_recorded_by_name: null,
+    prepared_by_name: 'Staff Preparer',
+    reviewed_by_name: null,
+    reviewed_at: null,
+    readiness_blockers: [],
+    warnings: [guidance],
+    evidence: {
+      external_original: { id: 900, title: 'Original Form 941 (replacement)', file_name: 'q3-941-v2.pdf', archived: false, created_at: null },
+      statute_extension: null,
+      history: [
+        { field: 'external_original', previous_document_id: null, new_document_id: 899, linked_at: '2026-11-01T00:00:00Z', actor_name: 'Staff',
+          previous_document: null, new_document: { id: 899, title: 'Original Form 941', file_name: 'q3-941.pdf', archived: false, created_at: null } },
+        { field: 'external_original', previous_document_id: 899, new_document_id: 900, linked_at: '2026-11-02T00:00:00Z', actor_name: 'Staff',
+          previous_document: { id: 899, title: 'Original Form 941', file_name: 'q3-941.pdf', archived: false, created_at: null },
+          new_document: { id: 900, title: 'Original Form 941 (replacement)', file_name: 'q3-941-v2.pdf', archived: false, created_at: null } },
+      ],
+    },
+    permissions: {
+      can_edit: false,
+      can_verify_baseline: false,
+      can_review: false,
+      can_mark_ready: false,
+      can_void: false,
+      can_record_disposition: true,
+      can_attach_evidence: false,
+    },
+    ...overrides,
+  };
+}
+
+describe('Form941xCorrections', () => {
+  beforeEach(() => {
+    companyState.activeCompanyId = 7;
+    apiMocks.list.mockResolvedValue({ data: [summary], meta });
+    apiMocks.show.mockResolvedValue({ data: detail(), meta });
+    apiMocks.preview.mockResolvedValue({
+      data: {
+        line_values: {
+          line_8_ss_wages: { line_number: 8, label: 'Taxable social security wages', corrected: '1100.00', previously_reported: '1000.00', difference: '100.00', tax_correction: '12.40' },
+        },
+        total_tax_correction: '12.40',
+        errors: [],
+        readiness_blockers: ['Verify Column 2 against the filed return before review.'],
+        warnings: [guidance],
+        cpa_review_reasons: [],
+        baseline_previously_reported: {},
+      },
+    });
+  });
+
+  afterEach(() => {
+    cleanup();
+    vi.clearAllMocks();
+  });
+
+  it('asks for a client before loading anything', () => {
+    companyState.activeCompanyId = null;
+    render(<Form941xCorrections />);
+    expect(screen.getByText(/Choose a client/)).toBeTruthy();
+    expect(apiMocks.list).not.toHaveBeenCalled();
+  });
+
+  it('lists corrections with quarter hold and CPA review flags, and shows the Guam W-1 guidance', async () => {
+    render(<Form941xCorrections />);
+
+    expect(await screen.findByText('Q3 2026 · #1')).toBeTruthy();
+    expect(screen.getByText('Holds quarter')).toBeTruthy();
+    expect(screen.getByText('CPA review')).toBeTruthy();
+    expect(screen.getByTestId('guam-w1-guidance').textContent).toContain('Lines 6-7');
+    expect(screen.queryByTestId('read-only-banner')).toBeNull();
+  });
+
+  it('shows a read-only banner and hides creation when the switch is off', async () => {
+    apiMocks.list.mockResolvedValue({ data: [summary], meta: { ...meta, switch_on: false, can_write: false } });
+    render(<Form941xCorrections />);
+
+    expect(await screen.findByTestId('read-only-banner')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: /New Form 941-X/ })).toBeNull();
+  });
+
+  it('opens a filed correction with the CPA banner, no local void, IRS disposition controls, and replaced proof', async () => {
+    render(<Form941xCorrections />);
+    fireEvent.click(await screen.findByText('Q3 2026 · #1'));
+
+    expect(await screen.findByTestId('cpa-review-banner')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: /Void draft/ })).toBeNull();
+    expect(screen.getByText(/cannot be voided here/)).toBeTruthy();
+    expect(screen.getByRole('form', { name: 'Record IRS disposition' })).toBeTruthy();
+
+    const proof = screen.getByRole('region', { name: 'Proof documents' });
+    expect(within(proof).getByText('Original Form 941 (replacement)')).toBeTruthy();
+    expect(within(proof).getByText('Replaced proof (kept)')).toBeTruthy();
+    expect(within(proof).getByText('Original Form 941')).toBeTruthy();
+  });
+
+  it('records a verified IRS disposition', async () => {
+    apiMocks.recordDisposition.mockResolvedValue({ data: detail({ irs_disposition: 'denied', holds_quarter: false }) });
+    render(<Form941xCorrections />);
+    fireEvent.click(await screen.findByText('Q3 2026 · #1'));
+    const form = await screen.findByRole('form', { name: 'Record IRS disposition' });
+
+    fireEvent.change(within(form).getByLabelText('Outcome'), { target: { value: 'denied' } });
+    fireEvent.change(within(form).getByLabelText('IRS notice, transcript, or proof reference'), { target: { value: 'Letter 105C' } });
+    fireEvent.click(within(form).getByRole('button', { name: 'Record outcome' }));
+
+    await waitFor(() => expect(apiMocks.recordDisposition).toHaveBeenCalledWith(41, expect.objectContaining({
+      irs_disposition: 'denied', reference: 'Letter 105C', lock_version: 3,
+    })));
+  });
+
+  it('creates a correction with live Column 3/4 totals, hiding Lines 6-7 until opted in', async () => {
+    apiMocks.create.mockResolvedValue({ data: detail({ id: 42, status: 'draft' }) });
+    render(<Form941xCorrections />);
+    fireEvent.click(await screen.findByRole('button', { name: /New Form 941-X/ }));
+
+    expect(screen.queryByText(/Line 7:/)).toBeNull();
+    expect(screen.queryByText(/Line 9:/)).toBeNull();
+    fireEvent.click(screen.getByLabelText(/Include Lines 6–7/));
+    expect(screen.getByText(/Line 7:/)).toBeTruthy();
+    fireEvent.click(screen.getByLabelText(/Include Lines 6–7/));
+
+    const line8 = screen.getByText(/Line 8:/).closest('fieldset')!;
+    fireEvent.change(within(line8).getByLabelText('Column 1 · Corrected'), { target: { value: '1100' } });
+    fireEvent.change(within(line8).getByLabelText('Column 2 · Previously reported'), { target: { value: '1000' } });
+    expect(within(line8).getByLabelText('Share split')).toBeTruthy();
+
+    await waitFor(() => expect(screen.getByTestId('live-total').textContent).toBe('$12.40'));
+    expect(screen.getByText('Verify Column 2 against the filed return before review.')).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Create Form 941-X' }));
+    await waitFor(() => expect(apiMocks.create).toHaveBeenCalledWith(expect.objectContaining({
+      process_type: 'underreported',
+      includes_us_fit_withholding: false,
+      line_values: { line_8_ss_wages: { corrected: '1100', previously_reported: '1000' } },
+    })));
+  });
+
+  it('fills only Column 1 from the payroll suggestion', async () => {
+    apiMocks.suggestCorrected.mockResolvedValue({
+      data: { column: 'corrected', corrected: { line_8_ss_wages: '2500.00' }, note: 'Suggested for Column 1 (Corrected) only.' },
+    });
+    render(<Form941xCorrections />);
+    fireEvent.click(await screen.findByRole('button', { name: /New Form 941-X/ }));
+    fireEvent.click(screen.getByRole('button', { name: /Suggest Column 1/ }));
+
+    const line8 = (await screen.findByText(/Line 8:/)).closest('fieldset')!;
+    await waitFor(() => expect((within(line8).getByLabelText('Column 1 · Corrected') as HTMLInputElement).value).toBe('2500.00'));
+    expect((within(line8).getByLabelText('Column 2 · Previously reported') as HTMLInputElement).value).toBe('');
+    expect(screen.getByText(/Column 1 \(Corrected\) only/)).toBeTruthy();
+  });
+});
