@@ -162,6 +162,105 @@ RSpec.describe ClientDocument, type: :model do
       expect { infected.retain_as_evidence! }.to raise_error(ClientDocumentScanner::Blocked)
       expect(infected.reload.evidence_retained?).to be(false)
     end
+
+    it "protects an unflagged legacy client_document (evidence_retained: false) referenced by payroll_filing_events from archival" do
+      company = create(:company)
+      actor = create(:user, company: company, organization: company.organization, role: "org_admin")
+      doc = create(:client_document, company: company, uploaded_by: actor, category: "filing_evidence", visible_to_client: false, scan_status: "clean")
+      filing = PayrollFilingRecord.create!(
+        company: company,
+        filing_type: "w1",
+        tax_year: 2026,
+        quarter: 2,
+        status: "submitted",
+        submitted_at: Time.current,
+        confirmation_number: "W1-LEGACY",
+        source_fingerprint: "e" * 64
+      )
+      PayrollFilingEvent.create!(
+        payroll_filing_record: filing,
+        company: company,
+        recorded_by: actor,
+        evidence_document: doc,
+        event_type: "submitted",
+        to_status: "submitted",
+        occurred_at: Time.current,
+        reference_number: "W1-LEGACY",
+        preparer_name: actor.name,
+        source_fingerprint: "e" * 64,
+        idempotency_key: SecureRandom.uuid
+      )
+
+      expect(doc.reload.evidence_retained?).to be(false)
+      expect(doc.hard_retained_evidence?).to be(true)
+
+      expect { doc.archive_or_destroy!(actor: doc.uploaded_by) }
+        .to raise_error(ClientDocument::RetainedEvidenceError, /retained compliance evidence/)
+      expect(doc.reload.archived_at).to be_nil
+
+      expect do
+        described_class.transaction(requires_new: true) do
+          described_class.where(id: doc.id).update_all(archived_at: Time.current)
+        end
+      end.to raise_error(ActiveRecord::StatementInvalid, /Retained compliance evidence cannot be archived/)
+      expect(doc.reload.archived_at).to be_nil
+    end
+  end
+
+  describe "forced-RLS payroll_app trigger enforcement for legacy filing evidence", :rls do
+    include EnforcedRlsHelpers
+
+    let(:connection) { ActiveRecord::Base.connection }
+
+    it "blocks direct SQL archival of an unflagged legacy document referenced by payroll_filing_events under payroll_app (NOBYPASSRLS)" do
+      company = create(:company)
+      actor = create(:user, company: company, organization: company.organization, role: "org_admin")
+      doc = nil
+      TenantScope.with_company(company.id) do
+        doc = create(:client_document, company: company, uploaded_by: actor, category: "filing_evidence", visible_to_client: false, scan_status: "clean")
+        filing = PayrollFilingRecord.create!(
+          company: company,
+          filing_type: "w1",
+          tax_year: 2026,
+          quarter: 2,
+          status: "submitted",
+          submitted_at: Time.current,
+          confirmation_number: "W1-RLS",
+          source_fingerprint: "f" * 64
+        )
+        PayrollFilingEvent.create!(
+          payroll_filing_record: filing,
+          company: company,
+          recorded_by: actor,
+          evidence_document: doc,
+          event_type: "submitted",
+          to_status: "submitted",
+          occurred_at: Time.current,
+          reference_number: "W1-RLS",
+          preparer_name: actor.name,
+          source_fingerprint: "f" * 64,
+          idempotency_key: SecureRandom.uuid
+        )
+      end
+
+      enforce_as_runtime_role!
+      expect(connection.select_value("SELECT current_user")).to eq("payroll_app")
+
+      TenantScope.with_company(company.id) do
+        expect(doc.reload.evidence_retained?).to be(false)
+        expect do
+          ApplicationRecord.transaction(requires_new: true) do
+            connection.execute(
+              ApplicationRecord.sanitize_sql_array([
+                "UPDATE client_documents SET archived_at = NOW() WHERE id = ?",
+                doc.id
+              ])
+            )
+          end
+        end.to raise_error(ActiveRecord::StatementInvalid, /Retained compliance evidence cannot be archived/)
+        expect(doc.reload.archived_at).to be_nil
+      end
+    end
   end
 end
 

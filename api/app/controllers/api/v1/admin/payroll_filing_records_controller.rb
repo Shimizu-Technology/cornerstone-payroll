@@ -36,7 +36,7 @@ module Api
 
           upload_result = upload_evidence(identity) if params[:file].present?
           document = upload_result&.documents&.fetch(0)
-          event = PayrollFilingRecord.transaction do
+          event = ModuleSwitch.with_open_locks(current_company, ModuleSwitch::PAYROLL_LIFECYCLE_LOCK_KEYS) do
             recorded_event = PayrollFilingEvidenceRecorder.new(
               company: current_company,
               actor: current_user,
@@ -167,7 +167,7 @@ module Api
         def cleanup_upload(upload_result)
           return unless upload_result
 
-          upload_result.documents.each(&:destroy!)
+          upload_result.documents.each { |document| document.reload.destroy! }
           storage = R2StorageService.new
           upload_result.uploaded_keys.each { |key| storage.delete(key) }
         rescue StandardError => e

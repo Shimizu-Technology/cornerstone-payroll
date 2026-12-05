@@ -68,12 +68,40 @@ RSpec.describe CreateCompanyModuleSwitches do
         w9_digital_key.suppress_messages { w9_digital_key.up }
         w9_tables.suppress_messages { w9_tables.up }
         w4_assisted_key.suppress_messages { w4_assisted_key.up }
+        connection.execute("ALTER TABLE company_module_switches VALIDATE CONSTRAINT company_module_switches_key_check")
         filing_corrections_key.suppress_messages { filing_corrections_key.up }
+
+        # Staged NOT VALID constraint coexists with the existing validated canonical constraint until companion swap.
+        staged_constraints = connection.select_rows(<<~SQL).to_h
+          SELECT conname, convalidated
+          FROM pg_constraint
+          WHERE conrelid = 'company_module_switches'::regclass
+            AND conname IN ('company_module_switches_key_check', 'company_module_switches_key_check_m45_p1')
+        SQL
+        expect(staged_constraints).to eq(
+          "company_module_switches_key_check" => true,
+          "company_module_switches_key_check_m45_p1" => false
+        )
+
         validate_filing_corrections_key.suppress_messages { validate_filing_corrections_key.up }
+
+        final_constraints = connection.select_rows(<<~SQL).to_h
+          SELECT conname, convalidated
+          FROM pg_constraint
+          WHERE conrelid = 'company_module_switches'::regclass
+            AND conname IN ('company_module_switches_key_check', 'company_module_switches_key_check_m45_p1')
+        SQL
+        expect(final_constraints).to eq("company_module_switches_key_check" => true)
 
         expect(DatabaseIntegrity.verify!(connection)).to be(true)
         expect(RlsDatabase.table_status(connection).find { |row| row.fetch("table") == "company_module_switches" })
           .to include("policy" => true, "enabled" => enforced, "forced" => enforced)
+      ensure
+        ActiveRecord::Base.connection_pool.connections.each(&:clear_cache!)
+        ApplicationRecord.connection.clear_cache!
+        ClientDocument.reset_column_information
+        User.reset_column_information
+        CompanyModuleSwitch.reset_column_information
       end
     end
   end
@@ -86,12 +114,12 @@ RSpec.describe CreateCompanyModuleSwitches do
     end.to raise_error(ActiveRecord::StatementInvalid, /Company module switch history must be retained/)
   end
 
-  it "refuses rolling back AddFilingCorrectionsAndNoticesModuleSwitchKey while history exists" do
+  it "refuses rolling back ValidateFilingCorrectionsAndNoticesModuleSwitchKey while history exists" do
     company = create(:company)
     actor = create(:user, company: company, role: "org_admin")
     ModuleSwitch.turn_on!(company, ModuleSwitch::FILING_CORRECTIONS_AND_NOTICES_KEY, actor: actor, expected_id: nil)
 
-    migration = AddFilingCorrectionsAndNoticesModuleSwitchKey.new
+    migration = ValidateFilingCorrectionsAndNoticesModuleSwitchKey.new
     expect do
       ApplicationRecord.transaction(requires_new: true) do
         migration.suppress_messages { migration.down }

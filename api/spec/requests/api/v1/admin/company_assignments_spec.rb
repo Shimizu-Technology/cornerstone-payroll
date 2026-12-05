@@ -117,6 +117,42 @@ RSpec.describe "Api::V1::Admin::CompanyAssignments", type: :request do
 
       expect(response).to have_http_status(:not_found)
     end
+
+    it "revokes CompanyStaffAccess and ClientInboxQuery access after deleting a staff user's last explicit home-company grant while keeping legacy zero-grant users working" do
+      home_staff = User.create!(
+        company: staff_company,
+        organization: organization,
+        email: "home-grant-manager@example.com",
+        name: "Home Grant Manager",
+        role: "manager",
+        active: true
+      )
+      legacy_staff = User.create!(
+        company: staff_company,
+        organization: organization,
+        email: "legacy-zero-grant-manager@example.com",
+        name: "Legacy Manager",
+        role: "manager",
+        active: true
+      )
+      home_assignment = CompanyAssignment.create!(user: home_staff, company: staff_company)
+
+      expect(CompanyStaffAccess.active_staff_for_company?(user_id: home_staff.id, company: staff_company)).to be(true)
+      expect(ClientInboxQuery.new(user: home_staff).companies.pluck(:id)).to include(staff_company.id)
+
+      delete "/api/v1/admin/company_assignments/#{home_assignment.id}"
+
+      expect(response).to have_http_status(:no_content)
+      expect(home_staff.reload.explicit_company_assignments?).to be(true)
+      expect(home_staff.company_assignments).to be_empty
+      expect(CompanyStaffAccess.active_staff_for_company?(user_id: home_staff.id, company: staff_company)).to be(false)
+      expect(ClientInboxQuery.new(user: home_staff).companies.pluck(:id)).not_to include(staff_company.id)
+
+      # Legacy staff user who has never had any explicit grant still retains home-company access.
+      expect(legacy_staff.explicit_company_assignments?).to be(false)
+      expect(CompanyStaffAccess.active_staff_for_company?(user_id: legacy_staff.id, company: staff_company)).to be(true)
+      expect(ClientInboxQuery.new(user: legacy_staff).companies.pluck(:id)).to include(staff_company.id)
+    end
   end
 
   describe "PUT /api/v1/admin/company_assignments/bulk_update" do
@@ -175,6 +211,30 @@ RSpec.describe "Api::V1::Admin::CompanyAssignments", type: :request do
         "test_workspace" => true,
         "workspace_access_level" => "operator"
       )
+    end
+
+    it "revokes CompanyStaffAccess and ClientInboxQuery access when bulk_update clears a staff user's last explicit home-company grant" do
+      home_staff = User.create!(
+        company: staff_company,
+        organization: organization,
+        email: "bulk-clear-manager@example.com",
+        name: "Bulk Clear Manager",
+        role: "manager",
+        active: true
+      )
+      CompanyAssignment.create!(user: home_staff, company: staff_company)
+
+      expect(CompanyStaffAccess.active_staff_for_company?(user_id: home_staff.id, company: staff_company)).to be(true)
+      expect(ClientInboxQuery.new(user: home_staff).companies.pluck(:id)).to include(staff_company.id)
+
+      put "/api/v1/admin/company_assignments/bulk_update",
+        params: { user_id: home_staff.id, company_ids: [] }
+
+      expect(response).to have_http_status(:ok)
+      expect(home_staff.reload.explicit_company_assignments?).to be(true)
+      expect(home_staff.company_assignments).to be_empty
+      expect(CompanyStaffAccess.active_staff_for_company?(user_id: home_staff.id, company: staff_company)).to be(false)
+      expect(ClientInboxQuery.new(user: home_staff).companies.pluck(:id)).not_to include(staff_company.id)
     end
   end
 end

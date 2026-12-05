@@ -12,6 +12,7 @@ class CompanyAssignment < ApplicationRecord
   validate :company_must_belong_to_user_organization
   validate :test_workspace_requires_staff_user
   before_validation :set_practice_client_grant
+  after_create :mark_user_explicit_company_assignments
   after_create :audit_practice_client_grant
   validate :test_workspace_access_level_shape
   validate :grantor_must_belong_to_organization
@@ -32,6 +33,11 @@ class CompanyAssignment < ApplicationRecord
 
     self.workspace_access_level = nil
     self.expires_at = company.test_workspace_expires_at
+  end
+
+  def mark_user_explicit_company_assignments
+    User.where(id: user_id, explicit_company_assignments: false)
+      .update_all(explicit_company_assignments: true)
   end
 
   def audit_practice_client_grant

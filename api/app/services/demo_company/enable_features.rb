@@ -25,8 +25,7 @@ module DemoCompany
       "hr.pto_handoff" => "Server-blocked in ModuleSwitch until an effective payroll PTO setting ships.",
       "payroll.remittance_tax_dates" => "Reserved for upcoming tax deposit due-date slice (R4) pending Guam DRT holiday confirmation.",
       "payroll.remittance_client_view" => "Reserved for future client-facing remittance view (requires a full pay period on payroll.remittance_recording first).",
-      "payroll.remittance_queue" => "Reserved for upcoming cross-client remittance queue.",
-      "payroll.filing_corrections_and_notices" => "Reserved for upcoming Phase 1 corrected filings, notices, and commit receipts."
+      "payroll.remittance_queue" => "Reserved for upcoming cross-client remittance queue."
     }.freeze
 
     HARBOR_FINCH_FIXTURE_KEYS = [ Roster::KITCHEN, Roster::CATERING, Roster::MARKET ].freeze
@@ -498,6 +497,10 @@ module DemoCompany
     end
 
     def switch_conflict_blocker(key)
+      if ModuleSwitch::NEW_SHAPE_DEMO_ONLY_KEYS.include?(key) && company.legacy_demo?
+        return "Requires new-shape demo company (payroll_environment=live, demo=true); run demo:convert_to_flag first."
+      end
+
       parent = ModuleSwitch::PARENTS[key]
       if parent && !ModuleSwitch.on?(company, parent)
         return "Parent switch #{parent} is not enabled."

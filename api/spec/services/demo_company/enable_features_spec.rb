@@ -249,6 +249,7 @@ RSpec.describe DemoCompany::EnableFeatures, :rls do
       result = described_class.new(company: kitchen, actor: admin).call
 
       expect(result.switches_enabled).to eq(expected_without_proxy)
+      expect(result.switches_enabled).to include(ModuleSwitch::FILING_CORRECTIONS_AND_NOTICES_KEY)
       expect(result.switches_already_on).to be_empty
       expect(result.switches_left_off.keys).to match_array(%w[
         hr.final_pay_proof
@@ -257,7 +258,6 @@ RSpec.describe DemoCompany::EnableFeatures, :rls do
         payroll.remittance_tax_dates
         payroll.remittance_client_view
         payroll.remittance_queue
-        payroll.filing_corrections_and_notices
       ])
       expect(result.switches_left_off.fetch("hr.w4_assisted_signing")).to include("assisted_proxy", "w4_assisted_proxy_unavailable")
       expect(result.w4_ceremonies_created.map { |entry| entry[:kind] }).to contain_exactly("self_service", "assisted_in_person")
@@ -492,7 +492,8 @@ RSpec.describe DemoCompany::EnableFeatures, :rls do
       expect(catering_result.notes.join(" ")).to include("no eligible distinct submitter")
 
       market_result = all_results.find { |r| r.company.id == market.id }
-      expect(market_result.switches_enabled).to eq(described_class.ordered_demo_switch_keys)
+      expect(market_result.switches_enabled).to eq(described_class.ordered_demo_switch_keys - ModuleSwitch::NEW_SHAPE_DEMO_ONLY_KEYS)
+      expect(market_result.switches_left_off.fetch(ModuleSwitch::FILING_CORRECTIONS_AND_NOTICES_KEY)).to include("new-shape demo")
       expect(market_result.seeded_items[:remittance_settlement_id]).to be_nil
       expect(market_result.notes.join(" ")).to include("Legacy demo shape")
 
@@ -514,7 +515,7 @@ RSpec.describe DemoCompany::EnableFeatures, :rls do
         expect(RemittanceSettlement.count).to eq(0)
       end
       TenantScope.with_company(kitchen.id) do
-        expect(CompanyModuleSwitch.count).to eq(13)
+        expect(CompanyModuleSwitch.count).to eq(14)
         expect(W4CeremonyVersion.count).to eq(2)
       end
     end

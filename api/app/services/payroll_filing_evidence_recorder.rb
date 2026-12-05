@@ -16,8 +16,8 @@ class PayrollFilingEvidenceRecorder
     validate_identity!
     validate_event!
 
-    PayrollFilingRecord.transaction do
-      Company.lock.find(company.id)
+    ModuleSwitch.with_open_locks(company, ModuleSwitch::PAYROLL_LIFECYCLE_LOCK_KEYS) do |locked|
+      locked_company = locked.fetch(:company)
       record = PayrollFilingRecord.lock.find_by(identity)
       validate_transition!(record)
 
@@ -25,11 +25,12 @@ class PayrollFilingEvidenceRecorder
       source = source_for(record)
       occurred_at = parse_occurred_at!
       validate_chronology!(record, occurred_at)
+      retained_document = retain_evidence_document!(locked_company) if evidence_document.present?
       event = PayrollFilingEvent.create!(
         payroll_filing_record: record || build_record(source: source, occurred_at: occurred_at),
-        company: company,
+        company: locked_company,
         recorded_by: actor,
-        evidence_document: evidence_document,
+        evidence_document: retained_document,
         event_type: event_type,
         from_status: record&.status,
         to_status: target_status,
@@ -307,5 +308,19 @@ class PayrollFilingEvidenceRecorder
 
   def normalized_optional_text(key)
     attributes[key].to_s.strip.presence
+  end
+
+  def retain_evidence_document!(locked_company)
+    evidence_document.with_lock do
+      raise Error, "Evidence must belong to this company" unless evidence_document.company_id == locked_company.id
+      raise Error, "Choose a filing-evidence document" unless evidence_document.category == "filing_evidence"
+      raise Error, "Filing evidence must be retained as an internal document" if evidence_document.visible_to_client?
+
+      evidence_document.retain_as_evidence!
+    end
+  rescue ActiveRecord::RecordNotFound
+    raise Error, "Evidence document is no longer available"
+  rescue ClientDocumentScanner::Blocked => e
+    raise Error, e.message
   end
 end

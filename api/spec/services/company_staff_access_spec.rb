@@ -48,6 +48,19 @@ RSpec.describe CompanyStaffAccess do
         expect(described_class.active_staff_for_company?(user_id: staff.id, company: company)).to be(false)
         expect(described_class.active_staff_user(user_id: staff.id, company: company)).to be_nil
       end
+
+      it "refuses a #{role} after their last explicit CompanyAssignment is physically deleted even when user.company_id == company.id" do
+        staff = create(:user, company: company, organization: organization, role: role, active: true)
+        assignment = create(:company_assignment, user: staff, company: company)
+
+        expect(staff.reload.explicit_company_assignments?).to be(true)
+        expect(described_class.active_staff_for_company?(user_id: staff.id, company: company)).to be(true)
+
+        assignment.destroy!
+
+        expect(described_class.active_staff_for_company?(user_id: staff.id, company: company)).to be(false)
+        expect(described_class.active_staff_user(user_id: staff.id, company: company)).to be_nil
+      end
     end
 
     it "refuses a deactivated staff user and bypasses ActiveRecord query cache" do
@@ -95,11 +108,28 @@ RSpec.describe CompanyStaffAccess do
       expect(described_class.active_staff_for_company?(user_id: accountant.id, company: company, capability: :manage_client_configuration)).to be(true)
     end
 
-    it "refuses staff when their organization is inactive" do
-      staff = create(:user, company: company, organization: organization, role: "org_admin", active: true)
-      organization.update!(status: "inactive")
+    it "refuses staff (including same-org super_admin) when their organization is inactive" do
+      %w[org_admin super_admin accountant].each do |role|
+        staff = create(:user, company: company, organization: organization, role: role, active: true)
+        organization.update!(status: "inactive")
 
-      expect(described_class.active_staff_for_company?(user_id: staff.id, company: company)).to be(false)
+        expect(described_class.active_staff_for_company?(user_id: staff.id, company: company)).to be(false)
+        expect(described_class.active_staff_user(user_id: staff.id, company: company)).to be_nil
+
+        organization.update!(status: "active")
+      end
+    end
+
+    it "refuses staff (including org_admin and super_admin) when the target company is inactive" do
+      %w[org_admin super_admin accountant manager].each do |role|
+        staff = create(:user, company: company, organization: organization, role: role, active: true)
+        company.update!(active: false)
+
+        expect(described_class.active_staff_for_company?(user_id: staff.id, company: company)).to be(false)
+        expect(described_class.active_staff_user(user_id: staff.id, company: company)).to be_nil
+
+        company.update!(active: true)
+      end
     end
 
     it "returns false/nil for blank user_id or nil company" do

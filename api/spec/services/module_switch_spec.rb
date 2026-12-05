@@ -366,4 +366,25 @@ RSpec.describe ModuleSwitch do
       expect(described_class.on?(other, "hr.signed_form_uploads")).to be(true)
     end
   end
+
+  describe ".with_open_locks organization verification" do
+    it "raises ArgumentError when lock_organization is true and company.organization_id is blank" do
+      unassigned = Company.new(id: company.id, organization_id: nil)
+
+      expect do
+        described_class.with_open_locks(unassigned, [ key ], lock_organization: true) { :never }
+      end.to raise_error(ArgumentError, /organization_id is required/)
+    end
+
+    it "raises ModuleSwitch::OrganizationChanged (< ModuleSwitch::Error) when organization_id mismatches inside an already-open transaction" do
+      other_org = create(:organization)
+      stale_company = Company.find(company.id)
+      stale_company.organization_id = other_org.id
+
+      expect(described_class::OrganizationChanged < described_class::Error).to be(true)
+      expect do
+        described_class.with_open_locks(stale_company, [ key ], lock_organization: true) { :never }
+      end.to raise_error(described_class::OrganizationChanged, /organization changed/)
+    end
+  end
 end

@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_12_05_120200) do
+ActiveRecord::Schema[8.1].define(version: 2026_12_05_120300) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "btree_gist"
   enable_extension "pg_catalog.plpgsql"
@@ -6189,6 +6189,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_05_120200) do
     t.bigint "last_active_company_id"
     t.string "last_active_area", limit: 120
     t.bigint "last_active_pay_period_id"
+    t.boolean "explicit_company_assignments", default: false, null: false
     t.index [ "clerk_id" ], name: "index_users_on_clerk_id", unique: true
     t.index [ "company_id" ], name: "index_users_on_company_id"
     t.index [ "email" ], name: "index_users_on_email", unique: true

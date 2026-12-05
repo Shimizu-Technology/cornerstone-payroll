@@ -135,13 +135,15 @@ module Api
         def destroy
           file_keys = nil
           disposition = nil
-          @document.with_lock do
-            file_keys = [ @document.preview_file_key, @document.file_key ].compact
-            disposition = @document.archive_or_destroy!(actor: current_user)
-            PortalActivity.record!(user: current_user, record: @document,
-              action: "admin_client_documents##{disposition == :archived ? 'archive' : 'destroy'}",
-              metadata: PortalActivity.document_metadata(@document),
-              ip_address: request.remote_ip, user_agent: request.user_agent)
+          ModuleSwitch.with_open_locks(@document.company, []) do
+            @document.with_lock do
+              file_keys = [ @document.preview_file_key, @document.file_key ].compact
+              disposition = @document.archive_or_destroy!(actor: current_user)
+              PortalActivity.record!(user: current_user, record: @document,
+                action: "admin_client_documents##{disposition == :archived ? 'archive' : 'destroy'}",
+                metadata: PortalActivity.document_metadata(@document),
+                ip_address: request.remote_ip, user_agent: request.user_agent)
+            end
           end
           if disposition == :archived
             render json: { data: serialize_document(@document), message: "File archived. It is kept with the messages or evidence that reference it." }

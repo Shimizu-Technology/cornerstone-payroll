@@ -200,6 +200,46 @@ RSpec.describe "Api::V1::Client::Documents", type: :request do
       expect(retained_document.reload).to have_attributes(evidence_retained: true, archived_at: nil)
     end
 
+    it "returns 422 and preserves an unflagged legacy document linked to a filing event when a client attempts deletion" do
+      legacy_evidence = create(:client_document,
+        company: company,
+        uploaded_by: client_user,
+        visible_to_client: true,
+        scan_status: "clean")
+      filing = PayrollFilingRecord.create!(
+        company: company,
+        filing_type: "w1",
+        tax_year: 2026,
+        quarter: 2,
+        status: "submitted",
+        submitted_at: Time.current,
+        confirmation_number: "W1-CLIENT-LEGACY",
+        source_fingerprint: "c" * 64
+      )
+      PayrollFilingEvent.create!(
+        payroll_filing_record: filing,
+        company: company,
+        recorded_by: client_user,
+        evidence_document: legacy_evidence,
+        event_type: "submitted",
+        to_status: "submitted",
+        occurred_at: Time.current,
+        reference_number: "W1-CLIENT-LEGACY",
+        preparer_name: client_user.name,
+        source_fingerprint: "c" * 64,
+        idempotency_key: SecureRandom.uuid
+      )
+
+      expect(legacy_evidence.reload.evidence_retained?).to be(false)
+      expect do
+        delete "/api/v1/client/documents/#{legacy_evidence.id}"
+      end.not_to change(ClientDocument, :count)
+
+      expect(response).to have_http_status(:unprocessable_entity)
+      expect(response.parsed_body).to eq("error" => "This file is retained compliance evidence and cannot be archived or deleted.")
+      expect(legacy_evidence.reload).to have_attributes(evidence_retained: false, archived_at: nil)
+    end
+
     it "does not allow one client user to delete another uploader's document" do
       document = ClientDocument.create!(
         company: company,

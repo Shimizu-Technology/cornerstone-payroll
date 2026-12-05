@@ -62,7 +62,8 @@ class AddEvidenceRetainedToClientDocuments < ActiveRecord::Migration[8.1]
         IF OLD.evidence_retained = true AND NEW.evidence_retained = false THEN
           RAISE EXCEPTION 'Retained compliance evidence flag cannot be cleared';
         END IF;
-        IF (OLD.evidence_retained = true OR NEW.evidence_retained = true) AND
+        IF (OLD.evidence_retained = true OR NEW.evidence_retained = true OR
+            EXISTS (SELECT 1 FROM payroll_filing_events WHERE company_id = OLD.company_id AND evidence_document_id = OLD.id)) AND
           OLD.archived_at IS NULL AND NEW.archived_at IS NOT NULL THEN
           RAISE EXCEPTION 'Retained compliance evidence cannot be archived';
         END IF;

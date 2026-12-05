@@ -106,6 +106,7 @@ module Api
             current_assignment = user.company_assignments.find_by(id: assignment.id)
             next unless current_assignment
 
+            user.update_column(:explicit_company_assignments, true) unless user.explicit_company_assignments?
             had_effective_grant = user.client? && user.active? && user.has_effective_client_grant?
             current_assignment.destroy!
             if had_effective_grant && !user.has_effective_client_grant?
@@ -150,6 +151,9 @@ module Api
             end
             # This endpoint replaces the full membership list, including
             # expired grants. Retained grants keep their original metadata.
+            if (existing_assignments.any? || company_ids.any?) && !user.explicit_company_assignments?
+              user.update_column(:explicit_company_assignments, true)
+            end
             (existing_assignments - retained_assignments).each(&:destroy!)
             new_company_ids.each do |cid|
               company = Company.find(cid)

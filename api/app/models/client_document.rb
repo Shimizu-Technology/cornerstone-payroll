@@ -92,7 +92,7 @@ class ClientDocument < ApplicationRecord
   end
 
   def hard_retained_evidence?
-    evidence_retained?
+    evidence_retained? || PayrollFilingEvent.where(company_id: company_id, evidence_document_id: id).exists?
   end
 
   def retained_evidence?
@@ -126,29 +126,33 @@ class ClientDocument < ApplicationRecord
   end
 
   def archive_or_destroy!(actor:)
-    with_lock do
-      if posted_payroll_draft?
-        raise SharedForReview, "This file is part of a draft shared with the client for review. Post a corrected draft instead of removing it."
-      end
-      if hard_retained_evidence?
-        raise RetainedEvidenceError, "This file is retained compliance evidence and cannot be archived or deleted."
-      end
+    ModuleSwitch.with_open_locks(company, []) do
+      with_lock do
+        if posted_payroll_draft?
+          raise SharedForReview, "This file is part of a draft shared with the client for review. Post a corrected draft instead of removing it."
+        end
+        if hard_retained_evidence?
+          raise RetainedEvidenceError, "This file is retained compliance evidence and cannot be archived or deleted."
+        end
 
-      if retained_evidence?
-        update!(archived_at: Time.current, archived_by: actor) unless archived?
-        :archived
-      else
-        destroy!
-        :deleted
+        if retained_evidence?
+          update!(archived_at: Time.current, archived_by: actor) unless archived?
+          :archived
+        else
+          destroy!
+          :deleted
+        end
       end
     end
   end
 
   def retain_as_evidence!
-    with_lock do
-      ensure_usable_for!(:download, staff_read: false)
-      update!(evidence_retained: true) unless evidence_retained?
-      self
+    ModuleSwitch.with_open_locks(company, []) do
+      with_lock do
+        ensure_usable_for!(:download, staff_read: false)
+        update!(evidence_retained: true) unless evidence_retained?
+        self
+      end
     end
   end
 

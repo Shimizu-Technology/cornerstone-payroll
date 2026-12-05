@@ -169,7 +169,7 @@ RSpec.describe "Api::V1::Admin::ClientDocuments", type: :request do
     expect_readiness_storage_to_exist(document)
   end
 
-  it "retains agency evidence after it is linked to a filing event" do
+  it "returns 422 and prevents archiving an unflagged legacy document linked to a filing event" do
     filing = PayrollFilingRecord.create!(
       company: company,
       filing_type: "w1",
@@ -194,10 +194,12 @@ RSpec.describe "Api::V1::Admin::ClientDocuments", type: :request do
       idempotency_key: SecureRandom.uuid
     )
 
+    expect(document.reload.evidence_retained?).to be(false)
     expect { delete "/api/v1/admin/client_documents/#{document.id}" }.not_to change(ClientDocument, :count)
 
-    expect(response).to have_http_status(:ok)
-    expect(response.parsed_body.fetch("message")).to include("archived")
+    expect(response).to have_http_status(:unprocessable_entity)
+    expect(response.parsed_body).to eq("error" => "This file is retained compliance evidence and cannot be archived or deleted.")
+    expect(document.reload.archived_at).to be_nil
     expect(R2StorageService.new.download(document.file_key)).to be_present
   end
 

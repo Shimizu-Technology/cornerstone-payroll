@@ -30,6 +30,7 @@ class CompanyStaffAccess
 
     def eligible_staff_user?(user, company, capability)
       return false unless user.present? && company.present?
+      return false unless company.active? && company.organization&.active?
       return false unless PortalNotifications::Recipients::STAFF_ROLES.include?(user.role)
       return false unless user.active?
       return false unless user.payroll_access_allowed?
@@ -42,7 +43,7 @@ class CompanyStaffAccess
       return true if user.organization_admin?
 
       assignments = CompanyAssignment.where(user_id: user.id)
-      if assignments.exists?
+      if user.explicit_company_assignments? || assignments.exists?
         assignments.active_access.where(company_id: company.id).exists?
       else
         user.company_id == company.id
