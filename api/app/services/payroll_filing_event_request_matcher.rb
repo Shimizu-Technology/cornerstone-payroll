@@ -1,0 +1,245 @@
+# frozen_string_literal: true
+
+require "digest"
+require "json"
+
+# Shared full-target request normalizer and idempotency comparator used by both
+# PayrollFilingRecordsController (fast-path & duplicate-key rescue) and
+# PayrollFilingEvidenceRecorder (in-lock replay detection).
+class PayrollFilingEventRequestMatcher
+  class << self
+    def normalize_external_original_reference(raw, strict: true)
+      return nil if raw.blank?
+
+      hash = parse_external_original_hash(raw, strict: strict)
+      return :invalid if hash == :invalid
+
+      stringified = hash.each_with_object({}) { |(k, v), acc| acc[k.to_s] = v }
+
+      if stringified.keys.any? { |key| forbidden_document_id_key?(key) }
+        return invalid_or_raise!(
+          "External original document IDs cannot be stored inside external_original_reference; use external_original_document_id instead",
+          strict: strict
+        )
+      end
+
+      unknown_keys = stringified.keys - PayrollFilingRecord::EXTERNAL_ORIGINAL_REFERENCE_KEYS
+      if unknown_keys.any?
+        return invalid_or_raise!(
+          "External original reference contains unsupported fields: #{unknown_keys.sort.join(', ')}",
+          strict: strict
+        )
+      end
+
+      provider_label = stringified["provider_label"].to_s.strip
+      confirmation_number = stringified["confirmation_number"].to_s.strip
+      original_filed_on_raw = stringified["original_filed_on"].to_s.strip
+
+      return invalid_or_raise!("External original provider label is required", strict: strict) if provider_label.blank?
+      return invalid_or_raise!("External original confirmation number is required", strict: strict) if confirmation_number.blank?
+      return invalid_or_raise!("External original filed date is required", strict: strict) if original_filed_on_raw.blank?
+
+      original_filed_on = parse_iso_date(original_filed_on_raw)
+      unless original_filed_on
+        return invalid_or_raise!("External original filed date must be a valid YYYY-MM-DD date", strict: strict)
+      end
+      if original_filed_on > Time.zone.today
+        return invalid_or_raise!("External original filed date cannot be in the future", strict: strict)
+      end
+
+      normalized = {
+        "confirmation_number" => confirmation_number,
+        "original_filed_on" => original_filed_on.iso8601,
+        "provider_label" => provider_label
+      }
+
+      if stringified.key?("original_medium") && stringified["original_medium"].present?
+        medium = stringified["original_medium"].to_s.strip
+        unless medium.in?(PayrollFilingRecord::EXTERNAL_ORIGINAL_MEDIUMS)
+          return invalid_or_raise!("External original medium must be electronic or paper", strict: strict)
+        end
+        normalized["original_medium"] = medium
+      end
+
+      if stringified.key?("efile_required_for_original") && !stringified["efile_required_for_original"].nil? && stringified["efile_required_for_original"] != ""
+        parsed_bool = parse_boolean(stringified["efile_required_for_original"])
+        if parsed_bool == :invalid
+          return invalid_or_raise!("efile_required_for_original must be true or false", strict: strict)
+        end
+        normalized["efile_required_for_original"] = parsed_bool
+      end
+
+      notes = stringified["notes"].to_s.strip
+      normalized["notes"] = notes if notes.present?
+
+      normalized.sort.to_h
+    end
+
+    def same_request?(event:, identity:, attributes:, uploaded_file_digest: nil, evidence_document: nil, compare_uploaded_digest: true)
+      attrs = attributes.to_h.with_indifferent_access
+      record = event.payroll_filing_record
+
+      return false unless record.attributes.slice("company_id", "filing_type", "tax_year", "quarter", "agency") == identity.stringify_keys
+      return false unless event.event_type == attrs[:event_type].to_s
+      return false unless event.reference_number == attrs[:reference_number].to_s.strip
+      return false unless event.preparer_name == attrs[:preparer_name].to_s.strip
+      return false unless event.signer_name.to_s == attrs[:signer_name].to_s.strip
+      return false unless event.signer_title.to_s == attrs[:signer_title].to_s.strip
+      return false unless event.download_audit_id.to_s == attrs[:download_audit_id].to_s
+      return false unless event.notes.to_s == attrs[:notes].to_s
+      return false unless same_occurred_at?(event, attrs[:occurred_at])
+      return false unless same_target_record?(event, attrs[:filing_record_id])
+      return false unless event.request_filing_kind == (attrs[:filing_kind].presence || "original").to_s
+      return false unless event.request_amendment_track == attrs[:amendment_track].to_s
+      return false unless same_optional_integer?(event.request_expected_head_id, attrs[:expected_head_id])
+      return false unless same_optional_integer?(event.request_expected_effective_baseline_id, attrs[:expected_effective_baseline_id])
+      return false unless same_requested_sequence_number?(event.request_sequence_number, attrs)
+      return false unless event.correction_record_type.to_s == attrs[:correction_record_type].to_s.strip
+      return false unless same_optional_integer?(event.correction_record_id, attrs[:correction_record_id])
+      return false unless same_external_original_reference?(event.request_external_original_reference, attrs[:external_original_reference])
+      return false unless same_optional_integer?(event.request_external_original_document_id, attrs[:external_original_document_id])
+      return false unless same_correction_group_id?(event, record, attrs[:correction_group_id])
+
+      if compare_uploaded_digest
+        evidence_digest(event.evidence_document) == uploaded_file_digest
+      else
+        same_evidence_document?(event.evidence_document, evidence_document)
+      end
+    end
+
+    def evidence_digest(document)
+      return nil unless document
+
+      data = R2StorageService.new.download(document.file_key)
+      data && Digest::SHA256.hexdigest(data)
+    end
+
+    def parse_optional_positive_integer(raw)
+      return nil if raw.nil? || raw == ""
+
+      parsed = Integer(raw.to_s, 10, exception: false)
+      return :invalid unless parsed && parsed >= 1
+
+      parsed
+    end
+
+    def parse_requested_sequence_number(attrs)
+      exp = parse_optional_positive_integer(attrs[:expected_sequence_number])
+      seq = parse_optional_positive_integer(attrs[:sequence_number])
+      return :invalid if exp == :invalid || seq == :invalid
+      return :invalid if exp.present? && seq.present? && exp != seq
+
+      exp || seq
+    end
+
+    private
+
+    def forbidden_document_id_key?(key)
+      key.in?(PayrollFilingRecord::FORBIDDEN_EXTERNAL_ORIGINAL_REFERENCE_KEYS) ||
+        key.downcase.end_with?("document_id")
+    end
+
+    def parse_external_original_hash(raw, strict:)
+      if raw.is_a?(String)
+        parsed = JSON.parse(raw)
+        return parsed if parsed.is_a?(Hash)
+
+        return invalid_or_raise!("External original reference must be a JSON object", strict: strict)
+      end
+
+      return raw.to_unsafe_h if defined?(ActionController::Parameters) && raw.is_a?(ActionController::Parameters)
+      return raw if raw.is_a?(Hash)
+
+      invalid_or_raise!("External original reference must be a JSON object", strict: strict)
+    rescue JSON::ParserError
+      invalid_or_raise!("External original reference must be a valid JSON object", strict: strict)
+    end
+
+    def parse_iso_date(value)
+      return nil unless value.match?(/\A\d{4}-\d{2}-\d{2}\z/)
+
+      Date.iso8601(value)
+    rescue Date::Error, ArgumentError
+      nil
+    end
+
+    def parse_boolean(value)
+      return true if value == true || value.to_s == "true"
+      return false if value == false || value.to_s == "false"
+
+      :invalid
+    end
+
+    def invalid_or_raise!(message, strict:)
+      raise PayrollFilingEvidenceRecorder::Error, message if strict
+
+      :invalid
+    end
+
+    def same_target_record?(event, raw_id)
+      requested_id = parse_optional_positive_integer(raw_id)
+      return false if requested_id == :invalid
+
+      if event.request_target_omitted?
+        requested_id.nil?
+      elsif event.request_target_record_id.present?
+        requested_id == event.request_target_record_id
+      else
+        requested_id.nil? || requested_id == event.payroll_filing_record_id
+      end
+    end
+
+    def same_optional_integer?(stored, raw)
+      parsed = parse_optional_positive_integer(raw)
+      return false if parsed == :invalid
+
+      stored == parsed
+    end
+
+    def same_requested_sequence_number?(stored, attrs)
+      parsed = parse_requested_sequence_number(attrs)
+      return false if parsed == :invalid
+
+      stored == parsed
+    end
+
+    def same_external_original_reference?(stored, raw)
+      return stored.nil? if raw.blank?
+
+      normalized = normalize_external_original_reference(raw, strict: false)
+      return false if normalized == :invalid
+
+      stored == normalized
+    end
+
+    def same_correction_group_id?(event, record, raw_group_id)
+      requested = raw_group_id.to_s.strip.presence
+      if event.event_type == "submitted"
+        record.correction_group_id == requested
+      elsif requested.present?
+        record.correction_group_id == requested
+      else
+        true
+      end
+    end
+
+    def same_occurred_at?(event, raw_occurred_at)
+      return true if raw_occurred_at.blank?
+
+      event.occurred_at == Time.zone.parse(raw_occurred_at.to_s)
+    rescue ArgumentError
+      false
+    end
+
+    def same_evidence_document?(stored_doc, incoming_doc)
+      return true if stored_doc.nil? && incoming_doc.nil?
+      return false if stored_doc.nil? || incoming_doc.nil?
+
+      stored_digest = evidence_digest(stored_doc)
+      incoming_digest = evidence_digest(incoming_doc)
+      return stored_digest == incoming_digest if stored_digest.present? && incoming_digest.present?
+
+      stored_doc.id == incoming_doc.id
+    end
+  end
+end

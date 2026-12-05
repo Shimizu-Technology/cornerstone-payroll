@@ -1,0 +1,74 @@
+# frozen_string_literal: true
+
+require "rails_helper"
+require Rails.root.join("db/migrate/20261205160000_add_idempotency_binding_to_payroll_filing_events")
+require Rails.root.join("db/migrate/20261205160050_add_payroll_filing_event_correction_record_index")
+require Rails.root.join("db/migrate/20261205160100_validate_payroll_filing_event_idempotency_binding")
+
+RSpec.describe "PayrollFilingEvent idempotency binding migrations", :ddl do
+  self.use_transactional_tests = false
+
+  let(:add_migration) { AddIdempotencyBindingToPayrollFilingEvents.new }
+  let(:index_migration) { AddPayrollFilingEventCorrectionRecordIndex.new }
+  let(:validate_migration) { ValidatePayrollFilingEventIdempotencyBinding.new }
+
+  def run_transactional(migration, direction)
+    ApplicationRecord.transaction do
+      migration.suppress_messages { migration.public_send(direction) }
+    end
+  end
+
+  def ensure_migrations_up!
+    connection = ApplicationRecord.connection
+    unless connection.column_exists?(:payroll_filing_events, :request_filing_kind)
+      run_transactional(add_migration, :up)
+    end
+    unless connection.index_exists?(:payroll_filing_events, name: "idx_payroll_filing_events_correction_record")
+      index_migration.suppress_messages { index_migration.up }
+    end
+    run_transactional(validate_migration, :up)
+    PayrollFilingEvent.reset_column_information
+  end
+
+  it "rolls back cleanly and restores columns, partial index, check constraints, and lineage trigger" do
+    run_transactional(validate_migration, :down)
+    index_migration.suppress_messages { index_migration.down }
+    run_transactional(add_migration, :down)
+    PayrollFilingEvent.reset_column_information
+
+    expect(PayrollFilingEvent.column_names).not_to include(
+      "request_filing_kind",
+      "request_amendment_track",
+      "request_expected_head_id",
+      "request_expected_effective_baseline_id",
+      "request_sequence_number",
+      "correction_record_type",
+      "correction_record_id",
+      "request_external_original_reference",
+      "request_external_original_document_id"
+    )
+    expect(ApplicationRecord.connection.index_exists?(:payroll_filing_events, name: "idx_payroll_filing_events_correction_record")).to be(false)
+
+    run_transactional(add_migration, :up)
+    index_migration.suppress_messages { index_migration.up }
+    run_transactional(validate_migration, :up)
+    PayrollFilingEvent.reset_column_information
+
+    expect(PayrollFilingEvent.column_names).to include(
+      "request_filing_kind",
+      "request_amendment_track",
+      "request_expected_head_id",
+      "request_expected_effective_baseline_id",
+      "request_sequence_number",
+      "correction_record_type",
+      "correction_record_id",
+      "request_external_original_reference",
+      "request_external_original_document_id"
+    )
+    expect(ApplicationRecord.connection.index_exists?(:payroll_filing_events, name: "idx_payroll_filing_events_correction_record")).to be(true)
+    expect(DatabaseIntegrity.verify!).to be(true)
+  ensure
+    ensure_migrations_up!
+    DdlStatementCache.reset!
+  end
+end

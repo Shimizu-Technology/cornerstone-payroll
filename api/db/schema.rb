@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_12_05_140400) do
+ActiveRecord::Schema[8.1].define(version: 2026_12_05_160100) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "btree_gist"
   enable_extension "pg_catalog.plpgsql"
@@ -4191,6 +4191,16 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_05_140400) do
     t.string "file_digest"
     t.bigint "request_target_record_id"
     t.boolean "request_target_omitted", default: false, null: false
+    t.string "request_filing_kind", default: "original", null: false
+    t.string "request_amendment_track", default: "", null: false
+    t.bigint "request_expected_head_id"
+    t.bigint "request_expected_effective_baseline_id"
+    t.integer "request_sequence_number"
+    t.string "correction_record_type"
+    t.bigint "correction_record_id"
+    t.jsonb "request_external_original_reference"
+    t.bigint "request_external_original_document_id"
+    t.index [ "company_id", "correction_record_type", "correction_record_id" ], name: "idx_payroll_filing_events_correction_record", where: "(correction_record_id IS NOT NULL)"
     t.index [ "company_id", "idempotency_key" ], name: "idx_payroll_filing_events_idempotency", unique: true
     t.index [ "company_id" ], name: "index_payroll_filing_events_on_company_id"
     t.index [ "download_audit_id" ], name: "index_payroll_filing_events_on_download_audit_id"
@@ -4199,8 +4209,13 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_05_140400) do
     t.index [ "payroll_filing_record_id" ], name: "index_payroll_filing_events_on_payroll_filing_record_id"
     t.index [ "recorded_by_id" ], name: "index_payroll_filing_events_on_recorded_by_id"
     t.check_constraint "NOT (request_target_omitted AND request_target_record_id IS NOT NULL)", name: "payroll_filing_events_request_target_consistency"
+    t.check_constraint "correction_record_type IS NULL AND correction_record_id IS NULL OR correction_record_type IS NOT NULL AND correction_record_id IS NOT NULL", name: "payroll_filing_events_correction_record_pair"
+    t.check_constraint "correction_record_type IS NULL OR (correction_record_type::text = ANY (ARRAY['W2cCorrectionBatch'::character varying, 'Form941xCorrection'::character varying]::text[]))", name: "payroll_filing_events_correction_record_type"
     t.check_constraint "event_type::text = ANY (ARRAY['submitted'::character varying::text, 'resubmitted'::character varying::text, 'accepted'::character varying::text, 'accepted_with_errors'::character varying::text, 'rejected'::character varying::text, 'correction_needed'::character varying::text])", name: "payroll_filing_events_type"
     t.check_constraint "from_status IS NULL OR (from_status::text = ANY (ARRAY['submitted'::character varying::text, 'accepted'::character varying::text, 'accepted_with_errors'::character varying::text, 'rejected'::character varying::text, 'needs_correction'::character varying::text]))", name: "payroll_filing_events_from_status"
+    t.check_constraint "request_amendment_track::text = ANY (ARRAY[''::character varying, 'adjustment'::character varying, 'claim'::character varying]::text[])", name: "payroll_filing_events_request_amendment_track"
+    t.check_constraint "request_filing_kind::text = ANY (ARRAY['original'::character varying, 'amendment'::character varying]::text[])", name: "payroll_filing_events_request_filing_kind"
+    t.check_constraint "request_sequence_number IS NULL OR request_sequence_number >= 1", name: "payroll_filing_events_request_sequence_number"
     t.check_constraint "to_status::text = ANY (ARRAY['submitted'::character varying::text, 'accepted'::character varying::text, 'accepted_with_errors'::character varying::text, 'rejected'::character varying::text, 'needs_correction'::character varying::text])", name: "payroll_filing_events_to_status"
   end
 

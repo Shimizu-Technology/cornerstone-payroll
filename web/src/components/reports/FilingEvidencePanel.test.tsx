@@ -710,4 +710,77 @@ describe('FilingEvidencePanel', () => {
     const acceptFormData = apiMocks.recordPayrollFilingEvent.mock.calls[1][0] as FormData;
     expect(acceptFormData.get('filing_record_id')).toBe('103');
   });
+
+  it('renders recorded amendment history with track/external-original metadata and hides original correction_needed once amendments exist', async () => {
+    const acceptedOriginal: PayrollFilingRecord = {
+      ...submitted,
+      id: 201,
+      filing_type: 'federal_941',
+      display_name: 'Federal Form 941 with Schedule B',
+      quarter: 2,
+      filing_kind: 'original',
+      sequence_number: 1,
+      lineage_preserved: true,
+      status: 'accepted',
+      resolved_at: '2026-07-22T02:00:00Z',
+      confirmation_number: '941-ORIG-1',
+    };
+    const amendment1: PayrollFilingRecord = {
+      ...acceptedOriginal,
+      id: 202,
+      filing_kind: 'amendment',
+      sequence_number: 1,
+      amendment_track: 'adjustment',
+      supersedes_filing_record_id: 201,
+      effective_baseline_filing_record_id: 201,
+      status: 'accepted',
+      submitted_at: '2026-08-01T02:00:00Z',
+      resolved_at: '2026-08-05T02:00:00Z',
+      confirmation_number: '941X-ADJ-1',
+      external_original_reference: {
+        provider_label: 'Prior Payroll Co',
+        confirmation_number: 'EXT-941-1',
+        original_filed_on: '2026-07-15',
+      },
+      external_original_document: {
+        id: 88,
+        file_name: 'prior-941.pdf',
+        content_type: 'application/pdf',
+        preview_available: true,
+      },
+      events: [{
+        ...submitted.events[0],
+        id: 301,
+        event_type: 'submitted',
+        reference_number: '941X-ADJ-1',
+        notes: 'Adjusted Q2 taxable wages',
+      }],
+    };
+
+    apiMocks.payrollFilingRecord.mockResolvedValue({
+      filing: acceptedOriginal,
+      filings: [acceptedOriginal],
+      amendments: [amendment1],
+    });
+
+    render(
+      <FilingEvidencePanel
+        filingType="federal_941"
+        taxYear={2026}
+        quarter={2}
+        preparationReady
+        readinessMessage="Ready"
+      />,
+    );
+
+    const amendmentSection = await screen.findByLabelText('Amendment history');
+    expect(within(amendmentSection).getByText('Amendment #1 · Adjustment')).toBeTruthy();
+    expect(within(amendmentSection).getByText(/Confirmation 941X-ADJ-1/)).toBeTruthy();
+    expect(within(amendmentSection).getByText(/Prior Payroll Co · EXT-941-1/)).toBeTruthy();
+    expect(within(amendmentSection).getByRole('button', { name: 'Download external original proof' })).toBeTruthy();
+    expect(within(amendmentSection).getByText('Adjusted Q2 taxable wages')).toBeTruthy();
+
+    // Original correction_needed action is hidden once an amendment exists
+    expect(screen.queryByRole('button', { name: 'Record correction needed' })).toBeNull();
+  });
 });

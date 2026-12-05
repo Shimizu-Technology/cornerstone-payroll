@@ -350,6 +350,90 @@ RSpec.describe PayrollFilingRecord do
       )
       expect(dup_inflight).not_to be_valid
     end
+
+    it "rejects forbidden document ID keys inside external_original_reference and enforces amendment track/sequence ordering at model and DB layers" do
+      original = quarterly_filing(filing_type: "federal_941", lineage_preserved: true, status: "accepted", resolved_at: 2.hours.ago)
+      original.save!
+
+      %w[document_id client_document_id external_original_document_id custom_document_id].each do |bad_key|
+        bad_ext = quarterly_filing(
+          filing_type: "w1",
+          quarter: 4,
+          filing_kind: "amendment",
+          sequence_number: 1,
+          lineage_preserved: true,
+          external_original_reference: { "provider_label" => "PriorPay", bad_key => 42 },
+          confirmation_number: "BAD-EXT-#{bad_key}"
+        )
+        expect(bad_ext).not_to be_valid
+        expect(bad_ext.errors[:external_original_reference]).to include("cannot contain document ID keys; use external_original_document_id instead")
+      end
+
+      adj1 = quarterly_filing(
+        filing_type: "federal_941",
+        filing_kind: "amendment",
+        amendment_track: "adjustment",
+        sequence_number: 1,
+        lineage_preserved: true,
+        supersedes_filing_record: original,
+        effective_baseline_filing_record: original,
+        status: "accepted",
+        resolved_at: 1.hour.ago,
+        confirmation_number: "941X-ADJ-1"
+      )
+      adj1.save!
+
+      # Cross-track parent amendment is rejected at both model and DB trigger layers
+      cross_track = quarterly_filing(
+        filing_type: "federal_941",
+        filing_kind: "amendment",
+        amendment_track: "claim",
+        sequence_number: 2,
+        lineage_preserved: true,
+        supersedes_filing_record: adj1,
+        confirmation_number: "941X-CROSS-TRACK"
+      )
+      expect(cross_track).not_to be_valid
+      expect(cross_track.errors[:supersedes_filing_record]).to include("must be an earlier filing record for the same filing period, type, and track")
+
+      expect do
+        ApplicationRecord.transaction(requires_new: true) do
+          described_class.connection.execute(
+            ApplicationRecord.sanitize_sql_array([
+              "INSERT INTO payroll_filing_records (company_id, filing_type, tax_year, quarter, agency, filing_kind, sequence_number, amendment_track, lineage_preserved, supersedes_filing_record_id, status, submitted_at, confirmation_number, source_fingerprint, source_snapshot, created_at, updated_at) VALUES (?, 'federal_941', 2026, 3, '', 'amendment', 2, 'claim', true, ?, 'submitted', NOW(), '941X-SQL-CROSS', ?, '{}', NOW(), NOW())",
+              company.id,
+              adj1.id,
+              "d" * 64
+            ])
+          )
+        end
+      end.to raise_error(ActiveRecord::StatementInvalid, /Amendment must supersede a filing record for the same filing period and type/)
+
+      # Superseded original cannot be amended at model layer
+      superseded_orig = quarterly_filing(quarter: 1, lineage_preserved: true, status: "rejected", resolved_at: 2.hours.ago)
+      superseded_orig.save!
+      superseded_orig.update!(superseded_at: 1.hour.ago)
+      quarterly_filing(
+        quarter: 1,
+        sequence_number: 2,
+        lineage_preserved: true,
+        supersedes_filing_record: superseded_orig,
+        status: "accepted",
+        resolved_at: 30.minutes.ago,
+        confirmation_number: "W1-Q1-REPL"
+      ).save!
+
+      amend_superseded = quarterly_filing(
+        quarter: 1,
+        filing_kind: "amendment",
+        sequence_number: 1,
+        lineage_preserved: true,
+        supersedes_filing_record: superseded_orig,
+        confirmation_number: "W1-Q1-BAD-AMEND"
+      )
+      expect(amend_superseded).not_to be_valid
+      expect(amend_superseded.errors[:supersedes_filing_record]).to include("cannot supersede a superseded original filing")
+    end
   end
 
   describe "BEFORE UPDATE immutability trigger on preserved-lineage rows" do

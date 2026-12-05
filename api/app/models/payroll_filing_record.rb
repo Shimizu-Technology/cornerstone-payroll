@@ -7,8 +7,23 @@ class PayrollFilingRecord < ApplicationRecord
   STATUSES = %w[submitted accepted accepted_with_errors rejected needs_correction].freeze
   OUTCOME_STATUSES = %w[accepted accepted_with_errors rejected].freeze
   SUPERSEDABLE_STATUSES = %w[rejected accepted_with_errors needs_correction].freeze
+  AMENDABLE_STATUSES = %w[accepted accepted_with_errors needs_correction].freeze
   FILING_KINDS = %w[original amendment].freeze
   AMENDMENT_TRACKS = %w[adjustment claim].freeze
+  EXTERNAL_ORIGINAL_REFERENCE_KEYS = %w[
+    provider_label
+    confirmation_number
+    original_filed_on
+    original_medium
+    efile_required_for_original
+    notes
+  ].freeze
+  EXTERNAL_ORIGINAL_MEDIUMS = %w[electronic paper].freeze
+  FORBIDDEN_EXTERNAL_ORIGINAL_REFERENCE_KEYS = %w[
+    document_id
+    client_document_id
+    external_original_document_id
+  ].freeze
   IDENTITY_ATTRIBUTES = %w[
     company_id
     filing_type
@@ -107,6 +122,44 @@ class PayrollFilingRecord < ApplicationRecord
       .compact
   end
 
+  def self.amendment_chain_state(records:, amendment_track: "", legacy_originals: [])
+    all_records = Array(records)
+    originals = all_records.select(&:original?)
+    amendments = all_records
+      .select { |record| record.amendment? && record.amendment_track == amendment_track.to_s }
+      .sort_by { |record| [ record.sequence_number.to_i, record.id.to_i ] }
+    active_original = originals.find { |record| record.superseded_at.nil? && record.status != "rejected" }
+    legacy_active = if active_original.nil?
+      Array(legacy_originals).select(&:original?).find { |record| record.superseded_at.nil? && record.status != "rejected" }
+    end
+    in_app_original = active_original || legacy_active
+    amendable_original = in_app_original&.status&.in?(AMENDABLE_STATUSES) ? in_app_original : nil
+    in_flight_amendment = amendments.find { |record| record.status == "submitted" }
+
+    if amendments.any?
+      chain_head = amendments.last
+      effective_baseline = amendments.reverse.find { |record| record.status.in?(AMENDABLE_STATUSES) } || amendable_original
+    elsif amendable_original
+      chain_head = amendable_original
+      effective_baseline = amendable_original
+    else
+      chain_head = nil
+      effective_baseline = nil
+    end
+
+    {
+      amendments: amendments,
+      originals: originals,
+      legacy_originals: Array(legacy_originals).select(&:original?),
+      active_original: active_original,
+      in_app_original: in_app_original,
+      amendable_original: amendable_original,
+      in_flight_amendment: in_flight_amendment,
+      chain_head: chain_head,
+      effective_baseline: effective_baseline
+    }
+  end
+
   def agency_label
     { "ssa" => "Social Security (BSO)", "drt" => "Guam DRT (GuamTax)", "legacy" => "Agency not recorded", "" => nil }[agency]
   end
@@ -194,6 +247,29 @@ class PayrollFilingRecord < ApplicationRecord
             (!supersedes_filing_record.superseded? || !supersedes_filing_record.lineage_preserved?)
           errors.add(:supersedes_filing_record, "must be superseded with preserved lineage before replacement")
         end
+      elsif amendment?
+        valid_agency = supersedes_filing_record.agency == agency ||
+          (filing_type == "w2_gu_w3_ss" && supersedes_filing_record.agency == "legacy")
+        valid_parent_amendment = !supersedes_filing_record.amendment? ||
+          (supersedes_filing_record.amendment_track == amendment_track &&
+            supersedes_filing_record.sequence_number.to_i < sequence_number.to_i)
+        if supersedes_filing_record.filing_type != filing_type ||
+            supersedes_filing_record.tax_year != tax_year ||
+            supersedes_filing_record.quarter != quarter ||
+            !valid_agency ||
+            !valid_parent_amendment
+          errors.add(:supersedes_filing_record, "must be an earlier filing record for the same filing period, type, and track")
+        elsif supersedes_filing_record.original? && supersedes_filing_record.superseded?
+          errors.add(:supersedes_filing_record, "cannot supersede a superseded original filing")
+        end
+      end
+    end
+
+    if external_original_reference.present?
+      if !external_original_reference.is_a?(Hash)
+        errors.add(:external_original_reference, "must be a JSON object")
+      elsif external_original_reference.keys.any? { |key| key.to_s.in?(FORBIDDEN_EXTERNAL_ORIGINAL_REFERENCE_KEYS) || key.to_s.downcase.end_with?("document_id") }
+        errors.add(:external_original_reference, "cannot contain document ID keys; use external_original_document_id instead")
       end
     end
 

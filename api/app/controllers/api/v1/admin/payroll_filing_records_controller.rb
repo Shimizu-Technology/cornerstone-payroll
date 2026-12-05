@@ -11,73 +11,101 @@ module Api
           return if performed?
 
           originals = load_original_chain(identity)
+          amendment_identity = amendment_lookup_identity(identity)
+          amendments = load_amendment_chain(amendment_identity)
           record = PayrollFilingRecord.preferred_original_from(originals)
-          current_source = current_source_snapshot(current_company, identity) if originals.any?
+          current_source = current_source_snapshot(current_company, identity) if originals.any? || amendments.any?
           downloads = annual_downloads(current_company, identity[:tax_year], identity[:filing_type])
           logs = downloads.logs.to_a
           # Only built when there is a file to label: the inputs can't always
           # be read (a 1099 year with no reporting threshold yet).
           current = downloads.current_fingerprint if logs.any? && identity[:quarter].nil? && identity[:tax_year] >= YearEnd::Checklist::FIRST_TAX_YEAR
-          legacy = if identity[:filing_type] == "w2_gu_w3_ss" && identity[:agency] != "legacy"
-            PayrollFilingRecord.preferred_original_from(load_original_chain(identity.merge(agency: "legacy")))
+          legacy_originals = if identity[:filing_type] == "w2_gu_w3_ss" && identity[:agency] != "legacy"
+            load_original_chain(identity.merge(agency: "legacy"))
+          else
+            []
           end
+          legacy = PayrollFilingRecord.preferred_original_from(legacy_originals)
+          chain_summary = build_amendment_chains(
+            identity: amendment_identity,
+            originals: identity[:agency] == amendment_identity[:agency] ? originals : [],
+            amendments: amendments,
+            legacy_originals: identity[:agency] == "legacy" ? originals : legacy_originals
+          )
           render json: {
             filing: record ? serialize_record(record, current_source: current_source) : nil,
             filings: originals.map { |attempt| serialize_record(attempt, current_source: current_source) },
+            amendments: amendments.map { |attempt| serialize_record(attempt, current_source: current_source) },
+            amendment_chains: chain_summary[:chains],
+            chain_head_id: chain_summary[:chain_head_id],
+            effective_baseline_id: chain_summary[:effective_baseline_id],
             legacy_filing: legacy ? serialize_record(legacy, current_source: current_source) : nil,
             downloads: logs.map { |log| { id: log.id, created_at: log.created_at.iso8601, actor_name: log.actor_name, file_digest: log.metadata["file_digest"], current: current.present? && log.metadata["readiness_fingerprint"] == current } }
           }
         end
 
         def create_event
-          identity = filing_identity
+          identity = filing_identity(for_event: true)
           return if performed?
-          return render json: { error: "Choose the agency receipt or response file" }, status: :unprocessable_entity unless params[:file].present? || (identity[:quarter].nil? && identity[:tax_year] >= YearEnd::Checklist::FIRST_TAX_YEAR)
+          unless params[:file].present? || (!amendment_request? && identity[:quarter].nil? && identity[:tax_year] >= YearEnd::Checklist::FIRST_TAX_YEAR)
+            return render json: { error: "Choose the agency receipt or response file" }, status: :unprocessable_entity
+          end
           return render json: { error: "Idempotency key is required" }, status: :unprocessable_entity if params[:idempotency_key].blank?
 
-          existing_event = PayrollFilingEvent.includes(:evidence_document).find_by(
-            company_id: current_company_id,
-            idempotency_key: params[:idempotency_key]
-          )
+          existing_event = find_idempotent_event
           return render_idempotent_event(existing_event, identity) if existing_event
 
           upload_result = upload_evidence(identity) if params[:file].present?
           document = upload_result&.documents&.fetch(0)
-          event = ModuleSwitch.with_open_locks(current_company, ModuleSwitch::PAYROLL_LIFECYCLE_LOCK_KEYS,
+          event, replayed = ModuleSwitch.with_open_locks(current_company, ModuleSwitch::PAYROLL_LIFECYCLE_LOCK_KEYS,
             expected_organization_id: authorized_company_organization_id) do |locked|
-            recorded_event = PayrollFilingEvidenceRecorder.new(
+            recorder = PayrollFilingEvidenceRecorder.new(
               company: locked.fetch(:company),
               actor: current_user,
-              attributes: identity.merge(event_params.to_h),
+              attributes: identity.merge(event_attributes),
               evidence_document: document
-            ).call
-
-            AuditLog.record!(
-              user: current_user,
-              company_id: current_company_id,
-              action: "payroll_filing_records##{recorded_event.event_type}",
-              record_type: "payroll_filing_records",
-              record_id: recorded_event.payroll_filing_record_id,
-              subject_name: recorded_event.payroll_filing_record.display_name,
-              metadata: {
-                event_id: recorded_event.id,
-                filing_type: recorded_event.payroll_filing_record.filing_type,
-                filing_kind: recorded_event.payroll_filing_record.filing_kind,
-                sequence_number: recorded_event.payroll_filing_record.sequence_number,
-                supersedes_filing_record_id: recorded_event.payroll_filing_record.supersedes_filing_record_id,
-                tax_year: recorded_event.payroll_filing_record.tax_year,
-                quarter: recorded_event.payroll_filing_record.quarter,
-                reference_number: recorded_event.reference_number,
-                evidence_document_id: document&.id,
-                agency: recorded_event.payroll_filing_record.agency,
-                download_audit_id: recorded_event.download_audit_id,
-                file_digest: recorded_event.file_digest,
-                source_fingerprint: recorded_event.source_fingerprint
-              },
-              ip_address: request.remote_ip,
-              user_agent: request.user_agent
             )
-            recorded_event
+            recorded_event = recorder.call
+
+            unless recorder.replayed?
+              AuditLog.record!(
+                user: current_user,
+                company_id: current_company_id,
+                action: "payroll_filing_records##{recorded_event.event_type}",
+                record_type: "payroll_filing_records",
+                record_id: recorded_event.payroll_filing_record_id,
+                subject_name: recorded_event.payroll_filing_record.display_name,
+                metadata: {
+                  event_id: recorded_event.id,
+                  filing_type: recorded_event.payroll_filing_record.filing_type,
+                  filing_kind: recorded_event.payroll_filing_record.filing_kind,
+                  amendment_track: recorded_event.payroll_filing_record.amendment_track,
+                  sequence_number: recorded_event.payroll_filing_record.sequence_number,
+                  supersedes_filing_record_id: recorded_event.payroll_filing_record.supersedes_filing_record_id,
+                  effective_baseline_filing_record_id: recorded_event.payroll_filing_record.effective_baseline_filing_record_id,
+                  correction_group_id: recorded_event.payroll_filing_record.correction_group_id,
+                  correction_record_type: recorded_event.correction_record_type,
+                  correction_record_id: recorded_event.correction_record_id,
+                  external_original_document_id: recorded_event.payroll_filing_record.external_original_document_id,
+                  tax_year: recorded_event.payroll_filing_record.tax_year,
+                  quarter: recorded_event.payroll_filing_record.quarter,
+                  reference_number: recorded_event.reference_number,
+                  evidence_document_id: document&.id,
+                  agency: recorded_event.payroll_filing_record.agency,
+                  download_audit_id: recorded_event.download_audit_id,
+                  file_digest: recorded_event.file_digest,
+                  source_fingerprint: recorded_event.source_fingerprint
+                },
+                ip_address: request.remote_ip,
+                user_agent: request.user_agent
+              )
+            end
+            [ recorded_event, recorder.replayed? ]
+          end
+
+          if replayed
+            cleanup_upload(upload_result)
+            return render_event_response(event, identity, status: :ok)
           end
 
           render_event_response(event, identity, status: :created)
@@ -98,10 +126,7 @@ module Api
           render json: { error: e.message }, status: :unprocessable_entity
         rescue ActiveRecord::RecordNotUnique
           cleanup_upload(upload_result)
-          existing_event = PayrollFilingEvent.includes(:evidence_document).find_by(
-            company_id: current_company_id,
-            idempotency_key: params[:idempotency_key]
-          )
+          existing_event = find_idempotent_event
           return render_idempotent_event(existing_event, identity) if existing_event
 
           render json: { error: "The filing changed while this evidence was being saved. Refresh and try again." }, status: :conflict
@@ -121,7 +146,11 @@ module Api
 
         private
 
-        def filing_identity
+        def amendment_request?
+          params[:filing_kind].to_s == "amendment"
+        end
+
+        def filing_identity(for_event: false)
           filing_type = params[:filing_type].to_s
           unless filing_type.in?(PayrollFilingRecord::FILING_TYPES)
             render json: { error: "Unsupported filing type" }, status: :unprocessable_entity
@@ -141,13 +170,53 @@ module Api
             return {}
           end
 
-          { company_id: current_company_id, filing_type: filing_type, tax_year: tax_year, quarter: quarter,
-            agency: annual ? (filing_type == "form_1099_nec" ? "drt" : tax_year < YearEnd::Checklist::FIRST_TAX_YEAR ? "legacy" : params[:agency].presence || "legacy") : "" }
+          agency = if !annual
+            ""
+          elsif filing_type == "form_1099_nec"
+            "drt"
+          elsif for_event && amendment_request?
+            params[:agency].presence.to_s
+          elsif tax_year < YearEnd::Checklist::FIRST_TAX_YEAR
+            "legacy"
+          else
+            params[:agency].presence || "legacy"
+          end
+
+          { company_id: current_company_id, filing_type: filing_type, tax_year: tax_year, quarter: quarter, agency: agency }
+        end
+
+        def amendment_lookup_identity(identity)
+          if identity[:filing_type] == "w2_gu_w3_ss" && identity[:tax_year] < YearEnd::Checklist::FIRST_TAX_YEAR
+            requested_agency = params[:agency].presence.to_s
+            return identity.merge(agency: requested_agency) if requested_agency.in?(%w[ssa drt])
+
+            return identity.merge(agency: %w[ssa drt legacy])
+          end
+
+          identity
+        end
+
+        def original_lookup_identity(identity)
+          if identity[:filing_type] == "w2_gu_w3_ss" && identity[:tax_year] < YearEnd::Checklist::FIRST_TAX_YEAR
+            return identity.merge(agency: "legacy")
+          end
+
+          identity
         end
 
         def event_params
           params.permit(
+            :filing_kind,
+            :amendment_track,
             :filing_record_id,
+            :expected_head_id,
+            :expected_effective_baseline_id,
+            :expected_sequence_number,
+            :sequence_number,
+            :correction_group_id,
+            :correction_record_type,
+            :correction_record_id,
+            :external_original_document_id,
             :download_audit_id,
             :event_type,
             :occurred_at,
@@ -160,24 +229,90 @@ module Api
           )
         end
 
+        # Pass external_original_reference without silently dropping unknown or
+        # forbidden keys so PayrollFilingEventRequestMatcher explicitly rejects them.
+        def event_attributes
+          attrs = event_params.to_h
+          if params.key?(:external_original_reference)
+            raw_ref = params[:external_original_reference]
+            attrs["external_original_reference"] = raw_ref.is_a?(ActionController::Parameters) ? raw_ref.to_unsafe_h : raw_ref
+          end
+          attrs
+        end
+
         def load_original_chain(identity)
-          PayrollFilingRecord.includes(events: [ :recorded_by, :evidence_document, :download_audit ])
+          PayrollFilingRecord.includes(:external_original_document, events: [ :recorded_by, :evidence_document, :download_audit ])
             .originals
             .where(identity)
             .ordered_lineage
             .to_a
         end
 
+        def load_amendment_chain(identity)
+          PayrollFilingRecord.includes(:external_original_document, events: [ :recorded_by, :evidence_document, :download_audit ])
+            .amendments
+            .where(identity)
+            .order(:amendment_track, :sequence_number, :id)
+            .to_a
+        end
+
+        def build_amendment_chains(identity:, originals:, amendments:, legacy_originals:)
+          tracks = identity[:filing_type] == "federal_941" ? PayrollFilingRecord::AMENDMENT_TRACKS : [ "" ]
+          chains = tracks.each_with_object({}) do |track, acc|
+            state = PayrollFilingRecord.amendment_chain_state(
+              records: originals + amendments,
+              amendment_track: track,
+              legacy_originals: legacy_originals
+            )
+            acc[track] = {
+              amendment_track: track,
+              chain_head_id: state[:chain_head]&.id,
+              effective_baseline_id: state[:effective_baseline]&.id,
+              in_flight_amendment_id: state[:in_flight_amendment]&.id
+            }
+          end
+
+          selected_track = if identity[:filing_type] == "federal_941"
+            requested = params[:amendment_track].to_s
+            requested.in?(PayrollFilingRecord::AMENDMENT_TRACKS) ? requested : nil
+          else
+            ""
+          end
+
+          {
+            chains: chains,
+            chain_head_id: selected_track ? chains.dig(selected_track, :chain_head_id) : nil,
+            effective_baseline_id: selected_track ? chains.dig(selected_track, :effective_baseline_id) : nil
+          }
+        end
+
         def render_event_response(event, identity, status:)
-          originals = load_original_chain(identity)
-          recorded = originals.find { |attempt| attempt.id == event.payroll_filing_record_id } ||
-            PayrollFilingRecord.includes(events: [ :recorded_by, :evidence_document, :download_audit ]).find(event.payroll_filing_record_id)
+          orig_identity = original_lookup_identity(identity)
+          originals = load_original_chain(orig_identity)
+          amendments = load_amendment_chain(identity)
+          legacy_originals = if identity[:filing_type] == "w2_gu_w3_ss" && identity[:agency] != "legacy"
+            orig_identity[:agency] == "legacy" ? originals : load_original_chain(identity.merge(agency: "legacy"))
+          else
+            []
+          end
+          recorded = (originals + amendments).find { |attempt| attempt.id == event.payroll_filing_record_id } ||
+            PayrollFilingRecord.includes(:external_original_document, events: [ :recorded_by, :evidence_document, :download_audit ]).find(event.payroll_filing_record_id)
           actionable = PayrollFilingRecord.preferred_original_from(originals) || recorded
           current_source = current_source_snapshot(actionable.company, identity)
+          chain_summary = build_amendment_chains(
+            identity: identity,
+            originals: orig_identity[:agency] == identity[:agency] ? originals : [],
+            amendments: amendments,
+            legacy_originals: legacy_originals
+          )
           render json: {
             filing: serialize_record(actionable, current_source: current_source),
             recorded_filing: serialize_record(recorded, current_source: current_source),
-            filings: originals.map { |attempt| serialize_record(attempt, current_source: current_source) }
+            filings: originals.map { |attempt| serialize_record(attempt, current_source: current_source) },
+            amendments: amendments.map { |attempt| serialize_record(attempt, current_source: current_source) },
+            amendment_chains: chain_summary[:chains],
+            chain_head_id: chain_summary[:chain_head_id],
+            effective_baseline_id: chain_summary[:effective_baseline_id]
           }, status: status
         end
 
@@ -238,52 +373,13 @@ module Api
         end
 
         def same_event_request?(event, identity)
-          record = event.payroll_filing_record
-          event.event_type == params[:event_type].to_s &&
-            event.reference_number == params[:reference_number].to_s.strip &&
-            event.preparer_name == params[:preparer_name].to_s.strip &&
-            event.signer_name.to_s == params[:signer_name].to_s.strip &&
-            event.signer_title.to_s == params[:signer_title].to_s.strip &&
-            event.download_audit_id.to_s == params[:download_audit_id].to_s &&
-            event.notes.to_s == params[:notes].to_s &&
-            same_target_record?(event) &&
-            same_occurred_at?(event) &&
-            record.attributes.slice("company_id", "filing_type", "tax_year", "quarter", "agency") == identity.stringify_keys &&
-            evidence_digest(event.evidence_document) == uploaded_file_digest
-        end
-
-        def same_target_record?(event)
-          requested_id = parsed_filing_record_id
-          return false if requested_id == :invalid
-
-          if event.request_target_omitted?
-            requested_id.nil?
-          elsif event.request_target_record_id.present?
-            requested_id == event.request_target_record_id
-          else
-            requested_id.nil? || requested_id == event.payroll_filing_record_id
-          end
-        end
-
-        def parsed_filing_record_id
-          return nil if params[:filing_record_id].blank?
-
-          Integer(params[:filing_record_id].to_s, 10, exception: false) || :invalid
-        end
-
-        def same_occurred_at?(event)
-          return true if params[:occurred_at].blank?
-
-          event.occurred_at == Time.zone.parse(params[:occurred_at].to_s)
-        rescue ArgumentError
-          false
-        end
-
-        def evidence_digest(document)
-          return nil unless document
-
-          data = R2StorageService.new.download(document.file_key)
-          data && Digest::SHA256.hexdigest(data)
+          PayrollFilingEventRequestMatcher.same_request?(
+            event: event,
+            identity: identity,
+            attributes: event_attributes,
+            uploaded_file_digest: uploaded_file_digest,
+            compare_uploaded_digest: true
+          )
         end
 
         def uploaded_file_digest
@@ -318,6 +414,14 @@ module Api
             superseded_at: record.superseded_at&.iso8601,
             supersedes_filing_record_id: record.supersedes_filing_record_id,
             effective_baseline_filing_record_id: record.effective_baseline_filing_record_id,
+            correction_group_id: record.correction_group_id,
+            external_original_reference: record.external_original_reference,
+            external_original_document: record.external_original_document && {
+              id: record.external_original_document.id,
+              file_name: record.external_original_document.file_name,
+              content_type: record.external_original_document.content_type,
+              preview_available: record.external_original_document.preview_available?
+            },
             status: record.status,
             submitted_at: record.submitted_at&.iso8601,
             resolved_at: record.resolved_at&.iso8601,
@@ -362,6 +466,8 @@ module Api
             recorded_by: event.recorded_by.name,
             download_audit_id: event.download_audit_id,
             file_digest: event.file_digest,
+            correction_record_type: event.correction_record_type,
+            correction_record_id: event.correction_record_id,
             evidence_document: event.evidence_document && {
               id: event.evidence_document.id,
               file_name: event.evidence_document.file_name,

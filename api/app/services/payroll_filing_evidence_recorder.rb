@@ -5,69 +5,81 @@ class PayrollFilingEvidenceRecorder
   class Conflict < Error; end
 
   OUTCOME_EVENTS = %w[accepted accepted_with_errors rejected].freeze
+  AMENDMENT_SUBMISSION_EVENTS = %w[submitted resubmitted].freeze
 
   def initialize(company:, actor:, attributes:, evidence_document:)
     @company = company
     @actor = actor
     @attributes = attributes.to_h.with_indifferent_access
     @evidence_document = evidence_document
+    @replayed = false
+  end
+
+  def replayed?
+    @replayed
   end
 
   def call
-    validate_identity!
-    validate_event!
+    validate_base_identity!
 
     ModuleSwitch.with_open_locks(company, ModuleSwitch::PAYROLL_LIFECYCLE_LOCK_KEYS) do |locked|
       locked_company = locked.fetch(:company)
       switch_on = locked.fetch(:activations).key?(ModuleSwitch::FILING_CORRECTIONS_AND_NOTICES_KEY)
-      identity_records = PayrollFilingRecord.where(identity).order(:id).lock.to_a
-      preserved_chain = preserved_chain?(switch_on: switch_on, identity_records: identity_records)
-      record = resolve_target_record!(identity_records, preserved_chain: preserved_chain)
-      preserve_lineage = preserved_chain || record&.lineage_preserved? || false
-      validate_transition!(record)
 
-      download = submission_download!
-      source = source_for(record)
-      occurred_at = parse_occurred_at!
-      validate_chronology!(record, occurred_at)
-      retained_document = retain_evidence_document!(locked_company) if evidence_document.present?
-
-      if record.nil?
-        create_initial_original!(
-          locked_company: locked_company,
-          source: source,
-          occurred_at: occurred_at,
-          download: download,
-          retained_document: retained_document,
-          lineage_preserved: preserve_lineage
+      if attributes[:idempotency_key].present?
+        existing_event = PayrollFilingEvent.find_by(
+          company_id: locked_company.id,
+          idempotency_key: attributes[:idempotency_key]
         )
-      elsif preserve_lineage && event_type == "resubmitted"
-        create_replacement_original!(
+        if existing_event
+          if PayrollFilingEventRequestMatcher.same_request?(
+            event: existing_event,
+            identity: identity,
+            attributes: attributes,
+            evidence_document: evidence_document,
+            compare_uploaded_digest: false
+          )
+            @replayed = true
+            return existing_event
+          end
+          raise Conflict, "This idempotency key was already used for different filing evidence"
+        end
+      end
+
+      validate_identity!
+      validate_event!
+
+      agencies_to_lock = if filing_type == "w2_gu_w3_ss" && agency.in?(%w[ssa drt])
+        [ agency, "legacy" ]
+      else
+        [ agency ]
+      end
+      locked_records = PayrollFilingRecord.where(
+        company_id: locked_company.id,
+        filing_type: filing_type,
+        tax_year: tax_year,
+        quarter: quarter,
+        agency: agencies_to_lock
+      ).order(:id).lock.to_a
+      identity_records = locked_records.select { |row| row.agency == agency }
+      legacy_originals = if filing_type == "w2_gu_w3_ss" && agency.in?(%w[ssa drt])
+        locked_records.select { |row| row.agency == "legacy" && row.original? }
+      else
+        []
+      end
+
+      if amendment?
+        call_amendment!(
           locked_company: locked_company,
-          prior: record,
+          switch_on: switch_on,
           identity_records: identity_records,
-          source: source,
-          occurred_at: occurred_at,
-          download: download,
-          retained_document: retained_document
-        )
-      elsif preserve_lineage
-        record_preserved_outcome!(
-          locked_company: locked_company,
-          record: record,
-          source: source,
-          occurred_at: occurred_at,
-          download: download,
-          retained_document: retained_document
+          legacy_originals: legacy_originals
         )
       else
-        record_legacy_in_place_event!(
+        call_original!(
           locked_company: locked_company,
-          record: record,
-          source: source,
-          occurred_at: occurred_at,
-          download: download,
-          retained_document: retained_document
+          switch_on: switch_on,
+          identity_records: identity_records
         )
       end
     end
@@ -83,6 +95,22 @@ class PayrollFilingEvidenceRecorder
 
   def filing_type
     attributes[:filing_type].to_s
+  end
+
+  def filing_kind
+    (attributes[:filing_kind].presence || "original").to_s
+  end
+
+  def original?
+    filing_kind == "original"
+  end
+
+  def amendment?
+    filing_kind == "amendment"
+  end
+
+  def amendment_track
+    attributes[:amendment_track].to_s
   end
 
   def tax_year
@@ -113,8 +141,319 @@ class PayrollFilingEvidenceRecorder
   def agency
     return "" if quarter.present?
     return "drt" if filing_type == "form_1099_nec"
+    return attributes[:agency].to_s if amendment?
 
     tax_year < YearEnd::Checklist::FIRST_TAX_YEAR ? "legacy" : attributes[:agency].presence || "legacy"
+  end
+
+  def call_original!(locked_company:, switch_on:, identity_records:)
+    preserved_chain = preserved_chain?(switch_on: switch_on, identity_records: identity_records)
+    record = resolve_target_record!(identity_records, preserved_chain: preserved_chain)
+    preserve_lineage = preserved_chain || record&.lineage_preserved? || false
+    validate_transition!(record)
+    validate_original_sequence!(record, identity_records, preserve_lineage: preserve_lineage)
+
+    download = submission_download!
+    source = source_for(record)
+    occurred_at = parse_occurred_at!
+    validate_chronology!(record, occurred_at)
+    retained_document, = retain_documents!(locked_company: locked_company, external_original_document_id: nil)
+
+    if record.nil?
+      create_initial_original!(
+        locked_company: locked_company,
+        source: source,
+        occurred_at: occurred_at,
+        download: download,
+        retained_document: retained_document,
+        lineage_preserved: preserve_lineage
+      )
+    elsif preserve_lineage && event_type == "resubmitted"
+      create_replacement_original!(
+        locked_company: locked_company,
+        prior: record,
+        identity_records: identity_records,
+        source: source,
+        occurred_at: occurred_at,
+        download: download,
+        retained_document: retained_document
+      )
+    elsif preserve_lineage
+      record_preserved_outcome!(
+        locked_company: locked_company,
+        record: record,
+        source: source,
+        occurred_at: occurred_at,
+        download: download,
+        retained_document: retained_document
+      )
+    else
+      record_legacy_in_place_event!(
+        locked_company: locked_company,
+        record: record,
+        source: source,
+        occurred_at: occurred_at,
+        download: download,
+        retained_document: retained_document
+      )
+    end
+  end
+
+  def call_amendment!(locked_company:, switch_on:, identity_records:, legacy_originals:)
+    chain = PayrollFilingRecord.amendment_chain_state(
+      records: identity_records,
+      amendment_track: amendment_track,
+      legacy_originals: legacy_originals
+    )
+    occurred_at = parse_occurred_at!
+
+    if event_type == "submitted"
+      record_new_amendment!(
+        locked_company: locked_company,
+        switch_on: switch_on,
+        chain: chain,
+        occurred_at: occurred_at
+      )
+    elsif event_type == "resubmitted"
+      record_amendment_retry!(
+        locked_company: locked_company,
+        switch_on: switch_on,
+        chain: chain,
+        occurred_at: occurred_at
+      )
+    else
+      record_amendment_outcome!(
+        locked_company: locked_company,
+        identity_records: identity_records,
+        chain: chain,
+        occurred_at: occurred_at
+      )
+    end
+  end
+
+  def record_new_amendment!(locked_company:, switch_on:, chain:, occurred_at:)
+    unless switch_on
+      raise Error, "Filing corrections and amendments require the filing corrections module to be enabled"
+    end
+    if requested_filing_record_id.present?
+      raise Error, "Use expected_head_id and expected_effective_baseline_id instead of filing_record_id when starting a new amendment"
+    end
+    if chain[:in_flight_amendment]
+      raise Conflict, "An amendment is already in flight for this filing. Record its agency outcome before starting another amendment."
+    end
+    if chain[:amendments].empty?
+      if chain[:in_app_original].present? && chain[:amendable_original].nil?
+        raise Error, "Wait for the original filing agency outcome before recording an amendment"
+      end
+      if chain[:amendable_original].nil? && (chain[:originals].any? || chain[:legacy_originals].any?)
+        raise Error, "An accepted original filing is required before recording an amendment; resubmit a rejected original instead"
+      end
+    end
+
+    verify_expected_chain_state!(chain)
+
+    head = chain[:chain_head]
+    baseline = chain[:effective_baseline]
+    if head&.amendment? && head.status == "rejected"
+      raise Error, "Retry the rejected amendment with event_type 'resubmitted' instead of starting a new amendment"
+    end
+
+    next_sequence = chain[:amendments].map(&:sequence_number).max.to_i + 1
+    if requested_sequence_number.present? && requested_sequence_number != next_sequence
+      raise Conflict, "Expected amendment sequence ##{requested_sequence_number}, but the next amendment sequence is ##{next_sequence}."
+    end
+
+    ext_ref, ext_doc_id = resolve_amendment_external_origin!(head: head, retrying: false)
+    validate_chronology!(head, occurred_at)
+    retained_evidence, retained_ext_doc = retain_documents!(
+      locked_company: locked_company,
+      external_original_document_id: ext_doc_id
+    )
+    source = PayrollFilingSourceSnapshot.new(company: locked_company, tax_year: tax_year, quarter: quarter).call
+
+    record = PayrollFilingRecord.create!(
+      **identity,
+      filing_kind: "amendment",
+      sequence_number: next_sequence,
+      amendment_track: amendment_track,
+      lineage_preserved: true,
+      superseded_at: nil,
+      supersedes_filing_record_id: head&.id,
+      effective_baseline_filing_record_id: baseline&.id,
+      correction_group_id: normalized_optional_text(:correction_group_id),
+      external_original_reference: ext_ref,
+      external_original_document_id: retained_ext_doc&.id,
+      status: "submitted",
+      submitted_at: occurred_at,
+      confirmation_number: attributes[:reference_number].to_s.strip,
+      source_fingerprint: source.fingerprint,
+      source_snapshot: source.snapshot
+    )
+
+    create_event!(
+      record: record,
+      locked_company: locked_company,
+      from_status: nil,
+      source: source,
+      occurred_at: occurred_at,
+      download: nil,
+      retained_document: retained_evidence
+    )
+  end
+
+  def record_amendment_retry!(locked_company:, switch_on:, chain:, occurred_at:)
+    unless switch_on
+      raise Error, "Filing corrections and amendments require the filing corrections module to be enabled"
+    end
+    if chain[:in_flight_amendment]
+      raise Conflict, "An amendment is already in flight for this filing. Record its agency outcome before retrying."
+    end
+
+    head = chain[:chain_head]
+    raise Conflict, "No amendment exists to resubmit. Reload and try again." unless head&.amendment?
+
+    if requested_filing_record_id.present? && requested_filing_record_id != head.id
+      raise Conflict, "This amendment attempt is no longer the current chain head. Reload and try again."
+    end
+
+    verify_expected_chain_state!(chain)
+
+    unless head.status == "rejected"
+      raise Error, "Only a rejected amendment can be resubmitted. Start a new amendment instead."
+    end
+
+    next_sequence = chain[:amendments].map(&:sequence_number).max.to_i + 1
+    if requested_sequence_number.present? && requested_sequence_number != next_sequence
+      raise Conflict, "Expected amendment sequence ##{requested_sequence_number}, but the next amendment sequence is ##{next_sequence}."
+    end
+
+    ext_ref, ext_doc_id = resolve_amendment_external_origin!(head: head, retrying: true)
+    validate_chronology!(head, occurred_at)
+    retained_evidence, retained_ext_doc = retain_documents!(
+      locked_company: locked_company,
+      external_original_document_id: ext_doc_id
+    )
+    source = PayrollFilingSourceSnapshot.new(company: locked_company, tax_year: tax_year, quarter: quarter).call
+
+    record = PayrollFilingRecord.create!(
+      **identity,
+      filing_kind: "amendment",
+      sequence_number: next_sequence,
+      amendment_track: amendment_track,
+      lineage_preserved: true,
+      superseded_at: nil,
+      supersedes_filing_record_id: head.id,
+      effective_baseline_filing_record_id: head.effective_baseline_filing_record_id,
+      correction_group_id: head.correction_group_id,
+      external_original_reference: ext_ref,
+      external_original_document_id: retained_ext_doc&.id,
+      status: "submitted",
+      submitted_at: occurred_at,
+      confirmation_number: attributes[:reference_number].to_s.strip,
+      source_fingerprint: source.fingerprint,
+      source_snapshot: source.snapshot
+    )
+
+    create_event!(
+      record: record,
+      locked_company: locked_company,
+      from_status: "rejected",
+      source: source,
+      occurred_at: occurred_at,
+      download: nil,
+      retained_document: retained_evidence
+    )
+  end
+
+  def record_amendment_outcome!(locked_company:, identity_records:, chain:, occurred_at:)
+    target_id = requested_filing_record_id
+    raise Conflict, "Specify filing_record_id when updating an amendment filing." if target_id.nil?
+
+    if attributes[:external_original_reference].present? || attributes[:external_original_document_id].present?
+      raise Error, "External original reference and document cannot be changed on an outcome event"
+    end
+
+    record = chain[:amendments].find { |candidate| candidate.id == target_id }
+    unless record
+      other = identity_records.find { |candidate| candidate.id == target_id }
+      raise Error, "Filing record does not match the requested amendment track or filing kind" if other
+      raise Conflict, "This amendment attempt is no longer the current amendment head. Reload and try again." if chain[:amendments].any?
+
+      raise Error, "Filing record not found"
+    end
+
+    if chain[:chain_head]&.id != record.id
+      raise Conflict, "Only the current amendment head can be updated. Reload and try again."
+    end
+    if requested_expected_head_id.present? && requested_expected_head_id != record.id
+      raise Conflict, "The amendment chain changed before this outcome was saved. Reload and try again."
+    end
+    if requested_expected_effective_baseline_id.present? && requested_expected_effective_baseline_id != chain[:effective_baseline]&.id
+      raise Conflict, "The amendment baseline changed before this outcome was saved. Reload and try again."
+    end
+    if requested_sequence_number.present? && requested_sequence_number != record.sequence_number
+      raise Conflict, "Expected amendment sequence ##{requested_sequence_number}, but target amendment is ##{record.sequence_number}."
+    end
+
+    allowed = {
+      "submitted" => OUTCOME_EVENTS,
+      "accepted" => %w[correction_needed],
+      "accepted_with_errors" => %w[correction_needed],
+      "rejected" => [],
+      "needs_correction" => []
+    }.fetch(record.status)
+    unless event_type.in?(allowed)
+      raise Error, "#{record.display_name} amendment cannot move from #{record.status.humanize.downcase} to #{event_type.humanize.downcase}"
+    end
+
+    if event_type == "correction_needed" && record.has_amendment_children?
+      raise Error, "#{record.display_name} already has an amendment filed against it. Further corrections must proceed as a new amendment."
+    end
+
+    validate_chronology!(record, occurred_at)
+    retained_evidence, = retain_documents!(locked_company: locked_company, external_original_document_id: nil)
+    source = PayrollFilingSourceSnapshot::Result.new(snapshot: record.source_snapshot, fingerprint: record.source_fingerprint)
+
+    record_preserved_outcome!(
+      locked_company: locked_company,
+      record: record,
+      source: source,
+      occurred_at: occurred_at,
+      download: nil,
+      retained_document: retained_evidence
+    )
+  end
+
+  def verify_expected_chain_state!(chain)
+    actual_head_id = chain[:chain_head]&.id
+    actual_baseline_id = chain[:effective_baseline]&.id
+    return if requested_expected_head_id == actual_head_id && requested_expected_effective_baseline_id == actual_baseline_id
+
+    raise Conflict, "The amendment chain changed before this submission was saved. Reload and try again."
+  end
+
+  def resolve_amendment_external_origin!(head:, retrying:)
+    provided_ref = normalized_request_external_original_reference
+    provided_doc_id = requested_external_original_document_id
+
+    if head.nil?
+      raise Error, "External original reference is required when no in-app original exists" if provided_ref.blank?
+
+      return [ provided_ref, provided_doc_id ]
+    end
+
+    if head.external_original_reference.present?
+      if provided_ref.present? && provided_ref != head.external_original_reference
+        message = retrying ? "External original reference cannot change when retrying a rejected amendment" : "External original reference cannot change on an existing amendment chain"
+        raise Error, message
+      end
+      [ head.external_original_reference, provided_doc_id || head.external_original_document_id ]
+    else
+      if provided_ref.present? || provided_doc_id.present?
+        raise Error, "External original references are only allowed when no in-app original exists for this filing"
+      end
+      [ nil, nil ]
+    end
   end
 
   def resolve_target_record!(identity_records, preserved_chain:)
@@ -127,7 +466,7 @@ class PayrollFilingEvidenceRecorder
         end
         raise Error, "Filing record not found"
       end
-      raise Error, "Use the amendment workflow for amendment filings" if record.amendment?
+      raise Error, "Use filing_kind 'amendment' for amendment filings" if record.amendment?
       raise Conflict, "Superseded filing records cannot be updated" if record.superseded?
 
       if preserved_chain
@@ -150,19 +489,93 @@ class PayrollFilingEvidenceRecorder
   end
 
   def requested_filing_record_id
-    return nil if attributes[:filing_record_id].blank?
+    return @requested_filing_record_id if defined?(@requested_filing_record_id)
 
-    @requested_filing_record_id ||= Integer(attributes[:filing_record_id].to_s, 10)
-  rescue ArgumentError
-    raise Error, "Filing record not found"
+    parsed = PayrollFilingEventRequestMatcher.parse_optional_positive_integer(attributes[:filing_record_id])
+    raise Error, "Filing record not found" if parsed == :invalid
+
+    @requested_filing_record_id = parsed
+  end
+
+  def requested_expected_head_id
+    return @requested_expected_head_id if defined?(@requested_expected_head_id)
+
+    parsed = PayrollFilingEventRequestMatcher.parse_optional_positive_integer(attributes[:expected_head_id])
+    raise Error, "expected_head_id must be a positive integer" if parsed == :invalid
+
+    @requested_expected_head_id = parsed
+  end
+
+  def requested_expected_effective_baseline_id
+    return @requested_expected_effective_baseline_id if defined?(@requested_expected_effective_baseline_id)
+
+    parsed = PayrollFilingEventRequestMatcher.parse_optional_positive_integer(attributes[:expected_effective_baseline_id])
+    raise Error, "expected_effective_baseline_id must be a positive integer" if parsed == :invalid
+
+    @requested_expected_effective_baseline_id = parsed
+  end
+
+  def requested_sequence_number
+    return @requested_sequence_number if defined?(@requested_sequence_number)
+
+    parsed = PayrollFilingEventRequestMatcher.parse_requested_sequence_number(attributes)
+    raise Error, "Sequence number must be a positive integer" if parsed == :invalid
+
+    @requested_sequence_number = parsed
+  end
+
+  def requested_correction_record_type
+    attributes[:correction_record_type].to_s.strip.presence
+  end
+
+  def requested_correction_record_id
+    return @requested_correction_record_id if defined?(@requested_correction_record_id)
+
+    parsed = PayrollFilingEventRequestMatcher.parse_optional_positive_integer(attributes[:correction_record_id])
+    raise Error, "correction_record_id must be a positive integer" if parsed == :invalid
+
+    @requested_correction_record_id = parsed
+  end
+
+  def requested_external_original_document_id
+    return @requested_external_original_document_id if defined?(@requested_external_original_document_id)
+
+    parsed = PayrollFilingEventRequestMatcher.parse_optional_positive_integer(attributes[:external_original_document_id])
+    raise Error, "External original document not found" if parsed == :invalid
+
+    @requested_external_original_document_id = parsed
+  end
+
+  def normalized_request_external_original_reference
+    return @normalized_request_external_original_reference if defined?(@normalized_request_external_original_reference)
+
+    @normalized_request_external_original_reference = PayrollFilingEventRequestMatcher.normalize_external_original_reference(
+      attributes[:external_original_reference],
+      strict: true
+    )
   end
 
   def preserved_chain?(switch_on:, identity_records:)
     return true if switch_on
 
     identity_records.size > 1 || identity_records.any? do |row|
-      row.lineage_preserved? || row.amendment? || row.sequence_number > 1 || row.superseded?
+      row.lineage_preserved? || row.amendment? || row.sequence_number > 1 || row.superseded? || row.has_amendment_children?
     end
+  end
+
+  def validate_original_sequence!(record, identity_records, preserve_lineage:)
+    return if requested_sequence_number.nil?
+
+    expected = if record.nil?
+      1
+    elsif preserve_lineage && event_type == "resubmitted"
+      identity_records.select(&:original?).map(&:sequence_number).max.to_i + 1
+    else
+      record.sequence_number
+    end
+    return if requested_sequence_number == expected
+
+    raise Conflict, "Expected filing sequence ##{requested_sequence_number}, but current sequence is ##{expected}."
   end
 
   def create_initial_original!(locked_company:, source:, occurred_at:, download:, retained_document:, lineage_preserved:)
@@ -268,12 +681,21 @@ class PayrollFilingEvidenceRecorder
       file_digest: download&.metadata&.fetch("file_digest", nil),
       request_target_record_id: requested_filing_record_id,
       request_target_omitted: requested_filing_record_id.nil?,
+      request_filing_kind: filing_kind,
+      request_amendment_track: amendment_track,
+      request_expected_head_id: requested_expected_head_id,
+      request_expected_effective_baseline_id: requested_expected_effective_baseline_id,
+      request_sequence_number: requested_sequence_number,
+      correction_record_type: requested_correction_record_type,
+      correction_record_id: requested_correction_record_id,
+      request_external_original_reference: normalized_request_external_original_reference,
+      request_external_original_document_id: requested_external_original_document_id,
       idempotency_key: attributes[:idempotency_key].presence || SecureRandom.uuid
     )
   end
 
   def submission_download!
-    return unless quarter.nil? && tax_year >= YearEnd::Checklist::FIRST_TAX_YEAR && event_type.in?(%w[submitted resubmitted])
+    return unless original? && quarter.nil? && tax_year >= YearEnd::Checklist::FIRST_TAX_YEAR && event_type.in?(%w[submitted resubmitted])
 
     raise Error, "Choose Social Security (BSO) or Guam DRT (GuamTax)" unless agency.in?(%w[ssa drt])
     downloads = AnnualFilingDownloads.new(company: company, year: tax_year, filing_type: filing_type)
@@ -291,17 +713,85 @@ class PayrollFilingEvidenceRecorder
     log
   end
 
-  def validate_identity!
+  def validate_base_identity!
     raise Error, "Unsupported filing type" unless filing_type.in?(PayrollFilingRecord::FILING_TYPES)
+    raise Error, "Unsupported filing kind" unless filing_kind.in?(PayrollFilingRecord::FILING_KINDS)
     raise Error, "tax_year must be a valid tax year" unless tax_year.in?(2000..2200)
     raise Error, "quarter must be 1, 2, 3, or 4" if quarter.present? && !quarter.in?(1..4)
     raise Error, Company::DEMO_UNAVAILABLE_MESSAGE if company.legacy_demo?
     raise Error, "Test workspaces cannot record filings" if company.practice_copy?
-    return if evidence_document.nil? && quarter.nil? && tax_year >= YearEnd::Checklist::FIRST_TAX_YEAR
+  end
 
+  def validate_identity!
+    validate_amendment_track!
+    validate_w2_amendment_agency!
+    validate_correction_record_binding!
+    requested_expected_head_id
+    requested_expected_effective_baseline_id
+    requested_sequence_number
+    validate_correction_group_id!
+    validate_external_original_inputs!
+
+    return if original? && evidence_document.nil? && quarter.nil? && tax_year >= YearEnd::Checklist::FIRST_TAX_YEAR
+
+    raise Error, "Choose the agency receipt or response file" if amendment? && evidence_document.nil?
     raise Error, "Evidence must belong to this company" unless evidence_document&.company_id == company.id
     raise Error, "Choose a filing-evidence document" unless evidence_document.category == "filing_evidence"
     raise Error, "Filing evidence must be retained as an internal document" if evidence_document.visible_to_client?
+  end
+
+  def validate_amendment_track!
+    if original?
+      raise Error, "Amendment track is only valid for Federal Form 941 amendments" if amendment_track.present?
+    elsif filing_type == "federal_941"
+      unless amendment_track.in?(PayrollFilingRecord::AMENDMENT_TRACKS)
+        raise Error, "Choose an amendment track (adjustment or claim) for Form 941-X"
+      end
+    elsif amendment_track.present?
+      raise Error, "Amendment track is only valid for Federal Form 941 amendments"
+    end
+  end
+
+  def validate_w2_amendment_agency!
+    return unless amendment? && filing_type == "w2_gu_w3_ss"
+    return if agency.in?(%w[ssa drt])
+
+    raise Error, "Choose Social Security (BSO) or Guam DRT (GuamTax) for W-2 amendments"
+  end
+
+  def validate_correction_record_binding!
+    type = requested_correction_record_type
+    record_id = requested_correction_record_id
+    return if type.nil? && record_id.nil?
+
+    raise Error, "Correction record type and ID must be provided together" unless type.present? && record_id.present?
+    raise Error, "Correction record links are only valid for amendments" unless amendment?
+    unless type.in?(PayrollFilingEvent::CORRECTION_RECORD_TYPES)
+      raise Error, "Unsupported correction record type"
+    end
+    if type == "W2cCorrectionBatch" && filing_type != "w2_gu_w3_ss"
+      raise Error, "W2cCorrectionBatch can only be linked to W-2GU / W-3SS amendments"
+    end
+    if type == "Form941xCorrection" && filing_type != "federal_941"
+      raise Error, "Form941xCorrection can only be linked to Federal Form 941 amendments"
+    end
+  end
+
+  def validate_correction_group_id!
+    group_id = normalized_optional_text(:correction_group_id)
+    return if group_id.nil?
+
+    raise Error, "correction_group_id is only valid for amendments" unless amendment?
+    raise Error, "correction_group_id must be 36 characters or fewer" if group_id.length > 36
+  end
+
+  def validate_external_original_inputs!
+    if original? && (attributes[:external_original_reference].present? || attributes[:external_original_document_id].present?)
+      raise Error, "External original references are only valid for amendments"
+    end
+
+    normalized_request_external_original_reference
+    requested_external_original_document_id
   end
 
   def validate_event!
@@ -309,11 +799,17 @@ class PayrollFilingEvidenceRecorder
     raise Error, "Reference or confirmation number is required" if attributes[:reference_number].blank?
     raise Error, "Preparer name is required" if attributes[:preparer_name].blank?
     raise Error, "Idempotency key is required" if attributes[:idempotency_key].blank?
+    if amendment? && attributes[:download_audit_id].present?
+      raise Error, "Original e-file downloads cannot be attached to amendments"
+    end
 
-    # From the first checklist year an annual submission is bound to the
-    # final e-file instead and needs no signer. Earlier years keep it.
-    if (quarter.present? || tax_year < YearEnd::Checklist::FIRST_TAX_YEAR) && return_filing? && event_type.in?(%w[submitted resubmitted]) && attributes[:signer_name].blank?
+    # From the first checklist year an annual original submission is bound to
+    # the final e-file instead and needs no signer. Earlier years keep it.
+    if original? && (quarter.present? || tax_year < YearEnd::Checklist::FIRST_TAX_YEAR) && return_filing? && event_type.in?(%w[submitted resubmitted]) && attributes[:signer_name].blank?
       raise Error, "Signer name is required for a tax return submission"
+    end
+    if amendment? && event_type.in?(AMENDMENT_SUBMISSION_EVENTS) && attributes[:notes].blank?
+      raise Error, "Describe the amendment reason before saving"
     end
     if event_type.in?(%w[accepted_with_errors rejected correction_needed]) && attributes[:notes].blank?
       raise Error, "Explain the agency errors or rejection before saving"
@@ -491,14 +987,46 @@ class PayrollFilingEvidenceRecorder
     attributes[key].to_s.strip.presence
   end
 
-  def retain_evidence_document!(locked_company)
-    evidence_document.with_lock do
-      raise Error, "Evidence must belong to this company" unless evidence_document.company_id == locked_company.id
-      raise Error, "Choose a filing-evidence document" unless evidence_document.category == "filing_evidence"
-      raise Error, "Filing evidence must be retained as an internal document" if evidence_document.visible_to_client?
-
-      evidence_document.retain_as_evidence!
+  def retain_documents!(locked_company:, external_original_document_id:)
+    ext_doc = nil
+    if external_original_document_id.present?
+      ext_doc = ClientDocument.find_by(id: external_original_document_id, company_id: locked_company.id)
+      raise Error, "External original document not found" unless ext_doc
     end
+
+    docs_to_lock = [ evidence_document, ext_doc ].compact.uniq(&:id).sort_by(&:id)
+    locked_by_id = {}
+    docs_to_lock.each do |doc|
+      locked_doc = ClientDocument.lock.find_by(id: doc.id, company_id: locked_company.id)
+      raise Error, "Evidence document is no longer available" unless locked_doc
+
+      locked_by_id[locked_doc.id] = locked_doc
+    end
+
+    retained_evidence = nil
+    if evidence_document.present?
+      ev = locked_by_id.fetch(evidence_document.id)
+      raise Error, "Evidence must belong to this company" unless ev.company_id == locked_company.id
+      raise Error, "Choose a filing-evidence document" unless ev.category == "filing_evidence"
+      raise Error, "Filing evidence must be retained as an internal document" if ev.visible_to_client?
+
+      ev.ensure_usable_for!(:download, staff_read: false)
+      ev.update!(evidence_retained: true) unless ev.evidence_retained?
+      retained_evidence = ev
+    end
+
+    retained_ext_doc = nil
+    if ext_doc.present?
+      ext = locked_by_id.fetch(ext_doc.id)
+      raise Error, "External original document must belong to this company" unless ext.company_id == locked_company.id
+      raise Error, "External original document must be active and unarchived" if ext.archived?
+
+      ext.ensure_usable_for!(:download, staff_read: false)
+      ext.update!(evidence_retained: true) unless ext.evidence_retained?
+      retained_ext_doc = ext
+    end
+
+    [ retained_evidence, retained_ext_doc ]
   rescue ActiveRecord::RecordNotFound
     raise Error, "Evidence document is no longer available"
   rescue ClientDocumentScanner::Blocked => e
