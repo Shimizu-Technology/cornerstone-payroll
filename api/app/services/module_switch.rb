@@ -1,6 +1,8 @@
 # frozen_string_literal: true
 
 module ModuleSwitch
+  FILING_CORRECTIONS_AND_NOTICES_KEY = "payroll.filing_corrections_and_notices"
+
   KEYS = %w[
     hr.checklists
     hr.checklists.client_view
@@ -20,6 +22,14 @@ module ModuleSwitch
     payroll.remittance_tax_dates
     payroll.remittance_client_view
     payroll.remittance_queue
+    payroll.filing_corrections_and_notices
+    timekeeping.phone_clock
+  ].freeze
+
+  # Switch keys acquired in canonical sorted order at payroll commit, corrective
+  # paycheck, rollback, and demo-seed transaction entry before PayPeriod locks.
+  PAYROLL_LIFECYCLE_LOCK_KEYS = [
+    FILING_CORRECTIONS_AND_NOTICES_KEY
   ].freeze
 
   PARENTS = {
@@ -39,12 +49,17 @@ module ModuleSwitch
   LABELS = KEYS.zip([
     "Staff checklists", "Client checklists", "Paper I-9 dates", "New-hire reporting", "Policies",
     "Credentials", "Final-pay proof", "Paper W-4 summary", "Digital W-4", "Assisted in-person W-4 signing", "Digital W-9", "Signed paper form uploads", "PTO handoff", "Remittance estimates",
-    "Remittance recording", "Tax deposit dates", "Client remittance view", "Remittance queue"
+    "Remittance recording", "Tax deposit dates", "Client remittance view", "Remittance queue",
+    "Corrected filings, notices & commit receipts", "Phone clock"
   ]).to_h.freeze
 
   CREDENTIALS_BLOCKER = "Add at least one active credential type before turning on Credentials."
+  DEMO_ONLY_KEYS = %w[timekeeping.phone_clock].freeze
+  DEMO_ONLY_KEY_BLOCKER = "Phone clock is available for demo companies only during Phase 1."
   DEMO_SETUP_REASON = "Demo company setup"
   DEMO_ONLY_ACTIVATION_ERROR = "Demo activation is allowed only for demo companies"
+  NEW_SHAPE_DEMO_ONLY_KEYS = [ FILING_CORRECTIONS_AND_NOTICES_KEY ].freeze
+  NEW_SHAPE_DEMO_ONLY_ACTIVATION_ERROR = "This module can only be enabled on a new-shape demo company"
 
   # Turning these on needs the admin's own second factor verified within
   # MfaPolicy::STEP_UP_MAX_AGE_MINUTES, with no first-factor fallback while
@@ -80,11 +95,13 @@ module ModuleSwitch
     "payroll.remittance_client_view" => { "recording_period" => "Full pay period with remittance recording in use" }
   }.freeze
 
-  class Off < StandardError; end
-  class Conflict < StandardError; end
-  class Forbidden < StandardError; end
-  class Invalid < StandardError; end
-  class StepUpRequired < StandardError; end
+  class Error < StandardError; end
+  class Off < Error; end
+  class Conflict < Error; end
+  class Forbidden < Error; end
+  class Invalid < Error; end
+  class StepUpRequired < Error; end
+  class OrganizationChanged < Error; end
 
   class NotReady < Invalid
     attr_reader :failures
@@ -96,8 +113,15 @@ module ModuleSwitch
   end
 
   class << self
-    def key_allowed_for_company?(company, _key)
-      company.present? && !company.practice_copy?
+    def demo_only_key?(key)
+      DEMO_ONLY_KEYS.include?(key)
+    end
+
+    def key_allowed_for_company?(company, key)
+      return false unless company.present? && !company.practice_copy?
+      return company.demo? if demo_only_key?(key)
+
+      true
     end
 
     def on?(company, key)
@@ -174,6 +198,57 @@ module ModuleSwitch
         optional_keys: optional_keys, raise_if_off: true, &block)
     end
 
+    # Canonical outermost lock chain across payroll commit, corrective paycheck,
+    # rollback, filing evidence, document archival/deletion, portal threads,
+    # and demo-seed transactions so leaf operations never invert locks against
+    # ModuleSwitch.turn_off! or EmployeeAppSwitch::DemoStop:
+    #   Organization (FOR KEY SHARE, when lock_organization: true)
+    #   -> Company (FOR UPDATE)
+    #   -> open CompanyModuleSwitch rows for sorted allowed keys in (key, id) order (FOR SHARE)
+    # Yields { company: locked_company, activations: activations_by_key }.
+    def with_open_locks(company, keys, lock_organization: true, expected_organization_id: nil, requires_new: false)
+      raise Invalid, "Company is required" unless company
+
+      sorted_keys = Array(keys).map(&:to_s).uniq.sort
+      sorted_keys.each do |key|
+        raise Invalid, "Unknown module key" unless KEYS.include?(key)
+      end
+
+      expected_org_id = expected_organization_id || company.organization_id
+      if lock_organization && expected_org_id.blank?
+        raise ArgumentError, "Company organization_id is required when lock_organization is true"
+      end
+
+      CompanyModuleSwitch.transaction(requires_new: requires_new) do
+        if lock_organization
+          Organization.where(id: expected_org_id).lock("FOR KEY SHARE").load
+        end
+        locked_company = Company.lock.find(company.id)
+
+        if expected_org_id.present? && locked_company.organization_id != expected_org_id
+          raise OrganizationChanged,
+            "Company ##{locked_company.id} organization changed from #{expected_org_id} to #{locked_company.organization_id} while acquiring locks"
+        end
+
+        activations = {}
+        unless locked_company.practice_copy? || sorted_keys.empty?
+          allowed_keys = sorted_keys.select { |key| key_allowed_for_company?(locked_company, key) }
+          if allowed_keys.any?
+            CompanyModuleSwitch.where(company_id: locked_company.id, key: allowed_keys)
+              .open
+              .order(:key, :id)
+              .lock("FOR SHARE")
+              .to_a
+              .each do |activation|
+                activations[activation.key] = activation
+              end
+          end
+        end
+
+        yield({ company: locked_company, activations: activations })
+      end
+    end
+
     def allowed?(actor, company)
       StaffRolePolicy.allowed?(actor, :manage_organization) &&
         actor.payroll_access_allowed? && actor.can_access_company?(company.id)
@@ -183,6 +258,10 @@ module ModuleSwitch
     # SECOND_FACTOR_KEYS read it; every other key ignores it.
     def turn_on!(company, key, actor:, expected_id:, checks: {}, catch_up_from: nil, session_claims: nil)
       transition(company, key, actor, expected_id, currently_on: false) do |_latest, locked_company|
+        if NEW_SHAPE_DEMO_ONLY_KEYS.include?(key) && locked_company.legacy_demo?
+          raise Forbidden, NEW_SHAPE_DEMO_ONLY_ACTIVATION_ERROR
+        end
+
         recorded = assisted_signing_checks!(locked_company, checks) if key == W4AssistedSigning::SWITCH_KEY
         validate_turn_on_prerequisites!(locked_company, key)
 
@@ -205,6 +284,9 @@ module ModuleSwitch
     # go through #turn_on! with admin second-factor verification intact.
     def turn_on_for_demo!(company, key, actor:, expected_id:, checks: {}, catch_up_from: nil, reason: DEMO_SETUP_REASON)
       raise Forbidden, DEMO_ONLY_ACTIVATION_ERROR unless company&.demo? && !company.practice_copy?
+      if NEW_SHAPE_DEMO_ONLY_KEYS.include?(key) && !new_shape_demo?(company)
+        raise Forbidden, NEW_SHAPE_DEMO_ONLY_ACTIVATION_ERROR
+      end
 
       normalized_reason = reason.is_a?(String) ? reason.strip : nil
       unless normalized_reason.present? && normalized_reason.length <= 500
@@ -213,6 +295,9 @@ module ModuleSwitch
 
       transition(company, key, actor, expected_id, currently_on: false) do |_latest, locked_company|
         raise Forbidden, DEMO_ONLY_ACTIVATION_ERROR unless locked_company.demo? && !locked_company.practice_copy?
+        if NEW_SHAPE_DEMO_ONLY_KEYS.include?(key) && !new_shape_demo?(locked_company)
+          raise Forbidden, NEW_SHAPE_DEMO_ONLY_ACTIVATION_ERROR
+        end
 
         recorded = assisted_signing_checks!(locked_company, checks) if key == W4AssistedSigning::SWITCH_KEY
         validate_turn_on_prerequisites!(locked_company, key)
@@ -261,6 +346,10 @@ module ModuleSwitch
     end
 
     private
+
+    def new_shape_demo?(company)
+      company.present? && company[:demo] == true && !company.practice_copy? && !company.legacy_demo?
+    end
 
     def with_activation(company, key, required:)
       CompanyModuleSwitch.transaction do
@@ -315,6 +404,7 @@ module ModuleSwitch
         # Acquire the company FK lock before the activation, in the same
         # order as business writers that lock the company before with_open!.
         locked_company = Company.lock("FOR KEY SHARE").find(company.id)
+        raise Invalid, "Modules stay off in practice copies" if locked_company.practice_copy?
         latest = history.order(id: :desc).lock.first
         unless latest&.id == expected_id && (latest&.open? || false) == currently_on
           raise Conflict, "This module changed. Reload its status and try again."
@@ -325,6 +415,8 @@ module ModuleSwitch
     end
 
     def validate_turn_on_prerequisites!(company, key)
+      raise Invalid, DEMO_ONLY_KEY_BLOCKER if demo_only_key?(key) && !company.demo?
+
       parent = PARENTS[key]
       if parent && switches_for(company, parent).open.lock("FOR SHARE").first.nil?
         raise Invalid, "Turn on #{LABELS.fetch(parent)} first"

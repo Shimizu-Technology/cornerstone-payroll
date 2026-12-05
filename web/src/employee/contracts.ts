@@ -95,7 +95,15 @@ export interface EmployeeContextInfo {
   /** True only for a demo company (D-3). */
   demo?: boolean;
   /** The company's employee_portal.features switches. A missing switch counts as off. */
-  features: { stubs: boolean; taxForms: boolean; profileRequests: boolean; deliveryConsent: boolean; withholding?: boolean; w4Drafts?: boolean };
+  features: {
+    stubs: boolean;
+    taxForms: boolean;
+    profileRequests: boolean;
+    deliveryConsent: boolean;
+    withholding?: boolean;
+    w4Drafts?: boolean;
+    phoneClock?: boolean;
+  };
 }
 
 export function parseContext(data: unknown): EmployeeContextInfo {
@@ -116,6 +124,7 @@ export function parseContext(data: unknown): EmployeeContextInfo {
       taxForms: bool(features.tax_forms),
       ...(features.withholding === true ? { withholding: true } : {}),
       ...(features.w4_drafts === true ? { w4Drafts: true } : {}),
+      ...(features.phone_clock === true ? { phoneClock: true } : {}),
       profileRequests: bool(features.profile_requests),
       deliveryConsent: bool(features.delivery_consent),
     },
@@ -853,4 +862,153 @@ export function parseW2GuAccessProof(data: unknown): W2GuAccessProofChallenge | 
   const pdfBase64 = text(body?.pdf_base64);
   if (!body || !accessProofToken || !expiresAt || !pdfBase64) return null;
   return { accessProofToken, expiresAt, filename, pdfBase64 };
+}
+
+// ---------- Phone clock (M6 p1.01) ----------
+// Served by ClockController when timekeeping.phone_clock is enabled:
+//   GET  /employee/clock
+//   POST /employee/clock/in   { action_key }
+//   POST /employee/clock/out  { action_key, shift_id? }
+
+export type ClockShiftStatus = 'working' | 'on_break' | 'completed';
+export type ClockStatusKind = 'clocked_out' | 'working' | 'on_break';
+export type ClockPunchType = 'clock_in' | 'clock_out';
+
+export interface ClockPunch {
+  id: string;
+  punchType: ClockPunchType;
+  captureChannel: string;
+  occurredAt: string;
+  workDate: string;
+  workweekStartedOn: string;
+  timezone: string;
+}
+
+export interface ClockShift {
+  id: string;
+  status: ClockShiftStatus;
+  timezone: string;
+  clockedInAt: string;
+  clockedOutAt: string | null;
+  clockInWorkDate: string;
+  clockOutWorkDate: string | null;
+  workweekStartedOn: string;
+  crossesMidnight: boolean;
+  workedSeconds: number | null;
+  punches: ClockPunch[];
+}
+
+export interface PhoneClockState {
+  status: ClockStatusKind;
+  canClock: boolean;
+  timezone: string;
+  serverNow: string;
+  localDate: string;
+  activeShift: ClockShift | null;
+  recentShifts: ClockShift[];
+}
+
+export interface PhoneClockActionResult {
+  action: ClockPunchType;
+  actionKey: string;
+  saved: boolean;
+  status: ClockShiftStatus;
+  timezone: string;
+  punch: ClockPunch;
+  shift: ClockShift;
+  replayed: boolean;
+}
+
+function isoInstant(value: unknown): string | null {
+  const raw = text(value);
+  if (!raw || !ISO_DATE.test(raw)) return null;
+  return Number.isNaN(Date.parse(raw)) ? null : raw;
+}
+
+function nonNegativeInt(value: unknown): number | null {
+  return typeof value === 'number' && Number.isInteger(value) && value >= 0 ? value : null;
+}
+
+export function parseClockPunch(value: unknown): ClockPunch | null {
+  const row = record(value);
+  const punchId = id(row?.id);
+  const punchType = oneOf(row?.punch_type, ['clock_in', 'clock_out'] as const);
+  const occurredAt = isoInstant(row?.occurred_at);
+  const workDate = isoDate(row?.work_date);
+  const workweekStartedOn = isoDate(row?.workweek_started_on);
+  const timezone = text(row?.timezone) ?? 'Pacific/Guam';
+  if (!row || !punchId || !punchType || !occurredAt || !workDate || !workweekStartedOn) return null;
+  return {
+    id: punchId,
+    punchType,
+    captureChannel: text(row.capture_channel) ?? 'phone',
+    occurredAt,
+    workDate,
+    workweekStartedOn,
+    timezone,
+  };
+}
+
+export function parseClockShift(value: unknown): ClockShift | null {
+  const row = record(value);
+  const shiftId = id(row?.id);
+  const status = oneOf(row?.status, ['working', 'on_break', 'completed'] as const);
+  const clockedInAt = isoInstant(row?.clocked_in_at);
+  const clockInWorkDate = isoDate(row?.clock_in_work_date);
+  const workweekStartedOn = isoDate(row?.workweek_started_on);
+  const timezone = text(row?.timezone) ?? 'Pacific/Guam';
+  if (!row || !shiftId || !status || !clockedInAt || !clockInWorkDate || !workweekStartedOn) return null;
+  const punches = list(row.punches, 'punches').flatMap((item) => parseClockPunch(item) ?? []);
+  return {
+    id: shiftId,
+    status,
+    timezone,
+    clockedInAt,
+    clockedOutAt: isoInstant(row.clocked_out_at),
+    clockInWorkDate,
+    clockOutWorkDate: isoDate(row.clock_out_work_date),
+    workweekStartedOn,
+    crossesMidnight: bool(row.crosses_midnight),
+    workedSeconds: nonNegativeInt(row.worked_seconds),
+    punches,
+  };
+}
+
+export function parseClockState(data: unknown): PhoneClockState | null {
+  const body = record(data);
+  if (!body) return null;
+  const status = oneOf(body.status, ['clocked_out', 'working', 'on_break'] as const);
+  const serverNow = isoInstant(body.server_now);
+  const localDate = isoDate(body.local_date);
+  if (!status || !serverNow || !localDate) return null;
+  return {
+    status,
+    canClock: bool(body.can_clock),
+    timezone: text(body.timezone) ?? 'Pacific/Guam',
+    serverNow,
+    localDate,
+    activeShift: parseClockShift(body.active_shift),
+    recentShifts: list(body.recent_shifts, 'recent_shifts').flatMap((item) => parseClockShift(item) ?? []),
+  };
+}
+
+export function parseClockActionResult(data: unknown, replayed: boolean): PhoneClockActionResult | null {
+  const body = record(data);
+  if (!body) return null;
+  const action = oneOf(body.action, ['clock_in', 'clock_out'] as const);
+  const actionKey = text(body.action_key);
+  const status = oneOf(body.status, ['working', 'on_break', 'completed'] as const);
+  const punch = parseClockPunch(body.punch);
+  const shift = parseClockShift(body.shift);
+  if (!action || !actionKey || !status || !punch || !shift) return null;
+  return {
+    action,
+    actionKey,
+    saved: body.saved !== false,
+    status,
+    timezone: text(body.timezone) ?? shift.timezone,
+    punch,
+    shift,
+    replayed,
+  };
 }

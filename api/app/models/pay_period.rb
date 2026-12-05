@@ -70,6 +70,7 @@ class PayPeriod < ApplicationRecord
   has_many :employee_readiness_overrides, dependent: :restrict_with_error
   has_many :time_tracking_imports, dependent: :destroy
   has_many :payroll_review_packages, dependent: :destroy
+  has_one :payroll_run_receipt, dependent: :restrict_with_error
   has_many :non_employee_checks, dependent: :destroy
   has_many :check_print_runs, dependent: :restrict_with_error
   has_many :check_print_generations, dependent: :restrict_with_error
@@ -562,6 +563,10 @@ class PayPeriod < ApplicationRecord
 
   def regular_run?
     run_purpose == "regular"
+  end
+
+  def off_cycle?
+    regular_cycle? && !regular_run?
   end
 
   def off_cycle_tips_run?

@@ -113,6 +113,59 @@ RSpec.describe "ModuleSwitch demo activation", type: :request do
       )
     end
 
+    it "permits new-shape demo enablement for payroll.filing_corrections_and_notices and refuses live, practice copies, and legacy-shape demos" do
+      key = ModuleSwitch::FILING_CORRECTIONS_AND_NOTICES_KEY
+      legacy_demo = create(:company,
+        organization: organization,
+        name: "Harbor Finch Legacy Market",
+        payroll_environment: "migration_rehearsal",
+        test_workspace_purpose: "demo",
+        migration_rehearsal_status: "ready",
+        demo: false,
+        test_workspace_manifest: { "version" => 1, "purpose" => "demo", "demo_fixture_key" => "harbor-finch-legacy" })
+
+      expect do
+        ModuleSwitch.turn_on_for_demo!(live_company, key, actor: admin, expected_id: nil)
+      end.to raise_error(ModuleSwitch::Forbidden, /only for demo companies/)
+
+      expect do
+        ModuleSwitch.turn_on_for_demo!(practice_copy, key, actor: admin, expected_id: nil)
+      end.to raise_error(ModuleSwitch::Forbidden, /only for demo companies/)
+
+      expect do
+        ModuleSwitch.turn_on_for_demo!(legacy_demo, key, actor: admin, expected_id: nil)
+      end.to raise_error(ModuleSwitch::Forbidden, /new-shape demo company/)
+
+      # Stale in-memory demo=true on a legacy demo is still refused under the company lock.
+      stale_legacy = Company.find(legacy_demo.id)
+      stale_legacy.demo = true
+      stale_legacy.payroll_environment = "live"
+      expect do
+        ModuleSwitch.turn_on_for_demo!(stale_legacy, key, actor: admin, expected_id: nil)
+      end.to raise_error(ModuleSwitch::Forbidden, /new-shape demo company/)
+      expect(ModuleSwitch.on?(legacy_demo, key)).to be(false)
+
+      # Existing switches still work on legacy-shape demos.
+      expect(ModuleSwitch.turn_on_for_demo!(legacy_demo, "hr.checklists", actor: admin, expected_id: nil)).to be_open
+
+      activation = ModuleSwitch.turn_on_for_demo!(
+        demo_company,
+        key,
+        actor: admin.reload,
+        expected_id: nil,
+        reason: "Phase 1 demo testing"
+      )
+      expect(activation).to be_open
+      expect(ModuleSwitch.on?(demo_company, key)).to be(true)
+      audit = AuditLog.where(company_id: demo_company.id, action: "module_switch#turned_on", record_id: activation.id).last
+      expect(audit.metadata).to include(
+        "key" => key,
+        "demo_setup" => true,
+        "reason" => "Phase 1 demo testing",
+        "second_factor_waived_for_demo" => false
+      )
+    end
+
     it "enforces W4GoLiveGates on hr.w4_assisted_signing (blocks without proxy secret, records server-computed checks with proxy secret)" do
       allow(W4FormEdition).to receive(:offered_on).and_return([ W4FormEdition.fetch(2026) ])
       ModuleSwitch.turn_on_for_demo!(demo_company, "hr.w4_summary", actor: admin, expected_id: nil)

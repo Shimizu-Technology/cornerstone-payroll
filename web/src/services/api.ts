@@ -1618,11 +1618,110 @@ function previewPortalSubmission(id: number, submissionId: number, options: Port
   return api.postForm<ImportPreviewResponse | PortalReplacementOffer>(`/admin/pay_periods/${id}/preview_import`, form);
 }
 
+export interface PayrollRunReceiptTotals {
+  paycheck_count: number;
+  gross_pay: string;
+  non_taxable_pay: string;
+  employee_taxes: string;
+  other_employee_deductions: string;
+  loan_repayments: string;
+  tips_paid_out: string;
+  net_pay: string;
+  check_count: number;
+  check_disbursement_total: string;
+  direct_deposit_count: number;
+  direct_deposit_disbursement_total: string;
+  non_disbursed_adjustment: string;
+  employer_taxes: string;
+  employer_contributions: string;
+  total_payroll_cost: string;
+}
+
+export interface PayrollRunReceiptApproval {
+  required: boolean;
+  approval_method: 'client_portal' | 'email_attestation' | 'cornerstone_override' | 'not_required';
+  approval_method_label: string;
+  review_revision: number | null;
+  review_calculation_checksum: string | null;
+  generated_by_name: string | null;
+  generated_at: string | null;
+  generated_at_chst: string | null;
+  approved_by_name: string | null;
+  approval_recorded_by_name: string | null;
+  override_reason: string | null;
+  approval_notes: string | null;
+  approval_evidence_reference: string | null;
+  approved_at: string | null;
+  approved_at_chst: string | null;
+}
+
+export interface PayrollRunReceiptLifecycleStep {
+  actor_id?: number | null;
+  actor_name: string | null;
+  at: string | null;
+  at_chst: string | null;
+}
+
+export interface PayrollRunReceipt {
+  id: number;
+  company_id: number;
+  pay_period_id: number;
+  receipt_number: string;
+  run_kind: 'regular' | 'off_cycle' | 'corrective_paycheck';
+  run_kind_label: string;
+  title: string;
+  review_revision: number | null;
+  review_calculation_checksum: string | null;
+  review_checksum_short: string | null;
+  issued_at: string;
+  issued_at_chst: string | null;
+  voided: boolean;
+  voided_at?: string | null;
+  voided_at_chst?: string | null;
+  void_banner?: string | null;
+  company: {
+    id: number;
+    name: string;
+    demo: boolean;
+  };
+  pay_period: {
+    id: number;
+    start_date: string;
+    end_date: string;
+    pay_date: string;
+    cycle: string;
+    run_purpose: string;
+    corrects_pay_period_id: number | null;
+  };
+  totals: PayrollRunReceiptTotals;
+  approval: PayrollRunReceiptApproval;
+  lifecycle: {
+    calculated?: PayrollRunReceiptLifecycleStep;
+    staff_approved?: PayrollRunReceiptLifecycleStep;
+    client_approved: {
+      approval_method: string;
+      generated_by_name: string | null;
+      approved_by_name: string | null;
+      approval_recorded_by_name: string | null;
+      override_reason: string | null;
+      approval_notes: string | null;
+      approval_evidence_reference: string | null;
+      at: string | null;
+      at_chst: string | null;
+    };
+    committed: PayrollRunReceiptLifecycleStep;
+  };
+}
+
 export const payPeriodsApi = {
   list: (params?: { status?: string; year?: number }, companyId?: number): Promise<PayPeriodListResponse> =>
     api.get<PayPeriodListResponse>('/admin/pay_periods', params, { companyId }),
   get: (id: number, companyId?: number): Promise<PayPeriodResponse> =>
     api.get<PayPeriodResponse>(`/admin/pay_periods/${id}`, undefined, { companyId }),
+  receipt: (id: number, companyId?: number): Promise<{ receipt: PayrollRunReceipt }> =>
+    api.get<{ receipt: PayrollRunReceipt }>(`/admin/pay_periods/${id}/receipt`, undefined, { companyId }),
+  receiptPdf: (id: number, companyId?: number) =>
+    api.getBlobWithParams(`/admin/pay_periods/${id}/receipt/pdf`, undefined, { companyId }),
   reviewWageWarning: (id: number, companyId: number, warningKey: string, reason: string) =>
     api.post<{ wage_warnings: import('@/types').PayrollWageWarning[] }>(
       `/admin/pay_periods/${id}/review_wage_warning`, { warning_key: warningKey, reason }, { companyId }
@@ -1988,6 +2087,10 @@ export const clientPayPeriodsApi = {
     api.post<{ payroll_review: import('@/types').PayrollReviewPackage }>(`/client/pay_periods/${id}/request_changes`, data, { companyId }),
   previewPdf: (id: number, companyId: number, revisionId: number, part?: 'all_stubs') =>
     api.getBlobWithParams(`/client/pay_periods/${id}/preview_pdf`, { revision_id: revisionId, part }, { companyId }),
+  receipt: (id: number, companyId?: number): Promise<{ receipt: PayrollRunReceipt }> =>
+    api.get<{ receipt: PayrollRunReceipt }>(`/client/pay_periods/${id}/receipt`, undefined, { companyId }),
+  receiptPdf: (id: number, companyId?: number) =>
+    api.getBlobWithParams(`/client/pay_periods/${id}/receipt/pdf`, undefined, { companyId }),
   importedPayPeriod: (
     id: number,
     params: { page?: number; per_page?: number },
@@ -3659,6 +3762,13 @@ export interface PayrollFilingRecord {
   display_name: string;
   tax_year: number;
   quarter: number | null;
+  filing_kind?: 'original' | 'amendment';
+  sequence_number?: number;
+  amendment_track?: '' | 'adjustment' | 'claim';
+  lineage_preserved?: boolean;
+  superseded_at?: string | null;
+  supersedes_filing_record_id?: number | null;
+  effective_baseline_filing_record_id?: number | null;
   status: PayrollFilingStatus;
   submitted_at: string;
   resolved_at: string | null;
@@ -3918,14 +4028,14 @@ export const reportsApi = {
   updateQuarterlyComplianceTask: (id: number, task: Partial<QuarterlyComplianceTask>) =>
     api.patch<{ task: QuarterlyComplianceTask }>(`/admin/reports/quarterly_compliance_packet_task/${id}`, { task }),
   payrollFilingRecord: (filingType: PayrollFilingEvidenceType, taxYear: number, quarter?: number, companyId?: number, agency?: string) =>
-    api.get<{ filing: PayrollFilingRecord | null; downloads?: FilingDownload[]; legacy_filing?: PayrollFilingRecord | null }>('/admin/payroll_filing_records', {
+    api.get<{ filing: PayrollFilingRecord | null; filings?: PayrollFilingRecord[]; downloads?: FilingDownload[]; legacy_filing?: PayrollFilingRecord | null }>('/admin/payroll_filing_records', {
       filing_type: filingType,
       ...(agency ? { agency } : {}),
       tax_year: taxYear,
       ...(quarter ? { quarter } : {}),
     }, { companyId }),
   recordPayrollFilingEvent: (formData: FormData, companyId?: number) =>
-    api.postForm<{ filing: PayrollFilingRecord }>('/admin/payroll_filing_records/events', formData, { companyId }),
+    api.postForm<{ filing: PayrollFilingRecord; recorded_filing?: PayrollFilingRecord; filings?: PayrollFilingRecord[] }>('/admin/payroll_filing_records/events', formData, { companyId }),
   quarterlyCompliancePacketOfficialFormDefaults: (year: number, quarter: number, formType: QuarterlyOfficialFormType) =>
     api.get<{ data: QuarterlyOfficialFormFields }>('/admin/reports/quarterly_compliance_packet_official_form_defaults', { year, quarter, form_type: formType }),
   quarterlyCompliancePacketOfficialFormPreview: (year: number, quarter: number, formType: QuarterlyOfficialFormType, fields: QuarterlyOfficialFormFields) =>

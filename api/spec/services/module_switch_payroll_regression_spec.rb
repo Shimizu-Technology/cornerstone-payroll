@@ -66,6 +66,7 @@ RSpec.describe "Payroll with the module switches off", :portal_notifications do
               company: company, actor: actor, attrs: { name: "Example Health Certificate" }
             )
             deferred_keys = [ "hr.pto_handoff", "hr.w4_assisted_signing" ]
+            deferred_keys += ModuleSwitch::DEMO_ONLY_KEYS unless demo
             activations = ModuleSwitch::KEYS.excluding(*deferred_keys).map do |key|
               checks = ModuleSwitch::CHECKS.fetch(key, {}).transform_values { "Verified fixture" }
               if key == "payroll.remittance_estimates"
@@ -107,7 +108,12 @@ RSpec.describe "Payroll with the module switches off", :portal_notifications do
             expect(compliance_tasks).to all(be_open)
             expect(policy_ack_task).to be_open
             expect(expired_cred.derived_status(as_of: Date.new(2024, 1, 20))).to eq("expired")
-            expect(ModuleSwitch::KEYS.excluding("hr.w4_assisted_signing").all? { |key| ModuleSwitch.on?(company, key) }).to be(true)
+            expected_on_keys = ModuleSwitch::KEYS.excluding("hr.w4_assisted_signing")
+            expected_on_keys -= ModuleSwitch::DEMO_ONLY_KEYS unless demo
+            expect(expected_on_keys.all? { |key| ModuleSwitch.on?(company, key) }).to be(true)
+            unless demo
+              expect(ModuleSwitch::DEMO_ONLY_KEYS.none? { |key| ModuleSwitch.on?(company, key) }).to be(true)
+            end
             expect(W4GoLiveGates.for(company).ready?(W4GoLiveGates::ASSISTED)).to be(false)
             CompanyModuleSwitch.transaction(requires_new: true) do
               expect(run_payroll).to eq(baseline)
@@ -141,12 +147,15 @@ RSpec.describe "Payroll with the module switches off", :portal_notifications do
     end
   end
 
-  it "keeps switch logic outside the protected payroll and filing services" do
+  it "keeps switch logic outside the protected payroll and filing math services" do
     models = %w[pay_period payroll_item annual_tax_config filing_status_config tax_bracket]
+    # PayPeriodLifecycleService and IssueCorrectivePaycheckService acquire the
+    # canonical read-only ModuleSwitch.with_open_locks chain at transaction entry
+    # (M4.5 p1.01) without altering financial calculation, posting, or filing math.
     services = %w[
       payroll_calculator hourly_payroll_calculator salary_payroll_calculator contractor_payroll_calculator
-      guam_tax_calculator guam_tax_calculator_v2 check_generator pay_period_lifecycle_service
-      payroll_liability_posting_service issue_corrective_paycheck_service employee_year_fica_context
+      guam_tax_calculator guam_tax_calculator_v2 check_generator
+      payroll_liability_posting_service employee_year_fica_context
       payroll_final_record_service form_941_gu_aggregator quarterly_compliance_packet_builder
       w2_gu_aggregator form_1099_nec_aggregator
     ]

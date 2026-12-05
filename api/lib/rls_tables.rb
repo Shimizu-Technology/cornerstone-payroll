@@ -34,7 +34,7 @@ module RlsTables
     payroll_item_field_entries payroll_item_legacy_dispositions payroll_items
     payroll_liability_check_allocations payroll_liability_entries payroll_liability_obligation_due_dates
     payroll_liability_postings payroll_parallel_run_reviews payroll_reminder_configs
-    payroll_reminder_logs payroll_review_packages payroll_standing_changes payroll_submission_documents
+    payroll_reminder_logs payroll_review_packages payroll_run_receipts payroll_standing_changes payroll_submission_documents
     payroll_submission_drafts payroll_submission_imports payroll_submission_periods
     payroll_submission_status_events payroll_submissions payroll_time_allocations policy_acknowledgments portal_file_requests
     portal_message_attachments portal_notification_deliveries portal_notification_events
@@ -46,7 +46,8 @@ module RlsTables
     time_tracking_employee_mappings time_tracking_entry_allocations
     time_tracking_financial_correction_links time_tracking_imports time_tracking_late_hours_runs
     time_tracking_legacy_identity_bindings time_tracking_manual_allocations time_tracking_sources
-    timecards training_replay_benchmarks transmittals view_as_grants w2_filing_readinesses w4_ceremony_versions
+    timecards timekeeping_clock_actions timekeeping_clock_subjects timekeeping_punches timekeeping_shifts
+    training_replay_benchmarks transmittals view_as_grants w2_filing_readinesses w4_ceremony_versions
     wage_delivery_attestations year_end_acknowledgements
     year_end_box12_classifications
   ].freeze

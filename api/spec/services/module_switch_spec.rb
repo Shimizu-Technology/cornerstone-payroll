@@ -137,6 +137,156 @@ RSpec.describe ModuleSwitch do
     expect { described_class.with_open!(practice, key) { raise "unexpected write" } }.to raise_error(described_class::Off)
   end
 
+  describe "payroll.filing_corrections_and_notices Phase 1 switch" do
+    let(:phase1_key) { ModuleSwitch::FILING_CORRECTIONS_AND_NOTICES_KEY }
+
+    it "is default OFF for live companies, has no parent or second-factor requirement, and stays blocked on practice copies" do
+      expect(described_class::KEYS).to include(phase1_key)
+      expect(described_class::LABELS.fetch(phase1_key)).to eq("Corrected filings, notices & commit receipts")
+      expect(described_class::PARENTS).not_to have_key(phase1_key)
+      expect(described_class::SECOND_FACTOR_KEYS).not_to include(phase1_key)
+      expect(described_class.on?(company, phase1_key)).to be(false)
+
+      activation = turn_on(key: phase1_key)
+      expect(activation).to be_open
+      expect(described_class.on?(company, phase1_key)).to be(true)
+
+      turn_off(activation, reason: "Pause Phase 1")
+      expect(described_class.on?(company, phase1_key)).to be(false)
+
+      practice = create(:company, organization: company.organization, payroll_environment: "migration_rehearsal",
+        test_workspace_purpose: "sandbox", migration_source_company: company, migration_rehearsal_status: "ready")
+      practice_actor = create(:user, company: practice, organization: company.organization, role: "org_admin")
+      expect { described_class.turn_on!(practice, phase1_key, actor: practice_actor, expected_id: nil) }
+        .to raise_error(described_class::Invalid, /practice copies/)
+      expect(described_class.on?(practice, phase1_key)).to be(false)
+    end
+
+    it "refuses legacy-shape demos on turn_on! (including stale objects) while allowing new-shape demos and turn_off!" do
+      legacy_demo = create(:company,
+        organization: company.organization,
+        name: "Legacy Shape Demo Co",
+        payroll_environment: "migration_rehearsal",
+        test_workspace_purpose: "demo",
+        migration_rehearsal_status: "ready",
+        demo: false,
+        test_workspace_manifest: { "version" => 1, "purpose" => "demo", "demo_fixture_key" => "legacy-shape-demo" })
+      new_shape_demo = create(:company,
+        organization: company.organization,
+        name: "New Shape Demo Co",
+        payroll_environment: "live",
+        demo: true,
+        test_workspace_manifest: { "version" => 1, "purpose" => "demo", "demo_fixture_key" => "new-shape-demo" })
+
+      expect { described_class.turn_on!(legacy_demo, phase1_key, actor: actor, expected_id: nil) }
+        .to raise_error(described_class::Forbidden, /new-shape demo company/)
+
+      stale_legacy = Company.find(legacy_demo.id)
+      stale_legacy.demo = true
+      stale_legacy.payroll_environment = "live"
+      expect { described_class.turn_on!(stale_legacy, phase1_key, actor: actor, expected_id: nil) }
+        .to raise_error(described_class::Forbidden, /new-shape demo company/)
+      expect(described_class.on?(legacy_demo, phase1_key)).to be(false)
+
+      # Existing already-open activation on a legacy-shape demo can still be turned off cleanly.
+      existing = CompanyModuleSwitch.create!(company: legacy_demo, key: phase1_key, turned_on_at: Time.current, turned_on_by: actor)
+      closed = described_class.turn_off!(legacy_demo, phase1_key, actor: actor, expected_id: existing.id, reason: "Close legacy row")
+      expect(closed).not_to be_open
+      expect(described_class.on?(legacy_demo, phase1_key)).to be(false)
+
+      # New-shape demo still works via turn_on!.
+      demo_activation = described_class.turn_on!(new_shape_demo, phase1_key, actor: actor, expected_id: nil)
+      expect(demo_activation).to be_open
+      expect(described_class.on?(new_shape_demo, phase1_key)).to be(true)
+    end
+  end
+
+  describe ".with_open_locks" do
+    it "acquires Organization FOR KEY SHARE -> Company FOR UPDATE -> sorted open CompanyModuleSwitch FOR SHARE" do
+      w4 = turn_on(key: "hr.w4_summary")
+      checklists = turn_on(key: "hr.checklists")
+      phase1 = turn_on(key: ModuleSwitch::FILING_CORRECTIONS_AND_NOTICES_KEY)
+
+      queries = []
+      callback = lambda do |_name, _start, _finish, _id, payload|
+        sql = payload[:sql].to_s
+        next if payload[:name] == "SCHEMA" || sql.start_with?("BEGIN", "COMMIT", "SAVEPOINT", "RELEASE")
+
+        queries << sql
+      end
+
+      yielded = ActiveSupport::Notifications.subscribed(callback, "sql.active_record") do
+        described_class.with_open_locks(
+          company,
+          [ ModuleSwitch::FILING_CORRECTIONS_AND_NOTICES_KEY, "hr.w4_summary", "hr.checklists", "hr.w4_summary" ]
+        ) { |result| result }
+      end
+
+      expect(yielded[:company].id).to eq(company.id)
+      expect(yielded[:activations]).to eq(
+        "hr.checklists" => checklists,
+        "hr.w4_summary" => w4,
+        ModuleSwitch::FILING_CORRECTIONS_AND_NOTICES_KEY => phase1
+      )
+
+      org_idx = queries.index { |sql| sql.include?('"organizations"') && sql.include?("FOR KEY SHARE") }
+      company_idx = queries.index { |sql| sql.include?('"companies"') && sql.include?("FOR UPDATE") }
+      switch_idx = queries.index { |sql| sql.include?('"company_module_switches"') && sql.include?("FOR SHARE") }
+      expect(org_idx).not_to be_nil
+      expect(company_idx).not_to be_nil
+      expect(switch_idx).not_to be_nil
+      expect(org_idx).to be < company_idx
+      expect(company_idx).to be < switch_idx
+      expect(queries[switch_idx]).to include('ORDER BY "company_module_switches"."key" ASC, "company_module_switches"."id" ASC')
+    end
+
+    it "skips the organization lock when lock_organization: false and yields empty activations on practice copies or OFF switches" do
+      company # materialize company before capturing SQL
+      queries = []
+      callback = ->(_n, _s, _f, _id, payload) { queries << payload[:sql].to_s }
+
+      result = ActiveSupport::Notifications.subscribed(callback, "sql.active_record") do
+        described_class.with_open_locks(company, [ ModuleSwitch::FILING_CORRECTIONS_AND_NOTICES_KEY ], lock_organization: false) { |r| r }
+      end
+      expect(result[:activations]).to eq({})
+      expect(queries.none? { |sql| sql.include?('"organizations"') }).to be(true)
+
+      practice = create(:company, organization: company.organization, payroll_environment: "migration_rehearsal",
+        test_workspace_purpose: "sandbox", migration_source_company: company, migration_rehearsal_status: "ready")
+      CompanyModuleSwitch.create!(company: practice, key: ModuleSwitch::FILING_CORRECTIONS_AND_NOTICES_KEY,
+        turned_on_at: Time.current, turned_on_by: actor)
+      practice_result = described_class.with_open_locks(practice, [ ModuleSwitch::FILING_CORRECTIONS_AND_NOTICES_KEY ]) { |r| r }
+      expect(practice_result[:company].id).to eq(practice.id)
+      expect(practice_result[:activations]).to eq({})
+    end
+
+    it "rejects unknown module keys" do
+      expect { described_class.with_open_locks(company, [ "payroll.nonexistent" ]) { } }
+        .to raise_error(described_class::Invalid, /Unknown module key/)
+    end
+
+    it "requires organization_id when lock_organization is true and fails closed immediately on organization mismatch" do
+      orgless = Company.new(id: company.id, organization_id: nil)
+      expect { described_class.with_open_locks(orgless, []) { :never } }
+        .to raise_error(ArgumentError, /organization_id is required/)
+
+      other_org = create(:organization)
+      [ false, true ].each do |requires_new|
+        stale_company = Company.find(company.id)
+        stale_company.organization_id = other_org.id
+        block_ran = false
+
+        expect do
+          described_class.with_open_locks(stale_company, [ ModuleSwitch::FILING_CORRECTIONS_AND_NOTICES_KEY ], requires_new: requires_new) do
+            block_ran = true
+          end
+        end.to raise_error(described_class::OrganizationChanged, /organization changed/)
+
+        expect(block_ran).to be(false)
+      end
+    end
+  end
+
   describe "Digital W-4 second-factor step-up" do
     let(:checks) { { "staff_script" => "Walkthrough passed" } }
     let(:now) { Time.zone.parse("2026-12-02 01:00:00 UTC") }
@@ -206,12 +356,32 @@ RSpec.describe ModuleSwitch do
     end
 
     it "leaves every other key's turn-on unchanged without session claims" do
-      (described_class::KEYS - described_class::SECOND_FACTOR_KEYS - %w[hr.w4_summary hr.pto_handoff hr.credentials
+      (described_class::KEYS - described_class::SECOND_FACTOR_KEYS - described_class::DEMO_ONLY_KEYS - %w[hr.w4_summary hr.pto_handoff hr.credentials
         payroll.remittance_estimates payroll.remittance_tax_dates payroll.remittance_queue]).each do |module_key|
         checks = described_class::CHECKS.fetch(module_key, {}).transform_values { "Verified fixture" }
         expect(described_class.turn_on!(company, module_key, actor: actor, expected_id: nil, checks: checks)).to be_persisted
       end
       expect(described_class::SECOND_FACTOR_KEYS).to eq(%w[hr.w4_digital hr.w4_assisted_signing hr.w9_digital hr.signed_form_uploads])
+    end
+
+    it "keeps timekeeping.phone_clock demo-only in Phase 1 even if a stray activation row exists on a real company" do
+      expect do
+        described_class.turn_on!(company, "timekeeping.phone_clock", actor: actor, expected_id: nil)
+      end.to raise_error(described_class::Invalid, described_class::DEMO_ONLY_KEY_BLOCKER)
+
+      # Even a stray persisted row in a real company stays switched off.
+      CompanyModuleSwitch.create!(company: company, key: "timekeeping.phone_clock", turned_on_at: Time.current, turned_on_by: actor)
+      expect(described_class.on?(company, "timekeeping.phone_clock")).to be(false)
+      expect(described_class.enabled_company_ids([ company ], "timekeeping.phone_clock")).to be_empty
+      expect(described_class.with_open_or_skip(company, "timekeeping.phone_clock") { raise "unexpected write" }).to be_nil
+      expect { described_class.with_open!(company, "timekeeping.phone_clock") { raise "unexpected write" } }
+        .to raise_error(described_class::Off)
+
+      demo = create_live_demo_company(organization: company.organization)
+      activation = described_class.turn_on!(demo, "timekeeping.phone_clock", actor: actor, expected_id: nil)
+      expect(activation).to be_open
+      expect(described_class.on?(demo, "timekeeping.phone_clock")).to be(true)
+      expect(described_class.enabled_company_ids([ company, demo ], "timekeeping.phone_clock")).to eq([ demo.id ])
     end
 
     it "closes with its paper W-4 summary parent" do
@@ -273,6 +443,49 @@ RSpec.describe ModuleSwitch do
         }
       ])
       expect(described_class.on?(other, "hr.signed_form_uploads")).to be(true)
+    end
+  end
+
+  describe ".with_open_locks organization verification" do
+    it "raises ArgumentError when lock_organization is true and company.organization_id is blank" do
+      unassigned = Company.new(id: company.id, organization_id: nil)
+
+      expect do
+        described_class.with_open_locks(unassigned, [ key ], lock_organization: true) { :never }
+      end.to raise_error(ArgumentError, /organization_id is required/)
+    end
+
+    it "raises ModuleSwitch::OrganizationChanged (< ModuleSwitch::Error) when organization_id mismatches inside an already-open transaction" do
+      other_org = create(:organization)
+      stale_company = Company.find(company.id)
+      stale_company.organization_id = other_org.id
+
+      expect(described_class::OrganizationChanged < described_class::Error).to be(true)
+      expect do
+        described_class.with_open_locks(stale_company, [ key ], lock_organization: true) { :never }
+      end.to raise_error(described_class::OrganizationChanged, /organization changed/)
+    end
+
+    it "raises ModuleSwitch::OrganizationChanged when expected_organization_id mismatches even when lock_organization is false" do
+      other_org = create(:organization)
+      fresh_company = Company.find(company.id)
+      block_ran = false
+
+      expect do
+        described_class.with_open_locks(fresh_company, [ key ], lock_organization: false, expected_organization_id: other_org.id) do
+          block_ran = true
+        end
+      end.to raise_error(described_class::OrganizationChanged, /organization changed/)
+      expect(block_ran).to be(false)
+
+      stale_company = Company.find(company.id)
+      stale_company.organization_id = other_org.id
+      expect do
+        described_class.with_open_locks(stale_company, [ key ], lock_organization: false) do
+          block_ran = true
+        end
+      end.to raise_error(described_class::OrganizationChanged, /organization changed/)
+      expect(block_ran).to be(false)
     end
   end
 end

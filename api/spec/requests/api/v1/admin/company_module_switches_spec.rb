@@ -385,4 +385,91 @@ RSpec.describe "Staff module switches", type: :request do
       expect(module_status).to include("on" => true)
     end
   end
+
+  describe "timekeeping.phone_clock Phase 1 demo-only gate" do
+    let(:key) { "timekeeping.phone_clock" }
+
+    it "blocks enabling Phone clock on a real company in both status and PATCH while allowing demo companies" do
+      demo = create(:company,
+        organization: company.organization,
+        name: "Phone Clock Demo Co",
+        payroll_environment: "live",
+        demo: true,
+        test_workspace_manifest: { "version" => 1, "purpose" => "demo", "demo_fixture_key" => "phone-clock-demo" })
+      sign_in(actor)
+
+      get path, headers: headers
+      expect(response).to have_http_status(:ok), response.body
+      expect(module_status).to include(
+        "key" => "timekeeping.phone_clock",
+        "on" => false,
+        "activation_blocker" => ModuleSwitch::DEMO_ONLY_KEY_BLOCKER
+      )
+
+      expect do
+        toggle_module(on: true, expected_id: nil)
+      end.not_to change(CompanyModuleSwitch, :count)
+      expect(response).to have_http_status(:unprocessable_entity)
+      expect(response.parsed_body.fetch("error")).to eq(ModuleSwitch::DEMO_ONLY_KEY_BLOCKER)
+
+      demo_path = "/api/v1/admin/companies/#{demo.id}/module_switches"
+      demo_headers = { "X-Company-Id" => demo.id.to_s }
+
+      get demo_path, headers: demo_headers
+      expect(response).to have_http_status(:ok), response.body
+      demo_item = response.parsed_body.fetch("modules").find { |item| item.fetch("key") == key }
+      expect(demo_item).to include("on" => false, "activation_blocker" => nil)
+
+      patch demo_path, params: { key: key, on: true, expected_id: nil }, headers: demo_headers, as: :json
+      expect(response).to have_http_status(:ok), response.body
+      demo_item = response.parsed_body.fetch("modules").find { |item| item.fetch("key") == key }
+      expect(demo_item).to include("on" => true)
+    end
+  end
+
+  describe "turning on payroll.filing_corrections_and_notices" do
+    let(:key) { ModuleSwitch::FILING_CORRECTIONS_AND_NOTICES_KEY }
+
+    it "allows live companies and refuses legacy-shape demos on turn-on while still allowing turn-off" do
+      sign_in(actor)
+
+      # Live company toggles on and off cleanly.
+      toggle_module(on: true, expected_id: nil)
+      expect(response).to have_http_status(:ok), response.body
+      expect(module_status).to include("on" => true)
+      live_id = module_status.fetch("latest_id")
+
+      toggle_module(on: false, expected_id: live_id, reason: "Pause live rollout")
+      expect(response).to have_http_status(:ok), response.body
+      expect(module_status).to include("on" => false)
+
+      # Legacy-shape demo is refused on turn-on (403), writes no switch row.
+      legacy_demo = create(:company,
+        organization: company.organization,
+        name: "Legacy Switch Demo Co",
+        payroll_environment: "migration_rehearsal",
+        test_workspace_purpose: "demo",
+        migration_rehearsal_status: "ready",
+        demo: false,
+        test_workspace_manifest: { "version" => 1, "purpose" => "demo", "demo_fixture_key" => "legacy-switch-demo" })
+      legacy_path = "/api/v1/admin/companies/#{legacy_demo.id}/module_switches"
+      legacy_headers = { "X-Company-Id" => legacy_demo.id.to_s }
+      actor.reload
+
+      expect do
+        patch legacy_path, params: { key: key, on: true, expected_id: nil }, headers: legacy_headers, as: :json
+      end.not_to change(CompanyModuleSwitch.where(company: legacy_demo), :count)
+      expect(response).to have_http_status(:forbidden), response.body
+      expect(response.parsed_body.fetch("error")).to include("new-shape demo company")
+
+      # An already-open activation on a legacy-shape demo can still be turned off via PATCH.
+      existing = CompanyModuleSwitch.create!(company: legacy_demo, key: key, turned_on_at: Time.current, turned_on_by: actor)
+      patch legacy_path,
+        params: { key: key, on: false, expected_id: existing.id, reason: "Close pre-existing activation" },
+        headers: legacy_headers,
+        as: :json
+      expect(response).to have_http_status(:ok), response.body
+      expect(existing.reload).not_to be_open
+    end
+  end
 end

@@ -266,7 +266,7 @@ RSpec.describe "Portal message attachments", type: :request do
   describe "existing single attachments" do
     let(:migration) { AddPortalMessageAttachmentsAndFileRequests.new }
 
-    it "are copied into the join table and serialize the same way" do
+    it "are copied into the join table and serialize the same way", :ddl do
       file = document(title: "Legacy notice")
       migration.suppress_messages { migration.down }
       ClientPortalMessage.reset_column_information
@@ -288,6 +288,44 @@ RSpec.describe "Portal message attachments", type: :request do
       expect(payload.dig(:document, :id)).to eq(file.id)
       expect(payload[:documents].map { |row| row[:id] }).to eq([ file.id ])
       expect(file.reload.retained_evidence?).to be(true)
+    end
+  end
+
+  describe "organization transfer between authorization and lock acquisition" do
+    it "returns 409 organization_changed without writing a message when @thread.company is not preloaded" do
+      destination_org = create(:organization)
+      as_staff
+      allow(PortalMessages::Attachments).to receive(:resolve!).and_wrap_original do |original, **kwargs|
+        Company.where(id: company.id).update_all(organization_id: destination_org.id)
+        original.call(**kwargs)
+      end
+
+      expect do
+        send_message(namespace: "admin", body: "Should not persist after transfer")
+      end.not_to change(ClientPortalMessage, :count)
+
+      expect(response).to have_http_status(:conflict)
+      expect(response.parsed_body.fetch("code")).to eq("organization_changed")
+    end
+
+    it "also binds super_admin requests to the pre-action organization and returns 409 after transfer" do
+      super_admin_org = create(:organization)
+      super_admin_company = create(:company, organization: super_admin_org)
+      super_admin = create(:user, company: super_admin_company, organization: super_admin_org, role: "super_admin")
+      destination_org = create(:organization)
+
+      stub_portal_user(Api::V1::Admin::PortalMessagesController, super_admin, company)
+      allow(PortalMessages::Attachments).to receive(:resolve!).and_wrap_original do |original, **kwargs|
+        Company.where(id: company.id).update_all(organization_id: destination_org.id)
+        original.call(**kwargs)
+      end
+
+      expect do
+        send_message(namespace: "admin", body: "Super admin reply after transfer")
+      end.not_to change(ClientPortalMessage, :count)
+
+      expect(response).to have_http_status(:conflict)
+      expect(response.parsed_body.fetch("code")).to eq("organization_changed")
     end
   end
 end

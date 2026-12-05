@@ -92,7 +92,8 @@ module ViewAsEnforcement
     return true if view_as_control? && action_name == "show"
     if grant.employee_view?
       return is_a?(Api::V1::EmployeePortal::BaseController) &&
-        !is_a?(Api::V1::EmployeePortal::AccountController)
+        !is_a?(Api::V1::EmployeePortal::AccountController) &&
+        !is_a?(Api::V1::EmployeePortal::ClockController)
     end
 
     controller_path.start_with?("api/v1/client/") ||

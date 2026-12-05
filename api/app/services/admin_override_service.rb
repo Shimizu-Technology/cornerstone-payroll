@@ -32,8 +32,8 @@ class AdminOverrideService
     unless unpaid_acknowledgement == true
       raise ArgumentError, "Confirm that all employee and tax payments remain unissued and unpaid, and prepared paper checks will be destroyed"
     end
-    PayPeriod.transaction(requires_new: true) do
-      company = Company.lock.find(pay_period.company_id)
+    ModuleSwitch.with_open_locks(pay_period.company, ModuleSwitch::PAYROLL_LIFECYCLE_LOCK_KEYS, requires_new: true) do |locked|
+      company = locked.fetch(:company)
       actor = authorize!(actor: actor, company: company)
       period = PayPeriod.lock.find(pay_period.id)
       unless confirmation == payroll_confirmation(period, company: company)

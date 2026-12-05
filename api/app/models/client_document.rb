@@ -45,6 +45,7 @@ class ClientDocument < ApplicationRecord
   has_many :employee_document_requirements, dependent: :restrict_with_error
   has_many :employee_document_requirement_events, dependent: :restrict_with_error
   has_many :payroll_filing_events, foreign_key: :evidence_document_id, dependent: :restrict_with_error
+  has_many :external_original_filing_records, class_name: "PayrollFilingRecord", foreign_key: :external_original_document_id, dependent: :restrict_with_error
   has_many :payroll_submission_documents, dependent: :restrict_with_error
   has_many :employee_credentials, dependent: :restrict_with_error
 
@@ -91,14 +92,23 @@ class ClientDocument < ApplicationRecord
     archived_at.present?
   end
 
+  def hard_retained_evidence?
+    evidence_retained? ||
+      PayrollFilingEvent.where(company_id: company_id, evidence_document_id: id).exists? ||
+      PayrollFilingRecord.where(company_id: company_id, external_original_document_id: id).exists?
+  end
+
   def retained_evidence?
-    archived? || client_portal_messages.exists? || portal_message_attachments.exists? || employee_document_requirements.exists? ||
-      employee_document_requirement_events.exists? || payroll_filing_events.exists? ||
+    evidence_retained? || archived? || client_portal_messages.exists? || portal_message_attachments.exists? ||
+      employee_document_requirements.exists? || employee_document_requirement_events.exists? ||
+      payroll_filing_events.exists? || external_original_filing_records.exists? ||
       payroll_submission_documents.exists? || payroll_submission_draft? || employee_credentials.exists?
   end
 
   # Raised instead of archiving a file the client still needs for review.
   class SharedForReview < StandardError; end
+  # Raised instead of archiving or deleting immutable compliance evidence.
+  class RetainedEvidenceError < StandardError; end
 
   def payroll_submission_draft?
     payroll_drafts_using_file.exists?
@@ -119,17 +129,32 @@ class ClientDocument < ApplicationRecord
   end
 
   def archive_or_destroy!(actor:)
-    with_lock do
-      if posted_payroll_draft?
-        raise SharedForReview, "This file is part of a draft shared with the client for review. Post a corrected draft instead of removing it."
-      end
+    ModuleSwitch.with_open_locks(company, []) do
+      with_lock do
+        if posted_payroll_draft?
+          raise SharedForReview, "This file is part of a draft shared with the client for review. Post a corrected draft instead of removing it."
+        end
+        if hard_retained_evidence?
+          raise RetainedEvidenceError, "This file is retained compliance evidence and cannot be archived or deleted."
+        end
 
-      if retained_evidence?
-        update!(archived_at: Time.current, archived_by: actor) unless archived?
-        :archived
-      else
-        destroy!
-        :deleted
+        if retained_evidence?
+          update!(archived_at: Time.current, archived_by: actor) unless archived?
+          :archived
+        else
+          destroy!
+          :deleted
+        end
+      end
+    end
+  end
+
+  def retain_as_evidence!
+    ModuleSwitch.with_open_locks(company, []) do
+      with_lock do
+        ensure_usable_for!(:download, staff_read: false)
+        update!(evidence_retained: true) unless evidence_retained?
+        self
       end
     end
   end
@@ -186,7 +211,12 @@ class ClientDocument < ApplicationRecord
   def protect_retained_evidence
     return unless retained_evidence?
 
-    errors.add(:base, "This file is retained evidence. Archive it instead of deleting it.")
+    message = if hard_retained_evidence?
+      "This file is retained compliance evidence and cannot be archived or deleted."
+    else
+      "This file is retained evidence. Archive it instead of deleting it."
+    end
+    errors.add(:base, message)
     throw :abort
   end
 

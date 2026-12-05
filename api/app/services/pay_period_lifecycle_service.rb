@@ -97,6 +97,7 @@ class PayPeriodLifecycleService
 
   def commit!(acknowledged_outstanding_file_request_ids: nil, expected_next_check_number: nil, acknowledged_verification_items: nil)
     acknowledgement_ids = { batch: [], entries: [] }
+    created_receipt = nil
     with_financial_pay_period_lock do
       CompanyFeatures.with_cache do
         validate_prior_provider_source!
@@ -159,6 +160,7 @@ class PayPeriodLifecycleService
         PayrollYtdSnapshotRefresh.after(pay_period: pay_period, employee_ids: committed_items.map(&:employee_id).uniq)
         PayrollLiabilityPostingService.post!(pay_period: pay_period, actor: actor)
         assign_check_numbers!(committed_items)
+        created_receipt = create_commit_receipt! if @open_module_switches&.key?(ModuleSwitch::FILING_CORRECTIONS_AND_NOTICES_KEY)
         create_fit_tax_deposit_check!(committed_items) if pay_period.company.auto_create_fit_check?
         record_correction_commit! if pay_period.correction_run?
         recorded_acknowledgements = record_aire_processing_acknowledgements
@@ -167,6 +169,7 @@ class PayPeriodLifecycleService
       end
     end
 
+    PortalNotifications.enqueue_commit_receipt_after_commit!(created_receipt, actor: actor) if created_receipt
     AirePayrollAcknowledgement.dispatch_pending!(ids: acknowledgement_ids[:batch]) if acknowledgement_ids[:batch].any?
     AirePayrollEntryAcknowledgement.dispatch_pending!(ids: acknowledgement_ids[:entries])
 
@@ -284,8 +287,9 @@ class PayPeriodLifecycleService
   end
 
   def with_financial_pay_period_lock
-    ApplicationRecord.transaction do
-      @locked_company = Company.lock.find(pay_period.company_id)
+    ModuleSwitch.with_open_locks(pay_period.company, ModuleSwitch::PAYROLL_LIFECYCLE_LOCK_KEYS) do |locked|
+      @locked_company = locked.fetch(:company)
+      @open_module_switches = locked.fetch(:activations)
       pay_period.lock!
       yield
     end
@@ -617,6 +621,16 @@ class PayPeriodLifecycleService
     PayPeriodCorrectionService.record_correction_committed!(
       pay_period: pay_period,
       actor: actor
+    )
+  end
+
+  def create_commit_receipt!
+    run_kind = pay_period.supplemental? ? "corrective_paycheck" : (pay_period.off_cycle? ? "off_cycle" : "regular")
+    PayrollRunReceipts::Generator.create!(
+      pay_period: pay_period,
+      run_kind: run_kind,
+      issued_at: pay_period.committed_at || Time.current,
+      enqueue_staff_notification: !pay_period.company.practice_copy?
     )
   end
 end

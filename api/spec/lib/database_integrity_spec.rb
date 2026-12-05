@@ -4,8 +4,8 @@ require "rails_helper"
 
 RSpec.describe DatabaseIntegrity do
   it "has every migration-defined trigger in its current versioned snapshot" do
-    expected = Rails.root.glob("db/migrate/*.rb").flat_map { |path| path.read.scan(/CREATE TRIGGER\s+(\w+)/).flatten }.uniq
-    actual = File.read(described_class::PATH).scan(/CREATE TRIGGER\s+(\w+)/).flatten.uniq
+    expected = Rails.root.glob("db/migrate/*.rb").flat_map { |path| path.read.scan(/CREATE (?:CONSTRAINT )?TRIGGER\s+(\w+)/).flatten }.uniq
+    actual = File.read(described_class::PATH).scan(/CREATE (?:CONSTRAINT )?TRIGGER\s+(\w+)/).flatten.uniq
     expect(actual).to match_array(expected)
     pattern = /CREATE (?:OR REPLACE )?FUNCTION\s+(\w+)\([^)]*\)(.*?)(\$[a-zA-Z0-9_]*\$)(.*?)\3(.*?);/m
     normalize = ->(matches) do

@@ -247,8 +247,16 @@ class W4AssistedSigning
         company = Company.lock.find(company_id)
         require_assisted_enabled!(company)
 
-        session = EmployeeW4AssistedSession.where(company_id: company_id).lock.find_by(id: session_id)
-        if session.nil? || !session.pending_handoff? || session.redemption_attempted_at.present? || session.launch_grant_redeemed_at.present?
+        claimable = EmployeeW4AssistedSession.where(company_id: company_id, id: session_id,
+          status: "pending_handoff", redemption_attempted_at: nil, launch_grant_redeemed_at: nil)
+        # Read only the facilitator identity before locking, in the same order
+        # as launch: Company -> User -> assisted session. Recheck the claim
+        # under both locks. The User lock conflicts with the phone clock gate
+        # across companies while allowing other records to reference the User.
+        facilitator_id = claimable.pick(:assisted_by_user_id)
+        facilitator_user = User.lock("FOR NO KEY UPDATE").find_by(id: facilitator_id) if facilitator_id
+        session = claimable.lock.find_by(assisted_by_user_id: facilitator_user.id) if facilitator_user
+        unless session
           raise Error.new("w4_assisted_grant_invalid", "This assisted W-4 handoff link is no longer valid.", status: :gone)
         end
 
@@ -260,7 +268,7 @@ class W4AssistedSigning
         end
 
         session.update!(redemption_attempted_at: now)
-        facilitator_user = session.assisted_by_user
+        facilitator_user.increment!(:assisted_session_fence_generation)
         claim = {
           clerk_session_id: session.manager_clerk_session_id,
           expected_digest: session.manager_session_ref_sha256,

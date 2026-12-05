@@ -46,9 +46,15 @@ module TestWorkspace
       authorize!
 
       User.transaction do
-        user.lock!
-        # Holds off an archive of the target until the move commits.
+        # Canonical lock order matching CompanyAssignmentsController,
+        # OrganizationCompanyTransfer, and ModuleSwitch:
+        #   Organization (FOR KEY SHARE, sorted by id)
+        #   -> Company (holds off an archive of the target until the move commits)
+        #   -> User (FOR UPDATE)
+        org_ids = [ user.organization_id, target_company&.organization_id ].compact.uniq.sort
+        Organization.where(id: org_ids).order(:id).lock("FOR KEY SHARE").load if org_ids.any?
         target_company&.lock!
+        user.lock!
         @source_company = user.practice_company
         validate_source!
         validate_target!

@@ -20,6 +20,7 @@ class PayrollFilingEvent < ApplicationRecord
   validates :file_digest, format: { with: /\A[0-9a-f]{64}\z/ }, allow_nil: true
   validate :tenant_consistency
   validate :occurred_at_is_not_in_the_future
+  validate :request_target_consistency
 
   before_update :prevent_mutation
   before_destroy :prevent_mutation
@@ -39,6 +40,12 @@ class PayrollFilingEvent < ApplicationRecord
     return if occurred_at.blank? || occurred_at <= Time.current + 5.minutes
 
     errors.add(:occurred_at, "cannot be in the future")
+  end
+
+  def request_target_consistency
+    return unless request_target_omitted? && request_target_record_id.present?
+
+    errors.add(:request_target_record_id, "must be blank when request target was omitted")
   end
 
   def prevent_mutation
