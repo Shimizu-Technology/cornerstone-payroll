@@ -6,6 +6,7 @@ require_relative "../db/migrate/support/login_eligible_link_function"
 require_relative "../db/migrate/support/demo_shape_migration_functions"
 require_relative "../db/migrate/support/payroll_bridge_overlap_evidence_guards"
 require_relative "../db/migrate/support/timekeeping_phone_clock_guards"
+require_relative "../db/migrate/support/timekeeping_assignment_guards"
 
 # Ruby schema dumps cannot represent PostgreSQL functions and triggers. This
 # versioned snapshot restores the current migration-defined guards without
@@ -71,7 +72,8 @@ module DatabaseIntegrity
     schema = connection.select_value("SELECT current_schema()")
     File.read(PATH) + M3_7ChildCompanies.schema_sql + LoginLinkDecisionFunction.schema_sql(schema) +
       LoginEligibleLinkFunction.schema_sql(schema) + DemoShapeMigrationFunctions.schema_sql(schema) +
-      PayrollBridgeOverlapEvidenceGuards.schema_sql + TimekeepingPhoneClockGuards.schema_sql
+      PayrollBridgeOverlapEvidenceGuards.schema_sql + TimekeepingPhoneClockGuards.schema_sql +
+      TimekeepingAssignmentGuards.schema_sql
   end
 
   def self.normalize_trigger(definition, namespace)
