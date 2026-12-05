@@ -6,10 +6,13 @@ class TimekeepingPunch < ApplicationRecord
 
   belongs_to :company
   belongs_to :clock_subject, class_name: "TimekeepingClockSubject"
+  belongs_to :employee, optional: true
   belongs_to :shift, class_name: "TimekeepingShift"
   belongs_to :module_switch, class_name: "CompanyModuleSwitch"
   belongs_to :actor_user, class_name: "User"
   belongs_to :employee_account_link, optional: true
+
+  before_validation :assign_employee_from_subject
 
   validates :punch_type, inclusion: { in: PUNCH_TYPES }
   validates :capture_channel, inclusion: { in: CAPTURE_CHANNELS }
@@ -17,14 +20,22 @@ class TimekeepingPunch < ApplicationRecord
   validates :timezone, length: { maximum: 64 }
   validates :client_action_key, length: { maximum: 128 }
   validates :employee_account_link, presence: true, if: -> { capture_channel == "phone" }
+  validates :employee, presence: true, if: -> { employee_account_link_id.present? }
   validate :tenant_relations_match
   validate :workweek_on_or_before_work_date
 
   private
 
+  def assign_employee_from_subject
+    self.employee_id ||= clock_subject&.employee_id
+  end
+
   def tenant_relations_match
     if clock_subject && company_id && clock_subject.company_id != company_id
       errors.add(:clock_subject, "must belong to the same company")
+    end
+    if clock_subject && employee_id && clock_subject.employee_id != employee_id
+      errors.add(:employee, "must match the clock subject")
     end
     if shift && (shift.company_id != company_id || shift.clock_subject_id != clock_subject_id)
       errors.add(:shift, "must belong to the same company and clock subject")
@@ -35,6 +46,8 @@ class TimekeepingPunch < ApplicationRecord
     if employee_account_link && company_id
       if employee_account_link.company_id != company_id
         errors.add(:employee_account_link, "must belong to the same company")
+      elsif employee_id && employee_account_link.employee_id != employee_id
+        errors.add(:employee_account_link, "must belong to the same employee")
       elsif clock_subject&.employee_id && employee_account_link.employee_id != clock_subject.employee_id
         errors.add(:employee_account_link, "must belong to the same employee")
       end

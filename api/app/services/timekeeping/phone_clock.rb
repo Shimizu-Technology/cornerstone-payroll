@@ -43,21 +43,61 @@ module Timekeeping
     Result = Data.define(:status_code, :payload, :replayed)
 
     class << self
-      def available_for_context?(context)
-        context.present? && ModuleSwitch.on?(context.company, SWITCH_KEY)
+      def can_view?(link:, user:, impersonated: false, company: nil, employee: nil, check_switch: true, retire_windows: true)
+        return false if impersonated || Current.view_as_grant.present?
+        return false unless worker_session_eligible?(
+          link: link,
+          user: user,
+          company: company,
+          employee: employee,
+          require_active_link: false,
+          retire_windows: retire_windows
+        )
+
+        target_company = company || link.company
+        !check_switch || ModuleSwitch.on?(target_company, SWITCH_KEY)
       end
 
-      def can_clock?(link:, user:, impersonated: false)
+      def can_clock?(link:, user:, impersonated: false, company: nil, employee: nil, check_switch: true, retire_windows: true)
         return false if impersonated || Current.view_as_grant.present?
-        return false unless link&.active? && !link.activation_locked? && link.portal_enabled?
-        return false unless user&.active? && user.payroll_access_allowed?(deactivate_closed_practice: false)
+        return false unless worker_session_eligible?(
+          link: link,
+          user: user,
+          company: company,
+          employee: employee,
+          require_active_link: true,
+          retire_windows: retire_windows
+        )
+
+        target_company = company || link.company
+        !check_switch || ModuleSwitch.on?(target_company, SWITCH_KEY)
+      end
+
+      private
+
+      def worker_session_eligible?(link:, user:, company:, employee:, require_active_link:, retire_windows:)
+        return false unless link.is_a?(EmployeeAccountLink) && user.is_a?(User)
+        return false unless user.active? && user.payroll_access_allowed?(deactivate_closed_practice: false)
         return false unless link.user_id == user.id
+        return false if link.activation_locked?
 
-        employee = link.employee
-        return false unless employee&.active? && employee.company_id == link.company_id
-        return false if employee.termination_date.present? && employee.termination_date <= PayrollBusinessClock.today
+        target_company = company || link.company
+        target_employee = employee || link.employee
+        return false unless target_company && target_employee
+        return false unless link.company_id == target_company.id && link.employee_id == target_employee.id &&
+          target_employee.company_id == target_company.id
+        return false unless EmployeeAccountLink.portal_enabled_for?(target_company, retire_windows: retire_windows)
 
-        ModuleSwitch.on?(link.company, SWITCH_KEY)
+        if require_active_link
+          return false unless link.active? && target_employee.active?
+          return false if target_employee.termination_date.present? && target_employee.termination_date <= PayrollBusinessClock.today
+        else
+          now = Time.current
+          eligible_link = link.active? || (link.former? && link.former_access_until.present? && link.former_access_until > now)
+          return false unless eligible_link
+        end
+
+        true
       end
     end
 
@@ -66,13 +106,21 @@ module Timekeeping
       @company = context.company
       @employee = context.employee
       @actor = actor
-      @link = link
+      @link = link || (context if context.is_a?(EmployeeAccountLink))
       @azp = azp
       @origin = origin
       @impersonated = impersonated
     end
 
     def status_payload
+      raise AuthorizationError unless self.class.can_view?(
+        link: link,
+        user: actor,
+        impersonated: impersonated,
+        company: company,
+        employee: employee,
+        check_switch: false
+      )
       raise ModuleSwitch::Off, "This module is off" unless ModuleSwitch.on?(company, SWITCH_KEY)
 
       now = Time.current
@@ -88,7 +136,14 @@ module Timekeeping
 
       {
         "status" => active_shift ? active_shift.status : "clocked_out",
-        "can_clock" => self.class.can_clock?(link: link, user: actor, impersonated: impersonated),
+        "can_clock" => self.class.can_clock?(
+          link: link,
+          user: actor,
+          impersonated: impersonated,
+          company: company,
+          employee: employee,
+          check_switch: false
+        ),
         "timezone" => calendar[:timezone],
         "server_now" => format_instant(now, calendar[:timezone]),
         "local_date" => calendar[:work_date].iso8601,
@@ -100,7 +155,7 @@ module Timekeeping
     def clock_in!(action_key:)
       key = normalize_action_key!(action_key)
 
-      with_fenced_write_locks(create_subject: true) do |locked_company, activation, fresh_link, fresh_user, subject|
+      with_fenced_write_locks(create_subject: true) do |locked_company, activation, fresh_employee, fresh_link, fresh_user, subject|
         fingerprint = build_fingerprint(
           action_type: "clock_in",
           company_id: locked_company.id,
@@ -148,56 +203,22 @@ module Timekeeping
           workweek_started_on: calendar[:workweek_started_on]
         )
 
-        punch = TimekeepingPunch.create!(
-          company: locked_company,
-          clock_subject: subject,
-          shift: shift,
-          module_switch: activation,
-          actor_user: fresh_user,
-          employee_account_link: fresh_link,
-          punch_type: "clock_in",
-          capture_channel: "phone",
-          occurred_at: occurred_at,
-          work_date: calendar[:work_date],
-          workweek_started_on: calendar[:workweek_started_on],
-          timezone: calendar[:timezone],
-          client_action_key: key,
-          metadata: {}
-        )
-
-        payload = build_outcome_payload(
-          action: "clock_in",
-          action_key: key,
-          shift: shift,
-          punch: punch,
-          punches: [ punch ]
-        )
-
-        TimekeepingClockAction.create!(
-          company: locked_company,
-          clock_subject: subject,
-          shift: shift,
-          punch: punch,
-          actor_user: fresh_user,
-          employee_account_link: fresh_link,
-          capture_channel: "phone",
+        record_clock_evidence!(
           action_type: "clock_in",
-          action_key: key,
-          request_fingerprint: fingerprint,
           response_status: 201,
-          outcome_payload: payload
-        )
-
-        audit_clock_action!(
-          user: fresh_user,
-          company_id: locked_company.id,
-          action: "timekeeping_phone_clock#clock_in",
+          company: locked_company,
+          activation: activation,
+          subject: subject,
+          employee: fresh_employee,
           shift: shift,
-          punch: punch,
-          link: fresh_link
+          user: fresh_user,
+          link: fresh_link,
+          occurred_at: occurred_at,
+          calendar: calendar,
+          action_key: key,
+          fingerprint: fingerprint,
+          existing_punches: []
         )
-
-        Result.new(status_code: 201, payload: payload, replayed: false)
       end
     end
 
@@ -205,7 +226,7 @@ module Timekeeping
       key = normalize_action_key!(action_key)
       requested_shift_id = normalize_optional_shift_id!(shift_id)
 
-      with_fenced_write_locks(create_subject: false) do |locked_company, activation, fresh_link, fresh_user, subject|
+      with_fenced_write_locks(create_subject: false) do |locked_company, activation, fresh_employee, fresh_link, fresh_user, subject|
         unless subject
           raise ConflictError.new("not_clocked_in", "You are not currently clocked in.")
         end
@@ -251,7 +272,7 @@ module Timekeeping
           )
         end
 
-        calendar = resolve_calendar(locked_company.id, occurred_at, preferred_timezone: shift.timezone)
+        calendar = resolve_calendar(locked_company.id, occurred_at)
         if occurred_at > shift.clocked_in_at
           overlapping = TimekeepingShift.where(company_id: locked_company.id, clock_subject_id: subject.id)
             .where.not(id: shift.id)
@@ -275,57 +296,22 @@ module Timekeeping
           worked_seconds: worked_seconds
         )
 
-        punch = TimekeepingPunch.create!(
-          company: locked_company,
-          clock_subject: subject,
-          shift: shift,
-          module_switch: activation,
-          actor_user: fresh_user,
-          employee_account_link: fresh_link,
-          punch_type: "clock_out",
-          capture_channel: "phone",
-          occurred_at: occurred_at,
-          work_date: calendar[:work_date],
-          workweek_started_on: calendar[:workweek_started_on],
-          timezone: shift.timezone,
-          client_action_key: key,
-          metadata: {}
-        )
-
-        ordered_punches = shift.punches.order(:occurred_at, :id).to_a
-        payload = build_outcome_payload(
-          action: "clock_out",
-          action_key: key,
-          shift: shift,
-          punch: punch,
-          punches: ordered_punches
-        )
-
-        TimekeepingClockAction.create!(
-          company: locked_company,
-          clock_subject: subject,
-          shift: shift,
-          punch: punch,
-          actor_user: fresh_user,
-          employee_account_link: fresh_link,
-          capture_channel: "phone",
+        record_clock_evidence!(
           action_type: "clock_out",
-          action_key: key,
-          request_fingerprint: fingerprint,
           response_status: 200,
-          outcome_payload: payload
-        )
-
-        audit_clock_action!(
-          user: fresh_user,
-          company_id: locked_company.id,
-          action: "timekeeping_phone_clock#clock_out",
+          company: locked_company,
+          activation: activation,
+          subject: subject,
+          employee: fresh_employee,
           shift: shift,
-          punch: punch,
-          link: fresh_link
+          user: fresh_user,
+          link: fresh_link,
+          occurred_at: occurred_at,
+          calendar: calendar,
+          action_key: key,
+          fingerprint: fingerprint,
+          existing_punches: nil
         )
-
-        Result.new(status_code: 200, payload: payload, replayed: false)
       end
     end
 
@@ -333,16 +319,30 @@ module Timekeeping
 
     attr_reader :context, :company, :employee, :actor, :link, :azp, :origin, :impersonated
 
-    # Shared lock order:
-    #   company (FOR KEY SHARE) -> activation (FOR SHARE) -> worker / clock_subject (FOR UPDATE) -> shift / action
+    # Canonical lock order (matching ModuleSwitch.transition, DemoStop,
+    # EmployeeStatusTransitionService, and EmployeeLinks):
+    #   Organization (FOR KEY SHARE)
+    #     -> Company (FOR KEY SHARE)
+    #     -> CompanyModuleSwitch (FOR SHARE via ModuleSwitch.with_open!)
+    #     -> Employee (FOR SHARE)
+    #     -> User (FOR SHARE)
+    #     -> EmployeeAccountLink (FOR SHARE)
+    #     -> reverify current authorization under held locks (for writes and replays)
+    #     -> TimekeepingClockSubject (FOR UPDATE)
+    #     -> TimekeepingShift (FOR UPDATE)
     def with_fenced_write_locks(create_subject:)
+      raise AuthorizationError if impersonated || Current.view_as_grant.present?
+      raise AuthorizationError unless link && actor && employee && company
+
       TimekeepingShift.transaction do
+        locked_organization = Organization.lock("FOR KEY SHARE").find(company.organization_id)
         locked_company = Company.lock("FOR KEY SHARE").find(company.id)
+        raise AuthorizationError unless locked_company.organization_id == locked_organization.id
 
         ModuleSwitch.with_open!(locked_company, SWITCH_KEY) do |activation|
-          fresh_link, fresh_user = reverify_write_authorization!(locked_company)
-          subject = lock_clock_subject!(locked_company, create_if_missing: create_subject)
-          yield locked_company, activation, fresh_link, fresh_user, subject
+          fresh_employee, fresh_link, fresh_user = lock_and_reverify_worker!(locked_company)
+          subject = lock_clock_subject!(locked_company, fresh_employee, create_if_missing: create_subject)
+          yield locked_company, activation, fresh_employee, fresh_link, fresh_user, subject
         end
       end
     rescue ActiveRecord::RecordNotUnique => error
@@ -353,34 +353,50 @@ module Timekeeping
       handle_unique_or_exclusion_error!(error)
     end
 
-    def reverify_write_authorization!(locked_company)
-      raise AuthorizationError if impersonated || Current.view_as_grant.present?
-      raise AuthorizationError unless link && actor
+    def lock_and_reverify_worker!(locked_company)
+      # Lock Employee -> User -> EmployeeAccountLink in the canonical EmployeeLinks
+      # direction so normal revocation, user deactivation, employee termination, and
+      # DemoStop serialize cleanly with both new punches and cached retries.
+      fresh_employee = Employee.lock("FOR SHARE").find_by(id: employee.id, company_id: locked_company.id)
+      fresh_user = User.lock("FOR SHARE").find_by(id: actor.id)
+      fresh_link = EmployeeAccountLink.lock("FOR SHARE").find_by(id: link.id, company_id: locked_company.id)
 
-      fresh_link = EmployeeAccountLink.find_by(id: link.id, company_id: locked_company.id)
-      fresh_user = User.find_by(id: actor.id)
-      fresh_employee = Employee.find_by(id: employee.id, company_id: locked_company.id)
+      raise AuthorizationError unless fresh_employee && fresh_user && fresh_link
 
-      raise AuthorizationError unless fresh_link&.active? && !fresh_link.activation_locked? && fresh_link.portal_enabled?
-      raise AuthorizationError unless fresh_user&.active? && fresh_user.payroll_access_allowed?(deactivate_closed_practice: false)
-      raise AuthorizationError unless fresh_employee&.active?
-      raise AuthorizationError if fresh_employee.termination_date.present? && fresh_employee.termination_date <= PayrollBusinessClock.today
-      raise AuthorizationError unless fresh_link.user_id == fresh_user.id && fresh_link.employee_id == fresh_employee.id
+      fresh_link.association(:company).target = locked_company
+      fresh_link.association(:employee).target = fresh_employee
+      fresh_link.association(:user).target = fresh_user
+
+      allowed = CompanyFeatures.with_cache do
+        self.class.can_clock?(
+          link: fresh_link,
+          user: fresh_user,
+          impersonated: impersonated,
+          company: locked_company,
+          employee: fresh_employee,
+          check_switch: false,
+          retire_windows: false
+        )
+      end
+      raise AuthorizationError unless allowed
 
       if azp.present?
-        raise AuthorizationError unless EmployeeLinks.openable?(fresh_user, fresh_link, azp: azp, origin: origin)
+        openable = CompanyFeatures.with_cache do
+          EmployeeLinks.openable?(fresh_user, fresh_link, azp: azp, origin: origin)
+        end
+        raise AuthorizationError unless openable
       else
         raise AuthorizationError unless EmployeeLinks.demo_boundary_allows?(fresh_user, locked_company)
       end
 
-      [ fresh_link, fresh_user ]
+      [ fresh_employee, fresh_link, fresh_user ]
     end
 
-    def lock_clock_subject!(locked_company, create_if_missing:)
+    def lock_clock_subject!(locked_company, fresh_employee, create_if_missing:)
       subject = TimekeepingClockSubject.lock("FOR UPDATE").find_by(
         company_id: locked_company.id,
         subject_kind: "employee",
-        employee_id: employee.id
+        employee_id: fresh_employee.id
       )
       return subject if subject || !create_if_missing
 
@@ -395,7 +411,7 @@ module Timekeeping
         [
           ActiveRecord::Relation::QueryAttribute.new("company_id", locked_company.id, ActiveRecord::Type::Integer.new(limit: 8)),
           ActiveRecord::Relation::QueryAttribute.new("subject_kind", "employee", ActiveRecord::Type::String.new),
-          ActiveRecord::Relation::QueryAttribute.new("employee_id", employee.id, ActiveRecord::Type::Integer.new(limit: 8)),
+          ActiveRecord::Relation::QueryAttribute.new("employee_id", fresh_employee.id, ActiveRecord::Type::Integer.new(limit: 8)),
           ActiveRecord::Relation::QueryAttribute.new("created_at", now, ActiveRecord::Type::DateTime.new),
           ActiveRecord::Relation::QueryAttribute.new("updated_at", now, ActiveRecord::Type::DateTime.new)
         ]
@@ -404,8 +420,68 @@ module Timekeeping
       TimekeepingClockSubject.lock("FOR UPDATE").find_by!(
         company_id: locked_company.id,
         subject_kind: "employee",
-        employee_id: employee.id
+        employee_id: fresh_employee.id
       )
+    end
+
+    def record_clock_evidence!(
+      action_type:, response_status:, company:, activation:, subject:, employee:, shift:,
+      user:, link:, occurred_at:, calendar:, action_key:, fingerprint:, existing_punches:
+    )
+      punch = TimekeepingPunch.create!(
+        company: company,
+        clock_subject: subject,
+        employee: employee,
+        shift: shift,
+        module_switch: activation,
+        actor_user: user,
+        employee_account_link: link,
+        punch_type: action_type,
+        capture_channel: "phone",
+        occurred_at: occurred_at,
+        work_date: calendar[:work_date],
+        workweek_started_on: calendar[:workweek_started_on],
+        timezone: calendar[:timezone],
+        client_action_key: action_key,
+        metadata: {}
+      )
+
+      punches = existing_punches ? existing_punches + [ punch ] : shift.punches.order(:occurred_at, :id).to_a
+      payload = build_outcome_payload(
+        action: action_type,
+        action_key: action_key,
+        shift: shift,
+        punch: punch,
+        punches: punches
+      )
+
+      TimekeepingClockAction.create!(
+        company: company,
+        clock_subject: subject,
+        employee: employee,
+        shift: shift,
+        punch: punch,
+        actor_user: user,
+        employee_account_link: link,
+        capture_channel: "phone",
+        action_type: action_type,
+        action_key: action_key,
+        request_fingerprint: fingerprint,
+        response_status: response_status,
+        outcome_payload: payload
+      )
+
+      audit_clock_action!(
+        user: user,
+        company: company,
+        employee: employee,
+        action: "timekeeping_phone_clock##{action_type}",
+        shift: shift,
+        punch: punch,
+        link: link
+      )
+
+      Result.new(status_code: response_status, payload: payload, replayed: false)
     end
 
     def replay_or_conflict!(locked_company, subject, action_key, expected_action_type, expected_fingerprint)
@@ -468,21 +544,17 @@ module Timekeeping
       Digest::SHA256.hexdigest(canonical)
     end
 
-    def resolve_calendar(company_id, instant, preferred_timezone: nil)
-      guam_date = PayrollBusinessClock.date_for(instant)
-      workweek = CompanyWorkweek.for_date(company_id, guam_date)
-      timezone = preferred_timezone.presence || workweek&.timezone.presence || PayrollBusinessClock::TIME_ZONE
-      timezone = PayrollBusinessClock::TIME_ZONE unless ActiveSupport::TimeZone[timezone]
-
-      work_date = instant.in_time_zone(timezone).to_date
-      if work_date != guam_date
-        workweek = CompanyWorkweek.for_date(company_id, work_date) || workweek
-      end
+    # Phase 1 always evaluates clock dates and effective workweek boundaries in
+    # approved Pacific/Guam business dates even if a workweek row carries a
+    # different configured timezone.
+    def resolve_calendar(company_id, instant)
+      work_date = PayrollBusinessClock.date_for(instant)
+      workweek = CompanyWorkweek.for_date(company_id, work_date)
       start_weekday = workweek&.starts_on_weekday || 0
       workweek_started_on = work_date - ((work_date.wday - start_weekday) % 7).days
 
       {
-        timezone: timezone,
+        timezone: PayrollBusinessClock::TIME_ZONE,
         work_date: work_date,
         workweek_started_on: workweek_started_on
       }
@@ -533,10 +605,11 @@ module Timekeeping
       instant.in_time_zone(timezone).iso8601
     end
 
-    def audit_clock_action!(user:, company_id:, action:, shift:, punch:, link:)
+    def audit_clock_action!(user:, company:, employee:, action:, shift:, punch:, link:)
       AuditLog.record!(
         user: user,
-        company_id: company_id,
+        organization_id: company.organization_id,
+        company_id: company.id,
         action: action,
         record_type: "TimekeepingShift",
         record_id: shift.id,

@@ -210,21 +210,24 @@ describe('employee phone clock UI', () => {
       ],
     };
 
+    let savedOnServer = false;
+
     const fetchMock = respond({
       '/employee/links': () => Response.json({ links: [{ id: 12, company_name: 'Harbor Test Co', status: 'active' }] }),
       '/employee/context': () => Response.json({ first_name: 'Ana', status: 'active', features: { stubs: false, phone_clock: true } }),
       'GET /employee/clock': () => Response.json({
-        status: 'clocked_out',
+        status: savedOnServer ? 'working' : 'clocked_out',
         can_clock: true,
         timezone: 'Pacific/Guam',
         server_now: '2026-12-05T09:00:00+10:00',
         local_date: '2026-12-05',
-        active_shift: null,
-        recent_shifts: [],
+        active_shift: savedOnServer ? savedShift : null,
+        recent_shifts: savedOnServer ? [savedShift] : [],
       }),
       'POST /employee/clock/in': ({ body }) => {
         seenKeys.push(String(body?.action_key ?? ''));
         attempt += 1;
+        savedOnServer = true;
         if (attempt === 1) {
           throw new TypeError('Failed to fetch');
         }
@@ -335,5 +338,199 @@ describe('employee phone clock UI', () => {
 
     expect(await screen.findByText(/You are already clocked in/)).toBeTruthy();
     expect((await screen.findByTestId('clock-status-chip')).textContent).toBe('Clocked in');
+  });
+
+  it('restores a lost-response attempt after refresh and offers Retry with the original action key', async () => {
+    signedIn();
+    const seenKeys: string[] = [];
+    let attempt = 0;
+    let savedOnServer = false;
+
+    const savedShift = {
+      id: '710',
+      status: 'working',
+      timezone: 'Pacific/Guam',
+      clocked_in_at: '2026-12-05T09:15:00+10:00',
+      clocked_out_at: null,
+      clock_in_work_date: '2026-12-05',
+      clock_out_work_date: null,
+      workweek_started_on: '2026-11-29',
+      crosses_midnight: false,
+      worked_seconds: null,
+      punches: [
+        {
+          id: '910',
+          punch_type: 'clock_in',
+          capture_channel: 'phone',
+          occurred_at: '2026-12-05T09:15:00+10:00',
+          work_date: '2026-12-05',
+          workweek_started_on: '2026-11-29',
+          timezone: 'Pacific/Guam',
+        },
+      ],
+    };
+
+    const fetchMock = respond({
+      '/employee/links': () => Response.json({ links: [{ id: 15, company_name: 'Harbor Test Co', status: 'active', demo: true }] }),
+      '/employee/context': () => Response.json({ first_name: 'Ana', status: 'active', demo: true, features: { stubs: false, phone_clock: true } }),
+      'GET /employee/clock': () => Response.json({
+        status: savedOnServer ? 'working' : 'clocked_out',
+        can_clock: true,
+        timezone: 'Pacific/Guam',
+        server_now: '2026-12-05T09:16:00+10:00',
+        local_date: '2026-12-05',
+        active_shift: savedOnServer ? savedShift : null,
+        recent_shifts: savedOnServer ? [savedShift] : [],
+      }),
+      'POST /employee/clock/in': ({ body }) => {
+        seenKeys.push(String(body?.action_key ?? ''));
+        attempt += 1;
+        savedOnServer = true;
+        if (attempt === 1) {
+          throw new TypeError('Failed to fetch');
+        }
+        return Response.json(
+          {
+            action: 'clock_in',
+            action_key: body?.action_key,
+            saved: true,
+            status: 'working',
+            timezone: 'Pacific/Guam',
+            punch: savedShift.punches[0],
+            shift: savedShift,
+          },
+          { status: 201, headers: { 'X-Idempotent-Replay': 'true' } },
+        );
+      },
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    const firstRender = render(<EmployeeApp />);
+    await userEvent.click(await screen.findByRole('button', { name: 'Clock in' }));
+    expect(await screen.findByText(/We couldn't confirm whether your punch saved/)).toBeTruthy();
+    expect(sessionStorage.getItem('emp-clock-pending:15')).toContain(seenKeys[0]);
+
+    // Simulate a full page refresh: unmount and remount while sessionStorage persists.
+    firstRender.unmount();
+    render(<EmployeeApp />);
+
+    expect(await screen.findByText(/Your previous clock-in wasn't confirmed before this page reloaded/)).toBeTruthy();
+    const retryButton = await screen.findByRole('button', { name: 'Retry clock in' });
+    await userEvent.click(retryButton);
+
+    expect(await screen.findByText(/Clock-in already saved.*No duplicate punch was created/)).toBeTruthy();
+    expect(seenKeys).toHaveLength(2);
+    expect(seenKeys[1]).toBe(seenKeys[0]);
+    expect(sessionStorage.getItem('emp-clock-pending:15')).toBeNull();
+    expect((await screen.findByTestId('clock-status-chip')).textContent).toBe('Clocked in');
+  });
+
+  it('reconciles a replayed clock-in via fresh status without overwriting a separately completed shift', async () => {
+    signedIn();
+    window.history.pushState({}, '', '/clock');
+    sessionStorage.setItem('emp-clock-pending:16', JSON.stringify({
+      action: 'clock_in',
+      actionKey: 'ck_lost_before_completion',
+      shiftId: null,
+    }));
+
+    const originalWorkingShift = {
+      id: '720',
+      status: 'working',
+      timezone: 'Pacific/Guam',
+      clocked_in_at: '2026-12-05T22:30:00+10:00',
+      clocked_out_at: null,
+      clock_in_work_date: '2026-12-05',
+      clock_out_work_date: null,
+      workweek_started_on: '2026-11-29',
+      crosses_midnight: false,
+      worked_seconds: null,
+      punches: [
+        {
+          id: '920',
+          punch_type: 'clock_in',
+          capture_channel: 'phone',
+          occurred_at: '2026-12-05T22:30:00+10:00',
+          work_date: '2026-12-05',
+          workweek_started_on: '2026-11-29',
+          timezone: 'Pacific/Guam',
+        },
+      ],
+    };
+
+    const separatelyCompletedShift = {
+      ...originalWorkingShift,
+      status: 'completed',
+      clocked_out_at: '2026-12-06T06:15:00+10:00',
+      clock_out_work_date: '2026-12-06',
+      crosses_midnight: true,
+      worked_seconds: 27900,
+      punches: [
+        ...originalWorkingShift.punches,
+        {
+          id: '921',
+          punch_type: 'clock_out',
+          capture_channel: 'phone',
+          occurred_at: '2026-12-06T06:15:00+10:00',
+          work_date: '2026-12-06',
+          workweek_started_on: '2026-12-06',
+          timezone: 'Pacific/Guam',
+        },
+      ],
+    };
+
+    let statusFetches = 0;
+    const seenKeys: string[] = [];
+
+    const fetchMock = respond({
+      '/employee/links': () => Response.json({ links: [{ id: 16, company_name: 'Harbor Test Co', status: 'active', demo: true }] }),
+      '/employee/context': () => Response.json({ first_name: 'Ana', status: 'active', demo: true, features: { stubs: false, phone_clock: true } }),
+      'GET /employee/clock': () => {
+        statusFetches += 1;
+        return Response.json({
+          status: 'clocked_out',
+          can_clock: true,
+          timezone: 'Pacific/Guam',
+          server_now: '2026-12-06T06:20:00+10:00',
+          local_date: '2026-12-06',
+          active_shift: null,
+          recent_shifts: [separatelyCompletedShift],
+        });
+      },
+      'POST /employee/clock/in': ({ body }) => {
+        seenKeys.push(String(body?.action_key ?? ''));
+        return Response.json(
+          {
+            action: 'clock_in',
+            action_key: body?.action_key,
+            saved: true,
+            status: 'working',
+            timezone: 'Pacific/Guam',
+            punch: originalWorkingShift.punches[0],
+            shift: originalWorkingShift,
+          },
+          { status: 201, headers: { 'X-Idempotent-Replay': 'true' } },
+        );
+      },
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    render(<EmployeeApp />);
+    const retryButton = await screen.findByRole('button', { name: 'Retry clock in' });
+    expect((await screen.findByTestId('clock-status-chip')).textContent).toBe('Clocked out');
+
+    await userEvent.click(retryButton);
+
+    expect(await screen.findByText(/Clock-in already saved.*No duplicate punch was created/)).toBeTruthy();
+    expect(seenKeys).toEqual(['ck_lost_before_completion']);
+    expect(sessionStorage.getItem('emp-clock-pending:16')).toBeNull();
+    expect(statusFetches).toBeGreaterThanOrEqual(2);
+    // Must stay Clocked out and preserve the separately completed overnight shift in history.
+    expect(screen.getByTestId('clock-status-chip').textContent).toBe('Clocked out');
+    const shiftsList = screen.getByRole('list', { name: 'Recent shifts' });
+    expect(within(shiftsList).getByText('Overnight')).toBeTruthy();
+    expect(within(shiftsList).getByText('Saved')).toBeTruthy();
+    expect(within(shiftsList).getByText(/7h 45m/)).toBeTruthy();
+    expect(within(shiftsList).queryByText('In progress')).toBeNull();
   });
 });

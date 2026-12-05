@@ -38,10 +38,15 @@ module Api
         private
 
         def require_clock_access!
-          context = employee_access_context
-          return head :not_found unless context && (!impersonated_session? || Current.view_as_grant)
+          return head :not_found if impersonated_session? || Current.view_as_grant.present? || @employee_link.nil?
+          return module_switched_off unless ModuleSwitch.on?(@employee_link.company, Timekeeping::PhoneClock::SWITCH_KEY)
+          return if Timekeeping::PhoneClock.can_view?(
+            link: @employee_link,
+            user: current_user,
+            impersonated: impersonated_session?
+          )
 
-          module_switched_off unless ModuleSwitch.on?(context.company, Timekeeping::PhoneClock::SWITCH_KEY)
+          head :not_found
         end
 
         def require_active_clock_worker!
@@ -56,7 +61,7 @@ module Api
 
         def phone_clock
           Timekeeping::PhoneClock.new(
-            context: employee_access_context,
+            context: @employee_link,
             actor: current_user,
             link: @employee_link,
             azp: @clerk_token_payload&.dig("azp"),

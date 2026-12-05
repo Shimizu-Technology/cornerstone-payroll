@@ -1,5 +1,7 @@
 # frozen_string_literal: true
 
+require_relative "support/timekeeping_phone_clock_guards"
+
 class CreateTimekeepingPhoneClockTables < ActiveRecord::Migration[8.1]
   TABLES = %w[
     timekeeping_clock_subjects
@@ -14,7 +16,7 @@ class CreateTimekeepingPhoneClockTables < ActiveRecord::Migration[8.1]
     create_shifts
     create_punches
     create_clock_actions
-    install_protections
+    execute TimekeepingPhoneClockGuards.schema_sql
     install_rls_policies
   end
 
@@ -45,6 +47,7 @@ class CreateTimekeepingPhoneClockTables < ActiveRecord::Migration[8.1]
       t.timestamps
 
       t.index %i[id company_id], unique: true, name: :idx_timekeeping_clock_subjects_tenant_key
+      t.index %i[id company_id employee_id], unique: true, name: :idx_timekeeping_clock_subjects_employee_key
       t.index %i[company_id employee_id],
         unique: true,
         where: "employee_id IS NOT NULL",
@@ -126,10 +129,11 @@ class CreateTimekeepingPhoneClockTables < ActiveRecord::Migration[8.1]
     create_table :timekeeping_punches do |t|
       t.references :company, null: false, index: false, foreign_key: { on_delete: :restrict }
       t.bigint :clock_subject_id, null: false
+      t.bigint :employee_id
       t.bigint :shift_id, null: false
       t.bigint :module_switch_id, null: false
       t.references :actor_user, null: false, foreign_key: { to_table: :users, on_delete: :restrict }
-      t.references :employee_account_link, null: true, foreign_key: { on_delete: :restrict }
+      t.bigint :employee_account_link_id
       t.string :punch_type, null: false
       t.string :capture_channel, null: false, default: "phone"
       t.datetime :occurred_at, null: false
@@ -141,11 +145,15 @@ class CreateTimekeepingPhoneClockTables < ActiveRecord::Migration[8.1]
       t.datetime :created_at, null: false
 
       t.index %i[id company_id], unique: true, name: :idx_timekeeping_punches_tenant_key
+      t.index %i[id company_id clock_subject_id shift_id punch_type],
+        unique: true,
+        name: :idx_timekeeping_punches_action_target_key
       t.index %i[company_id shift_id punch_type], unique: true, name: :idx_timekeeping_punches_shift_type
       t.index %i[company_id clock_subject_id occurred_at id],
         order: { occurred_at: :desc, id: :desc },
         name: :idx_timekeeping_punches_subject_history
       t.index %i[module_switch_id company_id], name: :idx_timekeeping_punches_module_switch
+      t.index :employee_account_link_id, name: :index_timekeeping_punches_on_employee_account_link_id
 
       t.check_constraint "punch_type IN ('clock_in', 'clock_out')",
         name: :timekeeping_punches_type_check
@@ -153,6 +161,8 @@ class CreateTimekeepingPhoneClockTables < ActiveRecord::Migration[8.1]
         name: :timekeeping_punches_channel_check
       t.check_constraint "capture_channel <> 'phone' OR employee_account_link_id IS NOT NULL",
         name: :timekeeping_punches_phone_link_check
+      t.check_constraint "employee_account_link_id IS NULL OR employee_id IS NOT NULL",
+        name: :timekeeping_punches_link_employee_check
       t.check_constraint "char_length(btrim(timezone)) BETWEEN 1 AND 64",
         name: :timekeeping_punches_timezone_check
       t.check_constraint "workweek_started_on <= work_date",
@@ -166,6 +176,12 @@ class CreateTimekeepingPhoneClockTables < ActiveRecord::Migration[8.1]
     add_foreign_key :timekeeping_punches, :timekeeping_clock_subjects,
       column: %i[clock_subject_id company_id], primary_key: %i[id company_id],
       name: :fk_timekeeping_punches_subject, on_delete: :restrict
+    add_foreign_key :timekeeping_punches, :timekeeping_clock_subjects,
+      column: %i[clock_subject_id company_id employee_id], primary_key: %i[id company_id employee_id],
+      name: :fk_timekeeping_punches_subject_employee, on_delete: :restrict
+    add_foreign_key :timekeeping_punches, :employee_account_links,
+      column: %i[employee_account_link_id employee_id company_id], primary_key: %i[id employee_id company_id],
+      name: :fk_timekeeping_punches_employee_account_link, on_delete: :restrict
     add_foreign_key :timekeeping_punches, :timekeeping_shifts,
       column: %i[shift_id company_id clock_subject_id], primary_key: %i[id company_id clock_subject_id],
       name: :fk_timekeeping_punches_shift, on_delete: :restrict
@@ -178,10 +194,11 @@ class CreateTimekeepingPhoneClockTables < ActiveRecord::Migration[8.1]
     create_table :timekeeping_clock_actions do |t|
       t.references :company, null: false, index: false, foreign_key: { on_delete: :restrict }
       t.bigint :clock_subject_id, null: false
+      t.bigint :employee_id
       t.bigint :shift_id, null: false
       t.bigint :punch_id, null: false
       t.references :actor_user, null: false, foreign_key: { to_table: :users, on_delete: :restrict }
-      t.references :employee_account_link, null: true, foreign_key: { on_delete: :restrict }
+      t.bigint :employee_account_link_id
       t.string :capture_channel, null: false, default: "phone"
       t.string :action_type, null: false
       t.string :action_key, null: false
@@ -195,11 +212,14 @@ class CreateTimekeepingPhoneClockTables < ActiveRecord::Migration[8.1]
         name: :idx_timekeeping_clock_actions_scoped_key
       t.index %i[company_id shift_id], name: :idx_timekeeping_clock_actions_shift
       t.index %i[punch_id company_id], name: :idx_timekeeping_clock_actions_punch
+      t.index :employee_account_link_id, name: :index_timekeeping_clock_actions_on_employee_account_link_id
 
       t.check_constraint "capture_channel IN ('phone')",
         name: :timekeeping_clock_actions_channel_check
       t.check_constraint "capture_channel <> 'phone' OR employee_account_link_id IS NOT NULL",
         name: :timekeeping_clock_actions_phone_link_check
+      t.check_constraint "employee_account_link_id IS NULL OR employee_id IS NOT NULL",
+        name: :timekeeping_clock_actions_link_employee_check
       t.check_constraint "action_type IN ('clock_in', 'clock_out')",
         name: :timekeeping_clock_actions_type_check
       t.check_constraint "char_length(btrim(action_key)) BETWEEN 1 AND 128",
@@ -215,109 +235,19 @@ class CreateTimekeepingPhoneClockTables < ActiveRecord::Migration[8.1]
     add_foreign_key :timekeeping_clock_actions, :timekeeping_clock_subjects,
       column: %i[clock_subject_id company_id], primary_key: %i[id company_id],
       name: :fk_timekeeping_clock_actions_subject, on_delete: :restrict
+    add_foreign_key :timekeeping_clock_actions, :timekeeping_clock_subjects,
+      column: %i[clock_subject_id company_id employee_id], primary_key: %i[id company_id employee_id],
+      name: :fk_timekeeping_clock_actions_subject_employee, on_delete: :restrict
+    add_foreign_key :timekeeping_clock_actions, :employee_account_links,
+      column: %i[employee_account_link_id employee_id company_id], primary_key: %i[id employee_id company_id],
+      name: :fk_timekeeping_clock_actions_employee_account_link, on_delete: :restrict
     add_foreign_key :timekeeping_clock_actions, :timekeeping_shifts,
       column: %i[shift_id company_id clock_subject_id], primary_key: %i[id company_id clock_subject_id],
       name: :fk_timekeeping_clock_actions_shift, on_delete: :restrict
     add_foreign_key :timekeeping_clock_actions, :timekeeping_punches,
-      column: %i[punch_id company_id], primary_key: %i[id company_id],
+      column: %i[punch_id company_id clock_subject_id shift_id action_type],
+      primary_key: %i[id company_id clock_subject_id shift_id punch_type],
       name: :fk_timekeeping_clock_actions_punch, on_delete: :restrict
-  end
-
-  def install_protections
-    execute <<~SQL
-      CREATE OR REPLACE FUNCTION protect_timekeeping_clock_subject_lifecycle() RETURNS trigger
-      LANGUAGE plpgsql AS $$
-      BEGIN
-        IF TG_OP IN ('DELETE', 'TRUNCATE') THEN
-          RAISE EXCEPTION 'Timekeeping clock subjects are retained for history and cannot be deleted'
-            USING ERRCODE = 'check_violation';
-        END IF;
-
-        IF (NEW.id, NEW.company_id, NEW.subject_kind, NEW.employee_id, NEW.created_at)
-           IS DISTINCT FROM
-           (OLD.id, OLD.company_id, OLD.subject_kind, OLD.employee_id, OLD.created_at) THEN
-          RAISE EXCEPTION 'Timekeeping clock subject identity is immutable'
-            USING ERRCODE = 'check_violation';
-        END IF;
-
-        RETURN NEW;
-      END;
-      $$;
-
-      DROP TRIGGER IF EXISTS timekeeping_clock_subjects_lifecycle ON timekeeping_clock_subjects;
-      CREATE TRIGGER timekeeping_clock_subjects_lifecycle
-        BEFORE UPDATE OR DELETE ON timekeeping_clock_subjects
-        FOR EACH ROW EXECUTE FUNCTION protect_timekeeping_clock_subject_lifecycle();
-
-      DROP TRIGGER IF EXISTS timekeeping_clock_subjects_no_truncate ON timekeeping_clock_subjects;
-      CREATE TRIGGER timekeeping_clock_subjects_no_truncate
-        BEFORE TRUNCATE ON timekeeping_clock_subjects
-        FOR EACH STATEMENT EXECUTE FUNCTION protect_timekeeping_clock_subject_lifecycle();
-
-      CREATE OR REPLACE FUNCTION protect_timekeeping_shift_lifecycle() RETURNS trigger
-      LANGUAGE plpgsql AS $$
-      BEGIN
-        IF TG_OP IN ('DELETE', 'TRUNCATE') THEN
-          RAISE EXCEPTION 'Timekeeping shifts are retained for audit history and cannot be deleted'
-            USING ERRCODE = 'check_violation';
-        END IF;
-
-        IF (NEW.id, NEW.company_id, NEW.clock_subject_id, NEW.module_switch_id, NEW.timezone,
-            NEW.clocked_in_at, NEW.clock_in_work_date, NEW.workweek_started_on, NEW.created_at)
-           IS DISTINCT FROM
-           (OLD.id, OLD.company_id, OLD.clock_subject_id, OLD.module_switch_id, OLD.timezone,
-            OLD.clocked_in_at, OLD.clock_in_work_date, OLD.workweek_started_on, OLD.created_at) THEN
-          RAISE EXCEPTION 'Timekeeping shift start facts are immutable'
-            USING ERRCODE = 'check_violation';
-        END IF;
-
-        IF OLD.status = 'completed' THEN
-          RAISE EXCEPTION 'Completed timekeeping shifts are immutable'
-            USING ERRCODE = 'check_violation';
-        END IF;
-
-        RETURN NEW;
-      END;
-      $$;
-
-      DROP TRIGGER IF EXISTS timekeeping_shifts_lifecycle ON timekeeping_shifts;
-      CREATE TRIGGER timekeeping_shifts_lifecycle
-        BEFORE UPDATE OR DELETE ON timekeeping_shifts
-        FOR EACH ROW EXECUTE FUNCTION protect_timekeeping_shift_lifecycle();
-
-      DROP TRIGGER IF EXISTS timekeeping_shifts_no_truncate ON timekeeping_shifts;
-      CREATE TRIGGER timekeeping_shifts_no_truncate
-        BEFORE TRUNCATE ON timekeeping_shifts
-        FOR EACH STATEMENT EXECUTE FUNCTION protect_timekeeping_shift_lifecycle();
-
-      CREATE OR REPLACE FUNCTION prevent_timekeeping_evidence_mutation() RETURNS trigger
-      LANGUAGE plpgsql AS $$
-      BEGIN
-        RAISE EXCEPTION 'Timekeeping punch and action evidence is append-only and cannot be modified or deleted'
-          USING ERRCODE = 'check_violation';
-      END;
-      $$;
-
-      DROP TRIGGER IF EXISTS timekeeping_punches_append_only ON timekeeping_punches;
-      CREATE TRIGGER timekeeping_punches_append_only
-        BEFORE UPDATE OR DELETE ON timekeeping_punches
-        FOR EACH ROW EXECUTE FUNCTION prevent_timekeeping_evidence_mutation();
-
-      DROP TRIGGER IF EXISTS timekeeping_punches_no_truncate ON timekeeping_punches;
-      CREATE TRIGGER timekeeping_punches_no_truncate
-        BEFORE TRUNCATE ON timekeeping_punches
-        FOR EACH STATEMENT EXECUTE FUNCTION prevent_timekeeping_evidence_mutation();
-
-      DROP TRIGGER IF EXISTS timekeeping_clock_actions_append_only ON timekeeping_clock_actions;
-      CREATE TRIGGER timekeeping_clock_actions_append_only
-        BEFORE UPDATE OR DELETE ON timekeeping_clock_actions
-        FOR EACH ROW EXECUTE FUNCTION prevent_timekeeping_evidence_mutation();
-
-      DROP TRIGGER IF EXISTS timekeeping_clock_actions_no_truncate ON timekeeping_clock_actions;
-      CREATE TRIGGER timekeeping_clock_actions_no_truncate
-        BEFORE TRUNCATE ON timekeeping_clock_actions
-        FOR EACH STATEMENT EXECUTE FUNCTION prevent_timekeeping_evidence_mutation();
-    SQL
   end
 
   def install_rls_policies

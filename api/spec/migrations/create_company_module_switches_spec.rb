@@ -13,8 +13,8 @@ require Rails.root.join("db/migrate/20261202160000_add_corrects_election_to_empl
 require Rails.root.join("db/migrate/20261202180000_add_w9_digital_module_switch_key")
 require Rails.root.join("db/migrate/20261202180100_create_digital_w9_tables")
 require Rails.root.join("db/migrate/20261203200000_add_w4_assisted_signing_module_switch_key")
-require Rails.root.join("db/migrate/20261205120000_add_timekeeping_phone_clock_module_switch_key")
-require Rails.root.join("db/migrate/20261205120100_create_timekeeping_phone_clock_tables")
+require Rails.root.join("db/migrate/20261205140000_add_timekeeping_phone_clock_module_switch_key")
+require Rails.root.join("db/migrate/20261205140100_create_timekeeping_phone_clock_tables")
 
 RSpec.describe CreateCompanyModuleSwitches do
   [ false, true ].each do |enforced|
@@ -84,5 +84,61 @@ RSpec.describe CreateCompanyModuleSwitches do
         ApplicationRecord.with_connection { |connection| connection.execute("TRUNCATE company_module_switches CASCADE") }
       end
     end.to raise_error(ActiveRecord::StatementInvalid, /Company module switch history must be retained/)
+  end
+
+  it "adds and rolls back timekeeping.phone_clock without dropping concurrent module switch keys" do
+    ApplicationRecord.transaction(requires_new: true) do
+      ApplicationRecord.with_connection do |connection|
+        phone_clock_key = AddTimekeepingPhoneClockModuleSwitchKey.new
+        concurrent_key = "payroll.filing_corrections_and_notices"
+
+        # Roll back phone clock key first, then simulate concurrent #904 key already present.
+        phone_clock_key.suppress_messages { phone_clock_key.down }
+        existing_keys = AddTimekeepingPhoneClockModuleSwitchKey::FALLBACK_PREVIOUS_KEYS + [ concurrent_key ]
+        connection.remove_check_constraint(:company_module_switches, name: AddTimekeepingPhoneClockModuleSwitchKey::CONSTRAINT)
+        connection.add_check_constraint(
+          :company_module_switches,
+          "key IN (#{existing_keys.map { |k| connection.quote(k) }.join(', ')})",
+          name: AddTimekeepingPhoneClockModuleSwitchKey::CONSTRAINT
+        )
+
+        # Upgrade preserves the concurrent key alongside timekeeping.phone_clock.
+        phone_clock_key.suppress_messages { phone_clock_key.up }
+        after_up = connection.select_value(<<~SQL)
+          SELECT pg_get_constraintdef(oid) FROM pg_constraint
+          WHERE conrelid = 'company_module_switches'::regclass
+            AND conname = 'company_module_switches_key_check'
+        SQL
+        expect(after_up).to include(concurrent_key, "timekeeping.phone_clock")
+
+        # Rollback refuses if phone clock history exists.
+        demo = create(:company, demo: true, payroll_environment: "live")
+        actor = create(:user, company: demo, organization: demo.organization, role: "org_admin")
+        TenantScope.with_company(demo.id) do
+          ModuleSwitch.turn_on_for_demo!(demo, "timekeeping.phone_clock", actor: actor, expected_id: nil)
+        end
+        expect do
+          ApplicationRecord.transaction(requires_new: true) do
+            phone_clock_key.suppress_messages { phone_clock_key.down }
+          end
+        end.to raise_error(ActiveRecord::IrreversibleMigration, /Phone clock module history must be retained/)
+
+        # Rollback with no phone clock rows removes only timekeeping.phone_clock and keeps the concurrent key.
+        connection.execute("ALTER TABLE company_module_switches DISABLE TRIGGER company_module_switches_close_once")
+        CompanyModuleSwitch.where(key: "timekeeping.phone_clock").delete_all
+        connection.execute("ALTER TABLE company_module_switches ENABLE TRIGGER company_module_switches_close_once")
+
+        phone_clock_key.suppress_messages { phone_clock_key.down }
+        after_down = connection.select_value(<<~SQL)
+          SELECT pg_get_constraintdef(oid) FROM pg_constraint
+          WHERE conrelid = 'company_module_switches'::regclass
+            AND conname = 'company_module_switches_key_check'
+        SQL
+        expect(after_down).to include(concurrent_key)
+        expect(after_down).not_to include("timekeeping.phone_clock")
+      end
+
+      raise ActiveRecord::Rollback
+    end
   end
 end

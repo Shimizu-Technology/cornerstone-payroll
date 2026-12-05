@@ -66,6 +66,7 @@ RSpec.describe "Payroll with the module switches off", :portal_notifications do
               company: company, actor: actor, attrs: { name: "Example Health Certificate" }
             )
             deferred_keys = [ "hr.pto_handoff", "hr.w4_assisted_signing" ]
+            deferred_keys += ModuleSwitch::DEMO_ONLY_KEYS unless demo
             activations = ModuleSwitch::KEYS.excluding(*deferred_keys).map do |key|
               checks = ModuleSwitch::CHECKS.fetch(key, {}).transform_values { "Verified fixture" }
               if key == "payroll.remittance_estimates"
@@ -107,7 +108,12 @@ RSpec.describe "Payroll with the module switches off", :portal_notifications do
             expect(compliance_tasks).to all(be_open)
             expect(policy_ack_task).to be_open
             expect(expired_cred.derived_status(as_of: Date.new(2024, 1, 20))).to eq("expired")
-            expect(ModuleSwitch::KEYS.excluding("hr.w4_assisted_signing").all? { |key| ModuleSwitch.on?(company, key) }).to be(true)
+            expected_on_keys = ModuleSwitch::KEYS.excluding("hr.w4_assisted_signing")
+            expected_on_keys -= ModuleSwitch::DEMO_ONLY_KEYS unless demo
+            expect(expected_on_keys.all? { |key| ModuleSwitch.on?(company, key) }).to be(true)
+            unless demo
+              expect(ModuleSwitch::DEMO_ONLY_KEYS.none? { |key| ModuleSwitch.on?(company, key) }).to be(true)
+            end
             expect(W4GoLiveGates.for(company).ready?(W4GoLiveGates::ASSISTED)).to be(false)
             CompanyModuleSwitch.transaction(requires_new: true) do
               expect(run_payroll).to eq(baseline)

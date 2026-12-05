@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState, type ReactElement } from 'react';
+import { useCallback, useEffect, useRef, useState, type ReactElement } from 'react';
 import { ArrowLeft, CheckCircle2, Clock, History, LogIn, LogOut, RefreshCw } from 'lucide-react';
 import { Link } from 'react-router';
 import { EmployeeApiError } from './api';
@@ -169,6 +169,11 @@ function confirmationText(result: PhoneClockActionResult): string {
     : `Clocked out — saved at ${when}${durPart}${overnight}.`;
 }
 
+function pendingRecoveryMessage(attempt: PendingClockAttempt): string {
+  const label = attempt.action === 'clock_in' ? 'clock-in' : 'clock-out';
+  return `Your previous ${label} wasn't confirmed before this page reloaded. Tap Retry to safely confirm without creating a duplicate punch.`;
+}
+
 function usePhoneClock() {
   const { api, state: session, reportError, isViewOnly } = useReadySession();
   const linkId = session.link.id;
@@ -183,6 +188,8 @@ function usePhoneClock() {
   const [submitting, setSubmitting] = useState(false);
   const [savedNotice, setSavedNotice] = useState<string | null>(null);
   const [errorNotice, setErrorNotice] = useState<string | null>(null);
+  const activeLinkRef = useRef(linkId);
+  activeLinkRef.current = linkId;
 
   useEffect(() => {
     setPending(enabled ? readPendingAttempt(linkId) : null);
@@ -208,7 +215,20 @@ function usePhoneClock() {
 
       setPendingAttempt(null);
       setSavedNotice(confirmationText(result));
-      if (state.status === 'ready') {
+      if (result.replayed) {
+        // A replayed outcome preserves the original saved response, which may
+        // predate a later clock-out or newer shift; reconcile from fresh status.
+        try {
+          const fresh = await api.clockStatus(linkId);
+          if (activeLinkRef.current === linkId) update(fresh);
+        } catch (refreshError: unknown) {
+          if (isSessionError(refreshError)) {
+            reportError(refreshError);
+            return;
+          }
+          reload();
+        }
+      } else if (state.status === 'ready') {
         update(applyActionResult(state.data, result));
       } else {
         reload();
@@ -317,10 +337,10 @@ function ClockActionControls({
         </FormMessage>
       )}
 
-      {errorNotice && (
-        <FormMessage tone="bad">
+      {(errorNotice || (pending && canSubmit)) && (
+        <FormMessage tone={errorNotice ? 'bad' : 'info'}>
           <div className="space-y-2">
-            <p>{errorNotice}</p>
+            <p>{errorNotice ?? pendingRecoveryMessage(pending!)}</p>
             {pending && canSubmit && (
               <EmpButton
                 variant="secondary"
