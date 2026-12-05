@@ -784,4 +784,160 @@ describe('AgencyNotices page', () => {
     expect(filingSelect.querySelector('option[value="711"]')).toBeNull();
     expect(filingSelect.querySelector('option[value="712"]')).toBeNull();
   });
+
+  it('displays an unavailable current notice owner explicitly in detail select instead of Unassigned', async () => {
+    const unavailableOwnerDetail: AgencyNoticeDetail = {
+      ...switchOffDetail,
+      id: 101,
+      company_id: 10,
+      company_name: 'Coral Reef Demo Co',
+      module_enabled: true,
+      assigned_to_id: 77,
+      assigned_to_name: 'Former Specialist',
+    };
+    apiMocks.show.mockResolvedValue({ data: unavailableOwnerDetail });
+    apiMocks.assignees.mockResolvedValue({
+      data: [{ id: 2, name: 'Assigned Accountant', role: 'accountant' }],
+    });
+
+    render(
+      <MemoryRouter>
+        <AgencyNotices />
+      </MemoryRouter>,
+    );
+
+    const openButtons = await screen.findAllByRole('button', { name: /Open/i });
+    fireEvent.click(openButtons[0]);
+
+    const dialog = await screen.findByRole('dialog');
+    const assigneeSelect = (await within(dialog).findByLabelText(/Assigned staff owner/i)) as HTMLSelectElement;
+
+    await waitFor(() => {
+      expect(assigneeSelect.value).toBe('77');
+      const selectedOption = assigneeSelect.selectedOptions[0];
+      expect(selectedOption?.textContent).toBe('Former Specialist (unavailable — select a new owner)');
+    });
+  });
+
+  it('keeps Previous visible and clickable on the filing picker when page 2 fails and clamps when page 2 shrinks to 1 page', async () => {
+    const filingPage1 = {
+      id: 801,
+      filing_type: 'w1',
+      display_name: 'Guam DRT W-1',
+      agency: 'guam_drt',
+      agency_label: 'Guam DRT',
+      tax_year: 2026,
+      quarter: 1,
+      filing_kind: 'original',
+      sequence_number: 1,
+      status: 'submitted',
+      confirmation_number: 'FILING-P1',
+      submitted_at: '2026-04-15T00:00:00Z',
+    };
+
+    apiMocks.filingRecords
+      // Initial page 1 load (2 total pages)
+      .mockResolvedValueOnce({ data: [filingPage1], meta: { total_count: 26, page: 1, per_page: 25, total_pages: 2 } })
+      // Page 2 fails
+      .mockRejectedValueOnce(new Error('Filing page 2 failed'))
+      // Clicking Previous recovers page 1 (2 total pages)
+      .mockResolvedValueOnce({ data: [filingPage1], meta: { total_count: 26, page: 1, per_page: 25, total_pages: 2 } })
+      // Next page 2 shrinks to 1 page with empty data -> auto-clamps back to page 1
+      .mockResolvedValueOnce({ data: [], meta: { total_count: 1, page: 2, per_page: 25, total_pages: 1 } })
+      // Auto-clamped page 1 load
+      .mockResolvedValueOnce({ data: [filingPage1], meta: { total_count: 1, page: 1, per_page: 25, total_pages: 1 } });
+
+    render(
+      <MemoryRouter>
+        <AgencyNotices />
+      </MemoryRouter>,
+    );
+
+    fireEvent.click(await screen.findByRole('button', { name: /Log Agency Notice/i }));
+    const dialog = screen.getByRole('dialog');
+
+    const nextBtn = await within(dialog).findByRole('button', { name: /^Next$/i });
+    fireEvent.click(nextBtn);
+
+    // Page 2 failed, but Previous MUST remain visible and clickable
+    expect(await within(dialog).findByText('Filing page 2 failed')).toBeTruthy();
+    const prevBtn = within(dialog).getByRole('button', { name: /^Previous$/i }) as HTMLButtonElement;
+    expect(prevBtn.disabled).toBe(false);
+
+    // Clicking Previous recovers page 1
+    fireEvent.click(prevBtn);
+    await waitFor(() => expect(within(dialog).getByText('Page 1 of 2')).toBeTruthy());
+
+    // Advance to page 2 again where total_pages shrinks to 1 with empty data -> auto-clamps to page 1
+    fireEvent.click(within(dialog).getByRole('button', { name: /^Next$/i }));
+    await waitFor(() => expect(apiMocks.filingRecords).toHaveBeenCalledTimes(5));
+    expect(apiMocks.filingRecords).toHaveBeenLastCalledWith(
+      20,
+      { search: undefined, page: 1 },
+      expect.any(AbortSignal),
+    );
+  });
+
+  it('keeps Previous visible and clickable on the existing-document picker when page 2 fails and clamps when page 2 shrinks to 1 page', async () => {
+    const activeNoticeDetail: AgencyNoticeDetail = {
+      ...switchOffDetail,
+      id: 101,
+      company_id: 10,
+      company_name: 'Coral Reef Demo Co',
+      module_enabled: true,
+    };
+    const docPage1 = {
+      id: 951,
+      title: 'Q1 Notice Scan',
+      file_name: 'q1-scan.pdf',
+      category: 'tax_notice',
+      visible_to_client: false,
+      evidence_retained: false,
+      created_at: '2026-12-01T00:00:00Z',
+    };
+
+    apiMocks.show.mockResolvedValue({ data: activeNoticeDetail });
+    apiMocks.linkableDocuments
+      // Initial page 1 load (2 total pages)
+      .mockResolvedValueOnce({ data: [docPage1], meta: { total_count: 26, page: 1, per_page: 25, total_pages: 2 } })
+      // Page 2 fails
+      .mockRejectedValueOnce(new Error('Document page 2 failed'))
+      // Clicking Previous recovers page 1 (2 total pages)
+      .mockResolvedValueOnce({ data: [docPage1], meta: { total_count: 26, page: 1, per_page: 25, total_pages: 2 } })
+      // Next page 2 shrinks to 1 page with empty data -> auto-clamps back to page 1
+      .mockResolvedValueOnce({ data: [], meta: { total_count: 1, page: 2, per_page: 25, total_pages: 1 } })
+      // Auto-clamped page 1 load
+      .mockResolvedValueOnce({ data: [docPage1], meta: { total_count: 1, page: 1, per_page: 25, total_pages: 1 } });
+
+    render(
+      <MemoryRouter>
+        <AgencyNotices />
+      </MemoryRouter>,
+    );
+
+    const openButtons = await screen.findAllByRole('button', { name: /Open/i });
+    fireEvent.click(openButtons[0]);
+    const dialog = await screen.findByRole('dialog');
+
+    const nextBtn = await within(dialog).findByRole('button', { name: /^Next$/i });
+    fireEvent.click(nextBtn);
+
+    // Page 2 failed, but Previous MUST remain visible and clickable
+    expect(await within(dialog).findByText('Document page 2 failed')).toBeTruthy();
+    const prevBtn = within(dialog).getByRole('button', { name: /^Previous$/i }) as HTMLButtonElement;
+    expect(prevBtn.disabled).toBe(false);
+
+    // Clicking Previous recovers page 1
+    fireEvent.click(prevBtn);
+    await waitFor(() => expect(within(dialog).getByText('Page 1 of 2')).toBeTruthy());
+
+    // Advance to page 2 again where total_pages shrinks to 1 with empty data -> auto-clamps to page 1
+    fireEvent.click(within(dialog).getByRole('button', { name: /^Next$/i }));
+    await waitFor(() => expect(apiMocks.linkableDocuments).toHaveBeenCalledTimes(5));
+    expect(apiMocks.linkableDocuments).toHaveBeenLastCalledWith(
+      10,
+      { search: undefined, page: 1 },
+      expect.any(AbortSignal),
+    );
+  });
 });

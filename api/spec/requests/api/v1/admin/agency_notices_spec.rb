@@ -860,8 +860,49 @@ RSpec.describe "Api::V1::Admin::AgencyNotices", type: :request do
       expect(response.parsed_body.dig("meta", "total_count")).to eq(0)
     end
 
-    it "rejects non-canonical assigned_to_id values with 422 on POST and PATCH and accepts canonical decimal strings" do
-      [ "0#{accountant.id}", "#{accountant.id}abc", "0", "-1", " #{accountant.id} " ].each do |malformed|
+    it "returns 404 and leaks no staff names or emails from assignees when the requester is deactivated, demoted, or revoked mid-request" do
+      # Case 1: Org admin deactivated right after resolve_accessible_company!
+      allow_any_instance_of(Api::V1::Admin::AgencyNoticesController).to receive(:resolve_accessible_company!).and_wrap_original do |orig, raw_id|
+        resolved = orig.call(raw_id)
+        User.where(id: org_admin.id).update_all(active: false) if resolved
+        resolved
+      end
+
+      get "/api/v1/admin/agency_notices/assignees", params: { company_id: company_a.id }
+      expect(response).to have_http_status(:not_found)
+      expect(response.body).not_to include(accountant.email)
+      expect(response.body).not_to include(org_admin.email)
+      expect(AgencyNotices::EligibleAssigneesQuery.call(company: company_a, actor: org_admin, organization_id: organization.id)).to eq([])
+      User.where(id: org_admin.id).update_all(active: true)
+
+      # Case 2: Org admin demoted to client right after resolve_accessible_company!
+      allow_any_instance_of(Api::V1::Admin::AgencyNoticesController).to receive(:resolve_accessible_company!).and_wrap_original do |orig, raw_id|
+        resolved = orig.call(raw_id)
+        User.where(id: org_admin.id).update_all(role: User.roles.fetch("client")) if resolved
+        resolved
+      end
+
+      get "/api/v1/admin/agency_notices/assignees", params: { company_id: company_a.id }
+      expect(response).to have_http_status(:not_found)
+      expect(response.body).not_to include(accountant.email)
+      User.where(id: org_admin.id).update_all(role: User.roles.fetch("org_admin"))
+
+      # Case 3: Accountant loses company assignment right after resolve_accessible_company!
+      act_as(accountant, company_id: company_a.id)
+      allow_any_instance_of(Api::V1::Admin::AgencyNoticesController).to receive(:resolve_accessible_company!).and_wrap_original do |orig, raw_id|
+        resolved = orig.call(raw_id)
+        CompanyAssignment.where(user_id: accountant.id, company_id: company_a.id).update_all(expires_at: 1.minute.ago) if resolved
+        resolved
+      end
+
+      get "/api/v1/admin/agency_notices/assignees", params: { company_id: company_a.id }
+      expect(response).to have_http_status(:not_found)
+      expect(response.body).not_to include(org_admin.email)
+      expect(AgencyNotices::EligibleAssigneesQuery.call(company: company_a, actor: accountant, organization_id: organization.id)).to eq([])
+    end
+
+    it "rejects non-canonical and whitespace-only assigned_to_id values with 422 without clearing the existing owner" do
+      [ "   ", "\t", "0#{accountant.id}", "#{accountant.id}abc", "0", "-1", " #{accountant.id} " ].each do |malformed|
         post "/api/v1/admin/agency_notices", params: {
           company_id: company_a.id,
           agency: "irs",
@@ -872,6 +913,7 @@ RSpec.describe "Api::V1::Admin::AgencyNotices", type: :request do
           assigned_to_id: malformed
         }
         expect(response).to have_http_status(:unprocessable_content), "Expected 422 on POST for assigned_to_id=#{malformed.inspect}"
+        expect(response.parsed_body["error"]).to eq("Invalid assignee ID")
       end
 
       # Canonical decimal string succeeds and persists exact integer ID
@@ -888,19 +930,70 @@ RSpec.describe "Api::V1::Admin::AgencyNotices", type: :request do
       notice_id = response.parsed_body.dig("data", "id")
       expect(response.parsed_body.dig("data", "assigned_to_id")).to eq(accountant.id)
 
-      # PATCH rejects malformed assigned_to_id values with 422
-      [ "0#{org_admin.id}", "#{org_admin.id}abc", "0", "-1" ].each do |malformed|
+      # PATCH rejects whitespace-only and malformed assigned_to_id values with 422 and preserves existing owner
+      [ "   ", "\t", "0#{org_admin.id}", "#{org_admin.id}abc", "0", "-1", " #{org_admin.id} " ].each do |malformed|
         patch "/api/v1/admin/agency_notices/#{notice_id}", params: {
           assigned_to_id: malformed,
           lock_version: 0
         }
         expect(response).to have_http_status(:unprocessable_content), "Expected 422 on PATCH for assigned_to_id=#{malformed.inspect}"
+        expect(response.parsed_body["error"]).to eq("Invalid assignee ID")
+        expect(AgencyNotice.find(notice_id).assigned_to_id).to eq(accountant.id)
       end
 
       # PATCH accepts canonical decimal string
       patch "/api/v1/admin/agency_notices/#{notice_id}", params: {
         assigned_to_id: org_admin.id.to_s,
         lock_version: 0
+      }
+      expect(response).to have_http_status(:ok)
+      expect(response.parsed_body.dig("data", "assigned_to_id")).to eq(org_admin.id)
+
+      # Strictly empty string "" clears owner
+      patch "/api/v1/admin/agency_notices/#{notice_id}", params: {
+        assigned_to_id: "",
+        lock_version: 1
+      }
+      expect(response).to have_http_status(:ok)
+      expect(response.parsed_body.dig("data", "assigned_to_id")).to be_nil
+    end
+
+    it "revalidates explicitly submitted unchanged assigned_to_id on PATCH after the owner is deactivated, while allowing edits that omit assigned_to_id" do
+      notice = AgencyNotices::NoticeService.new(actor: org_admin).create!(
+        company: company_a,
+        attributes: {
+          agency: "irs",
+          notice_code: "CP161-REVAL",
+          title: "Deactivated owner revalidation",
+          notice_date: "2026-12-01",
+          received_on: "2026-12-03",
+          assigned_to_id: accountant.id
+        }
+      )
+
+      User.where(id: accountant.id).update_all(active: false)
+
+      # Explicitly re-submitting the unchanged deactivated owner returns 422
+      patch "/api/v1/admin/agency_notices/#{notice.id}", params: {
+        status: "in_progress",
+        assigned_to_id: accountant.id,
+        lock_version: notice.lock_version
+      }
+      expect(response).to have_http_status(:unprocessable_content)
+      expect(response.parsed_body["error"]).to include("active staff member")
+
+      # Omitting assigned_to_id on an unrelated edit still succeeds
+      patch "/api/v1/admin/agency_notices/#{notice.id}", params: {
+        resolution_summary: "Called IRS practitioner priority line",
+        lock_version: notice.lock_version
+      }
+      expect(response).to have_http_status(:ok)
+      expect(response.parsed_body.dig("data", "assigned_to_id")).to eq(accountant.id)
+
+      # Clearing or reassigning to an active owner succeeds
+      patch "/api/v1/admin/agency_notices/#{notice.id}", params: {
+        assigned_to_id: org_admin.id,
+        lock_version: notice.reload.lock_version
       }
       expect(response).to have_http_status(:ok)
       expect(response.parsed_body.dig("data", "assigned_to_id")).to eq(org_admin.id)

@@ -205,9 +205,14 @@ module Api
           company = resolve_accessible_company!(params[:company_id])
           return if performed?
 
-          render json: {
-            data: AgencyNotices::EligibleAssigneesQuery.call(company: company)
-          }
+          authorized, eligible = AgencyNotices::EligibleAssigneesQuery.fetch(
+            company: company,
+            actor: current_user,
+            organization_id: current_user.organization_id
+          )
+          return render json: { error: "Company not found" }, status: :not_found unless authorized
+
+          render json: { data: eligible }
         end
 
         def linkable_documents

@@ -85,6 +85,19 @@ module AgencyNotices
         )
     end
 
+    def self.with_consistent_read_snapshot
+      ApplicationRecord.uncached do
+        if ApplicationRecord.connection.open_transactions.zero?
+          ApplicationRecord.transaction(isolation: :repeatable_read) do
+            ApplicationRecord.connection.execute("SET TRANSACTION READ ONLY")
+            yield
+          end
+        else
+          yield
+        end
+      end
+    end
+
     def initialize(user:, params: {})
       @user = user
       @params = params
@@ -101,54 +114,56 @@ module AgencyNotices
       per_page = parsed_per_page
       page_num = parsed_page
 
-      company_scope = accessible_companies
-      company_ids_relation = company_scope.select(:id)
-      companies_list = company_scope.order(:name, :id).to_a
-      enabled_ids = ModuleSwitch.enabled_company_ids(companies_list, AgencyNotice::SWITCH_KEY).to_set
+      self.class.with_consistent_read_snapshot do
+        company_scope = accessible_companies
+        company_ids_relation = company_scope.select(:id)
+        companies_list = company_scope.order(:name, :id).to_a
+        enabled_ids = ModuleSwitch.enabled_company_ids(companies_list, AgencyNotice::SWITCH_KEY).to_set
 
-      if companies_list.empty?
-        return empty_payload(today: today, page_num: page_num, per_page: per_page)
+        if companies_list.empty?
+          empty_payload(today: today, page_num: page_num, per_page: per_page)
+        else
+          summary_counts = compute_summary(company_ids_relation, today)
+          companies_with_notices = AgencyNotice.where(company_id: company_ids_relation).distinct.pluck(:company_id).to_set
+
+          filtered = apply_filters(AgencyNotice.joins(:company).where(company_id: company_ids_relation), today)
+          total_count = filtered.count
+          total_pages = (total_count.to_f / per_page).ceil
+          ordered = order_by_urgency(filtered, today)
+            .includes(:company, :assigned_to, :created_by, :resolved_by, :notice_documents, :events)
+            .offset((page_num - 1) * per_page)
+            .limit(per_page)
+            .to_a
+
+          {
+            data: ordered.map do |notice|
+              Serializer.summary(
+                notice,
+                today: today,
+                module_enabled: enabled_ids.include?(notice.company_id)
+              )
+            end,
+            summary: summary_counts,
+            meta: {
+              total_count: total_count,
+              page: page_num,
+              per_page: per_page,
+              total_pages: total_pages,
+              as_of_chst: today.iso8601,
+              timezone: PayrollBusinessClock::TIME_ZONE,
+              scope_cue: RoutingCue::SCOPE_CUE,
+              eastern_time_cutoff_message: RoutingCue::EASTERN_TIME_CUTOFF_MESSAGE,
+              eligible_companies: companies_list.select { |c| enabled_ids.include?(c.id) }.map do |c|
+                { id: c.id, name: c.name, is_demo: c.demo? }
+              end,
+              filter_companies: companies_list.select { |c| enabled_ids.include?(c.id) || companies_with_notices.include?(c.id) }.map do |c|
+                { id: c.id, name: c.name, is_demo: c.demo?, module_enabled: enabled_ids.include?(c.id) }
+              end,
+              filter_assignees: build_filter_assignees(company_ids_relation)
+            }
+          }
+        end
       end
-
-      summary_counts = compute_summary(company_ids_relation, today)
-      companies_with_notices = AgencyNotice.where(company_id: company_ids_relation).distinct.pluck(:company_id).to_set
-
-      filtered = apply_filters(AgencyNotice.joins(:company).where(company_id: company_ids_relation), today)
-      total_count = filtered.count
-      total_pages = (total_count.to_f / per_page).ceil
-      ordered = order_by_urgency(filtered, today)
-        .includes(:company, :assigned_to, :created_by, :resolved_by, :notice_documents, :events)
-        .offset((page_num - 1) * per_page)
-        .limit(per_page)
-        .to_a
-
-      {
-        data: ordered.map do |notice|
-          Serializer.summary(
-            notice,
-            today: today,
-            module_enabled: enabled_ids.include?(notice.company_id)
-          )
-        end,
-        summary: summary_counts,
-        meta: {
-          total_count: total_count,
-          page: page_num,
-          per_page: per_page,
-          total_pages: total_pages,
-          as_of_chst: today.iso8601,
-          timezone: PayrollBusinessClock::TIME_ZONE,
-          scope_cue: RoutingCue::SCOPE_CUE,
-          eastern_time_cutoff_message: RoutingCue::EASTERN_TIME_CUTOFF_MESSAGE,
-          eligible_companies: companies_list.select { |c| enabled_ids.include?(c.id) }.map do |c|
-            { id: c.id, name: c.name, is_demo: c.demo? }
-          end,
-          filter_companies: companies_list.select { |c| enabled_ids.include?(c.id) || companies_with_notices.include?(c.id) }.map do |c|
-            { id: c.id, name: c.name, is_demo: c.demo?, module_enabled: enabled_ids.include?(c.id) }
-          end,
-          filter_assignees: build_filter_assignees(company_ids_relation)
-        }
-      }
     end
 
     private

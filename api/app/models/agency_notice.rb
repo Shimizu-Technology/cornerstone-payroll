@@ -25,6 +25,8 @@ class AgencyNotice < ApplicationRecord
   ].freeze
   DUE_SOON_DAYS = 7
 
+  attr_accessor :revalidate_assignee
+
   belongs_to :company
   belongs_to :assigned_to, class_name: "User", optional: true
   belongs_to :created_by, class_name: "User"
@@ -142,7 +144,7 @@ class AgencyNotice < ApplicationRecord
 
   def assignee_must_be_eligible_staff
     return if assigned_to_id.blank?
-    return unless new_record? || will_save_change_to_assigned_to_id?
+    return unless new_record? || will_save_change_to_assigned_to_id? || revalidate_assignee
     return unless company
 
     unless CompanyStaffAccess.active_staff_for_company?(

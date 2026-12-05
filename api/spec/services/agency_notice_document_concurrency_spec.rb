@@ -522,4 +522,154 @@ RSpec.describe "Agency notice document attach vs archive concurrency", :postgres
       end
     end
   end
+
+  it "runs QueueQuery#call inside a single repeatable-read snapshot so eligible_companies, filter_companies, and notices stay consistent across a mid-request revocation" do
+    staff = nil
+    TenantScope.as_system(reason: "Create accountant for QueueQuery repeatable-read snapshot test") do
+      staff = create(:user, organization: @organization, company: @company, role: :accountant, email: "an-snap-#{@token}@example.test")
+      create(:company_assignment, user: staff, company: @company)
+    end
+
+    companies_loaded, revocation_committed = Array.new(2) { Queue.new }
+    paused_once = false
+    allow(ModuleSwitch).to receive(:enabled_company_ids).and_wrap_original do |orig, companies, key|
+      result = orig.call(companies, key)
+      if !paused_once && key == AgencyNotice::SWITCH_KEY
+        paused_once = true
+        companies_loaded << true
+        pop(revocation_committed)
+      end
+      result
+    end
+
+    reader = Thread.new do
+      pool.with_connection do
+        TenantScope.as_system(reason: "QueueQuery repeatable-read snapshot reader") do
+          AgencyNotices::QueueQuery.new(user: User.find(staff.id)).call
+        end
+      end
+    end
+    @workers << reader
+    pop(companies_loaded)
+
+    revoker = Thread.new do
+      pool.with_connection do
+        TenantScope.as_system(reason: "Commit mid-request revocation on second connection") do
+          CompanyAssignment.where(user_id: staff.id, company_id: @company.id).update_all(expires_at: 1.minute.ago)
+        end
+        true
+      end
+    end
+    @workers << revoker
+    expect(outcome(revoker)).to be(true)
+    revocation_committed << true
+
+    snapshot_payload = outcome(reader)
+    expect(snapshot_payload.dig(:meta, :eligible_companies).map { |c| c[:id] }).to eq([ @company.id ])
+    expect(snapshot_payload.dig(:meta, :filter_companies).map { |c| c[:id] }).to eq([ @company.id ])
+    expect(snapshot_payload[:data].map { |n| n[:id] }).to include(@notice.id)
+    expect(snapshot_payload.dig(:summary, :open_count)).to eq(1)
+
+    # Next query after the revocation committed sees empty metadata and empty notices consistently
+    after_revocation = TenantScope.as_system(reason: "Post-revocation QueueQuery snapshot check") do
+      AgencyNotices::QueueQuery.new(user: User.find(staff.id)).call
+    end
+    expect(after_revocation.dig(:meta, :eligible_companies)).to eq([])
+    expect(after_revocation.dig(:meta, :filter_companies)).to eq([])
+    expect(after_revocation[:data]).to eq([])
+    expect(after_revocation.dig(:summary, :open_count)).to eq(0)
+  ensure
+    revocation_committed << true if defined?(revocation_committed) && revocation_committed
+    if staff
+      TenantScope.as_system(reason: "Clean QueueQuery snapshot fixtures") do
+        pool.with_connection do |connection|
+          connection.transaction do
+            CompanyAssignment.where(user_id: staff.id).delete_all
+            User.where(id: staff.id).delete_all
+          end
+        end
+      end
+    end
+  end
+
+  it "avoids deadlock when two admins concurrently update each other via UsersController#update with AuditLog writes" do
+    admin_b = nil
+    TenantScope.as_system(reason: "Create second admin for reciprocal update concurrency test") do
+      admin_b = create(:user, organization: @organization, company: @company, role: :org_admin, name: "Admin B Initial", email: "an-recip-#{@token}@example.test")
+    end
+
+    allow_any_instance_of(Api::V1::Admin::UsersController).to receive(:auth_disabled?).and_return(true)
+    allow_any_instance_of(Api::V1::Admin::UsersController).to receive(:current_user) do |controller|
+      actor_id = controller.request.headers["X-Test-Actor-Id"].to_i
+      User.find(actor_id)
+    end
+    allow_any_instance_of(Api::V1::Admin::UsersController).to receive(:current_user_id) do |controller|
+      controller.request.headers["X-Test-Actor-Id"].to_i
+    end
+
+    # Pause BOTH requests right after UserCompanyAccessLocks acquires its FOR NO KEY UPDATE lock
+    # on the target user so both transactions simultaneously hold their target user lock before
+    # executing AuditLog.record! (which acquires FOR KEY SHARE on the acting admin's user row).
+    both_locked = Queue.new
+    release_both = Queue.new
+    allow(UserCompanyAccessLocks).to receive(:with_locks).and_wrap_original do |orig, **kwargs, &blk|
+      orig.call(**kwargs) do |locked_user, locked_companies|
+        if [ @actor.id, admin_b.id ].include?(locked_user.id)
+          both_locked << locked_user.id
+          pop(release_both)
+        end
+        blk.call(locked_user, locked_companies)
+      end
+    end
+
+    updater_a = Thread.new do
+      pool.with_connection do
+        session = ActionDispatch::Integration::Session.new(Rails.application)
+        session.patch(
+          "/api/v1/admin/users/#{admin_b.id}",
+          params: { user: { name: "Admin B Updated By A" } },
+          headers: { "X-Company-Id" => @company.id.to_s, "X-Test-Actor-Id" => @actor.id.to_s }
+        )
+        session.response.status
+      end
+    end
+    updater_b = Thread.new do
+      pool.with_connection do
+        session = ActionDispatch::Integration::Session.new(Rails.application)
+        session.patch(
+          "/api/v1/admin/users/#{@actor.id}",
+          params: { user: { name: "Admin A Updated By B" } },
+          headers: { "X-Company-Id" => @company.id.to_s, "X-Test-Actor-Id" => admin_b.id.to_s }
+        )
+        session.response.status
+      end
+    end
+    @workers.push(updater_a, updater_b)
+
+    locked_ids = [ pop(both_locked), pop(both_locked) ]
+    expect(locked_ids).to contain_exactly(@actor.id, admin_b.id)
+    2.times { release_both << true }
+
+    expect(outcome(updater_a)).to eq(200)
+    expect(outcome(updater_b)).to eq(200)
+
+    TenantScope.as_system(reason: "Verify reciprocal admin updates and audit logs") do
+      expect(User.find(admin_b.id).name).to eq("Admin B Updated By A")
+      expect(User.find(@actor.id).name).to eq("Admin A Updated By B")
+      expect(AuditLog.where(action: "users#updated", user_id: @actor.id, record_id: admin_b.id)).to exist
+      expect(AuditLog.where(action: "users#updated", user_id: admin_b.id, record_id: @actor.id)).to exist
+    end
+  ensure
+    2.times { release_both << true } if defined?(release_both) && release_both
+    if admin_b
+      TenantScope.as_system(reason: "Clean reciprocal admin update fixtures") do
+        pool.with_connection do |connection|
+          connection.transaction do
+            AuditLog.where(action: "users#updated", user_id: [ @actor.id, admin_b.id ]).delete_all
+            User.where(id: admin_b.id).delete_all
+          end
+        end
+      end
+    end
+  end
 end

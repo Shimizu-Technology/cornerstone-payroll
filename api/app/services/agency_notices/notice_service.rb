@@ -3,8 +3,11 @@
 module AgencyNotices
   class NoticeService
     class Error < StandardError; end
+    class ValidationError < Error; end
     class Conflict < Error; end
     class NotFound < Error; end
+
+    MAX_BIGINT = (2**63) - 1
 
     def self.write_access_allowed?(actor:, company:)
       return false unless actor && company
@@ -33,7 +36,7 @@ module AgencyNotices
     def create!(company:, attributes:, &revalidate)
       attrs = attributes.to_h.symbolize_keys
       parsed_assignee_id = parse_assigned_to_id!(attrs[:assigned_to_id])
-      with_notice_write_locks(company: company, proposed_assignee_id: parsed_assignee_id) do |locked|
+      with_notice_write_locks(company: company, locked_assignee_id: parsed_assignee_id) do |locked|
         locked_company = locked.fetch(:company)
         locked_actor = locked.fetch(:actor)
         revalidate&.call(locked_company, locked_actor)
@@ -106,13 +109,14 @@ module AgencyNotices
       attrs = attributes.to_h.symbolize_keys
       assignee_provided = attrs.key?(:assigned_to_id)
       parsed_assignee_id = assignee_provided ? parse_assigned_to_id!(attrs[:assigned_to_id]) : nil
-      with_notice_write_locks(company: notice.company, proposed_assignee_id: parsed_assignee_id) do |locked|
+      with_notice_write_locks(company: notice.company, locked_assignee_id: parsed_assignee_id) do |locked|
         locked_company = locked.fetch(:company)
         locked_actor = locked.fetch(:actor)
         revalidate&.call(locked_company, locked_actor)
         ensure_switch_on!(locked.fetch(:activations))
 
         fresh = AgencyNotice.lock.find_by!(id: notice.id, company_id: locked_company.id)
+        fresh.company = locked_company
         note_text = attrs.delete(:note).to_s.strip.presence
         expected_lock_version = parse_lock_version!(attrs[:lock_version])
         if fresh.lock_version != expected_lock_version
@@ -143,7 +147,10 @@ module AgencyNotices
         %i[tax_year quarter response_due_on disposition resolution_summary receipt_reference linked_filing_record_id].each do |key|
           updatable[key] = nil if updatable.key?(key) && updatable[key].blank?
         end
-        updatable[:assigned_to_id] = parsed_assignee_id if assignee_provided
+        if assignee_provided
+          updatable[:assigned_to_id] = parsed_assignee_id
+          fresh.revalidate_assignee = parsed_assignee_id.present?
+        end
 
         fresh.assign_attributes(updatable)
         apply_status_transition_fields!(fresh, old_status: old_status, now: now, actor: locked_actor || @actor)
@@ -385,10 +392,13 @@ module AgencyNotices
     #   -> CompanyModuleSwitch (FOR SHARE)
     #   -> User(s) [actor + proposed assignee] in ascending id order (FOR SHARE)
     #   -> ClientDocument (FOR UPDATE, when attaching/unlinking) -> AgencyNotice (FOR UPDATE)
-    def with_notice_write_locks(company:, proposed_assignee_id: nil)
+    def with_notice_write_locks(company:, locked_assignee_id: nil)
+      unless locked_assignee_id.nil? || locked_assignee_id.is_a?(Integer)
+        raise ArgumentError, "locked_assignee_id must be an Integer or nil"
+      end
+
       expected_org_id = @expected_organization_id || company.organization_id
-      assignee_id = parse_assigned_to_id!(proposed_assignee_id)
-      user_ids = [ @actor&.id, assignee_id ].compact.uniq.sort
+      user_ids = [ @actor&.id, locked_assignee_id ].compact.uniq.sort
 
       ModuleSwitch.with_open_locks(
         company,
@@ -407,26 +417,29 @@ module AgencyNotices
           company: locked.fetch(:company),
           activations: locked.fetch(:activations),
           actor: locked_users[@actor&.id],
-          assignee: assignee_id ? locked_users[assignee_id] : nil,
+          assignee: locked_assignee_id ? locked_users[locked_assignee_id] : nil,
           locked_users: locked_users
         )
       end
     end
 
     def parse_assigned_to_id!(raw)
-      return nil if raw.nil? || (raw.is_a?(String) && raw.strip.empty?)
+      return nil if raw.nil? || raw == ""
 
       if raw.is_a?(Integer)
-        raise Error, "assigned_to_id must be a positive integer" unless raw.positive?
+        raise ValidationError, "Invalid assignee ID" unless raw.positive? && raw <= MAX_BIGINT
 
         return raw
       end
 
       if raw.is_a?(String) && raw.match?(/\A[1-9]\d{0,18}\z/)
-        return Integer(raw, 10)
+        parsed = Integer(raw, 10)
+        raise ValidationError, "Invalid assignee ID" unless parsed <= MAX_BIGINT
+
+        return parsed
       end
 
-      raise Error, "assigned_to_id must be a positive integer"
+      raise ValidationError, "Invalid assignee ID"
     end
 
     # Acquires locks strictly in canonical order:

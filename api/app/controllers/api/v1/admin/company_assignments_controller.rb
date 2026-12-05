@@ -199,7 +199,7 @@ module Api
         # UsersController, and AgencyNotices::NoticeService:
         #   Organization (FOR KEY SHARE, sorted by id)
         #   -> Company (FOR KEY SHARE, sorted by id)
-        #   -> User (FOR UPDATE)
+        #   -> User (FOR NO KEY UPDATE)
         #   -> CompanyAssignment / AuditLog
         def with_assignment_locks(user:, company_ids:, include_user_companies: true, &block)
           UserCompanyAccessLocks.with_locks(

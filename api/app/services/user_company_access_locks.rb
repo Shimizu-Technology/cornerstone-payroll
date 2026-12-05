@@ -9,7 +9,7 @@
 #   -> User (FOR UPDATE or FOR NO KEY UPDATE)
 #   -> CompanyAssignment / AuditLog
 module UserCompanyAccessLocks
-  def self.with_locks(user:, actor:, company_ids: [], include_user_companies: true, user_lock: "FOR UPDATE")
+  def self.with_locks(user:, actor:, company_ids: [], include_user_companies: true, user_lock: "FOR NO KEY UPDATE")
     locked_company_ids = Array(company_ids)
     if include_user_companies
       locked_company_ids += [ user.company_id ] + user.company_assignments.pluck(:company_id)

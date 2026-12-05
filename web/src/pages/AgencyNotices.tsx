@@ -642,8 +642,15 @@ function LogAgencyNoticeDialog({ open, onClose, eligibleCompanies, onCreated }: 
       .then(
         filingsRes => {
           if (controller.signal.aborted || filingRequestIdRef.current !== requestId) return;
+          const nextMeta = filingsRes.meta ?? null;
           setFilingRecords(filingsRes.data);
-          setFilingMeta(filingsRes.meta ?? null);
+          setFilingMeta(nextMeta);
+          if (filingsRes.data.length === 0 && filingPage > 1) {
+            const clampedPage = Math.max(1, nextMeta?.total_pages ?? 1);
+            if (clampedPage < filingPage) {
+              setFilingPage(clampedPage);
+            }
+          }
         },
         failure => {
           if (controller.signal.aborted || filingRequestIdRef.current !== requestId) return;
@@ -920,10 +927,12 @@ function LogAgencyNoticeDialog({ open, onClose, eligibleCompanies, onCreated }: 
                   {filingsError}
                 </p>
               )}
-              {filingMeta && filingMeta.total_pages > 1 && (
+              {(filingPage > 1 || (filingMeta && filingMeta.total_pages > 1)) && (
                 <div className="flex items-center justify-between text-xs text-neutral-600">
                   <span>
-                    Page {filingMeta.page} of {filingMeta.total_pages}
+                    {filingMeta && filingMeta.total_pages > 0
+                      ? `Page ${filingMeta.page} of ${filingMeta.total_pages}`
+                      : `Page ${filingPage}`}
                   </span>
                   <div className="flex gap-1.5">
                     <Button
@@ -939,8 +948,12 @@ function LogAgencyNoticeDialog({ open, onClose, eligibleCompanies, onCreated }: 
                       type="button"
                       size="sm"
                       variant="outline"
-                      onClick={() => setFilingPage(current => Math.min(filingMeta.total_pages, current + 1))}
-                      disabled={filingPage >= filingMeta.total_pages}
+                      onClick={() =>
+                        setFilingPage(current =>
+                          filingMeta ? Math.min(filingMeta.total_pages, current + 1) : current + 1,
+                        )
+                      }
+                      disabled={!filingMeta || filingPage >= filingMeta.total_pages}
                     >
                       Next
                     </Button>
@@ -984,6 +997,7 @@ interface AgencyNoticeDetailDialogProps {
 function AgencyNoticeDetailDialog({ noticeId, onClose, onChanged }: AgencyNoticeDetailDialogProps) {
   const [notice, setNotice] = useState<AgencyNoticeDetail | null>(null);
   const [assignees, setAssignees] = useState<AgencyNoticeAssigneeOption[]>([]);
+  const [assigneesLoaded, setAssigneesLoaded] = useState(false);
   const [assigneesError, setAssigneesError] = useState<string | null>(null);
   const [linkableDocs, setLinkableDocs] = useState<LinkableClientDocumentOption[]>([]);
   const [linkDocSearch, setLinkDocSearch] = useState('');
@@ -1064,19 +1078,23 @@ function AgencyNoticeDetailDialog({ noticeId, onClose, onChanged }: AgencyNotice
   useEffect(() => {
     if (!noticeCompanyId) {
       setAssignees([]);
+      setAssigneesLoaded(false);
       setAssigneesError(null);
       return;
     }
     const controller = new AbortController();
+    setAssigneesLoaded(false);
     setAssigneesError(null);
     void agencyNoticesApi.assignees(noticeCompanyId, controller.signal).then(
       aRes => {
         if (controller.signal.aborted) return;
         setAssignees(aRes.data);
+        setAssigneesLoaded(true);
       },
       failure => {
         if (controller.signal.aborted) return;
         setAssignees([]);
+        setAssigneesLoaded(false);
         setAssigneesError(failure instanceof Error ? failure.message : 'Could not load eligible staff owners.');
       },
     );
@@ -1097,8 +1115,15 @@ function AgencyNoticeDetailDialog({ noticeId, onClose, onChanged }: AgencyNotice
       .then(
         dRes => {
           if (controller.signal.aborted) return;
+          const nextMeta = dRes.meta ?? null;
           setLinkableDocs(dRes.data);
-          setLinkDocMeta(dRes.meta ?? null);
+          setLinkDocMeta(nextMeta);
+          if (dRes.data.length === 0 && linkDocPage > 1) {
+            const clampedPage = Math.max(1, nextMeta?.total_pages ?? 1);
+            if (clampedPage < linkDocPage) {
+              setLinkDocPage(clampedPage);
+            }
+          }
         },
         failure => {
           if (controller.signal.aborted) return;
@@ -1236,6 +1261,16 @@ function AgencyNoticeDetailDialog({ noticeId, onClose, onChanged }: AgencyNotice
     return [selectedLinkDocOption, ...linkableDocs];
   }, [linkableDocs, linkDocId, selectedLinkDocOption]);
 
+  const pinnedOwnerLabel = useMemo(() => {
+    if (!notice?.assigned_to_id) return null;
+    if (assignees.some(staff => staff.id === notice.assigned_to_id)) return null;
+    const baseName = notice.assigned_to_name || `User #${notice.assigned_to_id}`;
+    if (assigneesLoaded && !assigneesError) {
+      return `${baseName} (unavailable — select a new owner)`;
+    }
+    return baseName;
+  }, [assignees, assigneesError, assigneesLoaded, notice]);
+
   const readOnly = notice ? !notice.module_enabled : true;
 
   return (
@@ -1323,6 +1358,11 @@ function AgencyNoticeDetailDialog({ noticeId, onClose, onChanged }: AgencyNotice
                     disabled={readOnly || busyAction !== null}
                   >
                     <option value="">Unassigned</option>
+                    {notice.assigned_to_id && pinnedOwnerLabel && (
+                      <option value={String(notice.assigned_to_id)}>
+                        {pinnedOwnerLabel}
+                      </option>
+                    )}
                     {assignees.map(staff => (
                       <option key={staff.id} value={String(staff.id)}>
                         {staff.name}
@@ -1509,10 +1549,12 @@ function AgencyNoticeDetailDialog({ noticeId, onClose, onChanged }: AgencyNotice
                         {linkDocsError}
                       </p>
                     )}
-                    {linkDocMeta && linkDocMeta.total_pages > 1 && (
+                    {(linkDocPage > 1 || (linkDocMeta && linkDocMeta.total_pages > 1)) && (
                       <div className="flex items-center justify-between text-xs text-neutral-600">
                         <span>
-                          Page {linkDocMeta.page} of {linkDocMeta.total_pages}
+                          {linkDocMeta && linkDocMeta.total_pages > 0
+                            ? `Page ${linkDocMeta.page} of ${linkDocMeta.total_pages}`
+                            : `Page ${linkDocPage}`}
                         </span>
                         <div className="flex gap-1.5">
                           <Button
@@ -1528,8 +1570,12 @@ function AgencyNoticeDetailDialog({ noticeId, onClose, onChanged }: AgencyNotice
                             type="button"
                             size="sm"
                             variant="outline"
-                            onClick={() => setLinkDocPage(current => Math.min(linkDocMeta.total_pages, current + 1))}
-                            disabled={busyAction !== null || linkDocPage >= linkDocMeta.total_pages}
+                            onClick={() =>
+                              setLinkDocPage(current =>
+                                linkDocMeta ? Math.min(linkDocMeta.total_pages, current + 1) : current + 1,
+                              )
+                            }
+                            disabled={busyAction !== null || !linkDocMeta || linkDocPage >= linkDocMeta.total_pages}
                           >
                             Next
                           </Button>
