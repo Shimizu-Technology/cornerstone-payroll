@@ -25,7 +25,9 @@ class TimekeepingClockAction < ApplicationRecord
   validates :response_status, numericality: { only_integer: true }
   validates :employee_account_link, presence: true, if: -> { capture_channel == "phone" }
   validates :employee_account_link, absence: true, if: -> { capture_channel == "employer_review" }
+  validates :punch, absence: true, if: -> { capture_channel == "employer_review" }
   validates :employee, presence: true, if: -> { employee_account_link_id.present? }
+  validate :attestation_channel_matches_action
   validate :outcome_fields_consistent
   validate :tenant_relations_match
 
@@ -33,6 +35,12 @@ class TimekeepingClockAction < ApplicationRecord
 
   def assign_employee_from_subject
     self.employee_id ||= clock_subject&.employee_id
+  end
+
+  def attestation_channel_matches_action
+    return if (action_type == "attest_exception") == (capture_channel == "employer_review")
+
+    errors.add(:capture_channel, "must be employer review only for attestation actions")
   end
 
   def outcome_fields_consistent

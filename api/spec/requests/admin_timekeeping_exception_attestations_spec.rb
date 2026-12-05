@@ -27,6 +27,9 @@ RSpec.describe "Admin timekeeping exception attestations", type: :request do
   let(:unassigned_manager) do
     create(:user, role: :manager, organization: organization, company: home_company, explicit_company_assignments: true, name: "Uma Unassigned", clerk_id: "user_attest_mgr_unassigned")
   end
+  let(:legacy_home_manager) do
+    create(:user, role: :manager, organization: organization, company: company, explicit_company_assignments: false)
+  end
   let(:delegated_accountant) do
     create(:user, role: :accountant, organization: organization, company: home_company, explicit_company_assignments: true, name: "Dan Delegated", clerk_id: "user_attest_acct_delegated")
   end
@@ -154,6 +157,16 @@ RSpec.describe "Admin timekeeping exception attestations", type: :request do
             expect(action_row.actor_user_id).to eq(actor_user.id)
             expect(action_row.employee_account_link_id).to be_nil
 
+            mismatched = action_row.attributes.except("id").merge(
+              "action_key" => "different-#{action_key}", "capture_channel" => "manual_recovery"
+            )
+            expect(TimekeepingClockAction.new(mismatched)).not_to be_valid
+            expect do
+              TimekeepingClockAction.transaction(requires_new: true) do
+                TimekeepingClockAction.insert_all!([ mismatched ])
+              end
+            end.to raise_error(ActiveRecord::StatementInvalid, /timekeeping_clock_actions_attestation_check/)
+
             audit = AuditLog.where(action: "timekeeping_phone_clock#attest_exception", record_id: shift_id.to_i).order(:id).last
             expect(audit).to be_present
             expect(audit.user_id).to eq(actor_user.id)
@@ -169,6 +182,7 @@ RSpec.describe "Admin timekeeping exception attestations", type: :request do
         shift_id = record_short_shift_with_worker_waiver!
         [
           unassigned_manager,
+          legacy_home_manager,
           plain_accountant,
           cross_org_admin,
           client_manager,

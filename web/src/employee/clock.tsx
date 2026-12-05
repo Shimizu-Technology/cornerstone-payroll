@@ -347,11 +347,7 @@ function usePhoneClock(refreshOnEntry = false) {
   // Every policy-affecting mutation reconciles all affected worker history from
   // the authoritative REPEATABLE READ clock status snapshot under one shared
   // stale-response guard so older responses never restore stale history or state.
-  const applyOrRefresh = useCallback(async (
-    result: PhoneClockActionResult,
-    isStillCurrent: () => boolean,
-  ) => {
-    setSavedNotice(confirmationText(result));
+  const refreshClock = useCallback(async (isStillCurrent: () => boolean) => {
     const refreshSeq = ++mutationSeqRef.current;
     try {
       const fresh = await api.clockStatus(linkId);
@@ -365,6 +361,15 @@ function usePhoneClock(refreshOnEntry = false) {
       reload();
     }
   }, [api, linkId, reload, reportError, update]);
+
+  const applyOrRefresh = useCallback(async (
+    result: PhoneClockActionResult,
+    isStillCurrent: () => boolean,
+  ) => {
+    if (!isStillCurrent()) return;
+    setSavedNotice(confirmationText(result));
+    await refreshClock(isStillCurrent);
+  }, [refreshClock]);
 
   const submitAttempt = useCallback(async (attempt: PendingClockAttempt) => {
     const submission = { actionKey: attempt.actionKey };
@@ -528,7 +533,7 @@ function usePhoneClock(refreshOnEntry = false) {
       fullyRelieved?: boolean | null;
       notes?: string | null;
     }>;
-  }): Promise<{ ok: boolean; error?: string; retryable?: boolean }> => {
+  }): Promise<{ ok: boolean; error?: string; retryable?: boolean; code?: string }> => {
     mutationSeqRef.current += 1;
     try {
       const result = await api.recoverClockTime(linkId, payload.actionKey, payload);
@@ -546,12 +551,17 @@ function usePhoneClock(refreshOnEntry = false) {
           error: "We couldn't confirm whether that manual recovery saved. Submit again to safely retry without duplicating it.",
         };
       }
+      const code = error instanceof EmployeeApiError ? error.kind : undefined;
+      if (code === 'break_mismatch' || code === 'no_active_break') {
+        await refreshClock(() => activeLinkRef.current === linkId);
+      }
       return {
         ok: false,
+        code,
         error: error instanceof EmployeeApiError ? conflictMessage(error) : 'We could not save that manual recovery.',
       };
     }
-  }, [api, applyOrRefresh, linkId, reportError]);
+  }, [api, applyOrRefresh, linkId, refreshClock, reportError]);
 
   return {
     enabled,
@@ -897,9 +907,13 @@ function ShiftExceptionForm({
   onSubmit: ReturnType<typeof usePhoneClock>['recordException'];
   onCancel: () => void;
 }): ReactElement {
-  const isOvernight = Boolean(shift.crossesMidnight && shift.clockOutWorkDate && shift.clockOutWorkDate !== shift.clockInWorkDate);
+  const evaluatedDates = Object.keys(shift.policySummary?.workdayMealWaivers ?? {});
+  const affectedWorkDates = evaluatedDates.length > 0
+    ? evaluatedDates.sort()
+    : [...new Set([shift.clockInWorkDate, shift.clockOutWorkDate ?? shift.clockInWorkDate])];
   const [exceptionType, setExceptionType] = useState<ClockExceptionType>('meal_waiver');
   const [workDate, setWorkDate] = useState(shift.clockInWorkDate);
+  const selectedWorkDate = affectedWorkDates.includes(workDate) ? workDate : affectedWorkDates[0];
   const [workerConsented, setWorkerConsented] = useState(false);
   const [extraordinaryEmergency, setExtraordinaryEmergency] = useState(false);
   const [reason, setReason] = useState('');
@@ -915,7 +929,7 @@ function ShiftExceptionForm({
     const result = await onSubmit({
       actionKey,
       shiftId: shift.id,
-      ...(exceptionType === 'meal_waiver' && isOvernight ? { workDate } : {}),
+      ...(exceptionType === 'meal_waiver' ? { workDate: selectedWorkDate } : {}),
       exceptionType,
       reason,
       evidenceSummary,
@@ -958,19 +972,18 @@ function ShiftExceptionForm({
 
       {exceptionType === 'meal_waiver' ? (
         <div className="space-y-1.5 text-sm text-neutral-800">
-          {isOvernight && shift.clockOutWorkDate && (
+          {affectedWorkDates.length > 1 && (
             <label className="block text-xs font-medium text-neutral-700">
               Guam workday (ChST)
               <select
                 className="mt-1 w-full rounded-lg border border-neutral-300 bg-white px-2.5 py-2 text-sm"
-                value={workDate}
+                value={selectedWorkDate}
                 onChange={(e) => {
                   setWorkDate(e.target.value);
                   setActionKey(createActionKey());
                 }}
               >
-                <option value={shift.clockInWorkDate}>{shortDate(shift.clockInWorkDate)}</option>
-                <option value={shift.clockOutWorkDate}>{shortDate(shift.clockOutWorkDate)}</option>
+                {affectedWorkDates.map((date) => <option key={date} value={date}>{shortDate(date)}</option>)}
               </select>
             </label>
           )}
@@ -1252,6 +1265,12 @@ function ManualRecoveryCard({
       setActionKey(createActionKey());
     } else {
       setError(result.error ?? 'Could not save manual recovery.');
+      if (result.code === 'break_mismatch' || result.code === 'no_active_break') {
+        setExpectedActiveBreakId(null);
+        setActiveBreakEndDate('');
+        setActiveBreakEndTime('');
+        setActiveBreakFullyRelieved(false);
+      }
       if (!result.retryable) setActionKey(createActionKey());
     }
   };

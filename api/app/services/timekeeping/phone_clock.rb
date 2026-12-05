@@ -97,6 +97,7 @@ module Timekeeping
         return false unless StaffRolePolicy.allowed?(user, :staff_workspace)
         return false unless StaffRolePolicy.allowed?(user, :manage_client_configuration, company: company)
         return false unless user.can_access_company?(company.id)
+        return false if user.manager? && !user.company_assignments.active_access.exists?(company_id: company.id)
 
         TestWorkspaceAccessPolicy.allowed?(
           user: user,
@@ -1822,12 +1823,12 @@ module Timekeeping
           )
         end
 
-        if active_break_id && active_break.id != active_break_id
+        if active_break_ended_at.present? && active_break.id != active_break_id
           return record_rejected_outcome!(
             action_type: "manual_recovery",
             capture_channel: "manual_recovery",
             code: "break_mismatch",
-            message: "Your active break changed. Refresh your clock status and try again.",
+            message: "Confirm the active break before recovering clock-out. Refresh your clock status and try again.",
             details: {
               "active_shift" => serialize_shift(shift, now: now),
               "active_break" => serialize_break(active_break)

@@ -228,6 +228,7 @@ RSpec.describe "Timekeeping breaks and recovery concurrency", :postgres_concurre
           recovery_source: "outage",
           shift_id: shift_id,
           clocked_out_at: recovery_end,
+          active_break_id: break_id,
           active_break_ended_at: recovery_end,
           reason: "Racing active-break recovery"
         )
@@ -307,6 +308,7 @@ RSpec.describe "Timekeeping breaks and recovery concurrency", :postgres_concurre
 
     close_locked = Queue.new
     release_close = Queue.new
+    break_ready = Queue.new
     break_error = nil
 
     # Thread A: updates shift to completed at close_at (holding FOR NO KEY UPDATE on shift)
@@ -314,101 +316,100 @@ RSpec.describe "Timekeeping breaks and recovery concurrency", :postgres_concurre
     # AFTER close_at. Thread B's trigger acquires FOR SHARE on timekeeping_shifts, blocks
     # until Thread A commits, then sees status='completed' and clocked_out_at=close_at and
     # raises PG::CheckViolation.
-    thread_a = Thread.new do
-      ActiveRecord::Base.connection_pool.with_connection do
-        TenantScope.with_company(company.id) do
-          ActiveRecord::Base.transaction do
-            ActiveRecord::Base.connection.exec_update(
-              <<~SQL.squish,
-                UPDATE timekeeping_shifts
-                   SET status = 'completed',
-                       clocked_out_at = $1,
-                       clock_out_work_date = $2,
-                       worked_seconds = 7200,
-                       updated_at = NOW()
-                 WHERE id = $3 AND company_id = $4
-              SQL
-              "CloseShiftInRaceTest",
-              [
-                ActiveRecord::Relation::QueryAttribute.new("clocked_out_at", close_at, ActiveRecord::Type::DateTime.new),
-                ActiveRecord::Relation::QueryAttribute.new("clock_out_work_date", PayrollBusinessClock.date_for(close_at), ActiveRecord::Type::Date.new),
-                ActiveRecord::Relation::QueryAttribute.new("id", shift_id, ActiveRecord::Type::Integer.new(limit: 8)),
-                ActiveRecord::Relation::QueryAttribute.new("company_id", company.id, ActiveRecord::Type::Integer.new(limit: 8))
-              ]
-            )
-            close_locked << :locked
-            Timeout.timeout(10) { release_close.pop }
-          end
-        end
-      end
-    end
-
-    Timeout.timeout(10) { close_locked.pop }
-
-    thread_b = Thread.new do
-      ActiveRecord::Base.connection_pool.with_connection do
-        TenantScope.with_company(company.id) do
-          begin
-            TimekeepingBreak.create!(
-              company_id: company.id,
-              clock_subject_id: subject_id,
-              employee_id: employee.id,
-              shift_id: shift_id,
-              module_switch_id: switch_id,
-              actor_user_id: worker.id,
-              employee_account_link_id: link.id,
-              break_type: "paid_rest",
-              capture_channel: "phone",
-              status: "completed",
-              started_at: break_start,
-              ended_at: break_end_past_close,
-              start_work_date: work_date,
-              end_work_date: PayrollBusinessClock.date_for(break_end_past_close),
-              workweek_started_on: workweek_start,
-              timezone: PayrollBusinessClock::TIME_ZONE,
-              duration_seconds: (break_end_past_close - break_start).floor,
-              fully_relieved: nil,
-              paid: true,
-              qualifying_unpaid_meal: false,
-              start_action_key: "db-guard-brk-start-#{token}",
-              end_action_key: "db-guard-brk-end-#{token}",
-              metadata: {}
-            )
-          rescue ActiveRecord::StatementInvalid => error
-            break_error = error
-          end
-        end
-      end
-    end
-
-    # Wait briefly until Thread B is actively blocked waiting on Thread A's shift row lock,
-    # then release Thread A to commit.
-    deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + 5.0
-    loop do
-      waiting = ActiveRecord::Base.connection.select_value(<<~SQL.squish)
-        SELECT EXISTS (
-          SELECT 1
-          FROM pg_stat_activity
-          WHERE wait_event_type = 'Lock'
-            AND query LIKE '%timekeeping_breaks%'
-        )
-      SQL
-      break if waiting || Process.clock_gettime(Process::CLOCK_MONOTONIC) >= deadline
-
-      sleep 0.02
-    end
-
-    release_close << :commit
-
+    thread_a = thread_b = nil
     join_errors = []
-    [ thread_a, thread_b ].each_with_index do |thread, idx|
-      begin
-        unless thread.join(15)
-          thread.kill
-          thread.join(5)
+
+    begin
+      thread_a = Thread.new do
+        ActiveRecord::Base.connection_pool.with_connection do
+          TenantScope.with_company(company.id) do
+            ActiveRecord::Base.transaction do
+              ActiveRecord::Base.connection.exec_update(
+                <<~SQL.squish,
+                  UPDATE timekeeping_shifts
+                     SET status = 'completed',
+                         clocked_out_at = $1,
+                         clock_out_work_date = $2,
+                         worked_seconds = 7200,
+                         updated_at = NOW()
+                   WHERE id = $3 AND company_id = $4
+                SQL
+                "CloseShiftInRaceTest",
+                [
+                  ActiveRecord::Relation::QueryAttribute.new("clocked_out_at", close_at, ActiveRecord::Type::DateTime.new),
+                  ActiveRecord::Relation::QueryAttribute.new("clock_out_work_date", PayrollBusinessClock.date_for(close_at), ActiveRecord::Type::Date.new),
+                  ActiveRecord::Relation::QueryAttribute.new("id", shift_id, ActiveRecord::Type::Integer.new(limit: 8)),
+                  ActiveRecord::Relation::QueryAttribute.new("company_id", company.id, ActiveRecord::Type::Integer.new(limit: 8))
+                ]
+              )
+              close_locked << ActiveRecord::Base.connection.select_value("SELECT pg_backend_pid()").to_i
+              Timeout.timeout(10) { release_close.pop }
+            end
+          end
         end
-      rescue StandardError => error
-        join_errors << "race_worker[#{idx}]: #{error.class}: #{error.message}"[0, 200]
+      end
+
+      close_pid = Timeout.timeout(10) { close_locked.pop }
+
+      thread_b = Thread.new do
+        ActiveRecord::Base.connection_pool.with_connection do
+          TenantScope.with_company(company.id) do
+            break_ready << ActiveRecord::Base.connection.select_value("SELECT pg_backend_pid()").to_i
+            begin
+              TimekeepingBreak.create!(
+                company_id: company.id,
+                clock_subject_id: subject_id,
+                employee_id: employee.id,
+                shift_id: shift_id,
+                module_switch_id: switch_id,
+                actor_user_id: worker.id,
+                employee_account_link_id: link.id,
+                break_type: "paid_rest",
+                capture_channel: "phone",
+                status: "completed",
+                started_at: break_start,
+                ended_at: break_end_past_close,
+                start_work_date: work_date,
+                end_work_date: PayrollBusinessClock.date_for(break_end_past_close),
+                workweek_started_on: workweek_start,
+                timezone: PayrollBusinessClock::TIME_ZONE,
+                duration_seconds: (break_end_past_close - break_start).floor,
+                fully_relieved: nil,
+                paid: true,
+                qualifying_unpaid_meal: false,
+                start_action_key: "db-guard-brk-start-#{token}",
+                end_action_key: "db-guard-brk-end-#{token}",
+                metadata: {}
+              )
+            rescue ActiveRecord::StatementInvalid => error
+              break_error = error
+            end
+          end
+        end
+      end
+
+      break_pid = Timeout.timeout(10) { break_ready.pop }
+      wait_sql = ActiveRecord::Base.sanitize_sql_array([
+        "SELECT ? = ANY(pg_blocking_pids(?))", close_pid, break_pid
+      ])
+      blocked_by_close = 250.times.any? do
+        blocked = ActiveRecord::Base.connection.select_value(wait_sql)
+        sleep 0.02 unless blocked
+        blocked
+      end
+      expect(blocked_by_close).to be(true)
+    ensure
+      release_close << :commit
+      [ thread_a, thread_b ].compact.each_with_index do |thread, idx|
+        begin
+          unless thread.join(15)
+            thread.kill
+            thread.join(5)
+            join_errors << "race_worker[#{idx}] did not complete before timeout"
+          end
+        rescue StandardError => error
+          join_errors << "race_worker[#{idx}]: #{error.class}: #{error.message}"[0, 200]
+        end
       end
     end
 

@@ -535,6 +535,21 @@ RSpec.describe "Employee phone clock breaks, exceptions, and manual recovery", t
         expect(TimekeepingShift.find(shift_id).status).to eq("on_break")
         expect(TimekeepingBreak.find(break_id).status).to eq("active")
 
+        post "/api/v1/employee/clock/recoveries",
+          params: {
+            action_key: "ab-rec-missing-id",
+            recovery_kind: "missed_clock_out",
+            recovery_source: "outage",
+            shift_id: shift_id,
+            clocked_out_at: "2026-12-05T17:00:00+10:00",
+            active_break_ended_at: "2026-12-05T12:35:00+10:00",
+            reason: "Outage while on lunch"
+          }.to_json,
+          headers: auth_headers("CONTENT_TYPE" => "application/json")
+        expect(response).to have_http_status(:conflict)
+        expect(response.parsed_body["code"]).to eq("break_mismatch")
+        expect(TimekeepingBreak.find(break_id).status).to eq("active")
+
         # Break end after shift clock-out -> actionable refusal without mutating evidence
         post "/api/v1/employee/clock/recoveries",
           params: {
@@ -543,6 +558,7 @@ RSpec.describe "Employee phone clock breaks, exceptions, and manual recovery", t
             recovery_source: "outage",
             shift_id: shift_id,
             clocked_out_at: "2026-12-05T17:00:00+10:00",
+            active_break_id: break_id,
             active_break_ended_at: "2026-12-05T17:15:00+10:00",
             active_break_fully_relieved: true,
             reason: "Inconsistent break end"
@@ -560,6 +576,7 @@ RSpec.describe "Employee phone clock breaks, exceptions, and manual recovery", t
             recovery_source: "outage",
             shift_id: shift_id,
             clocked_out_at: "2026-12-05T17:00:00+10:00",
+            active_break_id: break_id,
             active_break_ended_at: "2026-12-05T12:35:00+10:00",
             active_break_fully_relieved: true,
             reason: "Outage prevented ending lunch and clocking out"

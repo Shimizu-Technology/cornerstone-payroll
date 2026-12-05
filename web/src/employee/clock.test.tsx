@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, cleanup, render, screen, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -1043,6 +1043,7 @@ describe('employee phone clock UI', () => {
     };
 
     const recordedBodies: Array<Record<string, unknown>> = [];
+    let currentShift = activeShiftOnMeal;
 
     const fetchMock = respond({
       '/employee/links': () => Response.json({ links: [{ id: 16, company_name: 'Harbor Test Co', status: 'active', demo: true }] }),
@@ -1053,11 +1054,16 @@ describe('employee phone clock UI', () => {
         timezone: 'Pacific/Guam',
         server_now: '2026-12-06T12:20:00+10:00',
         local_date: '2026-12-06',
-        active_shift: activeShiftOnMeal,
-        recent_shifts: [activeShiftOnMeal],
+        active_shift: currentShift,
+        recent_shifts: [currentShift],
       }),
       'POST /employee/clock/recoveries': ({ body }) => {
         if (body) recordedBodies.push(body);
+        if (recordedBodies.length === 2) {
+          const replacement = { ...activeUnpaidMeal, id: '992' };
+          currentShift = { ...activeShiftOnMeal, active_break: replacement, breaks: [replacement] };
+          return Response.json({ code: 'break_mismatch' }, { status: 409 });
+        }
         return Response.json(
           {
             action: 'manual_recovery',
@@ -1109,6 +1115,64 @@ describe('employee phone clock UI', () => {
     expect(recordedBodies).toHaveLength(2);
     expect(recordedBodies[1].recovery_kind).toBe('missed_clock_out');
     expect(recordedBodies[1].active_break_id).toBe('991');
+
+    await screen.findByText(/Your active break changed/);
+    const refreshedBreakEnd = screen.getByLabelText(/Active break end time/i) as HTMLInputElement;
+    expect(refreshedBreakEnd.value).toBe('');
+    fireEvent.change(screen.getByLabelText(/Active break end date/i), { target: { value: '2026-12-06' } });
+    await userEvent.type(refreshedBreakEnd, '12:30');
+    await userEvent.click(screen.getByRole('button', { name: /Save recovered time/i }));
+    await waitFor(() => expect(recordedBodies).toHaveLength(3));
+    expect(recordedBodies[2].active_break_id).toBe('992');
+  });
+
+  it('lets a worker select the Guam workday for a waiver before an overnight shift ends', async () => {
+    signedIn();
+    window.history.replaceState(null, '', '/clock');
+    const overnight = {
+      id: '1040',
+      status: 'working',
+      timezone: 'Pacific/Guam',
+      clocked_in_at: '2026-12-05T22:30:00+10:00',
+      clocked_out_at: null,
+      clock_in_work_date: '2026-12-05',
+      clock_out_work_date: null,
+      workweek_started_on: '2026-11-29',
+      policy_summary: {
+        workday_meal_waivers: {
+          '2026-12-05': { work_date: '2026-12-05', worked_seconds: 5400 },
+          '2026-12-06': { work_date: '2026-12-06', worked_seconds: 19800 },
+        },
+      },
+      punches: [],
+    };
+    const sendException = vi.fn(() => Response.json({ code: 'exception_already_recorded' }, { status: 409 }));
+    vi.stubGlobal('fetch', respond({
+      '/employee/links': () => Response.json({ links: [{ id: 19, company_name: 'Test Company', status: 'active' }] }),
+      '/employee/context': () => Response.json({ first_name: 'Ana', status: 'active', features: { phone_clock: true } }),
+      'GET /employee/clock': () => Response.json({
+        status: 'working',
+        can_clock: true,
+        timezone: 'Pacific/Guam',
+        server_now: '2026-12-06T05:30:00+10:00',
+        local_date: '2026-12-06',
+        active_shift: overnight,
+        recent_shifts: [overnight],
+      }),
+      'POST /employee/clock/exceptions': sendException,
+    }));
+
+    render(<EmployeeApp />);
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole('button', { name: /Document waiver or split-shift exception/ }));
+    await user.selectOptions(screen.getByLabelText(/Guam workday/), '2026-12-06');
+    await user.click(screen.getByRole('checkbox', { name: /Worker explicitly agrees/ }));
+    await user.type(screen.getByLabelText('Reason'), 'Mutual waiver');
+    await user.type(screen.getByLabelText('Supporting documentation'), 'Signed evidence');
+    await user.click(screen.getByRole('button', { name: 'Save exception' }));
+    expect(sendException).toHaveBeenCalledWith(expect.objectContaining({
+      body: expect.objectContaining({ work_date: '2026-12-06' }),
+    }));
   });
 
   it('reconciles affected prior shift waiver status across history from authoritative GET after a policy-affecting recovery', async () => {

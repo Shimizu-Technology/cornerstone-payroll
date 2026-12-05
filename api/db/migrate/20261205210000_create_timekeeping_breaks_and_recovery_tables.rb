@@ -75,6 +75,11 @@ class CreateTimekeepingBreaksAndRecoveryTables < ActiveRecord::Migration[8.1]
       "action_type IN ('clock_in', 'clock_out', 'break_start', 'break_end', 'record_exception', 'manual_recovery', 'attest_exception')",
       name: :timekeeping_clock_actions_type_check
 
+    add_check_constraint :timekeeping_clock_actions, <<~SQL.squish, name: :timekeeping_clock_actions_attestation_check
+      ((action_type = 'attest_exception') = (capture_channel = 'employer_review'))
+      AND (capture_channel <> 'employer_review' OR (employee_account_link_id IS NULL AND punch_id IS NULL))
+    SQL
+
     remove_check_constraint :timekeeping_clock_actions, name: :timekeeping_clock_actions_outcome_check
     add_check_constraint :timekeeping_clock_actions, <<~SQL.squish, name: :timekeeping_clock_actions_outcome_check
       (
@@ -92,6 +97,8 @@ class CreateTimekeepingBreaksAndRecoveryTables < ActiveRecord::Migration[8.1]
   end
 
   def revert_existing_tables
+    remove_check_constraint :timekeeping_clock_actions, name: :timekeeping_clock_actions_attestation_check
+
     remove_check_constraint :timekeeping_clock_actions, name: :timekeeping_clock_actions_outcome_check
     add_check_constraint :timekeeping_clock_actions, <<~SQL.squish, name: :timekeeping_clock_actions_outcome_check
       (
