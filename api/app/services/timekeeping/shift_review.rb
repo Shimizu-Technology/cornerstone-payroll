@@ -2057,25 +2057,21 @@ module Timekeeping
       exempt = work_profile&.confirmed? == true && work_profile.exempt? == true
       weekly_threshold = exempt ? nil : WEEKLY_OVERTIME_THRESHOLD_SECONDS
 
-      workweek_breakdown = {}
-      governing_ww = touched_workweeks.first || effective[:workweek_started_on]
-      governing_worked = 0
-      governing_ot = -1
+      starting_workweek = effective[:workweek_started_on]
+      governing_ww = touched_workweeks.max_by do |ww_start|
+        exact_ot = exempt ? 0r : [ rationals_by_workweek[ww_start] - WEEKLY_OVERTIME_THRESHOLD_SECONDS, 0r ].max
+        [ exact_ot, ww_start == starting_workweek ? 1 : 0 ]
+      end || starting_workweek
 
-      touched_workweeks.each do |ww_start|
+      workweek_breakdown = touched_workweeks.each_with_object({}) do |ww_start, breakdown|
         ww_worked = reported_by_workweek[ww_start].round
         ww_ot = exempt ? 0 : [ ww_worked - WEEKLY_OVERTIME_THRESHOLD_SECONDS, 0 ].max
-        workweek_breakdown[ww_start.iso8601] = {
+        breakdown[ww_start.iso8601] = {
           "worked_seconds" => ww_worked,
           "overtime_seconds" => ww_ot
         }
-        if ww_ot > governing_ot || (ww_ot == governing_ot && ww_start == effective[:workweek_started_on])
-          governing_ot = ww_ot
-          governing_worked = ww_worked
-          governing_ww = ww_start
-        end
       end
-      governing_ot = 0 if governing_ot < 0
+      governing_totals = workweek_breakdown.fetch(governing_ww.iso8601, {})
 
       workweek_row = workweek_for.call(effective[:clock_in_work_date])[:row]
       policy_dates = (shift_dates + [ effective[:clock_in_work_date] ] + touched_workweeks + contributing_dates).uniq.sort
@@ -2095,9 +2091,9 @@ module Timekeeping
       end
 
       {
-        weekly_worked_seconds: governing_worked,
+        weekly_worked_seconds: governing_totals.fetch("worked_seconds", 0),
         weekly_overtime_threshold_seconds: weekly_threshold,
-        weekly_overtime_seconds: governing_ot,
+        weekly_overtime_seconds: governing_totals.fetch("overtime_seconds", 0),
         overtime_flagged: workweek_overtime_crossed.any?(&:last),
         workweek_breakdown: workweek_breakdown,
         touched_workweeks: touched_workweeks,
