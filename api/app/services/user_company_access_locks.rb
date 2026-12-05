@@ -1,0 +1,48 @@
+# frozen_string_literal: true
+
+# Canonical lock chain for user and company-assignment mutations, matching
+# OrganizationCompanyTransfer, ModuleSwitch, EmployeeLinks, and
+# AgencyNotices::NoticeService:
+#
+#   Organization (FOR KEY SHARE, sorted by id)
+#   -> Company (FOR KEY SHARE, sorted by id)
+#   -> User (FOR UPDATE or FOR NO KEY UPDATE)
+#   -> CompanyAssignment / AuditLog
+module UserCompanyAccessLocks
+  def self.with_locks(user:, actor:, company_ids: [], include_user_companies: true, user_lock: "FOR UPDATE")
+    locked_company_ids = Array(company_ids)
+    if include_user_companies
+      locked_company_ids += [ user.company_id ] + user.company_assignments.pluck(:company_id)
+    end
+    locked_company_ids = locked_company_ids.compact.uniq.sort
+
+    expected_org_ids = if actor&.super_admin?
+      ([ user.organization_id, actor.organization_id ] +
+        Company.where(id: locked_company_ids).pluck(:organization_id)).compact.uniq.sort
+    else
+      [ user.organization_id, actor&.organization_id ].compact.uniq.sort
+    end
+
+    ApplicationRecord.transaction do
+      Organization.where(id: expected_org_ids).order(:id).lock("FOR KEY SHARE").load if expected_org_ids.any?
+      locked_companies = if locked_company_ids.any?
+        Company.where(id: locked_company_ids).order(:id).lock("FOR KEY SHARE").to_a
+      else
+        []
+      end
+
+      if locked_companies.any? { |company| !expected_org_ids.include?(company.organization_id) }
+        raise ModuleSwitch::OrganizationChanged,
+          "Company organization changed while acquiring user/assignment locks"
+      end
+
+      locked_user = User.lock(user_lock).find(user.id)
+      if locked_user.organization_id.present? && !expected_org_ids.include?(locked_user.organization_id)
+        raise ModuleSwitch::OrganizationChanged,
+          "User ##{locked_user.id} organization changed while acquiring user/assignment locks"
+      end
+
+      yield locked_user, locked_companies.index_by(&:id)
+    end
+  end
+end

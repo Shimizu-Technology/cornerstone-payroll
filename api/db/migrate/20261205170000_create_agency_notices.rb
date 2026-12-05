@@ -28,8 +28,8 @@ class CreateAgencyNotices < ActiveRecord::Migration[8.1]
     end
 
     execute <<~SQL
-      DROP TRIGGER IF EXISTS agency_notice_documents_require_history_event ON agency_notice_documents;
-      DROP FUNCTION IF EXISTS enforce_agency_notice_document_history();
+      DROP TRIGGER IF EXISTS agency_notice_documents_immutable_update ON agency_notice_documents;
+      DROP FUNCTION IF EXISTS prevent_agency_notice_document_update();
       DROP TRIGGER IF EXISTS agency_notice_documents_validate_active ON agency_notice_documents;
       DROP FUNCTION IF EXISTS validate_agency_notice_document_active();
       DROP TRIGGER IF EXISTS agency_notice_events_validate_document ON agency_notice_events;
@@ -130,6 +130,7 @@ class CreateAgencyNotices < ActiveRecord::Migration[8.1]
       t.datetime :occurred_at, null: false
       t.timestamps
 
+      t.index %i[id company_id], unique: true, name: :idx_agency_notice_events_tenant_key
       t.index %i[agency_notice_id occurred_at id], name: :idx_agency_notice_events_timeline
       t.index %i[company_id client_document_id],
         where: "client_document_id IS NOT NULL",
@@ -173,6 +174,7 @@ class CreateAgencyNotices < ActiveRecord::Migration[8.1]
       t.references :company, null: false, index: false, foreign_key: { on_delete: :restrict }
       t.bigint :agency_notice_id, null: false
       t.bigint :client_document_id, null: false
+      t.bigint :attached_event_id, null: false
       t.references :attached_by, null: false, foreign_key: { to_table: :users, on_delete: :restrict }
       t.string :role, null: false, default: "notice_copy"
       t.timestamps
@@ -180,6 +182,9 @@ class CreateAgencyNotices < ActiveRecord::Migration[8.1]
       t.index %i[company_id agency_notice_id client_document_id],
         unique: true,
         name: :idx_agency_notice_documents_unique_link
+      t.index %i[company_id attached_event_id],
+        unique: true,
+        name: :idx_agency_notice_documents_unique_attached_event
       t.index %i[company_id client_document_id],
         name: :idx_agency_notice_documents_company_document
 
@@ -196,6 +201,11 @@ class CreateAgencyNotices < ActiveRecord::Migration[8.1]
       column: %i[client_document_id company_id],
       primary_key: %i[id company_id],
       name: :fk_agency_notice_documents_document_tenant,
+      on_delete: :restrict
+    add_foreign_key :agency_notice_documents, :agency_notice_events,
+      column: %i[attached_event_id company_id],
+      primary_key: %i[id company_id],
+      name: :fk_agency_notice_documents_attached_event_tenant,
       on_delete: :restrict
   end
 
@@ -303,35 +313,6 @@ class CreateAgencyNotices < ActiveRecord::Migration[8.1]
         doc_scan_status varchar;
         doc_evidence_retained boolean;
       BEGIN
-        IF TG_OP = 'UPDATE' THEN
-          IF NEW.company_id IS DISTINCT FROM OLD.company_id
-            OR NEW.agency_notice_id IS DISTINCT FROM OLD.agency_notice_id
-            OR NEW.client_document_id IS DISTINCT FROM OLD.client_document_id THEN
-            RAISE EXCEPTION 'Agency notice document links cannot be retargeted'
-              USING ERRCODE = 'check_violation';
-          END IF;
-
-          PERFORM 1 FROM companies WHERE id = NEW.company_id FOR KEY SHARE;
-          SELECT archived_at, scan_status
-          INTO doc_archived_at, doc_scan_status
-          FROM client_documents
-          WHERE id = NEW.client_document_id
-            AND company_id = NEW.company_id
-          FOR SHARE;
-
-          IF FOUND THEN
-            IF doc_archived_at IS NOT NULL THEN
-              RAISE EXCEPTION 'Agency notice document must be active and unarchived'
-                USING ERRCODE = 'check_violation';
-            END IF;
-            IF doc_scan_status IN ('infected', 'error', 'pending') THEN
-              RAISE EXCEPTION 'Agency notice document cannot use a file with blocked scan status'
-                USING ERRCODE = 'check_violation';
-            END IF;
-          END IF;
-          RETURN NEW;
-        END IF;
-
         PERFORM 1 FROM companies WHERE id = NEW.company_id FOR KEY SHARE;
         SELECT archived_at, scan_status, evidence_retained
         INTO doc_archived_at, doc_scan_status, doc_evidence_retained
@@ -349,6 +330,33 @@ class CreateAgencyNotices < ActiveRecord::Migration[8.1]
             RAISE EXCEPTION 'Agency notice document cannot use a file with blocked scan status'
               USING ERRCODE = 'check_violation';
           END IF;
+
+          IF NOT EXISTS (
+            SELECT 1
+            FROM agency_notice_events e
+            WHERE e.id = NEW.attached_event_id
+              AND e.company_id = NEW.company_id
+              AND e.agency_notice_id = NEW.agency_notice_id
+              AND e.client_document_id = NEW.client_document_id
+              AND e.event_type = 'document_attached'
+          ) THEN
+            RAISE EXCEPTION 'Agency notice document link requires a matching document_attached event'
+              USING ERRCODE = 'check_violation';
+          END IF;
+
+          IF EXISTS (
+            SELECT 1
+            FROM agency_notice_events u
+            WHERE u.company_id = NEW.company_id
+              AND u.agency_notice_id = NEW.agency_notice_id
+              AND u.client_document_id = NEW.client_document_id
+              AND u.event_type = 'document_unlinked'
+              AND u.id > NEW.attached_event_id
+          ) THEN
+            RAISE EXCEPTION 'Agency notice document link requires a fresh document_attached event after the latest unlink'
+              USING ERRCODE = 'check_violation';
+          END IF;
+
           IF doc_evidence_retained IS DISTINCT FROM true THEN
             UPDATE client_documents
             SET evidence_retained = true
@@ -364,46 +372,21 @@ class CreateAgencyNotices < ActiveRecord::Migration[8.1]
 
       DROP TRIGGER IF EXISTS agency_notice_documents_validate_active ON agency_notice_documents;
       CREATE TRIGGER agency_notice_documents_validate_active
-        BEFORE INSERT OR UPDATE ON agency_notice_documents
+        BEFORE INSERT ON agency_notice_documents
         FOR EACH ROW EXECUTE FUNCTION validate_agency_notice_document_active();
 
-      CREATE OR REPLACE FUNCTION enforce_agency_notice_document_history() RETURNS trigger
+      CREATE OR REPLACE FUNCTION prevent_agency_notice_document_update() RETURNS trigger
       LANGUAGE plpgsql AS $$
-      DECLARE
-        attached_count bigint;
-        unlinked_count bigint;
       BEGIN
-        IF NOT EXISTS (
-          SELECT 1
-          FROM agency_notice_documents d
-          WHERE d.id = NEW.id
-        ) THEN
-          RETURN NULL;
-        END IF;
-
-        SELECT
-          COUNT(*) FILTER (WHERE e.event_type = 'document_attached'),
-          COUNT(*) FILTER (WHERE e.event_type = 'document_unlinked')
-        INTO attached_count, unlinked_count
-        FROM agency_notice_events e
-        WHERE e.company_id = NEW.company_id
-          AND e.agency_notice_id = NEW.agency_notice_id
-          AND e.client_document_id = NEW.client_document_id
-          AND e.event_type IN ('document_attached', 'document_unlinked');
-
-        IF attached_count <= unlinked_count THEN
-          RAISE EXCEPTION 'Agency notice document link requires a durable document_attached event in the same transaction'
-            USING ERRCODE = 'check_violation';
-        END IF;
-        RETURN NULL;
+        RAISE EXCEPTION 'Agency notice document links are immutable'
+          USING ERRCODE = 'check_violation';
       END;
       $$;
 
-      DROP TRIGGER IF EXISTS agency_notice_documents_require_history_event ON agency_notice_documents;
-      CREATE CONSTRAINT TRIGGER agency_notice_documents_require_history_event
-        AFTER INSERT ON agency_notice_documents
-        DEFERRABLE INITIALLY DEFERRED
-        FOR EACH ROW EXECUTE FUNCTION enforce_agency_notice_document_history();
+      DROP TRIGGER IF EXISTS agency_notice_documents_immutable_update ON agency_notice_documents;
+      CREATE TRIGGER agency_notice_documents_immutable_update
+        BEFORE UPDATE ON agency_notice_documents
+        FOR EACH ROW EXECUTE FUNCTION prevent_agency_notice_document_update();
     SQL
   end
 

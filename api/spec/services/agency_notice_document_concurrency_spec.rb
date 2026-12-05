@@ -48,10 +48,10 @@ RSpec.describe "Agency notice document attach vs archive concurrency", :postgres
       TenantScope.as_system(reason: "Clean agency notice concurrency fixtures") do
         pool.with_connection do |connection|
           connection.transaction do
+            AgencyNoticeDocument.where(company_id: @company.id).delete_all
             connection.execute("ALTER TABLE agency_notice_events DISABLE TRIGGER agency_notice_events_append_only")
             AgencyNoticeEvent.where(company_id: @company.id).delete_all
             connection.execute("ALTER TABLE agency_notice_events ENABLE TRIGGER agency_notice_events_append_only")
-            AgencyNoticeDocument.where(company_id: @company.id).delete_all
             AgencyNotice.where(company_id: @company.id).delete_all
             PortalMessageAttachment.where(company_id: @company.id).delete_all
             ClientPortalMessage.where(company_id: @company.id).delete_all
@@ -250,10 +250,10 @@ RSpec.describe "Agency notice document attach vs archive concurrency", :postgres
         pool.with_connection do |connection|
           connection.transaction do
             company_ids = [ @company.id, company_two.id ]
+            AgencyNoticeDocument.where(company_id: company_ids).delete_all
             connection.execute("ALTER TABLE agency_notice_events DISABLE TRIGGER agency_notice_events_append_only")
             AgencyNoticeEvent.where(company_id: company_ids).delete_all
             connection.execute("ALTER TABLE agency_notice_events ENABLE TRIGGER agency_notice_events_append_only")
-            AgencyNoticeDocument.where(company_id: company_ids).delete_all
             AgencyNotice.where(company_id: company_ids).delete_all
             AuditLog.where(company_id: company_two.id).delete_all
             connection.execute("ALTER TABLE company_module_switches DISABLE TRIGGER company_module_switches_close_once")
@@ -267,54 +267,89 @@ RSpec.describe "Agency notice document attach vs archive concurrency", :postgres
     end
   end
 
-  it "avoids deadlock against UsersController-style User FOR UPDATE + CompanyAssignment insert in both orderings" do
-    # Ordering 1: UsersController locks User FOR UPDATE first -> NoticeService blocks on User FOR SHARE before Company FOR UPDATE
-    user_locked, release_user, notice_pid = Array.new(3) { Queue.new }
+  it "avoids deadlock against production CompanyAssignmentsController#bulk_update in both orderings" do
+    staff = nil
+    TenantScope.as_system(reason: "Create staff user for CompanyAssignmentsController concurrency race") do
+      staff = create(:user, organization: @organization, company: @company, role: :accountant, email: "an-assign-#{@token}@example.test")
+      create(:company_assignment, user: staff, company: @company)
+    end
 
-    user_updater = worker do
-      locked_user = User.find(@actor.id)
-      locked_user.with_lock do
-        user_locked << true
-        pop(release_user)
-        # Mirrors UsersController#update inserting CompanyAssignment while holding User FOR UPDATE (takes Company FOR KEY SHARE via FK)
-        locked_user.company_assignments.create!(company: Company.find(@company.id), granted_by: locked_user)
+    allow_any_instance_of(Api::V1::Admin::CompanyAssignmentsController).to receive(:auth_disabled?).and_return(true)
+    allow_any_instance_of(Api::V1::Admin::CompanyAssignmentsController).to receive(:current_user) { User.find(@actor.id) }
+    allow_any_instance_of(Api::V1::Admin::CompanyAssignmentsController).to receive(:current_user_id).and_return(@actor.id)
+
+    headers = { "X-Company-Id" => @company.id.to_s }
+    assignment_request_worker = lambda do |pid_queue = nil|
+      thread = Thread.new do
+        pool.with_connection do |conn|
+          pid_queue << conn.select_value("SELECT pg_backend_pid()").to_i if pid_queue
+          session = ActionDispatch::Integration::Session.new(Rails.application)
+          session.put(
+            "/api/v1/admin/company_assignments/bulk_update",
+            params: { user_id: staff.id, company_ids: [ @company.id ] },
+            headers: headers
+          )
+          session.response.status
+        end
+      end
+      @workers << thread
+      thread
+    end
+
+    # Ordering 1: CompanyAssignmentsController#bulk_update holds canonical Org -> Company -> User locks first
+    # -> NoticeService blocks cleanly on Company FOR UPDATE without deadlock
+    assignment_locked, release_assignment, notice_pid = Array.new(3) { Queue.new }
+    paused_assignment = false
+    allow(UserCompanyAccessLocks).to receive(:with_locks).and_wrap_original do |orig, **kwargs, &blk|
+      orig.call(**kwargs) do |locked_user, locked_companies|
+        if !paused_assignment && locked_user.id == staff.id
+          paused_assignment = true
+          assignment_locked << true
+          pop(release_assignment)
+        end
+        blk.call(locked_user, locked_companies)
       end
     end
-    pop(user_locked)
 
-    notice_writer = worker do
+    assigner_1 = assignment_request_worker.call
+    pop(assignment_locked)
+
+    notice_writer_1 = worker do
       notice_pid << pg_pid
       AgencyNotices::NoticeService.new(actor: User.find(@actor.id)).create!(
         company: Company.find(@company.id),
         attributes: {
           agency: "irs",
-          notice_code: "CP161-UC1",
-          title: "UsersController ordering 1",
+          notice_code: "CP161-CA1",
+          title: "CompanyAssignmentsController ordering 1",
           notice_date: PayrollBusinessClock.today - 2,
-          received_on: PayrollBusinessClock.today - 1
+          received_on: PayrollBusinessClock.today - 1,
+          assigned_to_id: staff.id
         }
       ) do |locked_company, locked_actor|
         raise "access denied" unless AgencyNotices::NoticeService.write_access_allowed?(actor: locked_actor, company: locked_company)
       end
     end
     wait_for_blocked_pid(pop(notice_pid))
-    release_user << true
+    release_assignment << true
 
-    expect(outcome(user_updater)).to be_a(CompanyAssignment)
-    expect(outcome(notice_writer)).to be_a(AgencyNotice)
+    expect(outcome(assigner_1)).to eq(200)
+    expect(outcome(notice_writer_1)).to be_a(AgencyNotice)
 
-    # Ordering 2: NoticeService holds User FOR SHARE + Company FOR UPDATE -> UsersController blocks cleanly on User FOR UPDATE
-    notice_locked, release_notice, updater_pid = Array.new(3) { Queue.new }
+    # Ordering 2: NoticeService holds Org -> Company FOR UPDATE -> Switch -> User FOR SHARE first
+    # -> CompanyAssignmentsController#bulk_update blocks cleanly on Company FOR KEY SHARE without deadlock
+    notice_locked, release_notice, assigner_pid = Array.new(3) { Queue.new }
 
     notice_writer_2 = worker do
       AgencyNotices::NoticeService.new(actor: User.find(@actor.id)).create!(
         company: Company.find(@company.id),
         attributes: {
           agency: "irs",
-          notice_code: "CP161-UC2",
-          title: "UsersController ordering 2",
+          notice_code: "CP161-CA2",
+          title: "CompanyAssignmentsController ordering 2",
           notice_date: PayrollBusinessClock.today - 2,
-          received_on: PayrollBusinessClock.today - 1
+          received_on: PayrollBusinessClock.today - 1,
+          assigned_to_id: staff.id
         }
       ) do |locked_company, locked_actor|
         raise "access denied" unless AgencyNotices::NoticeService.write_access_allowed?(actor: locked_actor, company: locked_company)
@@ -324,42 +359,67 @@ RSpec.describe "Agency notice document attach vs archive concurrency", :postgres
     end
     pop(notice_locked)
 
-    user_updater_2 = worker do
-      updater_pid << pg_pid
-      locked_user = User.find(@actor.id)
-      locked_user.with_lock do
-        locked_user.company_assignments.where(company_id: @company.id).delete_all
-        locked_user.company_assignments.create!(company: Company.find(@company.id), granted_by: locked_user)
-      end
-    end
-    wait_for_blocked_pid(pop(updater_pid))
+    assigner_2 = assignment_request_worker.call(assigner_pid)
+    wait_for_blocked_pid(pop(assigner_pid))
     release_notice << true
 
     expect(outcome(notice_writer_2)).to be_a(AgencyNotice)
-    expect(outcome(user_updater_2)).to be_a(CompanyAssignment)
+    expect(outcome(assigner_2)).to eq(200)
   ensure
-    TenantScope.as_system(reason: "Clean UsersController concurrency assignments") do
-      CompanyAssignment.where(company_id: @company.id, user_id: @actor.id).delete_all
+    release_assignment << true if defined?(release_assignment) && release_assignment
+    release_notice << true if defined?(release_notice) && release_notice
+    if staff
+      TenantScope.as_system(reason: "Clean CompanyAssignmentsController concurrency fixtures") do
+        pool.with_connection do |connection|
+          connection.transaction do
+            connection.execute("ALTER TABLE agency_notice_events DISABLE TRIGGER agency_notice_events_append_only")
+            AgencyNoticeEvent.where(company_id: @company.id, agency_notice_id: AgencyNotice.where(company_id: @company.id, assigned_to_id: staff.id).select(:id)).delete_all
+            connection.execute("ALTER TABLE agency_notice_events ENABLE TRIGGER agency_notice_events_append_only")
+            AgencyNotice.where(company_id: @company.id, assigned_to_id: staff.id).delete_all
+            CompanyAssignment.where(user_id: staff.id).delete_all
+            User.where(id: staff.id).delete_all
+          end
+        end
+      end
     end
   end
 
-  it "serializes concurrent assignee deactivation so a deactivated assignee cannot be persisted on a committed notice" do
+  it "serializes concurrent production UsersController#update assignee deactivation without deadlock so a deactivated assignee is never persisted" do
     assignee = nil
-    TenantScope.as_system(reason: "Create assignee for deactivation race") do
+    TenantScope.as_system(reason: "Create assignee for UsersController deactivation race") do
       assignee = create(:user, organization: @organization, company: @company, role: :accountant, email: "an-deact-#{@token}@example.test")
       create(:company_assignment, user: assignee, company: @company)
     end
 
-    deactivator_locked, release_deactivator, writer_pid = Array.new(3) { Queue.new }
+    allow_any_instance_of(Api::V1::Admin::UsersController).to receive(:auth_disabled?).and_return(true)
+    allow_any_instance_of(Api::V1::Admin::UsersController).to receive(:current_user) { User.find(@actor.id) }
+    allow_any_instance_of(Api::V1::Admin::UsersController).to receive(:current_user_id).and_return(@actor.id)
 
-    deactivator = worker do
-      locked_assignee = User.find(assignee.id)
-      locked_assignee.with_lock do
-        deactivator_locked << true
-        pop(release_deactivator)
-        locked_assignee.update!(active: false)
+    deactivator_locked, release_deactivator, writer_pid = Array.new(3) { Queue.new }
+    paused_user_update = false
+    allow(UserCompanyAccessLocks).to receive(:with_locks).and_wrap_original do |orig, **kwargs, &blk|
+      orig.call(**kwargs) do |locked_user, locked_companies|
+        if !paused_user_update && locked_user.id == assignee.id
+          paused_user_update = true
+          deactivator_locked << true
+          pop(release_deactivator)
+        end
+        blk.call(locked_user, locked_companies)
       end
     end
+
+    deactivator = Thread.new do
+      pool.with_connection do
+        session = ActionDispatch::Integration::Session.new(Rails.application)
+        session.patch(
+          "/api/v1/admin/users/#{assignee.id}",
+          params: { user: { active: false, company_ids: [ @company.id ] } },
+          headers: { "X-Company-Id" => @company.id.to_s }
+        )
+        session.response.status
+      end
+    end
+    @workers << deactivator
     pop(deactivator_locked)
 
     notice_writer = worker do
@@ -381,23 +441,84 @@ RSpec.describe "Agency notice document attach vs archive concurrency", :postgres
       e
     end
 
-    # NoticeService MUST block on User(assignee.id) FOR SHARE until deactivator commits
+    # NoticeService MUST block on Company FOR UPDATE until UsersController#update commits deactivation
     wait_for_blocked_pid(pop(writer_pid))
     release_deactivator << true
 
-    expect(outcome(deactivator)).to be(true)
+    expect(outcome(deactivator)).to eq(200)
     result = outcome(notice_writer)
     expect(result).to be_a(ActiveRecord::RecordInvalid)
     expect(result.record.errors[:assigned_to_id]).to be_present
 
     TenantScope.with_company(@company.id) do
+      expect(User.find(assignee.id).active?).to be(false)
       expect(AgencyNotice.where(company_id: @company.id, assigned_to_id: assignee.id)).to be_empty
     end
+
+    # Reverse ordering: re-activate assignee, NoticeService holds Org -> Company FOR UPDATE -> Switch -> User FOR SHARE first
+    # -> production UsersController#update blocks cleanly on Company FOR KEY SHARE without deadlock and commits deactivation
+    TenantScope.as_system(reason: "Re-activate assignee for reverse UsersController ordering") do
+      User.where(id: assignee.id).update_all(active: true, deactivated_at: nil, deactivation_reason: nil)
+    end
+
+    notice_locked, release_notice, deactivator_pid = Array.new(3) { Queue.new }
+    notice_writer_2 = worker do
+      AgencyNotices::NoticeService.new(actor: User.find(@actor.id)).create!(
+        company: Company.find(@company.id),
+        attributes: {
+          agency: "irs",
+          notice_code: "CP161-DEACT-REV",
+          title: "Assignee deactivation reverse ordering",
+          notice_date: PayrollBusinessClock.today - 2,
+          received_on: PayrollBusinessClock.today - 1,
+          assigned_to_id: assignee.id
+        }
+      ) do |locked_company, locked_actor|
+        raise "access denied" unless AgencyNotices::NoticeService.write_access_allowed?(actor: locked_actor, company: locked_company)
+        notice_locked << true
+        pop(release_notice)
+      end
+    end
+    pop(notice_locked)
+
+    deactivator_2 = Thread.new do
+      pool.with_connection do |conn|
+        deactivator_pid << conn.select_value("SELECT pg_backend_pid()").to_i
+        session = ActionDispatch::Integration::Session.new(Rails.application)
+        session.patch(
+          "/api/v1/admin/users/#{assignee.id}",
+          params: { user: { active: false, company_ids: [ @company.id ] } },
+          headers: { "X-Company-Id" => @company.id.to_s }
+        )
+        session.response.status
+      end
+    end
+    @workers << deactivator_2
+    wait_for_blocked_pid(pop(deactivator_pid))
+    release_notice << true
+
+    expect(outcome(notice_writer_2)).to be_a(AgencyNotice)
+    expect(outcome(deactivator_2)).to eq(200)
+    TenantScope.with_company(@company.id) do
+      expect(User.find(assignee.id).active?).to be(false)
+    end
   ensure
+    release_deactivator << true if defined?(release_deactivator) && release_deactivator
+    release_notice << true if defined?(release_notice) && release_notice
     if assignee
       TenantScope.as_system(reason: "Clean assignee deactivation fixtures") do
-        CompanyAssignment.where(user_id: assignee.id).delete_all
-        User.where(id: assignee.id).delete_all
+        pool.with_connection do |connection|
+          connection.transaction do
+            notice_ids = AgencyNotice.where(company_id: @company.id, assigned_to_id: assignee.id).select(:id)
+            AgencyNoticeDocument.where(company_id: @company.id, agency_notice_id: notice_ids).delete_all
+            connection.execute("ALTER TABLE agency_notice_events DISABLE TRIGGER agency_notice_events_append_only")
+            AgencyNoticeEvent.where(company_id: @company.id, agency_notice_id: notice_ids).delete_all
+            connection.execute("ALTER TABLE agency_notice_events ENABLE TRIGGER agency_notice_events_append_only")
+            AgencyNotice.where(company_id: @company.id, assigned_to_id: assignee.id).delete_all
+            CompanyAssignment.where(user_id: assignee.id).delete_all
+            User.where(id: assignee.id).delete_all
+          end
+        end
       end
     end
   end

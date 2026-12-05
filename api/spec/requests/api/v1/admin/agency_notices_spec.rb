@@ -800,5 +800,110 @@ RSpec.describe "Api::V1::Admin::AgencyNotices", type: :request do
       expect(response.parsed_body.dig("meta", "total_count")).to eq(1)
       expect(response.parsed_body.dig("meta", "total_pages")).to eq(1)
     end
+
+    it "returns zero rows from linkable_documents and filing_records if the actor is deactivated, demoted, or revoked right before picker SQL runs" do
+      create(:client_document, company: company_a, uploaded_by: org_admin, title: "Live Auth Doc", file_name: "live.txt", scan_status: "clean")
+      PayrollFilingRecord.create!(
+        company: company_a, filing_type: "w1", tax_year: 2026, quarter: 1,
+        submitted_at: Time.current, confirmation_number: "DRT-LIVE-AUTH", source_fingerprint: "d" * 64
+      )
+
+      # Case 1: Org admin deactivated in DB immediately after resolve_accessible_company!
+      allow_any_instance_of(Api::V1::Admin::AgencyNoticesController).to receive(:resolve_accessible_company!).and_wrap_original do |orig, raw_id|
+        resolved = orig.call(raw_id)
+        User.where(id: org_admin.id).update_all(active: false) if resolved
+        resolved
+      end
+
+      get "/api/v1/admin/agency_notices/linkable_documents", params: { company_id: company_a.id }
+      expect(response).to have_http_status(:ok)
+      expect(response.parsed_body.fetch("data")).to be_empty
+      expect(response.parsed_body.dig("meta", "total_count")).to eq(0)
+
+      User.where(id: org_admin.id).update_all(active: true)
+      get "/api/v1/admin/agency_notices/filing_records", params: { company_id: company_a.id }
+      expect(response).to have_http_status(:ok)
+      expect(response.parsed_body.fetch("data")).to be_empty
+      expect(response.parsed_body.dig("meta", "total_count")).to eq(0)
+      User.where(id: org_admin.id).update_all(active: true)
+
+      # Case 2: Org admin demoted to client right before picker SQL executes
+      allow_any_instance_of(Api::V1::Admin::AgencyNoticesController).to receive(:resolve_accessible_company!).and_wrap_original do |orig, raw_id|
+        resolved = orig.call(raw_id)
+        User.where(id: org_admin.id).update_all(role: User.roles.fetch("client")) if resolved
+        resolved
+      end
+
+      get "/api/v1/admin/agency_notices/linkable_documents", params: { company_id: company_a.id }
+      expect(response).to have_http_status(:ok)
+      expect(response.parsed_body.fetch("data")).to be_empty
+      expect(response.parsed_body.dig("meta", "total_count")).to eq(0)
+
+      User.where(id: org_admin.id).update_all(role: User.roles.fetch("org_admin"))
+      get "/api/v1/admin/agency_notices/filing_records", params: { company_id: company_a.id }
+      expect(response).to have_http_status(:ok)
+      expect(response.parsed_body.fetch("data")).to be_empty
+      expect(response.parsed_body.dig("meta", "total_count")).to eq(0)
+      User.where(id: org_admin.id).update_all(role: User.roles.fetch("org_admin"))
+
+      # Case 3: Non-admin accountant loses company assignment right before picker SQL executes
+      act_as(accountant, company_id: company_a.id)
+      allow_any_instance_of(Api::V1::Admin::AgencyNoticesController).to receive(:resolve_accessible_company!).and_wrap_original do |orig, raw_id|
+        resolved = orig.call(raw_id)
+        CompanyAssignment.where(user_id: accountant.id, company_id: company_a.id).update_all(expires_at: 1.minute.ago) if resolved
+        resolved
+      end
+
+      get "/api/v1/admin/agency_notices/linkable_documents", params: { company_id: company_a.id }
+      expect(response).to have_http_status(:ok)
+      expect(response.parsed_body.fetch("data")).to be_empty
+      expect(response.parsed_body.dig("meta", "total_count")).to eq(0)
+    end
+
+    it "rejects non-canonical assigned_to_id values with 422 on POST and PATCH and accepts canonical decimal strings" do
+      [ "0#{accountant.id}", "#{accountant.id}abc", "0", "-1", " #{accountant.id} " ].each do |malformed|
+        post "/api/v1/admin/agency_notices", params: {
+          company_id: company_a.id,
+          agency: "irs",
+          notice_code: "CP161-BAD-ID",
+          title: "Malformed assignee create",
+          notice_date: "2026-12-01",
+          received_on: "2026-12-03",
+          assigned_to_id: malformed
+        }
+        expect(response).to have_http_status(:unprocessable_content), "Expected 422 on POST for assigned_to_id=#{malformed.inspect}"
+      end
+
+      # Canonical decimal string succeeds and persists exact integer ID
+      post "/api/v1/admin/agency_notices", params: {
+        company_id: company_a.id,
+        agency: "irs",
+        notice_code: "CP161-GOOD-ID",
+        title: "Canonical assignee create",
+        notice_date: "2026-12-01",
+        received_on: "2026-12-03",
+        assigned_to_id: accountant.id.to_s
+      }
+      expect(response).to have_http_status(:created)
+      notice_id = response.parsed_body.dig("data", "id")
+      expect(response.parsed_body.dig("data", "assigned_to_id")).to eq(accountant.id)
+
+      # PATCH rejects malformed assigned_to_id values with 422
+      [ "0#{org_admin.id}", "#{org_admin.id}abc", "0", "-1" ].each do |malformed|
+        patch "/api/v1/admin/agency_notices/#{notice_id}", params: {
+          assigned_to_id: malformed,
+          lock_version: 0
+        }
+        expect(response).to have_http_status(:unprocessable_content), "Expected 422 on PATCH for assigned_to_id=#{malformed.inspect}"
+      end
+
+      # PATCH accepts canonical decimal string
+      patch "/api/v1/admin/agency_notices/#{notice_id}", params: {
+        assigned_to_id: org_admin.id.to_s,
+        lock_version: 0
+      }
+      expect(response).to have_http_status(:ok)
+      expect(response.parsed_body.dig("data", "assigned_to_id")).to eq(org_admin.id)
+    end
   end
 end

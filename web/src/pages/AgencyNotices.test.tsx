@@ -654,4 +654,134 @@ describe('AgencyNotices page', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Link' }));
     await waitFor(() => expect(apiMocks.linkDocument).toHaveBeenCalledWith(102, 801, 'supporting_evidence'));
   });
+
+  it('keeps Previous visible on an empty page 2 even after a refresh error so users can step back to page 1', async () => {
+    const page1Queue: AgencyNoticeQueueResponse = {
+      ...sampleQueue,
+      meta: { ...sampleQueue.meta, total_count: 51, page: 1, per_page: 50, total_pages: 2 },
+    };
+    const page2EmptyQueue: AgencyNoticeQueueResponse = {
+      ...sampleQueue,
+      data: [],
+      meta: { ...sampleQueue.meta, total_count: 51, page: 2, per_page: 50, total_pages: 2 },
+    };
+
+    apiMocks.list
+      .mockResolvedValueOnce(page1Queue)
+      .mockResolvedValueOnce(page2EmptyQueue)
+      .mockRejectedValueOnce(new Error('Temporary queue outage'))
+      .mockResolvedValueOnce(page1Queue);
+
+    render(
+      <MemoryRouter>
+        <AgencyNotices />
+      </MemoryRouter>,
+    );
+
+    expect(await screen.findByText('Page 1 of 2 (51 notices)')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Next' }));
+    expect(await screen.findByText('No agency notices match these filters')).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Previous' })).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
+    expect(await screen.findByText('Temporary queue outage')).toBeTruthy();
+
+    // Previous MUST stay visible despite the refresh error on an empty page 2
+    const previousButton = screen.getByRole('button', { name: 'Previous' });
+    expect(previousButton).toBeTruthy();
+    fireEvent.click(previousButton);
+
+    await waitFor(() =>
+      expect(apiMocks.list).toHaveBeenLastCalledWith(
+        expect.objectContaining({ page: 1 }),
+        expect.any(AbortSignal),
+      ),
+    );
+    expect(await screen.findByText('Guam W-1 income tax withheld inquiry')).toBeTruthy();
+  });
+
+  it('clears filing options immediately on company switch and ignores stale in-flight responses for the previous company', async () => {
+    const filingA = {
+      id: 711,
+      filing_type: 'w1',
+      display_name: 'Guam DRT W-1',
+      agency: 'guam_drt',
+      agency_label: 'Guam DRT',
+      tax_year: 2026,
+      quarter: 1,
+      filing_kind: 'original',
+      sequence_number: 1,
+      status: 'submitted',
+      confirmation_number: 'CO-A-711',
+      submitted_at: '2026-04-15T00:00:00Z',
+    };
+    const filingAStale = {
+      ...filingA,
+      id: 712,
+      confirmation_number: 'CO-A-STALE-712',
+    };
+    const filingB = {
+      ...filingA,
+      id: 721,
+      confirmation_number: 'CO-B-721',
+    };
+
+    let resolveSlowCompanyA: ((value: { data: (typeof filingA)[]; meta: { total_count: number; page: number; per_page: number; total_pages: number } }) => void) | null = null;
+    let resolveCompanyB: ((value: { data: (typeof filingA)[]; meta: { total_count: number; page: number; per_page: number; total_pages: number } }) => void) | null = null;
+
+    apiMocks.filingRecords
+      .mockResolvedValueOnce({ data: [filingA], meta: { total_count: 1, page: 1, per_page: 25, total_pages: 1 } })
+      .mockImplementationOnce(
+        () =>
+          new Promise(resolve => {
+            resolveSlowCompanyA = resolve;
+          }),
+      )
+      .mockImplementationOnce(
+        () =>
+          new Promise(resolve => {
+            resolveCompanyB = resolve;
+          }),
+      );
+
+    render(
+      <MemoryRouter>
+        <AgencyNotices />
+      </MemoryRouter>,
+    );
+
+    fireEvent.click(await screen.findByRole('button', { name: /Log Agency Notice/i }));
+    const dialog = screen.getByRole('dialog');
+    const filingSelect = (await within(dialog).findByLabelText(/Linked payroll filing/i)) as HTMLSelectElement;
+    await waitFor(() => expect(filingSelect.querySelector('option[value="711"]')).toBeTruthy());
+
+    // Start a slow search for Company A (id=10) so a Company A request is in-flight
+    fireEvent.change(within(dialog).getByLabelText(/Search payroll filings/i), { target: { value: 'STALE' } });
+    await waitFor(() => expect(resolveSlowCompanyA).toBeTruthy());
+
+    // Switch company to Company B (id=20) while Company A's slow request is still pending
+    const companySelect = within(dialog).getByLabelText(/Client company/i) as HTMLSelectElement;
+    fireEvent.change(companySelect, { target: { value: '20' } });
+
+    // Company A's filing option MUST disappear synchronously (before Company B resolves)
+    expect(filingSelect.querySelector('option[value="711"]')).toBeNull();
+
+    // Even if the slow Company A promise resolves late (ignoring AbortSignal), it MUST NOT repopulate
+    resolveSlowCompanyA!({
+      data: [filingAStale],
+      meta: { total_count: 1, page: 1, per_page: 25, total_pages: 1 },
+    });
+    await Promise.resolve();
+    expect(filingSelect.querySelector('option[value="712"]')).toBeNull();
+
+    // When Company B resolves, ONLY Company B's filing option appears
+    await waitFor(() => expect(resolveCompanyB).toBeTruthy());
+    resolveCompanyB!({
+      data: [filingB],
+      meta: { total_count: 1, page: 1, per_page: 25, total_pages: 1 },
+    });
+    await waitFor(() => expect(filingSelect.querySelector('option[value="721"]')).toBeTruthy());
+    expect(filingSelect.querySelector('option[value="711"]')).toBeNull();
+    expect(filingSelect.querySelector('option[value="712"]')).toBeNull();
+  });
 });

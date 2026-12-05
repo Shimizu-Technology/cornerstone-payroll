@@ -32,7 +32,8 @@ module AgencyNotices
 
     def create!(company:, attributes:, &revalidate)
       attrs = attributes.to_h.symbolize_keys
-      with_notice_write_locks(company: company, proposed_assignee_id: attrs[:assigned_to_id]) do |locked|
+      parsed_assignee_id = parse_assigned_to_id!(attrs[:assigned_to_id])
+      with_notice_write_locks(company: company, proposed_assignee_id: parsed_assignee_id) do |locked|
         locked_company = locked.fetch(:company)
         locked_actor = locked.fetch(:actor)
         revalidate&.call(locked_company, locked_actor)
@@ -50,7 +51,7 @@ module AgencyNotices
           notice_date: attrs[:notice_date],
           received_on: attrs[:received_on],
           response_due_on: attrs[:response_due_on].presence,
-          assigned_to_id: attrs[:assigned_to_id].presence,
+          assigned_to_id: parsed_assignee_id,
           linked_filing_record_id: attrs[:linked_filing_record_id].presence,
           receipt_reference: attrs[:receipt_reference].presence,
           status: "open"
@@ -103,7 +104,9 @@ module AgencyNotices
 
     def update!(notice:, attributes:, &revalidate)
       attrs = attributes.to_h.symbolize_keys
-      with_notice_write_locks(company: notice.company, proposed_assignee_id: attrs[:assigned_to_id]) do |locked|
+      assignee_provided = attrs.key?(:assigned_to_id)
+      parsed_assignee_id = assignee_provided ? parse_assigned_to_id!(attrs[:assigned_to_id]) : nil
+      with_notice_write_locks(company: notice.company, proposed_assignee_id: parsed_assignee_id) do |locked|
         locked_company = locked.fetch(:company)
         locked_actor = locked.fetch(:actor)
         revalidate&.call(locked_company, locked_actor)
@@ -130,7 +133,6 @@ module AgencyNotices
           :notice_date,
           :received_on,
           :response_due_on,
-          :assigned_to_id,
           :status,
           :disposition,
           :resolution_summary,
@@ -138,17 +140,19 @@ module AgencyNotices
           :linked_filing_record_id
         )
 
-        %i[tax_year quarter response_due_on assigned_to_id disposition resolution_summary receipt_reference linked_filing_record_id].each do |key|
+        %i[tax_year quarter response_due_on disposition resolution_summary receipt_reference linked_filing_record_id].each do |key|
           updatable[key] = nil if updatable.key?(key) && updatable[key].blank?
         end
+        updatable[:assigned_to_id] = parsed_assignee_id if assignee_provided
 
         fresh.assign_attributes(updatable)
-        apply_status_transition_fields!(fresh, old_status: old_status, now: now)
+        apply_status_transition_fields!(fresh, old_status: old_status, now: now, actor: locked_actor || @actor)
         fresh.save!
 
         record_update_events!(
           notice: fresh,
           company: locked_company,
+          actor: locked_actor || @actor,
           old_status: old_status,
           old_assignee_id: old_assignee_id,
           old_receipt: old_receipt,
@@ -246,15 +250,7 @@ module AgencyNotices
           )
           document.ensure_usable_for!(:download, staff_read: false)
 
-          created_link = AgencyNoticeDocument.create!(
-            company: locked_company,
-            agency_notice: fresh,
-            client_document: document,
-            attached_by: locked_actor || @actor,
-            role: normalized_role
-          )
-
-          fresh.events.create!(
+          attached_event = fresh.events.create!(
             company: locked_company,
             actor: locked_actor || @actor,
             event_type: "document_attached",
@@ -266,6 +262,15 @@ module AgencyNotices
               source: "upload"
             },
             occurred_at: Time.current
+          )
+
+          created_link = AgencyNoticeDocument.create!(
+            company: locked_company,
+            agency_notice: fresh,
+            client_document: document,
+            attached_event: attached_event,
+            attached_by: locked_actor || @actor,
+            role: normalized_role
           )
 
           audit!(
@@ -372,57 +377,60 @@ module AgencyNotices
 
     private
 
-    # Canonical write lock chain:
+    # Canonical write lock chain matching OrganizationCompanyTransfer,
+    # ModuleSwitch, CompanyAssignmentsController, UsersController, and
+    # EmployeeLinks:
     #   Organization (FOR KEY SHARE)
+    #   -> Company (FOR UPDATE)
+    #   -> CompanyModuleSwitch (FOR SHARE)
     #   -> User(s) [actor + proposed assignee] in ascending id order (FOR SHARE)
-    #   -> Company (FOR UPDATE) -> CompanyModuleSwitch (FOR SHARE)
     #   -> ClientDocument (FOR UPDATE, when attaching/unlinking) -> AgencyNotice (FOR UPDATE)
-    #
-    # Locking User(s) FOR SHARE strictly BEFORE Company FOR UPDATE aligns with
-    # UsersController#update (User FOR UPDATE -> CompanyAssignment -> Company FOR KEY SHARE),
-    # prevents deadlocks with reciprocal cross-company assignments, and serializes
-    # concurrent assignee deactivation / actor revocation cleanly.
     def with_notice_write_locks(company:, proposed_assignee_id: nil)
       expected_org_id = @expected_organization_id || company.organization_id
-      assignee_id = parse_optional_user_id(proposed_assignee_id)
+      assignee_id = parse_assigned_to_id!(proposed_assignee_id)
       user_ids = [ @actor&.id, assignee_id ].compact.uniq.sort
 
-      ApplicationRecord.transaction do
-        locked_users = {}
-        ApplicationRecord.uncached do
-          if expected_org_id.present?
-            Organization.where(id: expected_org_id).lock("FOR KEY SHARE").load
+      ModuleSwitch.with_open_locks(
+        company,
+        [ AgencyNotice::SWITCH_KEY ],
+        expected_organization_id: expected_org_id
+      ) do |locked|
+        locked_users = if user_ids.any?
+          ApplicationRecord.uncached do
+            User.where(id: user_ids).order(:id).lock("FOR SHARE").index_by(&:id)
           end
-          if user_ids.any?
-            locked_users = User.where(id: user_ids).order(:id).lock("FOR SHARE").index_by(&:id)
-          end
+        else
+          {}
         end
 
-        ModuleSwitch.with_open_locks(
-          company,
-          [ AgencyNotice::SWITCH_KEY ],
-          lock_organization: false,
-          expected_organization_id: expected_org_id
-        ) do |locked|
-          yield(
-            company: locked.fetch(:company),
-            activations: locked.fetch(:activations),
-            actor: locked_users[@actor&.id],
-            locked_users: locked_users
-          )
-        end
+        yield(
+          company: locked.fetch(:company),
+          activations: locked.fetch(:activations),
+          actor: locked_users[@actor&.id],
+          assignee: assignee_id ? locked_users[assignee_id] : nil,
+          locked_users: locked_users
+        )
       end
     end
 
-    def parse_optional_user_id(raw)
-      str = raw.to_s.strip
-      return nil unless str.match?(/\A[1-9]\d{0,18}\z/)
+    def parse_assigned_to_id!(raw)
+      return nil if raw.nil? || (raw.is_a?(String) && raw.strip.empty?)
 
-      str.to_i
+      if raw.is_a?(Integer)
+        raise Error, "assigned_to_id must be a positive integer" unless raw.positive?
+
+        return raw
+      end
+
+      if raw.is_a?(String) && raw.match?(/\A[1-9]\d{0,18}\z/)
+        return Integer(raw, 10)
+      end
+
+      raise Error, "assigned_to_id must be a positive integer"
     end
 
     # Acquires locks strictly in canonical order:
-    # Organization -> User -> Company -> ModuleSwitch -> ClientDocument -> AgencyNotice
+    # Organization -> Company -> ModuleSwitch -> User -> ClientDocument -> AgencyNotice
     # matching ClientDocument#archive_or_destroy! so concurrent attach/archive
     # races serialize cleanly in both orderings without deadlock.
     def attach_locked_document!(notice:, document_id:, role:, source:, &revalidate)
@@ -445,15 +453,7 @@ module AgencyNotices
 
           document.update!(evidence_retained: true) unless document.evidence_retained?
 
-          link = AgencyNoticeDocument.create!(
-            company: locked_company,
-            agency_notice: fresh,
-            client_document: document,
-            attached_by: locked_actor || @actor,
-            role: role
-          )
-
-          fresh.events.create!(
+          attached_event = fresh.events.create!(
             company: locked_company,
             actor: locked_actor || @actor,
             event_type: "document_attached",
@@ -465,6 +465,15 @@ module AgencyNotices
               source: source
             },
             occurred_at: Time.current
+          )
+
+          link = AgencyNoticeDocument.create!(
+            company: locked_company,
+            agency_notice: fresh,
+            client_document: document,
+            attached_event: attached_event,
+            attached_by: locked_actor || @actor,
+            role: role
           )
 
           audit!(
@@ -503,12 +512,12 @@ module AgencyNotices
       candidate
     end
 
-    def apply_status_transition_fields!(notice, old_status:, now:)
+    def apply_status_transition_fields!(notice, old_status:, now:, actor: @actor)
       was_closed = AgencyNotice::CLOSED_STATUSES.include?(old_status)
       now_closed = notice.closed?
 
       if now_closed && !was_closed
-        notice.resolved_by = @actor
+        notice.resolved_by = actor
         notice.resolved_at = now
       elsif !now_closed && was_closed
         notice.resolved_by = nil
@@ -517,7 +526,7 @@ module AgencyNotices
       end
     end
 
-    def record_update_events!(notice:, company:, old_status:, old_assignee_id:, old_receipt:, note_text:, now:)
+    def record_update_events!(notice:, company:, old_status:, old_assignee_id:, old_receipt:, note_text:, now:, actor: @actor)
       status_changed = old_status != notice.status
       was_closed = AgencyNotice::CLOSED_STATUSES.include?(old_status)
       now_closed = notice.closed?
@@ -526,7 +535,7 @@ module AgencyNotices
         if now_closed && !was_closed
           notice.events.create!(
             company: company,
-            actor: @actor,
+            actor: actor,
             event_type: "resolved",
             from_status: old_status,
             to_status: notice.status,
@@ -540,7 +549,7 @@ module AgencyNotices
         elsif !now_closed && was_closed
           notice.events.create!(
             company: company,
-            actor: @actor,
+            actor: actor,
             event_type: "reopened",
             from_status: old_status,
             to_status: notice.status,
@@ -551,7 +560,7 @@ module AgencyNotices
         elsif notice.status == "response_sent"
           notice.events.create!(
             company: company,
-            actor: @actor,
+            actor: actor,
             event_type: "response_recorded",
             from_status: old_status,
             to_status: notice.status,
@@ -562,7 +571,7 @@ module AgencyNotices
         else
           notice.events.create!(
             company: company,
-            actor: @actor,
+            actor: actor,
             event_type: "status_changed",
             from_status: old_status,
             to_status: notice.status,
@@ -574,7 +583,7 @@ module AgencyNotices
       elsif notice.status == "response_sent" && notice.receipt_reference.present? && notice.receipt_reference != old_receipt
         notice.events.create!(
           company: company,
-          actor: @actor,
+          actor: actor,
           event_type: "response_recorded",
           from_status: old_status,
           to_status: notice.status,
@@ -585,7 +594,7 @@ module AgencyNotices
       elsif note_text.present?
         notice.events.create!(
           company: company,
-          actor: @actor,
+          actor: actor,
           event_type: "note_added",
           note: note_text,
           metadata: {},
@@ -596,7 +605,7 @@ module AgencyNotices
       if old_assignee_id != notice.assigned_to_id
         notice.events.create!(
           company: company,
-          actor: @actor,
+          actor: actor,
           event_type: "assigned",
           metadata: {
             from_assigned_to_id: old_assignee_id,

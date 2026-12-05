@@ -99,6 +99,6 @@ class ProtectAgencyNoticeRetainedDocuments < ActiveRecord::Migration[8.1]
       $$ LANGUAGE plpgsql;
     SQL
 
-    execute DemoShapeMigrationFunctions.schema_sql(current_schema)
+    execute DemoShapeMigrationFunctions.schema_sql(current_schema, include_agency_notices: true)
   end
 end

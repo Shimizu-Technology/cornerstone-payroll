@@ -40,7 +40,7 @@ module DemoShapeMigrationFunctions
     "#{PG::Connection.quote_ident(schema)}.#{REVERT_SIGNATURE}"
   end
 
-  def self.schema_sql(schema, include_agency_notices: true)
+  def self.schema_sql(schema, include_agency_notices: false)
     target = PG::Connection.quote_ident(schema)
     agency_notices_check = if include_agency_notices
       "\n          OR EXISTS (SELECT 1 FROM #{target}.agency_notices WHERE company_id = v_conv.company_id)"

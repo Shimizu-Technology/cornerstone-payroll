@@ -22,6 +22,15 @@ RSpec.describe "Agency notices migrations rollback and demo-revert safety", :ddl
     run_transactional(protect_migration, :up)
   end
 
+  it "defaults DemoShapeMigrationFunctions.schema_sql to omit agency_notices while DatabaseIntegrity includes it" do
+    default_sql = DemoShapeMigrationFunctions.schema_sql("public")
+    included_sql = DemoShapeMigrationFunctions.schema_sql("public", include_agency_notices: true)
+
+    expect(default_sql).not_to include("agency_notices")
+    expect(included_sql).to include("agency_notices")
+    expect(DatabaseIntegrity.snapshot_sql).to include("agency_notices")
+  end
+
   it "rolls down both agency notice migrations cleanly and keeps revert_demo_company_to_legacy_shape working without agency_notices" do
     organization = nil
     company = nil

@@ -40,12 +40,14 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_05_211000) do
     t.bigint "company_id", null: false
     t.bigint "agency_notice_id", null: false
     t.bigint "client_document_id", null: false
+    t.bigint "attached_event_id", null: false
     t.bigint "attached_by_id", null: false
     t.string "role", default: "notice_copy", null: false
     t.datetime "created_at", null: false
     t.datetime "updated_at", null: false
     t.index [ "attached_by_id" ], name: "index_agency_notice_documents_on_attached_by_id"
     t.index [ "company_id", "agency_notice_id", "client_document_id" ], name: "idx_agency_notice_documents_unique_link", unique: true
+    t.index [ "company_id", "attached_event_id" ], name: "idx_agency_notice_documents_unique_attached_event", unique: true
     t.index [ "company_id", "client_document_id" ], name: "idx_agency_notice_documents_company_document"
     t.check_constraint "role::text = ANY (ARRAY['notice_copy'::character varying, 'response_packet'::character varying, 'agency_receipt'::character varying, 'supporting_evidence'::character varying]::text[])", name: "agency_notice_documents_role_check"
   end
@@ -66,6 +68,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_05_211000) do
     t.index [ "actor_id" ], name: "index_agency_notice_events_on_actor_id"
     t.index [ "agency_notice_id", "occurred_at", "id" ], name: "idx_agency_notice_events_timeline"
     t.index [ "company_id", "client_document_id" ], name: "idx_agency_notice_events_company_document", where: "(client_document_id IS NOT NULL)"
+    t.index [ "id", "company_id" ], name: "idx_agency_notice_events_tenant_key", unique: true
     t.check_constraint "(event_type::text = ANY (ARRAY['document_attached'::character varying, 'document_unlinked'::character varying]::text[])) AND client_document_id IS NOT NULL OR (event_type::text <> ALL (ARRAY['document_attached'::character varying, 'document_unlinked'::character varying]::text[])) AND client_document_id IS NULL", name: "agency_notice_events_document_event_type_check"
     t.check_constraint "event_type::text = ANY (ARRAY['created'::character varying, 'assigned'::character varying, 'note_added'::character varying, 'document_attached'::character varying, 'document_unlinked'::character varying, 'status_changed'::character varying, 'response_recorded'::character varying, 'resolved'::character varying, 'reopened'::character varying]::text[])", name: "agency_notice_events_event_type_check"
     t.check_constraint "jsonb_typeof(metadata) = 'object'::text", name: "agency_notice_events_metadata_check"
@@ -6888,6 +6891,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_05_211000) do
   add_foreign_key "admin_overrides", "companies"
   add_foreign_key "admin_overrides", "users", column: "actor_id"
   add_foreign_key "admin_overrides", "users", column: "real_user_id"
+  add_foreign_key "agency_notice_documents", "agency_notice_events", column: [ "attached_event_id", "company_id" ], primary_key: [ "id", "company_id" ], name: "fk_agency_notice_documents_attached_event_tenant", on_delete: :restrict
   add_foreign_key "agency_notice_documents", "agency_notices", column: [ "agency_notice_id", "company_id" ], primary_key: [ "id", "company_id" ], name: "fk_agency_notice_documents_notice_tenant", on_delete: :restrict
   add_foreign_key "agency_notice_documents", "client_documents", column: [ "client_document_id", "company_id" ], primary_key: [ "id", "company_id" ], name: "fk_agency_notice_documents_document_tenant", on_delete: :restrict
   add_foreign_key "agency_notice_documents", "companies", on_delete: :restrict

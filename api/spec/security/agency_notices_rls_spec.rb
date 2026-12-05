@@ -63,7 +63,9 @@ RSpec.describe "Agency notices RLS isolation", :rls, type: :model do
       {
         notice_id: notice_a.id,
         event_ids: notice_a.events.pluck(:id),
+        created_event_id: notice_a.events.find_by!(event_type: "created").id,
         link_id: link_a.id,
+        attached_event_id: link_a.attached_event_id,
         doc_id: doc_a.id
       }
     end
@@ -90,6 +92,7 @@ RSpec.describe "Agency notices RLS isolation", :rls, type: :model do
         notice_id: notice_b.id,
         event_ids: notice_b.events.pluck(:id),
         link_id: link_b.id,
+        attached_event_id: link_b.attached_event_id,
         doc_id: doc_b.id
       }
     end
@@ -120,19 +123,32 @@ RSpec.describe "Agency notices RLS isolation", :rls, type: :model do
       expect(AgencyNoticeDocument.where(id: records_a[:link_id]).count).to eq(1)
       expect(AgencyNoticeDocument.where(id: records_b[:link_id]).count).to eq(0)
 
-      # Composite tenant FK blocks cross-company client_document attachment even inside SQL
+      # Composite tenant FKs block cross-company client_document and attached_event references even inside SQL
       expect do
         ActiveRecord::Base.transaction(requires_new: true) do
           connection.execute(ActiveRecord::Base.sanitize_sql_array([
             <<~SQL.squish,
               INSERT INTO agency_notice_documents
-                (company_id, agency_notice_id, client_document_id, attached_by_id, role, created_at, updated_at)
-              VALUES (?, ?, ?, ?, 'notice_copy', NOW(), NOW())
+                (company_id, agency_notice_id, client_document_id, attached_event_id, attached_by_id, role, created_at, updated_at)
+              VALUES (?, ?, ?, ?, ?, 'notice_copy', NOW(), NOW())
             SQL
-            company_a.id, records_a[:notice_id], records_b[:doc_id], admin_a.id
+            company_a.id, records_a[:notice_id], records_b[:doc_id], records_a[:created_event_id], admin_a.id
           ]))
         end
       end.to raise_error(ActiveRecord::InvalidForeignKey, /fk_agency_notice_documents_document_tenant/)
+
+      expect do
+        ActiveRecord::Base.transaction(requires_new: true) do
+          connection.execute(ActiveRecord::Base.sanitize_sql_array([
+            <<~SQL.squish,
+              INSERT INTO agency_notice_documents
+                (company_id, agency_notice_id, client_document_id, attached_event_id, attached_by_id, role, created_at, updated_at)
+              VALUES (?, ?, ?, ?, ?, 'notice_copy', NOW(), NOW())
+            SQL
+            company_a.id, records_a[:notice_id], records_b[:doc_id], records_b[:attached_event_id], admin_a.id
+          ]))
+        end
+      end.to raise_error(ActiveRecord::InvalidForeignKey, /fk_agency_notice_documents_(?:attached_event|document)_tenant/)
     end
 
     # Cross-tenant isolation under company_b scope

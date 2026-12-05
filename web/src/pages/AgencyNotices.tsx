@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   Clock,
@@ -383,19 +383,27 @@ function AgencyNoticesView() {
                 ? 'Log an employer payroll notice or adjust your filters to see closed history.'
                 : 'Enable "Corrected filings, notices & commit receipts" on a client to log new agency notices.'}
             </p>
-            {page > 1 && (
-              <div className="mt-4 flex justify-center">
-                <Button
-                  type="button"
-                  size="sm"
-                  variant="outline"
-                  onClick={() => setPage(current => Math.max(1, current - 1))}
-                >
-                  Previous
-                </Button>
-              </div>
-            )}
           </div>
+        )}
+
+        {notices.length === 0 && page > 1 && (
+          <nav
+            aria-label="Agency notices pagination"
+            className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-neutral-200 bg-neutral-50/70 px-4 py-3 text-xs text-neutral-600"
+          >
+            <span>Page {page}</span>
+            <div className="flex items-center gap-2">
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                onClick={() => setPage(current => Math.max(1, current - 1))}
+                disabled={loading}
+              >
+                Previous
+              </Button>
+            </div>
+          </nav>
         )}
 
         {notices.length > 0 && (
@@ -577,27 +585,41 @@ function LogAgencyNoticeDialog({ open, onClose, eligibleCompanies, onCreated }: 
   const [filingsError, setFilingsError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const assigneesRequestIdRef = useRef(0);
+  const filingRequestIdRef = useRef(0);
 
-  useEffect(() => {
-    const parsed = Number(companyId);
+  const handleCompanyChange = (nextCompanyId: string) => {
+    assigneesRequestIdRef.current += 1;
+    filingRequestIdRef.current += 1;
+    setCompanyId(nextCompanyId);
     setAssignedToId('');
+    setAssignees([]);
+    setAssigneesError(null);
     setLinkedFilingId('');
     setSelectedFilingOption(null);
+    setFilingRecords([]);
+    setFilingMeta(null);
     setFilingSearch('');
     setFilingPage(1);
+    setFilingsError(null);
+  };
+
+  useEffect(() => {
+    const requestId = ++assigneesRequestIdRef.current;
+    const parsed = Number(companyId);
+    setAssignees([]);
     setAssigneesError(null);
     if (!parsed) {
-      setAssignees([]);
       return;
     }
     const controller = new AbortController();
     void agencyNoticesApi.assignees(parsed, controller.signal).then(
       assigneesRes => {
-        if (controller.signal.aborted) return;
+        if (controller.signal.aborted || assigneesRequestIdRef.current !== requestId) return;
         setAssignees(assigneesRes.data);
       },
       failure => {
-        if (controller.signal.aborted) return;
+        if (controller.signal.aborted || assigneesRequestIdRef.current !== requestId) return;
         setAssignees([]);
         setAssigneesError(failure instanceof Error ? failure.message : 'Could not load eligible staff owners.');
       },
@@ -606,6 +628,7 @@ function LogAgencyNoticeDialog({ open, onClose, eligibleCompanies, onCreated }: 
   }, [companyId]);
 
   useEffect(() => {
+    const requestId = ++filingRequestIdRef.current;
     const parsed = Number(companyId);
     setFilingsError(null);
     if (!parsed) {
@@ -618,12 +641,12 @@ function LogAgencyNoticeDialog({ open, onClose, eligibleCompanies, onCreated }: 
       .filingRecords(parsed, { search: filingSearch || undefined, page: filingPage }, controller.signal)
       .then(
         filingsRes => {
-          if (controller.signal.aborted) return;
+          if (controller.signal.aborted || filingRequestIdRef.current !== requestId) return;
           setFilingRecords(filingsRes.data);
           setFilingMeta(filingsRes.meta ?? null);
         },
         failure => {
-          if (controller.signal.aborted) return;
+          if (controller.signal.aborted || filingRequestIdRef.current !== requestId) return;
           setFilingRecords([]);
           setFilingMeta(null);
           setFilingsError(failure instanceof Error ? failure.message : 'Could not load payroll filing records.');
@@ -714,7 +737,7 @@ function LogAgencyNoticeDialog({ open, onClose, eligibleCompanies, onCreated }: 
               <Select
                 id="create-notice-company"
                 value={companyId}
-                onChange={e => setCompanyId(e.target.value)}
+                onChange={e => handleCompanyChange(e.target.value)}
                 required
               >
                 {eligibleCompanies.map(company => (

@@ -133,7 +133,13 @@ module Api
             end
           end
 
-          @user.with_lock do
+          lockable_company_ids = company_ids_provided ? (normalize_company_ids(company_ids) & assignable_company_ids) : []
+          UserCompanyAccessLocks.with_locks(
+            user: @user,
+            actor: current_user,
+            company_ids: lockable_company_ids
+          ) do |locked_user, _locked_companies|
+            @user = locked_user
             # A client access change names the level the editor saw, so a stale
             # form can't silently undo someone else's change.
             expected_access = params.dig(:user, :expected_client_access_level)
@@ -221,14 +227,18 @@ module Api
             end
           end
 
-          ActiveRecord::Base.transaction do
+          UserCompanyAccessLocks.with_locks(
+            user: @user,
+            actor: current_user,
+            user_lock: "FOR NO KEY UPDATE"
+          ) do |locked_user, _locked_companies|
             # Locked and re-read first, so a reactivation that committed in
             # between can't keep the login active: every field is written
             # from the current row. Recorded even when the login was already
             # closed (an employee login whose last link ended): an admin's
             # deactivation is never lifted by the employee's own rehire
-            # reactivation (M4-2). Same login lock as EmployeeLinks.
-            @user.lock!("FOR NO KEY UPDATE")
+            # reactivation (M4-2). Canonical Org -> Company -> User lock order.
+            @user = locked_user
             before_values = user_audit_snapshot(@user)
             @user.update!(active: false, deactivated_at: ApplicationRecord.database_now, deactivation_reason: "deactivated")
             record_user_audit!("deactivated", @user, before_values: before_values, after_values: user_audit_snapshot(@user))

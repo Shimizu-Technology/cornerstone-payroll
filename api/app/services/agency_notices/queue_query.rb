@@ -5,27 +5,95 @@ module AgencyNotices
     STATUS_FILTERS = (%w[all active closed overdue] + AgencyNotice::STATUSES).freeze
     DEFAULT_PER_PAGE = 50
     MAX_PER_PAGE = 100
+    ORG_ADMIN_ROLE_NAMES = %w[super_admin org_admin admin].freeze
+    ALLOWED_STAFF_ROLE_NAMES = (
+      StaffRolePolicy::CAPABILITY_ROLES.fetch(:payroll_operations) &
+      StaffRolePolicy::CAPABILITY_ROLES.fetch(:staff_workspace)
+    ).freeze
+    NON_ADMIN_STAFF_ROLE_NAMES = (ALLOWED_STAFF_ROLE_NAMES - ORG_ADMIN_ROLE_NAMES).freeze
 
-    def initialize(user:, params: {})
-      @user = User.find(user.id)
-      @params = params
-      @organization_id = @user.organization_id
-      validate_filters!
-    end
+    def self.accessible_companies_relation(actor, organization_id: actor&.organization_id)
+      actor_id = actor&.id
+      return Company.none if actor_id.blank? || organization_id.blank?
 
-    def accessible_companies
-      scope = Company.active
+      now = Time.current
+      org_admin_role_values = User.roles.values_at(*ORG_ADMIN_ROLE_NAMES).compact
+      non_admin_role_values = User.roles.values_at(*NON_ADMIN_STAFF_ROLE_NAMES).compact
+
+      Company.active
         .joins(:organization)
         .where(organizations: { status: "active" })
         .where(
-          organization_id: @organization_id,
+          organization_id: organization_id,
           payroll_environment: "live",
           test_workspace_archived_at: nil,
           test_workspace_sealed_at: nil
         )
-        .where("companies.test_workspace_expires_at IS NULL OR companies.test_workspace_expires_at > ?", Time.current)
-      scope = scope.where(id: non_admin_accessible_company_relation) unless @user.organization_admin?
-      scope
+        .where("companies.test_workspace_expires_at IS NULL OR companies.test_workspace_expires_at > ?", now)
+        .where(
+          <<~SQL.squish,
+            EXISTS (
+              SELECT 1
+              FROM users u
+              WHERE u.id = :actor_id
+                AND u.active = TRUE
+                AND u.practice_company_id IS NULL
+                AND u.organization_id = companies.organization_id
+                AND u.organization_id = :organization_id
+                AND (
+                  u.role IN (:org_admin_roles)
+                  OR (
+                    u.role IN (:non_admin_roles)
+                    AND (
+                      EXISTS (
+                        SELECT 1
+                        FROM company_assignments ca
+                        WHERE ca.user_id = u.id
+                          AND ca.company_id = companies.id
+                          AND (ca.expires_at IS NULL OR ca.expires_at > :now)
+                      )
+                      OR (
+                        u.explicit_company_assignments = FALSE
+                        AND NOT EXISTS (
+                          SELECT 1
+                          FROM company_assignments ca_op
+                          INNER JOIN companies c_op ON c_op.id = ca_op.company_id
+                          WHERE ca_op.user_id = u.id
+                            AND (
+                              c_op.payroll_environment = 'live'
+                              OR (c_op.payroll_environment = 'migration_rehearsal' AND c_op.test_workspace_purpose = 'demo')
+                            )
+                        )
+                        AND NOT EXISTS (
+                          SELECT 1
+                          FROM company_assignments ca_active
+                          WHERE ca_active.user_id = u.id
+                            AND (ca_active.expires_at IS NULL OR ca_active.expires_at > :now)
+                        )
+                        AND u.company_id = companies.id
+                      )
+                    )
+                  )
+                )
+            )
+          SQL
+          actor_id: actor_id,
+          organization_id: organization_id,
+          org_admin_roles: org_admin_role_values,
+          non_admin_roles: non_admin_role_values,
+          now: now
+        )
+    end
+
+    def initialize(user:, params: {})
+      @user = user
+      @params = params
+      @organization_id = user&.organization_id
+      validate_filters!
+    end
+
+    def accessible_companies
+      self.class.accessible_companies_relation(@user, organization_id: @organization_id)
     end
 
     def call
@@ -92,17 +160,6 @@ module AgencyNotices
 
       if @params[:status].present? && !STATUS_FILTERS.include?(@params[:status].to_s)
         raise ArgumentError, "Invalid status filter"
-      end
-    end
-
-    def non_admin_accessible_company_relation
-      assignments = @user.company_assignments
-      if @user.governed_by_explicit_assignments?
-        assignments.active_access.select(:company_id)
-      elsif assignments.active_access.exists?
-        assignments.active_access.select(:company_id)
-      else
-        Company.where(id: @user.company_id).select(:id)
       end
     end
 

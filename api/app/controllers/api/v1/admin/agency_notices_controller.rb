@@ -227,8 +227,9 @@ module Api
             scope = scope.where("client_documents.title ILIKE :term OR client_documents.file_name ILIKE :term", term: term)
           end
 
-          total_count = scope.count
-          docs = scope.offset((page_num - 1) * per_page).limit(per_page)
+          total_count, docs = ApplicationRecord.uncached do
+            [ scope.count, scope.offset((page_num - 1) * per_page).limit(per_page).to_a ]
+          end
 
           render json: {
             data: docs.map do |doc|
@@ -269,8 +270,9 @@ module Api
             )
           end
 
-          total_count = scope.count
-          records = scope.offset((page_num - 1) * per_page).limit(per_page)
+          total_count, records = ApplicationRecord.uncached do
+            [ scope.count, scope.offset((page_num - 1) * per_page).limit(per_page).to_a ]
+          end
 
           render json: {
             data: records.map { |record| AgencyNotices::Serializer.serialize_filing_record(record) },
@@ -319,7 +321,10 @@ module Api
         end
 
         def accessible_companies_relation
-          queue_query.accessible_companies
+          AgencyNotices::QueueQuery.accessible_companies_relation(
+            current_user,
+            organization_id: current_user&.organization_id
+          )
         end
 
         def resolve_accessible_company!(raw_company_id)

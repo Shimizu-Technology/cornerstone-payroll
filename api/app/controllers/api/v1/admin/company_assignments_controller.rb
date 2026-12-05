@@ -195,46 +195,20 @@ module Api
 
         private
 
-        # Canonical lock order matching OrganizationCompanyTransfer and ModuleSwitch:
+        # Canonical lock order matching OrganizationCompanyTransfer, ModuleSwitch,
+        # UsersController, and AgencyNotices::NoticeService:
         #   Organization (FOR KEY SHARE, sorted by id)
         #   -> Company (FOR KEY SHARE, sorted by id)
         #   -> User (FOR UPDATE)
         #   -> CompanyAssignment / AuditLog
-        def with_assignment_locks(user:, company_ids:, include_user_companies: true)
-          locked_company_ids = Array(company_ids)
-          if include_user_companies
-            locked_company_ids += [ user.company_id ] + user.company_assignments.pluck(:company_id)
-          end
-          locked_company_ids = locked_company_ids.compact.uniq.sort
-
-          expected_org_ids = if current_user&.super_admin?
-            ([ user.organization_id, current_user.organization_id ] +
-              Company.where(id: locked_company_ids).pluck(:organization_id)).compact.uniq.sort
-          else
-            [ user.organization_id, current_user&.organization_id ].compact.uniq.sort
-          end
-
-          CompanyAssignment.transaction do
-            Organization.where(id: expected_org_ids).order(:id).lock("FOR KEY SHARE").load if expected_org_ids.any?
-            locked_companies = if locked_company_ids.any?
-              Company.where(id: locked_company_ids).order(:id).lock("FOR KEY SHARE").to_a
-            else
-              []
-            end
-
-            if locked_companies.any? { |company| !expected_org_ids.include?(company.organization_id) }
-              raise ModuleSwitch::OrganizationChanged,
-                "Company organization changed while acquiring assignment locks"
-            end
-
-            locked_user = User.lock.find(user.id)
-            if locked_user.organization_id.present? && !expected_org_ids.include?(locked_user.organization_id)
-              raise ModuleSwitch::OrganizationChanged,
-                "User ##{locked_user.id} organization changed while acquiring assignment locks"
-            end
-
-            yield locked_user, locked_companies.index_by(&:id)
-          end
+        def with_assignment_locks(user:, company_ids:, include_user_companies: true, &block)
+          UserCompanyAccessLocks.with_locks(
+            user: user,
+            actor: current_user,
+            company_ids: company_ids,
+            include_user_companies: include_user_companies,
+            &block
+          )
         end
 
         def rls_system_reason
