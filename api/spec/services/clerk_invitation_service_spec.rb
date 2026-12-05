@@ -104,6 +104,19 @@ RSpec.describe ClerkInvitationService do
         .to eq(success: true, revoked: 2)
       expect(a_request(:post, "#{sessions_url}/sess_task/revoke")).to have_been_made.once
 
+      # Clerk's development instance lists every session for status=pending,
+      # revoked ones included; only a session's own status counts.
+      WebMock.reset!
+      session_page("user_reset", []).to_return(status: 200, body: [ { id: "sess_live", status: "active" } ].to_json)
+        .then.to_return(status: 200, body: "[]")
+      session_page("user_reset", [], status: "pending").to_return(status: 200,
+        body: [ { id: "sess_live", status: "active" }, { id: "sess_old", status: "revoked" } ].to_json)
+        .then.to_return(status: 200, body: [ { id: "sess_live", status: "revoked" }, { id: "sess_old", status: "revoked" } ].to_json)
+      revoke_stub("sess_live")
+      expect(described_class.new.revoke_user_sessions("user_reset", statuses: described_class::LIVE_SESSION_STATUSES))
+        .to eq(success: true, revoked: 1)
+      expect(a_request(:post, "#{sessions_url}/sess_old/revoke")).not_to have_been_made
+
       WebMock.reset!
       session_page("user_reset", []).to_return(status: 200, body: "[]")
       session_page("user_reset", [], status: "pending").to_return(status: 200, body: [ { id: "sess_task" } ].to_json)

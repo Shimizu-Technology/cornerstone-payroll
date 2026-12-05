@@ -385,7 +385,11 @@ class ClerkInvitationService
       data = data["data"] if data.is_a?(Hash)
       return { error: "Could not list Clerk sessions" } unless data.is_a?(Array)
 
-      sessions.concat(data.select { |session| session.is_a?(Hash) && SESSION_PATTERN.match?(session["id"].to_s) })
+      # Clerk accepts status=pending but has been seen to list every session
+      # for it, revoked ones included, so each session's own status decides.
+      sessions.concat(data.select do |session|
+        session.is_a?(Hash) && SESSION_PATTERN.match?(session["id"].to_s) && [ nil, status ].include?(session["status"])
+      end)
       return { sessions: sessions.uniq { |session| session["id"] }, complete: true } if data.length < SESSION_PAGE_LIMIT
     end
     Rails.logger.error("[ClerkInvitation] SESSION PAGE CAP HIT: Clerk user #{subject} has more than " \

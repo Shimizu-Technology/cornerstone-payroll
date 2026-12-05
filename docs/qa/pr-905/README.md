@@ -29,7 +29,7 @@ Follow-up for the owner: add the same session claim to the Clerk development ins
 | 8 | Step-up prompt when the admin's second factor is older than 10 minutes (`fva` `[11,11]`), with **Sign them out everywhere** unticked | Passed. The API answered 403 with Clerk's `second_factor` reverification, Clerk asked for the authenticator code, and the retry returned 200. The audit row recorded `sign_out_requested: false`, `sessions_revoked: false`, `sessions: kept` | [desktop-5](desktop-5-step-up-prompt.webp), [desktop-6](desktop-6-reset-done-kept-signed-in.webp) |
 | 9 | The Clerk secret key never appears in the API log | Passed (0 matches for `sk_test` in the run's log) | Checked locally |
 
-Not run in the browser: self, cross-firm, super admin target, role below org admin, Sign in as, staging, Clerk partial failure, Clerk unreachable, and a pending invitation. The request specs cover each one (`api/spec/requests/api/v1/admin/two_step_reset_spec.rb`).
+Not run in the browser: self, cross-firm, super admin target, role below org admin, Clerk impersonation, Clerk partial failure, Clerk unreachable, and a pending invitation. The request specs cover each one (`api/spec/requests/api/v1/admin/two_step_reset_spec.rb`). Correction: this first run said the specs covered Payroll's **Sign in as** and the staging refusal; they didn't until the review fixes below, which add both, each asserting Clerk gets no call.
 
 ## Observations outside this PR
 
@@ -43,3 +43,41 @@ Not run in the browser: self, cross-firm, super admin target, role below org adm
 - The temporary claim initializer was deleted before any commit.
 - The local API, Vite and the preview tab were stopped and released (`dev-lifecycle status`: no owned resources).
 - Before QA, the shared development database `cornerstone_payroll_development` was 151 migrations behind `main`. It was brought current with the repo's `payroll_child_companies:backfill` task and `db:migrate`; `db/schema.rb` was left unchanged.
+
+## Review fixes QA (second run)
+
+Tested on Dec 5, 2026 at commit `ddeacb7cc` plus the session-status fix in the next commit, locally in Chromium (T3 preview, **incognito** profile), at 1280×800 and 375×667, against the same Clerk **development** instance (`environment_type: development`, `sk_test_`/`pk_test_` keys). No production Clerk call was made.
+
+### Setup
+
+- Two new throwaway Clerk users, `reset-review-admin+clerk_test@example.com` (Payroll `org_admin`, user 13) and `reset-review-target+clerk_test@example.com` (Payroll `accountant`, user 14), signed in with single-use sign-in tickets. The tickets went through a temporary file in `web/public/` that was deleted right after, so they never appeared in a log or chat.
+- Each enrolled an authenticator app with codes generated inside the page; the seeds stayed in the tab's sessionStorage and were never printed.
+- The same **uncommitted** `two_factor_enabled` claim initializer as the first run, deleted after QA.
+- The target got two extra sessions through the Backend API (`POST /v1/sessions`).
+
+### Finding fixed during this run: Clerk ignores `status=pending`
+
+The first real reset removed the authenticator but reported "They couldn't be signed out everywhere". Clerk had revoked every session, but the confirming listing (`GET /v1/sessions?user_id=…&status=pending`) still returned all three, each with `status: "revoked"`. Clerk accepts `pending` as a valid value (an invalid value gets `form_param_value_invalid`) but returned the same list as no filter at all. `ClerkInvitationService` now keeps only sessions whose own `status` is the one asked for, with a spec for exactly this answer. This is also why the earlier "3 pending" count for the target was really all of its sessions.
+
+### Scenarios
+
+| # | Scenario | Result | Evidence |
+|---|---|---|---|
+| R1 | Users as the org admin: **Reset two-step sign-in** on the target's row, not their own. **Invite User** offers Manager, Accountant and Client Portal User only (no Organization Admin) | Passed | Checked in the page |
+| R2 | Reset with sign-out on, through Clerk's second-factor prompt (authenticator code). First attempt, before the fix above: authenticator **removed**, sign-out **not confirmed**, **Finish the reset** offered | Passed (shows the partial-result path for real) | Audit rows 685–686 |
+| R3 | **Finish the reset** (same operation id) after the fix: only the sign-out step ran again; result "Authenticator app removed / Signed out on every device" | Passed. Clerk afterwards: `totp_enabled: false`, every session `revoked`; `disable_mfa` not repeated | [review-1](review-1-retry-finished-sign-out.webp) |
+| R4 | Audit trail for that operation | Passed. `users#two_step_reset_requested` (attempt 1, `found: {authenticator_app: true}`, `identity_check_method: in_person`, `sign_out_requested: true`, `actor_session_check: clerk_backend_api`) → `users#two_step_reset` (incomplete, sessions failed) → requested (attempt 2, resumed) → outcome (completed, signed_out). All four `security`, organization 1, one operation id | Read back from the development database |
+| R5 | Nothing left to remove, sign-out on: a new reset still ended the target's one live session (`sessions_revoked: 1`) | Passed | API response read in the page |
+| R6 | Lost answer: the page dropped the server's 200 after it was sent. The dialog said the reset "may have partly run", locked the form and offered **Check again**; checking again sent the **same** operation id, got `resumed: true`, ended nothing twice (`sessions_revoked: 0`) and showed the finished result | Passed | [review-2](review-2-lost-answer-check-again.webp) |
+| R7 | Phone width (375 px): the result dialog fits, no horizontal scroll, **Done** is 44 px | Passed | Measured in the page |
+| R8 | A revoked admin session: the admin's still-valid token (signature and expiry fine) was sent after its Clerk session was revoked | Passed. 403 `admin_session_ended`, "Your sign-in has ended…", no audit event written, Clerk not touched | API response read in the page |
+| R9 | The Clerk secret key never appears in the API log | Passed (0 matches for `sk_test`) | Checked locally |
+
+Not run in the browser: text codes, backup codes and passkeys (still off in the development instance), a real pending session (Clerk gave no way to make one here), the role-change and Clerk-rebind rechecks, the advisory-lock refusal and the outcome-not-recorded path. Request and service specs cover each one.
+
+### Cleanup
+
+- Both Clerk development users were deleted.
+- Payroll users 13 and 14 were deactivated and unbound (`clerk_id` set to a `pending_` placeholder) instead of deleted, because their audit rows have to be kept.
+- The temporary claim initializer and the ticket files were deleted before any commit.
+- The local API, Vite and the preview tab were stopped and released (`dev-lifecycle status`: no owned resources).
