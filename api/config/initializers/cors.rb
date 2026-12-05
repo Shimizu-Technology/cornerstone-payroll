@@ -9,7 +9,7 @@ module PayrollCors
   STATIC_ORIGINS = ENV.fetch("CORS_ORIGINS", "").split(",").map(&:strip).reject(&:empty?)
     .presence&.reject { |origin| origin.include?("*") }&.freeze || DEFAULT_ORIGINS
   METHODS = [ :get, :post, :put, :patch, :delete, :options, :head ].freeze
-  EXPOSED_HEADERS = %w[Content-Disposition Retry-After X-Pay-Stubs-Generated X-Pay-Stubs-Skipped].freeze
+  EXPOSED_HEADERS = %w[Content-Disposition Retry-After X-Idempotent-Replay X-Pay-Stubs-Generated X-Pay-Stubs-Skipped].freeze
 
   def self.static_origin?(origin)
     return false if ProcessRole.current == ProcessRole::EMPLOYEE_WEB

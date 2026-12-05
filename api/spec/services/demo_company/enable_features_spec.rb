@@ -258,7 +258,10 @@ RSpec.describe DemoCompany::EnableFeatures, :rls do
         payroll.remittance_tax_dates
         payroll.remittance_client_view
         payroll.remittance_queue
+        timekeeping.phone_clock
       ])
+      expect(result.switches_left_off.fetch("timekeeping.phone_clock"))
+        .to eq(described_class::RESERVED_SWITCH_REASONS.fetch("timekeeping.phone_clock"))
       expect(result.switches_left_off.fetch("hr.w4_assisted_signing")).to include("assisted_proxy", "w4_assisted_proxy_unavailable")
       expect(result.w4_ceremonies_created.map { |entry| entry[:kind] }).to contain_exactly("self_service", "assisted_in_person")
       expect(result.w9_ceremony_skipped_reason).to include("global")

@@ -23,11 +23,13 @@ export type DataState<T> =
  * from the list to a stub and back doesn't reload. Memory is a Map in React
  * state: it's gone on reload, sign-out or a switch of employer, and nothing is
  * written to the device. Session failures sign out or show a full screen.
- * Other failures stay on this screen with Try again.
+ * Other failures stay on this screen with Try again. A screen that needs
+ * current status on entry can opt in to fetching before showing cached data.
  */
 export function useEmployeeData<T>(
   key: string | null,
   load: (api: EmployeeApi, linkId: string, signal: AbortSignal) => Promise<T>,
+  { refreshOnEntry = false }: { refreshOnEntry?: boolean } = {},
 ): { state: DataState<T>; reload: () => void; update: (data: T) => void } {
   const { api, state: session, reportError, memory } = useReadySession();
   const linkId = session.link.id;
@@ -37,7 +39,7 @@ export function useEmployeeData<T>(
   const [loaded, setLoaded] = useState<{ key: string; state: DataState<T> } | null>(null);
 
   useEffect(() => {
-    if (!cacheKey || memory.has(cacheKey)) return undefined;
+    if (!cacheKey || (!refreshOnEntry && memory.has(cacheKey))) return undefined;
     const controller = new AbortController();
     setLoaded({ key: cacheKey, state: { status: 'loading' } });
     load(api, linkId, controller.signal).then((data) => {
@@ -57,7 +59,7 @@ export function useEmployeeData<T>(
     return () => controller.abort();
     // `load` is a fresh closure on every render; the key says what it loads.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [cacheKey, attempt, api, linkId, memory, reportError]);
+  }, [cacheKey, attempt, api, linkId, memory, refreshOnEntry, reportError]);
 
   const reload = useCallback(() => {
     if (cacheKey) memory.delete(cacheKey);
@@ -71,6 +73,6 @@ export function useEmployeeData<T>(
 
   let state: DataState<T> = { status: 'loading' };
   if (loaded && loaded.key === cacheKey) state = loaded.state;
-  else if (cacheKey && memory.has(cacheKey)) state = { status: 'ready', data: memory.get(cacheKey) as T };
+  else if (!refreshOnEntry && cacheKey && memory.has(cacheKey)) state = { status: 'ready', data: memory.get(cacheKey) as T };
   return { state, reload, update };
 }

@@ -2303,7 +2303,7 @@ DROP TRIGGER IF EXISTS payroll_bridge_overlap_decisions_no_truncate ON payroll_b
 CREATE TRIGGER payroll_bridge_overlap_decisions_no_truncate BEFORE TRUNCATE ON payroll_bridge_overlap_decisions
   FOR EACH STATEMENT EXECUTE FUNCTION prevent_check_evidence_mutation();
 
--- 20261205140000_create_payroll_run_receipts.rb
+-- 20261205150000_create_payroll_run_receipts.rb
 CREATE OR REPLACE FUNCTION prevent_payroll_run_receipt_mutation()
 RETURNS trigger
 LANGUAGE plpgsql AS $$

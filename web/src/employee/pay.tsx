@@ -18,6 +18,7 @@ import {
 } from './format';
 import { today } from './config';
 import { Amount, HideAmountsToggle } from './HideAmounts';
+import { ClockHomeCard } from './clock';
 import { JobLine } from './job';
 import { DeliveryHomeCards } from './paperless';
 import { Card, Chip, EmpButton, EmpButtonLink, LoadProblem, Page, Placeholder, SkeletonRows } from './ui';
@@ -311,6 +312,7 @@ export function HomeTab(): ReactElement {
       <JobLine />
       <FormerNotice />
       <NextPayday />
+      {session.info.features.phoneClock && <ClockHomeCard key={`clock:${session.link.id}`} />}
       {session.info.features.w4Drafts && <W4HomeTask key={session.link.id} initial={session.info.w4Task} />}
       <DeliveryHomeCards />
       {stubsOn ? <HomeWithPay /> : (

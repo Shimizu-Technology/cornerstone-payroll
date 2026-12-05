@@ -8,7 +8,8 @@ RSpec.describe ModuleSwitch do
       "hr.w4_summary", "hr.w4_digital", "hr.w4_assisted_signing", "hr.w9_digital", "hr.signed_form_uploads", "hr.pto_handoff", "payroll.remittance_estimates",
       "payroll.remittance_recording", "payroll.remittance_tax_dates",
       "payroll.remittance_client_view", "payroll.remittance_queue",
-      "payroll.filing_corrections_and_notices"
+      "payroll.filing_corrections_and_notices",
+      "timekeeping.phone_clock"
     )
   end
 

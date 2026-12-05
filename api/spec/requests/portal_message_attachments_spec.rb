@@ -263,10 +263,10 @@ RSpec.describe "Portal message attachments", type: :request do
     end
   end
 
-  describe "existing single attachments", :ddl do
+  describe "existing single attachments" do
     let(:migration) { AddPortalMessageAttachmentsAndFileRequests.new }
 
-    it "are copied into the join table and serialize the same way" do
+    it "are copied into the join table and serialize the same way", :ddl do
       file = document(title: "Legacy notice")
       migration.suppress_messages { migration.down }
       ClientPortalMessage.reset_column_information

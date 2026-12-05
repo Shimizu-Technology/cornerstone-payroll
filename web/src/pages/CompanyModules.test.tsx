@@ -401,5 +401,19 @@ describe('CompanyModules', () => {
         reason: 'Pause uploads',
       });
     });
+
+    it('blocks turning on Phone clock in a real company while hiding the Turn on action', async () => {
+      const phoneClockBlocked: CompanyModule = {
+        ...off,
+        key: 'timekeeping.phone_clock',
+        label: 'Phone clock',
+        activation_blocker: 'Phone clock is available for demo companies only during Phase 1.',
+      };
+      vi.mocked(moduleSwitchesApi.get).mockResolvedValue({ ...defaultStatus, modules: [phoneClockBlocked] });
+      render(<CompanyModules companyId={7} canManage />);
+
+      expect(await screen.findByText('Phone clock is available for demo companies only during Phase 1.')).toBeTruthy();
+      expect(screen.queryByRole('button', { name: 'Turn on Phone clock' })).toBeNull();
+    });
   });
 });

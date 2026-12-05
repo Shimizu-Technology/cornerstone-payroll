@@ -10,11 +10,11 @@ import { W4ApiProblem, type W4Confirmation, type W4Draft, type W4DraftState, typ
   type W4PaperCopy, type W4Receipt, type W4Step } from './w4-contracts';
 import { SUPPORT_HEADER } from '@/support/grant';
 import {
-  accessDay, addressBody, identityBody, isoDate, parseActivation, parseContext, parseDeliveryConsents, parseHelpContacts, parseJob,
+  accessDay, addressBody, identityBody, isoDate, parseActivation, parseClockActionResult, parseClockState, parseContext, parseDeliveryConsents, parseHelpContacts, parseJob,
   parseProfile, parseStatementDetail, parseStatementPage, parseTaxForms, parseW2GuAccessProof, verificationIdFrom,
   type ActivationOutcome, type Address, type DeliveryConsentKind, type DeliveryConsentsState, type EmployeeContextInfo,
-  type EmployeeJob, type EmployeeProfile, type HelpContact, type IdentityCheck, type StatementDetail, type StatementPage, type TaxForm,
-  type W2GuAccessProofChallenge,
+  type EmployeeJob, type EmployeeProfile, type HelpContact, type IdentityCheck, type PhoneClockActionResult, type PhoneClockState,
+  type StatementDetail, type StatementPage, type TaxForm, type W2GuAccessProofChallenge,
 } from './contracts';
 
 /**
@@ -28,7 +28,9 @@ export type EmployeeApiErrorKind =
   | 'mfa_enrollment_required' | 'mfa_required'
   | 'email_code_daily_limit' | 'emergency_contact_limit' | 'personal_email_required' | 'address_on_file_changed'
   | 'access_proof_invalid' | 'disclosure_outdated' | 'no_active_consent' | 'consent_active' | 'terms_updated'
-  | 'email_mismatch' | 'code_retired';
+  | 'email_mismatch' | 'code_retired'
+  | 'already_clocked_in' | 'not_clocked_in' | 'shift_on_break' | 'shift_mismatch' | 'overlapping_shift'
+  | 'clock_action_key_reused' | 'invalid_action_key';
 
 export class EmployeeApiError extends Error {
   readonly kind: EmployeeApiErrorKind;
@@ -139,12 +141,24 @@ export function errorForStatus(status: number, retryAfterHeader: string | null =
     || code === 'disclosure_outdated'
     || code === 'no_active_consent'
     || code === 'consent_active'
+    || code === 'invalid_action_key'
   )) {
     return new EmployeeApiError(code, status);
   }
   if (status === 429) return new EmployeeApiError('rate_limited', status, retryAfter(retryAfterHeader));
-  if (status === 409 && code === 'terms_updated') return new EmployeeApiError(code, status);
-  if (status === 409) return new EmployeeApiError(code === 'address_on_file_changed' ? code : 'conflict', status);
+  if (status === 409 && (
+    code === 'terms_updated'
+    || code === 'address_on_file_changed'
+    || code === 'already_clocked_in'
+    || code === 'not_clocked_in'
+    || code === 'shift_on_break'
+    || code === 'shift_mismatch'
+    || code === 'overlapping_shift'
+    || code === 'clock_action_key_reused'
+  )) {
+    return new EmployeeApiError(code, status);
+  }
+  if (status === 409) return new EmployeeApiError('conflict', status);
   if (status === 422 || status === 400) return new EmployeeApiError('invalid', status);
   return new EmployeeApiError('server', status);
 }
@@ -435,6 +449,35 @@ export function createEmployeeApi({ baseUrl, getToken, grantToken, fetchImpl = (
     },
     async deliveryConsents(linkId: string, signal?: AbortSignal): Promise<DeliveryConsentsState> {
       return parseDeliveryConsents(await request<unknown>('/employee/delivery_consents', { linkId, signal }));
+    },
+    async clockStatus(linkId: string, signal?: AbortSignal): Promise<PhoneClockState> {
+      const parsed = parseClockState(await request<unknown>('/employee/clock', { linkId, signal }));
+      if (!parsed) throw new EmployeeApiError('server');
+      return parsed;
+    },
+    async clockIn(linkId: string, actionKey: string): Promise<PhoneClockActionResult> {
+      const response = await send(
+        employeeUrl(base, '/employee/clock/in'),
+        { linkId, method: 'POST', body: { action_key: actionKey } },
+        'application/json',
+      );
+      const replayed = response.headers.get('X-Idempotent-Replay') === 'true';
+      const parsed = parseClockActionResult(await readJson<unknown>(response), replayed);
+      if (!parsed) throw new EmployeeApiError('server');
+      return parsed;
+    },
+    async clockOut(linkId: string, actionKey: string, shiftId?: string | null): Promise<PhoneClockActionResult> {
+      const body: Record<string, string> = { action_key: actionKey };
+      if (shiftId) body.shift_id = shiftId;
+      const response = await send(
+        employeeUrl(base, '/employee/clock/out'),
+        { linkId, method: 'POST', body },
+        'application/json',
+      );
+      const replayed = response.headers.get('X-Idempotent-Replay') === 'true';
+      const parsed = parseClockActionResult(await readJson<unknown>(response), replayed);
+      if (!parsed) throw new EmployeeApiError('server');
+      return parsed;
     },
     async startW2GuAccessProof(linkId: string): Promise<W2GuAccessProofChallenge> {
       const challenge = parseW2GuAccessProof(await request<unknown>('/employee/delivery_consents/w2gu_access_proof/pdf', { linkId, method: 'POST' }));

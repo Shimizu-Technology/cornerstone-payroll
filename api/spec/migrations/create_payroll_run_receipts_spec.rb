@@ -1,9 +1,9 @@
 # frozen_string_literal: true
 
 require "rails_helper"
-require Rails.root.join("db/migrate/20261205140000_create_payroll_run_receipts")
-require Rails.root.join("db/migrate/20261205140100_add_recipient_source_to_portal_notification_deliveries")
-require Rails.root.join("db/migrate/20261205140200_validate_portal_notification_deliveries_recipient_source")
+require Rails.root.join("db/migrate/20261205150000_create_payroll_run_receipts")
+require Rails.root.join("db/migrate/20261205150100_add_recipient_source_to_portal_notification_deliveries")
+require Rails.root.join("db/migrate/20261205150200_validate_portal_notification_deliveries_recipient_source")
 
 RSpec.describe "Payroll run receipts & recipient_source migrations" do
   self.use_transactional_tests = false
