@@ -159,6 +159,7 @@ class PayPeriodLifecycleService
         PayrollYtdSnapshotRefresh.after(pay_period: pay_period, employee_ids: committed_items.map(&:employee_id).uniq)
         PayrollLiabilityPostingService.post!(pay_period: pay_period, actor: actor)
         assign_check_numbers!(committed_items)
+        create_commit_receipt! if @open_module_switches&.key?(ModuleSwitch::FILING_CORRECTIONS_AND_NOTICES_KEY)
         create_fit_tax_deposit_check!(committed_items) if pay_period.company.auto_create_fit_check?
         record_correction_commit! if pay_period.correction_run?
         recorded_acknowledgements = record_aire_processing_acknowledgements
@@ -286,6 +287,7 @@ class PayPeriodLifecycleService
   def with_financial_pay_period_lock
     ModuleSwitch.with_open_locks(pay_period.company, ModuleSwitch::PAYROLL_LIFECYCLE_LOCK_KEYS) do |locked|
       @locked_company = locked.fetch(:company)
+      @open_module_switches = locked.fetch(:activations)
       pay_period.lock!
       yield
     end
@@ -618,5 +620,15 @@ class PayPeriodLifecycleService
       pay_period: pay_period,
       actor: actor
     )
+  end
+
+  def create_commit_receipt!
+    run_kind = pay_period.supplemental? ? "corrective_paycheck" : (pay_period.off_cycle? ? "off_cycle" : "regular")
+    receipt = PayrollRunReceipts::Generator.create!(
+      pay_period: pay_period,
+      run_kind: run_kind,
+      issued_at: pay_period.committed_at || Time.current
+    )
+    PortalNotifications.payroll_commit_receipt!(receipt, actor: actor)
   end
 end

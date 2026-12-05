@@ -179,6 +179,8 @@ class StaffRolePolicy
     "api/v1/admin/pay_periods#correction_preflight" => :break_glass,
     "api/v1/admin/pay_periods#override_client_approval" => :override_client_approval,
     "api/v1/admin/pay_periods#record_client_approval" => :override_client_approval,
+    "api/v1/admin/payroll_run_receipts#show" => :payroll_operations,
+    "api/v1/admin/payroll_run_receipts#pdf" => :payroll_operations,
     "api/v1/admin/users#lookup_clerk_id" => :recover_clerk_invitation,
     "api/v1/admin/users#bind_clerk_id" => :recover_clerk_invitation,
     "api/v1/admin/pay_periods#corrected_hours" => :payroll_operations,

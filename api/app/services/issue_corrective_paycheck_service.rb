@@ -200,7 +200,8 @@ class IssueCorrectivePaycheckService
 
   def issue!
     validate_for_issue!
-    ModuleSwitch.with_open_locks(@original_pay_period.company, ModuleSwitch::PAYROLL_LIFECYCLE_LOCK_KEYS) do
+    ModuleSwitch.with_open_locks(@original_pay_period.company, ModuleSwitch::PAYROLL_LIFECYCLE_LOCK_KEYS) do |locked|
+      filing_corrections_enabled = locked.fetch(:activations).key?(ModuleSwitch::FILING_CORRECTIONS_AND_NOTICES_KEY)
       # Lock the original to prevent a concurrent void/correction on top
       # of us. We also re-read the latest state under lock.
       locked_original = PayPeriod.lock("FOR UPDATE").find(@original_pay_period.id)
@@ -253,6 +254,14 @@ class IssueCorrectivePaycheckService
       )
 
       commit_supplemental!(supplemental)
+      if filing_corrections_enabled
+        receipt = PayrollRunReceipts::Generator.create!(
+          pay_period: supplemental,
+          run_kind: "corrective_paycheck",
+          issued_at: supplemental.committed_at || Time.current
+        )
+        PortalNotifications.payroll_commit_receipt!(receipt, actor: @actor || Current.user)
+      end
       if @legacy_employer_evidence.present?
         user = @actor || Current.user
         audit_actor = Current.actor || AuditActor.operator("Corrective paycheck issuance")

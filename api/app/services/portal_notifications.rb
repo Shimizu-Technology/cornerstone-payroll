@@ -103,6 +103,10 @@ module PortalNotifications
       audience: "client", default_mode: "immediate", label: "Pay period updates",
       description: "Cornerstone confirms your payroll files arrived or posts a draft for your review."
     },
+    "payroll_commit_receipts" => {
+      audience: "staff", default_mode: "immediate", label: "Payroll commit receipts",
+      description: "A payroll run was committed and its firm receipt is ready."
+    },
     "credential_reminders_staff" => {
       audience: "staff", default_mode: "digest", label: "Credential expiration reminders",
       description: "Employee credentials or health certificates are expiring soon or expired."
@@ -165,6 +169,7 @@ module PortalNotifications
     "payroll_submission_acknowledged" => { category: "payroll_updates" },
     "payroll_review_published" => { category: "payroll_updates", client_managers_only: true },
     "payroll_review_decided" => { category: "payroll_submissions" },
+    "payroll_commit_receipt" => { category: "payroll_commit_receipts" },
     "payroll_draft_posted" => { category: "payroll_updates" },
     # File requests ride the conversation alerts, one alert per unread burst.
     "file_requested" => { category: "portal_replies", message: true },
@@ -324,6 +329,25 @@ module PortalNotifications
       Rails.logger.error("Payroll commit notification failed: period=#{period.id} error=#{error.class}")
     end
 
+    def payroll_commit_receipt!(receipt, actor:)
+      record!(
+        event_type: "payroll_commit_receipt",
+        company: receipt.company,
+        actor: actor,
+        subject: receipt,
+        dedupe_key: "payroll_commit_receipt:#{receipt.id}",
+        occurred_at: receipt.issued_at || Time.current,
+        metadata: {
+          pay_period_id: receipt.pay_period_id,
+          receipt_number: receipt.receipt_number,
+          run_kind: receipt.run_kind
+        },
+        module_switch_id: nil
+      )
+    rescue StandardError => error
+      Rails.logger.error("Payroll commit receipt notification failed: receipt=#{receipt.id} error=#{error.class}")
+    end
+
     # Record the alert in the rollback transaction with its immutable action ID.
     # Let ledger errors propagate so the rollback and its audit writes fail.
     def admin_override!(entry, client_managers: false)
@@ -456,7 +480,8 @@ module PortalNotifications
       ledger_mode = mode == "off" ? CATEGORIES.dig(event.category, :default_mode) : mode
       intended_email = PortalNotificationRecipient.normalize_email(target.user&.email || target.email)
       attrs = { portal_notification_event: event, user: target.user, recipient_email: target.email,
-                intended_recipient_email: intended_email, recipient_key: target.key, company_id: event.company_id, channel: "email" }
+                intended_recipient_email: intended_email, recipient_key: target.key,
+                recipient_source: target.recipient_source, company_id: event.company_id, channel: "email" }
       skipped = ->(reason, delivery_mode = ledger_mode, deliver_after: event.occurred_at) do
         PortalNotificationDelivery.create!(attrs.merge(delivery_mode: delivery_mode, status: "skipped", skip_reason: reason,
           deliver_after: deliver_after, completed_at: Time.current))
