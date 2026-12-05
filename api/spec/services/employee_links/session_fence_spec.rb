@@ -118,4 +118,43 @@ RSpec.describe EmployeeLinks::SessionFence do
     other = build(:user, role: :portal_employee, clerk_id: "user_other", deactivated_at: closed_at)
     expect(described_class.fenced?(other, payload.merge("sub" => "user_other"), clerk: clerk)).to be(false)
   end
+
+  describe ".fenced_for_locked_user?" do
+    let(:persisted_login) { build(:user, id: 42, role: :portal_employee, clerk_id: "user_riley", deactivated_at: nil) }
+
+    it "rejects an in-flight request without calling Clerk when deactivated_at appears or advances after auth" do
+      allow(clerk).to receive(:fetch_session)
+
+      auth_eval = described_class.evaluate(persisted_login, payload, clerk: clerk)
+      expect(auth_eval.fenced).to be(false)
+      expect(clerk).not_to have_received(:fetch_session)
+
+      # Unchanged nil generation stays allowed.
+      expect(described_class.fenced_for_locked_user?(persisted_login, verified_session: auth_eval)).to be(false)
+
+      # After deactivation+reactivation, deactivated_at is now populated: reject without calling Clerk.
+      persisted_login.deactivated_at = closed_at
+      expect(described_class.fenced_for_locked_user?(persisted_login, verified_session: auth_eval)).to be(true)
+      expect(clerk).not_to have_received(:fetch_session)
+    end
+
+    it "allows a preverified fresh session on the same deactivation generation and rejects if generation advances" do
+      persisted_login.deactivated_at = closed_at
+      allow(clerk).to receive(:fetch_session).with("sess_now").and_return(session(closed_at + 10.minutes))
+
+      auth_eval = described_class.evaluate(persisted_login, payload, clerk: clerk)
+      expect(auth_eval.fenced).to be(false)
+      expect(described_class.fenced_for_locked_user?(persisted_login, verified_session: auth_eval)).to be(false)
+
+      # Advancing deactivated_at to a newer closure fences even a previously eligible session.
+      persisted_login.deactivated_at = closed_at + 20.minutes
+      expect(described_class.fenced_for_locked_user?(persisted_login, verified_session: auth_eval)).to be(true)
+      expect(clerk).to have_received(:fetch_session).once
+    end
+
+    it "fails closed when no preverified evaluation was passed for a user with deactivated_at" do
+      persisted_login.deactivated_at = closed_at
+      expect(described_class.fenced_for_locked_user?(persisted_login, verified_session: nil)).to be(true)
+    end
+  end
 end

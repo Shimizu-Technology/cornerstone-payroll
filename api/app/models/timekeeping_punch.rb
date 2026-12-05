@@ -50,6 +50,8 @@ class TimekeepingPunch < ApplicationRecord
         errors.add(:employee_account_link, "must belong to the same employee")
       elsif clock_subject&.employee_id && employee_account_link.employee_id != clock_subject.employee_id
         errors.add(:employee_account_link, "must belong to the same employee")
+      elsif actor_user_id && employee_account_link.user_id != actor_user_id
+        errors.add(:employee_account_link, "must belong to the actor user")
       end
     end
   end

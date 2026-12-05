@@ -1231,6 +1231,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_05_140200) do
     t.index [ "company_id" ], name: "index_employee_account_links_on_company_id"
     t.index [ "employee_id" ], name: "idx_employee_account_links_open", unique: true, where: "((status)::text = ANY (ARRAY[('invited'::character varying)::text, ('active'::character varying)::text]))"
     t.index [ "employee_id" ], name: "index_employee_account_links_on_employee_id"
+    t.index [ "id", "employee_id", "company_id", "user_id" ], name: "idx_employee_account_links_actor_key", unique: true
     t.index [ "id", "employee_id", "company_id" ], name: "idx_employee_account_links_employee_key", unique: true
     t.index [ "invite_code_digest" ], name: "index_employee_account_links_on_invite_code_digest", unique: true, where: "(invite_code_digest IS NOT NULL)"
     t.index [ "invite_token_digest" ], name: "index_employee_account_links_on_invite_token_digest", unique: true
@@ -6053,30 +6054,33 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_05_140200) do
     t.bigint "company_id", null: false
     t.bigint "clock_subject_id", null: false
     t.bigint "employee_id"
-    t.bigint "shift_id", null: false
-    t.bigint "punch_id", null: false
+    t.bigint "shift_id"
+    t.bigint "punch_id"
     t.bigint "actor_user_id", null: false
     t.bigint "employee_account_link_id"
     t.string "capture_channel", default: "phone", null: false
     t.string "action_type", null: false
     t.string "action_key", null: false
     t.string "request_fingerprint", null: false
+    t.string "outcome_kind", default: "succeeded", null: false
     t.integer "response_status", null: false
     t.jsonb "outcome_payload", default: {}, null: false
     t.datetime "created_at", null: false
     t.index [ "actor_user_id" ], name: "index_timekeeping_clock_actions_on_actor_user_id"
     t.index [ "company_id", "clock_subject_id", "action_key" ], name: "idx_timekeeping_clock_actions_scoped_key", unique: true
-    t.index [ "company_id", "shift_id" ], name: "idx_timekeeping_clock_actions_shift"
+    t.index [ "company_id", "shift_id" ], name: "idx_timekeeping_clock_actions_shift", where: "(shift_id IS NOT NULL)"
     t.index [ "employee_account_link_id" ], name: "index_timekeeping_clock_actions_on_employee_account_link_id"
-    t.index [ "punch_id", "company_id" ], name: "idx_timekeeping_clock_actions_punch"
+    t.index [ "punch_id", "company_id" ], name: "idx_timekeeping_clock_actions_punch", where: "(punch_id IS NOT NULL)"
+    t.index [ "punch_id" ], name: "idx_timekeeping_clock_actions_unique_punch", unique: true, where: "(punch_id IS NOT NULL)"
     t.check_constraint "action_type::text = ANY (ARRAY['clock_in'::character varying, 'clock_out'::character varying]::text[])", name: "timekeeping_clock_actions_type_check"
-    t.check_constraint "capture_channel::text <> 'phone'::text OR employee_account_link_id IS NOT NULL", name: "timekeeping_clock_actions_phone_link_check"
+    t.check_constraint "capture_channel::text <> 'phone'::text OR employee_account_link_id IS NOT NULL AND employee_id IS NOT NULL", name: "timekeeping_clock_actions_phone_link_check"
     t.check_constraint "capture_channel::text = 'phone'::text", name: "timekeeping_clock_actions_channel_check"
     t.check_constraint "char_length(btrim(action_key::text)) >= 1 AND char_length(btrim(action_key::text)) <= 128", name: "timekeeping_clock_actions_key_check"
     t.check_constraint "employee_account_link_id IS NULL OR employee_id IS NOT NULL", name: "timekeeping_clock_actions_link_employee_check"
     t.check_constraint "jsonb_typeof(outcome_payload) = 'object'::text", name: "timekeeping_clock_actions_payload_check"
+    t.check_constraint "outcome_kind::text = 'succeeded'::text AND response_status >= 200 AND response_status <= 299 AND shift_id IS NOT NULL AND punch_id IS NOT NULL OR outcome_kind::text = 'rejected'::text AND response_status = 409 AND shift_id IS NULL AND punch_id IS NULL", name: "timekeeping_clock_actions_outcome_check"
+    t.check_constraint "outcome_kind::text = ANY (ARRAY['succeeded'::character varying, 'rejected'::character varying]::text[])", name: "timekeeping_clock_actions_outcome_kind_check"
     t.check_constraint "request_fingerprint::text ~ '^[0-9a-f]{64}$'::text", name: "timekeeping_clock_actions_fingerprint_check"
-    t.check_constraint "response_status >= 200 AND response_status <= 299", name: "timekeeping_clock_actions_status_check"
   end
 
   create_table "timekeeping_clock_subjects", force: :cascade do |t|
@@ -6110,13 +6114,15 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_05_140200) do
     t.jsonb "metadata", default: {}, null: false
     t.datetime "created_at", null: false
     t.index [ "actor_user_id" ], name: "index_timekeeping_punches_on_actor_user_id"
+    t.index [ "company_id", "clock_subject_id", "client_action_key" ], name: "idx_timekeeping_punches_scoped_action_key", unique: true
     t.index [ "company_id", "clock_subject_id", "occurred_at", "id" ], name: "idx_timekeeping_punches_subject_history", order: { occurred_at: :desc, id: :desc }
     t.index [ "company_id", "shift_id", "punch_type" ], name: "idx_timekeeping_punches_shift_type", unique: true
     t.index [ "employee_account_link_id" ], name: "index_timekeeping_punches_on_employee_account_link_id"
-    t.index [ "id", "company_id", "clock_subject_id", "shift_id", "punch_type" ], name: "idx_timekeeping_punches_action_target_key", unique: true
+    t.index [ "id", "company_id", "clock_subject_id", "shift_id", "punch_type", "capture_channel", "client_action_key", "actor_user_id" ], name: "idx_timekeeping_punches_action_target_key", unique: true
+    t.index [ "id", "company_id", "employee_account_link_id" ], name: "idx_timekeeping_punches_action_link_key", unique: true
     t.index [ "id", "company_id" ], name: "idx_timekeeping_punches_tenant_key", unique: true
     t.index [ "module_switch_id", "company_id" ], name: "idx_timekeeping_punches_module_switch"
-    t.check_constraint "capture_channel::text <> 'phone'::text OR employee_account_link_id IS NOT NULL", name: "timekeeping_punches_phone_link_check"
+    t.check_constraint "capture_channel::text <> 'phone'::text OR employee_account_link_id IS NOT NULL AND employee_id IS NOT NULL", name: "timekeeping_punches_phone_link_check"
     t.check_constraint "capture_channel::text = 'phone'::text", name: "timekeeping_punches_channel_check"
     t.check_constraint "char_length(btrim(client_action_key::text)) >= 1 AND char_length(btrim(client_action_key::text)) <= 128", name: "timekeeping_punches_action_key_check"
     t.check_constraint "char_length(btrim(timezone::text)) >= 1 AND char_length(btrim(timezone::text)) <= 64", name: "timekeeping_punches_timezone_check"
@@ -7395,17 +7401,18 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_05_140200) do
   add_foreign_key "timecards", "pay_periods"
   add_foreign_key "timecards", "payroll_items", column: "applied_payroll_item_id"
   add_foreign_key "timekeeping_clock_actions", "companies", on_delete: :restrict
-  add_foreign_key "timekeeping_clock_actions", "employee_account_links", column: [ "employee_account_link_id", "employee_id", "company_id" ], primary_key: [ "id", "employee_id", "company_id" ], name: "fk_timekeeping_clock_actions_employee_account_link", on_delete: :restrict
+  add_foreign_key "timekeeping_clock_actions", "employee_account_links", column: [ "employee_account_link_id", "employee_id", "company_id", "actor_user_id" ], primary_key: [ "id", "employee_id", "company_id", "user_id" ], name: "fk_timekeeping_clock_actions_employee_account_link", on_delete: :restrict
   add_foreign_key "timekeeping_clock_actions", "timekeeping_clock_subjects", column: [ "clock_subject_id", "company_id", "employee_id" ], primary_key: [ "id", "company_id", "employee_id" ], name: "fk_timekeeping_clock_actions_subject_employee", on_delete: :restrict
   add_foreign_key "timekeeping_clock_actions", "timekeeping_clock_subjects", column: [ "clock_subject_id", "company_id" ], primary_key: [ "id", "company_id" ], name: "fk_timekeeping_clock_actions_subject", on_delete: :restrict
-  add_foreign_key "timekeeping_clock_actions", "timekeeping_punches", column: [ "punch_id", "company_id", "clock_subject_id", "shift_id", "action_type" ], primary_key: [ "id", "company_id", "clock_subject_id", "shift_id", "punch_type" ], name: "fk_timekeeping_clock_actions_punch", on_delete: :restrict
+  add_foreign_key "timekeeping_clock_actions", "timekeeping_punches", column: [ "punch_id", "company_id", "clock_subject_id", "shift_id", "action_type", "capture_channel", "action_key", "actor_user_id" ], primary_key: [ "id", "company_id", "clock_subject_id", "shift_id", "punch_type", "capture_channel", "client_action_key", "actor_user_id" ], name: "fk_timekeeping_clock_actions_punch", on_delete: :restrict
+  add_foreign_key "timekeeping_clock_actions", "timekeeping_punches", column: [ "punch_id", "company_id", "employee_account_link_id" ], primary_key: [ "id", "company_id", "employee_account_link_id" ], name: "fk_timekeeping_clock_actions_punch_link", on_delete: :restrict
   add_foreign_key "timekeeping_clock_actions", "timekeeping_shifts", column: [ "shift_id", "company_id", "clock_subject_id" ], primary_key: [ "id", "company_id", "clock_subject_id" ], name: "fk_timekeeping_clock_actions_shift", on_delete: :restrict
   add_foreign_key "timekeeping_clock_actions", "users", column: "actor_user_id", on_delete: :restrict
   add_foreign_key "timekeeping_clock_subjects", "companies", on_delete: :restrict
   add_foreign_key "timekeeping_clock_subjects", "employees", column: [ "employee_id", "company_id" ], primary_key: [ "id", "company_id" ], name: "fk_timekeeping_clock_subjects_employee", on_delete: :restrict
   add_foreign_key "timekeeping_punches", "companies", on_delete: :restrict
   add_foreign_key "timekeeping_punches", "company_module_switches", column: [ "module_switch_id", "company_id" ], primary_key: [ "id", "company_id" ], name: "fk_timekeeping_punches_module_switch", on_delete: :restrict
-  add_foreign_key "timekeeping_punches", "employee_account_links", column: [ "employee_account_link_id", "employee_id", "company_id" ], primary_key: [ "id", "employee_id", "company_id" ], name: "fk_timekeeping_punches_employee_account_link", on_delete: :restrict
+  add_foreign_key "timekeeping_punches", "employee_account_links", column: [ "employee_account_link_id", "employee_id", "company_id", "actor_user_id" ], primary_key: [ "id", "employee_id", "company_id", "user_id" ], name: "fk_timekeeping_punches_employee_account_link", on_delete: :restrict
   add_foreign_key "timekeeping_punches", "timekeeping_clock_subjects", column: [ "clock_subject_id", "company_id", "employee_id" ], primary_key: [ "id", "company_id", "employee_id" ], name: "fk_timekeeping_punches_subject_employee", on_delete: :restrict
   add_foreign_key "timekeeping_punches", "timekeeping_clock_subjects", column: [ "clock_subject_id", "company_id" ], primary_key: [ "id", "company_id" ], name: "fk_timekeeping_punches_subject", on_delete: :restrict
   add_foreign_key "timekeeping_punches", "timekeeping_shifts", column: [ "shift_id", "company_id", "clock_subject_id" ], primary_key: [ "id", "company_id", "clock_subject_id" ], name: "fk_timekeeping_punches_shift", on_delete: :restrict

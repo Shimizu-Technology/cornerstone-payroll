@@ -330,7 +330,12 @@ RSpec.describe "Employee phone clock", type: :request do
       disable_phone_clock!(company)
       expect(TimekeepingShift.count).to eq(1)
       expect(TimekeepingPunch.count).to eq(2)
-      expect(TimekeepingClockAction.count).to eq(2)
+      expect(TimekeepingClockAction.where(outcome_kind: "succeeded").count).to eq(2)
+      rejected = TimekeepingClockAction.where(outcome_kind: "rejected").sole
+      expect(rejected.action_key).to eq("ck-conflicting-start")
+      expect(rejected.shift_id).to be_nil
+      expect(rejected.punch_id).to be_nil
+      expect(rejected.response_status).to eq(409)
 
       expect do
         ActiveRecord::Base.transaction(requires_new: true) { TimekeepingPunch.first.delete }
@@ -618,13 +623,84 @@ RSpec.describe "Employee phone clock", type: :request do
                  workweek_started_on, timezone, client_action_key, metadata, created_at)
               VALUES (?, ?, ?, ?, ?, ?, ?, 'clock_out', 'phone', ?, '2026-12-05', '2026-11-29', 'Pacific/Guam', 'ck-bad-subj-emp', '{}'::jsonb, ?)
             SQL
-            company.id, ana_subject.id, coworker.id, ana_shift.id, switch.id, worker.id,
+            company.id, ana_subject.id, coworker.id, ana_shift.id, switch.id, coworker_user.id,
             coworker_link.id, base + 1.hour, base + 1.hour
           ]))
         end
       end.to raise_error(ActiveRecord::InvalidForeignKey, /fk_timekeeping_punches_subject_employee/)
 
-      # 4. Same-tenant cross-worker punch_id rejected on timekeeping_clock_actions.
+      # 4. Conflicting actor_user_id on timekeeping_punches (same company, Ana's link, coworker's user_id) rejected.
+      expect do
+        ActiveRecord::Base.transaction(requires_new: true) do
+          connection.execute(ActiveRecord::Base.sanitize_sql_array([
+            <<~SQL.squish,
+              INSERT INTO timekeeping_punches
+                (company_id, clock_subject_id, employee_id, shift_id, module_switch_id, actor_user_id,
+                 employee_account_link_id, punch_type, capture_channel, occurred_at, work_date,
+                 workweek_started_on, timezone, client_action_key, metadata, created_at)
+              VALUES (?, ?, ?, ?, ?, ?, ?, 'clock_out', 'phone', ?, '2026-12-05', '2026-11-29', 'Pacific/Guam', 'ck-bad-actor', '{}'::jsonb, ?)
+            SQL
+            company.id, ana_subject.id, employee.id, ana_shift.id, switch.id, coworker_user.id,
+            link.id, base + 1.hour, base + 1.hour
+          ]))
+        end
+      end.to raise_error(ActiveRecord::InvalidForeignKey, /fk_timekeeping_punches_employee_account_link/)
+
+      # 5. Duplicate punch sharing (company_id, clock_subject_id, client_action_key) rejected.
+      expect do
+        ActiveRecord::Base.transaction(requires_new: true) do
+          connection.execute(ActiveRecord::Base.sanitize_sql_array([
+            <<~SQL.squish,
+              INSERT INTO timekeeping_punches
+                (company_id, clock_subject_id, employee_id, shift_id, module_switch_id, actor_user_id,
+                 employee_account_link_id, punch_type, capture_channel, occurred_at, work_date,
+                 workweek_started_on, timezone, client_action_key, metadata, created_at)
+              VALUES (?, ?, ?, ?, ?, ?, ?, 'clock_out', 'phone', ?, '2026-12-05', '2026-11-29', 'Pacific/Guam', 'ck-db-ana-1', '{}'::jsonb, ?)
+            SQL
+            company.id, ana_subject.id, employee.id, ana_shift.id, switch.id, worker.id,
+            link.id, base + 1.hour, base + 1.hour
+          ]))
+        end
+      end.to raise_error(ActiveRecord::RecordNotUnique, /idx_timekeeping_punches_scoped_action_key/)
+
+      # Unbound punches let us specifically assert each composite FK (key, actor, link, type, worker)
+      # before also asserting 1-to-1 punch uniqueness on already-bound punches.
+      ana_out_punch = TimekeepingPunch.create!(
+        company: company,
+        clock_subject: ana_subject,
+        employee: employee,
+        shift: ana_shift,
+        module_switch: switch,
+        actor_user: worker,
+        employee_account_link: link,
+        punch_type: "clock_out",
+        capture_channel: "phone",
+        occurred_at: base + 2.hours,
+        work_date: Date.new(2026, 12, 5),
+        workweek_started_on: Date.new(2026, 11, 29),
+        timezone: "Pacific/Guam",
+        client_action_key: "ck-db-ana-out-exact",
+        metadata: {}
+      )
+      ben_out_punch = TimekeepingPunch.create!(
+        company: company,
+        clock_subject: ben_subject,
+        employee: coworker,
+        shift: ben_shift,
+        module_switch: switch,
+        actor_user: coworker_user,
+        employee_account_link: coworker_link,
+        punch_type: "clock_out",
+        capture_channel: "phone",
+        occurred_at: base + 2.hours,
+        work_date: Date.new(2026, 12, 5),
+        workweek_started_on: Date.new(2026, 11, 29),
+        timezone: "Pacific/Guam",
+        client_action_key: "ck-db-ben-out-exact",
+        metadata: {}
+      )
+
+      # 6. Same-tenant cross-worker punch_id rejected on timekeeping_clock_actions.
       expect do
         ActiveRecord::Base.transaction(requires_new: true) do
           connection.execute(ActiveRecord::Base.sanitize_sql_array([
@@ -632,16 +708,16 @@ RSpec.describe "Employee phone clock", type: :request do
               INSERT INTO timekeeping_clock_actions
                 (company_id, clock_subject_id, employee_id, shift_id, punch_id, actor_user_id,
                  employee_account_link_id, capture_channel, action_type, action_key, request_fingerprint,
-                 response_status, outcome_payload, created_at)
-              VALUES (?, ?, ?, ?, ?, ?, ?, 'phone', 'clock_in', 'ck-bad-action-punch', ?, 201, '{}'::jsonb, ?)
+                 outcome_kind, response_status, outcome_payload, created_at)
+              VALUES (?, ?, ?, ?, ?, ?, ?, 'phone', 'clock_out', 'ck-db-ben-out-exact', ?, 'succeeded', 200, '{}'::jsonb, ?)
             SQL
-            company.id, ana_subject.id, employee.id, ana_shift.id, ben_punch.id, worker.id,
-            link.id, "a" * 64, base + 1.hour
+            company.id, ana_subject.id, employee.id, ana_shift.id, ben_out_punch.id, worker.id,
+            link.id, "a" * 64, base + 2.hours
           ]))
         end
       end.to raise_error(ActiveRecord::InvalidForeignKey, /fk_timekeeping_clock_actions_punch/)
 
-      # 5. Action pointing to punch with mismatched action_type vs punch_type rejected on timekeeping_clock_actions.
+      # 7. Action pointing to punch with mismatched action_type vs punch_type rejected on timekeeping_clock_actions.
       expect do
         ActiveRecord::Base.transaction(requires_new: true) do
           connection.execute(ActiveRecord::Base.sanitize_sql_array([
@@ -649,16 +725,16 @@ RSpec.describe "Employee phone clock", type: :request do
               INSERT INTO timekeeping_clock_actions
                 (company_id, clock_subject_id, employee_id, shift_id, punch_id, actor_user_id,
                  employee_account_link_id, capture_channel, action_type, action_key, request_fingerprint,
-                 response_status, outcome_payload, created_at)
-              VALUES (?, ?, ?, ?, ?, ?, ?, 'phone', 'clock_out', 'ck-bad-action-type', ?, 200, '{}'::jsonb, ?)
+                 outcome_kind, response_status, outcome_payload, created_at)
+              VALUES (?, ?, ?, ?, ?, ?, ?, 'phone', 'clock_in', 'ck-db-ana-out-exact', ?, 'succeeded', 201, '{}'::jsonb, ?)
             SQL
-            company.id, ana_subject.id, employee.id, ana_shift.id, ana_punch.id, worker.id,
-            link.id, "b" * 64, base + 1.hour
+            company.id, ana_subject.id, employee.id, ana_shift.id, ana_out_punch.id, worker.id,
+            link.id, "b" * 64, base + 2.hours
           ]))
         end
       end.to raise_error(ActiveRecord::InvalidForeignKey, /fk_timekeeping_clock_actions_punch/)
 
-      # 6. Same-tenant cross-worker employee_account_link rejected on timekeeping_clock_actions.
+      # 8. Same-tenant cross-worker employee_account_link rejected on timekeeping_clock_actions.
       expect do
         ActiveRecord::Base.transaction(requires_new: true) do
           connection.execute(ActiveRecord::Base.sanitize_sql_array([
@@ -666,14 +742,173 @@ RSpec.describe "Employee phone clock", type: :request do
               INSERT INTO timekeeping_clock_actions
                 (company_id, clock_subject_id, employee_id, shift_id, punch_id, actor_user_id,
                  employee_account_link_id, capture_channel, action_type, action_key, request_fingerprint,
-                 response_status, outcome_payload, created_at)
-              VALUES (?, ?, ?, ?, ?, ?, ?, 'phone', 'clock_in', 'ck-bad-action-link', ?, 201, '{}'::jsonb, ?)
+                 outcome_kind, response_status, outcome_payload, created_at)
+              VALUES (?, ?, ?, ?, ?, ?, ?, 'phone', 'clock_out', 'ck-db-ana-out-exact', ?, 'succeeded', 200, '{}'::jsonb, ?)
             SQL
-            company.id, ana_subject.id, employee.id, ana_shift.id, ana_punch.id, worker.id,
-            coworker_link.id, "c" * 64, base + 1.hour
+            company.id, ana_subject.id, employee.id, ana_shift.id, ana_out_punch.id, worker.id,
+            coworker_link.id, "c" * 64, base + 2.hours
           ]))
         end
       end.to raise_error(ActiveRecord::InvalidForeignKey, /fk_timekeeping_clock_actions_employee_account_link/)
+
+      # 9. Second action attempting to bind to already-owned ana_punch rejected by 1-to-1 punch unique index.
+      expect do
+        ActiveRecord::Base.transaction(requires_new: true) do
+          connection.execute(ActiveRecord::Base.sanitize_sql_array([
+            <<~SQL.squish,
+              INSERT INTO timekeeping_clock_actions
+                (company_id, clock_subject_id, employee_id, shift_id, punch_id, actor_user_id,
+                 employee_account_link_id, capture_channel, action_type, action_key, request_fingerprint,
+                 outcome_kind, response_status, outcome_payload, created_at)
+              VALUES (?, ?, ?, ?, ?, ?, ?, 'phone', 'clock_in', 'ck-db-ana-wrong-key', ?, 'succeeded', 201, '{}'::jsonb, ?)
+            SQL
+            company.id, ana_subject.id, employee.id, ana_shift.id, ana_punch.id, worker.id,
+            link.id, "d" * 64, base + 1.hour
+          ]))
+        end
+      end.to raise_error(ActiveRecord::RecordNotUnique, /idx_timekeeping_clock_actions_unique_punch/)
+
+      # 10. Exact 1-to-1 binding checks on key, actor, and same-employee link against unbound ana_out_punch.
+      ana_old_link = EmployeeAccountLink.create!(
+        user: worker,
+        company: company,
+        employee: employee,
+        status: "revoked",
+        revoked_at: base - 1.day,
+        revoked_reason: "Prior link replaced"
+      )
+
+      # 10a. Mismatched action_key against unbound punch rejected by fk_timekeeping_clock_actions_punch.
+      expect do
+        ActiveRecord::Base.transaction(requires_new: true) do
+          connection.execute(ActiveRecord::Base.sanitize_sql_array([
+            <<~SQL.squish,
+              INSERT INTO timekeeping_clock_actions
+                (company_id, clock_subject_id, employee_id, shift_id, punch_id, actor_user_id,
+                 employee_account_link_id, capture_channel, action_type, action_key, request_fingerprint,
+                 outcome_kind, response_status, outcome_payload, created_at)
+              VALUES (?, ?, ?, ?, ?, ?, ?, 'phone', 'clock_out', 'ck-db-ana-out-WRONG', ?, 'succeeded', 200, '{}'::jsonb, ?)
+            SQL
+            company.id, ana_subject.id, employee.id, ana_shift.id, ana_out_punch.id, worker.id,
+            link.id, "e" * 64, base + 2.hours
+          ]))
+        end
+      end.to raise_error(ActiveRecord::InvalidForeignKey, /fk_timekeeping_clock_actions_punch/)
+
+      # 10b. Mismatched actor_user_id against unbound punch rejected.
+      expect do
+        ActiveRecord::Base.transaction(requires_new: true) do
+          connection.execute(ActiveRecord::Base.sanitize_sql_array([
+            <<~SQL.squish,
+              INSERT INTO timekeeping_clock_actions
+                (company_id, clock_subject_id, employee_id, shift_id, punch_id, actor_user_id,
+                 employee_account_link_id, capture_channel, action_type, action_key, request_fingerprint,
+                 outcome_kind, response_status, outcome_payload, created_at)
+              VALUES (?, ?, ?, ?, ?, ?, ?, 'phone', 'clock_out', 'ck-db-ana-out-exact', ?, 'succeeded', 200, '{}'::jsonb, ?)
+            SQL
+            company.id, ana_subject.id, employee.id, ana_shift.id, ana_out_punch.id, coworker_user.id,
+            link.id, "e" * 64, base + 2.hours
+          ]))
+        end
+      end.to raise_error(ActiveRecord::InvalidForeignKey, /fk_timekeeping_clock_actions_employee_account_link|fk_timekeeping_clock_actions_punch/)
+
+      # 10c. Different employee_account_link belonging to the SAME worker/employee/company rejected by fk_timekeeping_clock_actions_punch_link.
+      expect do
+        ActiveRecord::Base.transaction(requires_new: true) do
+          connection.execute(ActiveRecord::Base.sanitize_sql_array([
+            <<~SQL.squish,
+              INSERT INTO timekeeping_clock_actions
+                (company_id, clock_subject_id, employee_id, shift_id, punch_id, actor_user_id,
+                 employee_account_link_id, capture_channel, action_type, action_key, request_fingerprint,
+                 outcome_kind, response_status, outcome_payload, created_at)
+              VALUES (?, ?, ?, ?, ?, ?, ?, 'phone', 'clock_out', 'ck-db-ana-out-exact', ?, 'succeeded', 200, '{}'::jsonb, ?)
+            SQL
+            company.id, ana_subject.id, employee.id, ana_shift.id, ana_out_punch.id, worker.id,
+            ana_old_link.id, "e" * 64, base + 2.hours
+          ]))
+        end
+      end.to raise_error(ActiveRecord::InvalidForeignKey, /fk_timekeeping_clock_actions_punch_link/)
+
+      # 11. Nullable FK bypass attempts on phone actions and rejected outcome evidence checks.
+      expect do
+        ActiveRecord::Base.transaction(requires_new: true) do
+          connection.execute(ActiveRecord::Base.sanitize_sql_array([
+            <<~SQL.squish,
+              INSERT INTO timekeeping_clock_actions
+                (company_id, clock_subject_id, employee_id, shift_id, punch_id, actor_user_id,
+                 employee_account_link_id, capture_channel, action_type, action_key, request_fingerprint,
+                 outcome_kind, response_status, outcome_payload, created_at)
+              VALUES (?, ?, ?, ?, ?, ?, NULL, 'phone', 'clock_out', 'ck-db-ana-out-exact', ?, 'succeeded', 200, '{}'::jsonb, ?)
+            SQL
+            company.id, ana_subject.id, employee.id, ana_shift.id, ana_out_punch.id, worker.id,
+            "f" * 64, base + 2.hours
+          ]))
+        end
+      end.to raise_error(ActiveRecord::StatementInvalid, /timekeeping_clock_actions_phone_link_check/)
+
+      expect do
+        ActiveRecord::Base.transaction(requires_new: true) do
+          connection.execute(ActiveRecord::Base.sanitize_sql_array([
+            <<~SQL.squish,
+              INSERT INTO timekeeping_clock_actions
+                (company_id, clock_subject_id, employee_id, shift_id, punch_id, actor_user_id,
+                 employee_account_link_id, capture_channel, action_type, action_key, request_fingerprint,
+                 outcome_kind, response_status, outcome_payload, created_at)
+              VALUES (?, ?, ?, NULL, NULL, ?, ?, 'phone', 'clock_in', 'ck-succeeded-null-punch', ?, 'succeeded', 201, '{}'::jsonb, ?)
+            SQL
+            company.id, ana_subject.id, employee.id, worker.id, link.id, "f" * 64, base + 2.hours
+          ]))
+        end
+      end.to raise_error(ActiveRecord::StatementInvalid, /timekeeping_clock_actions_outcome_check/)
+
+      expect do
+        ActiveRecord::Base.transaction(requires_new: true) do
+          connection.execute(ActiveRecord::Base.sanitize_sql_array([
+            <<~SQL.squish,
+              INSERT INTO timekeeping_clock_actions
+                (company_id, clock_subject_id, employee_id, shift_id, punch_id, actor_user_id,
+                 employee_account_link_id, capture_channel, action_type, action_key, request_fingerprint,
+                 outcome_kind, response_status, outcome_payload, created_at)
+              VALUES (?, ?, ?, ?, ?, ?, ?, 'phone', 'clock_out', 'ck-db-ana-out-exact', ?, 'rejected', 409, '{}'::jsonb, ?)
+            SQL
+            company.id, ana_subject.id, employee.id, ana_shift.id, ana_out_punch.id, worker.id,
+            link.id, "f" * 64, base + 2.hours
+          ]))
+        end
+      end.to raise_error(ActiveRecord::StatementInvalid, /timekeeping_clock_actions_outcome_check/)
+
+      # 12. Valid 1-to-1 action binding succeeds once, then a second action for the same punch_id is rejected.
+      TimekeepingClockAction.create!(
+        company: company,
+        clock_subject: ana_subject,
+        employee: employee,
+        shift: ana_shift,
+        punch: ana_out_punch,
+        actor_user: worker,
+        employee_account_link: link,
+        capture_channel: "phone",
+        action_type: "clock_out",
+        action_key: "ck-db-ana-out-exact",
+        request_fingerprint: "1" * 64,
+        outcome_kind: "succeeded",
+        response_status: 200,
+        outcome_payload: { "saved" => true }
+      )
+      expect do
+        ActiveRecord::Base.transaction(requires_new: true) do
+          connection.execute(ActiveRecord::Base.sanitize_sql_array([
+            <<~SQL.squish,
+              INSERT INTO timekeeping_clock_actions
+                (company_id, clock_subject_id, employee_id, shift_id, punch_id, actor_user_id,
+                 employee_account_link_id, capture_channel, action_type, action_key, request_fingerprint,
+                 outcome_kind, response_status, outcome_payload, created_at)
+              VALUES (?, ?, ?, ?, ?, ?, ?, 'phone', 'clock_out', 'ck-db-ana-out-exact', ?, 'succeeded', 200, '{}'::jsonb, ?)
+            SQL
+            company.id, ana_subject.id, employee.id, ana_shift.id, ana_out_punch.id, worker.id,
+            link.id, "2" * 64, base + 2.hours
+          ]))
+        end
+      end.to raise_error(ActiveRecord::RecordNotUnique, /idx_timekeeping_clock_actions_(?:scoped_key|unique_punch)/)
     end
 
     it "isolates clock records across coworkers and switched-off companies" do
@@ -705,6 +940,453 @@ RSpec.describe "Employee phone clock", type: :request do
         get "/api/v1/employee/clock", headers: headers_for("user_clock_cara", other_link)
         expect(response).to have_http_status(:not_found)
         expect(response.parsed_body).to eq("code" => "module_switched_off")
+      end
+    end
+
+    it "persists deterministic authorized state conflicts so lost conflicts replay as conflicts rather than mutating later state" do
+      base = Time.find_zone("Pacific/Guam").local(2026, 12, 5, 9, 0, 0)
+      travel_to(base) do
+        # 1. Clock-in lost already_clocked_in conflict -> later clock-out -> same key stays 409 without creating a new shift.
+        post "/api/v1/employee/clock/in",
+          params: { action_key: "ck-det-in-1" }.to_json,
+          headers: headers_for("user_clock_ana", link, extra: { "CONTENT_TYPE" => "application/json" })
+        expect(response).to have_http_status(:created)
+        first_shift_id = response.parsed_body.dig("shift", "id")
+
+        post "/api/v1/employee/clock/in",
+          params: { action_key: "ck-det-conflict-in" }.to_json,
+          headers: headers_for("user_clock_ana", link, extra: { "CONTENT_TYPE" => "application/json" })
+        expect(response).to have_http_status(:conflict)
+        expect(response.headers["X-Idempotent-Replay"]).to be_nil
+        original_conflict = response.parsed_body
+        expect(original_conflict["code"]).to eq("already_clocked_in")
+
+        stored_conflict = TimekeepingClockAction.find_by!(action_key: "ck-det-conflict-in")
+        expect(stored_conflict.outcome_kind).to eq("rejected")
+        expect(stored_conflict.response_status).to eq(409)
+        expect(stored_conflict.shift_id).to be_nil
+        expect(stored_conflict.punch_id).to be_nil
+        expect(TimekeepingPunch.count).to eq(1)
+
+        # Intervening clock-out completes the shift with a new key.
+        travel 2.hours
+        post "/api/v1/employee/clock/out",
+          params: { action_key: "ck-det-out-1", shift_id: first_shift_id }.to_json,
+          headers: headers_for("user_clock_ana", link, extra: { "CONTENT_TYPE" => "application/json" })
+        expect(response).to have_http_status(:ok)
+
+        # Retrying the lost conflict key MUST replay the exact 409 conflict and NOT clock back in!
+        post "/api/v1/employee/clock/in",
+          params: { action_key: "ck-det-conflict-in" }.to_json,
+          headers: headers_for("user_clock_ana", link, extra: { "CONTENT_TYPE" => "application/json" })
+        expect(response).to have_http_status(:conflict)
+        expect(response.headers["X-Idempotent-Replay"]).to eq("true")
+        expect(response.parsed_body).to eq(original_conflict)
+        expect(TimekeepingShift.count).to eq(1)
+        expect(TimekeepingPunch.count).to eq(2)
+
+        # Reusing the conflict key for a different action returns clock_action_key_reused (never replays original).
+        post "/api/v1/employee/clock/out",
+          params: { action_key: "ck-det-conflict-in" }.to_json,
+          headers: headers_for("user_clock_ana", link, extra: { "CONTENT_TYPE" => "application/json" })
+        expect(response).to have_http_status(:conflict)
+        expect(response.headers["X-Idempotent-Replay"]).to be_nil
+        expect(response.parsed_body["code"]).to eq("clock_action_key_reused")
+
+        # Intentionally new clock-in with a new key succeeds normally.
+        travel 1.hour
+        post "/api/v1/employee/clock/in",
+          params: { action_key: "ck-det-in-2" }.to_json,
+          headers: headers_for("user_clock_ana", link, extra: { "CONTENT_TYPE" => "application/json" })
+        expect(response).to have_http_status(:created)
+        second_shift_id = response.parsed_body.dig("shift", "id")
+
+        # 2. Clock-out shift_mismatch conflict persists and replays cleanly; reusing same key with real shift_id fails.
+        post "/api/v1/employee/clock/out",
+          params: { action_key: "ck-det-mismatch-out", shift_id: first_shift_id }.to_json,
+          headers: headers_for("user_clock_ana", link, extra: { "CONTENT_TYPE" => "application/json" })
+        expect(response).to have_http_status(:conflict)
+        expect(response.headers["X-Idempotent-Replay"]).to be_nil
+        mismatch_body = response.parsed_body
+        expect(mismatch_body["code"]).to eq("shift_mismatch")
+
+        post "/api/v1/employee/clock/out",
+          params: { action_key: "ck-det-mismatch-out", shift_id: first_shift_id }.to_json,
+          headers: headers_for("user_clock_ana", link, extra: { "CONTENT_TYPE" => "application/json" })
+        expect(response).to have_http_status(:conflict)
+        expect(response.headers["X-Idempotent-Replay"]).to eq("true")
+        expect(response.parsed_body).to eq(mismatch_body)
+
+        post "/api/v1/employee/clock/out",
+          params: { action_key: "ck-det-mismatch-out", shift_id: second_shift_id }.to_json,
+          headers: headers_for("user_clock_ana", link, extra: { "CONTENT_TYPE" => "application/json" })
+        expect(response).to have_http_status(:conflict)
+        expect(response.headers["X-Idempotent-Replay"]).to be_nil
+        expect(response.parsed_body["code"]).to eq("clock_action_key_reused")
+        expect(TimekeepingShift.find(second_shift_id).status).to eq("working")
+      end
+    end
+
+    it "persists a first-ever clock-out not_clocked_in rejection under a stable subject so a later retry cannot close a newer shift" do
+      base = Time.find_zone("Pacific/Guam").local(2026, 12, 5, 11, 0, 0)
+      travel_to(base) do
+        expect(TimekeepingClockSubject.where(employee_id: coworker.id)).to be_empty
+
+        # Coworker has never clocked in yet; first-ever clock-out persists rejected outcome under stable subject.
+        post "/api/v1/employee/clock/out",
+          params: { action_key: "ck-ben-first-out" }.to_json,
+          headers: headers_for("user_clock_ben", coworker_link, extra: { "CONTENT_TYPE" => "application/json" })
+        expect(response).to have_http_status(:conflict)
+        expect(response.headers["X-Idempotent-Replay"]).to be_nil
+        expect(response.parsed_body["code"]).to eq("not_clocked_in")
+
+        ben_subject = TimekeepingClockSubject.find_by!(company: company, employee: coworker)
+        rejected = TimekeepingClockAction.find_by!(company: company, clock_subject: ben_subject, action_key: "ck-ben-first-out")
+        expect(rejected.outcome_kind).to eq("rejected")
+        expect(rejected.shift_id).to be_nil
+        expect(rejected.punch_id).to be_nil
+        expect(TimekeepingPunch.where(clock_subject: ben_subject).count).to eq(0)
+
+        # Coworker clocks in with a new key.
+        travel 5.minutes
+        post "/api/v1/employee/clock/in",
+          params: { action_key: "ck-ben-in-1" }.to_json,
+          headers: headers_for("user_clock_ben", coworker_link, extra: { "CONTENT_TYPE" => "application/json" })
+        expect(response).to have_http_status(:created)
+
+        # Delayed retry of the original lost clock-out key MUST replay 409 not_clocked_in and leave the active shift open.
+        post "/api/v1/employee/clock/out",
+          params: { action_key: "ck-ben-first-out" }.to_json,
+          headers: headers_for("user_clock_ben", coworker_link, extra: { "CONTENT_TYPE" => "application/json" })
+        expect(response).to have_http_status(:conflict)
+        expect(response.headers["X-Idempotent-Replay"]).to eq("true")
+        expect(response.parsed_body["code"]).to eq("not_clocked_in")
+        expect(TimekeepingShift.where(clock_subject: ben_subject).sole.status).to eq("working")
+        expect(TimekeepingPunch.where(clock_subject: ben_subject).count).to eq(1)
+      end
+    end
+
+    it "does not cache malformed, unauthorized, or mid-transaction transient failures and rolls back partial writes" do
+      base = Time.find_zone("Pacific/Guam").local(2026, 12, 5, 13, 0, 0)
+      travel_to(base) do
+        # Malformed input (422) does not create subject or action row.
+        post "/api/v1/employee/clock/in",
+          params: { action_key: "bad key with spaces" }.to_json,
+          headers: headers_for("user_clock_ana", link, extra: { "CONTENT_TYPE" => "application/json" })
+        expect(response).to have_http_status(:unprocessable_entity)
+        expect(TimekeepingClockSubject.count).to eq(0)
+        expect(TimekeepingClockAction.count).to eq(0)
+
+        # Unauthorized attempt (coworker using Ana's link) does not persist an action row.
+        post "/api/v1/employee/clock/in",
+          params: { action_key: "ck-unauth-1" }.to_json,
+          headers: headers_for("user_clock_ben", link, extra: { "CONTENT_TYPE" => "application/json" })
+        expect(response).to have_http_status(:not_found)
+        expect(TimekeepingClockAction.where(action_key: "ck-unauth-1")).to be_empty
+
+        # Transient failure partway through transaction (after shift+punch+action insert, during audit) rolls back cleanly.
+        failed_once = false
+        allow(AuditLog).to receive(:record!).and_wrap_original do |original, *args, **kwargs|
+          if !failed_once && kwargs[:action] == "timekeeping_phone_clock#clock_in"
+            failed_once = true
+            raise ActiveRecord::StatementInvalid, "Simulated transient audit failure"
+          end
+          original.call(*args, **kwargs)
+        end
+
+        expect do
+          post "/api/v1/employee/clock/in",
+            params: { action_key: "ck-transient-1" }.to_json,
+            headers: headers_for("user_clock_ana", link, extra: { "CONTENT_TYPE" => "application/json" })
+        end.to raise_error(ActiveRecord::StatementInvalid, /Simulated transient audit failure/)
+
+        expect(TimekeepingShift.count).to eq(0)
+        expect(TimekeepingPunch.count).to eq(0)
+        expect(TimekeepingClockAction.count).to eq(0)
+
+        # Retrying the same key after the transient error clears succeeds as a fresh (non-replayed) write.
+        post "/api/v1/employee/clock/in",
+          params: { action_key: "ck-transient-1" }.to_json,
+          headers: headers_for("user_clock_ana", link, extra: { "CONTENT_TYPE" => "application/json" })
+        expect(response).to have_http_status(:created)
+        expect(response.headers["X-Idempotent-Replay"]).to be_nil
+        expect(TimekeepingShift.count).to eq(1)
+        expect(TimekeepingPunch.count).to eq(1)
+        expect(TimekeepingClockAction.count).to eq(1)
+      end
+    end
+
+    it "rejects in-flight new actions and replays without calling Clerk when user is deactivated and reactivated before worker lock, while allowing an eligible fresh session" do
+      base = Time.find_zone("Pacific/Guam").local(2026, 12, 5, 14, 0, 0)
+      travel_to(base) do
+        # First record a legitimate saved clock-in so we can test both replay and new action races.
+        post "/api/v1/employee/clock/in",
+          params: { action_key: "ck-fence-saved" }.to_json,
+          headers: headers_for("user_clock_ana", link, sid: "sess_before_deact", extra: { "CONTENT_TYPE" => "application/json" })
+        expect(response).to have_http_status(:created)
+
+        # 1. Deterministic deactivation + reactivation AFTER authentication and BEFORE worker lock on a NEW action (clock_out).
+        deactivation_time = base + 10.minutes
+        triggered_new = false
+        allow_any_instance_of(Timekeeping::PhoneClock).to receive(:with_fenced_write_locks).and_wrap_original do |original, **kwargs, &block|
+          unless triggered_new
+            triggered_new = true
+            User.where(id: worker.id).update_all(active: false, deactivated_at: deactivation_time, deactivation_reason: "last_employee_link_closed")
+            User.where(id: worker.id).update_all(active: true)
+          end
+          original.call(**kwargs, &block)
+        end
+
+        post "/api/v1/employee/clock/out",
+          params: { action_key: "ck-fence-race-new" }.to_json,
+          headers: headers_for("user_clock_ana", link, sid: "sess_before_deact", extra: { "CONTENT_TYPE" => "application/json" })
+        expect(response).to have_http_status(:unauthorized)
+        expect(response.parsed_body).to eq(EmployeeLinks::SessionFence::SIGN_IN_AGAIN.stringify_keys)
+        expect(clerk).not_to have_received(:fetch_session)
+        expect(TimekeepingShift.sole.status).to eq("working")
+        expect(TimekeepingClockAction.where(action_key: "ck-fence-race-new")).to be_empty
+
+        # Reset deactivated_at back to nil to test the exact same in-flight race on a STORED REPLAY.
+        User.where(id: worker.id).update_all(deactivated_at: nil, deactivation_reason: nil, active: true)
+        second_deactivation_time = base + 20.minutes
+        triggered_replay = false
+        allow_any_instance_of(Timekeeping::PhoneClock).to receive(:with_fenced_write_locks).and_wrap_original do |original, **kwargs, &block|
+          unless triggered_replay
+            triggered_replay = true
+            User.where(id: worker.id).update_all(active: false, deactivated_at: second_deactivation_time, deactivation_reason: "last_employee_link_closed")
+            User.where(id: worker.id).update_all(active: true)
+          end
+          original.call(**kwargs, &block)
+        end
+
+        post "/api/v1/employee/clock/in",
+          params: { action_key: "ck-fence-saved" }.to_json,
+          headers: headers_for("user_clock_ana", link, sid: "sess_before_deact", extra: { "CONTENT_TYPE" => "application/json" })
+        expect(response).to have_http_status(:unauthorized)
+        expect(response.parsed_body).to eq(EmployeeLinks::SessionFence::SIGN_IN_AGAIN.stringify_keys)
+        expect(clerk).not_to have_received(:fetch_session)
+
+        # Restore original hook and verify normal post-reactivation auth:
+        # old session is refused at auth, while an eligible fresh session (> cutoff) succeeds on new action and replay.
+        allow_any_instance_of(Timekeeping::PhoneClock).to receive(:with_fenced_write_locks).and_call_original
+        clerk_session!("sess_before_deact", user_id: "user_clock_ana", created_at: base)
+        clerk_session!("sess_after_react", user_id: "user_clock_ana", created_at: second_deactivation_time + 10.minutes)
+
+        post "/api/v1/employee/clock/out",
+          params: { action_key: "ck-fence-old-session" }.to_json,
+          headers: headers_for("user_clock_ana", link, sid: "sess_before_deact", extra: { "CONTENT_TYPE" => "application/json" })
+        expect(response).to have_http_status(:unauthorized)
+        expect(response.parsed_body).to eq(EmployeeLinks::SessionFence::SIGN_IN_AGAIN.stringify_keys)
+
+        travel 30.minutes
+        post "/api/v1/employee/clock/out",
+          params: { action_key: "ck-fence-fresh-session" }.to_json,
+          headers: headers_for("user_clock_ana", link, sid: "sess_after_react", extra: { "CONTENT_TYPE" => "application/json" })
+        expect(response).to have_http_status(:ok)
+        expect(response.headers["X-Idempotent-Replay"]).to be_nil
+
+        post "/api/v1/employee/clock/out",
+          params: { action_key: "ck-fence-fresh-session" }.to_json,
+          headers: headers_for("user_clock_ana", link, sid: "sess_after_react", extra: { "CONTENT_TYPE" => "application/json" })
+        expect(response).to have_http_status(:ok)
+        expect(response.headers["X-Idempotent-Replay"]).to eq("true")
+      end
+    end
+
+    it "preserves the assisted W-4 facilitator session fence on employee portal clock requests" do
+      base = Time.find_zone("Pacific/Guam").local(2026, 12, 5, 15, 0, 0)
+      travel_to(base) do
+        sid = "sess_w4_fenced"
+        TenantScope.with_company(company.id) do
+          EmployeeW4AssistedSession.create!(
+            company: company,
+            employee: coworker,
+            form_kind: "w4",
+            form_year: 2026,
+            assisted_by_user: worker,
+            assisted_by_role: "client_manager",
+            launch_grant_digest: Digest::SHA256.hexdigest("grant-1"),
+            launch_grant_expires_at: base + 10.minutes,
+            redemption_attempted_at: base,
+            assisted_id_type: EmployeeW4AssistedSession::ID_TYPES.keys.first,
+            assisted_id_attested_at: base,
+            manager_step_up_at: base,
+            manager_auth_level: "second_factor",
+            manager_session_ref_sha256: Digest::SHA256.hexdigest(sid),
+            device_ip_address: "127.0.0.1",
+            device_user_agent: "RSpec",
+            status: "pending_handoff",
+            started_at: base,
+            expires_at: base + 30.minutes,
+            visited_steps: {}
+          )
+        end
+
+        post "/api/v1/employee/clock/in",
+          params: { action_key: "ck-w4-fenced" }.to_json,
+          headers: headers_for("user_clock_ana", link, sid: sid, extra: { "CONTENT_TYPE" => "application/json" })
+        expect(response).to have_http_status(:unauthorized)
+        expect(response.parsed_body).to eq(EmployeeLinks::SessionFence::SIGN_IN_AGAIN.stringify_keys)
+        expect(TimekeepingShift.count).to eq(0)
+      end
+    end
+
+    describe "cross-origin employee fetch CORS, X-Idempotent-Replay exposure, and M4 origin gate parity" do
+      let(:demo_origin) { "https://harbor-clock-demo.#{TenantSubdomainRegistry::DEFAULT_ROOT_DOMAIN}" }
+      let(:other_demo_origin) { "https://other-clock-demo.#{TenantSubdomainRegistry::DEFAULT_ROOT_DOMAIN}" }
+      let(:evil_origin) { "https://evil.example" }
+      let(:static_origin) { PayrollCors::STATIC_ORIGINS.first }
+
+      before do
+        # Remove the outer test stubs so real origin, azp, demo enforcement, and CORS rules run end-to-end.
+        allow(EmployeeAppSwitch::Enforcement).to receive(:demo_request_allowed?).and_call_original
+        allow(EmployeeLinks).to receive(:demo_request_allowed?).and_call_original
+        allow(EmployeeLinks).to receive(:demo_origin_allowed?).and_call_original
+        TenantSubdomainRegistry.invalidate!
+      end
+
+      [ ProcessRole::EMPLOYEE_WEB, ProcessRole::ALL ].each do |role|
+        it "exposes X-Idempotent-Replay for allowlisted employee origins and rejects disallowed origins under APP_PROCESS_ROLE=#{role}" do
+          allow(ProcessRole).to receive(:current).and_return(role)
+
+          # Preflight from allowlisted demo tenant origin succeeds.
+          options "/api/v1/employee/clock/in", headers: {
+            "Origin" => demo_origin,
+            "Access-Control-Request-Method" => "POST",
+            "Access-Control-Request-Headers" => "Authorization, Content-Type, X-Employee-Link-Id"
+          }
+          expect(response).to have_http_status(:ok)
+          expect(response.headers["Access-Control-Allow-Origin"]).to eq(demo_origin)
+          expect(response.headers["Access-Control-Allow-Credentials"]).to eq("true")
+
+          travel_to(Time.find_zone("Pacific/Guam").local(2026, 12, 5, 16, 0, 0)) do
+            # Initial clock-in from allowlisted tenant origin exposes X-Idempotent-Replay.
+            post "/api/v1/employee/clock/in",
+              params: { action_key: "ck-cors-#{role}" }.to_json,
+              headers: headers_for("user_clock_ana", link, azp: demo_origin,
+                extra: { "CONTENT_TYPE" => "application/json", "Origin" => demo_origin })
+            expect(response).to have_http_status(:created)
+            expect(response.headers["Access-Control-Allow-Origin"]).to eq(demo_origin)
+            expect(response.headers["Access-Control-Expose-Headers"]).to include("X-Idempotent-Replay")
+            expect(response.headers["X-Idempotent-Replay"]).to be_nil
+
+            # Replayed clock-in sends X-Idempotent-Replay: true AND exposes it to cross-origin fetch.
+            post "/api/v1/employee/clock/in",
+              params: { action_key: "ck-cors-#{role}" }.to_json,
+              headers: headers_for("user_clock_ana", link, azp: demo_origin,
+                extra: { "CONTENT_TYPE" => "application/json", "Origin" => demo_origin })
+            expect(response).to have_http_status(:created)
+            expect(response.headers["Access-Control-Allow-Origin"]).to eq(demo_origin)
+            expect(response.headers["Access-Control-Expose-Headers"]).to include("X-Idempotent-Replay")
+            expect(response.headers["X-Idempotent-Replay"]).to eq("true")
+
+            # Rejected origins receive no CORS headers and cannot bypass demo origin gates.
+            [ evil_origin, other_demo_origin, "https://unregistered.#{TenantSubdomainRegistry::DEFAULT_ROOT_DOMAIN}" ].each do |rejected|
+              options "/api/v1/employee/clock/in", headers: {
+                "Origin" => rejected,
+                "Access-Control-Request-Method" => "POST"
+              }
+              expect(response.headers["Access-Control-Allow-Origin"]).to be_nil
+              expect(response.headers["Access-Control-Expose-Headers"]).to be_nil
+
+              post "/api/v1/employee/clock/in",
+                params: { action_key: "ck-cors-rejected-#{role}" }.to_json,
+                headers: headers_for("user_clock_ana", link, azp: demo_origin,
+                  extra: { "CONTENT_TYPE" => "application/json", "Origin" => rejected })
+              expect(response).to have_http_status(:not_found)
+              expect(response.headers["Access-Control-Allow-Origin"]).to be_nil
+              expect(response.headers["Access-Control-Expose-Headers"]).to be_nil
+            end
+
+            # Under employee_web, static staff/dev origins remain refused on CORS.
+            if role == ProcessRole::EMPLOYEE_WEB
+              options "/api/v1/employee/clock/in", headers: {
+                "Origin" => static_origin,
+                "Access-Control-Request-Method" => "POST"
+              }
+              expect(response.headers["Access-Control-Allow-Origin"]).to be_nil
+              expect(response.headers["Access-Control-Expose-Headers"]).to be_nil
+            end
+
+            # Tenant route isolation: allowlisted tenant origin gets no CORS on non-portal API routes.
+            options "/api/v1/companies", headers: {
+              "Origin" => demo_origin,
+              "Access-Control-Request-Method" => "GET"
+            }
+            expect(response.headers["Access-Control-Allow-Origin"]).to be_nil
+            expect(response.headers["Access-Control-Expose-Headers"]).to be_nil
+          end
+        end
+      end
+
+      it "preserves M4 bearer/session and origin refusal parity with /api/v1/employee/context without loosening any gate" do
+        # Baseline: allowlisted demo origin + matching azp passes both M4 context and phone clock.
+        valid_headers = headers_for("user_clock_ana", link, azp: demo_origin,
+          extra: { "CONTENT_TYPE" => "application/json", "Origin" => demo_origin })
+        get "/api/v1/employee/context", headers: valid_headers
+        expect(response).to have_http_status(:ok)
+
+        get "/api/v1/employee/clock", headers: valid_headers
+        expect(response).to have_http_status(:ok)
+
+        # Every bearer/session/origin refusal on M4 context must also be refused identically on phone clock.
+        denied_cases = {
+          "missing bearer" => { "X-Employee-Link-Id" => link.id.to_s, "Origin" => demo_origin, "CONTENT_TYPE" => "application/json" },
+          "wrong azp (staff origin)" => headers_for("user_clock_ana", link, azp: EmployeeLinkHelpers::PAYROLL_ORIGIN,
+            extra: { "Origin" => demo_origin, "CONTENT_TYPE" => "application/json" }),
+          "wrong azp (other demo origin)" => headers_for("user_clock_ana", link, azp: other_demo_origin,
+            extra: { "Origin" => demo_origin, "CONTENT_TYPE" => "application/json" }),
+          "wrong Origin (other demo origin)" => headers_for("user_clock_ana", link, azp: demo_origin,
+            extra: { "Origin" => other_demo_origin, "CONTENT_TYPE" => "application/json" }),
+          "wrong Origin (arbitrary origin)" => headers_for("user_clock_ana", link, azp: demo_origin,
+            extra: { "Origin" => evil_origin, "CONTENT_TYPE" => "application/json" })
+        }
+
+        denied_cases.each do |label, case_headers|
+          get "/api/v1/employee/context", headers: case_headers
+          expect([ response.status, response.body ]).to eq([ 404, "" ]), "context unexpectedly allowed #{label}"
+
+          post "/api/v1/employee/clock/in",
+            params: { action_key: "ck-parity-#{label.parameterize}" }.to_json,
+            headers: case_headers
+          expect([ response.status, response.body ]).to eq([ 404, "" ]), "clock/in unexpectedly allowed #{label}"
+        end
+
+        expect(TimekeepingShift.count).to eq(0)
+      end
+
+      it "denies new writes and stored replays if EmployeeAppSwitch::Update turns off master switch after controller read access" do
+        travel_to(Time.find_zone("Pacific/Guam").local(2026, 12, 5, 17, 0, 0)) do
+          valid_headers = headers_for("user_clock_ana", link, azp: demo_origin,
+            extra: { "CONTENT_TYPE" => "application/json", "Origin" => demo_origin })
+
+          post "/api/v1/employee/clock/in",
+            params: { action_key: "ck-master-http-saved" }.to_json,
+            headers: valid_headers
+          expect(response).to have_http_status(:created)
+
+          # Simulate master switch turned off AFTER BaseController/ClockController read access and BEFORE locked write check.
+          turned_off = false
+          allow_any_instance_of(Timekeeping::PhoneClock).to receive(:with_fenced_write_locks).and_wrap_original do |original, **kwargs, &block|
+            unless turned_off
+              turned_off = true
+              EmployeeAppSwitch::Update.new(
+                company: Company.find(company.id),
+                actor: admin,
+                changes: { EmployeeAppSwitch::MASTER => false },
+                reason: "Turn off master switch before lock",
+                session_claims: nil
+              ).call
+            end
+            original.call(**kwargs, &block)
+          end
+
+          # Stored replay is denied even though controller read access succeeded before master switch turned off.
+          post "/api/v1/employee/clock/in",
+            params: { action_key: "ck-master-http-saved" }.to_json,
+            headers: valid_headers
+          expect([ response.status, response.body ]).to eq([ 404, "" ])
+        end
       end
     end
   end

@@ -28,6 +28,13 @@ module Timekeeping
       end
     end
 
+    class SessionFencedError < Error
+      def initialize(code = EmployeeLinks::SessionFence::SIGN_IN_AGAIN.fetch(:code),
+                     message = EmployeeLinks::SessionFence::SIGN_IN_AGAIN.fetch(:error))
+        super(code, message, status: :unauthorized)
+      end
+    end
+
     class ValidationError < Error
       def initialize(code, message)
         super(code, message, status: :unprocessable_entity)
@@ -101,7 +108,7 @@ module Timekeeping
       end
     end
 
-    def initialize(context:, actor:, link: nil, azp: nil, origin: nil, impersonated: false)
+    def initialize(context:, actor:, link: nil, azp: nil, origin: nil, impersonated: false, verified_session: nil)
       @context = context
       @company = context.company
       @employee = context.employee
@@ -110,6 +117,7 @@ module Timekeeping
       @azp = azp
       @origin = origin
       @impersonated = impersonated
+      @verified_session = verified_session
     end
 
     def status_payload
@@ -170,10 +178,18 @@ module Timekeeping
         active = TimekeepingShift.where(company_id: locked_company.id, clock_subject_id: subject.id)
           .active.includes(:punches).first
         if active
-          raise ConflictError.new(
-            "already_clocked_in",
-            "You are already clocked in.",
-            details: { "active_shift" => serialize_shift(active) }
+          next record_rejected_outcome!(
+            action_type: "clock_in",
+            code: "already_clocked_in",
+            message: "You are already clocked in.",
+            details: { "active_shift" => serialize_shift(active) },
+            company: locked_company,
+            subject: subject,
+            employee: fresh_employee,
+            user: fresh_user,
+            link: fresh_link,
+            action_key: key,
+            fingerprint: fingerprint
           )
         end
 
@@ -185,10 +201,18 @@ module Timekeeping
           .includes(:punches)
           .first
         if overlapping
-          raise ConflictError.new(
-            "overlapping_shift",
-            "This clock-in overlaps an existing shift.",
-            details: { "conflicting_shift" => serialize_shift(overlapping) }
+          next record_rejected_outcome!(
+            action_type: "clock_in",
+            code: "overlapping_shift",
+            message: "This clock-in overlaps an existing shift.",
+            details: { "conflicting_shift" => serialize_shift(overlapping) },
+            company: locked_company,
+            subject: subject,
+            employee: fresh_employee,
+            user: fresh_user,
+            link: fresh_link,
+            action_key: key,
+            fingerprint: fingerprint
           )
         end
 
@@ -226,11 +250,7 @@ module Timekeeping
       key = normalize_action_key!(action_key)
       requested_shift_id = normalize_optional_shift_id!(shift_id)
 
-      with_fenced_write_locks(create_subject: false) do |locked_company, activation, fresh_employee, fresh_link, fresh_user, subject|
-        unless subject
-          raise ConflictError.new("not_clocked_in", "You are not currently clocked in.")
-        end
-
+      with_fenced_write_locks(create_subject: true) do |locked_company, activation, fresh_employee, fresh_link, fresh_user, subject|
         fingerprint = build_fingerprint(
           action_type: "clock_out",
           company_id: locked_company.id,
@@ -245,30 +265,65 @@ module Timekeeping
         shift = TimekeepingShift.where(company_id: locked_company.id, clock_subject_id: subject.id)
           .active.lock("FOR UPDATE").first
         unless shift
-          raise ConflictError.new("not_clocked_in", "You are not currently clocked in.")
+          next record_rejected_outcome!(
+            action_type: "clock_out",
+            code: "not_clocked_in",
+            message: "You are not currently clocked in.",
+            company: locked_company,
+            subject: subject,
+            employee: fresh_employee,
+            user: fresh_user,
+            link: fresh_link,
+            action_key: key,
+            fingerprint: fingerprint
+          )
         end
 
         if shift.on_break?
-          raise ConflictError.new(
-            "shift_on_break",
-            "End your break before clocking out.",
-            details: { "active_shift" => serialize_shift(shift) }
+          next record_rejected_outcome!(
+            action_type: "clock_out",
+            code: "shift_on_break",
+            message: "End your break before clocking out.",
+            details: { "active_shift" => serialize_shift(shift) },
+            company: locked_company,
+            subject: subject,
+            employee: fresh_employee,
+            user: fresh_user,
+            link: fresh_link,
+            action_key: key,
+            fingerprint: fingerprint
           )
         end
 
         if requested_shift_id && shift.id != requested_shift_id
-          raise ConflictError.new(
-            "shift_mismatch",
-            "Your active shift changed. Refresh your clock status and try again.",
-            details: { "active_shift" => serialize_shift(shift) }
+          next record_rejected_outcome!(
+            action_type: "clock_out",
+            code: "shift_mismatch",
+            message: "Your active shift changed. Refresh your clock status and try again.",
+            details: { "active_shift" => serialize_shift(shift) },
+            company: locked_company,
+            subject: subject,
+            employee: fresh_employee,
+            user: fresh_user,
+            link: fresh_link,
+            action_key: key,
+            fingerprint: fingerprint
           )
         end
 
         occurred_at = Time.current
         if occurred_at < shift.clocked_in_at
-          raise ConflictError.new(
-            "invalid_clock_out_time",
-            "Clock-out time cannot be earlier than clock-in time."
+          next record_rejected_outcome!(
+            action_type: "clock_out",
+            code: "invalid_clock_out_time",
+            message: "Clock-out time cannot be earlier than clock-in time.",
+            company: locked_company,
+            subject: subject,
+            employee: fresh_employee,
+            user: fresh_user,
+            link: fresh_link,
+            action_key: key,
+            fingerprint: fingerprint
           )
         end
 
@@ -280,10 +335,18 @@ module Timekeeping
             .includes(:punches)
             .first
           if overlapping
-            raise ConflictError.new(
-              "overlapping_shift",
-              "This clock-out overlaps an existing shift.",
-              details: { "conflicting_shift" => serialize_shift(overlapping) }
+            next record_rejected_outcome!(
+              action_type: "clock_out",
+              code: "overlapping_shift",
+              message: "This clock-out overlaps an existing shift.",
+              details: { "conflicting_shift" => serialize_shift(overlapping) },
+              company: locked_company,
+              subject: subject,
+              employee: fresh_employee,
+              user: fresh_user,
+              link: fresh_link,
+              action_key: key,
+              fingerprint: fingerprint
             )
           end
         end
@@ -317,17 +380,17 @@ module Timekeeping
 
     private
 
-    attr_reader :context, :company, :employee, :actor, :link, :azp, :origin, :impersonated
+    attr_reader :context, :company, :employee, :actor, :link, :azp, :origin, :impersonated, :verified_session
 
-    # Canonical lock order (matching ModuleSwitch.transition, DemoStop,
-    # EmployeeStatusTransitionService, and EmployeeLinks):
+    # Canonical lock order (matching EmployeeAppSwitch::Update, ModuleSwitch.transition,
+    # DemoStop, EmployeeStatusTransitionService, and EmployeeLinks):
     #   Organization (FOR KEY SHARE)
-    #     -> Company (FOR KEY SHARE)
+    #     -> Company (FOR KEY SHARE; serializes with EmployeeAppSwitch::Update / DemoStop FOR UPDATE)
     #     -> CompanyModuleSwitch (FOR SHARE via ModuleSwitch.with_open!)
     #     -> Employee (FOR SHARE)
     #     -> User (FOR SHARE)
     #     -> EmployeeAccountLink (FOR SHARE)
-    #     -> reverify current authorization under held locks (for writes and replays)
+    #     -> reverify current authorization uncached under held locks (for writes and replays)
     #     -> TimekeepingClockSubject (FOR UPDATE)
     #     -> TimekeepingShift (FOR UPDATE)
     def with_fenced_write_locks(create_subject:)
@@ -335,14 +398,22 @@ module Timekeeping
       raise AuthorizationError unless link && actor && employee && company
 
       TimekeepingShift.transaction do
-        locked_organization = Organization.lock("FOR KEY SHARE").find(company.organization_id)
-        locked_company = Company.lock("FOR KEY SHARE").find(company.id)
-        raise AuthorizationError unless locked_company.organization_id == locked_organization.id
+        ActiveRecord::Base.uncached do
+          CompanyFeatures.without_cache do
+            locked_organization = Organization.lock("FOR KEY SHARE").find(company.organization_id)
+            locked_company = Company.lock("FOR KEY SHARE").find(company.id)
+            raise AuthorizationError unless locked_company.organization_id == locked_organization.id
+            raise AuthorizationError unless locked_organization.active? && locked_company.active? &&
+              locked_company.operating? && !locked_company.practice_copy?
 
-        ModuleSwitch.with_open!(locked_company, SWITCH_KEY) do |activation|
-          fresh_employee, fresh_link, fresh_user = lock_and_reverify_worker!(locked_company)
-          subject = lock_clock_subject!(locked_company, fresh_employee, create_if_missing: create_subject)
-          yield locked_company, activation, fresh_employee, fresh_link, fresh_user, subject
+            locked_company.association(:organization).target = locked_organization
+
+            ModuleSwitch.with_open!(locked_company, SWITCH_KEY) do |activation|
+              fresh_employee, fresh_link, fresh_user = lock_and_reverify_worker!(locked_organization, locked_company)
+              subject = lock_clock_subject!(locked_company, fresh_employee, create_if_missing: create_subject)
+              yield locked_company, activation, fresh_employee, fresh_link, fresh_user, subject
+            end
+          end
         end
       end
     rescue ActiveRecord::RecordNotUnique => error
@@ -353,10 +424,11 @@ module Timekeeping
       handle_unique_or_exclusion_error!(error)
     end
 
-    def lock_and_reverify_worker!(locked_company)
+    def lock_and_reverify_worker!(locked_organization, locked_company)
       # Lock Employee -> User -> EmployeeAccountLink in the canonical EmployeeLinks
-      # direction so normal revocation, user deactivation, employee termination, and
-      # DemoStop serialize cleanly with both new punches and cached retries.
+      # direction so normal revocation, user deactivation, employee termination,
+      # EmployeeAppSwitch::Update, and DemoStop serialize cleanly with both new
+      # punches and cached retries.
       fresh_employee = Employee.lock("FOR SHARE").find_by(id: employee.id, company_id: locked_company.id)
       fresh_user = User.lock("FOR SHARE").find_by(id: actor.id)
       fresh_link = EmployeeAccountLink.lock("FOR SHARE").find_by(id: link.id, company_id: locked_company.id)
@@ -366,30 +438,98 @@ module Timekeeping
       fresh_link.association(:company).target = locked_company
       fresh_link.association(:employee).target = fresh_employee
       fresh_link.association(:user).target = fresh_user
+      fresh_user.association(:organization).target = locked_organization if fresh_user.organization_id == locked_organization.id
+      fresh_user.association(:company).target = locked_company if fresh_user.company_id == locked_company.id
 
-      allowed = CompanyFeatures.with_cache do
-        self.class.can_clock?(
-          link: fresh_link,
-          user: fresh_user,
-          impersonated: impersonated,
-          company: locked_company,
-          employee: fresh_employee,
-          check_switch: false,
-          retire_windows: false
-        )
-      end
+      fresh_features = CompanyFeatures.for(locked_company, retire_windows: false)
+      allowed = self.class.can_clock?(
+        link: fresh_link,
+        user: fresh_user,
+        impersonated: impersonated,
+        company: locked_company,
+        employee: fresh_employee,
+        check_switch: false,
+        retire_windows: false
+      )
       raise AuthorizationError unless allowed
 
-      if azp.present?
-        openable = CompanyFeatures.with_cache do
-          EmployeeLinks.openable?(fresh_user, fresh_link, azp: azp, origin: origin)
-        end
-        raise AuthorizationError unless openable
-      else
-        raise AuthorizationError unless EmployeeLinks.demo_boundary_allows?(fresh_user, locked_company)
+      raise AuthorizationError unless locked_origin_and_demo_allowed?(
+        locked_company: locked_company,
+        fresh_user: fresh_user,
+        fresh_features: fresh_features
+      )
+
+      if EmployeeLinks::SessionFence.fenced_for_locked_user?(fresh_user, verified_session: verified_session) ||
+          locked_facilitator_session_fenced?(locked_company, fresh_user)
+        raise SessionFencedError
       end
 
       [ fresh_employee, fresh_link, fresh_user ]
+    end
+
+    def locked_facilitator_session_fenced?(locked_company, fresh_user)
+      sid = verified_session&.session_id
+      return false unless sid.is_a?(String) && sid.present?
+
+      digest = Digest::SHA256.hexdigest(sid)
+      if TenantScope.current&.mode == "company"
+        EmployeeW4AssistedSession.where(
+          company_id: locked_company.id,
+          assisted_by_user_id: fresh_user.id,
+          manager_session_ref_sha256: digest
+        ).where.not(redemption_attempted_at: nil).exists?
+      else
+        W4AssistedSigning.facilitator_session_digest_fenced?(user_id: fresh_user.id, session_ref_sha256: digest)
+      end
+    end
+
+    def locked_origin_and_demo_allowed?(locked_company:, fresh_user:, fresh_features:)
+      return false unless EmployeeLinks.demo_boundary_allows?(fresh_user, locked_company)
+
+      if azp.present? || verified_session.present?
+        return false unless locked_azp_allowed?(locked_company, fresh_features)
+        return false unless locked_request_origin_allowed?(locked_company, fresh_features)
+      elsif locked_company.demo?
+        return false unless EmployeeAppSwitch::Enforcement.demo_request_allowed?(locked_company)
+      end
+
+      true
+    end
+
+    def locked_azp_allowed?(locked_company, fresh_features)
+      if TenantSubdomainRegistry.client_origin?(azp)
+        return false unless locked_subdomain_origin_matches?(locked_company, azp, fresh_features)
+        return !locked_company.demo? || EmployeeAppSwitch::Enforcement.demo_request_allowed?(locked_company)
+      end
+
+      return true unless locked_company.demo?
+
+      EmployeeLinks.demo_request_allowed?(locked_company, azp)
+    end
+
+    def locked_request_origin_allowed?(locked_company, fresh_features)
+      return true if origin.blank?
+
+      if TenantSubdomainRegistry.client_origin?(origin)
+        return false unless locked_subdomain_origin_matches?(locked_company, origin, fresh_features)
+        return !locked_company.demo? || EmployeeAppSwitch::Enforcement.demo_request_allowed?(locked_company)
+      end
+
+      return true unless locked_company.demo?
+
+      EmployeeLinks.demo_origin_allowed?(locked_company, origin)
+    end
+
+    def locked_subdomain_origin_matches?(locked_company, candidate_origin, fresh_features)
+      return false unless candidate_origin.is_a?(String)
+
+      slug = candidate_origin.match(TenantSubdomainRegistry.origin_pattern)&.[](1)
+      return false unless slug.present? &&
+        TenantSubdomainRegistry::SLUG_PATTERN.match?(slug) &&
+        !TenantSubdomainRegistry::RESERVED_SLUGS.include?(slug)
+      return false unless locked_company.subdomain_slug == slug
+
+      fresh_features.subdomain_enabled?
     end
 
     def lock_clock_subject!(locked_company, fresh_employee, create_if_missing:)
@@ -467,6 +607,7 @@ module Timekeeping
         action_type: action_type,
         action_key: action_key,
         request_fingerprint: fingerprint,
+        outcome_kind: "succeeded",
         response_status: response_status,
         outcome_payload: payload
       )
@@ -482,6 +623,32 @@ module Timekeeping
       )
 
       Result.new(status_code: response_status, payload: payload, replayed: false)
+    end
+
+    def record_rejected_outcome!(
+      action_type:, code:, message:, company:, subject:, employee:, user:, link:,
+      action_key:, fingerprint:, details: {}
+    )
+      payload = { "code" => code, "error" => message }.merge(details)
+
+      TimekeepingClockAction.create!(
+        company: company,
+        clock_subject: subject,
+        employee: employee,
+        shift: nil,
+        punch: nil,
+        actor_user: user,
+        employee_account_link: link,
+        capture_channel: "phone",
+        action_type: action_type,
+        action_key: action_key,
+        request_fingerprint: fingerprint,
+        outcome_kind: "rejected",
+        response_status: 409,
+        outcome_payload: payload
+      )
+
+      Result.new(status_code: 409, payload: payload, replayed: false)
     end
 
     def replay_or_conflict!(locked_company, subject, action_key, expected_action_type, expected_fingerprint)
@@ -633,7 +800,8 @@ module Timekeeping
         raise ConflictError.new("already_clocked_in", "You are already clocked in.")
       elsif message.include?("timekeeping_shifts_no_overlapping_intervals")
         raise ConflictError.new("overlapping_shift", "This punch overlaps an existing shift.")
-      elsif message.include?("idx_timekeeping_clock_actions_scoped_key")
+      elsif message.include?("idx_timekeeping_clock_actions_scoped_key") ||
+          message.include?("idx_timekeeping_punches_scoped_action_key")
         raise ConflictError.new("clock_action_key_reused", "This action key was already used for another clock action.")
       end
 

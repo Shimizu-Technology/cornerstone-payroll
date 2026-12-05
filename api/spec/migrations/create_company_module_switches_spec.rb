@@ -15,6 +15,7 @@ require Rails.root.join("db/migrate/20261202180100_create_digital_w9_tables")
 require Rails.root.join("db/migrate/20261203200000_add_w4_assisted_signing_module_switch_key")
 require Rails.root.join("db/migrate/20261205140000_add_timekeeping_phone_clock_module_switch_key")
 require Rails.root.join("db/migrate/20261205140100_create_timekeeping_phone_clock_tables")
+require Rails.root.join("db/migrate/20261205140200_validate_timekeeping_phone_clock_constraints")
 
 RSpec.describe CreateCompanyModuleSwitches do
   [ false, true ].each do |enforced|
@@ -86,15 +87,17 @@ RSpec.describe CreateCompanyModuleSwitches do
     end.to raise_error(ActiveRecord::StatementInvalid, /Company module switch history must be retained/)
   end
 
-  it "adds and rolls back timekeeping.phone_clock without dropping concurrent module switch keys" do
+  it "adds, validates, and rolls back timekeeping.phone_clock while preserving sibling module key history" do
     ApplicationRecord.transaction(requires_new: true) do
       ApplicationRecord.with_connection do |connection|
         phone_clock_key = AddTimekeepingPhoneClockModuleSwitchKey.new
+        validate_phone_clock = ValidateTimekeepingPhoneClockConstraints.new
         concurrent_key = "payroll.filing_corrections_and_notices"
+        predecessor_keys = AddW4AssistedSigningModuleSwitchKey::KEYS
 
-        # Roll back phone clock key first, then simulate concurrent #904 key already present.
+        # Roll back phone clock key first, then simulate concurrent #904 key and persisted sibling history.
         phone_clock_key.suppress_messages { phone_clock_key.down }
-        existing_keys = AddTimekeepingPhoneClockModuleSwitchKey::FALLBACK_PREVIOUS_KEYS + [ concurrent_key ]
+        existing_keys = predecessor_keys + [ concurrent_key ]
         connection.remove_check_constraint(:company_module_switches, name: AddTimekeepingPhoneClockModuleSwitchKey::CONSTRAINT)
         connection.add_check_constraint(
           :company_module_switches,
@@ -102,18 +105,31 @@ RSpec.describe CreateCompanyModuleSwitches do
           name: AddTimekeepingPhoneClockModuleSwitchKey::CONSTRAINT
         )
 
-        # Upgrade preserves the concurrent key alongside timekeeping.phone_clock.
+        demo = create(:company, demo: true, payroll_environment: "live")
+        actor = create(:user, company: demo, organization: demo.organization, role: "org_admin")
+        TenantScope.with_company(demo.id) do
+          connection.execute(ActiveRecord::Base.sanitize_sql_array([
+            <<~SQL.squish,
+              INSERT INTO company_module_switches
+                (company_id, key, turned_on_at, turned_on_by_id, checks)
+              VALUES (?, ?, NOW(), ?, '[]'::jsonb)
+            SQL
+            demo.id, concurrent_key, actor.id
+          ]))
+        end
+
+        # Upgrade + validate preserves the sibling key and validates cleanly with sibling history rows present.
         phone_clock_key.suppress_messages { phone_clock_key.up }
+        validate_phone_clock.suppress_messages { validate_phone_clock.up }
         after_up = connection.select_value(<<~SQL)
           SELECT pg_get_constraintdef(oid) FROM pg_constraint
           WHERE conrelid = 'company_module_switches'::regclass
             AND conname = 'company_module_switches_key_check'
         SQL
         expect(after_up).to include(concurrent_key, "timekeeping.phone_clock")
+        expect(after_up).not_to include("NOT VALID")
 
         # Rollback refuses if phone clock history exists.
-        demo = create(:company, demo: true, payroll_environment: "live")
-        actor = create(:user, company: demo, organization: demo.organization, role: "org_admin")
         TenantScope.with_company(demo.id) do
           ModuleSwitch.turn_on_for_demo!(demo, "timekeeping.phone_clock", actor: actor, expected_id: nil)
         end
@@ -123,7 +139,7 @@ RSpec.describe CreateCompanyModuleSwitches do
           end
         end.to raise_error(ActiveRecord::IrreversibleMigration, /Phone clock module history must be retained/)
 
-        # Rollback with no phone clock rows removes only timekeeping.phone_clock and keeps the concurrent key.
+        # Rollback with sibling history present (and no phone clock rows) removes only timekeeping.phone_clock.
         connection.execute("ALTER TABLE company_module_switches DISABLE TRIGGER company_module_switches_close_once")
         CompanyModuleSwitch.where(key: "timekeeping.phone_clock").delete_all
         connection.execute("ALTER TABLE company_module_switches ENABLE TRIGGER company_module_switches_close_once")
@@ -136,6 +152,83 @@ RSpec.describe CreateCompanyModuleSwitches do
         SQL
         expect(after_down).to include(concurrent_key)
         expect(after_down).not_to include("timekeeping.phone_clock")
+        expect(CompanyModuleSwitch.where(company_id: demo.id, key: concurrent_key).count).to eq(1)
+      end
+
+      raise ActiveRecord::Rollback
+    end
+  end
+
+  it "fails before DDL on missing, compound, or partially parseable module key constraints without altering them" do
+    ApplicationRecord.transaction(requires_new: true) do
+      ApplicationRecord.with_connection do |connection|
+        phone_clock_key = AddTimekeepingPhoneClockModuleSwitchKey.new
+        constraint_name = AddTimekeepingPhoneClockModuleSwitchKey::CONSTRAINT
+
+        def_sql = <<~SQL
+          SELECT pg_get_constraintdef(oid) FROM pg_constraint
+          WHERE conrelid = 'company_module_switches'::regclass
+            AND conname = 'company_module_switches_key_check'
+        SQL
+
+        # 1. Missing constraint fails before DDL on both up and down.
+        connection.remove_check_constraint(:company_module_switches, name: constraint_name)
+        expect do
+          ApplicationRecord.transaction(requires_new: true) do
+            phone_clock_key.suppress_messages { phone_clock_key.up }
+          end
+        end.to raise_error(ActiveRecord::IrreversibleMigration, /Missing #{constraint_name}/)
+        expect(connection.select_value(def_sql)).to be_nil
+
+        expect do
+          ApplicationRecord.transaction(requires_new: true) do
+            phone_clock_key.suppress_messages { phone_clock_key.down }
+          end
+        end.to raise_error(ActiveRecord::IrreversibleMigration, /Missing #{constraint_name}/)
+
+        # 2. Compound constraint (valid IN list plus extra predicate) fails before DDL and keeps existing rule intact.
+        connection.add_check_constraint(
+          :company_module_switches,
+          "key IN ('hr.checklists', 'hr.i9_dates') AND company_id > 0",
+          name: constraint_name
+        )
+        compound_before = connection.select_value(def_sql)
+        expect do
+          ApplicationRecord.transaction(requires_new: true) do
+            phone_clock_key.suppress_messages { phone_clock_key.up }
+          end
+        end.to raise_error(ActiveRecord::IrreversibleMigration, /Unrecognized #{constraint_name}/)
+        expect(connection.select_value(def_sql)).to eq(compound_before)
+
+        # 3. Partially parseable / invalid key format fails before DDL and keeps existing rule intact.
+        connection.remove_check_constraint(:company_module_switches, name: constraint_name)
+        connection.add_check_constraint(
+          :company_module_switches,
+          "key IN ('hr.checklists', 'BAD-KEY')",
+          name: constraint_name
+        )
+        partial_before = connection.select_value(def_sql)
+        expect do
+          ApplicationRecord.transaction(requires_new: true) do
+            phone_clock_key.suppress_messages { phone_clock_key.up }
+          end
+        end.to raise_error(ActiveRecord::IrreversibleMigration, /Unrecognized #{constraint_name}/)
+        expect(connection.select_value(def_sql)).to eq(partial_before)
+
+        # 4. Non-allowlist operator (LIKE) fails before DDL and keeps existing rule intact.
+        connection.remove_check_constraint(:company_module_switches, name: constraint_name)
+        connection.add_check_constraint(
+          :company_module_switches,
+          "key LIKE 'hr.%'",
+          name: constraint_name
+        )
+        like_before = connection.select_value(def_sql)
+        expect do
+          ApplicationRecord.transaction(requires_new: true) do
+            phone_clock_key.suppress_messages { phone_clock_key.up }
+          end
+        end.to raise_error(ActiveRecord::IrreversibleMigration, /Unrecognized #{constraint_name}/)
+        expect(connection.select_value(def_sql)).to eq(like_before)
       end
 
       raise ActiveRecord::Rollback

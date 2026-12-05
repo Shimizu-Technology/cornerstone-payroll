@@ -43,13 +43,19 @@ module EmployeePortalRequestContext
 
     # A session from before the login was deactivated or revoked for an assisted
     # W-4 handoff never works again.
-    if EmployeeLinks::SessionFence.fenced?(user, @clerk_token_payload) ||
+    session_check = EmployeeLinks::SessionFence.evaluate(user, @clerk_token_payload)
+    if session_check.fenced ||
         W4AssistedSigning.facilitator_session_fenced?(user: user, claims: @clerk_token_payload)
       @employee_session_fenced = true
       return
     end
 
+    @verified_employee_session = session_check
     user
+  end
+
+  def verified_employee_session
+    @verified_employee_session
   end
 
   # True after verified_employee_portal_user refused only because the

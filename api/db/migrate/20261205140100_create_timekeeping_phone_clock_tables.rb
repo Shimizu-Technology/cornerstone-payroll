@@ -12,6 +12,10 @@ class CreateTimekeepingPhoneClockTables < ActiveRecord::Migration[8.1]
 
   def up
     execute "SET LOCAL lock_timeout = '5s'"
+    add_index :employee_account_links, %i[id employee_id company_id user_id],
+      unique: true,
+      if_not_exists: true,
+      name: :idx_employee_account_links_actor_key
     create_clock_subjects
     create_shifts
     create_punches
@@ -32,6 +36,7 @@ class CreateTimekeepingPhoneClockTables < ActiveRecord::Migration[8.1]
     drop_table :timekeeping_punches
     drop_table :timekeeping_shifts
     drop_table :timekeeping_clock_subjects
+    remove_index :employee_account_links, name: :idx_employee_account_links_actor_key, if_exists: true
     execute "DROP FUNCTION IF EXISTS prevent_timekeeping_evidence_mutation()"
     execute "DROP FUNCTION IF EXISTS protect_timekeeping_shift_lifecycle()"
     execute "DROP FUNCTION IF EXISTS protect_timekeeping_clock_subject_lifecycle()"
@@ -145,9 +150,15 @@ class CreateTimekeepingPhoneClockTables < ActiveRecord::Migration[8.1]
       t.datetime :created_at, null: false
 
       t.index %i[id company_id], unique: true, name: :idx_timekeeping_punches_tenant_key
-      t.index %i[id company_id clock_subject_id shift_id punch_type],
+      t.index %i[id company_id clock_subject_id shift_id punch_type capture_channel client_action_key actor_user_id],
         unique: true,
         name: :idx_timekeeping_punches_action_target_key
+      t.index %i[id company_id employee_account_link_id],
+        unique: true,
+        name: :idx_timekeeping_punches_action_link_key
+      t.index %i[company_id clock_subject_id client_action_key],
+        unique: true,
+        name: :idx_timekeeping_punches_scoped_action_key
       t.index %i[company_id shift_id punch_type], unique: true, name: :idx_timekeeping_punches_shift_type
       t.index %i[company_id clock_subject_id occurred_at id],
         order: { occurred_at: :desc, id: :desc },
@@ -159,7 +170,7 @@ class CreateTimekeepingPhoneClockTables < ActiveRecord::Migration[8.1]
         name: :timekeeping_punches_type_check
       t.check_constraint "capture_channel IN ('phone')",
         name: :timekeeping_punches_channel_check
-      t.check_constraint "capture_channel <> 'phone' OR employee_account_link_id IS NOT NULL",
+      t.check_constraint "capture_channel <> 'phone' OR (employee_account_link_id IS NOT NULL AND employee_id IS NOT NULL)",
         name: :timekeeping_punches_phone_link_check
       t.check_constraint "employee_account_link_id IS NULL OR employee_id IS NOT NULL",
         name: :timekeeping_punches_link_employee_check
@@ -180,7 +191,8 @@ class CreateTimekeepingPhoneClockTables < ActiveRecord::Migration[8.1]
       column: %i[clock_subject_id company_id employee_id], primary_key: %i[id company_id employee_id],
       name: :fk_timekeeping_punches_subject_employee, on_delete: :restrict
     add_foreign_key :timekeeping_punches, :employee_account_links,
-      column: %i[employee_account_link_id employee_id company_id], primary_key: %i[id employee_id company_id],
+      column: %i[employee_account_link_id employee_id company_id actor_user_id],
+      primary_key: %i[id employee_id company_id user_id],
       name: :fk_timekeeping_punches_employee_account_link, on_delete: :restrict
     add_foreign_key :timekeeping_punches, :timekeeping_shifts,
       column: %i[shift_id company_id clock_subject_id], primary_key: %i[id company_id clock_subject_id],
@@ -195,14 +207,15 @@ class CreateTimekeepingPhoneClockTables < ActiveRecord::Migration[8.1]
       t.references :company, null: false, index: false, foreign_key: { on_delete: :restrict }
       t.bigint :clock_subject_id, null: false
       t.bigint :employee_id
-      t.bigint :shift_id, null: false
-      t.bigint :punch_id, null: false
+      t.bigint :shift_id
+      t.bigint :punch_id
       t.references :actor_user, null: false, foreign_key: { to_table: :users, on_delete: :restrict }
       t.bigint :employee_account_link_id
       t.string :capture_channel, null: false, default: "phone"
       t.string :action_type, null: false
       t.string :action_key, null: false
       t.string :request_fingerprint, null: false
+      t.string :outcome_kind, null: false, default: "succeeded"
       t.integer :response_status, null: false
       t.jsonb :outcome_payload, null: false, default: {}
       t.datetime :created_at, null: false
@@ -210,13 +223,21 @@ class CreateTimekeepingPhoneClockTables < ActiveRecord::Migration[8.1]
       t.index %i[company_id clock_subject_id action_key],
         unique: true,
         name: :idx_timekeeping_clock_actions_scoped_key
-      t.index %i[company_id shift_id], name: :idx_timekeeping_clock_actions_shift
-      t.index %i[punch_id company_id], name: :idx_timekeeping_clock_actions_punch
+      t.index :punch_id,
+        unique: true,
+        where: "punch_id IS NOT NULL",
+        name: :idx_timekeeping_clock_actions_unique_punch
+      t.index %i[company_id shift_id],
+        where: "shift_id IS NOT NULL",
+        name: :idx_timekeeping_clock_actions_shift
+      t.index %i[punch_id company_id],
+        where: "punch_id IS NOT NULL",
+        name: :idx_timekeeping_clock_actions_punch
       t.index :employee_account_link_id, name: :index_timekeeping_clock_actions_on_employee_account_link_id
 
       t.check_constraint "capture_channel IN ('phone')",
         name: :timekeeping_clock_actions_channel_check
-      t.check_constraint "capture_channel <> 'phone' OR employee_account_link_id IS NOT NULL",
+      t.check_constraint "capture_channel <> 'phone' OR (employee_account_link_id IS NOT NULL AND employee_id IS NOT NULL)",
         name: :timekeeping_clock_actions_phone_link_check
       t.check_constraint "employee_account_link_id IS NULL OR employee_id IS NOT NULL",
         name: :timekeeping_clock_actions_link_employee_check
@@ -226,8 +247,21 @@ class CreateTimekeepingPhoneClockTables < ActiveRecord::Migration[8.1]
         name: :timekeeping_clock_actions_key_check
       t.check_constraint "request_fingerprint ~ '^[0-9a-f]{64}$'",
         name: :timekeeping_clock_actions_fingerprint_check
-      t.check_constraint "response_status BETWEEN 200 AND 299",
-        name: :timekeeping_clock_actions_status_check
+      t.check_constraint "outcome_kind IN ('succeeded', 'rejected')",
+        name: :timekeeping_clock_actions_outcome_kind_check
+      t.check_constraint <<~SQL.squish, name: :timekeeping_clock_actions_outcome_check
+        (
+          outcome_kind = 'succeeded'
+          AND response_status BETWEEN 200 AND 299
+          AND shift_id IS NOT NULL
+          AND punch_id IS NOT NULL
+        ) OR (
+          outcome_kind = 'rejected'
+          AND response_status = 409
+          AND shift_id IS NULL
+          AND punch_id IS NULL
+        )
+      SQL
       t.check_constraint "jsonb_typeof(outcome_payload) = 'object'",
         name: :timekeeping_clock_actions_payload_check
     end
@@ -239,15 +273,20 @@ class CreateTimekeepingPhoneClockTables < ActiveRecord::Migration[8.1]
       column: %i[clock_subject_id company_id employee_id], primary_key: %i[id company_id employee_id],
       name: :fk_timekeeping_clock_actions_subject_employee, on_delete: :restrict
     add_foreign_key :timekeeping_clock_actions, :employee_account_links,
-      column: %i[employee_account_link_id employee_id company_id], primary_key: %i[id employee_id company_id],
+      column: %i[employee_account_link_id employee_id company_id actor_user_id],
+      primary_key: %i[id employee_id company_id user_id],
       name: :fk_timekeeping_clock_actions_employee_account_link, on_delete: :restrict
     add_foreign_key :timekeeping_clock_actions, :timekeeping_shifts,
       column: %i[shift_id company_id clock_subject_id], primary_key: %i[id company_id clock_subject_id],
       name: :fk_timekeeping_clock_actions_shift, on_delete: :restrict
     add_foreign_key :timekeeping_clock_actions, :timekeeping_punches,
-      column: %i[punch_id company_id clock_subject_id shift_id action_type],
-      primary_key: %i[id company_id clock_subject_id shift_id punch_type],
+      column: %i[punch_id company_id clock_subject_id shift_id action_type capture_channel action_key actor_user_id],
+      primary_key: %i[id company_id clock_subject_id shift_id punch_type capture_channel client_action_key actor_user_id],
       name: :fk_timekeeping_clock_actions_punch, on_delete: :restrict
+    add_foreign_key :timekeeping_clock_actions, :timekeeping_punches,
+      column: %i[punch_id company_id employee_account_link_id],
+      primary_key: %i[id company_id employee_account_link_id],
+      name: :fk_timekeeping_clock_actions_punch_link, on_delete: :restrict
   end
 
   def install_rls_policies

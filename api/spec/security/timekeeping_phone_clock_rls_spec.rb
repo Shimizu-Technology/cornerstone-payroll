@@ -92,13 +92,22 @@ RSpec.describe "Timekeeping phone clock RLS isolation", :rls, type: :model do
       )
       Timekeeping::PhoneClock.new(context: link_a, actor: worker_a, link: link_a)
         .clock_in!(action_key: "ck-rls-a")
+      # Persist a deterministic rejected conflict outcome under RLS too (no punch/shift manufactured).
+      rejected_result = Timekeeping::PhoneClock.new(context: link_a, actor: worker_a, link: link_a)
+        .clock_in!(action_key: "ck-rls-a-conflict")
+      expect(rejected_result.status_code).to eq(409)
+      expect(rejected_result.payload["code"]).to eq("already_clocked_in")
 
       subject_a = TimekeepingClockSubject.sole
       shift_a = TimekeepingShift.sole
       punch_a = TimekeepingPunch.sole
-      action_a = TimekeepingClockAction.sole
+      action_a = TimekeepingClockAction.find_by!(action_key: "ck-rls-a")
+      rejected_action_a = TimekeepingClockAction.find_by!(action_key: "ck-rls-a-conflict")
+      expect(rejected_action_a.outcome_kind).to eq("rejected")
+      expect(rejected_action_a.shift_id).to be_nil
+      expect(rejected_action_a.punch_id).to be_nil
 
-      # Under enforced runtime RLS within company_a, DB FKs still reject cross-worker link and mismatched punch/action references.
+      # Under enforced runtime RLS within company_a, DB FKs still reject cross-worker link and 1-to-1 punch reuse.
       expect do
         ActiveRecord::Base.transaction(requires_new: true) do
           connection.execute(ActiveRecord::Base.sanitize_sql_array([
@@ -106,20 +115,36 @@ RSpec.describe "Timekeeping phone clock RLS isolation", :rls, type: :model do
               INSERT INTO timekeeping_clock_actions
                 (company_id, clock_subject_id, employee_id, shift_id, punch_id, actor_user_id,
                  employee_account_link_id, capture_channel, action_type, action_key, request_fingerprint,
-                 response_status, outcome_payload, created_at)
-              VALUES (?, ?, ?, ?, ?, ?, ?, 'phone', 'clock_in', 'ck-rls-cross-worker', ?, 201, '{}'::jsonb, NOW())
+                 outcome_kind, response_status, outcome_payload, created_at)
+              VALUES (?, ?, ?, NULL, NULL, ?, ?, 'phone', 'clock_in', 'ck-rls-cross-worker', ?, 'rejected', 409, '{}'::jsonb, NOW())
             SQL
-            company_a.id, subject_a.id, employee_a.id, shift_a.id, punch_a.id, worker_a.id,
+            company_a.id, subject_a.id, employee_a.id, worker_a.id,
             coworker_link_a.id, "d" * 64
           ]))
         end
       end.to raise_error(ActiveRecord::InvalidForeignKey, /fk_timekeeping_clock_actions_employee_account_link/)
 
+      expect do
+        ActiveRecord::Base.transaction(requires_new: true) do
+          connection.execute(ActiveRecord::Base.sanitize_sql_array([
+            <<~SQL.squish,
+              INSERT INTO timekeeping_clock_actions
+                (company_id, clock_subject_id, employee_id, shift_id, punch_id, actor_user_id,
+                 employee_account_link_id, capture_channel, action_type, action_key, request_fingerprint,
+                 outcome_kind, response_status, outcome_payload, created_at)
+              VALUES (?, ?, ?, ?, ?, ?, ?, 'phone', 'clock_in', 'ck-rls-dup-punch', ?, 'succeeded', 201, '{}'::jsonb, NOW())
+            SQL
+            company_a.id, subject_a.id, employee_a.id, shift_a.id, punch_a.id, worker_a.id,
+            link_a.id, "e" * 64
+          ]))
+        end
+      end.to raise_error(ActiveRecord::RecordNotUnique, /idx_timekeeping_clock_actions_unique_punch/)
+
       {
         subject_id: subject_a.id,
         shift_id: shift_a.id,
         punch_id: punch_a.id,
-        action_id: action_a.id
+        action_ids: [ action_a.id, rejected_action_a.id ]
       }
     end
 
@@ -127,14 +152,14 @@ RSpec.describe "Timekeeping phone clock RLS isolation", :rls, type: :model do
       expect(TimekeepingClockSubject.where(id: records[:subject_id]).count).to eq(1)
       expect(TimekeepingShift.where(id: records[:shift_id]).count).to eq(1)
       expect(TimekeepingPunch.where(id: records[:punch_id]).count).to eq(1)
-      expect(TimekeepingClockAction.where(id: records[:action_id]).count).to eq(1)
+      expect(TimekeepingClockAction.where(id: records[:action_ids]).count).to eq(2)
     end
 
     TenantScope.with_company(company_b.id) do
       expect(TimekeepingClockSubject.where(id: records[:subject_id]).count).to eq(0)
       expect(TimekeepingShift.where(id: records[:shift_id]).count).to eq(0)
       expect(TimekeepingPunch.where(id: records[:punch_id]).count).to eq(0)
-      expect(TimekeepingClockAction.where(id: records[:action_id]).count).to eq(0)
+      expect(TimekeepingClockAction.where(id: records[:action_ids]).count).to eq(0)
     end
 
     expect { TimekeepingShift.limit(1).load }.to raise_error(TenantScope::MissingContextError, /timekeeping_shifts/)

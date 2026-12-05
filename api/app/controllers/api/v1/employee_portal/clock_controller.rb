@@ -9,9 +9,10 @@ module Api
         before_action :require_clock_access!
         before_action :require_active_clock_worker!, only: %i[clock_in clock_out]
 
-        rescue_from ModuleSwitch::Off, with: :module_switched_off
-        rescue_from Timekeeping::PhoneClock::AuthorizationError, with: :render_unavailable
         rescue_from Timekeeping::PhoneClock::Error, with: :render_clock_error
+        rescue_from Timekeeping::PhoneClock::AuthorizationError, with: :render_unavailable
+        rescue_from Timekeeping::PhoneClock::SessionFencedError, with: :render_session_fenced
+        rescue_from ModuleSwitch::Off, with: :module_switched_off
 
         def show
           render json: phone_clock.status_payload
@@ -66,7 +67,8 @@ module Api
             link: @employee_link,
             azp: @clerk_token_payload&.dig("azp"),
             origin: request_origin,
-            impersonated: impersonated_session?
+            impersonated: impersonated_session?,
+            verified_session: verified_employee_session
           )
         end
 
@@ -89,6 +91,10 @@ module Api
 
         def module_switched_off
           render json: { code: "module_switched_off" }, status: :not_found
+        end
+
+        def render_session_fenced
+          render json: EmployeeLinks::SessionFence::SIGN_IN_AGAIN, status: :unauthorized
         end
 
         def render_unavailable

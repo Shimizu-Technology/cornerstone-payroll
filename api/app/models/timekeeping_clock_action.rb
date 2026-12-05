@@ -3,13 +3,14 @@
 class TimekeepingClockAction < ApplicationRecord
   ACTION_TYPES = %w[clock_in clock_out].freeze
   CAPTURE_CHANNELS = %w[phone].freeze
+  OUTCOME_KINDS = %w[succeeded rejected].freeze
   DIGEST_PATTERN = /\A[0-9a-f]{64}\z/
 
   belongs_to :company
   belongs_to :clock_subject, class_name: "TimekeepingClockSubject"
   belongs_to :employee, optional: true
-  belongs_to :shift, class_name: "TimekeepingShift"
-  belongs_to :punch, class_name: "TimekeepingPunch"
+  belongs_to :shift, class_name: "TimekeepingShift", optional: true
+  belongs_to :punch, class_name: "TimekeepingPunch", optional: true
   belongs_to :actor_user, class_name: "User"
   belongs_to :employee_account_link, optional: true
 
@@ -17,17 +18,34 @@ class TimekeepingClockAction < ApplicationRecord
 
   validates :capture_channel, inclusion: { in: CAPTURE_CHANNELS }
   validates :action_type, inclusion: { in: ACTION_TYPES }
+  validates :outcome_kind, inclusion: { in: OUTCOME_KINDS }
   validates :action_key, presence: true, length: { maximum: 128 }
   validates :request_fingerprint, format: { with: DIGEST_PATTERN }
-  validates :response_status, numericality: { only_integer: true, greater_than_or_equal_to: 200, less_than_or_equal_to: 299 }
+  validates :response_status, numericality: { only_integer: true }
   validates :employee_account_link, presence: true, if: -> { capture_channel == "phone" }
   validates :employee, presence: true, if: -> { employee_account_link_id.present? }
+  validate :outcome_fields_consistent
   validate :tenant_relations_match
 
   private
 
   def assign_employee_from_subject
     self.employee_id ||= clock_subject&.employee_id
+  end
+
+  def outcome_fields_consistent
+    case outcome_kind
+    when "succeeded"
+      unless response_status.is_a?(Integer) && response_status.between?(200, 299)
+        errors.add(:response_status, "must be 2xx for succeeded outcomes")
+      end
+      errors.add(:shift, "must be present for succeeded outcomes") if shift_id.nil?
+      errors.add(:punch, "must be present for succeeded outcomes") if punch_id.nil?
+    when "rejected"
+      errors.add(:response_status, "must be 409 for rejected outcomes") unless response_status == 409
+      errors.add(:shift, "must be blank for rejected outcomes") if shift_id.present?
+      errors.add(:punch, "must be blank for rejected outcomes") if punch_id.present?
+    end
   end
 
   def tenant_relations_match
@@ -41,8 +59,10 @@ class TimekeepingClockAction < ApplicationRecord
       errors.add(:shift, "must belong to the same company and clock subject")
     end
     if punch && (punch.company_id != company_id || punch.shift_id != shift_id ||
-        punch.clock_subject_id != clock_subject_id || punch.punch_type != action_type)
-      errors.add(:punch, "must belong to the same company, shift, clock subject, and action type")
+        punch.clock_subject_id != clock_subject_id || punch.punch_type != action_type ||
+        punch.capture_channel != capture_channel || punch.client_action_key != action_key ||
+        punch.actor_user_id != actor_user_id || punch.employee_account_link_id != employee_account_link_id)
+      errors.add(:punch, "must match company, shift, clock subject, action type, channel, key, actor, and link")
     end
     if employee_account_link && company_id
       if employee_account_link.company_id != company_id
@@ -51,6 +71,8 @@ class TimekeepingClockAction < ApplicationRecord
         errors.add(:employee_account_link, "must belong to the same employee")
       elsif clock_subject&.employee_id && employee_account_link.employee_id != clock_subject.employee_id
         errors.add(:employee_account_link, "must belong to the same employee")
+      elsif actor_user_id && employee_account_link.user_id != actor_user_id
+        errors.add(:employee_account_link, "must belong to the actor user")
       end
     end
   end

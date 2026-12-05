@@ -152,22 +152,32 @@ RSpec.describe "Timekeeping phone clock concurrency and lock order", :postgres_c
     end
   end
 
-  it "keeps exactly one active shift under parallel conflicting clock-in starts" do
+  it "keeps exactly one active shift under parallel conflicting clock-in starts and preserves the rejected outcome across clock-out" do
     outcomes = run_parallel do |index|
-      begin
-        [ :ok, service_for_worker.clock_in!(action_key: "ck-parallel-diff-#{index}") ]
-      rescue Timekeeping::PhoneClock::ConflictError => error
-        [ :conflict, error.code ]
-      end
+      result = service_for_worker.clock_in!(action_key: "ck-parallel-diff-#{index}")
+      [ result.status_code, "ck-parallel-diff-#{index}", result.payload["code"] ]
     end
 
-    expect(outcomes.map(&:first)).to contain_exactly(:ok, :conflict)
-    conflict = outcomes.find { |kind, _| kind == :conflict }
-    expect(conflict.last).to eq("already_clocked_in")
+    expect(outcomes.map(&:first)).to contain_exactly(201, 409)
+    conflict_key, conflict_code = outcomes.find { |status, _, _| status == 409 }[1, 2]
+    expect(conflict_code).to eq("already_clocked_in")
 
     TenantScope.with_company(company.id) do
       expect(TimekeepingShift.where(company_id: company.id).active.count).to eq(1)
       expect(TimekeepingPunch.where(company_id: company.id).count).to eq(1)
+      expect(TimekeepingClockAction.where(company_id: company.id, outcome_kind: "succeeded").count).to eq(1)
+      expect(TimekeepingClockAction.where(company_id: company.id, outcome_kind: "rejected").count).to eq(1)
+
+      # Clock out with a new key, then replay the lost conflicting key: it must stay 409 without creating a new shift.
+      out_result = service_for_worker.clock_out!(action_key: "ck-parallel-out")
+      expect(out_result.status_code).to eq(200)
+
+      replayed_conflict = service_for_worker.clock_in!(action_key: conflict_key)
+      expect(replayed_conflict.status_code).to eq(409)
+      expect(replayed_conflict.replayed).to be(true)
+      expect(replayed_conflict.payload["code"]).to eq("already_clocked_in")
+      expect(TimekeepingShift.where(company_id: company.id).count).to eq(1)
+      expect(TimekeepingPunch.where(company_id: company.id).count).to eq(2)
     end
   end
 
@@ -407,6 +417,161 @@ RSpec.describe "Timekeeping phone clock concurrency and lock order", :postgres_c
       expect do
         service_for_worker.clock_in!(action_key: "ck-race-terminate")
       end.to raise_error(Timekeeping::PhoneClock::AuthorizationError)
+    end
+  end
+
+  it "serializes EmployeeAppSwitch::Update master-switch-off with phone clock locks and bypasses SQL and CompanyFeatures caches for new writes and replays" do
+    # Record a saved clock-in first so we can verify both new action and stored replay are denied.
+    TenantScope.with_company(company.id) do
+      first = service_for_worker.clock_in!(action_key: "ck-master-replay")
+      expect(first.status_code).to eq(201)
+      out = service_for_worker.clock_out!(action_key: "ck-master-out")
+      expect(out.status_code).to eq(200)
+    end
+
+    # Interleaving: EmployeeAppSwitch::Update holds Company FOR UPDATE while turning off master switch.
+    # PhoneClock waits on Company FOR KEY SHARE (same Organization -> Company lock order, zero deadlock)
+    # even when the caller thread already warmed Rails SQL query cache and CompanyFeatures cache.
+    switch_holding = Queue.new
+    switch_release = Queue.new
+    worker_ready = Queue.new
+
+    allow(EmployeeAppSwitch::ProfileWriter).to receive(:apply!).and_wrap_original do |original, *args, **kwargs|
+      result = original.call(*args, **kwargs)
+      switch_holding << true
+      Timeout.timeout(10) { switch_release.pop }
+      result
+    end
+
+    switch_thread = Thread.new do
+      ActiveRecord::Base.connection_pool.with_connection do
+        TenantScope.with_company(company.id) do
+          EmployeeAppSwitch::Update.new(
+            company: Company.find(company.id),
+            actor: User.find(admin.id),
+            changes: { EmployeeAppSwitch::MASTER => false },
+            reason: "Concurrent master switch off",
+            session_claims: nil
+          ).call
+        end
+      end
+    rescue StandardError => error
+      switch_holding << error
+      raise
+    end
+
+    signal = Timeout.timeout(10) { switch_holding.pop }
+    raise signal if signal.is_a?(Exception)
+
+    # Start worker with primed SQL query cache and CompanyFeatures cache (simulating earlier controller reads).
+    worker_thread = Thread.new do
+      ActiveRecord::Base.connection_pool.with_connection do |conn|
+        TenantScope.with_company(company.id) do
+          ActiveRecord::Base.cache do
+            CompanyFeatures.with_cache do
+              warmed_link = EmployeeAccountLink.find(link.id)
+              warmed_user = User.find(worker.id)
+              # Warm both SQL query cache and CompanyFeatures cache before EmployeeAppSwitch commits.
+              expect(CompanyFeatures.for(warmed_link.company, retire_windows: false).employee_portal_enabled?).to be(true)
+              expect(Timekeeping::PhoneClock.can_clock?(link: warmed_link, user: warmed_user)).to be(true)
+
+              worker_ready << conn.select_value("SELECT pg_backend_pid()")
+              Timekeeping::PhoneClock.new(context: warmed_link, actor: warmed_user, link: warmed_link)
+                .clock_in!(action_key: "ck-master-new-after-off")
+            end
+          end
+        end
+      end
+    end
+
+    worker_pid = Timeout.timeout(10) { worker_ready.pop }
+    expect(wait_for_lock_wait(worker_pid)).to be(true)
+
+    switch_release << true
+    expect { switch_thread.value }.not_to raise_error
+    expect { worker_thread.value }.to raise_error(Timekeeping::PhoneClock::AuthorizationError)
+
+    # Also verify a stored replay is denied even when outer SQL and CompanyFeatures caches were primed beforehand.
+    TenantScope.with_company(company.id) do
+      expect(TimekeepingShift.where(company_id: company.id).count).to eq(1)
+      expect(TimekeepingPunch.where(company_id: company.id).count).to eq(2)
+
+      ActiveRecord::Base.cache do
+        CompanyFeatures.with_cache do
+          stale_company = Company.find(company.id)
+          # Inject a stale positive CompanyFeatures cache entry to prove without_cache bypasses it.
+          Current.company_features_cache[[ stale_company.id, PayrollBusinessClock.today, false ]] =
+            instance_double(CompanyFeatures, employee_portal_enabled?: true, subdomain_enabled?: true)
+
+          expect do
+            service_for_worker.clock_in!(action_key: "ck-master-replay")
+          end.to raise_error(Timekeeping::PhoneClock::AuthorizationError)
+        end
+      end
+    end
+  ensure
+    switch_release << true if switch_thread&.alive?
+  end
+
+  it "checks locked Organization and Company active status uncached and denies new writes and replays when deactivated" do
+    TenantScope.with_company(company.id) do
+      first = service_for_worker.clock_in!(action_key: "ck-org-replay")
+      expect(first.status_code).to eq(201)
+      expect(service_for_worker.clock_out!(action_key: "ck-org-out").status_code).to eq(200)
+    end
+
+    TenantScope.with_company(company.id) do
+      ActiveRecord::Base.cache do
+        warmed_link = EmployeeAccountLink.find(link.id)
+        warmed_user = User.find(worker.id)
+        # Prime query cache with active company and organization.
+        expect(warmed_link.company.active?).to be(true)
+        expect(warmed_link.company.organization.active?).to be(true)
+
+        # Deactivate company in a separate connection so this thread's query cache is stale.
+        Thread.new do
+          ActiveRecord::Base.connection_pool.with_connection do
+            Company.where(id: company.id).update_all(active: false)
+          end
+        end.join
+
+        expect do
+          Timekeeping::PhoneClock.new(context: warmed_link, actor: warmed_user, link: warmed_link)
+            .clock_in!(action_key: "ck-company-inactive-new")
+        end.to raise_error(Timekeeping::PhoneClock::AuthorizationError)
+
+        expect do
+          Timekeeping::PhoneClock.new(context: warmed_link, actor: warmed_user, link: warmed_link)
+            .clock_in!(action_key: "ck-org-replay")
+        end.to raise_error(Timekeeping::PhoneClock::AuthorizationError)
+      end
+
+      # Restore company active and deactivate organization instead.
+      Company.where(id: company.id).update_all(active: true)
+      ActiveRecord::Base.cache do
+        warmed_link = EmployeeAccountLink.find(link.id)
+        warmed_user = User.find(worker.id)
+        expect(warmed_link.company.organization.active?).to be(true)
+
+        Thread.new do
+          ActiveRecord::Base.connection_pool.with_connection do
+            Organization.where(id: organization.id).update_all(status: "inactive")
+          end
+        end.join
+
+        expect do
+          Timekeeping::PhoneClock.new(context: warmed_link, actor: warmed_user, link: warmed_link)
+            .clock_in!(action_key: "ck-org-inactive-new")
+        end.to raise_error(Timekeeping::PhoneClock::AuthorizationError)
+
+        expect do
+          Timekeeping::PhoneClock.new(context: warmed_link, actor: warmed_user, link: warmed_link)
+            .clock_in!(action_key: "ck-org-replay")
+        end.to raise_error(Timekeeping::PhoneClock::AuthorizationError)
+      end
+
+      expect(TimekeepingShift.where(company_id: company.id).count).to eq(1)
+      expect(TimekeepingPunch.where(company_id: company.id).count).to eq(2)
     end
   end
 end
