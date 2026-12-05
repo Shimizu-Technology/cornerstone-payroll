@@ -1413,7 +1413,7 @@ RSpec.describe "PayrollFilingRecord external_original_document_id and lineage co
     stop_worker_threads!([ t1_thread, t2_thread ], gates: [ t1_locked_doc, t2_waiting_on_doc ])
   end
 
-  it "serializes shared filing record and shared evidence document race without deadlock between raw SQL payroll_filing_events INSERT and PayrollFilingEvidenceRecorder" do
+  it "serializes shared filing record and shared evidence document race without deadlock when raw SQL payroll_filing_events INSERT runs directly without pre-locking client_documents" do
     CompanyModuleSwitch.create!(
       company: @company,
       key: ModuleSwitch::FILING_CORRECTIONS_AND_NOTICES_KEY,
@@ -1450,100 +1450,498 @@ RSpec.describe "PayrollFilingRecord external_original_document_id and lineage co
       scan_status: "clean"
     )
 
-    t1_locked_doc = new_barrier_gate
-    t2_waiting_on_doc = new_barrier_gate
-    t2_pid_queue = Queue.new
-    t1_result = Queue.new
-    t2_result = Queue.new
+    recorder_locked_doc = new_barrier_gate
+    release_recorder = new_barrier_gate
+    recorder_pid_queue = Queue.new
+    raw_pid_queue = Queue.new
+    recorder_result = Queue.new
+    raw_result = Queue.new
 
-    t1_thread = Thread.new do
+    recorder = PayrollFilingEvidenceRecorder.new(
+      company: @company,
+      actor: @actor,
+      evidence_document: shared_evidence_doc,
+      attributes: {
+        filing_type: "w1",
+        tax_year: 2026,
+        quarter: 3,
+        filing_kind: "amendment",
+        event_type: "accepted",
+        filing_record_id: amend_1.id,
+        expected_head_id: amend_1.id,
+        occurred_at: Time.current.iso8601,
+        reference_number: "REC-EVT-ACC-1",
+        preparer_name: "Dana Accountant",
+        idempotency_key: SecureRandom.uuid
+      }
+    )
+    allow(recorder).to receive(:prelock_candidate_documents).and_wrap_original do |orig, **kwargs|
+      docs = orig.call(**kwargs)
+      # Hold client_documents FOR NO KEY UPDATE before locking payroll_filing_records
+      # so the concurrent raw INSERT INTO payroll_filing_events must block inside
+      # protect_payroll_filing_events_document() on client_documents FOR SHARE
+      # before ever reaching PostgreSQL's AFTER INSERT FK check on payroll_filing_records.
+      recorder_locked_doc.release!
+      release_recorder.wait
+      docs
+    end
+
+    recorder_thread = Thread.new do
       ActiveRecord::Base.connection_pool.with_connection do |conn|
-        conn.transaction do
-          conn.execute(
-            ApplicationRecord.sanitize_sql_array([
-              "SELECT 1 FROM client_documents WHERE id = ? FOR SHARE",
-              shared_evidence_doc.id
-            ])
-          )
-          t1_locked_doc.release!
-          t2_waiting_on_doc.wait
-
-          conn.execute(
-            ApplicationRecord.sanitize_sql_array([
-              <<~SQL,
-                INSERT INTO payroll_filing_events (
-                  payroll_filing_record_id, company_id, recorded_by_id, evidence_document_id,
-                  event_type, from_status, to_status, occurred_at,
-                  reference_number, preparer_name, source_fingerprint, source_snapshot,
-                  idempotency_key, created_at, updated_at
-                ) VALUES (
-                  ?, ?, ?, ?,
-                  'submitted', NULL, 'submitted', ?,
-                  'RAW-EVT-1', 'Dana Accountant', ?, '{}',
-                  ?, NOW(), NOW()
-                )
-              SQL
-              amend_1.id,
-              @company.id,
-              @actor.id,
-              shared_evidence_doc.id,
-              1.hour.ago,
-              "a" * 64,
-              SecureRandom.uuid
-            ])
-          )
-        end
-        t1_result << :committed
+        recorder_pid_queue << conn.select_value("SELECT pg_backend_pid()")
+        recorder_result << recorder.call
       rescue StandardError => e
-        t1_result << e
+        recorder_result << e
       end
     end
 
-    t1_locked_doc.wait(timeout: 5)
+    recorder_pid = Timeout.timeout(5) { recorder_pid_queue.pop }
+    recorder_locked_doc.wait(timeout: 5)
 
-    t2_thread = Thread.new do
+    raw_thread = Thread.new do
       ActiveRecord::Base.connection_pool.with_connection do |conn|
-        t2_pid_queue << conn.select_value("SELECT pg_backend_pid()")
+        raw_pid_queue << conn.select_value("SELECT pg_backend_pid()")
+        conn.execute(
+          ApplicationRecord.sanitize_sql_array([
+            <<~SQL,
+              INSERT INTO payroll_filing_events (
+                payroll_filing_record_id, company_id, recorded_by_id, evidence_document_id,
+                event_type, from_status, to_status, occurred_at,
+                reference_number, preparer_name, source_fingerprint, source_snapshot,
+                idempotency_key, created_at, updated_at
+              ) VALUES (
+                ?, ?, ?, ?,
+                'submitted', NULL, 'submitted', ?,
+                'RAW-EVT-1', 'Dana Accountant', ?, '{}',
+                ?, NOW(), NOW()
+              )
+            SQL
+            amend_1.id,
+            @company.id,
+            @actor.id,
+            shared_evidence_doc.id,
+            1.hour.ago,
+            "a" * 64,
+            SecureRandom.uuid
+          ])
+        )
+        raw_result << :committed
+      rescue StandardError => e
+        raw_result << e
+      end
+    end
+
+    raw_pid = Timeout.timeout(5) { raw_pid_queue.pop }
+    wait_for_backend_lock(raw_pid)
+
+    blocking_pids = ApplicationRecord.connection.select_values(
+      ApplicationRecord.sanitize_sql_array([
+        "SELECT unnest(pg_blocking_pids(?))",
+        raw_pid
+      ])
+    )
+    expect(blocking_pids).to eq([ recorder_pid ])
+
+    raw_relation_locks = ApplicationRecord.connection.select_rows(
+      ApplicationRecord.sanitize_sql_array([
+        <<~SQL,
+          SELECT c.relname, l.mode
+          FROM pg_locks l
+          JOIN pg_class c ON c.oid = l.relation
+          WHERE l.pid = ? AND l.locktype = 'relation' AND l.granted = true
+        SQL
+        raw_pid
+      ])
+    )
+    expect(raw_relation_locks).to include([ "client_documents", "RowShareLock" ])
+    expect(raw_relation_locks.map(&:first)).not_to include("payroll_filing_records")
+
+    release_recorder.release!
+
+    Timeout.timeout(10) { recorder_thread.join }
+    Timeout.timeout(10) { raw_thread.join }
+
+    recorder_outcome = recorder_result.pop
+    expect(recorder_outcome).to be_a(PayrollFilingEvent)
+    expect(recorder_outcome.event_type).to eq("accepted")
+
+    raw_outcome = raw_result.pop
+    expect(raw_outcome).to eq(:committed)
+
+    expect(amend_1.reload.status).to eq("accepted")
+    expect(PayrollFilingEvent.where(payroll_filing_record_id: amend_1.id).count).to eq(2)
+  ensure
+    stop_worker_threads!([ recorder_thread, raw_thread ], gates: [ recorder_locked_doc, release_recorder ])
+  end
+
+  it "rejects raw UPDATE mutating external_original_document_id before taking any client_documents lock so PayrollFilingEvidenceRecorder never deadlocks" do
+    CompanyModuleSwitch.create!(
+      company: @company,
+      key: ModuleSwitch::FILING_CORRECTIONS_AND_NOTICES_KEY,
+      turned_on_at: 1.day.ago,
+      turned_on_by: @actor
+    )
+    preserved_record = PayrollFilingRecord.create!(
+      company: @company,
+      filing_type: "w1",
+      tax_year: 2026,
+      quarter: 3,
+      agency: "",
+      filing_kind: "amendment",
+      sequence_number: 1,
+      amendment_track: "",
+      lineage_preserved: true,
+      external_original_reference: {
+        "provider_label" => "Prior Provider",
+        "confirmation_number" => "PRIOR-UPD-NO-DL",
+        "original_filed_on" => "2026-07-15"
+      },
+      status: "submitted",
+      submitted_at: 2.hours.ago,
+      confirmation_number: "AMEND-UPD-NO-DL-1",
+      source_fingerprint: "a" * 64
+    )
+    unpreserved_record = PayrollFilingRecord.create!(
+      company: @company,
+      filing_type: "w1",
+      tax_year: 2026,
+      quarter: 4,
+      agency: "",
+      filing_kind: "original",
+      sequence_number: 1,
+      amendment_track: "",
+      lineage_preserved: false,
+      status: "submitted",
+      submitted_at: 2.hours.ago,
+      confirmation_number: "ORIG-UPD-NO-DL-1",
+      source_fingerprint: "b" * 64
+    )
+    shared_doc = create(
+      :client_document,
+      company: @company,
+      uploaded_by: @actor,
+      category: "filing_evidence",
+      visible_to_client: false,
+      scan_status: "clean"
+    )
+
+    recorder_locked_doc = new_barrier_gate
+    release_recorder = new_barrier_gate
+    recorder_result = Queue.new
+    preserved_update_result = Queue.new
+    unpreserved_update_result = Queue.new
+
+    recorder = PayrollFilingEvidenceRecorder.new(
+      company: @company,
+      actor: @actor,
+      evidence_document: shared_doc,
+      attributes: {
+        filing_type: "w1",
+        tax_year: 2026,
+        quarter: 3,
+        filing_kind: "amendment",
+        event_type: "accepted",
+        filing_record_id: preserved_record.id,
+        expected_head_id: preserved_record.id,
+        occurred_at: Time.current.iso8601,
+        reference_number: "REC-UPD-NO-DL-ACC",
+        preparer_name: "Dana Accountant",
+        idempotency_key: SecureRandom.uuid
+      }
+    )
+    allow(recorder).to receive(:prelock_candidate_documents).and_wrap_original do |orig, **kwargs|
+      docs = orig.call(**kwargs)
+      recorder_locked_doc.release!
+      release_recorder.wait
+      docs
+    end
+
+    recorder_thread = Thread.new do
+      ActiveRecord::Base.connection_pool.with_connection do
+        recorder_result << recorder.call
+      rescue StandardError => e
+        recorder_result << e
+      end
+    end
+
+    recorder_locked_doc.wait(timeout: 5)
+
+    # While Connection A holds shared_doc FOR NO KEY UPDATE (before locking
+    # payroll_filing_records), Connection B attempts raw UPDATEs mutating
+    # external_original_document_id on BOTH a preserved amendment and an
+    # unpreserved original. Both MUST fail immediately WITHOUT blocking on
+    # shared_doc and with zero PG::TRDeadlockDetected (40P01).
+    preserved_update_thread = Thread.new do
+      ActiveRecord::Base.connection_pool.with_connection do |conn|
+        conn.execute(
+          ApplicationRecord.sanitize_sql_array([
+            "UPDATE payroll_filing_records SET external_original_document_id = ? WHERE id = ?",
+            shared_doc.id,
+            preserved_record.id
+          ])
+        )
+        preserved_update_result << :updated
+      rescue StandardError => e
+        preserved_update_result << e
+      end
+    end
+
+    unpreserved_update_thread = Thread.new do
+      ActiveRecord::Base.connection_pool.with_connection do |conn|
+        conn.execute(
+          ApplicationRecord.sanitize_sql_array([
+            "UPDATE payroll_filing_records SET external_original_document_id = ? WHERE id = ?",
+            shared_doc.id,
+            unpreserved_record.id
+          ])
+        )
+        unpreserved_update_result << :updated
+      rescue StandardError => e
+        unpreserved_update_result << e
+      end
+    end
+
+    # Join BEFORE releasing recorder_thread to prove neither UPDATE waited on shared_doc.
+    Timeout.timeout(5) { preserved_update_thread.join }
+    Timeout.timeout(5) { unpreserved_update_thread.join }
+
+    preserved_error = preserved_update_result.pop
+    expect(preserved_error).to be_a(ActiveRecord::StatementInvalid)
+    expect(preserved_error.cause).not_to be_a(PG::TRDeadlockDetected)
+    expect(preserved_error.message).to match(/Preserved filing submission evidence is immutable/)
+
+    unpreserved_error = unpreserved_update_result.pop
+    expect(unpreserved_error).to be_a(ActiveRecord::StatementInvalid)
+    expect(unpreserved_error.cause).to be_a(PG::CheckViolation)
+    expect(unpreserved_error.cause).not_to be_a(PG::TRDeadlockDetected)
+    expect(unpreserved_error.message).to match(/Filing lineage and external original evidence are immutable on update/)
+
+    release_recorder.release!
+    Timeout.timeout(10) { recorder_thread.join }
+
+    recorder_outcome = recorder_result.pop
+    expect(recorder_outcome).to be_a(PayrollFilingEvent)
+    expect(recorder_outcome.event_type).to eq("accepted")
+    expect(preserved_record.reload.status).to eq("accepted")
+    expect(preserved_record.external_original_document_id).to be_nil
+    expect(unpreserved_record.reload.external_original_document_id).to be_nil
+  ensure
+    stop_worker_threads!(
+      [ recorder_thread, preserved_update_thread, unpreserved_update_thread ],
+      gates: [ recorder_locked_doc, release_recorder ]
+    )
+  end
+
+  it "serializes empty-chain external-original amendment races with different documents on the chain advisory lock without wasted builder upload or deadlock" do
+    CompanyModuleSwitch.create!(
+      company: @company,
+      key: ModuleSwitch::FILING_CORRECTIONS_AND_NOTICES_KEY,
+      turned_on_at: 1.day.ago,
+      turned_on_by: @actor
+    )
+    other_ext_doc = create(
+      :client_document,
+      company: @company,
+      uploaded_by: @actor,
+      category: "filing_evidence",
+      visible_to_client: true,
+      scan_status: "clean"
+    )
+
+    # Case 1: Raw SQL wins the chain advisory lock on an empty Q3 chain using
+    # @document while PayrollFilingEvidenceRecorder uses a different document
+    # (other_ext_doc) and a lazy evidence_document_builder spy. Recorder must
+    # serialize on the chain advisory lock, re-read the committed row, raise
+    # Conflict (409), and NEVER invoke evidence_document_builder.
+    raw_inserted = new_barrier_gate
+    release_raw = new_barrier_gate
+    recorder_pid_queue = Queue.new
+    raw_result = Queue.new
+    recorder_result = Queue.new
+    builder_called = false
+
+    lazy_builder_spy = lambda do |locked_company|
+      builder_called = true
+      create(
+        :client_document,
+        company: locked_company,
+        uploaded_by: @actor,
+        category: "filing_evidence",
+        visible_to_client: false,
+        scan_status: "clean"
+      )
+    end
+
+    raw_wins_thread = Thread.new do
+      ActiveRecord::Base.connection_pool.with_connection do |conn|
+        conn.transaction do
+          insert_external_original_filing_sql(
+            conn,
+            company_id: @company.id,
+            document_id: @document.id,
+            confirmation_number: "EXT-EMPTY-RAW-WINS",
+            quarter: 3
+          )
+          raw_inserted.release!
+          release_raw.wait
+        end
+        raw_result << :committed
+      rescue StandardError => e
+        raw_result << e
+      end
+    end
+
+    raw_inserted.wait(timeout: 5)
+
+    recorder_loses_thread = Thread.new do
+      ActiveRecord::Base.connection_pool.with_connection do |conn|
+        recorder_pid_queue << conn.select_value("SELECT pg_backend_pid()")
         event = PayrollFilingEvidenceRecorder.new(
           company: @company,
           actor: @actor,
-          evidence_document: shared_evidence_doc,
+          evidence_document_builder: lazy_builder_spy,
           attributes: {
             filing_type: "w1",
             tax_year: 2026,
             quarter: 3,
             filing_kind: "amendment",
-            event_type: "accepted",
-            filing_record_id: amend_1.id,
-            expected_head_id: amend_1.id,
+            event_type: "submitted",
             occurred_at: Time.current.iso8601,
-            reference_number: "REC-EVT-ACC-1",
+            reference_number: "EXT-EMPTY-REC-LOSES",
             preparer_name: "Dana Accountant",
-            idempotency_key: SecureRandom.uuid
+            notes: "First Q3 amendment",
+            idempotency_key: SecureRandom.uuid,
+            external_original_document_id: other_ext_doc.id,
+            external_original_reference: {
+              "provider_label" => "Prior Provider",
+              "confirmation_number" => "PRIOR-W1-Q3",
+              "original_filed_on" => "2026-07-15"
+            }
           }
         ).call
-        t2_result << event
+        recorder_result << event
       rescue StandardError => e
-        t2_result << e
+        recorder_result << e
       end
     end
 
-    t2_pid = Timeout.timeout(5) { t2_pid_queue.pop }
-    wait_for_backend_lock(t2_pid)
-    t2_waiting_on_doc.release!
+    recorder_pid = Timeout.timeout(5) { recorder_pid_queue.pop }
+    wait_for_backend_lock(recorder_pid)
+    release_raw.release!
 
-    Timeout.timeout(10) { t1_thread.join }
-    Timeout.timeout(10) { t2_thread.join }
+    Timeout.timeout(10) { raw_wins_thread.join }
+    Timeout.timeout(10) { recorder_loses_thread.join }
 
-    expect(t1_result.pop).to eq(:committed)
+    expect(raw_result.pop).to eq(:committed)
 
-    t2_outcome = t2_result.pop
-    expect(t2_outcome).to be_a(PayrollFilingEvent)
-    expect(t2_outcome.event_type).to eq("accepted")
-    expect(amend_1.reload.status).to eq("accepted")
-    expect(PayrollFilingEvent.where(payroll_filing_record_id: amend_1.id).count).to eq(2)
+    recorder_outcome = recorder_result.pop
+    expect(recorder_outcome).to be_a(PayrollFilingEvidenceRecorder::Conflict)
+    expect(builder_called).to be(false)
+    expect(
+      PayrollFilingRecord.where(company_id: @company.id, filing_type: "w1", tax_year: 2026, quarter: 3, filing_kind: "amendment")
+        .pluck(:confirmation_number)
+    ).to eq([ "EXT-EMPTY-RAW-WINS" ])
+
+    # Case 2: PayrollFilingEvidenceRecorder enters first on an empty Q4 chain,
+    # acquires the chain advisory lock, and pauses inside evidence_document_builder
+    # while a concurrent raw SQL INSERT using a different document attempts to
+    # insert into the same chain. Raw SQL must block on the advisory lock until
+    # Recorder commits, then fail cleanly at the DB guard with zero 40P01 deadlock.
+    recorder_in_builder = new_barrier_gate
+    release_builder = new_barrier_gate
+    raw_loses_pid_queue = Queue.new
+    recorder_wins_result = Queue.new
+    raw_loses_result = Queue.new
+
+    blocking_builder = lambda do |locked_company|
+      recorder_in_builder.release!
+      release_builder.wait
+      create(
+        :client_document,
+        company: locked_company,
+        uploaded_by: @actor,
+        category: "filing_evidence",
+        visible_to_client: false,
+        scan_status: "clean"
+      )
+    end
+
+    recorder_wins_thread = Thread.new do
+      ActiveRecord::Base.connection_pool.with_connection do
+        event = PayrollFilingEvidenceRecorder.new(
+          company: @company,
+          actor: @actor,
+          evidence_document_builder: blocking_builder,
+          attributes: {
+            filing_type: "w1",
+            tax_year: 2026,
+            quarter: 4,
+            filing_kind: "amendment",
+            event_type: "submitted",
+            occurred_at: Time.current.iso8601,
+            reference_number: "EXT-EMPTY-REC-WINS",
+            preparer_name: "Dana Accountant",
+            notes: "First Q4 amendment",
+            idempotency_key: SecureRandom.uuid,
+            external_original_document_id: other_ext_doc.id,
+            external_original_reference: {
+              "provider_label" => "Prior Provider",
+              "confirmation_number" => "PRIOR-W1-Q4",
+              "original_filed_on" => "2026-10-15"
+            }
+          }
+        ).call
+        recorder_wins_result << event
+      rescue StandardError => e
+        recorder_wins_result << e
+      end
+    end
+
+    recorder_in_builder.wait(timeout: 5)
+
+    raw_loses_thread = Thread.new do
+      ActiveRecord::Base.connection_pool.with_connection do |conn|
+        raw_loses_pid_queue << conn.select_value("SELECT pg_backend_pid()")
+        insert_external_original_filing_sql(
+          conn,
+          company_id: @company.id,
+          document_id: @document.id,
+          confirmation_number: "EXT-EMPTY-RAW-LOSES",
+          quarter: 4
+        )
+        raw_loses_result << :committed
+      rescue StandardError => e
+        raw_loses_result << e
+      end
+    end
+
+    raw_loses_pid = Timeout.timeout(5) { raw_loses_pid_queue.pop }
+    wait_for_backend_lock(raw_loses_pid)
+    release_builder.release!
+
+    Timeout.timeout(10) { recorder_wins_thread.join }
+    Timeout.timeout(10) { raw_loses_thread.join }
+
+    recorder_wins_outcome = recorder_wins_result.pop
+    expect(recorder_wins_outcome).to be_a(PayrollFilingEvent)
+    expect(recorder_wins_outcome.payroll_filing_record.confirmation_number).to eq("EXT-EMPTY-REC-WINS")
+
+    raw_loses_outcome = raw_loses_result.pop
+    expect(raw_loses_outcome).to be_a(ActiveRecord::StatementInvalid)
+    expect(raw_loses_outcome.cause).to be_a(PG::CheckViolation)
+    expect(raw_loses_outcome.cause).not_to be_a(PG::TRDeadlockDetected)
+    expect(raw_loses_outcome.message).not_to match(/deadlock/i)
+    expect(raw_loses_outcome.message).to match(/Amendment must supersede the latest amendment in the chain/)
+
+    expect(
+      PayrollFilingRecord.where(company_id: @company.id, filing_type: "w1", tax_year: 2026, quarter: 4, filing_kind: "amendment")
+        .pluck(:confirmation_number)
+    ).to eq([ "EXT-EMPTY-REC-WINS" ])
   ensure
-    stop_worker_threads!([ t1_thread, t2_thread ], gates: [ t1_locked_doc, t2_waiting_on_doc ])
+    stop_worker_threads!(
+      [ raw_wins_thread, recorder_loses_thread, recorder_wins_thread, raw_loses_thread ],
+      gates: [ raw_inserted, release_raw, recorder_in_builder, release_builder ]
+    )
   end
 
   it "serializes client portal destroy and opened lock paths without deadlock against raw SQL client_documents UPDATE + payroll_filing_records INSERT" do

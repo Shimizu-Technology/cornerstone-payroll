@@ -67,6 +67,16 @@ class PayrollFilingEvidenceRecorder
         quarter: quarter,
         agency: agencies_to_lock
       ).order(:id).lock("FOR NO KEY UPDATE").to_a
+      if amendment?
+        acquire_amendment_chain_advisory_lock!(locked_company: locked_company)
+        locked_records = PayrollFilingRecord.where(
+          company_id: locked_company.id,
+          filing_type: filing_type,
+          tax_year: tax_year,
+          quarter: quarter,
+          agency: agencies_to_lock
+        ).order(:id).to_a
+      end
       identity_records = locked_records.select { |row| row.agency == agency }
       legacy_originals = pre_2026_w2_split ? locked_records.select { |row| row.agency == "legacy" && row.original? } : []
 
@@ -89,6 +99,8 @@ class PayrollFilingEvidenceRecorder
     end
   rescue ActiveRecord::RecordInvalid => e
     raise Error, e.record.errors.full_messages.join(", ")
+  rescue ActiveRecord::RecordNotUnique
+    raise Conflict, "The filing changed while this evidence was being saved. Reload and try again."
   rescue ArgumentError, Date::Error => e
     raise Error, e.message
   end
@@ -1087,6 +1099,27 @@ class PayrollFilingEvidenceRecorder
       .order(:id)
       .lock("FOR NO KEY UPDATE")
       .index_by(&:id)
+  end
+
+  # Must match protect_payroll_filing_records_lineage()'s chain advisory key
+  # verbatim so empty-chain amendment races serialize before evidence upload.
+  def acquire_amendment_chain_advisory_lock!(locked_company:)
+    chain_key = [
+      "payroll_filing_chain",
+      locked_company.id,
+      filing_type,
+      tax_year,
+      quarter.to_s,
+      agency,
+      amendment_track
+    ].join(":")
+
+    PayrollFilingRecord.connection.execute(
+      ApplicationRecord.sanitize_sql_array([
+        "SELECT pg_advisory_xact_lock(hashtext(?))",
+        chain_key
+      ])
+    )
   end
 
   def retain_documents!(locked_company:, external_original_document_id:, prelocked_docs_by_id:)
