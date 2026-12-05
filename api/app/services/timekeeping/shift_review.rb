@@ -1,5 +1,6 @@
 # frozen_string_literal: true
 
+require "base64"
 require "digest"
 require "json"
 
@@ -11,6 +12,8 @@ module Timekeeping
     WEEKLY_OVERTIME_THRESHOLD_SECONDS = 40 * 3600
     DAILY_ALERT_THRESHOLD_SECONDS = 8 * 3600
     SHIFTS_LIMIT = 100
+    CURSOR_VERSION = 1
+    MAX_CURSOR_LENGTH = 256
 
     class Error < StandardError
       attr_reader :code, :status, :details
@@ -247,23 +250,24 @@ module Timekeeping
       exceptions_only = ActiveModel::Type::Boolean.new.cast(filters[:exceptions_only])
       from_date = parse_optional_date(filters[:work_date_from], code: "invalid_work_date", message: "Invalid work_date_from (YYYY-MM-DD).")
       to_date = parse_optional_date(filters[:work_date_to], code: "invalid_work_date", message: "Invalid work_date_to (YYYY-MM-DD).")
+      cursor = parse_optional_cursor(filters[:cursor])
 
       target_group_ids = requested_group_id ? [ requested_group_id ] : assigned_group_ids
       now = Time.current.floor(6)
 
       # Filter authorization (via immutable work_choice_record or historical
       # worker assignment effective at clocked_in_at) and SQL-level facets
-      # BEFORE bounded pagination.
+      # BEFORE bounded pagination and cursor seek.
       authorized_scope = build_authorized_shifts_scope(
         company_id: company.id,
         target_group_ids: target_group_ids,
         employee_id: requested_employee_id,
         from_date: from_date,
-        to_date: to_date
+        to_date: to_date,
+        cursor: cursor
       )
 
-      needs_post_filter = (requested_status.present? && requested_status != "all") || exceptions_only
-      scoped_shifts = authorized_scope
+      candidates = authorized_scope
         .includes(
           :breaks,
           :punches,
@@ -275,28 +279,35 @@ module Timekeeping
           { clock_subject: :employee }
         )
         .recent_first
-      scoped_shifts = scoped_shifts.limit(SHIFTS_LIMIT) unless needs_post_filter
-      scoped_shifts = scoped_shifts.to_a
+        .limit(SHIFTS_LIMIT + 1)
+        .to_a
 
-      subject_ids = scoped_shifts.map(&:clock_subject_id).uniq
+      has_more = candidates.length > SHIFTS_LIMIT
+      page_candidates = has_more ? candidates.first(SHIFTS_LIMIT) : candidates
+      next_cursor = has_more && page_candidates.any? ? encode_cursor(page_candidates.last) : nil
+
+      subject_ids = page_candidates.map(&:clock_subject_id).uniq
       historical_assignments_by_subject = preload_historical_assignments(company.id, subject_ids)
-      all_subject_shifts_by_subject = if subject_ids.any?
-        TimekeepingShift.where(company_id: company.id, clock_subject_id: subject_ids)
-          .includes(:breaks, { shift_exceptions: :actor_user }, :corrections, :work_choice_record)
-          .to_a
-          .group_by(&:clock_subject_id)
-      else
-        {}
-      end
+      context_shifts_by_subject = load_effective_context_shifts_by_subject(
+        company_id: company.id,
+        shifts: page_candidates,
+        now: now
+      )
 
       self_employee_ids = EmployeeAccountLink.where(company_id: company.id, user_id: actor.id).pluck(:employee_id).to_set
       review_groups_by_id = TimekeepingReviewGroup.where(company_id: company.id).index_by(&:id)
 
-      serialized = scoped_shifts.map do |shift|
+      serialized = page_candidates.map do |shift|
+        shift_window = effective_policy_window_for(shift, now: now)
+        local_subject_shifts = filter_context_shifts_for_window(
+          context_shifts_by_subject[shift.clock_subject_id] || [ shift ],
+          shift: shift,
+          window: shift_window
+        )
         serialize_shift_review(
           company: company,
           shift: shift,
-          subject_shifts: all_subject_shifts_by_subject[shift.clock_subject_id] || [ shift ],
+          subject_shifts: local_subject_shifts,
           historical_assignments_by_subject: historical_assignments_by_subject,
           assigned_group_ids: assigned_group_ids,
           review_groups_by_id: review_groups_by_id,
@@ -312,7 +323,7 @@ module Timekeeping
         serialized.select! { |row| row["has_exceptions"] }
       end
 
-      bounded_shifts = serialized.first(SHIFTS_LIMIT)
+      bounded_shifts = serialized
       workweek = CompanyWorkweek.for_date(company.id, PayrollBusinessClock.today)
 
       {
@@ -335,6 +346,9 @@ module Timekeeping
           "needs_correction_count" => bounded_shifts.count { |r| r["current_review_status"] == "needs_correction" },
           "exceptions_count" => bounded_shifts.count { |r| r["has_exceptions"] },
           "overtime_flagged_count" => bounded_shifts.count { |r| r.dig("compensable_time", "overtime_flagged") }
+        },
+        "pagination" => {
+          "next_cursor" => next_cursor
         },
         "shifts" => bounded_shifts
       }
@@ -382,9 +396,12 @@ module Timekeeping
         )
       end
 
-      subject_shifts = TimekeepingShift.where(company_id: company.id, clock_subject_id: shift.clock_subject_id)
-        .includes(:breaks, { shift_exceptions: :actor_user }, :corrections, :work_choice_record)
-        .to_a
+      now = Time.current.floor(6)
+      subject_shifts = load_effective_context_shifts_by_subject(
+        company_id: company.id,
+        shifts: [ shift ],
+        now: now
+      )[shift.clock_subject_id] || [ shift ]
       self_employee_ids = EmployeeAccountLink.where(company_id: company.id, user_id: actor.id).pluck(:employee_id).to_set
       review_groups_by_id = TimekeepingReviewGroup.where(company_id: company.id).index_by(&:id)
 
@@ -397,7 +414,7 @@ module Timekeeping
           assigned_group_ids: assigned_group_ids,
           review_groups_by_id: review_groups_by_id,
           self_employee_ids: self_employee_ids,
-          now: Time.current.floor(6)
+          now: now
         )
       }
     rescue Timekeeping::PolicyEvaluator::AmbiguousCrossDateAllocationError => error
@@ -481,15 +498,18 @@ module Timekeeping
           )
         end
 
-        subject_shifts = TimekeepingShift.where(company_id: locked_company.id, clock_subject_id: subject.id)
-          .includes(:breaks, { shift_exceptions: :actor_user }, :corrections, :work_choice_record)
-          .to_a
         latest_correction = shift.corrections.where(company_id: locked_company.id).latest_first.first
         latest_decision = shift.review_decisions.where(company_id: locked_company.id).latest_first.first
         breaks = shift.breaks.where(company_id: locked_company.id).chronological.to_a
         punches = shift.punches.where(company_id: locked_company.id).order(:occurred_at, :id).to_a
         recovery_events = shift.recovery_events.where(company_id: locked_company.id).order(:occurred_at, :id).to_a
         exceptions = shift.shift_exceptions.where(company_id: locked_company.id).order(:recorded_at, :id).to_a
+        subject_shifts = load_effective_context_shifts_by_subject(
+          company_id: locked_company.id,
+          shifts: [ shift ],
+          now: now,
+          latest_correction_by_shift_id: { shift.id => latest_correction }
+        )[subject.id] || [ shift ]
 
         snapshot = build_material_snapshot(
           company: locked_company,
@@ -698,15 +718,18 @@ module Timekeeping
           raise ConflictError.new("shift_not_completed", "Only completed shifts can receive a manager correction.")
         end
 
-        subject_shifts = TimekeepingShift.where(company_id: locked_company.id, clock_subject_id: subject.id)
-          .includes(:breaks, { shift_exceptions: :actor_user }, :corrections, :work_choice_record)
-          .to_a
         latest_correction = shift.corrections.where(company_id: locked_company.id).latest_first.first
         latest_decision = shift.review_decisions.where(company_id: locked_company.id).latest_first.first
         breaks = shift.breaks.where(company_id: locked_company.id).chronological.to_a
         punches = shift.punches.where(company_id: locked_company.id).order(:occurred_at, :id).to_a
         recovery_events = shift.recovery_events.where(company_id: locked_company.id).order(:occurred_at, :id).to_a
         exceptions = shift.shift_exceptions.where(company_id: locked_company.id).order(:recorded_at, :id).to_a
+        subject_shifts = load_effective_context_shifts_by_subject(
+          company_id: locked_company.id,
+          shifts: [ shift ],
+          now: now,
+          latest_correction_by_shift_id: { shift.id => latest_correction }
+        )[subject.id] || [ shift ]
 
         snapshot = build_material_snapshot(
           company: locked_company,
@@ -772,14 +795,16 @@ module Timekeeping
 
         worked_seconds = [ elapsed_seconds - resolved_unpaid, 0 ].max
 
-        # Verify no overlap against other shifts of this clock subject (using each shift's effective interval).
-        other_shifts = subject_shifts.reject { |other| other.id == shift.id }
-        overlapping = other_shifts.find do |other|
-          other_latest = other.corrections.max_by { |c| [ c.revision_number, c.id ] }
-          other_in = other_latest&.corrected_clocked_in_at || other.clocked_in_at
-          other_out = other_latest&.corrected_clocked_out_at || other.clocked_out_at || now
-          in_at < other_out && out_at > other_in
-        end
+        # Verify no overlap against other shifts of this clock subject (using each shift's
+        # effective interval, treating open/active shifts as unbounded [other_in, +infinity)
+        # so a completed-shift correction cannot be placed inside or after an active shift).
+        overlapping = find_overlapping_effective_shift(
+          company_id: locked_company.id,
+          clock_subject_id: subject.id,
+          exclude_shift_id: shift.id,
+          in_at: in_at,
+          out_at: out_at
+        )
         if overlapping
           overlap_details = {}
           if self.class.shift_accessible_to_reviewer?(
@@ -908,7 +933,7 @@ module Timekeeping
       TimekeepingReviewGroup.where(company_id: company.id, id: group_ids).ordered.to_a
     end
 
-    def build_authorized_shifts_scope(company_id:, target_group_ids:, employee_id:, from_date:, to_date:)
+    def build_authorized_shifts_scope(company_id:, target_group_ids:, employee_id:, from_date:, to_date:, cursor: nil)
       resolved_group_sql = "(CASE WHEN wcr.id IS NOT NULL THEN wcr.review_group_id ELSE hist_wa.review_group_id END)"
 
       scope = TimekeepingShift.where(company_id: company_id)
@@ -960,7 +985,177 @@ module Timekeeping
         end
       end
 
+      if cursor
+        scope = scope.where(
+          "(timekeeping_shifts.clocked_in_at, timekeeping_shifts.id) < (?, ?)",
+          cursor[:clocked_in_at],
+          cursor[:id]
+        )
+      end
+
       scope
+    end
+
+    def encode_cursor(shift)
+      payload = JSON.generate(
+        "v" => CURSOR_VERSION,
+        "clocked_in_at" => shift.clocked_in_at.utc.iso8601(6),
+        "id" => shift.id
+      )
+      Base64.urlsafe_encode64(payload, padding: false)
+    end
+
+    def parse_optional_cursor(raw)
+      return nil if raw.nil? || (raw.is_a?(String) && raw.strip.empty?)
+      unless raw.is_a?(String)
+        raise ValidationError.new("invalid_cursor", "Invalid pagination cursor.")
+      end
+
+      token = raw.strip
+      if token.length > MAX_CURSOR_LENGTH || !token.match?(/\A[A-Za-z0-9_-]+\z/)
+        raise ValidationError.new("invalid_cursor", "Invalid pagination cursor.")
+      end
+
+      decoded = Base64.urlsafe_decode64(token)
+      parsed = JSON.parse(decoded)
+      unless parsed.is_a?(Hash) && parsed.keys.sort == %w[clocked_in_at id v] &&
+          parsed["v"] == CURSOR_VERSION &&
+          parsed["clocked_in_at"].is_a?(String) &&
+          parsed["id"].is_a?(Integer) && parsed["id"].positive? && parsed["id"] <= (2**63 - 1)
+        raise ValidationError.new("invalid_cursor", "Invalid pagination cursor.")
+      end
+
+      clocked_in_at = Time.iso8601(parsed["clocked_in_at"]).utc.floor(6)
+      { clocked_in_at: clocked_in_at, id: parsed["id"] }
+    rescue ArgumentError, JSON::ParserError
+      raise ValidationError.new("invalid_cursor", "Invalid pagination cursor.")
+    end
+
+    def effective_policy_window_for(shift, latest_correction = nil, now:)
+      correction = if latest_correction.nil? && shift.association(:corrections).loaded?
+        shift.corrections.max_by { |c| [ c.revision_number, c.id ] }
+      elsif latest_correction.nil?
+        shift.corrections.where(company_id: shift.company_id).latest_first.first
+      else
+        latest_correction
+      end
+
+      eff_in = correction ? correction.corrected_clocked_in_at : shift.clocked_in_at
+      eff_out = (correction ? correction.corrected_clocked_out_at : shift.clocked_out_at) || now
+      min_date = correction ? correction.corrected_clock_in_work_date : shift.clock_in_work_date
+      max_date = (correction ? correction.corrected_clock_out_work_date : shift.clock_out_work_date) || PayrollBusinessClock.date_for(eff_out)
+      max_date = min_date if max_date < min_date
+
+      ww_start, = Timekeeping::PolicyEvaluator.guam_day_bounds(min_date - 6.days)
+      _, ww_end = Timekeeping::PolicyEvaluator.guam_day_bounds(max_date + 6.days)
+      window_start = [ ww_start, eff_in - 24.hours ].min
+      window_end = [ ww_end, eff_out + 24.hours ].max
+      [ window_start, window_end ]
+    end
+
+    def merge_time_windows(windows)
+      sorted = windows.sort_by(&:first)
+      merged = []
+      sorted.each do |w_start, w_end|
+        if merged.empty? || w_start > merged.last[1]
+          merged << [ w_start, w_end ]
+        elsif w_end > merged.last[1]
+          merged.last[1] = w_end
+        end
+      end
+      merged
+    end
+
+    def load_effective_context_shifts_by_subject(company_id:, shifts:, now:, latest_correction_by_shift_id: nil)
+      return {} if shifts.empty?
+
+      shifts_by_subject = shifts.group_by(&:clock_subject_id)
+      windows_by_subject = shifts_by_subject.transform_values do |subject_batch|
+        merge_time_windows(
+          subject_batch.map do |s|
+            corr = latest_correction_by_shift_id ? latest_correction_by_shift_id[s.id] : nil
+            effective_policy_window_for(s, corr, now: now)
+          end
+        )
+      end
+
+      eff_in_sql = "COALESCE(latest_corr.corrected_clocked_in_at, timekeeping_shifts.clocked_in_at)"
+      eff_out_sql = "COALESCE(latest_corr.corrected_clocked_out_at, timekeeping_shifts.clocked_out_at)"
+
+      clauses = []
+      binds = []
+      windows_by_subject.each do |subject_id, intervals|
+        interval_binds = []
+        interval_sql = intervals.map do |w_start, w_end|
+          interval_binds << w_end << w_start
+          "(#{eff_in_sql} < ? AND (#{eff_out_sql} IS NULL OR #{eff_out_sql} > ?))"
+        end.join(" OR ")
+        clauses << "(timekeeping_shifts.clock_subject_id = ? AND (#{interval_sql}))"
+        binds << subject_id
+        binds.concat(interval_binds)
+      end
+
+      loaded = TimekeepingShift.where(company_id: company_id)
+        .joins(
+          "LEFT JOIN LATERAL (" \
+          "  SELECT c.corrected_clocked_in_at, c.corrected_clocked_out_at " \
+          "  FROM timekeeping_shift_corrections c " \
+          "  WHERE c.company_id = timekeeping_shifts.company_id " \
+          "    AND c.shift_id = timekeeping_shifts.id " \
+          "  ORDER BY c.revision_number DESC, c.id DESC " \
+          "  LIMIT 1" \
+          ") latest_corr ON TRUE"
+        )
+        .where(clauses.join(" OR "), *binds)
+        .includes(:breaks, { shift_exceptions: :actor_user }, :corrections, :work_choice_record)
+        .to_a
+
+      by_subject = loaded.group_by(&:clock_subject_id)
+      shifts_by_subject.each do |subject_id, batch_shifts|
+        existing = by_subject[subject_id] ||= []
+        existing_ids = existing.map(&:id).to_set
+        batch_shifts.each do |s|
+          existing << s unless existing_ids.include?(s.id)
+        end
+      end
+      by_subject
+    end
+
+    def filter_context_shifts_for_window(context_shifts, shift:, window:)
+      w_start, w_end = window
+      context_shifts.select do |other|
+        next true if other.id == shift.id
+
+        other_latest = other.corrections.max_by { |c| [ c.revision_number, c.id ] }
+        other_in = other_latest ? other_latest.corrected_clocked_in_at : other.clocked_in_at
+        other_out = other_latest ? other_latest.corrected_clocked_out_at : other.clocked_out_at
+        other_in < w_end && (other_out.nil? || other_out > w_start)
+      end
+    end
+
+    def find_overlapping_effective_shift(company_id:, clock_subject_id:, exclude_shift_id:, in_at:, out_at:)
+      eff_in_sql = "COALESCE(latest_corr.corrected_clocked_in_at, timekeeping_shifts.clocked_in_at)"
+      eff_out_sql = "COALESCE(latest_corr.corrected_clocked_out_at, timekeeping_shifts.clocked_out_at)"
+
+      TimekeepingShift.where(company_id: company_id, clock_subject_id: clock_subject_id)
+        .where.not(id: exclude_shift_id)
+        .joins(
+          "LEFT JOIN LATERAL (" \
+          "  SELECT c.corrected_clocked_in_at, c.corrected_clocked_out_at " \
+          "  FROM timekeeping_shift_corrections c " \
+          "  WHERE c.company_id = timekeeping_shifts.company_id " \
+          "    AND c.shift_id = timekeeping_shifts.id " \
+          "  ORDER BY c.revision_number DESC, c.id DESC " \
+          "  LIMIT 1" \
+          ") latest_corr ON TRUE"
+        )
+        .where(
+          "#{eff_in_sql} < ? AND (#{eff_out_sql} IS NULL OR #{eff_out_sql} > ?)",
+          out_at,
+          in_at
+        )
+        .includes(:work_choice_record)
+        .first
     end
 
     def preload_historical_assignments(company_id, subject_ids)
@@ -1090,9 +1285,11 @@ module Timekeeping
     end
 
     def build_decision_response(company:, shift:, decision:, actor:, assigned_group_ids:, now:)
-      subject_shifts = TimekeepingShift.where(company_id: company.id, clock_subject_id: shift.clock_subject_id)
-        .includes(:breaks, { shift_exceptions: :actor_user }, :corrections, :work_choice_record)
-        .to_a
+      subject_shifts = load_effective_context_shifts_by_subject(
+        company_id: company.id,
+        shifts: [ shift ],
+        now: now
+      )[shift.clock_subject_id] || [ shift ]
       historical_assignments_by_subject = preload_historical_assignments(company.id, [ shift.clock_subject_id ])
       self_employee_ids = EmployeeAccountLink.where(company_id: company.id, user_id: actor.id).pluck(:employee_id).to_set
       review_groups_by_id = TimekeepingReviewGroup.where(company_id: company.id).index_by(&:id)
@@ -1116,9 +1313,11 @@ module Timekeeping
     end
 
     def build_correction_response(company:, shift:, correction:, actor:, assigned_group_ids:, now:)
-      subject_shifts = TimekeepingShift.where(company_id: company.id, clock_subject_id: shift.clock_subject_id)
-        .includes(:breaks, { shift_exceptions: :actor_user }, :corrections, :work_choice_record)
-        .to_a
+      subject_shifts = load_effective_context_shifts_by_subject(
+        company_id: company.id,
+        shifts: [ shift ],
+        now: now
+      )[shift.clock_subject_id] || [ shift ]
       historical_assignments_by_subject = preload_historical_assignments(company.id, [ shift.clock_subject_id ])
       self_employee_ids = EmployeeAccountLink.where(company_id: company.id, user_id: actor.id).pluck(:employee_id).to_set
       review_groups_by_id = TimekeepingReviewGroup.where(company_id: company.id).index_by(&:id)

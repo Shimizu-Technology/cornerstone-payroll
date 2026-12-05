@@ -130,54 +130,60 @@ RSpec.describe "Admin timekeeping shift review and corrections", type: :request 
     bearer(user.clerk_id).merge("X-Employee-Link-Id" => link.id.to_s, "CONTENT_TYPE" => "application/json").merge(extra)
   end
 
-  def setup_groups_and_shifts!
-    # 1. Operator sets up catalog + worker assignments + reviewer assignments
-    post "/api/v1/admin/timekeeping_assignments/sites",
-      params: { name: "North Yard", code: "NY" }.to_json,
-      headers: staff_headers(org_admin)
-    expect(response).to have_http_status(:created)
-    site_id = response.parsed_body.dig("site", "id")
+  def setup_groups_and_shifts!(shift_date: PayrollBusinessClock.today.iso8601)
+    site_id = nil
+    category_id = nil
+    north_group_id = nil
+    south_group_id = nil
 
-    post "/api/v1/admin/timekeeping_assignments/work_categories",
-      params: { name: "Field Service", code: "FS" }.to_json,
-      headers: staff_headers(org_admin)
-    expect(response).to have_http_status(:created)
-    category_id = response.parsed_body.dig("work_category", "id")
+    # 1. Operator sets up catalog + worker assignments + reviewer assignments on the pinned Guam day
+    travel_to Time.zone.parse("#{shift_date} 07:00:00 +10:00") do
+      post "/api/v1/admin/timekeeping_assignments/sites",
+        params: { name: "North Yard", code: "NY" }.to_json,
+        headers: staff_headers(org_admin)
+      expect(response).to have_http_status(:created)
+      site_id = response.parsed_body.dig("site", "id")
 
-    post "/api/v1/admin/timekeeping_assignments/review_groups",
-      params: { name: "North Review Group", code: "NORTH" }.to_json,
-      headers: staff_headers(org_admin)
-    expect(response).to have_http_status(:created)
-    north_group_id = response.parsed_body.dig("review_group", "id")
+      post "/api/v1/admin/timekeeping_assignments/work_categories",
+        params: { name: "Field Service", code: "FS" }.to_json,
+        headers: staff_headers(org_admin)
+      expect(response).to have_http_status(:created)
+      category_id = response.parsed_body.dig("work_category", "id")
 
-    post "/api/v1/admin/timekeeping_assignments/review_groups",
-      params: { name: "South Review Group", code: "SOUTH" }.to_json,
-      headers: staff_headers(org_admin)
-    expect(response).to have_http_status(:created)
-    south_group_id = response.parsed_body.dig("review_group", "id")
+      post "/api/v1/admin/timekeeping_assignments/review_groups",
+        params: { name: "North Review Group", code: "NORTH" }.to_json,
+        headers: staff_headers(org_admin)
+      expect(response).to have_http_status(:created)
+      north_group_id = response.parsed_body.dig("review_group", "id")
 
-    put "/api/v1/admin/timekeeping_assignments/workers/#{employee_a.id}",
-      params: { review_group_id: north_group_id, site_ids: [ site_id ], primary_site_id: site_id, work_category_ids: [ category_id ] }.to_json,
-      headers: staff_headers(org_admin)
-    expect(response).to have_http_status(:ok)
+      post "/api/v1/admin/timekeeping_assignments/review_groups",
+        params: { name: "South Review Group", code: "SOUTH" }.to_json,
+        headers: staff_headers(org_admin)
+      expect(response).to have_http_status(:created)
+      south_group_id = response.parsed_body.dig("review_group", "id")
 
-    put "/api/v1/admin/timekeeping_assignments/workers/#{employee_b.id}",
-      params: { review_group_id: south_group_id, site_ids: [ site_id ], primary_site_id: site_id, work_category_ids: [ category_id ] }.to_json,
-      headers: staff_headers(org_admin)
-    expect(response).to have_http_status(:ok)
+      put "/api/v1/admin/timekeeping_assignments/workers/#{employee_a.id}",
+        params: { review_group_id: north_group_id, site_ids: [ site_id ], primary_site_id: site_id, work_category_ids: [ category_id ] }.to_json,
+        headers: staff_headers(org_admin)
+      expect(response).to have_http_status(:ok)
 
-    post "/api/v1/admin/timekeeping_assignments/review_groups/#{north_group_id}/reviewers",
-      params: { user_id: manager_north.id }.to_json,
-      headers: staff_headers(org_admin)
-    expect(response).to have_http_status(:created)
+      put "/api/v1/admin/timekeeping_assignments/workers/#{employee_b.id}",
+        params: { review_group_id: south_group_id, site_ids: [ site_id ], primary_site_id: site_id, work_category_ids: [ category_id ] }.to_json,
+        headers: staff_headers(org_admin)
+      expect(response).to have_http_status(:ok)
 
-    post "/api/v1/admin/timekeeping_assignments/review_groups/#{south_group_id}/reviewers",
-      params: { user_id: manager_south.id }.to_json,
-      headers: staff_headers(org_admin)
-    expect(response).to have_http_status(:created)
+      post "/api/v1/admin/timekeeping_assignments/review_groups/#{north_group_id}/reviewers",
+        params: { user_id: manager_north.id }.to_json,
+        headers: staff_headers(org_admin)
+      expect(response).to have_http_status(:created)
+
+      post "/api/v1/admin/timekeeping_assignments/review_groups/#{south_group_id}/reviewers",
+        params: { user_id: manager_south.id }.to_json,
+        headers: staff_headers(org_admin)
+      expect(response).to have_http_status(:created)
+    end
 
     # 2. Worker A clocks a 5.5h shift with a worker-reported meal waiver, and Worker B clocks a shift in South group
-    shift_date = PayrollBusinessClock.today.iso8601
     shift_a_id = nil
     shift_b_id = nil
     travel_to Time.zone.parse("#{shift_date} 08:00:00 +10:00") do
@@ -1385,7 +1391,9 @@ RSpec.describe "Admin timekeeping shift review and corrections", type: :request 
   end
 
   it "enforces effective-interval attestation context, versioned split-shift re-attestation, cross-date unpaid break guards, neighbor-OT concurrency tokens, and fractional duration bounds" do
-    ctx = setup_groups_and_shifts!
+    # Pin deterministic Guam date (Dec 7, in week starting Sun Dec 6) so shift_a + neighbor
+    # reliably contribute to the 2026-12-06 workweek alongside the Dec 12 overnight shift.
+    ctx = setup_groups_and_shifts!(shift_date: "2026-12-07")
 
     # 1. Effective-interval attestation context: neighbor originally on a later date moved by correction into shift_date (pushing shift_date > 6h)
     shift_date_str = ctx[:shift_date]
@@ -2018,5 +2026,484 @@ RSpec.describe "Admin timekeeping shift review and corrections", type: :request 
       expect(response).to have_http_status(:ok)
       expect(response.parsed_body.dig("shift", "source_revision", "revision_token")).to eq(token_over_ot)
     end
+  end
+
+  it "paginates >100 authorized shifts with opaque cursors, handles tie times, unauthorized non-starvation, sparse filtered pages, bounded context, and invalid cursors" do
+    ctx = setup_groups_and_shifts!
+
+    authorized_ids = []
+    unauthorized_ids = []
+    tie_at = Time.zone.parse("2026-06-30 08:00:00 +10:00").utc
+    oldest_auth_id = nil
+    corrected_into_week_anchor_id = nil
+
+    TenantScope.with_company(company.id) do
+      activation = CompanyModuleSwitch.open.find_by!(company_id: company.id, key: Timekeeping::PhoneClock::SWITCH_KEY)
+      north_group = TimekeepingReviewGroup.find(ctx[:north_group_id])
+      south_group = TimekeepingReviewGroup.find(ctx[:south_group_id])
+      earliest_assign_at = Time.zone.parse("2026-04-01 00:00:00 +10:00").utc
+
+      pag_emp_a = create(:employee, company: company, department: nil, first_name: "PagNorth", last_name: "Worker")
+      pag_emp_b = create(:employee, company: company, department: nil, first_name: "PagSouth", last_name: "Worker")
+      subject_a = TimekeepingClockSubject.create!(company: company, employee: pag_emp_a, subject_kind: "employee")
+      subject_b = TimekeepingClockSubject.create!(company: company, employee: pag_emp_b, subject_kind: "employee")
+      TimekeepingWorkerAssignment.create!(
+        company: company, clock_subject: subject_a, employee: pag_emp_a,
+        review_group: north_group, version: 1, status: "active",
+        assigned_by_user: org_admin, assigned_at: earliest_assign_at
+      )
+      TimekeepingWorkerAssignment.create!(
+        company: company, clock_subject: subject_b, employee: pag_emp_b,
+        review_group: south_group, version: 1, status: "active",
+        assigned_by_user: org_admin, assigned_at: earliest_assign_at
+      )
+
+      # Create 105 newer unauthorized shifts in South (pag_emp_b) so >100 unauthorized never starve North!
+      base_unauth = Time.zone.parse("2026-11-01 08:00:00 +10:00").utc
+      105.times do |i|
+        s_in = base_unauth + (i * 4).hours
+        s_out = s_in + 2.hours
+        d_in = PayrollBusinessClock.date_for(s_in)
+        d_out = PayrollBusinessClock.date_for(s_out)
+        s = TimekeepingShift.create!(
+          company: company, clock_subject: subject_b, module_switch: activation,
+          status: "completed", entry_source: "manual_recovery",
+          clocked_in_at: s_in, clocked_out_at: s_out,
+          clock_in_work_date: d_in, clock_out_work_date: d_out,
+          workweek_started_on: d_in - d_in.wday.days, timezone: "Pacific/Guam",
+          worked_seconds: 7200
+        )
+        unauthorized_ids << s.id.to_s
+      end
+
+      # Create 105 authorized shifts in North with tie timestamps spanning the 100-row boundary:
+      # 2 oldest shifts on 2026-06-01 / 2026-06-02 (6h -> meal_required => has_exceptions: true)
+      2.times do |i|
+        d = Date.new(2026, 6, 1) + i.days
+        s_in = Time.zone.parse("#{d.iso8601} 08:00:00 +10:00").utc
+        s_out = s_in + 6.hours
+        s = TimekeepingShift.create!(
+          company: company, clock_subject: subject_a, module_switch: activation,
+          status: "completed", entry_source: "manual_recovery",
+          clocked_in_at: s_in, clocked_out_at: s_out,
+          clock_in_work_date: d, clock_out_work_date: d,
+          workweek_started_on: d - d.wday.days, timezone: "Pacific/Guam",
+          worked_seconds: 21_600
+        )
+        authorized_ids << s.id.to_s
+        oldest_auth_id ||= s.id.to_s
+      end
+
+      # 3 shifts on the exact same tie timestamp (2026-06-30 08:00) across 3 North subjects
+      3.times do |i|
+        tie_emp = create(:employee, company: company, department: nil, first_name: "Tie#{i}", last_name: "Worker")
+        tie_subj = TimekeepingClockSubject.create!(company: company, employee: tie_emp, subject_kind: "employee")
+        TimekeepingWorkerAssignment.create!(
+          company: company, clock_subject: tie_subj, employee: tie_emp,
+          review_group: north_group, version: 1, status: "active",
+          assigned_by_user: org_admin, assigned_at: earliest_assign_at
+        )
+        s = TimekeepingShift.create!(
+          company: company, clock_subject: tie_subj, module_switch: activation,
+          status: "completed", entry_source: "manual_recovery",
+          clocked_in_at: tie_at, clocked_out_at: tie_at + 2.hours,
+          clock_in_work_date: Date.new(2026, 6, 30), clock_out_work_date: Date.new(2026, 6, 30),
+          workweek_started_on: Date.new(2026, 6, 28), timezone: "Pacific/Guam",
+          worked_seconds: 7200
+        )
+        authorized_ids << s.id.to_s
+      end
+
+      # 99 newer short 2h shifts (1 per day, 2026-07-01..2026-10-07) so ZERO meal/split/OT exceptions!
+      99.times do |i|
+        d = Date.new(2026, 7, 1) + i.days
+        s_in = Time.zone.parse("#{d.iso8601} 08:00:00 +10:00").utc
+        s_out = s_in + 2.hours
+        s = TimekeepingShift.create!(
+          company: company, clock_subject: subject_a, module_switch: activation,
+          status: "completed", entry_source: "manual_recovery",
+          clocked_in_at: s_in, clocked_out_at: s_out,
+          clock_in_work_date: d, clock_out_work_date: d,
+          workweek_started_on: d - d.wday.days, timezone: "Pacific/Guam",
+          worked_seconds: 7200
+        )
+        authorized_ids << s.id.to_s
+        corrected_into_week_anchor_id = s.id.to_s if i == 98
+      end
+
+      # Create an unrelated-month shift (2026-05-10) corrected INTO the anchor shift's workday/workweek!
+      anchor = TimekeepingShift.find(corrected_into_week_anchor_id)
+      moved_shift = TimekeepingShift.create!(
+        company: company, clock_subject: subject_a, module_switch: activation,
+        status: "completed", entry_source: "manual_recovery",
+        clocked_in_at: Time.zone.parse("2026-05-10 08:00:00 +10:00").utc,
+        clocked_out_at: Time.zone.parse("2026-05-10 10:00:00 +10:00").utc,
+        clock_in_work_date: Date.new(2026, 5, 10), clock_out_work_date: Date.new(2026, 5, 10),
+        workweek_started_on: Date.new(2026, 5, 10), timezone: "Pacific/Guam",
+        worked_seconds: 7200
+      )
+      moved_in = anchor.clocked_out_at + 1.hour
+      moved_out = moved_in + 1.hour
+      moved_date = PayrollBusinessClock.date_for(moved_in)
+      TimekeepingShiftCorrection.create!(
+        company: company, clock_subject: subject_a, employee: pag_emp_a,
+        shift: moved_shift, module_switch: activation, review_group: north_group,
+        actor_user: manager_north, revision_number: 1,
+        corrected_clocked_in_at: moved_in, corrected_clocked_out_at: moved_out,
+        corrected_clock_in_work_date: moved_date, corrected_clock_out_work_date: moved_date,
+        corrected_workweek_started_on: moved_date - moved_date.wday.days,
+        timezone: "Pacific/Guam",
+        corrected_paid_break_seconds: 0, corrected_unpaid_break_seconds: 0,
+        corrected_worked_seconds: 3600,
+        reason: "Corrected into anchor week", action_key: "moved-into-anchor-week",
+        request_fingerprint: "c" * 64, recorded_at: Time.current
+      )
+      authorized_ids << moved_shift.id.to_s
+      expect(south_group).to be_present
+    end
+
+    # 1. Full pagination across >100 authorized shifts (with >100 unauthorized never starving)
+    get "/api/v1/admin/timekeeping_reviews", headers: staff_headers(manager_north)
+    expect(response).to have_http_status(:ok)
+    page1 = response.parsed_body
+    expect(page1["shifts"].length).to eq(100)
+    expect(page1.dig("summary", "total_shifts")).to eq(100)
+    next_cursor = page1.dig("pagination", "next_cursor")
+    expect(next_cursor).to be_a(String).and be_present
+
+    page1_ids = page1["shifts"].map { |s| s["id"] }
+    expect(page1_ids & unauthorized_ids).to be_empty
+
+    # Verify bounded policy context included the 2026-06-10 shift corrected INTO the anchor's workday/workweek
+    anchor_row = page1["shifts"].find { |s| s["id"] == corrected_into_week_anchor_id }
+    expect(anchor_row).to be_present
+    expect(anchor_row.dig("policy_summary", "workday_worked_seconds")).to be >= (7200 + 3600)
+
+    get "/api/v1/admin/timekeeping_reviews", params: { cursor: next_cursor }, headers: staff_headers(manager_north)
+    expect(response).to have_http_status(:ok)
+    page2 = response.parsed_body
+    page2_ids = page2["shifts"].map { |s| s["id"] }
+    expect(page2_ids).not_to be_empty
+    expect(page1_ids & page2_ids).to be_empty # zero overlap across tie-timestamp boundary!
+    expect(page2_ids).to include(oldest_auth_id)
+    expect(page2.dig("pagination", "next_cursor")).to be_nil
+
+    # 2. Sparse / empty scanned page with selective filter (exceptions_only=true) + continuation!
+    # Approve/clear setup shift_a's exception? Better: filter by work_date_to=2026-11-18 so setup shift_a (today) is excluded;
+    # the newest 100 authorized candidates are 2h shifts (0 exceptions), and the oldest 2 (2026-08-01/02) have meal_required exceptions!
+    get "/api/v1/admin/timekeeping_reviews",
+      params: { exceptions_only: "true", work_date_to: "2026-11-18" },
+      headers: staff_headers(manager_north)
+    expect(response).to have_http_status(:ok)
+    sparse_p1 = response.parsed_body
+    expect(sparse_p1["shifts"]).to eq([])
+    expect(sparse_p1.dig("summary", "total_shifts")).to eq(0)
+    sparse_cursor = sparse_p1.dig("pagination", "next_cursor")
+    expect(sparse_cursor).to be_a(String).and be_present
+
+    get "/api/v1/admin/timekeeping_reviews",
+      params: { exceptions_only: "true", work_date_to: "2026-11-18", cursor: sparse_cursor },
+      headers: staff_headers(manager_north)
+    expect(response).to have_http_status(:ok)
+    sparse_p2 = response.parsed_body
+    expect(sparse_p2["shifts"].map { |s| s["id"] }).to include(oldest_auth_id)
+    expect(sparse_p2.dig("pagination", "next_cursor")).to be_nil
+
+    # 3. Malformed / tampered cursors -> 422 invalid_cursor
+    [
+      "not!valid!base64",
+      Base64.urlsafe_encode64("not-json", padding: false),
+      Base64.urlsafe_encode64(JSON.generate("v" => 2, "clocked_in_at" => "2026-10-15T00:00:00Z", "id" => 1), padding: false),
+      Base64.urlsafe_encode64(JSON.generate("v" => 1, "clocked_in_at" => "not-a-date", "id" => 1), padding: false),
+      Base64.urlsafe_encode64(JSON.generate("v" => 1, "clocked_in_at" => "2026-10-15T00:00:00Z", "id" => -5), padding: false),
+      Base64.urlsafe_encode64(JSON.generate("v" => 1, "clocked_in_at" => "2026-10-15T00:00:00Z", "id" => 1, "extra" => true), padding: false)
+    ].each do |bad_cursor|
+      get "/api/v1/admin/timekeeping_reviews", params: { cursor: bad_cursor }, headers: staff_headers(manager_north)
+      expect(response).to have_http_status(:unprocessable_entity)
+      expect(response.parsed_body["code"]).to eq("invalid_cursor")
+    end
+
+    # 4. Valid-format cursor built from an unauthorized shift NEVER authorizes unauthorized shifts
+    unauth_cursor = Base64.urlsafe_encode64(
+      JSON.generate("v" => 1, "clocked_in_at" => "2026-12-31T00:00:00.000000Z", "id" => unauthorized_ids.last.to_i),
+      padding: false
+    )
+    get "/api/v1/admin/timekeeping_reviews", params: { cursor: unauth_cursor }, headers: staff_headers(manager_north)
+    expect(response).to have_http_status(:ok)
+    expect(response.parsed_body["shifts"].map { |s| s["id"] } & unauthorized_ids).to be_empty
+  end
+
+  it "prevents completed-shift corrections from overlapping an active shift while allowing exact past touching and clean phone clock-out" do
+    ctx = setup_groups_and_shifts!(shift_date: "2026-12-07")
+    past_shift_id = nil
+    active_shift_id = nil
+
+    travel_to Time.zone.parse("2026-12-08 09:00:00 +10:00") do
+      TenantScope.with_company(company.id) do
+        activation = CompanyModuleSwitch.open.find_by!(company_id: company.id, key: Timekeeping::PhoneClock::SWITCH_KEY)
+        subject_a = TimekeepingClockSubject.find_by!(company_id: company.id, employee_id: employee_a.id)
+        past = TimekeepingShift.create!(
+          company: company, clock_subject: subject_a, module_switch: activation,
+          status: "completed", entry_source: "manual_recovery",
+          clocked_in_at: Time.zone.parse("2026-12-08 06:00:00 +10:00").utc,
+          clocked_out_at: Time.zone.parse("2026-12-08 08:00:00 +10:00").utc,
+          clock_in_work_date: Date.new(2026, 12, 8), clock_out_work_date: Date.new(2026, 12, 8),
+          workweek_started_on: Date.new(2026, 12, 6), timezone: "Pacific/Guam",
+          worked_seconds: 7200
+        )
+        past_shift_id = past.id.to_s
+      end
+
+      # Worker clocks in at 09:00 ChST (active shift)
+      post "/api/v1/employee/clock/in",
+        params: { action_key: "active-open-in", site_id: ctx[:site_id], work_category_id: ctx[:category_id] }.to_json,
+        headers: worker_headers(worker_a, link_a)
+      expect(response).to have_http_status(:created)
+      active_shift_id = response.parsed_body.dig("shift", "id")
+    end
+
+    # At 10:00 ChST: active shift started at 09:00 and is still open.
+    travel_to Time.zone.parse("2026-12-08 10:00:00 +10:00") do
+      get "/api/v1/admin/timekeeping_reviews/shifts/#{past_shift_id}", headers: staff_headers(manager_north)
+      expect(response).to have_http_status(:ok)
+      token = response.parsed_body.dig("shift", "source_revision", "revision_token")
+
+      # Attempted correction 11:00-12:00 (after now=10:00, inside unbounded active shift [09:00, +inf)) -> 409 overlapping_shift!
+      post "/api/v1/admin/timekeeping_reviews/shifts/#{past_shift_id}/corrections",
+        params: {
+          action_key: "overlap-open-future-11-12",
+          corrected_clocked_in_at: "2026-12-08T11:00:00+10:00",
+          corrected_clocked_out_at: "2026-12-08T12:00:00+10:00",
+          reason: "Invalid future overlap with open shift",
+          expected_correction_revision: 0,
+          expected_decision_number: 0,
+          expected_revision_token: token
+        }.to_json,
+        headers: staff_headers(manager_north)
+      expect(response).to have_http_status(:conflict)
+      expect(response.parsed_body["code"]).to eq("overlapping_shift")
+      expect(response.parsed_body["conflicting_shift_id"]).to eq(active_shift_id)
+
+      # Attempted correction 08:00-09:30 -> 409 overlapping_shift!
+      post "/api/v1/admin/timekeeping_reviews/shifts/#{past_shift_id}/corrections",
+        params: {
+          action_key: "overlap-open-partial",
+          corrected_clocked_in_at: "2026-12-08T08:00:00+10:00",
+          corrected_clocked_out_at: "2026-12-08T09:30:00+10:00",
+          reason: "Overlaps open start",
+          expected_correction_revision: 0,
+          expected_decision_number: 0,
+          expected_revision_token: token
+        }.to_json,
+        headers: staff_headers(manager_north)
+      expect(response).to have_http_status(:conflict)
+      expect(response.parsed_body["code"]).to eq("overlapping_shift")
+
+      # Exact past touching 06:00-09:00 -> ACCEPTED 201!
+      post "/api/v1/admin/timekeeping_reviews/shifts/#{past_shift_id}/corrections",
+        params: {
+          action_key: "adjacent-past-06-09",
+          corrected_clocked_in_at: "2026-12-08T06:00:00+10:00",
+          corrected_clocked_out_at: "2026-12-08T09:00:00+10:00",
+          reason: "Worked right up to 09:00 before next shift",
+          expected_correction_revision: 0,
+          expected_decision_number: 0,
+          expected_revision_token: token
+        }.to_json,
+        headers: staff_headers(manager_north)
+      expect(response).to have_http_status(:created)
+    end
+
+    # At 13:00 ChST: worker clocks out of active shift (09:00-13:00) cleanly with zero overlap!
+    travel_to Time.zone.parse("2026-12-08 13:00:00 +10:00") do
+      post "/api/v1/employee/clock/out",
+        params: { action_key: "active-open-out", shift_id: active_shift_id }.to_json,
+        headers: worker_headers(worker_a, link_a)
+      expect(response).to have_http_status(:ok)
+      expect(response.parsed_body.dig("shift", "status")).to eq("completed")
+    end
+  end
+
+  it "sets attested exception status from full policy results even when worker consent is on an inaccessible peer shift" do
+    ctx = setup_groups_and_shifts!
+    north_shift_id = nil
+    south_shift_id = nil
+
+    TenantScope.with_company(company.id) do
+      activation = CompanyModuleSwitch.open.find_by!(company_id: company.id, key: Timekeeping::PhoneClock::SWITCH_KEY)
+      cross_emp = create(:employee, company: company, department: nil, first_name: "Cora", last_name: "Consent")
+      cross_worker = create(:user, role: :portal_employee, organization: organization, company: company, name: "Cora Worker", email: "maya.cross@demo-clock.example", clerk_id: "user_rev_cora")
+      cross_link = EmployeeAccountLink.create!(company: company, employee: cross_emp, user: cross_worker)
+      subject = TimekeepingClockSubject.create!(company: company, employee: cross_emp, subject_kind: "employee")
+      site = TimekeepingSite.find(ctx[:site_id])
+      cat = TimekeepingWorkCategory.find(ctx[:category_id])
+      assignment = TimekeepingWorkerAssignment.create!(
+        company: company, clock_subject: subject, employee: cross_emp,
+        review_group_id: ctx[:north_group_id], version: 1, status: "active",
+        assigned_by_user: org_admin, assigned_at: Time.zone.parse("2026-12-01 00:00:00 +10:00").utc
+      )
+      TimekeepingWorkerAssignmentSite.create!(company: company, worker_assignment: assignment, site: site, is_primary: true)
+      TimekeepingWorkerAssignmentCategory.create!(company: company, worker_assignment: assignment, work_category: cat)
+
+      make_shift = lambda do |in_str, out_str, group_id, suffix|
+        s_in = Time.zone.parse(in_str).utc
+        s_out = Time.zone.parse(out_str).utc
+        d = Date.new(2026, 12, 11)
+        s = TimekeepingShift.create!(
+          company: company, clock_subject: subject, module_switch: activation,
+          status: "completed", entry_source: "manual_recovery",
+          clocked_in_at: s_in, clocked_out_at: s_out,
+          clock_in_work_date: d, clock_out_work_date: d,
+          workweek_started_on: Date.new(2026, 12, 6), timezone: "Pacific/Guam",
+          worked_seconds: TimekeepingShift.rounded_interval_seconds(s_in, s_out)
+        )
+        p = TimekeepingPunch.create!(
+          company: company, clock_subject: subject, employee: cross_emp, shift: s,
+          module_switch: activation, actor_user: cross_worker, employee_account_link: cross_link,
+          punch_type: "clock_in", capture_channel: "phone", occurred_at: s_in,
+          work_date: d, workweek_started_on: Date.new(2026, 12, 6), timezone: "Pacific/Guam",
+          client_action_key: "wcr-consent-#{suffix}"
+        )
+        TimekeepingWorkChoiceRecord.create!(
+          company: company, clock_subject: subject, employee: cross_emp, shift: s,
+          punch: p, punch_type: "clock_in",
+          module_switch: activation, worker_assignment: assignment, assignment_version: assignment.version,
+          site: site, work_category: cat, review_group_id: group_id,
+          capture_channel: "phone", actor_user: cross_worker, employee_account_link: cross_link,
+          site_name_snapshot: site.name, work_category_name_snapshot: cat.name,
+          recorded_at: s_in, work_date: d, timezone: "Pacific/Guam",
+          client_action_key: p.client_action_key
+        )
+        s
+      end
+
+      # 3h in North + 2.5h in South = 5.5h total (>5h meal required, <=6h waiver eligible!)
+      north_s = make_shift.call("2026-12-11 08:00:00 +10:00", "2026-12-11 11:00:00 +10:00", ctx[:north_group_id], "n")
+      south_s = make_shift.call("2026-12-11 12:00:00 +10:00", "2026-12-11 14:30:00 +10:00", ctx[:south_group_id], "s")
+      north_shift_id = north_s.id.to_s
+      south_shift_id = south_s.id.to_s
+
+      # Worker consent recorded ONLY on the South shift (inaccessible to manager_north!)
+      TimekeepingShiftException.create!(
+        company: company, clock_subject: subject, employee: cross_emp, shift: south_s,
+        module_switch: activation, actor_user: cross_worker, employee_account_link: cross_link,
+        exception_type: "meal_waiver", authority_kind: "worker_report", capture_channel: "phone",
+        work_date: Date.new(2026, 12, 11), workweek_started_on: Date.new(2026, 12, 6),
+        timezone: "Pacific/Guam", worker_consented: true, employer_consented: false,
+        extraordinary_emergency: false, reason: "Worker consented on South shift",
+        evidence_summary: "Phone consent", client_action_key: "worker-consent-south-only",
+        recorded_at: Time.zone.parse("2026-12-11 14:35:00 +10:00").utc,
+        metadata: { "workday_worked_seconds_at_capture" => 19_800 }
+      )
+    end
+
+    # Manager North attests meal_waiver on North shift:
+    # Full policy evaluation sees South consent -> meal_waiver_effective == true AND exception.authorization_status == "effective"!
+    attest_params = {
+      action_key: "attest-cross-consent-1",
+      exception_type: "meal_waiver",
+      work_date: "2026-12-11",
+      reason: "Mutual waiver approved for 5.5h day",
+      evidence_summary: "Signed waiver form"
+    }.to_json
+
+    post "/api/v1/admin/timekeeping_reviews/shifts/#{north_shift_id}/exceptions/attest",
+      params: attest_params,
+      headers: staff_headers(manager_north)
+    expect(response).to have_http_status(:created)
+    body = response.parsed_body
+    expect(body.dig("shift", "policy_summary", "meal_waiver_effective")).to be(true)
+    expect(body.dig("exception", "authorization_status")).to eq("effective")
+    expect(body.dig("exception", "effective_eligible")).to be(true)
+    expect(body.dig("shift", "exceptions").map { |e| e["shift_id"] }).to eq([ north_shift_id ])
+    expect(body.dig("shift", "exceptions", 0, "authorization_status")).to eq("effective")
+    expect(body.dig("shift", "exceptions", 0, "effective_eligible")).to be(true)
+    expect(body.dig("shift", "policy_summary")).not_to have_key("workday_worked_seconds")
+    expect(body.dig("exception", "metadata")).not_to have_key("workday_worked_seconds_at_capture")
+    expect(response.body).not_to include(south_shift_id)
+
+    # Exact idempotent retry returns the same effective status, filtered exceptions, and sanitized aggregates
+    post "/api/v1/admin/timekeeping_reviews/shifts/#{north_shift_id}/exceptions/attest",
+      params: attest_params,
+      headers: staff_headers(manager_north)
+    expect(response).to have_http_status(:created)
+    expect(response.headers["X-Idempotent-Replay"]).to eq("true")
+    replay = response.parsed_body
+    expect(replay.dig("exception", "authorization_status")).to eq("effective")
+    expect(replay.dig("exception", "effective_eligible")).to be(true)
+    expect(replay.dig("shift", "exceptions").map { |e| e["shift_id"] }).to eq([ north_shift_id ])
+    expect(replay.dig("shift", "policy_summary")).not_to have_key("workday_worked_seconds")
+    expect(response.body).not_to include(south_shift_id)
+  end
+
+  it "accepts a reasoned zero-unpaid same-workday correction with consistent compensable time and meal summary while keeping original break evidence visible" do
+    ctx = setup_groups_and_shifts!
+    meal_shift_id = nil
+    meal_start = Time.zone.parse("2026-12-10 11:00:00 +10:00").utc
+    meal_end = Time.zone.parse("2026-12-10 11:30:00 +10:00").utc
+
+    TenantScope.with_company(company.id) do
+      activation = CompanyModuleSwitch.open.find_by!(company_id: company.id, key: Timekeeping::PhoneClock::SWITCH_KEY)
+      subject_a = TimekeepingClockSubject.find_by!(company_id: company.id, employee_id: employee_a.id)
+      s = TimekeepingShift.create!(
+        company: company, clock_subject: subject_a, module_switch: activation,
+        status: "completed", entry_source: "manual_recovery",
+        clocked_in_at: Time.zone.parse("2026-12-10 08:00:00 +10:00").utc,
+        clocked_out_at: Time.zone.parse("2026-12-10 14:00:00 +10:00").utc,
+        clock_in_work_date: Date.new(2026, 12, 10), clock_out_work_date: Date.new(2026, 12, 10),
+        workweek_started_on: Date.new(2026, 12, 6), timezone: "Pacific/Guam",
+        worked_seconds: 19_800, paid_break_seconds: 0, unpaid_break_seconds: 1800
+      )
+      TimekeepingBreak.create!(
+        company: company, clock_subject: subject_a, employee: employee_a, shift: s,
+        module_switch: activation, actor_user: worker_a, employee_account_link: link_a,
+        break_type: "unpaid_meal", capture_channel: "manual_recovery", status: "completed",
+        started_at: meal_start, ended_at: meal_end,
+        start_work_date: Date.new(2026, 12, 10), end_work_date: Date.new(2026, 12, 10),
+        workweek_started_on: Date.new(2026, 12, 6), timezone: "Pacific/Guam",
+        duration_seconds: 1800, fully_relieved: true, qualifying_unpaid_meal: true, paid: false,
+        start_action_key: "zero-unpaid-meal-s", end_action_key: "zero-unpaid-meal-e"
+      )
+      meal_shift_id = s.id.to_s
+    end
+
+    get "/api/v1/admin/timekeeping_reviews/shifts/#{meal_shift_id}", headers: staff_headers(manager_north)
+    expect(response).to have_http_status(:ok)
+    before_shift = response.parsed_body["shift"]
+    expect(before_shift.dig("policy_summary", "qualifying_unpaid_meal_taken")).to be(true)
+    token = before_shift.dig("source_revision", "revision_token")
+
+    # Manager restores the interrupted 30m meal as compensable time (corrected_unpaid_break_seconds: 0)
+    post "/api/v1/admin/timekeeping_reviews/shifts/#{meal_shift_id}/corrections",
+      params: {
+        action_key: "restore-interrupted-meal-paid",
+        corrected_clocked_in_at: "2026-12-10T08:00:00+10:00",
+        corrected_clocked_out_at: "2026-12-10T14:00:00+10:00",
+        corrected_paid_break_seconds: 0,
+        corrected_unpaid_break_seconds: 0,
+        reason: "Meal interrupted by urgent dispatch; restoring 30m as compensable time",
+        expected_correction_revision: 0,
+        expected_decision_number: 0,
+        expected_revision_token: token
+      }.to_json,
+      headers: staff_headers(manager_north)
+    expect(response).to have_http_status(:created)
+
+    after_shift = response.parsed_body["shift"]
+    # Both compensable time and meal policy agree: 30m is compensable (21_600s) and NOT counted as an unpaid meal
+    expect(after_shift.dig("effective", "worked_seconds")).to eq(21_600)
+    expect(after_shift.dig("compensable_time", "known_compensable_worked_seconds")).to eq(21_600)
+    expect(after_shift.dig("policy_summary", "workday_worked_seconds")).to eq(21_600)
+    expect(after_shift.dig("policy_summary", "qualifying_unpaid_meal_taken")).to be(false)
+    expect(after_shift.dig("policy_summary", "meal_required")).to be(true)
+    expect(after_shift["has_exceptions"]).to be(true)
+
+    # Original break timestamps and classifications remain visible
+    expect(after_shift["breaks"].length).to eq(1)
+    expect(after_shift.dig("breaks", 0, "break_type")).to eq("unpaid_meal")
+    expect(after_shift.dig("breaks", 0, "qualifying_unpaid_meal")).to be(true)
+    expect(after_shift.dig("breaks", 0, "duration_seconds")).to eq(1800)
+    expect(after_shift.dig("breaks", 0, "started_at")).to eq("2026-12-10T11:00:00+10:00")
+    expect(after_shift.dig("breaks", 0, "ended_at")).to eq("2026-12-10T11:30:00+10:00")
   end
 end

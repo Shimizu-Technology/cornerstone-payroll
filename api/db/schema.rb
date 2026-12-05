@@ -6629,7 +6629,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_05_213100) do
     t.string "client_action_key", null: false
     t.jsonb "metadata", default: {}, null: false
     t.datetime "created_at", null: false
-    t.index "company_id, LEAST(shift_id, related_shift_id), GREATEST(shift_id, related_shift_id), exception_type", name: "idx_timekeeping_shift_exceptions_split_worker_unique", unique: true, where: "((related_shift_id IS NOT NULL) AND ((authority_kind)::text = 'worker_report'::text))"
+    t.index ["company_id", "shift_id", "exception_type", "related_shift_id"], name: "idx_timekeeping_shift_exceptions_split_worker_unique", unique: true, where: "((related_shift_id IS NOT NULL) AND ((authority_kind)::text = 'worker_report'::text))"
     t.index "company_id, LEAST(shift_id, related_shift_id), GREATEST(shift_id, related_shift_id), exception_type, COALESCE((metadata ->> 'originating_shift_id'::text), ''::text), COALESCE((metadata ->> 'originating_shift_clocked_in_at'::text), ''::text), COALESCE((metadata ->> 'originating_shift_clocked_out_at'::text), ''::text), COALESCE((metadata ->> 'paired_shift_id'::text), ''::text), COALESCE((metadata ->> 'paired_shift_clocked_in_at'::text), ''::text), COALESCE((metadata ->> 'paired_shift_clocked_out_at'::text), ''::text)", name: "idx_timekeeping_shift_exceptions_split_attestation_v2_unique", unique: true, where: "((related_shift_id IS NOT NULL) AND ((authority_kind)::text = 'employer_attestation'::text))"
     t.index ["actor_user_id"], name: "index_timekeeping_shift_exceptions_on_actor_user_id"
     t.index ["company_id", "clock_subject_id", "client_action_key"], name: "idx_timekeeping_shift_exceptions_scoped_key", unique: true

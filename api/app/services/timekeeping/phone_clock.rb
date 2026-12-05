@@ -2860,32 +2860,23 @@ module Timekeeping
               refreshed_full_related = effective_related.map do |other|
                 other.id == shift.id ? refreshed_effective_shift : other
               end
-              refreshed_scoped_related = accessible_effective_related.map do |other|
-                other.id == shift.id ? refreshed_effective_shift : other
-              end
 
-              full_policy_summary = PolicyEvaluator.shift_policy_summary(
-                shift: refreshed_effective_shift,
-                breaks: shift_breaks,
-                exceptions: refreshed_exceptions,
-                related_shifts: refreshed_full_related,
-                now: now
-              )
-              visible_own_exceptions = refreshed_exceptions.select do |exc|
-                Timekeeping::ReviewVisibility.exception_accessible?(exc, accessible_shift_ids: accessible_related_ids)
-              end
-              sanitized_policy_summary = Timekeeping::ReviewVisibility.sanitize_historical_policy_summary(full_policy_summary)
-
+              # Calculate exception statuses (authorization_status, effective_eligible)
+              # from complete internal policy results (including worker consent on any
+              # peer shift), then filter serialized exceptions to group-authorized rows
+              # and strip historical multi-shift aggregates.
               serialized_shift = serialize_shift(
                 shift,
                 breaks: shift_breaks,
-                exceptions: visible_own_exceptions,
+                exceptions: refreshed_exceptions,
                 related_shifts: accessible_related,
                 policy_shift: refreshed_effective_shift,
-                policy_related_shifts: refreshed_scoped_related,
+                policy_related_shifts: refreshed_full_related,
                 now: now
               )
-              serialized_shift["policy_summary"] = sanitized_policy_summary
+              serialized_shift["policy_summary"] = Timekeeping::ReviewVisibility.sanitize_historical_policy_summary(
+                serialized_shift["policy_summary"]
+              )
               serialized_shift["exceptions"] = serialized_shift["exceptions"]
                 .select { |row| Timekeeping::ReviewVisibility.exception_payload_accessible?(row, accessible_shift_ids: accessible_related_ids) }
                 .map { |row| Timekeeping::ReviewVisibility.project_serialized_exception_hash(row) }

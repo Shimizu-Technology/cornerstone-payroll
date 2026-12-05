@@ -100,6 +100,24 @@ RSpec.describe "Timekeeping::ShiftReview concurrency", :rls, type: :model do
     end
   end
 
+  def wait_for_ready!(ready:, threads:, barrier:, count:, timeout: 10)
+    count.times do
+      signal = ready.pop(timeout: timeout)
+      next unless signal.nil?
+
+      statuses = threads.map.with_index do |t, idx|
+        "thread[#{idx}]: status=#{t.status.inspect}"
+      end.join(", ")
+      threads.each { |t| t.value if t.status.nil? }
+      raise "Timed out waiting for #{count} concurrent workers to reach barrier (#{statuses})"
+    end
+  ensure
+    if $ERROR_INFO
+      threads.size.times { barrier << true }
+      threads.each { |t| t.join(2) }
+    end
+  end
+
   it "serializes concurrent stale decisions so exactly one commits and the loser fails with stale_review_revision and zero mutation" do
     shift = create_shift_fixture!
     initial_token = TenantScope.with_company(company.id) do
@@ -142,9 +160,14 @@ RSpec.describe "Timekeeping::ShiftReview concurrency", :rls, type: :model do
       end
     end
 
-    2.times { ready.pop }
-    2.times { barrier << true }
-    outcomes = threads.map(&:value)
+    begin
+      wait_for_ready!(ready: ready, threads: threads, barrier: barrier, count: 2)
+      2.times { barrier << true }
+      outcomes = threads.map(&:value)
+    ensure
+      2.times { barrier << true }
+      threads.each { |t| t.join(2) }
+    end
 
     expect(outcomes.count { |o| o[0] == :ok }).to eq(1)
     expect(outcomes.count { |o| o[0] == :conflict && o[1] == "stale_review_revision" && o[2] == 1 }).to eq(1)
@@ -154,7 +177,7 @@ RSpec.describe "Timekeeping::ShiftReview concurrency", :rls, type: :model do
     end
   end
 
-  it "serializes a concurrent live source update against a manager review decision using expected_revision_token" do
+  it "serializes a coordinated live source update competing on the subject fence against a manager review decision" do
     shift = create_shift_fixture!
     initial_token = TenantScope.with_company(company.id) do
       Timekeeping::ShiftReview.new.shift_detail_payload(
@@ -164,46 +187,96 @@ RSpec.describe "Timekeeping::ShiftReview concurrency", :rls, type: :model do
       ).dig("shift", "source_revision", "revision_token")
     end
 
-    # Concurrent neighbor shift in the same workweek changes material evidence
-    neighbor_shift = TenantScope.with_company(company.id) do
-      in_at = Time.zone.parse("2026-12-03 08:00:00 +10:00").utc
-      out_at = Time.zone.parse("2026-12-03 16:00:00 +10:00").utc
-      TimekeepingShift.create!(
-        company: company,
-        clock_subject: shift.clock_subject,
-        module_switch: shift.module_switch,
-        status: "completed",
-        entry_source: "phone",
-        clocked_in_at: in_at,
-        clocked_out_at: out_at,
-        clock_in_work_date: Date.new(2026, 12, 3),
-        clock_out_work_date: Date.new(2026, 12, 3),
-        workweek_started_on: Date.new(2026, 11, 29),
-        timezone: "Pacific/Guam",
-        worked_seconds: 28_800,
-        paid_break_seconds: 0,
-        unpaid_break_seconds: 0
-      )
+    # Thread 1 acquires the TimekeepingClockSubject FOR UPDATE fence (just as PhoneClock / ShiftReview writes do),
+    # signals Thread 2 to enter decide_shift! (which blocks on the exact same subject row lock),
+    # inserts a same-workweek neighbor shift, and commits. Thread 2 then unblocks inside its locked
+    # transaction, sees the newly committed neighbor, and MUST fail with stale_review_revision.
+    lock_acquired = Queue.new
+    decision_started = Queue.new
+    release_source = Queue.new
+    neighbor_id = nil
+
+    source_thread = Thread.new do
+      ActiveRecord::Base.connection_pool.with_connection do
+        TenantScope.with_company(company.id) do
+          TimekeepingClockSubject.transaction do
+            locked_subject = TimekeepingClockSubject.lock("FOR UPDATE").find(shift.clock_subject_id)
+            lock_acquired << true
+            release_source.pop(timeout: 10)
+
+            in_at = Time.zone.parse("2026-12-03 08:00:00 +10:00").utc
+            out_at = Time.zone.parse("2026-12-03 16:00:00 +10:00").utc
+            neighbor = TimekeepingShift.create!(
+              company: company,
+              clock_subject: locked_subject,
+              module_switch: shift.module_switch,
+              status: "completed",
+              entry_source: "phone",
+              clocked_in_at: in_at,
+              clocked_out_at: out_at,
+              clock_in_work_date: Date.new(2026, 12, 3),
+              clock_out_work_date: Date.new(2026, 12, 3),
+              workweek_started_on: Date.new(2026, 11, 29),
+              timezone: "Pacific/Guam",
+              worked_seconds: 28_800,
+              paid_break_seconds: 0,
+              unpaid_break_seconds: 0
+            )
+            neighbor_id = neighbor.id
+            [ :source_committed, neighbor.id ]
+          end
+        end
+      end
     end
 
-    # Reviewer 1 still holds initial_token captured before neighbor_shift existed
-    TenantScope.with_company(company.id) do
-      expect do
-        Timekeeping::ShiftReview.new.decide_shift!(
-          company: company,
-          actor: reviewer_1,
-          shift_id: shift.id,
-          action_key: "stale-after-neighbor-1",
-          review_status: "approved",
-          reason: "Approving on stale token",
-          expected_correction_revision: 0,
-          expected_decision_number: 0,
-          expected_revision_token: initial_token
-        )
-      end.to raise_error(Timekeeping::ShiftReview::ConflictError) { |err| expect(err.code).to eq("stale_review_revision") }
+    decision_thread = Thread.new do
+      ActiveRecord::Base.connection_pool.with_connection do
+        raise "Timed out waiting for source thread to acquire subject fence" if lock_acquired.pop(timeout: 10).nil?
 
+        decision_started << true
+        TenantScope.with_company(company.id) do
+          begin
+            result = Timekeeping::ShiftReview.new.decide_shift!(
+              company: company,
+              actor: reviewer_1,
+              shift_id: shift.id,
+              action_key: "coordinated-fence-decision-1",
+              review_status: "approved",
+              reason: "Competing on subject fence with live source update",
+              expected_correction_revision: 0,
+              expected_decision_number: 0,
+              expected_revision_token: initial_token
+            )
+            [ :ok, result.status_code ]
+          rescue Timekeeping::ShiftReview::ConflictError => e
+            [ :conflict, e.code ]
+          end
+        end
+      end
+    end
+
+    begin
+      raise "Timed out waiting for decision thread to enter decide_shift!" if decision_started.pop(timeout: 10).nil?
+
+      # Give decision_thread a brief moment to block on the subject FOR UPDATE lock
+      sleep 0.15
+      expect(decision_thread).to be_alive
+      release_source << true
+
+      source_outcome = source_thread.value
+      decision_outcome = decision_thread.value
+    ensure
+      lock_acquired << true
+      release_source << true
+      [ source_thread, decision_thread ].each { |t| t.join(2) }
+    end
+
+    expect(source_outcome[0]).to eq(:source_committed)
+    expect(decision_outcome).to eq([ :conflict, "stale_review_revision" ])
+
+    TenantScope.with_company(company.id) do
       expect(TimekeepingShiftReviewDecision.where(company_id: company.id, shift_id: shift.id).count).to eq(0)
-      expect(neighbor_shift).to be_persisted
+      expect(TimekeepingShift.where(company_id: company.id, id: neighbor_id)).to exist
     end
   end
 end

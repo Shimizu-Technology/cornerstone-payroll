@@ -105,7 +105,7 @@ module Api
         end
 
         def index_filters
-          params.permit(:review_group_id, :employee_id, :status, :exceptions_only, :work_date_from, :work_date_to)
+          params.permit(:review_group_id, :employee_id, :status, :exceptions_only, :work_date_from, :work_date_to, :cursor)
         end
 
         def extract_action_key!
