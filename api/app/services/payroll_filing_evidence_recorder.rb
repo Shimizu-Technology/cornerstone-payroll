@@ -21,15 +21,18 @@ class PayrollFilingEvidenceRecorder
     @replayed
   end
 
-  # Canonical lock order, shared with protect_payroll_filing_records_lineage():
+  # Canonical lock order, shared with protect_payroll_filing_records_lineage()
+  # and protect_payroll_filing_events_document():
   #   Organization (FOR KEY SHARE)
   #   -> Company (FOR NO KEY UPDATE / FOR KEY SHARE)
   #   -> CompanyModuleSwitch (FOR SHARE)
   #   -> PayrollFilingRecord (id ASC, FOR NO KEY UPDATE / FOR SHARE)
-  #   -> advisory(chain)
+  #   -> advisory(company: payroll_filing_evidence)
   #   -> ClientDocument (id ASC, FOR NO KEY UPDATE / FOR SHARE)
   # No ClientDocument row is locked until retain_documents!, so a writer that
-  # already holds advisory(chain) never waits on a document this call holds.
+  # already holds advisory(company) never waits on a document this call holds.
+  # A filing record committed after the row locks but before the advisory lock
+  # is never inspected or updated unlocked: the call raises Conflict instead.
   def call
     validate_base_identity!
 
@@ -72,15 +75,17 @@ class PayrollFilingEvidenceRecorder
         quarter: quarter,
         agency: agencies_to_lock
       ).order(:id).lock("FOR NO KEY UPDATE").to_a
-      if amendment?
-        acquire_amendment_chain_advisory_lock!(locked_company: locked_company)
-        locked_records = PayrollFilingRecord.where(
-          company_id: locked_company.id,
-          filing_type: filing_type,
-          tax_year: tax_year,
-          quarter: quarter,
-          agency: agencies_to_lock
-        ).order(:id).to_a
+      locked_record_ids = locked_records.to_set(&:id)
+      acquire_filing_evidence_advisory_lock!(locked_company: locked_company)
+      locked_records = PayrollFilingRecord.where(
+        company_id: locked_company.id,
+        filing_type: filing_type,
+        tax_year: tax_year,
+        quarter: quarter,
+        agency: agencies_to_lock
+      ).order(:id).to_a
+      if locked_records.any? { |row| !locked_record_ids.include?(row.id) }
+        raise Conflict, "Filing chain changed concurrently; please retry."
       end
       identity_records = locked_records.select { |row| row.agency == agency }
       legacy_originals = pre_2026_w2_split ? locked_records.select { |row| row.agency == "legacy" && row.original? } : []
@@ -1073,30 +1078,21 @@ class PayrollFilingEvidenceRecorder
     attributes[key].to_s.strip.presence
   end
 
-  # Must match protect_payroll_filing_records_lineage()'s chain advisory key
-  # verbatim so empty-chain amendment races serialize before evidence upload.
-  def acquire_amendment_chain_advisory_lock!(locked_company:)
-    chain_key = [
-      "payroll_filing_chain",
-      locked_company.id,
-      filing_type,
-      tax_year,
-      quarter.to_s,
-      agency,
-      amendment_track
-    ].join(":")
-
+  # Must match the company advisory key in protect_payroll_filing_records_lineage()
+  # and protect_payroll_filing_events_document() verbatim, so every filing
+  # evidence writer in a company serializes before any ClientDocument lock.
+  def acquire_filing_evidence_advisory_lock!(locked_company:)
     PayrollFilingRecord.connection.execute(
       ApplicationRecord.sanitize_sql_array([
         "SELECT pg_advisory_xact_lock(hashtext(?))",
-        chain_key
+        "payroll_filing_evidence:#{locked_company.id}"
       ])
     )
   end
 
   # Runs only after every conflict, sequence, external-origin and chronology
   # check has passed, so ClientDocument rows are always locked last (id ASC),
-  # after PayrollFilingRecord rows and advisory(chain), never before them.
+  # after PayrollFilingRecord rows and advisory(company), never before them.
   def retain_documents!(locked_company:, external_original_document_id:)
     doc_ids = [ evidence_document&.id, external_original_document_id ].compact.uniq.sort
     locked_docs_by_id = if doc_ids.any?

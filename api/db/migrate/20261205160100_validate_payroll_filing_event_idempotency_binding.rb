@@ -396,34 +396,32 @@ class ValidatePayrollFilingEventIdempotencyBinding < ActiveRecord::Migration[8.1
             END IF;
           END IF;
 
-          -- Amendment inserts lock the parent row, then the chain advisory lock,
-          -- before any client_documents lock. This matches the evidence recorder's
-          -- PayrollFilingRecord -> advisory(chain) order, and a writer holding
-          -- the chain (or its rows) can upgrade its own document locks without a
-          -- lock-upgrade deadlock.
-          IF NEW.filing_kind = 'amendment' THEN
+          -- Every insert that extends an amendment chain or references an external
+          -- original document takes the company filing-evidence advisory lock after
+          -- the company and parent rows and before any client_documents lock. This
+          -- matches PayrollFilingEvidenceRecorder's Company -> PayrollFilingRecord
+          -- -> advisory(company) -> ClientDocument order, so writers on different
+          -- chains that share documents serialize instead of deadlocking.
+          IF NEW.filing_kind = 'amendment'
+            OR NEW.supersedes_filing_record_id IS NOT NULL
+            OR NEW.external_original_document_id IS NOT NULL THEN
             PERFORM 1 FROM companies WHERE id = NEW.company_id FOR KEY SHARE;
+          END IF;
 
-            IF NEW.supersedes_filing_record_id IS NOT NULL THEN
-              SELECT * INTO parent_row
-              FROM payroll_filing_records
-              WHERE id = NEW.supersedes_filing_record_id
-                AND company_id = NEW.company_id
-              FOR SHARE;
-              parent_found := FOUND;
-            ELSE
-              parent_found := false;
-            END IF;
+          IF NEW.supersedes_filing_record_id IS NOT NULL THEN
+            SELECT * INTO parent_row
+            FROM payroll_filing_records
+            WHERE id = NEW.supersedes_filing_record_id
+              AND company_id = NEW.company_id
+            FOR SHARE;
+            parent_found := FOUND;
+          END IF;
 
-            PERFORM pg_advisory_xact_lock(
-              hashtext(
-                'payroll_filing_chain:' || NEW.company_id || ':' || NEW.filing_type || ':' || NEW.tax_year || ':' || COALESCE(NEW.quarter::text, '') || ':' || NEW.agency || ':' || NEW.amendment_track
-              )
-            );
+          IF NEW.filing_kind = 'amendment' OR NEW.external_original_document_id IS NOT NULL THEN
+            PERFORM pg_advisory_xact_lock(hashtext('payroll_filing_evidence:' || NEW.company_id::text));
           END IF;
 
           IF NEW.external_original_document_id IS NOT NULL THEN
-            PERFORM 1 FROM companies WHERE id = NEW.company_id FOR KEY SHARE;
             SELECT archived_at, scan_status INTO doc_archived_at, doc_scan_status
             FROM client_documents
             WHERE id = NEW.external_original_document_id
@@ -440,23 +438,16 @@ class ValidatePayrollFilingEventIdempotencyBinding < ActiveRecord::Migration[8.1
           END IF;
 
           IF NEW.filing_kind = 'original'
-            AND NEW.supersedes_filing_record_id IS NOT NULL THEN
-            PERFORM 1 FROM companies WHERE id = NEW.company_id FOR KEY SHARE;
-            SELECT * INTO parent_row
-            FROM payroll_filing_records
-            WHERE id = NEW.supersedes_filing_record_id
-              AND company_id = NEW.company_id
-            FOR SHARE;
-            IF FOUND THEN
-              IF parent_row.filing_kind <> 'original'
-                OR parent_row.filing_type <> NEW.filing_type
-                OR parent_row.tax_year <> NEW.tax_year
-                OR parent_row.quarter IS DISTINCT FROM NEW.quarter
-                OR parent_row.agency <> NEW.agency
-                OR parent_row.sequence_number >= NEW.sequence_number THEN
-                RAISE EXCEPTION 'Replacement original must supersede an earlier original for the same filing identity'
-                  USING ERRCODE = 'check_violation';
-              END IF;
+            AND NEW.supersedes_filing_record_id IS NOT NULL
+            AND parent_found THEN
+            IF parent_row.filing_kind <> 'original'
+              OR parent_row.filing_type <> NEW.filing_type
+              OR parent_row.tax_year <> NEW.tax_year
+              OR parent_row.quarter IS DISTINCT FROM NEW.quarter
+              OR parent_row.agency <> NEW.agency
+              OR parent_row.sequence_number >= NEW.sequence_number THEN
+              RAISE EXCEPTION 'Replacement original must supersede an earlier original for the same filing identity'
+                USING ERRCODE = 'check_violation';
             END IF;
           END IF;
 
@@ -580,7 +571,16 @@ class ValidatePayrollFilingEventIdempotencyBinding < ActiveRecord::Migration[8.1
         doc_scan_status character varying;
       BEGIN
         IF NEW.evidence_document_id IS NOT NULL THEN
+          -- Same Company -> PayrollFilingRecord -> advisory(company) ->
+          -- ClientDocument order as protect_payroll_filing_records_lineage() and
+          -- PayrollFilingEvidenceRecorder. FOR KEY SHARE (what the foreign key takes
+          -- anyway) never blocks a writer updating the filing record's status.
           PERFORM 1 FROM companies WHERE id = NEW.company_id FOR KEY SHARE;
+          PERFORM 1 FROM payroll_filing_records
+          WHERE id = NEW.payroll_filing_record_id
+            AND company_id = NEW.company_id
+          FOR KEY SHARE;
+          PERFORM pg_advisory_xact_lock(hashtext('payroll_filing_evidence:' || NEW.company_id::text));
           SELECT archived_at, scan_status INTO doc_archived_at, doc_scan_status
           FROM client_documents
           WHERE id = NEW.evidence_document_id
