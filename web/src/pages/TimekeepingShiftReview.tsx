@@ -344,7 +344,7 @@ export default function TimekeepingShiftReview() {
     targetShiftId: string,
     targetSeq: number,
     conflictErrMessage: string,
-    onFreshLoaded: (freshShift: TimekeepingShiftReviewItem) => void,
+    onFreshLoaded?: () => void,
   ) => {
     setConflictMessage(
       conflictErrMessage || 'This shift was updated by another reviewer. Inspect the latest evidence before saving.',
@@ -357,7 +357,7 @@ export default function TimekeepingShiftReview() {
       setRefreshBlockedShiftId(null);
       setSelectedShift(fresh.shift);
       hydrateFormsFromShift(fresh.shift);
-      onFreshLoaded(fresh.shift);
+      onFreshLoaded?.();
     } catch (refreshErr) {
       if (targetSeq !== selectionSeqRef.current || selectedShiftIdRef.current !== targetShiftId) {
         return;
@@ -531,6 +531,7 @@ export default function TimekeepingShiftReview() {
         exception_type: attestType,
         reason: attestReason.trim(),
         evidence_summary: attestEvidence.trim(),
+        expected_revision_token: targetShift.source_revision.revision_token,
         work_date: attestType === 'meal_waiver' ? attestWorkDate || undefined : undefined,
         related_shift_id: attestType === 'split_shift_emergency' ? attestRelatedShiftId.trim() || undefined : undefined,
       });
@@ -542,7 +543,16 @@ export default function TimekeepingShiftReview() {
       await loadWorkspace({ preserveSelection: true });
     } catch (err) {
       if (targetSeq !== selectionSeqRef.current || selectedShiftIdRef.current !== targetShift.id) return;
-      setError(err instanceof Error ? err.message : 'Failed to record employer attestation.');
+      if (err instanceof ApiError && err.status === 409
+        && err.data && typeof err.data === 'object' && 'code' in err.data && err.data.code === 'stale_review_revision') {
+        await refreshAfterConflict(
+          targetShift.id,
+          targetSeq,
+          'The evidence changed. Review the updated shift before entering a new attestation.',
+        );
+      } else {
+        setError(err instanceof Error ? err.message : 'Failed to record employer attestation.');
+      }
     } finally {
       setSaving(false);
     }

@@ -297,6 +297,7 @@ export const timekeepingReviewsApi = {
       exception_type: 'meal_waiver' | 'split_shift_emergency';
       reason: string;
       evidence_summary: string;
+      expected_revision_token: string;
       work_date?: string;
       related_shift_id?: string | number;
     },

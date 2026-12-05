@@ -256,6 +256,47 @@ describe('TimekeepingShiftReview', () => {
     expect(screen.queryByText('Scope denied for older selection')).toBeNull();
   });
 
+  it('binds attestation to the reviewed revision and clears the stale submission on conflict', async () => {
+    const initial = buildShift();
+    const revised = buildShift({
+      source_revision: { ...initial.source_revision, revision_token: 's101:c1:d0' },
+    });
+    vi.mocked(timekeepingReviewsApi.getWorkspace)
+      .mockResolvedValueOnce(buildWorkspace([initial]))
+      .mockResolvedValue(buildWorkspace([revised]));
+    vi.mocked(timekeepingReviewsApi.getShiftDetail).mockResolvedValue({ shift: revised });
+    const attest = vi.mocked(timekeepingReviewsApi.attestException)
+      .mockRejectedValueOnce(new ApiError('The shift evidence changed.', 409, undefined, { code: 'stale_review_revision' }))
+      .mockResolvedValue({ saved: true });
+
+    render(<TimekeepingShiftReview />);
+    expect(await screen.findByText(/Ana Cruz — Shift #101/)).toBeTruthy();
+    const reason = screen.getByLabelText<HTMLInputElement>('Attestation reason');
+    const evidence = screen.getByLabelText('Attestation evidence summary');
+    const submit = screen.getByRole<HTMLButtonElement>('button', { name: 'Record employer attestation' });
+    fireEvent.change(reason, { target: { value: 'Reviewed earlier workday' } });
+    fireEvent.change(evidence, { target: { value: 'Earlier evidence' } });
+    fireEvent.click(submit);
+
+    await waitFor(() => expect(submit.disabled).toBe(true));
+    expect(await screen.findByText(/Revision token: s101:c1:d0/)).toBeTruthy();
+    expect(reason.value).toBe('');
+    expect(attest).toHaveBeenNthCalledWith(1, '101', expect.objectContaining({
+      expected_revision_token: initial.source_revision.revision_token,
+    }));
+    fireEvent.click(submit);
+    expect(attest).toHaveBeenCalledTimes(1);
+
+    fireEvent.change(reason, { target: { value: 'Reviewed updated workday' } });
+    fireEvent.change(evidence, { target: { value: 'Updated evidence' } });
+    fireEvent.click(submit);
+    expect(await screen.findByText('Recorded employer exception attestation.')).toBeTruthy();
+    expect(attest).toHaveBeenNthCalledWith(2, '101', expect.objectContaining({
+      expected_revision_token: revised.source_revision.revision_token,
+      reason: 'Reviewed updated workday',
+    }));
+  });
+
   it('renders assigned shifts, pay-policy facts, and records a decision keeping compensable time distinct from unauthorized OT', async () => {
     const initial = buildShift();
     const decided = buildShift({
