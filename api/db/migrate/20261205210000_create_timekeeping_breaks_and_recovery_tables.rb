@@ -67,12 +67,12 @@ class CreateTimekeepingBreaksAndRecoveryTables < ActiveRecord::Migration[8.1]
 
     remove_check_constraint :timekeeping_clock_actions, name: :timekeeping_clock_actions_channel_check
     add_check_constraint :timekeeping_clock_actions,
-      "capture_channel IN ('phone', 'manual_recovery')",
+      "capture_channel IN ('phone', 'manual_recovery', 'employer_review')",
       name: :timekeeping_clock_actions_channel_check
 
     remove_check_constraint :timekeeping_clock_actions, name: :timekeeping_clock_actions_type_check
     add_check_constraint :timekeeping_clock_actions,
-      "action_type IN ('clock_in', 'clock_out', 'break_start', 'break_end', 'record_exception', 'manual_recovery')",
+      "action_type IN ('clock_in', 'clock_out', 'break_start', 'break_end', 'record_exception', 'manual_recovery', 'attest_exception')",
       name: :timekeeping_clock_actions_type_check
 
     remove_check_constraint :timekeeping_clock_actions, name: :timekeeping_clock_actions_outcome_check
@@ -286,7 +286,7 @@ class CreateTimekeepingBreaksAndRecoveryTables < ActiveRecord::Migration[8.1]
       t.datetime :created_at, null: false
 
       t.index %i[id company_id], unique: true, name: :idx_timekeeping_shift_exceptions_tenant_key
-      t.index %i[company_id shift_id exception_type authority_kind],
+      t.index %i[company_id shift_id exception_type work_date authority_kind],
         unique: true,
         where: "related_shift_id IS NULL",
         name: :idx_timekeeping_shift_exceptions_meal_waiver_unique

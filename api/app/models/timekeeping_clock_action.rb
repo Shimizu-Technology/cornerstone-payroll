@@ -1,9 +1,9 @@
 # frozen_string_literal: true
 
 class TimekeepingClockAction < ApplicationRecord
-  ACTION_TYPES = %w[clock_in clock_out break_start break_end record_exception manual_recovery].freeze
+  ACTION_TYPES = %w[clock_in clock_out break_start break_end record_exception manual_recovery attest_exception].freeze
   PUNCH_REQUIRED_ACTION_TYPES = %w[clock_in clock_out].freeze
-  CAPTURE_CHANNELS = %w[phone manual_recovery].freeze
+  CAPTURE_CHANNELS = %w[phone manual_recovery employer_review].freeze
   OUTCOME_KINDS = %w[succeeded rejected].freeze
   DIGEST_PATTERN = /\A[0-9a-f]{64}\z/
 
@@ -24,6 +24,7 @@ class TimekeepingClockAction < ApplicationRecord
   validates :request_fingerprint, format: { with: DIGEST_PATTERN }
   validates :response_status, numericality: { only_integer: true }
   validates :employee_account_link, presence: true, if: -> { capture_channel == "phone" }
+  validates :employee_account_link, absence: true, if: -> { capture_channel == "employer_review" }
   validates :employee, presence: true, if: -> { employee_account_link_id.present? }
   validate :outcome_fields_consistent
   validate :tenant_relations_match

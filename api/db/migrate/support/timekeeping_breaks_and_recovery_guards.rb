@@ -106,7 +106,8 @@ module TimekeepingBreaksAndRecoveryGuards
           FROM timekeeping_shifts
          WHERE id = NEW.shift_id
            AND company_id = NEW.company_id
-           AND clock_subject_id = NEW.clock_subject_id;
+           AND clock_subject_id = NEW.clock_subject_id
+           FOR SHARE;
 
         IF NOT FOUND THEN
           RAISE EXCEPTION 'Timekeeping break shift was not found in the same tenant and clock subject'

@@ -35,7 +35,8 @@ export type EmployeeApiErrorKind =
   | 'active_break_end_required' | 'no_active_break' | 'inconsistent_active_break' | 'invalid_break_time'
   | 'invalid_break_relief' | 'invalid_recovery_parameters'
   | 'shift_not_found' | 'shift_already_completed' | 'exception_already_recorded'
-  | 'meal_waiver_ineligible_duration' | 'split_shift_required'
+  | 'meal_waiver_ineligible_duration' | 'split_shift_required' | 'split_shift_not_completed' | 'ambiguous_split_shift_pair'
+  | 'work_date_required' | 'work_date_not_covered_by_shift' | 'invalid_work_date'
   | 'mutual_consent_required' | 'extraordinary_emergency_required' | 'future_recovery_time' | 'invalid_recovery_interval'
   | 'clock_action_key_reused' | 'invalid_action_key';
 
@@ -155,6 +156,7 @@ export function errorForStatus(status: number, retryAfterHeader: string | null =
     || code === 'invalid_recovery_interval'
     || code === 'invalid_break_relief'
     || code === 'invalid_recovery_parameters'
+    || code === 'invalid_work_date'
   )) {
     return new EmployeeApiError(code, status);
   }
@@ -180,6 +182,10 @@ export function errorForStatus(status: number, retryAfterHeader: string | null =
     || code === 'exception_already_recorded'
     || code === 'meal_waiver_ineligible_duration'
     || code === 'split_shift_required'
+    || code === 'split_shift_not_completed'
+    || code === 'ambiguous_split_shift_pair'
+    || code === 'work_date_required'
+    || code === 'work_date_not_covered_by_shift'
     || code === 'clock_action_key_reused'
   )) {
     return new EmployeeApiError(code, status);
@@ -550,6 +556,8 @@ export function createEmployeeApi({ baseUrl, getToken, grantToken, fetchImpl = (
       actionKey: string,
       payload: {
         shiftId: string;
+        workDate?: string | null;
+        relatedShiftId?: string | null;
         exceptionType: ClockExceptionType;
         reason: string;
         evidenceSummary: string;
@@ -568,6 +576,8 @@ export function createEmployeeApi({ baseUrl, getToken, grantToken, fetchImpl = (
         employer_consented: Boolean(payload.employerConsented),
         extraordinary_emergency: Boolean(payload.extraordinaryEmergency),
       };
+      if (payload.workDate) body.work_date = payload.workDate;
+      if (payload.relatedShiftId) body.related_shift_id = payload.relatedShiftId;
       const response = await send(
         employeeUrl(base, '/employee/clock/exceptions'),
         { linkId, method: 'POST', body },
@@ -588,6 +598,7 @@ export function createEmployeeApi({ baseUrl, getToken, grantToken, fetchImpl = (
         shiftId?: string | null;
         clockedInAt?: string | null;
         clockedOutAt: string;
+        activeBreakId?: string | null;
         activeBreakEndedAt?: string | null;
         activeBreakFullyRelieved?: boolean | null;
         breaks?: Array<{
@@ -599,6 +610,7 @@ export function createEmployeeApi({ baseUrl, getToken, grantToken, fetchImpl = (
         }>;
         exceptions?: Array<{
           exceptionType: ClockExceptionType;
+          workDate?: string | null;
           relatedShiftId?: string | null;
           reason: string;
           evidenceSummary: string;
@@ -617,9 +629,12 @@ export function createEmployeeApi({ baseUrl, getToken, grantToken, fetchImpl = (
       };
       if (payload.shiftId) body.shift_id = payload.shiftId;
       if (payload.clockedInAt) body.clocked_in_at = payload.clockedInAt;
-      if (payload.activeBreakEndedAt) body.active_break_ended_at = payload.activeBreakEndedAt;
-      if (typeof payload.activeBreakFullyRelieved === 'boolean') {
-        body.active_break_fully_relieved = payload.activeBreakFullyRelieved;
+      if (payload.recoveryKind === 'missed_clock_out') {
+        if (payload.activeBreakId) body.active_break_id = payload.activeBreakId;
+        if (payload.activeBreakEndedAt) body.active_break_ended_at = payload.activeBreakEndedAt;
+        if (typeof payload.activeBreakFullyRelieved === 'boolean') {
+          body.active_break_fully_relieved = payload.activeBreakFullyRelieved;
+        }
       }
       if (payload.breaks && payload.breaks.length > 0) {
         body.breaks = payload.breaks.map((item) => ({
@@ -633,6 +648,7 @@ export function createEmployeeApi({ baseUrl, getToken, grantToken, fetchImpl = (
       if (payload.exceptions && payload.exceptions.length > 0) {
         body.exceptions = payload.exceptions.map((item) => ({
           exception_type: item.exceptionType,
+          ...(item.workDate ? { work_date: item.workDate } : {}),
           ...(item.relatedShiftId ? { related_shift_id: item.relatedShiftId } : {}),
           reason: item.reason.trim(),
           evidence_summary: item.evidenceSummary.trim(),

@@ -654,6 +654,9 @@ Rails.application.routes.draw do
           post :save_role
         end
 
+        post "timekeeping/shifts/:shift_id/exceptions/attest",
+             to: "timekeeping_exception_attestations#create",
+             format: false
         get "time_tracking_sources/:source_id/health", to: "time_tracking_source_health#show"
         resources :time_tracking_sources, except: [ :new, :edit ] do
           resource :history_approval, only: [], controller: :aire_history_approvals do

@@ -991,6 +991,16 @@ export interface ClockPolicySummary {
   splitShiftEmergencyApproved: boolean;
   splitShiftEmergencyPendingApproval: boolean;
   splitShiftEmergencyEffective: boolean;
+  workdayMealWaivers?: Record<string, {
+    workDate: string;
+    workedSeconds: number;
+    mealRequired: boolean;
+    mealWaiverEligible: boolean;
+    workerReported: boolean;
+    employerAttested: boolean;
+    pendingEmployerAttestation: boolean;
+    effective: boolean;
+  }>;
 }
 
 export interface ClockShift {
@@ -1184,6 +1194,25 @@ export function parseClockRecovery(value: unknown): ClockRecoveryEvent | null {
 export function parseClockPolicySummary(value: unknown): ClockPolicySummary | null {
   const row = record(value);
   if (!row) return null;
+  const rawWaivers = record(row.workday_meal_waivers);
+  let workdayMealWaivers: ClockPolicySummary['workdayMealWaivers'];
+  if (rawWaivers) {
+    workdayMealWaivers = {};
+    for (const [dateKey, entryVal] of Object.entries(rawWaivers)) {
+      const entry = record(entryVal);
+      if (!entry) continue;
+      workdayMealWaivers[dateKey] = {
+        workDate: isoDate(entry.work_date) ?? dateKey,
+        workedSeconds: nonNegativeInt(entry.worked_seconds) ?? 0,
+        mealRequired: bool(entry.meal_required),
+        mealWaiverEligible: bool(entry.meal_waiver_eligible),
+        workerReported: bool(entry.worker_reported),
+        employerAttested: bool(entry.employer_attested),
+        pendingEmployerAttestation: bool(entry.pending_employer_attestation),
+        effective: bool(entry.effective),
+      };
+    }
+  }
   return {
     elapsedSeconds: nonNegativeInt(row.elapsed_seconds) ?? 0,
     workdayWorkedSeconds: nonNegativeInt(row.workday_worked_seconds) ?? 0,
@@ -1203,6 +1232,7 @@ export function parseClockPolicySummary(value: unknown): ClockPolicySummary | nu
     splitShiftEmergencyApproved: bool(row.split_shift_emergency_approved),
     splitShiftEmergencyPendingApproval: bool(row.split_shift_emergency_pending_approval),
     splitShiftEmergencyEffective: bool(row.split_shift_emergency_effective),
+    ...(workdayMealWaivers ? { workdayMealWaivers } : {}),
   };
 }
 
