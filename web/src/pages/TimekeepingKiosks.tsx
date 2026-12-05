@@ -184,7 +184,7 @@ export default function TimekeepingKiosks() {
             {issuedPairing.pairing_code}
           </p>
           <p className="mt-1 text-xs text-amber-800">
-            Shown once. Enter this code on the shared tablet at /kiosk before it expires.
+            Shown once. On the shared tablet, open /kiosk on this company’s Employee App site and enter the code before it expires.
           </p>
         </section>
       )}

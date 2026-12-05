@@ -416,6 +416,48 @@ RSpec.describe "Shared site kiosk", type: :request do
       expect(response.parsed_body["code"]).to eq("kiosk_device_expired")
     end
 
+    it "limits the worker session to the device deadline and stops showing it when the device expires" do
+      device_id, device_token = pair_site_a_kiosk!
+      travel_to(Time.current) do
+        device_expires_at = 30.seconds.from_now
+        TenantScope.with_company(company.id) do
+          TimekeepingKioskDevice.find(device_id).update!(expires_at: device_expires_at)
+        end
+
+        post "/api/v1/kiosk/sessions",
+          params: { worker_code: "W101", pin: "2468" }.to_json,
+          headers: { "CONTENT_TYPE" => "application/json", "X-Kiosk-Device-Token" => device_token }
+        expect(response).to have_http_status(:created)
+        expect(response.parsed_body).to include("ttl_seconds" => 30)
+        expect(Time.iso8601(response.parsed_body.fetch("expires_at"))).to eq(device_expires_at)
+
+        get "/api/v1/admin/timekeeping_kiosks", headers: admin_headers
+        expect(response.parsed_body.fetch("devices")).to include(a_hash_including("active_session_present" => true))
+        travel 30.seconds
+        get "/api/v1/admin/timekeeping_kiosks", headers: admin_headers
+        expect(response.parsed_body.fetch("devices")).to include(a_hash_including("expired" => true, "active_session_present" => false))
+      end
+    end
+
+    it "counts a wrong PIN from another site against the device only" do
+      device_id, device_token = pair_site_a_kiosk!
+
+      5.times do
+        post "/api/v1/kiosk/sessions",
+          params: { worker_code: "W103", pin: "0000" }.to_json,
+          headers: { "CONTENT_TYPE" => "application/json", "X-Kiosk-Device-Token" => device_token }
+        expect(response).to have_http_status(:unauthorized)
+        expect(response.parsed_body.fetch("code")).to eq("invalid_credentials")
+      end
+
+      TenantScope.with_company(company.id) do
+        expect(TimekeepingKioskDevice.find(device_id).failed_pin_attempts).to eq(5)
+        credential = TimekeepingKioskWorkerCredential.find_by!(employee_id: employee_other_site.id)
+        expect(credential.failed_attempts).to eq(0)
+        expect(credential.locked_until).to be_nil
+      end
+    end
+
     it "shares one active shift across phone and kiosk, preserves normal phone behavior, and enforces switch-off" do
       worker_user = create(:user, role: :portal_employee, organization: organization, company: company,
         email: "ana.kiosk.phone@demo-clock.example", clerk_id: "user_kiosk_ana_phone")

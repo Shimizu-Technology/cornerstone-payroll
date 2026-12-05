@@ -404,12 +404,15 @@ describe('KioskScreen', () => {
     expect(JSON.stringify({ ...window.localStorage })).not.toContain('kiosk_ses_ana');
   });
 
-  it('rejects a sign-in response with no usable lifetime without showing worker data', async () => {
+  it.each([
+    ['invalid timestamps', 'not-a-time', 'not-a-time'],
+    ['an already expired session', '2026-12-05T08:03:00+10:00', '2026-12-05T08:02:59+10:00'],
+  ])('rejects a sign-in response with %s even with a positive TTL', async (_reason, issuedAt, expiresAt) => {
     await renderPairedKiosk();
     vi.spyOn(kioskApi, 'startSession').mockResolvedValue(fixtureSession('Ana C.', 'kiosk_ses_ana', {
-      server_now: 'not-a-time',
-      expires_at: 'not-a-time',
-      ttl_seconds: 0,
+      server_now: issuedAt,
+      expires_at: expiresAt,
+      ttl_seconds: 120,
     }));
     const endSpy = vi.spyOn(kioskApi, 'endSession').mockResolvedValue({ ended: true });
 

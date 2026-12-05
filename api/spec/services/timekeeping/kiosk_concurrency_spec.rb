@@ -29,9 +29,25 @@ RSpec.describe "Timekeeping::Kiosk revocation concurrency", type: :model do
   let!(:admin) { create(:user, role: :super_admin, organization: organization, company: company, email: "kiosk-conc-admin-#{SecureRandom.hex(4)}@example.com") }
   let!(:employee) { create(:employee, company: company, department: nil, first_name: "Ana", last_name: "Cruz") }
 
+  before do
+    @lock_holders = []
+    @lock_waiters = []
+  end
+
   after do
+    Array(@lock_holders).each { |_thread, release| release << :release }
+    (Array(@lock_holders).map(&:first) + Array(@lock_waiters)).each do |thread|
+      next if thread.join(thread_wait_seconds)
+
+      thread.kill
+      join!(thread)
+    rescue StandardError
+      raise if thread.alive?
+    end
+
     ActiveRecord::Base.connection_pool.with_connection do |conn|
       conn.execute(<<~SQL)
+        SET LOCAL lock_timeout = '5s';
         SET LOCAL row_security = off;
         ALTER TABLE timekeeping_clock_actions DISABLE TRIGGER ALL;
         ALTER TABLE timekeeping_punches DISABLE TRIGGER ALL;
@@ -132,6 +148,7 @@ RSpec.describe "Timekeeping::Kiosk revocation concurrency", type: :model do
     rescue StandardError => e
       results[:revoke_error] = e
     end
+    @lock_waiters << t_revoke
 
     t_clock = Thread.new do
       ActiveRecord::Base.connection_pool.with_connection do
@@ -149,6 +166,7 @@ RSpec.describe "Timekeeping::Kiosk revocation concurrency", type: :model do
     rescue StandardError => e
       results[:clock_error] = e
     end
+    @lock_waiters << t_clock
 
     2.times { barrier.push(:go) }
     join!(t_revoke)
@@ -183,22 +201,13 @@ RSpec.describe "Timekeeping::Kiosk revocation concurrency", type: :model do
     let(:auth) { ->(_locked) { admin } }
 
     before do
+      @previous_report_on_exception = Thread.report_on_exception
       Thread.report_on_exception = false
-      @lock_holders = []
-      @lock_waiters = []
     end
 
-    # Runs before the outer fixture teardown, so no example can leave a
-    # transaction holding locks that the teardown needs.
     after do
       travel_back
-      @lock_holders.each { |_thread, release| release << :release }
-      (@lock_holders.map(&:first) + @lock_waiters).each do |thread|
-        thread.join(thread_wait_seconds) || thread.kill
-      rescue StandardError
-        nil
-      end
-      Thread.report_on_exception = true
+      Thread.report_on_exception = @previous_report_on_exception
     end
 
     def setup_signed_in_worker!
@@ -442,6 +451,31 @@ RSpec.describe "Timekeeping::Kiosk revocation concurrency", type: :model do
       expect(outcome[:result]).to be_nil
       expect(outcome[:error]).to be_a(Timekeeping::Kiosk::UnauthorizedError)
       expect(outcome[:error].code).to eq("kiosk_device_expired")
+    end
+
+    it "does not count a wrong PIN when the device expires while waiting for the worker" do
+      ids = setup_signed_in_worker!
+      device_expires_at = Time.current.floor(6) + 30.seconds
+      expire_device_at!(ids[:device_id], device_expires_at)
+      locked_subject_id = subject_id
+      holder, release = hold_in_transaction { TimekeepingClockSubject.lock("FOR UPDATE").find(locked_subject_id) }
+
+      sign_in, pid, outcome = start_punch do
+        kiosk.start_worker_session!(company_id: company.id, device_id: ids[:device_id], device_token: ids[:device_token],
+          worker_code: "CONC1", pin: "0000")
+      end
+      wait_until_lock_blocked!(pid)
+      travel_to(device_expires_at, with_usec: true)
+      release << :commit
+      join!(holder)
+      join!(sign_in)
+
+      expect(outcome[:error]).to be_a(Timekeeping::Kiosk::UnauthorizedError)
+      expect(outcome[:error].code).to eq("kiosk_device_expired")
+      TenantScope.with_company(company.id) do
+        expect(TimekeepingKioskDevice.find(ids[:device_id]).failed_pin_attempts).to eq(0)
+        expect(TimekeepingKioskWorkerCredential.find_by!(employee_id: employee.id).failed_attempts).to eq(0)
+      end
     end
 
     it "rolls back a sign-in whose device expires while closing the prior session waits on a staff PIN disable" do

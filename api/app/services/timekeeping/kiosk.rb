@@ -526,6 +526,7 @@ module Timekeeping
         )
         site = lock_and_verify_active_site!(company: locked_company, site_id: device.site_id)
         now = Time.current
+        assert_device_current!(device, now)
 
         if device.pin_locked?(now)
           retry_after = [ (device.pin_locked_until - now).ceil, 1 ].max
@@ -537,9 +538,11 @@ module Timekeeping
         end
 
         credential, employee, subject = lock_worker_by_code(locked_company, clean_code)
+        assignment = lock_site_assignment(company: locked_company, clock_subject: subject, site_id: site.id) if subject && credential&.active?
         now = Time.current
+        assert_device_current!(device, now)
 
-        if credential&.locked?(now)
+        if assignment && employee_eligible_for_kiosk?(employee, now) && credential.locked?(now)
           retry_after = [ (credential.locked_until - now).ceil, 1 ].max
           raise RateLimitError.new(
             "pin_attempts_limited",
@@ -549,28 +552,17 @@ module Timekeeping
         end
 
         pin_valid = credential&.active? && KioskPinVerifier.verify_pin(pin, credential.pin_verifier)
+        now = Time.current
+        assert_device_current!(device, now)
         unless pin_valid
-          failure_to_raise = record_failed_pin_attempt!(device: device, credential: credential, now: now)
+          site_credential = credential if assignment && employee_eligible_for_kiosk?(employee, now)
+          failure_to_raise = record_failed_pin_attempt!(device: device, credential: site_credential, now: now)
           next
         end
 
-        unless employee && employee_eligible_for_kiosk?(employee, now)
-          raise ForbiddenError.new("worker_ineligible", "You are not authorized to use this site kiosk.")
-        end
+        assert_worker_eligible_for_sign_in!(employee, now)
         raise ForbiddenError.new("worker_ineligible", "You are not authorized to use this site kiosk.") unless subject
-
-        assignment = lock_and_verify_site_assignment!(
-          company: locked_company,
-          clock_subject: subject,
-          site_id: site.id
-        )
-
-        # Lock waits can outlast the pairing; recheck against the time the session starts.
-        now = Time.current
-        assert_device_current!(device, now)
-        unless employee_eligible_for_kiosk?(employee, now)
-          raise ForbiddenError.new("worker_ineligible", "You are not authorized to use this site kiosk.")
-        end
+        raise ForbiddenError.new("site_access_denied", "You are not assigned to this site kiosk.") unless assignment
 
         # Reset failure counters on valid sign-in.
         credential.update!(failed_attempts: 0, failed_window_started_at: nil, locked_until: nil)
@@ -589,9 +581,7 @@ module Timekeeping
         # its row. Recheck with fresh time; raising rolls back the whole sign-in.
         now = Time.current
         assert_device_current!(device, now)
-        unless employee_eligible_for_kiosk?(employee, now)
-          raise ForbiddenError.new("worker_ineligible", "You are not authorized to use this site kiosk.")
-        end
+        assert_worker_eligible_for_sign_in!(employee, now)
 
         raw_session_token = KioskPinVerifier.generate_session_token
         session = TimekeepingKioskSession.create!(
@@ -604,7 +594,7 @@ module Timekeeping
           session_token_digest: KioskPinVerifier.digest_token(raw_session_token),
           status: "active",
           started_at: now,
-          expires_at: now + SESSION_TTL
+          expires_at: [ now + SESSION_TTL, device.expires_at ].min
         )
 
         active_shift = TimekeepingShift.where(company_id: locked_company.id, clock_subject_id: subject.id)
@@ -636,12 +626,15 @@ module Timekeeping
           }
         )
 
+        response_at = Time.current
+        assert_worker_session_current!(device, session, response_at)
+        assert_worker_eligible_for_sign_in!(employee, response_at)
         response_payload = {
           "session_token" => raw_session_token,
-          "expires_at" => format_instant(session.expires_at, calendar[:timezone]),
-          "ttl_seconds" => SESSION_TTL.to_i,
+          "expires_at" => session.expires_at.in_time_zone(calendar[:timezone]).iso8601(3),
+          "ttl_seconds" => (session.expires_at - now).floor,
           "timezone" => calendar[:timezone],
-          "server_now" => format_instant(now, calendar[:timezone]),
+          "server_now" => now.in_time_zone(calendar[:timezone]).iso8601(3),
           "local_date" => calendar[:work_date].iso8601,
           "site" => {
             "id" => site.id.to_s,
@@ -1113,10 +1106,7 @@ module Timekeeping
         )
 
         recheck = lambda do |at|
-          assert_device_current!(device, at)
-          if session.expired?(at)
-            raise UnauthorizedError.new("kiosk_session_expired", "Your kiosk session expired. Sign in again.")
-          end
+          assert_worker_session_current!(device, session, at)
           unless employee_eligible_for_kiosk?(employee, at)
             raise ForbiddenError.new("worker_ineligible", "You are not authorized to use this site kiosk.")
           end
@@ -1147,6 +1137,19 @@ module Timekeeping
       return unless device.expired?(now)
 
       raise UnauthorizedError.new("kiosk_device_expired", "This kiosk pairing has expired. Ask a site manager to pair it again.")
+    end
+
+    def assert_worker_session_current!(device, session, now)
+      assert_device_current!(device, now)
+      return unless session.expired?(now)
+
+      raise UnauthorizedError.new("kiosk_session_expired", "Your kiosk session expired. Sign in again.")
+    end
+
+    def assert_worker_eligible_for_sign_in!(employee, now)
+      return if employee_eligible_for_kiosk?(employee, now)
+
+      raise ForbiddenError.new("worker_ineligible", "You are not authorized to use this site kiosk.")
     end
 
     # Resolves the credential by code without a lock, then takes the worker
@@ -1182,20 +1185,16 @@ module Timekeeping
     end
 
     def lock_and_verify_site_assignment!(company:, clock_subject:, site_id:)
+      lock_site_assignment(company: company, clock_subject: clock_subject, site_id: site_id) ||
+        raise(ForbiddenError.new("site_access_denied", "You are not assigned to this site kiosk."))
+    end
+
+    def lock_site_assignment(company:, clock_subject:, site_id:)
       assignment = TimekeepingWorkerAssignment.active
         .where(company_id: company.id, clock_subject_id: clock_subject.id)
         .lock("FOR SHARE")
         .first
-      unless assignment
-        raise ForbiddenError.new("site_access_denied", "You are not assigned to this site kiosk.")
-      end
-
-      assigned_site = assignment.assignment_sites.find_by(company_id: company.id, site_id: site_id)
-      unless assigned_site
-        raise ForbiddenError.new("site_access_denied", "You are not assigned to this site kiosk.")
-      end
-
-      assignment
+      assignment if assignment&.assignment_sites&.exists?(company_id: company.id, site_id: site_id)
     end
 
     def employee_eligible_for_kiosk?(employee, instant)
@@ -1584,13 +1583,14 @@ module Timekeeping
 
     def serialize_admin_device(device, active_session:, current_activation_id:)
       re_pair_required = !device.revoked? && device.module_switch_id != current_activation_id
+      expired = device.expired?
       {
         id: device.id.to_s,
         name: device.name,
         site_id: device.site_id.to_s,
         site_name: device.site&.name,
         status: device.status,
-        expired: device.expired?,
+        expired: expired,
         pairing_expired: device.pairing_expired?,
         pairing_expires_at: device.pairing_expires_at&.iso8601,
         paired_at: device.paired_at&.iso8601,
@@ -1601,7 +1601,7 @@ module Timekeeping
         pin_locked_until: device.pin_locked? ? device.pin_locked_until.iso8601 : nil,
         re_pair_required: re_pair_required,
         # A session issued under an earlier activation can no longer punch.
-        active_session_present: active_session && !re_pair_required && !device.revoked?
+        active_session_present: active_session && device.paired? && !expired && !re_pair_required && device.site.active?
       }
     end
 

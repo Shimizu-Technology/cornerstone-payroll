@@ -34,9 +34,7 @@ function sessionLifetimeMs(session: KioskSessionResponse): number | null {
   const issued = Date.parse(session.server_now);
   const expires = Date.parse(session.expires_at);
   const fromServer = expires - issued;
-  if (Number.isFinite(fromServer) && fromServer > 0) return fromServer;
-  const fromTtl = Number(session.ttl_seconds) * 1000;
-  return Number.isFinite(fromTtl) && fromTtl > 0 ? fromTtl : null;
+  return Number.isFinite(fromServer) && fromServer > 0 ? fromServer : null;
 }
 
 // Monotonic, so a wall-clock change on the tablet cannot extend a session.
