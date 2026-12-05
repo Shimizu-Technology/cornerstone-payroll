@@ -18,7 +18,11 @@
 | 06 | [06-MANUAL-ENTRY-CYCLE-RUNBOOK.md](06-MANUAL-ENTRY-CYCLE-RUNBOOK.md) | Step-by-step runbook for ST / Cornerstone Internal / DDG / SPR manual-entry cycles |
 | M4 | [M4_EMPLOYEE_PLATFORM_RUNBOOK.md](M4_EMPLOYEE_PLATFORM_RUNBOOK.md) | Set up the employee Render service, Netlify site and client addresses (M4-10) |
 | M4 | [M4_GO_LIVE_RUNBOOK.md](M4_GO_LIVE_RUNBOOK.md) | Employee app go-live (M4-12): gates G1–G9, demo rehearsal to wave 1, rollback, support |
-| M4 | [M4_ACCEPTANCE_SCRIPT.md](M4_ACCEPTANCE_SCRIPT.md) | Step-by-step acceptance test on the demo company, by role, with pass/fail boxes |
+| M4 | [M4_ACCEPTANCE_SCRIPT.md](M4_ACCEPTANCE_SCRIPT.md) | Master acceptance test reference on the demo companies (including lifecycle §F and Dec 2026 modules §G) |
+| M4 | [M4_G6A_INTERNAL_CHECKLIST.md](M4_G6A_INTERNAL_CHECKLIST.md) | Gate G6a internal checklist: every role, notice, and access outcome on Harbor Finch (IDs 14 & 15) |
+| M4 | [M4_G8_DESKTOP_SCRIPT.md](M4_G8_DESKTOP_SCRIPT.md) | Gate G8 standalone desktop acceptance script for Mark and Benjo |
+| M4 | [M4_G8_PHONE_SCRIPT.md](M4_G8_PHONE_SCRIPT.md) | Gate G8 standalone phone acceptance script for Mark and Benjo (iPhone + Android) |
+| M4 | [M4_BEFORE_EMMA_CHECKLIST.md](M4_BEFORE_EMMA_CHECKLIST.md) | One-page gate-by-gate checklist of what remains before inviting Emma (MoSa's) |
 | M4 | [EMPLOYEE_APP_HOW_TO_SIGN_UP.md](EMPLOYEE_APP_HOW_TO_SIGN_UP.md) | One-page sign-up sheet for clients to hand out to employees |
 | MFA | [MFA_ROLLOUT_RUNBOOK.md](MFA_ROLLOUT_RUNBOOK.md) | MFA-ready mode while it is off, then turning on two-step sign-in for everyone (gate G3): Clerk Pro, settings, enrollment window, `REQUIRE_MFA` flip, recovery, rollback |
 | MFA | [MFA_ROLLOUT_NOTICE_TEMPLATE.md](MFA_ROLLOUT_NOTICE_TEMPLATE.md) | Plain-language notices: one for staff and client users, one for employees |

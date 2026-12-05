@@ -1,7 +1,7 @@
 # Employee app acceptance script (M4-12)
 
-**What this is:** a step-by-step test of the employee app and the staff and client tools around it, run on the demo company. The owner, each Cornerstone reviewer and AI agents each follow it **separately** and fill in their own copy.
-**Where it fits:** [go-live runbook](M4_GO_LIVE_RUNBOOK.md) step 1 (whole script, G8a pass 1) and step 2 (the **[critical]** rows again under enforced row-level security). The first pilot user runs sections B and C on their own records in step 4.
+**What this is:** the master step-by-step test reference for the employee app, staff/client tools, lifecycle (section F), and December 2026 modules (section G), run on the isolated demo companies (**Harbor Finch Kitchen**, ID 14, and **Harbor Finch Catering**, ID 15; `demo: true`). For Gate G8 pilot acceptance, Mark and Benjo should use the streamlined split scripts: [M4_G8_DESKTOP_SCRIPT.md](M4_G8_DESKTOP_SCRIPT.md) and [M4_G8_PHONE_SCRIPT.md](M4_G8_PHONE_SCRIPT.md) (and [M4_G6A_INTERNAL_CHECKLIST.md](M4_G6A_INTERNAL_CHECKLIST.md) for G6a role/notice coverage).
+**Where it fits:** [go-live runbook](M4_GO_LIVE_RUNBOOK.md) step 1–2 (G8a) and step 4 (first pilot user). Updated December 6, 2026 (`origin/main` `3f963cc08`): global MFA (`REQUIRE_MFA=true`, Clerk Require MFA ON) has been live since December 5, 2026, PostgreSQL RLS has been enforced (213/213 tables) since December 1, 2026, and in-app admin two-step sign-in reset (#905) shipped December 6, 2026.
 **Plan:** [Milestone 4 build plan](../MILESTONE_4_EMPLOYEE_APP_BUILD_PLAN_2026-11-24.md) §4 "M4-12"; [demo company plan](../DEMO_COMPANY_PLAN_2026-11-25.md) §§2–3; [client-managed employee lifecycle build plan](../CLIENT_EMPLOYEE_LIFECYCLE_BUILD_PLAN_2026-11-28.md) §11.
 
 This repo is public. Fill in your copy in the private evidence location, not here. Don't paste emails, codes, tokens or screenshots of persona inboxes into a PR or ticket. Demo data is fictional, but persona logins are real accounts.
@@ -62,9 +62,9 @@ Employee 04 was terminated before any app access existed, so they can't test for
 
 ### Before you start
 
-- [ ] Go-live runbook step 0 is done: slices deployed (including demo D6 and D7), demo seeded, client personas invited.
-- [ ] Two-step sign-in is on (G3). It applies to every login, employees included (the Nov 25 revision of D9), so the client and employee personas need an authenticator app ready to enroll.
-- [ ] The demo's employee app switches are on (runbook step 1). If D6 isn't deployed yet, run sections A and B now and mark section C Pending.
+- [ ] Go-live runbook step 0 is done: slices deployed (including demo D6 and D7), demo seeded (Harbor Finch Kitchen ID 14 and Harbor Finch Catering ID 15, `demo: true`), client personas invited.
+- [ ] Two-step sign-in is **on** (G3, live December 5, 2026). It applies to every login, employees included: **SMS text-message codes** by default plus **backup codes** (with optional passkey after SMS is set up, or optional authenticator app). Keep a test phone or authenticator app ready to enroll each demo persona.
+- [ ] PostgreSQL RLS is **enforced** (G4, live December 1, 2026, 213/213 tables) and the demo's employee app switches are on.
 - [ ] You have the QuickBooks sample files from `rake demo:quickbooks_sample`, from the private evidence location.
 - [ ] Note the demo's **Employee app rollout** counts before you start, so you can tell what this run changed.
 
@@ -145,9 +145,9 @@ Run these after section C has made some changes.
 |---|---|---|---|---|---|
 | A7.1 | Desktop [critical] | While Employee 07 is signed in on a phone (C17), open Employee 07's record → **Revoke access**, with a reason. | "App access revoked." Status **Revoked**. | ☐ Pass ☐ Fail | |
 
-### A8. Sign in as (view only) and the support log
+### A8. Sign in as (view only), support log, and two-step sign-in reset (#905)
 
-Needs the support-view permission on your staff login. It works in production only with two-step sign-in on and the RLS guard in `raise` mode, so it's Pending in an early pass 1.
+**Sign in as** requires `super_admin` + `view_as_allowed` (`api/app/models/view_as_grant.rb:28-30`), `VIEW_AS_READY=true`, `RLS_CONTEXT_GUARD_MODE=raise`, and `CLERK_AUTHORIZED_PARTIES`. **Reset two-step sign-in** requires `super_admin` or `org_admin` (`api/app/policies/staff_role_policy.rb:38-40`).
 
 | # | Device | Step | Expected | Pass/Fail | Notes |
 |---|---|---|---|---|---|
@@ -157,6 +157,7 @@ Needs the support-view permission on your staff login. It works in production on
 | A8.4 | Desktop | Start **Sign in as** with **Employee app** for a demo employee. | A fresh second-step check, then Employee 01's employee app in a view-only session on the Kitchen's own site. Demo companies are allowed (`api/app/models/view_as_grant.rb:60-65`) once the Kitchen has the employee app and its subdomain on. Saving anything is refused. | ☐ Pass ☐ Fail | |
 | A8.5 | Desktop | Try **Sign in as** on another Cornerstone staff user. | Staff users aren't offered as targets. | ☐ Pass ☐ Fail | |
 | A8.6 | Desktop | Leave a session open past 30 minutes. | It ends on its own; the next page load refuses the grant. | ☐ Pass ☐ Fail | |
+| A8.7 | Desktop [critical] | As `super_admin` or `org_admin`, open **Users** → pick a disposable demo login → **Reset two-step sign-in**. Confirm live setup, record out-of-band identity check, keep **Sign them out everywhere** ticked, and confirm with your fresh second factor. | Factors/passkeys are cleared, active sessions ended, paired security audit events written, and the target login must re-enroll two-step on next sign-in (`docs/rollout/MFA_ROLLOUT_RUNBOOK.md` §3.3). | ☐ Pass ☐ Fail | |
 
 ### A9. The switch
 
@@ -168,11 +169,9 @@ Needs the support-view permission on your staff login. It works in production on
 
 ---
 
-## B. Client manager and client user (client portal)
+## B. Client manager and client viewer (client portal)
 
-Sign in to the Payroll site as **Client Manager**, with the authenticator code. Rows marked "as Client User" use **Client User**.
-
-There's one `client` role on main, with no separate manager tier, so the two personas have the same rights for most actions (demo plan §3). Where a row says "manager only", record what Client User can actually do; it passes only once the planned permission exists.
+Sign in to the Payroll site as **Client Manager** (`client_access_level: "manager"`), with two-step sign-in (SMS code, passkey with SMS enrolled, or authenticator). Rows marked "as Client Viewer" use **Client User** set to `client_access_level: "viewer"` under **Users** (`api/app/models/user.rb:9,196-198`, `api/app/controllers/concerns/client_portal_access.rb`).
 
 | # | Device | Step | Expected | Pass/Fail | Notes |
 |---|---|---|---|---|---|
@@ -183,19 +182,19 @@ There's one `client` role on main, with no separate manager tier, so the two per
 | B5 | Desktop | Enter another employee's existing email on a second employee. | A warning, not a block: "Another employee uses this email. Email invites need a unique address." | ☐ Pass ☐ Fail | |
 | B6 | Desktop | Enter a placeholder address (for example one on the known placeholder list) or Client User's login email on an employee. | Blocked ("Not a real email" or the login-email message). | ☐ Pass ☐ Fail | |
 | B7 | Both · Agent OK | Open **Employee app**. | The same rollout page as A5.1, without **Sign-up resets to finish**, and with a **Review employee changes** link. | ☐ Pass ☐ Fail | |
-| B8 | Desktop | Invite one employee by email and create one printed code from **Invite a group**. | Both work as in A5.3–A5.4. | ☐ Pass ☐ Fail | |
+| B8 | Desktop | Invite one employee by **Email** from **Invite a group**, and check whether **Printed code** is available to a client manager. | Email invite works as in A5.3. **Printed sign-up codes are Cornerstone staff-only** (`can_print_codes: false`; direct API call returns 403 `"Only Cornerstone staff can create printed sign-up codes. Send an email invite instead."`, `api/app/services/employee_links.rb:69,76-78`). | ☐ Pass ☐ Fail | |
 | B9 | Desktop | Open a locked or invited employee's **Employee app** panel. | Client Manager sees **Invite** and **Resend invite**, but not **Unlock sign-up**, **Revoke access** or **Reset sign-up**. A locked record says "Ask Cornerstone if this employee needs help unlocking sign-up." | ☐ Pass ☐ Fail | |
 | B10 | Both | Open **Change Requests** → **Employee changes**, then an employee-submitted address request (from C11). **Approve address**. | A readable before-and-after. "Address approved and updated on the employee record." The employee sees it in C11.4. | ☐ Pass ☐ Fail | |
 | B11 | Desktop | **Reject request** on a second address request, with a review note. | "Address request rejected." The current address stays. | ☐ Pass ☐ Fail | |
 | B12 | Desktop [critical] | Open Client Manager's own address request (from C3.4). | No **Approve** button: "Another administrator or Cornerstone must review this request." | ☐ Pass ☐ Fail | |
-| B13 | Desktop | As Client User, approve Client Manager's address request. | Approved. (If only Cornerstone should approve it at the pilot, record that Client User could.) | ☐ Pass ☐ Fail | |
+| B13 | Desktop | As a second Client Manager (or Cornerstone staff), approve Client Manager's address request. | Approved. A `viewer` login cannot approve it (`403 client_view_only`). | ☐ Pass ☐ Fail | |
 | B14 | Desktop | Open **Contact changes** under **Change Requests**. | Contact changes employees made in section C are listed. | ☐ Pass ☐ Fail | |
 | B15 | Desktop | Open **Employee app settings**. Change the accent color, upload a square PNG logo under 1 MB. **Save changes**. | "Saved. Employees see the new look the next time they open the app." The preview shows the change before saving. A file over 1 MB is refused. | ☐ Pass ☐ Fail | |
 | B16 | Desktop | In **Help contacts**, edit a contact, **Add another contact**, then save. | "Help contacts saved." The phone's **Help** tab shows them in that order (C14). | ☐ Pass ☐ Fail | |
 | B17 | Desktop | Remove all Help contacts and save (put them back afterwards). | "Help contacts removed. Employees see the fallback message." Admins see "Help contacts not set up". | ☐ Pass ☐ Fail | |
 | B18 | Desktop · Agent OK | Open **Support access**. | Each Sign in as session from A8 is listed with when, who (staff) and the target. Internal staff audit entries aren't shown. | ☐ Pass ☐ Fail | |
-| B19 | Desktop | As Client User: repeat B7–B10 and note which actions work. | Record actual rights. "Manager only" actions pass only once the manager permission exists. | ☐ Pass ☐ Fail | |
-| B20 | Desktop [critical] | As Client User, change the URL to another company's ID or open a direct link to another company's employee. | Not found. No data from another company. | ☐ Pass ☐ Fail | |
+| B19 | Desktop [critical] | As **Client Viewer** (`client_access_level: "viewer"`): open Employees, Contact Details, Employee app rollout, and Change Requests, and try a write (UI or direct API). | Read-only everywhere; write buttons hidden; direct client API writes return **HTTP 403 `client_view_only`** (`"Your access is view-only. Ask your account manager for changes."`, `api/app/controllers/concerns/client_portal_access.rb:17,41-46`). | ☐ Pass ☐ Fail | |
+| B20 | Desktop [critical] | As Client Viewer or Client Manager, change the URL to another company's ID (such as ID 15 Catering or a live client) or open a direct link to another company's employee. | Not found. No data from another company. | ☐ Pass ☐ Fail | |
 
 ---
 
@@ -210,7 +209,7 @@ Use the phone's normal browser. Use the persona named in each row. Unless it say
 | C1.1 | Phone [critical] | Open the invite email on the phone and tap its link. | The Harbor Finch Kitchen sign-in page opens, with its name, logo and colors. **Set up your account**, **Step 1 of 2**. | ☐ Pass ☐ Fail | |
 | C1.2 | Phone [critical] | Enter Employee 01's date of birth and SSN last 4. **Continue**. | **Step 2 of 2**, **Your email**. | ☐ Pass ☐ Fail | |
 | C1.3 | Phone | Enter Employee 01's persona email. Leave **Send my pay stub notices to this email** ticked. Tick the Terms checkbox if shown. **Create account**. | "Next you'll choose a password, or use Google or an emailed code." The sign-up form opens. | ☐ Pass ☐ Fail | |
-| C1.4 | Phone [critical] | Choose a password and enter the emailed code. | The app asks Employee 01 to set up two-step sign-in (every login needs it while `REQUIRE_MFA` is on, employees included). After adding an authenticator app, Employee 01 lands on **Home** with **Latest pay**. With `REQUIRE_MFA` off (before G3), there's no two-step prompt; write which mode you tested. | ☐ Pass ☐ Fail | |
+| C1.4 | Phone [critical] | Choose a password and enter the emailed code. | Clerk prompts Employee 01 to set up **two-step sign-in** (live since Dec 5: **SMS text code** by default + backup codes, optional passkey after SMS is set up, or optional authenticator app). After finishing enrollment, Employee 01 lands on **Home** with **Latest pay**. | ☐ Pass ☐ Fail | |
 | C1.5 | Phone | Add the site to the Home Screen. | The icon and its label show the company's name. | ☐ Pass ☐ Fail | |
 
 ### C2. Sign up with a printed code, lockout and unlock (Employee 07, Employee 03)
@@ -276,10 +275,10 @@ Use the phone's normal browser. Use the persona named in each row. Unless it say
 
 | # | Device | Step | Expected | Pass/Fail | Notes |
 |---|---|---|---|---|---|
-| C10.1 | Phone [critical] | As Employee 01, **My info** → **Change mobile phone**, enter a new number, **Save phone**. | If Employee 01 signed in more than 10 minutes ago, a "confirm it's you" step comes first (password or emailed code). Then "Phone number saved." | ☐ Pass ☐ Fail | |
+| C10.1 | Phone [critical] | As Employee 01, **My info** → **Change mobile phone**, enter a new number, **Save phone**. | If Employee 01's second factor is older than 10 minutes, a "confirm it's you" step asks for a **fresh second factor** (SMS text code, passkey with SMS/TOTP enrolled, or authenticator — never password/email code alone). Then `"Phone number saved."` | ☐ Pass ☐ Fail | |
 | C10.2 | Phone | **Change personal email** to Employee 01's second persona alias, **Send code**, enter the code, **Confirm email**. | "Email verified and saved." A verified badge shows. | ☐ Pass ☐ Fail | |
 | C10.3 | Phone | Cancel a confirm-it's-you prompt. | "Not saved…" and nothing changes. | ☐ Pass ☐ Fail | |
-| C10.4 | Phone | (Optional) as a persona who enrolled an authenticator, change the phone. | The confirm step uses the authenticator. | ☐ Pass ☐ Fail | |
+| C10.4 | Phone | (Optional) As a persona with both SMS and a passkey (or authenticator) enrolled, change the phone. | The confirm step accepts the fresh passkey or authenticator code (`fva[1] >= 0`, `two_factor_enabled: true`). | ☐ Pass ☐ Fail | |
 | C11.1 | Phone | As Employee 01, **Home address** → **Request a change**. Enter a new address, **Send request**. | The current and requested address side by side, with **Edit request** and **Cancel request**. "{Company} checks the new address before it's used." | ☐ Pass ☐ Fail | |
 | C11.2 | Phone | **Edit request**, change the ZIP, save. Then try another change while it's pending. | "Request updated." A second request isn't possible while one is pending. | ☐ Pass ☐ Fail | |
 | C11.3 | Phone | As Employee 07, send an address request and **Cancel request**. | "Request cancelled." | ☐ Pass ☐ Fail | |
