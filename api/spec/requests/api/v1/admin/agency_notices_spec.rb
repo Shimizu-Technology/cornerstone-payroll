@@ -498,14 +498,23 @@ RSpec.describe "Api::V1::Admin::AgencyNotices", type: :request do
       }
       expect(response).to have_http_status(:created)
 
+      travel 1.minute
+      second_unlinked_at = Time.current
       delete "/api/v1/admin/agency_notices/#{notice_id}/documents/#{client_doc.id}", params: { note: "Superseded response packet" }
       expect(response).to have_http_status(:ok)
 
       get "/api/v1/admin/agency_notices/#{notice_id}"
       expect(response).to have_http_status(:ok)
-      proof_entry = response.parsed_body.dig("data", "proof_history_documents")
-        .find { |d| d["client_document_id"] == client_doc.id }
-      expect(proof_entry).to include("active" => false, "role" => "response_packet")
+      body = response.parsed_body.fetch("data")
+      unlinked_times = body.fetch("events").select { |e| e["event_type"] == "document_unlinked" }.map { |e| e["occurred_at"] }
+      expect(unlinked_times.uniq.size).to eq(2)
+      proof_entry = body.fetch("proof_history_documents").find { |d| d["client_document_id"] == client_doc.id }
+      expect(proof_entry).to include(
+        "active" => false,
+        "role" => "response_packet",
+        "last_unlinked_at" => second_unlinked_at.iso8601
+      )
+      expect(proof_entry["last_unlinked_at"]).to eq(unlinked_times.max)
     end
   end
 

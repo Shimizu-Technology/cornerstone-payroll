@@ -59,7 +59,7 @@ module Api
         end
 
         before_action :require_agency_notices_access!
-        before_action :set_notice, only: %i[show update create_note attach_document unlink_document download_document]
+        before_action :set_notice, only: %i[update create_note attach_document unlink_document download_document]
 
         def index
           payload = queue_query(filter_params).call
@@ -67,12 +67,26 @@ module Api
         end
 
         def show
-          return render json: { error: "Agency notice not found" }, status: :not_found unless verify_company_read_access!(@notice.company)
+          notice_id = parse_notice_id
+          return render json: { error: "Agency notice not found" }, status: :not_found unless notice_id
 
-          detail = AgencyNotices::QueueQuery.with_consistent_read_snapshot do
-            AgencyNotices::Serializer.detail(@notice)
+          # Load the notice row and its timeline in one snapshot so status and
+          # lock_version always match the events serialized beside them.
+          snapshot_company, detail = AgencyNotices::QueueQuery.with_consistent_read_snapshot do
+            snapshot_notice = AgencyNotice
+              .includes(
+                :company, :assigned_to, :created_by, :resolved_by, :linked_filing_record,
+                notice_documents: %i[attached_by client_document],
+                events: %i[actor client_document]
+              )
+              .where(company_id: accessible_companies_relation.select(:id))
+              .find_by(id: notice_id)
+            next [ nil, nil ] unless snapshot_notice
+
+            [ snapshot_notice.company, AgencyNotices::Serializer.detail(snapshot_notice) ]
           end
-          return render json: { error: "Agency notice not found" }, status: :not_found unless verify_company_read_access!(@notice.company)
+          return render json: { error: "Agency notice not found" }, status: :not_found unless snapshot_company
+          return render json: { error: "Agency notice not found" }, status: :not_found unless verify_company_read_access!(snapshot_company)
 
           render json: {
             data: detail,
@@ -359,15 +373,18 @@ module Api
           company
         end
 
-        def set_notice
+        def parse_notice_id
           raw_id = params[:id].to_s
-          unless raw_id.match?(/\A[1-9]\d{0,18}\z/)
-            return render json: { error: "Agency notice not found" }, status: :not_found
-          end
+          raw_id.to_i if raw_id.match?(/\A[1-9]\d{0,18}\z/)
+        end
+
+        def set_notice
+          notice_id = parse_notice_id
+          return render json: { error: "Agency notice not found" }, status: :not_found unless notice_id
 
           @notice = AgencyNotice.includes(:company, :assigned_to, :created_by, :resolved_by, :linked_filing_record)
             .where(company_id: accessible_companies_relation.select(:id))
-            .find_by(id: raw_id.to_i)
+            .find_by(id: notice_id)
           return if @notice
 
           render json: { error: "Agency notice not found" }, status: :not_found

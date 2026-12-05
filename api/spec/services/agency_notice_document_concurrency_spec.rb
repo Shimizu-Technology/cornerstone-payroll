@@ -892,6 +892,112 @@ RSpec.describe "Agency notice document attach vs archive concurrency", :postgres
     end
   end
 
+  it "serializes GET /api/v1/admin/agency_notices/:id status, lock_version, and timeline from one snapshot when another staff member resolves the notice" do
+    allow_any_instance_of(Api::V1::Admin::AgencyNoticesController).to receive(:auth_disabled?).and_return(true)
+    allow_any_instance_of(Api::V1::Admin::AgencyNoticesController).to receive(:current_user) { User.find(@actor.id) }
+    allow_any_instance_of(Api::V1::Admin::AgencyNoticesController).to receive(:current_user_id).and_return(@actor.id)
+
+    resolve_notice = lambda do |reason|
+      Thread.new do
+        pool.with_connection do
+          TenantScope.with_company(@company.id) do
+            fresh = AgencyNotice.find(@notice.id)
+            AgencyNotices::NoticeService.new(actor: User.find(@actor.id)).update!(
+              notice: fresh,
+              attributes: {
+                status: fresh.status == "resolved" ? "open" : "resolved",
+                disposition: fresh.status == "resolved" ? nil : "resolved_no_balance",
+                resolution_summary: reason,
+                lock_version: fresh.lock_version
+              }
+            ).lock_version
+          end
+        end
+      end
+    end
+
+    show_notice = lambda do
+      Thread.new do
+        Thread.current[:agency_notice_show_reader] = true
+        pool.with_connection do
+          session = ActionDispatch::Integration::Session.new(Rails.application)
+          session.get(
+            "/api/v1/admin/agency_notices/#{@notice.id}",
+            headers: { "X-Company-Id" => @company.id.to_s }
+          )
+          [ session.response.status, session.response.parsed_body ]
+        end
+      end
+    end
+
+    timeline_status = lambda do |data|
+      data.fetch("events").reverse.find { |event| event["to_status"].present? }&.fetch("to_status") || "open"
+    end
+
+    initial_lock_version = TenantScope.with_company(@company.id) { AgencyNotice.find(@notice.id).lock_version }
+
+    # Case 1: the resolution commits after the request starts but before the
+    # read snapshot opens. The response must show the resolved row and event.
+    opening_1, resolved_1 = Array.new(2) { Queue.new }
+    allow(AgencyNotices::QueueQuery).to receive(:with_consistent_read_snapshot).and_wrap_original do |orig, &blk|
+      if Thread.current[:agency_notice_show_reader] && !Thread.current[:agency_notice_paused]
+        Thread.current[:agency_notice_paused] = true
+        opening_1 << true
+        pop(resolved_1)
+      end
+      orig.call(&blk)
+    end
+
+    reader_1 = show_notice.call
+    @workers << reader_1
+    pop(opening_1)
+    resolver_1 = resolve_notice.call("Resolved before the read snapshot opened")
+    @workers << resolver_1
+    resolved_lock_version = outcome(resolver_1)
+    expect(resolved_lock_version).to be > initial_lock_version
+    resolved_1 << true
+
+    status_1, body_1 = outcome(reader_1)
+    expect(status_1).to eq(200)
+    data_1 = body_1.fetch("data")
+    expect(data_1).to include("status" => "resolved", "lock_version" => resolved_lock_version)
+    expect(data_1.fetch("events").map { |event| event["event_type"] }).to include("resolved")
+    expect(timeline_status.call(data_1)).to eq(data_1["status"])
+
+    # Case 2: reopening commits after the snapshot loaded the notice row but
+    # before the timeline is serialized. The response must stay on the
+    # snapshot: resolved row, resolved lock_version, and no reopened event.
+    loaded_2, reopened_2 = Array.new(2) { Queue.new }
+    allow(AgencyNotices::QueueQuery).to receive(:with_consistent_read_snapshot).and_call_original
+    allow(AgencyNotices::Serializer).to receive(:detail).and_wrap_original do |orig, notice, **kwargs|
+      if Thread.current[:agency_notice_show_reader] && !Thread.current[:agency_notice_paused]
+        Thread.current[:agency_notice_paused] = true
+        loaded_2 << true
+        pop(reopened_2)
+      end
+      orig.call(notice, **kwargs)
+    end
+
+    reader_2 = show_notice.call
+    @workers << reader_2
+    pop(loaded_2)
+    reopener_2 = resolve_notice.call("Reopened while the read snapshot was open")
+    @workers << reopener_2
+    reopened_lock_version = outcome(reopener_2)
+    expect(reopened_lock_version).to be > resolved_lock_version
+    reopened_2 << true
+
+    status_2, body_2 = outcome(reader_2)
+    expect(status_2).to eq(200)
+    data_2 = body_2.fetch("data")
+    expect(data_2).to include("status" => "resolved", "lock_version" => resolved_lock_version)
+    expect(data_2.fetch("events").map { |event| event["event_type"] }).not_to include("reopened")
+    expect(timeline_status.call(data_2)).to eq(data_2["status"])
+  ensure
+    resolved_1 << true if defined?(resolved_1) && resolved_1
+    reopened_2 << true if defined?(reopened_2) && reopened_2
+  end
+
   it "avoids deadlock when two admins concurrently update each other via UsersController#update with AuditLog writes" do
     admin_b = nil
     TenantScope.as_system(reason: "Create second admin for reciprocal update concurrency test") do
