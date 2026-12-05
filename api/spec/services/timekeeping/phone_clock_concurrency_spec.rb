@@ -793,7 +793,8 @@ RSpec.describe "Timekeeping phone clock concurrency and lock order", :postgres_c
     join_fixture_threads(reader)
   end
 
-  context "with a real assisted W-4 handoff under enforced RLS" do
+  # The signed-in request fixtures do not need terms, and this group commits its data.
+  context "with a real assisted W-4 handoff under enforced RLS", employee_terms_fixture: false do
     include EmployeeLinkHelpers
     include EnforcedRlsHelpers
     include W4ReviewSpecHelpers
