@@ -36,6 +36,85 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_05_212200) do
     t.check_constraint "char_length(btrim(reason)) >= 10 AND char_length(btrim(reason)) <= 1000", name: "admin_overrides_reason_length"
   end
 
+  create_table "agency_notice_documents", force: :cascade do |t|
+    t.bigint "company_id", null: false
+    t.bigint "agency_notice_id", null: false
+    t.bigint "client_document_id", null: false
+    t.bigint "attached_event_id", null: false
+    t.bigint "attached_by_id", null: false
+    t.string "role", default: "notice_copy", null: false
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index [ "attached_by_id" ], name: "index_agency_notice_documents_on_attached_by_id"
+    t.index [ "company_id", "agency_notice_id", "client_document_id" ], name: "idx_agency_notice_documents_unique_link", unique: true
+    t.index [ "company_id", "attached_event_id" ], name: "idx_agency_notice_documents_unique_attached_event", unique: true
+    t.index [ "company_id", "client_document_id" ], name: "idx_agency_notice_documents_company_document"
+    t.check_constraint "role::text = ANY (ARRAY['notice_copy'::character varying, 'response_packet'::character varying, 'agency_receipt'::character varying, 'supporting_evidence'::character varying]::text[])", name: "agency_notice_documents_role_check"
+  end
+
+  create_table "agency_notice_events", force: :cascade do |t|
+    t.bigint "company_id", null: false
+    t.bigint "agency_notice_id", null: false
+    t.bigint "actor_id", null: false
+    t.string "event_type", null: false
+    t.bigint "client_document_id"
+    t.string "from_status"
+    t.string "to_status"
+    t.text "note"
+    t.jsonb "metadata", default: {}, null: false
+    t.datetime "occurred_at", null: false
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index [ "actor_id" ], name: "index_agency_notice_events_on_actor_id"
+    t.index [ "agency_notice_id", "occurred_at", "id" ], name: "idx_agency_notice_events_timeline"
+    t.index [ "company_id", "client_document_id" ], name: "idx_agency_notice_events_company_document", where: "(client_document_id IS NOT NULL)"
+    t.index [ "id", "company_id" ], name: "idx_agency_notice_events_tenant_key", unique: true
+    t.check_constraint "(event_type::text = ANY (ARRAY['document_attached'::character varying, 'document_unlinked'::character varying]::text[])) AND client_document_id IS NOT NULL OR (event_type::text <> ALL (ARRAY['document_attached'::character varying, 'document_unlinked'::character varying]::text[])) AND client_document_id IS NULL", name: "agency_notice_events_document_event_type_check"
+    t.check_constraint "event_type::text = ANY (ARRAY['created'::character varying, 'assigned'::character varying, 'note_added'::character varying, 'document_attached'::character varying, 'document_unlinked'::character varying, 'status_changed'::character varying, 'response_recorded'::character varying, 'resolved'::character varying, 'reopened'::character varying]::text[])", name: "agency_notice_events_event_type_check"
+    t.check_constraint "jsonb_typeof(metadata) = 'object'::text", name: "agency_notice_events_metadata_check"
+  end
+
+  create_table "agency_notices", force: :cascade do |t|
+    t.bigint "company_id", null: false
+    t.string "agency", null: false
+    t.string "notice_code", null: false
+    t.string "title", null: false
+    t.integer "tax_year"
+    t.integer "quarter"
+    t.date "notice_date", null: false
+    t.date "received_on", null: false
+    t.date "response_due_on"
+    t.bigint "assigned_to_id"
+    t.string "status", default: "open", null: false
+    t.string "disposition"
+    t.text "resolution_summary"
+    t.string "receipt_reference"
+    t.bigint "linked_filing_record_id"
+    t.bigint "created_by_id", null: false
+    t.bigint "resolved_by_id"
+    t.datetime "resolved_at"
+    t.integer "lock_version", default: 0, null: false
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index [ "assigned_to_id", "status" ], name: "idx_agency_notices_assignee_status"
+    t.index [ "company_id", "linked_filing_record_id" ], name: "idx_agency_notices_company_filing", where: "(linked_filing_record_id IS NOT NULL)"
+    t.index [ "company_id", "status", "response_due_on" ], name: "idx_agency_notices_company_status_due"
+    t.index [ "created_by_id" ], name: "index_agency_notices_on_created_by_id"
+    t.index [ "id", "company_id" ], name: "idx_agency_notices_tenant_key", unique: true
+    t.index [ "resolved_by_id" ], name: "index_agency_notices_on_resolved_by_id"
+    t.check_constraint "(status::text <> ALL (ARRAY['resolved'::character varying, 'closed_no_action'::character varying]::text[])) OR disposition IS NOT NULL AND btrim(disposition::text) <> ''::text", name: "agency_notices_closed_requires_disposition_check"
+    t.check_constraint "(status::text <> ALL (ARRAY['resolved'::character varying, 'closed_no_action'::character varying]::text[])) OR resolved_at IS NOT NULL AND resolved_by_id IS NOT NULL", name: "agency_notices_closed_requires_resolution_actor_check"
+    t.check_constraint "agency::text = ANY (ARRAY['irs'::character varying, 'ssa'::character varying, 'guam_drt'::character varying, 'guam_dol'::character varying, 'other'::character varying]::text[])", name: "agency_notices_agency_check"
+    t.check_constraint "char_length(btrim(notice_code::text)) >= 1 AND char_length(btrim(notice_code::text)) <= 100", name: "agency_notices_notice_code_check"
+    t.check_constraint "char_length(btrim(title::text)) >= 1 AND char_length(btrim(title::text)) <= 255", name: "agency_notices_title_check"
+    t.check_constraint "disposition IS NULL OR (disposition::text = ANY (ARRAY['resolved_no_balance'::character varying, 'amended_filing_submitted'::character varying, 'payment_submitted'::character varying, 'penalty_abated'::character varying, 'routed_to_tax'::character varying, 'duplicate_or_no_action'::character varying, 'other'::character varying]::text[]))", name: "agency_notices_disposition_values_check"
+    t.check_constraint "quarter IS NULL OR quarter >= 1 AND quarter <= 4", name: "agency_notices_quarter_check"
+    t.check_constraint "quarter IS NULL OR tax_year IS NOT NULL", name: "agency_notices_quarter_requires_tax_year_check"
+    t.check_constraint "received_on >= notice_date", name: "agency_notices_received_on_check"
+    t.check_constraint "status::text = ANY (ARRAY['open'::character varying, 'in_progress'::character varying, 'response_sent'::character varying, 'resolved'::character varying, 'closed_no_action'::character varying]::text[])", name: "agency_notices_status_check"
+    t.check_constraint "tax_year IS NULL OR tax_year >= 2000 AND tax_year <= 2100", name: "agency_notices_tax_year_check"
+  end
+
   create_table "aire_history_operations", force: :cascade do |t|
     t.bigint "actor_id", null: false
     t.jsonb "arguments", default: {}, null: false
@@ -7064,6 +7143,20 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_05_212200) do
   add_foreign_key "admin_overrides", "companies"
   add_foreign_key "admin_overrides", "users", column: "actor_id"
   add_foreign_key "admin_overrides", "users", column: "real_user_id"
+  add_foreign_key "agency_notice_documents", "agency_notice_events", column: [ "attached_event_id", "company_id" ], primary_key: [ "id", "company_id" ], name: "fk_agency_notice_documents_attached_event_tenant", on_delete: :restrict
+  add_foreign_key "agency_notice_documents", "agency_notices", column: [ "agency_notice_id", "company_id" ], primary_key: [ "id", "company_id" ], name: "fk_agency_notice_documents_notice_tenant", on_delete: :restrict
+  add_foreign_key "agency_notice_documents", "client_documents", column: [ "client_document_id", "company_id" ], primary_key: [ "id", "company_id" ], name: "fk_agency_notice_documents_document_tenant", on_delete: :restrict
+  add_foreign_key "agency_notice_documents", "companies", on_delete: :restrict
+  add_foreign_key "agency_notice_documents", "users", column: "attached_by_id", on_delete: :restrict
+  add_foreign_key "agency_notice_events", "agency_notices", column: [ "agency_notice_id", "company_id" ], primary_key: [ "id", "company_id" ], name: "fk_agency_notice_events_notice_tenant", on_delete: :restrict
+  add_foreign_key "agency_notice_events", "client_documents", column: [ "client_document_id", "company_id" ], primary_key: [ "id", "company_id" ], name: "fk_agency_notice_events_document_tenant", on_delete: :restrict
+  add_foreign_key "agency_notice_events", "companies", on_delete: :restrict
+  add_foreign_key "agency_notice_events", "users", column: "actor_id", on_delete: :restrict
+  add_foreign_key "agency_notices", "companies", on_delete: :restrict
+  add_foreign_key "agency_notices", "payroll_filing_records", column: [ "linked_filing_record_id", "company_id" ], primary_key: [ "id", "company_id" ], name: "fk_agency_notices_linked_filing_record_tenant", on_delete: :restrict
+  add_foreign_key "agency_notices", "users", column: "assigned_to_id", on_delete: :restrict
+  add_foreign_key "agency_notices", "users", column: "created_by_id", on_delete: :restrict
+  add_foreign_key "agency_notices", "users", column: "resolved_by_id", on_delete: :restrict
   add_foreign_key "aire_history_operations", "companies"
   add_foreign_key "aire_history_operations", "time_tracking_sources"
   add_foreign_key "aire_history_operations", "users", column: "actor_id"

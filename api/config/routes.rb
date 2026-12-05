@@ -314,6 +314,19 @@ Rails.application.routes.draw do
         get "client_inbox", to: "client_inbox#index"
         get "client_inbox/counts", to: "client_inbox#counts"
         get "client_inbox/hr_tasks", to: "client_inbox#hr_tasks"
+        resources :agency_notices, only: %i[index show create update] do
+          collection do
+            get :assignees
+            get :linkable_documents
+            get :filing_records
+          end
+          member do
+            post :notes, action: :create_note
+            post :documents, action: :attach_document
+            delete "documents/:document_id", action: :unlink_document, as: :document
+            get "documents/:document_id/download", action: :download_document, as: :download_document
+          end
+        end
         patch "employees/:id/intake_exception", to: "employees#review_intake_exception"
         resource :employee_intake_settings, only: [ :show, :update ]
         patch "payroll_standing_changes/rule", to: "payroll_standing_changes#rule"

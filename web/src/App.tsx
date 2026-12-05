@@ -31,6 +31,7 @@ const TimekeepingAssignments = lazy(() => import('@/pages/TimekeepingAssignments
 const TimekeepingKiosks = lazy(() => import('@/pages/TimekeepingKiosks'));
 const EmployeeAppSwitch = lazy(() => import('@/pages/EmployeeAppSwitch').then(module => ({ default: module.EmployeeAppSwitch })));
 const ClientInbox = lazy(() => import('@/pages/ClientInbox').then(module => ({ default: module.ClientInbox })));
+const AgencyNotices = lazy(() => import('@/pages/AgencyNotices').then(module => ({ default: module.AgencyNotices })));
 const RemittanceQueue = lazy(() => import('@/pages/RemittanceQueue').then(module => ({ default: module.RemittanceQueue })));
 const ClientMessages = lazy(() => import('@/pages/client/ClientMessages').then(module => ({ default: module.ClientMessages })));
 const PayrollPeriodsList = lazy(() => import('@/pages/payroll-submissions/PayrollPeriodsList').then(module => ({ default: module.PayrollPeriodsList })));
@@ -412,6 +413,7 @@ function AppRoutes() {
       >
         <Route path="/app" element={isClient ? <ClientDashboard /> : <Dashboard />} />
         <Route path="/app/client-inbox" element={<StaffOnlyRoute><ClientInbox /></StaffOnlyRoute>} />
+        <Route path="/app/agency-notices" element={<StaffOnlyRoute><CapabilityRoute capability="payroll_operations"><AgencyNotices /></CapabilityRoute></StaffOnlyRoute>} />
         <Route path="/app/remittance-queue" element={<StaffOnlyRoute><RemittanceQueue /></StaffOnlyRoute>} />
         <Route path="/app/sign-in-as" element={<CapabilityRoute capability="start_view_as"><StartSupportView /></CapabilityRoute>} />
         <Route path="/support-access" element={<ClientOnlyRoute><SupportAccessLogs /></ClientOnlyRoute>} />
