@@ -314,7 +314,7 @@ describe('ResetTwoStepDialog', () => {
     expect(sendTwoStepReset).not.toHaveBeenCalled();
     await user.click(partial.getByRole('button', { name: 'Sign them out everywhere' }));
 
-    expect(await screen.findByRole('heading', { name: 'Pat Example is signed out everywhere' })).toBeTruthy();
+    expect(await screen.findByRole('heading', { name: 'Signed Pat Example out of every sign-in we found' })).toBeTruthy();
     const ids = vi.mocked(sendSignOutEverywhere).mock.calls.map(call => call[2].operation_id);
     expect(ids[0]).toMatch(UUID);
     expect(ids[1]).not.toBe(ids[0]);

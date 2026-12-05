@@ -73,7 +73,7 @@ function resultLines(result: TwoStepActionResult): Line[] {
     if (status === 'unknown') lines.push({ state: 'unknown', text: `${label}: couldn't confirm whether it's gone` });
   }
   const { status, sessions } = result.sign_out;
-  if (status === 'signed_out') lines.push({ state: 'done', text: sessions.length ? 'Signed out of every sign-in we found' : 'No open sign-ins to end' });
+  if (status === 'signed_out') lines.push({ state: 'done', text: sessions.length ? 'Signed out of every sign-in we found' : 'No open sign-ins found' });
   if (status === 'kept') lines.push({ state: 'done', text: 'Left signed in where they already were' });
   if (status === 'failed') lines.push({ state: 'not_done', text: "Couldn't reach the sign-in service to sign them out. No sign-in was ended" });
   if (status === 'unknown') lines.push({ state: 'unknown', text: "Couldn't confirm that every sign-in ended" });
@@ -273,7 +273,7 @@ export function ResetTwoStepDialog({ user, onClose }: ResetTwoStepDialogProps) {
 
   if (afterAction) {
     const title = finished
-      ? (result?.action === 'reset' ? `Two-step sign-in reset for ${name}` : `${name} is signed out everywhere`)
+      ? (result?.action === 'reset' ? `Two-step sign-in reset for ${name}` : `Signed ${name} out of every sign-in we found`)
       : `Not everything finished for ${name}`;
     return (
       <Dialog open onOpenChange={open => { if (!open && !busy) onClose(); }}>
