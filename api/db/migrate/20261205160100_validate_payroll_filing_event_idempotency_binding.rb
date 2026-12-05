@@ -396,17 +396,16 @@ class ValidatePayrollFilingEventIdempotencyBinding < ActiveRecord::Migration[8.1
             END IF;
           END IF;
 
-          -- Every insert that extends an amendment chain or references an external
-          -- original document takes the company filing-evidence advisory lock after
-          -- the company and parent rows and before any client_documents lock. This
-          -- matches PayrollFilingEvidenceRecorder's Company -> PayrollFilingRecord
-          -- -> advisory(company) -> ClientDocument order, so writers on different
-          -- chains that share documents serialize instead of deadlocking.
-          IF NEW.filing_kind = 'amendment'
-            OR NEW.supersedes_filing_record_id IS NOT NULL
-            OR NEW.external_original_document_id IS NOT NULL THEN
-            PERFORM 1 FROM companies WHERE id = NEW.company_id FOR KEY SHARE;
-          END IF;
+          -- Every insert, original or amendment, takes the company filing-evidence
+          -- advisory lock after the company and parent rows and before any
+          -- client_documents lock. This matches PayrollFilingEvidenceRecorder's
+          -- Company -> PayrollFilingRecord -> advisory(company) -> ClientDocument
+          -- order, so a raw insert holds advisory(company) before a same-identity
+          -- recorder can reach the unique index, and writers on different chains
+          -- that share documents serialize instead of deadlocking. The recorder's
+          -- Organization and CompanyModuleSwitch tiers sit above Company and are
+          -- never read by these triggers, so omitting them adds no reverse edge.
+          PERFORM 1 FROM companies WHERE id = NEW.company_id FOR KEY SHARE;
 
           IF NEW.supersedes_filing_record_id IS NOT NULL THEN
             SELECT * INTO parent_row
@@ -417,9 +416,7 @@ class ValidatePayrollFilingEventIdempotencyBinding < ActiveRecord::Migration[8.1
             parent_found := FOUND;
           END IF;
 
-          IF NEW.filing_kind = 'amendment' OR NEW.external_original_document_id IS NOT NULL THEN
-            PERFORM pg_advisory_xact_lock(hashtext('payroll_filing_evidence:' || NEW.company_id::text));
-          END IF;
+          PERFORM pg_advisory_xact_lock(hashtext('payroll_filing_evidence:' || NEW.company_id::text));
 
           IF NEW.external_original_document_id IS NOT NULL THEN
             SELECT archived_at, scan_status INTO doc_archived_at, doc_scan_status
@@ -573,13 +570,16 @@ class ValidatePayrollFilingEventIdempotencyBinding < ActiveRecord::Migration[8.1
         IF NEW.evidence_document_id IS NOT NULL THEN
           -- Same Company -> PayrollFilingRecord -> advisory(company) ->
           -- ClientDocument order as protect_payroll_filing_records_lineage() and
-          -- PayrollFilingEvidenceRecorder. FOR KEY SHARE (what the foreign key takes
-          -- anyway) never blocks a writer updating the filing record's status.
+          -- PayrollFilingEvidenceRecorder. FOR NO KEY UPDATE matches the recorder's
+          -- filing row lock, so a same-filing recorder or second event writer waits
+          -- on the filing row before advisory(company). A shared row lock would let
+          -- the waiter block this transaction's later UPDATE of the filing record
+          -- while it waits on advisory(company), which deadlocks.
           PERFORM 1 FROM companies WHERE id = NEW.company_id FOR KEY SHARE;
           PERFORM 1 FROM payroll_filing_records
           WHERE id = NEW.payroll_filing_record_id
             AND company_id = NEW.company_id
-          FOR KEY SHARE;
+          FOR NO KEY UPDATE;
           PERFORM pg_advisory_xact_lock(hashtext('payroll_filing_evidence:' || NEW.company_id::text));
           SELECT archived_at, scan_status INTO doc_archived_at, doc_scan_status
           FROM client_documents
