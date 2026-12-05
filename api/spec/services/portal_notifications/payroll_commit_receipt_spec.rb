@@ -967,6 +967,21 @@ RSpec.describe "PortalNotifications.enqueue_commit_receipt_after_commit! outer-t
           method.call(receipt, **kwargs)
         end
 
+        issued_defer_flags = []
+        enqueue_calls_after_issue = nil
+        issuer_receipt = nil
+        allow(IssueCorrectivePaycheckService).to receive(:new).and_wrap_original do |orig_new, **kwargs|
+          issuer = orig_new.call(**kwargs)
+          allow(issuer).to receive(:issue!).and_wrap_original do |orig_issue|
+            issued_defer_flags << kwargs[:defer_receipt_notification]
+            result = orig_issue.call
+            enqueue_calls_after_issue = enqueue_calls.dup
+            issuer_receipt = issuer.created_receipt
+            result
+          end
+          issuer
+        end
+
         disposition_committed = nil
         events_during_outer_tx = nil
         ApplicationRecord.transaction(joinable: true) do
@@ -978,10 +993,13 @@ RSpec.describe "PortalNotifications.enqueue_commit_receipt_after_commit! outer-t
           events_during_outer_tx = PortalNotificationEvent.where(event_type: "payroll_commit_receipt", company: company).count
         end
 
+        expect(issued_defer_flags).to eq([ true ])
+        expect(enqueue_calls_after_issue).to be_empty
         expect(events_during_outer_tx).to eq(0)
         committed_receipt = disposition_committed.corrective_payroll_item.pay_period.payroll_run_receipt
-        expect(committed_receipt).to be_present
-        expect(enqueue_calls).to eq([ [ committed_receipt, staff ] ])
+        expect(issuer_receipt).to be_present
+        expect(committed_receipt).to eq(issuer_receipt)
+        expect(enqueue_calls).to eq([ [ issuer_receipt, staff ] ])
         expect(PortalNotificationEvent.where(event_type: "payroll_commit_receipt", subject: committed_receipt).count).to eq(1)
 
         # 2. Outer transaction rolls back -> notification never executes

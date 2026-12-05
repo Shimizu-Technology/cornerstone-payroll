@@ -263,7 +263,7 @@ RSpec.describe "Portal message attachments", type: :request do
     end
   end
 
-  describe "existing single attachments" do
+  describe "existing single attachments", :ddl do
     let(:migration) { AddPortalMessageAttachmentsAndFileRequests.new }
 
     it "are copied into the join table and serialize the same way" do

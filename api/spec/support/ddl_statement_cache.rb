@@ -8,6 +8,18 @@
 module DdlStatementCache
   SPEC_PATHS = %r{\A\./spec/(migrations|db)/}
 
+  module MigrationTracker
+    def exec_migration(...)
+      DdlStatementCache.dirty = true
+      super
+    end
+
+    def method_missing(method, ...)
+      DdlStatementCache.dirty = true if execution_strategy.respond_to?(method)
+      super
+    end
+  end
+
   class << self
     attr_accessor :dirty
 
@@ -21,9 +33,12 @@ module DdlStatementCache
       ActiveRecord::Base.connection.clear_cache!
       PayrollRunReceipt.reset_column_information if defined?(PayrollRunReceipt)
       PortalNotificationDelivery.reset_column_information if defined?(PortalNotificationDelivery)
+      ClientDocument.reset_column_information if defined?(ClientDocument)
     end
   end
 end
+
+ActiveRecord::Migration.prepend(DdlStatementCache::MigrationTracker) unless ActiveRecord::Migration < DdlStatementCache::MigrationTracker
 
 RSpec.configure do |config|
   config.after do |example|
