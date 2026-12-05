@@ -24,7 +24,11 @@ class PayrollFilingEvidenceRecorder
   def call
     validate_base_identity!
 
-    ModuleSwitch.with_open_locks(company, ModuleSwitch::PAYROLL_LIFECYCLE_LOCK_KEYS) do |locked|
+    ModuleSwitch.with_open_locks(
+      company,
+      ModuleSwitch::PAYROLL_LIFECYCLE_LOCK_KEYS,
+      company_lock: "FOR NO KEY UPDATE"
+    ) do |locked|
       locked_company = locked.fetch(:company)
       switch_on = locked.fetch(:activations).key?(ModuleSwitch::FILING_CORRECTIONS_AND_NOTICES_KEY)
 

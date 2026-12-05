@@ -129,7 +129,7 @@ class ClientDocument < ApplicationRecord
   end
 
   def archive_or_destroy!(actor:)
-    ModuleSwitch.with_open_locks(company, []) do
+    ModuleSwitch.with_open_locks(company, [], company_lock: "FOR NO KEY UPDATE") do
       with_lock do
         if posted_payroll_draft?
           raise SharedForReview, "This file is part of a draft shared with the client for review. Post a corrected draft instead of removing it."
@@ -150,7 +150,7 @@ class ClientDocument < ApplicationRecord
   end
 
   def retain_as_evidence!
-    ModuleSwitch.with_open_locks(company, []) do
+    ModuleSwitch.with_open_locks(company, [], company_lock: "FOR NO KEY UPDATE") do
       with_lock do
         ensure_usable_for!(:download, staff_read: false)
         update!(evidence_retained: true) unless evidence_retained?

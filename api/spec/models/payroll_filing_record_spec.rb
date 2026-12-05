@@ -627,13 +627,15 @@ RSpec.describe PayrollFilingRecord do
         end
       end.to raise_error(ActiveRecord::StatementInvalid, /provider_label must be a non-blank string/)
 
-      # Direct SQL empty JSON object {}, missing required keys, and tab/newline-only strings MUST be rejected
+      # Direct SQL empty JSON object {}, missing required keys, and whitespace/vertical-tab-only strings MUST be rejected
       [
         [ "{}", /provider_label must be a non-blank string/ ],
         [ { provider_label: "PriorPay" }.to_json, /confirmation_number must be a non-blank string/ ],
         [ { provider_label: "PriorPay", confirmation_number: "EXT-NO-DATE" }.to_json, /original_filed_on must be a valid YYYY-MM-DD date string/ ],
         [ { provider_label: "\t\n", confirmation_number: "EXT-1", original_filed_on: "2026-04-10" }.to_json, /provider_label must be a non-blank string/ ],
-        [ { provider_label: "PriorPay", confirmation_number: "\t", original_filed_on: "2026-04-10" }.to_json, /confirmation_number must be a non-blank string/ ]
+        [ { provider_label: "PriorPay", confirmation_number: "\t", original_filed_on: "2026-04-10" }.to_json, /confirmation_number must be a non-blank string/ ],
+        [ { provider_label: "\x0B", confirmation_number: "EXT-1", original_filed_on: "2026-04-10" }.to_json, /provider_label must be a non-blank string/ ],
+        [ { provider_label: "PriorPay", confirmation_number: "\x0B", original_filed_on: "2026-04-10" }.to_json, /confirmation_number must be a non-blank string/ ]
       ].each do |bad_json, expected_error|
         expect do
           ApplicationRecord.transaction(requires_new: true) do
@@ -647,6 +649,19 @@ RSpec.describe PayrollFilingRecord do
             )
           end
         end.to raise_error(ActiveRecord::StatementInvalid, expected_error)
+      end
+
+      # Direct SQL literal "v" for provider_label and confirmation_number is accepted (PostgreSQL btrim uses \x0B, not \v)
+      ApplicationRecord.transaction(requires_new: true) do
+        described_class.connection.execute(
+          ApplicationRecord.sanitize_sql_array([
+            "INSERT INTO payroll_filing_records (company_id, filing_type, tax_year, quarter, agency, filing_kind, sequence_number, amendment_track, lineage_preserved, external_original_reference, status, submitted_at, confirmation_number, source_fingerprint, source_snapshot, created_at, updated_at) VALUES (?, 'swica', 2026, 1, '', 'amendment', 1, '', true, ?, 'submitted', NOW(), 'SWICA-SQL-V', ?, '{}', NOW(), NOW())",
+            company.id,
+            { provider_label: "v", confirmation_number: "v", original_filed_on: "2026-04-10" }.to_json,
+            "a" * 64
+          ])
+        )
+        raise ActiveRecord::Rollback
       end
 
       # Direct SQL tomorrow in Pacific/Guam (ChST) MUST be rejected strictly (no +1 day grace)
@@ -677,7 +692,7 @@ RSpec.describe PayrollFilingRecord do
         raise ActiveRecord::Rollback
       end
 
-      # 4b. Direct SQL parentless external-original root MUST have sequence_number = 1
+      # 4b. First amendment in a chain (both parentless external-original root AND in-app original amendment) MUST use sequence_number = 1
       expect do
         ApplicationRecord.transaction(requires_new: true) do
           described_class.connection.execute(
@@ -689,7 +704,37 @@ RSpec.describe PayrollFilingRecord do
             ])
           )
         end
-      end.to raise_error(ActiveRecord::StatementInvalid, /First external-original amendment must have sequence_number 1/)
+      end.to raise_error(ActiveRecord::StatementInvalid, /First amendment in a chain must use sequence_number 1/)
+
+      swica_q4_orig = quarterly_filing(filing_type: "swica", quarter: 4, lineage_preserved: true, status: "accepted", resolved_at: 2.hours.ago, confirmation_number: "SWICA-Q4-ORIG")
+      swica_q4_orig.save!
+
+      bad_in_app_seq2 = quarterly_filing(
+        filing_type: "swica",
+        quarter: 4,
+        filing_kind: "amendment",
+        sequence_number: 2,
+        lineage_preserved: true,
+        supersedes_filing_record: swica_q4_orig,
+        effective_baseline_filing_record: swica_q4_orig,
+        confirmation_number: "SWICA-Q4-INAPP-SEQ2"
+      )
+      expect(bad_in_app_seq2).not_to be_valid
+      expect(bad_in_app_seq2.errors[:sequence_number]).to include("must be 1 for the first amendment in a chain")
+
+      expect do
+        ApplicationRecord.transaction(requires_new: true) do
+          described_class.connection.execute(
+            ApplicationRecord.sanitize_sql_array([
+              "INSERT INTO payroll_filing_records (company_id, filing_type, tax_year, quarter, agency, filing_kind, sequence_number, amendment_track, lineage_preserved, supersedes_filing_record_id, effective_baseline_filing_record_id, status, submitted_at, confirmation_number, source_fingerprint, source_snapshot, created_at, updated_at) VALUES (?, 'swica', 2026, 4, '', 'amendment', 2, '', true, ?, ?, 'submitted', NOW(), 'SWICA-Q4-SQL-SEQ2', ?, '{}', NOW(), NOW())",
+              company.id,
+              swica_q4_orig.id,
+              swica_q4_orig.id,
+              "a" * 64
+            ])
+          )
+        end
+      end.to raise_error(ActiveRecord::StatementInvalid, /First amendment in a chain must use sequence_number 1/)
 
       # 4c. Direct SQL retry after rejected amendment CANNOT change correction_group_id, and append after accepted
       # external-original amendment CANNOT drop or alter external_original_reference

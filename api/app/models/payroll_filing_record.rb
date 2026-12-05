@@ -229,8 +229,8 @@ class PayrollFilingRecord < ApplicationRecord
       errors.add(:base, "Amendments must reference a prior filing record or an external original reference")
     end
 
-    if amendment? && supersedes_filing_record_id.blank? && sequence_number.to_i != 1
-      errors.add(:sequence_number, "must be 1 for the first external-original amendment")
+    if amendment? && ((supersedes_filing_record_id.nil? && supersedes_filing_record.nil?) || supersedes_filing_record&.original?) && sequence_number.to_i != 1
+      errors.add(:sequence_number, "must be 1 for the first amendment in a chain")
     end
 
     if original? && sequence_number.to_i > 1 && supersedes_filing_record_id.blank?

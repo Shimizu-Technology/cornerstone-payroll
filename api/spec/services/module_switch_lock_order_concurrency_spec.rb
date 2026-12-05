@@ -269,8 +269,8 @@ RSpec.describe "Phase 1 canonical lock chain and retained evidence concurrency",
       lock_attempts = 0
       block_ran = false
 
-      allow(Company).to receive(:lock).and_wrap_original do |original|
-        relation = original.call
+      allow(Company).to receive(:lock).and_wrap_original do |original, *args|
+        relation = original.call(*args)
         allow(relation).to receive(:find).with(@company.id).and_wrap_original do |find_original, id|
           lock_attempts += 1
           find_original.call(id)

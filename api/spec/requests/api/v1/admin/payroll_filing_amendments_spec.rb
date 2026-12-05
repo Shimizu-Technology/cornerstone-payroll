@@ -1035,5 +1035,101 @@ RSpec.describe "Payroll filing amendments HTTP API (p1.03)", type: :request do
     expect(response.parsed_body.dig("amendment_chains", "ssa:", "chain_head_id")).to eq(submitted_2025_legacy.id)
     expect(response.parsed_body.fetch("chain_head_id")).to be_nil
     expect(response.parsed_body.fetch("effective_baseline_id")).to be_nil
+
+    # (c) Pre-2026 W-2 original POST and GET with EXPLICIT agency: "legacy" preserve both ssa: and drt: chains
+    submitted_2025_legacy.reload
+    ssa_2025_amend = PayrollFilingRecord.create!(
+      company: company,
+      filing_type: "w2_gu_w3_ss",
+      tax_year: 2025,
+      agency: "ssa",
+      filing_kind: "amendment",
+      sequence_number: 1,
+      lineage_preserved: true,
+      supersedes_filing_record: submitted_2025_legacy,
+      effective_baseline_filing_record: submitted_2025_legacy,
+      status: "accepted",
+      submitted_at: 45.minutes.ago,
+      resolved_at: 30.minutes.ago,
+      confirmation_number: "2025-SSA-W2C",
+      source_fingerprint: "c" * 64
+    )
+
+    get "/api/v1/admin/payroll_filing_records", params: { filing_type: "w2_gu_w3_ss", tax_year: 2025, agency: "legacy" }
+    expect(response).to have_http_status(:ok), response.body
+    expect(response.parsed_body.fetch("amendments").map { |row| row["id"] }).to contain_exactly(ext_2025_drt_amend.id, ssa_2025_amend.id)
+    expect(response.parsed_body.dig("amendment_chains", "drt:", "chain_head_id")).to eq(ext_2025_drt_amend.id)
+    expect(response.parsed_body.dig("amendment_chains", "ssa:", "chain_head_id")).to eq(ssa_2025_amend.id)
+
+    submitted_2024_legacy = PayrollFilingRecord.create!(
+      company: company,
+      filing_type: "w2_gu_w3_ss",
+      tax_year: 2024,
+      agency: "legacy",
+      filing_kind: "original",
+      sequence_number: 1,
+      lineage_preserved: true,
+      status: "submitted",
+      submitted_at: 3.days.ago,
+      confirmation_number: "2024-LEGACY-SUB",
+      source_fingerprint: "c" * 64
+    )
+    ext_2024_drt_amend = PayrollFilingRecord.create!(
+      company: company,
+      filing_type: "w2_gu_w3_ss",
+      tax_year: 2024,
+      agency: "drt",
+      filing_kind: "amendment",
+      sequence_number: 1,
+      lineage_preserved: true,
+      external_original_reference: {
+        "provider_label" => "Prior Payroll Co",
+        "confirmation_number" => "PRIOR-2024-DRT",
+        "original_filed_on" => "2025-01-25"
+      },
+      status: "accepted",
+      submitted_at: 2.days.ago,
+      resolved_at: 1.day.ago,
+      confirmation_number: "2024-DRT-EXT-W2C",
+      source_fingerprint: "c" * 64
+    )
+    ext_2024_ssa_amend = PayrollFilingRecord.create!(
+      company: company,
+      filing_type: "w2_gu_w3_ss",
+      tax_year: 2024,
+      agency: "ssa",
+      filing_kind: "amendment",
+      sequence_number: 1,
+      lineage_preserved: true,
+      external_original_reference: {
+        "provider_label" => "Prior Payroll Co",
+        "confirmation_number" => "PRIOR-2024-SSA",
+        "original_filed_on" => "2025-01-25"
+      },
+      status: "accepted",
+      submitted_at: 2.days.ago,
+      resolved_at: 1.day.ago,
+      confirmation_number: "2024-SSA-EXT-W2C",
+      source_fingerprint: "c" * 64
+    )
+
+    post "/api/v1/admin/payroll_filing_records/events", params: {
+      filing_type: "w2_gu_w3_ss",
+      tax_year: 2024,
+      agency: "legacy",
+      filing_record_id: submitted_2024_legacy.id,
+      event_type: "accepted",
+      occurred_at: 1.hour.ago.iso8601,
+      reference_number: "2024-LEGACY-ACC",
+      preparer_name: "Dana Accountant",
+      idempotency_key: SecureRandom.uuid,
+      file: uploaded_file("2024-legacy-acc")
+    }
+    expect(response).to have_http_status(:created), response.body
+    expect(response.parsed_body.fetch("amendments").map { |row| row["id"] }).to contain_exactly(ext_2024_drt_amend.id, ext_2024_ssa_amend.id)
+    expect(response.parsed_body.dig("amendment_chains", "drt:", "chain_head_id")).to eq(ext_2024_drt_amend.id)
+    expect(response.parsed_body.dig("amendment_chains", "ssa:", "chain_head_id")).to eq(ext_2024_ssa_amend.id)
+    expect(response.parsed_body.fetch("chain_head_id")).to be_nil
+    expect(response.parsed_body.fetch("effective_baseline_id")).to be_nil
   end
 end

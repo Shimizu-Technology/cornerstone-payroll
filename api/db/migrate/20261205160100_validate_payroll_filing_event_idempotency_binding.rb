@@ -223,13 +223,13 @@ class ValidatePayrollFilingEventIdempotencyBinding < ActiveRecord::Migration[8.1
           END LOOP;
 
           IF COALESCE(jsonb_typeof(NEW.external_original_reference -> 'provider_label'), '') <> 'string'
-            OR btrim(COALESCE(NEW.external_original_reference ->> 'provider_label', ''), E' \t\n\r\f\v\u00A0') = '' THEN
+            OR btrim(COALESCE(NEW.external_original_reference ->> 'provider_label', ''), E' \t\n\r\f\x0B\u00A0') = '' THEN
             RAISE EXCEPTION 'External original provider_label must be a non-blank string'
               USING ERRCODE = 'check_violation';
           END IF;
 
           IF COALESCE(jsonb_typeof(NEW.external_original_reference -> 'confirmation_number'), '') <> 'string'
-            OR btrim(COALESCE(NEW.external_original_reference ->> 'confirmation_number', ''), E' \t\n\r\f\v\u00A0') = '' THEN
+            OR btrim(COALESCE(NEW.external_original_reference ->> 'confirmation_number', ''), E' \t\n\r\f\x0B\u00A0') = '' THEN
             RAISE EXCEPTION 'External original confirmation_number must be a non-blank string'
               USING ERRCODE = 'check_violation';
           END IF;
@@ -463,14 +463,14 @@ class ValidatePayrollFilingEventIdempotencyBinding < ActiveRecord::Migration[8.1
                 END IF;
               END IF;
             ELSE
-              IF NEW.sequence_number <> 1 THEN
-                RAISE EXCEPTION 'First external-original amendment must have sequence_number 1'
-                  USING ERRCODE = 'check_violation';
-              END IF;
               IF NEW.effective_baseline_filing_record_id IS NOT NULL THEN
                 RAISE EXCEPTION 'First external-original amendment cannot set effective_baseline_filing_record_id'
                   USING ERRCODE = 'check_violation';
               END IF;
+            END IF;
+            IF NEW.sequence_number <> 1 THEN
+              RAISE EXCEPTION 'First amendment in a chain must use sequence_number 1'
+                USING ERRCODE = 'check_violation';
             END IF;
           END IF;
         END IF;

@@ -77,7 +77,8 @@ module Api
           end
 
           event, replayed = ModuleSwitch.with_open_locks(current_company, ModuleSwitch::PAYROLL_LIFECYCLE_LOCK_KEYS,
-            expected_organization_id: authorized_company_organization_id) do |locked|
+            expected_organization_id: authorized_company_organization_id,
+            company_lock: "FOR NO KEY UPDATE") do |locked|
             recorder = PayrollFilingEvidenceRecorder.new(
               company: locked.fetch(:company),
               actor: current_user,
@@ -208,7 +209,10 @@ module Api
             requested_agency = params[:agency].presence.to_s
             return identity.merge(agency: requested_agency) if requested_agency.in?(%w[ssa drt])
 
-            return identity.merge(agency: %w[ssa drt legacy]) if requested_agency.blank?
+            if requested_agency.blank? ||
+                (requested_agency == "legacy" && identity[:tax_year] < YearEnd::Checklist::FIRST_TAX_YEAR)
+              return identity.merge(agency: %w[ssa drt legacy])
+            end
           end
 
           identity
