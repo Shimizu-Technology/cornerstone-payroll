@@ -114,6 +114,10 @@ Rails.application.routes.draw do
         get :clock, to: "clock#show", format: false
         post "clock/in", to: "clock#clock_in", format: false
         post "clock/out", to: "clock#clock_out", format: false
+        post "clock/breaks/start", to: "clock#start_break", format: false
+        post "clock/breaks/end", to: "clock#end_break", format: false
+        post "clock/exceptions", to: "clock#record_exception", format: false
+        post "clock/recoveries", to: "clock#recover", format: false
         get :schedule, to: "schedule#show", format: false
         resources :statements, only: [ :index, :show ], format: false do
           get :pdf, on: :member
@@ -677,6 +681,9 @@ Rails.application.routes.draw do
         put "timekeeping_kiosks/workers/:employee_id/credential", to: "timekeeping_kiosks#configure_worker_credential"
         post "timekeeping_kiosks/workers/:employee_id/credential/disable", to: "timekeeping_kiosks#disable_worker_credential"
 
+        post "timekeeping/shifts/:shift_id/exceptions/attest",
+             to: "timekeeping_exception_attestations#create",
+             format: false
         get "time_tracking_sources/:source_id/health", to: "time_tracking_source_health#show"
         resources :time_tracking_sources, except: [ :new, :edit ] do
           resource :history_approval, only: [], controller: :aire_history_approvals do

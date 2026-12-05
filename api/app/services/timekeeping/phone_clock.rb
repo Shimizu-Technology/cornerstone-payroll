@@ -8,6 +8,9 @@ module Timekeeping
     SWITCH_KEY = "timekeeping.phone_clock"
     RECENT_SHIFTS_LIMIT = 20
     MAX_ACTION_KEY_LENGTH = 128
+    MAX_NOTES_LENGTH = 500
+    MAX_REASON_LENGTH = 1000
+    MAX_RECOVERY_SHIFT_SECONDS = 24 * 3600
     ACTION_KEY_PATTERN = /\A[A-Za-z0-9._:-]{1,128}\z/
     POSITIVE_ID_PATTERN = /\A[1-9]\d{0,18}\z/
 
@@ -23,8 +26,14 @@ module Timekeeping
     end
 
     class AuthorizationError < Error
-      def initialize(code = "clock_unavailable", message = "Clock access is unavailable.")
-        super(code, message, status: :not_found)
+      def initialize(code = "clock_unavailable", message = "Clock access is unavailable.", status: :not_found)
+        super(code, message, status: status)
+      end
+    end
+
+    class ForbiddenError < AuthorizationError
+      def initialize(code = "attestation_unauthorized", message = "You are not authorized to perform this timekeeping action.")
+        super(code, message, status: :forbidden)
       end
     end
 
@@ -80,6 +89,45 @@ module Timekeeping
         !check_switch || ModuleSwitch.on?(target_company, SWITCH_KEY)
       end
 
+      def can_attest_exceptions?(user:, company:, request_method: "POST")
+        return false if Current.view_as_grant.present?
+        return false unless user.is_a?(User) && company.is_a?(Company)
+        return false unless user.active? && user.payroll_access_allowed?(deactivate_closed_practice: false)
+        return false unless company.active? && company.operating? && !company.practice_copy?
+        return false unless StaffRolePolicy.allowed?(user, :staff_workspace)
+        return false unless StaffRolePolicy.allowed?(user, :manage_client_configuration, company: company)
+        return false unless user.can_access_company?(company.id)
+        return false if user.manager? && !user.company_assignments.active_access.exists?(company_id: company.id)
+
+        TestWorkspaceAccessPolicy.allowed?(
+          user: user,
+          company: company,
+          request_method: request_method,
+          capability: :manage_client_configuration,
+          controller_path: "api/v1/admin/timekeeping_exception_attestations",
+          action_name: "create"
+        )
+      end
+
+      def attest_exception!(
+        company:, actor:, shift_id:, exception_type:, action_key:, reason:, evidence_summary:,
+        work_date: nil, related_shift_id: nil
+      )
+        raise ForbiddenError unless company.is_a?(Company) && actor.is_a?(User)
+
+        helper = new(context: Data.define(:company, :employee).new(company: company, employee: nil), actor: actor)
+        helper.send(
+          :perform_employer_attestation!,
+          shift_id: shift_id,
+          exception_type: exception_type,
+          action_key: action_key,
+          reason: reason,
+          evidence_summary: evidence_summary,
+          work_date: work_date,
+          related_shift_id: related_shift_id
+        )
+      end
+
       private
 
       def worker_session_eligible?(link:, user:, company:, employee:, require_active_link:, retire_windows:)
@@ -133,40 +181,45 @@ module Timekeeping
       )
       raise ModuleSwitch::Off, "This module is off" unless ModuleSwitch.on?(company, SWITCH_KEY)
 
-      now = Time.current
-      calendar = resolve_calendar(company.id, now)
-      subject = TimekeepingClockSubject.find_by(company_id: company.id, subject_kind: "employee", employee_id: employee.id)
+      with_consistent_read_snapshot do
+        now = Time.current
+        calendar = resolve_calendar(company.id, now)
+        subject = TimekeepingClockSubject.find_by(company_id: company.id, subject_kind: "employee", employee_id: employee.id)
+        snapshot = []
+        related_context = []
 
-      active_shift = nil
-      recent_shifts = []
-      if subject
-        shifts = subject.shifts.where(company_id: company.id)
-        recent_ids = shifts.recent_first.limit(RECENT_SHIFTS_LIMIT).select(:id)
-        # One statement reads both sets and their punches from the same snapshot.
-        snapshot = shifts.where(id: recent_ids).or(shifts.active).recent_first
-          .eager_load(:punches, work_choice_record: %i[site work_category schedule review_group])
-          .to_a
+        if subject
+          shifts = subject.shifts.where(company_id: company.id)
+          recent_ids = shifts.recent_first.limit(RECENT_SHIFTS_LIMIT).select(:id)
+          snapshot = shifts.where(id: recent_ids).or(shifts.active).recent_first
+            .eager_load(:punches)
+            .preload(:breaks, shift_exceptions: :actor_user, recovery_events: :actor_user,
+              work_choice_record: %i[site work_category schedule review_group])
+            .to_a
+          related_context = load_related_shifts_for_batch(company.id, subject, snapshot, now)
+        end
+
         active_shift = snapshot.find(&:active?)
         recent_shifts = snapshot.first(RECENT_SHIFTS_LIMIT)
+        {
+          "status" => active_shift ? active_shift.status : "clocked_out",
+          "can_clock" => self.class.can_clock?(
+            link: link,
+            user: actor,
+            impersonated: impersonated,
+            company: company,
+            employee: employee,
+            check_switch: false,
+            retire_windows: false
+          ),
+          "timezone" => calendar[:timezone],
+          "server_now" => format_instant(now, calendar[:timezone]),
+          "local_date" => calendar[:work_date].iso8601,
+          "active_shift" => active_shift ? serialize_shift(active_shift, related_shifts: related_context, now: now) : nil,
+          "recent_shifts" => recent_shifts.map { |shift| serialize_shift(shift, related_shifts: related_context, now: now) },
+          "work_choices" => Timekeeping::Assignments.available_choices_payload(company: company, clock_subject: subject)
+        }
       end
-
-      {
-        "status" => active_shift ? active_shift.status : "clocked_out",
-        "can_clock" => self.class.can_clock?(
-          link: link,
-          user: actor,
-          impersonated: impersonated,
-          company: company,
-          employee: employee,
-          check_switch: false
-        ),
-        "timezone" => calendar[:timezone],
-        "server_now" => format_instant(now, calendar[:timezone]),
-        "local_date" => calendar[:work_date].iso8601,
-        "active_shift" => active_shift ? serialize_shift(active_shift) : nil,
-        "recent_shifts" => recent_shifts.map { |shift| serialize_shift(shift) },
-        "work_choices" => Timekeeping::Assignments.available_choices_payload(company: company, clock_subject: subject)
-      }
     end
 
     def clock_in!(action_key:, site_id: nil, work_category_id: nil, assignment_version: nil)
@@ -366,11 +419,20 @@ module Timekeeping
           )
         end
 
+        completed_breaks = shift.breaks.where(company_id: locked_company.id).completed.chronological.to_a
+        computed = PolicyEvaluator.worked_seconds_for(
+          clocked_in_at: shift.clocked_in_at,
+          clocked_out_at: occurred_at,
+          breaks: completed_breaks
+        )
+
         shift.update!(
           status: "completed",
           clocked_out_at: occurred_at,
           clock_out_work_date: calendar[:work_date],
-          worked_seconds: TimekeepingShift.rounded_interval_seconds(shift.clocked_in_at, occurred_at)
+          worked_seconds: computed[:worked_seconds],
+          paid_break_seconds: computed[:paid_break_seconds],
+          unpaid_break_seconds: computed[:unpaid_break_seconds]
         )
 
         record_clock_evidence!(
@@ -389,6 +451,690 @@ module Timekeeping
           fingerprint: fingerprint,
           existing_punches: nil
         )
+      end
+    end
+
+    def start_break!(action_key:, break_type:, shift_id: nil, notes: nil)
+      key = normalize_action_key!(action_key)
+      normalized_break_type = normalize_break_type!(break_type)
+      requested_shift_id = normalize_optional_shift_id!(shift_id)
+      normalized_notes = normalize_optional_notes!(notes)
+
+      with_fenced_write_locks(create_subject: true) do |locked_company, activation, fresh_employee, fresh_link, fresh_user, subject|
+        fingerprint = build_extended_fingerprint(
+          channel: "phone",
+          action_type: "break_start",
+          company_id: locked_company.id,
+          clock_subject_id: subject.id,
+          params: {
+            shift_id: requested_shift_id,
+            break_type: normalized_break_type,
+            notes: normalized_notes
+          }
+        )
+
+        if (replayed = replay_or_conflict!(locked_company, subject, key, "break_start", fingerprint))
+          next replayed
+        end
+
+        shift = TimekeepingShift.where(company_id: locked_company.id, clock_subject_id: subject.id)
+          .active.lock("FOR UPDATE").first
+        occurred_at = capture_punch_at!(fresh_employee)
+
+        unless shift
+          next record_rejected_outcome!(
+            action_type: "break_start",
+            code: "not_clocked_in",
+            message: "You are not currently clocked in.",
+            company: locked_company,
+            subject: subject,
+            employee: fresh_employee,
+            user: fresh_user,
+            link: fresh_link,
+            action_key: key,
+            fingerprint: fingerprint
+          )
+        end
+
+        if shift.on_break?
+          next record_rejected_outcome!(
+            action_type: "break_start",
+            code: "already_on_break",
+            message: "You are already on a break.",
+            details: { "active_shift" => serialize_shift(shift, related_shifts: load_related_shifts(locked_company, subject, shift, occurred_at), now: occurred_at) },
+            company: locked_company,
+            subject: subject,
+            employee: fresh_employee,
+            user: fresh_user,
+            link: fresh_link,
+            action_key: key,
+            fingerprint: fingerprint
+          )
+        end
+
+        if requested_shift_id && shift.id != requested_shift_id
+          next record_rejected_outcome!(
+            action_type: "break_start",
+            code: "shift_mismatch",
+            message: "Your active shift changed. Refresh your clock status and try again.",
+            details: { "active_shift" => serialize_shift(shift, related_shifts: load_related_shifts(locked_company, subject, shift, occurred_at), now: occurred_at) },
+            company: locked_company,
+            subject: subject,
+            employee: fresh_employee,
+            user: fresh_user,
+            link: fresh_link,
+            action_key: key,
+            fingerprint: fingerprint
+          )
+        end
+
+        if occurred_at < shift.clocked_in_at
+          next record_rejected_outcome!(
+            action_type: "break_start",
+            code: "invalid_break_time",
+            message: "Break start time cannot be earlier than clock-in time.",
+            company: locked_company,
+            subject: subject,
+            employee: fresh_employee,
+            user: fresh_user,
+            link: fresh_link,
+            action_key: key,
+            fingerprint: fingerprint
+          )
+        end
+
+        overlapping_break = shift.breaks.where(company_id: locked_company.id)
+          .overlapping_interval(occurred_at, nil).first
+        if overlapping_break
+          next record_rejected_outcome!(
+            action_type: "break_start",
+            code: "overlapping_break",
+            message: "This break overlaps an existing break on this shift.",
+            company: locked_company,
+            subject: subject,
+            employee: fresh_employee,
+            user: fresh_user,
+            link: fresh_link,
+            action_key: key,
+            fingerprint: fingerprint
+          )
+        end
+
+        calendar = resolve_calendar(locked_company.id, occurred_at)
+        shift.update!(status: "on_break")
+
+        brk = TimekeepingBreak.create!(
+          company: locked_company,
+          clock_subject: subject,
+          employee: fresh_employee,
+          shift: shift,
+          module_switch: activation,
+          actor_user: fresh_user,
+          employee_account_link: fresh_link,
+          break_type: normalized_break_type,
+          capture_channel: "phone",
+          status: "active",
+          started_at: occurred_at,
+          start_work_date: calendar[:work_date],
+          workweek_started_on: calendar[:workweek_started_on],
+          timezone: calendar[:timezone],
+          fully_relieved: normalized_break_type == "on_duty_meal" ? false : nil,
+          paid: true,
+          qualifying_unpaid_meal: false,
+          notes: normalized_notes,
+          start_action_key: key,
+          metadata: {}
+        )
+
+        related = load_related_shifts(locked_company, subject, shift, occurred_at)
+        payload = {
+          "action" => "break_start",
+          "action_key" => key,
+          "saved" => true,
+          "status" => shift.status,
+          "timezone" => shift.timezone,
+          "break" => serialize_break(brk),
+          "shift" => serialize_shift(shift, related_shifts: related, now: occurred_at)
+        }
+
+        record_non_punch_action!(
+          action_type: "break_start",
+          capture_channel: "phone",
+          response_status: 201,
+          company: locked_company,
+          subject: subject,
+          employee: fresh_employee,
+          shift: shift,
+          user: fresh_user,
+          link: fresh_link,
+          action_key: key,
+          fingerprint: fingerprint,
+          payload: payload,
+          audit_metadata: {
+            break_id: brk.id,
+            break_type: brk.break_type,
+            work_date: brk.start_work_date.iso8601,
+            timezone: brk.timezone
+          }
+        )
+      end
+    end
+
+    def end_break!(action_key:, shift_id: nil, break_id: nil, fully_relieved: nil, interrupted: nil)
+      key = normalize_action_key!(action_key)
+      requested_shift_id = normalize_optional_shift_id!(shift_id)
+      requested_break_id = normalize_optional_id!(break_id, code: "invalid_break_id", message: "Supply a valid break ID.")
+      requested_relief = normalize_break_relief!(fully_relieved: fully_relieved, interrupted: interrupted)
+
+      with_fenced_write_locks(create_subject: true) do |locked_company, _activation, fresh_employee, fresh_link, fresh_user, subject|
+        fp_params = {
+          shift_id: requested_shift_id,
+          break_id: requested_break_id
+        }
+        fp_params[:fully_relieved] = requested_relief unless requested_relief.nil?
+        fingerprint = build_extended_fingerprint(
+          channel: "phone",
+          action_type: "break_end",
+          company_id: locked_company.id,
+          clock_subject_id: subject.id,
+          params: fp_params
+        )
+
+        if (replayed = replay_or_conflict!(locked_company, subject, key, "break_end", fingerprint))
+          next replayed
+        end
+
+        shift = TimekeepingShift.where(company_id: locked_company.id, clock_subject_id: subject.id)
+          .active.lock("FOR UPDATE").first
+        occurred_at = capture_punch_at!(fresh_employee)
+
+        unless shift
+          next record_rejected_outcome!(
+            action_type: "break_end",
+            code: "not_clocked_in",
+            message: "You are not currently clocked in.",
+            company: locked_company,
+            subject: subject,
+            employee: fresh_employee,
+            user: fresh_user,
+            link: fresh_link,
+            action_key: key,
+            fingerprint: fingerprint
+          )
+        end
+
+        unless shift.on_break?
+          next record_rejected_outcome!(
+            action_type: "break_end",
+            code: "not_on_break",
+            message: "You are not currently on a break.",
+            details: { "active_shift" => serialize_shift(shift, related_shifts: load_related_shifts(locked_company, subject, shift, occurred_at), now: occurred_at) },
+            company: locked_company,
+            subject: subject,
+            employee: fresh_employee,
+            user: fresh_user,
+            link: fresh_link,
+            action_key: key,
+            fingerprint: fingerprint
+          )
+        end
+
+        if requested_shift_id && shift.id != requested_shift_id
+          next record_rejected_outcome!(
+            action_type: "break_end",
+            code: "shift_mismatch",
+            message: "Your active shift changed. Refresh your clock status and try again.",
+            details: { "active_shift" => serialize_shift(shift, related_shifts: load_related_shifts(locked_company, subject, shift, occurred_at), now: occurred_at) },
+            company: locked_company,
+            subject: subject,
+            employee: fresh_employee,
+            user: fresh_user,
+            link: fresh_link,
+            action_key: key,
+            fingerprint: fingerprint
+          )
+        end
+
+        brk = shift.breaks.where(company_id: locked_company.id).active.lock("FOR UPDATE").first
+        unless brk
+          next record_rejected_outcome!(
+            action_type: "break_end",
+            code: "not_on_break",
+            message: "You are not currently on a break.",
+            company: locked_company,
+            subject: subject,
+            employee: fresh_employee,
+            user: fresh_user,
+            link: fresh_link,
+            action_key: key,
+            fingerprint: fingerprint
+          )
+        end
+
+        if requested_break_id && brk.id != requested_break_id
+          next record_rejected_outcome!(
+            action_type: "break_end",
+            code: "break_mismatch",
+            message: "Your active break changed. Refresh your clock status and try again.",
+            details: { "active_shift" => serialize_shift(shift, related_shifts: load_related_shifts(locked_company, subject, shift, occurred_at), now: occurred_at) },
+            company: locked_company,
+            subject: subject,
+            employee: fresh_employee,
+            user: fresh_user,
+            link: fresh_link,
+            action_key: key,
+            fingerprint: fingerprint
+          )
+        end
+
+        if occurred_at < brk.started_at
+          next record_rejected_outcome!(
+            action_type: "break_end",
+            code: "invalid_break_time",
+            message: "Break end time cannot be earlier than break start time.",
+            company: locked_company,
+            subject: subject,
+            employee: fresh_employee,
+            user: fresh_user,
+            link: fresh_link,
+            action_key: key,
+            fingerprint: fingerprint
+          )
+        end
+
+        overlapping_break = shift.breaks.where(company_id: locked_company.id).where.not(id: brk.id)
+          .overlapping_interval(brk.started_at, occurred_at).first
+        if overlapping_break
+          next record_rejected_outcome!(
+            action_type: "break_end",
+            code: "overlapping_break",
+            message: "This break overlaps an existing break on this shift.",
+            company: locked_company,
+            subject: subject,
+            employee: fresh_employee,
+            user: fresh_user,
+            link: fresh_link,
+            action_key: key,
+            fingerprint: fingerprint
+          )
+        end
+
+        if brk.on_duty_meal? && requested_relief == true
+          raise ValidationError.new("invalid_break_relief", "An on-duty meal cannot be marked as fully relieved of duty.")
+        end
+
+        calendar = resolve_calendar(locked_company.id, occurred_at)
+        comp = TimekeepingBreak.evaluate_compensation(
+          break_type: brk.break_type,
+          started_at: brk.started_at,
+          ended_at: occurred_at,
+          fully_relieved: requested_relief
+        )
+
+        brk.update!(
+          status: "completed",
+          ended_at: occurred_at,
+          end_work_date: calendar[:work_date],
+          duration_seconds: comp[:duration_seconds],
+          fully_relieved: comp[:fully_relieved],
+          paid: comp[:paid],
+          qualifying_unpaid_meal: comp[:qualifying_unpaid_meal],
+          end_action_key: key
+        )
+
+        completed_breaks = shift.breaks.where(company_id: locked_company.id).completed.chronological.to_a
+        totals = PolicyEvaluator.break_totals(completed_breaks)
+        shift.update!(
+          status: "working",
+          paid_break_seconds: totals.fetch("paid_break_seconds"),
+          unpaid_break_seconds: totals.fetch("unpaid_break_seconds")
+        )
+
+        related = load_related_shifts(locked_company, subject, shift, occurred_at)
+        payload = {
+          "action" => "break_end",
+          "action_key" => key,
+          "saved" => true,
+          "status" => shift.status,
+          "timezone" => shift.timezone,
+          "break" => serialize_break(brk),
+          "shift" => serialize_shift(shift, related_shifts: related, now: occurred_at)
+        }
+
+        record_non_punch_action!(
+          action_type: "break_end",
+          capture_channel: "phone",
+          response_status: 200,
+          company: locked_company,
+          subject: subject,
+          employee: fresh_employee,
+          shift: shift,
+          user: fresh_user,
+          link: fresh_link,
+          action_key: key,
+          fingerprint: fingerprint,
+          payload: payload,
+          audit_metadata: {
+            break_id: brk.id,
+            break_type: brk.break_type,
+            duration_seconds: comp[:duration_seconds],
+            fully_relieved: comp[:fully_relieved],
+            paid: comp[:paid],
+            qualifying_unpaid_meal: comp[:qualifying_unpaid_meal],
+            work_date: brk.end_work_date.iso8601,
+            timezone: brk.timezone
+          }
+        )
+      end
+    end
+
+    def record_exception!(
+      action_key:, shift_id:, exception_type:, reason:, evidence_summary:,
+      work_date: nil, related_shift_id: nil, worker_consented: false, employer_consented: false, extraordinary_emergency: false
+    )
+      key = normalize_action_key!(action_key)
+      requested_shift_id = normalize_required_id!(shift_id, code: "invalid_shift_id", message: "Supply a valid shift ID.")
+      requested_work_date = parse_optional_date!(work_date, code: "invalid_work_date", message: "Supply a valid YYYY-MM-DD Pacific/Guam work date.")
+      requested_related_shift_id = normalize_optional_shift_id!(related_shift_id)
+      normalized_type = normalize_exception_type!(exception_type)
+      normalized_reason = normalize_required_text!(reason, code: "invalid_reason", message: "Provide a reason for this exception.", max: MAX_REASON_LENGTH)
+      normalized_evidence = normalize_required_text!(evidence_summary, code: "invalid_evidence_summary", message: "Provide supporting documentation for this exception.", max: MAX_REASON_LENGTH)
+      worker_consent = parse_strict_boolean!(worker_consented, code: "invalid_exception_flag", message: "Supply true or false for worker_consented.") == true
+      worker_reported_employer_consent = parse_strict_boolean!(employer_consented, code: "invalid_exception_flag", message: "Supply true or false for employer_consented.") == true
+      emergency_flag = parse_strict_boolean!(extraordinary_emergency, code: "invalid_exception_flag", message: "Supply true or false for extraordinary_emergency.") == true
+
+      if normalized_type == "meal_waiver" && !worker_consent
+        raise ValidationError.new(
+          "mutual_consent_required",
+          "A meal waiver requires explicit worker consent (and separate employer attestation before taking effect)."
+        )
+      end
+
+      if normalized_type == "split_shift_emergency" && !emergency_flag
+        raise ValidationError.new(
+          "extraordinary_emergency_required",
+          "A 14-hour split-shift exception is only permitted in a documented extraordinary emergency."
+        )
+      end
+
+      exc_spec = {
+        exception_type: normalized_type,
+        work_date: normalized_type == "meal_waiver" ? requested_work_date : nil,
+        related_shift_id: normalized_type == "split_shift_emergency" ? requested_related_shift_id : nil,
+        reason: normalized_reason,
+        evidence_summary: normalized_evidence,
+        worker_consented: worker_consent,
+        worker_reported_employer_consent: worker_reported_employer_consent,
+        extraordinary_emergency: emergency_flag
+      }
+
+      with_fenced_write_locks(create_subject: true) do |locked_company, activation, fresh_employee, fresh_link, fresh_user, subject|
+        fp_params = {
+          shift_id: requested_shift_id,
+          exception_type: normalized_type,
+          reason: normalized_reason,
+          evidence_summary: normalized_evidence,
+          worker_consented: worker_consent,
+          employer_consented: worker_reported_employer_consent,
+          extraordinary_emergency: emergency_flag
+        }
+        fp_params[:work_date] = requested_work_date.iso8601 if requested_work_date
+        fp_params[:related_shift_id] = requested_related_shift_id if requested_related_shift_id
+        fingerprint = build_extended_fingerprint(
+          channel: "phone",
+          action_type: "record_exception",
+          company_id: locked_company.id,
+          clock_subject_id: subject.id,
+          params: fp_params
+        )
+
+        if (replayed = replay_or_conflict!(locked_company, subject, key, "record_exception", fingerprint))
+          next replayed
+        end
+
+        shift = TimekeepingShift.where(company_id: locked_company.id, clock_subject_id: subject.id)
+          .lock("FOR UPDATE").find_by(id: requested_shift_id)
+        recorded_at = capture_punch_at!(fresh_employee)
+
+        unless shift
+          next record_rejected_outcome!(
+            action_type: "record_exception",
+            code: "shift_not_found",
+            message: "Shift was not found.",
+            company: locked_company,
+            subject: subject,
+            employee: fresh_employee,
+            user: fresh_user,
+            link: fresh_link,
+            action_key: key,
+            fingerprint: fingerprint
+          )
+        end
+
+        related = load_related_shifts(locked_company, subject, shift, recorded_at)
+        shift_breaks = shift.breaks.where(company_id: locked_company.id).chronological.to_a
+        evaluated = evaluate_worker_exception(
+          exc_spec: exc_spec,
+          shift: shift,
+          shift_breaks: shift_breaks,
+          related_shifts: related,
+          company_id: locked_company.id,
+          now: recorded_at
+        )
+        if evaluated[:error]
+          next record_rejected_outcome!(
+            action_type: "record_exception",
+            code: evaluated[:error][:code],
+            message: evaluated[:error][:message],
+            details: evaluated[:error][:details] || {},
+            company: locked_company,
+            subject: subject,
+            employee: fresh_employee,
+            user: fresh_user,
+            link: fresh_link,
+            action_key: key,
+            fingerprint: fingerprint
+          )
+        end
+
+        if duplicate_exception_exists?(
+          company_id: locked_company.id,
+          shift: shift,
+          exception_type: normalized_type,
+          work_date: evaluated[:work_date],
+          related_shift_id: evaluated[:related_shift]&.id,
+          authority_kind: "worker_report"
+        )
+          next record_rejected_outcome!(
+            action_type: "record_exception",
+            code: "exception_already_recorded",
+            message: "This exception has already been recorded for the shift.",
+            company: locked_company,
+            subject: subject,
+            employee: fresh_employee,
+            user: fresh_user,
+            link: fresh_link,
+            action_key: key,
+            fingerprint: fingerprint
+          )
+        end
+
+        exception_row = create_worker_exception_row!(
+          locked_company: locked_company,
+          activation: activation,
+          subject: subject,
+          employee: fresh_employee,
+          shift: shift,
+          user: fresh_user,
+          link: fresh_link,
+          capture_channel: "phone",
+          recorded_at: recorded_at,
+          action_key: key,
+          exc_spec: exc_spec,
+          evaluated: evaluated
+        )
+
+        shift.association(:shift_exceptions).reset
+        serialized_shift = serialize_shift(shift, breaks: shift_breaks, related_shifts: related, now: recorded_at)
+        serialized_exception = serialized_shift["exceptions"].find { |row| row["id"] == exception_row.id.to_s }
+        payload = {
+          "action" => "record_exception",
+          "action_key" => key,
+          "saved" => true,
+          "status" => shift.status,
+          "timezone" => shift.timezone,
+          "exception" => serialized_exception,
+          "shift" => serialized_shift
+        }
+
+        record_non_punch_action!(
+          action_type: "record_exception",
+          capture_channel: "phone",
+          response_status: 201,
+          company: locked_company,
+          subject: subject,
+          employee: fresh_employee,
+          shift: shift,
+          user: fresh_user,
+          link: fresh_link,
+          action_key: key,
+          fingerprint: fingerprint,
+          payload: payload,
+          audit_metadata: {
+            exception_id: exception_row.id,
+            exception_type: exception_row.exception_type,
+            authority_kind: exception_row.authority_kind,
+            related_shift_id: exception_row.related_shift_id,
+            work_date: exception_row.work_date.iso8601,
+            timezone: exception_row.timezone
+          }
+        )
+      end
+    end
+
+    def recover!(
+      action_key:, recovery_kind:, recovery_source:, reason:,
+      clocked_out_at:, clocked_in_at: nil, shift_id: nil,
+      active_break_id: nil, active_break_ended_at: nil, active_break_fully_relieved: nil, active_break_interrupted: nil,
+      breaks: [], exceptions: []
+    )
+      key = normalize_action_key!(action_key)
+      kind = normalize_recovery_kind!(recovery_kind)
+      source = normalize_recovery_source!(recovery_source)
+      normalized_reason = normalize_required_text!(reason, code: "invalid_reason", message: "Provide a reason for this manual recovery.", max: MAX_REASON_LENGTH)
+      parsed_out_at = parse_required_instant!(clocked_out_at, code: "invalid_clock_out_time", message: "Supply a valid clock-out timestamp.")
+      parsed_in_at = kind == "outage_shift" ? parse_required_instant!(clocked_in_at, code: "invalid_clock_in_time", message: "Supply a valid clock-in timestamp.") : nil
+      requested_shift_id = kind == "missed_clock_out" ? normalize_required_id!(shift_id, code: "invalid_shift_id", message: "Supply the active shift ID to recover.") : nil
+      requested_active_break_id = normalize_optional_id!(active_break_id, code: "invalid_break_id", message: "Supply a valid active break ID.")
+      parsed_active_break_ended_at = parse_optional_instant!(active_break_ended_at, code: "invalid_break_time", message: "Supply a valid active break end timestamp.")
+      parsed_active_break_relief = normalize_break_relief!(
+        fully_relieved: active_break_fully_relieved,
+        interrupted: active_break_interrupted
+      )
+      if kind == "missed_clock_out" && !breaks.nil? && breaks != []
+        raise ValidationError.new("invalid_recovery_parameters", "Completed break details only apply when recovering an entire shift.")
+      end
+      parsed_breaks = normalize_recovery_breaks!(breaks)
+      parsed_exceptions = normalize_recovery_exceptions!(exceptions)
+
+      if kind == "outage_shift"
+        if requested_active_break_id.present? || parsed_active_break_ended_at.present? || !parsed_active_break_relief.nil?
+          raise ValidationError.new("invalid_recovery_parameters", "Active break end details only apply when recovering a missed clock-out on an active shift.")
+        end
+        if parsed_out_at < parsed_in_at
+          raise ValidationError.new("invalid_recovery_interval", "Recovered clock-out time cannot be earlier than clock-in time.")
+        end
+        if (parsed_out_at - parsed_in_at) > MAX_RECOVERY_SHIFT_SECONDS
+          raise ValidationError.new("invalid_recovery_interval", "Recovered shift cannot exceed 24 hours.")
+        end
+        validate_recovery_breaks_within_shift!(parsed_breaks, parsed_in_at, parsed_out_at)
+      end
+
+      with_fenced_write_locks(create_subject: true) do |locked_company, activation, fresh_employee, fresh_link, fresh_user, subject|
+        fp_params = {
+          recovery_kind: kind,
+          recovery_source: source,
+          reason: normalized_reason,
+          shift_id: requested_shift_id,
+          clocked_in_at: parsed_in_at&.iso8601(6),
+          clocked_out_at: parsed_out_at.iso8601(6),
+          breaks: parsed_breaks.map do |b|
+            row = {
+              break_type: b[:break_type],
+              started_at: b[:started_at].iso8601(6),
+              ended_at: b[:ended_at].iso8601(6),
+              notes: b[:notes]
+            }
+            row[:fully_relieved] = b[:fully_relieved] unless b[:fully_relieved].nil?
+            row
+          end,
+          exceptions: parsed_exceptions.map do |exc|
+            exc.merge(work_date: exc[:work_date]&.iso8601)
+          end
+        }
+        fp_params[:active_break_id] = requested_active_break_id if requested_active_break_id
+        fp_params[:active_break_ended_at] = parsed_active_break_ended_at.iso8601(6) if parsed_active_break_ended_at
+        fp_params[:active_break_fully_relieved] = parsed_active_break_relief unless parsed_active_break_relief.nil?
+
+        fingerprint = build_extended_fingerprint(
+          channel: "manual_recovery",
+          action_type: "manual_recovery",
+          company_id: locked_company.id,
+          clock_subject_id: subject.id,
+          params: fp_params
+        )
+
+        if (replayed = replay_or_conflict!(locked_company, subject, key, "manual_recovery", fingerprint))
+          next replayed
+        end
+
+        now = capture_punch_at!(fresh_employee)
+        if parsed_out_at > now
+          raise ValidationError.new("future_recovery_time", "Recovered clock-out time cannot be in the future.")
+        end
+        if parsed_active_break_ended_at && parsed_active_break_ended_at > now
+          raise ValidationError.new("future_recovery_time", "Recovered break end time cannot be in the future.")
+        end
+
+        if kind == "outage_shift"
+          recover_outage_shift!(
+            locked_company: locked_company,
+            activation: activation,
+            fresh_employee: fresh_employee,
+            fresh_link: fresh_link,
+            fresh_user: fresh_user,
+            subject: subject,
+            action_key: key,
+            fingerprint: fingerprint,
+            source: source,
+            reason: normalized_reason,
+            clocked_in_at: parsed_in_at,
+            clocked_out_at: parsed_out_at,
+            parsed_breaks: parsed_breaks,
+            parsed_exceptions: parsed_exceptions,
+            now: now
+          )
+        else
+          recover_missed_clock_out!(
+            locked_company: locked_company,
+            activation: activation,
+            fresh_employee: fresh_employee,
+            fresh_link: fresh_link,
+            fresh_user: fresh_user,
+            subject: subject,
+            action_key: key,
+            fingerprint: fingerprint,
+            source: source,
+            reason: normalized_reason,
+            shift_id: requested_shift_id,
+            clocked_out_at: parsed_out_at,
+            active_break_id: requested_active_break_id,
+            active_break_ended_at: parsed_active_break_ended_at,
+            active_break_fully_relieved: parsed_active_break_relief,
+            parsed_exceptions: parsed_exceptions,
+            now: now
+          )
+        end
       end
     end
 
@@ -640,12 +1386,15 @@ module Timekeeping
       end
 
       punches = existing_punches ? existing_punches + [ punch ] : shift.punches.order(:occurred_at, :id).to_a
+      related = load_related_shifts(company, subject, shift, occurred_at)
       payload = build_outcome_payload(
         action: action_type,
         action_key: action_key,
         shift: shift,
         punch: punch,
         punches: punches,
+        related_shifts: related,
+        now: occurred_at,
         work_choice: work_choice_record
       )
 
@@ -682,7 +1431,7 @@ module Timekeeping
 
     def record_rejected_outcome!(
       action_type:, code:, message:, company:, subject:, employee:, user:, link:,
-      action_key:, fingerprint:, details: {}
+      action_key:, fingerprint:, capture_channel: "phone", details: {}
     )
       payload = { "code" => code, "error" => message }.merge(details)
 
@@ -694,7 +1443,7 @@ module Timekeeping
         punch: nil,
         actor_user: user,
         employee_account_link: link,
-        capture_channel: "phone",
+        capture_channel: capture_channel,
         action_type: action_type,
         action_key: action_key,
         request_fingerprint: fingerprint,
@@ -704,6 +1453,1377 @@ module Timekeeping
       )
 
       Result.new(status_code: 409, payload: payload, replayed: false)
+    end
+
+    def record_non_punch_action!(
+      action_type:, capture_channel:, response_status:, company:, subject:, employee:, shift:,
+      user:, link:, action_key:, fingerprint:, payload:, audit_metadata: {}
+    )
+      TimekeepingClockAction.create!(
+        company: company,
+        clock_subject: subject,
+        employee: employee,
+        shift: shift,
+        punch: nil,
+        actor_user: user,
+        employee_account_link: link,
+        capture_channel: capture_channel,
+        action_type: action_type,
+        action_key: action_key,
+        request_fingerprint: fingerprint,
+        outcome_kind: "succeeded",
+        response_status: response_status,
+        outcome_payload: payload
+      )
+
+      AuditLog.record!(
+        user: user,
+        organization_id: company.organization_id,
+        company_id: company.id,
+        action: "timekeeping_phone_clock##{action_type}",
+        record_type: "TimekeepingShift",
+        record_id: shift.id,
+        event_category: "employee_portal",
+        metadata: {
+          shift_id: shift.id,
+          clock_subject_id: shift.clock_subject_id,
+          employee_id: employee.id,
+          employee_account_link_id: link.id
+        }.merge(audit_metadata)
+      )
+
+      Result.new(status_code: response_status, payload: payload, replayed: false)
+    end
+
+    def recover_outage_shift!(
+      locked_company:, activation:, fresh_employee:, fresh_link:, fresh_user:, subject:,
+      action_key:, fingerprint:, source:, reason:, clocked_in_at:, clocked_out_at:,
+      parsed_breaks:, parsed_exceptions:, now:
+    )
+      overlapping = subject.shifts.where(company_id: locked_company.id)
+        .overlapping_interval(clocked_in_at, clocked_out_at).includes(:punches).first
+      if overlapping
+        return record_rejected_outcome!(
+          action_type: "manual_recovery",
+          capture_channel: "manual_recovery",
+          code: "overlapping_shift",
+          message: "This recovered shift overlaps an existing shift.",
+          details: { "conflicting_shift" => serialize_shift(overlapping, now: now) },
+          company: locked_company,
+          subject: subject,
+          employee: fresh_employee,
+          user: fresh_user,
+          link: fresh_link,
+          action_key: action_key,
+          fingerprint: fingerprint
+        )
+      end
+
+      in_calendar = resolve_calendar(locked_company.id, clocked_in_at)
+      out_calendar = resolve_calendar(locked_company.id, clocked_out_at)
+
+      # Pre-compute break totals and validate exception eligibility before writing.
+      simulated_breaks = parsed_breaks.map do |item|
+        comp = TimekeepingBreak.evaluate_compensation(
+          break_type: item[:break_type],
+          started_at: item[:started_at],
+          ended_at: item[:ended_at],
+          fully_relieved: item[:fully_relieved]
+        )
+        TimekeepingBreak.new(
+          break_type: item[:break_type],
+          status: "completed",
+          started_at: item[:started_at],
+          ended_at: item[:ended_at],
+          duration_seconds: comp[:duration_seconds],
+          fully_relieved: comp[:fully_relieved],
+          paid: comp[:paid],
+          qualifying_unpaid_meal: comp[:qualifying_unpaid_meal]
+        )
+      end
+      computed = PolicyEvaluator.worked_seconds_for(
+        clocked_in_at: clocked_in_at,
+        clocked_out_at: clocked_out_at,
+        breaks: simulated_breaks
+      )
+
+      window_shifts = load_related_shifts_for_interval(
+        locked_company.id,
+        subject,
+        starts_at: clocked_in_at,
+        ends_at: clocked_out_at,
+        start_work_date: in_calendar[:work_date],
+        end_work_date: out_calendar[:work_date]
+      )
+
+      virtual_shift = TimekeepingShift.new(
+        clocked_in_at: clocked_in_at,
+        clocked_out_at: clocked_out_at,
+        clock_in_work_date: in_calendar[:work_date],
+        clock_out_work_date: out_calendar[:work_date],
+        workweek_started_on: in_calendar[:workweek_started_on],
+        status: "completed",
+        worked_seconds: computed[:worked_seconds]
+      )
+
+      exception_error = validate_recovery_exceptions_eligibility(
+        parsed_exceptions: parsed_exceptions,
+        target_shift: virtual_shift,
+        target_breaks: simulated_breaks,
+        existing_shifts: window_shifts,
+        company_id: locked_company.id,
+        now: now
+      )
+      if exception_error
+        return record_rejected_outcome!(
+          action_type: "manual_recovery",
+          capture_channel: "manual_recovery",
+          code: exception_error[:code],
+          message: exception_error[:message],
+          details: exception_error[:details] || {},
+          company: locked_company,
+          subject: subject,
+          employee: fresh_employee,
+          user: fresh_user,
+          link: fresh_link,
+          action_key: action_key,
+          fingerprint: fingerprint
+        )
+      end
+
+      shift = TimekeepingShift.create!(
+        company: locked_company,
+        clock_subject: subject,
+        module_switch: activation,
+        status: "completed",
+        entry_source: "manual_recovery",
+        timezone: in_calendar[:timezone],
+        clocked_in_at: clocked_in_at,
+        clocked_out_at: clocked_out_at,
+        clock_in_work_date: in_calendar[:work_date],
+        clock_out_work_date: out_calendar[:work_date],
+        workweek_started_on: in_calendar[:workweek_started_on],
+        worked_seconds: computed[:worked_seconds],
+        paid_break_seconds: computed[:paid_break_seconds],
+        unpaid_break_seconds: computed[:unpaid_break_seconds]
+      )
+
+      punch_in = TimekeepingPunch.create!(
+        company: locked_company,
+        clock_subject: subject,
+        employee: fresh_employee,
+        shift: shift,
+        module_switch: activation,
+        actor_user: fresh_user,
+        employee_account_link: fresh_link,
+        punch_type: "clock_in",
+        capture_channel: "manual_recovery",
+        occurred_at: clocked_in_at,
+        work_date: in_calendar[:work_date],
+        workweek_started_on: in_calendar[:workweek_started_on],
+        timezone: in_calendar[:timezone],
+        client_action_key: derived_child_action_key(action_key, "in"),
+        metadata: { "recovery_source" => source, "reason" => reason }
+      )
+
+      punch_out = TimekeepingPunch.create!(
+        company: locked_company,
+        clock_subject: subject,
+        employee: fresh_employee,
+        shift: shift,
+        module_switch: activation,
+        actor_user: fresh_user,
+        employee_account_link: fresh_link,
+        punch_type: "clock_out",
+        capture_channel: "manual_recovery",
+        occurred_at: clocked_out_at,
+        work_date: out_calendar[:work_date],
+        workweek_started_on: out_calendar[:workweek_started_on],
+        timezone: out_calendar[:timezone],
+        client_action_key: derived_child_action_key(action_key, "out"),
+        metadata: { "recovery_source" => source, "reason" => reason }
+      )
+
+      created_breaks = parsed_breaks.each_with_index.map do |item, index|
+        b_in_cal = resolve_calendar(locked_company.id, item[:started_at])
+        b_out_cal = resolve_calendar(locked_company.id, item[:ended_at])
+        comp = TimekeepingBreak.evaluate_compensation(
+          break_type: item[:break_type],
+          started_at: item[:started_at],
+          ended_at: item[:ended_at],
+          fully_relieved: item[:fully_relieved]
+        )
+        TimekeepingBreak.create!(
+          company: locked_company,
+          clock_subject: subject,
+          employee: fresh_employee,
+          shift: shift,
+          module_switch: activation,
+          actor_user: fresh_user,
+          employee_account_link: fresh_link,
+          break_type: item[:break_type],
+          capture_channel: "manual_recovery",
+          status: "completed",
+          started_at: item[:started_at],
+          ended_at: item[:ended_at],
+          start_work_date: b_in_cal[:work_date],
+          end_work_date: b_out_cal[:work_date],
+          workweek_started_on: b_in_cal[:workweek_started_on],
+          timezone: b_in_cal[:timezone],
+          duration_seconds: comp[:duration_seconds],
+          fully_relieved: comp[:fully_relieved],
+          paid: comp[:paid],
+          qualifying_unpaid_meal: comp[:qualifying_unpaid_meal],
+          notes: item[:notes],
+          start_action_key: derived_child_action_key(action_key, "bs#{index}"),
+          end_action_key: derived_child_action_key(action_key, "be#{index}"),
+          metadata: { "recovery_source" => source }
+        )
+      end
+
+      shift.association(:breaks).target = created_breaks
+      related_with_new = window_shifts + [ shift ]
+      created_exception_count = 0
+      seen_resolved_exceptions = {}
+      parsed_exceptions.each_with_index do |exc, index|
+        evaluated = evaluate_worker_exception(
+          exc_spec: exc,
+          shift: shift,
+          shift_breaks: created_breaks,
+          related_shifts: related_with_new,
+          company_id: locked_company.id,
+          now: now
+        )
+        resolved_key = [ exc[:exception_type], evaluated[:work_date], evaluated[:related_shift]&.id ]
+        next if seen_resolved_exceptions[resolved_key]
+        next if duplicate_exception_exists?(
+          company_id: locked_company.id,
+          shift: shift,
+          exception_type: exc[:exception_type],
+          work_date: evaluated[:work_date],
+          related_shift_id: evaluated[:related_shift]&.id,
+          authority_kind: "worker_report"
+        )
+
+        seen_resolved_exceptions[resolved_key] = true
+        create_worker_exception_row!(
+          locked_company: locked_company,
+          activation: activation,
+          subject: subject,
+          employee: fresh_employee,
+          shift: shift,
+          user: fresh_user,
+          link: fresh_link,
+          capture_channel: "manual_recovery",
+          recorded_at: now,
+          action_key: derived_child_action_key(action_key, "ex#{index}"),
+          exc_spec: exc,
+          evaluated: evaluated
+        )
+        created_exception_count += 1
+      end
+
+      changes_summary = {
+        "summary" => "Created recovered shift (#{source})",
+        "before" => nil,
+        "after" => {
+          "status" => "completed",
+          "clocked_in_at" => format_instant(shift.clocked_in_at, shift.timezone),
+          "clocked_out_at" => format_instant(shift.clocked_out_at, shift.timezone),
+          "worked_seconds" => shift.worked_seconds,
+          "paid_break_seconds" => shift.paid_break_seconds,
+          "unpaid_break_seconds" => shift.unpaid_break_seconds,
+          "break_count" => created_breaks.length,
+          "exception_count" => created_exception_count
+        }
+      }
+
+      recovery_event = TimekeepingRecoveryEvent.create!(
+        company: locked_company,
+        clock_subject: subject,
+        employee: fresh_employee,
+        shift: shift,
+        module_switch: activation,
+        actor_user: fresh_user,
+        employee_account_link: fresh_link,
+        recovery_kind: "outage_shift",
+        recovery_source: source,
+        reason: reason,
+        occurred_at: now,
+        work_date: shift.clock_in_work_date,
+        workweek_started_on: shift.workweek_started_on,
+        timezone: shift.timezone,
+        client_action_key: action_key,
+        changes_summary: changes_summary
+      )
+
+      payload = {
+        "action" => "manual_recovery",
+        "action_key" => action_key,
+        "saved" => true,
+        "status" => shift.status,
+        "timezone" => shift.timezone,
+        "recovery" => serialize_recovery(recovery_event),
+        "shift" => serialize_shift(
+          shift,
+          punches: [ punch_in, punch_out ],
+          breaks: created_breaks,
+          related_shifts: related_with_new,
+          now: now
+        )
+      }
+
+      record_non_punch_action!(
+        action_type: "manual_recovery",
+        capture_channel: "manual_recovery",
+        response_status: 201,
+        company: locked_company,
+        subject: subject,
+        employee: fresh_employee,
+        shift: shift,
+        user: fresh_user,
+        link: fresh_link,
+        action_key: action_key,
+        fingerprint: fingerprint,
+        payload: payload,
+        audit_metadata: {
+          recovery_event_id: recovery_event.id,
+          recovery_kind: "outage_shift",
+          recovery_source: source,
+          work_date: shift.clock_in_work_date.iso8601,
+          timezone: shift.timezone
+        }
+      )
+    end
+
+    def recover_missed_clock_out!(
+      locked_company:, activation:, fresh_employee:, fresh_link:, fresh_user:, subject:,
+      action_key:, fingerprint:, source:, reason:, shift_id:, clocked_out_at:,
+      active_break_id:, active_break_ended_at:, active_break_fully_relieved:, parsed_exceptions:, now:
+    )
+      shift = TimekeepingShift.where(company_id: locked_company.id, clock_subject_id: subject.id)
+        .lock("FOR UPDATE").find_by(id: shift_id)
+      unless shift
+        return record_rejected_outcome!(
+          action_type: "manual_recovery",
+          capture_channel: "manual_recovery",
+          code: "shift_not_found",
+          message: "Shift was not found.",
+          company: locked_company,
+          subject: subject,
+          employee: fresh_employee,
+          user: fresh_user,
+          link: fresh_link,
+          action_key: action_key,
+          fingerprint: fingerprint
+        )
+      end
+
+      if shift.completed?
+        return record_rejected_outcome!(
+          action_type: "manual_recovery",
+          capture_channel: "manual_recovery",
+          code: "shift_already_completed",
+          message: "This shift is already clocked out.",
+          details: { "shift" => serialize_shift(shift, now: now) },
+          company: locked_company,
+          subject: subject,
+          employee: fresh_employee,
+          user: fresh_user,
+          link: fresh_link,
+          action_key: action_key,
+          fingerprint: fingerprint
+        )
+      end
+
+      if clocked_out_at < shift.clocked_in_at
+        return record_rejected_outcome!(
+          action_type: "manual_recovery",
+          capture_channel: "manual_recovery",
+          code: "invalid_clock_out_time",
+          message: "Recovered clock-out time cannot be earlier than clock-in time.",
+          company: locked_company,
+          subject: subject,
+          employee: fresh_employee,
+          user: fresh_user,
+          link: fresh_link,
+          action_key: action_key,
+          fingerprint: fingerprint
+        )
+      end
+
+      active_break = shift.breaks.where(company_id: locked_company.id).active.lock("FOR UPDATE").first
+      completed_breaks = shift.breaks.where(company_id: locked_company.id).completed.chronological.to_a
+      active_break_comp = nil
+
+      if shift.on_break? || active_break
+        unless active_break
+          return record_rejected_outcome!(
+            action_type: "manual_recovery",
+            capture_channel: "manual_recovery",
+            code: "inconsistent_active_break",
+            message: "This shift is marked on break, but no active break record was found.",
+            details: { "active_shift" => serialize_shift(shift, now: now) },
+            company: locked_company,
+            subject: subject,
+            employee: fresh_employee,
+            user: fresh_user,
+            link: fresh_link,
+            action_key: action_key,
+            fingerprint: fingerprint
+          )
+        end
+
+        if active_break_ended_at.present? && active_break.id != active_break_id
+          return record_rejected_outcome!(
+            action_type: "manual_recovery",
+            capture_channel: "manual_recovery",
+            code: "break_mismatch",
+            message: "Confirm the active break before recovering clock-out. Refresh your clock status and try again.",
+            details: {
+              "active_shift" => serialize_shift(shift, now: now),
+              "active_break" => serialize_break(active_break)
+            },
+            company: locked_company,
+            subject: subject,
+            employee: fresh_employee,
+            user: fresh_user,
+            link: fresh_link,
+            action_key: action_key,
+            fingerprint: fingerprint
+          )
+        end
+
+        if active_break_ended_at.nil?
+          return record_rejected_outcome!(
+            action_type: "manual_recovery",
+            capture_channel: "manual_recovery",
+            code: "active_break_end_required",
+            message: "Supply the actual time your active break ended before recovering clock-out.",
+            details: {
+              "active_shift" => serialize_shift(shift, now: now),
+              "active_break" => serialize_break(active_break)
+            },
+            company: locked_company,
+            subject: subject,
+            employee: fresh_employee,
+            user: fresh_user,
+            link: fresh_link,
+            action_key: action_key,
+            fingerprint: fingerprint
+          )
+        end
+
+        if active_break.on_duty_meal? && active_break_fully_relieved == true
+          raise ValidationError.new("invalid_break_relief", "An on-duty meal cannot be marked as fully relieved of duty.")
+        end
+
+        if active_break_ended_at < active_break.started_at || active_break_ended_at < shift.clocked_in_at
+          return record_rejected_outcome!(
+            action_type: "manual_recovery",
+            capture_channel: "manual_recovery",
+            code: "invalid_break_time",
+            message: "Recovered break end time cannot be earlier than break start time.",
+            company: locked_company,
+            subject: subject,
+            employee: fresh_employee,
+            user: fresh_user,
+            link: fresh_link,
+            action_key: action_key,
+            fingerprint: fingerprint
+          )
+        end
+
+        if active_break_ended_at > clocked_out_at
+          return record_rejected_outcome!(
+            action_type: "manual_recovery",
+            capture_channel: "manual_recovery",
+            code: "invalid_break_time",
+            message: "Recovered break end time cannot be later than recovered clock-out time.",
+            company: locked_company,
+            subject: subject,
+            employee: fresh_employee,
+            user: fresh_user,
+            link: fresh_link,
+            action_key: action_key,
+            fingerprint: fingerprint
+          )
+        end
+
+        overlapping_break = shift.breaks.where(company_id: locked_company.id).where.not(id: active_break.id)
+          .overlapping_interval(active_break.started_at, active_break_ended_at).first
+        if overlapping_break
+          return record_rejected_outcome!(
+            action_type: "manual_recovery",
+            capture_channel: "manual_recovery",
+            code: "overlapping_break",
+            message: "Recovered break interval overlaps an existing break on this shift.",
+            company: locked_company,
+            subject: subject,
+            employee: fresh_employee,
+            user: fresh_user,
+            link: fresh_link,
+            action_key: action_key,
+            fingerprint: fingerprint
+          )
+        end
+
+        active_break_comp = TimekeepingBreak.evaluate_compensation(
+          break_type: active_break.break_type,
+          started_at: active_break.started_at,
+          ended_at: active_break_ended_at,
+          fully_relieved: active_break_fully_relieved
+        )
+      elsif active_break_id.present? || active_break_ended_at.present? || !active_break_fully_relieved.nil?
+        return record_rejected_outcome!(
+          action_type: "manual_recovery",
+          capture_channel: "manual_recovery",
+          code: "no_active_break",
+          message: "No active break is open on this shift; omit active break end details.",
+          details: { "active_shift" => serialize_shift(shift, now: now) },
+          company: locked_company,
+          subject: subject,
+          employee: fresh_employee,
+          user: fresh_user,
+          link: fresh_link,
+          action_key: action_key,
+          fingerprint: fingerprint
+        )
+      end
+
+      latest_break_end = completed_breaks.map(&:ended_at).compact.max
+      if latest_break_end && clocked_out_at < latest_break_end
+        return record_rejected_outcome!(
+          action_type: "manual_recovery",
+          capture_channel: "manual_recovery",
+          code: "invalid_clock_out_time",
+          message: "Recovered clock-out time cannot be earlier than the end of a recorded break.",
+          company: locked_company,
+          subject: subject,
+          employee: fresh_employee,
+          user: fresh_user,
+          link: fresh_link,
+          action_key: action_key,
+          fingerprint: fingerprint
+        )
+      end
+
+      overlapping = subject.shifts.where(company_id: locked_company.id).where.not(id: shift.id)
+        .overlapping_interval(shift.clocked_in_at, clocked_out_at).includes(:punches).first
+      if overlapping
+        return record_rejected_outcome!(
+          action_type: "manual_recovery",
+          capture_channel: "manual_recovery",
+          code: "overlapping_shift",
+          message: "This recovered clock-out overlaps an existing shift.",
+          details: { "conflicting_shift" => serialize_shift(overlapping, now: now) },
+          company: locked_company,
+          subject: subject,
+          employee: fresh_employee,
+          user: fresh_user,
+          link: fresh_link,
+          action_key: action_key,
+          fingerprint: fingerprint
+        )
+      end
+
+      simulated_completed_breaks = completed_breaks.dup
+      if active_break
+        simulated_completed_breaks << TimekeepingBreak.new(
+          id: active_break.id,
+          break_type: active_break.break_type,
+          status: "completed",
+          started_at: active_break.started_at,
+          ended_at: active_break_ended_at,
+          duration_seconds: active_break_comp[:duration_seconds],
+          fully_relieved: active_break_comp[:fully_relieved],
+          paid: active_break_comp[:paid],
+          qualifying_unpaid_meal: active_break_comp[:qualifying_unpaid_meal]
+        )
+      end
+
+      out_calendar = resolve_calendar(locked_company.id, clocked_out_at)
+      computed = PolicyEvaluator.worked_seconds_for(
+        clocked_in_at: shift.clocked_in_at,
+        clocked_out_at: clocked_out_at,
+        breaks: simulated_completed_breaks
+      )
+
+      other_shifts = load_related_shifts_for_interval(
+        locked_company.id,
+        subject,
+        starts_at: shift.clocked_in_at,
+        ends_at: clocked_out_at,
+        start_work_date: shift.clock_in_work_date,
+        end_work_date: out_calendar[:work_date],
+        exclude_shift_id: shift.id
+      )
+
+      virtual_closed = TimekeepingShift.new(
+        id: shift.id,
+        clocked_in_at: shift.clocked_in_at,
+        clocked_out_at: clocked_out_at,
+        clock_in_work_date: shift.clock_in_work_date,
+        clock_out_work_date: out_calendar[:work_date],
+        workweek_started_on: shift.workweek_started_on,
+        status: "completed",
+        worked_seconds: computed[:worked_seconds]
+      )
+      exception_error = validate_recovery_exceptions_eligibility(
+        parsed_exceptions: parsed_exceptions,
+        target_shift: virtual_closed,
+        target_breaks: simulated_completed_breaks,
+        existing_shifts: other_shifts,
+        company_id: locked_company.id,
+        now: now
+      )
+      if exception_error
+        return record_rejected_outcome!(
+          action_type: "manual_recovery",
+          capture_channel: "manual_recovery",
+          code: exception_error[:code],
+          message: exception_error[:message],
+          details: exception_error[:details] || {},
+          company: locked_company,
+          subject: subject,
+          employee: fresh_employee,
+          user: fresh_user,
+          link: fresh_link,
+          action_key: action_key,
+          fingerprint: fingerprint
+        )
+      end
+
+      before_snapshot = {
+        "status" => shift.status,
+        "clocked_out_at" => nil,
+        "worked_seconds" => nil
+      }
+      if active_break
+        before_snapshot["active_break"] = {
+          "id" => active_break.id.to_s,
+          "break_type" => active_break.break_type,
+          "status" => active_break.status,
+          "started_at" => format_instant(active_break.started_at, active_break.timezone)
+        }
+      end
+
+      if active_break
+        break_end_cal = resolve_calendar(locked_company.id, active_break_ended_at)
+        active_break.update!(
+          status: "completed",
+          ended_at: active_break_ended_at,
+          end_work_date: break_end_cal[:work_date],
+          duration_seconds: active_break_comp[:duration_seconds],
+          fully_relieved: active_break_comp[:fully_relieved],
+          paid: active_break_comp[:paid],
+          qualifying_unpaid_meal: active_break_comp[:qualifying_unpaid_meal],
+          end_action_key: derived_child_action_key(action_key, "active_break_end")
+        )
+      end
+
+      shift.update!(
+        status: "completed",
+        clocked_out_at: clocked_out_at,
+        clock_out_work_date: out_calendar[:work_date],
+        worked_seconds: computed[:worked_seconds],
+        paid_break_seconds: computed[:paid_break_seconds],
+        unpaid_break_seconds: computed[:unpaid_break_seconds]
+      )
+
+      TimekeepingPunch.create!(
+        company: locked_company,
+        clock_subject: subject,
+        employee: fresh_employee,
+        shift: shift,
+        module_switch: activation,
+        actor_user: fresh_user,
+        employee_account_link: fresh_link,
+        punch_type: "clock_out",
+        capture_channel: "manual_recovery",
+        occurred_at: clocked_out_at,
+        work_date: out_calendar[:work_date],
+        workweek_started_on: out_calendar[:workweek_started_on],
+        timezone: out_calendar[:timezone],
+        client_action_key: derived_child_action_key(action_key, "out"),
+        metadata: { "recovery_source" => source, "reason" => reason }
+      )
+
+      all_completed_breaks = shift.breaks.where(company_id: locked_company.id).completed.chronological.to_a
+      shift.association(:breaks).target = all_completed_breaks
+      related_with_shift = other_shifts + [ shift ]
+      seen_resolved_exceptions = {}
+      parsed_exceptions.each_with_index do |exc, index|
+        evaluated = evaluate_worker_exception(
+          exc_spec: exc,
+          shift: shift,
+          shift_breaks: all_completed_breaks,
+          related_shifts: related_with_shift,
+          company_id: locked_company.id,
+          now: now
+        )
+        resolved_key = [ exc[:exception_type], evaluated[:work_date], evaluated[:related_shift]&.id ]
+        next if seen_resolved_exceptions[resolved_key]
+        next if duplicate_exception_exists?(
+          company_id: locked_company.id,
+          shift: shift,
+          exception_type: exc[:exception_type],
+          work_date: evaluated[:work_date],
+          related_shift_id: evaluated[:related_shift]&.id,
+          authority_kind: "worker_report"
+        )
+
+        seen_resolved_exceptions[resolved_key] = true
+        create_worker_exception_row!(
+          locked_company: locked_company,
+          activation: activation,
+          subject: subject,
+          employee: fresh_employee,
+          shift: shift,
+          user: fresh_user,
+          link: fresh_link,
+          capture_channel: "manual_recovery",
+          recorded_at: now,
+          action_key: derived_child_action_key(action_key, "ex#{index}"),
+          exc_spec: exc,
+          evaluated: evaluated
+        )
+      end
+
+      after_snapshot = {
+        "status" => "completed",
+        "clocked_out_at" => format_instant(shift.clocked_out_at, shift.timezone),
+        "worked_seconds" => shift.worked_seconds,
+        "paid_break_seconds" => shift.paid_break_seconds,
+        "unpaid_break_seconds" => shift.unpaid_break_seconds
+      }
+      if active_break
+        after_snapshot["closed_active_break"] = {
+          "id" => active_break.id.to_s,
+          "break_type" => active_break.break_type,
+          "ended_at" => format_instant(active_break.ended_at, active_break.timezone),
+          "duration_seconds" => active_break.duration_seconds,
+          "fully_relieved" => active_break.fully_relieved,
+          "paid" => active_break.paid?,
+          "qualifying_unpaid_meal" => active_break.qualifying_unpaid_meal?
+        }
+      end
+
+      changes_summary = {
+        "summary" => active_break ? "Closed active break and shift with recovered clock-out (#{source})" : "Closed active shift with recovered clock-out (#{source})",
+        "before" => before_snapshot,
+        "after" => after_snapshot
+      }
+
+      recovery_event = TimekeepingRecoveryEvent.create!(
+        company: locked_company,
+        clock_subject: subject,
+        employee: fresh_employee,
+        shift: shift,
+        module_switch: activation,
+        actor_user: fresh_user,
+        employee_account_link: fresh_link,
+        recovery_kind: "missed_clock_out",
+        recovery_source: source,
+        reason: reason,
+        occurred_at: now,
+        work_date: shift.clock_in_work_date,
+        workweek_started_on: shift.workweek_started_on,
+        timezone: shift.timezone,
+        client_action_key: action_key,
+        changes_summary: changes_summary
+      )
+
+      shift.association(:punches).reset
+      shift.association(:shift_exceptions).reset
+      shift.association(:recovery_events).reset
+
+      payload = {
+        "action" => "manual_recovery",
+        "action_key" => action_key,
+        "saved" => true,
+        "status" => shift.status,
+        "timezone" => shift.timezone,
+        "recovery" => serialize_recovery(recovery_event),
+        "shift" => serialize_shift(shift, related_shifts: related_with_shift, now: now)
+      }
+
+      record_non_punch_action!(
+        action_type: "manual_recovery",
+        capture_channel: "manual_recovery",
+        response_status: 200,
+        company: locked_company,
+        subject: subject,
+        employee: fresh_employee,
+        shift: shift,
+        user: fresh_user,
+        link: fresh_link,
+        action_key: action_key,
+        fingerprint: fingerprint,
+        payload: payload,
+        audit_metadata: {
+          recovery_event_id: recovery_event.id,
+          recovery_kind: "missed_clock_out",
+          recovery_source: source,
+          work_date: shift.clock_in_work_date.iso8601,
+          timezone: shift.timezone
+        }
+      )
+    end
+
+    def validate_recovery_exceptions_eligibility(parsed_exceptions:, target_shift:, target_breaks:, existing_shifts:, company_id:, now:)
+      parsed_exceptions.each do |exc|
+        evaluated = evaluate_worker_exception(
+          exc_spec: exc,
+          shift: target_shift,
+          shift_breaks: target_breaks,
+          related_shifts: existing_shifts,
+          company_id: company_id,
+          now: now
+        )
+        return evaluated[:error] if evaluated[:error]
+      end
+      nil
+    end
+
+    def evaluate_worker_exception(exc_spec:, shift:, shift_breaks:, related_shifts:, company_id:, now:, require_completed_pair: false, reject_ambiguous_pair: false)
+      if exc_spec[:exception_type] == "meal_waiver"
+        workday_eval = PolicyEvaluator.workday_evaluation_for_shift(
+          shift: shift,
+          related_shifts: related_shifts,
+          now: now,
+          breaks: shift_breaks
+        )
+        affected_dates = workday_eval[:dates]
+        requested_date = exc_spec[:work_date]
+        target_work_date = if requested_date.nil?
+          if affected_dates.length == 1
+            affected_dates.first
+          else
+            return {
+              error: {
+                code: "work_date_required",
+                message: "Specify the Pacific/Guam work_date for a meal waiver on a shift that crosses midnight.",
+                details: { "affected_work_dates" => affected_dates.map(&:iso8601) }
+              }
+            }
+          end
+        elsif affected_dates.include?(requested_date)
+          requested_date
+        else
+          return {
+            error: {
+              code: "work_date_not_covered_by_shift",
+              message: "The specified work_date has no compensable work time on this shift.",
+              details: { "affected_work_dates" => affected_dates.map(&:iso8601) }
+            }
+          }
+        end
+
+        date_key = target_work_date.iso8601
+        day_rational = workday_eval[:rationals].fetch(date_key)
+        day_seconds = workday_eval[:breakdown].fetch(date_key)
+
+        if day_rational > PolicyEvaluator::MEAL_WAIVER_MAX_WORKDAY_SECONDS
+          return {
+            error: {
+              code: "meal_waiver_ineligible_duration",
+              message: "A mutual meal waiver is only eligible for a workday of 6 hours or less.",
+              details: {
+                "work_date" => date_key,
+                "workday_worked_seconds" => day_seconds,
+                "workday_worked_breakdown" => workday_eval[:breakdown]
+              }
+            }
+          }
+        end
+
+        target_calendar = resolve_calendar_for_date(company_id, target_work_date)
+        metadata = {
+          "work_date" => date_key,
+          "workday_worked_seconds_at_capture" => day_seconds,
+          "workday_worked_breakdown" => workday_eval[:breakdown],
+          "governing_work_date" => date_key,
+          "worker_reported_employer_consent" => exc_spec[:worker_reported_employer_consent] == true
+        }
+        {
+          metadata: metadata,
+          related_shift: nil,
+          work_date: target_work_date,
+          workweek_started_on: target_calendar[:workweek_started_on],
+          error: nil
+        }
+      else
+        split = PolicyEvaluator.split_shift_analysis(
+          shift: shift,
+          related_shifts: related_shifts,
+          now: now
+        )
+        exceeding = split[:exceeding_pairs]
+        eligible_pairs = require_completed_pair ? split[:exceeding_completed_pairs] : exceeding
+
+        if exc_spec[:related_shift_id].present?
+          selected_pair = eligible_pairs.find { |pair| pair[:related_shift_id] == exc_spec[:related_shift_id] }
+          if selected_pair.nil? && require_completed_pair &&
+              exceeding.any? { |pair| pair[:related_shift_id] == exc_spec[:related_shift_id] }
+            return {
+              error: {
+                code: "split_shift_not_completed",
+                message: "Both shifts in a split-shift pair must be completed before employer emergency attestation."
+              }
+            }
+          end
+        elsif reject_ambiguous_pair && eligible_pairs.length > 1
+          return {
+            error: {
+              code: "ambiguous_split_shift_pair",
+              message: "Multiple qualifying split-shift pairs exist for this shift. Specify related_shift_id.",
+              details: {
+                "qualifying_related_shift_ids" => eligible_pairs.map { |pair| pair[:related_shift_id].to_s }.sort
+              }
+            }
+          }
+        else
+          selected_pair = eligible_pairs.max_by { |pair| pair[:span_rational] }
+          if selected_pair.nil? && require_completed_pair && exceeding.any?
+            return {
+              error: {
+                code: "split_shift_not_completed",
+                message: "Both shifts in a split-shift pair must be completed before employer emergency attestation."
+              }
+            }
+          end
+        end
+
+        unless selected_pair
+          return {
+            error: {
+              code: "split_shift_required",
+              message: "A split-shift extraordinary-emergency exception applies only to a qualifying split-shift span exceeding 14 hours within a 24-hour window."
+            }
+          }
+        end
+
+        {
+          metadata: PolicyEvaluator.split_pair_metadata(selected_pair),
+          related_shift: selected_pair[:related_shift],
+          work_date: shift.clock_in_work_date,
+          workweek_started_on: shift.workweek_started_on,
+          error: nil
+        }
+      end
+    end
+
+    def duplicate_exception_exists?(company_id:, shift:, exception_type:, authority_kind:, work_date: nil, related_shift_id: nil)
+      if exception_type == "meal_waiver"
+        shift.shift_exceptions.where(
+          company_id: company_id,
+          exception_type: "meal_waiver",
+          work_date: work_date || shift.clock_in_work_date,
+          authority_kind: authority_kind,
+          related_shift_id: nil
+        ).exists?
+      else
+        return false unless related_shift_id.present?
+
+        TimekeepingShiftException.where(
+          company_id: company_id,
+          clock_subject_id: shift.clock_subject_id,
+          exception_type: exception_type,
+          authority_kind: authority_kind
+        ).where(
+          "(shift_id = :a AND related_shift_id = :b) OR (shift_id = :b AND related_shift_id = :a)",
+          a: shift.id,
+          b: related_shift_id
+        ).exists?
+      end
+    end
+
+    def create_worker_exception_row!(
+      locked_company:, activation:, subject:, employee:, shift:, user:, link:,
+      capture_channel:, recorded_at:, action_key:, exc_spec:, evaluated:
+    )
+      TimekeepingShiftException.create!(
+        company: locked_company,
+        clock_subject: subject,
+        employee: employee,
+        shift: shift,
+        related_shift: evaluated[:related_shift],
+        module_switch: activation,
+        actor_user: user,
+        employee_account_link: link,
+        exception_type: exc_spec[:exception_type],
+        authority_kind: "worker_report",
+        capture_channel: capture_channel,
+        recorded_at: recorded_at,
+        work_date: evaluated[:work_date] || shift.clock_in_work_date,
+        workweek_started_on: evaluated[:workweek_started_on] || shift.workweek_started_on,
+        timezone: shift.timezone,
+        worker_consented: exc_spec[:worker_consented],
+        employer_consented: false,
+        extraordinary_emergency: exc_spec[:extraordinary_emergency],
+        reason: exc_spec[:reason],
+        evidence_summary: exc_spec[:evidence_summary],
+        client_action_key: action_key,
+        metadata: evaluated[:metadata]
+      )
+    end
+
+    # Canonical lock order for employer exception attestation:
+    #   Organization (FOR SHARE)
+    #     -> Company (FOR SHARE)
+    #     -> CompanyModuleSwitch (FOR SHARE via ModuleSwitch.with_open!)
+    #     -> Employee (FOR SHARE, when subject is an employee)
+    #     -> User (FOR SHARE, fresh actor)
+    #     -> CompanyAssignment (FOR SHARE, actor's company assignment)
+    #     -> reverify fresh staff authorization & company access uncached
+    #     -> TimekeepingClockSubject (FOR UPDATE)
+    #     -> TimekeepingShift (FOR UPDATE, ordered by id)
+    def perform_employer_attestation!(
+      shift_id:, exception_type:, action_key:, reason:, evidence_summary:, work_date: nil, related_shift_id: nil
+    )
+      key = normalize_action_key!(action_key)
+      requested_shift_id = normalize_required_id!(shift_id, code: "invalid_shift_id", message: "Supply a valid shift ID.")
+      requested_work_date = parse_optional_date!(work_date, code: "invalid_work_date", message: "Supply a valid YYYY-MM-DD Pacific/Guam work date.")
+      requested_related_shift_id = normalize_optional_shift_id!(related_shift_id)
+      normalized_type = normalize_exception_type!(exception_type)
+      normalized_reason = normalize_required_text!(reason, code: "invalid_reason", message: "Provide a reason for this attestation.", max: MAX_REASON_LENGTH)
+      normalized_evidence = normalize_required_text!(evidence_summary, code: "invalid_evidence_summary", message: "Provide supporting documentation for this attestation.", max: MAX_REASON_LENGTH)
+
+      TimekeepingShift.transaction do
+        ActiveRecord::Base.uncached do
+          CompanyFeatures.without_cache do
+            locked_organization = Organization.lock("FOR SHARE").find(company.organization_id)
+            locked_company = Company.lock("FOR SHARE").find(company.id)
+            raise ForbiddenError unless locked_company.organization_id == locked_organization.id
+            raise ForbiddenError unless locked_organization.active? && locked_company.active? &&
+              locked_company.operating? && !locked_company.practice_copy?
+
+            locked_company.association(:organization).target = locked_organization
+
+            ModuleSwitch.with_open!(locked_company, SWITCH_KEY) do |activation|
+              # Unlocked read to discover the worker (employee_id) before taking the
+              # canonical Employee -> User -> CompanyAssignment -> Subject -> Shift locks.
+              shift_probe = TimekeepingShift.where(company_id: locked_company.id)
+                .joins(:clock_subject)
+                .where(id: requested_shift_id)
+                .pick(:clock_subject_id, "timekeeping_clock_subjects.employee_id")
+              probed_subject_id, probed_employee_id = shift_probe
+
+              locked_employee = if probed_employee_id.present?
+                Employee.lock("FOR SHARE").find_by(id: probed_employee_id, company_id: locked_company.id)
+              end
+
+              fresh_actor = User.lock("FOR SHARE").find_by(id: actor.id)
+              locked_company.company_assignments.where(user_id: fresh_actor&.id).lock("FOR SHARE").load
+              fresh_actor.association(:organization).target = locked_organization if fresh_actor&.organization_id == locked_organization.id
+              fresh_actor.association(:company).target = locked_company if fresh_actor&.company_id == locked_company.id
+
+              unless self.class.can_attest_exceptions?(user: fresh_actor, company: locked_company)
+                raise ForbiddenError.new(
+                  "attestation_unauthorized",
+                  "You are not authorized to attest timekeeping exceptions for this company."
+                )
+              end
+
+              raise ConflictError.new("shift_not_found", "Shift was not found.") unless probed_subject_id
+
+              subject = TimekeepingClockSubject.lock("FOR UPDATE").find_by!(
+                id: probed_subject_id,
+                company_id: locked_company.id
+              )
+              if subject.employee_id.present? && locked_employee&.id != subject.employee_id
+                raise ConflictError.new("shift_not_found", "Shift subject changed; retry attestation.")
+              end
+
+              # Dual-role worker self-attestation is always prohibited.
+              if subject.employee_id.present? &&
+                  EmployeeAccountLink.where(
+                    company_id: locked_company.id,
+                    employee_id: subject.employee_id,
+                    user_id: fresh_actor.id
+                  ).exists?
+                raise ForbiddenError.new(
+                  "self_attestation_forbidden",
+                  "A worker cannot attest their own timekeeping exception."
+                )
+              end
+
+              fp_params = {
+                actor_user_id: fresh_actor.id,
+                shift_id: requested_shift_id,
+                exception_type: normalized_type,
+                reason: normalized_reason,
+                evidence_summary: normalized_evidence
+              }
+              fp_params[:work_date] = requested_work_date.iso8601 if normalized_type == "meal_waiver" && requested_work_date
+              fp_params[:related_shift_id] = requested_related_shift_id if normalized_type == "split_shift_emergency" && requested_related_shift_id
+              fingerprint = build_extended_fingerprint(
+                channel: "employer_review",
+                action_type: "attest_exception",
+                company_id: locked_company.id,
+                clock_subject_id: subject.id,
+                params: fp_params
+              )
+
+              # Idempotent retry returns the identical recorded outcome even if later
+              # shift/workday state changed, after fresh authorization under held locks.
+              if (replayed = replay_or_conflict!(locked_company, subject, key, "attest_exception", fingerprint))
+                next replayed
+              end
+
+              shift_ids_to_lock = [
+                requested_shift_id,
+                (requested_related_shift_id if normalized_type == "split_shift_emergency")
+              ].compact.uniq.sort
+              locked_shifts = TimekeepingShift.where(
+                company_id: locked_company.id,
+                clock_subject_id: subject.id,
+                id: shift_ids_to_lock
+              ).order(:id).lock("FOR UPDATE").to_a
+              shift = locked_shifts.find { |row| row.id == requested_shift_id }
+              raise ConflictError.new("shift_not_found", "Shift was not found.") unless shift
+
+              now = Time.current.floor(6)
+              related = load_related_shifts(locked_company, subject, shift, now)
+              shift_breaks = shift.breaks.where(company_id: locked_company.id).chronological.to_a
+
+              exc_spec = {
+                exception_type: normalized_type,
+                work_date: normalized_type == "meal_waiver" ? requested_work_date : nil,
+                related_shift_id: normalized_type == "split_shift_emergency" ? requested_related_shift_id : nil,
+                reason: normalized_reason,
+                evidence_summary: normalized_evidence,
+                worker_consented: false,
+                worker_reported_employer_consent: false,
+                extraordinary_emergency: normalized_type == "split_shift_emergency"
+              }
+              evaluated = evaluate_worker_exception(
+                exc_spec: exc_spec,
+                shift: shift,
+                shift_breaks: shift_breaks,
+                related_shifts: related,
+                company_id: locked_company.id,
+                now: now,
+                require_completed_pair: normalized_type == "split_shift_emergency",
+                reject_ambiguous_pair: normalized_type == "split_shift_emergency"
+              )
+              if evaluated[:error]
+                raise ConflictError.new(
+                  evaluated[:error][:code],
+                  evaluated[:error][:message],
+                  details: evaluated[:error][:details] || {}
+                )
+              end
+
+              # Deny the same actor who submitted worker evidence from approving both sides.
+              if same_actor_submitted_worker_evidence?(
+                company_id: locked_company.id,
+                subject: subject,
+                shift: shift,
+                exception_type: normalized_type,
+                work_date: evaluated[:work_date],
+                related_shift_id: evaluated[:related_shift]&.id,
+                actor_user_id: fresh_actor.id
+              )
+                raise ForbiddenError.new(
+                  "self_attestation_forbidden",
+                  "The same actor who submitted worker evidence cannot record employer attestation."
+                )
+              end
+
+              if duplicate_exception_exists?(
+                company_id: locked_company.id,
+                shift: shift,
+                exception_type: normalized_type,
+                work_date: evaluated[:work_date],
+                related_shift_id: evaluated[:related_shift]&.id,
+                authority_kind: "employer_attestation"
+              )
+                raise ConflictError.new("exception_already_recorded", "Employer attestation has already been recorded for this exception.")
+              end
+
+              attestation_metadata = evaluated[:metadata].except("worker_reported_employer_consent").merge(
+                "attested_by_role" => fresh_actor.role,
+                "attested_by_user_id" => fresh_actor.id.to_s,
+                "attestation_request_fingerprint" => fingerprint
+              )
+              exception_row = TimekeepingShiftException.create!(
+                company: locked_company,
+                clock_subject: subject,
+                employee_id: subject.employee_id,
+                shift: shift,
+                related_shift: evaluated[:related_shift],
+                module_switch: activation,
+                actor_user: fresh_actor,
+                employee_account_link: nil,
+                exception_type: normalized_type,
+                authority_kind: "employer_attestation",
+                capture_channel: "employer_review",
+                recorded_at: now,
+                work_date: evaluated[:work_date],
+                workweek_started_on: evaluated[:workweek_started_on],
+                timezone: shift.timezone,
+                worker_consented: false,
+                employer_consented: normalized_type == "meal_waiver",
+                extraordinary_emergency: normalized_type == "split_shift_emergency",
+                reason: normalized_reason,
+                evidence_summary: normalized_evidence,
+                client_action_key: derived_child_action_key(key, "emp_attest"),
+                metadata: attestation_metadata
+              )
+
+              shift.association(:shift_exceptions).reset
+              serialized_shift = serialize_shift(shift, breaks: shift_breaks, related_shifts: related, now: now)
+              serialized_exception = serialized_shift["exceptions"].find { |row| row["id"] == exception_row.id.to_s }
+              payload = {
+                "action" => "attest_exception",
+                "action_key" => key,
+                "saved" => true,
+                "status" => shift.status,
+                "timezone" => shift.timezone,
+                "exception" => serialized_exception,
+                "shift" => serialized_shift
+              }
+
+              TimekeepingClockAction.create!(
+                company: locked_company,
+                clock_subject: subject,
+                employee_id: subject.employee_id,
+                shift: shift,
+                punch: nil,
+                actor_user: fresh_actor,
+                employee_account_link: nil,
+                capture_channel: "employer_review",
+                action_type: "attest_exception",
+                action_key: key,
+                request_fingerprint: fingerprint,
+                outcome_kind: "succeeded",
+                response_status: 201,
+                outcome_payload: payload
+              )
+
+              AuditLog.record!(
+                user: fresh_actor,
+                organization_id: locked_company.organization_id,
+                company_id: locked_company.id,
+                action: "timekeeping_phone_clock#attest_exception",
+                record_type: "TimekeepingShift",
+                record_id: shift.id,
+                event_category: "payroll_admin",
+                metadata: {
+                  shift_id: shift.id,
+                  clock_subject_id: subject.id,
+                  employee_id: subject.employee_id,
+                  exception_id: exception_row.id,
+                  exception_type: exception_row.exception_type,
+                  authority_kind: exception_row.authority_kind,
+                  related_shift_id: exception_row.related_shift_id,
+                  work_date: exception_row.work_date.iso8601,
+                  timezone: exception_row.timezone,
+                  actor_user_id: fresh_actor.id,
+                  actor_role: fresh_actor.role,
+                  action_key: key,
+                  request_fingerprint: fingerprint
+                }
+              )
+
+              Result.new(status_code: 201, payload: payload, replayed: false)
+            end
+          end
+        end
+      end
+    rescue ActiveRecord::RecordNotUnique => error
+      handle_unique_or_exclusion_error!(error)
+    rescue ActiveRecord::StatementInvalid => error
+      raise unless error.cause.is_a?(PG::ExclusionViolation) || error.cause.is_a?(PG::UniqueViolation)
+
+      handle_unique_or_exclusion_error!(error)
+    end
+
+    def same_actor_submitted_worker_evidence?(company_id:, subject:, shift:, exception_type:, work_date:, related_shift_id:, actor_user_id:)
+      scope = TimekeepingShiftException.where(
+        company_id: company_id,
+        clock_subject_id: subject.id,
+        exception_type: exception_type,
+        authority_kind: "worker_report",
+        actor_user_id: actor_user_id
+      )
+      if exception_type == "meal_waiver"
+        scope.where(work_date: work_date).exists?
+      else
+        scope.where(
+          "(shift_id = :a AND related_shift_id = :b) OR (shift_id = :b AND related_shift_id = :a)",
+          a: shift.id,
+          b: related_shift_id
+        ).exists?
+      end
+    end
+
+    def with_consistent_read_snapshot
+      if TimekeepingShift.connection.open_transactions.zero?
+        TimekeepingShift.transaction(isolation: :repeatable_read) do
+          TimekeepingShift.connection.execute("SET TRANSACTION READ ONLY")
+          yield
+        end
+      else
+        yield
+      end
+    end
+
+    def load_related_shifts(locked_company, subject, shift, now)
+      anchor_end = shift.clocked_out_at || now
+      end_work_date = shift.clock_out_work_date || PayrollBusinessClock.date_for(anchor_end)
+      load_related_shifts_for_interval(
+        locked_company.id,
+        subject,
+        starts_at: shift.clocked_in_at,
+        ends_at: anchor_end,
+        start_work_date: shift.clock_in_work_date,
+        end_work_date: end_work_date
+      )
+    end
+
+    def load_related_shifts_for_interval(company_id, subject, starts_at:, ends_at:, start_work_date:, end_work_date:, exclude_shift_id: nil)
+      first_day_start, = PolicyEvaluator.guam_day_bounds(start_work_date)
+      _, last_day_end = PolicyEvaluator.guam_day_bounds(end_work_date)
+      window_start = [ first_day_start, starts_at - 24.hours ].min
+      window_end = [ last_day_end, ends_at + 24.hours ].max
+
+      scope = subject.shifts.where(company_id: company_id)
+        .where("clocked_in_at < ? AND (clocked_out_at IS NULL OR clocked_out_at > ?)", window_end, window_start)
+      scope = scope.where.not(id: exclude_shift_id) if exclude_shift_id
+      scope.includes(:breaks, { shift_exceptions: :actor_user }).to_a
+    end
+
+    def load_related_shifts_for_batch(company_id, subject, snapshot, now)
+      return [] if snapshot.empty?
+
+      min_start = snapshot.map(&:clocked_in_at).min
+      max_end = snapshot.map { |s| s.clocked_out_at || now }.max
+      min_date = snapshot.map(&:clock_in_work_date).min
+      max_date = snapshot.map { |s| s.clock_out_work_date || PayrollBusinessClock.date_for(s.clocked_out_at || now) }.max
+
+      first_day_start, = PolicyEvaluator.guam_day_bounds(min_date)
+      _, last_day_end = PolicyEvaluator.guam_day_bounds(max_date)
+      window_start = [ first_day_start, min_start - 24.hours ].min
+      window_end = [ last_day_end, max_end + 24.hours ].max
+
+      snapshot_ids = snapshot.map(&:id)
+      extra = subject.shifts.where(company_id: company_id)
+        .where.not(id: snapshot_ids)
+        .where("clocked_in_at < ? AND (clocked_out_at IS NULL OR clocked_out_at > ?)", window_end, window_start)
+        .includes(:breaks, { shift_exceptions: :actor_user })
+        .to_a
+
+      snapshot + extra
+    end
+
+    # Disjoint internal namespace: ACTION_KEY_PATTERN forbids "/", so an internal
+    # derived child key can never collide with any valid user-supplied action_key.
+    def derived_child_action_key(action_key, suffix)
+      digest = Digest::SHA256.hexdigest("#{action_key}/#{suffix}")
+      "internal/mr/#{suffix}/#{digest}"
     end
 
     def replay_or_conflict!(locked_company, subject, action_key, expected_action_type, expected_fingerprint)
@@ -742,14 +2862,238 @@ module Timekeeping
     end
 
     def normalize_optional_shift_id!(raw)
+      normalize_optional_id!(raw, code: "invalid_shift_id", message: "Supply a valid shift ID.")
+    end
+
+    def normalize_optional_id!(raw, code:, message:)
       return nil if raw.nil? || (raw.is_a?(String) && raw.strip.empty?)
 
       text = raw.is_a?(Integer) ? raw.to_s : raw.to_s.strip
       unless text.match?(POSITIVE_ID_PATTERN) && text.to_i <= 2**63 - 1
-        raise ValidationError.new("invalid_shift_id", "Supply a valid shift ID.")
+        raise ValidationError.new(code, message)
       end
 
       text.to_i
+    end
+
+    def normalize_required_id!(raw, code:, message:)
+      value = normalize_optional_id!(raw, code: code, message: message)
+      raise ValidationError.new(code, message) if value.nil?
+
+      value
+    end
+
+    def normalize_break_type!(raw)
+      value = raw.is_a?(String) ? raw.strip : ""
+      unless TimekeepingBreak::BREAK_TYPES.include?(value)
+        raise ValidationError.new("invalid_break_type", "Choose a valid break type: paid_rest, unpaid_meal, or on_duty_meal.")
+      end
+
+      value
+    end
+
+    def normalize_exception_type!(raw)
+      value = raw.is_a?(String) ? raw.strip : ""
+      unless TimekeepingShiftException::EXCEPTION_TYPES.include?(value)
+        raise ValidationError.new("invalid_exception_type", "Choose a valid exception type: meal_waiver or split_shift_emergency.")
+      end
+
+      value
+    end
+
+    def normalize_recovery_kind!(raw)
+      value = raw.is_a?(String) ? raw.strip : ""
+      unless TimekeepingRecoveryEvent::RECOVERY_KINDS.include?(value)
+        raise ValidationError.new("invalid_recovery_kind", "Choose a valid recovery kind: outage_shift or missed_clock_out.")
+      end
+
+      value
+    end
+
+    def normalize_recovery_source!(raw)
+      value = raw.is_a?(String) ? raw.strip : ""
+      unless TimekeepingRecoveryEvent::RECOVERY_SOURCES.include?(value)
+        raise ValidationError.new("invalid_recovery_source", "Choose a valid recovery source: outage, missed_punch, or device_offline.")
+      end
+
+      value
+    end
+
+    def normalize_optional_notes!(raw)
+      return nil if raw.nil?
+
+      value = raw.is_a?(String) ? raw.strip : ""
+      return nil if value.empty?
+      raise ValidationError.new("invalid_notes", "Notes must be #{MAX_NOTES_LENGTH} characters or fewer.") if value.length > MAX_NOTES_LENGTH
+
+      value
+    end
+
+    def normalize_required_text!(raw, code:, message:, max:)
+      value = raw.is_a?(String) ? raw.strip : ""
+      raise ValidationError.new(code, message) if value.empty? || value.length > max
+
+      value
+    end
+
+    def parse_required_instant!(raw, code:, message:)
+      if raw.is_a?(Time) || raw.is_a?(ActiveSupport::TimeWithZone)
+        return raw.utc.floor(6)
+      end
+
+      value = raw.is_a?(String) ? raw.strip : ""
+      raise ValidationError.new(code, message) if value.empty?
+
+      parsed = Time.iso8601(value).utc.floor(6)
+      parsed
+    rescue ArgumentError
+      raise ValidationError.new(code, message)
+    end
+
+    def parse_optional_instant!(raw, code:, message:)
+      return nil if raw.nil? || (raw.is_a?(String) && raw.strip.empty?)
+
+      parse_required_instant!(raw, code: code, message: message)
+    end
+
+    def parse_optional_date!(raw, code:, message:)
+      return nil if raw.nil? || (raw.is_a?(String) && raw.strip.empty?)
+      return raw if raw.is_a?(Date) && !raw.is_a?(DateTime)
+
+      value = raw.is_a?(String) ? raw.strip : ""
+      raise ValidationError.new(code, message) unless value.match?(/\A\d{4}-\d{2}-\d{2}\z/)
+
+      Date.iso8601(value)
+    rescue Date::Error, ArgumentError
+      raise ValidationError.new(code, message)
+    end
+
+    # Closed-set boolean parser: accepts JSON true/false, nil/blank, or exact
+    # "true"/"false" strings. Never casts unrecognized strings like "unknown"
+    # to true.
+    def parse_strict_boolean!(raw, code:, message:)
+      return nil if raw.nil?
+      return true if raw == true
+      return false if raw == false
+
+      if raw.is_a?(String)
+        trimmed = raw.strip
+        return nil if trimmed.empty?
+        return true if trimmed.casecmp?("true")
+        return false if trimmed.casecmp?("false")
+      end
+
+      raise ValidationError.new(code, message)
+    end
+
+    def normalize_break_relief!(fully_relieved:, interrupted:)
+      relieved_val = parse_strict_boolean!(
+        fully_relieved,
+        code: "invalid_break_relief",
+        message: "Supply true or false for fully_relieved."
+      )
+      interrupted_val = parse_strict_boolean!(
+        interrupted,
+        code: "invalid_break_relief",
+        message: "Supply true or false for interrupted."
+      )
+      return nil if relieved_val.nil? && interrupted_val.nil?
+
+      if relieved_val == true && interrupted_val == true
+        raise ValidationError.new("invalid_break_relief", "A break cannot be both interrupted and fully relieved of duty.")
+      end
+      return false if interrupted_val == true
+      return relieved_val unless relieved_val.nil?
+
+      nil
+    end
+
+    def normalize_recovery_breaks!(raw)
+      return [] if raw.nil?
+      raise ValidationError.new("invalid_breaks", "Breaks must be a list.") unless raw.is_a?(Array)
+      raise ValidationError.new("invalid_breaks", "Too many breaks in a single recovery.") if raw.length > 10
+
+      raw.map do |item|
+        raise ValidationError.new("invalid_breaks", "Each break must be an object.") unless item.is_a?(Hash)
+
+        item_str = item.stringify_keys
+        break_type = normalize_break_type!(item_str["break_type"])
+        started_at = parse_required_instant!(item_str["started_at"], code: "invalid_break_time", message: "Supply a valid break start timestamp.")
+        ended_at = parse_required_instant!(item_str["ended_at"], code: "invalid_break_time", message: "Supply a valid break end timestamp.")
+        raise ValidationError.new("invalid_break_time", "Break end time cannot be earlier than break start time.") if ended_at < started_at
+
+        relief = normalize_break_relief!(
+          fully_relieved: item_str["fully_relieved"],
+          interrupted: item_str["interrupted"]
+        )
+        if break_type == "on_duty_meal" && relief == true
+          raise ValidationError.new("invalid_break_relief", "An on-duty meal cannot be marked as fully relieved of duty.")
+        end
+
+        {
+          break_type: break_type,
+          started_at: started_at,
+          ended_at: ended_at,
+          fully_relieved: relief,
+          notes: normalize_optional_notes!(item_str["notes"])
+        }
+      end.sort_by { |entry| [ entry[:started_at], entry[:ended_at] ] }
+    end
+
+    def validate_recovery_breaks_within_shift!(breaks, shift_in, shift_out)
+      previous_end = nil
+      breaks.each do |brk|
+        if brk[:started_at] < shift_in || brk[:ended_at] > shift_out
+          raise ValidationError.new("invalid_break_time", "Recovered breaks must fall within the recovered shift interval.")
+        end
+        if previous_end && brk[:started_at] < previous_end
+          raise ValidationError.new("overlapping_break", "Recovered breaks cannot overlap each other.")
+        end
+        previous_end = brk[:ended_at]
+      end
+    end
+
+    def normalize_recovery_exceptions!(raw)
+      return [] if raw.nil?
+      raise ValidationError.new("invalid_exceptions", "Exceptions must be a list.") unless raw.is_a?(Array)
+      raise ValidationError.new("invalid_exceptions", "Too many exceptions in a single recovery.") if raw.length > 4
+
+      seen = {}
+      raw.map do |item|
+        raise ValidationError.new("invalid_exceptions", "Each exception must be an object.") unless item.is_a?(Hash)
+
+        item_str = item.stringify_keys
+        exc_type = normalize_exception_type!(item_str["exception_type"])
+        work_date = exc_type == "meal_waiver" ? parse_optional_date!(item_str["work_date"], code: "invalid_work_date", message: "Supply a valid YYYY-MM-DD Pacific/Guam work date.") : nil
+        related_shift_id = exc_type == "split_shift_emergency" ? normalize_optional_shift_id!(item_str["related_shift_id"]) : nil
+        dedup_key = [ exc_type, work_date, related_shift_id ]
+        raise ValidationError.new("invalid_exceptions", "Duplicate exception type in recovery.") if seen[dedup_key]
+
+        seen[dedup_key] = true
+        reason = normalize_required_text!(item_str["reason"], code: "invalid_reason", message: "Provide a reason for this exception.", max: MAX_REASON_LENGTH)
+        evidence = normalize_required_text!(item_str["evidence_summary"], code: "invalid_evidence_summary", message: "Provide supporting documentation for this exception.", max: MAX_REASON_LENGTH)
+        worker_consent = parse_strict_boolean!(item_str["worker_consented"], code: "invalid_exception_flag", message: "Supply true or false for worker_consented.") == true
+        worker_reported_employer_consent = parse_strict_boolean!(item_str["employer_consented"], code: "invalid_exception_flag", message: "Supply true or false for employer_consented.") == true
+        emergency = parse_strict_boolean!(item_str["extraordinary_emergency"], code: "invalid_exception_flag", message: "Supply true or false for extraordinary_emergency.") == true
+
+        if exc_type == "meal_waiver" && !worker_consent
+          raise ValidationError.new("mutual_consent_required", "A meal waiver requires explicit worker consent (and separate employer attestation before taking effect).")
+        end
+        if exc_type == "split_shift_emergency" && !emergency
+          raise ValidationError.new("extraordinary_emergency_required", "A 14-hour split-shift exception is only permitted in a documented extraordinary emergency.")
+        end
+
+        {
+          exception_type: exc_type,
+          work_date: work_date,
+          related_shift_id: related_shift_id,
+          reason: reason,
+          evidence_summary: evidence,
+          worker_consented: worker_consent,
+          worker_reported_employer_consent: worker_reported_employer_consent,
+          extraordinary_emergency: emergency
+        }
+      end
     end
 
     def normalize_optional_work_choice!(site_id:, work_category_id:, assignment_version:)
@@ -829,11 +3173,29 @@ module Timekeeping
       Digest::SHA256.hexdigest(JSON.generate(payload))
     end
 
+    def build_extended_fingerprint(channel:, action_type:, company_id:, clock_subject_id:, params:)
+      canonical = JSON.generate(
+        {
+          version: 2,
+          channel: channel,
+          action_type: action_type,
+          company_id: company_id,
+          clock_subject_id: clock_subject_id,
+          params: params
+        }
+      )
+      Digest::SHA256.hexdigest(canonical)
+    end
+
     # Phase 1 always evaluates clock dates and effective workweek boundaries in
     # approved Pacific/Guam business dates even if a workweek row carries a
     # different configured timezone.
     def resolve_calendar(company_id, instant)
       work_date = PayrollBusinessClock.date_for(instant)
+      resolve_calendar_for_date(company_id, work_date)
+    end
+
+    def resolve_calendar_for_date(company_id, work_date)
       workweek = CompanyWorkweek.for_date(company_id, work_date)
       start_weekday = workweek&.starts_on_weekday || 0
       workweek_started_on = work_date - ((work_date.wday - start_weekday) % 7).days
@@ -845,7 +3207,7 @@ module Timekeeping
       }
     end
 
-    def build_outcome_payload(action:, action_key:, shift:, punch:, punches:, work_choice: nil)
+    def build_outcome_payload(action:, action_key:, shift:, punch:, punches:, related_shifts: nil, now: Time.current, work_choice: nil)
       {
         "action" => action,
         "action_key" => action_key,
@@ -853,16 +3215,44 @@ module Timekeeping
         "status" => shift.status,
         "timezone" => shift.timezone,
         "punch" => serialize_punch(punch),
-        "shift" => serialize_shift(shift, punches: punches, work_choice: work_choice)
+        "shift" => serialize_shift(shift, punches: punches, related_shifts: related_shifts, now: now, work_choice: work_choice)
       }
     end
 
-    def serialize_shift(shift, punches: nil, work_choice: :load)
+    def serialize_shift(shift, punches: nil, breaks: nil, exceptions: nil, recoveries: nil, related_shifts: nil, now: Time.current, work_choice: :load)
       punch_rows = punches || shift.punches.sort_by { |row| [ row.occurred_at, row.id ] }
       choice_row = work_choice == :load ? shift.work_choice_record : work_choice
+      break_rows = breaks || shift.breaks.sort_by { |row| [ row.started_at, row.id ] }
+      own_exception_rows = exceptions || shift.shift_exceptions.sort_by { |row| [ row.recorded_at, row.id ] }
+      recovery_rows = recoveries || shift.recovery_events.sort_by { |row| [ row.occurred_at, row.id ] }
+      totals = PolicyEvaluator.break_totals(break_rows)
+      active_break = break_rows.find(&:active?)
+      related_list = related_shifts || [ shift ]
+      policy_summary = PolicyEvaluator.shift_policy_summary(
+        shift: shift,
+        breaks: break_rows,
+        exceptions: own_exception_rows,
+        related_shifts: related_list,
+        now: now
+      )
+      split_analysis = PolicyEvaluator.split_shift_analysis(
+        shift: shift,
+        related_shifts: related_list,
+        now: now
+      )
+      affected_dates = PolicyEvaluator.affected_work_dates(shift, now: now, breaks: break_rows)
+      applicable_exception_rows = PolicyEvaluator.applicable_exceptions_for_shift(
+        shift: shift,
+        own_exceptions: own_exception_rows,
+        related_shifts: related_list,
+        affected_dates: affected_dates,
+        split_pairs: split_analysis[:pairs]
+      )
+
       {
         "id" => shift.id.to_s,
         "status" => shift.status,
+        "entry_source" => shift.entry_source,
         "timezone" => shift.timezone,
         "clocked_in_at" => format_instant(shift.clocked_in_at, shift.timezone),
         "clocked_out_at" => shift.clocked_out_at ? format_instant(shift.clocked_out_at, shift.timezone) : nil,
@@ -872,8 +3262,118 @@ module Timekeeping
         "crosses_midnight" => shift.crosses_midnight?,
         "worked_seconds" => shift.worked_seconds,
         "work_choice" => choice_row ? Timekeeping::Assignments.serialize_shift_work_choice(choice_row) : nil,
-        "punches" => punch_rows.map { |punch| serialize_punch(punch) }
+        "paid_break_seconds" => totals.fetch("paid_break_seconds"),
+        "unpaid_break_seconds" => totals.fetch("unpaid_break_seconds"),
+        "break_totals" => totals,
+        "active_break" => active_break ? serialize_break(active_break) : nil,
+        "punches" => punch_rows.map { |punch| serialize_punch(punch) },
+        "breaks" => break_rows.map { |brk| serialize_break(brk) },
+        "exceptions" => applicable_exception_rows.map do |exc|
+          serialize_exception(
+            exc,
+            policy_summary: policy_summary,
+            all_exceptions: applicable_exception_rows,
+            exceeding_pairs: split_analysis[:exceeding_pairs]
+          )
+        end,
+        "recoveries" => recovery_rows.map { |rec| serialize_recovery(rec) },
+        "policy_summary" => policy_summary
       }
+    end
+
+    def serialize_break(brk)
+      {
+        "id" => brk.id.to_s,
+        "break_type" => brk.break_type,
+        "capture_channel" => brk.capture_channel,
+        "status" => brk.status,
+        "started_at" => format_instant(brk.started_at, brk.timezone),
+        "ended_at" => brk.ended_at ? format_instant(brk.ended_at, brk.timezone) : nil,
+        "start_work_date" => brk.start_work_date.iso8601,
+        "end_work_date" => brk.end_work_date&.iso8601,
+        "workweek_started_on" => brk.workweek_started_on.iso8601,
+        "timezone" => brk.timezone,
+        "duration_seconds" => brk.duration_seconds,
+        "fully_relieved" => brk.fully_relieved,
+        "paid" => brk.paid?,
+        "qualifying_unpaid_meal" => brk.qualifying_unpaid_meal?,
+        "notes" => brk.notes
+      }
+    end
+
+    def serialize_exception(exc, policy_summary:, all_exceptions:, exceeding_pairs:)
+      if exc.exception_type == "meal_waiver"
+        date_state = policy_summary.dig("workday_meal_waivers", exc.work_date.iso8601)
+        if date_state.nil?
+          effective_eligible = false
+          authorization_status = "not_applicable"
+        elsif !date_state.fetch("meal_waiver_eligible")
+          effective_eligible = false
+          authorization_status = "ineligible"
+        elsif date_state.fetch("effective")
+          effective_eligible = true
+          authorization_status = "effective"
+        else
+          effective_eligible = false
+          authorization_status = "pending_employer_attestation"
+        end
+      else
+        matched_pair = exceeding_pairs.find { |pair| PolicyEvaluator.exception_matches_split_pair?(exc, pair: pair) }
+        approved_for_pair = matched_pair.present? && matched_pair[:completed_pair] && all_exceptions.any? do |other|
+          other.employer_attestation? && PolicyEvaluator.exception_matches_split_pair?(other, pair: matched_pair)
+        end
+        effective_eligible = approved_for_pair
+        authorization_status = if matched_pair.nil?
+          "not_applicable"
+        elsif approved_for_pair
+          "effective"
+        else
+          "pending_employer_approval"
+        end
+      end
+
+      {
+        "id" => exc.id.to_s,
+        "shift_id" => exc.shift_id.to_s,
+        "exception_type" => exc.exception_type,
+        "authority_kind" => exc.authority_kind,
+        "capture_channel" => exc.capture_channel,
+        "related_shift_id" => exc.related_shift_id&.to_s,
+        "recorded_at" => format_instant(exc.recorded_at, exc.timezone),
+        "work_date" => exc.work_date.iso8601,
+        "workweek_started_on" => exc.workweek_started_on.iso8601,
+        "timezone" => exc.timezone,
+        "worker_consented" => exc.worker_consented?,
+        "employer_consented" => exc.employer_consented?,
+        "extraordinary_emergency" => exc.extraordinary_emergency?,
+        "reason" => exc.reason,
+        "evidence_summary" => exc.evidence_summary,
+        "actor_name" => actor_display_name(exc.actor_user),
+        "authorization_status" => authorization_status,
+        "effective_eligible" => effective_eligible,
+        "metadata" => exc.metadata
+      }
+    end
+
+    def serialize_recovery(rec)
+      {
+        "id" => rec.id.to_s,
+        "recovery_kind" => rec.recovery_kind,
+        "recovery_source" => rec.recovery_source,
+        "reason" => rec.reason,
+        "occurred_at" => format_instant(rec.occurred_at, rec.timezone),
+        "work_date" => rec.work_date.iso8601,
+        "workweek_started_on" => rec.workweek_started_on.iso8601,
+        "timezone" => rec.timezone,
+        "actor_name" => actor_display_name(rec.actor_user),
+        "changes_summary" => rec.changes_summary
+      }
+    end
+
+    def actor_display_name(user)
+      return "Recorded user" unless user
+
+      user.name.presence || user.email.presence || "User ##{user.id}"
     end
 
     def serialize_punch(punch)
@@ -931,8 +3431,19 @@ module Timekeeping
         raise ConflictError.new("already_clocked_in", "You are already clocked in.")
       elsif message.include?("timekeeping_shifts_no_overlapping_intervals")
         raise ConflictError.new("overlapping_shift", "This punch overlaps an existing shift.")
+      elsif message.include?("idx_timekeeping_breaks_one_active_per_shift")
+        raise ConflictError.new("already_on_break", "You are already on a break.")
+      elsif message.include?("timekeeping_breaks_no_overlapping_intervals")
+        raise ConflictError.new("overlapping_break", "This break overlaps an existing break on this shift.")
+      elsif message.include?("idx_timekeeping_shift_exceptions_meal_waiver_unique") ||
+          message.include?("idx_timekeeping_shift_exceptions_split_unique")
+        raise ConflictError.new("exception_already_recorded", "This exception has already been recorded for the shift.")
       elsif message.include?("idx_timekeeping_clock_actions_scoped_key") ||
-          message.include?("idx_timekeeping_punches_scoped_action_key")
+          message.include?("idx_timekeeping_punches_scoped_action_key") ||
+          message.include?("idx_timekeeping_breaks_scoped_start_key") ||
+          message.include?("idx_timekeeping_breaks_scoped_end_key") ||
+          message.include?("idx_timekeeping_shift_exceptions_scoped_key") ||
+          message.include?("idx_timekeeping_recovery_events_scoped_key")
         raise ConflictError.new("clock_action_key_reused", "This action key was already used for another clock action.")
       end
 

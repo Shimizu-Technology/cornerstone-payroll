@@ -50,11 +50,14 @@ class ExtendTimekeepingClockForKiosk < ActiveRecord::Migration[8.1]
     remove_check_constraint :timekeeping_punches, name: :timekeeping_punches_phone_link_check
 
     add_check_constraint :timekeeping_punches,
-      "capture_channel IN ('phone', 'kiosk')",
+      "capture_channel IN ('phone', 'manual_recovery', 'kiosk')",
       name: :timekeeping_punches_channel_check
     add_check_constraint :timekeeping_punches,
       "capture_channel <> 'phone' OR (employee_account_link_id IS NOT NULL AND employee_id IS NOT NULL AND actor_user_id IS NOT NULL AND kiosk_device_id IS NULL AND kiosk_session_id IS NULL)",
       name: :timekeeping_punches_phone_link_check
+    add_check_constraint :timekeeping_punches,
+      "capture_channel <> 'manual_recovery' OR (actor_user_id IS NOT NULL AND kiosk_device_id IS NULL AND kiosk_session_id IS NULL)",
+      name: :timekeeping_punches_manual_recovery_check
     add_check_constraint :timekeeping_punches,
       "capture_channel <> 'kiosk' OR (kiosk_device_id IS NOT NULL AND kiosk_session_id IS NOT NULL AND employee_id IS NOT NULL AND actor_user_id IS NULL AND employee_account_link_id IS NULL)",
       name: :timekeeping_punches_kiosk_check
@@ -82,11 +85,14 @@ class ExtendTimekeepingClockForKiosk < ActiveRecord::Migration[8.1]
     remove_check_constraint :timekeeping_clock_actions, name: :timekeeping_clock_actions_phone_link_check
 
     add_check_constraint :timekeeping_clock_actions,
-      "capture_channel IN ('phone', 'kiosk')",
+      "capture_channel IN ('phone', 'manual_recovery', 'employer_review', 'kiosk')",
       name: :timekeeping_clock_actions_channel_check
     add_check_constraint :timekeeping_clock_actions,
       "capture_channel <> 'phone' OR (employee_account_link_id IS NOT NULL AND employee_id IS NOT NULL AND actor_user_id IS NOT NULL AND kiosk_device_id IS NULL AND kiosk_session_id IS NULL)",
       name: :timekeeping_clock_actions_phone_link_check
+    add_check_constraint :timekeeping_clock_actions,
+      "capture_channel NOT IN ('manual_recovery', 'employer_review') OR (actor_user_id IS NOT NULL AND kiosk_device_id IS NULL AND kiosk_session_id IS NULL)",
+      name: :timekeeping_clock_actions_non_kiosk_actor_check
     add_check_constraint :timekeeping_clock_actions,
       "capture_channel <> 'kiosk' OR (kiosk_device_id IS NOT NULL AND kiosk_session_id IS NOT NULL AND employee_id IS NOT NULL AND actor_user_id IS NULL AND employee_account_link_id IS NULL)",
       name: :timekeeping_clock_actions_kiosk_check
@@ -166,10 +172,11 @@ class ExtendTimekeepingClockForKiosk < ActiveRecord::Migration[8.1]
     remove_foreign_key :timekeeping_clock_actions, name: :fk_timekeeping_clock_actions_kiosk_session
     remove_foreign_key :timekeeping_clock_actions, name: :fk_timekeeping_clock_actions_kiosk_device
     remove_check_constraint :timekeeping_clock_actions, name: :timekeeping_clock_actions_kiosk_check
+    remove_check_constraint :timekeeping_clock_actions, name: :timekeeping_clock_actions_non_kiosk_actor_check
     remove_check_constraint :timekeeping_clock_actions, name: :timekeeping_clock_actions_phone_link_check
     remove_check_constraint :timekeeping_clock_actions, name: :timekeeping_clock_actions_channel_check
     add_check_constraint :timekeeping_clock_actions,
-      "capture_channel IN ('phone')",
+      "capture_channel IN ('phone', 'manual_recovery', 'employer_review')",
       name: :timekeeping_clock_actions_channel_check
     add_check_constraint :timekeeping_clock_actions,
       "capture_channel <> 'phone' OR (employee_account_link_id IS NOT NULL AND employee_id IS NOT NULL)",
@@ -184,10 +191,11 @@ class ExtendTimekeepingClockForKiosk < ActiveRecord::Migration[8.1]
     remove_foreign_key :timekeeping_punches, name: :fk_timekeeping_punches_kiosk_session
     remove_foreign_key :timekeeping_punches, name: :fk_timekeeping_punches_kiosk_device
     remove_check_constraint :timekeeping_punches, name: :timekeeping_punches_kiosk_check
+    remove_check_constraint :timekeeping_punches, name: :timekeeping_punches_manual_recovery_check
     remove_check_constraint :timekeeping_punches, name: :timekeeping_punches_phone_link_check
     remove_check_constraint :timekeeping_punches, name: :timekeeping_punches_channel_check
     add_check_constraint :timekeeping_punches,
-      "capture_channel IN ('phone')",
+      "capture_channel IN ('phone', 'manual_recovery')",
       name: :timekeeping_punches_channel_check
     add_check_constraint :timekeeping_punches,
       "capture_channel <> 'phone' OR (employee_account_link_id IS NOT NULL AND employee_id IS NOT NULL)",

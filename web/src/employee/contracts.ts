@@ -864,15 +864,30 @@ export function parseW2GuAccessProof(data: unknown): W2GuAccessProofChallenge | 
   return { accessProofToken, expiresAt, filename, pdfBase64 };
 }
 
-// ---------- Phone clock (M6 p1.01) ----------
+// ---------- Phone clock (M6 p1.01 & p1.02) ----------
 // Served by ClockController when timekeeping.phone_clock is enabled:
 //   GET  /employee/clock
-//   POST /employee/clock/in   { action_key }
-//   POST /employee/clock/out  { action_key, shift_id? }
+//   POST /employee/clock/in            { action_key }
+//   POST /employee/clock/out           { action_key, shift_id? }
+//   POST /employee/clock/breaks/start  { action_key, break_type, shift_id?, notes? }
+//   POST /employee/clock/breaks/end    { action_key, shift_id?, break_id? }
+//   POST /employee/clock/exceptions    { action_key, shift_id, exception_type, reason, evidence_summary, ... }
+//   POST /employee/clock/recoveries    { action_key, recovery_kind, recovery_source, reason, ... }
 
 export type ClockShiftStatus = 'working' | 'on_break' | 'completed';
 export type ClockStatusKind = 'clocked_out' | 'working' | 'on_break';
 export type ClockPunchType = 'clock_in' | 'clock_out';
+export type ClockBreakType = 'paid_rest' | 'unpaid_meal' | 'on_duty_meal';
+export type ClockExceptionType = 'meal_waiver' | 'split_shift_emergency';
+export type ClockRecoveryKind = 'outage_shift' | 'missed_clock_out';
+export type ClockRecoverySource = 'outage' | 'missed_punch' | 'device_offline';
+export type ClockActionType =
+  | 'clock_in'
+  | 'clock_out'
+  | 'break_start'
+  | 'break_end'
+  | 'record_exception'
+  | 'manual_recovery';
 
 export interface ClockPunch {
   id: string;
@@ -882,6 +897,110 @@ export interface ClockPunch {
   workDate: string;
   workweekStartedOn: string;
   timezone: string;
+}
+
+export interface ClockBreak {
+  id: string;
+  breakType: ClockBreakType;
+  captureChannel: string;
+  status: 'active' | 'completed';
+  startedAt: string;
+  endedAt: string | null;
+  startWorkDate: string;
+  endWorkDate: string | null;
+  workweekStartedOn: string;
+  timezone: string;
+  durationSeconds: number | null;
+  fullyRelieved: boolean | null;
+  paid: boolean;
+  qualifyingUnpaidMeal: boolean;
+  notes: string | null;
+}
+
+export interface ClockBreakTotals {
+  paidRestSeconds: number;
+  unpaidMealSeconds: number;
+  onDutyMealSeconds: number;
+  qualifyingUnpaidMealSeconds: number;
+  paidBreakSeconds: number;
+  unpaidBreakSeconds: number;
+  qualifyingUnpaidMealCount: number;
+}
+
+export type ClockExceptionAuthorityKind = 'worker_report' | 'employer_attestation';
+export type ClockExceptionAuthorizationStatus =
+  | 'effective'
+  | 'pending_employer_attestation'
+  | 'pending_employer_approval'
+  | 'ineligible'
+  | 'not_applicable';
+
+export interface ClockShiftException {
+  id: string;
+  exceptionType: ClockExceptionType;
+  authorityKind: ClockExceptionAuthorityKind;
+  captureChannel: string;
+  relatedShiftId: string | null;
+  recordedAt: string;
+  workDate: string;
+  workweekStartedOn: string;
+  timezone: string;
+  workerConsented: boolean;
+  employerConsented: boolean;
+  extraordinaryEmergency: boolean;
+  reason: string;
+  evidenceSummary: string;
+  actorName: string;
+  authorizationStatus: ClockExceptionAuthorizationStatus;
+  effectiveEligible: boolean;
+}
+
+export interface ClockRecoveryEvent {
+  id: string;
+  recoveryKind: ClockRecoveryKind;
+  recoverySource: ClockRecoverySource;
+  reason: string;
+  occurredAt: string;
+  workDate: string;
+  workweekStartedOn: string;
+  timezone: string;
+  actorName: string;
+  changesSummary: {
+    summary: string | null;
+    before: Record<string, unknown> | null;
+    after: Record<string, unknown> | null;
+  };
+}
+
+export interface ClockPolicySummary {
+  elapsedSeconds: number;
+  workdayWorkedSeconds: number;
+  qualifyingUnpaidMealTaken: boolean;
+  onDutyMealTaken: boolean;
+  mealRequired: boolean;
+  mealWaiverEligible: boolean;
+  mealWaiverRecorded: boolean;
+  mealWaiverEmployerAttested: boolean;
+  mealWaiverPendingEmployerAttestation: boolean;
+  mealWaiverEffective: boolean;
+  splitShiftDetected: boolean;
+  splitShiftSpanSeconds: number | null;
+  splitShiftExceeds14Hours: boolean;
+  overnightSplitShift: boolean;
+  splitShiftEmergencyRecorded: boolean;
+  splitShiftEmergencyApproved: boolean;
+  splitShiftEmergencyPendingApproval: boolean;
+  splitShiftEmergencyEffective: boolean;
+  workdayMealWaivers?: Record<string, {
+    workDate: string;
+    workedSeconds: number;
+    mealRequired: boolean;
+    mealWaiverEligible: boolean;
+    workerReported: boolean;
+    employerAttested: boolean;
+    pendingEmployerAttestation: boolean;
+    effective: boolean;
+  }>;
 }
 
 export interface ClockWorkChoice {
@@ -930,6 +1049,7 @@ export interface ClockAvailableWorkChoices {
 export interface ClockShift {
   id: string;
   status: ClockShiftStatus;
+  entrySource: 'phone' | 'manual_recovery';
   timezone: string;
   clockedInAt: string;
   clockedOutAt: string | null;
@@ -938,8 +1058,16 @@ export interface ClockShift {
   workweekStartedOn: string;
   crossesMidnight: boolean;
   workedSeconds: number | null;
+  paidBreakSeconds: number;
+  unpaidBreakSeconds: number;
+  breakTotals: ClockBreakTotals;
+  activeBreak: ClockBreak | null;
   workChoice?: ClockWorkChoice | null;
   punches: ClockPunch[];
+  breaks: ClockBreak[];
+  exceptions: ClockShiftException[];
+  recoveries: ClockRecoveryEvent[];
+  policySummary: ClockPolicySummary | null;
 }
 
 export interface PhoneClockState {
@@ -954,12 +1082,15 @@ export interface PhoneClockState {
 }
 
 export interface PhoneClockActionResult {
-  action: ClockPunchType;
+  action: ClockActionType;
   actionKey: string;
   saved: boolean;
   status: ClockShiftStatus;
   timezone: string;
-  punch: ClockPunch;
+  punch: ClockPunch | null;
+  breakEntry: ClockBreak | null;
+  exception: ClockShiftException | null;
+  recovery: ClockRecoveryEvent | null;
   shift: ClockShift;
   replayed: boolean;
 }
@@ -993,6 +1124,163 @@ export function parseClockPunch(value: unknown): ClockPunch | null {
     timezone,
   };
 }
+
+export function parseClockBreak(value: unknown): ClockBreak | null {
+  const row = record(value);
+  const breakId = id(row?.id);
+  const breakType = oneOf(row?.break_type, ['paid_rest', 'unpaid_meal', 'on_duty_meal'] as const);
+  const status = oneOf(row?.status, ['active', 'completed'] as const);
+  const startedAt = isoInstant(row?.started_at);
+  const startWorkDate = isoDate(row?.start_work_date);
+  const workweekStartedOn = isoDate(row?.workweek_started_on);
+  const timezone = text(row?.timezone) ?? 'Pacific/Guam';
+  if (!row || !breakId || !breakType || !status || !startedAt || !startWorkDate || !workweekStartedOn) return null;
+  return {
+    id: breakId,
+    breakType,
+    captureChannel: text(row.capture_channel) ?? 'phone',
+    status,
+    startedAt,
+    endedAt: isoInstant(row.ended_at),
+    startWorkDate,
+    endWorkDate: isoDate(row.end_work_date),
+    workweekStartedOn,
+    timezone,
+    durationSeconds: nonNegativeInt(row.duration_seconds),
+    fullyRelieved: typeof row.fully_relieved === 'boolean' ? row.fully_relieved : null,
+    paid: row.paid !== false,
+    qualifyingUnpaidMeal: bool(row.qualifying_unpaid_meal),
+    notes: text(row.notes),
+  };
+}
+
+export function parseClockBreakTotals(value: unknown, fallbackPaid = 0, fallbackUnpaid = 0): ClockBreakTotals {
+  const row = record(value);
+  return {
+    paidRestSeconds: nonNegativeInt(row?.paid_rest_seconds) ?? 0,
+    unpaidMealSeconds: nonNegativeInt(row?.unpaid_meal_seconds) ?? 0,
+    onDutyMealSeconds: nonNegativeInt(row?.on_duty_meal_seconds) ?? 0,
+    qualifyingUnpaidMealSeconds: nonNegativeInt(row?.qualifying_unpaid_meal_seconds) ?? 0,
+    paidBreakSeconds: nonNegativeInt(row?.paid_break_seconds) ?? fallbackPaid,
+    unpaidBreakSeconds: nonNegativeInt(row?.unpaid_break_seconds) ?? fallbackUnpaid,
+    qualifyingUnpaidMealCount: nonNegativeInt(row?.qualifying_unpaid_meal_count) ?? 0,
+  };
+}
+
+export function parseClockException(value: unknown): ClockShiftException | null {
+  const row = record(value);
+  const exceptionId = id(row?.id);
+  const exceptionType = oneOf(row?.exception_type, ['meal_waiver', 'split_shift_emergency'] as const);
+  const recordedAt = isoInstant(row?.recorded_at);
+  const workDate = isoDate(row?.work_date);
+  const workweekStartedOn = isoDate(row?.workweek_started_on);
+  const reason = text(row?.reason);
+  const evidenceSummary = text(row?.evidence_summary);
+  if (!row || !exceptionId || !exceptionType || !recordedAt || !workDate || !workweekStartedOn || !reason || !evidenceSummary) {
+    return null;
+  }
+  const authorityKind = oneOf(row.authority_kind, ['worker_report', 'employer_attestation'] as const) ?? 'worker_report';
+  const authorizationStatus = oneOf(
+    row.authorization_status,
+    ['effective', 'pending_employer_attestation', 'pending_employer_approval', 'ineligible', 'not_applicable'] as const,
+  ) ?? (bool(row.effective_eligible) ? 'effective' : exceptionType === 'meal_waiver' ? 'pending_employer_attestation' : 'pending_employer_approval');
+  return {
+    id: exceptionId,
+    exceptionType,
+    authorityKind,
+    captureChannel: text(row.capture_channel) ?? 'phone',
+    relatedShiftId: id(row.related_shift_id),
+    recordedAt,
+    workDate,
+    workweekStartedOn,
+    timezone: text(row.timezone) ?? 'Pacific/Guam',
+    workerConsented: bool(row.worker_consented),
+    employerConsented: bool(row.employer_consented),
+    extraordinaryEmergency: bool(row.extraordinary_emergency),
+    reason,
+    evidenceSummary,
+    actorName: text(row.actor_name) ?? 'Recorded user',
+    authorizationStatus,
+    effectiveEligible: bool(row.effective_eligible),
+  };
+}
+
+export function parseClockRecovery(value: unknown): ClockRecoveryEvent | null {
+  const row = record(value);
+  const recoveryId = id(row?.id);
+  const recoveryKind = oneOf(row?.recovery_kind, ['outage_shift', 'missed_clock_out'] as const);
+  const recoverySource = oneOf(row?.recovery_source, ['outage', 'missed_punch', 'device_offline'] as const);
+  const reason = text(row?.reason);
+  const occurredAt = isoInstant(row?.occurred_at);
+  const workDate = isoDate(row?.work_date);
+  const workweekStartedOn = isoDate(row?.workweek_started_on);
+  if (!row || !recoveryId || !recoveryKind || !recoverySource || !reason || !occurredAt || !workDate || !workweekStartedOn) {
+    return null;
+  }
+  const changes = record(row.changes_summary);
+  return {
+    id: recoveryId,
+    recoveryKind,
+    recoverySource,
+    reason,
+    occurredAt,
+    workDate,
+    workweekStartedOn,
+    timezone: text(row.timezone) ?? 'Pacific/Guam',
+    actorName: text(row.actor_name) ?? 'Recorded user',
+    changesSummary: {
+      summary: text(changes?.summary),
+      before: record(changes?.before),
+      after: record(changes?.after),
+    },
+  };
+}
+
+export function parseClockPolicySummary(value: unknown): ClockPolicySummary | null {
+  const row = record(value);
+  if (!row) return null;
+  const rawWaivers = record(row.workday_meal_waivers);
+  let workdayMealWaivers: ClockPolicySummary['workdayMealWaivers'];
+  if (rawWaivers) {
+    workdayMealWaivers = {};
+    for (const [dateKey, entryVal] of Object.entries(rawWaivers)) {
+      const entry = record(entryVal);
+      if (!entry) continue;
+      workdayMealWaivers[dateKey] = {
+        workDate: isoDate(entry.work_date) ?? dateKey,
+        workedSeconds: nonNegativeInt(entry.worked_seconds) ?? 0,
+        mealRequired: bool(entry.meal_required),
+        mealWaiverEligible: bool(entry.meal_waiver_eligible),
+        workerReported: bool(entry.worker_reported),
+        employerAttested: bool(entry.employer_attested),
+        pendingEmployerAttestation: bool(entry.pending_employer_attestation),
+        effective: bool(entry.effective),
+      };
+    }
+  }
+  return {
+    elapsedSeconds: nonNegativeInt(row.elapsed_seconds) ?? 0,
+    workdayWorkedSeconds: nonNegativeInt(row.workday_worked_seconds) ?? 0,
+    qualifyingUnpaidMealTaken: bool(row.qualifying_unpaid_meal_taken),
+    onDutyMealTaken: bool(row.on_duty_meal_taken),
+    mealRequired: bool(row.meal_required),
+    mealWaiverEligible: bool(row.meal_waiver_eligible),
+    mealWaiverRecorded: bool(row.meal_waiver_recorded),
+    mealWaiverEmployerAttested: bool(row.meal_waiver_employer_attested),
+    mealWaiverPendingEmployerAttestation: bool(row.meal_waiver_pending_employer_attestation),
+    mealWaiverEffective: bool(row.meal_waiver_effective),
+    splitShiftDetected: bool(row.split_shift_detected),
+    splitShiftSpanSeconds: nonNegativeInt(row.split_shift_span_seconds),
+    splitShiftExceeds14Hours: bool(row.split_shift_exceeds_14_hours),
+    overnightSplitShift: bool(row.overnight_split_shift),
+    splitShiftEmergencyRecorded: bool(row.split_shift_emergency_recorded),
+    splitShiftEmergencyApproved: bool(row.split_shift_emergency_approved),
+    splitShiftEmergencyPendingApproval: bool(row.split_shift_emergency_pending_approval),
+    splitShiftEmergencyEffective: bool(row.split_shift_emergency_effective),
+    ...(workdayMealWaivers ? { workdayMealWaivers } : {}),
+  };
+}
+
 
 function parseClockWorkChoice(value: unknown): ClockWorkChoice | null {
   const row = record(value);
@@ -1084,9 +1372,15 @@ export function parseClockShift(value: unknown): ClockShift | null {
   const timezone = text(row?.timezone) ?? 'Pacific/Guam';
   if (!row || !shiftId || !status || !clockedInAt || !clockInWorkDate || !workweekStartedOn) return null;
   const punches = list(row.punches, 'punches').flatMap((item) => parseClockPunch(item) ?? []);
+  const breaks = list(row.breaks, 'breaks').flatMap((item) => parseClockBreak(item) ?? []);
+  const exceptions = list(row.exceptions, 'exceptions').flatMap((item) => parseClockException(item) ?? []);
+  const recoveries = list(row.recoveries, 'recoveries').flatMap((item) => parseClockRecovery(item) ?? []);
+  const paidBreakSeconds = nonNegativeInt(row.paid_break_seconds) ?? 0;
+  const unpaidBreakSeconds = nonNegativeInt(row.unpaid_break_seconds) ?? 0;
   return {
     id: shiftId,
     status,
+    entrySource: row.entry_source === 'manual_recovery' ? 'manual_recovery' : 'phone',
     timezone,
     clockedInAt,
     clockedOutAt: isoInstant(row.clocked_out_at),
@@ -1095,8 +1389,16 @@ export function parseClockShift(value: unknown): ClockShift | null {
     workweekStartedOn,
     crossesMidnight: bool(row.crosses_midnight),
     workedSeconds: nonNegativeInt(row.worked_seconds),
+    paidBreakSeconds,
+    unpaidBreakSeconds,
+    breakTotals: parseClockBreakTotals(row.break_totals, paidBreakSeconds, unpaidBreakSeconds),
+    activeBreak: parseClockBreak(row.active_break) ?? breaks.find((item) => item.status === 'active') ?? null,
     workChoice: parseClockWorkChoice(row.work_choice),
     punches,
+    breaks,
+    exceptions,
+    recoveries,
+    policySummary: parseClockPolicySummary(row.policy_summary),
   };
 }
 
@@ -1122,12 +1424,16 @@ export function parseClockState(data: unknown): PhoneClockState | null {
 export function parseClockActionResult(data: unknown, replayed: boolean): PhoneClockActionResult | null {
   const body = record(data);
   if (!body) return null;
-  const action = oneOf(body.action, ['clock_in', 'clock_out'] as const);
+  const action = oneOf(body.action, ['clock_in', 'clock_out', 'break_start', 'break_end', 'record_exception', 'manual_recovery'] as const);
   const actionKey = text(body.action_key);
   const status = oneOf(body.status, ['working', 'on_break', 'completed'] as const);
   const punch = parseClockPunch(body.punch);
+  const breakEntry = parseClockBreak(body.break);
+  const exception = parseClockException(body.exception);
+  const recovery = parseClockRecovery(body.recovery);
   const shift = parseClockShift(body.shift);
-  if (!action || !actionKey || !status || !punch || !shift) return null;
+  if (!action || !actionKey || !status || !shift) return null;
+  if ((action === 'clock_in' || action === 'clock_out') && !punch) return null;
   return {
     action,
     actionKey,
@@ -1135,6 +1441,9 @@ export function parseClockActionResult(data: unknown, replayed: boolean): PhoneC
     status,
     timezone: text(body.timezone) ?? shift.timezone,
     punch,
+    breakEntry,
+    exception,
+    recovery,
     shift,
     replayed,
   };

@@ -2,7 +2,7 @@
 
 class TimekeepingPunch < ApplicationRecord
   PUNCH_TYPES = %w[clock_in clock_out].freeze
-  CAPTURE_CHANNELS = %w[phone kiosk].freeze
+  CAPTURE_CHANNELS = %w[phone manual_recovery kiosk].freeze
 
   belongs_to :company
   belongs_to :clock_subject, class_name: "TimekeepingClockSubject"
@@ -22,6 +22,7 @@ class TimekeepingPunch < ApplicationRecord
   validates :timezone, length: { maximum: 64 }
   validates :client_action_key, length: { maximum: 128 }
   validates :actor_user, :employee_account_link, presence: true, if: -> { capture_channel == "phone" }
+  validates :actor_user, presence: true, if: -> { capture_channel == "manual_recovery" }
   validates :kiosk_device, :kiosk_session, :employee, presence: true, if: -> { capture_channel == "kiosk" }
   validates :employee, presence: true, if: -> { employee_account_link_id.present? }
   validate :channel_actor_fields_consistent
@@ -35,12 +36,12 @@ class TimekeepingPunch < ApplicationRecord
   end
 
   def channel_actor_fields_consistent
-    if capture_channel == "phone"
-      errors.add(:kiosk_device, "must be blank for phone punches") if kiosk_device_id.present?
-      errors.add(:kiosk_session, "must be blank for phone punches") if kiosk_session_id.present?
-    elsif capture_channel == "kiosk"
+    if capture_channel == "kiosk"
       errors.add(:actor_user, "must be blank for kiosk punches") if actor_user_id.present?
       errors.add(:employee_account_link, "must be blank for kiosk punches") if employee_account_link_id.present?
+    else
+      errors.add(:kiosk_device, "must be blank for non-kiosk punches") if kiosk_device_id.present?
+      errors.add(:kiosk_session, "must be blank for non-kiosk punches") if kiosk_session_id.present?
     end
   end
 

@@ -6,6 +6,7 @@ require_relative "../db/migrate/support/login_eligible_link_function"
 require_relative "../db/migrate/support/demo_shape_migration_functions"
 require_relative "../db/migrate/support/payroll_bridge_overlap_evidence_guards"
 require_relative "../db/migrate/support/timekeeping_phone_clock_guards"
+require_relative "../db/migrate/support/timekeeping_breaks_and_recovery_guards"
 require_relative "../db/migrate/support/timekeeping_assignment_guards"
 require_relative "../db/migrate/support/timekeeping_kiosk_guards"
 
@@ -74,7 +75,9 @@ module DatabaseIntegrity
     File.read(PATH) + M3_7ChildCompanies.schema_sql + LoginLinkDecisionFunction.schema_sql(schema) +
       LoginEligibleLinkFunction.schema_sql(schema) + DemoShapeMigrationFunctions.schema_sql(schema) +
       PayrollBridgeOverlapEvidenceGuards.schema_sql + TimekeepingPhoneClockGuards.schema_sql +
-      TimekeepingAssignmentGuards.schema_sql + TimekeepingKioskGuards.schema_sql
+      TimekeepingBreaksAndRecoveryGuards.schema_sql +
+      TimekeepingAssignmentGuards.schema_sql +
+      TimekeepingKioskGuards.schema_sql
   end
 
   def self.normalize_trigger(definition, namespace)

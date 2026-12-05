@@ -1,8 +1,9 @@
 # frozen_string_literal: true
 
 class TimekeepingClockAction < ApplicationRecord
-  ACTION_TYPES = %w[clock_in clock_out].freeze
-  CAPTURE_CHANNELS = %w[phone kiosk].freeze
+  ACTION_TYPES = %w[clock_in clock_out break_start break_end record_exception manual_recovery attest_exception].freeze
+  PUNCH_REQUIRED_ACTION_TYPES = %w[clock_in clock_out].freeze
+  CAPTURE_CHANNELS = %w[phone manual_recovery employer_review kiosk].freeze
   OUTCOME_KINDS = %w[succeeded rejected].freeze
   DIGEST_PATTERN = /\A[0-9a-f]{64}\z/
 
@@ -25,9 +26,13 @@ class TimekeepingClockAction < ApplicationRecord
   validates :request_fingerprint, format: { with: DIGEST_PATTERN }
   validates :response_status, numericality: { only_integer: true }
   validates :actor_user, :employee_account_link, presence: true, if: -> { capture_channel == "phone" }
+  validates :actor_user, presence: true, if: -> { %w[manual_recovery employer_review].include?(capture_channel) }
   validates :kiosk_device, :kiosk_session, :employee, presence: true, if: -> { capture_channel == "kiosk" }
+  validates :employee_account_link, absence: true, if: -> { capture_channel == "employer_review" }
+  validates :punch, absence: true, if: -> { capture_channel == "employer_review" }
   validates :employee, presence: true, if: -> { employee_account_link_id.present? }
   validate :channel_actor_fields_consistent
+  validate :attestation_channel_matches_action
   validate :outcome_fields_consistent
   validate :tenant_relations_match
 
@@ -38,13 +43,19 @@ class TimekeepingClockAction < ApplicationRecord
   end
 
   def channel_actor_fields_consistent
-    if capture_channel == "phone"
-      errors.add(:kiosk_device, "must be blank for phone actions") if kiosk_device_id.present?
-      errors.add(:kiosk_session, "must be blank for phone actions") if kiosk_session_id.present?
-    elsif capture_channel == "kiosk"
+    if capture_channel == "kiosk"
       errors.add(:actor_user, "must be blank for kiosk actions") if actor_user_id.present?
       errors.add(:employee_account_link, "must be blank for kiosk actions") if employee_account_link_id.present?
+    else
+      errors.add(:kiosk_device, "must be blank for non-kiosk actions") if kiosk_device_id.present?
+      errors.add(:kiosk_session, "must be blank for non-kiosk actions") if kiosk_session_id.present?
     end
+  end
+
+  def attestation_channel_matches_action
+    return if (action_type == "attest_exception") == (capture_channel == "employer_review")
+
+    errors.add(:capture_channel, "must be employer review only for attestation actions")
   end
 
   def outcome_fields_consistent
@@ -54,7 +65,9 @@ class TimekeepingClockAction < ApplicationRecord
         errors.add(:response_status, "must be 2xx for succeeded outcomes")
       end
       errors.add(:shift, "must be present for succeeded outcomes") if shift_id.nil?
-      errors.add(:punch, "must be present for succeeded outcomes") if punch_id.nil?
+      if PUNCH_REQUIRED_ACTION_TYPES.include?(action_type) && punch_id.nil?
+        errors.add(:punch, "must be present for succeeded outcomes")
+      end
     when "rejected"
       errors.add(:response_status, "must be 409 for rejected outcomes") unless response_status == 409
       errors.add(:shift, "must be blank for rejected outcomes") if shift_id.present?
