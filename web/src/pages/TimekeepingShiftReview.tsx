@@ -270,7 +270,7 @@ export default function TimekeepingShiftReview() {
     return (
       <div className="space-y-4">
         <h1 className="text-2xl font-semibold">Shift review &amp; corrections</h1>
-        <Alert variant="warning">
+        <Alert tone="warning">
           Timekeeping phone clock is switched off for this company. Enable the demo switch before rehearsing manager shift review.
         </Alert>
       </div>
@@ -281,7 +281,7 @@ export default function TimekeepingShiftReview() {
     return (
       <div className="space-y-4">
         <h1 className="text-2xl font-semibold">Shift review &amp; corrections</h1>
-        <Alert variant="error">
+        <Alert tone="error">
           {unauthorizedMessage}
         </Alert>
       </div>
@@ -302,9 +302,9 @@ export default function TimekeepingShiftReview() {
         </Button>
       </div>
 
-      {error && <Alert variant="error">{error}</Alert>}
-      {conflictMessage && <Alert variant="warning">{conflictMessage}</Alert>}
-      {feedback && <Alert variant="success">{feedback}</Alert>}
+      {error && <Alert tone="error">{error}</Alert>}
+      {conflictMessage && <Alert tone="warning">{conflictMessage}</Alert>}
+      {feedback && <Alert tone="success">{feedback}</Alert>}
 
       {workspace && (
         <>
@@ -462,7 +462,7 @@ export default function TimekeepingShiftReview() {
                     </CardHeader>
                     <CardContent className="space-y-4 text-sm">
                       {selectedShift.self_review_blocked && (
-                        <Alert variant="warning">
+                        <Alert tone="warning">
                           Self-review is prohibited: another authorized reviewer in this review group must decide or correct your own shift.
                         </Alert>
                       )}
